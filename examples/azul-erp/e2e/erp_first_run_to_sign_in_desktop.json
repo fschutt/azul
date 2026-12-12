@@ -1,0 +1,356 @@
+[
+  {
+    "name": "azerp_the_set_up_makes_the_administrator_who_can_sign_in_again_desktop",
+    "description": "AzERP on a desktop, 1280 x 800, on a FIRST RUN: the set-up creates the company and its first administrator with a password the person types twice and signs that administrator in; the person signs out; the login takes the same e-mail address and password and shows the application again. No scene is loaded after the start: the whole path is the interface. Pictures: 1 the filled set-up, 2 the application after the set-up, 3 the login after the sign-out, 4 the application after the sign-in.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "setup": {
+      "window_width": 1280,
+      "window_height": 800,
+      "dpi": 96,
+      "app_state": {"kind":"azerp","version":1,"state":{"company":{"name":"Mustermann GmbH","language":"en","today":"2026-10-03","currency":"EUR"},"session":null,"tables":{},"ui":{"route":"/","selection":null,"form":null,"dialog":null,"scroll":0.0,"filter":""}}}
+    },
+    "steps": [
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_setup"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azerp_sidebar"
+      },
+      {
+        "op": "click",
+        "selector": "#__azerp_setup-company"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "Mustermann GmbH"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azerp_setup-name"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "Erika Musterfrau"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azerp_setup-email"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "erika.musterfrau@example.test"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azerp_setup-password"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "Mustermann-Test-2026"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azerp_setup-password-again"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "Mustermann-Test-2026"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azerp_setup-submit"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 3000,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azerp_setup"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_frame"
+      },
+      {
+        "op": "assert_app_state",
+        "path": "state.session.email",
+        "expected": "erika.musterfrau@example.test"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azerp_sign-out"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_login"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azerp_sidebar"
+      },
+      {
+        "op": "assert_app_state",
+        "path": "state.session",
+        "expected": null
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azerp_login-email"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "erika.musterfrau@example.test"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azerp_login-password"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "Mustermann-Test-2026"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azerp_login-submit"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 3000,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azerp_login"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azerp_frame"
+      },
+      {
+        "op": "assert_app_state",
+        "path": "state.session.email",
+        "expected": "erika.musterfrau@example.test"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

@@ -1602,21 +1602,63 @@ steps = [
 ]
 
 # ---------------------------------------------------------------------------------------------------
+# AzERP's pictures are made from a state: each scene names a JSON file of scripts/site_screens/states (erp-*.json, written by
+# scripts/azerp_scenarios.py from the fixtures of azul-erp-core: the fake company Mustermann GmbH). The e2e runner sets it as the whole
+# state of the app (setup.app_state) and takes the picture. The app builds its database in memory from the tables, signs the session in
+# without a password, and reads nothing of the computer. The phone's pictures are the phone's layout in the 412 x 915 window of a Pixel 8.
 [[app]]
 package = "AzERP"
 slug = "erp"
 name = "AzERP"
-platforms = ["desktop"]
-sample = true
+platforms = ["desktop", "mobile"]
+sample = false
+app_bytes = 600000
+
+[[app.scene]]
+platform = "mobile"
+name = "Register"
+key = "register"
+alt = "The asset register of a company on a phone."
+app_state_file = "scripts/site_screens/states/erp-sidebar.json"
+
+[[app.scene]]
+platform = "mobile"
+name = "Set-up"
+key = "setup"
+strip = false
+alt = "The set-up of the first run on a phone."
+app_state_file = "scripts/site_screens/states/erp-first-run.json"
+
+[[app.scene]]
+platform = "mobile"
+name = "Login"
+key = "login"
+strip = false
+alt = "The login screen on a phone."
+app_state_file = "scripts/site_screens/states/erp-login.json"
 
 [[app.scene]]
 platform = "desktop"
 name = "Register"
 key = "register"
-alt = "The asset register with categories, locations and depreciation values."
-steps = [
-  { op = "wait", ms = 800, real = true },
-]
+alt = "The asset register of a company beside the sidebar with every module."
+app_state_file = "scripts/site_screens/states/erp-sidebar.json"
+
+[[app.scene]]
+platform = "desktop"
+name = "Set-up"
+key = "setup"
+strip = false
+alt = "The set-up of the first run, with the company, the language and the first administrator."
+app_state_file = "scripts/site_screens/states/erp-first-run.json"
+
+[[app.scene]]
+platform = "desktop"
+name = "Login"
+key = "login"
+strip = false
+alt = "The login screen with an e-mail address and a password."
+app_state_file = "scripts/site_screens/states/erp-login.json"
 
 # ---------------------------------------------------------------------------------------------------
 [[app]]

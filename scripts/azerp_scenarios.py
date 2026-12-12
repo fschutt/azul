@@ -16,13 +16,51 @@ the platform decides). `only_on` says where each runs. `--check` fails when a fi
 The records are the sample register of the app (`Load sample data`, the same twelve assets `--sample` writes; their numbers are
 A-0001 .. A-0012, sorted by number). Every test is one picture set: the pictures are `take_screenshot` steps, numbered in capture
 order from 1 in each run of the app (AZ_E2E_SHOT_DIR), and each test's `description` names them in that order.
+
+The files that start from a SCENE (erp_first_run_*, erp_login_*, erp_sidebar_all_modules_*) do not use the sample register or `azerp_reset`: their
+`setup.app_state` is the whole state of the ERP on its database (the envelope `{kind, version, state}` of design section 11, written inline),
+made from the fixtures of azul-erp-core (fixtures/*.json) and the page the scene shows. The same states are written to scripts/site_screens/states
+(erp-*.json), where scripts/site_screens.toml names them for the pictures of the site. One command writes both:
+
+    python3 scripts/azerp_scenarios.py [--check] [--states | --scenarios]
+
+`--states` or `--scenarios` limits the run to one of the two. The folder of the app is `dir` of AzERP in scripts/demo_apps.toml, and the folder of the
+fixtures is found by the package name of azul-erp-core, so the move of both under apps/ and libs/ does not break the script.
 """
+import importlib.util
 import json
 import os
 import sys
 
+try:
+    import tomllib
+except ImportError:  # a runner's Python 3.10: the backport has the same API
+    import tomli as tomllib
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "..", "examples", "azul-erp", "e2e")
+ROOT = os.path.normpath(os.path.join(HERE, ".."))
+
+
+def sibling(name):
+    """A script of this folder (it is not on the path when this one runs isolated)."""
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def app_folder(package="AzERP"):
+    """`dir` of the app in scripts/demo_apps.toml: where its e2e files live, now and after the move to apps/."""
+    with open(os.path.join(HERE, "demo_apps.toml"), "rb") as f:
+        for app in tomllib.load(f)["app"]:
+            if app["package"] == package:
+                return app["dir"]
+    sys.exit("azerp_scenarios.py: %s is not in scripts/demo_apps.toml" % package)
+
+
+OUT = os.path.join(ROOT, app_folder(), "e2e")
+STATES = os.path.join(ROOT, "scripts", "site_screens", "states")
+FIXTURES = str(sibling("azerp_fixtures").crate_dir("erp-core") / "fixtures")
 
 DESKTOPS = ["linux", "macos", "windows"]
 PHONES = ["android", "ios"]
@@ -114,15 +152,19 @@ def title_is(name):
     return [op("assert_text", selector=PREVIEW_TITLE, expected=name)]
 
 
-def test(name, description, steps, only_on):
-    return {"name": name, "description": description, "only_on": only_on, "steps": steps}
+def test(name, description, steps, only_on, setup=None):
+    out = {"name": name, "description": description, "only_on": only_on}
+    if setup is not None:
+        out["setup"] = setup
+    out["steps"] = steps
+    return out
 
 
 FILES = {}
 
 
-def add(stem, name, description, steps, only_on):
-    FILES[stem] = [test(name, description, steps, only_on)]
+def add(stem, name, description, steps, only_on, setup=None):
+    FILES[stem] = [test(name, description, steps, only_on, setup)]
 
 
 # ---- the desktop (1280 x 800) ----
@@ -361,36 +403,247 @@ add("erp_device_flows", "azerp_the_phone_itself_the_drawer_the_tabs_and_a_form_d
     + [op("azerp_open", path="/accounting/assets/new")] + settle() + shot(), PHONES)
 
 
+# ---- the ERP on its database: the scene is the state ----
+#
+# The scene (design section 11): the whole state of AzERP as the envelope {kind, version, state}. The tables are the rows of the fixtures of
+# azul-erp-core; a scene that shows a page names its route. The app reads it through `setup.app_state` (the e2e runner) or `app_state_file`
+# (scripts/site_screens.toml), builds its in-memory database from the tables, signs the session in without a password and shows the page.
+
+COMPANY = {"name": "Mustermann GmbH", "language": "en", "today": "2026-10-03", "currency": "EUR"}
+SESSIONS = {
+    "administrator": {"email": "erika.musterfrau@example.test", "role": "administrator"},
+    "accountant": {"email": "max.mustermann@example.test", "role": "accountant"},
+    "viewer": {"email": "vera.beispiel@example.test", "role": "viewer"},
+}
+# What the login screen needs of the database: at least one user, so that it is not the first run, and what the users point at.
+LOGIN_TABLES = ("employees", "roles", "tenant_settings", "user_preferences", "users")
+# What no scene shows: the audit rows of the postings.
+LEFT_OUT = ("audit_logs",)
+
+
+def fixture(name):
+    with open(os.path.join(FIXTURES, name + ".json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def scene(tables=None, session=None, route="/", filter_text=""):
+    return {"kind": "azerp", "version": 1,
+            "state": {"company": COMPANY, "session": session, "tables": tables or {},
+                      "ui": {"route": route, "selection": None, "form": None, "dialog": None, "scroll": 0.0, "filter": filter_text}}}
+
+
+def of_role(tables, role):
+    """The tables of a company for one signed-in role: the permissions of the other roles are no use to the picture."""
+    out = {name: rows for name, rows in tables.items() if name not in LEFT_OUT}
+    out["role_permissions"] = [row for row in out.get("role_permissions", []) if row["role_id"] == role]
+    return out
+
+
+def first_run_scene():
+    """A first run: no row at all. The set-up creates the administrator, the roles and the seed data."""
+    return scene()
+
+
+def login_scene():
+    """A set-up company that nobody is signed in to: the login screen."""
+    tables = fixture("empty_company")
+    return scene({name: tables[name] for name in LOGIN_TABLES})
+
+
+def sidebar_scene():
+    """The company of the fixtures, the administrator signed in, the page of the assets register."""
+    return scene(of_role(fixture("mustermann"), "administrator"), SESSIONS["administrator"], "/accounting/assets")
+
+
+# state file stem -> the scene it holds
+STATE_FILES = {"erp-first-run": first_run_scene, "erp-login": login_scene, "erp-sidebar": sidebar_scene}
+
+# The ids and the words of the screens of lane L2 (examples/azul-erp/src/ids.rs and resources/en.ftl, "## Set-up and sign-in" and "## Sidebar").
+# The scenarios below name them here only. Every id has the prefix __azerp_. English only: the German texts are not reviewed yet.
+SETUP = "#__azerp_setup"
+SETUP_COMPANY = "#__azerp_setup-company"
+SETUP_NAME = "#__azerp_setup-name"
+SETUP_EMAIL = "#__azerp_setup-email"
+SETUP_PASSWORD = "#__azerp_setup-password"
+SETUP_PASSWORD_AGAIN = "#__azerp_setup-password-again"
+SETUP_SUBMIT = "#__azerp_setup-submit"
+LOGIN = "#__azerp_login"
+LOGIN_EMAIL = "#__azerp_login-email"
+LOGIN_PASSWORD = "#__azerp_login-password"
+LOGIN_SUBMIT = "#__azerp_login-submit"
+LOGIN_PROBLEM = "#__azerp_login-problem"
+SIGN_OUT = "#__azerp_sign-out"
+SETUP_TITLE_TEXT = "Set up AzERP"
+LOGIN_TITLE_TEXT = "Sign in"
+WRONG_PASSWORD = "The email address or the password is not right."
+# The real Argon2id check of a password takes about a second on the runner: the sign-in and the set-up wait for it in real time.
+PASSWORD_WAIT_MS = 3000
+# The password of the administrator the set-up scenario creates: invented, not a real one.
+SETUP_PASSWORD_TEXT = "Mustermann-Test-2026"
+
+SCENE_PHONE = ("phone", 412, 915, "pixel8")
+
+
+def device(preset):
+    """The window put on a phone display, so that the engine's phone rule builds the phone's layout."""
+    return [op("set_display_preset", preset=preset)] + frames(2) + [op("wait_settled")]
+
+
+def scene_start(preset):
+    """The scene is the state of the app before step 0. The steps only set the look (the flora theme, light) and, for a phone, the display."""
+    return (device(preset) if preset != "off" else []) + [op("set_mode", mode="light"), op("set_theme", theme="flora")] + settle()
+
+
+def setup_of(state, width, height):
+    return {"window_width": width, "window_height": height, "dpi": 96, "app_state": state}
+
+
+def scene_files(stem, name, description, steps_of, state_of, only_on=DESKTOPS):
+    """Two files of one scenario: the desktop (1280 x 800) and the phone's layout in a 412 x 915 window (the Pixel 8 preset).
+    `steps_of(start, phone)` gives the steps after the start; `phone` is True for the second file."""
+    _, width, height, preset = SCENE_PHONE
+    add(stem + "_desktop", "azerp_%s_desktop" % name, description % "a desktop, 1280 x 800", steps_of(scene_start("off"), False), only_on,
+        setup_of(state_of(), 1280, 800))
+    add(stem + "_phone_host", "azerp_%s_phone_host" % name, description % "the phone's layout in a 412 x 915 window (a Pixel 8)",
+        steps_of(scene_start(preset), True), only_on, setup_of(state_of(), width, height))
+
+
+scene_files(
+    "erp_first_run", "the_first_run_shows_the_set_up_of_the_first_administrator",
+    "AzERP on %s, on a FIRST RUN: the database has no row. The set-up asks for the company, the language and the first administrator "
+    "(a name, an e-mail address and a password twice), and shows no sidebar. Picture: 1 the set-up.",
+    lambda start, phone: start
+    + [op("assert_app_state", path="state.company.name", expected=COMPANY["name"]),
+       op("assert_exists", selector=SETUP), op("assert_exists", selector=SETUP_SUBMIT), op("assert_not_exists", selector=LOGIN),
+       op("assert_not_exists", selector=SIDEBAR)]
+    + has_text(SETUP_TITLE_TEXT) + shot(),
+    first_run_scene)
+
+scene_files(
+    "erp_login", "the_login_refuses_a_wrong_password_with_one_sentence",
+    "AzERP on %s, on a set-up company that nobody is signed in to: the login screen with the e-mail and the password, and no sidebar. A wrong "
+    "password is refused with one sentence that does not say which of the two was wrong. Pictures: 1 the login, 2 after a wrong password.",
+    lambda start, phone: start
+    + [op("assert_exists", selector=LOGIN), op("assert_exists", selector=LOGIN_EMAIL), op("assert_exists", selector=LOGIN_PASSWORD),
+       op("assert_not_exists", selector=SETUP), op("assert_not_exists", selector=SIDEBAR), op("assert_not_exists", selector=LOGIN_PROBLEM)]
+    + has_text(LOGIN_TITLE_TEXT) + shot()
+    + click(LOGIN_EMAIL) + [op("text_input", text=SESSIONS["administrator"]["email"])] + frames(2)
+    + click(LOGIN_PASSWORD) + [op("text_input", text="not the password")] + frames(2)
+    + click(LOGIN_SUBMIT) + [op("wait", ms=PASSWORD_WAIT_MS, real=True)] + frames(3) + settle()
+    + [op("assert_exists", selector=LOGIN_PROBLEM), op("assert_app_state", path="state.session", expected=None)]
+    + has_text(WRONG_PASSWORD) + shot(),
+    login_scene)
+
+def open_drawer(phone):
+    """On a phone the sidebar is a rail with a toggle: the toggle opens it as the drawer. On a desktop it stands open."""
+    return click(TOGGLE) if phone else []
+
+
+scene_files(
+    "erp_sidebar_all_modules", "the_sidebar_lists_every_module_and_opens_one_group_beside_the_assets",
+    "AzERP on %s, the administrator of Mustermann GmbH signed in, on the assets register: the sidebar lists the modules (Dashboard, Assets, "
+    "Accounting, Sales, ..., Administration, Settings) with the group of the page open; a second group opens beside it. On a phone the sidebar "
+    "is the drawer. Pictures: 1 the assets register with its group open, 2 the Sales group opened beside it.",
+    lambda start, phone: start
+    + [op("assert_app_state", path="state.session.role", expected="administrator"),
+       op("assert_app_state", path="state.ui.route", expected="/accounting/assets"),
+       op("assert_exists", selector=FRAME), op("assert_not_exists", selector=LOGIN), op("assert_not_exists", selector=SETUP)]
+    + open_drawer(phone)
+    + [op("assert_exists", selector=SIDEBAR), op("assert_exists", selector=SIGN_OUT)]
+    + has_text("Assets") + has_text("Accounting") + has_text("Administration") + has_text("Register") + has_text("Categories") + shot()
+    + click_text("Sales") + has_text("Quotes") + has_text("Sales orders") + has_text("Register") + shot(),
+    sidebar_scene)
+
+scene_files(
+    "erp_first_run_to_sign_in", "the_set_up_makes_the_administrator_who_can_sign_in_again",
+    "AzERP on %s, on a FIRST RUN: the set-up creates the company and its first administrator with a password the person types twice and "
+    "signs that administrator in; the person signs out; the login takes the same e-mail address and password and shows the application again. "
+    "No scene is loaded after the start: the whole path is the interface. Pictures: 1 the filled set-up, 2 the application after the set-up, "
+    "3 the login after the sign-out, 4 the application after the sign-in.",
+    lambda start, phone: start
+    + [op("assert_exists", selector=SETUP), op("assert_not_exists", selector=SIDEBAR)]
+    + click(SETUP_COMPANY) + [op("text_input", text=COMPANY["name"])] + frames(2)
+    + click(SETUP_NAME) + [op("text_input", text="Erika Musterfrau")] + frames(2)
+    + click(SETUP_EMAIL) + [op("text_input", text=SESSIONS["administrator"]["email"])] + frames(2)
+    + click(SETUP_PASSWORD) + [op("text_input", text=SETUP_PASSWORD_TEXT)] + frames(2)
+    + click(SETUP_PASSWORD_AGAIN) + [op("text_input", text=SETUP_PASSWORD_TEXT)] + frames(2)
+    + shot()
+    + click(SETUP_SUBMIT) + [op("wait", ms=PASSWORD_WAIT_MS, real=True)] + frames(3) + settle()
+    + [op("assert_not_exists", selector=SETUP), op("assert_exists", selector=FRAME),
+       op("assert_app_state", path="state.session.email", expected=SESSIONS["administrator"]["email"])]
+    + shot()
+    + open_drawer(phone) + click(SIGN_OUT) + settle()
+    + [op("assert_exists", selector=LOGIN), op("assert_not_exists", selector=SIDEBAR), op("assert_app_state", path="state.session", expected=None)]
+    + shot()
+    + click(LOGIN_EMAIL) + [op("text_input", text=SESSIONS["administrator"]["email"])] + frames(2)
+    + click(LOGIN_PASSWORD) + [op("text_input", text=SETUP_PASSWORD_TEXT)] + frames(2)
+    + click(LOGIN_SUBMIT) + [op("wait", ms=PASSWORD_WAIT_MS, real=True)] + frames(3) + settle()
+    + [op("assert_not_exists", selector=LOGIN), op("assert_exists", selector=FRAME),
+       op("assert_app_state", path="state.session.email", expected=SESSIONS["administrator"]["email"])]
+    + shot(),
+    first_run_scene)
+
+
 def render(tests):
-    return json.dumps(tests, indent=2, ensure_ascii=False) + "\n"
+    states = {}
+    for number, one in enumerate(tests):
+        setup = one.get("setup")
+        if setup and "app_state" in setup:
+            token = "@@STATE%d@@" % number
+            states[token] = json.dumps(setup["app_state"], ensure_ascii=False, separators=(",", ":"))
+            one = dict(one, setup=dict(setup, app_state=token))
+            tests = tests[:number] + [one] + tests[number + 1:]
+    text = json.dumps(tests, indent=2, ensure_ascii=False) + "\n"
+    for token, compact in states.items():
+        text = text.replace(json.dumps(token), compact)
+    return text
+
+
+def render_state(envelope):
+    """A state file: the company, the session and the page on a line each, then one line per table (the rows compact)."""
+    state = envelope["state"]
+    compact = lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    parts = ['"company":' + compact(state["company"]), '"session":' + compact(state["session"]), '"ui":' + compact(state["ui"])]
+    tables = ",\n".join("%s:%s" % (compact(name), compact(rows)) for name, rows in sorted(state["tables"].items()))
+    parts.append('"tables":{' + ("\n" + tables + "\n" if tables else "") + "}")
+    return '{"kind":%s,"version":%d,"state":{\n%s\n}}\n' % (compact(envelope["kind"]), envelope["version"], ",\n".join(parts))
 
 
 def main():
     check = "--check" in sys.argv
-    os.makedirs(OUT, exist_ok=True)
+    only_states = "--states" in sys.argv
+    only_scenarios = "--scenarios" in sys.argv
     bad = []
-    for stem, tests in sorted(FILES.items()):
-        path = os.path.join(OUT, stem + ".json")
-        text = render(tests)
+    outputs = []
+    if not only_states:
+        os.makedirs(OUT, exist_ok=True)
+        outputs += [(os.path.join(OUT, stem + ".json"), render(tests)) for stem, tests in sorted(FILES.items())]
+    if not only_scenarios:
+        os.makedirs(STATES, exist_ok=True)
+        outputs += [(os.path.join(STATES, stem + ".json"), render_state(make())) for stem, make in sorted(STATE_FILES.items())]
+    for path, text in outputs:
         if check:
             if not os.path.exists(path) or open(path, encoding="utf-8").read() != text:
-                bad.append(stem)
+                bad.append(os.path.basename(path))
         else:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
     # a file on disk that nothing writes any more is a stale file
-    for name in sorted(os.listdir(OUT)):
-        if name.endswith(".json") and name[:-5] not in FILES:
-            bad.append(name)
+    written = {os.path.basename(path) for path, _ in outputs}
+    for folder, mine, own in ((OUT, not only_states, lambda n: n[:-5] not in FILES), (STATES, not only_scenarios, lambda n: n.startswith("erp-") and n[:-5] not in STATE_FILES)):
+        if mine and os.path.isdir(folder):
+            for name in sorted(os.listdir(folder)):
+                if name.endswith(".json") and own(name):
+                    bad.append(name)
     if check:
         if bad:
             print("not what scripts/azerp_scenarios.py writes:", ", ".join(bad))
             return 1
-        print("examples/azul-erp/e2e: %d files, as the generator writes them" % len(FILES))
+        print("%s, %s: %d files, as the generator writes them" % (os.path.relpath(OUT, ROOT), os.path.relpath(STATES, ROOT), len(outputs)))
         return 0
     if bad:
         print("stale files (nothing writes them any more; remove them by hand):", ", ".join(bad))
-    print("wrote %d files to %s" % (len(FILES), OUT))
+    print("wrote %d files (%d in %s)" % (len(outputs), len(FILES) if not only_states else 0, OUT))
     return 0
 
 
