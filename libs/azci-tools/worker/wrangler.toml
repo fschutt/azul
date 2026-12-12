@@ -1,0 +1,19 @@
+name = "azci-tools"
+main = "worker.mjs"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+routes = [{ pattern = "tools.azlin.io", custom_domain = true }]
+
+[observability]
+enabled = true
+
+# For each caller address: 1200 requests a minute, about 600 MB of tools. Only a flood
+# gets that far.
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "7401"
+
+  [ratelimits.simple]
+  limit = 1200
+  period = 60
