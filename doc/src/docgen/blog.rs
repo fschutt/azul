@@ -2,6 +2,7 @@ use super::{azlin_page, AzlinPage};
 
 use super::{blog_header, embed, markdown, notify, site_map::SiteMap};
 use crate::docgen::example_block::{esc, escape_text};
+use crate::docgen::docs_chrome::{self, Frame};
 
 /// The address of the blog. It is a page of the site root and belongs to no product. The posts are
 /// `/blog/<slug>`: the name of the file of the post without the date in front of it, so a post keeps its
@@ -244,24 +245,18 @@ fn generate_blog_post_with(post: &BlogPost, notify_config: &notify::Config) -> S
     // The script that opens the facade of a YouTube video, for a post that has one.
     let video_script = if embed::needs_script(&videos) { format!("\n{}", embed::asset_tags()) } else { String::new() };
 
-    let main_html = format!(
-        r#"    <section class="docs-hero">
-      <div class="container">
-        <h1>{title}</h1>
-        <p class="docs-meta">{byline}</p>
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container">
-        <div class="docs-content">
+    let inner = format!(
+        r#"        <div class="docs-content">
 {content}
 {notify_form}
           <hr/>
           <p><a href="{BLOG_PATH}">&larr; Back to blog</a></p>
         </div>
-      </div>
-    </section>"#
+"#
     );
+    let meta = format!("<p class=\"docs-meta\">{byline}</p>\n");
+    let frame = Frame { hero_extra: &meta, ..Frame::default() };
+    let main_html = docs_chrome::sections(&title, &frame, &inner);
 
     azlin_page(
         &AzlinPage {
@@ -313,19 +308,12 @@ pub fn generate_blog_index() -> String {
         ));
     }
 
-    let main_html = format!(
-        r#"    <section class="docs-hero">
-      <div class="container">
-        <h1>Blog</h1>
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container">
-        <div class="docs-list">
+    let inner = format!(
+        r#"        <div class="docs-list">
 {post_items}        </div>
-      </div>
-    </section>"#
+"#
     );
+    let main_html = docs_chrome::sections("Blog", &Frame::default(), &inner);
 
     azlin_page(
         &AzlinPage {

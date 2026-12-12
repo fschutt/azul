@@ -37,6 +37,7 @@ use crate::{
     },
 };
 use crate::docgen::example_block::esc;
+use crate::docgen::docs_chrome::{self, Frame};
 
 /// How many types the "Commonly used" row offers.
 const COMMON_LIMIT: usize = 30;
@@ -362,15 +363,8 @@ impl Site<'_> {
     /// A page in the docs shell: the heading, the content and the sidebar.
     fn shell(&self, title: String, content: &str, rail: &str) -> String {
         let version = self.version;
-        let main_html = format!(
-            r#"<section class="docs-hero" id="top">
-      <div class="container">
-        <h1>API v{version}</h1>
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container">
-        <div class="docs-layout">
+        let inner = format!(
+            r#"        <div class="docs-layout">
           <div class="docs-content docs-wide">
 {content}
           </div>
@@ -379,9 +373,9 @@ impl Site<'_> {
 {rail}
           </aside>
         </div>
-      </div>
-    </section>"#
+"#
         );
+        let main_html = docs_chrome::sections(&format!("API v{version}"), &Frame { hero_id: Some("top"), ..Frame::default() }, &inner);
         let page = crate::docgen::AzlinPage {
             title,
             active_nav: "api",
@@ -1207,23 +1201,16 @@ pub fn generate_api_index(api_data: &ApiData) -> String {
     let search_script = crate::docgen::get_search_init(crate::docgen::PageKind::Api);
     let lang_picker_script = crate::docgen::get_language_picker_script();
 
-    let main_html = format!(
-        r#"<section class="docs-hero">
-      <div class="container">
-        <h1>{title}</h1>
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container">
-        <div class="docs-content docs-wide">
+    let inner = format!(
+        r#"        <div class="docs-content docs-wide">
 {lang_bar}
           <div class="guide-grid api-version-grid">
           {content}
           </div>
         </div>
-      </div>
-    </section>"#
+"#
     );
+    let main_html = docs_chrome::sections(&title, &Frame::default(), &inner);
 
     let page = crate::docgen::AzlinPage {
         title,

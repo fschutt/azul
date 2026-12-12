@@ -5,6 +5,7 @@ use std::{
 
 use super::{markdown, markdown_lines, UI_PATH};
 use crate::docgen::example_block::escape_text;
+use crate::docgen::docs_chrome::{self, Frame};
 
 /// Guide information structure
 pub struct Guide {
@@ -374,17 +375,9 @@ pub fn generate_guide_html(guide: &Guide, _version: &str) -> String {
     // guide INDEX can say what a chapter covers; repeating it under the
     // chapter's own title tells the reader what they just clicked.
     let _ = &guide.description;
-    let lede = String::new();
 
-    let main_html = format!(
-        r#"<section class="docs-hero">
-      <div class="container">
-        <h1>{title}</h1>{lede}
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container">
-        <div class="docs-layout">
+    let inner = format!(
+        r#"        <div class="docs-layout">
         <div class="docs-content">
 {content}
 {footer}
@@ -393,10 +386,9 @@ pub fn generate_guide_html(guide: &Guide, _version: &str) -> String {
           <div id="azul-search-mount" data-azs-inline></div>
         </aside>
         </div>
-      </div>
-    </section>"#,
-        title = transform_german_quotes(&guide.title),
+"#
     );
+    let main_html = docs_chrome::sections(&transform_german_quotes(&guide.title), &Frame::default(), &inner);
 
     let page = crate::docgen::AzlinPage {
         title: guide.title.clone(),
@@ -436,24 +428,17 @@ pub fn generate_guide_mainpage(_version: &str) -> String {
 
     let search_script = crate::docgen::get_search_init(crate::docgen::PageKind::Guide(&[]));
 
-    let main_html = format!(
-        r#"<section class="docs-hero">
-      <div class="container">
-        <h1>User guide</h1>
-        <div id="azul-search-mount" class="azs-mount-inline"></div>
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container">
-        <div class="docs-content">
+    let inner = format!(
+        r#"        <div class="docs-content">
           <h2 id="getting-started">Getting Started</h2>
 {getting_started}
           <h2 id="advanced">Advanced</h2>
 {advanced}
         </div>
-      </div>
-    </section>"#
+"#
     );
+    let frame = Frame { hero_extra: "<div id=\"azul-search-mount\" class=\"azs-mount-inline\"></div>\n", ..Frame::default() };
+    let main_html = docs_chrome::sections("User guide", &frame, &inner);
 
     let page = crate::docgen::AzlinPage {
         title: "User Guide".to_string(),

@@ -321,7 +321,7 @@ fn the_hello_world_post_names_its_author_and_its_date_under_the_title() {
     assert_eq!(post.title, "Hello World - First Blog Post");
     assert!(!post.content.contains("author:"), "the header is not part of the text");
     let html = generate_blog_post_html(&post);
-    assert!(html.contains("<h1>Hello World - First Blog Post</h1>\n        <p class=\"docs-meta\"><span class=\"docs-author\">Felix Schütt</span> &middot; <time datetime=\"2025-12-13\">2025-12-13</time></p>"), "{html}");
+    assert!(html.contains("<h1>Hello World - First Blog Post</h1>\n<p class=\"docs-meta\"><span class=\"docs-author\">Felix Schütt</span> &middot; <time datetime=\"2025-12-13\">2025-12-13</time></p>"), "{html}");
     assert!(html.contains("<meta name=\"author\" content=\"Felix Schütt\">"));
     let index = generate_blog_index();
     assert!(index.contains("<p class=\"docs-meta\"><span class=\"docs-author\">Felix Schütt</span> &middot; <time datetime=\"2025-12-13\">2025-12-13</time></p>"), "{index}");

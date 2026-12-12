@@ -26,6 +26,7 @@ use crate::dllgen::{
     deploy::asset_url,
 };
 use crate::docgen::example_block::esc;
+use crate::docgen::docs_chrome::{self, Frame};
 
 /// The tag of a hidden demo page: no search engine lists it.
 pub static NOINDEX: &str = "<meta name=\"robots\" content=\"noindex\">";
@@ -898,13 +899,7 @@ pub fn docs_html(
         )
     };
 
-    let main = format!(
-        "<section class=\"docs-hero\">\n<div class=\"container\">\n\
-         <h1>{name}</h1>\n</div>\n</section>\n\
-         <section class=\"docs-body\">\n<div class=\"container\">\n\
-         {body_section}</div>\n</section>\n{script}",
-        name = esc(name),
-    );
+    let main = format!("{}\n{script}", docs_chrome::sections(&esc(name), &Frame::default(), &body_section));
     let (page_id, extra_head) = if is_linked(map, app) {
         (format!("app-{slug}"), "")
     } else {

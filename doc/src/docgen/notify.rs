@@ -14,6 +14,7 @@ use serde_derive::Deserialize;
 use super::site_map::SiteMap;
 use super::{azlin_page, AzlinPage};
 use crate::docgen::example_block::esc;
+use crate::docgen::docs_chrome::{self, Frame};
 
 /// The settings, compiled into the binary.
 static EMBEDDED: &str = include_str!("../../notify.toml");
@@ -248,15 +249,15 @@ pub fn inline_section(product: &str, config: &Config, map: &SiteMap) -> String {
 /// The page `/notify.html`: the form without a script, for the visitors the popover does not reach.
 /// The Worker sends a plain form back here with `#sent` or `#failed`.
 pub fn page_html(config: &Config, map: &SiteMap) -> String {
-    let main_html = format!(
-        "<section class=\"docs-hero\">\n<div class=\"container\">\n<h1>{BUTTON}</h1>\n</div>\n</section>\n\
-         <section class=\"docs-body\">\n<div class=\"container\">\n<div class=\"docs-content\">\n\
+    let inner = format!(
+        "<div class=\"docs-content\">\n\
          <div class=\"fl-notify-result\" id=\"sent\" role=\"status\">{SENT}</div>\n\
          <div class=\"fl-notify-result fl-notify-failed\" id=\"failed\" role=\"status\">{FAILED}</div>\n\
          <div class=\"fl-notify-inline\">\n{form}\n</div>\n\
-         </div>\n</div>\n</section>",
+         </div>\n",
         form = form_html(Placement::Page, config, map)
     );
+    let main_html = docs_chrome::sections(BUTTON, &Frame::default(), &inner);
     azlin_page(
         &AzlinPage {
             title: format!("{BUTTON} - Azlin"),

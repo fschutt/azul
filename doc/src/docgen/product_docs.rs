@@ -20,6 +20,7 @@
 
 use super::{markdown_lines, site_map::Product};
 use crate::docgen::example_block::esc;
+use crate::docgen::docs_chrome::{self, Frame};
 
 /// The family stylesheet of the product docs pages.
 static CSS: &str = include_str!("../../templates/docs-product.css");
@@ -251,12 +252,8 @@ pub fn page_html(docs: &Docs<'_>) -> Result<String, String> {
         body.push_str(&section_html(&section.id, &section.title, &body_html(section, docs.resolve)?));
     }
     let main = format!(
-        "<section class=\"docs-hero\">\n<div class=\"container\">\n\
-         <h1>{title}</h1>\n</div>\n</section>\n\
-         <section class=\"docs-body\">\n<div class=\"container\">\n{layout}</div>\n</section>\n\
-         <script>{SPY}</script>\n",
-        title = esc(&parsed.title),
-        layout = layout_html(&toc, &body),
+        "{}\n<script>{SPY}</script>\n",
+        docs_chrome::sections(&esc(&parsed.title), &Frame::default(), &layout_html(&toc, &body)),
     );
     Ok(docs_shell(
         &docs.product.accent,

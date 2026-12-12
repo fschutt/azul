@@ -1,4 +1,5 @@
 use super::{azlin_page, AzlinPage};
+use crate::docgen::docs_chrome::{self, Frame};
 
 /// One funding-platform tile in the `.docs-card-grid`.
 ///
@@ -79,22 +80,15 @@ pub fn generate_donation_page(yaml_str: &str) -> anyhow::Result<String> {
     // separate .btn duplicated it ("Sponsor on GitHub twice" bug).
     let _ = &github_sponsors_url;
 
-    let main_html = format!(
-        r#"    <section class="docs-hero">
-      <div class="container">
-        <h1>Donate</h1>
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container">
-        <div class="docs-content">
+    let inner = format!(
+        r#"        <div class="docs-content">
           <p>Thank you for considering a donation. You can use the options below - every contribution helps fund ongoing development. If you have questions about donations, open an issue on <a href="https://github.com/fschutt/azul/issues">GitHub</a>.</p>
           <div class="docs-card-grid">
 {donation_cards}          </div>
         </div>
-      </div>
-    </section>"#
+"#
     );
+    let main_html = docs_chrome::sections("Donate", &Frame::default(), &inner);
 
     Ok(azlin_page(
         &AzlinPage {

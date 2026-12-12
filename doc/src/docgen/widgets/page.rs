@@ -21,6 +21,7 @@ use crate::docgen::{
     language_picker_html, AzlinPage, UI_PATH,
 };
 use crate::docgen::example_block::esc;
+use crate::docgen::docs_chrome::{self, Frame};
 
 /// A picture of a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,15 +429,8 @@ pub fn page(
         "docs-widgets.js",
         include_str!("../../../templates/docs-widgets.js"),
     );
-    let main_html = format!(
-        r##"    <section class="docs-hero">
-      <div class="container wg-container">
-        <h1>Widgets</h1>
-      </div>
-    </section>
-    <section class="docs-body">
-      <div class="container wg-container">
-{note}        <div class="wg-layout">
+    let inner = format!(
+        r##"{note}        <div class="wg-layout">
           <aside class="wg-side" aria-label="Theme, language, widgets and events">
           {theme}
           <p class="wg-side-label">Language</p>
@@ -445,15 +439,17 @@ pub fn page(
           <div class="wg-sections" id="wg" data-style="{default_theme}" data-snippets="{UI_PATH}/{SNIPPET_DIR}">
 {body}          </div>
         </div>
-      </div>
-    </section>
-    <script type="application/json" id="wg-langs">{langs_json}</script>
-    <script>{js}</script>"##,
-        langs_json = languages_json(langs),
+"##,
         note = builder.map(builder_note_html).unwrap_or_default(),
         theme = theme_html(),
         default_theme = THEMES[0].0,
         picker = picker_html(langs),
+    );
+    let frame = Frame { container_class: Some("wg-container"), ..Frame::default() };
+    let main_html = format!(
+        "{}\n    <script type=\"application/json\" id=\"wg-langs\">{}</script>\n    <script>{js}</script>",
+        docs_chrome::sections("Widgets", &frame, &inner),
+        languages_json(langs),
     );
     azlin_page(
         &AzlinPage {
