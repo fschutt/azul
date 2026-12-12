@@ -104,7 +104,8 @@ chmod +x "$S/wxld"
 export WASIXCC_SYSROOT="$HOME/.wasixcc/sysroot/sysroot-exnref-ehpic"
 echo "WASIXCC_SYSROOT=$WASIXCC_SYSROOT"
 # libc++abi of that sysroot is built with exceptions and needs the unwinder, and wasixcc adds it only to a link with exceptions: the link tests of CMake say so
-export WASIXCC_LINKER_FLAGS="-lunwind $WXSTUBS"
+# (wasixcc splits this variable at colons, not at spaces: round 24 passed "-lunwind /path" as one library name)
+export WASIXCC_LINKER_FLAGS="-lunwind:$WXSTUBS"
 # without exceptions wasixcc runs wasm-opt --asyncify over every linked program, and that cannot flatten the exception code of libc++abi (UNREACHABLE in Flatten.cpp)
 export WASIXCC_RUN_WASM_OPT=no
 echo "--- the stubs archive: dladdr (nothing found), fork (ENOSYS), setjmp (returns 0), longjmp (traps)"
