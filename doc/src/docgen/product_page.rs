@@ -14,9 +14,6 @@ use super::example_block;
 use super::site_map::{Product, SiteMap};
 use crate::docgen::example_block::esc;
 
-/// The page shell, with markers for the parts this module fills in.
-static TEMPLATE: &str = include_str!("../../templates/product.template.html");
-
 /// The stylesheet of /ui that holds the two-column grid of its example blocks.
 pub static LANDING_CSS_LINK: &str = "<link rel=\"stylesheet\" href=\"/ui-landing.css\">";
 
@@ -875,7 +872,8 @@ pub fn shell(title: &str, accent: &str, page_id: &str, main: &str) -> String {
 
 /// [`shell`] with more tags in the head of the page, for example `noindex` on a hidden page.
 pub fn shell_with_head(title: &str, accent: &str, page_id: &str, main: &str, extra_head: &str) -> String {
-    let template = crate::live_templates::get("product.template.html", TEMPLATE);
+    // The page shell, with markers for the parts this module fills in.
+    let template = crate::live_templates::template!("product.template.html");
     // The editorial feature sections, two-column blocks and terminal panels take their layout from
     // the stylesheet of /ui.
     let landing = if main.contains("class=\"ui-example-grid")

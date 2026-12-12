@@ -272,8 +272,7 @@ fn generate_blog_post_with(post: &BlogPost, notify_config: &notify::Config) -> S
             ),
             // The frame of a video needs its rules. A post without one does not carry them.
             page_css: (!videos.is_empty()).then(|| {
-                crate::live_templates::get("embed.css", include_str!("../../templates/embed.css"))
-                    .into_owned()
+                crate::live_templates::template!("embed.css").into_owned()
             }),
             main_html,
         },

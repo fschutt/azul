@@ -200,10 +200,7 @@ pub fn commands_script_html() -> String {
 /// `examples_json` is an object from the id of a block to its programs (`code_<language>`),
 /// `installation_json` the routes of the languages.
 pub fn script_html(examples_json: &str, installation_json: &str) -> String {
-    let body = crate::live_templates::get(
-        "example-blocks.js",
-        include_str!("../../templates/example-blocks.js"),
-    );
+    let body = crate::live_templates::template!("example-blocks.js");
     format!(
         "  <script type=\"text/javascript\">\n    var examples = {examples_json};\n    var installationConfig = {installation_json};\n\n{body}  </script>"
     )

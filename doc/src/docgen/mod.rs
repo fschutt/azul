@@ -576,10 +576,7 @@ fn generate_index_html(
     // Generate language tabs HTML from configuration
     let language_tabs_html = generate_language_tabs_html(&latest_version.installation);
 
-    let index_example_html_template = crate::live_templates::get(
-        "index.section.template.html",
-        include_str!("../../templates/index.section.template.html"),
-    );
+    let index_example_html_template = crate::live_templates::template!("index.section.template.html");
 
     let examples_html = index_examples
         .iter()
@@ -998,12 +995,8 @@ pub fn get_landing_head_tags(inline_css: bool) -> String {
     let base_url: &str = UI_PATH;
 
     let css_tag = if inline_css {
-        let flora_css =
-            crate::live_templates::get("flora.css", include_str!("../../templates/flora.css"));
-        let landing_css = crate::live_templates::get(
-            "ui-landing.css",
-            include_str!("../../templates/ui-landing.css"),
-        );
+        let flora_css = crate::live_templates::template!("flora.css");
+        let landing_css = crate::live_templates::template!("ui-landing.css");
         format!("<style>\n{}\n{}\n</style>", flora_css, landing_css)
     } else {
         // Both files are copied to the deploy root (next to /foam.svg).
@@ -1188,7 +1181,7 @@ pub struct AzlinPage {
     /// stylesheet links...). May be empty.
     pub head_extra: String,
     /// Optional page-family stylesheet CONTENT (resolved through
-    /// `crate::live_templates::get` / `join`, e.g. docs-api.css). Inlined in
+    /// `crate::live_templates::template!` / `templates_joined!`, e.g. docs-api.css). Inlined in
     /// prod, and ALSO inlined in debug (family css is not copied to the
     /// deploy root; only azul-docs.css is).
     pub page_css: Option<String>,
@@ -1234,12 +1227,8 @@ pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>, page_id: &st
     let base_url: &str = UI_PATH;
 
     let mut css_tag = if inline_css {
-        let flora_css =
-            crate::live_templates::get("flora.css", include_str!("../../templates/flora.css"));
-        let docs_css = crate::live_templates::get(
-            "azul-docs.css",
-            include_str!("../../templates/azul-docs.css"),
-        );
+        let flora_css = crate::live_templates::template!("flora.css");
+        let docs_css = crate::live_templates::template!("azul-docs.css");
         format!("<style>\n{}\n{}\n</style>", flora_css, docs_css)
     } else {
         "<link rel='stylesheet' type='text/css' href='/flora.css'>\n      <link rel='stylesheet' \

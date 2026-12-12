@@ -323,23 +323,15 @@ pub fn api_assets() -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     files.insert(
         "api/api.css".to_string(),
-        crate::live_templates::join(&[
-            ("docs-api.css", include_str!("../../templates/docs-api.css")),
-            (
-                "docs-guide.css",
-                include_str!("../../templates/docs-guide.css"),
-            ),
-        ]),
+        crate::live_templates::templates_joined!("docs-api.css", "docs-guide.css"),
     );
     files.insert(
         "api/api-nav.js".to_string(),
-        crate::live_templates::get("api-nav.js", include_str!("../../templates/api-nav.js"))
-            .into_owned(),
+        crate::live_templates::template!("api-nav.js").into_owned(),
     );
     files.insert(
         "api/api-lang.js".to_string(),
-        crate::live_templates::get("api-lang.js", include_str!("../../templates/api-lang.js"))
-            .into_owned(),
+        crate::live_templates::template!("api-lang.js").into_owned(),
     );
     files
 }

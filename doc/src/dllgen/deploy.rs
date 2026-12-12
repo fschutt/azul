@@ -2535,16 +2535,7 @@ pub fn generate_release_html(version: &str, api_data: &ApiData, assets: &Release
             crate::docgen::get_search_init(crate::docgen::PageKind::Other),
             linkcheck_script
         ),
-        page_css: Some(crate::live_templates::join(&[
-            (
-                "docs-release.css",
-                include_str!("../../templates/docs-release.css"),
-            ),
-            (
-                "docs-guide.css",
-                include_str!("../../templates/docs-guide.css"),
-            ),
-        ])),
+        page_css: Some(crate::live_templates::templates_joined!("docs-release.css", "docs-guide.css")),
         main_html,
     };
     crate::docgen::azlin_page(&page, true)
@@ -2586,16 +2577,7 @@ pub fn generate_releases_index(versions: &[String]) -> String {
         title: "Releases - Azul GUI framework".to_string(),
         active_nav: "releases",
         head_extra: String::new(),
-        page_css: Some(crate::live_templates::join(&[
-            (
-                "docs-release.css",
-                include_str!("../../templates/docs-release.css"),
-            ),
-            (
-                "docs-guide.css",
-                include_str!("../../templates/docs-guide.css"),
-            ),
-        ])),
+        page_css: Some(crate::live_templates::templates_joined!("docs-release.css", "docs-guide.css")),
         main_html,
     };
     crate::docgen::azlin_page(&page, true)
@@ -2698,14 +2680,8 @@ pub fn copy_static_assets(output_dir: &Path) -> Result<()> {
     // Search panel assets. Embedded via include_str! so the binary stays
     // self-contained; we still write them out as separate static files so
     // the browser caches them independently of any HTML page.
-    let azul_search_js = crate::live_templates::get(
-        "azul-search.js",
-        include_str!("../../templates/azul-search.js"),
-    );
-    let azul_search_css = crate::live_templates::get(
-        "azul-search.css",
-        include_str!("../../templates/azul-search.css"),
-    );
+    let azul_search_js = crate::live_templates::template!("azul-search.js");
+    let azul_search_css = crate::live_templates::template!("azul-search.css");
     fs::write(output_dir.join("azul-search.js"), azul_search_js.as_bytes())?;
     fs::write(
         output_dir.join("azul-search.css"),
@@ -2716,10 +2692,7 @@ pub fn copy_static_assets(output_dir: &Path) -> Result<()> {
     // maintainer select text on any page and attach a comment persisted in the
     // browser's IndexedDB, then export every comment as one JSON. Remove this
     // write + the <script> tag + the template file in a later release.
-    let azul_review_js = crate::live_templates::get(
-        "azul-review.js",
-        include_str!("../../templates/azul-review.js"),
-    );
+    let azul_review_js = crate::live_templates::template!("azul-review.js");
     fs::write(output_dir.join("azul-review.js"), azul_review_js.as_bytes())?;
 
     // Copy logo SVG at runtime
@@ -2811,7 +2784,7 @@ pub fn copy_static_assets(output_dir: &Path) -> Result<()> {
     }
     fs::write(
         output_dir.join("docs-justify.js"),
-        crate::live_templates::get("docs-justify.js", include_str!("../../templates/docs-justify.js")).as_bytes(),
+        crate::live_templates::template!("docs-justify.js").as_bytes(),
     )?;
 
     println!("Static assets copied successfully");

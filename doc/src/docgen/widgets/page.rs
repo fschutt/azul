@@ -421,14 +421,8 @@ pub fn page(
     if !events_nav.is_empty() {
         lists.push_str(&side_list_html("wg-side-events", "Events", &events_nav));
     }
-    let css = crate::live_templates::get(
-        "docs-widgets.css",
-        include_str!("../../../templates/docs-widgets.css"),
-    );
-    let js = crate::live_templates::get(
-        "docs-widgets.js",
-        include_str!("../../../templates/docs-widgets.js"),
-    );
+    let css = crate::live_templates::template!("docs-widgets.css");
+    let js = crate::live_templates::template!("docs-widgets.js");
     let inner = format!(
         r##"{note}        <div class="wg-layout">
           <aside class="wg-side" aria-label="Theme, language, widgets and events">

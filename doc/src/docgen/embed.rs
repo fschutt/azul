@@ -613,7 +613,7 @@ pub fn render(embed: &Embed) -> String {
 
 /// Writes `embed.js` into the root of the deployed site.
 pub fn write_site_files(root: &std::path::Path) -> anyhow::Result<()> {
-    let js = crate::live_templates::get("embed.js", include_str!("../../templates/embed.js"));
+    let js = crate::live_templates::template!("embed.js");
     std::fs::write(root.join("embed.js"), js.as_bytes())?;
     Ok(())
 }

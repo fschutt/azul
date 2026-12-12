@@ -22,9 +22,6 @@ use super::{markdown_lines, site_map::Product};
 use crate::docgen::example_block::esc;
 use crate::docgen::docs_chrome::{self, Frame};
 
-/// The family stylesheet of the product docs pages.
-static CSS: &str = include_str!("../../templates/docs-product.css");
-
 /// The most sections one page lists. A longer list is a second page.
 pub const SECTIONS_MAX: usize = 14;
 
@@ -202,7 +199,8 @@ pub fn docs_shell(
     extra_head: &str,
     main: &str,
 ) -> String {
-    let css = crate::live_templates::get("docs-product.css", CSS);
+    // The family stylesheet of the product docs pages.
+    let css = crate::live_templates::template!("docs-product.css");
     let main = super::dropcap::mark_main(main, page_id);
     let extra = if extra_head.is_empty() {
         String::new()

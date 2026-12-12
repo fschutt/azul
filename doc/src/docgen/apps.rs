@@ -126,14 +126,12 @@ pub fn is_hidden_path(hidden: &[String], path: &str) -> bool {
         .any(|h| path == h || path.strip_prefix(h.as_str()).is_some_and(|rest| rest.starts_with('/')))
 }
 
-/// The layout of the screenshots in the top band of an app. This family stylesheet is inlined:
-/// the product shell does not copy another root stylesheet into the deployed site.
-static APP_CSS: &str = include_str!("../../templates/apps.css");
-
 /// The shell of a page of an app. A hidden demo carries `noindex` and lights the Apps entry of the
 /// menu, as it has no entry of its own. So does an app that is not linked: its entry is plain text.
 fn app_shell(map: &SiteMap, app: &App, title: &str, main: &str) -> String {
-    let css = crate::live_templates::get("apps.css", APP_CSS);
+    // The layout of the screenshots in the top band of an app. This family stylesheet is inlined:
+    // the product shell does not copy another root stylesheet into the deployed site.
+    let css = crate::live_templates::template!("apps.css");
     let (page_id, noindex) = if is_linked(map, app) {
         (format!("app-{}", slug(map, app)), "")
     } else {

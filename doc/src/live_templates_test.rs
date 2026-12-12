@@ -69,3 +69,45 @@ fn a_compiled_in_data_file_is_loaded_through_the_parser_and_a_wrong_one_stops_wi
     let message = caught.downcast_ref::<String>().cloned().unwrap_or_default();
     assert_eq!(message, "doc/n.toml is not valid:\n  -4 is negative");
 }
+
+#[test]
+fn a_template_is_the_file_of_its_name_compiled_in() {
+    assert!(!is_live());
+    assert_eq!(template!("flora.css"), include_str!("../templates/flora.css"));
+    assert_eq!(template!("api-nav.js"), include_str!("../templates/api-nav.js"));
+}
+
+#[test]
+fn joined_templates_follow_each_other_in_the_order_given() {
+    let joined = templates_joined!("docs-api.css", "docs-guide.css");
+    assert_eq!(joined, [include_str!("../templates/docs-api.css"), include_str!("../templates/docs-guide.css")].concat());
+    assert_eq!(templates_joined!("docs-guide.css"), include_str!("../templates/docs-guide.css"));
+}
+
+/// The two sites that read a template of the owner's wording through `get`, with the file name written twice. The files
+/// are locked, so these two sites keep their text.
+static READ_BY_HAND: [(&str, &str); 2] =
+    [("docgen/mod.rs", "index.template.html"), ("dllgen/deploy.rs", "release-page.template.html")];
+
+#[test]
+fn a_template_is_read_with_the_macro_and_not_with_its_name_written_twice() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = 0;
+    for entry in walkdir::WalkDir::new(&root).into_iter().filter_map(Result::ok) {
+        let path = entry.path();
+        let name = path.to_string_lossy().replace('\\', "/");
+        if !name.ends_with(".rs") || name.ends_with("_test.rs") || name.ends_with("/live_templates.rs") {
+            continue;
+        }
+        files += 1;
+        let text = std::fs::read_to_string(path).unwrap();
+        for needle in ["live_templates::join(", "live_templates::get("] {
+            for (at, _) in text.match_indices(needle) {
+                let rest = &text[at..text.len().min(at + 160)];
+                let allowed = READ_BY_HAND.iter().any(|(file, template)| name.ends_with(file) && rest.contains(template));
+                assert!(allowed && needle.ends_with("get("), "{name}: read the template with `template!` or `templates_joined!`: {rest}");
+            }
+        }
+    }
+    assert!(files > 100, "only {files} sources read");
+}

@@ -279,8 +279,8 @@ pub fn write_site_files(root: &Path) -> anyhow::Result<()> {
              sends it. Run scripts/notify_setup.sh and commit doc/notify.toml."
         );
     }
-    let css = crate::live_templates::get("notify.css", include_str!("../../templates/notify.css"));
-    let js = crate::live_templates::get("notify.js", include_str!("../../templates/notify.js"));
+    let css = crate::live_templates::template!("notify.css");
+    let js = crate::live_templates::template!("notify.js");
     std::fs::write(root.join("notify.css"), css.as_bytes())?;
     std::fs::write(root.join("notify.js"), js.as_bytes())?;
     let page = page_html(&config, &SiteMap::embedded());

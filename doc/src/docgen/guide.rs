@@ -395,11 +395,7 @@ pub fn generate_guide_html(guide: &Guide, _version: &str) -> String {
         active_nav: "guide",
         head_extra: format!("{prism_script}\n{search_script}"),
         page_css: Some(
-            crate::live_templates::get(
-                "docs-guide.css",
-                include_str!("../../templates/docs-guide.css"),
-            )
-            .into_owned(),
+            crate::live_templates::template!("docs-guide.css").into_owned(),
         ),
         main_html,
     };
@@ -445,11 +441,7 @@ pub fn generate_guide_mainpage(_version: &str) -> String {
         active_nav: "guide",
         head_extra: search_script,
         page_css: Some(
-            crate::live_templates::get(
-                "docs-guide.css",
-                include_str!("../../templates/docs-guide.css"),
-            )
-            .into_owned(),
+            crate::live_templates::template!("docs-guide.css").into_owned(),
         ),
         main_html,
     };

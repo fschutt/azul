@@ -55,6 +55,23 @@ pub fn get(name: &str, compiled: &'static str) -> Cow<'static, str> {
     Cow::Borrowed(compiled)
 }
 
+/// The template `name` (a literal: a file name under `doc/templates/`) read through [`get`]. The name is written once. The
+/// compiled-in copy is the file of that name, read when the tool is built.
+macro_rules! template {
+    ($name:literal) => {
+        $crate::live_templates::get($name, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/templates/", $name)))
+    };
+}
+pub(crate) use template;
+
+/// The templates `names` (literals, as for [`template!`]) joined through [`join`], in the order given.
+macro_rules! templates_joined {
+    ($($name:literal),+ $(,)?) => {
+        $crate::live_templates::join(&[$(($name, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/templates/", $name)))),+])
+    };
+}
+pub(crate) use templates_joined;
+
 /// A data file of the site, `rel` being its path under `doc/` (for example
 /// `site_map.toml` or `storage_pages/storage_server.toml`): the on-disk file
 /// in live mode, the compiled-in copy otherwise. The same rules as [`get`].
