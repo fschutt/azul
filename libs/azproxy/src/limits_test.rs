@@ -48,8 +48,30 @@ fn the_help_text_names_every_setting_once_with_its_range() {
 #[test]
 fn the_defaults_are_inside_their_ranges() {
     let limits = Limits::default();
-    let now = [limits.header_bytes as u64, limits.connections as u64, limits.read_seconds, limits.write_seconds, limits.poll_seconds, limits.versions_kept as u64];
+    let now = [
+        limits.header_bytes as u64,
+        limits.connections as u64,
+        limits.read_seconds,
+        limits.write_seconds,
+        limits.poll_seconds,
+        limits.versions_kept as u64,
+        limits.chain_bytes as u64,
+        limits.chain_certs as u64,
+        limits.key_bytes as u64,
+        limits.renew_days,
+    ];
+    assert_eq!(now.len(), SETTINGS.len(), "a setting has no value in this list");
     for (setting, now) in SETTINGS.iter().zip(now) {
         assert!(now >= setting.least && now <= setting.most, "{}", setting.name);
+    }
+}
+
+#[test]
+fn the_certificate_settings_are_set_and_checked() {
+    let mut limits = Limits::default();
+    limits.set_all(&["chain-bytes=2048", "chain-certs=3", "key-bytes=512", "renew-days=10"]).unwrap();
+    assert_eq!((limits.chain_bytes, limits.chain_certs, limits.key_bytes, limits.renew_days), (2048, 3, 512, 10));
+    for (name, value) in [("chain-bytes", "10"), ("chain-certs", "0"), ("chain-certs", "33"), ("key-bytes", "255"), ("renew-days", "0"), ("renew-days", "91")] {
+        assert_eq!(limits.set(name, value).unwrap_err().exit, 64, "{name}={value}");
     }
 }

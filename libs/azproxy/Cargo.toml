@@ -33,6 +33,11 @@ azlin-crypto = { path = "../crypto", default-features = false, features = ["os-r
 # The SSH layer of AzWorkspace: the transport (the machine's own ssh, a scripted one in the tests), the host key
 # pinned before the first command, a script on the standard input of `sh -s`. Not written a second time.
 azlin-workspace-core = { path = "../workspace-core", optional = true }
+# HTTPS for the pages. The provider is the pure-Rust one the other programs use (apps/drive-cli, libs/mail-core), with
+# the post-quantum hybrid key exchange groups of TLS 1.3 first. It is not audited (its README says so), and ring, the other
+# provider of the tree, has classical groups only: ring is not part of this program. Only tls.rs names these two crates.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 serde_json = "1"
 zeroize = { version = "1.8", features = ["alloc"] }
 

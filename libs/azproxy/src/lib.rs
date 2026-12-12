@@ -15,6 +15,7 @@ pub mod clock;
 pub mod commands;
 pub mod config;
 pub mod connect;
+pub mod der;
 pub mod drive;
 pub mod help;
 pub mod home;
@@ -40,6 +41,9 @@ pub mod unit;
 #[cfg(test)]
 #[path = "fixtures_test.rs"]
 mod fixtures;
+#[cfg(test)]
+#[path = "pki_test.rs"]
+mod pki;
 #[cfg(all(test, feature = "install"))]
 #[path = "scripted_test.rs"]
 mod scripted;
