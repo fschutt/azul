@@ -1,0 +1,674 @@
+//! The compile cache: reading a rustc command line, the placeholders, the dep-info file, secrets, the
+//! event log, and the whole path (miss, hit, source changed, compared again, a result that differs,
+//! a compile that fails, a secret in the messages) with a rustc that is a shell script.
+
+use super::*;
+use crate::cache::{serve, Transport};
+
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_string).collect()
+}
+
+const LIB: &str = "--crate-name a --crate-type lib --emit=dep-info,metadata,link --out-dir /w/target/debug/deps \
+                   -C extra-filename=-abc123 --edition=2021 /w/src/lib.rs";
+
+#[test]
+fn only_a_compiler_started_by_cargo_with_the_switch_on_is_the_wrapper() {
+    let on = Some("1");
+    assert!(is_wrapper_call(&words("/home/u/.rustup/toolchains/stable/bin/rustc --crate-name a"), on));
+    assert!(is_wrapper_call(&words("rustc -vV"), on));
+    assert!(is_wrapper_call(&words("clippy-driver --crate-name a"), on));
+    assert!(is_wrapper_call(&words("C:\\tools\\bin\\rustc.exe -vV"), on));
+    assert!(!is_wrapper_call(&words("rustc -vV"), None));
+    assert!(!is_wrapper_call(&words("rustc -vV"), Some("")));
+    assert!(!is_wrapper_call(&words("rustc -vV"), Some("0")));
+    assert!(!is_wrapper_call(&words("rustc -vV"), Some("off")));
+    // the commands of AzCI itself are never taken for a compiler
+    assert!(!is_wrapper_call(&words("check .github/workflows/rust.yml"), on));
+    assert!(!is_wrapper_call(&words("cache stats"), on));
+    assert!(!is_wrapper_call(&[], on));
+}
+
+#[test]
+fn a_command_line_of_a_library_is_read() {
+    let call = parse(&words(LIB)).unwrap();
+    assert_eq!(call.crate_name, "a");
+    assert_eq!(call.input, "/w/src/lib.rs");
+    assert_eq!(call.out_dir, "/w/target/debug/deps");
+    assert_eq!(call.extra, "-abc123");
+    assert_eq!(call.emits, vec!["dep-info", "metadata", "link"]);
+    assert_eq!(call.outputs(), vec!["a-abc123.d", "liba-abc123.rmeta", "liba-abc123.rlib"]);
+}
+
+#[test]
+fn a_check_of_a_crate_with_several_library_types_is_taken_but_a_build_of_it_is_not() {
+    let check = "--crate-name a --crate-type cdylib --crate-type rlib --crate-type staticlib --emit=dep-info,metadata \
+                 --out-dir /w/target/debug/deps -C extra-filename=-abc123 /w/src/lib.rs";
+    let call = parse(&words(check)).unwrap();
+    assert_eq!(call.outputs(), vec!["a-abc123.d", "liba-abc123.rmeta"]);
+    let build = check.replace("--emit=dep-info,metadata", "--emit=dep-info,metadata,link");
+    assert!(parse(&words(&build)).unwrap_err().contains("crate type"));
+    let proc_macro = "--crate-name a --crate-type proc-macro --emit=dep-info,metadata --out-dir /o /w/lib.rs";
+    assert!(parse(&words(proc_macro)).unwrap_err().contains("crate type proc-macro"));
+    let bin = "--crate-name a --crate-type lib --crate-type bin --emit=dep-info,metadata --out-dir /o /w/lib.rs";
+    assert!(parse(&words(bin)).unwrap_err().contains("crate type"));
+}
+
+#[test]
+fn what_the_cache_cannot_take_passes_through_with_a_reason() {
+    let cases = [
+        ("--crate-name a --crate-type bin --emit=dep-info,link --out-dir /o /w/main.rs", "crate type bin"),
+        ("--crate-name a --crate-type proc-macro --emit=dep-info,link --out-dir /o /w/lib.rs", "crate type proc-macro"),
+        ("--crate-name a --crate-type lib --crate-type cdylib --emit=link --out-dir /o /w/lib.rs", "crate type"),
+        ("--crate-name a --crate-type lib --emit=link --out-dir /o -C incremental=/tmp/inc /w/lib.rs", "incremental"),
+        ("--crate-name a --crate-type lib --emit=link --out-dir /o -C target-cpu=native /w/lib.rs", "cpu"),
+        ("--crate-name a --crate-type lib --emit=link --out-dir /o -l static=z /w/lib.rs", "static native"),
+        ("--crate-name a --crate-type lib --emit=link -o /o/x.rlib /w/lib.rs", "-o"),
+        ("--crate-name a --crate-type lib --emit=asm --out-dir /o /w/lib.rs", "outputs asm"),
+        ("--crate-name a --crate-type lib --emit=link --out-dir /o @/tmp/args.txt", "argument file"),
+        ("--crate-name a --crate-type lib --emit=link --out-dir /o /w/a.rs /w/b.rs", "no single source"),
+        ("--crate-name a --crate-type lib --emit=link /w/lib.rs", "no --out-dir"),
+        ("--crate-type lib --emit=link --out-dir /o /w/lib.rs", "no crate name"),
+        ("--version", "not a compile"),
+        ("--print cfg", "not a compile"),
+    ];
+    for (line, reason) in cases {
+        let why = parse(&words(line)).unwrap_err();
+        assert!(why.contains(reason), "{line:?}: {why:?} does not say {reason:?}");
+    }
+    // a flag that wants a value and has none is an error, not a crash
+    assert!(items_of(&words("--crate-name")).is_err());
+    assert!(items_of(&words("-C")).is_err());
+}
+
+#[test]
+fn flags_keep_their_values_and_the_words_they_took() {
+    let args = words("-Copt-level=3 -C debuginfo=2 --cfg feature=\"x\" -L dependency=/d --extern a=/p/liba.rlib -Dwarnings src/lib.rs");
+    let items = items_of(&args).unwrap();
+    let shown: Vec<(String, Option<String>)> = items.iter().map(|i| (i.flag.clone(), i.value.clone())).collect();
+    assert_eq!(shown[0], ("-C".to_string(), Some("opt-level=3".to_string())));
+    assert_eq!(shown[1], ("-C".to_string(), Some("debuginfo=2".to_string())));
+    assert_eq!(shown[3], ("-L".to_string(), Some("dependency=/d".to_string())));
+    assert_eq!(shown[4], ("--extern".to_string(), Some("a=/p/liba.rlib".to_string())));
+    assert_eq!(shown[5], ("-D".to_string(), Some("warnings".to_string())));
+    assert_eq!(shown[6], (String::new(), Some("src/lib.rs".to_string())));
+    // the ranges cover the arguments exactly once
+    let mut next = 0;
+    for item in &items {
+        assert_eq!(item.from, next);
+        next = item.to;
+    }
+    assert_eq!(next, args.len());
+}
+
+#[test]
+fn the_dep_info_file_gives_inputs_and_the_variables_read() {
+    let text = "/w/target/debug/deps/liba-abc.rlib: /w/src/lib.rs /w/src/my\\ file.rs /w/src/m.rs\n\
+                \n\
+                /w/src/lib.rs:\n\
+                /w/src/my\\ file.rs:\n\
+                # env-dep:CARGO_PKG_NAME=a\n\
+                # env-dep:GREETING=hello\\nworld\n\
+                # env-dep:NOT_SET\n";
+    let info = parse_dep_info(text);
+    assert_eq!(info.files, vec!["/w/src/lib.rs", "/w/src/my file.rs", "/w/src/m.rs"]);
+    assert_eq!(
+        info.env,
+        vec![
+            ("CARGO_PKG_NAME".to_string(), Some("a".to_string())),
+            ("GREETING".to_string(), Some("hello\nworld".to_string())),
+            ("NOT_SET".to_string(), None),
+        ]
+    );
+    // a path with a colon in it (a drive) is not cut
+    let drive = parse_dep_info("C:\\w\\a.rlib: C:\\w\\src\\lib.rs\n");
+    assert_eq!(drive.files, vec!["C:\\w\\src\\lib.rs"]);
+}
+
+#[test]
+fn paths_of_this_machine_become_words_and_come_back() {
+    let mapper = Mapper::new(&[
+        ("root", "/home/u/work"),
+        ("build", "/home/u/work/target/debug"),
+        ("cargo", "/home/u/.cargo"),
+        ("sysroot", "/"),
+        ("empty", ""),
+    ]);
+    let text = "error in /home/u/work/target/debug/deps/a.d and /home/u/work/src/lib.rs and /home/u/.cargo/registry/x.rs";
+    let stored = mapper.store(text);
+    assert!(!stored.contains("/home/u"), "{stored}");
+    // the longer prefix wins: the build folder is not 'root' plus a path
+    assert!(stored.contains("\u{1}build\u{1}/deps/a.d"), "{stored}");
+    assert!(stored.contains("\u{1}root\u{1}/src/lib.rs"), "{stored}");
+    assert_eq!(mapper.load(&stored), text);
+    // another machine with other places gets its own paths
+    let other = Mapper::new(&[("root", "/ci/w"), ("build", "/ci/w/target/debug"), ("cargo", "/ci/.cargo")]);
+    assert!(other.load(&stored).starts_with("error in /ci/w/target/debug/deps/a.d"));
+    // the root of the disk is no place
+    assert_eq!(Mapper::new(&[("sysroot", "/")]).store("/usr/lib"), "/usr/lib");
+}
+
+#[test]
+fn a_secret_is_found_by_its_name_or_by_being_named() {
+    let env = vec![
+        ("HOME".to_string(), "/home/u".to_string()),
+        ("GITHUB_TOKEN".to_string(), "ghs_abcdefgh123".to_string()),
+        ("my_password".to_string(), "hunter2hunter2".to_string()),
+        ("SHORT_SECRET".to_string(), "abc".to_string()),
+        ("DEPLOY_KEY".to_string(), "key-material-1234".to_string()),
+        ("AZCI_SECRET_VARS".to_string(), "DEPLOY_KEY, OTHER".to_string()),
+    ];
+    let mut found = secret_values(&env);
+    found.sort();
+    assert_eq!(found, vec!["ghs_abcdefgh123", "hunter2hunter2", "key-material-1234"]);
+    assert!(secret_name("AWS_SECRET_ACCESS_KEY"));
+    assert!(!secret_name("CARGO_PKG_NAME"));
+    assert!(contains_bytes(b"xx ghs_abcdefgh123 yy", b"ghs_abcdefgh123"));
+    assert!(!contains_bytes(b"xx", b""));
+}
+
+#[test]
+fn the_event_log_is_summed_up() {
+    let log = "1\thit\ta\t12\tfrom local saved_ms=988\n\
+               2\thit\tb\t10\tfrom node b saved_ms=-3\n\
+               3\tmiss\tc\t2000\tkept 10 bytes\n\
+               4\tskip\td\t1\tcrate type bin\n\
+               5\tskip\te\t1\tcrate type proc-macro\n\
+               6\tskip\tf\t1\tcrate type bin\n\
+               7\tverify-ok\ta\t900\trun 1 of this entry\n\
+               8\tverify-bad\tg\t900\tdiffers: libg.rlib\n\
+               9\tbad\tg\t5\tnot deterministic: compiled\n\
+               10\terror\th\t5\tthe peer is down\n\
+               a line that is not one\n";
+    let t = tally(log);
+    assert_eq!((t.hits, t.misses, t.skips, t.errors), (2, 1, 3, 1));
+    assert_eq!((t.verified_ok, t.verified_bad, t.bad_keys), (1, 1, 1));
+    assert_eq!(t.saved_ms, 985);
+    assert_eq!(t.compile_ms, 2000);
+    assert_eq!(t.skip_reasons.get("crate type bin"), Some(&2));
+}
+
+// ---- the whole path, with a rustc that is a shell script ----
+
+const FAKE_RUSTC: &str = r#"#!/bin/sh
+COUNT='@COUNT@'
+if [ "$1" = "-vV" ]; then
+  printf 'rustc 1.80.0 (fake 2024-01-01)\nbinary: rustc\nrelease: 1.80.0\n'
+  exit 0
+fi
+if [ "$1" = "--print" ]; then
+  echo /fake/sysroot
+  exit 0
+fi
+name=''; out=''; extra=''; emit=''; depfile=''; src=''; prev=''
+for a in "$@"; do
+  case "$prev" in
+    --crate-name) name="$a";;
+    --out-dir) out="$a";;
+    -C) case "$a" in extra-filename=*) extra="${a#extra-filename=}";; esac;;
+  esac
+  case "$a" in
+    --emit=dep-info=*) depfile="${a#--emit=dep-info=}";;
+    --emit=*) emit="${a#--emit=}";;
+    *.rs) src="$a";;
+  esac
+  prev="$a"
+done
+if [ -n "$depfile" ]; then
+  printf 'x.d: %s\n# env-dep:FAKE_VAR=hello\n' "$src" > "$depfile"
+  if [ -f "$(dirname "$COUNT")/envdep" ]; then printf '# env-dep:OUT_DIR=%s\n' "$(cat "$(dirname "$COUNT")/envdep")" >> "$depfile"; fi
+  exit 0
+fi
+if [ -z "$emit" ]; then exit 0; fi
+if grep -q FAIL "$src"; then echo 'error: it fails' >&2; exit 1; fi
+echo x >> "$COUNT"
+extraword=''
+if [ -f "$(dirname "$COUNT")/nondeterministic" ]; then extraword="$(wc -l < "$COUNT")"; fi
+body="$name $(cat "$src") $extraword"
+if [ -f "$(dirname "$COUNT")/leak" ]; then body="$body $(cat "$(dirname "$COUNT")/leak")"; fi
+printf 'rlib %s\n' "$body" > "$out/lib$name$extra.rlib"
+printf 'rmeta %s\n' "$body" > "$out/lib$name$extra.rmeta"
+printf '%s/lib%s%s.rlib: %s\n' "$out" "$name" "$extra" "$src" > "$out/$name$extra.d"
+echo "warning: fake compile of $name in $out" >&2
+cat "$src" >&2
+exit 0
+"#;
+
+struct Bench {
+    folder: PathBuf,
+    script: String,
+    out_dir: PathBuf,
+    source: PathBuf,
+    config: Config,
+    chain: ChainStore,
+}
+
+impl Bench {
+    fn new(name: &str) -> Bench {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-rc-{name}-{}", std::process::id()));
+        fs::create_dir_all(folder.join("src")).unwrap();
+        let folder = fs::canonicalize(&folder).unwrap();
+        let out_dir = folder.join("target/debug/deps");
+        fs::create_dir_all(&out_dir).unwrap();
+        let count = folder.join("count");
+        fs::write(&count, "").unwrap();
+        let script_path = folder.join("fake-rustc.sh");
+        fs::write(&script_path, FAKE_RUSTC.replace("@COUNT@", &count.display().to_string())).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // a program that was just written can be busy for a moment when another test forks
+        for _ in 0..100 {
+            if Command::new(&script_path).arg("--print").arg("x").output().is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let source = folder.join("src/lib.rs");
+        fs::write(&source, "pub fn a() {}\n").unwrap();
+        let dir = folder.join("cache");
+        let config = Config {
+            dir: dir.clone(),
+            limit_bytes: 1 << 30,
+            verify_every: 0,
+            scope: "team".to_string(),
+            node: "test-node".to_string(),
+            log: dir.join("events.log"),
+            peers: Vec::new(),
+            strict: false,
+            env: vec![
+                ("CARGO_PKG_NAME".to_string(), "a".to_string()),
+                ("HOME".to_string(), "/nonexistent-home".to_string()),
+                ("MY_TOKEN".to_string(), "supersecretvalue123".to_string()),
+            ],
+        };
+        let chain = ChainStore::new(LocalStore::open(&dir, 1 << 30).unwrap(), Vec::new(), false);
+        Bench { script: script_path.display().to_string(), folder, out_dir, source, config, chain }
+    }
+
+    fn args(&self) -> Vec<String> {
+        self.args_in(&self.out_dir)
+    }
+
+    fn args_in(&self, out_dir: &Path) -> Vec<String> {
+        let mut args = vec![self.script.clone()];
+        args.extend(words(&format!(
+            "--crate-name a --crate-type lib --emit=dep-info,metadata,link --out-dir {} -C extra-filename=-abc123 --edition=2021 {}",
+            out_dir.display(),
+            self.source.display()
+        )));
+        args
+    }
+
+    fn run(&self) -> u8 {
+        run_with(&self.config, &self.chain, &self.args())
+    }
+
+    fn compiles(&self) -> usize {
+        fs::read_to_string(self.folder.join("count")).unwrap().lines().count()
+    }
+
+    fn events(&self) -> Vec<String> {
+        fs::read_to_string(&self.config.log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split('\t').nth(1).map(str::to_string))
+            .collect()
+    }
+
+    fn outputs(&self) -> Vec<PathBuf> {
+        ["a-abc123.d", "liba-abc123.rmeta", "liba-abc123.rlib"].iter().map(|n| self.out_dir.join(n)).collect()
+    }
+
+    fn forget_outputs(&self) {
+        for file in self.outputs() {
+            let _ = fs::remove_file(file);
+        }
+    }
+
+    fn source_is(&self, text: &str) {
+        fs::write(&self.source, text).unwrap();
+    }
+}
+
+#[test]
+fn a_compile_is_kept_and_the_second_one_is_read_from_the_cache() {
+    let b = Bench::new("hit");
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 1);
+    assert_eq!(b.events(), vec!["miss"]);
+    let first: Vec<Vec<u8>> = b.outputs().iter().map(|f| fs::read(f).unwrap()).collect();
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    // no compile: the files are written from the entry
+    assert_eq!(b.compiles(), 1);
+    assert_eq!(b.events(), vec!["miss", "hit"]);
+    let second: Vec<Vec<u8>> = b.outputs().iter().map(|f| fs::read(f).unwrap()).collect();
+    assert_eq!(first, second);
+    // the dep-info file names the folder of this build, not a placeholder
+    let dep = String::from_utf8(second[0].clone()).unwrap();
+    assert!(dep.contains(&b.out_dir.display().to_string()), "{dep}");
+    assert!(!dep.contains('\u{1}'), "{dep:?}");
+}
+
+#[test]
+fn the_entry_says_who_made_it_and_holds_no_path_of_this_machine() {
+    let b = Bench::new("producer");
+    assert_eq!(b.run(), 0);
+    let keys = b.chain.local.keys();
+    assert_eq!(keys.len(), 1);
+    let entry = b.chain.local.entry(&keys[0]).unwrap().unwrap();
+    assert_eq!(entry.crate_name, "a");
+    assert_eq!(entry.scope, "team");
+    assert_eq!(entry.producer.node, "test-node");
+    assert_eq!(entry.producer.rustc, "rustc 1.80.0 (fake 2024-01-01)");
+    assert_eq!(entry.producer.os, std::env::consts::OS);
+    assert!(!entry.stderr.contains(&b.out_dir.display().to_string()), "{}", entry.stderr);
+    assert!(entry.stderr.contains("\u{1}build\u{1}"), "{:?}", entry.stderr);
+    for output in &entry.outputs {
+        let data = b.chain.local.blob(&output.blob).unwrap().unwrap();
+        let text = String::from_utf8_lossy(&data).to_string();
+        assert!(!text.contains(&b.out_dir.display().to_string()), "{} holds a path of this machine: {text}", output.name);
+    }
+}
+
+#[test]
+fn another_source_is_another_key() {
+    let b = Bench::new("source");
+    assert_eq!(b.run(), 0);
+    b.source_is("pub fn changed() {}\n");
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 2);
+    assert_eq!(b.events(), vec!["miss", "miss"]);
+    assert_eq!(b.chain.local.keys().len(), 2);
+    // the first source again: found, not compiled
+    b.source_is("pub fn a() {}\n");
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 2);
+    assert_eq!(b.events(), vec!["miss", "miss", "hit"]);
+}
+
+#[test]
+fn another_scope_does_not_read_the_entry() {
+    let mut b = Bench::new("scope");
+    assert_eq!(b.run(), 0);
+    b.config.scope = "run-77".to_string();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 2);
+    assert_eq!(b.events(), vec!["miss", "miss"]);
+    // the scope is part of the key: the run's own entry did not replace the team's
+    assert_eq!(b.chain.local.keys().len(), 2);
+    b.config.scope = "team".to_string();
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 2);
+}
+
+#[test]
+fn a_hit_chosen_by_the_sample_is_compiled_again_and_compared() {
+    let mut b = Bench::new("verify");
+    assert_eq!(b.run(), 0);
+    b.config.verify_every = 1;
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 2);
+    assert_eq!(b.events(), vec!["miss", "verify-ok"]);
+    let keys = b.chain.local.keys();
+    assert_eq!(b.chain.local.entry(&keys[0]).unwrap().unwrap().verified, 1);
+    // never: the entry is replayed
+    b.config.verify_every = 0;
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 2);
+}
+
+#[test]
+fn a_result_that_differs_marks_the_entry_bad_and_is_never_used_again() {
+    let mut b = Bench::new("bad");
+    fs::write(b.folder.join("nondeterministic"), "").unwrap();
+    assert_eq!(b.run(), 0);
+    b.config.verify_every = 1;
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.events(), vec!["miss", "verify-bad"]);
+    let keys = b.chain.local.keys();
+    assert!(b.chain.local.entry(&keys[0]).unwrap().unwrap().bad);
+    assert_eq!(b.chain.local.usage().bad, 1);
+    // from now on this key is compiled, with a note in the log
+    b.config.verify_every = 0;
+    let before = b.compiles();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), before + 1);
+    assert_eq!(b.events(), vec!["miss", "verify-bad", "bad"]);
+}
+
+#[test]
+fn a_compile_that_fails_is_not_kept_and_its_code_is_passed_on() {
+    let b = Bench::new("fail");
+    b.source_is("this will FAIL\n");
+    assert_eq!(b.run(), 1);
+    assert_eq!(b.compiles(), 0);
+    assert_eq!(b.chain.local.keys().len(), 0);
+    assert!(!b.events().contains(&"miss".to_string()));
+}
+
+#[test]
+fn a_value_of_a_secret_variable_in_a_result_keeps_the_entry_out_of_the_cache() {
+    let b = Bench::new("secret");
+    b.source_is("const T: &str = \"supersecretvalue123\";\n");
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 1);
+    assert_eq!(b.chain.local.keys().len(), 0);
+    assert_eq!(b.events(), vec!["skip"]);
+    let log = fs::read_to_string(&b.config.log).unwrap();
+    assert!(!log.contains("supersecretvalue123"), "the log holds the value: {log}");
+    assert!(log.contains("secret variable"), "{log}");
+}
+
+#[test]
+fn what_the_cache_cannot_take_is_compiled_and_logged() {
+    let b = Bench::new("skip");
+    let mut args = vec![b.script.clone()];
+    args.extend(words(&format!(
+        "--crate-name tool --crate-type bin --emit=dep-info,link --out-dir {} -C extra-filename=-1 {}",
+        b.out_dir.display(),
+        b.source.display()
+    )));
+    assert_eq!(run_with(&b.config, &b.chain, &args), 0);
+    assert_eq!(b.compiles(), 1);
+    assert_eq!(b.chain.local.keys().len(), 0);
+    assert_eq!(b.events(), vec!["skip"]);
+    let log = fs::read_to_string(&b.config.log).unwrap();
+    assert!(log.contains("crate type bin"), "{log}");
+}
+
+#[test]
+fn a_peer_that_has_the_entry_saves_the_compile() {
+    let b = Bench::new("peer");
+    // a second machine: its own store, reached through the request handler
+    let there = b.folder.join("there");
+    let theirs = LocalStore::open(&there, 1 << 30).unwrap();
+    assert_eq!(b.run(), 0);
+    let keys = b.chain.local.keys();
+    let entry = b.chain.local.entry(&keys[0]).unwrap().unwrap();
+    for output in &entry.outputs {
+        theirs.put_blob(&output.blob, &b.chain.local.blob(&output.blob).unwrap().unwrap()).unwrap();
+    }
+    theirs.put_entry(&keys[0], &entry).unwrap();
+    // a build on a machine with an empty cache of its own
+    let mut other = Bench::new("peer-other");
+    other.config.log = other.folder.join("cache/events.log");
+    // the same source in the same place is needed for the same key: reuse the first bench's files
+    other.source = b.source.clone();
+    other.out_dir = b.out_dir.clone();
+    other.script = b.script.clone();
+    struct Near(LocalStore);
+    impl Transport for Near {
+        fn name(&self) -> String {
+            "node near".to_string()
+        }
+        fn call(&self, op: &str, args: &[String], input: &[u8]) -> Result<Vec<u8>, String> {
+            serve(&self.0, op, args, input)
+        }
+    }
+    other.chain = ChainStore::new(
+        LocalStore::open(&other.folder.join("cache"), 1 << 30).unwrap(),
+        vec![Box::new(RemoteStore::new(Box::new(Near(LocalStore::open(&there, 1 << 30).unwrap()))))],
+        false,
+    );
+    b.forget_outputs();
+    let count = b.compiles();
+    assert_eq!(other.run(), 0);
+    assert_eq!(b.compiles(), count, "the peer had the entry, nothing was compiled");
+    assert_eq!(other.events(), vec!["hit"]);
+    assert!(fs::read_to_string(&other.config.log).unwrap().contains("from node near"));
+    assert_eq!(other.chain.local.keys().len(), 1);
+}
+
+#[test]
+fn the_folder_of_the_build_is_found_in_both_layouts_of_cargo() {
+    assert_eq!(build_folder("/w/target/debug/deps"), "/w/target/debug");
+    assert_eq!(build_folder("/w/target/prod-release/build/serde/776c9d2d71caffa2/out"), "/w/target/prod-release");
+    assert_eq!(build_folder("/w/target/x86_64-unknown-linux-gnu/debug/deps"), "/w/target/x86_64-unknown-linux-gnu/debug");
+    // a folder called build above the target is not the layout
+    assert_eq!(build_folder("/home/build/proj/target/debug/deps"), "/home/build/proj/target/debug");
+    assert_eq!(build_folder("/w/target/debug/build/build/ab12/out"), "/w/target/debug");
+    assert_eq!(build_folder("/odd"), "/odd");
+}
+
+#[test]
+fn a_crate_that_reads_the_folder_of_its_build_script_hits_in_another_target_folder() {
+    let b = Bench::new("outdir");
+    fs::write(b.folder.join("envdep"), b.folder.join("target/debug/build/a/h1/out").display().to_string()).unwrap();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 1);
+    // the same source, another target folder: the folder of the build script is another one too
+    let other = b.folder.join("target-b/debug/deps");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(b.folder.join("envdep"), b.folder.join("target-b/debug/build/a/h1/out").display().to_string()).unwrap();
+    assert_eq!(run_with(&b.config, &b.chain, &b.args_in(&other)), 0);
+    assert_eq!(b.compiles(), 1, "no second compile");
+    assert_eq!(b.events(), vec!["miss", "hit"]);
+    assert_eq!(b.chain.local.keys().len(), 1);
+    for name in ["a-abc123.d", "liba-abc123.rmeta", "liba-abc123.rlib"] {
+        assert!(other.join(name).is_file(), "{name}");
+    }
+    let dep = fs::read_to_string(other.join("a-abc123.d")).unwrap();
+    assert!(dep.contains(&other.display().to_string()) && !dep.contains("target/debug"), "{dep}");
+}
+
+#[test]
+fn a_crate_whose_files_hold_the_path_is_kept_for_that_path_only() {
+    let b = Bench::new("leak");
+    let first = b.folder.join("target/debug/build/a/h1/out").display().to_string();
+    fs::write(b.folder.join("envdep"), &first).unwrap();
+    // the compiler left the folder of this build in the library
+    fs::write(b.folder.join("leak"), b.out_dir.display().to_string()).unwrap();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.events(), vec!["miss"]);
+    assert_eq!(b.chain.local.keys().len(), 1);
+    let other = b.folder.join("target-b/debug/deps");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(b.folder.join("envdep"), b.folder.join("target-b/debug/build/a/h1/out").display().to_string()).unwrap();
+    fs::write(b.folder.join("leak"), other.display().to_string()).unwrap();
+    assert_eq!(run_with(&b.config, &b.chain, &b.args_in(&other)), 0);
+    assert_eq!(b.compiles(), 2, "another place compiles");
+    assert_eq!(b.chain.local.keys().len(), 2);
+    // the first place finds its own entry
+    fs::write(b.folder.join("envdep"), &first).unwrap();
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 2);
+    assert_eq!(b.events().last().map(String::as_str), Some("hit"));
+}
+
+#[test]
+fn files_that_hold_a_path_are_kept_for_that_path_only() {
+    let b = Bench::new("leak-none");
+    fs::write(b.folder.join("leak"), b.out_dir.display().to_string()).unwrap();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.events(), vec!["miss"]);
+    let kept = b.chain.local.keys();
+    assert_eq!(kept.len(), 1);
+    let p = prepare(&b.config, &b.args()).unwrap();
+    assert_eq!(kept[0], p.all_key, "a place of the build is kept under the key with every place");
+    // the same place finds it, another one does not
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.events().last().map(String::as_str), Some("hit"));
+    let other = b.folder.join("target-b/debug/deps");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(b.folder.join("leak"), other.display().to_string()).unwrap();
+    assert_eq!(run_with(&b.config, &b.chain, &b.args_in(&other)), 0);
+    assert_eq!(b.compiles(), 2);
+    assert_eq!(b.chain.local.keys().len(), 2);
+}
+
+#[test]
+fn files_that_hold_only_the_cargo_home_are_kept_for_every_checkout_of_that_cargo_home() {
+    let mut b = Bench::new("leak-cargo");
+    fs::write(b.folder.join("leak"), "/nonexistent-home/.cargo/registry/src/index/x-1.0/src/lib.rs").unwrap();
+    assert_eq!(b.run(), 0);
+    let p = prepare(&b.config, &b.args()).unwrap();
+    assert_eq!(b.chain.local.keys(), vec![p.cargo_key.clone()]);
+    assert!(b.events().last().is_some_and(|e| e == "miss"));
+    // the same cargo home hits, whatever else changes: here the target folder
+    let other = b.folder.join("target-b/debug/deps");
+    fs::create_dir_all(&other).unwrap();
+    assert_eq!(run_with(&b.config, &b.chain, &b.args_in(&other)), 0);
+    assert_eq!(b.compiles(), 1);
+    assert_eq!(b.events().last().map(String::as_str), Some("hit"));
+    // another cargo home compiles and keeps its own
+    b.config.env.retain(|(k, _)| k != "HOME");
+    b.config.env.push(("HOME".to_string(), "/other-home".to_string()));
+    fs::write(b.folder.join("leak"), "/other-home/.cargo/registry/src/index/x-1.0/src/lib.rs").unwrap();
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.compiles(), 2);
+    assert_eq!(b.chain.local.keys().len(), 2);
+}
+
+#[test]
+fn the_flags_that_fix_the_places_name_the_longest_place_last() {
+    let b = Bench::new("remap");
+    let mut p = prepare(&b.config, &b.args()).unwrap();
+    p.root = "/home/u/w".to_string();
+    p.cargo_home = "/home/u/.cargo".to_string();
+    p.build = "/home/u/w/target/prod-release".to_string();
+    p.target = Some("/home/u/w/target".to_string());
+    let flags = remap_flags(&p);
+    assert_eq!(
+        flags,
+        [
+            "--remap-path-prefix",
+            "/home/u/w=/work",
+            "--remap-path-prefix",
+            "/home/u/.cargo=/cargo",
+            "--remap-path-prefix",
+            "/home/u/w/target=/work/target",
+            "--remap-path-prefix",
+            "/home/u/w/target/prod-release=/work/target/prod-release"
+        ]
+    );
+    // a guest that sees the checkout at /work has its fixed names already: they are no place of this machine
+    p.root = "/work".to_string();
+    p.cargo_home = "/tmp/.cargo".to_string();
+    p.build = "/work/target/debug".to_string();
+    p.target = None;
+    assert!(!holds_a_place(&p, &[b"/work/src/lib.rs /work/target/debug/x".to_vec()]));
+    assert!(holds_a_place(&p, &[b"in /tmp/.cargo/registry".to_vec()]));
+}
+
+#[test]
+fn the_place_a_result_holds_is_named_with_the_file_and_the_bytes_around_it() {
+    let b = Bench::new("placeheld");
+    let mut p = prepare(&b.config, &b.args()).unwrap();
+    p.root = "/home/u/w".to_string();
+    p.cargo_home = "/home/u/.cargo".to_string();
+    p.build = "/home/u/w/target/debug".to_string();
+    p.target = None;
+    let names = vec!["a.rmeta".to_string(), "b.rlib".to_string()];
+    let said = place_held(&p, &[b"nothing".to_vec(), b"see /home/u/.cargo/registry/f.rs\x00 here".to_vec()], &names).unwrap();
+    assert!(said.starts_with("/home/u/.cargo in b.rlib at byte 4: see /home/u/.cargo/registry/f.rs."), "{said}");
+    assert!(place_held(&p, &[b"/work/x and /cargo/y".to_vec()], &names).is_none());
+}

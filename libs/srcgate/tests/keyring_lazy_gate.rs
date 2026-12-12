@@ -142,6 +142,14 @@ const ALLOWED: &[Allow] = &[
         BUILT,
         "git's credential helper: git starts it for one request, so its gate is open (`AppKeyrings::opened_for`)",
     ),
+    Allow::rule(
+        "libs/azci/src/keychain.rs",
+        BUILT,
+        "Keyrings::for_command makes the keyrings of a command the person typed with `AppKeyrings::opened_in`: \
+         the gate is open from the start, because the whole run is one explicit action. Keyrings::closed makes \
+         the window's with `AppKeyrings::closed_in`: the gate stays closed until the person acts, and no window \
+         action reaches for a secret yet",
+    ),
     // ---- keyrings asked by hand: behind a gate, or from a click of the person ----
     Allow::rule(
         "libs/storage-azul/src/azul_keyring.rs",

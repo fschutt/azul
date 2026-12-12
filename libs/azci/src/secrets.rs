@@ -1,0 +1,692 @@
+//! `azci secret …`, and the secrets of a job. Stores, keys, scopes and encryption are in
+//! the azlin-secrets library, which AzWorkspace uses too; this is its command line.
+//!
+//! A job gets only the secrets it names with `--secret`, as environment variables. They go
+//! to it over stdin, never on a command line, and their values are replaced by `***` in
+//! its log. A node gets them from this machine over ssh, so it needs no key.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, BufRead, BufReader, IsTerminal, Read, Write},
+    path::{Path, PathBuf},
+    thread,
+};
+
+use azlin_secrets::{
+    check_name, Access, JobScope, Keyring, Scope, Secrets, SecretsError, StoreEntry, StoreKind,
+    Zeroizing, DEFAULT_KEY_ID, LOCAL_STORE, SECRETS_PER_JOB,
+};
+
+use crate::{
+    keychain::{self, Dialogs},
+    node::quote,
+};
+
+/// What a job runs first: read `NAME='value'` lines from stdin and export them.
+pub const READ_FROM_STDIN: &str = "set -a\neval \"$(cat)\"\nset +a";
+/// More than the secrets of one job can ever be.
+pub const LARGEST_PACK: usize = 8 * 1024 * 1024;
+
+pub const USAGE: &str = "\
+  azci secret set NAME [SCOPE]       store a secret, its value read from stdin
+  azci secret get NAME [SCOPE]       show it, after checking that you are here
+  azci secret ls [SCOPE]             names, never values
+  azci secret rotate NAME [SCOPE]    a new random value, which is not shown
+  azci secret exchange NAME [SCOPE]  the new value from stdin, the old one to stdout
+  azci secret delete NAME [SCOPE] [--yes]
+  azci secret store                  the stores; * is the active one
+  azci secret store use NAME
+  azci secret store delete NAME      forget a store and its token; its secrets stay
+  azci secret set --store libsql <url> <token> [--name N]
+  azci secret set --store vault <addr> <token> [--name N]
+  azci secret set --store azlin [<keyring-id> [<file>]] [--name N]
+                                     connect a store and make it the active one;
+                                     `-` as <token> reads it from stdin
+  azci secret to-password-manager    copy the secrets into a new AzPasswordManager vault,
+                                     its master password read from stdin
+SCOPE is --repo R, --env E or --runner R; without one, the organization.";
+
+/// The secrets of a job, by name.
+pub type Values = BTreeMap<String, Zeroizing<String>>;
+
+fn say_usage() -> String {
+    format!("usage:\n{USAGE}")
+}
+
+fn home() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME is not set".to_string())
+}
+
+/// `~/.azlin/ci`
+fn root() -> Result<PathBuf, String> {
+    Ok(home()?.join(".azlin").join("ci"))
+}
+
+fn open(dialogs: Dialogs) -> Result<Secrets, String> {
+    open_in(&root()?, keychain::keyring(dialogs))
+}
+
+fn open_in(root: &Path, keyring: Box<dyn Keyring>) -> Result<Secrets, String> {
+    #[cfg(all(feature = "gui", feature = "test-hooks"))]
+    keychain::read_test_switches();
+    Secrets::open(root, keyring).map_err(words)
+}
+
+/// An error of the library, in words.
+fn words(error: SecretsError) -> String {
+    let text = match error {
+        SecretsError::NotFound => "there is no secret or store of this name",
+        SecretsError::Exists => "that name is taken (names that differ only in case are the same)",
+        SecretsError::NoKeyring if cfg!(feature = "gui") => {
+            "there is no system keyring here, and AzCI keeps no keys in files"
+        }
+        SecretsError::NoKeyring => {
+            "this AzCI was built without a system keyring (the headless build): use the desktop one"
+        }
+        SecretsError::KeyringDenied => {
+            "the keyring did not hand over the key. A new build of AzCI has to be allowed once: \
+             run `azci secret get NAME` in a terminal and choose Always Allow"
+        }
+        SecretsError::AccountToken => {
+            "this is a Turso account token. It can manage all your databases, and a database \
+             refuses it. Make a token for the database instead:\n  turso db tokens create \
+             <database>\n(add --read-only for a runner)"
+        }
+        SecretsError::TokenRejected => "the server refused the token",
+        SecretsError::Unreachable => "the server does not answer",
+        SecretsError::ReadOnly => "the token of this store may only read",
+        SecretsError::Conflict { current } => {
+            return format!(
+                "someone else changed the secret meanwhile (it is at version {current}): \
+                 nothing was written"
+            )
+        }
+        SecretsError::ActiveStore => {
+            "that store is the active one: switch first, with `azci secret store use local`"
+        }
+        SecretsError::BuiltInStore => "the built-in local store stays as it is",
+        SecretsError::BadName => {
+            "not a usable name. A secret: letters, digits and _, not starting with a digit, \
+             and not looking like a value. A repository, environment, runner or store: \
+             letters, digits . _ -"
+        }
+        SecretsError::BadAddress => {
+            "not a usable address: https:// or libsql:// (http:// only to this machine), \
+             without a user or a query"
+        }
+        SecretsError::TooLarge { max } => return format!("a value has at most {max} bytes"),
+        SecretsError::TooMany { max } => return format!("there is no room: at most {max}"),
+        SecretsError::MissingKey(item) => {
+            return format!(
+                "{item} is not in this machine's keyring. A store filled on another machine \
+                 needs that machine's key, and moving it is not built yet"
+            )
+        }
+        SecretsError::Damaged => "a stored secret or the list of stores cannot be read",
+        SecretsError::Other(why) => return why,
+    };
+    text.to_string()
+}
+
+/// A path with `~` for the home folder.
+fn tilde(address: &str) -> String {
+    match home().ok().and_then(|h| h.to_str().map(str::to_string)) {
+        Some(home) => match address.strip_prefix(&home) {
+            Some(rest) if rest.starts_with('/') => format!("~{rest}"),
+            _ => address.to_string(),
+        },
+        None => address.to_string(),
+    }
+}
+
+fn describe(store: &StoreEntry) -> String {
+    let address = match store.kind {
+        StoreKind::Azlin => format!("local file {}", tilde(&store.address)),
+        StoreKind::Libsql => format!("libsql {}", store.address),
+        StoreKind::Vault => format!("Vault {}", store.address),
+    };
+    format!("{} ({address})", store.name)
+}
+
+/// Says on stderr which store a command uses. Every secret command does.
+fn announce(secrets: &Secrets, store: &str) -> Result<(), String> {
+    let entry = secrets
+        .stores()
+        .into_iter()
+        .find(|s| s.name == store)
+        .ok_or_else(|| format!("there is no store {store:?}, see `azci secret store`"))?;
+    let unset = if secrets.is_chosen() { "" } else { ", no store set" };
+    eprintln!("secrets: store {}{unset}", describe(&entry));
+    Ok(())
+}
+
+/// The active store, announced.
+fn active(secrets: &Secrets) -> Result<String, String> {
+    let store = secrets.active();
+    announce(secrets, &store)?;
+    Ok(store)
+}
+
+fn place(scope: &Scope) -> String {
+    match scope {
+        Scope::Org => "organization".to_string(),
+        _ => format!("{} {}", scope.kind(), scope.target()),
+    }
+}
+
+/// The text on stdin, without the newline that ends it.
+fn read_input(what: &str) -> Result<Zeroizing<String>, String> {
+    if io::stdin().is_terminal() {
+        eprintln!("type {what}, then Enter and Ctrl-D");
+    }
+    let mut text = Zeroizing::new(String::new());
+    // a little more than the largest value, so that too much is noticed
+    io::stdin()
+        .take(64 * 1024 + 3)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("reading {what}: {e}"))?;
+    let kept = text.strip_suffix('\n').unwrap_or(&text);
+    let kept = kept.strip_suffix('\r').unwrap_or(kept);
+    Ok(Zeroizing::new(kept.to_string()))
+}
+
+fn print_value(value: &str) -> Result<(), String> {
+    writeln!(io::stdout(), "{value}").map_err(|e| e.to_string())
+}
+
+/// What a run asks for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wanted {
+    /// `--secret NAME`, as often as needed.
+    pub names: Vec<String>,
+    /// `--repo R`
+    pub repository: Option<String>,
+    /// `--env E`
+    pub environment: Option<String>,
+    /// `--store NAME`: this run takes its secrets from there. The active store stays.
+    pub store: Option<String>,
+    /// The variables the run's tools read, each with its tool. The run gets those that the
+    /// store of `--store` has. Without `--store` it gets none of them.
+    pub read_by_tools: Vec<(String, String)>,
+}
+
+impl Wanted {
+    /// Takes `flag` and its value if it is one of these options.
+    pub fn take<'a>(
+        &mut self,
+        flag: &str,
+        values: &mut impl Iterator<Item = &'a String>,
+    ) -> Result<bool, String> {
+        if !["--secret", "--repo", "--env", "--store"].contains(&flag) {
+            return Ok(false);
+        }
+        let value = values
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value"))?
+            .clone();
+        match flag {
+            "--secret" => self.names.push(value),
+            "--repo" => self.repository = Some(value),
+            "--env" => self.environment = Some(value),
+            _ => self.store = Some(value),
+        }
+        Ok(true)
+    }
+}
+
+/// The values of the secrets a job on `runner` names, from the narrowest scope that has
+/// each. Never shows a dialog or a sheet. A job that names none gets none.
+pub fn for_job(wanted: &Wanted, runner: &str) -> Result<Values, String> {
+    if wanted.names.is_empty() && wanted.store.is_none() {
+        return Ok(Values::new());
+    }
+    // a job's keyring never opens the gate and never shows a dialog
+    for_job_in(&root()?, keychain::keyring(Dialogs::Never), wanted, runner)
+}
+
+/// [`for_job`] with the folder of the stores and the keyring a job is given.
+pub fn for_job_in(
+    root: &Path,
+    keyring: Box<dyn Keyring>,
+    wanted: &Wanted,
+    runner: &str,
+) -> Result<Values, String> {
+    if wanted.names.is_empty() && wanted.store.is_none() {
+        return Ok(Values::new());
+    }
+    // checked before anything is printed: a value typed as a name is not echoed
+    for name in &wanted.names {
+        check_name(name).map_err(words)?;
+    }
+    if wanted.names.len() > SECRETS_PER_JOB {
+        return Err(words(SecretsError::TooMany { max: SECRETS_PER_JOB }));
+    }
+    let secrets = open_in(root, keyring)?;
+    let store = wanted.store.clone().unwrap_or_else(|| secrets.active());
+    announce(&secrets, &store)?;
+    let job = JobScope {
+        runner: runner.to_string(),
+        environment: wanted.environment.clone(),
+        repository: wanted.repository.clone(),
+    };
+    let mut values = Values::new();
+    for name in &wanted.names {
+        let one = secrets
+            .for_job(&store, std::slice::from_ref(name), &job)
+            .map_err(|e| match e {
+                SecretsError::NotFound => format!("there is no secret {name} for this job"),
+                e => words(e),
+            })?;
+        values.extend(one);
+    }
+    // what the tools read: only from a store attached with --store, and only what it has
+    let mut read_by = BTreeMap::new();
+    let attached = wanted.store.is_some();
+    for (name, tool) in wanted.read_by_tools.iter().filter(|_| attached) {
+        // a name the library would not store is in no store
+        if values.contains_key(name) || check_name(name).is_err() {
+            continue;
+        }
+        if values.len() >= SECRETS_PER_JOB {
+            eprintln!("secrets: a run gets at most {SECRETS_PER_JOB}, {name} is left out");
+            continue;
+        }
+        match secrets.for_job(&store, std::slice::from_ref(name), &job) {
+            Ok(one) => {
+                values.extend(one);
+                read_by.insert(name, tool);
+            }
+            Err(SecretsError::NotFound) => {}
+            Err(e) => return Err(words(e)),
+        }
+    }
+    if values.is_empty() {
+        eprintln!("secrets: this run gets none (name them with --secret)");
+    } else {
+        let names: Vec<String> = values
+            .keys()
+            .map(|name| match read_by.get(name) {
+                Some(tool) => format!("{name} (read by {tool})"),
+                None => name.clone(),
+            })
+            .collect();
+        eprintln!("secrets: this run gets {}", names.join(", "));
+    }
+    Ok(values)
+}
+
+/// `NAME\0value\0…`: how a job's secrets go to its supervisor, and to a node.
+pub fn pack(values: &Values) -> Vec<u8> {
+    let mut packed = Vec::new();
+    for (name, value) in values {
+        for part in [name.as_str(), value.as_str()] {
+            packed.extend_from_slice(part.as_bytes());
+            packed.push(0);
+        }
+    }
+    packed
+}
+
+pub fn unpack(packed: &[u8]) -> Result<Values, String> {
+    let damaged = || "the job's secrets did not arrive whole".to_string();
+    let text = std::str::from_utf8(packed).map_err(|_| damaged())?;
+    let mut values = Values::new();
+    let mut parts = text.split_terminator('\0');
+    while let Some(name) = parts.next() {
+        check_name(name).map_err(|_| damaged())?;
+        let value = parts.next().ok_or_else(damaged)?;
+        values.insert(name.to_string(), Zeroizing::new(value.to_string()));
+    }
+    if !packed.is_empty() && !packed.ends_with(&[0]) {
+        return Err(damaged());
+    }
+    Ok(values)
+}
+
+/// What the job reads from stdin ([`READ_FROM_STDIN`]).
+pub fn exports(values: &Values) -> Zeroizing<String> {
+    Zeroizing::new(
+        values
+            .iter()
+            .map(|(name, value)| format!("{name}={}\n", quote(value)))
+            .collect(),
+    )
+}
+
+/// The texts to blank out of a log: every line of every value, the longest first. Lines
+/// under 3 bytes are left alone.
+pub fn hidden(values: &Values) -> Vec<String> {
+    let mut hidden: Vec<String> = values
+        .values()
+        .flat_map(|v| v.lines())
+        .filter(|l| l.len() >= 3)
+        .map(str::to_string)
+        .collect();
+    hidden.sort_by_key(|h| std::cmp::Reverse(h.len()));
+    hidden
+}
+
+pub fn mask(text: &[u8], hidden: &[String]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        match hidden.iter().find(|h| text[at..].starts_with(h.as_bytes())) {
+            Some(found) => {
+                out.extend_from_slice(b"***");
+                at += found.len();
+            }
+            None => {
+                out.push(text[at]);
+                at += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Copies a job's output into its log, line by line, with the secrets blanked. With `cap`, no more than that many bytes are
+/// written: the line `trace_cut` ends what was written, and the rest is read and thrown away so that the program never waits.
+pub fn relay(
+    from: impl Read + Send + 'static,
+    mut log: fs::File,
+    hidden: Vec<String>,
+    cap: Option<(u64, &'static str)>,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut from = BufReader::new(from);
+        let mut line = Vec::new();
+        let (mut written, mut cut) = (0u64, false);
+        // a line without end is cut at 1 MB
+        while (&mut from)
+            .take(1 << 20)
+            .read_until(b'\n', &mut line)
+            .is_ok_and(|n| n > 0)
+        {
+            if !cut {
+                let masked = mask(&line, &hidden);
+                match cap {
+                    Some((most, trace_cut)) if written + masked.len() as u64 > most => {
+                        cut = true;
+                        let _ = log.write_all(trace_cut.as_bytes());
+                    }
+                    _ => {
+                        written += masked.len() as u64;
+                        let _ = log.write_all(&masked);
+                    }
+                }
+            }
+            line.clear();
+        }
+    })
+}
+
+/// `--repo R`, `--env E`, `--runner R`, or nothing for the organization.
+fn scope_of(args: &[&str]) -> Result<Option<Scope>, String> {
+    match args {
+        [] => Ok(None),
+        ["--repo", repository] => Ok(Some(Scope::Repo(repository.to_string()))),
+        ["--env", environment] => Ok(Some(Scope::Env(environment.to_string()))),
+        ["--runner", runner] => Ok(Some(Scope::Runner(runner.to_string()))),
+        _ => Err(say_usage()),
+    }
+}
+
+/// The name and the scope of a command about one secret.
+fn one_secret<'a>(name: &'a str, rest: &[&str]) -> Result<(&'a str, Scope), String> {
+    check_name(name).map_err(words)?;
+    Ok((name, scope_of(rest)?.unwrap_or(Scope::Org)))
+}
+
+fn set(name: &str, rest: &[&str]) -> Result<(), String> {
+    let (name, scope) = one_secret(name, rest)?;
+    let secrets = open(Dialogs::Allowed)?;
+    // said before anything is written
+    let store = active(&secrets)?;
+    let value = read_input(&format!("the value of {name}"))?;
+    let version = secrets.put(&store, &scope, name, &value).map_err(words)?;
+    crate::say(&format!("{name} version {version} ({})", place(&scope)));
+    Ok(())
+}
+
+fn get(name: &str, rest: &[&str]) -> Result<(), String> {
+    let (name, scope) = one_secret(name, rest)?;
+    let secrets = open(Dialogs::Allowed)?;
+    let store = active(&secrets)?;
+    let (_, value) = secrets.get(&store, &scope, name).map_err(words)?;
+    keychain::for_the_user(
+        format!("show the secret {name}"),
+        Box::new(move || print_value(&value)),
+    )
+}
+
+fn list(rest: &[&str]) -> Result<(), String> {
+    let only = scope_of(rest)?;
+    let secrets = open(Dialogs::Allowed)?;
+    let store = active(&secrets)?;
+    let all = secrets.list(&store).map_err(words)?;
+    let shown: Vec<_> = all
+        .iter()
+        .filter(|s| only.as_ref().is_none_or(|o| s.scope == *o))
+        .collect();
+    if shown.is_empty() {
+        crate::say("no secrets here");
+        return Ok(());
+    }
+    crate::say("name                      scope   target                version");
+    for secret in shown {
+        let target = match secret.scope.target() {
+            "" => "-",
+            target => target,
+        };
+        crate::say(&format!(
+            "{:<24}  {:<6}  {target:<20}  {:>7}",
+            secret.name,
+            secret.scope.kind(),
+            secret.version
+        ));
+    }
+    Ok(())
+}
+
+fn rotate(name: &str, rest: &[&str]) -> Result<(), String> {
+    let (name, scope) = one_secret(name, rest)?;
+    let secrets = open(Dialogs::Allowed)?;
+    let store = active(&secrets)?;
+    let version = secrets.rotate(&store, &scope, name).map_err(words)?;
+    crate::say(&format!(
+        "{name} has a new random value, version {version} ({})",
+        place(&scope)
+    ));
+    Ok(())
+}
+
+fn exchange(name: &str, rest: &[&str]) -> Result<(), String> {
+    let (name, scope) = one_secret(name, rest)?;
+    let secrets = open(Dialogs::Allowed)?;
+    let store = active(&secrets)?;
+    let new = read_input(&format!("the new value of {name}"))?;
+    // the version read here is the one that gets replaced: if it changes while the user is
+    // asked, nothing is written
+    let (version, old) = secrets.get(&store, &scope, name).map_err(words)?;
+    let name = name.to_string();
+    keychain::for_the_user(
+        format!("replace the secret {name} and show its old value"),
+        Box::new(move || {
+            let new_version = secrets
+                .edit(&store, &scope, &name, version, &new)
+                .map_err(words)?;
+            eprintln!("{name} version {new_version} ({}); the old value follows", place(&scope));
+            print_value(&old)
+        }),
+    )
+}
+
+fn delete(name: &str, rest: &[&str]) -> Result<(), String> {
+    let yes = rest.contains(&"--yes");
+    let rest: Vec<&str> = rest.iter().copied().filter(|a| *a != "--yes").collect();
+    let (name, scope) = one_secret(name, &rest)?;
+    let secrets = open(Dialogs::Allowed)?;
+    let store = active(&secrets)?;
+    let versions = secrets.versions(&store, &scope, name).map_err(words)?.len();
+    if !yes {
+        if !io::stdin().is_terminal() {
+            return Err("nothing was deleted: confirm in a terminal, or add --yes".to_string());
+        }
+        eprint!(
+            "delete {name} ({}) with all its {versions} version(s)? [y/N] ",
+            place(&scope)
+        );
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer).map_err(|e| e.to_string())?;
+        if !["y", "yes"].contains(&answer.trim().to_ascii_lowercase().as_str()) {
+            return Err("nothing was deleted".to_string());
+        }
+    }
+    let removed = secrets.delete_secret(&store, &scope, name).map_err(words)?;
+    crate::say(&format!(
+        "{name} deleted, {removed} version(s) ({})",
+        place(&scope)
+    ));
+    Ok(())
+}
+
+fn show_stores() -> Result<(), String> {
+    let secrets = open(Dialogs::Allowed)?;
+    let active = active(&secrets)?;
+    for store in secrets.stores() {
+        crate::say(&format!(
+            "{} {:<12}  {:<6}  {}",
+            if store.name == active { "*" } else { " " },
+            store.name,
+            store.kind.name(),
+            tilde(&store.address)
+        ));
+    }
+    Ok(())
+}
+
+fn use_store(name: &str) -> Result<(), String> {
+    let mut secrets = open(Dialogs::Allowed)?;
+    secrets.switch(name).map_err(words)?;
+    announce(&secrets, name)
+}
+
+fn delete_store(name: &str) -> Result<(), String> {
+    let mut secrets = open(Dialogs::Allowed)?;
+    active(&secrets)?;
+    secrets.delete_store(name).map_err(words)?;
+    crate::say(&format!(
+        "forgot the store {name} and removed its token from the keyring. The secrets in it \
+         are still there."
+    ));
+    Ok(())
+}
+
+fn token_from(argument: &str) -> Result<Zeroizing<String>, String> {
+    if argument == "-" {
+        let text = read_input("the token")?;
+        Ok(Zeroizing::new(text.trim().to_string()))
+    } else {
+        Ok(Zeroizing::new(argument.to_string()))
+    }
+}
+
+/// `set --store …`
+fn connect(args: &[&str]) -> Result<(), String> {
+    let mut name = None;
+    let mut words_left = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if *arg == "--name" {
+            name = Some(*args.next().ok_or_else(say_usage)?);
+        } else {
+            words_left.push(*arg);
+        }
+    }
+    let mut secrets = open(Dialogs::Allowed)?;
+    let (name, access) = match words_left.as_slice() {
+        [kind, address, token] if *kind == "libsql" || *kind == "vault" => {
+            let kind = StoreKind::parse(kind).ok_or_else(say_usage)?;
+            let name = name.unwrap_or(kind.name());
+            let token = token_from(token)?;
+            let access = secrets
+                .reconnect(name, kind, address, Some(token))
+                .map_err(words)?;
+            (name, access)
+        }
+        ["azlin"] if name.is_none() => (LOCAL_STORE, Access::ReadWrite),
+        ["azlin", rest @ ..] if rest.len() <= 2 => {
+            let name = name.unwrap_or("azlin");
+            let key_id = rest.first().copied().unwrap_or(DEFAULT_KEY_ID);
+            let file = match rest.get(1) {
+                Some(file) => std::path::absolute(file).map_err(|e| e.to_string())?,
+                None => root()?.join("secrets.sqlite.db"),
+            };
+            let access = secrets.connect_local(name, &file, key_id).map_err(words)?;
+            (name, access)
+        }
+        _ => return Err(say_usage()),
+    };
+    secrets.switch(name).map_err(words)?;
+    announce(&secrets, name)?;
+    crate::say(&format!(
+        "{name} is the active store{}",
+        match access {
+            Access::ReadOnly => "; its token may only read",
+            Access::ReadWrite => "; read and write",
+        }
+    ));
+    Ok(())
+}
+
+/// `azci secret …`
+pub fn command(args: &[String]) -> Result<(), String> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["set", "--store", rest @ ..] => connect(rest),
+        ["set", name, rest @ ..] => set(name, rest),
+        ["get", name, rest @ ..] => get(name, rest),
+        ["ls", rest @ ..] => list(rest),
+        ["rotate", name, rest @ ..] => rotate(name, rest),
+        ["exchange", name, rest @ ..] => exchange(name, rest),
+        ["delete", name, rest @ ..] => delete(name, rest),
+        ["store"] => show_stores(),
+        ["store", "use", name] => use_store(name),
+        ["store", "delete", name] => delete_store(name),
+        #[cfg(feature = "gui")]
+        ["to-password-manager"] => crate::password_vault::command(),
+        _ => Err(say_usage()),
+    }
+}
+
+/// For the password manager export: every secret of the active store, with its value.
+#[cfg(feature = "gui")]
+pub fn everything() -> Result<Vec<(String, Zeroizing<String>)>, String> {
+    let secrets = open(Dialogs::Allowed)?;
+    let store = active(&secrets)?;
+    let mut all = Vec::new();
+    for secret in secrets.list(&store).map_err(words)? {
+        let (_, value) = secrets
+            .get(&store, &secret.scope, &secret.name)
+            .map_err(words)?;
+        let title = match secret.scope {
+            Scope::Org => secret.name.clone(),
+            _ => format!("{} ({})", secret.name, place(&secret.scope)),
+        };
+        all.push((title, value));
+    }
+    Ok(all)
+}
+
+#[cfg(feature = "gui")]
+pub fn input(what: &str) -> Result<Zeroizing<String>, String> {
+    read_input(what)
+}
+
+#[cfg(test)]
+#[path = "secrets_test.rs"]
+mod tests;

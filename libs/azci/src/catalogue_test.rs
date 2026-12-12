@@ -1,0 +1,108 @@
+use std::{fs, path::Path};
+
+use super::*;
+use crate::tools::Patch;
+
+fn sample() -> Catalogue {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/tools.json.sample");
+    Catalogue::from_manifest(&fs::read_to_string(file).unwrap(), "tools.json").unwrap()
+}
+
+fn row(name: &str, provenance: Provenance) -> Tool {
+    Tool {
+        name: name.to_string(),
+        version: "1.0".to_string(),
+        target: "wasm32-wasix".to_string(),
+        bytes: 1,
+        provenance,
+        variables: Vec::new(),
+    }
+}
+
+#[test]
+fn the_manifest_says_what_is_built_and_what_is_not() {
+    let catalogue = sample();
+    assert_eq!(catalogue.get("cargo").unwrap().state, State::Built);
+    assert_eq!(catalogue.get("python").unwrap().state, State::Built);
+    match &catalogue.get("gh").unwrap().state {
+        State::NotBuilt(why) => assert!(why.contains("Does not build for WASI"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(catalogue.get("wasmer").unwrap().patches.len(), 5);
+    assert!(catalogue.get("python").unwrap().patches.is_empty());
+}
+
+#[test]
+fn one_entry_can_name_several_tools() {
+    let catalogue = sample();
+    assert!(matches!(catalogue.get("gdb").unwrap().state, State::NotBuilt(_)));
+    assert!(matches!(catalogue.get("lldb").unwrap().state, State::NotBuilt(_)));
+    assert!(matches!(catalogue.get("ocaml").unwrap().state, State::NotBuilt(_)));
+    assert!(catalogue.get("gdb, lldb").is_none());
+}
+
+#[test]
+fn a_program_is_found_by_the_tool_that_installs_it() {
+    let catalogue = sample();
+    assert_eq!(catalogue.tool_of("sort").unwrap().name, "coreutils");
+    assert_eq!(catalogue.tool_of("tee").unwrap().name, "coreutils");
+    assert_eq!(catalogue.tool_of("python3").unwrap().name, "python");
+    assert_eq!(catalogue.tool_of("xargs").unwrap().name, "find");
+    assert_eq!(catalogue.tool_of("cmp").unwrap().name, "diff");
+    assert_eq!(catalogue.tool_of("gh").unwrap().name, "gh");
+    assert!(catalogue.tool_of("no-such-program").is_none());
+    assert_eq!(Catalogue::name_for("sha256sum"), Some("coreutils"));
+    assert_eq!(Catalogue::name_for("brew"), None);
+}
+
+#[test]
+fn a_program_belongs_to_one_tool_only() {
+    for (index, (tool, programs)) in PROVIDES.iter().enumerate() {
+        for (other, others) in PROVIDES.iter().skip(index + 1) {
+            for program in *programs {
+                assert!(!others.contains(program), "{program} is in {tool} and {other}");
+            }
+        }
+    }
+}
+
+#[test]
+fn rows_of_a_store_are_built_and_say_whether_they_are_patched() {
+    let patched = Provenance::Patched(vec![Patch { file: "a.patch".to_string(), why: "it hung".to_string() }]);
+    let catalogue = Catalogue::from_store(
+        &[row("wasmer", patched), row("cargo", Provenance::Original), row("x", Provenance::Unreadable)],
+        "the store",
+    );
+    assert_eq!(catalogue.get("wasmer").unwrap().patches, ["it hung"]);
+    assert!(catalogue.get("cargo").unwrap().patches.is_empty());
+    assert_eq!(catalogue.get("x").unwrap().patches.len(), 1);
+    assert_eq!(catalogue.get("cargo").unwrap().state, State::Built);
+}
+
+#[test]
+fn the_store_wins_over_the_manifest() {
+    let mut catalogue = sample();
+    let store = Catalogue::from_store(&[row("gh", Provenance::Original)], "the store");
+    catalogue.overlay(store);
+    assert_eq!(catalogue.get("gh").unwrap().state, State::Built);
+    assert_eq!(catalogue.source, "tools.json and the store");
+}
+
+#[test]
+fn a_bad_manifest_is_an_error_and_not_a_crash() {
+    assert!(Catalogue::from_manifest("not json", "m").unwrap_err().starts_with("m:"));
+    assert!(Catalogue::from_manifest("{}", "m").unwrap_err().contains("no list of tools"));
+    assert!(Catalogue::from_manifest("{\"tools\": 3}", "m").is_err());
+    let big = format!("{{\"tools\": [], \"x\": \"{}\"}}", "a".repeat(LARGEST_MANIFEST));
+    assert!(Catalogue::from_manifest(&big, "m").unwrap_err().contains("MiB"));
+    // entries that are not tools are skipped
+    let odd = Catalogue::from_manifest("{\"tools\": [1, {\"name\": 3}, {\"name\": \"a\"}]}", "m").unwrap();
+    assert_eq!(odd.len(), 1);
+    assert!(matches!(odd.get("a").unwrap().state, State::NotBuilt(_)));
+}
+
+#[test]
+fn an_empty_catalogue_is_empty() {
+    assert!(Catalogue::default().is_empty());
+    assert!(Catalogue::default().tool_of("cargo").is_none());
+}

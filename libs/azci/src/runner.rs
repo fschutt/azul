@@ -1,0 +1,467 @@
+//! Running a job: Wasmer, the copy of the checkout, and the supervisor, a second AzCI
+//! process that outlives the command line which started it.
+
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
+};
+
+use azlin_secrets::Zeroizing;
+
+use crate::{
+    github,
+    job::{now_ms, Job, Spec, State, Status, Store},
+    metrics::{self, Channel, Event, Kind, Ring, Sampler},
+    profile::{self, Back},
+    secrets, tool_use,
+};
+
+pub use crate::runtime::{announced, find_wasmer, WASMER_VERSION};
+
+pub fn run_tool(command: &mut Command) -> Result<Vec<u8>, String> {
+    let name = command.get_program().to_string_lossy().into_owned();
+    let out = command
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("{name}: {e}"))?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(format!("{name} failed ({})", out.status))
+    }
+}
+
+/// `wasmer run wasmer/bash …`: the work folder at /work, no network.
+pub fn wasmer_args(work: Option<&Path>, spec: &Spec) -> Vec<String> {
+    let wanted = profile::defaults(spec.tools.iter().map(|used| used.name.as_str()));
+    let mut args = vec!["run".to_string(), spec.engine.wasmer_flag().to_string()];
+    args.extend(wanted.flags);
+    args.push("wasmer/bash".to_string());
+    for package in &spec.packages {
+        args.extend(["--use".to_string(), package.clone()]);
+    }
+    // what the job names stays; the defaults of the tools only fill in
+    let defaults = wanted
+        .variables
+        .into_iter()
+        .filter(|(name, _)| !spec.variables.iter().any(|(there, _)| there == name));
+    for (name, value) in spec.variables.iter().cloned().chain(defaults) {
+        args.extend(["--env".to_string(), format!("{name}={value}")]);
+    }
+    if let Some(work) = work {
+        args.extend([
+            "--volume".to_string(),
+            format!("{}:/work", work.display()),
+            "--cwd".to_string(),
+            "/work".to_string(),
+        ]);
+    }
+    let mut command = spec.command.clone();
+    if spec.variables.iter().any(|(name, _)| name == "GITHUB_ENV") {
+        command = format!("{}\n{command}", github::CREATE_FILES);
+    }
+    // A traced job: Wasmer logs to stderr, so the command's own errors go to stdout.
+    if spec.trace {
+        command = format!("exec 2>&1\n{command}");
+    }
+    args.extend(["--".to_string(), "-c".to_string(), command]);
+    args
+}
+
+/// Fetches and compiles bash and coreutils once, so that parallel jobs do not all do it
+/// (`true` is part of bash and would leave coreutils to them).
+pub fn warm_up(wasmer: &Path, like: &Spec) -> Result<(), String> {
+    let spec = Spec {
+        command: "cat /dev/null".to_string(),
+        trace: false,
+        ..like.clone()
+    };
+    run_tool(Command::new(wasmer).args(wasmer_args(None, &spec))).map(|_| ())
+}
+
+/// The top folder of the git checkout we are in.
+pub fn checkout_root() -> Result<PathBuf, String> {
+    let out = run_tool(Command::new("git").args(["rev-parse", "--show-toplevel"]))
+        .map_err(|e| format!("not in a git checkout: {e}"))?;
+    Ok(PathBuf::from(String::from_utf8_lossy(&out).trim_end()))
+}
+
+/// The files git knows (`git ls-files`) that are on disk now.
+pub fn checkout_files(top: &Path) -> Result<Vec<String>, String> {
+    let list = run_tool(Command::new("git").arg("-C").arg(top).args(["ls-files", "-z"]))?;
+    let mut files = Vec::new();
+    for name in list.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+        let name = std::str::from_utf8(name).map_err(|_| "a file name is not UTF-8")?;
+        // not a file deleted but not yet committed, and not a submodule
+        if fs::symlink_metadata(top.join(name)).is_ok_and(|m| !m.is_dir()) {
+            files.push(name.to_string());
+        }
+    }
+    Ok(files)
+}
+
+/// Copies the checkout's files into a job's work folder.
+pub fn copy_checkout(from: &Path, to: &Path) -> Result<(), String> {
+    for name in checkout_files(from)? {
+        let source = from.join(&name);
+        let target = to.join(&name);
+        let failed = |e: std::io::Error| format!("copying {name}: {e}");
+        if let Some(folder) = target.parent() {
+            fs::create_dir_all(folder).map_err(failed)?;
+        }
+        #[cfg(unix)]
+        if fs::symlink_metadata(&source).map_err(failed)?.file_type().is_symlink() {
+            let points_to = fs::read_link(&source).map_err(failed)?;
+            std::os::unix::fs::symlink(points_to, &target).map_err(failed)?;
+            continue;
+        }
+        fs::copy(&source, &target).map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// Unpacks the tar stream on stdin into a job's work folder.
+pub fn unpack_stdin(to: &Path) -> Result<(), String> {
+    run_tool(Command::new("tar").arg("-xf").arg("-").arg("-C").arg(to).stdin(Stdio::inherit()))
+        .map(|_| ())
+}
+
+/// The files a job wrote that are to come back.
+fn wrote(job: &Job, back: &Back) -> Result<Vec<String>, String> {
+    let list = fs::read_to_string(job.dir.join("outputs"))
+        .map_err(|e| format!("what job {} wrote is not known: {e}", job.number))?;
+    Ok(list
+        .split_terminator('\0')
+        .filter(|name| back.takes(name))
+        .map(str::to_string)
+        .collect())
+}
+
+/// Copies the files a job wrote into the folder `to`. Links are left out.
+pub fn copy_outputs(job: &Job, to: &Path, back: &Back) -> Result<(), String> {
+    for name in wrote(job, back)? {
+        let from = job.work().join(&name);
+        let target = to.join(&name);
+        let failed = |e: std::io::Error| format!("copying {name}: {e}");
+        let found = fs::symlink_metadata(&from).map_err(failed)?;
+        if found.is_dir() {
+            fs::create_dir_all(&target).map_err(failed)?;
+        } else if found.is_file() {
+            if let Some(folder) = target.parent() {
+                fs::create_dir_all(folder).map_err(failed)?;
+            }
+            fs::copy(&from, &target).map_err(failed)?;
+        }
+    }
+    Ok(())
+}
+
+/// The files a job wrote, as a tar stream on stdout.
+pub fn pack_outputs(job: &Job, back: &Back) -> Result<(), String> {
+    let names: String = wrote(job, back)?
+        .iter()
+        .map(|name| format!("{name}\0"))
+        .collect();
+    let list = job.dir.join("outputs-back");
+    fs::write(&list, names).map_err(|e| format!("{}: {e}", list.display()))?;
+    let status = Command::new("tar")
+        .arg("-C")
+        .arg(job.work())
+        .args(["--no-recursion", "--null", "-T"])
+        .arg(&list)
+        .args(["-cf", "-"])
+        .status()
+        .map_err(|e| format!("tar: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("packing the outputs of job {} failed", job.number))
+    }
+}
+
+/// The first `count` bytes of stdin, and not one more: `tar` reads the rest.
+#[cfg(unix)]
+pub fn read_stdin_start(count: usize) -> Result<Vec<u8>, String> {
+    use std::os::fd::AsFd;
+    // Rust's own stdin reads ahead into a buffer, so the file below it is read
+    let stdin = std::io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|e| format!("stdin: {e}"))?;
+    let mut bytes = vec![0; count];
+    fs::File::from(stdin)
+        .read_exact(&mut bytes)
+        .map_err(|e| format!("stdin: {e}"))?;
+    Ok(bytes)
+}
+
+#[cfg(not(unix))]
+pub fn read_stdin_start(_: usize) -> Result<Vec<u8>, String> {
+    Err("a node is a Linux machine".to_string())
+}
+
+/// Creates a job, lets `fill` put the files into its work folder and starts its
+/// supervisor, detached. `secrets` are the job's, packed ([`secrets::pack`]).
+pub fn start(
+    store: &Store,
+    spec: &Spec,
+    secrets: &[u8],
+    fill: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Job, String> {
+    let job = prepare(store, spec, fill)?;
+    launch(store, &job, secrets)?;
+    Ok(job)
+}
+
+/// A job with its files, not yet running.
+pub fn prepare(
+    store: &Store,
+    spec: &Spec,
+    fill: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<Job, String> {
+    let job = store.create(spec).map_err(|e| format!("new job: {e}"))?;
+    match fill(&job.work()) {
+        Ok(()) => Ok(job),
+        Err(why) => Err(failed(&job, why)),
+    }
+}
+
+/// Starts the supervisor of a prepared job. The secrets go to it over its stdin: they are
+/// on no command line, in no environment and in no file.
+pub fn launch(store: &Store, job: &Job, secrets: &[u8]) -> Result<(), String> {
+    let spawn = || -> Result<(), String> {
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let log = fs::OpenOptions::new()
+            .append(true)
+            .open(job.log_path())
+            .map_err(|e| e.to_string())?;
+        let mut command = Command::new(me);
+        command
+            .arg("__supervise")
+            .arg(job.number.to_string())
+            .env("AZCI_HOME", &store.root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(log);
+        // its own process group: Ctrl-C in this terminal does not reach the job
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        job.beat();
+        let mut supervisor = command.spawn().map_err(|e| format!("starting the job: {e}"))?;
+        // the supervisor reads to the end before it starts the job
+        if let Some(mut stdin) = supervisor.stdin.take() {
+            stdin
+                .write_all(secrets)
+                .map_err(|e| format!("starting the job: {e}"))?;
+        }
+        Ok(())
+    };
+    spawn().map_err(|why| failed(job, why))
+}
+
+/// Records that a job could not be started.
+fn failed(job: &Job, why: String) -> String {
+    let mut state = State::new(Status::Failed);
+    state.exit = Some(127);
+    let _ = job.write_state(&state);
+    let _ = fs::write(job.log_path(), format!("AzCI: {why}\n"));
+    why
+}
+
+/// The job's secrets, from the process that started this supervisor.
+fn secrets_from_stdin() -> Result<secrets::Values, String> {
+    let mut packed = Zeroizing::new(Vec::new());
+    std::io::stdin()
+        .take(secrets::LARGEST_PACK as u64)
+        .read_to_end(&mut packed)
+        .map_err(|e| format!("reading the job's secrets: {e}"))?;
+    secrets::unpack(&packed)
+}
+
+/// The supervisor: runs Wasmer, records how it ended, kills it when asked to.
+pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
+    let values = secrets_from_stdin();
+    let hidden = values.as_ref().ok().map(secrets::hidden).unwrap_or_default();
+    let wasmer = find_wasmer(store);
+    // the numbers of the job: a ring in its folder, unless the owner of the machine turned them off
+    let config = metrics::Config::load(&store.root, Some(&job.work()), std::env::var("AZCI_METRICS").ok().as_deref());
+    let program = metrics::program_name(&job.spec().command, &hidden);
+    let channel = (!config.off).then(|| Channel::new(Ring::open(&job.dir.join("metrics"), config.ring_bytes, hidden)));
+    if let (Some(channel), Some(queued)) = (&channel, job.queued_ms()) {
+        channel.event_at(Event::new(Kind::Queued, queued));
+    }
+    let mut state = State::new(Status::Running);
+    state.started_ms = now_ms();
+    job.beat();
+    job.write_state(&state).map_err(|e| e.to_string())?;
+
+    // the files as they are now, to tell afterwards what the job wrote
+    let before = job
+        .spec()
+        .outputs
+        .then(|| crate::speculate::scan(&job.work()));
+    // threads that copy the output into the log with the secrets blanked
+    let mut relays = Vec::new();
+    let child = wasmer.and_then(|wasmer| {
+        let mut spec = job.spec();
+        let values = values?;
+        if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
+            channel.event(Kind::ToolStart, 0);
+        }
+        for used in &spec.tools {
+            let package = tool_use::package(store, &wasmer, used)?;
+            spec.packages.push(package.display().to_string());
+        }
+        if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
+            channel.event(Kind::ToolEnd, 0);
+        }
+        if !values.is_empty() {
+            spec.command = format!("{}\n{}", secrets::READ_FROM_STDIN, spec.command);
+        }
+        let log = fs::OpenOptions::new()
+            .append(true)
+            .open(job.log_path())
+            .map_err(|e| e.to_string())?;
+        let mut command = Command::new(wasmer);
+        let errors = if spec.trace {
+            command
+                .env("RUST_LOG", crate::speculate::TRACE_FILTER)
+                .env("NO_COLOR", "1");
+            fs::File::create(job.trace_path())
+        } else {
+            log.try_clone()
+        };
+        let errors = errors.map_err(|e| e.to_string())?;
+        command.args(wasmer_args(Some(&job.work()), &spec));
+        let failed = |e: std::io::Error| format!("starting Wasmer: {e}");
+        // the trace of a step can be gigabytes: it goes through a relay that stops at a cap
+        if values.is_empty() && !spec.trace {
+            return command
+                .stdin(Stdio::null())
+                .stdout(log)
+                .stderr(errors)
+                .spawn()
+                .map_err(failed);
+        }
+        let mut child = command
+            .stdin(if values.is_empty() { Stdio::null() } else { Stdio::piped() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(failed)?;
+        let hidden = secrets::hidden(&values);
+        let cap = spec.trace.then_some((crate::speculate::most_trace_bytes(), crate::speculate::TRACE_CUT));
+        if let Some(out) = child.stdout.take() {
+            relays.push(secrets::relay(out, log, hidden.clone(), None));
+        }
+        if let Some(err) = child.stderr.take() {
+            relays.push(secrets::relay(err, errors, hidden, cap));
+        }
+        // the values go to the job over its stdin, not on a command line
+        if let Some(mut stdin) = child.stdin.take() {
+            let exports = secrets::exports(&values);
+            thread::spawn(move || stdin.write_all(exports.as_bytes()));
+        }
+        Ok(child)
+    });
+    (state.status, state.exit) = match child {
+        Err(why) => {
+            eprintln!("AzCI: {why}");
+            (Status::Failed, Some(127))
+        }
+        Ok(mut child) => {
+            let sampler = channel.as_ref().map(|channel| {
+                channel.event_at(Event { t_ms: now_ms(), kind: Kind::Start, value: 0, program: program.clone() });
+                Sampler::start(child.id(), &job.work(), Duration::from_millis(config.interval_ms), channel.clone())
+            });
+            let mut ticks = 0u32;
+            let outcome = loop {
+                if job.cancel_requested() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break (Status::Cancelled, None);
+                }
+                match child.try_wait() {
+                    Ok(Some(end)) if end.success() => break (Status::Passed, Some(0)),
+                    Ok(Some(end)) => break (Status::Failed, end.code()),
+                    Ok(None) => {}
+                    Err(why) => {
+                        eprintln!("AzCI: waiting for Wasmer: {why}");
+                        break (Status::Failed, None);
+                    }
+                }
+                ticks = ticks.wrapping_add(1);
+                if ticks % 20 == 0 {
+                    job.beat();
+                }
+                thread::sleep(Duration::from_millis(50));
+            };
+            if let Some(sampler) = sampler {
+                sampler.finish();
+            }
+            outcome
+        }
+    };
+    if let Some(channel) = &channel {
+        channel.event(Kind::End, 0);
+        channel.event(Kind::Exit, state.exit.map_or(-1, i64::from));
+    }
+    for relay in relays {
+        let _ = relay.join();
+    }
+    // before the state says the job has ended
+    if let Some(before) = before {
+        let wrote = crate::speculate::changes(&before, &crate::speculate::scan(&job.work()));
+        let list: String = wrote
+            .iter()
+            .filter(|(_, change)| **change != crate::speculate::Change::Removed)
+            .map(|(path, _)| format!("{path}\0"))
+            .collect();
+        if let Err(why) = fs::write(job.dir.join("outputs"), list) {
+            eprintln!("AzCI: noting what the job wrote: {why}");
+        }
+    }
+    state.ended_ms = now_ms();
+    job.write_state(&state).map_err(|e| e.to_string())
+}
+
+/// Waits until the job has ended.
+pub fn wait(job: &Job) -> State {
+    loop {
+        let state = job.state();
+        if state.status.is_final() {
+            return state;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Asks the job to stop and waits a few seconds for it.
+pub fn cancel(job: &Job) -> Result<State, String> {
+    let before = job.state();
+    if before.status.is_final() && before.status != Status::Lost {
+        return Ok(before);
+    }
+    job.request_cancel().map_err(|e| e.to_string())?;
+    // nobody is left to act on the request
+    if before.status == Status::Lost {
+        let state = State { status: Status::Cancelled, ..before };
+        job.write_state(&state).map_err(|e| e.to_string())?;
+        return Ok(state);
+    }
+    for _ in 0..50 {
+        if job.state().status.is_final() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Ok(job.state())
+}
+
+#[cfg(test)]
+#[path = "runner_test.rs"]
+mod tests;

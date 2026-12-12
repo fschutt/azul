@@ -1,0 +1,482 @@
+//! Nodes: other Linux machines, reached with the system's ssh. `node add` copies a static
+//! AzCI there; `--node <name>` then runs the same command line on it. A node is a file
+//! `<root>/nodes/<name>`. No sudo, no service on the node.
+
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+};
+
+use crate::{
+    github,
+    job::{now_ms, Spec, Status, Store},
+    lost::{self, Health},
+    profile::Back,
+    runner, runtime,
+    split::Outcome,
+};
+
+/// Where `node add` puts AzCI on the node.
+const THERE: &str = "\"$HOME\"/.local/bin/azci";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Node {
+    pub name: String,
+    /// `user@host`
+    pub login: String,
+    pub port: u16,
+    pub key: PathBuf,
+}
+
+/// `user@host[:port]`
+pub fn parse_target(target: &str) -> Result<(String, u16), String> {
+    let (login, port) = match target.rsplit_once(':') {
+        Some((login, port)) => {
+            let port = port.parse().map_err(|_| format!("{port:?} is not a port"))?;
+            (login, port)
+        }
+        None => (target, 22),
+    };
+    let complete = login
+        .split_once('@')
+        .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty());
+    // a leading `-` would be read by ssh as an option
+    if !complete || login.starts_with('-') || login.contains(char::is_whitespace) {
+        return Err(format!("{target:?} is not user@host[:port]"));
+    }
+    Ok((login.to_string(), port))
+}
+
+/// One word for the node's shell.
+pub fn quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['.', '-'])
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+impl Node {
+    pub fn to_text(&self) -> String {
+        format!("login={}\nport={}\nkey={}\n", self.login, self.port, self.key.display())
+    }
+
+    pub fn parse(name: &str, text: &str) -> Option<Node> {
+        let value = |key: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+        };
+        Some(Node {
+            name: name.to_string(),
+            login: value("login")?.to_string(),
+            port: value("port")?.parse().ok()?,
+            key: PathBuf::from(value("key")?),
+        })
+    }
+
+    pub fn load(store: &Store, name: &str) -> Result<Node, String> {
+        let unknown = || format!("there is no node {name:?}, see `azci node ls`");
+        if !valid_name(name) {
+            return Err(unknown());
+        }
+        let text = fs::read_to_string(store.root.join("nodes").join(name)).map_err(|_| unknown())?;
+        Node::parse(name, &text).ok_or_else(|| format!("the file of node {name:?} is damaged"))
+    }
+
+    /// `ssh … user@host <script>`
+    fn ssh(&self, script: &str) -> Command {
+        self.ssh_with(&[], script)
+    }
+
+    /// The same, with more `-o` options.
+    fn ssh_with(&self, more: &[String], script: &str) -> Command {
+        let mut ssh = Command::new("ssh");
+        ssh.arg("-i")
+            .arg(&self.key)
+            .arg("-p")
+            .arg(self.port.to_string());
+        for option in [
+            "IdentitiesOnly=yes",
+            "BatchMode=yes",
+            "ConnectTimeout=15",
+            "ServerAliveInterval=30",
+            "StrictHostKeyChecking=accept-new",
+        ] {
+            ssh.args(["-o", option]);
+        }
+        for option in more {
+            ssh.args(["-o", option]);
+        }
+        ssh.arg(&self.login).arg(script);
+        ssh
+    }
+
+    /// AzCI on the node with these arguments.
+    pub fn azci(&self, args: &[String]) -> Command {
+        self.azci_with(&[], args)
+    }
+
+    /// AzCI on the node, with more ssh options (the cache keeps one connection open).
+    pub fn azci_with(&self, options: &[String], args: &[String]) -> Command {
+        let words: String = args.iter().map(|a| format!(" {}", quote(a))).collect();
+        self.ssh_with(options, &format!("{THERE}{words}"))
+    }
+}
+
+/// Runs AzCI on the node, its output going here; the result is its exit code.
+pub fn forward(node: &Node, args: &[String]) -> Result<u8, String> {
+    let status = node
+        .azci(args)
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|e| format!("ssh: {e}"))?;
+    Ok(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1))
+}
+
+/// Sends `files` of the folder `from` to the node as a tar stream and starts a job with
+/// them. `secrets` are the job's, packed: they go over ssh's stdin, in front of the files,
+/// so the node needs no key. The result is the job's number on the node.
+pub fn send(
+    node: &Node,
+    spec: &Spec,
+    secrets: &[u8],
+    from: &Path,
+    files: &[String],
+) -> Result<String, String> {
+    let mut args = vec![
+        "__receive".to_string(),
+        "--engine".to_string(),
+        spec.engine.name().to_string(),
+    ];
+    for package in &spec.packages {
+        args.extend(["--use".to_string(), package.clone()]);
+    }
+    for (name, value) in &spec.variables {
+        args.extend(["--var".to_string(), format!("{name}={value}")]);
+    }
+    for used in &spec.tools {
+        args.extend(["--tool-file".to_string(), used.to_text()]);
+    }
+    if !secrets.is_empty() {
+        args.extend(["--secret-bytes".to_string(), secrets.len().to_string()]);
+    }
+    if spec.outputs {
+        args.push("--outputs".to_string());
+    }
+    args.extend(["--".to_string(), spec.command.clone()]);
+
+    let mut tar = Command::new("tar")
+        .arg("-C")
+        .arg(from)
+        .args(["--no-xattrs", "--null", "-T", "-", "-cf", "-"])
+        // macOS: no `._` files
+        .env("COPYFILE_DISABLE", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("tar: {e}"))?;
+    let mut stream = tar.stdout.take().ok_or("tar has no output")?;
+    let mut ssh = node
+        .azci(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("ssh: {e}"))?;
+    let mut names = tar.stdin.take().ok_or("tar has no input")?;
+    let listed: String = files.iter().map(|f| format!("{f}\0")).collect();
+    // in its own thread: tar writes while it still reads names
+    let naming = thread::spawn(move || names.write_all(listed.as_bytes()));
+    let mut there = ssh.stdin.take().ok_or("ssh has no input")?;
+    let sent = there
+        .write_all(secrets)
+        .and_then(|()| io::copy(&mut stream, &mut there));
+    drop(there);
+    // tar must not wait on a stream nobody reads
+    drop(stream);
+    let out = ssh.wait_with_output().map_err(|e| format!("ssh: {e}"))?;
+    let packed = tar.wait().map_err(|e| format!("tar: {e}"))?;
+    let named = naming.join().is_ok_and(|written| written.is_ok());
+    if !out.status.success() {
+        return Err(format!("node {} did not start the job", node.name));
+    }
+    if !named || sent.is_err() || !packed.success() {
+        return Err("sending the checkout failed".to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Waits for a job on the node. An error means the node did not answer.
+pub fn wait_for(node: &Node, job: &str) -> Result<Outcome, String> {
+    let answer = output(
+        node.azci(&["__wait".to_string(), job.to_string()])
+            .stdin(Stdio::null()),
+    )?;
+    parse_ended(job, &answer).ok_or_else(|| format!("node {} gave no result", node.name))
+}
+
+/// The line `__wait` prints: `azci-step <passed> <milliseconds> <how it ended>`, with tabs.
+pub fn parse_ended(job: &str, answer: &str) -> Option<Outcome> {
+    let line = answer.lines().find_map(|l| l.strip_prefix("azci-step\t"))?;
+    let mut parts = line.splitn(3, '\t');
+    Some(Outcome {
+        job: job.parse().ok(),
+        passed: parts.next()? == "true",
+        millis: parts.next()?.parse().ok()?,
+        ending: parts.next()?.to_string(),
+    })
+}
+
+/// An answer from a node that may be gone: what ssh complains about is not shown.
+fn ask(command: &mut Command) -> Option<String> {
+    let out = command.stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// What the node says about itself, `None` when it does not answer.
+pub fn health(node: &Node) -> Option<Health> {
+    ask(&mut node.ssh(lost::ASK)).map(|text| Health::parse(&text))
+}
+
+/// What the node says about its cores, memory, system and tools (`AzCI __facts`).
+pub fn facts(node: &Node) -> Option<String> {
+    ask(&mut node.azci(&["__facts".to_string()]))
+}
+
+/// The state of a job on the node.
+pub fn job_status(node: &Node, job: &str) -> Option<Status> {
+    let answer = ask(&mut node.azci(&["__state".to_string(), job.to_string()]))?;
+    Status::parse(answer.trim())
+}
+
+pub fn cancel(node: &Node, job: &str) {
+    let _ = ask(&mut node.azci(&["cancel".to_string(), job.to_string()]));
+}
+
+/// Keeps why a node was lost, for `node ls`.
+pub fn note_lost(store: &Store, name: &str, why: &str) {
+    let folder = store.root.join("node-status");
+    let _ = fs::create_dir_all(&folder)
+        .and_then(|()| fs::write(folder.join(name), format!("{}\t{why}\n", now_ms())));
+}
+
+/// `lost 4 min ago: unreachable`, when the node was ever lost.
+fn last_lost(store: &Store, name: &str) -> Option<String> {
+    let text = fs::read_to_string(store.root.join("node-status").join(name)).ok()?;
+    let (when, why) = text.trim_end().split_once('\t')?;
+    Some(format!("lost {}: {why}", ago(now_ms().saturating_sub(when.parse().ok()?))))
+}
+
+/// `4 min ago`
+pub fn ago(ms: u64) -> String {
+    match ms / 1000 {
+        s @ 0..=119 => format!("{s} s ago"),
+        s @ 120..=7199 => format!("{} min ago", s / 60),
+        s @ 7200..=172_799 => format!("{} h ago", s / 3600),
+        s => format!("{} days ago", s / 86_400),
+    }
+}
+
+/// Copies what a job on the node wrote into the folder `to`.
+pub fn fetch_outputs(node: &Node, job: &str, to: &Path, back: &Back) -> Result<(), String> {
+    let mut ssh = node
+        .azci(&["__outputs".to_string(), job.to_string(), back.to_text()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("ssh: {e}"))?;
+    let stream = ssh.stdout.take().ok_or("ssh has no output")?;
+    let unpacked = Command::new("tar")
+        .arg("-xf")
+        .arg("-")
+        .arg("-C")
+        .arg(to)
+        .stdin(stream)
+        .status()
+        .map_err(|e| format!("tar: {e}"))?;
+    let sent = ssh.wait().map_err(|e| format!("ssh: {e}"))?;
+    if sent.success() && unpacked.success() {
+        Ok(())
+    } else {
+        Err(format!("what job {job} wrote did not arrive from node {}", node.name))
+    }
+}
+
+/// Starts a job on the node with the git checkout we are in.
+pub fn run(node: &Node, spec: &Spec, secrets: &[u8]) -> Result<String, String> {
+    let checkout = runner::checkout_root()?;
+    let mut spec = spec.clone();
+    github::add(&mut spec.variables, &checkout);
+    send(node, &spec, secrets, &checkout, &runner::checkout_files(&checkout)?)
+}
+
+/// Copies one file of a job on the node to this machine.
+pub fn get(node: &Node, args: &[String]) -> Result<PathBuf, String> {
+    let (Some(job), Some(path)) = (args.first(), args.get(1)) else {
+        return Err("usage: azci get --node <name> <job> <path> [dest]".to_string());
+    };
+    let mut to = PathBuf::from(args.get(2).map_or(".", String::as_str));
+    if to.is_dir() {
+        to.push(Path::new(path).file_name().ok_or("the file has no name")?);
+    }
+    let part = PathBuf::from(format!("{}.part", to.display()));
+    let file = fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+    let remote = ["get", job, path, "-"].map(str::to_string);
+    let done = node
+        .azci(&remote)
+        .stdin(Stdio::null())
+        .stdout(file)
+        .status()
+        .is_ok_and(|s| s.success());
+    if !done {
+        let _ = fs::remove_file(&part);
+        return Err(format!("{path} could not be copied from node {}", node.name));
+    }
+    fs::rename(&part, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    Ok(to)
+}
+
+fn output(command: &mut Command) -> Result<String, String> {
+    let out = command
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("ssh: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(format!("ssh failed ({})", out.status))
+    }
+}
+
+/// The static binary for the node's CPU, next to this program or in `<root>/binaries`.
+fn find_binary(store: &Store, cpu: &str) -> Result<PathBuf, String> {
+    let name = format!("azci-{cpu}-unknown-linux-musl");
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|me| Some(me.parent()?.join(&name)));
+    beside
+        .into_iter()
+        .chain([store.root.join("binaries").join(&name)])
+        .find(|p| p.is_file())
+        .ok_or_else(|| format!("no {name} here: name it with --binary <file>"))
+}
+
+fn add(store: &Store, args: &[String]) -> Result<(), String> {
+    const USAGE: &str =
+        "usage: azci node add <user@host[:port]> --key <file> [--name N] [--binary <file>]";
+    let (mut target, mut key, mut name, mut binary) = (None, None, None, None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--key" => key = Some(args.next().ok_or(USAGE)?),
+            "--name" => name = Some(args.next().ok_or(USAGE)?.clone()),
+            "--binary" => binary = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            _ if target.is_none() => target = Some(arg),
+            _ => return Err(USAGE.to_string()),
+        }
+    }
+    let (login, port) = parse_target(target.ok_or(USAGE)?)?;
+    let key = std::path::absolute(key.ok_or(USAGE)?).map_err(|e| e.to_string())?;
+    if !key.is_file() {
+        return Err(format!("there is no key file {}", key.display()));
+    }
+    let name = name.unwrap_or_else(|| login.split('@').nth(1).unwrap_or("node").to_string());
+    if !valid_name(&name) {
+        return Err(format!("{name:?} cannot be a node name: use letters, digits, . _ -"));
+    }
+    let node = Node { name, login, port, key };
+
+    eprintln!("[1/4] asking {} what it is", node.login);
+    let system = output(&mut node.ssh("uname -sm"))?;
+    let cpu = match system.split_whitespace().collect::<Vec<_>>()[..] {
+        ["Linux", "x86_64" | "amd64"] => "x86_64",
+        ["Linux", "aarch64" | "arm64"] => "aarch64",
+        _ => return Err(format!("a node must be Linux on x86_64 or aarch64, not {system:?}")),
+    };
+    let binary = match binary {
+        Some(file) => file,
+        None => find_binary(store, cpu)?,
+    };
+
+    eprintln!("[2/4] copying {} to ~/.local/bin/azci ({cpu})", binary.display());
+    let file = fs::File::open(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;
+    // written beside it and renamed: a running AzCI can be replaced
+    output(
+        node.ssh(
+            "mkdir -p ~/.local/bin && cat > ~/.local/bin/azci.new && \
+             chmod 755 ~/.local/bin/azci.new && mv ~/.local/bin/azci.new ~/.local/bin/azci",
+        )
+        .stdin(file),
+    )?;
+
+    eprintln!("[3/4] Wasmer on the node");
+    // from the tool store of this machine; else the node fetches one itself
+    if !runtime::give(&node, store, cpu)? && forward(&node, &["setup".to_string()])? != 0 {
+        return Err("setup failed on the node".to_string());
+    }
+
+    eprintln!("[4/4] a smoke job");
+    let folder = store.root.join("smoke");
+    fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    fs::write(folder.join("hello.txt"), "hello from AzCI\n").map_err(|e| e.to_string())?;
+    let spec = Spec { command: "cat hello.txt".to_string(), ..Spec::default() };
+    let job = send(&node, &spec, &[], &folder, &["hello.txt".to_string()])?;
+    let waited = forward(&node, &["wait".to_string(), job.clone()])?;
+    let log = output(&mut node.azci(&["log".to_string(), job.clone()]))?;
+    if waited != 0 || !log.contains("hello from AzCI") {
+        return Err(format!("the smoke job failed; its log:\n{log}"));
+    }
+
+    let nodes = store.root.join("nodes");
+    fs::create_dir_all(&nodes).map_err(|e| e.to_string())?;
+    fs::write(nodes.join(&node.name), node.to_text()).map_err(|e| e.to_string())?;
+    crate::say(&format!("node {} is ready: azci run --node {0} -- 'ls'", node.name));
+    Ok(())
+}
+
+/// The names of the nodes, sorted.
+pub fn names(store: &Store) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(store.root.join("nodes"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names
+}
+
+fn list(store: &Store) {
+    let names = names(store);
+    if names.is_empty() {
+        crate::say("no nodes yet");
+    }
+    for name in names {
+        if let Ok(node) = Node::load(store, &name) {
+            let lost = last_lost(store, &name).map_or(String::new(), |l| format!("  {l}"));
+            crate::say(&format!("{name:<16}  {}:{}{lost}", node.login, node.port));
+        }
+    }
+}
+
+/// `azci node …`
+pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("add") => add(store, &args[1..]),
+        Some("ls") => {
+            list(store);
+            Ok(())
+        }
+        _ => Err("usage: azci node add … | azci node ls".to_string()),
+    }
+}
+
+#[cfg(test)]
+#[path = "node_test.rs"]
+mod tests;

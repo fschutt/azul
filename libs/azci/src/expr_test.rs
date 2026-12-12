@@ -1,0 +1,228 @@
+use super::*;
+
+fn yaml(text: &str) -> serde_yaml::Value {
+    serde_yaml::from_str(text).unwrap()
+}
+
+/// A job of the matrix `os: macos-15`, `family: {key: web, heavy: true}`, on macOS.
+fn context() -> Context {
+    let mut context = Context::new();
+    context.set_matrix(&[
+        ("os".to_string(), yaml("macos-15")),
+        ("family".to_string(), yaml("{key: web, heavy: true}")),
+        ("shard".to_string(), yaml("3")),
+    ]);
+    context.set("runner.os", Value::Text("macOS".to_string()));
+    context.set("env.SCRIPTING", Value::Text("true".to_string()));
+    context
+}
+
+fn is(source: &str) -> Tri {
+    condition(source, &context())
+}
+
+#[test]
+fn a_matrix_value_is_compared_with_text() {
+    assert_eq!(is("matrix.os == 'macos-15'"), Tri::True);
+    assert_eq!(is("matrix.os == 'ubuntu-22.04'"), Tri::False);
+    assert_eq!(is("matrix.os != 'ubuntu-22.04'"), Tri::True);
+    assert_eq!(is("${{ matrix.os == 'macos-15' }}"), Tri::True);
+}
+
+#[test]
+fn a_text_is_compared_without_regard_to_case() {
+    assert_eq!(is("matrix.os == 'MacOS-15'"), Tri::True);
+    assert_eq!(is("runner.os == 'macos'"), Tri::True);
+}
+
+#[test]
+fn a_nested_matrix_value_has_a_dotted_name() {
+    assert_eq!(is("matrix.family.key == 'web'"), Tri::True);
+    assert_eq!(is("matrix.family['key'] == 'web'"), Tri::True);
+    assert_eq!(is("matrix.family.heavy"), Tri::True);
+    assert_eq!(is("matrix.family.heavy == false"), Tri::False);
+}
+
+#[test]
+fn a_number_in_the_matrix_equals_its_text() {
+    assert_eq!(is("matrix.shard == 3"), Tri::True);
+    assert_eq!(is("matrix.shard == '3'"), Tri::True);
+    assert_eq!(is("matrix.shard > 2"), Tri::True);
+    assert_eq!(is("matrix.shard <= 2"), Tri::False);
+}
+
+#[test]
+fn a_name_the_matrix_lacks_is_null() {
+    assert_eq!(is("matrix.missing"), Tri::False);
+    assert_eq!(is("matrix.missing == 'x'"), Tri::False);
+    assert_eq!(is("!matrix.missing"), Tri::True);
+}
+
+#[test]
+fn without_a_matrix_its_names_are_unknown() {
+    let mut context = Context::new();
+    context.set("runner.os", Value::Text("Linux".to_string()));
+    assert_eq!(condition("matrix.os == 'x'", &context), Tri::Unknown);
+    assert_eq!(condition("runner.os == 'Linux'", &context), Tri::True);
+}
+
+#[test]
+fn what_happens_in_the_run_is_unknown() {
+    assert_eq!(is("github.event_name == 'workflow_dispatch'"), Tri::Unknown);
+    assert_eq!(is("steps.build.outputs.ok == 'true'"), Tri::Unknown);
+    assert_eq!(is("success()"), Tri::Unknown);
+    assert_eq!(is("failure()"), Tri::Unknown);
+    assert_eq!(is("cancelled()"), Tri::Unknown);
+    assert_eq!(is("inputs.thing"), Tri::Unknown);
+}
+
+#[test]
+fn always_is_true() {
+    assert_eq!(is("always()"), Tri::True);
+    assert_eq!(is("${{ always() }}"), Tri::True);
+}
+
+#[test]
+fn and_is_false_when_one_side_is_false() {
+    assert_eq!(is("github.event_name == 'push' && matrix.os == 'ubuntu-22.04'"), Tri::False);
+    assert_eq!(is("matrix.os == 'ubuntu-22.04' && github.event_name == 'push'"), Tri::False);
+    assert_eq!(is("github.event_name == 'push' && matrix.os == 'macos-15'"), Tri::Unknown);
+    assert_eq!(is("matrix.os == 'macos-15' && env.SCRIPTING == 'true'"), Tri::True);
+}
+
+#[test]
+fn or_is_true_when_one_side_is_true() {
+    assert_eq!(is("github.event_name == 'push' || matrix.os == 'macos-15'"), Tri::True);
+    assert_eq!(is("matrix.os == 'macos-15' || github.event_name == 'push'"), Tri::True);
+    assert_eq!(is("github.event_name == 'push' || matrix.os == 'x'"), Tri::Unknown);
+    assert_eq!(is("matrix.os == 'x' || matrix.os == 'y'"), Tri::False);
+}
+
+#[test]
+fn not_keeps_what_is_unknown() {
+    assert_eq!(is("!(github.event_name == 'push')"), Tri::Unknown);
+    assert_eq!(is("!(matrix.os == 'macos-15')"), Tri::False);
+    assert_eq!(is("!cancelled()"), Tri::Unknown);
+}
+
+#[test]
+fn the_literals_are_known() {
+    assert_eq!(is("true"), Tri::True);
+    assert_eq!(is("false"), Tri::False);
+    assert_eq!(is("null"), Tri::False);
+    assert_eq!(is("''"), Tri::False);
+    assert_eq!(is("'x'"), Tri::True);
+    assert_eq!(is("0"), Tri::False);
+}
+
+#[test]
+fn an_empty_condition_is_true() {
+    assert_eq!(is(""), Tri::True);
+    assert_eq!(is("  "), Tri::True);
+}
+
+#[test]
+fn text_functions_work_on_known_text() {
+    assert_eq!(is("contains(matrix.os, 'macos')"), Tri::True);
+    assert_eq!(is("contains(matrix.os, 'windows')"), Tri::False);
+    assert_eq!(is("startsWith(matrix.os, 'macos')"), Tri::True);
+    assert_eq!(is("endsWith(matrix.os, '-15')"), Tri::True);
+    assert_eq!(is("endsWith(github.ref, '-15')"), Tri::Unknown);
+}
+
+#[test]
+fn contains_looks_into_a_list() {
+    assert_eq!(is("contains(fromJSON('[\"a\", \"b\"]'), 'a')"), Tri::True);
+    assert_eq!(is("contains(fromJSON('[\"a\", \"b\"]'), 'c')"), Tri::False);
+    assert_eq!(is("contains(fromJSON('[\"a\", \"b\"]'), github.ref)"), Tri::Unknown);
+}
+
+#[test]
+fn a_function_that_is_not_worked_out_is_unknown() {
+    assert_eq!(is("hashFiles('**/Cargo.lock') != ''"), Tri::Unknown);
+    assert_eq!(is("format('{0}', matrix.os) == 'macos-15'"), Tri::Unknown);
+}
+
+#[test]
+fn text_that_does_not_parse_is_unknown() {
+    assert_eq!(is("matrix.os ==="), Tri::Unknown);
+    assert_eq!(is("(matrix.os"), Tri::Unknown);
+    assert_eq!(is("matrix.os == 'unclosed"), Tri::Unknown);
+    assert_eq!(is("a @ b"), Tri::Unknown);
+}
+
+#[test]
+fn an_expression_too_long_or_too_deep_is_unknown_and_does_not_crash() {
+    let long = format!("matrix.os == '{}'", "a".repeat(LONGEST));
+    assert_eq!(is(&long), Tri::Unknown);
+    let deep = format!("{}true{}", "(".repeat(5_000), ")".repeat(5_000));
+    assert_eq!(is(&deep), Tri::Unknown);
+    let nots = format!("{}true", "!".repeat(5_000));
+    assert_eq!(is(&nots), Tri::Unknown);
+    let calls = format!("{}1{}", "contains(".repeat(1_000), ")".repeat(1_000));
+    assert_eq!(is(&calls), Tri::Unknown);
+}
+
+#[test]
+fn a_text_with_parts_is_filled_where_known() {
+    let context = context();
+    assert_eq!(
+        interpolate("build-${{ matrix.os }}-${{ matrix.shard }}", &context),
+        Value::Text("build-macos-15-3".to_string())
+    );
+    assert_eq!(interpolate("x-${{ github.sha }}", &context), Value::unknown());
+    assert_eq!(interpolate("no parts", &context), Value::Text("no parts".to_string()));
+    assert_eq!(interpolate("open ${{ matrix.os", &context), Value::unknown());
+}
+
+#[test]
+fn fill_leaves_what_is_not_known_as_written() {
+    let context = context();
+    assert_eq!(
+        fill("a ${{ matrix.os }} b ${{ github.sha }} c ${{ matrix.shard }}", &context),
+        "a macos-15 b ${{ github.sha }} c 3"
+    );
+    assert_eq!(fill("open ${{ matrix.os", &context), "open ${{ matrix.os");
+    assert_eq!(fill("plain", &context), "plain");
+}
+
+#[test]
+fn too_many_parts_are_not_read() {
+    let context = context();
+    let many = "${{ matrix.os }}".repeat(MOST_PARTS + 1);
+    assert_eq!(interpolate(&many, &context), Value::unknown());
+    // fill stops at the limit and leaves the rest as written
+    assert!(fill(&many, &context).contains("${{"));
+}
+
+#[test]
+fn a_matrix_value_of_every_kind_is_read() {
+    let mut context = Context::new();
+    context.set_matrix(&[
+        ("a".to_string(), yaml("null")),
+        ("b".to_string(), yaml("[1, 2]")),
+        ("c".to_string(), yaml("1.5")),
+        ("d".to_string(), yaml("!tagged x")),
+    ]);
+    assert_eq!(condition("matrix.a", &context), Tri::False);
+    assert_eq!(condition("contains(matrix.b, 2)", &context), Tri::True);
+    assert_eq!(condition("matrix.c == 1.5", &context), Tri::True);
+    assert_eq!(condition("matrix.d == 'x'", &context), Tri::Unknown);
+}
+
+#[test]
+fn the_names_an_expression_reads_are_listed_without_functions_and_words() {
+    assert_eq!(references("github.event.inputs.run_mode == 'ci' || github.event_name != 'push'"), vec!["github.event.inputs.run_mode", "github.event_name"]);
+    assert_eq!(references("hashFiles('Cargo.lock') && true && !null"), Vec::<String>::new());
+    assert_eq!(references("format('{0}-{1}', runner.os, inputs.path)"), vec!["runner.os", "inputs.path"]);
+    assert_eq!(references("matrix.os && matrix.os"), vec!["matrix.os"]);
+    assert!(references("'unterminated").is_empty());
+}
+
+#[test]
+fn the_names_of_every_part_of_a_text_are_listed_once_in_order() {
+    let text = "key: ${{ runner.os }}-${{ hashFiles('a') }}-${{ secrets.X }} ${{ runner.os }} ${{ inputs.a }}";
+    assert_eq!(references_in(text), vec!["runner.os", "secrets.X", "inputs.a"]);
+    assert!(references_in("no parts, $HOME and ${VAR}").is_empty());
+    assert!(references_in("${{ unterminated").is_empty());
+}

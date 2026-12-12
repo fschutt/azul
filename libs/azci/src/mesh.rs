@@ -1,0 +1,356 @@
+//! `split --node …`: the steps of a file spread over several nodes. A node that is free
+//! takes the next step. What a step wrote comes back into one folder. A node that stops
+//! answering has its step run on another.
+
+use std::{
+    collections::{HashSet, VecDeque},
+    path::Path,
+    sync::{mpsc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
+    thread,
+};
+
+use azlin_secrets::Zeroizing;
+
+use crate::{
+    job::{Spec, Status, Store},
+    lost::{self, Health},
+    metrics::Kind,
+    metrics_flow::{Recorder, LOCAL},
+    node::{self, Node},
+    profile, runner,
+    split::Outcome,
+    tool_use,
+};
+
+/// Where a runner tells what happens to its steps. `file_steps[i]` is the number, from 1, that step `i` of the
+/// runner's list has in the file of steps.
+pub struct Watch<'a> {
+    pub recorder: &'a Recorder,
+    pub file_steps: &'a [usize],
+}
+
+impl Watch<'_> {
+    fn number(&self, step: usize) -> usize {
+        self.file_steps.get(step).copied().unwrap_or(step) + 1
+    }
+
+    fn event(&self, node: &str, step: usize, kind: Kind) {
+        self.recorder.event(node, self.number(step), kind, 0);
+    }
+
+    /// A tool was on the node already (a cache hit) or had to be sent (a miss), after `millis`.
+    fn cache(&self, node: &str, step: usize, hit: bool, millis: u64) {
+        let kind = if hit { Kind::CacheHit } else { Kind::CacheMiss };
+        self.recorder.event(node, self.number(step), kind, millis as i64);
+    }
+
+    fn bind(&self, node: &str, job: &str, step: usize) {
+        if let Ok(job) = job.parse::<u64>() {
+            self.recorder.bind(node, job, self.number(step));
+        }
+    }
+
+    fn ended(&self, node: &str, job: &str) {
+        if let Ok(job) = job.parse::<u64>() {
+            self.recorder.ended(node, job);
+        }
+    }
+}
+
+/// A runner that stopped answering in the middle of a step.
+#[derive(Debug)]
+pub struct Gone {
+    /// What failed.
+    pub what: String,
+    /// The step's job on that runner, if it had started.
+    pub job: Option<String>,
+}
+
+/// A place a step can run.
+pub trait Runner: Sync {
+    fn name(&self) -> &str;
+    /// Runs a step to its end. `step` counts from 0 in the list the splitter was given. `Err`: the runner is
+    /// gone and the step has to run elsewhere.
+    fn run(&self, step: usize, command: &str) -> Result<Outcome, Gone>;
+    /// Finds out why the runner is gone. This may take a while: the step is already on its
+    /// way to another runner.
+    fn why(&self, _gone: &Gone) -> Option<String> {
+        None
+    }
+}
+
+impl Runner for Box<dyn Runner + '_> {
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+
+    fn run(&self, step: usize, command: &str) -> Result<Outcome, Gone> {
+        (**self).run(step, command)
+    }
+
+    fn why(&self, gone: &Gone) -> Option<String> {
+        (**self).why(gone)
+    }
+}
+
+/// What the splitter reports while it runs. `step` counts from 0.
+pub enum Event<'a> {
+    /// A runner took the step.
+    Chosen { step: usize, runner: &'a str },
+    Done { step: usize, runner: &'a str, outcome: Outcome },
+    Lost { step: usize, runner: &'a str, what: String },
+    Why { runner: &'a str, why: String },
+}
+
+struct Work {
+    waiting: VecDeque<usize>,
+    running: usize,
+    /// The runners that are gone, by their place in the list.
+    gone: HashSet<usize>,
+}
+
+fn lock(work: &Mutex<Work>) -> MutexGuard<'_, Work> {
+    work.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs every step on one of the runners, `each` at a time on every runner. The result is
+/// in the order of the steps; a step that no runner was left for has failed.
+pub fn spread<R: Runner>(
+    runners: &[R],
+    each: usize,
+    steps: &[String],
+    mut hear: impl FnMut(&Event),
+) -> Vec<Outcome> {
+    let work = Mutex::new(Work {
+        waiting: (0..steps.len()).collect(),
+        running: 0,
+        gone: HashSet::new(),
+    });
+    let changed = Condvar::new();
+    let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
+    thread::scope(|scope| {
+        let (tell, events) = mpsc::channel();
+        for (place, runner) in runners.iter().enumerate() {
+            for _ in 0..each.max(1) {
+                let tell = tell.clone();
+                let (work, changed) = (&work, &changed);
+                scope.spawn(move || serve((place, runner), steps, work, changed, &tell));
+            }
+        }
+        drop(tell);
+        for event in events {
+            if let Event::Done { step, outcome, .. } = &event {
+                outcomes[*step] = Some(outcome.clone());
+            }
+            hear(&event);
+        }
+    });
+    outcomes
+        .into_iter()
+        .map(|outcome| {
+            outcome.unwrap_or_else(|| Outcome {
+                job: None,
+                passed: false,
+                millis: 0,
+                ending: "no node left".to_string(),
+            })
+        })
+        .collect()
+}
+
+/// One slot of a runner: takes steps until none is left or the runner is gone.
+fn serve<'a, R: Runner>(
+    (place, runner): (usize, &'a R),
+    steps: &[String],
+    work: &Mutex<Work>,
+    changed: &Condvar,
+    tell: &mpsc::Sender<Event<'a>>,
+) {
+    loop {
+        let step = {
+            let mut now = lock(work);
+            // a step that runs elsewhere may still come back
+            while now.waiting.is_empty() && now.running > 0 && !now.gone.contains(&place) {
+                now = changed.wait(now).unwrap_or_else(PoisonError::into_inner);
+            }
+            if now.gone.contains(&place) {
+                return;
+            }
+            let Some(step) = now.waiting.pop_front() else {
+                return;
+            };
+            now.running += 1;
+            step
+        };
+        let _ = tell.send(Event::Chosen { step, runner: runner.name() });
+        let result = runner.run(step, &steps[step]);
+        let mut now = lock(work);
+        now.running -= 1;
+        let gone = match result {
+            Ok(outcome) => {
+                let _ = tell.send(Event::Done { step, runner: runner.name(), outcome });
+                drop(now);
+                changed.notify_all();
+                continue;
+            }
+            Err(gone) => gone,
+        };
+        now.waiting.push_front(step);
+        let first = now.gone.insert(place);
+        let _ = tell.send(Event::Lost {
+            step,
+            runner: runner.name(),
+            what: gone.what.clone(),
+        });
+        drop(now);
+        changed.notify_all();
+        if first {
+            if let Some(why) = runner.why(&gone) {
+                let _ = tell.send(Event::Why { runner: runner.name(), why });
+            }
+        }
+        return;
+    }
+}
+
+/// A step that could not be run.
+fn failed(why: String) -> Outcome {
+    Outcome { job: None, passed: false, millis: 0, ending: why }
+}
+
+/// A node, reached over ssh.
+pub struct OverSsh<'a> {
+    /// Of this machine, where the files of the tools are.
+    pub store: &'a Store,
+    pub node: Node,
+    /// Packages and engine of every step.
+    pub like: &'a Spec,
+    /// The secrets of a job on this node, packed.
+    pub secrets: Zeroizing<Vec<u8>>,
+    pub checkout: &'a Path,
+    pub files: &'a [String],
+    /// What the steps write comes here.
+    pub results: &'a Path,
+    /// The node as it was before its first step.
+    pub before: OnceLock<Option<Health>>,
+    /// Where the numbers of the steps go.
+    pub watch: Option<Watch<'a>>,
+}
+
+impl Runner for OverSsh<'_> {
+    fn name(&self) -> &str {
+        &self.node.name
+    }
+
+    fn run(&self, index: usize, line: &str) -> Result<Outcome, Gone> {
+        self.before.get_or_init(|| node::health(&self.node));
+        let step = profile::parse(line);
+        let spec = Spec {
+            command: step.command.clone(),
+            outputs: true,
+            ..self.like.clone()
+        };
+        let files = match profile::files(&step, self.files, self.checkout) {
+            Ok(files) => files,
+            // the step asks for what is not there: that is no fault of the node
+            Err(why) => return Ok(failed(why)),
+        };
+        let name = self.node.name.as_str();
+        let with_tools = !spec.tools.is_empty();
+        if let (Some(watch), true) = (&self.watch, with_tools) {
+            watch.event(name, index, Kind::ToolStart);
+        }
+        let given = tool_use::give_heard(&self.node, self.store, &spec.tools, &mut |hit, millis| {
+            if let Some(watch) = &self.watch {
+                watch.cache(name, index, hit, millis);
+            }
+        });
+        if let (Some(watch), true) = (&self.watch, with_tools) {
+            watch.event(name, index, Kind::ToolEnd);
+        }
+        let job = given
+            .and_then(|()| node::send(&self.node, &spec, &self.secrets, self.checkout, &files))
+            .map_err(|what| Gone { what, job: None })?;
+        if let Some(watch) = &self.watch {
+            watch.bind(name, &job, index);
+        }
+        let gone = |what| Gone { what, job: Some(job.clone()) };
+        let waited = node::wait_for(&self.node, &job);
+        if let Some(watch) = &self.watch {
+            watch.ended(name, &job);
+        }
+        let outcome = waited.map_err(gone)?;
+        // the node answers, but the process that ran the step is dead
+        if outcome.ending == Status::Lost.name() {
+            return Err(Gone {
+                what: "the step stopped reporting".to_string(),
+                job: Some(job),
+            });
+        }
+        node::fetch_outputs(&self.node, &job, self.results, &step.back).map_err(|what| Gone {
+            what,
+            job: Some(job.clone()),
+        })?;
+        Ok(outcome)
+    }
+
+    fn why(&self, gone: &Gone) -> Option<String> {
+        let before = self.before.get().and_then(Option::as_ref);
+        let reason = lost::find_out(&self.node, before, gone.job.as_deref());
+        Some(reason.words().to_string())
+    }
+}
+
+/// This machine: a step is a job here.
+pub struct Here<'a> {
+    pub store: &'a Store,
+    pub like: &'a Spec,
+    pub secrets: Zeroizing<Vec<u8>>,
+    pub checkout: &'a Path,
+    pub results: &'a Path,
+    /// Where the numbers of the steps go.
+    pub watch: Option<Watch<'a>>,
+}
+
+impl Runner for Here<'_> {
+    fn name(&self) -> &str {
+        "this machine"
+    }
+
+    fn run(&self, index: usize, line: &str) -> Result<Outcome, Gone> {
+        let step = profile::parse(line);
+        let spec = Spec {
+            command: step.command,
+            outputs: true,
+            ..self.like.clone()
+        };
+        // this machine does not drop out: what goes wrong fails the step
+        let started = runner::start(self.store, &spec, &self.secrets, |work| {
+            runner::copy_checkout(self.checkout, work)
+        });
+        let job = match started {
+            Ok(job) => job,
+            Err(why) => return Ok(failed(why)),
+        };
+        if let Some(watch) = &self.watch {
+            watch.bind(LOCAL, &job.number.to_string(), index);
+        }
+        let state = runner::wait(&job);
+        if let Some(watch) = &self.watch {
+            watch.ended(LOCAL, &job.number.to_string());
+        }
+        if let Err(why) = runner::copy_outputs(&job, self.results, &step.back) {
+            return Ok(failed(why));
+        }
+        Ok(Outcome {
+            job: Some(job.number),
+            passed: state.status == Status::Passed,
+            millis: state.duration_ms(),
+            ending: crate::ending(&state),
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "mesh_test.rs"]
+mod tests;
