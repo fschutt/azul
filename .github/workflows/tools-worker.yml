@@ -1,0 +1,41 @@
+name: tools worker
+
+# Tests and deploys https://tools.azlin.io, the tool store of AzCI.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+    defaults:
+      run:
+        working-directory: libs/azci-tools/worker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test against the tool store, which is only read
+        env:
+          TOOL_STORE_URL: ${{ secrets.WASIX_TOOL_STORE_URL }}
+          TOOL_STORE_TOKEN: ${{ secrets.WASIX_TOOL_STORE_APIKEY }}
+        run: node test.mjs
+
+      - name: Deploy
+        if: env.HAS_CLOUDFLARE == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TOOL_STORE_URL: ${{ secrets.WASIX_TOOL_STORE_URL }}
+          TOOL_STORE_TOKEN: ${{ secrets.WASIX_TOOL_STORE_APIKEY }}
+        run: |
+          npx --yes wrangler@4.168.0 deploy
+          node -e 'const { TOOL_STORE_URL, TOOL_STORE_TOKEN } = process.env;
+                   process.stdout.write(JSON.stringify({ TOOL_STORE_URL, TOOL_STORE_TOKEN }))' \
+            | npx --yes wrangler@4.168.0 secret bulk
+
+      - name: Not deployed
+        if: env.HAS_CLOUDFLARE != 'true'
+        run: echo "::warning::CLOUDFLARE_API_TOKEN is not set. The Worker was tested, not deployed."
