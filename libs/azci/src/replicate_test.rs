@@ -741,6 +741,216 @@ fn a_whole_store_carries_its_artifacts_and_a_copy_by_name_does_not() {
     );
 }
 
+const X86: &str = "x86_64-unknown-linux-gnu";
+const ARM: &str = "aarch64-unknown-linux-gnu";
+
+fn flags(words: &str) -> Vec<String> {
+    words.split_whitespace().map(str::to_string).collect()
+}
+
+/// The module, the engine and the rest of the key that every artifact of the tests has.
+fn key() -> Value {
+    json!({
+        "module": format!("sha384:{}", "ab".repeat(48)), "engine": "wasmer-7.6.0",
+        "patch_set": format!("sha384:{}", "cd".repeat(48)), "compiler": "llvm", "settings": "o3"
+    })
+}
+
+fn want_of(key: &Value) -> Want<'_> {
+    let text = |name: &str| key[name].as_str().unwrap();
+    Want {
+        module: text("module"),
+        engine: text("engine"),
+        patch_set: text("patch_set"),
+        compiler: text("compiler"),
+        settings: text("settings"),
+    }
+}
+
+/// Artifacts in the table of a folder store: `(target, cpu, seed, encoding)` of each. The
+/// plain bytes of each, in the order given.
+fn add_artifacts(store: &Location, items: &[(&str, &str, u32, Encoding)]) -> Vec<Vec<u8>> {
+    let root = root_of(store);
+    let (mut rows, mut plains) = (Vec::new(), Vec::new());
+    for (target, cpu, seed, encoding) in items {
+        let plain = payload(*seed);
+        let source = root.join("artifact.src");
+        fs::write(&source, &plain).unwrap();
+        let digest = sha384_of(&source).unwrap();
+        let stored = stored_form(&plain, *encoding);
+        fs::write(blob_of(&root, &digest), &stored).unwrap();
+        let mut row = key();
+        row["target"] = json!(target);
+        row["cpu"] = json!(cpu);
+        row["digest"] = json!(digest);
+        row["size"] = json!(plain.len());
+        row["chunks"] = json!(2);
+        if *encoding != Encoding::Identity {
+            row["encoding"] = json!(encoding.name());
+            row["stored_size"] = json!(stored.len());
+        }
+        rows.push(row);
+        plains.push(plain);
+    }
+    change_index(store, |index| {
+        index["tables"]["artifacts"] = json!({"schema": null, "rows": rows});
+    });
+    plains
+}
+
+/// A store of the user's own, which is the only one asked.
+fn own_setup(folder: &Path, store: &Location) -> Setup {
+    Setup {
+        own: Some(Location::Folder(Folder::Disk(root_of(store)))),
+        cache: folder.join("cache/tools.db"),
+        master: None,
+        scratch: folder.join("scratch"),
+    }
+}
+
+fn machine(target: &'static str, words: &str) -> Machine {
+    Machine::new(target, &flags(words)).unwrap()
+}
+
+const V3: &str = "cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave";
+const V2: &str = "cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3";
+
+fn files_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder.join("blobs"))
+        .map(|dir| dir.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_node_takes_the_artifact_of_its_own_target_and_cpu_and_no_other() {
+    let folder = folder("artifact-choice");
+    let (master, _) = store_of(&folder, &three());
+    let plains = add_artifacts(
+        &master,
+        &[
+            (X86, "x86-64-v3", 11, Encoding::Zstd),
+            (X86, "x86-64", 12, Encoding::Azc1),
+            (ARM, "armv8.2-a", 13, Encoding::Identity),
+            (ARM, "armv8-a", 14, Encoding::Zstd),
+        ],
+    );
+    let setup = own_setup(&folder, &master);
+    let key = key();
+    let bring = |name: &str, machine: &Machine| {
+        let to = folder.join(name);
+        let found = bring_artifact(&setup, &Programs, &want_of(&key), machine, &to, &mut |_| {}).unwrap();
+        (to, found)
+    };
+    // each machine gets its own bytes, plain whatever the store keeps, and no file of another
+    let cases = [
+        ("x86-v3", machine(X86, V3), "x86-64-v3", 0),
+        ("x86-v2", machine(X86, V2), "x86-64", 1),
+        ("x86-unknown", machine(X86, ""), "x86-64", 1),
+        ("arm-v82", machine(ARM, "asimd crc32 atomics asimdrdm"), "armv8.2-a", 2),
+        ("arm-old", machine(ARM, "asimd"), "armv8-a", 3),
+    ];
+    for (name, machine, cpu, which) in cases {
+        let (to, found) = bring(name, &machine);
+        let found = found.unwrap_or_else(|| panic!("{name}: no artifact"));
+        assert_eq!(found.cpu, cpu, "{name}");
+        assert_eq!(fs::read(&found.file).unwrap(), plains[which], "{name}");
+        assert_eq!(files_in(&to).len(), 1, "{name}: {:?}", files_in(&to));
+    }
+    // Apple silicon: the store has nothing for its target, so nothing is laid out
+    let (to, found) = bring("mac", &machine("aarch64-apple-darwin", ""));
+    assert!(found.is_none());
+    assert!(files_in(&to).is_empty());
+    // a key that is not in the store
+    let other = json!({
+        "module": key["module"], "engine": "wasmer-7.7.0", "patch_set": key["patch_set"],
+        "compiler": "llvm", "settings": "o3"
+    });
+    let to = folder.join("other");
+    let none = bring_artifact(&setup, &Programs, &want_of(&other), &machine(X86, V3), &to, &mut |_| {});
+    assert!(none.unwrap().is_none());
+}
+
+#[test]
+fn an_artifact_with_wrong_bytes_is_refused_and_leaves_no_file() {
+    let folder = folder("artifact-refused");
+    let (master, _) = store_of(&folder, &three());
+    add_artifacts(&master, &[(X86, "x86-64-v3", 21, Encoding::Zstd)]);
+    let root = root_of(&master);
+    let setup = own_setup(&folder, &master);
+    let key = key();
+    let digest = {
+        let index: Value = serde_json::from_slice(&fs::read(root.join("index.json")).unwrap()).unwrap();
+        index["tables"]["artifacts"]["rows"][0]["digest"].as_str().unwrap().to_string()
+    };
+    let file = blob_of(&root, &digest);
+    let good = fs::read(&file).unwrap();
+    let ask = |name: &str| {
+        let to = folder.join(name);
+        let why = bring_artifact(&setup, &Programs, &want_of(&key), &machine(X86, V3), &to, &mut |_| {})
+            .err()
+            .unwrap_or_else(|| panic!("{name}: the artifact was taken"));
+        assert!(files_in(&to).is_empty(), "{name}: {:?}", files_in(&to));
+        why
+    };
+    // a byte changed, cut off, and bytes after the end
+    let mut flipped = good.clone();
+    flipped[good.len() / 2] ^= 0xFF;
+    fs::write(&file, &flipped).unwrap();
+    let why = ask("flipped");
+    assert!(why.contains("so it was not added") || why.contains("does not have its digest"), "{why}");
+    fs::write(&file, &good[..good.len() / 2]).unwrap();
+    assert!(ask("cut").contains("not a whole stream of its encoding"));
+    let mut longer = good.clone();
+    longer.extend_from_slice(b"and then some more bytes");
+    fs::write(&file, &longer).unwrap();
+    assert!(ask("longer").contains("not a whole stream of its encoding"));
+    // a row that names an encoding this AzCI does not know
+    fs::write(&file, &good).unwrap();
+    change_index(&master, |index| {
+        index["tables"]["artifacts"]["rows"][0]["encoding"] = json!("lz4");
+    });
+    assert!(ask("unknown").contains("lz4"));
+}
+
+#[test]
+fn the_cache_takes_only_the_artifact_that_is_taken() {
+    let folder = folder("artifact-cache");
+    let (master, _) = store_of(&folder, &three());
+    let plains = add_artifacts(
+        &master,
+        &[(X86, "x86-64-v3", 31, Encoding::Zstd), (ARM, "armv8.2-a", 32, Encoding::Azc1)],
+    );
+    let setup = Setup {
+        own: None,
+        cache: folder.join("cache/tools.db"),
+        master: Some(Location::Folder(Folder::Disk(root_of(&master)))),
+        scratch: folder.join("scratch"),
+    };
+    let key = key();
+    let to = folder.join("x86");
+    let found = bring_artifact(&setup, &Programs, &want_of(&key), &machine(X86, V3), &to, &mut |_| {})
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read(&found.file).unwrap(), plains[0]);
+    let db = folder.join("cache/tools.db");
+    assert_eq!(sql(&db, &["SELECT target || ' ' || cpu FROM artifacts"]), [format!("{X86} x86-64-v3")]);
+    assert_eq!(sql(&db, &["SELECT count(DISTINCT digest) FROM chunks"]), ["1"]);
+    // the master is not asked again
+    let offline = Setup { master: None, ..setup };
+    let again = folder.join("again");
+    let found = bring_artifact(&offline, &Programs, &want_of(&key), &machine(X86, V3), &again, &mut |_| {})
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read(&found.file).unwrap(), plains[0]);
+    // an arm node that asks the same cache has nothing there and no master to ask
+    let arm = folder.join("arm");
+    let none = bring_artifact(&offline, &Programs, &want_of(&key), &machine(ARM, "asimd crc32 atomics asimdrdm"), &arm, &mut |_| {});
+    assert!(none.unwrap().is_none());
+    assert!(files_in(&arm).is_empty());
+}
+
 #[test]
 fn a_web_store_that_cannot_be_written_does_not_say_where_it_is() {
     let folder = folder("web-readonly");

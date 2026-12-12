@@ -22,6 +22,7 @@ use azlin_secrets::{Programs, Transport};
 use serde_json::{json, Map, Value};
 
 use crate::{
+    artifact::{self, Machine, Want},
     encoding::{self, Encoding, Tee},
     location::{self, Folder, Location},
     tools::{self, Database, Tool},
@@ -221,7 +222,7 @@ fn checked(digest: &str) -> Result<&str, String> {
     }
 }
 
-fn field<'a>(row: &'a Row, column: &str) -> &'a str {
+pub(crate) fn field<'a>(row: &'a Row, column: &str) -> &'a str {
     row.get(column).and_then(Value::as_str).unwrap_or("")
 }
 
@@ -1183,6 +1184,137 @@ pub fn bring_build(
         return Ok(None);
     };
     lay_out(from.as_ref(), &row, &shelf_in(setup, folder)?).map(Some)
+}
+
+/// A compiled module that was put into a folder.
+pub struct Found {
+    /// The baseline of the CPU it was compiled for.
+    pub cpu: String,
+    /// `<folder>/blobs/sha384-<hex>`, the plain bytes.
+    pub file: PathBuf,
+}
+
+/// The rows of the table `artifacts` of a store.
+fn artifact_rows(store: &dyn ToolStore) -> Result<Vec<Row>, String> {
+    Ok(store
+        .tables()?
+        .into_iter()
+        .filter(|table| table.name == ARTIFACTS)
+        .flat_map(|table| table.rows)
+        .collect())
+}
+
+/// The compiled module for what is `want` and for `machine`, its plain bytes in
+/// `<folder>/blobs/`. `None` when the store has none for this machine: the module is then
+/// compiled here. A row of another target, or of a CPU this machine does not have, is never
+/// taken. With no store of the user's own, the master is asked, and only the artifact that is
+/// taken is copied into the cache.
+pub fn bring_artifact(
+    setup: &Setup,
+    transport: &dyn Transport,
+    want: &Want,
+    machine: &Machine,
+    folder: &Path,
+    say: &mut dyn FnMut(String),
+) -> Result<Option<Found>, String> {
+    let chosen = |rows: &[Row]| artifact::choose(rows, want, machine).cloned();
+    let cache = in_cache(setup.cache.clone());
+    if setup.own.is_none() {
+        let cached = setup.cache.is_file() && {
+            let store = open(&cache, transport, setup.scratch.join("own"));
+            chosen(&artifact_rows(store.as_ref())?).is_some()
+        };
+        if !cached {
+            let Some(master) = &setup.master else {
+                return Ok(None);
+            };
+            let from = open(master, transport, setup.scratch.join("from"));
+            let Some(row) = chosen(&artifact_rows(from.as_ref())?) else {
+                return Ok(None);
+            };
+            let schema = from
+                .tables()?
+                .into_iter()
+                .find(|table| table.name == ARTIFACTS)
+                .and_then(|table| table.schema);
+            let one = Table { name: ARTIFACTS.to_string(), schema, rows: vec![row] };
+            let to = open(&cache, transport, setup.scratch.join("to"));
+            to.prepare()?;
+            copy_artifacts(from.as_ref(), to.as_ref(), &one, say)?;
+            to.add_table(&one)?;
+        }
+    }
+    let from = open(
+        setup.own.as_ref().unwrap_or(&cache),
+        transport,
+        setup.scratch.join("own"),
+    );
+    let Some(row) = chosen(&artifact_rows(from.as_ref())?) else {
+        return Ok(None);
+    };
+    let digest = checked(field(&row, "digest")).map_err(|why| format!("artifact: {why}"))?;
+    let stored = Stored::of(&row).map_err(|why| format!("artifact: {why}"))?;
+    let shelf = shelf_in(setup, folder)?;
+    shelf.take(from.as_ref(), digest, &stored)?;
+    Ok(Some(Found {
+        cpu: field(&row, "cpu").to_string(),
+        file: folder.join(blob_name(digest)?),
+    }))
+}
+
+const ARTIFACT_USAGE: &str = "usage: azci tool artifact --module <sha384:hex> --engine <E> --compiler <C> --settings <S> \
+[--patch-set <P>] --to <folder>";
+
+/// `azci tool artifact …`: the compiled module for this machine, as a file in a folder. The
+/// store is the one of every other command (`AZCI_TOOLS`, else the cache and the master).
+/// Nothing is printed of where the store is.
+pub fn artifact_command(args: &[String]) -> Result<(), String> {
+    let (mut module, mut engine, mut compiler) = (None, None, None);
+    let (mut settings, mut patch_set, mut to) = (None, String::new(), None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().cloned().ok_or(ARTIFACT_USAGE);
+        match arg.as_str() {
+            "--module" => module = Some(value()?),
+            "--engine" => engine = Some(value()?),
+            "--compiler" => compiler = Some(value()?),
+            "--settings" => settings = Some(value()?),
+            "--patch-set" => patch_set = value()?,
+            "--to" => to = Some(PathBuf::from(value()?)),
+            _ => return Err(ARTIFACT_USAGE.to_string()),
+        }
+    }
+    let (Some(module), Some(engine), Some(compiler), Some(settings), Some(to)) =
+        (module, engine, compiler, settings, to)
+    else {
+        return Err(ARTIFACT_USAGE.to_string());
+    };
+    let machine = Machine::here().ok_or("this system has no artifacts: no pinned target")?;
+    let want = Want {
+        module: &module,
+        engine: &engine,
+        patch_set: &patch_set,
+        compiler: &compiler,
+        settings: &settings,
+    };
+    let setup = Setup::from_env()?;
+    let found = bring_artifact(&setup, &Programs, &want, &machine, &to, &mut |line| crate::say(&line))?
+        .ok_or_else(|| {
+            format!(
+                "the tool store has no artifact of this module for {} ({})",
+                machine.target,
+                machine.baselines.join(", ")
+            )
+        })?;
+    crate::say(&format!(
+        "artifact {} {} ({}, {}): {}",
+        module.chars().skip(7).take(12).collect::<String>(),
+        compiler,
+        machine.target,
+        found.cpu,
+        found.file.display()
+    ));
+    Ok(())
 }
 
 /// `azci tool replicate [--from <store>] --to <store> [name...]`

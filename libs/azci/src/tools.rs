@@ -342,7 +342,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
         Some("replicate") => replicate::command(&args[1..]),
         Some("fetch") => replicate::fetch(&args[1..]),
         Some("pack") => crate::pack::command(&args[1..]),
-        _ => Err("usage: azci tool ls | azci tool replicate … | azci tool fetch <name>... | azci tool pack <file> …"
+        Some("artifact") => replicate::artifact_command(&args[1..]),
+        _ => Err("usage: azci tool ls | azci tool replicate … | azci tool fetch <name>... | azci tool pack <file> … | azci tool artifact …"
             .to_string()),
     }
 }

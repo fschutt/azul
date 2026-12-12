@@ -10,6 +10,7 @@ mod cache;
 mod cache_cmd;
 mod catalogue;
 mod check;
+mod artifact;
 mod encoding;
 mod expr;
 mod export;
@@ -280,6 +281,13 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      the packed form of a tool, as a store keeps it. One
                                      line: the sha384 of the plain file, the stored size,
                                      the encoding
+  azci tool artifact --module <sha384:hex> --engine <E> --compiler <C> --settings <S> [--patch-set <P>] --to <folder>
+                                     the compiled module of the store for this machine (its
+                                     target and the best CPU baseline it has: x86-64-v3 or
+                                     armv8.2-a, then the generic one), as a file in the
+                                     folder, its sha384 checked. A machine never takes the
+                                     artifact of another target. No artifact: an error, and
+                                     the module is compiled here.
   With a store of your own (AZCI_TOOLS=<one of these>) azci uses that one and no other.
 
   azci bench machine [--engine E]    what this machine is (processor, cores, memory, kernel, Wasmer,
