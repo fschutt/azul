@@ -38,6 +38,8 @@
 #                          libazul.a.native-libs next to it: the app is built with link-dynamic against
 #                          it (AZ_LINK_PATH; no engine crate compiles) and only its own bin is built
 #   AZ_IOS_STRINGS_DIR=... a folder of <lang>.lproj/InfoPlist.strings copied into the bundle
+#   AZ_IOS_LOCALAI_RUNTIME=...  the runtime library of the on-device AI for this target (scripts/ci/localai_runtime.sh): it goes into
+#                          Frameworks/ of the .app as libazul_localai_candle.dylib
 #   AZ_IOS_BUILD_JSON=...  where cargo's JSON log goes (read by scripts/demo_gate.py)
 #   AZ_IOS_SYMBOL_JSON=... where scripts/ci/ios_symbol_gate.py writes its numbers (default: nowhere); the gate fails the
 #                          build when the binary imports a symbol newer than MIN_OS or not on iOS
@@ -261,6 +263,13 @@ if [[ -n "${AZ_IOS_STRINGS_DIR:-}" && -d "${AZ_IOS_STRINGS_DIR}" ]]; then
         [[ -d "$lproj" ]] && cp -R "$lproj" "$BUNDLE_DIR/"
     done
 fi
+# The runtime library of the on-device AI (AZ_IOS_LOCALAI_RUNTIME, built by scripts/ci/localai_runtime.sh): iOS loads code that lies in the
+# app's own Frameworks/ folder and signs it with the app, so the app finds it there (azul-localai's local.rs) and opens it by its path.
+if [[ -n "${AZ_IOS_LOCALAI_RUNTIME:-}" ]]; then
+    [[ -f "$AZ_IOS_LOCALAI_RUNTIME" ]] || { echo "AZ_IOS_LOCALAI_RUNTIME=$AZ_IOS_LOCALAI_RUNTIME is not a file" >&2; exit 9; }
+    mkdir -p "$BUNDLE_DIR/Frameworks"
+    cp "$AZ_IOS_LOCALAI_RUNTIME" "$BUNDLE_DIR/Frameworks/libazul_localai_candle.dylib"
+fi
 # The executable without its symbols (the release profile keeps line tables for profiling).
 strip -S -x "$BUNDLE_DIR/$APP_NAME" 2>/dev/null || true
 
@@ -282,6 +291,10 @@ fi
 # signature is gone (strip above removed the linker's). Ad-hoc signed, last, after the last change to the
 # bundle; the DEVICE bundle stays unsigned on purpose (AzReview signs it for the phone it is installed on).
 if (( IS_SIM == 1 )) && command -v codesign >/dev/null 2>&1; then
+    # nested code first: the signature of the bundle seals the signatures of what it holds
+    if [[ -f "$BUNDLE_DIR/Frameworks/libazul_localai_candle.dylib" ]]; then
+        codesign --force --sign - --timestamp=none "$BUNDLE_DIR/Frameworks/libazul_localai_candle.dylib"
+    fi
     codesign --force --sign - --timestamp=none "$BUNDLE_DIR"
 fi
 

@@ -18,6 +18,8 @@
 #                            built with link-dynamic against it (AZ_LINK_PATH, no engine crate
 #                            compiles) and the APK carries it next to the app's own library
 #   AZ_ANDROID_PERMISSIONS=a,b  <uses-permission> entries on top of the template's normal ones
+#   AZ_ANDROID_LOCALAI_RUNTIME=...  the runtime library of the on-device AI for this ABI (scripts/ci/localai_runtime.sh): it goes into
+#                          lib/<abi>/ of the APK as libazul_localai_candle.so, where the app finds it by its name
 #   AZ_DOCUMENTS=<file.json>    the files and links the app opens ([[app.documents]] / [app.links] of scripts/demo_apps.toml as JSON):
 #                            <intent-filter>s for the app's activity, made by scripts/documents_manifest.py (none declared: none made)
 #   AZ_ANDROID_BUILD_JSON=...   where cargo's JSON log goes (default target/android-build-<crate>-<target>.json),
@@ -187,6 +189,13 @@ if [[ -n "$LINK_LIB" ]]; then
     # and NativeActivity finds ANativeActivity_onCreate and the JNI entry points in it through the app
     # library (dlsym searches the handle's dependencies).
     cp "$LINK_LIB" "$BUILD_DIR/lib/$ABI/libazul.so"
+fi
+
+# The runtime library of the on-device AI (AZ_ANDROID_LOCALAI_RUNTIME, built by scripts/ci/localai_runtime.sh): an app that opens it ships it
+# in the same folder. The app does not link it: it opens the file by its name when the person asks a model (azul-localai's local.rs).
+if [[ -n "${AZ_ANDROID_LOCALAI_RUNTIME:-}" ]]; then
+    [[ -f "$AZ_ANDROID_LOCALAI_RUNTIME" ]] || { echo "AZ_ANDROID_LOCALAI_RUNTIME=$AZ_ANDROID_LOCALAI_RUNTIME is not a file" >&2; exit 9; }
+    cp "$AZ_ANDROID_LOCALAI_RUNTIME" "$BUILD_DIR/lib/$ABI/libazul_localai_candle.so"
 fi
 
 # Java sources for the optional native-gesture bridge. If present, we

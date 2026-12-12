@@ -534,6 +534,7 @@ ai-note-one-download = One download at a time. Wait until the first one is done.
 ai-error-no-model = Install a model first, on the On-device AI page.
 ai-error-too-large = The text is too large for the model ({ $asked } tokens; maximum is { $used }).
 ai-error-backend = The model stopped with an error. Check the log for details.
+ai-error-runtime-missing = The runtime for on-device AI ({ $file }) is missing. It ships with the app and belongs next to it. Looked in: { $places }. Download the app again.
 ai-digest-malformed = A file checksum has the wrong shape.
 ai-digest-unknown-algorithm = The file checksum uses an algorithm not supported by this version.
 ai-why-list-header = The mail has a { $name } header.

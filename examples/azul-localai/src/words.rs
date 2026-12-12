@@ -61,6 +61,7 @@ static KEYS: &[&str] = &[
     "ai-error-no-model",
     "ai-error-too-large",
     "ai-error-backend",
+    "ai-error-runtime-missing",
     "ai-digest-malformed",
     "ai-digest-unknown-algorithm",
     "ai-why-list-header",

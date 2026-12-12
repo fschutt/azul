@@ -489,6 +489,20 @@ jobs:
           path: demos-results
           retention-days: 30
           if-no-files-found: warn
+      # The runtime library of the on-device AI (examples/azul-localai-candle), built once per leg in the job of the first group that holds an
+      # app which opens it (`local_ai = true` in scripts/demo_apps.toml). The publish job packs it next to the program of every such app.
+      - name: The runtime library of the on-device AI (${{ matrix.runtime_column }})
+        if: ${{ matrix.runtime_column != '' }}
+        env:
+          RUNTIME_COLUMN: ${{ matrix.runtime_column }}
+        run: bash scripts/ci/localai_runtime.sh "$RUNTIME_COLUMN" runtime-out
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ matrix.runtime_column != '' }}
+        with:
+          name: ${{ matrix.runtime_artifact }}
+          path: runtime-out
+          retention-days: 30
+          if-no-files-found: error
 
   # The editor of AzBuilder, started the way a user starts it: the downloaded executable (the artifact of the group that built it, linked with
   # the engine's debug server: [lib.desktop-debug]) under `env -i` with PATH and HOME and nothing else, on a virtual display. The script
@@ -592,6 +606,20 @@ jobs:
           path: demos-results
           retention-days: 30
           if-no-files-found: warn
+      # The runtime library of the on-device AI (examples/azul-localai-candle), built once per leg in the job of the first group that holds an
+      # app which opens it (`local_ai = true` in scripts/demo_apps.toml). The publish job packs it next to the program of every such app.
+      - name: The runtime library of the on-device AI (${{ matrix.runtime_column }})
+        if: ${{ matrix.runtime_column != '' }}
+        env:
+          RUNTIME_COLUMN: ${{ matrix.runtime_column }}
+        run: bash scripts/ci/localai_runtime.sh "$RUNTIME_COLUMN" runtime-out
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ matrix.runtime_column != '' }}
+        with:
+          name: ${{ matrix.runtime_artifact }}
+          path: runtime-out
+          retention-days: 30
+          if-no-files-found: error
 
   apps_windows:
     name: Apps (${{ matrix.leg }} ${{ matrix.group }}/${{ matrix.groups }})
@@ -665,6 +693,21 @@ jobs:
           path: demos-results
           retention-days: 30
           if-no-files-found: warn
+      # The runtime library of the on-device AI (examples/azul-localai-candle), built once per leg in the job of the first group that holds an
+      # app which opens it (`local_ai = true` in scripts/demo_apps.toml). The publish job packs it next to the program of every such app.
+      - name: The runtime library of the on-device AI (${{ matrix.runtime_column }})
+        if: ${{ matrix.runtime_column != '' }}
+        shell: bash
+        env:
+          RUNTIME_COLUMN: ${{ matrix.runtime_column }}
+        run: bash scripts/ci/localai_runtime.sh "$RUNTIME_COLUMN" runtime-out
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ matrix.runtime_column != '' }}
+        with:
+          name: ${{ matrix.runtime_artifact }}
+          path: runtime-out
+          retention-days: 30
+          if-no-files-found: error
 
   apps_android:
     name: Apps (${{ matrix.leg }})
@@ -711,6 +754,16 @@ jobs:
         with:
           pattern: demolib-${{ matrix.leg }}-*
           path: demo-libs
+      # The runtime library of the on-device AI (examples/azul-localai-candle) for this column, when an app of the job opens it
+      # (`local_ai = true` in scripts/demo_apps.toml): it goes into the app. A build that fails leaves the apps that need it failed
+      # (scripts/demo_build.py says why) and the others built.
+      - name: The runtime library of the on-device AI (${{ matrix.runtime_column }})
+        if: ${{ matrix.runtime_column != '' }}
+        continue-on-error: true
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          RUNTIME_COLUMN: ${{ matrix.runtime_column }}
+        run: bash scripts/ci/localai_runtime.sh "$RUNTIME_COLUMN" runtime-out
       - name: Build ${{ matrix.apps }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
@@ -720,6 +773,7 @@ jobs:
         run: >-
           python3 scripts/demo_build.py android --target "$DEMO_TARGET" --apps "$DEMO_APPS"
           --libs demo-libs --out demos-out --results demos-results --variant "$DEMO_VARIANT"
+          --runtime runtime-out
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -768,6 +822,15 @@ jobs:
         with:
           pattern: demolib-${{ matrix.leg }}-*
           path: demo-libs
+      # The runtime library of the on-device AI (examples/azul-localai-candle) for this column, when an app of the job opens it
+      # (`local_ai = true` in scripts/demo_apps.toml): it goes into the app. A build that fails leaves the apps that need it failed
+      # (scripts/demo_build.py says why) and the others built.
+      - name: The runtime library of the on-device AI (${{ matrix.runtime_column }})
+        if: ${{ matrix.runtime_column != '' }}
+        continue-on-error: true
+        env:
+          RUNTIME_COLUMN: ${{ matrix.runtime_column }}
+        run: bash scripts/ci/localai_runtime.sh "$RUNTIME_COLUMN" runtime-out
       - name: Build ${{ matrix.apps }}
         env:
           DEMO_TARGET: ${{ matrix.target }}
@@ -776,6 +839,7 @@ jobs:
         run: >-
           python3 scripts/demo_build.py ios --target "$DEMO_TARGET" --apps "$DEMO_APPS"
           --libs demo-libs --out demos-out --results demos-results --variant "$DEMO_VARIANT"
+          --runtime runtime-out
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -1005,13 +1069,24 @@ jobs:
           pattern: demoapps-*
           path: demo-all
           merge-multiple: true
+      # The runtime library of the on-device AI, one per leg (the apps jobs build it): it goes next to the program in the archive of every
+      # desktop app that offers on-device AI. An app that offers it and finds no library here stops the publication.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: demoruntime-*
+          path: demo-runtime
+          merge-multiple: true
       - name: The release assets
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           GIT_SHA: ${{ github.sha }}
         run: >-
-          python3 scripts/demo_publish.py assemble --in demo-all --out release-assets
+          python3 scripts/demo_publish.py assemble --in demo-all --out release-assets --runtime demo-runtime
           --version "$VERSION" --sha "$GIT_SHA" --consume
+      # Every asset of an app that offers on-device AI holds the runtime library, and no other asset does: a person who downloads a model
+      # must not read that the runtime was not found. Nothing is uploaded when this fails.
+      - name: The bundles of the apps that offer on-device AI hold the runtime library
+        run: python3 scripts/ci/check_localai_bundle.py assets release-assets
       # The status of the run rides along as demo-status.json.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:

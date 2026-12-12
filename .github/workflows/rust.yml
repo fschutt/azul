@@ -189,13 +189,15 @@ jobs:
           python3 -m pip install --quiet pillow==11.3.0
           && python3 scripts/site_screens.py check-data && python3 scripts/test_site_screens.py
 
-      # The page's dead-link pruning, the release contracts, the 16 KiB gate of the Android libraries and the symbol gate of the iOS
-      # binaries have tests of their own (std only; the manifest cases need tomllib)
+      # The page's dead-link pruning, the release contracts, the 16 KiB gate of the Android libraries, the symbol gate of the iOS
+      # binaries and the check that the bundles of the apps with on-device AI hold the runtime library have tests of their own (std
+      # only; the manifest cases need tomllib)
       - name: Tests of the link pruning, of the release contracts and of the Android and iOS gates
         run: >-
           python3 scripts/test_prune_dead_release_links.py && python3 scripts/test_preflight_contracts.py
           && python3 scripts/test_check_documented_downloads.py
           && python3 scripts/test_android_elf_check.py && python3 scripts/test_ios_symbol_gate.py
+          && python3 scripts/test_check_localai_bundle.py
           && python3 scripts/test_docs_lock.py && python3 scripts/test_arch_guard.py
 
       # A new job cannot be forgotten: it is in the needs of release_gate, behind the gate, or on the allow-list, or this step is red.

@@ -25,6 +25,12 @@
 #   <Name>-android-arm64.apk  <Name>-android-x86_64.apk
 #   <Name>-ios-device.app.zip  <Name>-ios-sim.app.zip
 #
+# ON-DEVICE AI (`local_ai = true`): the app opens the runtime library of the on-device AI (examples/azul-localai-candle, a cdylib that carries
+# candle) when the person asks a downloaded model. The library is part of the app's bundle, built once per column (scripts/ci/localai_runtime.sh,
+# the runtime_* jobs of demos.yml): next to the program in the .tar.gz of a desktop app, in lib/<abi>/ of an Android app and in Frameworks/ of
+# an iOS app. `demo_apps.py check` holds the flag to the app's Cargo.toml (a dependency on azul-localai with the feature `loader`), and
+# scripts/ci/check_localai_bundle.py holds every bundle to the flag: the library is in the bundle of an app that says true and in none other.
+#
 # QA-ONLY APPS (`qa_only = true`, AzSelfTest: every device capability, one probe each): an app that exists only as a QA build. It is
 # built when a run asks for QA builds (rust.yml's demos_e2e), for the phone columns of the artifact-only library its `mobile_lib` names
 # (which is its QA library: android-arm64, android-x86_64, ios-sim), as <Name>-e2e-<column> in artifacts named demoe2e-*. It is no row or
@@ -217,6 +223,7 @@ dir = "examples/azul-meet"
 description = "screenshare, video and audio capture and playback"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 2
+local_ai = true   # it opens the runtime library of the on-device AI: the bundles carry it (see the header)
 docker = true
 # AzMeet's endpoint is azul.iroh (IrohEndpoint::bind): the lean `mobile` library has no iroh, so on a phone it cannot bind (bind_failure)
 mobile_lib = "mobile-iroh"
@@ -552,6 +559,7 @@ dir = "examples/azul-mail"
 description = "a mail client: IMAP sync to plain files, folders and messages"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 3
+local_ai = true   # it opens the runtime library of the on-device AI: the bundles carry it (see the header)
 # The lean phone library has the HTTP client (map-tiles brings it) that azul-storage's transport uses; the TLS of IMAP and SMTP is the
 # app's own pure-Rust rustls, the keyring of an Azlin account is the OS's.
 mobile_lib = "mobile"

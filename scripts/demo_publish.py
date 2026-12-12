@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """demo_publish.py: turn the files of a `demos` run into the assets of the GitHub release, and write companion.json.
 
-    demo_publish.py assemble  --in <dir of downloaded demoapps-* artifacts> --out <dir> [--version 0.2.0] [--sha <git sha>]
+    demo_publish.py assemble  --in <dir of downloaded demoapps-* artifacts> --out <dir> [--runtime <dir of localai-runtime-* files>] [--version 0.2.0] [--sha <git sha>]
     demo_publish.py companion --in <dir> --out companion.json [--version 0.2.0] [--sha <git sha>]
     demo_publish.py list      --out <dir>      what the assembled publication carries, and which files of the manifest it does not
 
 `assemble` writes into --out exactly the files the release page links (doc/src/dllgen/demo_apps.rs builds the
 same names from scripts/demo_apps.toml): a desktop binary as <Name>-<os>[.exe].tar.gz (the macOS ones with the
-unquarantine.sh and README the page's "developer cannot be verified" note refers to), a phone file as it is,
+unquarantine.sh and README the page's "developer cannot be verified" note refers to; an app that offers on-device AI (`local_ai` in
+the manifest) with the runtime library of its platform next to the program, taken from --runtime), a phone file as it is,
 plus companion.json when AzCompanion's files are there, and release-assets.json listing everything with its
 sha256 and size. Nothing is uploaded here: the publish job of demos.yml runs `gh release upload` on --out, and
 only when the run was asked to publish.
@@ -35,6 +36,8 @@ import tarfile
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "ci"))
+import check_localai_bundle  # noqa: E402  (where the runtime library of the on-device AI lives in a bundle)
 import demo_apps  # noqa: E402
 
 UNQUARANTINE = """#!/bin/bash
@@ -89,8 +92,9 @@ def add_bytes(tar, name, data, mode):
     tar.addfile(info, io.BytesIO(data))
 
 
-def tar_desktop(app, col, src, dst):
-    """<Name>-<os>[.exe] -> <same>.tar.gz; a macOS binary travels with the script that clears its quarantine."""
+def tar_desktop(app, col, src, dst, runtime=None):
+    """<Name>-<os>[.exe] -> <same>.tar.gz; a macOS binary travels with the script that clears its quarantine. `runtime`: the runtime
+    library of the on-device AI (a path), for an app that offers it: it goes next to the program, where the app looks first."""
     name = src.name
     # the gzip header holds a time stamp: a fixed one makes the same binary the same bytes, so that a publication that is run again (the
     # publish job re-run, demos-publish.yml) finds its assets on the release unchanged and uploads only what is missing
@@ -103,9 +107,24 @@ def tar_desktop(app, col, src, dst):
         info.uname = info.gname = ""
         with open(src, "rb") as fh:
             tar.addfile(info, fh)
+        if runtime is not None:
+            add_bytes(tar, check_localai_bundle.path_in_bundle(col, app["package"]), pathlib.Path(runtime).read_bytes(), 0o755)
         if col.startswith("macos"):
             add_bytes(tar, "unquarantine.sh", UNQUARANTINE.format(bin=name).encode(), 0o755)
             add_bytes(tar, "README-macOS.txt", README_MACOS.encode(), 0o644)
+
+
+def runtime_for(app, col, runtime_dir):
+    """The runtime library to pack with the desktop build of `app` for `col`: None for an app that does not offer on-device AI. An app
+    that does and finds no library in `runtime_dir` is an error: the publication stops, a person would download a program whose
+    on-device AI says the runtime was not found."""
+    if not app["local_ai"]:
+        return None
+    path = pathlib.Path(runtime_dir) / check_localai_bundle.staged_name(col) if runtime_dir else None
+    if path is None or not path.is_file():
+        raise SystemExit(f"demo_publish: {app['package']} offers on-device AI, and the runtime library for {col} "
+                         f"({check_localai_bundle.staged_name(col)}) is not in {runtime_dir or '--runtime'}: it is built by the runtime jobs of demos.yml")
+    return path
 
 
 def protocol_constants():
@@ -157,10 +176,12 @@ def companion_json(files, manifest, version, sha):
     }
 
 
-def assemble(in_dir, out_dir, version, sha, consume=False):
+def assemble(in_dir, out_dir, version, sha, consume=False, runtime_dir=None):
     """The release assets of the files of a run, in `out_dir`. `consume`: the input of a file is gone when its asset is made (a desktop
     binary is deleted after it was packed, a phone file is moved), so the publish job never holds the run twice on its disk: 34 apps are
-    about 8 GB of binaries and 5 GB of assets, on a runner with 14 to 20 GB free."""
+    about 8 GB of binaries and 5 GB of assets, on a runner with 14 to 20 GB free. `runtime_dir`: the folder of the
+    localai-runtime-<column> files (scripts/ci/localai_runtime.sh), packed next to the program of every desktop app that offers on-device
+    AI; the phone files carry the library already (they were built with it)."""
     manifest = demo_apps.load()
     files = staged_files(in_dir, manifest)
     out = pathlib.Path(out_dir)
@@ -170,7 +191,7 @@ def assemble(in_dir, out_dir, version, sha, consume=False):
     for name, (app, col, path) in sorted(files.items()):
         if col in demo_apps.DESKTOP:
             dst = out / demo_apps.release_name(app, col)
-            tar_desktop(app, col, path, dst)
+            tar_desktop(app, col, path, dst, runtime_for(app, col, runtime_dir))
             if consume:
                 path.unlink()
         elif consume:
@@ -230,6 +251,7 @@ def main(argv):
     ap.add_argument("--out", required=True)
     ap.add_argument("--version", default=demo_apps.azul_version())
     ap.add_argument("--sha", default="")
+    ap.add_argument("--runtime", default="", help="assemble: the folder of the localai-runtime-<column> files, packed into the desktop builds of the apps that offer on-device AI")
     ap.add_argument("--consume", action="store_true", help="assemble: delete or move every input file once its asset is made (the publish job's disk)")
     args = ap.parse_args(argv)
     if args.command == "list":
@@ -244,7 +266,7 @@ def main(argv):
     if not args.in_dir:
         ap.error(f"{args.command} needs --in")
     if args.command == "assemble":
-        listing = assemble(args.in_dir, args.out, args.version, args.sha, consume=args.consume)
+        listing = assemble(args.in_dir, args.out, args.version, args.sha, consume=args.consume, runtime_dir=args.runtime or None)
         total = sum(x["size"] for x in listing)
         print(f"{len(listing)} release assets, {total} bytes, in {args.out}")
         for x in listing:

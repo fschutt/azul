@@ -525,6 +525,7 @@ ai-note-one-download = Es läuft nur ein Download auf einmal. Warten, bis der er
 ai-error-no-model = Zuerst ein Modell installieren, auf der Seite „KI auf diesem Gerät“.
 ai-error-too-large = Der Text ist für das Modell zu groß ({ $asked } statt maximal { $used } Token).
 ai-error-backend = Das Modell wurde mit einem Fehler beendet. Details stehen im Protokoll.
+ai-error-runtime-missing = Die Laufzeit für die KI auf diesem Gerät ({ $file }) fehlt. Sie gehört zur App und liegt neben ihr. Gesucht wurde in: { $places }. Laden Sie die App erneut herunter.
 ai-digest-malformed = Eine Dateiprüfsumme hat die falsche Form.
 ai-digest-unknown-algorithm = Die Dateiprüfsumme nutzt ein Verfahren, das diese Version nicht unterstützt.
 ai-why-list-header = Die Mail hat einen { $name }-Header.
