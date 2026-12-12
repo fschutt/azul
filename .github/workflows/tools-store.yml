@@ -1,0 +1,50 @@
+name: tools store
+
+# The steps of the tool store on a runner: libs/azci-tools/experiments/store-publish.sh.
+#   dry-run     lists what would go into the store and the totals; sends nothing and contacts no store
+#   migrate     brings the tables and columns of the store up to date
+#   upload      runs ingest.sh, adds the artifacts of the run `artifact_run`, sends the tools and artifacts that passed
+#   recompress  packs the rows that are stored as they are
+# migrate, upload and recompress write to the store (Turso). They run only when `go` is exactly: the owner said go (T2)
+# The secrets of the store reach only those steps; ingest.sh (it runs foreign code) runs without them.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'What to do'
+        type: choice
+        options:
+          - dry-run
+          - migrate
+          - upload
+          - recompress
+        default: dry-run
+      go:
+        description: 'For migrate, upload and recompress: exactly "the owner said go (T2)"'
+        type: string
+        default: ''
+      artifact_run:
+        description: 'Run id of artifact-llvm.sh whose artifacts go with the tools'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  store:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The store
+        env:
+          MODE: ${{ inputs.mode }}
+          GO: ${{ inputs.go }}
+          ARTIFACT_RUN: ${{ inputs.artifact_run }}
+          GH_TOKEN: ${{ github.token }}
+          AZCI_TURSO_URL: ${{ inputs.mode != 'dry-run' && secrets.WASIX_TOOL_STORE_URL || '' }}
+          AZCI_TURSO_TOKEN: ${{ inputs.mode != 'dry-run' && secrets.WASIX_TOOL_STORE_APIKEY || '' }}
+        run: bash libs/azci-tools/experiments/store-publish.sh "$MODE"
