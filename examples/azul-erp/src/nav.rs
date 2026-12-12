@@ -8,11 +8,16 @@
 //! entries: Register, Categories, Locations, ...) its rows; a row carries the number of records the
 //! page lists. A row's TAG is `module * TAG_STRIDE + page`: what the sidebar reports back.
 
+use crate::views::ViewKind;
+
 /// How many pages one module's rows hold at most (more are dropped by the plan).
 pub const MAX_PAGES: usize = 99;
 
 /// How many modules the sidebar lists at most.
 pub const MAX_MODULES: usize = 99;
+
+/// The most characters the sidebar's filter box takes (more are cut, with a line on stdout).
+pub const FILTER_CHARS: usize = 200;
 
 /// A row's tag is `module * TAG_STRIDE + page`.
 pub const TAG_STRIDE: usize = 100;
@@ -32,6 +37,8 @@ pub const fn target(tag: usize) -> (usize, usize) {
 /// A page of a module, as the sidebar needs to know it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Page {
+    /// The id of the view the row shows: its DOM id (`__azerp_page-<view id>`).
+    pub id: String,
     /// The path the row opens (the views' menu entry).
     pub path: String,
     /// The row's label.
@@ -45,6 +52,8 @@ pub struct Page {
 /// A module of the ERP: a section of the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
+    /// The group's id (`assets`): what the window remembers of an open section.
+    pub id: String,
     /// The section's title ("Assets").
     pub title: String,
     pub pages: Vec<Page>,
@@ -57,6 +66,8 @@ pub struct Module {
 /// One row of the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavRow {
+    /// The DOM id of the row, `__azerp_page-<view id>`; empty for none.
+    pub dom_id: String,
     pub label: String,
     pub icon: &'static str,
     /// The count after the label; empty for none.
@@ -68,8 +79,11 @@ pub struct NavRow {
 /// One section of the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavSection {
+    pub id: String,
     pub title: String,
     pub open: bool,
+    /// The section holds the page the window shows.
+    pub current: bool,
     pub rows: Vec<NavRow>,
 }
 
@@ -91,14 +105,17 @@ pub fn plan(modules: &[Module]) -> Vec<NavSection> {
         .take(MAX_MODULES)
         .enumerate()
         .map(|(m, module)| NavSection {
+            id: module.id.clone(),
             title: module.title.clone(),
             open: module.open,
+            current: module.current.is_some(),
             rows: module
                 .pages
                 .iter()
                 .take(MAX_PAGES)
                 .enumerate()
                 .map(|(p, page)| NavRow {
+                    dom_id: if page.id.is_empty() { String::new() } else { format!("{}page-{}", crate::ids::PREFIX, page.id) },
                     label: page.label.clone(),
                     icon: page.icon,
                     badge: badge(page.count),
@@ -126,6 +143,26 @@ pub fn page_icon(key: &str) -> &'static str {
         .iter()
         .find(|(k, _)| *k == key)
         .map_or("article", |(_, icon)| icon)
+}
+
+/// The icon of a page: the asset pages' own, else one by the kind of the view the page shows.
+#[must_use]
+pub fn icon_of(key: &str, kind: Option<ViewKind>) -> &'static str {
+    let known = page_icon(key);
+    if known != "article" {
+        return known;
+    }
+    match kind {
+        Some(ViewKind::Table | ViewKind::TableEmbedded) => "table_chart",
+        Some(ViewKind::Report) => "bar_chart",
+        Some(ViewKind::Dashboard) => "dashboard",
+        Some(ViewKind::Kanban) => "view_kanban",
+        Some(ViewKind::Calendar) => "calendar_month",
+        Some(ViewKind::Inbox) => "inbox",
+        Some(ViewKind::SearchResults) => "search",
+        Some(ViewKind::Wizard) => "auto_fix_high",
+        _ => "article",
+    }
 }
 
 /// The page of a module the window is on: the entry whose path the window's page starts with, the

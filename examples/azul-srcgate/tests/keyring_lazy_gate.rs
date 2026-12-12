@@ -115,6 +115,12 @@ const ALLOWED: &[Allow] = &[
          starts a meeting, joins one or opens a link",
     ),
     Allow::rule(
+        "examples/azul-erp/src/ui/mod.rs",
+        BUILT,
+        "Erp::new: `AppKeyrings::closed`, built once at the start and never asked; the person's click on \"keep me \
+         signed in on this device\" (not built yet) is what opens the gate",
+    ),
+    Allow::rule(
         "examples/azul-bridge/src/secrets.rs",
         BUILT,
         "the bridge is a command line program and a service: every run of it is one command the person \

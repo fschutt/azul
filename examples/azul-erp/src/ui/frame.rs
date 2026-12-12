@@ -49,10 +49,10 @@ use azul::{
 use azul_appkit::{l10n::t, shell, ui as kit};
 
 use super::{
-    delete_question, dirty_check, form, on_guard, on_key, page, preview, ribbon, sheet, sidebar,
-    status_bar, Erp,
+    delete_question, dirty_check, form, login, on_guard, on_key, page, preview, ribbon, sheet,
+    sidebar, status_bar, Erp,
 };
-use crate::{ids, metrics};
+use crate::{access::Gate, ids, metrics};
 
 /// The form the widgets of the window are built for: the answer of the kit's one phone rule
 /// ([`shell::is_phone`]) as the layout pass stored it.
@@ -84,6 +84,12 @@ pub(crate) const fn after_choice(state: SidebarState, phone: bool) -> SidebarSta
 /// The window's DOM below the body element: the frame of the page, or the settings page under its
 /// title row; the delete question and a modal form over either; the close guard of an open form.
 pub(crate) fn window(s: &mut Erp, app: &RefAny, info: &LayoutCallbackInfo) -> Dom {
+    // Nobody is signed in: the set-up, the login or the wait for the database, and nothing else.
+    if s.access.gate != Gate::Open {
+        return ShellThemeScope::create(login::screen(s, app, info))
+            .with_accent(ShellThemeAccent::Slate)
+            .body();
+    }
     let inner = if kit::settings_open(&s.kit) {
         settings_window(s, info)
     } else {

@@ -9,10 +9,13 @@ use azul::{
     prelude::*,
     widgets::{LocationBar, LocationCrumb, LocationEvent, LocationEventKind},
 };
-use azul_appkit::{l10n::t, ui as kit};
+use azul_appkit::{
+    l10n::{self, t},
+    ui as kit,
+};
 
-use super::{detail, sidebar, with_erp, Erp};
-use crate::{nav, views::ViewKind};
+use super::{detail, with_erp, Erp};
+use crate::views::ViewKind;
 
 /// What the location says: the parent line (a crumb each: its words and the tag of the sidebar row
 /// of the page it goes to) and the name under it.
@@ -39,18 +42,42 @@ pub(crate) fn place_of(module: (&str, usize), list: Option<(&str, usize)>, name:
     }
 }
 
+/// The tag of the crumb of the page `at` (an index into the catalog's pages): the crumb is found
+/// again whatever the sidebar's filter shows.
+const fn crumb_tag(at: usize) -> usize {
+    at + 1
+}
+
+/// The path of the page a crumb's tag stands for.
+pub(crate) fn crumb_path(s: &Erp, tag: usize) -> Option<String> {
+    s.state.catalog.pages.get(tag.checked_sub(1)?).map(|page| page.path.clone())
+}
+
 /// The place the window shows now.
 fn place(s: &Erp) -> Place {
-    let modules = sidebar::modules(s);
-    let module = modules.first();
-    let module_words = module.map_or_else(|| t("azerp-module-assets"), |m| m.title.clone());
-    let current = module.and_then(|m| m.current).unwrap_or(0);
-    let list_words = module
-        .and_then(|m| m.pages.get(current))
-        .map(|p| p.label.clone())
-        .unwrap_or_default();
-    let module_tag = nav::tag(0, 0);
-    let list = Some((list_words.as_str(), nav::tag(0, current)));
+    let catalog = &s.state.catalog;
+    let current = catalog.page_of(&s.state.views, &s.state.page);
+    let page = current.and_then(|at| catalog.pages.get(at).map(|page| (at, page)));
+    // the group's words and its first page the user may see; the page's words
+    let (module_words, module_tag, list_words, list_tag) = match page {
+        Some((at, page)) => {
+            let group = catalog.groups.get(page.group).map_or("", |g| g.id.as_str());
+            let first = catalog
+                .visible_groups(&s.state.views, s.access.permissions())
+                .into_iter()
+                .find(|(g, _)| *g == page.group)
+                .and_then(|(_, pages)| pages.first().copied())
+                .unwrap_or(at);
+            (
+                l10n::named(crate::ABOUT.name, "group", group),
+                crumb_tag(first),
+                s.state.labels.get(&page.key),
+                crumb_tag(at),
+            )
+        }
+        None => (t("azerp-module-assets"), crumb_tag(0), String::new(), crumb_tag(0)),
+    };
+    let list = Some((list_words.as_str(), list_tag));
     // a form open over the page: its own title under the list
     if let Some(draft) = &s.state.form {
         if let Some(view) = s.state.views.view(&draft.view) {
@@ -62,7 +89,7 @@ fn place(s: &Erp) -> Place {
         return place_of((module_words.as_str(), module_tag), None, &module_words);
     };
     let name = match route.view.kind {
-        ViewKind::Detail => detail::title_of(s, route.view, &route.params),
+        ViewKind::Detail if route.view.kind_of_records().is_some() => detail::title_of(s, route.view, &route.params),
         _ => route.view.title(&s.state.labels, false),
     };
     match route.view.kind {
@@ -96,7 +123,10 @@ extern "C" fn on_location(
 ) -> Update {
     match event.kind {
         LocationEventKind::CrumbClicked => with_erp(&mut data, &mut info, |s, _| {
-            sidebar::open_page(s, event.tag);
+            if let Some(path) = crumb_path(s, event.tag) {
+                s.state.open(&path);
+                println!("AZERP_PAGE {}", s.state.page);
+            }
         }),
         LocationEventKind::MoreClicked => with_erp(&mut data, &mut info, |s, _| {
             kit::open_settings(&s.kit, None);

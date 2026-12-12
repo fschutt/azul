@@ -148,7 +148,10 @@ name = "AzERP"
 version = "0.1.0"
 dependencies = [
  "azul-appkit",
+ "azul-crypto",
  "azul-dll",
+ "azul-erp-core",
+ "azul-erp-glue",
  "azul-pim",
  "azul-storage",
  "chrono",

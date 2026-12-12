@@ -26,12 +26,20 @@ pub(crate) fn sampled_state() -> State {
 /// The app on the sample register: a desktop window, no kit behind it. The test holds the words:
 /// `let _words = crate::l10n::in_english();` first (a guard bound in a helper drops when the helper returns).
 pub(crate) fn erp() -> Erp {
-    Erp::new(RefAny::new(()), sampled_state(), false, (1280.0, 800.0))
+    signed_in(Erp::new(RefAny::new(()), sampled_state(), false, (1280.0, 800.0)))
+}
+
+/// `erp` with an administrator at the window (a window that has opened its database and been
+/// signed in to), as every screen's test starts.
+pub(crate) fn signed_in(mut erp: Erp) -> Erp {
+    let all = erp.state.catalog.all_permissions();
+    erp.access.fixture_admin(all, today().and_hms_opt(9, 0, 0).unwrap());
+    erp
 }
 
 /// The app with no record at all (a first launch).
 pub(crate) fn empty_erp() -> Erp {
     let mut state = State::new(today());
     state.load(&[]);
-    Erp::new(RefAny::new(()), state, false, (1280.0, 800.0))
+    signed_in(Erp::new(RefAny::new(()), state, false, (1280.0, 800.0)))
 }

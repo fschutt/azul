@@ -18,6 +18,7 @@ use azul_pim::write_queue::WriteQueue;
 use chrono::{Datelike, NaiveDate};
 
 use crate::{
+    catalog::Catalog,
     csv_io, depreciation,
     model::{
         self, Asset, Category, Checkout, Location, MaintenanceEntry, MaintenanceKind, Record,
@@ -85,7 +86,10 @@ pub struct Selected {
 
 /// The app's state.
 pub struct State {
+    /// Every view of the 30 files, and the menu of the asset section.
     pub views: ViewFile,
+    /// The groups and pages of the sidebar, and what each endpoint needs.
+    pub catalog: Catalog,
     pub labels: Labels,
     pub book: Book,
     /// The records were read (until then the page says so).
@@ -120,8 +124,14 @@ impl State {
     /// A state on the register, nothing loaded yet.
     #[must_use]
     pub fn new(today: NaiveDate) -> State {
+        let (catalog, mut views) = Catalog::embedded();
+        if views.views.is_empty() {
+            // the packed files did not read (said on stderr): the asset views alone still make a window
+            views = ViewFile::assets();
+        }
         State {
-            views: ViewFile::assets(),
+            views,
+            catalog,
             labels: Labels::en(),
             book: Book::default(),
             loaded: false,
@@ -211,12 +221,15 @@ impl State {
         };
         let kind = route.view.kind;
         let view = route.view.id.clone();
+        // a form of a record the register does not keep (a company, an invoice) has no form here yet:
+        // the page says so, with the way back
+        let keeps_records = route.view.kind_of_records().is_some();
         // A form edits the record its path names when it can put it; a
         // post-only form with an id (a check-out) makes a record for it.
         let editing = route.editing() && route.view.api.put.is_some();
         let params = route.params.clone();
         match kind {
-            ViewKind::Form | ViewKind::FormModal => self.open_form(&view, params, editing),
+            ViewKind::Form | ViewKind::FormModal if keeps_records => self.open_form(&view, params, editing),
             _ => {
                 if kind == ViewKind::Wizard {
                     self.run_step = 0;

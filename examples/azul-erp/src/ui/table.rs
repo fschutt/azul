@@ -22,15 +22,16 @@ use azul::{
         DataTableEventKind, DataTableSortKind, DataTableView, ListSelection,
     },
 };
-use azul_appkit::l10n::t;
+use azul_appkit::l10n::{t, t_args, Arg};
 
-use super::{frame, states, with_erp, Erp};
+use super::{frame, jobs::ListStatus, states, with_erp, Erp};
 use crate::{
     follow::Effect,
     ids,
     metrics, nav,
     store::Kind,
     views::{
+        generic,
         rows::{self, Grid},
         spec::{self, ColumnSpec, ColumnType},
         View,
@@ -167,7 +168,7 @@ pub fn fill_width(columns: &mut [ColumnSpec], width: f32, scale: f32) {
 pub fn page(s: &mut Erp, app: &RefAny, view: &View, phone: bool) -> Dom {
     let title = view.title(&s.state.labels, false);
     let Some(kind) = view.kind_of_records() else {
-        return states::quiet("table_chart", &t("azerp-table-no-records"), &view.id);
+        return generic_page(s, app, view, &title, phone);
     };
     let columns = columns_for(view, &s.state.labels, phone, s.pane_width, s.text_scale);
     let grid = rows::grid(kind, &columns, None, &s.state.ctx());
@@ -198,6 +199,49 @@ pub fn page(s: &mut Erp, app: &RefAny, view: &View, phone: bool) -> Dom {
         app,
         on_table_event as DataTableOnEventCallbackType,
     )
+}
+
+/// The page of a `table` view of the database: the rows the job read ([`crate::ui::jobs`]) through
+/// the generic record, listed read-only; the designed states while they load, when there are none
+/// and when the database said no. There is no Preview and no record page behind a row yet.
+fn generic_page(s: &mut Erp, app: &RefAny, view: &View, title: &str, phone: bool) -> Dom {
+    s.table_kind = None;
+    s.row_paths.clear();
+    s.row_ids.clear();
+    s.state.clear_selection();
+    if s.generic.page != s.state.page {
+        return states::quiet("hourglass_empty", &t("azerp-list-loading"), title);
+    }
+    match &s.generic.status {
+        ListStatus::Idle | ListStatus::Loading => states::quiet("hourglass_empty", &t("azerp-list-loading"), title),
+        ListStatus::Failed(why) => states::quiet("error", &t("azerp-list-failed"), why),
+        ListStatus::Ready(records) => {
+            let columns = columns_for(view, &s.state.labels, phone, s.pane_width, s.text_scale);
+            let grid = generic::grid(records, &columns);
+            if grid.is_empty() {
+                return states::quiet(
+                    "inventory_2",
+                    &t_args("azerp-none-yet", &[("title", Arg::from(title))]),
+                    &t("azerp-list-empty"),
+                );
+            }
+            s.row_ids = grid.ids.clone();
+            grid_table(
+                TableSpec {
+                    id: ids::TABLE,
+                    name: title,
+                    columns: &columns,
+                    view: s.table.clone(),
+                    filter: true,
+                    phone,
+                    scale: s.text_scale,
+                },
+                grid,
+                app,
+                on_table_event as DataTableOnEventCallbackType,
+            )
+        }
+    }
 }
 
 /// The selection is on a row of the table: the record the Preview shows. The first build of a page

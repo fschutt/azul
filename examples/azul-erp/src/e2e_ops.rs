@@ -12,7 +12,7 @@ use azul::{
 
 use crate::{
     store::Book,
-    ui::{run_action, with_erp},
+    ui::{run_action, with_erp_quiet},
     views::{spec::ActionKind, Params},
 };
 
@@ -104,19 +104,21 @@ extern "C" fn on_op(
         handled: true,
         json: AzString::from(json.to_string().as_str()),
     };
+    // the ops are the harness's, not the person's: they neither touch the idle clock nor wait for
+    // a lock that has not been opened
     let result = match name.as_str() {
         OP_RESET => {
-            let _ = with_erp(&mut data, &mut info, |s, _| s.fresh());
+            let _ = with_erp_quiet(&mut data, &mut info, |s, _| s.fresh());
             answer(serde_json::json!({ "success": true }))
         }
         OP_TAB => {
             let index = tab_asked(args.as_str());
-            let _ = with_erp(&mut data, &mut info, |s, _| s.ribbon_tab = index);
+            let _ = with_erp_quiet(&mut data, &mut info, |s, _| s.ribbon_tab = index);
             answer(serde_json::json!({ "success": true, "tab": index }))
         }
         OP_OPEN => {
             let mut asked = None;
-            let _ = with_erp(&mut data, &mut info, |s, info| {
+            let _ = with_erp_quiet(&mut data, &mut info, |s, info| {
                 asked = open_asked(args.as_str(), &s.state.book);
                 if let Some((path, params)) = &asked {
                     run_action(s, info, &ActionKind::Link(path.clone()), params);

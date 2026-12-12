@@ -205,13 +205,14 @@ fn page_commands(s: &Erp) -> Vec<(ActionSpec, Params)> {
         .collect()
 }
 
-/// The path of the first view of `kind` (the reports, the depreciation run).
+/// The path of the first asset view of `kind` (the reports, the depreciation run): the other
+/// sections have reports and wizards of their own, which the named panels are not built for.
 fn path_of(s: &Erp, kind: ViewKind) -> Option<String> {
     s.state
         .views
         .views
         .values()
-        .find(|v| v.kind == kind)
+        .find(|v| v.kind == kind && v.is_asset_screen())
         .and_then(|v| v.path.all().first().map(|p| (*p).to_string()))
 }
 
@@ -273,7 +274,7 @@ fn reports(s: &Erp, app: &RefAny) -> RibbonTab {
         let on = s
             .state
             .route()
-            .is_some_and(|r| r.view.kind == ViewKind::Report);
+            .is_some_and(|r| r.view.kind == ViewKind::Report && r.view.is_asset_screen());
         report = report.with_item(RibbonItem::LargeButton(
             button(
                 app,

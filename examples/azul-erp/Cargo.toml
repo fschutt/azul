@@ -25,6 +25,11 @@ azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 azul-storage = { path = "../azul-storage" }
 # The write-behind queue every Azlin app's durable writes go through (one batch in flight).
 azul-pim = { path = "../azul-pim" }
+# The data layer, the business functions and the one crypto crate (passwords: Argon2id, suite 3).
+# Plain Rust, no libazul: the app sees the database only through the `ErpDb` trait.
+azul-erp-core = { path = "../azul-erp-core" }
+azul-erp-glue = { path = "../azul-erp-glue" }
+azul-crypto = { path = "../azul-crypto" }
 # The view JSON and the record files.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

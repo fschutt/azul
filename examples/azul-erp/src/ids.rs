@@ -91,6 +91,28 @@ names! {
     FIELD_ROW = "field-row";
     FIELD_LABEL = "field-label";
     PILL = "pill";
+    /// The sidebar's filter box (in the sidebar's header).
+    SIDEBAR_FILTER = "sidebar-filter";
+    /// The first-run set-up: the screen, its heading, its fields, its button, its problem line.
+    SETUP = "setup";
+    SETUP_TITLE = "setup-title";
+    SETUP_COMPANY = "setup-company";
+    SETUP_LANGUAGE = "setup-language";
+    SETUP_NAME = "setup-name";
+    SETUP_EMAIL = "setup-email";
+    SETUP_PASSWORD = "setup-password";
+    SETUP_PASSWORD_AGAIN = "setup-password-again";
+    SETUP_SUBMIT = "setup-submit";
+    SETUP_PROBLEM = "setup-problem";
+    /// The login: the screen, its heading, its two fields, its button, its problem line.
+    LOGIN = "login";
+    LOGIN_TITLE = "login-title";
+    LOGIN_EMAIL = "login-email";
+    LOGIN_PASSWORD = "login-password";
+    LOGIN_SUBMIT = "login-submit";
+    LOGIN_PROBLEM = "login-problem";
+    /// The "Sign out" button (the sidebar's foot).
+    SIGN_OUT = "sign-out";
 }
 
 /// The id of a button made from a view action (`__azerp_action-export_csv`,
@@ -121,4 +143,10 @@ pub fn field(name: &str) -> AzString {
 #[must_use]
 pub fn tab(index: usize) -> AzString {
     AzString::from(format!("{PREFIX}tab-{index}"))
+}
+
+/// The id of a sidebar page row: the view's id (`__azerp_page-assets_category_list`).
+#[must_use]
+pub fn page(view_id: &str) -> AzString {
+    AzString::from(format!("{PREFIX}page-{view_id}"))
 }

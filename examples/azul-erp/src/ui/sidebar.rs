@@ -9,15 +9,16 @@
 //! the window aside, and choosing a page closes it.
 
 use azul::{
-    callbacks::SidebarOnEventCallbackType,
+    callbacks::{ButtonOnClickCallbackType, SidebarOnEventCallbackType, TextInputOnTextInputCallbackType},
     prelude::*,
     widgets::{
-        PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction, SidebarRow,
-        SidebarSection, SidebarStatus, SidebarSurface,
+        Button, OnTextInputReturn, PieTone, Sidebar, SidebarEvent, SidebarEventKind, SidebarQuickAction,
+        SidebarRow, SidebarSection, SidebarState, SidebarStatus, SidebarSurface, TextInput, TextInputState,
+        TextInputValid,
     },
 };
 use azul_appkit::{
-    l10n::{label, t, t_args, Arg},
+    l10n::{self, label, t, t_args, Arg},
     ui as kit,
 };
 
@@ -25,50 +26,113 @@ use super::{apply_action, frame, share, with_erp, Erp};
 use crate::{
     ids, nav, reports,
     views::{
+        generic,
         spec::{ActionKind, ActionSpec},
-        Params,
+        Params, View, ViewKind,
     },
 };
 
-/// The ERP's modules as the sidebar lists them now: the asset module, its pages the views' menu,
-/// each with the number of records it lists.
-pub(crate) fn modules(s: &Erp) -> Vec<nav::Module> {
-    let views = &s.state.views;
-    let paths: Vec<&str> = views.menu.iter().map(|m| m.path.as_str()).collect();
-    let pages: Vec<nav::Page> = views
-        .menu
-        .iter()
-        .map(|entry| nav::Page {
-            path: entry.path.clone(),
-            label: s.state.labels.get(&entry.key),
-            icon: nav::page_icon(&entry.key),
-            count: views
-                .route(&entry.path)
-                .and_then(|route| route.view.kind_of_records())
-                .map(|kind| s.state.book.count(kind)),
-        })
-        .collect();
-    vec![nav::Module {
-        title: t("azerp-module-assets"),
-        pages,
-        current: nav::current_page(&paths, &s.state.page),
-        open: s.module_open,
-    }]
+/// How many rows a table of the database has, as the sidebar counts them: the asset pages from the
+/// register, the others from the counts read after the sign-in. `None` for a page that is no list
+/// and for a table not counted (yet).
+fn count_of(s: &Erp, view: Option<&View>) -> Option<usize> {
+    let view = view?;
+    if let Some(kind) = view.kind_of_records() {
+        return Some(s.state.book.count(kind));
+    }
+    if view.kind != ViewKind::Table {
+        return None;
+    }
+    generic::table_of(&s.state.catalog, view).and_then(|table| s.counts.get(&table).copied())
 }
 
-/// The sidebar of the window now.
+/// The groups of the ERP as the sidebar lists them now: each group the signed-in user may see (it
+/// shows when at least one of its pages does), its pages with the number of records they list. The
+/// filter box keeps the pages whose words contain what is typed (all pages of a group whose own
+/// words do) and opens every group that has one.
+pub(crate) fn modules(s: &Erp) -> Vec<nav::Module> {
+    let state = &s.state;
+    let catalog = &state.catalog;
+    let current = catalog.page_of(&state.views, &state.page);
+    let filter = s.filter.trim().to_lowercase();
+    let mut modules = Vec::new();
+    for (group_at, page_ids) in catalog.visible_groups(&state.views, s.access.permissions()) {
+        let Some(group) = catalog.groups.get(group_at) else {
+            continue;
+        };
+        let title = l10n::named(crate::ABOUT.name, "group", &group.id);
+        let group_matches = filter.is_empty() || title.to_lowercase().contains(&filter);
+        let mut pages = Vec::new();
+        let mut current_in = None;
+        for page_at in page_ids {
+            let Some(page) = catalog.pages.get(page_at) else {
+                continue;
+            };
+            let label = state.labels.get(&page.key);
+            if !group_matches && !label.to_lowercase().contains(&filter) {
+                continue;
+            }
+            let view = page.view.as_deref().and_then(|id| state.views.view(id));
+            if current == Some(page_at) {
+                current_in = Some(pages.len());
+            }
+            pages.push(nav::Page {
+                id: page.view.clone().unwrap_or_default(),
+                path: page.path.clone(),
+                label,
+                icon: nav::icon_of(&page.key, view.map(|v| v.kind)),
+                count: count_of(s, view),
+            });
+        }
+        if pages.is_empty() {
+            continue;
+        }
+        modules.push(nav::Module {
+            id: group.id.clone(),
+            title,
+            pages,
+            current: current_in,
+            open: !filter.is_empty() || s.open_groups.contains(&group.id),
+        });
+    }
+    modules
+}
+
+/// The group of the page the window shows opens when the page changes: a link, Back, a row of
+/// another group. A group the user closed stays closed until the page changes again.
+pub(crate) fn open_group_of_page(s: &mut Erp) {
+    if s.groups_page == s.state.page {
+        return;
+    }
+    s.groups_page = s.state.page.clone();
+    let catalog = &s.state.catalog;
+    let group = catalog
+        .page_of(&s.state.views, &s.state.page)
+        .and_then(|at| catalog.pages.get(at))
+        .and_then(|page| catalog.groups.get(page.group))
+        .map(|group| group.id.clone());
+    if let Some(id) = group {
+        s.open_groups.insert(id);
+    }
+}
+
+/// The sidebar of the window now. Expanded it lists every group; the rail lists the pages of the
+/// group the window is in (an icon each): a rail of 83 buttons would be no rail.
 pub(crate) fn sidebar(s: &Erp, app: &RefAny) -> Sidebar {
+    let rail = s.sidebar != SidebarState::Expanded;
     let sections: Vec<SidebarSection> = nav::plan(&modules(s))
         .iter()
+        .filter(|section| !rail || section.current)
         .map(|section| {
             SidebarSection::create(section.title.as_str())
                 .with_rows(section.rows.iter().map(sidebar_row).collect::<Vec<_>>())
-                // a module's title row opens and closes its pages
+                // a group's title row opens and closes its pages
                 .with_collapsible(section.open)
         })
         .collect();
     let mut sidebar = Sidebar::create()
         .with_sections(sections)
+        .with_header(filter_box(s, app))
         .with_quick_access(quick_actions(s))
         .with_help(label("azerp-help"))
         .with_label(label("azerp-modules"))
@@ -83,12 +147,58 @@ pub(crate) fn sidebar(s: &Erp, app: &RefAny) -> Sidebar {
     sidebar
 }
 
+/// The slot over the rows: the filter box and, for the signed-in user, the sign-out button. The
+/// rail drops it.
+fn filter_box(s: &Erp, app: &RefAny) -> Dom {
+    let input = TextInput::create_search()
+        .with_text(s.filter.as_str())
+        .with_placeholder(t("azerp-sidebar-filter"))
+        .with_accessibility_name(t("azerp-sidebar-filter"))
+        .with_on_text_input(app.clone(), on_filter as TextInputOnTextInputCallbackType)
+        .dom()
+        .with_id(ids::SIDEBAR_FILTER);
+    let out = Button::create(t("azerp-sign-out"))
+        .with_icon("logout")
+        .with_on_click(app.clone(), on_sign_out as ButtonOnClickCallbackType)
+        .dom()
+        .with_id(ids::SIGN_OUT);
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: column; padding: 8px; gap: 6px;")
+        .with_child(input)
+        .with_child(out)
+}
+
+/// A keystroke in the filter box: the pages it keeps are listed at once.
+extern "C" fn on_filter(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    let text = state.get_text().as_str().to_string();
+    let capped: String = text.chars().take(nav::FILTER_CHARS).collect();
+    if capped.len() < text.len() {
+        println!("AZERP_CAPPED filter {} {}", text.chars().count(), nav::FILTER_CHARS);
+    }
+    if let Some(mut s) = data.downcast_mut::<Erp>() {
+        s.filter = capped;
+    }
+    OnTextInputReturn { update: Update::RefreshDom, valid: TextInputValid::Yes }
+}
+
+/// "Sign out": the login screen, nothing of the session kept.
+extern "C" fn on_sign_out(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_erp(&mut data, &mut info, |s, _| {
+        s.access.sign_out();
+        s.filter.clear();
+        println!("AZERP_SIGNED_OUT");
+    })
+}
+
 /// A row of the plan as a row of the sidebar.
 fn sidebar_row(row: &nav::NavRow) -> SidebarRow {
     let mut built = SidebarRow::create(row.label.as_str())
         .with_icon(row.icon)
         .with_tag(row.tag)
         .with_selected(row.selected);
+    if !row.dom_id.is_empty() {
+        built = built.with_dom_id(row.dom_id.as_str());
+    }
     if !row.badge.is_empty() {
         built = built.with_badge(row.badge.clone());
     }
@@ -206,13 +316,30 @@ fn run_quick(s: &mut Erp, quick: nav::Quick) -> Option<String> {
 
 /// Shows the page the row with `tag` stands for; `false` when the tag is none of the window's.
 pub(crate) fn open_page(s: &mut Erp, tag: usize) -> bool {
-    let (_, page) = nav::target(tag);
-    let Some(path) = s.state.views.menu.get(page).map(|m| m.path.clone()) else {
+    let (module, page) = nav::target(tag);
+    let Some(path) = modules(s)
+        .get(module)
+        .and_then(|m| m.pages.get(page))
+        .map(|p| p.path.clone())
+    else {
         return false;
     };
     s.state.open(&path);
     println!("AZERP_PAGE {}", s.state.page);
     true
+}
+
+/// A group's title was pressed: its pages show or hide. The section's place in the expanded
+/// sidebar is the group's place in [`modules`].
+fn toggle_group(s: &mut Erp, section: usize, open: bool) {
+    let Some(id) = modules(s).get(section).map(|m| m.id.clone()) else {
+        return;
+    };
+    if open {
+        s.open_groups.insert(id);
+    } else {
+        s.open_groups.remove(&id);
+    }
 }
 
 /// Every report of the sidebar: a page chosen, a module's title, the toggle, Help, a
@@ -226,7 +353,7 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
                     s.sidebar = frame::after_choice(s.sidebar, phone);
                 }
             }
-            SidebarEventKind::SectionToggled => s.module_open = event.expand,
+            SidebarEventKind::SectionToggled => toggle_group(s, event.index, event.expand),
             SidebarEventKind::StateChanged => s.sidebar = event.state,
             SidebarEventKind::HelpClicked => {
                 kit::open_settings(&s.kit, Some("Shortcuts"));

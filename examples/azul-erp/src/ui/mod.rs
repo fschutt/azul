@@ -22,7 +22,9 @@
 pub mod detail;
 pub mod form;
 pub mod frame;
+pub mod jobs;
 pub mod location;
+pub mod login;
 pub mod panels;
 pub mod preview;
 pub mod ribbon;
@@ -32,7 +34,11 @@ pub mod sidebar;
 pub mod states;
 pub mod table;
 
-use std::path::PathBuf;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use azul::{
     callbacks::{
@@ -48,13 +54,16 @@ use azul::{
     },
 };
 use azul_appkit::{
+    ai_page::AppKeyrings,
     files::{FileJob, FileOutcome},
-    l10n::{self, t, t_args, Arg},
+    l10n::{t, t_args, Arg},
     ui::{self as kit, Kit},
 };
+use azul_erp_core::ErpDb;
 use azul_pim::write_queue::Write;
 
 use crate::{
+    access::Access,
     app::State,
     follow::Follow,
     ids, metrics, money, reports,
@@ -113,8 +122,28 @@ pub struct Erp {
     pub form_seen: Option<bool>,
     /// The sidebar: the rail, expanded, or the 16 px handle.
     pub sidebar: SidebarState,
-    /// Whether the module's section of the sidebar is open.
-    pub module_open: bool,
+    /// The groups of the sidebar that are open (their ids); the group of the page the window shows
+    /// opens with the page.
+    pub open_groups: BTreeSet<String>,
+    /// The page the open groups were last set for.
+    pub groups_page: String,
+    /// What is typed in the sidebar's filter box.
+    pub filter: String,
+    /// Who is at the window: the gate in front of the ERP, the session, the sign-in drafts.
+    pub access: Access,
+    /// The database, once the thread has opened it.
+    pub db: Option<Arc<dyn ErpDb>>,
+    /// The number of rows of each table the sidebar counts (the generated `<table>__count`), read
+    /// once after the sign-in.
+    pub counts: BTreeMap<String, usize>,
+    /// The rows of the table page the window shows when it is a table of the database.
+    pub generic: jobs::GenericPage,
+    /// The database jobs on their threads.
+    pub running: usize,
+    /// The OS keyring behind a gate that is closed: AzERP asks the keychain for nothing at start
+    /// and calls neither of the two; it is here for the day "keep me signed in on this device" is
+    /// built (the click opens the gate, a timer never does).
+    pub keyrings: AppKeyrings,
     /// Whether the Preview shows, and the size the drag left it at (0: the default).
     pub preview_open: bool,
     pub preview_size: f32,
@@ -157,7 +186,15 @@ impl Erp {
             form_seen: None,
             // a touch platform starts as a phone does until the window is measured
             sidebar: azul_appkit::shell::initial_sidebar(azul_appkit::shell::draws_under_the_bars()),
-            module_open: true,
+            open_groups: BTreeSet::new(),
+            groups_page: String::new(),
+            filter: String::new(),
+            access: Access::new(),
+            db: None,
+            counts: BTreeMap::new(),
+            generic: jobs::GenericPage::default(),
+            running: 0,
+            keyrings: AppKeyrings::closed("AzERP keeps a device key only when you choose to stay signed in"),
             preview_open: true,
             preview_size: 0.0,
             ribbon_tab: 0,
@@ -178,13 +215,20 @@ impl Erp {
         self.row_paths.clear();
         self.follow.reset();
         self.sidebar = azul_appkit::shell::initial_sidebar(self.phone);
-        self.module_open = true;
+        self.open_groups.clear();
+        self.groups_page.clear();
+        self.filter.clear();
+        self.generic = jobs::GenericPage::default();
         self.preview_open = true;
         self.preview_size = 0.0;
         self.ribbon_tab = 0;
         self.sheet_open = false;
         self.asking = false;
         self.reference_query = None;
+        // a first start of the asset screens: a signed-in administrator, as the screens' scenarios and tests
+        // have always begun (a real start goes through the set-up and the sign-in)
+        let all = self.state.catalog.all_permissions();
+        self.access.fixture_admin(all, chrono::Utc::now().naive_utc());
     }
 
     /// The data root (the bucket's root, later).
@@ -213,8 +257,33 @@ pub fn with_erp(
     let Some(mut guard) = data.downcast_mut::<Erp>() else {
         return Update::DoNothing;
     };
+    // a callback of the user is activity; a window that was idle past its limit locks first
+    let now = crate::auth::millis(chrono::Utc::now().naive_utc());
+    if guard.access.check_idle(now) {
+        println!("AZERP_LOCKED idle");
+        return Update::RefreshDom;
+    }
+    guard.access.touch(now);
     f(&mut guard, info);
     pump(&mut guard, info, &app);
+    jobs::after(&mut guard, info, &app);
+    Update::RefreshDom
+}
+
+/// [`with_erp`] for what a thread reports (a database job's answer, a file job's): it is no
+/// activity of the user, so the idle clock is left alone.
+pub fn with_erp_quiet(
+    data: &mut RefAny,
+    info: &mut CallbackInfo,
+    f: impl FnOnce(&mut Erp, &mut CallbackInfo),
+) -> Update {
+    let app = data.clone();
+    let Some(mut guard) = data.downcast_mut::<Erp>() else {
+        return Update::DoNothing;
+    };
+    f(&mut guard, info);
+    pump(&mut guard, info, &app);
+    jobs::after(&mut guard, info, &app);
     Update::RefreshDom
 }
 
@@ -258,7 +327,7 @@ pub extern "C" fn on_files(mut data: RefAny, mut msg: RefAny, mut info: Callback
     let Some(reply) = kit::take_reply(&mut msg) else {
         return Update::DoNothing;
     };
-    with_erp(&mut data, &mut info, |s, _info| match reply.tag {
+    with_erp_quiet(&mut data, &mut info, |s, _info| match reply.tag {
         TAG_LOAD => loaded(s, &reply.outcomes),
         TAG_WRITE => written(s, &reply.outcomes),
         TAG_IMPORT => import_read(s, &reply.outcomes),
@@ -356,6 +425,7 @@ pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     if s.state.form.is_none() {
         s.reference_query = None;
     }
+    sidebar::open_group_of_page(s);
     if s.table_page != s.state.page {
         s.table = DataTableView::create();
         s.inner_table = DataTableView::create();
@@ -378,12 +448,15 @@ fn page(s: &mut Erp, app: &RefAny, phone: bool) -> Dom {
     let Some((view, params)) = s.state.route().map(|r| (r.view.clone(), r.params.clone())) else {
         return states::quiet("construction", &t("azerp-nothing-here"), &s.state.page);
     };
+    // the named panels, the record pages and the forms are the asset section's; a view of another
+    // section is a table (listed from the database) or the designed "not built yet" page
+    let assets = view.is_asset_screen();
     match view.kind {
         ViewKind::Table | ViewKind::TableEmbedded => table::page(s, app, &view, phone),
-        ViewKind::Detail => detail::page(s, app, &view, &params, phone),
-        ViewKind::Report => panels::reports(s),
-        ViewKind::Wizard => panels::run(s, app, &view),
-        ViewKind::Custom => panels::import(s, app),
+        ViewKind::Detail if view.kind_of_records().is_some() => detail::page(s, app, &view, &params, phone),
+        ViewKind::Report if assets => panels::reports(s),
+        ViewKind::Wizard if assets => panels::run(s, app, &view),
+        ViewKind::Custom if assets => panels::import(s, app),
         _ => states::no_screen(&view),
     }
 }

@@ -4,6 +4,7 @@ use super::*;
 
 fn page(path: &str, label: &str, count: Option<usize>) -> Page {
     Page {
+        id: String::new(),
         path: path.to_string(),
         label: label.to_string(),
         icon: "article",
@@ -13,6 +14,7 @@ fn page(path: &str, label: &str, count: Option<usize>) -> Page {
 
 fn assets() -> Module {
     Module {
+        id: String::from("assets"),
         title: String::from("Assets"),
         pages: vec![
             page("/accounting/assets", "Register", Some(12)),

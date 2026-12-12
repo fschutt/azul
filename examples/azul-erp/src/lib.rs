@@ -36,12 +36,24 @@
 
 /// The app's state without a window: navigation, forms, what changes write.
 pub mod app;
+/// Who is at the window: the gate in front of the ERP, the session, the sign-in drafts.
+pub mod access;
+/// The first-run set-up, the sign-in, the lock (passwords only through azul-crypto).
+pub mod auth;
+/// The 30 view files together: the sidebar's groups and pages, what each endpoint needs.
+pub mod catalog;
 /// CSV export of the register and a schedule; CSV import with a mapping.
 pub mod csv_io;
 /// Straight-line and declining-balance schedules, the book value on a day.
 pub mod depreciation;
 /// AzERP's ops for the scenario files: a first start, the form factor.
 pub mod e2e_ops;
+/// The files the registry is loaded from.
+pub mod erp_data;
+/// A database in memory for the tests of the sign-in and the lists.
+#[cfg(test)]
+#[path = "fake_db_test.rs"]
+pub(crate) mod fake_db_test;
 /// What the window's tests share: the sample register as a state, the app on it.
 #[cfg(test)]
 #[path = "fixtures_test.rs"]
@@ -66,8 +78,14 @@ pub mod nav;
 /// Totals by category and location, the depreciation forecast,
 /// maintenance due, overdue check-outs.
 pub mod reports;
+/// The app against the real registry and the database in memory.
+#[cfg(test)]
+#[path = "real_db_test.rs"]
+mod real_db_test;
 /// The `--sample` register.
 pub mod sample;
+/// The whole window as one JSON text: what the e2e scenarios and the website's pictures set.
+pub mod scene;
 /// The data tree (`erp/<kind>/<uuid>.json`) and the records in memory.
 pub mod store;
 /// The window: the widget family around the interpreted views.
@@ -162,7 +180,7 @@ pub static SHORTCUTS: [Shortcut; 6] = [
 ];
 
 /// The settings page's own categories (none: the kit's are enough).
-static APP_CATEGORIES: [&str; 0] = [];
+pub(crate) static APP_CATEGORIES: [&str; 0] = [];
 
 /// The day the app works on: `AZERP_TODAY` (`YYYY-MM-DD`, for scripts that
 /// need the same book values every run), else today.
@@ -236,7 +254,7 @@ pub fn start() {
         (800.0, 520.0),
         on_window_created,
     ));
-    App::create(RefAny::new(erp), config).run(window);
+    App::create(azul_appkit::app_state_ref_any::state_ref_any(erp), config).run(window);
 }
 
 /// The Android entry: the loaded library's constructor starts the app (the other phone apps do the same).
@@ -259,6 +277,11 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     // what the system hands to the app ("Open with AzERP", a CSV shared to it): the import page shows the preview
     info.set_open_handler(app.clone(), ui::share::on_open);
     ui::spawn_load(&mut info, &app, &root);
+    // the database opens on a thread (the window shows the wait), and the window locks when idle
+    if let Some(mut s) = data.downcast_mut::<ui::Erp>() {
+        ui::jobs::start(&mut s, &mut info, &app);
+    }
+    ui::login::watch_idle(&mut info, &app);
     Update::DoNothing
 }
 

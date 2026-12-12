@@ -50,10 +50,16 @@ fn the_window_says_where_it_is_on_every_page_the_views_route_to() {
     assert_eq!(asset.name, name, "the record's name is the big line");
     assert_eq!(asset.parents.len(), 2, "the module and the register");
     assert_eq!(
-        asset.parents[1].1,
-        nav::tag(0, 0),
+        crumb_path(&s, asset.parents[1].1).as_deref(),
+        Some("/accounting/assets"),
         "the register crumb goes to the register"
     );
+    assert_eq!(
+        crumb_path(&s, asset.parents[0].1).as_deref(),
+        Some("/accounting/assets"),
+        "the module crumb goes to the first page of the module"
+    );
+    assert_eq!(asset.parents[0].0, "Assets");
 
     s.state.open(&format!("/accounting/assets/{id}/edit"));
     assert_eq!(place(&s).name, "Edit asset", "a form says its title");
@@ -63,4 +69,15 @@ fn the_window_says_where_it_is_on_every_page_the_views_route_to() {
     assert_eq!(place(&s).name, "Asset categories");
     s.state.open("/assets/reports");
     assert_eq!(place(&s).name, "Asset reports");
+}
+
+#[test]
+fn a_page_of_another_group_says_its_own_group() {
+    let _words = crate::l10n::in_english();
+    use crate::fixtures_test::erp;
+    let mut s = erp();
+    s.state.open("/sales/companies");
+    let here = place(&s);
+    assert_eq!(here.parents.first().map(|p| p.0.as_str()), Some("Sales"), "{here:?}");
+    assert_eq!(crumb_path(&s, 0), None, "no page has the tag 0");
 }

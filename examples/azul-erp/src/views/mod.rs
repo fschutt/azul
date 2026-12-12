@@ -28,6 +28,7 @@
 //! with tabs whose named panels (`DepreciationSchedulePanel`, ...) are built
 //! by hand, as the README says.
 
+pub mod generic;
 pub mod rows;
 pub mod spec;
 
@@ -63,14 +64,29 @@ pub struct ViewFile {
 pub struct MenuEntry {
     pub key: String,
     pub path: String,
+    /// The sidebar group the page belongs to; the group named like the file when there is none.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// The id of the view the path shows (the router finds it when it is not said).
+    #[serde(default)]
+    pub view: Option<String>,
+    /// The place of the page in its group, across files.
+    #[serde(default)]
+    pub order: Option<u32>,
 }
 
-/// A view's path, or its paths (a form for "new" and "edit").
+/// A view's path, or its paths (a form for "new" and "edit"). An embedded table or a modal has none.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub enum Paths {
     One(String),
     Many(Vec<String>),
+}
+
+impl Default for Paths {
+    fn default() -> Self {
+        Paths::Many(Vec::new())
+    }
 }
 
 impl Paths {
@@ -213,6 +229,7 @@ pub struct Step {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct View {
     pub id: String,
+    #[serde(default)]
     pub path: Paths,
     #[serde(rename = "type")]
     pub kind: ViewKind,
@@ -250,6 +267,29 @@ impl View {
         }
     }
 
+    /// The API path the view reads, without its query: its `get`, else `post`, `put`, `delete`.
+    #[must_use]
+    pub fn api_path(&self) -> Option<(&'static str, &str)> {
+        let api = &self.api;
+        let found = [
+            ("GET", &api.get),
+            ("POST", &api.post),
+            ("PUT", &api.put),
+            ("DELETE", &api.delete),
+        ]
+        .into_iter()
+        .find_map(|(method, path)| path.as_deref().map(|p| (method, p)));
+        found.map(|(method, path)| (method, path.split('?').next().unwrap_or(path)))
+    }
+
+    /// Whether the view is one of the asset section's own screens (the register, the reports, the
+    /// depreciation run, the import): their ids start with `assets_`. The named panels are built
+    /// for these.
+    #[must_use]
+    pub fn is_asset_screen(&self) -> bool {
+        self.id.starts_with("assets_")
+    }
+
     /// The record kind the view reads (its `get`, else `post` / `put`).
     #[must_use]
     pub fn kind_of_records(&self) -> Option<Kind> {
@@ -278,6 +318,23 @@ impl Route<'_> {
 }
 
 impl ViewFile {
+    /// The views and the menu entries of `other` added to this file. A view id that is in both is
+    /// an error: the ids of the 30 files are unique.
+    ///
+    /// # Errors
+    ///
+    /// The id that is in both.
+    pub fn merge(&mut self, other: ViewFile) -> Result<(), String> {
+        for (id, view) in other.views {
+            if self.views.contains_key(&id) {
+                return Err(format!("the view {id} is in two files"));
+            }
+            self.views.insert(id, view);
+        }
+        self.menu.extend(other.menu);
+        Ok(())
+    }
+
     /// Reads a view file.
     pub fn parse(json: &str) -> Result<ViewFile, String> {
         serde_json::from_str::<ViewFile>(json).map_err(|e| e.to_string())
