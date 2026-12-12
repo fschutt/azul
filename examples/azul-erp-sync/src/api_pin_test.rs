@@ -49,8 +49,15 @@ fn the_structs_have_the_fields_of_the_design() {
         posting_device: false,
     };
     let SyncState { device: _, seq: _, applied: _, posting_device: _ } = state;
-    let migration = MigrationReport { migrated: 0_usize, skipped: Vec::<(String, String)>::new() };
-    let MigrationReport { migrated: _, skipped: _ } = migration;
+    let migration = MigrationReport {
+        migrated: 0_usize,
+        skipped: Vec::<(String, String)>::new(),
+        counts: crate::migrate::KindCounts::default(),
+        already: 0_usize,
+        notes: Vec::<String>::new(),
+        ran: false,
+    };
+    let MigrationReport { migrated: _, skipped: _, counts: _, already: _, notes: _, ran: _ } = migration;
     let scene = ChangeScene {
         device: String::new(),
         seq: 0_u64,

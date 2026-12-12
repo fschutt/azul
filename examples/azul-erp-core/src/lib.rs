@@ -9,7 +9,8 @@
 //! - [`scene`]: the whole ERP state as one versioned JSON text (design section 14.5);
 //! - [`scene_tables`]: the tables of a scene, loaded into a database and dumped out of one;
 //! - [`view_model`]: what a list screen asks of the database and what it gets back;
-//! - [`error`]: the error of a function that is not built yet.
+//! - [`error`]: the error of a function that is not built yet;
+//! - [`fixtures`]: the fixture of the fake company, packed into the binary.
 //!
 //! Lane L0 wrote the skeleton and the signatures. A function that a later lane fills returns
 //! [`error::ErpError::NotBuilt`] until then, and its doc comment says which lane (`lane L1`).
@@ -42,6 +43,7 @@
 pub mod data_ui;
 pub mod db;
 pub mod error;
+pub mod fixtures;
 pub mod limits;
 pub mod local_db;
 pub mod mem_db;
