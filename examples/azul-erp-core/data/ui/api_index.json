@@ -1,0 +1,3997 @@
+{
+  "GET /api/accounting/chart-of-accounts": {
+    "permissions": [
+      "accounting:coa:read"
+    ],
+    "query": "accounting_list_chart_of_accounts",
+    "table": "chart_of_accounts",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/journal-entries": {
+    "permissions": [
+      "accounting:journal:read"
+    ],
+    "query": "accounting_list_journal_entries_paginated",
+    "table": "journal_entries",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/accounting/journal-entries": {
+    "permissions": [
+      "accounting:journal:create"
+    ],
+    "query": null,
+    "table": "journal_entries",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/journal-entries/:id": {
+    "permissions": [
+      "accounting:journal:read"
+    ],
+    "query": "accounting_get_journal_entry_with_lines",
+    "table": "journal_entries",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/accounting/journal-entries/:id": {
+    "permissions": [
+      "accounting:journal:update"
+    ],
+    "query": null,
+    "table": "journal_entries",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/accounting/journal-entries/:id/post": {
+    "permissions": [
+      "accounting:journal:post"
+    ],
+    "query": "accounting_post_journal_entry",
+    "table": "journal_entries",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/reports/profit-loss": {
+    "permissions": [
+      "accounting:reports:read"
+    ],
+    "query": "accounting_report_profit_and_loss",
+    "table": "journal_lines",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/reports/balance-sheet": {
+    "permissions": [
+      "accounting:reports:read"
+    ],
+    "query": "accounting_report_balance_sheet",
+    "table": "journal_lines",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/accounting/tax-reports": {
+    "permissions": [
+      "accounting:tax:run"
+    ],
+    "query": null,
+    "table": "journal_lines",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/accounting/datev-export": {
+    "permissions": [
+      "accounting:export:create"
+    ],
+    "query": null,
+    "table": "journal_entries",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/tax-rates": {
+    "permissions": [
+      "accounting:config:read"
+    ],
+    "query": "accounting_list_tax_rates",
+    "table": "tax_rates",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/cost-centers": {
+    "permissions": [
+      "accounting:config:read"
+    ],
+    "query": "accounting_list_cost_centers",
+    "table": "cost_centers",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/currencies": {
+    "permissions": [
+      "accounting:config:read"
+    ],
+    "query": "data_list_currencies",
+    "table": "currencies",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/tax-reports": {
+    "permissions": [
+      "accounting:tax:read"
+    ],
+    "query": "accounting_list_tax_reports_paginated",
+    "table": "tax_reports",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/tax-reports/:id": {
+    "permissions": [
+      "accounting:tax:read"
+    ],
+    "query": "accounting_get_tax_report_by_id",
+    "table": "tax_reports",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/tax-reports/:id/xml": {
+    "permissions": [
+      "accounting:tax:read"
+    ],
+    "query": "accounting_get_tax_report_by_id",
+    "table": "tax_reports",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/reports/cash-flow-forecast": {
+    "permissions": [
+      "accounting:reports:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/accounting/reports/consolidated-financials": {
+    "permissions": [
+      "accounting:consolidation:run"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/reports/consolidated-financials/:id": {
+    "permissions": [
+      "accounting:consolidation:read"
+    ],
+    "query": "accounting_get_consolidated_financial_report_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/budgets": {
+    "permissions": [
+      "accounting:budget:read"
+    ],
+    "query": "accounting_list_budgets_paginated",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/accounting/budgets": {
+    "permissions": [
+      "accounting:budget:create"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/budgets/:id": {
+    "permissions": [
+      "accounting:budget:read"
+    ],
+    "query": "accounting_get_budget_with_items",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/accounting/budgets/:id": {
+    "permissions": [
+      "accounting:budget:update"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/reports/budget-vs-actuals": {
+    "permissions": [
+      "accounting:reports:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/accounting/budgets/update-actuals-job": {
+    "permissions": [
+      "accounting:budget:update"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/accounting/tax-rates/:id": {
+    "permissions": [
+      "accounting:config:read"
+    ],
+    "query": "accounting_get_tax_rate_by_id",
+    "table": "tax_rates",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/accounting/tax-rates": {
+    "permissions": [
+      "accounting:config:create"
+    ],
+    "query": "accounting_create_tax_rate",
+    "table": "tax_rates",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/accounting/tax-rates/:id": {
+    "permissions": [
+      "accounting:config:update"
+    ],
+    "query": "accounting_update_tax_rate",
+    "table": "tax_rates",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/users": {
+    "permissions": [
+      "admin:users:read"
+    ],
+    "query": "admin_list_users_paginated",
+    "table": "users",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/core/users": {
+    "permissions": [
+      "admin:users:create"
+    ],
+    "query": "admin_create_user",
+    "table": "users",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/users/:id": {
+    "permissions": [
+      "admin:users:read"
+    ],
+    "query": "admin_get_user_by_id_with_details",
+    "table": "users",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/core/users/:id": {
+    "permissions": [
+      "admin:users:update"
+    ],
+    "query": "admin_update_user",
+    "table": "users",
+    "derived": false,
+    "public": false
+  },
+  "DELETE /api/core/users/:id": {
+    "permissions": [
+      "admin:users:delete"
+    ],
+    "query": "admin_delete_user",
+    "table": "users",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/roles": {
+    "permissions": [
+      "admin:roles:read"
+    ],
+    "query": "admin_list_roles",
+    "table": "roles",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/roles/:id": {
+    "permissions": [
+      "admin:roles:read"
+    ],
+    "query": "admin_get_role_with_permissions",
+    "table": "roles",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/core/roles/:id": {
+    "permissions": [
+      "admin:roles:update"
+    ],
+    "query": "admin_update_role_permissions",
+    "table": "roles",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/permissions": {
+    "permissions": [
+      "admin:roles:read"
+    ],
+    "query": "admin_list_all_permissions",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/api-keys": {
+    "permissions": [
+      "admin:apikeys:read"
+    ],
+    "query": "admin_list_api_keys_paginated",
+    "table": "api_keys",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/core/api-keys": {
+    "permissions": [
+      "admin:apikeys:create"
+    ],
+    "query": "admin_create_api_key",
+    "table": "api_keys",
+    "derived": false,
+    "public": false
+  },
+  "DELETE /api/core/api-keys/:id": {
+    "permissions": [
+      "admin:apikeys:delete"
+    ],
+    "query": "admin_revoke_api_key",
+    "table": "api_keys",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/audit-log": {
+    "permissions": [
+      "admin:auditlog:read"
+    ],
+    "query": "admin_list_audit_log_paginated",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/custom-field-definitions": {
+    "permissions": [
+      "admin:customfields:read"
+    ],
+    "query": "admin_list_custom_field_definitions",
+    "table": "custom_field_definitions",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/core/custom-field-definitions": {
+    "permissions": [
+      "admin:customfields:create"
+    ],
+    "query": "admin_create_custom_field_definition",
+    "table": "custom_field_definitions",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/tenant-settings": {
+    "permissions": [
+      "admin:tenant:read"
+    ],
+    "query": "core_get_tenant_settings",
+    "table": "tenant_settings",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/core/tenant-settings": {
+    "permissions": [
+      "admin:tenant:update"
+    ],
+    "query": "core_update_tenant_settings",
+    "table": "tenant_settings",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/number-sequences": {
+    "permissions": [
+      "admin:config:read"
+    ],
+    "query": "admin_list_number_sequences",
+    "table": "number_sequences",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/core/number-sequences/:id": {
+    "permissions": [
+      "admin:config:update"
+    ],
+    "query": "admin_update_number_sequence",
+    "table": "number_sequences",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/custom-field-definitions/:id": {
+    "permissions": [
+      "admin:customfields:read"
+    ],
+    "query": "admin_get_custom_field_definition_by_id",
+    "table": "custom_field_definitions",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/core/custom-field-definitions/:id": {
+    "permissions": [
+      "admin:customfields:update"
+    ],
+    "query": "admin_update_custom_field_definition",
+    "table": "custom_field_definitions",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/number-sequences/:id": {
+    "permissions": [
+      "admin:config:read"
+    ],
+    "query": "admin_get_number_sequence_by_id",
+    "table": "number_sequences",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/tenant-branding": {
+    "permissions": [
+      "admin:tenant:read"
+    ],
+    "query": "core_get_tenant_branding",
+    "table": "tenant_branding",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/core/tenant-branding": {
+    "permissions": [
+      "admin:tenant:update"
+    ],
+    "query": "core_update_tenant_branding",
+    "table": "tenant_branding",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/users/:id/company-access": {
+    "permissions": [
+      "admin:users:read"
+    ],
+    "query": "admin_list_company_access_for_user",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "DELETE /api/core/users/:userId/company-access/:companyId": {
+    "permissions": [
+      "admin:users:update"
+    ],
+    "query": "admin_delete_company_access",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "DELETE /api/core/user-company-access/:id": {
+    "permissions": [
+      "admin:user:delete"
+    ],
+    "query": "admin_delete_company_access",
+    "table": "user_company_access",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ap/supplier-invoices": {
+    "permissions": [
+      "ap:invoice:read"
+    ],
+    "query": "ap_list_supplier_invoices_paginated",
+    "table": "supplier_invoices",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/ap/supplier-invoices": {
+    "permissions": [
+      "ap:invoice:create"
+    ],
+    "query": "ap_create_supplier_invoice",
+    "table": "supplier_invoices",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ap/supplier-invoices/:id": {
+    "permissions": [
+      "ap:invoice:read"
+    ],
+    "query": "ap_get_supplier_invoice_by_id",
+    "table": "supplier_invoices",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/ap/supplier-invoices/:id": {
+    "permissions": [
+      "ap:invoice:update"
+    ],
+    "query": null,
+    "table": "supplier_invoices",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/ap/payments": {
+    "permissions": [
+      "ap:payment:create"
+    ],
+    "query": null,
+    "table": "payments_made",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ap/payment-runs": {
+    "permissions": [
+      "ap:payment_run:read"
+    ],
+    "query": "ap_list_payment_runs_paginated",
+    "table": "payment_runs",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/ap/payment-runs": {
+    "permissions": [
+      "ap:payment_run:create"
+    ],
+    "query": null,
+    "table": "payment_runs",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ap/payment-runs/:id": {
+    "permissions": [
+      "ap:payment_run:read"
+    ],
+    "query": "ap_get_payment_run_details",
+    "table": "payment_runs",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ap/payment-runs/:id/sepa-file": {
+    "permissions": [
+      "ap:payment_run:read"
+    ],
+    "query": "ap_get_payment_run_details",
+    "table": "payment_runs",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ap/reports/aging": {
+    "permissions": [
+      "ap:reports:read"
+    ],
+    "query": "ap_get_aging_report_data",
+    "table": "supplier_invoices",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ap/payments": {
+    "permissions": [
+      "ap:payment:read"
+    ],
+    "query": "ap_list_payments_paginated",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/ap/supplier-invoices/:id/approve": {
+    "permissions": [
+      "ap:invoice:approve"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ar/dunning-runs": {
+    "permissions": [
+      "ar:dunning:read"
+    ],
+    "query": "ar_list_dunning_runs_paginated",
+    "table": "dunning_runs",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ar/dunning-runs/preview": {
+    "permissions": [
+      "ar:dunning:read"
+    ],
+    "query": "ar_get_invoices_for_dunning_run_preview",
+    "table": "invoices",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/ar/dunning-runs": {
+    "permissions": [
+      "ar:dunning:run"
+    ],
+    "query": null,
+    "table": "dunning_runs",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ar/dunning-runs/:id": {
+    "permissions": [
+      "ar:dunning:read"
+    ],
+    "query": "ar_get_dunning_run_details",
+    "table": "dunning_runs",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ar/customer-payments": {
+    "permissions": [
+      "ar:payment:read"
+    ],
+    "query": "ar_list_customer_payments_paginated",
+    "table": "payments_received",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/ar/customer-payments": {
+    "permissions": [
+      "ar:payment:create"
+    ],
+    "query": null,
+    "table": "payments_received",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/ar/customer-payments/:id/allocate": {
+    "permissions": [
+      "ar:payment:allocate"
+    ],
+    "query": null,
+    "table": "payments_received",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ar/reports/ar-aging": {
+    "permissions": [
+      "ar:reports:read"
+    ],
+    "query": "ar_get_aging_report_data",
+    "table": "invoices",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/ar/credit-notes/:id/post": {
+    "permissions": [
+      "ar:credit_note:post"
+    ],
+    "query": null,
+    "table": "credit_notes",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/ar/credit-notes/:id/apply": {
+    "permissions": [
+      "ar:credit_note:apply"
+    ],
+    "query": null,
+    "table": "credit_notes",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ar/customer-payments/:id": {
+    "permissions": [
+      "ar:payment:read"
+    ],
+    "query": "ar_get_customer_payment_by_id",
+    "table": "payments_received",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ar/credit-notes": {
+    "permissions": [
+      "ar:credit_note:read"
+    ],
+    "query": "ar_list_credit_notes_paginated",
+    "table": "credit_notes",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/ar/credit-notes": {
+    "permissions": [
+      "ar:credit_note:create"
+    ],
+    "query": null,
+    "table": "credit_notes",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ar/credit-notes/:id": {
+    "permissions": [
+      "ar:credit_note:read"
+    ],
+    "query": "ar_get_credit_note_by_id",
+    "table": "credit_notes",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/ar/credit-notes/:id": {
+    "permissions": [
+      "ar:credit_note:update"
+    ],
+    "query": null,
+    "table": "credit_notes",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/ar/dunning-runs/:id": {
+    "permissions": [
+      "ar:dunning:update"
+    ],
+    "query": "ar_update_dunning_run",
+    "table": "dunning_runs",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/assets/fixed-assets": {
+    "permissions": [
+      "assets:asset:read"
+    ],
+    "query": "assets_list_fixed_assets_paginated",
+    "table": "fixed_assets",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/assets/fixed-assets": {
+    "permissions": [
+      "assets:asset:create"
+    ],
+    "query": "assets_create_fixed_asset",
+    "table": "fixed_assets",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/assets/fixed-assets/:id": {
+    "permissions": [
+      "assets:asset:read"
+    ],
+    "query": "assets_get_fixed_asset_by_id",
+    "table": "fixed_assets",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/assets/fixed-assets/:id": {
+    "permissions": [
+      "assets:asset:update"
+    ],
+    "query": "assets_update_fixed_asset",
+    "table": "fixed_assets",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/assets/depreciation-runs/preview": {
+    "permissions": [
+      "assets:depreciation:run"
+    ],
+    "query": "assets_get_assets_for_depreciation_preview",
+    "table": "fixed_assets",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/assets/depreciation-runs": {
+    "permissions": [
+      "assets:depreciation:run"
+    ],
+    "query": null,
+    "table": "fixed_assets",
+    "derived": false,
+    "public": false
+  },
+  "DELETE /api/assets/fixed-assets/:id": {
+    "permissions": [
+      "assets:asset:delete"
+    ],
+    "query": "assets_update_fixed_asset",
+    "table": "fixed_assets",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/assets/fixed-assets/:id/maintenance-logs": {
+    "permissions": [
+      "assets:asset:read"
+    ],
+    "query": "manufacturing_list_maintenance_logs",
+    "table": "maintenance_logs",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/assets/fixed-assets/:id/maintenance-logs": {
+    "permissions": [
+      "assets:asset:update"
+    ],
+    "query": "manufacturing_create_maintenance_log",
+    "table": "maintenance_logs",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/assets/fixed-assets/:id/maintenance-plans": {
+    "permissions": [
+      "assets:asset:read"
+    ],
+    "query": "manufacturing_list_maintenance_plans",
+    "table": "maintenance_plans",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/assets/fixed-assets/:id/maintenance-plans": {
+    "permissions": [
+      "assets:asset:update"
+    ],
+    "query": "manufacturing_create_maintenance_plan",
+    "table": "maintenance_plans",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/auth/login": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/auth/logout": {
+    "permissions": [],
+    "query": "auth_revoke_session_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/auth/refresh-token": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/auth/me": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/auth/password-reset/request": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/auth/password-reset/confirm": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/auth/mfa/setup": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/auth/mfa/enable": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/auth/mfa/verify": {
+    "permissions": [],
+    "query": "auth_get_user_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/auth/mfa/disable": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/auth/invitation/accept": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/ui-profiles": {
+    "permissions": [
+      "admin:ui:read"
+    ],
+    "query": "core_list_ui_profiles",
+    "table": "ui_profiles",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/core/ui-profiles": {
+    "permissions": [
+      "admin:ui:create"
+    ],
+    "query": "admin_create_ui_profile",
+    "table": "ui_profiles",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/ui-profiles/:id": {
+    "permissions": [
+      "admin:ui:read"
+    ],
+    "query": "core_get_ui_profile_with_elements",
+    "table": "ui_profiles",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/core/ui-profiles/:id": {
+    "permissions": [
+      "admin:ui:update"
+    ],
+    "query": "admin_update_ui_profile",
+    "table": "ui_profiles",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/banking/accounts": {
+    "permissions": [
+      "banking:account:read"
+    ],
+    "query": "banking_list_accounts",
+    "table": "bank_accounts",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/banking/accounts": {
+    "permissions": [
+      "banking:account:create"
+    ],
+    "query": "banking_create_account",
+    "table": "bank_accounts",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/banking/accounts/:id": {
+    "permissions": [
+      "banking:account:read"
+    ],
+    "query": "banking_get_account_by_id",
+    "table": "bank_accounts",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/banking/accounts/:id": {
+    "permissions": [
+      "banking:account:update"
+    ],
+    "query": "banking_update_account",
+    "table": "bank_accounts",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/banking/transactions/:id": {
+    "permissions": [
+      "banking:transaction:read"
+    ],
+    "query": "banking_get_transaction_by_id",
+    "table": "bank_transactions",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/banking/transactions/:id/reconcile": {
+    "permissions": [
+      "banking:reconciliation:create"
+    ],
+    "query": null,
+    "table": "bank_transactions",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/banking/transactions/:id/suggestions": {
+    "permissions": [
+      "banking:reconciliation:read"
+    ],
+    "query": "banking_get_reconciliation_suggestions",
+    "table": "bank_transactions",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/banking/transactions": {
+    "permissions": [
+      "banking:transaction:read"
+    ],
+    "query": "banking_list_transactions_paginated",
+    "table": "bank_transactions",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/banking/transactions/import": {
+    "permissions": [
+      "banking:transaction:import"
+    ],
+    "query": null,
+    "table": "bank_transactions",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/banking/transactions/:id/match": {
+    "permissions": [
+      "banking:reconciliation:create"
+    ],
+    "query": null,
+    "table": "bank_transactions",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/banking/transactions/:id/unmatch": {
+    "permissions": [
+      "banking:reconciliation:delete"
+    ],
+    "query": null,
+    "table": "bank_transactions",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/banking/reconciliation-report": {
+    "permissions": [
+      "banking:report:read"
+    ],
+    "query": "banking_get_account_by_id",
+    "table": "bank_accounts",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/billing/plans": {
+    "permissions": [
+      "billing:plan:read"
+    ],
+    "query": "billing_list_subscription_plans",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/billing/plans": {
+    "permissions": [
+      "billing:plan:create"
+    ],
+    "query": "generic_insert",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/billing/subscriptions": {
+    "permissions": [
+      "billing:subscription:read"
+    ],
+    "query": "billing_list_subscriptions_paginated",
+    "table": "subscriptions",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/billing/subscriptions": {
+    "permissions": [
+      "billing:subscription:create"
+    ],
+    "query": null,
+    "table": "subscriptions",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/billing/subscriptions/:id": {
+    "permissions": [
+      "billing:subscription:read"
+    ],
+    "query": "billing_get_subscription_by_id",
+    "table": "subscriptions",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/billing/subscriptions/:id/cancel": {
+    "permissions": [
+      "billing:subscription:update"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/billing/run-invoicing-job": {
+    "permissions": [
+      "billing:run:execute"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/billing/usage-records": {
+    "permissions": [
+      "billing:usage:create"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/billing/reports/mrr": {
+    "permissions": [
+      "billing:reports:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/comms/messages": {
+    "permissions": [
+      "comms:message:read"
+    ],
+    "query": "comm_list_messages_paginated",
+    "table": "comm_messages",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/comms/messages": {
+    "permissions": [
+      "comms:message:create"
+    ],
+    "query": null,
+    "table": "comm_messages",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/comms/messages/:id": {
+    "permissions": [
+      "comms:message:read"
+    ],
+    "query": "comm_get_message_and_mark_read",
+    "table": "comm_messages",
+    "derived": false,
+    "public": false
+  },
+  "PATCH /api/comms/messages/:id": {
+    "permissions": [
+      "comms:message:update"
+    ],
+    "query": "comm_update_message_state",
+    "table": "comm_messages",
+    "derived": false,
+    "public": false
+  },
+  "DELETE /api/comms/messages/:id": {
+    "permissions": [
+      "comms:message:delete"
+    ],
+    "query": "comm_update_message_state",
+    "table": "comm_messages",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/documents": {
+    "permissions": [
+      "core:document:read"
+    ],
+    "query": "core_list_documents_paginated",
+    "table": "documents",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/core/documents": {
+    "permissions": [
+      "core:document:create"
+    ],
+    "query": null,
+    "table": "documents",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/documents/:id": {
+    "permissions": [
+      "core:document:read"
+    ],
+    "query": "core_get_document_with_versions",
+    "table": "documents",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/core/documents/:id/versions": {
+    "permissions": [
+      "core:document:update"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/documents/:id/download": {
+    "permissions": [
+      "core:document:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/core/document-links": {
+    "permissions": [
+      "core:document:link"
+    ],
+    "query": "core_create_document_link",
+    "table": "document_links",
+    "derived": false,
+    "public": false
+  },
+  "DELETE /api/core/document-links/:id": {
+    "permissions": [
+      "core:document:link"
+    ],
+    "query": "core_hard_delete_document_link_by_id",
+    "table": "document_links",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/search": {
+    "permissions": [
+      "core:search:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/notifications": {
+    "permissions": [
+      "self:notifications:read"
+    ],
+    "query": "core_list_notifications_paginated",
+    "table": "notifications",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/notifications/unread-count": {
+    "permissions": [
+      "self:notifications:read"
+    ],
+    "query": "core_get_unread_notification_count",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/core/notifications/mark-all-read": {
+    "permissions": [
+      "self:notifications:update"
+    ],
+    "query": "core_mark_all_notifications_as_read",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "PATCH /api/core/notifications/:id": {
+    "permissions": [
+      "self:notifications:update"
+    ],
+    "query": "core_mark_notification_as_read",
+    "table": "notifications",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/webhooks": {
+    "permissions": [
+      "core:webhook:read"
+    ],
+    "query": "core_list_webhooks",
+    "table": "webhooks",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/core/webhooks": {
+    "permissions": [
+      "core:webhook:create"
+    ],
+    "query": "core_create_webhook",
+    "table": "webhooks",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/webhooks/:id": {
+    "permissions": [
+      "core:webhook:read"
+    ],
+    "query": "core_get_webhook_by_id",
+    "table": "webhooks",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/core/webhooks/:id": {
+    "permissions": [
+      "core:webhook:update"
+    ],
+    "query": "core_update_webhook",
+    "table": "webhooks",
+    "derived": false,
+    "public": false
+  },
+  "DELETE /api/core/webhooks/:id": {
+    "permissions": [
+      "core:webhook:delete"
+    ],
+    "query": "core_hard_delete_webhook_by_id",
+    "table": "webhooks",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/core/webhooks/:id/test": {
+    "permissions": [
+      "core:webhook:update"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/webhooks/:id/deliveries": {
+    "permissions": [
+      "core:webhook:read"
+    ],
+    "query": "core_list_webhook_deliveries_paginated",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/document-templates": {
+    "permissions": [
+      "core:template:read"
+    ],
+    "query": "core_list_document_templates",
+    "table": "document_templates",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/core/document-templates": {
+    "permissions": [
+      "core:template:create"
+    ],
+    "query": "core_create_document_template",
+    "table": "document_templates",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/document-templates/:id": {
+    "permissions": [
+      "core:template:read"
+    ],
+    "query": "core_get_document_template_by_id",
+    "table": "document_templates",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/core/document-templates/:id": {
+    "permissions": [
+      "core:template:update"
+    ],
+    "query": "core_update_document_template",
+    "table": "document_templates",
+    "derived": false,
+    "public": false
+  },
+  "DELETE /api/core/document-templates/:id": {
+    "permissions": [
+      "core:template:delete"
+    ],
+    "query": "core_hard_delete_document_template_by_id",
+    "table": "document_templates",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/core/email-templates": {
+    "permissions": [
+      "core:config:read"
+    ],
+    "query": "core_list_email_templates",
+    "table": "email_templates",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/sales/opportunities": {
+    "permissions": [
+      "crm:opportunity:read"
+    ],
+    "query": "crm_list_opportunities_for_pipeline",
+    "table": "opportunities",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/sales/opportunities": {
+    "permissions": [
+      "crm:opportunity:create"
+    ],
+    "query": "crm_create_opportunity",
+    "table": "opportunities",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/sales/opportunities/:id": {
+    "permissions": [
+      "crm:opportunity:read"
+    ],
+    "query": "crm_get_opportunity_by_id",
+    "table": "opportunities",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/sales/opportunities/:id": {
+    "permissions": [
+      "crm:opportunity:update"
+    ],
+    "query": "crm_update_opportunity",
+    "table": "opportunities",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/sales/opportunities/:id/move": {
+    "permissions": [
+      "crm:opportunity:update"
+    ],
+    "query": "crm_update_opportunity_stage",
+    "table": "opportunities",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/sales/activities": {
+    "permissions": [
+      "crm:activity:read"
+    ],
+    "query": "crm_list_activities_paginated",
+    "table": "activities",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/sales/activities": {
+    "permissions": [
+      "crm:activity:create"
+    ],
+    "query": "crm_create_activity",
+    "table": "activities",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/sales/activities/:id": {
+    "permissions": [
+      "crm:activity:read"
+    ],
+    "query": "crm_get_activity_by_id",
+    "table": "activities",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/sales/activities/:id": {
+    "permissions": [
+      "crm:activity:update"
+    ],
+    "query": "crm_update_activity",
+    "table": "activities",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/sales/activities/:id/complete": {
+    "permissions": [
+      "crm:activity:update"
+    ],
+    "query": "crm_complete_activity",
+    "table": "activities",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/dashboard/kpi/revenue-mtd": {
+    "permissions": [],
+    "query": "dashboard_kpi_revenue_mtd",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/dashboard/kpi/overdue-invoices": {
+    "permissions": [],
+    "query": "dashboard_kpi_overdue_invoices",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/dashboard/kpi/new-leads": {
+    "permissions": [],
+    "query": "dashboard_kpi_new_leads",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/dashboard/charts/monthly-sales": {
+    "permissions": [],
+    "query": "dashboard_chart_monthly_sales",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/dashboard/overview": {
+    "permissions": [],
+    "query": "dashboard_overview_combined",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/dashboard/kpi/open-orders": {
+    "permissions": [],
+    "query": "dashboard_kpi_open_orders",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/dashboard/kpi/inventory-alerts": {
+    "permissions": [],
+    "query": "dashboard_kpi_inventory_alerts",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/dashboard/kpi/pending-approvals": {
+    "permissions": [],
+    "query": "dashboard_kpi_pending_approvals",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/dashboard/chart/cashflow": {
+    "permissions": [],
+    "query": "dashboard_chart_cashflow",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/dashboard/chart/top-customers": {
+    "permissions": [],
+    "query": "dashboard_chart_top_customers",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/countries": {
+    "permissions": [],
+    "query": "data_list_countries",
+    "table": "countries",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/currencies": {
+    "permissions": [],
+    "query": "data_list_currencies",
+    "table": "currencies",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/entity-types": {
+    "permissions": [],
+    "query": "data_list_entity_types",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/custom-field-types": {
+    "permissions": [],
+    "query": "data_list_custom_field_types",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/mime-types": {
+    "permissions": [],
+    "query": "data_list_mime_types",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/months": {
+    "permissions": [],
+    "query": "data_list_months",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/payment-terms": {
+    "permissions": [],
+    "query": "data_list_payment_terms",
+    "table": "payment_terms",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/company-types": {
+    "permissions": [],
+    "query": "data_list_all_statuses",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/product-types": {
+    "permissions": [],
+    "query": "data_list_all_statuses",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/opportunity-stages": {
+    "permissions": [],
+    "query": "data_list_all_statuses",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/quote-statuses": {
+    "permissions": [],
+    "query": "data_list_all_statuses",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/po-statuses": {
+    "permissions": [],
+    "query": "data_list_all_statuses",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/supplier-invoice-statuses": {
+    "permissions": [],
+    "query": "data_list_all_statuses",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/project-statuses": {
+    "permissions": [],
+    "query": "data_list_all_statuses",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/activity-types": {
+    "permissions": [],
+    "query": "data_list_all_statuses",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/priority-levels": {
+    "permissions": [],
+    "query": "data_list_all_statuses",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/employee-statuses": {
+    "permissions": [],
+    "query": "data_list_all_statuses",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/absence-types": {
+    "permissions": [],
+    "query": "data_list_all_statuses",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/depreciation-methods": {
+    "permissions": [],
+    "query": "data_list_all_statuses",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/document-template-types": {
+    "permissions": [],
+    "query": "data_list_all_statuses",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/expense-categories": {
+    "permissions": [],
+    "query": "data_list_all_statuses",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/importable-entities": {
+    "permissions": [],
+    "query": "data_list_importable_entities",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/data/payment-terms/:id": {
+    "permissions": [],
+    "query": "data_get_payment_term_by_id",
+    "table": "payment_terms",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/data/payment-terms": {
+    "permissions": [
+      "admin:config:create"
+    ],
+    "query": "data_create_payment_term",
+    "table": "payment_terms",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/data/payment-terms/:id": {
+    "permissions": [
+      "admin:config:update"
+    ],
+    "query": "data_update_payment_term",
+    "table": "payment_terms",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ecommerce/channels": {
+    "permissions": [
+      "ecommerce:channels:read"
+    ],
+    "query": "ecommerce_list_channels",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ecommerce/channels/:id": {
+    "permissions": [
+      "ecommerce:channels:read"
+    ],
+    "query": "ecommerce_get_channel_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/ecommerce/channels/:id/sync-products": {
+    "permissions": [
+      "ecommerce:sync:execute"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/ecommerce/channels/:id/sync-stock": {
+    "permissions": [
+      "ecommerce:sync:execute"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/ecommerce/sync-log": {
+    "permissions": [
+      "ecommerce:sync:read"
+    ],
+    "query": "ecommerce_list_sync_logs",
+    "table": "ecommerce_sync_log",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/employees": {
+    "permissions": [
+      "hr:employee:read"
+    ],
+    "query": "hr_list_employees_paginated",
+    "table": "employees",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/hr/employees": {
+    "permissions": [
+      "hr:employee:create"
+    ],
+    "query": "hr_create_employee",
+    "table": "employees",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/employees/:id": {
+    "permissions": [
+      "hr:employee:read"
+    ],
+    "query": "hr_get_employee_by_id",
+    "table": "employees",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/hr/employees/:id": {
+    "permissions": [
+      "hr:employee:update"
+    ],
+    "query": "hr_update_employee",
+    "table": "employees",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/departments": {
+    "permissions": [
+      "hr:config:read"
+    ],
+    "query": "hr_list_departments",
+    "table": "departments",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/positions": {
+    "permissions": [
+      "hr:config:read"
+    ],
+    "query": "hr_list_positions_paginated",
+    "table": "positions",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/absences": {
+    "permissions": [
+      "hr:absence:read"
+    ],
+    "query": "hr_list_absences_paginated",
+    "table": "absences",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/hr/absences": {
+    "permissions": [
+      "hr:absence:create_own"
+    ],
+    "query": "hr_request_absence",
+    "table": "absences",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/hr/absences/:id/approve": {
+    "permissions": [
+      "hr:absence:approve"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/hr/absences/:id/reject": {
+    "permissions": [
+      "hr:absence:approve"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/contracts": {
+    "permissions": [
+      "hr:contract:read"
+    ],
+    "query": "hr_list_contracts_for_employee",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/hr/contracts": {
+    "permissions": [
+      "hr:contract:create"
+    ],
+    "query": "hr_create_contract",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/departments/:id": {
+    "permissions": [
+      "hr:config:read"
+    ],
+    "query": "hr_get_department_by_id",
+    "table": "departments",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/hr/departments": {
+    "permissions": [
+      "hr:config:create"
+    ],
+    "query": "hr_create_department",
+    "table": "departments",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/hr/departments/:id": {
+    "permissions": [
+      "hr:config:update"
+    ],
+    "query": "hr_update_department",
+    "table": "departments",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/positions/:id": {
+    "permissions": [
+      "hr:config:read"
+    ],
+    "query": "hr_get_position_by_id",
+    "table": "positions",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/hr/positions": {
+    "permissions": [
+      "hr:config:create"
+    ],
+    "query": "hr_create_position",
+    "table": "positions",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/hr/positions/:id": {
+    "permissions": [
+      "hr:config:update"
+    ],
+    "query": "hr_update_position",
+    "table": "positions",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/contracts/:id": {
+    "permissions": [
+      "hr:contract:read"
+    ],
+    "query": "hr_get_contract_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/hr/contracts/:id": {
+    "permissions": [
+      "hr:contract:update"
+    ],
+    "query": "hr_update_contract",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/reports/staffing-analysis": {
+    "permissions": [
+      "hr:reports:read"
+    ],
+    "query": "hr_get_staffing_analysis_report",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/requisitions": {
+    "permissions": [
+      "hr:requisition:read"
+    ],
+    "query": "hr_list_job_requisitions_paginated",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/hr/requisitions": {
+    "permissions": [
+      "hr:requisition:create"
+    ],
+    "query": "hr_create_job_requisition",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/requisitions/:id/applications": {
+    "permissions": [
+      "hr:requisition:read"
+    ],
+    "query": "hr_list_applications_for_requisition_paginated",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/hr/applications/:id/move": {
+    "permissions": [
+      "hr:requisition:update"
+    ],
+    "query": "hr_update_application_status",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/employees/:id/performance-summary": {
+    "permissions": [
+      "hr:performance:read"
+    ],
+    "query": "hr_get_employee_performance_summary",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/reports/talent-matrix": {
+    "permissions": [
+      "hr:reports:read"
+    ],
+    "query": "hr_get_talent_matrix_data",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/reviews/:id": {
+    "permissions": [
+      "hr:performance:read"
+    ],
+    "query": "hr_get_employee_review_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/hr/reviews/:id": {
+    "permissions": [
+      "hr:performance:update"
+    ],
+    "query": "hr_update_employee_review",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/hr/pips/:id": {
+    "permissions": [
+      "hr:performance:read"
+    ],
+    "query": "hr_get_pip_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/hr/pips/:id": {
+    "permissions": [
+      "hr:performance:update"
+    ],
+    "query": "hr_update_pip",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/hr/payroll/runs": {
+    "permissions": [
+      "hr:payroll:run"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/me/payslips": {
+    "permissions": [
+      "self:read"
+    ],
+    "query": "hr_list_payslips_for_employee",
+    "table": "payslips",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/hr/requisitions/:id/approve": {
+    "permissions": [
+      "hr:requisition:approve"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/hr/applications": {
+    "permissions": [
+      "hr:application:create"
+    ],
+    "query": "hr_create_job_application",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/imports/jobs": {
+    "permissions": [
+      "imports:job:read"
+    ],
+    "query": "imports_list_jobs_paginated",
+    "table": "import_jobs",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/imports/jobs": {
+    "permissions": [
+      "imports:job:create"
+    ],
+    "query": "imports_create_job",
+    "table": "import_jobs",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/imports/jobs/preview": {
+    "permissions": [
+      "imports:job:read"
+    ],
+    "query": "imports_get_job_status_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/imports/jobs/schema": {
+    "permissions": [
+      "imports:job:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/imports/jobs/validate": {
+    "permissions": [
+      "imports:job:execute"
+    ],
+    "query": "imports_create_job",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/imports/jobs/:id": {
+    "permissions": [
+      "imports:job:read"
+    ],
+    "query": "imports_get_job_status_by_id",
+    "table": "import_jobs",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/imports/jobs/:id/validate": {
+    "permissions": [
+      "imports:job:execute"
+    ],
+    "query": "imports_get_job_status_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/imports/jobs/:id/execute": {
+    "permissions": [
+      "imports:job:execute"
+    ],
+    "query": "imports_get_job_status_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/imports/jobs/:id/results": {
+    "permissions": [
+      "imports:job:read"
+    ],
+    "query": "imports_get_job_status_by_id",
+    "table": "import_jobs",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/imports/templates/:entity-type": {
+    "permissions": [
+      "imports:job:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/imports/jobs/:id/errors": {
+    "permissions": [
+      "imports:job:read"
+    ],
+    "query": "imports_list_job_errors_paginated",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/inventory/stock-levels": {
+    "permissions": [
+      "inventory:stock:read"
+    ],
+    "query": "inventory_list_stock_levels_paginated",
+    "table": "stock_levels",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/inventory/warehouses": {
+    "permissions": [
+      "inventory:config:read"
+    ],
+    "query": "inventory_list_warehouses",
+    "table": "warehouses",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/inventory/stock-adjustments": {
+    "permissions": [
+      "inventory:stock:adjust"
+    ],
+    "query": null,
+    "table": "stock_levels",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/inventory/lots": {
+    "permissions": [
+      "inventory:stock:read"
+    ],
+    "query": "inventory_list_lots_for_product_paginated",
+    "table": "inventory_lots",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/inventory/serial-numbers": {
+    "permissions": [
+      "inventory:stock:read"
+    ],
+    "query": "inventory_list_serial_numbers_for_product_paginated",
+    "table": "inventory_serial_numbers",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/inventory/counts": {
+    "permissions": [
+      "inventory:count:read"
+    ],
+    "query": "inventory_list_inventory_counts_paginated",
+    "table": "inventory_counts",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/inventory/counts": {
+    "permissions": [
+      "inventory:count:create"
+    ],
+    "query": null,
+    "table": "inventory_counts",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/inventory/counts/:id": {
+    "permissions": [
+      "inventory:count:read"
+    ],
+    "query": "inventory_get_count_with_lines",
+    "table": "inventory_counts",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/inventory/counts/:id/lines/:lineId": {
+    "permissions": [
+      "inventory:count:update"
+    ],
+    "query": "inventory_update_count_line",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/inventory/counts/:id/process": {
+    "permissions": [
+      "inventory:count:process"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/inventory/stock-movements": {
+    "permissions": [
+      "inventory:stock:read"
+    ],
+    "query": "inventory_list_stock_movements_paginated",
+    "table": "stock_movements",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/logistics/carriers": {
+    "permissions": [
+      "logistics:carrier:read"
+    ],
+    "query": "logistics_list_carriers",
+    "table": "carriers",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/logistics/carriers": {
+    "permissions": [
+      "logistics:carrier:create"
+    ],
+    "query": "logistics_create_carrier",
+    "table": "carriers",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/logistics/carriers/:id": {
+    "permissions": [
+      "logistics:carrier:read"
+    ],
+    "query": "logistics_get_carrier_by_id",
+    "table": "carriers",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/logistics/carriers/:id": {
+    "permissions": [
+      "logistics:carrier:update"
+    ],
+    "query": "logistics_update_carrier",
+    "table": "carriers",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/logistics/shipments": {
+    "permissions": [
+      "logistics:shipment:read"
+    ],
+    "query": "logistics_list_shipments_by_delivery_note",
+    "table": "shipments",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/logistics/shipments": {
+    "permissions": [
+      "logistics:shipment:create"
+    ],
+    "query": "logistics_create_shipment_record",
+    "table": "shipments",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/logistics/shipments/:id": {
+    "permissions": [
+      "logistics:shipment:read"
+    ],
+    "query": "logistics_get_shipment_details_by_id",
+    "table": "shipments",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/logistics/shipments/:id/tracking": {
+    "permissions": [
+      "logistics:shipment:read"
+    ],
+    "query": "logistics_get_tracking_events_for_shipment",
+    "table": "shipment_tracking_events",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/logistics/shipments/:id/tracking/refresh": {
+    "permissions": [
+      "logistics:shipment:update"
+    ],
+    "query": null,
+    "table": "shipments",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/logistics/service-appointments": {
+    "permissions": [
+      "logistics:service:read"
+    ],
+    "query": "logistics_list_service_appointments_paginated",
+    "table": "service_appointments",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/logistics/service-appointments": {
+    "permissions": [
+      "logistics:service:create"
+    ],
+    "query": "logistics_create_service_appointment",
+    "table": "service_appointments",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/logistics/service-appointments/:id/reports": {
+    "permissions": [
+      "logistics:service:update"
+    ],
+    "query": "logistics_complete_service_appointment",
+    "table": "service_reports",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/logistics/service-appointments/:id": {
+    "permissions": [
+      "logistics:service:read"
+    ],
+    "query": "logistics_get_service_appointment_details",
+    "table": "service_appointments",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/logistics/service-appointments/:id": {
+    "permissions": [
+      "logistics:service:update"
+    ],
+    "query": "logistics_update_service_appointment",
+    "table": "service_appointments",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/logistics/fleet/vehicles": {
+    "permissions": [
+      "logistics:fleet:read"
+    ],
+    "query": "logistics_list_fleet_vehicles_paginated",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/logistics/fleet/vehicles": {
+    "permissions": [
+      "logistics:fleet:create"
+    ],
+    "query": "logistics_create_fleet_vehicle",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/logistics/fleet/vehicles/:id": {
+    "permissions": [
+      "logistics:fleet:read"
+    ],
+    "query": "logistics_get_fleet_vehicle_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/logistics/fleet/vehicles/:id": {
+    "permissions": [
+      "logistics:fleet:update"
+    ],
+    "query": "logistics_update_fleet_vehicle",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/logistics/fleet/drivers": {
+    "permissions": [
+      "logistics:fleet:read"
+    ],
+    "query": "logistics_list_drivers",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/logistics/fleet/dashboard/live-status": {
+    "permissions": [
+      "logistics:fleet:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/manufacturing/boms": {
+    "permissions": [
+      "manufacturing:bom:read"
+    ],
+    "query": "manufacturing_list_boms_paginated",
+    "table": "bills_of_materials",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/manufacturing/boms": {
+    "permissions": [
+      "manufacturing:bom:create"
+    ],
+    "query": "manufacturing_create_bom",
+    "table": "bills_of_materials",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/manufacturing/boms/:id": {
+    "permissions": [
+      "manufacturing:bom:read"
+    ],
+    "query": "manufacturing_get_bom_with_lines_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/manufacturing/boms/:id": {
+    "permissions": [
+      "manufacturing:bom:update"
+    ],
+    "query": "manufacturing_update_bom",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/manufacturing/work-orders": {
+    "permissions": [
+      "manufacturing:wo:read"
+    ],
+    "query": "manufacturing_list_work_orders_paginated",
+    "table": "work_orders",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/manufacturing/work-orders": {
+    "permissions": [
+      "manufacturing:wo:create"
+    ],
+    "query": "manufacturing_create_work_order",
+    "table": "work_orders",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/manufacturing/work-orders/:id": {
+    "permissions": [
+      "manufacturing:wo:read"
+    ],
+    "query": "manufacturing_get_work_order_by_id",
+    "table": "work_orders",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/manufacturing/work-orders/:id/components": {
+    "permissions": [
+      "manufacturing:wo:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/manufacturing/work-orders/:id/start": {
+    "permissions": [
+      "manufacturing:wo:update"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/manufacturing/work-orders/:id/complete": {
+    "permissions": [
+      "manufacturing:wo:update"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/manufacturing/work-centers": {
+    "permissions": [
+      "manufacturing:config:read"
+    ],
+    "query": "generic_get_list_work_centers",
+    "table": "work_centers",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/manufacturing/work-centers": {
+    "permissions": [
+      "manufacturing:config:create"
+    ],
+    "query": "generic_insert_work_center",
+    "table": "work_centers",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/manufacturing/routings": {
+    "permissions": [
+      "manufacturing:config:read"
+    ],
+    "query": "generic_get_list_routings",
+    "table": "routings",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/manufacturing/routings": {
+    "permissions": [
+      "manufacturing:config:create"
+    ],
+    "query": "generic_insert_routing",
+    "table": "routings",
+    "derived": false,
+    "public": false
+  },
+  "DELETE /api/manufacturing/boms/:id": {
+    "permissions": [
+      "manufacturing:bom:delete"
+    ],
+    "query": "manufacturing_check_bom_usage",
+    "table": "bills_of_materials",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/manufacturing/mrp/run": {
+    "permissions": [
+      "manufacturing:mrp:run"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/manufacturing/mrp/suggestions": {
+    "permissions": [
+      "manufacturing:mrp:read"
+    ],
+    "query": "manufacturing_list_mrp_suggestions",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/manufacturing/mrp/suggestions/:id/accept": {
+    "permissions": [
+      "manufacturing:mrp:execute"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/manufacturing/routings/:id": {
+    "permissions": [
+      "manufacturing:routing:read"
+    ],
+    "query": "manufacturing_get_routing_by_id",
+    "table": "routings",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/manufacturing/routings/:id": {
+    "permissions": [
+      "manufacturing:routing:update"
+    ],
+    "query": "manufacturing_update_routing",
+    "table": "routings",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/manufacturing/work-centers/:id": {
+    "permissions": [
+      "manufacturing:config:read"
+    ],
+    "query": "manufacturing_get_work_center_by_id",
+    "table": "work_centers",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/manufacturing/work-centers/:id": {
+    "permissions": [
+      "manufacturing:config:update"
+    ],
+    "query": "manufacturing_update_work_center",
+    "table": "work_centers",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/manufacturing/work-orders/:id/routing-steps": {
+    "permissions": [
+      "manufacturing:work_order:read"
+    ],
+    "query": "manufacturing_list_routing_steps_for_work_order",
+    "table": "routing_steps",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/pm/projects": {
+    "permissions": [
+      "pm:project:read"
+    ],
+    "query": "pm_list_projects_paginated",
+    "table": "projects",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/pm/projects": {
+    "permissions": [
+      "pm:project:create"
+    ],
+    "query": "pm_create_project",
+    "table": "projects",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/pm/projects/:id": {
+    "permissions": [
+      "pm:project:read"
+    ],
+    "query": "pm_get_project_details_by_id",
+    "table": "projects",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/pm/projects/:id": {
+    "permissions": [
+      "pm:project:update"
+    ],
+    "query": "pm_update_project",
+    "table": "projects",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/pm/projects/:id/overview": {
+    "permissions": [
+      "pm:project:read"
+    ],
+    "query": "pm_get_project_overview",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/pm/tasks": {
+    "permissions": [
+      "pm:task:read"
+    ],
+    "query": "pm_list_tasks_by_project_id",
+    "table": "tasks",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/pm/time-entries": {
+    "permissions": [
+      "pm:time_entry:read",
+      "pm:time_entry:read_own"
+    ],
+    "query": "pm_list_time_entries_by_project_id",
+    "table": "time_entries",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/pm/time-entries": {
+    "permissions": [
+      "pm:time_entry:create"
+    ],
+    "query": "pm_create_time_entry",
+    "table": "time_entries",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/pm/time-entries/:id": {
+    "permissions": [
+      "pm:time_entry:read"
+    ],
+    "query": "pm_get_time_entry_by_id",
+    "table": "time_entries",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/pm/time-entries/:id": {
+    "permissions": [
+      "pm:time_entry:update"
+    ],
+    "query": "pm_update_time_entry",
+    "table": "time_entries",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/pm/expense-reports": {
+    "permissions": [
+      "pm:expense:read"
+    ],
+    "query": "pm_list_expense_reports_paginated",
+    "table": "expense_reports",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/pm/expense-reports": {
+    "permissions": [
+      "pm:expense:create"
+    ],
+    "query": "pm_create_expense_report",
+    "table": "expense_reports",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/pm/expense-reports/:id": {
+    "permissions": [
+      "pm:expense:read"
+    ],
+    "query": "pm_get_expense_report_by_id",
+    "table": "expense_reports",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/pm/expense-reports/:id": {
+    "permissions": [
+      "pm:expense:update"
+    ],
+    "query": "pm_update_expense_report",
+    "table": "expense_reports",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/pm/expense-reports/:id/approve": {
+    "permissions": [
+      "pm:expense:approve"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/pm/expense-reports/:id/reject": {
+    "permissions": [
+      "pm:expense:approve"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/pm/expense-reports/:id/lines": {
+    "permissions": [
+      "pm:expense:read"
+    ],
+    "query": "pm_list_expense_report_lines",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/pm/billing-milestones/:id": {
+    "permissions": [
+      "pm:billing:read"
+    ],
+    "query": "pm_get_billing_milestone_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/pm/billing-milestones/:id": {
+    "permissions": [
+      "pm:billing:update"
+    ],
+    "query": "pm_update_billing_milestone",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/pm/projects/:id/milestones": {
+    "permissions": [
+      "pm:billing:read"
+    ],
+    "query": "pm_list_milestones_for_project",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/pm/projects/:id/milestones": {
+    "permissions": [
+      "pm:billing:create"
+    ],
+    "query": "pm_create_billing_milestone",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/procurement/products": {
+    "permissions": [
+      "procurement:product:read"
+    ],
+    "query": "procurement_list_products_paginated",
+    "table": "products",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/procurement/products": {
+    "permissions": [
+      "procurement:product:create"
+    ],
+    "query": "procurement_create_product",
+    "table": "products",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/procurement/products/:id": {
+    "permissions": [
+      "procurement:product:read"
+    ],
+    "query": "procurement_get_product_by_id",
+    "table": "products",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/procurement/products/:id": {
+    "permissions": [
+      "procurement:product:update"
+    ],
+    "query": "procurement_update_product",
+    "table": "products",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/procurement/products/lookup": {
+    "permissions": [
+      "procurement:product:read"
+    ],
+    "query": "procurement_product_lookup",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/procurement/suppliers": {
+    "permissions": [
+      "procurement:supplier:read"
+    ],
+    "query": "procurement_list_suppliers_paginated",
+    "table": "suppliers",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/procurement/suppliers": {
+    "permissions": [
+      "procurement:supplier:create"
+    ],
+    "query": "procurement_create_supplier",
+    "table": "suppliers",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/procurement/suppliers/:id": {
+    "permissions": [
+      "procurement:supplier:read"
+    ],
+    "query": "procurement_get_supplier_by_id",
+    "table": "suppliers",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/procurement/suppliers/:id": {
+    "permissions": [
+      "procurement:supplier:update"
+    ],
+    "query": "procurement_update_supplier",
+    "table": "suppliers",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/procurement/purchase-orders": {
+    "permissions": [
+      "procurement:po:read"
+    ],
+    "query": "procurement_list_purchase_orders_paginated",
+    "table": "purchase_orders",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/procurement/purchase-orders": {
+    "permissions": [
+      "procurement:po:create"
+    ],
+    "query": "procurement_create_purchase_order",
+    "table": "purchase_orders",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/procurement/purchase-orders/:id": {
+    "permissions": [
+      "procurement:po:read"
+    ],
+    "query": "procurement_get_purchase_order_with_lines",
+    "table": "purchase_orders",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/procurement/purchase-orders/:id": {
+    "permissions": [
+      "procurement:po:update"
+    ],
+    "query": "procurement_update_draft_purchase_order",
+    "table": "purchase_orders",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/procurement/purchase-orders/:id/send": {
+    "permissions": [
+      "procurement:po:send"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/procurement/requisitions": {
+    "permissions": [
+      "procurement:requisition:read"
+    ],
+    "query": "procurement_list_requisitions_paginated",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/procurement/requisitions": {
+    "permissions": [
+      "procurement:requisition:create"
+    ],
+    "query": "procurement_create_requisition",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/procurement/requisitions/:id/approve": {
+    "permissions": [
+      "procurement:requisition:approve"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/procurement/product-categories": {
+    "permissions": [
+      "procurement:product:read"
+    ],
+    "query": "procurement_list_product_categories",
+    "table": "product_categories",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/procurement/product-categories": {
+    "permissions": [
+      "procurement:product:create"
+    ],
+    "query": "procurement_create_product_category",
+    "table": "product_categories",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/procurement/product-categories/:id": {
+    "permissions": [
+      "procurement:product:read"
+    ],
+    "query": "procurement_get_product_category_by_id",
+    "table": "product_categories",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/procurement/product-categories/:id": {
+    "permissions": [
+      "procurement:product:update"
+    ],
+    "query": "procurement_update_product_category",
+    "table": "product_categories",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/procurement/requisitions/:id": {
+    "permissions": [
+      "procurement:requisition:read"
+    ],
+    "query": "procurement_get_requisition_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/procurement/goods-receipts/:id/landed-costs": {
+    "permissions": [
+      "procurement:landedcost:create"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/procurement/goods-receipts/:id": {
+    "permissions": [
+      "procurement:receipt:read"
+    ],
+    "query": "procurement_get_goods_receipt_by_id",
+    "table": "goods_receipts",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/quality/plans": {
+    "permissions": [
+      "quality:plan:read"
+    ],
+    "query": "quality_list_inspection_plans_paginated",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/quality/plans": {
+    "permissions": [
+      "quality:plan:create"
+    ],
+    "query": "quality_create_inspection_plan",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/quality/plans/:id": {
+    "permissions": [
+      "quality:plan:read"
+    ],
+    "query": "quality_get_plan_with_checks",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/quality/plans/:id": {
+    "permissions": [
+      "quality:plan:update"
+    ],
+    "query": "quality_update_inspection_plan",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/quality/inspections": {
+    "permissions": [
+      "quality:inspection:read"
+    ],
+    "query": "quality_list_inspections_paginated",
+    "table": "quality_inspections",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/quality/inspections/:id": {
+    "permissions": [
+      "quality:inspection:read"
+    ],
+    "query": "quality_get_inspection_with_details",
+    "table": "quality_inspections",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/quality/inspections/:id/results": {
+    "permissions": [
+      "quality:inspection:execute"
+    ],
+    "query": "quality_record_inspection_results",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/returns/rmas": {
+    "permissions": [
+      "returns:rma:read"
+    ],
+    "query": "sales_list_rmas_paginated",
+    "table": "rmas",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/returns/rmas": {
+    "permissions": [
+      "returns:rma:create"
+    ],
+    "query": "sales_create_rma",
+    "table": "rmas",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/returns/rmas/:id": {
+    "permissions": [
+      "returns:rma:read"
+    ],
+    "query": "sales_get_rma_with_lines",
+    "table": "rmas",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/returns/rmas/:id/approve": {
+    "permissions": [
+      "returns:rma:approve"
+    ],
+    "query": "sales_update_rma_status",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/returns/rmas/:id/receive": {
+    "permissions": [
+      "returns:rma:receive"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/returns/rmas/:id/process-credit": {
+    "permissions": [
+      "returns:rma:credit"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/sales/companies": {
+    "permissions": [
+      "sales:company:read"
+    ],
+    "query": "sales_list_companies_paginated",
+    "table": "companies",
+    "derived": true,
+    "public": false
+  },
+  "POST /api/sales/companies": {
+    "permissions": [
+      "sales:company:create"
+    ],
+    "query": "sales_create_company",
+    "table": "companies",
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/companies/:id": {
+    "permissions": [
+      "sales:company:read"
+    ],
+    "query": "sales_get_company_details_by_id",
+    "table": "companies",
+    "derived": true,
+    "public": false
+  },
+  "PUT /api/sales/companies/:id": {
+    "permissions": [
+      "sales:company:update"
+    ],
+    "query": "sales_update_company",
+    "table": "companies",
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/companies/:id/overview": {
+    "permissions": [
+      "sales:company:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/contacts": {
+    "permissions": [
+      "sales:contact:read"
+    ],
+    "query": "sales_list_contacts_for_company",
+    "table": "contacts",
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/quotes": {
+    "permissions": [
+      "sales:quote:read"
+    ],
+    "query": "sales_list_quotes_paginated",
+    "table": "quotes",
+    "derived": true,
+    "public": false
+  },
+  "POST /api/sales/quotes/:id/convert-to-order": {
+    "permissions": [
+      "sales:quote:create"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/orders": {
+    "permissions": [
+      "sales:order:read"
+    ],
+    "query": "sales_list_orders_paginated",
+    "table": "sales_orders",
+    "derived": true,
+    "public": false
+  },
+  "POST /api/sales/orders/:id/create-invoice": {
+    "permissions": [
+      "sales:order:create"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/invoices": {
+    "permissions": [
+      "sales:invoice:read"
+    ],
+    "query": "sales_list_invoices_paginated",
+    "table": "invoices",
+    "derived": true,
+    "public": false
+  },
+  "POST /api/sales/invoices/:id/post": {
+    "permissions": [
+      "sales:invoice:create"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "POST /api/v1/sales/invoices/:id/pdf": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/sales/invoices/:id/payments": {
+    "permissions": [
+      "sales:invoice:create"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "POST /api/sales/pos/transactions": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "DELETE /api/sales/addresses/:id": {
+    "permissions": [],
+    "query": "generic_hard_delete_by_id",
+    "table": "addresses",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/sales/channels": {
+    "permissions": [
+      "sales:channel:read"
+    ],
+    "query": "sales_list_channels",
+    "table": "sales_channels",
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/companies/:id/addresses": {
+    "permissions": [
+      "sales:company:read"
+    ],
+    "query": "sales_list_addresses_for_company",
+    "table": "addresses",
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/contacts/:id": {
+    "permissions": [
+      "sales:contact:read"
+    ],
+    "query": "sales_get_contact_by_id",
+    "table": "contacts",
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/invoices/:id": {
+    "permissions": [
+      "sales:invoice:read"
+    ],
+    "query": "sales_get_invoice_with_lines_by_id",
+    "table": "invoices",
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/orders/:id": {
+    "permissions": [
+      "sales:order:read"
+    ],
+    "query": "generic_get_by_id",
+    "table": "sales_orders",
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/orders/:id/lines": {
+    "permissions": [
+      "sales:order:read"
+    ],
+    "query": "sales_list_order_lines_by_order_id",
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/orders/:id/overview": {
+    "permissions": [
+      "sales:order:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/payments": {
+    "permissions": [],
+    "query": "ar_list_payments_received_paginated",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/sales/promotions": {
+    "permissions": [
+      "sales:promotion:read"
+    ],
+    "query": "sales_list_promotions",
+    "table": "promotions",
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/promotions/validate-code/:code": {
+    "permissions": [
+      "sales:promotion:read"
+    ],
+    "query": "sales_get_promotion_by_code",
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/quotes/:id": {
+    "permissions": [
+      "sales:quote:read"
+    ],
+    "query": "generic_get_by_id",
+    "table": "quotes",
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/returns/rmas": {
+    "permissions": [],
+    "query": "sales_list_rmas_paginated",
+    "table": "rmas",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/sales/subscriptions": {
+    "permissions": [
+      "sales:subscription:read"
+    ],
+    "query": "sales_list_subscriptions_paginated",
+    "table": "subscriptions",
+    "derived": true,
+    "public": false
+  },
+  "POST /api/sales/companies/:id/addresses": {
+    "permissions": [
+      "sales:company:create"
+    ],
+    "query": null,
+    "table": "addresses",
+    "derived": true,
+    "public": false
+  },
+  "POST /api/sales/contacts": {
+    "permissions": [
+      "sales:contact:create"
+    ],
+    "query": "sales_create_contact",
+    "table": "contacts",
+    "derived": true,
+    "public": false
+  },
+  "POST /api/sales/invoices": {
+    "permissions": [
+      "sales:invoice:create"
+    ],
+    "query": null,
+    "table": "invoices",
+    "derived": true,
+    "public": false
+  },
+  "POST /api/sales/promotions": {
+    "permissions": [
+      "sales:promotion:create"
+    ],
+    "query": "sales_create_promotion",
+    "table": "promotions",
+    "derived": true,
+    "public": false
+  },
+  "POST /api/sales/quotes": {
+    "permissions": [
+      "sales:quote:create"
+    ],
+    "query": null,
+    "table": "quotes",
+    "derived": true,
+    "public": false
+  },
+  "PUT /api/sales/addresses/:id": {
+    "permissions": [],
+    "query": "sales_update_address",
+    "table": "addresses",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/sales/contacts/:id": {
+    "permissions": [
+      "sales:contact:update"
+    ],
+    "query": "sales_update_contact",
+    "table": "contacts",
+    "derived": true,
+    "public": false
+  },
+  "PUT /api/sales/invoices/:id": {
+    "permissions": [
+      "sales:invoice:update"
+    ],
+    "query": null,
+    "table": "invoices",
+    "derived": true,
+    "public": false
+  },
+  "PUT /api/sales/quotes/:id": {
+    "permissions": [
+      "sales:quote:update"
+    ],
+    "query": null,
+    "table": "quotes",
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/discount-rules": {
+    "permissions": [],
+    "query": "sales_list_discount_rules",
+    "table": "discount_rules",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/sales/discount-rules": {
+    "permissions": [],
+    "query": null,
+    "table": "discount_rules",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/sales/cart/calculate": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/sales/companies/:id/assets": {
+    "permissions": [
+      "sales:company:read"
+    ],
+    "query": "sales_list_warranties_for_customer",
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "GET /api/sales/products/:id/warranties": {
+    "permissions": [],
+    "query": "sales_list_warranties_for_product",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/sales/products/:id/warranties": {
+    "permissions": [],
+    "query": "sales_assign_warranty_to_product",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/sales/integrations/ecommerce/settings/:id": {
+    "permissions": [],
+    "query": "generic_get_by_id",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/sales/integrations/ecommerce/settings/:id": {
+    "permissions": [],
+    "query": "sales_update_channel_settings",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/sales/integrations/ecommerce/sync-products": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/sales/integrations/ecommerce/sync-stock": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "POST /api/sales/integrations/ecommerce/pull-orders": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/sales/channels/:id": {
+    "permissions": [
+      "sales:channel:read"
+    ],
+    "query": "sales_get_channel_by_id",
+    "table": "sales_channels",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/sales/channels": {
+    "permissions": [
+      "sales:channel:create"
+    ],
+    "query": "sales_create_channel",
+    "table": "sales_channels",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/sales/channels/:id": {
+    "permissions": [
+      "sales:channel:update"
+    ],
+    "query": "sales_update_channel",
+    "table": "sales_channels",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/sales/delivery-notes": {
+    "permissions": [
+      "sales:delivery:read"
+    ],
+    "query": "sales_list_delivery_notes_paginated",
+    "table": "delivery_notes",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/sales/delivery-notes/:id": {
+    "permissions": [
+      "sales:delivery:read"
+    ],
+    "query": "sales_get_delivery_note_by_id",
+    "table": "delivery_notes",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/sales/promotions/:id": {
+    "permissions": [
+      "sales:promotion:read"
+    ],
+    "query": "sales_get_promotion_by_id",
+    "table": "promotions",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/sales/promotions/:id": {
+    "permissions": [
+      "sales:promotion:update"
+    ],
+    "query": "sales_update_promotion",
+    "table": "promotions",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/support/tickets": {
+    "permissions": [
+      "support:ticket:read"
+    ],
+    "query": "support_list_tickets_paginated",
+    "table": "tickets",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/support/tickets": {
+    "permissions": [
+      "support:ticket:create"
+    ],
+    "query": "support_create_ticket",
+    "table": "tickets",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/support/tickets/:id": {
+    "permissions": [
+      "support:ticket:read"
+    ],
+    "query": "support_get_ticket_by_id",
+    "table": "tickets",
+    "derived": false,
+    "public": false
+  },
+  "PUT /api/support/tickets/:id": {
+    "permissions": [
+      "support:ticket:update"
+    ],
+    "query": "support_update_ticket",
+    "table": "tickets",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/support/tickets/:id/comments": {
+    "permissions": [
+      "support:ticket:read"
+    ],
+    "query": "support_list_comments_for_ticket_paginated",
+    "table": "comments",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/support/tickets/:id/comments": {
+    "permissions": [
+      "support:ticket:comment"
+    ],
+    "query": "support_create_comment",
+    "table": "comments",
+    "derived": false,
+    "public": false
+  },
+  "GET /api/support/sla-policies": {
+    "permissions": [
+      "support:config:read"
+    ],
+    "query": "support_list_sla_policies",
+    "table": "sla_policies",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/support/sla-policies": {
+    "permissions": [
+      "support:config:create"
+    ],
+    "query": "support_create_sla_policy",
+    "table": "sla_policies",
+    "derived": false,
+    "public": false
+  },
+  "POST /api/support/tickets/:id/close": {
+    "permissions": [
+      "support:ticket:update"
+    ],
+    "query": "support_close_ticket",
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/system/health": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": true
+  },
+  "GET /api/system/health/detailed": {
+    "permissions": [
+      "system:health:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": false
+  },
+  "GET /api/system/version": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": true
+  },
+  "GET /api/system/setup/status": {
+    "permissions": [],
+    "query": "system_get_metadata_value",
+    "table": null,
+    "derived": false,
+    "public": true
+  },
+  "POST /api/system/setup/initialize": {
+    "permissions": [],
+    "query": null,
+    "table": null,
+    "derived": false,
+    "public": true
+  },
+  "GET /api/assets/categories": {
+    "permissions": [
+      "assets:asset:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "POST /api/assets/categories": {
+    "permissions": [
+      "assets:asset:create"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "GET /api/assets/categories/:id": {
+    "permissions": [
+      "assets:asset:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "PUT /api/assets/categories/:id": {
+    "permissions": [
+      "assets:asset:update"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "DELETE /api/assets/categories/:id": {
+    "permissions": [
+      "assets:asset:delete"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "GET /api/assets/locations": {
+    "permissions": [
+      "assets:asset:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "POST /api/assets/locations": {
+    "permissions": [
+      "assets:asset:create"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "GET /api/assets/locations/:id": {
+    "permissions": [
+      "assets:asset:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "PUT /api/assets/locations/:id": {
+    "permissions": [
+      "assets:asset:update"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "DELETE /api/assets/locations/:id": {
+    "permissions": [
+      "assets:asset:delete"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "GET /api/assets/maintenance": {
+    "permissions": [
+      "assets:asset:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "POST /api/assets/maintenance": {
+    "permissions": [
+      "assets:asset:create"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "GET /api/assets/maintenance/:id": {
+    "permissions": [
+      "assets:asset:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "PUT /api/assets/maintenance/:id": {
+    "permissions": [
+      "assets:asset:update"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "DELETE /api/assets/maintenance/:id": {
+    "permissions": [
+      "assets:asset:delete"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "GET /api/assets/checkouts": {
+    "permissions": [
+      "assets:asset:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "POST /api/assets/checkouts": {
+    "permissions": [
+      "assets:asset:create"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "GET /api/assets/checkouts/:id": {
+    "permissions": [
+      "assets:asset:read"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "PUT /api/assets/checkouts/:id": {
+    "permissions": [
+      "assets:asset:update"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  },
+  "DELETE /api/assets/checkouts/:id": {
+    "permissions": [
+      "assets:asset:delete"
+    ],
+    "query": null,
+    "table": null,
+    "derived": true,
+    "public": false
+  }
+}

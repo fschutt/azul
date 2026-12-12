@@ -1,0 +1,354 @@
+{
+  "views": {
+    "receivables_dunning_run_list": {
+      "id": "receivables_dunning_run_list",
+      "path": "/receivables/dunning-runs",
+      "type": "table",
+      "title_key": "view.dunning_runs.title",
+      "api": {
+        "get": "/api/ar/dunning-runs"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.create_dunning_run",
+          "path": "/receivables/dunning-runs/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "run_date",
+          "header_key": "fields.run_date.label",
+          "type": "datetime",
+          "sortable": true
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "dunned_invoices_count",
+          "header_key": "fields.invoices_dunned.label",
+          "type": "number"
+        },
+        {
+          "data_field": "run_by_user.full_name",
+          "header_key": "fields.run_by.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view_details",
+          "path": "/receivables/dunning-runs/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "receivables_dunning_run_form": {
+      "id": "receivables_dunning_run_form",
+      "path": "/receivables/dunning-runs/new",
+      "type": "wizard",
+      "title_key": "view.dunning_run_new.title",
+      "api": {
+        "post": "/api/ar/dunning-runs"
+      },
+      "steps": [
+        {
+          "key": "preview",
+          "title_key": "steps.dunning_run.preview.title",
+          "subtitle_key": "steps.dunning_run.preview.subtitle",
+          "component": "DunningRunPreview",
+          "api": {
+            "get": "/api/ar/dunning-runs/preview"
+          }
+        },
+        {
+          "key": "confirmation",
+          "title_key": "steps.dunning_run.confirmation.title",
+          "component": "DunningRunSummary"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.execute_dunning_run",
+          "variant": "primary"
+        }
+      ]
+    },
+    "receivables_dunning_run_detail": {
+      "id": "receivables_dunning_run_detail",
+      "path": "/receivables/dunning-runs/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/ar/dunning-runs/:id"
+      },
+      "header": {
+        "title_key": "view.dunning_run_detail.title",
+        "title_field": "run_date",
+        "status_field": "status"
+      },
+      "tabs": [
+        {
+          "key": "tab.summary",
+          "component": "DunningRunSummaryPanel"
+        },
+        {
+          "key": "tab.dunned_invoices",
+          "component": "EmbeddedTable",
+          "view": "sales_invoice_list_for_dunning_run_embedded"
+        }
+      ]
+    },
+    "sales_invoice_list_for_dunning_run_embedded": {
+      "id": "sales_invoice_list_for_dunning_run_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/sales/invoices?dunning_run_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "invoice_number",
+          "header_key": "fields.invoice_number.label"
+        },
+        {
+          "data_field": "company.name",
+          "header_key": "fields.customer.label"
+        },
+        {
+          "data_field": "due_date",
+          "header_key": "fields.due_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "dunning_level.name",
+          "header_key": "fields.dunning_level.label"
+        },
+        {
+          "data_field": "fee_applied",
+          "header_key": "fields.fee_applied.label",
+          "type": "currency"
+        }
+      ]
+    },
+    "receivables_report_ar_aging": {
+      "id": "receivables_report_ar_aging",
+      "path": "/receivables/reports/ar-aging",
+      "type": "report",
+      "title_key": "reports.ar_aging.title",
+      "api": {
+        "get": "/api/ar/reports/ar-aging"
+      },
+      "parameters": [
+        {
+          "name": "as_of_date",
+          "type": "date",
+          "label_key": "fields.as_of_date.label",
+          "required": true,
+          "default": "today"
+        }
+      ],
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.export_xlsx",
+          "id": "export_report_xlsx",
+          "icon": "ExcelIcon",
+          "variant": "primary"
+        }
+      ],
+      "component": "ARAgingReport"
+    },
+    "receivables_payment_received_list": {
+      "id": "receivables_payment_received_list",
+      "path": "/receivables/payments",
+      "type": "table",
+      "title_key": "view.customer_payments.title",
+      "api": {
+        "get": "/api/ar/customer-payments"
+      },
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.record_payment",
+          "id": "open_record_payment_dialog",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "payment_date",
+          "header_key": "fields.payment_date.label",
+          "type": "date",
+          "sortable": true
+        },
+        {
+          "data_field": "company.name",
+          "header_key": "fields.customer.label"
+        },
+        {
+          "data_field": "amount",
+          "header_key": "fields.amount.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "payment_method",
+          "header_key": "fields.payment_method.label"
+        },
+        {
+          "data_field": "reference",
+          "header_key": "fields.reference.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.allocate_payment",
+          "path": "/receivables/payments/:id/allocate",
+          "icon": "LinkIcon",
+          "condition": "record.status == 'UNALLOCATED'"
+        }
+      ]
+    },
+    "receivables_payment_form": {
+      "id": "receivables_payment_form",
+      "path": "/receivables/payments/new",
+      "type": "form",
+      "title_key": "view.record_payment.title",
+      "api": {
+        "post": "/api/ar/customer-payments"
+      },
+      "fields": [
+        {
+          "name": "company_id",
+          "type": "select_async",
+          "label_key": "fields.customer.label",
+          "options_source": "/api/sales/companies?brief=true",
+          "required": true
+        },
+        {
+          "name": "amount",
+          "type": "decimal",
+          "label_key": "fields.amount.label",
+          "required": true
+        },
+        {
+          "name": "payment_date",
+          "type": "date",
+          "label_key": "fields.payment_date.label",
+          "required": true,
+          "default": "today"
+        },
+        {
+          "name": "payment_method",
+          "type": "select",
+          "label_key": "fields.payment_method.label",
+          "options": [
+            {
+              "value": "BANK_TRANSFER",
+              "label_key": "payment_method.bank_transfer"
+            },
+            {
+              "value": "CASH",
+              "label_key": "payment_method.cash"
+            },
+            {
+              "value": "CHECK",
+              "label_key": "payment_method.check"
+            }
+          ],
+          "required": true
+        },
+        {
+          "name": "reference",
+          "type": "text",
+          "label_key": "fields.reference.label"
+        },
+        {
+          "name": "invoice_ids",
+          "type": "multiselect_async",
+          "label_key": "fields.invoices_to_allocate.label",
+          "options_source": "/api/sales/invoices?status=POSTED,OVERDUE",
+          "help_text_key": "help_text.payment_invoice_allocation"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.record_payment",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/receivables/payments",
+          "variant": "secondary"
+        }
+      ]
+    },
+    "receivables_payment_allocation_wizard": {
+      "id": "receivables_payment_allocation_wizard",
+      "path": "/receivables/payments/:id/allocate",
+      "type": "wizard",
+      "title_key": "view.allocate_payment.title",
+      "api": {
+        "get": "/api/ar/customer-payments/:id",
+        "post": "/api/ar/customer-payments/:id/allocate"
+      },
+      "steps": [
+        {
+          "key": "selection",
+          "title_key": "steps.allocate_payment.selection.title",
+          "subtitle_key": "steps.allocate_payment.selection.subtitle",
+          "component": "InvoiceSelectorForPayment",
+          "api": {
+            "get": "/api/sales/invoices?status=POSTED,OVERDUE&company_id=:record.company_id"
+          }
+        },
+        {
+          "key": "confirmation",
+          "title_key": "steps.allocate_payment.confirmation.title",
+          "component": "AllocationSummary"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.confirm_allocation",
+          "variant": "primary"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.receivables_payment_received_list",
+      "path": "/receivables/payments",
+      "group": "accounting",
+      "view": "receivables_payment_received_list",
+      "order": 3
+    },
+    {
+      "key": "menu.receivables_dunning_run_list",
+      "path": "/receivables/dunning-runs",
+      "group": "accounting",
+      "view": "receivables_dunning_run_list",
+      "order": 4
+    },
+    {
+      "key": "menu.receivables_report_ar_aging",
+      "path": "/receivables/reports/ar-aging",
+      "group": "accounting",
+      "view": "receivables_report_ar_aging",
+      "order": 5
+    }
+  ]
+}

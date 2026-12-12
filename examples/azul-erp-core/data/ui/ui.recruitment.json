@@ -1,0 +1,154 @@
+{
+  "views": {
+    "hr_requisition_list": {
+      "id": "hr_requisition_list",
+      "path": "/hr/recruitment/requisitions",
+      "type": "table",
+      "title_key": "view.job_requisitions.title",
+      "api": {
+        "get": "/api/hr/requisitions"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_requisition",
+          "path": "/hr/recruitment/requisitions/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "requisition_number",
+          "header_key": "fields.requisition_number.label"
+        },
+        {
+          "data_field": "position.title",
+          "header_key": "fields.position.label"
+        },
+        {
+          "data_field": "department.name",
+          "header_key": "fields.department.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "open_date",
+          "header_key": "fields.open_date.label",
+          "type": "date"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view_pipeline",
+          "path": "/hr/recruitment/requisitions/:id/pipeline",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "hr_requisition_form": {
+      "id": "hr_requisition_form",
+      "path": "/hr/recruitment/requisitions/new",
+      "type": "form",
+      "title_key": "view.requisition_new.title",
+      "api": {
+        "post": "/api/hr/requisitions"
+      },
+      "fields": [
+        {
+          "name": "position_id",
+          "type": "select_async",
+          "label_key": "fields.position.label",
+          "options_source": "/api/hr/positions?brief=true",
+          "required": true
+        },
+        {
+          "name": "reason",
+          "type": "select",
+          "label_key": "fields.reason.label",
+          "options": [
+            {
+              "value": "BACKFILL",
+              "label_key": "reason.backfill"
+            },
+            {
+              "value": "NEW_POSITION",
+              "label_key": "reason.new_position"
+            }
+          ]
+        },
+        {
+          "name": "justification",
+          "type": "textarea",
+          "label_key": "fields.justification.label"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.submit_for_approval",
+          "variant": "primary"
+        }
+      ]
+    },
+    "hr_application_pipeline": {
+      "id": "hr_application_pipeline",
+      "path": "/hr/recruitment/requisitions/:id/pipeline",
+      "type": "kanban",
+      "title_key": "view.application_pipeline.title",
+      "api": {
+        "get": "/api/hr/requisitions/:id/applications"
+      },
+      "kanban_options": {
+        "group_by_field": "status",
+        "card": {
+          "title_field": "candidate.full_name",
+          "subtitle_field": "candidate.email"
+        },
+        "on_drag_api": "/api/hr/applications/:id/move"
+      },
+      "stages": [
+        {
+          "key": "APPLIED",
+          "header_key": "status.applied"
+        },
+        {
+          "key": "SCREENING",
+          "header_key": "status.screening"
+        },
+        {
+          "key": "INTERVIEWING",
+          "header_key": "status.interviewing"
+        },
+        {
+          "key": "OFFERED",
+          "header_key": "status.offered"
+        },
+        {
+          "key": "HIRED",
+          "header_key": "status.hired"
+        }
+      ],
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.add_candidate",
+          "id": "open_candidate_form_modal",
+          "variant": "primary"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.hr_requisition_list",
+      "path": "/hr/recruitment/requisitions",
+      "group": "hr",
+      "view": "hr_requisition_list",
+      "order": 55
+    }
+  ]
+}

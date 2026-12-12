@@ -1,0 +1,257 @@
+{
+  "views": {
+    "billing_subscription_list": {
+      "id": "billing_subscription_list",
+      "path": "/billing/subscriptions",
+      "type": "table",
+      "title_key": "view.subscriptions.title",
+      "api": {
+        "get": "/api/billing/subscriptions"
+      },
+      "columns": [
+        {
+          "data_field": "company.name",
+          "header_key": "fields.customer.label"
+        },
+        {
+          "data_field": "plan.name",
+          "header_key": "fields.plan.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "next_billing_date",
+          "header_key": "fields.next_billing.label",
+          "type": "date"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/billing/subscriptions/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "billing_subscription_plan_list": {
+      "id": "billing_subscription_plan_list",
+      "path": "/settings/subscription-plans",
+      "type": "table",
+      "title_key": "view.subscription_plans.title",
+      "api": {
+        "get": "/api/billing/plans"
+      },
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.name.label"
+        },
+        {
+          "data_field": "price",
+          "header_key": "fields.price.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "billing_interval",
+          "header_key": "fields.interval.label"
+        }
+      ]
+    },
+    "billing_subscription_detail": {
+      "id": "billing_subscription_detail",
+      "path": "/billing/subscriptions/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/billing/subscriptions/:id"
+      },
+      "header": {
+        "title_field": "subscription_number",
+        "subtitle_field": "company.name",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.edit",
+            "path": "/billing/subscriptions/:id/edit",
+            "variant": "secondary"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "SubscriptionOverviewPanel"
+        },
+        {
+          "key": "tab.invoices",
+          "component": "EmbeddedTable",
+          "view": "billing_subscription_invoice_list_embedded"
+        }
+      ]
+    },
+    "billing_subscription_form": {
+      "id": "billing_subscription_form",
+      "path": [
+        "/billing/subscriptions/new",
+        "/billing/subscriptions/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.subscription_new.title",
+        "edit": "view.subscription_edit.title"
+      },
+      "api": {
+        "get": "/api/billing/subscriptions/:id",
+        "post": "/api/billing/subscriptions"
+      },
+      "fields": [
+        {
+          "name": "company_id",
+          "type": "select_async",
+          "label_key": "fields.company.label",
+          "options_source": "/api/sales/companies",
+          "required": true
+        },
+        {
+          "name": "plan_id",
+          "type": "select_async",
+          "label_key": "fields.plan.label",
+          "options_source": "/api/billing/plans?brief=true",
+          "required": true
+        },
+        {
+          "name": "start_date",
+          "type": "date",
+          "label_key": "fields.start_date.label",
+          "required": true
+        },
+        {
+          "name": "billing_interval",
+          "type": "select",
+          "label_key": "fields.billing_interval.label",
+          "options": [
+            {
+              "value": "MONTHLY",
+              "label_key": "interval.monthly"
+            },
+            {
+              "value": "QUARTERLY",
+              "label_key": "interval.quarterly"
+            },
+            {
+              "value": "YEARLY",
+              "label_key": "interval.yearly"
+            }
+          ],
+          "required": true
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/billing/subscriptions",
+          "variant": "secondary"
+        }
+      ]
+    },
+    "billing_plan_form": {
+      "id": "billing_plan_form",
+      "path": [
+        "/billing/plans/new",
+        "/billing/plans/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.plan_new.title",
+        "edit": "view.plan_edit.title"
+      },
+      "api": {
+        "post": "/api/billing/plans"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.plan_name.label",
+          "required": true
+        },
+        {
+          "name": "description",
+          "type": "textarea",
+          "label_key": "fields.description.label"
+        },
+        {
+          "name": "base_price",
+          "type": "decimal",
+          "label_key": "fields.base_price.label",
+          "required": true
+        },
+        {
+          "name": "billing_interval",
+          "type": "select",
+          "label_key": "fields.billing_interval.label",
+          "options": [
+            {
+              "value": "MONTHLY",
+              "label_key": "interval.monthly"
+            },
+            {
+              "value": "QUARTERLY",
+              "label_key": "interval.quarterly"
+            },
+            {
+              "value": "YEARLY",
+              "label_key": "interval.yearly"
+            }
+          ],
+          "required": true
+        },
+        {
+          "name": "is_active",
+          "type": "switch",
+          "label_key": "fields.is_active.label",
+          "default": "true"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/billing/plans",
+          "variant": "secondary"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.billing_subscription_list",
+      "path": "/billing/subscriptions",
+      "group": "sales",
+      "view": "billing_subscription_list",
+      "order": 26
+    },
+    {
+      "key": "menu.billing_subscription_plan_list",
+      "path": "/settings/subscription-plans",
+      "group": "sales",
+      "view": "billing_subscription_plan_list",
+      "order": 27
+    }
+  ]
+}

@@ -1,0 +1,399 @@
+{
+  "views": {
+    "crm_opportunity_form": {
+      "id": "crm_opportunity_form",
+      "path": [
+        "/sales/opportunities/new",
+        "/sales/opportunities/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.opportunity_new.title",
+        "edit": "view.opportunity_edit.title"
+      },
+      "api": {
+        "get": "/api/sales/opportunities/:id",
+        "post": "/api/sales/opportunities",
+        "put": "/api/sales/opportunities/:id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.opportunity_name.label",
+          "required": true
+        },
+        {
+          "name": "company_id",
+          "type": "select_async",
+          "label_key": "fields.customer.label",
+          "options_source": "/api/sales/companies?brief=true",
+          "required": true
+        },
+        {
+          "name": "stage",
+          "type": "select",
+          "label_key": "fields.stage.label",
+          "options_source": "/api/data/opportunity-stages",
+          "required": true
+        },
+        {
+          "name": "expected_value",
+          "type": "decimal",
+          "label_key": "fields.expected_value.label",
+          "required": true
+        },
+        {
+          "name": "probability",
+          "type": "integer",
+          "label_key": "fields.probability.label",
+          "min": 0,
+          "max": 100
+        },
+        {
+          "name": "expected_close_date",
+          "type": "date",
+          "label_key": "fields.expected_close_date.label"
+        },
+        {
+          "name": "assigned_user_id",
+          "type": "select",
+          "label_key": "fields.assigned_to.label",
+          "options_source": "/api/core/users?brief=true",
+          "required": true
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "crm_opportunity_pipeline": {
+      "id": "crm_opportunity_pipeline",
+      "path": "/sales/opportunities",
+      "type": "kanban",
+      "title_key": "view.opportunities.title",
+      "api": {
+        "get": "/api/sales/opportunities"
+      },
+      "kanban_options": {
+        "group_by_field": "stage",
+        "card": {
+          "title_field": "name",
+          "subtitle_field": "company.name",
+          "value_field": "expected_value",
+          "tag_field": "probability"
+        },
+        "on_drag_api": "/api/sales/opportunities/:id/move"
+      },
+      "stages": [
+        {
+          "key": "LEAD",
+          "header_key": "stage.lead"
+        },
+        {
+          "key": "QUALIFIED",
+          "header_key": "stage.qualified"
+        },
+        {
+          "key": "PROPOSAL",
+          "header_key": "stage.proposal"
+        },
+        {
+          "key": "NEGOTIATION",
+          "header_key": "stage.negotiation"
+        },
+        {
+          "key": "CLOSED_WON",
+          "header_key": "stage.closed_won"
+        },
+        {
+          "key": "CLOSED_LOST",
+          "header_key": "stage.closed_lost"
+        }
+      ],
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_opportunity",
+          "path": "/sales/opportunities/new",
+          "variant": "primary"
+        }
+      ]
+    },
+    "crm_activity_list": {
+      "id": "crm_activity_list",
+      "path": "/sales/activities",
+      "type": "table",
+      "title_key": "view.my_activities.title",
+      "api": {
+        "get": "/api/sales/activities?assigned_user_id=current"
+      },
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.log_activity",
+          "id": "open_activity_form_dialog",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "status",
+          "type": "select",
+          "label_key": "fields.status.label",
+          "options": [
+            {
+              "value": "PENDING",
+              "label_key": "status.pending"
+            },
+            {
+              "value": "COMPLETED",
+              "label_key": "status.completed"
+            }
+          ]
+        },
+        {
+          "name": "type",
+          "type": "multiselect",
+          "label_key": "fields.activity_type.label",
+          "options": [
+            {
+              "value": "TASK",
+              "label_key": "activity.task"
+            },
+            {
+              "value": "CALL",
+              "label_key": "activity.call"
+            },
+            {
+              "value": "MEETING",
+              "label_key": "activity.meeting"
+            }
+          ]
+        },
+        {
+          "name": "due_date",
+          "type": "date_range",
+          "label_key": "fields.due_date.label"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "subject",
+          "header_key": "fields.subject.label"
+        },
+        {
+          "data_field": "type",
+          "header_key": "fields.type.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "related_to.name",
+          "header_key": "fields.related_to.label",
+          "type": "link",
+          "path_field": "related_to.path"
+        },
+        {
+          "data_field": "due_date",
+          "header_key": "fields.due_date.label",
+          "type": "datetime",
+          "sortable": true
+        },
+        {
+          "data_field": "priority",
+          "header_key": "fields.priority.label",
+          "sortable": true
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "action",
+          "label_key": "actions.mark_as_complete",
+          "api": "/api/sales/activities/:id/complete",
+          "method": "POST",
+          "icon": "CheckIcon",
+          "condition": "record.status == 'PENDING'"
+        },
+        {
+          "type": "action",
+          "label_key": "actions.edit",
+          "id": "open_activity_form_dialog",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "crm_activity_form": {
+      "id": "crm_activity_form",
+      "type": "form_modal",
+      "title_key": {
+        "new": "view.activity_new.title",
+        "edit": "view.activity_edit.title"
+      },
+      "api": {
+        "get": "/api/sales/activities/:id",
+        "post": "/api/sales/activities",
+        "put": "/api/sales/activities/:id"
+      },
+      "fields": [
+        {
+          "name": "type",
+          "type": "select",
+          "label_key": "fields.activity_type.label",
+          "options": [
+            {
+              "value": "TASK",
+              "label_key": "activity.task"
+            },
+            {
+              "value": "CALL",
+              "label_key": "activity.call"
+            },
+            {
+              "value": "MEETING",
+              "label_key": "activity.meeting"
+            },
+            {
+              "value": "NOTE",
+              "label_key": "activity.note"
+            }
+          ],
+          "required": true
+        },
+        {
+          "name": "subject",
+          "type": "text",
+          "label_key": "fields.subject.label",
+          "required": true
+        },
+        {
+          "name": "description",
+          "type": "textarea",
+          "label_key": "fields.description.label"
+        },
+        {
+          "name": "related_to",
+          "type": "select_related_entity",
+          "label_key": "fields.related_to.label",
+          "options_sources": {
+            "company": "/api/sales/companies?brief=true",
+            "opportunity": "/api/sales/opportunities?brief=true"
+          }
+        },
+        {
+          "name": "assigned_user_id",
+          "type": "select_async",
+          "label_key": "fields.assigned_to.label",
+          "options_source": "/api/core/users?brief=true",
+          "default": "current",
+          "required": true
+        },
+        {
+          "name": "due_date",
+          "type": "datetime",
+          "label_key": "fields.due_date.label",
+          "condition": "form_values.type != 'NOTE'"
+        },
+        {
+          "name": "priority",
+          "type": "select",
+          "label_key": "fields.priority.label",
+          "options": [
+            {
+              "value": "LOW",
+              "label_key": "priority.low"
+            },
+            {
+              "value": "NORMAL",
+              "label_key": "priority.normal"
+            },
+            {
+              "value": "HIGH",
+              "label_key": "priority.high"
+            }
+          ],
+          "default": "NORMAL"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "crm_activity_list_embedded": {
+      "id": "crm_activity_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/sales/activities?entity_id=:parent_id"
+      },
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.add_activity",
+          "id": "open_activity_form_dialog_with_context",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "subject",
+          "header_key": "fields.subject.label"
+        },
+        {
+          "data_field": "type",
+          "header_key": "fields.type.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "due_date",
+          "header_key": "fields.due_date.label",
+          "type": "datetime"
+        },
+        {
+          "data_field": "assigned_user.full_name",
+          "header_key": "fields.assigned_to.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "action",
+          "label_key": "actions.edit",
+          "id": "open_activity_form_dialog",
+          "icon": "EditIcon"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.crm_opportunity_pipeline",
+      "path": "/sales/opportunities",
+      "group": "sales",
+      "view": "crm_opportunity_pipeline",
+      "order": 17
+    },
+    {
+      "key": "menu.crm_activity_list",
+      "path": "/sales/activities",
+      "group": "sales",
+      "view": "crm_activity_list",
+      "order": 18
+    }
+  ]
+}

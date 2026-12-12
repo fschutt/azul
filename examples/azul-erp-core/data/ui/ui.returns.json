@@ -1,0 +1,193 @@
+{
+  "views": {
+    "returns_rma_list": {
+      "id": "returns_rma_list",
+      "path": "/returns/rmas",
+      "type": "table",
+      "title_key": "view.rmas.title",
+      "api": {
+        "get": "/api/returns/rmas"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.create_rma",
+          "path": "/returns/rmas/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "rma_number",
+          "header_key": "fields.rma_number.label"
+        },
+        {
+          "data_field": "company.name",
+          "header_key": "fields.customer.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "requested_at",
+          "header_key": "fields.requested_at.label",
+          "type": "date"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/returns/rmas/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "returns_rma_detail": {
+      "id": "returns_rma_detail",
+      "path": "/returns/rmas/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/returns/rmas/:id"
+      },
+      "header": {
+        "title_field": "rma_number",
+        "subtitle_field": "company.name",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "action",
+            "label_key": "actions.receive_items",
+            "id": "open_rma_receiving_dialog",
+            "variant": "primary",
+            "condition": "record.status == 'APPROVED'"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "RmaOverviewPanel"
+        },
+        {
+          "key": "tab.lines",
+          "component": "EmbeddedTable",
+          "view": "returns_rma_lines_embedded"
+        }
+      ]
+    },
+    "returns_rma_form": {
+      "id": "returns_rma_form",
+      "path": [
+        "/returns/rmas/new",
+        "/returns/rmas/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.rma_new.title",
+        "edit": "view.rma_edit.title"
+      },
+      "api": {
+        "get": "/api/returns/rmas/:id",
+        "post": "/api/returns/rmas"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.submit_rma",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/returns/rmas",
+          "variant": "secondary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "company_id",
+          "type": "select_async",
+          "label_key": "fields.company.label",
+          "options_source": "/api/sales/companies",
+          "required": true
+        },
+        {
+          "name": "sales_order_id",
+          "type": "select_async",
+          "label_key": "fields.sales_order.label",
+          "options_source": "/api/sales/orders?brief=true"
+        },
+        {
+          "name": "reason",
+          "type": "textarea",
+          "label_key": "fields.reason.label",
+          "required": true
+        }
+      ],
+      "sections": [
+        {
+          "kind": "header",
+          "fields": [
+            {
+              "name": "company_id",
+              "type": "select_async",
+              "label_key": "fields.company.label",
+              "options_source": "/api/sales/companies",
+              "required": true
+            },
+            {
+              "name": "sales_order_id",
+              "type": "select_async",
+              "label_key": "fields.sales_order.label",
+              "options_source": "/api/sales/orders?brief=true"
+            },
+            {
+              "name": "reason",
+              "type": "textarea",
+              "label_key": "fields.reason.label",
+              "required": true
+            }
+          ]
+        },
+        {
+          "kind": "line_items",
+          "name": "lines",
+          "api": {
+            "product_lookup": "/api/procurement/products/lookup?q="
+          },
+          "columns": [
+            {
+              "name": "product_id",
+              "type": "select_product",
+              "label_key": "fields.product.label",
+              "required": true
+            },
+            {
+              "name": "quantity_requested",
+              "type": "decimal",
+              "label_key": "fields.quantity.label",
+              "required": true
+            },
+            {
+              "name": "sales_order_line_id",
+              "type": "text",
+              "label_key": "fields.order_line_ref.label"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.returns_rma_list",
+      "path": "/returns/rmas",
+      "group": "inventory",
+      "view": "returns_rma_list",
+      "order": 36
+    }
+  ]
+}

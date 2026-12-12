@@ -1,0 +1,238 @@
+{
+  "views": {
+    "core_document_list": {
+      "id": "core_document_list",
+      "path": "/documents",
+      "type": "table",
+      "title_key": "view.documents.title",
+      "api": {
+        "get": "/api/core/documents"
+      },
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.upload_document",
+          "id": "open_upload_dialog",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "q",
+          "type": "text",
+          "label_key": "filters.search",
+          "placeholder_key": "filters.search_documents_placeholder"
+        },
+        {
+          "name": "mime_type",
+          "type": "select",
+          "label_key": "fields.mime_type.label",
+          "options_source": "/api/data/mime-types"
+        },
+        {
+          "name": "created_at",
+          "type": "date_range",
+          "label_key": "fields.upload_date.label"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "file_name",
+          "header_key": "fields.file_name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "description",
+          "header_key": "fields.description.label"
+        },
+        {
+          "data_field": "mime_type",
+          "header_key": "fields.type.label",
+          "sortable": true
+        },
+        {
+          "data_field": "file_size_bytes",
+          "header_key": "fields.size.label",
+          "type": "file_size"
+        },
+        {
+          "data_field": "updated_at",
+          "header_key": "fields.last_modified.label",
+          "type": "datetime",
+          "sortable": true
+        },
+        {
+          "data_field": "latest_version.uploaded_by_user.full_name",
+          "header_key": "fields.uploaded_by.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view_details",
+          "path": "/documents/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "core_document_detail": {
+      "id": "core_document_detail",
+      "path": "/documents/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/core/documents/:id"
+      },
+      "header": {
+        "title_field": "file_name",
+        "subtitle_field": "mime_type",
+        "actions": [
+          {
+            "type": "action",
+            "label_key": "actions.download",
+            "api": "/api/core/documents/:id/download",
+            "method": "GET",
+            "variant": "primary",
+            "icon": "DownloadIcon"
+          },
+          {
+            "type": "action",
+            "label_key": "actions.upload_new_version",
+            "id": "open_new_version_dialog",
+            "variant": "secondary"
+          }
+        ]
+      },
+      "panes": {
+        "left_panel": {
+          "component": "DocumentPreviewPanel"
+        },
+        "right_panel": {
+          "component": "Tabs",
+          "tabs": [
+            {
+              "key": "tab.details",
+              "component": "DocumentMetadataPanel"
+            },
+            {
+              "key": "tab.versions",
+              "component": "DocumentVersionsPanel"
+            },
+            {
+              "key": "tab.linked_items",
+              "component": "DocumentLinksPanel"
+            }
+          ]
+        }
+      }
+    },
+    "core_document_list_embedded": {
+      "id": "core_document_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/core/documents?entity_id=:parent_id"
+      },
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.link_existing_document",
+          "id": "open_document_linker_dialog"
+        },
+        {
+          "type": "action",
+          "label_key": "actions.upload_new_document",
+          "id": "open_document_upload_dialog_with_link",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "file_name",
+          "header_key": "fields.file_name.label"
+        },
+        {
+          "data_field": "description",
+          "header_key": "fields.description.label"
+        },
+        {
+          "data_field": "link_type",
+          "header_key": "fields.link_type.label"
+        },
+        {
+          "data_field": "latest_version.version_number",
+          "header_key": "fields.version.label"
+        },
+        {
+          "data_field": "updated_at",
+          "header_key": "fields.date.label",
+          "type": "datetime"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "action",
+          "label_key": "actions.download",
+          "api": "/api/core/documents/:id/download",
+          "method": "GET",
+          "icon": "DownloadIcon"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/documents/:id",
+          "icon": "ViewIcon"
+        },
+        {
+          "type": "action",
+          "label_key": "actions.unlink",
+          "api": "/api/core/document-links/:id",
+          "method": "DELETE",
+          "icon": "UnlinkIcon"
+        }
+      ]
+    },
+    "core_global_search_results": {
+      "id": "core_global_search_results",
+      "type": "search_results",
+      "title_key": "view.global_search.title",
+      "api": {
+        "get": "/api/core/search?q=:query"
+      },
+      "result_groups": [
+        {
+          "entity_type": "company",
+          "title_key": "entities.customers",
+          "icon": "CompaniesIcon"
+        },
+        {
+          "entity_type": "invoice",
+          "title_key": "entities.invoices",
+          "icon": "InvoicesIcon"
+        },
+        {
+          "entity_type": "product",
+          "title_key": "entities.products",
+          "icon": "ProductsIcon"
+        },
+        {
+          "entity_type": "purchase_order",
+          "title_key": "entities.purchase_orders",
+          "icon": "PurchaseOrdersIcon"
+        },
+        {
+          "entity_type": "document",
+          "title_key": "entities.documents",
+          "icon": "DocumentArchiveIcon"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.core_document_list",
+      "path": "/documents",
+      "group": "communication",
+      "view": "core_document_list",
+      "order": 60
+    }
+  ]
+}

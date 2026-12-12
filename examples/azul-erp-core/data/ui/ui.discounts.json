@@ -1,0 +1,103 @@
+{
+  "views": {
+    "settings_discount_rule_list": {
+      "id": "settings_discount_rule_list",
+      "path": "/settings/discounts",
+      "type": "table",
+      "title_key": "view.discount_rules.title",
+      "api": {
+        "get": "/api/sales/discount-rules"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_discount_rule",
+          "path": "/settings/discounts/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.name.label"
+        },
+        {
+          "data_field": "priority",
+          "header_key": "fields.priority.label"
+        },
+        {
+          "data_field": "valid_from",
+          "header_key": "fields.valid_from.label",
+          "type": "date"
+        },
+        {
+          "data_field": "valid_to",
+          "header_key": "fields.valid_to.label",
+          "type": "date"
+        },
+        {
+          "data_field": "is_active",
+          "header_key": "fields.status.label",
+          "type": "boolean"
+        }
+      ]
+    },
+    "settings_discount_rule_form": {
+      "id": "settings_discount_rule_form",
+      "path": "/settings/discounts/new",
+      "type": "form",
+      "title_key": "view.discount_rule_new.title",
+      "api": {
+        "post": "/api/sales/discount-rules"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save_rule",
+          "variant": "primary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.name.label",
+          "required": true
+        }
+      ],
+      "sections": [
+        {
+          "kind": "fields",
+          "title_key": "sections.rule_details",
+          "fields": [
+            {
+              "name": "name",
+              "type": "text",
+              "label_key": "fields.name.label",
+              "required": true
+            }
+          ]
+        },
+        {
+          "kind": "fields",
+          "title_key": "sections.conditions",
+          "component": "DiscountConditionBuilder"
+        },
+        {
+          "kind": "fields",
+          "title_key": "sections.actions",
+          "component": "DiscountActionBuilder"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.settings_discount_rule_list",
+      "path": "/settings/discounts",
+      "group": "sales",
+      "view": "settings_discount_rule_list",
+      "order": 25
+    }
+  ]
+}

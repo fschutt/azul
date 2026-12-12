@@ -1,0 +1,895 @@
+{
+  "views": {
+    "hr_absence_list": {
+      "id": "hr_absence_list",
+      "path": "/hr/absences",
+      "type": "table",
+      "title_key": "view.absences.title",
+      "api": {
+        "get": "/api/hr/absences"
+      },
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.request_absence",
+          "id": "open_absence_request_dialog",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "employee.full_name",
+          "header_key": "fields.employee.label"
+        },
+        {
+          "data_field": "type",
+          "header_key": "fields.absence_type.label"
+        },
+        {
+          "data_field": "start_datetime",
+          "header_key": "fields.start_date.label",
+          "type": "datetime"
+        },
+        {
+          "data_field": "end_datetime",
+          "header_key": "fields.end_date.label",
+          "type": "datetime"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "action",
+          "label_key": "actions.approve",
+          "api": "/api/hr/absences/:id/approve",
+          "method": "POST",
+          "icon": "CheckIcon",
+          "condition": "record.status == 'REQUESTED'"
+        },
+        {
+          "type": "action",
+          "label_key": "actions.reject",
+          "api": "/api/hr/absences/:id/reject",
+          "method": "POST",
+          "icon": "XIcon",
+          "condition": "record.status == 'REQUESTED'"
+        }
+      ]
+    },
+    "hr_employee_form": {
+      "id": "hr_employee_form",
+      "path": [
+        "/hr/employees/new",
+        "/hr/employees/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.employee_new.title",
+        "edit": "view.employee_edit.title"
+      },
+      "api": {
+        "get": "/api/hr/employees/:id",
+        "post": "/api/hr/employees",
+        "put": "/api/hr/employees/:id"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "first_name",
+          "type": "text",
+          "label_key": "fields.first_name.label",
+          "required": true
+        },
+        {
+          "name": "last_name",
+          "type": "text",
+          "label_key": "fields.last_name.label",
+          "required": true
+        },
+        {
+          "name": "date_of_birth",
+          "type": "date",
+          "label_key": "fields.date_of_birth.label"
+        },
+        {
+          "name": "personal_email",
+          "type": "email",
+          "label_key": "fields.personal_email.label"
+        },
+        {
+          "name": "employee_number",
+          "type": "text",
+          "label_key": "fields.employee_number.label",
+          "required": true
+        },
+        {
+          "name": "start_date",
+          "type": "date",
+          "label_key": "fields.start_date.label",
+          "required": true
+        },
+        {
+          "name": "end_date",
+          "type": "date",
+          "label_key": "fields.end_date.label"
+        },
+        {
+          "name": "status",
+          "type": "select",
+          "label_key": "fields.status.label",
+          "options": [
+            {
+              "value": "ACTIVE",
+              "label_key": "status.active"
+            },
+            {
+              "value": "INACTIVE",
+              "label_key": "status.inactive"
+            },
+            {
+              "value": "TERMINATED",
+              "label_key": "status.terminated"
+            }
+          ],
+          "required": true
+        },
+        {
+          "name": "user_id",
+          "type": "select_async",
+          "label_key": "fields.system_user.label",
+          "options_source": "/api/core/users?brief=true",
+          "help_text_key": "help_text.link_employee_to_user"
+        },
+        {
+          "name": "tax_class",
+          "type": "text",
+          "label_key": "fields.tax_class.label"
+        },
+        {
+          "name": "social_security_number",
+          "type": "text",
+          "label_key": "fields.social_security_number.label"
+        },
+        {
+          "name": "health_insurance_provider",
+          "type": "text",
+          "label_key": "fields.health_insurance.label"
+        },
+        {
+          "name": "iban",
+          "type": "text",
+          "label_key": "fields.iban.label"
+        },
+        {
+          "name": "bic",
+          "type": "text",
+          "label_key": "fields.bic.label"
+        }
+      ],
+      "sections": [
+        {
+          "kind": "fields",
+          "title_key": "sections.personal_info",
+          "fields": [
+            {
+              "name": "first_name",
+              "type": "text",
+              "label_key": "fields.first_name.label",
+              "required": true
+            },
+            {
+              "name": "last_name",
+              "type": "text",
+              "label_key": "fields.last_name.label",
+              "required": true
+            },
+            {
+              "name": "date_of_birth",
+              "type": "date",
+              "label_key": "fields.date_of_birth.label"
+            },
+            {
+              "name": "personal_email",
+              "type": "email",
+              "label_key": "fields.personal_email.label"
+            }
+          ]
+        },
+        {
+          "kind": "fields",
+          "title_key": "sections.employment_details",
+          "fields": [
+            {
+              "name": "employee_number",
+              "type": "text",
+              "label_key": "fields.employee_number.label",
+              "required": true
+            },
+            {
+              "name": "start_date",
+              "type": "date",
+              "label_key": "fields.start_date.label",
+              "required": true
+            },
+            {
+              "name": "end_date",
+              "type": "date",
+              "label_key": "fields.end_date.label"
+            },
+            {
+              "name": "status",
+              "type": "select",
+              "label_key": "fields.status.label",
+              "options": [
+                {
+                  "value": "ACTIVE",
+                  "label_key": "status.active"
+                },
+                {
+                  "value": "INACTIVE",
+                  "label_key": "status.inactive"
+                },
+                {
+                  "value": "TERMINATED",
+                  "label_key": "status.terminated"
+                }
+              ],
+              "required": true
+            },
+            {
+              "name": "user_id",
+              "type": "select_async",
+              "label_key": "fields.system_user.label",
+              "options_source": "/api/core/users?brief=true",
+              "help_text_key": "help_text.link_employee_to_user"
+            }
+          ]
+        },
+        {
+          "kind": "fields",
+          "title_key": "sections.payroll_info",
+          "fields": [
+            {
+              "name": "tax_class",
+              "type": "text",
+              "label_key": "fields.tax_class.label"
+            },
+            {
+              "name": "social_security_number",
+              "type": "text",
+              "label_key": "fields.social_security_number.label"
+            },
+            {
+              "name": "health_insurance_provider",
+              "type": "text",
+              "label_key": "fields.health_insurance.label"
+            },
+            {
+              "name": "iban",
+              "type": "text",
+              "label_key": "fields.iban.label"
+            },
+            {
+              "name": "bic",
+              "type": "text",
+              "label_key": "fields.bic.label"
+            }
+          ]
+        }
+      ]
+    },
+    "hr_employee_list": {
+      "id": "hr_employee_list",
+      "path": "/hr/employees",
+      "type": "table",
+      "title_key": "view.employees.title",
+      "api": {
+        "get": "/api/hr/employees"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_employee",
+          "path": "/hr/employees/new",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "q",
+          "type": "text",
+          "label_key": "filters.search",
+          "placeholder_key": "filters.search_employees_placeholder",
+          "columns": [
+            "first_name",
+            "last_name",
+            "employee_number"
+          ]
+        },
+        {
+          "name": "status",
+          "type": "select",
+          "label_key": "fields.status.label",
+          "options": [
+            {
+              "value": "ACTIVE",
+              "label_key": "status.active"
+            },
+            {
+              "value": "INACTIVE",
+              "label_key": "status.inactive"
+            },
+            {
+              "value": "TERMINATED",
+              "label_key": "status.terminated"
+            }
+          ],
+          "column": "status"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "employee_number",
+          "header_key": "fields.employee_number.label",
+          "sortable": true
+        },
+        {
+          "data_field": "full_name",
+          "header_key": "fields.full_name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "position.title",
+          "header_key": "fields.position.label"
+        },
+        {
+          "data_field": "department.name",
+          "header_key": "fields.department.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/hr/employees/:id/edit",
+          "icon": "EditIcon"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/hr/employees/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "hr_department_list": {
+      "id": "hr_department_list",
+      "path": "/hr/departments",
+      "type": "table",
+      "title_key": "view.departments.title",
+      "display_mode": "tree",
+      "tree_options": {
+        "parent_id_field": "parent_department_id"
+      },
+      "api": {
+        "get": "/api/hr/departments"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_department",
+          "path": "/hr/departments/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.name.label"
+        },
+        {
+          "data_field": "manager.full_name",
+          "header_key": "fields.manager.label"
+        },
+        {
+          "data_field": "employee_count",
+          "header_key": "fields.employee_count.label",
+          "type": "number"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/hr/departments/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "hr_department_form": {
+      "id": "hr_department_form",
+      "path": [
+        "/hr/departments/new",
+        "/hr/departments/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.department_new.title",
+        "edit": "view.department_edit.title"
+      },
+      "api": {
+        "get": "/api/hr/departments/:id",
+        "post": "/api/hr/departments",
+        "put": "/api/hr/departments/:id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.department_name.label",
+          "required": true
+        },
+        {
+          "name": "manager_employee_id",
+          "type": "select_async",
+          "label_key": "fields.manager.label",
+          "options_source": "/api/hr/employees?brief=true"
+        },
+        {
+          "name": "parent_department_id",
+          "type": "select_async",
+          "label_key": "fields.parent_department.label",
+          "options_source": "/api/hr/departments?brief=true"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "hr_position_list": {
+      "id": "hr_position_list",
+      "path": "/hr/positions",
+      "type": "table",
+      "title_key": "view.positions.title",
+      "api": {
+        "get": "/api/hr/positions"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_position",
+          "path": "/hr/positions/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "title",
+          "header_key": "fields.position_title.label",
+          "sortable": true
+        },
+        {
+          "data_field": "department.name",
+          "header_key": "fields.department.label",
+          "sortable": true
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/hr/positions/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "hr_position_form": {
+      "id": "hr_position_form",
+      "path": [
+        "/hr/positions/new",
+        "/hr/positions/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.position_new.title",
+        "edit": "view.position_edit.title"
+      },
+      "api": {
+        "get": "/api/hr/positions/:id",
+        "post": "/api/hr/positions",
+        "put": "/api/hr/positions/:id"
+      },
+      "fields": [
+        {
+          "name": "title",
+          "type": "text",
+          "label_key": "fields.position_title.label",
+          "required": true
+        },
+        {
+          "name": "department_id",
+          "type": "select_async",
+          "label_key": "fields.department.label",
+          "options_source": "/api/hr/departments?brief=true",
+          "required": true
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "hr_employee_detail": {
+      "id": "hr_employee_detail",
+      "path": "/hr/employees/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/hr/employees/:id"
+      },
+      "header": {
+        "title_field": "full_name",
+        "subtitle_field": "employee_number",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.edit_employee",
+            "path": "/hr/employees/:id/edit",
+            "variant": "secondary"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "EmployeeOverviewPanel"
+        },
+        {
+          "key": "tab.contracts",
+          "component": "EmbeddedTable",
+          "view": "hr_contract_list_embedded"
+        },
+        {
+          "key": "tab.absences",
+          "component": "EmbeddedTable",
+          "view": "hr_absence_list_embedded"
+        },
+        {
+          "key": "tab.performance",
+          "component": "EmployeePerformancePanel",
+          "api": {
+            "get": "/api/hr/employees/:id/performance-summary"
+          }
+        }
+      ]
+    },
+    "hr_contract_form": {
+      "id": "hr_contract_form",
+      "path": [
+        "/hr/contracts/new",
+        "/hr/contracts/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.contract_new.title",
+        "edit": "view.contract_edit.title"
+      },
+      "api": {
+        "get": "/api/hr/contracts/:id",
+        "post": "/api/hr/contracts",
+        "put": "/api/hr/contracts/:id"
+      },
+      "fields": [
+        {
+          "name": "employee_id",
+          "type": "select_async",
+          "label_key": "fields.employee.label",
+          "options_source": "/api/hr/employees?brief=true",
+          "required": true
+        },
+        {
+          "name": "contract_type",
+          "type": "select",
+          "label_key": "fields.contract_type.label",
+          "options": [
+            {
+              "value": "FULL_TIME",
+              "label_key": "contract_type.full_time"
+            },
+            {
+              "value": "PART_TIME",
+              "label_key": "contract_type.part_time"
+            },
+            {
+              "value": "CONTRACTOR",
+              "label_key": "contract_type.contractor"
+            }
+          ],
+          "required": true
+        },
+        {
+          "name": "start_date",
+          "type": "date",
+          "label_key": "fields.start_date.label",
+          "required": true
+        },
+        {
+          "name": "end_date",
+          "type": "date",
+          "label_key": "fields.end_date.label"
+        },
+        {
+          "name": "salary",
+          "type": "decimal",
+          "label_key": "fields.salary.label",
+          "required": true
+        },
+        {
+          "name": "vacation_days_per_year",
+          "type": "integer",
+          "label_key": "fields.vacation_days_per_year.label"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/hr/employees",
+          "variant": "secondary"
+        }
+      ]
+    },
+    "hr_contract_detail": {
+      "id": "hr_contract_detail",
+      "path": "/hr/contracts/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/hr/contracts/:id"
+      },
+      "header": {
+        "title_field": "employee.full_name",
+        "subtitle_field": "contract_type",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.edit",
+            "path": "/hr/contracts/:id/edit",
+            "variant": "secondary"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "ContractOverviewPanel"
+        }
+      ]
+    },
+    "hr_contract_list_embedded": {
+      "id": "hr_contract_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/hr/contracts?employee_id=:parent_id"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_contract",
+          "path": "/hr/contracts/new?employee_id=:parent_id",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "position.title",
+          "header_key": "fields.position.label"
+        },
+        {
+          "data_field": "start_date",
+          "header_key": "fields.start_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "end_date",
+          "header_key": "fields.end_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "contract_type",
+          "header_key": "fields.contract_type.label"
+        }
+      ]
+    },
+    "hr_absence_list_embedded": {
+      "id": "hr_absence_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/hr/absences?employee_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "type",
+          "header_key": "fields.absence_type.label"
+        },
+        {
+          "data_field": "start_datetime",
+          "header_key": "fields.start_date.label",
+          "type": "datetime"
+        },
+        {
+          "data_field": "end_datetime",
+          "header_key": "fields.end_date.label",
+          "type": "datetime"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ]
+    },
+    "hr_absence_request_form_modal": {
+      "id": "hr_absence_request_form_modal",
+      "type": "form_modal",
+      "title_key": "view.absence_request.title",
+      "api": {
+        "post": "/api/hr/absences"
+      },
+      "fields": [
+        {
+          "name": "employee_id",
+          "type": "select_async",
+          "label_key": "fields.employee.label",
+          "options_source": "/api/hr/employees?brief=true",
+          "default": "current",
+          "required": true,
+          "desc": "Defaults to the current user, but allows managers to request for others."
+        },
+        {
+          "name": "type",
+          "type": "select",
+          "label_key": "fields.absence_type.label",
+          "options_source": "/api/data/absence-types",
+          "required": true
+        },
+        {
+          "name": "start_datetime",
+          "type": "datetime",
+          "label_key": "fields.start_date.label",
+          "required": true
+        },
+        {
+          "name": "end_datetime",
+          "type": "datetime",
+          "label_key": "fields.end_date.label",
+          "required": true
+        },
+        {
+          "name": "notes",
+          "type": "textarea",
+          "label_key": "fields.notes.label"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.submit_request",
+          "variant": "primary"
+        }
+      ]
+    },
+    "hr_report_staffing_analysis": {
+      "id": "hr_report_staffing_analysis",
+      "path": "/hr/reports/staffing-analysis",
+      "type": "report",
+      "title_key": "reports.staffing_analysis.title",
+      "api": {
+        "get": "/api/hr/reports/staffing-analysis"
+      },
+      "component": "StaffingAnalysisReport"
+    },
+    "hr_review_form": {
+      "id": "hr_review_form",
+      "path": "/hr/reviews/:id",
+      "type": "form",
+      "title_key": "view.performance_review.title",
+      "api": {
+        "get": "/api/hr/reviews/:id",
+        "put": "/api/hr/reviews/:id"
+      },
+      "component": "PerformanceReviewForm"
+    },
+    "hr_pip_form": {
+      "id": "hr_pip_form",
+      "path": "/hr/pips/:id",
+      "type": "form",
+      "title_key": "view.pip.title",
+      "api": {
+        "get": "/api/hr/pips/:id",
+        "put": "/api/hr/pips/:id"
+      },
+      "component": "PipForm"
+    },
+    "hr_report_talent_matrix": {
+      "id": "hr_report_talent_matrix",
+      "path": "/hr/reports/talent-matrix",
+      "type": "report",
+      "title_key": "reports.talent_matrix.title",
+      "api": {
+        "get": "/api/hr/reports/talent-matrix"
+      },
+      "component": "TalentMatrixReport"
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.hr_employee_list",
+      "path": "/hr/employees",
+      "group": "hr",
+      "view": "hr_employee_list",
+      "order": 51
+    },
+    {
+      "key": "menu.hr_department_list",
+      "path": "/hr/departments",
+      "group": "hr",
+      "view": "hr_department_list",
+      "order": 52
+    },
+    {
+      "key": "menu.hr_position_list",
+      "path": "/hr/positions",
+      "group": "hr",
+      "view": "hr_position_list",
+      "order": 53
+    },
+    {
+      "key": "menu.hr_absence_list",
+      "path": "/hr/absences",
+      "group": "hr",
+      "view": "hr_absence_list",
+      "order": 54
+    },
+    {
+      "key": "menu.hr_report_staffing_analysis",
+      "path": "/hr/reports/staffing-analysis",
+      "group": "hr",
+      "view": "hr_report_staffing_analysis",
+      "order": 56
+    },
+    {
+      "key": "menu.hr_report_talent_matrix",
+      "path": "/hr/reports/talent-matrix",
+      "group": "hr",
+      "view": "hr_report_talent_matrix",
+      "order": 57
+    }
+  ]
+}

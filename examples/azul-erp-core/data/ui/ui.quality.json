@@ -1,0 +1,220 @@
+{
+  "views": {
+    "quality_plan_list": {
+      "id": "quality_plan_list",
+      "path": "/quality/plans",
+      "type": "table",
+      "title_key": "view.inspection_plans.title",
+      "api": {
+        "get": "/api/quality/plans"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_inspection_plan",
+          "path": "/quality/plans/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.plan_name.label"
+        },
+        {
+          "data_field": "product.name",
+          "header_key": "fields.product.label"
+        },
+        {
+          "data_field": "inspection_trigger",
+          "header_key": "fields.trigger.label"
+        }
+      ]
+    },
+    "quality_inspection_list": {
+      "id": "quality_inspection_list",
+      "path": "/quality/inspections",
+      "type": "table",
+      "title_key": "view.quality_inspections.title",
+      "api": {
+        "get": "/api/quality/inspections"
+      },
+      "columns": [
+        {
+          "data_field": "reference_id",
+          "header_key": "fields.reference.label"
+        },
+        {
+          "data_field": "plan.name",
+          "header_key": "fields.plan_name.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.perform_inspection",
+          "path": "/quality/inspections/:id",
+          "icon": "ClipboardCheckIcon",
+          "condition": "record.status == 'PENDING'"
+        }
+      ]
+    },
+    "quality_plan_form": {
+      "id": "quality_plan_form",
+      "path": [
+        "/quality/plans/new",
+        "/quality/plans/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.plan_new.title",
+        "edit": "view.plan_edit.title"
+      },
+      "api": {
+        "get": "/api/quality/plans/:id",
+        "post": "/api/quality/plans",
+        "put": "/api/quality/plans/:id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.plan_name.label",
+          "required": true
+        },
+        {
+          "name": "product_id",
+          "type": "select_async",
+          "label_key": "fields.product.label",
+          "options_source": "/api/procurement/products?brief=true",
+          "required": true
+        },
+        {
+          "name": "inspection_trigger",
+          "type": "select",
+          "label_key": "fields.trigger.label",
+          "options": [
+            {
+              "value": "GOODS_RECEIPT",
+              "label_key": "trigger.goods_receipt"
+            },
+            {
+              "value": "PRODUCTION_COMPLETE",
+              "label_key": "trigger.production_complete"
+            },
+            {
+              "value": "MANUAL",
+              "label_key": "trigger.manual"
+            }
+          ],
+          "required": true
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/quality/plans",
+          "variant": "secondary"
+        }
+      ]
+    },
+    "quality_inspection_detail": {
+      "id": "quality_inspection_detail",
+      "path": "/quality/inspections/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/quality/inspections/:id"
+      },
+      "header": {
+        "title_field": "id",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.record_results",
+            "path": "/quality/inspections/:id/record",
+            "variant": "primary",
+            "condition": "record.status == 'PENDING'"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "InspectionOverviewPanel"
+        }
+      ]
+    },
+    "quality_inspection_form": {
+      "id": "quality_inspection_form",
+      "path": "/quality/inspections/:id/record",
+      "type": "form",
+      "title_key": {
+        "new": "view.record_results.title",
+        "edit": "view.record_results.title"
+      },
+      "api": {
+        "get": "/api/quality/inspections/:id",
+        "post": "/api/quality/inspections/:id/results"
+      },
+      "fields": [
+        {
+          "name": "overall_status",
+          "type": "select",
+          "label_key": "fields.overall_status.label",
+          "options": [
+            {
+              "value": "PASSED",
+              "label_key": "status.passed"
+            },
+            {
+              "value": "FAILED",
+              "label_key": "status.failed"
+            }
+          ],
+          "required": true
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.submit_results",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/quality/inspections/:id",
+          "variant": "secondary"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.quality_plan_list",
+      "path": "/quality/plans",
+      "group": "manufacturing",
+      "view": "quality_plan_list",
+      "order": 42
+    },
+    {
+      "key": "menu.quality_inspection_list",
+      "path": "/quality/inspections",
+      "group": "manufacturing",
+      "view": "quality_inspection_list",
+      "order": 43
+    }
+  ]
+}

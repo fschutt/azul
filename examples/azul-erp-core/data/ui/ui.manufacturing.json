@@ -1,0 +1,597 @@
+{
+  "views": {
+    "manufacturing_bom_list": {
+      "id": "manufacturing_bom_list",
+      "path": "/manufacturing/boms",
+      "type": "table",
+      "title_key": "view.boms.title",
+      "api": {
+        "get": "/api/manufacturing/boms"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_bom",
+          "path": "/manufacturing/boms/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "product.name",
+          "header_key": "fields.finished_product.label"
+        },
+        {
+          "data_field": "name",
+          "header_key": "fields.bom_name.label"
+        },
+        {
+          "data_field": "is_active",
+          "header_key": "fields.status.label",
+          "type": "boolean"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/manufacturing/boms/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "manufacturing_bom_form": {
+      "id": "manufacturing_bom_form",
+      "path": [
+        "/manufacturing/boms/new",
+        "/manufacturing/boms/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.bom_new.title",
+        "edit": "view.bom_edit.title"
+      },
+      "api": {
+        "get": "/api/manufacturing/boms/:id",
+        "post": "/api/manufacturing/boms",
+        "put": "/api/manufacturing/boms/:id"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "product_id",
+          "type": "select_product",
+          "label_key": "fields.finished_product.label",
+          "required": true
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.bom_name.label",
+          "required": true
+        },
+        {
+          "name": "yield_quantity",
+          "type": "decimal",
+          "label_key": "fields.yield_quantity.label",
+          "default": "1",
+          "required": true
+        }
+      ],
+      "sections": [
+        {
+          "kind": "header",
+          "fields": [
+            {
+              "name": "product_id",
+              "type": "select_product",
+              "label_key": "fields.finished_product.label",
+              "required": true
+            },
+            {
+              "name": "name",
+              "type": "text",
+              "label_key": "fields.bom_name.label",
+              "required": true
+            },
+            {
+              "name": "yield_quantity",
+              "type": "decimal",
+              "label_key": "fields.yield_quantity.label",
+              "default": "1",
+              "required": true
+            }
+          ]
+        },
+        {
+          "kind": "line_items",
+          "name": "lines",
+          "label_key": "sections.components",
+          "columns": [
+            {
+              "name": "component_product_id",
+              "type": "select_product",
+              "label_key": "fields.component.label",
+              "required": true
+            },
+            {
+              "name": "quantity",
+              "type": "decimal",
+              "label_key": "fields.quantity.label",
+              "required": true
+            },
+            {
+              "name": "scrap_factor_percent",
+              "type": "decimal",
+              "label_key": "fields.scrap_percent.label",
+              "default": "0"
+            }
+          ]
+        }
+      ]
+    },
+    "manufacturing_bom_detail": {
+      "id": "manufacturing_bom_detail",
+      "path": "/manufacturing/boms/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/manufacturing/boms/:id"
+      },
+      "header": {
+        "title_field": "name",
+        "subtitle_field": "product.name",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.edit",
+            "path": "/manufacturing/boms/:id/edit",
+            "variant": "secondary"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "BomOverviewPanel"
+        },
+        {
+          "key": "tab.components",
+          "component": "BomComponentsPanel",
+          "api": {
+            "get": "/api/manufacturing/boms/:id"
+          }
+        }
+      ]
+    },
+    "manufacturing_work_order_list": {
+      "id": "manufacturing_work_order_list",
+      "path": "/manufacturing/work-orders",
+      "type": "table",
+      "title_key": "view.work_orders.title",
+      "api": {
+        "get": "/api/manufacturing/work-orders"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_work_order",
+          "path": "/manufacturing/work-orders/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "work_order_number",
+          "header_key": "fields.work_order_number.label",
+          "sortable": true
+        },
+        {
+          "data_field": "product.name",
+          "header_key": "fields.product.label"
+        },
+        {
+          "data_field": "quantity_to_produce",
+          "header_key": "fields.qty_to_produce.label",
+          "type": "number"
+        },
+        {
+          "data_field": "scheduled_start_date",
+          "header_key": "fields.start_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/manufacturing/work-orders/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "manufacturing_work_order_form": {
+      "id": "manufacturing_work_order_form",
+      "path": "/manufacturing/work-orders/new",
+      "type": "form",
+      "title_key": "view.work_order_new.title",
+      "api": {
+        "post": "/api/manufacturing/work-orders"
+      },
+      "fields": [
+        {
+          "name": "product_id",
+          "type": "select_product",
+          "label_key": "fields.product_to_manufacture.label",
+          "options_source": "/api/procurement/products?has_bom=true",
+          "required": true
+        },
+        {
+          "name": "routing_id",
+          "type": "select_async",
+          "label_key": "fields.routing.label",
+          "options_source": "/api/manufacturing/routings?product_id=:product_id",
+          "condition": "form_values.product_id != null",
+          "help_text_key": "help_text.work_order_routing"
+        },
+        {
+          "name": "scheduled_start_date",
+          "type": "date",
+          "label_key": "fields.scheduled_start_date.label"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.create_work_order",
+          "variant": "primary"
+        }
+      ]
+    },
+    "manufacturing_work_order_detail": {
+      "id": "manufacturing_work_order_detail",
+      "path": "/manufacturing/work-orders/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/manufacturing/work-orders/:id"
+      },
+      "header": {
+        "title_field": "work_order_number",
+        "subtitle_field": "product.name",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "action",
+            "label_key": "actions.start_production",
+            "api": "/api/manufacturing/work-orders/:id/start",
+            "method": "POST",
+            "variant": "primary",
+            "condition": "record.status == 'PENDING'"
+          },
+          {
+            "type": "action",
+            "label_key": "actions.complete_production",
+            "api": "/api/manufacturing/work-orders/:id/complete",
+            "method": "POST",
+            "variant": "primary",
+            "condition": "record.status == 'IN_PROGRESS'"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "WorkOrderOverviewPanel"
+        },
+        {
+          "key": "tab.required_components",
+          "component": "WorkOrderComponentsPanel",
+          "api": {
+            "get": "/api/manufacturing/work-orders/:id/components"
+          }
+        },
+        {
+          "key": "tab.stock_movements",
+          "component": "EmbeddedTable",
+          "view": "inventory_stock_movement_list_embedded"
+        },
+        {
+          "key": "tab.routing",
+          "component": "EmbeddedTable",
+          "view": "manufacturing_routing_steps_embedded"
+        }
+      ]
+    },
+    "manufacturing_work_center_list": {
+      "id": "manufacturing_work_center_list",
+      "path": "/manufacturing/work-centers",
+      "type": "table",
+      "title_key": "view.work_centers.title",
+      "api": {
+        "get": "/api/manufacturing/work-centers"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_work_center",
+          "path": "/manufacturing/work-centers/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "code",
+          "header_key": "fields.work_center_code.label"
+        },
+        {
+          "data_field": "name",
+          "header_key": "fields.work_center_name.label"
+        },
+        {
+          "data_field": "capacity_hours_per_day",
+          "header_key": "fields.capacity_hours.label",
+          "type": "number"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/manufacturing/work-centers/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "manufacturing_work_center_form": {
+      "id": "manufacturing_work_center_form",
+      "path": [
+        "/manufacturing/work-centers/new",
+        "/manufacturing/work-centers/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.work_center_new.title",
+        "edit": "view.work_center_edit.title"
+      },
+      "api": {
+        "get": "/api/manufacturing/work-centers/:id",
+        "post": "/api/manufacturing/work-centers",
+        "put": "/api/manufacturing/work-centers/:id"
+      },
+      "fields": [
+        {
+          "name": "code",
+          "type": "text",
+          "label_key": "fields.work_center_code.label",
+          "required": true
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.work_center_name.label",
+          "required": true
+        },
+        {
+          "name": "capacity_hours_per_day",
+          "type": "decimal",
+          "label_key": "fields.capacity_hours.label"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "manufacturing_routing_list": {
+      "id": "manufacturing_routing_list",
+      "path": "/manufacturing/routings",
+      "type": "table",
+      "title_key": "view.routings.title",
+      "api": {
+        "get": "/api/manufacturing/routings"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_routing",
+          "path": "/manufacturing/routings/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.routing_name.label"
+        },
+        {
+          "data_field": "product.name",
+          "header_key": "fields.finished_product.label"
+        },
+        {
+          "data_field": "is_default",
+          "header_key": "fields.is_default.label",
+          "type": "boolean"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/manufacturing/routings/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "manufacturing_routing_form": {
+      "id": "manufacturing_routing_form",
+      "path": [
+        "/manufacturing/routings/new",
+        "/manufacturing/routings/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.routing_new.title",
+        "edit": "view.routing_edit.title"
+      },
+      "api": {
+        "get": "/api/manufacturing/routings/:id",
+        "post": "/api/manufacturing/routings",
+        "put": "/api/manufacturing/routings/:id"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.routing_name.label",
+          "required": true
+        },
+        {
+          "name": "product_id",
+          "type": "select_product",
+          "label_key": "fields.finished_product.label",
+          "required": true
+        },
+        {
+          "name": "is_default",
+          "type": "switch",
+          "label_key": "fields.is_default.label",
+          "default": "false"
+        }
+      ],
+      "sections": [
+        {
+          "kind": "header",
+          "fields": [
+            {
+              "name": "name",
+              "type": "text",
+              "label_key": "fields.routing_name.label",
+              "required": true
+            },
+            {
+              "name": "product_id",
+              "type": "select_product",
+              "label_key": "fields.finished_product.label",
+              "required": true
+            },
+            {
+              "name": "is_default",
+              "type": "switch",
+              "label_key": "fields.is_default.label",
+              "default": "false"
+            }
+          ]
+        },
+        {
+          "kind": "line_items",
+          "name": "steps",
+          "label_key": "sections.routing_steps",
+          "columns": [
+            {
+              "name": "step_number",
+              "type": "integer",
+              "label_key": "fields.step_number.label",
+              "required": true
+            },
+            {
+              "name": "operation_description",
+              "type": "text",
+              "label_key": "fields.operation.label",
+              "required": true
+            },
+            {
+              "name": "work_center_id",
+              "type": "select_async",
+              "label_key": "fields.work_center.label",
+              "options_source": "/api/manufacturing/work-centers?brief=true",
+              "required": true
+            },
+            {
+              "name": "setup_time_hours",
+              "type": "decimal",
+              "label_key": "fields.setup_time_hours.label",
+              "default": "0"
+            },
+            {
+              "name": "run_time_per_unit_hours",
+              "type": "decimal",
+              "label_key": "fields.run_time_per_unit.label",
+              "required": true
+            }
+          ]
+        }
+      ]
+    },
+    "manufacturing_routing_steps_embedded": {
+      "id": "manufacturing_routing_steps_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/manufacturing/work-orders/:parent_id/routing-steps"
+      },
+      "columns": [
+        {
+          "data_field": "step_number",
+          "header_key": "fields.step_number.label"
+        },
+        {
+          "data_field": "operation_description",
+          "header_key": "fields.operation.label"
+        },
+        {
+          "data_field": "work_center.name",
+          "header_key": "fields.work_center.label"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.manufacturing_bom_list",
+      "path": "/manufacturing/boms",
+      "group": "manufacturing",
+      "view": "manufacturing_bom_list",
+      "order": 38
+    },
+    {
+      "key": "menu.manufacturing_routing_list",
+      "path": "/manufacturing/routings",
+      "group": "manufacturing",
+      "view": "manufacturing_routing_list",
+      "order": 39
+    },
+    {
+      "key": "menu.manufacturing_work_center_list",
+      "path": "/manufacturing/work-centers",
+      "group": "manufacturing",
+      "view": "manufacturing_work_center_list",
+      "order": 40
+    },
+    {
+      "key": "menu.manufacturing_work_order_list",
+      "path": "/manufacturing/work-orders",
+      "group": "manufacturing",
+      "view": "manufacturing_work_order_list",
+      "order": 41
+    }
+  ]
+}

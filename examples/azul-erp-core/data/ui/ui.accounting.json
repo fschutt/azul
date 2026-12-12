@@ -1,0 +1,780 @@
+{
+  "views": {
+    "accounting_coa_list": {
+      "id": "accounting_coa_list",
+      "path": "/accounting/chart-of-accounts",
+      "type": "table",
+      "display_mode": "tree",
+      "tree_options": {
+        "parent_id_field": "parent_account_id"
+      },
+      "title_key": "view.chart_of_accounts.title",
+      "api": {
+        "get": "/api/accounting/chart-of-accounts"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_account",
+          "path": "/accounting/chart-of-accounts/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "account_number",
+          "header_key": "fields.account_number.label",
+          "sortable": true
+        },
+        {
+          "data_field": "name",
+          "header_key": "fields.account_name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "type",
+          "header_key": "fields.account_type.label",
+          "sortable": true
+        },
+        {
+          "data_field": "balance",
+          "header_key": "fields.balance.label",
+          "type": "currency",
+          "sortable": false
+        },
+        {
+          "data_field": "is_active",
+          "header_key": "fields.status.label",
+          "type": "status"
+        },
+        {
+          "data_field": "report_mapping",
+          "header_key": "fields.report_mapping.label",
+          "sortable": true
+        }
+      ]
+    },
+    "accounting_journal_entry_form": {
+      "id": "accounting_journal_entry_form",
+      "path": [
+        "/accounting/journal/new",
+        "/accounting/journal/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.journal_new.title",
+        "edit": "view.journal_edit.title"
+      },
+      "api": {
+        "get": "/api/accounting/journal-entries/:id",
+        "post": "/api/accounting/journal-entries",
+        "put": "/api/accounting/journal-entries/:id"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save_draft",
+          "variant": "secondary"
+        },
+        {
+          "type": "submit_and_action",
+          "label_key": "actions.save_and_post",
+          "action_api": "/api/accounting/journal-entries/:id/post",
+          "variant": "primary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "entry_date",
+          "type": "date",
+          "label_key": "fields.entry_date.label",
+          "required": true,
+          "default": "today"
+        },
+        {
+          "name": "description",
+          "type": "text",
+          "label_key": "fields.description.label",
+          "required": true
+        },
+        {
+          "name": "reference",
+          "type": "text",
+          "label_key": "fields.reference.label"
+        }
+      ],
+      "sections": [
+        {
+          "kind": "header",
+          "fields": [
+            {
+              "name": "entry_date",
+              "type": "date",
+              "label_key": "fields.entry_date.label",
+              "required": true,
+              "default": "today"
+            },
+            {
+              "name": "description",
+              "type": "text",
+              "label_key": "fields.description.label",
+              "required": true
+            },
+            {
+              "name": "reference",
+              "type": "text",
+              "label_key": "fields.reference.label"
+            }
+          ]
+        },
+        {
+          "kind": "line_items",
+          "name": "lines",
+          "disable_autofill": true,
+          "columns": [
+            {
+              "name": "account_id",
+              "type": "select_async",
+              "label_key": "fields.account.label",
+              "options_source": "/api/accounting/chart-of-accounts?brief=true",
+              "required": true
+            },
+            {
+              "name": "description",
+              "type": "text",
+              "label_key": "fields.description.label"
+            },
+            {
+              "name": "debit",
+              "type": "decimal",
+              "label_key": "fields.debit.label"
+            },
+            {
+              "name": "credit",
+              "type": "decimal",
+              "label_key": "fields.credit.label"
+            }
+          ]
+        },
+        {
+          "kind": "summary",
+          "fields": [
+            {
+              "name": "total_debit",
+              "type": "calculated_currency",
+              "label_key": "fields.totals.debit"
+            },
+            {
+              "name": "total_credit",
+              "type": "calculated_currency",
+              "label_key": "fields.totals.credit"
+            },
+            {
+              "name": "balance",
+              "type": "calculated_currency",
+              "label_key": "fields.balance.label"
+            }
+          ]
+        }
+      ]
+    },
+    "accounting_journal_entry_list": {
+      "id": "accounting_journal_entry_list",
+      "path": "/accounting/journal",
+      "type": "table",
+      "title_key": "view.journal_entries.title",
+      "api": {
+        "get": "/api/accounting/journal-entries"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_manual_entry",
+          "path": "/accounting/journal/new",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "q",
+          "type": "text",
+          "label_key": "filters.search",
+          "placeholder_key": "filters.search_journal_placeholder",
+          "columns": [
+            "entry_number",
+            "description",
+            "reference"
+          ]
+        },
+        {
+          "name": "status",
+          "type": "select",
+          "label_key": "fields.status.label",
+          "options": [
+            {
+              "value": "DRAFT",
+              "label_key": "status.draft"
+            },
+            {
+              "value": "POSTED",
+              "label_key": "status.posted"
+            }
+          ],
+          "column": "status"
+        },
+        {
+          "name": "entry_date",
+          "type": "date_range",
+          "label_key": "fields.entry_date.label",
+          "column": "entry_date"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "entry_date",
+          "header_key": "fields.entry_date.label",
+          "type": "date",
+          "sortable": true
+        },
+        {
+          "data_field": "entry_number",
+          "header_key": "fields.entry_number.label",
+          "sortable": true
+        },
+        {
+          "data_field": "description",
+          "header_key": "fields.description.label",
+          "sortable": true
+        },
+        {
+          "data_field": "total_debit",
+          "header_key": "fields.debit.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "total_credit",
+          "header_key": "fields.credit.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/accounting/journal/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "accounting_tax_report_list": {
+      "id": "accounting_tax_report_list",
+      "path": "/accounting/taxes",
+      "type": "table",
+      "title_key": "view.tax_reports.title",
+      "api": {
+        "get": "/api/accounting/tax-reports"
+      },
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.generate_vat_return",
+          "id": "open_generate_vat_dialog",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "report_type",
+          "header_key": "fields.report_type.label",
+          "sortable": true
+        },
+        {
+          "data_field": "period_range",
+          "header_key": "fields.period.label"
+        },
+        {
+          "data_field": "submitted_at",
+          "header_key": "fields.submitted_at.label",
+          "type": "datetime",
+          "sortable": true
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view_details",
+          "path": "/accounting/taxes/:id",
+          "icon": "ViewIcon"
+        },
+        {
+          "type": "action",
+          "label_key": "actions.download_elster_xml",
+          "api": "/api/accounting/tax-reports/:id/xml",
+          "method": "GET",
+          "icon": "DownloadIcon"
+        }
+      ]
+    },
+    "accounting_report_center": {
+      "id": "accounting_report_center",
+      "path": "/accounting/reports",
+      "type": "dashboard",
+      "title_key": "view.reports.title",
+      "fields": [],
+      "sections": [
+        {
+          "kind": "panel",
+          "component": "ReportLinkCard",
+          "settings": {
+            "title_key": "reports.pl_statement.title",
+            "description_key": "reports.pl_statement.description",
+            "path": "/accounting/reports/profit-loss",
+            "icon": "PLIcon"
+          }
+        },
+        {
+          "kind": "panel",
+          "component": "ReportLinkCard",
+          "settings": {
+            "title_key": "reports.balance_sheet.title",
+            "description_key": "reports.balance_sheet.description",
+            "path": "/accounting/reports/balance-sheet",
+            "icon": "BalanceSheetIcon"
+          }
+        }
+      ]
+    },
+    "accounting_report_pl_statement": {
+      "id": "accounting_report_pl_statement",
+      "path": "/accounting/reports/profit-loss",
+      "type": "report",
+      "title_key": "reports.pl_statement.title",
+      "api": {
+        "get": "/api/accounting/reports/profit-loss"
+      },
+      "parameters": [
+        {
+          "name": "start_date",
+          "type": "date",
+          "label_key": "fields.start_date.label",
+          "required": true
+        },
+        {
+          "name": "end_date",
+          "type": "date",
+          "label_key": "fields.end_date.label",
+          "required": true
+        },
+        {
+          "name": "cost_center_id",
+          "type": "select_async",
+          "label_key": "fields.cost_center.label",
+          "options_source": "/api/accounting/cost-centers"
+        }
+      ],
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.export_pdf",
+          "id": "export_report_pdf",
+          "icon": "PdfIcon"
+        },
+        {
+          "type": "action",
+          "label_key": "actions.export_xlsx",
+          "id": "export_report_xlsx",
+          "icon": "ExcelIcon",
+          "variant": "primary"
+        }
+      ],
+      "component": "ProfitAndLossStatement"
+    },
+    "accounting_report_balance_sheet": {
+      "id": "accounting_report_balance_sheet",
+      "path": "/accounting/reports/balance-sheet",
+      "type": "report",
+      "title_key": "reports.balance_sheet.title",
+      "api": {
+        "get": "/api/accounting/reports/balance-sheet"
+      },
+      "parameters": [
+        {
+          "name": "as_of_date",
+          "type": "date",
+          "label_key": "fields.as_of_date.label",
+          "required": true,
+          "default": "today"
+        }
+      ],
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.export_pdf",
+          "id": "export_report_pdf",
+          "icon": "PdfIcon"
+        },
+        {
+          "type": "action",
+          "label_key": "actions.export_xlsx",
+          "id": "export_report_xlsx",
+          "icon": "ExcelIcon",
+          "variant": "primary"
+        }
+      ],
+      "component": "BalanceSheetStatement"
+    },
+    "accounting_budget_form": {
+      "id": "accounting_budget_form",
+      "path": [
+        "/accounting/budgets/new",
+        "/accounting/budgets/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.budget_new.title",
+        "edit": "view.budget_edit.title"
+      },
+      "api": {
+        "get": "/api/accounting/budgets/:id",
+        "post": "/api/accounting/budgets",
+        "put": "/api/accounting/budgets/:id"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.name.label",
+          "required": true
+        },
+        {
+          "name": "fiscal_year_id",
+          "type": "select_async",
+          "label_key": "fields.fiscal_year.label",
+          "options_source": "/api/accounting/budgets?brief=true",
+          "required": true
+        },
+        {
+          "name": "status",
+          "type": "select",
+          "label_key": "fields.status.label",
+          "options": [
+            {
+              "value": "DRAFT",
+              "label_key": "status.draft"
+            },
+            {
+              "value": "ACTIVE",
+              "label_key": "status.active"
+            }
+          ],
+          "required": true
+        },
+        {
+          "name": "notes",
+          "type": "textarea",
+          "label_key": "fields.notes.label"
+        }
+      ],
+      "sections": [
+        {
+          "kind": "header",
+          "fields": [
+            {
+              "name": "name",
+              "type": "text",
+              "label_key": "fields.name.label",
+              "required": true
+            },
+            {
+              "name": "fiscal_year_id",
+              "type": "select_async",
+              "label_key": "fields.fiscal_year.label",
+              "options_source": "/api/accounting/budgets?brief=true",
+              "required": true
+            },
+            {
+              "name": "status",
+              "type": "select",
+              "label_key": "fields.status.label",
+              "options": [
+                {
+                  "value": "DRAFT",
+                  "label_key": "status.draft"
+                },
+                {
+                  "value": "ACTIVE",
+                  "label_key": "status.active"
+                }
+              ],
+              "required": true
+            },
+            {
+              "name": "notes",
+              "type": "textarea",
+              "label_key": "fields.notes.label"
+            }
+          ]
+        },
+        {
+          "kind": "line_items",
+          "name": "items",
+          "label_key": "sections.budget_items",
+          "columns": [
+            {
+              "name": "cost_center_id",
+              "type": "select_async",
+              "label_key": "fields.cost_center.label",
+              "options_source": "/api/accounting/cost-centers",
+              "required": true
+            },
+            {
+              "name": "account_id",
+              "type": "select_async",
+              "label_key": "fields.account.label",
+              "options_source": "/api/accounting/chart-of-accounts?brief=true",
+              "required": true
+            },
+            {
+              "name": "jan_amount",
+              "type": "decimal",
+              "label_key": "fields.jan.label"
+            },
+            {
+              "name": "feb_amount",
+              "type": "decimal",
+              "label_key": "fields.feb.label"
+            },
+            {
+              "name": "mar_amount",
+              "type": "decimal",
+              "label_key": "fields.mar.label"
+            },
+            {
+              "name": "apr_amount",
+              "type": "decimal",
+              "label_key": "fields.apr.label"
+            },
+            {
+              "name": "may_amount",
+              "type": "decimal",
+              "label_key": "fields.may.label"
+            },
+            {
+              "name": "jun_amount",
+              "type": "decimal",
+              "label_key": "fields.jun.label"
+            },
+            {
+              "name": "jul_amount",
+              "type": "decimal",
+              "label_key": "fields.jul.label"
+            },
+            {
+              "name": "aug_amount",
+              "type": "decimal",
+              "label_key": "fields.aug.label"
+            },
+            {
+              "name": "sep_amount",
+              "type": "decimal",
+              "label_key": "fields.sep.label"
+            },
+            {
+              "name": "oct_amount",
+              "type": "decimal",
+              "label_key": "fields.oct.label"
+            },
+            {
+              "name": "nov_amount",
+              "type": "decimal",
+              "label_key": "fields.nov.label"
+            },
+            {
+              "name": "dec_amount",
+              "type": "decimal",
+              "label_key": "fields.dec.label"
+            }
+          ]
+        }
+      ]
+    },
+    "accounting_budget_detail": {
+      "id": "accounting_budget_detail",
+      "path": "/accounting/budgets/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/accounting/budgets/:id"
+      },
+      "header": {
+        "title_field": "name",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.edit",
+            "path": "/accounting/budgets/:id/edit",
+            "variant": "secondary"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "BudgetOverviewPanel"
+        }
+      ]
+    },
+    "accounting_journal_entry_detail": {
+      "id": "accounting_journal_entry_detail",
+      "path": "/accounting/journal/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/accounting/journal-entries/:id"
+      },
+      "header": {
+        "title_field": "entry_number",
+        "subtitle_field": "description",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.edit",
+            "path": "/accounting/journal/:id/edit",
+            "variant": "secondary",
+            "condition": "record.status == 'DRAFT'"
+          },
+          {
+            "type": "action",
+            "label_key": "actions.post",
+            "api": "/api/accounting/journal-entries/:id/post",
+            "method": "POST",
+            "variant": "primary",
+            "condition": "record.status == 'DRAFT'"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "JournalEntryOverviewPanel"
+        },
+        {
+          "key": "tab.lines",
+          "component": "JournalEntryLinesPanel"
+        }
+      ]
+    },
+    "accounting_datev_export_wizard": {
+      "id": "accounting_datev_export_wizard",
+      "path": "/accounting/datev-export",
+      "type": "wizard",
+      "title_key": "view.datev_export.title",
+      "steps": [
+        {
+          "key": "parameters",
+          "title_key": "steps.datev.parameters.title",
+          "fields": [
+            {
+              "name": "period",
+              "type": "month",
+              "label_key": "fields.period.label",
+              "required": true
+            },
+            {
+              "name": "export_type",
+              "type": "select",
+              "label_key": "fields.export_type.label",
+              "options": [
+                {
+                  "value": "BOOKINGS",
+                  "label_key": "datev.bookings"
+                }
+              ],
+              "required": true
+            }
+          ]
+        },
+        {
+          "key": "confirmation",
+          "title_key": "steps.confirmation",
+          "component": "DatevExportSummary"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.generate_and_download",
+          "variant": "primary"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.accounting_coa_list",
+      "path": "/accounting/chart-of-accounts",
+      "group": "accounting",
+      "view": "accounting_coa_list",
+      "order": 1
+    },
+    {
+      "key": "menu.accounting_journal_entry_list",
+      "path": "/accounting/journal",
+      "group": "accounting",
+      "view": "accounting_journal_entry_list",
+      "order": 2
+    },
+    {
+      "key": "menu.accounting_tax_report_list",
+      "path": "/accounting/taxes",
+      "group": "accounting",
+      "view": "accounting_tax_report_list",
+      "order": 10
+    },
+    {
+      "key": "menu.accounting_datev_export_wizard",
+      "path": "/accounting/datev-export",
+      "group": "accounting",
+      "view": "accounting_datev_export_wizard",
+      "order": 11
+    },
+    {
+      "key": "menu.accounting_report_center",
+      "path": "/accounting/reports",
+      "group": "accounting",
+      "view": "accounting_report_center",
+      "order": 12
+    },
+    {
+      "key": "menu.accounting_report_pl_statement",
+      "path": "/accounting/reports/profit-loss",
+      "group": "accounting",
+      "view": "accounting_report_pl_statement",
+      "order": 13
+    },
+    {
+      "key": "menu.accounting_report_balance_sheet",
+      "path": "/accounting/reports/balance-sheet",
+      "group": "accounting",
+      "view": "accounting_report_balance_sheet",
+      "order": 14
+    }
+  ]
+}

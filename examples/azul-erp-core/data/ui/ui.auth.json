@@ -1,0 +1,272 @@
+{
+  "views": {
+    "auth_login_form": {
+      "id": "auth_login_form",
+      "path": "/login",
+      "type": "form",
+      "title_key": "view.login.title",
+      "subtitle_key": "view.login.subtitle",
+      "api": {
+        "post": "/api/auth/login"
+      },
+      "fields": [
+        {
+          "name": "email",
+          "type": "email",
+          "label_key": "fields.email.label",
+          "placeholder_key": "fields.email.placeholder",
+          "required": true
+        },
+        {
+          "name": "password",
+          "type": "password",
+          "label_key": "fields.password.label",
+          "required": true
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.login",
+          "variant": "primary",
+          "full_width": true
+        }
+      ],
+      "footer_links": [
+        {
+          "label_key": "actions.forgot_password",
+          "path": "/forgot-password"
+        }
+      ]
+    },
+    "auth_password_reset_request_form": {
+      "id": "auth_password_reset_request_form",
+      "path": "/forgot-password",
+      "type": "form",
+      "title_key": "view.forgot_password.title",
+      "subtitle_key": "view.forgot_password.subtitle",
+      "api": {
+        "post": "/api/auth/password-reset/request"
+      },
+      "fields": [
+        {
+          "name": "email",
+          "type": "email",
+          "label_key": "fields.email.label",
+          "placeholder_key": "fields.email.placeholder",
+          "required": true
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.send_reset_link",
+          "variant": "primary",
+          "full_width": true
+        }
+      ],
+      "footer_links": [
+        {
+          "label_key": "actions.back_to_login",
+          "path": "/login"
+        }
+      ]
+    },
+    "auth_password_reset_confirm_form": {
+      "id": "auth_password_reset_confirm_form",
+      "path": "/reset-password/:token",
+      "type": "form",
+      "title_key": "view.reset_password.title",
+      "subtitle_key": "view.reset_password.subtitle",
+      "api": {
+        "post": "/api/auth/password-reset/confirm"
+      },
+      "fields": [
+        {
+          "name": "token",
+          "type": "hidden",
+          "source": "path_param"
+        },
+        {
+          "name": "new_password",
+          "type": "password",
+          "label_key": "fields.new_password.label",
+          "required": true
+        },
+        {
+          "name": "confirm_password",
+          "type": "password",
+          "label_key": "fields.confirm_password.label",
+          "required": true,
+          "validation": {
+            "matches_field": "new_password",
+            "error_key": "validation.passwords_must_match"
+          }
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.set_new_password",
+          "variant": "primary",
+          "full_width": true
+        }
+      ]
+    },
+    "auth_mfa_verify_form": {
+      "id": "auth_mfa_verify_form",
+      "path": "/login/mfa-verify",
+      "type": "form",
+      "title_key": "view.mfa_verify.title",
+      "subtitle_key": "view.mfa_verify.subtitle",
+      "api": {
+        "post": "/api/auth/mfa/verify"
+      },
+      "fields": [
+        {
+          "name": "mfa_code",
+          "type": "text",
+          "label_key": "fields.mfa_code.label",
+          "placeholder_key": "fields.mfa_code.placeholder",
+          "required": true,
+          "validation": {
+            "pattern": "^[0-9]{6}$",
+            "error_key": "validation.mfa_code_invalid"
+          }
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.verify_code",
+          "variant": "primary",
+          "full_width": true
+        }
+      ]
+    },
+    "auth_mfa_setup_wizard": {
+      "id": "auth_mfa_setup_wizard",
+      "path": "/settings/security/mfa-setup",
+      "type": "wizard",
+      "title_key": "view.mfa_setup.title",
+      "api": {
+        "start": "/api/auth/mfa/enable",
+        "finish": "/api/auth/mfa/verify"
+      },
+      "steps": [
+        {
+          "key": "scan_qr",
+          "title_key": "steps.mfa.scan_qr.title",
+          "subtitle_key": "steps.mfa.scan_qr.subtitle",
+          "component": "MfaQrCodeDisplay"
+        },
+        {
+          "key": "verify_code",
+          "title_key": "steps.mfa.verify_code.title",
+          "subtitle_key": "steps.mfa.verify_code.subtitle",
+          "fields": [
+            {
+              "name": "mfa_code",
+              "type": "text",
+              "label_key": "fields.mfa_code.label",
+              "required": true,
+              "validation": {
+                "pattern": "^[0-9]{6}$",
+                "error_key": "validation.mfa_code_invalid"
+              }
+            }
+          ]
+        },
+        {
+          "key": "confirmation",
+          "title_key": "steps.mfa.confirmation.title",
+          "subtitle_key": "steps.mfa.confirmation.subtitle",
+          "component": "MfaRecoveryCodesDisplay"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.complete_setup",
+          "variant": "primary"
+        }
+      ]
+    },
+    "auth_setup_wizard": {
+      "id": "auth_setup_wizard",
+      "path": "/setup",
+      "type": "wizard",
+      "title_key": "view.setup.title",
+      "subtitle_key": "view.setup.subtitle",
+      "api": {
+        "post": "/api/system/setup/initialize"
+      },
+      "steps": [
+        {
+          "key": "admin_user",
+          "title_key": "steps.setup.admin_user.title",
+          "fields": [
+            {
+              "name": "full_name",
+              "type": "text",
+              "label_key": "fields.full_name.label",
+              "required": true
+            },
+            {
+              "name": "email",
+              "type": "email",
+              "label_key": "fields.email.label",
+              "required": true
+            },
+            {
+              "name": "password",
+              "type": "password",
+              "label_key": "fields.password.label",
+              "required": true
+            }
+          ]
+        },
+        {
+          "key": "company_info",
+          "title_key": "steps.setup.company_info.title",
+          "fields": [
+            {
+              "name": "company_name",
+              "type": "text",
+              "label_key": "fields.company_name.label",
+              "required": true
+            },
+            {
+              "name": "default_currency",
+              "type": "select",
+              "label_key": "fields.default_currency.label",
+              "options_source": "/api/data/currencies",
+              "required": true
+            }
+          ]
+        },
+        {
+          "key": "confirmation",
+          "title_key": "steps.setup.confirmation.title",
+          "component": "SetupSummary"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.complete_setup",
+          "variant": "primary"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.auth_mfa_setup_wizard",
+      "path": "/settings/security/mfa-setup",
+      "group": "settings",
+      "view": "auth_mfa_setup_wizard",
+      "order": 76
+    }
+  ]
+}

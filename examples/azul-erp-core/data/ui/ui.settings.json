@@ -1,0 +1,1267 @@
+{
+  "views": {
+    "settings_custom_field_definition_form": {
+      "id": "settings_custom_field_definition_form",
+      "path": [
+        "/settings/custom-fields/new",
+        "/settings/custom-fields/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.custom_field_new.title",
+        "edit": "view.custom_field_edit.title"
+      },
+      "api": {
+        "get": "/api/core/custom-field-definitions/:id",
+        "post": "/api/core/custom-field-definitions",
+        "put": "/api/core/custom-field-definitions/:id"
+      },
+      "fields": [
+        {
+          "name": "entity_type",
+          "type": "select",
+          "label_key": "fields.applies_to.label",
+          "options_source": "/api/data/entity-types",
+          "required": true
+        },
+        {
+          "name": "field_label",
+          "type": "text",
+          "label_key": "fields.field_label.label",
+          "required": true
+        },
+        {
+          "name": "field_name",
+          "type": "text",
+          "label_key": "fields.field_name.label",
+          "placeholder_key": "fields.field_name.placeholder",
+          "required": true
+        },
+        {
+          "name": "field_type",
+          "type": "select",
+          "label_key": "fields.field_type.label",
+          "options_source": "/api/data/custom-field-types",
+          "required": true
+        },
+        {
+          "name": "options",
+          "type": "textarea",
+          "label_key": "fields.options.label",
+          "placeholder_key": "fields.options.placeholder",
+          "condition": "form_values.field_type == 'SELECT' || form_values.field_type == 'MULTI_SELECT'"
+        },
+        {
+          "name": "is_required",
+          "type": "switch",
+          "label_key": "fields.is_required.label"
+        },
+        {
+          "name": "is_searchable",
+          "type": "switch",
+          "label_key": "fields.is_searchable.label"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "settings_custom_field_definition_list": {
+      "id": "settings_custom_field_definition_list",
+      "path": "/settings/custom-fields",
+      "type": "table",
+      "title_key": "view.custom_fields.title",
+      "api": {
+        "get": "/api/core/custom-field-definitions"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_custom_field",
+          "path": "/settings/custom-fields/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "field_label",
+          "header_key": "fields.field_label.label",
+          "sortable": true
+        },
+        {
+          "data_field": "entity_type",
+          "header_key": "fields.applies_to.label",
+          "sortable": true
+        },
+        {
+          "data_field": "field_type",
+          "header_key": "fields.field_type.label",
+          "sortable": true
+        },
+        {
+          "data_field": "is_required",
+          "header_key": "fields.is_required.label",
+          "type": "boolean"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/settings/custom-fields/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "settings_number_sequence_form": {
+      "id": "settings_number_sequence_form",
+      "path": "/settings/sequences/:id/edit",
+      "type": "form",
+      "title_key": "view.number_sequence_edit.title",
+      "api": {
+        "get": "/api/core/number-sequences/:id",
+        "put": "/api/core/number-sequences/:id"
+      },
+      "fields": [
+        {
+          "name": "entity_type",
+          "type": "text",
+          "label_key": "fields.document_type.label",
+          "disabled": true
+        },
+        {
+          "name": "prefix",
+          "type": "text",
+          "label_key": "fields.prefix.label"
+        },
+        {
+          "name": "next_number",
+          "type": "integer",
+          "label_key": "fields.next_number.label",
+          "required": true
+        },
+        {
+          "name": "padding",
+          "type": "integer",
+          "label_key": "fields.padding.label",
+          "required": true
+        },
+        {
+          "name": "suffix",
+          "type": "text",
+          "label_key": "fields.suffix.label"
+        },
+        {
+          "name": "reset_frequency",
+          "type": "select",
+          "label_key": "fields.reset_frequency.label",
+          "options": [
+            {
+              "value": "NEVER",
+              "label_key": "frequency.never"
+            },
+            {
+              "value": "YEARLY",
+              "label_key": "frequency.yearly"
+            },
+            {
+              "value": "MONTHLY",
+              "label_key": "frequency.monthly"
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save_changes",
+          "variant": "primary"
+        }
+      ]
+    },
+    "settings_number_sequence_list": {
+      "id": "settings_number_sequence_list",
+      "path": "/settings/sequences",
+      "type": "table",
+      "title_key": "view.number_sequences.title",
+      "api": {
+        "get": "/api/core/number-sequences"
+      },
+      "columns": [
+        {
+          "data_field": "entity_type",
+          "header_key": "fields.document_type.label"
+        },
+        {
+          "data_field": "format_preview",
+          "header_key": "fields.format_preview.label"
+        },
+        {
+          "data_field": "next_number",
+          "header_key": "fields.next_number.label"
+        },
+        {
+          "data_field": "reset_frequency",
+          "header_key": "fields.reset_frequency.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/settings/sequences/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "settings_payment_term_list": {
+      "id": "settings_payment_term_list",
+      "path": "/settings/payment-terms",
+      "type": "table",
+      "title_key": "view.payment_terms.title",
+      "api": {
+        "get": "/api/data/payment-terms"
+      },
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.name.label"
+        },
+        {
+          "data_field": "due_days",
+          "header_key": "fields.due_days.label"
+        },
+        {
+          "data_field": "discount_info",
+          "header_key": "fields.discount.label"
+        }
+      ],
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_payment_term",
+          "path": "/settings/payment-terms/new",
+          "variant": "primary"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/settings/payment-terms/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "settings_role_list": {
+      "id": "settings_role_list",
+      "path": "/settings/roles",
+      "type": "table",
+      "title_key": "view.role_management.title",
+      "api": {
+        "get": "/api/core/roles"
+      },
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.role_name.label"
+        },
+        {
+          "data_field": "description",
+          "header_key": "fields.description.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit_permissions",
+          "path": "/settings/roles/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "settings_tax_rate_list": {
+      "id": "settings_tax_rate_list",
+      "path": "/settings/tax-rates",
+      "type": "table",
+      "title_key": "view.tax_rates.title",
+      "api": {
+        "get": "/api/accounting/tax-rates"
+      },
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.name.label"
+        },
+        {
+          "data_field": "rate_percent",
+          "header_key": "fields.rate_percent.label",
+          "type": "percentage"
+        },
+        {
+          "data_field": "type",
+          "header_key": "fields.tax_type.label"
+        },
+        {
+          "data_field": "valid_from",
+          "header_key": "fields.valid_from.label",
+          "type": "date"
+        }
+      ],
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_tax_rate",
+          "path": "/settings/tax-rates/new",
+          "variant": "primary"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/settings/tax-rates/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "settings_user_form": {
+      "id": "settings_user_form",
+      "path": [
+        "/settings/users/new",
+        "/settings/users/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.user_new.title",
+        "edit": "view.user_edit.title"
+      },
+      "api": {
+        "get": "/api/core/users/:id",
+        "post": "/api/core/users",
+        "put": "/api/core/users/:id"
+      },
+      "fields": [
+        {
+          "name": "full_name",
+          "type": "text",
+          "label_key": "fields.full_name.label",
+          "required": true
+        },
+        {
+          "name": "email",
+          "type": "email",
+          "label_key": "fields.email.label",
+          "required": true
+        },
+        {
+          "name": "password",
+          "type": "password",
+          "label_key": "fields.password.label",
+          "placeholder_key": "fields.password.placeholder_edit",
+          "required_on_create": true
+        },
+        {
+          "name": "role_id",
+          "type": "select",
+          "label_key": "fields.role.label",
+          "options_source": "/api/core/roles",
+          "required": true
+        },
+        {
+          "name": "is_active",
+          "type": "switch",
+          "label_key": "fields.user_is_active.label",
+          "default": "true"
+        },
+        {
+          "name": "mfa_enabled",
+          "type": "switch",
+          "label_key": "fields.mfa_enabled.label",
+          "default": "false"
+        },
+        {
+          "name": "company_access",
+          "type": "embedded_table",
+          "label_key": "sections.company_access",
+          "api": {
+            "get": "/api/core/users/:id/company-access"
+          },
+          "columns": [
+            {
+              "data_field": "company.name",
+              "header_key": "fields.company.label"
+            },
+            {
+              "data_field": "role.name",
+              "header_key": "fields.role.label"
+            }
+          ],
+          "row_actions": [
+            {
+              "type": "action",
+              "label_key": "actions.remove_access",
+              "api": "/api/core/user-company-access/:id",
+              "method": "DELETE",
+              "icon": "DeleteIcon"
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save_user",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/settings/users",
+          "variant": "secondary"
+        }
+      ]
+    },
+    "settings_user_list": {
+      "id": "settings_user_list",
+      "path": "/settings/users",
+      "type": "table",
+      "title_key": "view.user_management.title",
+      "subtitle_key": "view.user_management.subtitle",
+      "api": {
+        "get": "/api/core/users"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_user",
+          "path": "/settings/users/new",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "q",
+          "type": "text",
+          "label_key": "filters.search",
+          "placeholder_key": "filters.search_users_placeholder",
+          "columns": [
+            "full_name",
+            "email"
+          ]
+        },
+        {
+          "name": "role_id",
+          "type": "select",
+          "label_key": "fields.role.label",
+          "options_source": "/api/core/roles",
+          "column": "role_id"
+        },
+        {
+          "name": "is_active",
+          "type": "select",
+          "label_key": "fields.status.label",
+          "options": [
+            {
+              "value": "1",
+              "label_key": "status.active"
+            },
+            {
+              "value": "0",
+              "label_key": "status.inactive"
+            }
+          ],
+          "column": "is_active"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "full_name",
+          "header_key": "fields.full_name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "email",
+          "header_key": "fields.email.label",
+          "sortable": true
+        },
+        {
+          "data_field": "role.name",
+          "header_key": "fields.role.label",
+          "sortable": true
+        },
+        {
+          "data_field": "last_login_at",
+          "header_key": "fields.last_login.label",
+          "sortable": true,
+          "type": "datetime"
+        },
+        {
+          "data_field": "is_active",
+          "header_key": "fields.status.label",
+          "type": "status"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/settings/users/:id/edit",
+          "icon": "EditIcon"
+        },
+        {
+          "type": "action",
+          "label_key": "actions.delete",
+          "api": "/api/core/users/:id",
+          "method": "DELETE",
+          "icon": "DeleteIcon",
+          "confirm_dialog": {
+            "title_key": "confirm.delete_user.title",
+            "message_key": "confirm.delete_user.message"
+          }
+        }
+      ]
+    },
+    "settings_dunning_level_list": {
+      "id": "settings_dunning_level_list",
+      "path": "/settings/dunning-levels",
+      "type": "table",
+      "title_key": "view.dunning_levels.title",
+      "api": {
+        "get": "/api/ar/dunning-runs"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_dunning_level",
+          "path": "/settings/dunning-levels/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "level",
+          "header_key": "fields.level.label",
+          "sortable": true
+        },
+        {
+          "data_field": "name",
+          "header_key": "fields.name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "grace_days",
+          "header_key": "fields.grace_days.label"
+        },
+        {
+          "data_field": "fee",
+          "header_key": "fields.fee.label",
+          "type": "currency"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/settings/dunning-levels/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "settings_dunning_level_form": {
+      "id": "settings_dunning_level_form",
+      "path": [
+        "/settings/dunning-levels/new",
+        "/settings/dunning-levels/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.dunning_level_new.title",
+        "edit": "view.dunning_level_edit.title"
+      },
+      "api": {
+        "get": "/api/ar/dunning-runs/:id",
+        "post": "/api/ar/dunning-runs",
+        "put": "/api/ar/dunning-runs/:id"
+      },
+      "fields": [
+        {
+          "name": "level",
+          "type": "integer",
+          "label_key": "fields.level.label",
+          "required": true,
+          "help_text_key": "help_text.dunning_level"
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.name.label",
+          "required": true
+        },
+        {
+          "name": "grace_days",
+          "type": "integer",
+          "label_key": "fields.grace_days.label",
+          "required": true,
+          "help_text_key": "help_text.dunning_grace_days"
+        },
+        {
+          "name": "fee",
+          "type": "decimal",
+          "label_key": "fields.fee.label",
+          "required": true,
+          "default": "0"
+        },
+        {
+          "name": "email_template_id",
+          "type": "select",
+          "label_key": "fields.email_template.label",
+          "options_source": "/api/core/email-templates?type=dunning",
+          "help_text_key": "help_text.dunning_template"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "settings_tenant_form": {
+      "id": "settings_tenant_form",
+      "path": "/settings/company-settings",
+      "type": "form",
+      "title_key": "view.company_settings.title",
+      "api": {
+        "get": "/api/core/tenant-settings",
+        "put": "/api/core/tenant-settings"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save_settings",
+          "variant": "primary"
+        }
+      ],
+      "fields": [],
+      "sections": [
+        {
+          "kind": "tabs",
+          "tabs": [
+            {
+              "key": "tab.general",
+              "title_key": "tab.general_settings",
+              "fields": [
+                {
+                  "name": "company_name",
+                  "type": "text",
+                  "label_key": "fields.company_name.label",
+                  "required": true
+                },
+                {
+                  "name": "default_currency",
+                  "type": "select",
+                  "label_key": "fields.default_currency.label",
+                  "options_source": "/api/accounting/currencies",
+                  "required": true
+                },
+                {
+                  "name": "fiscal_year_start_month",
+                  "type": "select",
+                  "label_key": "fields.fiscal_year_start.label",
+                  "options_source": "/api/data/months"
+                }
+              ]
+            },
+            {
+              "key": "tab.branding",
+              "title_key": "tab.branding_and_appearance",
+              "fields": [
+                {
+                  "name": "branding.company_name_override",
+                  "type": "text",
+                  "label_key": "fields.display_name.label",
+                  "help_text_key": "help_text.branding_display_name"
+                },
+                {
+                  "name": "branding.logo_document_id_light",
+                  "type": "file_upload",
+                  "label_key": "fields.logo_light.label",
+                  "accept": "image/*"
+                },
+                {
+                  "name": "branding.logo_document_id_dark",
+                  "type": "file_upload",
+                  "label_key": "fields.logo_dark.label",
+                  "accept": "image/*"
+                },
+                {
+                  "name": "branding.favicon_document_id",
+                  "type": "file_upload",
+                  "label_key": "fields.favicon.label",
+                  "accept": ".ico,.png,.svg"
+                },
+                {
+                  "name": "branding.primary_color",
+                  "type": "color_picker",
+                  "label_key": "fields.primary_color.label",
+                  "path_in_json": "ui_theme_json.light.--primary-color"
+                },
+                {
+                  "name": "branding.secondary_color",
+                  "type": "color_picker",
+                  "label_key": "fields.secondary_color.label",
+                  "path_in_json": "ui_theme_json.light.--secondary-color"
+                },
+                {
+                  "name": "branding.main_font_url",
+                  "type": "text",
+                  "label_key": "fields.main_font_url.label",
+                  "placeholder_key": "fields.font_url.placeholder"
+                },
+                {
+                  "name": "branding.login_page_background_document_id",
+                  "type": "file_upload",
+                  "label_key": "fields.login_background.label",
+                  "accept": "image/*"
+                }
+              ]
+            },
+            {
+              "key": "tab.templates",
+              "title_key": "tab.document_templates",
+              "component": "EmbeddedTable",
+              "view": "settings_document_template_list_embedded"
+            }
+          ]
+        }
+      ]
+    },
+    "settings_api_key_list": {
+      "id": "settings_api_key_list",
+      "path": "/settings/api-keys",
+      "type": "table",
+      "title_key": "view.api_keys.title",
+      "api": {
+        "get": "/api/core/api-keys"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_api_key",
+          "path": "/settings/api-keys/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.name.label"
+        },
+        {
+          "data_field": "key_prefix",
+          "header_key": "fields.prefix.label"
+        },
+        {
+          "data_field": "role.name",
+          "header_key": "fields.role.label"
+        },
+        {
+          "data_field": "scoped_user.full_name",
+          "header_key": "fields.scoped_user.label"
+        },
+        {
+          "data_field": "last_used_at",
+          "header_key": "fields.last_used.label",
+          "type": "datetime"
+        },
+        {
+          "data_field": "is_active",
+          "header_key": "fields.status.label",
+          "type": "status"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "action",
+          "label_key": "actions.revoke",
+          "api": "/api/core/api-keys/:id",
+          "method": "DELETE",
+          "icon": "DeleteIcon",
+          "confirm_dialog": {
+            "title_key": "confirm.revoke_api_key.title",
+            "message_key": "confirm.revoke_api_key.message"
+          }
+        }
+      ]
+    },
+    "settings_api_key_form": {
+      "id": "settings_api_key_form",
+      "path": "/settings/api-keys/new",
+      "type": "form",
+      "title_key": "view.api_key_new.title",
+      "api": {
+        "post": "/api/core/api-keys"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.key_name.label",
+          "required": true
+        },
+        {
+          "name": "role_id",
+          "type": "select",
+          "label_key": "fields.role.label",
+          "options_source": "/api/core/roles",
+          "required": true
+        },
+        {
+          "name": "scoped_user_id",
+          "type": "select_async",
+          "label_key": "fields.scoped_user.label",
+          "options_source": "/api/core/users?brief=true",
+          "help_text_key": "help_text.api_key_scoped_user"
+        },
+        {
+          "name": "expires_at",
+          "type": "datetime",
+          "label_key": "fields.expires_at.label"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.generate_key",
+          "variant": "primary"
+        }
+      ]
+    },
+    "settings_document_template_list_embedded": {
+      "id": "settings_document_template_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/core/document-templates"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_template",
+          "path": "/settings/templates/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.template_name.label"
+        },
+        {
+          "data_field": "entity_type",
+          "header_key": "fields.document_type.label"
+        },
+        {
+          "data_field": "is_default",
+          "header_key": "fields.is_default.label",
+          "type": "boolean"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/settings/templates/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "settings_role_form": {
+      "id": "settings_role_form",
+      "path": "/settings/roles/:id/edit",
+      "type": "form",
+      "title_key": "view.role_edit.title",
+      "api": {
+        "get": "/api/core/roles/:id",
+        "put": "/api/core/roles/:id"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save_changes",
+          "variant": "primary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.role_name.label",
+          "disabled": true
+        },
+        {
+          "name": "description",
+          "type": "textarea",
+          "label_key": "fields.description.label"
+        }
+      ],
+      "sections": [
+        {
+          "kind": "header",
+          "fields": [
+            {
+              "name": "name",
+              "type": "text",
+              "label_key": "fields.role_name.label",
+              "disabled": true
+            },
+            {
+              "name": "description",
+              "type": "textarea",
+              "label_key": "fields.description.label"
+            }
+          ]
+        },
+        {
+          "kind": "fields",
+          "title_key": "sections.permissions",
+          "component": "RolePermissionEditor",
+          "api": {
+            "get_all_permissions": "/api/core/permissions"
+          }
+        }
+      ]
+    },
+    "settings_payment_term_form": {
+      "id": "settings_payment_term_form",
+      "path": [
+        "/settings/payment-terms/new",
+        "/settings/payment-terms/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.payment_term_new.title",
+        "edit": "view.payment_term_edit.title"
+      },
+      "api": {
+        "get": "/api/data/payment-terms/:id",
+        "post": "/api/data/payment-terms",
+        "put": "/api/data/payment-terms/:id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.name.label",
+          "required": true
+        },
+        {
+          "name": "due_days",
+          "type": "integer",
+          "label_key": "fields.due_days.label",
+          "required": true
+        },
+        {
+          "name": "discount_1_days",
+          "type": "integer",
+          "label_key": "fields.discount_1_days.label"
+        },
+        {
+          "name": "discount_1_percent",
+          "type": "decimal",
+          "label_key": "fields.discount_1_percent.label"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "settings_tax_rate_form": {
+      "id": "settings_tax_rate_form",
+      "path": [
+        "/settings/tax-rates/new",
+        "/settings/tax-rates/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.tax_rate_new.title",
+        "edit": "view.tax_rate_edit.title"
+      },
+      "api": {
+        "get": "/api/accounting/tax-rates/:id",
+        "post": "/api/accounting/tax-rates",
+        "put": "/api/accounting/tax-rates/:id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.name.label",
+          "required": true
+        },
+        {
+          "name": "rate_percent",
+          "type": "decimal",
+          "label_key": "fields.rate_percent.label",
+          "required": true
+        },
+        {
+          "name": "type",
+          "type": "select",
+          "label_key": "fields.tax_type.label",
+          "options": [
+            {
+              "value": "SALES_TAX",
+              "label_key": "tax_type.sales"
+            },
+            {
+              "value": "PURCHASE_TAX",
+              "label_key": "tax_type.purchase"
+            }
+          ],
+          "required": true
+        },
+        {
+          "name": "valid_from",
+          "type": "date",
+          "label_key": "fields.valid_from.label",
+          "required": true,
+          "default": "today"
+        },
+        {
+          "name": "jurisdiction",
+          "type": "text",
+          "label_key": "fields.jurisdiction.label",
+          "help_text_key": "help_text.tax_jurisdiction"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "settings_document_template_form": {
+      "id": "settings_document_template_form",
+      "path": [
+        "/settings/templates/new",
+        "/settings/templates/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.template_new.title",
+        "edit": "view.template_edit.title"
+      },
+      "api": {
+        "get": "/api/core/document-templates/:id",
+        "post": "/api/core/document-templates",
+        "put": "/api/core/document-templates/:id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.template_name.label",
+          "required": true
+        },
+        {
+          "name": "entity_type",
+          "type": "select",
+          "label_key": "fields.document_type.label",
+          "options_source": "/api/data/document-template-types",
+          "required": true
+        },
+        {
+          "name": "content_liquid",
+          "type": "code_editor",
+          "label_key": "fields.template_content.label",
+          "language": "liquid"
+        },
+        {
+          "name": "is_default",
+          "type": "switch",
+          "label_key": "fields.is_default_template.label",
+          "default": "false"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "settings_ui_profile_list": {
+      "id": "settings_ui_profile_list",
+      "path": "/settings/ui-profiles",
+      "type": "table",
+      "title_key": "view.ui_profiles.title",
+      "api": {
+        "get": "/api/core/ui-profiles"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_ui_profile",
+          "path": "/settings/ui-profiles/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.name.label"
+        },
+        {
+          "data_field": "description",
+          "header_key": "fields.description.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/settings/ui-profiles/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "settings_ui_profile_form": {
+      "id": "settings_ui_profile_form",
+      "path": [
+        "/settings/ui-profiles/new",
+        "/settings/ui-profiles/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.ui_profile_new.title",
+        "edit": "view.ui_profile_edit.title"
+      },
+      "api": {
+        "get": "/api/core/ui-profiles/:id",
+        "post": "/api/core/ui-profiles",
+        "put": "/api/core/ui-profiles/:id"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save_profile",
+          "variant": "primary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.profile_name.label",
+          "required": true
+        },
+        {
+          "name": "description",
+          "type": "textarea",
+          "label_key": "fields.description.label"
+        }
+      ],
+      "sections": [
+        {
+          "kind": "header",
+          "fields": [
+            {
+              "name": "name",
+              "type": "text",
+              "label_key": "fields.profile_name.label",
+              "required": true
+            },
+            {
+              "name": "description",
+              "type": "textarea",
+              "label_key": "fields.description.label"
+            }
+          ]
+        },
+        {
+          "kind": "fields",
+          "title_key": "sections.element_visibility",
+          "component": "UiElementVisibilityEditor"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.settings_user_list",
+      "path": "/settings/users",
+      "group": "settings",
+      "view": "settings_user_list",
+      "order": 67
+    },
+    {
+      "key": "menu.settings_role_list",
+      "path": "/settings/roles",
+      "group": "settings",
+      "view": "settings_role_list",
+      "order": 68
+    },
+    {
+      "key": "menu.settings_api_key_list",
+      "path": "/settings/api-keys",
+      "group": "settings",
+      "view": "settings_api_key_list",
+      "order": 69
+    },
+    {
+      "key": "menu.settings_ui_profile_list",
+      "path": "/settings/ui-profiles",
+      "group": "settings",
+      "view": "settings_ui_profile_list",
+      "order": 70
+    },
+    {
+      "key": "menu.settings_number_sequence_list",
+      "path": "/settings/sequences",
+      "group": "settings",
+      "view": "settings_number_sequence_list",
+      "order": 71
+    },
+    {
+      "key": "menu.settings_payment_term_list",
+      "path": "/settings/payment-terms",
+      "group": "settings",
+      "view": "settings_payment_term_list",
+      "order": 72
+    },
+    {
+      "key": "menu.settings_tax_rate_list",
+      "path": "/settings/tax-rates",
+      "group": "settings",
+      "view": "settings_tax_rate_list",
+      "order": 73
+    },
+    {
+      "key": "menu.settings_dunning_level_list",
+      "path": "/settings/dunning-levels",
+      "group": "settings",
+      "view": "settings_dunning_level_list",
+      "order": 74
+    },
+    {
+      "key": "menu.settings_custom_field_definition_list",
+      "path": "/settings/custom-fields",
+      "group": "settings",
+      "view": "settings_custom_field_definition_list",
+      "order": 75
+    }
+  ]
+}

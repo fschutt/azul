@@ -1,0 +1,1760 @@
+{
+  "views": {
+    "sales_company_detail": {
+      "id": "sales_company_detail",
+      "path": "/sales/companies/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/sales/companies/:id"
+      },
+      "header": {
+        "title_field": "name",
+        "subtitle_field": "customer_number",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.edit",
+            "path": "/sales/companies/:id/edit",
+            "variant": "secondary"
+          },
+          {
+            "type": "link",
+            "label_key": "actions.new_invoice",
+            "path": "/sales/invoices/new?company_id=:id",
+            "variant": "primary"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "CompanyOverviewPanel",
+          "api": {
+            "get": "/api/sales/companies/:id/overview"
+          }
+        },
+        {
+          "key": "tab.contacts",
+          "component": "EmbeddedTable",
+          "view": "sales_contact_list_embedded"
+        },
+        {
+          "key": "tab.invoices",
+          "component": "EmbeddedTable",
+          "view": "sales_invoice_list_embedded"
+        },
+        {
+          "key": "tab.notes",
+          "component": "NotesPanel"
+        },
+        {
+          "key": "tab.activities",
+          "component": "EmbeddedTable",
+          "view": "crm_activity_list_embedded"
+        },
+        {
+          "key": "tab.returns",
+          "component": "EmbeddedTable",
+          "view": "rma_list_embedded"
+        },
+        {
+          "key": "tab.subscriptions",
+          "component": "EmbeddedTable",
+          "view": "subscription_list_embedded"
+        }
+      ]
+    },
+    "sales_company_form": {
+      "id": "sales_company_form",
+      "path": [
+        "/sales/companies/new",
+        "/sales/companies/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.company_new.title",
+        "edit": "view.company_edit.title"
+      },
+      "api": {
+        "get": "/api/sales/companies/:id",
+        "post": "/api/sales/companies",
+        "put": "/api/sales/companies/:id"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/sales/companies",
+          "variant": "secondary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.company_name.label",
+          "required": true
+        },
+        {
+          "name": "customer_number",
+          "type": "text",
+          "label_key": "fields.customer_number.label"
+        },
+        {
+          "name": "vat_id",
+          "type": "text",
+          "label_key": "fields.vat_id.label"
+        },
+        {
+          "name": "type",
+          "type": "select",
+          "label_key": "fields.company_type.label",
+          "options": [
+            {
+              "value": "CUSTOMER",
+              "label_key": "company_type.customer"
+            },
+            {
+              "value": "LEAD",
+              "label_key": "company_type.lead"
+            }
+          ],
+          "required": true
+        },
+        {
+          "name": "status",
+          "type": "select",
+          "label_key": "fields.status.label",
+          "options": [
+            {
+              "value": "ACTIVE",
+              "label_key": "status.active"
+            },
+            {
+              "value": "INACTIVE",
+              "label_key": "status.inactive"
+            }
+          ],
+          "required": true
+        },
+        {
+          "name": "website",
+          "type": "url",
+          "label_key": "fields.website.label"
+        },
+        {
+          "name": "phone",
+          "type": "tel",
+          "label_key": "fields.phone.label"
+        }
+      ],
+      "sections": [
+        {
+          "kind": "fields",
+          "title_key": "sections.company_info",
+          "fields": [
+            {
+              "name": "name",
+              "type": "text",
+              "label_key": "fields.company_name.label",
+              "required": true
+            },
+            {
+              "name": "customer_number",
+              "type": "text",
+              "label_key": "fields.customer_number.label"
+            },
+            {
+              "name": "vat_id",
+              "type": "text",
+              "label_key": "fields.vat_id.label"
+            },
+            {
+              "name": "type",
+              "type": "select",
+              "label_key": "fields.company_type.label",
+              "options": [
+                {
+                  "value": "CUSTOMER",
+                  "label_key": "company_type.customer"
+                },
+                {
+                  "value": "LEAD",
+                  "label_key": "company_type.lead"
+                }
+              ],
+              "required": true
+            },
+            {
+              "name": "status",
+              "type": "select",
+              "label_key": "fields.status.label",
+              "options": [
+                {
+                  "value": "ACTIVE",
+                  "label_key": "status.active"
+                },
+                {
+                  "value": "INACTIVE",
+                  "label_key": "status.inactive"
+                }
+              ],
+              "required": true
+            },
+            {
+              "name": "website",
+              "type": "url",
+              "label_key": "fields.website.label"
+            },
+            {
+              "name": "phone",
+              "type": "tel",
+              "label_key": "fields.phone.label"
+            }
+          ]
+        },
+        {
+          "kind": "fields",
+          "title_key": "sections.addresses",
+          "component": "EmbeddedTable",
+          "view": "sales_address_list_embedded"
+        }
+      ]
+    },
+    "sales_company_list": {
+      "id": "sales_company_list",
+      "path": "/sales/companies",
+      "type": "table",
+      "title_key": "view.companies.title",
+      "api": {
+        "get": "/api/sales/companies"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_company",
+          "path": "/sales/companies/new",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "q",
+          "type": "text",
+          "label_key": "filters.search",
+          "placeholder_key": "filters.search_companies_placeholder",
+          "columns": [
+            "name",
+            "customer_number",
+            "vat_id"
+          ]
+        },
+        {
+          "name": "type",
+          "type": "select",
+          "label_key": "fields.company_type.label",
+          "options": [
+            {
+              "value": "CUSTOMER",
+              "label_key": "company_type.customer"
+            },
+            {
+              "value": "LEAD",
+              "label_key": "company_type.lead"
+            }
+          ],
+          "column": "type"
+        },
+        {
+          "name": "status",
+          "type": "select",
+          "label_key": "fields.status.label",
+          "options": [
+            {
+              "value": "ACTIVE",
+              "label_key": "status.active"
+            },
+            {
+              "value": "INACTIVE",
+              "label_key": "status.inactive"
+            }
+          ],
+          "column": "status"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "customer_number",
+          "header_key": "fields.customer_number.label",
+          "sortable": true
+        },
+        {
+          "data_field": "name",
+          "header_key": "fields.company_name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "primary_contact.full_name",
+          "header_key": "fields.primary_contact.label"
+        },
+        {
+          "data_field": "city",
+          "header_key": "fields.city.label"
+        },
+        {
+          "data_field": "total_revenue",
+          "header_key": "fields.total_revenue.label",
+          "type": "currency",
+          "sortable": true
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/sales/companies/:id",
+          "icon": "ViewIcon"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/sales/companies/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "sales_contact_form": {
+      "id": "sales_contact_form",
+      "path": [
+        "/sales/contacts/new",
+        "/sales/contacts/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.contact_new.title",
+        "edit": "view.contact_edit.title"
+      },
+      "api": {
+        "get": "/api/sales/contacts/:id",
+        "post": "/api/sales/contacts",
+        "put": "/api/sales/contacts/:id"
+      },
+      "fields": [
+        {
+          "name": "first_name",
+          "type": "text",
+          "label_key": "fields.first_name.label",
+          "required": true
+        },
+        {
+          "name": "last_name",
+          "type": "text",
+          "label_key": "fields.last_name.label",
+          "required": true
+        },
+        {
+          "name": "email",
+          "type": "email",
+          "label_key": "fields.email.label"
+        },
+        {
+          "name": "phone",
+          "type": "tel",
+          "label_key": "fields.phone.label"
+        },
+        {
+          "name": "company_id",
+          "type": "select_async",
+          "label_key": "fields.company.label",
+          "options_source": "/api/sales/companies?brief=true",
+          "required": true
+        },
+        {
+          "name": "job_title",
+          "type": "text",
+          "label_key": "fields.job_title.label"
+        },
+        {
+          "name": "is_primary",
+          "type": "switch",
+          "label_key": "fields.is_primary.label",
+          "default": "false"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/sales/contacts",
+          "variant": "secondary"
+        }
+      ]
+    },
+    "sales_contact_detail": {
+      "id": "sales_contact_detail",
+      "path": "/sales/contacts/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/sales/contacts/:id"
+      },
+      "header": {
+        "title_field": "full_name",
+        "subtitle_field": "company.name",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.edit",
+            "path": "/sales/contacts/:id/edit",
+            "variant": "secondary"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "ContactOverviewPanel"
+        }
+      ]
+    },
+    "sales_contact_list": {
+      "id": "sales_contact_list",
+      "path": "/sales/contacts",
+      "type": "table",
+      "title_key": "view.contacts.title",
+      "api": {
+        "get": "/api/sales/contacts"
+      },
+      "columns": [
+        {
+          "data_field": "full_name",
+          "header_key": "fields.full_name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "company.name",
+          "header_key": "fields.company_name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "email",
+          "header_key": "fields.email.label",
+          "sortable": true
+        },
+        {
+          "data_field": "phone",
+          "header_key": "fields.phone.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/sales/contacts/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "sales_contact_list_embedded": {
+      "id": "sales_contact_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/sales/contacts?company_id=:parent_id"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_contact",
+          "path": "/sales/contacts/new?company_id=:parent_id",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "full_name",
+          "header_key": "fields.name.label"
+        },
+        {
+          "data_field": "position",
+          "header_key": "fields.position.label"
+        },
+        {
+          "data_field": "email",
+          "header_key": "fields.email.label"
+        },
+        {
+          "data_field": "phone",
+          "header_key": "fields.phone.label"
+        },
+        {
+          "data_field": "is_primary",
+          "header_key": "fields.is_primary.label",
+          "type": "boolean"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/sales/contacts/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "sales_delivery_note_list_embedded": {
+      "id": "sales_delivery_note_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/sales/delivery-notes?order_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "delivery_note_number",
+          "header_key": "fields.delivery_note_number.label"
+        },
+        {
+          "data_field": "delivery_date",
+          "header_key": "fields.delivery_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "tracking_number",
+          "header_key": "fields.tracking_number.label"
+        },
+        {
+          "data_field": "carrier",
+          "header_key": "fields.carrier.label"
+        },
+        {
+          "data_field": "shipment.revised_eta_date",
+          "header_key": "fields.revised_eta.label",
+          "type": "date"
+        }
+      ]
+    },
+    "sales_invoice_form": {
+      "id": "sales_invoice_form",
+      "path": [
+        "/sales/invoices/new",
+        "/sales/invoices/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.invoice_new.title",
+        "edit": "view.invoice_edit.title"
+      },
+      "api": {
+        "get": "/api/sales/invoices/:id",
+        "post": "/api/sales/invoices",
+        "put": "/api/sales/invoices/:id"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save_draft",
+          "variant": "secondary"
+        },
+        {
+          "type": "submit_and_action",
+          "label_key": "actions.save_and_post",
+          "action_api": "/api/sales/invoices/:id/post",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/sales/invoices",
+          "variant": "tertiary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "company_id",
+          "type": "select_async",
+          "label_key": "fields.customer.label",
+          "options_source": "/api/sales/companies?brief=true",
+          "required": true
+        },
+        {
+          "name": "invoice_number",
+          "type": "text",
+          "label_key": "fields.invoice_number.label",
+          "disabled": true
+        },
+        {
+          "name": "issue_date",
+          "type": "date",
+          "label_key": "fields.issue_date.label",
+          "required": true,
+          "default": "today"
+        },
+        {
+          "name": "due_date",
+          "type": "date",
+          "label_key": "fields.due_date.label",
+          "required": true
+        },
+        {
+          "name": "payment_term_id",
+          "type": "select",
+          "label_key": "fields.payment_term.label",
+          "options_source": "/api/data/payment-terms"
+        }
+      ],
+      "sections": [
+        {
+          "kind": "header",
+          "fields": [
+            {
+              "name": "company_id",
+              "type": "select_async",
+              "label_key": "fields.customer.label",
+              "options_source": "/api/sales/companies?brief=true",
+              "required": true
+            },
+            {
+              "name": "invoice_number",
+              "type": "text",
+              "label_key": "fields.invoice_number.label",
+              "disabled": true
+            },
+            {
+              "name": "issue_date",
+              "type": "date",
+              "label_key": "fields.issue_date.label",
+              "required": true,
+              "default": "today"
+            },
+            {
+              "name": "due_date",
+              "type": "date",
+              "label_key": "fields.due_date.label",
+              "required": true
+            },
+            {
+              "name": "payment_term_id",
+              "type": "select",
+              "label_key": "fields.payment_term.label",
+              "options_source": "/api/data/payment-terms"
+            }
+          ]
+        },
+        {
+          "kind": "line_items",
+          "name": "lines",
+          "api": {
+            "product_lookup": "/api/procurement/products/lookup?q="
+          },
+          "columns": [
+            {
+              "name": "product_id",
+              "type": "select_product",
+              "label_key": "fields.product.label",
+              "required": true
+            },
+            {
+              "name": "description",
+              "type": "textarea",
+              "label_key": "fields.description.label",
+              "required": true
+            },
+            {
+              "name": "quantity",
+              "type": "decimal",
+              "label_key": "fields.quantity.label",
+              "required": true
+            },
+            {
+              "name": "unit_price",
+              "type": "decimal",
+              "label_key": "fields.unit_price.label",
+              "required": true
+            },
+            {
+              "name": "tax_rate_id",
+              "type": "select",
+              "label_key": "fields.tax.label",
+              "options_source": "/api/accounting/tax-rates",
+              "required": true
+            },
+            {
+              "name": "line_total",
+              "type": "calculated_currency",
+              "label_key": "fields.total.label"
+            }
+          ]
+        },
+        {
+          "kind": "summary",
+          "fields": [
+            {
+              "name": "subtotal",
+              "type": "calculated_currency",
+              "label_key": "fields.subtotal.label"
+            },
+            {
+              "name": "total_tax",
+              "type": "calculated_currency",
+              "label_key": "fields.total_tax.label"
+            },
+            {
+              "name": "total_amount",
+              "type": "calculated_currency",
+              "label_key": "fields.total_amount.label"
+            }
+          ]
+        }
+      ]
+    },
+    "sales_invoice_list": {
+      "id": "sales_invoice_list",
+      "path": "/sales/invoices",
+      "type": "table",
+      "title_key": "view.invoices.title",
+      "api": {
+        "get": "/api/sales/invoices"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_invoice",
+          "path": "/sales/invoices/new",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "q",
+          "type": "text",
+          "label_key": "filters.search",
+          "placeholder_key": "filters.search_invoices_placeholder",
+          "columns": [
+            "invoice_number",
+            "name"
+          ]
+        },
+        {
+          "name": "company_id",
+          "type": "select_async",
+          "label_key": "fields.customer.label",
+          "options_source": "/api/sales/companies?brief=true",
+          "column": "company_id"
+        },
+        {
+          "name": "status",
+          "type": "multiselect",
+          "label_key": "fields.status.label",
+          "options": [
+            {
+              "value": "DRAFT",
+              "label_key": "status.draft"
+            },
+            {
+              "value": "POSTED",
+              "label_key": "status.posted"
+            },
+            {
+              "value": "SENT",
+              "label_key": "status.sent"
+            },
+            {
+              "value": "PAID",
+              "label_key": "status.paid"
+            },
+            {
+              "value": "OVERDUE",
+              "label_key": "status.overdue"
+            }
+          ],
+          "column": "status"
+        },
+        {
+          "name": "issue_date",
+          "type": "date_range",
+          "label_key": "fields.issue_date.label",
+          "column": "issue_date"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "invoice_number",
+          "header_key": "fields.invoice_number.label",
+          "sortable": true
+        },
+        {
+          "data_field": "company.name",
+          "header_key": "fields.customer.label",
+          "sortable": true
+        },
+        {
+          "data_field": "issue_date",
+          "header_key": "fields.issue_date.label",
+          "type": "date",
+          "sortable": true
+        },
+        {
+          "data_field": "due_date",
+          "header_key": "fields.due_date.label",
+          "type": "date",
+          "sortable": true
+        },
+        {
+          "data_field": "total_amount",
+          "header_key": "fields.total_amount.label",
+          "type": "currency",
+          "sortable": true
+        },
+        {
+          "data_field": "amount_due",
+          "header_key": "fields.amount_due.label",
+          "type": "currency",
+          "sortable": true
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "dunning_level.name",
+          "header_key": "fields.dunning_level.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view_pdf",
+          "path": "/v1/sales/invoices/:id/pdf",
+          "icon": "PdfIcon",
+          "external": true
+        },
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/sales/invoices/:id/edit",
+          "icon": "EditIcon",
+          "condition": "record.status == 'DRAFT'"
+        },
+        {
+          "type": "action",
+          "label_key": "actions.post_invoice",
+          "api": "/api/sales/invoices/:id/post",
+          "method": "POST",
+          "icon": "PostIcon",
+          "condition": "record.status == 'DRAFT'"
+        }
+      ]
+    },
+    "sales_invoice_list_embedded": {
+      "id": "sales_invoice_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/sales/invoices?company_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "invoice_number",
+          "header_key": "fields.invoice_number.label"
+        },
+        {
+          "data_field": "issue_date",
+          "header_key": "fields.issue_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "due_date",
+          "header_key": "fields.due_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "total_amount",
+          "header_key": "fields.total_amount.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view_pdf",
+          "path": "/v1/sales/invoices/:id/pdf",
+          "icon": "PdfIcon",
+          "external": true
+        }
+      ]
+    },
+    "sales_order_detail": {
+      "id": "sales_order_detail",
+      "path": "/sales/orders/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/sales/orders/:id"
+      },
+      "header": {
+        "title_field": "order_number",
+        "subtitle_field": "company.name",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "action",
+            "label_key": "actions.create_invoice_from_order",
+            "api": "/api/sales/orders/:id/create-invoice",
+            "method": "POST",
+            "variant": "primary"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "SalesOrderOverviewPanel",
+          "api": {
+            "get": "/api/sales/orders/:id/overview"
+          }
+        },
+        {
+          "key": "tab.lines",
+          "component": "EmbeddedTable",
+          "view": "sales_order_lines_embedded"
+        },
+        {
+          "key": "tab.deliveries",
+          "component": "EmbeddedTable",
+          "view": "sales_delivery_note_list_for_order_embedded"
+        }
+      ]
+    },
+    "sales_order_lines_embedded": {
+      "id": "sales_order_lines_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/sales/orders/:parent_id/lines"
+      },
+      "columns": [
+        {
+          "data_field": "product.name",
+          "header_key": "fields.product.label"
+        },
+        {
+          "data_field": "description",
+          "header_key": "fields.description.label"
+        },
+        {
+          "data_field": "quantity",
+          "header_key": "fields.quantity.label",
+          "type": "number"
+        },
+        {
+          "data_field": "unit_price",
+          "header_key": "fields.unit_price.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "line_total",
+          "header_key": "fields.total.label",
+          "type": "currency"
+        }
+      ]
+    },
+    "sales_order_list": {
+      "id": "sales_order_list",
+      "path": "/sales/orders",
+      "type": "table",
+      "title_key": "view.sales_orders.title",
+      "api": {
+        "get": "/api/sales/orders"
+      },
+      "columns": [
+        {
+          "data_field": "order_number",
+          "header_key": "fields.order_number.label",
+          "sortable": true
+        },
+        {
+          "data_field": "company.name",
+          "header_key": "fields.customer.label",
+          "sortable": true
+        },
+        {
+          "data_field": "order_date",
+          "header_key": "fields.order_date.label",
+          "type": "date",
+          "sortable": true
+        },
+        {
+          "data_field": "expected_delivery_date",
+          "header_key": "fields.expected_delivery_date.label",
+          "type": "date",
+          "sortable": true
+        },
+        {
+          "data_field": "total_amount",
+          "header_key": "fields.total_amount.label",
+          "type": "currency",
+          "sortable": true
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/sales/orders/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "sales_quote_form": {
+      "id": "sales_quote_form",
+      "path": [
+        "/sales/quotes/new",
+        "/sales/quotes/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.quote_new.title",
+        "edit": "view.quote_edit.title"
+      },
+      "api": {
+        "get": "/api/sales/quotes/:id",
+        "post": "/api/sales/quotes",
+        "put": "/api/sales/quotes/:id"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save_draft",
+          "variant": "primary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "company_id",
+          "type": "select_async",
+          "label_key": "fields.customer.label",
+          "options_source": "/api/sales/companies?brief=true",
+          "required": true
+        },
+        {
+          "name": "issue_date",
+          "type": "date",
+          "label_key": "fields.issue_date.label",
+          "required": true,
+          "default": "today"
+        },
+        {
+          "name": "valid_until_date",
+          "type": "date",
+          "label_key": "fields.valid_until.label",
+          "required": true
+        }
+      ],
+      "sections": [
+        {
+          "kind": "header",
+          "fields": [
+            {
+              "name": "company_id",
+              "type": "select_async",
+              "label_key": "fields.customer.label",
+              "options_source": "/api/sales/companies?brief=true",
+              "required": true
+            },
+            {
+              "name": "issue_date",
+              "type": "date",
+              "label_key": "fields.issue_date.label",
+              "required": true,
+              "default": "today"
+            },
+            {
+              "name": "valid_until_date",
+              "type": "date",
+              "label_key": "fields.valid_until.label",
+              "required": true
+            }
+          ]
+        },
+        {
+          "kind": "line_items",
+          "name": "lines",
+          "api": {
+            "product_lookup": "/api/procurement/products/lookup?q="
+          },
+          "columns": [
+            {
+              "name": "product_id",
+              "type": "select_product",
+              "label_key": "fields.product.label"
+            },
+            {
+              "name": "description",
+              "type": "textarea",
+              "label_key": "fields.description.label",
+              "required": true
+            },
+            {
+              "name": "quantity",
+              "type": "decimal",
+              "label_key": "fields.quantity.label",
+              "required": true
+            },
+            {
+              "name": "unit_price",
+              "type": "decimal",
+              "label_key": "fields.unit_price.label",
+              "required": true
+            },
+            {
+              "name": "tax_rate_id",
+              "type": "select",
+              "label_key": "fields.tax.label",
+              "options_source": "/api/accounting/tax-rates"
+            },
+            {
+              "name": "line_total",
+              "type": "calculated_currency",
+              "label_key": "fields.total.label"
+            }
+          ]
+        },
+        {
+          "kind": "summary",
+          "fields": [
+            {
+              "name": "subtotal",
+              "type": "calculated_currency",
+              "label_key": "fields.subtotal.label"
+            },
+            {
+              "name": "total_tax",
+              "type": "calculated_currency",
+              "label_key": "fields.total_tax.label"
+            },
+            {
+              "name": "total_amount",
+              "type": "calculated_currency",
+              "label_key": "fields.total_amount.label"
+            }
+          ]
+        }
+      ]
+    },
+    "sales_quote_list": {
+      "id": "sales_quote_list",
+      "path": "/sales/quotes",
+      "type": "table",
+      "title_key": "view.quotes.title",
+      "api": {
+        "get": "/api/sales/quotes"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_quote",
+          "path": "/sales/quotes/new",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "q",
+          "type": "text",
+          "label_key": "filters.search",
+          "placeholder_key": "filters.search_quotes_placeholder",
+          "columns": [
+            "quote_number",
+            "name"
+          ]
+        },
+        {
+          "name": "status",
+          "type": "multiselect",
+          "label_key": "fields.status.label",
+          "options_source": "/api/data/quote-statuses",
+          "column": "status"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "quote_number",
+          "header_key": "fields.quote_number.label",
+          "sortable": true
+        },
+        {
+          "data_field": "company.name",
+          "header_key": "fields.customer.label",
+          "sortable": true
+        },
+        {
+          "data_field": "issue_date",
+          "header_key": "fields.issue_date.label",
+          "type": "date",
+          "sortable": true
+        },
+        {
+          "data_field": "valid_until_date",
+          "header_key": "fields.valid_until.label",
+          "type": "date",
+          "sortable": true
+        },
+        {
+          "data_field": "total_amount",
+          "header_key": "fields.total_amount.label",
+          "type": "currency",
+          "sortable": true
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/sales/quotes/:id/edit",
+          "icon": "EditIcon",
+          "condition": "record.status == 'DRAFT'"
+        },
+        {
+          "type": "action",
+          "label_key": "actions.convert_to_order",
+          "api": "/api/sales/quotes/:id/convert-to-order",
+          "method": "POST",
+          "icon": "ConvertIcon",
+          "condition": "record.status == 'ACCEPTED'"
+        }
+      ]
+    },
+    "sales_delivery_note_detail": {
+      "id": "sales_delivery_note_detail",
+      "path": "/sales/delivery-notes/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/sales/delivery-notes/:id"
+      },
+      "header": {
+        "title_field": "delivery_note_number",
+        "subtitle_field": "company.name",
+        "actions": [
+          {
+            "type": "action",
+            "label_key": "actions.create_shipment",
+            "id": "open_shipment_form_dialog",
+            "variant": "primary"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "DeliveryNoteOverviewPanel"
+        },
+        {
+          "key": "tab.shipments",
+          "component": "EmbeddedTable",
+          "view": "logistics_shipment_list_embedded"
+        }
+      ]
+    },
+    "sales_delivery_note_list_for_order_embedded": {
+      "id": "sales_delivery_note_list_for_order_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/sales/delivery-notes?order_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "delivery_note_number",
+          "header_key": "fields.delivery_note_number.label"
+        },
+        {
+          "data_field": "delivery_date",
+          "header_key": "fields.delivery_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "tracking_number",
+          "header_key": "fields.tracking_number.label"
+        },
+        {
+          "data_field": "carrier",
+          "header_key": "fields.carrier.label"
+        },
+        {
+          "data_field": "shipment.revised_eta_date",
+          "header_key": "fields.revised_eta.label",
+          "type": "date"
+        },
+        {
+          "data_field": "shipment.last_delay_reason",
+          "header_key": "fields.delay_reason.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/sales/delivery-notes/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "rma_list_embedded": {
+      "id": "rma_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/returns/rmas?company_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "rma_number",
+          "header_key": "fields.rma_number.label"
+        },
+        {
+          "data_field": "sales_order.order_number",
+          "header_key": "fields.order_number.label"
+        },
+        {
+          "data_field": "reason",
+          "header_key": "fields.reason.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ]
+    },
+    "subscription_list": {
+      "id": "subscription_list",
+      "path": "/sales/subscriptions",
+      "type": "table",
+      "title_key": "view.subscriptions.title",
+      "api": {
+        "get": "/api/billing/subscriptions"
+      },
+      "columns": [
+        {
+          "data_field": "company.name",
+          "header_key": "fields.customer.label"
+        },
+        {
+          "data_field": "plan.name",
+          "header_key": "fields.plan.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "current_period_end",
+          "header_key": "fields.renews_on.label",
+          "type": "date"
+        }
+      ]
+    },
+    "subscription_list_embedded": {
+      "id": "subscription_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/billing/subscriptions?company_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "plan.name",
+          "header_key": "fields.plan.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "start_date",
+          "header_key": "fields.start_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "current_period_end",
+          "header_key": "fields.current_period_end.label",
+          "type": "date"
+        }
+      ]
+    },
+    "sales_address_list_embedded": {
+      "id": "sales_address_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/sales/companies/:parent_id/addresses"
+      },
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.add_new_address",
+          "id": "open_address_form_dialog",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "address_type",
+          "header_key": "fields.address_type.label"
+        },
+        {
+          "data_field": "street_1",
+          "header_key": "fields.street.label"
+        },
+        {
+          "data_field": "city",
+          "header_key": "fields.city.label"
+        },
+        {
+          "data_field": "postal_code",
+          "header_key": "fields.postal_code.label"
+        },
+        {
+          "data_field": "country_code",
+          "header_key": "fields.country.label"
+        },
+        {
+          "data_field": "is_default",
+          "header_key": "fields.is_default.label",
+          "type": "boolean"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "action",
+          "label_key": "actions.edit",
+          "id": "open_address_form_dialog",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "sales_promotion_list": {
+      "id": "sales_promotion_list",
+      "path": "/sales/promotions",
+      "type": "table",
+      "title_key": "view.promotions.title",
+      "api": {
+        "get": "/api/sales/promotions"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_promotion",
+          "path": "/sales/promotions/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.name.label"
+        },
+        {
+          "data_field": "code",
+          "header_key": "fields.code.label"
+        },
+        {
+          "data_field": "type",
+          "header_key": "fields.type.label"
+        },
+        {
+          "data_field": "value",
+          "header_key": "fields.value.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "valid_from",
+          "header_key": "fields.valid_from.label",
+          "type": "date"
+        },
+        {
+          "data_field": "valid_to",
+          "header_key": "fields.valid_to.label",
+          "type": "date"
+        },
+        {
+          "data_field": "is_active",
+          "header_key": "fields.status.label",
+          "type": "boolean"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/sales/promotions/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "sales_promotion_form": {
+      "id": "sales_promotion_form",
+      "path": [
+        "/sales/promotions/new",
+        "/sales/promotions/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.promotion_new.title",
+        "edit": "view.promotion_edit.title"
+      },
+      "api": {
+        "get": "/api/sales/promotions/:id",
+        "post": "/api/sales/promotions",
+        "put": "/api/sales/promotions/:id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.name.label",
+          "required": true
+        },
+        {
+          "name": "code",
+          "type": "text",
+          "label_key": "fields.code.label"
+        },
+        {
+          "name": "type",
+          "type": "select",
+          "label_key": "fields.type.label",
+          "required": true,
+          "options": [
+            {
+              "value": "PERCENTAGE",
+              "label_key": "promotion_type.percentage"
+            },
+            {
+              "value": "FIXED_AMOUNT",
+              "label_key": "promotion_type.fixed_amount"
+            },
+            {
+              "value": "FREE_SHIPPING",
+              "label_key": "promotion_type.free_shipping"
+            }
+          ]
+        },
+        {
+          "name": "value",
+          "type": "decimal",
+          "label_key": "fields.value.label",
+          "required": true,
+          "condition": "form_values.type != 'FREE_SHIPPING'"
+        },
+        {
+          "name": "valid_from",
+          "type": "date",
+          "label_key": "fields.valid_from.label",
+          "required": true
+        },
+        {
+          "name": "valid_to",
+          "type": "date",
+          "label_key": "fields.valid_to.label"
+        },
+        {
+          "name": "usage_limit_total",
+          "type": "integer",
+          "label_key": "fields.usage_limit_total.label"
+        },
+        {
+          "name": "minimum_order_value",
+          "type": "decimal",
+          "label_key": "fields.minimum_order_value.label"
+        },
+        {
+          "name": "is_active",
+          "type": "switch",
+          "label_key": "fields.is_active.label",
+          "default": "true"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "sales_channel_list": {
+      "id": "sales_channel_list",
+      "path": "/sales/channels",
+      "type": "table",
+      "title_key": "view.sales_channels.title",
+      "api": {
+        "get": "/api/sales/channels"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_channel",
+          "path": "/sales/channels/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.name.label"
+        },
+        {
+          "data_field": "type",
+          "header_key": "fields.type.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/sales/channels/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "sales_channel_form": {
+      "id": "sales_channel_form",
+      "path": [
+        "/sales/channels/new",
+        "/sales/channels/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.channel_new.title",
+        "edit": "view.channel_edit.title"
+      },
+      "api": {
+        "get": "/api/sales/channels/:id",
+        "post": "/api/sales/channels",
+        "put": "/api/sales/channels/:id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.name.label",
+          "required": true
+        },
+        {
+          "name": "type",
+          "type": "select",
+          "label_key": "fields.type.label",
+          "required": true,
+          "options": [
+            {
+              "value": "ECOMMERCE",
+              "label_key": "channel_type.ecommerce"
+            },
+            {
+              "value": "MARKETPLACE",
+              "label_key": "channel_type.marketplace"
+            },
+            {
+              "value": "POS",
+              "label_key": "channel_type.pos"
+            },
+            {
+              "value": "DIRECT",
+              "label_key": "channel_type.direct"
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.sales_company_list",
+      "path": "/sales/companies",
+      "group": "sales",
+      "view": "sales_company_list",
+      "order": 15
+    },
+    {
+      "key": "menu.sales_contact_list",
+      "path": "/sales/contacts",
+      "group": "sales",
+      "view": "sales_contact_list",
+      "order": 16
+    },
+    {
+      "key": "menu.sales_quote_list",
+      "path": "/sales/quotes",
+      "group": "sales",
+      "view": "sales_quote_list",
+      "order": 19
+    },
+    {
+      "key": "menu.sales_order_list",
+      "path": "/sales/orders",
+      "group": "sales",
+      "view": "sales_order_list",
+      "order": 20
+    },
+    {
+      "key": "menu.sales_invoice_list",
+      "path": "/sales/invoices",
+      "group": "sales",
+      "view": "sales_invoice_list",
+      "order": 21
+    },
+    {
+      "key": "menu.subscription_list",
+      "path": "/sales/subscriptions",
+      "group": "sales",
+      "view": "subscription_list",
+      "order": 22
+    },
+    {
+      "key": "menu.sales_promotion_list",
+      "path": "/sales/promotions",
+      "group": "sales",
+      "view": "sales_promotion_list",
+      "order": 23
+    },
+    {
+      "key": "menu.sales_channel_list",
+      "path": "/sales/channels",
+      "group": "sales",
+      "view": "sales_channel_list",
+      "order": 24
+    }
+  ]
+}

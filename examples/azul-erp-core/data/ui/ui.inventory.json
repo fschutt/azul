@@ -1,0 +1,421 @@
+{
+  "views": {
+    "inventory_stock_level_list": {
+      "id": "inventory_stock_level_list",
+      "path": "/procurement/inventory",
+      "type": "table",
+      "title_key": "view.stock_levels.title",
+      "api": {
+        "get": "/api/inventory/stock-levels"
+      },
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.adjust_stock",
+          "id": "open_stock_adjustment_dialog",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "q",
+          "type": "text",
+          "label_key": "filters.search",
+          "placeholder_key": "filters.search_products_placeholder",
+          "columns": [
+            "name",
+            "sku"
+          ]
+        },
+        {
+          "name": "warehouse_id",
+          "type": "select",
+          "label_key": "fields.warehouse.label",
+          "options_source": "/api/inventory/warehouses",
+          "column": "warehouse_id"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "product.sku",
+          "header_key": "fields.sku.label"
+        },
+        {
+          "data_field": "product.name",
+          "header_key": "fields.product_name.label"
+        },
+        {
+          "data_field": "warehouse.name",
+          "header_key": "fields.warehouse.label"
+        },
+        {
+          "data_field": "quantity_on_hand",
+          "header_key": "fields.qty_on_hand.label",
+          "type": "number"
+        },
+        {
+          "data_field": "quantity_committed",
+          "header_key": "fields.qty_committed.label",
+          "type": "number"
+        },
+        {
+          "data_field": "quantity_on_order",
+          "header_key": "fields.qty_on_order.label",
+          "type": "number"
+        },
+        {
+          "data_field": "available_stock",
+          "header_key": "fields.qty_available.label",
+          "type": "number"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view_movements",
+          "path": "/procurement/inventory/movements/:product_id",
+          "icon": "HistoryIcon"
+        }
+      ]
+    },
+    "inventory_warehouse_list": {
+      "id": "inventory_warehouse_list",
+      "path": "/procurement/inventory/warehouses",
+      "type": "table",
+      "title_key": "view.warehouses.title",
+      "api": {
+        "get": "/api/inventory/warehouses"
+      },
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.warehouse_name.label"
+        },
+        {
+          "data_field": "address.full",
+          "header_key": "fields.address.label"
+        },
+        {
+          "data_field": "is_default",
+          "header_key": "fields.is_default.label",
+          "type": "boolean"
+        }
+      ]
+    },
+    "inventory_stock_adjustment_form_modal": {
+      "id": "inventory_stock_adjustment_form_modal",
+      "type": "form_modal",
+      "title_key": "view.stock_adjustment.title",
+      "api": {
+        "post": "/api/inventory/stock-adjustments"
+      },
+      "fields": [
+        {
+          "name": "product_id",
+          "type": "select_product",
+          "label_key": "fields.product.label",
+          "required": true
+        },
+        {
+          "name": "warehouse_id",
+          "type": "select_async",
+          "label_key": "fields.warehouse.label",
+          "options_source": "/api/inventory/warehouses",
+          "required": true
+        },
+        {
+          "name": "adjustment_quantity",
+          "type": "decimal",
+          "label_key": "fields.adjustment_quantity.label",
+          "help_text_key": "help_text.stock_adjustment_quantity",
+          "required": true
+        },
+        {
+          "name": "reason",
+          "type": "select",
+          "label_key": "fields.reason.label",
+          "options": [
+            {
+              "value": "COUNT_CORRECTION",
+              "label_key": "reason.count_correction"
+            },
+            {
+              "value": "DAMAGED_GOODS",
+              "label_key": "reason.damaged_goods"
+            },
+            {
+              "value": "ISSUE_TO_PROJECT",
+              "label_key": "reason.issue_to_project"
+            },
+            {
+              "value": "RETURN_FROM_PROJECT",
+              "label_key": "reason.return_from_project"
+            }
+          ],
+          "required": true
+        },
+        {
+          "name": "project_id",
+          "type": "select_async",
+          "label_key": "fields.project.label",
+          "options_source": "/api/pm/projects?brief=true",
+          "condition": "form_values.reason == 'ISSUE_TO_PROJECT' || form_values.reason == 'RETURN_FROM_PROJECT'",
+          "desc": "For job costing in auto repair or service industries."
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.confirm_adjustment",
+          "variant": "primary"
+        }
+      ]
+    },
+    "inventory_lot_list_embedded": {
+      "id": "inventory_lot_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/inventory/lots?product_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "lot_number",
+          "header_key": "fields.lot_number.label"
+        },
+        {
+          "data_field": "quantity_on_hand",
+          "header_key": "fields.qty_on_hand.label",
+          "type": "number"
+        },
+        {
+          "data_field": "received_date",
+          "header_key": "fields.received_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "expiry_date",
+          "header_key": "fields.expiry_date.label",
+          "type": "date"
+        }
+      ]
+    },
+    "inventory_stock_movement_list": {
+      "id": "inventory_stock_movement_list",
+      "path": "/procurement/inventory/movements/:product_id",
+      "type": "table",
+      "title_key": "view.stock_movements.title",
+      "api": {
+        "get": "/api/inventory/stock-movements?product_id=:product_id"
+      },
+      "columns": [
+        {
+          "data_field": "movement_date",
+          "header_key": "fields.date.label",
+          "type": "datetime",
+          "sortable": true
+        },
+        {
+          "data_field": "movement_type",
+          "header_key": "fields.type.label"
+        },
+        {
+          "data_field": "quantity",
+          "header_key": "fields.quantity.label",
+          "type": "number"
+        },
+        {
+          "data_field": "warehouse.name",
+          "header_key": "fields.warehouse.label"
+        },
+        {
+          "data_field": "reference_document_id",
+          "header_key": "fields.reference.label"
+        },
+        {
+          "data_field": "created_by_user.full_name",
+          "header_key": "fields.user.label"
+        }
+      ]
+    },
+    "inventory_serial_number_list_embedded": {
+      "id": "inventory_serial_number_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/inventory/serial-numbers?product_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "serial_number",
+          "header_key": "fields.serial_number.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "warehouse.name",
+          "header_key": "fields.warehouse.label"
+        },
+        {
+          "data_field": "received_date",
+          "header_key": "fields.received_date.label",
+          "type": "date"
+        }
+      ]
+    },
+    "inventory_count_list": {
+      "id": "inventory_count_list",
+      "path": "/inventory/counts",
+      "type": "table",
+      "title_key": "view.stock_counts.title",
+      "api": {
+        "get": "/api/inventory/counts"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.new_stock_count",
+          "path": "/inventory/counts/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "count_number",
+          "header_key": "fields.count_number.label"
+        },
+        {
+          "data_field": "warehouse.name",
+          "header_key": "fields.warehouse.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "count_type",
+          "header_key": "fields.type.label"
+        },
+        {
+          "data_field": "started_at",
+          "header_key": "fields.started_at.label",
+          "type": "datetime"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/inventory/counts/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "inventory_count_wizard": {
+      "id": "inventory_count_wizard",
+      "path": "/inventory/counts/new",
+      "type": "wizard",
+      "title_key": "view.stock_count_new.title",
+      "api": {
+        "post": "/api/inventory/counts"
+      },
+      "steps": [
+        {
+          "key": "setup",
+          "title_key": "steps.stock_count.setup.title",
+          "fields": [
+            {
+              "name": "warehouse_id",
+              "type": "select_async",
+              "label_key": "fields.warehouse.label",
+              "options_source": "/api/inventory/warehouses",
+              "required": true
+            },
+            {
+              "name": "count_type",
+              "type": "select",
+              "label_key": "fields.count_type.label",
+              "options": [
+                {
+                  "value": "CYCLE",
+                  "label_key": "count_type.cycle"
+                },
+                {
+                  "value": "FULL_PHYSICAL",
+                  "label_key": "count_type.full"
+                }
+              ],
+              "required": true
+            }
+          ]
+        },
+        {
+          "key": "snapshot",
+          "title_key": "steps.stock_count.snapshot.title",
+          "component": "StockCountSnapshotPreview"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.start_count",
+          "variant": "primary"
+        }
+      ]
+    },
+    "inventory_count_detail": {
+      "id": "inventory_count_detail",
+      "path": "/inventory/counts/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/inventory/counts/:id"
+      },
+      "header": {
+        "title_field": "count_number",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "action",
+            "label_key": "actions.post_adjustments",
+            "api": "/api/inventory/counts/:id/process",
+            "method": "POST",
+            "variant": "primary",
+            "condition": "record.status == 'PENDING_REVIEW'"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.lines",
+          "component": "EmbeddedTable",
+          "view": "inventory_count_lines_embedded"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.inventory_stock_level_list",
+      "path": "/procurement/inventory",
+      "group": "inventory",
+      "view": "inventory_stock_level_list",
+      "order": 33
+    },
+    {
+      "key": "menu.inventory_warehouse_list",
+      "path": "/procurement/inventory/warehouses",
+      "group": "inventory",
+      "view": "inventory_warehouse_list",
+      "order": 34
+    },
+    {
+      "key": "menu.inventory_count_list",
+      "path": "/inventory/counts",
+      "group": "inventory",
+      "view": "inventory_count_list",
+      "order": 35
+    }
+  ]
+}

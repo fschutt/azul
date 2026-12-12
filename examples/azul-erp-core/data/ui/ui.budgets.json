@@ -1,0 +1,77 @@
+{
+  "views": {
+    "accounting_budget_list": {
+      "id": "accounting_budget_list",
+      "path": "/accounting/budgets",
+      "type": "table",
+      "title_key": "view.budgets.title",
+      "api": {
+        "get": "/api/accounting/budgets"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_budget",
+          "path": "/accounting/budgets/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.name.label"
+        },
+        {
+          "data_field": "fiscal_year.year",
+          "header_key": "fields.fiscal_year.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ]
+    },
+    "accounting_report_budget_vs_actuals": {
+      "id": "accounting_report_budget_vs_actuals",
+      "path": "/accounting/reports/budget-vs-actuals",
+      "type": "report",
+      "title_key": "reports.budget_vs_actuals.title",
+      "api": {
+        "get": "/api/accounting/reports/budget-vs-actuals"
+      },
+      "parameters": [
+        {
+          "name": "budget_plan_id",
+          "type": "select_async",
+          "label_key": "fields.budget_plan.label",
+          "options_source": "/api/accounting/budgets",
+          "required": true
+        },
+        {
+          "name": "period",
+          "type": "month",
+          "label_key": "fields.period.label",
+          "required": true
+        }
+      ],
+      "component": "BudgetVsActualsReport"
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.accounting_budget_list",
+      "path": "/accounting/budgets",
+      "group": "accounting",
+      "view": "accounting_budget_list",
+      "order": 8
+    },
+    {
+      "key": "menu.accounting_report_budget_vs_actuals",
+      "path": "/accounting/reports/budget-vs-actuals",
+      "group": "accounting",
+      "view": "accounting_report_budget_vs_actuals",
+      "order": 9
+    }
+  ]
+}

@@ -1,0 +1,427 @@
+{
+  "views": {
+    "admin_audit_log_list": {
+      "id": "admin_audit_log_list",
+      "path": "/admin/audit-log",
+      "type": "table",
+      "title_key": "view.audit_log.title",
+      "api": {
+        "get": "/api/core/audit-log"
+      },
+      "filters": [
+        {
+          "name": "user_id",
+          "type": "select_async",
+          "label_key": "fields.user.label",
+          "options_source": "/api/core/users?brief=true"
+        },
+        {
+          "name": "timestamp",
+          "type": "date_range",
+          "label_key": "fields.date.label"
+        },
+        {
+          "name": "action",
+          "type": "select",
+          "label_key": "fields.action.label",
+          "options": [
+            {
+              "value": "CREATE"
+            },
+            {
+              "value": "UPDATE"
+            },
+            {
+              "value": "DELETE"
+            }
+          ]
+        },
+        {
+          "name": "table_name",
+          "type": "text",
+          "label_key": "fields.entity.label"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "timestamp",
+          "header_key": "fields.timestamp.label",
+          "type": "datetime",
+          "sortable": true
+        },
+        {
+          "data_field": "user.full_name",
+          "header_key": "fields.user.label"
+        },
+        {
+          "data_field": "action",
+          "header_key": "fields.action.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "table_name",
+          "header_key": "fields.entity.label"
+        },
+        {
+          "data_field": "record_id",
+          "header_key": "fields.record_id.label"
+        }
+      ]
+    },
+    "admin_user_list": {
+      "id": "admin_user_list",
+      "path": "/admin/users",
+      "type": "table",
+      "title_key": "view.user_management.title",
+      "subtitle_key": "view.user_management.subtitle",
+      "api": {
+        "get": "/api/core/users"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_user",
+          "path": "/admin/users/new",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "q",
+          "type": "text",
+          "label_key": "filters.search",
+          "placeholder_key": "filters.search_users_placeholder",
+          "columns": [
+            "full_name",
+            "email"
+          ]
+        },
+        {
+          "name": "role_id",
+          "type": "select",
+          "label_key": "fields.role.label",
+          "options_source": "/api/core/roles",
+          "column": "role_id"
+        },
+        {
+          "name": "is_active",
+          "type": "select",
+          "label_key": "fields.status.label",
+          "options": [
+            {
+              "value": "1",
+              "label_key": "status.active"
+            },
+            {
+              "value": "0",
+              "label_key": "status.inactive"
+            }
+          ],
+          "column": "is_active"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "full_name",
+          "header_key": "fields.full_name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "email",
+          "header_key": "fields.email.label",
+          "sortable": true
+        },
+        {
+          "data_field": "role.name",
+          "header_key": "fields.role.label",
+          "sortable": true
+        },
+        {
+          "data_field": "last_login_at",
+          "header_key": "fields.last_login.label",
+          "sortable": true,
+          "type": "datetime"
+        },
+        {
+          "data_field": "is_active",
+          "header_key": "fields.status.label",
+          "type": "status"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/admin/users/:id/edit",
+          "icon": "EditIcon"
+        },
+        {
+          "type": "action",
+          "label_key": "actions.delete",
+          "api": "/api/core/users/:id",
+          "method": "DELETE",
+          "icon": "DeleteIcon",
+          "confirm_dialog": {
+            "title_key": "confirm.delete_user.title",
+            "message_key": "confirm.delete_user.message"
+          }
+        }
+      ]
+    },
+    "admin_user_form": {
+      "id": "admin_user_form",
+      "path": [
+        "/admin/users/new",
+        "/admin/users/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.user_new.title",
+        "edit": "view.user_edit.title"
+      },
+      "api": {
+        "get": "/api/core/users/:id",
+        "post": "/api/core/users",
+        "put": "/api/core/users/:id"
+      },
+      "fields": [
+        {
+          "name": "full_name",
+          "type": "text",
+          "label_key": "fields.full_name.label",
+          "required": true
+        },
+        {
+          "name": "email",
+          "type": "email",
+          "label_key": "fields.email.label",
+          "required": true
+        },
+        {
+          "name": "password",
+          "type": "password",
+          "label_key": "fields.password.label",
+          "placeholder_key": "fields.password.placeholder_edit",
+          "required_on_create": true
+        },
+        {
+          "name": "role_id",
+          "type": "select",
+          "label_key": "fields.role.label",
+          "options_source": "/api/core/roles",
+          "required": true
+        },
+        {
+          "name": "is_active",
+          "type": "switch",
+          "label_key": "fields.user_is_active.label",
+          "default": "true"
+        },
+        {
+          "name": "mfa_enabled",
+          "type": "switch",
+          "label_key": "fields.mfa_enabled.label",
+          "default": "false"
+        },
+        {
+          "name": "company_access",
+          "type": "embedded_table",
+          "label_key": "sections.company_access",
+          "api": {
+            "get": "/api/core/users/:id/company-access"
+          },
+          "columns": [
+            {
+              "data_field": "company.name",
+              "header_key": "fields.company.label"
+            },
+            {
+              "data_field": "role.name",
+              "header_key": "fields.role.label"
+            }
+          ],
+          "row_actions": [
+            {
+              "type": "action",
+              "label_key": "actions.remove_access",
+              "api": "/api/core/user-company-access/:id",
+              "method": "DELETE",
+              "icon": "DeleteIcon"
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save_user",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/admin/users",
+          "variant": "secondary"
+        }
+      ]
+    },
+    "admin_role_list": {
+      "id": "admin_role_list",
+      "path": "/admin/roles",
+      "type": "table",
+      "title_key": "view.role_management.title",
+      "api": {
+        "get": "/api/core/roles"
+      },
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.role_name.label"
+        },
+        {
+          "data_field": "description",
+          "header_key": "fields.description.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit_permissions",
+          "path": "/admin/roles/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "admin_api_key_list": {
+      "id": "admin_api_key_list",
+      "path": "/admin/api-keys",
+      "type": "table",
+      "title_key": "view.api_keys.title",
+      "api": {
+        "get": "/api/core/api-keys"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_api_key",
+          "path": "/admin/api-keys/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.name.label"
+        },
+        {
+          "data_field": "key_prefix",
+          "header_key": "fields.prefix.label"
+        },
+        {
+          "data_field": "role.name",
+          "header_key": "fields.role.label"
+        },
+        {
+          "data_field": "scoped_user.full_name",
+          "header_key": "fields.scoped_user.label"
+        },
+        {
+          "data_field": "last_used_at",
+          "header_key": "fields.last_used.label",
+          "type": "datetime"
+        },
+        {
+          "data_field": "is_active",
+          "header_key": "fields.status.label",
+          "type": "status"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "action",
+          "label_key": "actions.revoke",
+          "api": "/api/core/api-keys/:id",
+          "method": "DELETE",
+          "icon": "DeleteIcon",
+          "confirm_dialog": {
+            "title_key": "confirm.revoke_api_key.title",
+            "message_key": "confirm.revoke_api_key.message"
+          }
+        }
+      ]
+    },
+    "admin_api_key_form": {
+      "id": "admin_api_key_form",
+      "path": "/admin/api-keys/new",
+      "type": "form",
+      "title_key": "view.api_key_new.title",
+      "api": {
+        "post": "/api/core/api-keys"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.key_name.label",
+          "required": true
+        },
+        {
+          "name": "role_id",
+          "type": "select",
+          "label_key": "fields.role.label",
+          "options_source": "/api/core/roles",
+          "required": true
+        },
+        {
+          "name": "scoped_user_id",
+          "type": "select_async",
+          "label_key": "fields.scoped_user.label",
+          "options_source": "/api/core/users?brief=true",
+          "help_text_key": "help_text.api_key_scoped_user"
+        },
+        {
+          "name": "expires_at",
+          "type": "datetime",
+          "label_key": "fields.expires_at.label"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.generate_key",
+          "variant": "primary"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.admin_user_list",
+      "path": "/admin/users",
+      "group": "administration",
+      "view": "admin_user_list",
+      "order": 63
+    },
+    {
+      "key": "menu.admin_role_list",
+      "path": "/admin/roles",
+      "group": "administration",
+      "view": "admin_role_list",
+      "order": 64
+    },
+    {
+      "key": "menu.admin_api_key_list",
+      "path": "/admin/api-keys",
+      "group": "administration",
+      "view": "admin_api_key_list",
+      "order": 65
+    },
+    {
+      "key": "menu.admin_audit_log_list",
+      "path": "/admin/audit-log",
+      "group": "administration",
+      "view": "admin_audit_log_list",
+      "order": 66
+    }
+  ]
+}

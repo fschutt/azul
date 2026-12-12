@@ -1,0 +1,107 @@
+{
+  "views": {
+    "system_health_check": {
+      "id": "system_health_check",
+      "path": "/system/health",
+      "type": "detail",
+      "api": {
+        "get": "/api/system/health"
+      },
+      "header": {
+        "title_field": "status",
+        "actions": []
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "SystemHealthPanel"
+        }
+      ]
+    },
+    "system_setup_wizard": {
+      "id": "system_setup_wizard",
+      "path": "/system/setup",
+      "type": "wizard",
+      "title_key": "view.system_setup.title",
+      "api": {
+        "post": "/api/system/setup/initialize"
+      },
+      "steps": [
+        {
+          "key": "company",
+          "title_key": "steps.company_info",
+          "fields": [
+            {
+              "name": "company_name",
+              "type": "text",
+              "label_key": "fields.company_name.label",
+              "required": true
+            },
+            {
+              "name": "country",
+              "type": "select_async",
+              "label_key": "fields.country.label",
+              "options_source": "/api/data/countries"
+            },
+            {
+              "name": "currency",
+              "type": "select_async",
+              "label_key": "fields.currency.label",
+              "options_source": "/api/data/currencies"
+            }
+          ]
+        },
+        {
+          "key": "modules",
+          "title_key": "steps.select_modules",
+          "component": "ModuleSelector"
+        },
+        {
+          "key": "admin",
+          "title_key": "steps.admin_user",
+          "fields": [
+            {
+              "name": "admin_email",
+              "type": "email",
+              "label_key": "fields.email.label",
+              "required": true
+            },
+            {
+              "name": "admin_password",
+              "type": "text",
+              "label_key": "fields.password.label",
+              "required": true
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.complete_setup",
+          "variant": "primary"
+        }
+      ]
+    },
+    "system_info": {
+      "id": "system_info",
+      "path": "/system/info",
+      "type": "detail",
+      "api": {
+        "get": "/api/system/version"
+      },
+      "header": {
+        "title_field": "erp_name",
+        "subtitle_field": "version",
+        "actions": []
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "SystemInfoPanel"
+        }
+      ]
+    }
+  },
+  "menu": []
+}

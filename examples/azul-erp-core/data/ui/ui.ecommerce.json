@@ -1,0 +1,51 @@
+{
+  "views": {
+    "settings_ecommerce_channel_list": {
+      "id": "settings_ecommerce_channel_list",
+      "path": "/settings/ecommerce-channels",
+      "type": "table",
+      "title_key": "view.ecommerce_channels.title",
+      "api": {
+        "get": "/api/sales/channels?type=ECOMMERCE,MARKETPLACE"
+      },
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.name.label"
+        },
+        {
+          "data_field": "type",
+          "header_key": "fields.type.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.configure",
+          "path": "/settings/ecommerce-channels/:id/edit",
+          "icon": "SettingsIcon"
+        }
+      ]
+    },
+    "settings_ecommerce_channel_form": {
+      "id": "settings_ecommerce_channel_form",
+      "path": "/settings/ecommerce-channels/:id/edit",
+      "type": "form",
+      "title_key": "view.ecommerce_channel_config.title",
+      "api": {
+        "get": "/api/sales/integrations/ecommerce/settings/:id",
+        "put": "/api/sales/integrations/ecommerce/settings/:id"
+      },
+      "component": "EcommerceSettingsForm"
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.settings_ecommerce_channel_list",
+      "path": "/settings/ecommerce-channels",
+      "group": "communication",
+      "view": "settings_ecommerce_channel_list",
+      "order": 61
+    }
+  ]
+}

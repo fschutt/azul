@@ -1,0 +1,206 @@
+{
+  "views": {
+    "import_job_list": {
+      "id": "import_job_list",
+      "path": "/import/jobs",
+      "type": "table",
+      "title_key": "view.data_imports.title",
+      "api": {
+        "get": "/api/imports/jobs"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.new_import",
+          "path": "/import/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "entity_type",
+          "header_key": "fields.entity.label",
+          "sortable": true
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "started_by_user.full_name",
+          "header_key": "fields.started_by.label"
+        },
+        {
+          "data_field": "started_at",
+          "header_key": "fields.started_at.label",
+          "type": "datetime",
+          "sortable": true
+        },
+        {
+          "data_field": "successful_rows",
+          "header_key": "fields.successful_rows.label",
+          "type": "number"
+        },
+        {
+          "data_field": "failed_rows",
+          "header_key": "fields.failed_rows.label",
+          "type": "number"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view_details",
+          "path": "/import/jobs/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "import_wizard": {
+      "id": "import_wizard",
+      "path": "/import/new",
+      "type": "wizard",
+      "title_key": "view.import_new.title",
+      "api": {
+        "post": "/api/imports/jobs"
+      },
+      "steps": [
+        {
+          "key": "setup",
+          "title_key": "steps.import.setup.title",
+          "subtitle_key": "steps.import.setup.subtitle",
+          "fields": [
+            {
+              "name": "entity_type",
+              "type": "select",
+              "label_key": "fields.entity_to_import.label",
+              "options_source": "/api/data/importable-entities",
+              "required": true
+            },
+            {
+              "name": "file_document_id",
+              "type": "file_upload",
+              "label_key": "fields.upload_file.label",
+              "help_text_key": "help_text.import_file_format",
+              "required": true
+            },
+            {
+              "name": "import_mode",
+              "type": "select",
+              "label_key": "fields.import_mode.label",
+              "options": [
+                {
+                  "value": "CREATE_ONLY",
+                  "label_key": "import_mode.create_only"
+                },
+                {
+                  "value": "UPDATE_ONLY",
+                  "label_key": "import_mode.update_only"
+                },
+                {
+                  "value": "CREATE_OR_UPDATE",
+                  "label_key": "import_mode.create_or_update"
+                }
+              ],
+              "required": true
+            }
+          ]
+        },
+        {
+          "key": "mapping",
+          "title_key": "steps.import.mapping.title",
+          "subtitle_key": "steps.import.mapping.subtitle",
+          "component": "ImportColumnMapper",
+          "api": {
+            "get_headers": "/api/imports/jobs/preview?document_id=:file_document_id",
+            "get_fields": "/api/imports/jobs/schema?entity_type=:entity_type"
+          }
+        },
+        {
+          "key": "confirmation",
+          "title_key": "steps.import.confirmation.title",
+          "subtitle_key": "steps.import.confirmation.subtitle",
+          "component": "ImportSummary",
+          "api": {
+            "validate": "/api/imports/jobs/validate"
+          }
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.start_import",
+          "variant": "primary"
+        }
+      ]
+    },
+    "import_job_detail": {
+      "id": "import_job_detail",
+      "path": "/import/jobs/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/imports/jobs/:id"
+      },
+      "header": {
+        "title_field": "entity_type",
+        "subtitle_field": "started_at",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "action",
+            "label_key": "actions.download_results_file",
+            "api": "/api/core/documents/:results_file_document_id/download",
+            "method": "GET",
+            "icon": "DownloadIcon",
+            "condition": "record.status == 'COMPLETED' || record.status == 'FAILED'"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "title_key": "tab.overview",
+          "component": "ImportProgressPanel"
+        },
+        {
+          "key": "tab.errors",
+          "title_key": "tab.errors",
+          "component": "EmbeddedTable",
+          "view": "import_job_errors_embedded",
+          "condition": "record.failed_rows > 0"
+        }
+      ]
+    },
+    "import_job_errors_embedded": {
+      "id": "import_job_errors_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/imports/jobs/:parent_id/errors"
+      },
+      "columns": [
+        {
+          "data_field": "row_number",
+          "header_key": "fields.row_number.label"
+        },
+        {
+          "data_field": "error_message",
+          "header_key": "fields.error_message.label"
+        },
+        {
+          "data_field": "row_data",
+          "header_key": "fields.row_data.label"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.import_job_list",
+      "path": "/import/jobs",
+      "group": "import",
+      "view": "import_job_list",
+      "order": 62
+    }
+  ]
+}

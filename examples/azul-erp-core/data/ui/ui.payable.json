@@ -1,0 +1,533 @@
+{
+  "views": {
+    "ap_supplier_invoice_list": {
+      "id": "ap_supplier_invoice_list",
+      "path": "/ap/supplier-invoices",
+      "type": "table",
+      "title_key": "view.supplier_invoices.title",
+      "api": {
+        "get": "/api/ap/supplier-invoices"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_supplier_invoice",
+          "path": "/ap/supplier-invoices/new",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "q",
+          "type": "text",
+          "label_key": "filters.search",
+          "placeholder_key": "filters.search_supplier_invoices_placeholder",
+          "columns": [
+            "invoice_number",
+            "name"
+          ]
+        },
+        {
+          "name": "status",
+          "type": "multiselect",
+          "label_key": "fields.status.label",
+          "options_source": "/api/data/supplier-invoice-statuses",
+          "column": "status"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "supplier.name",
+          "header_key": "fields.supplier.label",
+          "sortable": true
+        },
+        {
+          "data_field": "invoice_number",
+          "header_key": "fields.invoice_number.label",
+          "sortable": true
+        },
+        {
+          "data_field": "issue_date",
+          "header_key": "fields.issue_date.label",
+          "type": "date",
+          "sortable": true
+        },
+        {
+          "data_field": "due_date",
+          "header_key": "fields.due_date.label",
+          "type": "date",
+          "sortable": true
+        },
+        {
+          "data_field": "total_amount",
+          "header_key": "fields.total_amount.label",
+          "type": "currency",
+          "sortable": true
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/ap/supplier-invoices/:id",
+          "icon": "ViewIcon"
+        },
+        {
+          "type": "action",
+          "label_key": "actions.record_payment",
+          "id": "open_record_payment_dialog",
+          "icon": "MoneyIcon",
+          "condition": "record.status != 'PAID'"
+        }
+      ]
+    },
+    "ap_supplier_invoice_form": {
+      "id": "ap_supplier_invoice_form",
+      "path": [
+        "/procurement/supplier-invoices/new",
+        "/procurement/supplier-invoices/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.supplier_invoice_new.title",
+        "edit": "view.supplier_invoice_edit.title"
+      },
+      "api": {
+        "get": "/api/ap/supplier-invoices/:id",
+        "post": "/api/ap/supplier-invoices",
+        "put": "/api/ap/supplier-invoices/:id"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save_draft",
+          "variant": "secondary"
+        },
+        {
+          "type": "submit_and_action",
+          "label_key": "actions.save_and_approve",
+          "action_api": "/api/ap/supplier-invoices/:id/approve",
+          "variant": "primary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "supplier_id",
+          "type": "select_async",
+          "label_key": "fields.supplier.label",
+          "options_source": "/api/procurement/suppliers?brief=true",
+          "required": true
+        },
+        {
+          "name": "invoice_number",
+          "type": "text",
+          "label_key": "fields.invoice_number.label",
+          "required": true
+        },
+        {
+          "name": "issue_date",
+          "type": "date",
+          "label_key": "fields.issue_date.label",
+          "required": true,
+          "default": "today"
+        },
+        {
+          "name": "due_date",
+          "type": "date",
+          "label_key": "fields.due_date.label",
+          "required": true
+        },
+        {
+          "name": "purchase_order_id",
+          "type": "select_async",
+          "label_key": "fields.purchase_order.label",
+          "options_source": "/api/procurement/purchase-orders?supplier_id=:supplier_id&status=RECEIVED",
+          "help_text_key": "help_text.match_supplier_invoice_to_po"
+        }
+      ],
+      "sections": [
+        {
+          "kind": "header",
+          "fields": [
+            {
+              "name": "supplier_id",
+              "type": "select_async",
+              "label_key": "fields.supplier.label",
+              "options_source": "/api/procurement/suppliers?brief=true",
+              "required": true
+            },
+            {
+              "name": "invoice_number",
+              "type": "text",
+              "label_key": "fields.invoice_number.label",
+              "required": true
+            },
+            {
+              "name": "issue_date",
+              "type": "date",
+              "label_key": "fields.issue_date.label",
+              "required": true,
+              "default": "today"
+            },
+            {
+              "name": "due_date",
+              "type": "date",
+              "label_key": "fields.due_date.label",
+              "required": true
+            },
+            {
+              "name": "purchase_order_id",
+              "type": "select_async",
+              "label_key": "fields.purchase_order.label",
+              "options_source": "/api/procurement/purchase-orders?supplier_id=:supplier_id&status=RECEIVED",
+              "help_text_key": "help_text.match_supplier_invoice_to_po"
+            }
+          ]
+        },
+        {
+          "kind": "line_items",
+          "name": "lines",
+          "columns": [
+            {
+              "name": "product_id",
+              "type": "select_product",
+              "label_key": "fields.product.label"
+            },
+            {
+              "name": "description",
+              "type": "textarea",
+              "label_key": "fields.description.label",
+              "required": true
+            },
+            {
+              "name": "quantity",
+              "type": "decimal",
+              "label_key": "fields.quantity.label",
+              "required": true
+            },
+            {
+              "name": "unit_price",
+              "type": "decimal",
+              "label_key": "fields.unit_price.label",
+              "required": true
+            },
+            {
+              "name": "tax_rate_id",
+              "type": "select",
+              "label_key": "fields.tax.label",
+              "options_source": "/api/accounting/tax-rates",
+              "required": true
+            },
+            {
+              "name": "line_total",
+              "type": "calculated_currency",
+              "label_key": "fields.total.label"
+            }
+          ]
+        },
+        {
+          "kind": "summary",
+          "fields": [
+            {
+              "name": "subtotal",
+              "type": "calculated_currency",
+              "label_key": "fields.subtotal.label"
+            },
+            {
+              "name": "total_tax",
+              "type": "calculated_currency",
+              "label_key": "fields.total_tax.label"
+            },
+            {
+              "name": "total_amount",
+              "type": "calculated_currency",
+              "label_key": "fields.total_amount.label"
+            }
+          ]
+        }
+      ]
+    },
+    "ap_supplier_invoice_detail": {
+      "id": "ap_supplier_invoice_detail",
+      "path": "/ap/supplier-invoices/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/ap/supplier-invoices/:id"
+      },
+      "header": {
+        "title_field": "invoice_number",
+        "subtitle_field": "supplier.name",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "action",
+            "label_key": "actions.approve",
+            "api": "/api/ap/supplier-invoices/:id/approve",
+            "method": "POST",
+            "variant": "secondary",
+            "condition": "record.status == 'DRAFT' || record.status == 'AWAITING_APPROVAL'"
+          },
+          {
+            "type": "action",
+            "label_key": "actions.record_payment",
+            "id": "open_record_payment_dialog",
+            "variant": "primary",
+            "condition": "record.status == 'APPROVED' || record.status == 'PARTIALLY_PAID'"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "SupplierInvoiceOverviewPanel"
+        },
+        {
+          "key": "tab.payments",
+          "component": "EmbeddedTable",
+          "view": "ap_payments_made_list_embedded"
+        }
+      ]
+    },
+    "ap_payments_made_list_embedded": {
+      "id": "ap_payments_made_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/ap/payments?supplier_invoice_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "payment_date",
+          "header_key": "fields.payment_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "amount",
+          "header_key": "fields.amount.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "payment_method",
+          "header_key": "fields.payment_method.label"
+        },
+        {
+          "data_field": "reference",
+          "header_key": "fields.reference.label"
+        }
+      ]
+    },
+    "ap_payment_run_list": {
+      "id": "ap_payment_run_list",
+      "path": "/ap/payment-runs",
+      "type": "table",
+      "title_key": "view.payment_runs.title",
+      "api": {
+        "get": "/api/ap/payment-runs"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.create_payment_run",
+          "path": "/ap/payment-runs/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "run_number",
+          "header_key": "fields.run_number.label",
+          "sortable": true
+        },
+        {
+          "data_field": "run_date",
+          "header_key": "fields.run_date.label",
+          "type": "date",
+          "sortable": true
+        },
+        {
+          "data_field": "bank_account.name",
+          "header_key": "fields.bank_account.label"
+        },
+        {
+          "data_field": "total_amount",
+          "header_key": "fields.total_amount.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "invoice_count",
+          "header_key": "fields.invoice_count.label",
+          "type": "number"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "generated_by_user.full_name",
+          "header_key": "fields.created_by.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/ap/payment-runs/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "ap_payment_run_form": {
+      "id": "ap_payment_run_form",
+      "path": "/ap/payment-runs/new",
+      "type": "wizard",
+      "title_key": "view.payment_run_new.title",
+      "api": {
+        "post": "/api/ap/payment-runs"
+      },
+      "steps": [
+        {
+          "key": "parameters",
+          "title_key": "steps.payment_run.parameters.title",
+          "fields": [
+            {
+              "name": "run_date",
+              "type": "date",
+              "label_key": "fields.run_date.label",
+              "required": true,
+              "default": "today"
+            },
+            {
+              "name": "bank_account_id",
+              "type": "select_async",
+              "label_key": "fields.bank_account.label",
+              "options_source": "/api/banking/accounts",
+              "required": true
+            },
+            {
+              "name": "payment_method",
+              "type": "select",
+              "label_key": "fields.payment_method.label",
+              "options": [
+                {
+                  "value": "SEPA_CREDIT_TRANSFER",
+                  "label_key": "payment_method.sepa_credit_transfer"
+                }
+              ],
+              "default": "SEPA_CREDIT_TRANSFER",
+              "required": true
+            }
+          ]
+        },
+        {
+          "key": "invoice_selection",
+          "title_key": "steps.payment_run.selection.title",
+          "subtitle_key": "steps.payment_run.selection.subtitle",
+          "component": "PaymentRunInvoiceSelector",
+          "api": {
+            "get": "/api/ap/supplier-invoices?status=APPROVED&due_date_before=:run_date"
+          }
+        },
+        {
+          "key": "confirmation",
+          "title_key": "steps.payment_run.confirmation.title",
+          "component": "PaymentRunSummary"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.confirm_and_process",
+          "variant": "primary"
+        }
+      ]
+    },
+    "ap_payment_run_detail": {
+      "id": "ap_payment_run_detail",
+      "path": "/ap/payment-runs/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/ap/payment-runs/:id"
+      },
+      "header": {
+        "title_field": "run_number",
+        "subtitle_field": "run_date",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "action",
+            "label_key": "actions.download_sepa_file",
+            "api": "/api/ap/payment-runs/:id/sepa-file",
+            "method": "GET",
+            "variant": "primary",
+            "icon": "DownloadIcon",
+            "condition": "record.status == 'FILE_GENERATED' || record.status == 'PROCESSED'"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "PaymentRunOverviewPanel"
+        },
+        {
+          "key": "tab.invoices",
+          "component": "EmbeddedTable",
+          "view": "ap_supplier_invoice_list_for_payment_run_embedded"
+        }
+      ]
+    },
+    "ap_supplier_invoice_list_for_payment_run_embedded": {
+      "id": "ap_supplier_invoice_list_for_payment_run_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/ap/supplier-invoices?payment_run_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "supplier.name",
+          "header_key": "fields.supplier.label"
+        },
+        {
+          "data_field": "invoice_number",
+          "header_key": "fields.invoice_number.label"
+        },
+        {
+          "data_field": "due_date",
+          "header_key": "fields.due_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "total_amount",
+          "header_key": "fields.total_amount.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "amount_to_pay",
+          "header_key": "fields.amount_to_pay.label",
+          "type": "currency"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.ap_supplier_invoice_list",
+      "path": "/ap/supplier-invoices",
+      "group": "accounting",
+      "view": "ap_supplier_invoice_list",
+      "order": 6
+    },
+    {
+      "key": "menu.ap_payment_run_list",
+      "path": "/ap/payment-runs",
+      "group": "accounting",
+      "view": "ap_payment_run_list",
+      "order": 7
+    }
+  ]
+}

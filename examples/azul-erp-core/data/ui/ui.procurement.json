@@ -1,0 +1,1239 @@
+{
+  "views": {
+    "procurement_product_form": {
+      "id": "procurement_product_form",
+      "path": [
+        "/procurement/products/new",
+        "/procurement/products/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.product_new.title",
+        "edit": "view.product_edit.title"
+      },
+      "api": {
+        "get": "/api/procurement/products/:id",
+        "post": "/api/procurement/products",
+        "put": "/api/procurement/products/:id"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/procurement/products",
+          "variant": "secondary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "sku",
+          "type": "text",
+          "label_key": "fields.sku.label",
+          "required": true
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.product_name.label",
+          "required": true
+        },
+        {
+          "name": "description",
+          "type": "textarea",
+          "label_key": "fields.description.label"
+        },
+        {
+          "name": "type",
+          "type": "select",
+          "label_key": "fields.product_type.label",
+          "options": [
+            {
+              "value": "GOODS",
+              "label_key": "product_type.goods"
+            },
+            {
+              "value": "SERVICE",
+              "label_key": "product_type.service"
+            }
+          ],
+          "required": true
+        },
+        {
+          "name": "category_id",
+          "type": "select",
+          "label_key": "fields.category.label",
+          "options_source": "/api/procurement/product-categories"
+        },
+        {
+          "name": "is_active",
+          "type": "switch",
+          "label_key": "fields.product_is_active.label",
+          "default": "true"
+        },
+        {
+          "name": "sale_price",
+          "type": "decimal",
+          "label_key": "fields.sale_price.label"
+        },
+        {
+          "name": "purchase_price",
+          "type": "decimal",
+          "label_key": "fields.purchase_price.label"
+        },
+        {
+          "name": "sales_tax_rate_id",
+          "type": "select",
+          "label_key": "fields.sales_tax.label",
+          "options_source": "/api/accounting/tax-rates?type=SALES_TAX"
+        },
+        {
+          "name": "purchase_tax_rate_id",
+          "type": "select",
+          "label_key": "fields.purchase_tax.label",
+          "options_source": "/api/accounting/tax-rates?type=PURCHASE_TAX"
+        },
+        {
+          "name": "is_stock_tracked",
+          "type": "switch",
+          "label_key": "fields.stock_tracked.label",
+          "default": "false"
+        },
+        {
+          "name": "unit_of_measure",
+          "type": "text",
+          "label_key": "fields.unit_of_measure.label",
+          "default": "Stk"
+        },
+        {
+          "name": "supplier_id",
+          "type": "select_async",
+          "label_key": "fields.preferred_supplier.label",
+          "options_source": "/api/procurement/suppliers?brief=true"
+        },
+        {
+          "name": "tracking_method",
+          "type": "select",
+          "label_key": "fields.tracking_method.label",
+          "options": [
+            {
+              "value": "NONE",
+              "label_key": "tracking.none"
+            },
+            {
+              "value": "LOT_NUMBER",
+              "label_key": "tracking.lot_number"
+            },
+            {
+              "value": "SERIAL_NUMBER",
+              "label_key": "tracking.serial_number"
+            }
+          ],
+          "default": "NONE"
+        },
+        {
+          "name": "is_ecommerce_enabled",
+          "type": "switch",
+          "label_key": "fields.sell_online.label",
+          "default": "false"
+        },
+        {
+          "name": "ecommerce_description",
+          "type": "textarea",
+          "label_key": "fields.ecommerce_description.label"
+        }
+      ],
+      "sections": [
+        {
+          "kind": "fields",
+          "title_key": "sections.product_details",
+          "fields": [
+            {
+              "name": "sku",
+              "type": "text",
+              "label_key": "fields.sku.label",
+              "required": true
+            },
+            {
+              "name": "name",
+              "type": "text",
+              "label_key": "fields.product_name.label",
+              "required": true
+            },
+            {
+              "name": "description",
+              "type": "textarea",
+              "label_key": "fields.description.label"
+            },
+            {
+              "name": "type",
+              "type": "select",
+              "label_key": "fields.product_type.label",
+              "options": [
+                {
+                  "value": "GOODS",
+                  "label_key": "product_type.goods"
+                },
+                {
+                  "value": "SERVICE",
+                  "label_key": "product_type.service"
+                }
+              ],
+              "required": true
+            },
+            {
+              "name": "category_id",
+              "type": "select",
+              "label_key": "fields.category.label",
+              "options_source": "/api/procurement/product-categories"
+            },
+            {
+              "name": "is_active",
+              "type": "switch",
+              "label_key": "fields.product_is_active.label",
+              "default": "true"
+            }
+          ]
+        },
+        {
+          "kind": "fields",
+          "title_key": "sections.pricing_and_tax",
+          "fields": [
+            {
+              "name": "sale_price",
+              "type": "decimal",
+              "label_key": "fields.sale_price.label"
+            },
+            {
+              "name": "purchase_price",
+              "type": "decimal",
+              "label_key": "fields.purchase_price.label"
+            },
+            {
+              "name": "sales_tax_rate_id",
+              "type": "select",
+              "label_key": "fields.sales_tax.label",
+              "options_source": "/api/accounting/tax-rates?type=SALES_TAX"
+            },
+            {
+              "name": "purchase_tax_rate_id",
+              "type": "select",
+              "label_key": "fields.purchase_tax.label",
+              "options_source": "/api/accounting/tax-rates?type=PURCHASE_TAX"
+            }
+          ]
+        },
+        {
+          "kind": "fields",
+          "title_key": "sections.inventory",
+          "condition": "form_values.type == 'GOODS'",
+          "fields": [
+            {
+              "name": "is_stock_tracked",
+              "type": "switch",
+              "label_key": "fields.stock_tracked.label",
+              "default": "false"
+            },
+            {
+              "name": "unit_of_measure",
+              "type": "text",
+              "label_key": "fields.unit_of_measure.label",
+              "default": "Stk"
+            },
+            {
+              "name": "supplier_id",
+              "type": "select_async",
+              "label_key": "fields.preferred_supplier.label",
+              "options_source": "/api/procurement/suppliers?brief=true"
+            },
+            {
+              "name": "tracking_method",
+              "type": "select",
+              "label_key": "fields.tracking_method.label",
+              "options": [
+                {
+                  "value": "NONE",
+                  "label_key": "tracking.none"
+                },
+                {
+                  "value": "LOT_NUMBER",
+                  "label_key": "tracking.lot_number"
+                },
+                {
+                  "value": "SERIAL_NUMBER",
+                  "label_key": "tracking.serial_number"
+                }
+              ],
+              "default": "NONE"
+            }
+          ]
+        },
+        {
+          "kind": "fields",
+          "title_key": "sections.ecommerce",
+          "condition": "form_values.type == 'GOODS'",
+          "fields": [
+            {
+              "name": "is_ecommerce_enabled",
+              "type": "switch",
+              "label_key": "fields.sell_online.label",
+              "default": "false"
+            },
+            {
+              "name": "ecommerce_description",
+              "type": "textarea",
+              "label_key": "fields.ecommerce_description.label"
+            }
+          ]
+        }
+      ]
+    },
+    "procurement_product_list": {
+      "id": "procurement_product_list",
+      "path": "/procurement/products",
+      "type": "table",
+      "title_key": "view.products.title",
+      "api": {
+        "get": "/api/procurement/products"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_product",
+          "path": "/procurement/products/new",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "q",
+          "type": "text",
+          "label_key": "filters.search",
+          "placeholder_key": "filters.search_products_placeholder",
+          "columns": [
+            "name",
+            "sku",
+            "description"
+          ]
+        },
+        {
+          "name": "type",
+          "type": "select",
+          "label_key": "fields.product_type.label",
+          "options": [
+            {
+              "value": "GOODS",
+              "label_key": "product_type.goods"
+            },
+            {
+              "value": "SERVICE",
+              "label_key": "product_type.service"
+            }
+          ],
+          "column": "type"
+        },
+        {
+          "name": "is_stock_tracked",
+          "type": "select",
+          "label_key": "fields.stock_tracked.label",
+          "options": [
+            {
+              "value": "1",
+              "label_key": "generic.yes"
+            },
+            {
+              "value": "0",
+              "label_key": "generic.no"
+            }
+          ],
+          "column": "is_stock_tracked"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "sku",
+          "header_key": "fields.sku.label",
+          "sortable": true
+        },
+        {
+          "data_field": "name",
+          "header_key": "fields.product_name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "type",
+          "header_key": "fields.product_type.label",
+          "sortable": true
+        },
+        {
+          "data_field": "sale_price",
+          "header_key": "fields.sale_price.label",
+          "type": "currency",
+          "sortable": true
+        },
+        {
+          "data_field": "quantity_on_hand",
+          "header_key": "fields.qty_on_hand.label",
+          "type": "number",
+          "sortable": true
+        },
+        {
+          "data_field": "has_bom",
+          "header_key": "fields.is_manufactured.label",
+          "type": "boolean"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/procurement/products/:id/edit",
+          "icon": "EditIcon"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/procurement/products/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "procurement_purchase_order_form": {
+      "id": "procurement_purchase_order_form",
+      "path": [
+        "/procurement/purchase-orders/new",
+        "/procurement/purchase-orders/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.po_new.title",
+        "edit": "view.po_edit.title"
+      },
+      "api": {
+        "get": "/api/procurement/purchase-orders/:id",
+        "post": "/api/procurement/purchase-orders",
+        "put": "/api/procurement/purchase-orders/:id"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save_draft",
+          "variant": "secondary"
+        },
+        {
+          "type": "submit_and_action",
+          "label_key": "actions.save_and_send",
+          "action_api": "/api/procurement/purchase-orders/:id/send",
+          "variant": "primary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "supplier_id",
+          "type": "select_async",
+          "label_key": "fields.supplier.label",
+          "options_source": "/api/procurement/suppliers?brief=true",
+          "required": true
+        },
+        {
+          "name": "order_date",
+          "type": "date",
+          "label_key": "fields.order_date.label",
+          "required": true,
+          "default": "today"
+        },
+        {
+          "name": "expected_delivery_date",
+          "type": "date",
+          "label_key": "fields.expected_delivery_date.label"
+        }
+      ],
+      "sections": [
+        {
+          "kind": "header",
+          "fields": [
+            {
+              "name": "supplier_id",
+              "type": "select_async",
+              "label_key": "fields.supplier.label",
+              "options_source": "/api/procurement/suppliers?brief=true",
+              "required": true
+            },
+            {
+              "name": "order_date",
+              "type": "date",
+              "label_key": "fields.order_date.label",
+              "required": true,
+              "default": "today"
+            },
+            {
+              "name": "expected_delivery_date",
+              "type": "date",
+              "label_key": "fields.expected_delivery_date.label"
+            }
+          ]
+        },
+        {
+          "kind": "line_items",
+          "name": "lines",
+          "api": {
+            "product_lookup": "/api/procurement/products/lookup?q="
+          },
+          "columns": [
+            {
+              "name": "product_id",
+              "type": "select_product",
+              "label_key": "fields.product.label",
+              "required": true
+            },
+            {
+              "name": "description",
+              "type": "textarea",
+              "label_key": "fields.description.label",
+              "required": true
+            },
+            {
+              "name": "quantity",
+              "type": "decimal",
+              "label_key": "fields.quantity.label",
+              "required": true
+            },
+            {
+              "name": "unit_price",
+              "type": "decimal",
+              "label_key": "fields.unit_price.label",
+              "required": true
+            },
+            {
+              "name": "line_total",
+              "type": "calculated_currency",
+              "label_key": "fields.total.label"
+            }
+          ]
+        },
+        {
+          "kind": "summary",
+          "fields": [
+            {
+              "name": "subtotal",
+              "type": "calculated_currency",
+              "label_key": "fields.subtotal.label"
+            }
+          ]
+        }
+      ]
+    },
+    "procurement_purchase_order_list": {
+      "id": "procurement_purchase_order_list",
+      "path": "/procurement/purchase-orders",
+      "type": "table",
+      "title_key": "view.purchase_orders.title",
+      "api": {
+        "get": "/api/procurement/purchase-orders"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_po",
+          "path": "/procurement/purchase-orders/new",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "q",
+          "type": "text",
+          "label_key": "filters.search",
+          "placeholder_key": "filters.search_po_placeholder",
+          "columns": [
+            "po_number",
+            "name"
+          ]
+        },
+        {
+          "name": "status",
+          "type": "select",
+          "label_key": "fields.status.label",
+          "options_source": "/api/data/po-statuses",
+          "column": "status"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "po_number",
+          "header_key": "fields.po_number.label",
+          "sortable": true
+        },
+        {
+          "data_field": "supplier.name",
+          "header_key": "fields.supplier.label",
+          "sortable": true
+        },
+        {
+          "data_field": "order_date",
+          "header_key": "fields.order_date.label",
+          "type": "date",
+          "sortable": true
+        },
+        {
+          "data_field": "total_amount",
+          "header_key": "fields.total_amount.label",
+          "type": "currency",
+          "sortable": true
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/procurement/purchase-orders/:id/edit",
+          "icon": "EditIcon"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/procurement/purchase-orders/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "procurement_supplier_form": {
+      "id": "procurement_supplier_form",
+      "path": [
+        "/procurement/suppliers/new",
+        "/procurement/suppliers/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.supplier_new.title",
+        "edit": "view.supplier_edit.title"
+      },
+      "api": {
+        "get": "/api/procurement/suppliers/:id",
+        "post": "/api/procurement/suppliers",
+        "put": "/api/procurement/suppliers/:id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.supplier_name.label",
+          "required": true
+        },
+        {
+          "name": "supplier_number",
+          "type": "text",
+          "label_key": "fields.supplier_number.label"
+        },
+        {
+          "name": "contact_name",
+          "type": "text",
+          "label_key": "fields.contact_name.label"
+        },
+        {
+          "name": "email",
+          "type": "email",
+          "label_key": "fields.email.label"
+        },
+        {
+          "name": "phone",
+          "type": "tel",
+          "label_key": "fields.phone.label"
+        },
+        {
+          "name": "vat_id",
+          "type": "text",
+          "label_key": "fields.vat_id.label"
+        },
+        {
+          "name": "iban",
+          "type": "text",
+          "label_key": "fields.iban.label"
+        },
+        {
+          "name": "bic",
+          "type": "text",
+          "label_key": "fields.bic.label"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/procurement/suppliers",
+          "variant": "secondary"
+        }
+      ]
+    },
+    "procurement_supplier_detail": {
+      "id": "procurement_supplier_detail",
+      "path": "/procurement/suppliers/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/procurement/suppliers/:id"
+      },
+      "header": {
+        "title_field": "name",
+        "subtitle_field": "supplier_number",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.edit",
+            "path": "/procurement/suppliers/:id/edit",
+            "variant": "secondary"
+          },
+          {
+            "type": "link",
+            "label_key": "actions.add_new_po",
+            "path": "/procurement/purchase-orders/new?supplier_id=:id",
+            "variant": "primary"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "SupplierOverviewPanel"
+        },
+        {
+          "key": "tab.purchase_orders",
+          "component": "EmbeddedTable",
+          "view": "procurement_purchase_order_list_for_supplier_embedded"
+        },
+        {
+          "key": "tab.invoices",
+          "component": "EmbeddedTable",
+          "view": "procurement_supplier_invoice_list_embedded"
+        }
+      ]
+    },
+    "procurement_purchase_order_list_for_supplier_embedded": {
+      "id": "procurement_purchase_order_list_for_supplier_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/procurement/purchase-orders?supplier_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "po_number",
+          "header_key": "fields.po_number.label"
+        },
+        {
+          "data_field": "order_date",
+          "header_key": "fields.order_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "total_amount",
+          "header_key": "fields.total_amount.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/procurement/purchase-orders/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "procurement_supplier_invoice_list_embedded": {
+      "id": "procurement_supplier_invoice_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/ap/supplier-invoices?supplier_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "invoice_number",
+          "header_key": "fields.invoice_number.label"
+        },
+        {
+          "data_field": "invoice_date",
+          "header_key": "fields.invoice_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "total_amount",
+          "header_key": "fields.total_amount.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ]
+    },
+    "procurement_supplier_list": {
+      "id": "procurement_supplier_list",
+      "path": "/procurement/suppliers",
+      "type": "table",
+      "title_key": "view.suppliers.title",
+      "api": {
+        "get": "/api/procurement/suppliers"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_supplier",
+          "path": "/procurement/suppliers/new",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "q",
+          "type": "text",
+          "label_key": "filters.search",
+          "placeholder_key": "filters.search_suppliers_placeholder",
+          "columns": [
+            "name",
+            "supplier_number",
+            "email"
+          ]
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "supplier_number",
+          "header_key": "fields.supplier_number.label",
+          "sortable": true
+        },
+        {
+          "data_field": "name",
+          "header_key": "fields.supplier_name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "email",
+          "header_key": "fields.email.label",
+          "sortable": true
+        },
+        {
+          "data_field": "phone",
+          "header_key": "fields.phone.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/procurement/suppliers/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "procurement_purchase_order_detail": {
+      "id": "procurement_purchase_order_detail",
+      "path": "/procurement/purchase-orders/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/procurement/purchase-orders/:id"
+      },
+      "header": {
+        "title_field": "po_number",
+        "subtitle_field": "supplier.name",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.receive_goods",
+            "path": "/procurement/goods-receipts/new?purchase_order_id=:id",
+            "variant": "primary",
+            "icon": "ReceiveIcon",
+            "condition": "record.status == 'SENT' || record.status == 'PARTIALLY_RECEIVED'"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "PurchaseOrderOverviewPanel"
+        },
+        {
+          "key": "tab.goods_receipts",
+          "component": "EmbeddedTable",
+          "view": "procurement_goods_receipt_list_embedded"
+        }
+      ]
+    },
+    "procurement_purchase_requisition_list": {
+      "id": "procurement_purchase_requisition_list",
+      "path": "/procurement/requisitions",
+      "type": "table",
+      "title_key": "view.purchase_requisitions.title",
+      "api": {
+        "get": "/api/procurement/requisitions"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_requisition",
+          "path": "/procurement/requisitions/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "requisition_number",
+          "header_key": "fields.requisition_number.label"
+        },
+        {
+          "data_field": "requested_by_employee.full_name",
+          "header_key": "fields.requested_by.label"
+        },
+        {
+          "data_field": "created_at",
+          "header_key": "fields.created_at.label",
+          "type": "date"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ]
+    },
+    "procurement_product_category_list": {
+      "id": "procurement_product_category_list",
+      "path": "/procurement/product-categories",
+      "type": "table",
+      "title_key": "view.product_categories.title",
+      "display_mode": "tree",
+      "tree_options": {
+        "parent_id_field": "parent_category_id"
+      },
+      "api": {
+        "get": "/api/procurement/product-categories"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_category",
+          "path": "/procurement/product-categories/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.category_name.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/procurement/product-categories/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "procurement_product_category_form": {
+      "id": "procurement_product_category_form",
+      "path": [
+        "/procurement/product-categories/new",
+        "/procurement/product-categories/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.category_new.title",
+        "edit": "view.category_edit.title"
+      },
+      "api": {
+        "get": "/api/procurement/product-categories/:id",
+        "post": "/api/procurement/product-categories",
+        "put": "/api/procurement/product-categories/:id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.category_name.label",
+          "required": true
+        },
+        {
+          "name": "parent_category_id",
+          "type": "select_async",
+          "label_key": "fields.parent_category.label",
+          "options_source": "/api/procurement/product-categories?brief=true"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "procurement_product_detail": {
+      "id": "procurement_product_detail",
+      "path": "/procurement/products/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/procurement/products/:id"
+      },
+      "header": {
+        "title_field": "name",
+        "subtitle_field": "sku",
+        "status_field": "is_active",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.edit_product",
+            "path": "/procurement/products/:id/edit",
+            "variant": "secondary"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "ProductOverviewPanel"
+        },
+        {
+          "key": "tab.inventory_lots",
+          "component": "EmbeddedTable",
+          "view": "inventory_lot_list_embedded",
+          "condition": "record.tracking_method == 'LOT_NUMBER'"
+        }
+      ]
+    },
+    "procurement_landed_cost_form_modal": {
+      "id": "procurement_landed_cost_form_modal",
+      "type": "form_modal",
+      "title_key": "view.landed_cost_new.title",
+      "api": {
+        "post": "/api/procurement/goods-receipts/:parent_id/landed-costs"
+      },
+      "fields": [
+        {
+          "name": "vendor_name",
+          "type": "text",
+          "label_key": "fields.vendor.label",
+          "required": true
+        },
+        {
+          "name": "reference_number",
+          "type": "text",
+          "label_key": "fields.reference_number.label"
+        },
+        {
+          "name": "cost_type",
+          "type": "select",
+          "label_key": "fields.cost_type.label",
+          "options": [
+            {
+              "value": "FREIGHT",
+              "label_key": "cost_type.freight"
+            },
+            {
+              "value": "DUTY",
+              "label_key": "cost_type.duty"
+            },
+            {
+              "value": "INSURANCE",
+              "label_key": "cost_type.insurance"
+            }
+          ],
+          "required": true
+        },
+        {
+          "name": "amount",
+          "type": "decimal",
+          "label_key": "fields.amount.label",
+          "required": true
+        },
+        {
+          "name": "distribution_method",
+          "type": "select",
+          "label_key": "fields.distribution_method.label",
+          "options": [
+            {
+              "value": "QUANTITY",
+              "label_key": "dist_method.quantity"
+            },
+            {
+              "value": "VALUE",
+              "label_key": "dist_method.value"
+            }
+          ],
+          "required": true
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.allocate_cost",
+          "variant": "primary"
+        }
+      ]
+    },
+    "procurement_goods_receipt_detail": {
+      "id": "procurement_goods_receipt_detail",
+      "path": "/procurement/goods-receipts/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/procurement/goods-receipts/:id"
+      },
+      "header": {
+        "title_field": "receipt_number",
+        "subtitle_field": "supplier.name",
+        "actions": [
+          {
+            "type": "action",
+            "label_key": "actions.add_landed_cost",
+            "id": "open_landed_cost_modal",
+            "variant": "secondary",
+            "icon": "CurrencyDollarIcon"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "GoodsReceiptOverviewPanel"
+        }
+      ]
+    },
+    "procurement_requisition_form": {
+      "id": "procurement_requisition_form",
+      "path": [
+        "/procurement/requisitions/new",
+        "/procurement/requisitions/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.requisition_new.title",
+        "edit": "view.requisition_edit.title"
+      },
+      "api": {
+        "get": "/api/procurement/requisitions/:id",
+        "post": "/api/procurement/requisitions"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.submit_requisition",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/procurement/requisitions",
+          "variant": "secondary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "notes",
+          "type": "textarea",
+          "label_key": "fields.notes.label"
+        }
+      ],
+      "sections": [
+        {
+          "kind": "header",
+          "fields": [
+            {
+              "name": "notes",
+              "type": "textarea",
+              "label_key": "fields.notes.label"
+            }
+          ]
+        },
+        {
+          "kind": "line_items",
+          "name": "lines",
+          "api": {
+            "product_lookup": "/api/procurement/products/lookup?q="
+          },
+          "columns": [
+            {
+              "name": "product_id",
+              "type": "select_product",
+              "label_key": "fields.product.label",
+              "required": true
+            },
+            {
+              "name": "description",
+              "type": "text",
+              "label_key": "fields.description.label"
+            },
+            {
+              "name": "quantity",
+              "type": "decimal",
+              "label_key": "fields.quantity.label",
+              "required": true
+            },
+            {
+              "name": "suggested_supplier_id",
+              "type": "select_async",
+              "label_key": "fields.supplier.label",
+              "options_source": "/api/procurement/suppliers?brief=true"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.procurement_supplier_list",
+      "path": "/procurement/suppliers",
+      "group": "purchasing",
+      "view": "procurement_supplier_list",
+      "order": 28
+    },
+    {
+      "key": "menu.procurement_purchase_requisition_list",
+      "path": "/procurement/requisitions",
+      "group": "purchasing",
+      "view": "procurement_purchase_requisition_list",
+      "order": 29
+    },
+    {
+      "key": "menu.procurement_purchase_order_list",
+      "path": "/procurement/purchase-orders",
+      "group": "purchasing",
+      "view": "procurement_purchase_order_list",
+      "order": 30
+    },
+    {
+      "key": "menu.procurement_product_list",
+      "path": "/procurement/products",
+      "group": "purchasing",
+      "view": "procurement_product_list",
+      "order": 31
+    },
+    {
+      "key": "menu.procurement_product_category_list",
+      "path": "/procurement/product-categories",
+      "group": "purchasing",
+      "view": "procurement_product_category_list",
+      "order": 32
+    }
+  ]
+}

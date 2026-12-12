@@ -1,0 +1,249 @@
+{
+  "views": {
+    "banking_account_list": {
+      "id": "banking_account_list",
+      "path": "/banking/accounts",
+      "type": "table",
+      "title_key": "view.bank_accounts.title",
+      "api": {
+        "get": "/api/banking/accounts"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_bank_account",
+          "path": "/banking/accounts/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.account_name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "bank_name",
+          "header_key": "fields.bank_name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "iban",
+          "header_key": "fields.iban.label"
+        },
+        {
+          "data_field": "current_balance",
+          "header_key": "fields.current_balance.label",
+          "type": "currency"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view_transactions",
+          "path": "/banking/accounts/:id/transactions",
+          "icon": "ViewIcon"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/banking/accounts/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "banking_account_form": {
+      "id": "banking_account_form",
+      "path": [
+        "/banking/accounts/new",
+        "/banking/accounts/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.bank_account_new.title",
+        "edit": "view.bank_account_edit.title"
+      },
+      "api": {
+        "get": "/api/banking/accounts/:id",
+        "post": "/api/banking/accounts",
+        "put": "/api/banking/accounts/:id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.account_name.label",
+          "required": true
+        },
+        {
+          "name": "bank_name",
+          "type": "text",
+          "label_key": "fields.bank_name.label",
+          "required": true
+        },
+        {
+          "name": "iban",
+          "type": "text",
+          "label_key": "fields.iban.label",
+          "required": true
+        },
+        {
+          "name": "bic",
+          "type": "text",
+          "label_key": "fields.bic.label",
+          "required": true
+        },
+        {
+          "name": "currency",
+          "type": "select_async",
+          "label_key": "fields.currency.label",
+          "options_source": "/api/data/currencies",
+          "required": true
+        },
+        {
+          "name": "ledger_account_id",
+          "type": "select_async",
+          "label_key": "fields.ledger_account.label",
+          "help_text_key": "help_text.bank_account_ledger",
+          "options_source": "/api/accounting/chart-of-accounts?type=ASSET",
+          "required": true
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "banking_transaction_list": {
+      "id": "banking_transaction_list",
+      "path": "/banking/accounts/:bank_account_id/transactions",
+      "type": "table",
+      "title_key": "view.bank_transactions.title",
+      "api": {
+        "get": "/api/banking/transactions?bank_account_id=:bank_account_id"
+      },
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.import_statement",
+          "id": "open_banking_import_dialog",
+          "variant": "primary"
+        }
+      ],
+      "filters": [
+        {
+          "name": "is_reconciled",
+          "type": "select",
+          "label_key": "fields.status.label",
+          "options": [
+            {
+              "value": "false",
+              "label_key": "status.unreconciled"
+            },
+            {
+              "value": "true",
+              "label_key": "status.reconciled"
+            }
+          ]
+        },
+        {
+          "name": "transaction_date",
+          "type": "date_range",
+          "label_key": "fields.transaction_date.label"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "transaction_date",
+          "header_key": "fields.transaction_date.label",
+          "type": "date",
+          "sortable": true
+        },
+        {
+          "data_field": "counterparty_name",
+          "header_key": "fields.counterparty.label",
+          "sortable": true
+        },
+        {
+          "data_field": "description",
+          "header_key": "fields.description.label"
+        },
+        {
+          "data_field": "amount",
+          "header_key": "fields.amount.label",
+          "type": "currency",
+          "sortable": true
+        },
+        {
+          "data_field": "is_reconciled",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.match",
+          "path": "/banking/transactions/:id/reconcile",
+          "icon": "MatchIcon",
+          "condition": "!record.is_reconciled"
+        }
+      ]
+    },
+    "banking_import_statement_modal": {
+      "id": "banking_import_statement_modal",
+      "type": "form_modal",
+      "title_key": "view.import_statement.title",
+      "api": {
+        "post": "/api/banking/transactions/import"
+      },
+      "fields": [
+        {
+          "name": "bank_account_id",
+          "type": "hidden",
+          "desc": "The UI will populate this from the parent view's context."
+        },
+        {
+          "name": "statement_file",
+          "type": "file_upload",
+          "label_key": "fields.statement_file.label",
+          "accept": ".sta,.camt053,.csv,.ofx",
+          "required": true
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.import",
+          "variant": "primary"
+        }
+      ]
+    },
+    "banking_reconciliation_view": {
+      "id": "banking_reconciliation_view",
+      "path": "/banking/transactions/:id/reconcile",
+      "type": "custom",
+      "title_key": "view.reconcile_transaction.title",
+      "component": "BankReconciliationScreen",
+      "api": {
+        "get_transaction": "/api/banking/transactions/:id",
+        "get_suggestions": "/api/banking/transactions/:id/suggestions",
+        "search_invoices": "/api/sales/invoices?status=POSTED,PARTIALLY_PAID",
+        "search_supplier_invoices": "/api/ap/supplier-invoices?status=APPROVED,PARTIALLY_PAID",
+        "post_reconciliation": "/api/banking/transactions/:id/reconcile"
+      }
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.banking_account_list",
+      "path": "/banking/accounts",
+      "group": "banking",
+      "view": "banking_account_list",
+      "order": 37
+    }
+  ]
+}

@@ -1,0 +1,104 @@
+{
+  "groups": [
+    {
+      "id": "dashboard",
+      "key": "menu.group.dashboard",
+      "icon": "dashboard"
+    },
+    {
+      "id": "assets",
+      "key": "menu.group.assets",
+      "icon": "inventory_2"
+    },
+    {
+      "id": "accounting",
+      "key": "menu.group.accounting",
+      "icon": "account_balance"
+    },
+    {
+      "id": "sales",
+      "key": "menu.group.sales",
+      "icon": "point_of_sale"
+    },
+    {
+      "id": "purchasing",
+      "key": "menu.group.purchasing",
+      "icon": "shopping_cart"
+    },
+    {
+      "id": "inventory",
+      "key": "menu.group.inventory",
+      "icon": "warehouse"
+    },
+    {
+      "id": "banking",
+      "key": "menu.group.banking",
+      "icon": "account_balance_wallet"
+    },
+    {
+      "id": "manufacturing",
+      "key": "menu.group.manufacturing",
+      "icon": "precision_manufacturing"
+    },
+    {
+      "id": "logistics",
+      "key": "menu.group.logistics",
+      "icon": "local_shipping"
+    },
+    {
+      "id": "projects",
+      "key": "menu.group.projects",
+      "icon": "assignment"
+    },
+    {
+      "id": "hr",
+      "key": "menu.group.hr",
+      "icon": "groups"
+    },
+    {
+      "id": "support",
+      "key": "menu.group.support",
+      "icon": "support_agent"
+    },
+    {
+      "id": "communication",
+      "key": "menu.group.communication",
+      "icon": "forum"
+    },
+    {
+      "id": "import",
+      "key": "menu.group.import",
+      "icon": "upload_file"
+    },
+    {
+      "id": "administration",
+      "key": "menu.group.administration",
+      "icon": "admin_panel_settings"
+    },
+    {
+      "id": "settings",
+      "key": "menu.group.settings",
+      "icon": "settings"
+    }
+  ],
+  "excluded": {
+    "ap_payment_run_form": "started by the New button of the payment runs",
+    "assets_depreciation_run_wizard": "assets: started from the register (AzERP's own menu block)",
+    "assets_import": "assets: the CSV import, started from the register",
+    "auth_setup_wizard": "first start is AzERP's own screen, not a page",
+    "banking_reconciliation_view": "needs a transaction (record parameter)",
+    "banking_transaction_list": "needs a bank account (record parameter)",
+    "hr_application_pipeline": "needs a requisition (record parameter)",
+    "import_wizard": "started by the New button of the import jobs",
+    "inventory_count_wizard": "started by the New button of the stock counts",
+    "inventory_stock_movement_list": "needs a product (record parameter)",
+    "receivables_dunning_run_form": "started by the New button of the dunning runs",
+    "receivables_payment_allocation_wizard": "needs a payment (record parameter)",
+    "system_setup_wizard": "first start is AzERP's own screen, not a page"
+  },
+  "dropped": {
+    "dashboard_main@ui.core.json": "the same view as dashboard_main of ui.dashboard.json: one view at / and /dashboard",
+    "fleet_vehicle_list": "duplicate of logistics_vehicle_list (same path /logistics/fleet/vehicles)",
+    "fleet_driver_list": "duplicate of logistics_driver_list (same path /logistics/fleet/drivers)"
+  }
+}

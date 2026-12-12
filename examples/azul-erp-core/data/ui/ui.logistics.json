@@ -1,0 +1,453 @@
+{
+  "views": {
+    "logistics_carrier_list": {
+      "id": "logistics_carrier_list",
+      "path": "/logistics/carriers",
+      "type": "table",
+      "title_key": "view.carriers.title",
+      "api": {
+        "get": "/api/logistics/carriers"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_carrier",
+          "path": "/logistics/carriers/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.carrier_name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "account_number",
+          "header_key": "fields.account_number.label"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/logistics/carriers/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "logistics_carrier_form": {
+      "id": "logistics_carrier_form",
+      "path": [
+        "/logistics/carriers/new",
+        "/logistics/carriers/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.carrier_new.title",
+        "edit": "view.carrier_edit.title"
+      },
+      "api": {
+        "get": "/api/logistics/carriers/:id",
+        "post": "/api/logistics/carriers",
+        "put": "/api/logistics/carriers/:id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.carrier_name.label",
+          "required": true
+        },
+        {
+          "name": "account_number",
+          "type": "text",
+          "label_key": "fields.account_number.label"
+        },
+        {
+          "name": "tracking_url_template",
+          "type": "text",
+          "label_key": "fields.tracking_url_template.label",
+          "help_text_key": "help_text.tracking_url_template"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "logistics_shipment_list_embedded": {
+      "id": "logistics_shipment_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/logistics/shipments?delivery_note_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "shipment_number",
+          "header_key": "fields.shipment_number.label"
+        },
+        {
+          "data_field": "tracking_number",
+          "header_key": "fields.tracking_number.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "shipped_on",
+          "header_key": "fields.shipped_on.label",
+          "type": "date"
+        }
+      ]
+    },
+    "logistics_shipment_list": {
+      "id": "logistics_shipment_list",
+      "path": "/logistics/shipments",
+      "type": "table",
+      "title_key": "view.shipments.title",
+      "api": {
+        "get": "/api/logistics/shipments"
+      },
+      "columns": [
+        {
+          "data_field": "shipment_number",
+          "header_key": "fields.shipment_number.label"
+        },
+        {
+          "data_field": "delivery_note.delivery_note_number",
+          "header_key": "fields.delivery_note_number.label"
+        },
+        {
+          "data_field": "carrier.name",
+          "header_key": "fields.carrier.label"
+        },
+        {
+          "data_field": "tracking_number",
+          "header_key": "fields.tracking_number.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "shipped_on",
+          "header_key": "fields.shipped_on.label",
+          "type": "date"
+        },
+        {
+          "data_field": "expected_delivery_date",
+          "header_key": "fields.expected_delivery_date.label",
+          "type": "date"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/logistics/shipments/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "logistics_shipment_detail": {
+      "id": "logistics_shipment_detail",
+      "path": "/logistics/shipments/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/logistics/shipments/:id"
+      },
+      "header": {
+        "title_field": "shipment_number",
+        "subtitle_field": "carrier.name",
+        "status_field": "status"
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "ShipmentOverviewPanel"
+        },
+        {
+          "key": "tab.tracking_events",
+          "component": "EmbeddedTable",
+          "view": "logistics_tracking_event_list_embedded"
+        }
+      ]
+    },
+    "logistics_tracking_event_list_embedded": {
+      "id": "logistics_tracking_event_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/logistics/shipments/:parent_id/tracking"
+      },
+      "columns": [
+        {
+          "data_field": "timestamp",
+          "header_key": "fields.timestamp.label",
+          "type": "datetime"
+        },
+        {
+          "data_field": "location",
+          "header_key": "fields.location.label"
+        },
+        {
+          "data_field": "status_description",
+          "header_key": "fields.status.label"
+        }
+      ]
+    },
+    "logistics_shipment_form": {
+      "id": "logistics_shipment_form",
+      "path": [
+        "/logistics/shipments/new",
+        "/logistics/shipments/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.shipment_new.title",
+        "edit": "view.shipment_edit.title"
+      },
+      "api": {
+        "get": "/api/logistics/shipments/:id",
+        "post": "/api/logistics/shipments"
+      },
+      "fields": [
+        {
+          "name": "delivery_note_id",
+          "type": "select_async",
+          "label_key": "fields.delivery_note.label",
+          "options_source": "/api/sales/delivery-notes?brief=true"
+        },
+        {
+          "name": "carrier",
+          "type": "text",
+          "label_key": "fields.carrier.label"
+        },
+        {
+          "name": "tracking_number",
+          "type": "text",
+          "label_key": "fields.tracking_number.label"
+        },
+        {
+          "name": "expected_delivery_date",
+          "type": "date",
+          "label_key": "fields.expected_delivery.label"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/logistics/shipments",
+          "variant": "secondary"
+        }
+      ]
+    },
+    "logistics_vehicle_list": {
+      "id": "logistics_vehicle_list",
+      "path": "/logistics/fleet/vehicles",
+      "type": "table",
+      "title_key": "view.vehicles.title",
+      "api": {
+        "get": "/api/logistics/fleet/vehicles"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_vehicle",
+          "path": "/logistics/fleet/vehicles/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "registration_number",
+          "header_key": "fields.registration.label",
+          "sortable": true
+        },
+        {
+          "data_field": "make",
+          "header_key": "fields.make.label"
+        },
+        {
+          "data_field": "model",
+          "header_key": "fields.model.label"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.edit",
+          "path": "/logistics/fleet/vehicles/:id/edit",
+          "icon": "EditIcon"
+        }
+      ]
+    },
+    "logistics_vehicle_form": {
+      "id": "logistics_vehicle_form",
+      "path": [
+        "/logistics/fleet/vehicles/new",
+        "/logistics/fleet/vehicles/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.vehicle_new.title",
+        "edit": "view.vehicle_edit.title"
+      },
+      "api": {
+        "get": "/api/logistics/fleet/vehicles/:id",
+        "post": "/api/logistics/fleet/vehicles",
+        "put": "/api/logistics/fleet/vehicles/:id"
+      },
+      "fields": [
+        {
+          "name": "registration_number",
+          "type": "text",
+          "label_key": "fields.registration.label",
+          "required": true
+        },
+        {
+          "name": "make",
+          "type": "text",
+          "label_key": "fields.make.label"
+        },
+        {
+          "name": "model",
+          "type": "text",
+          "label_key": "fields.model.label"
+        },
+        {
+          "name": "status",
+          "type": "select",
+          "label_key": "fields.status.label",
+          "options": [
+            {
+              "value": "AVAILABLE",
+              "label_key": "status.available"
+            },
+            {
+              "value": "IN_USE",
+              "label_key": "status.in_use"
+            },
+            {
+              "value": "MAINTENANCE",
+              "label_key": "status.maintenance"
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/logistics/fleet/vehicles",
+          "variant": "secondary"
+        }
+      ]
+    },
+    "logistics_vehicle_detail": {
+      "id": "logistics_vehicle_detail",
+      "path": "/logistics/fleet/vehicles/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/logistics/fleet/vehicles/:id"
+      },
+      "header": {
+        "title_field": "registration_number",
+        "subtitle_field": "make",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.edit",
+            "path": "/logistics/fleet/vehicles/:id/edit",
+            "variant": "secondary"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "VehicleOverviewPanel"
+        }
+      ]
+    },
+    "logistics_driver_list": {
+      "id": "logistics_driver_list",
+      "path": "/logistics/fleet/drivers",
+      "type": "table",
+      "title_key": "view.drivers.title",
+      "api": {
+        "get": "/api/logistics/fleet/drivers"
+      },
+      "actions": [],
+      "columns": [
+        {
+          "data_field": "employee.full_name",
+          "header_key": "fields.driver_name.label"
+        },
+        {
+          "data_field": "license_number",
+          "header_key": "fields.license_number.label"
+        },
+        {
+          "data_field": "license_expiry",
+          "header_key": "fields.license_expiry.label",
+          "type": "date"
+        }
+      ],
+      "row_actions": []
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.logistics_carrier_list",
+      "path": "/logistics/carriers",
+      "group": "logistics",
+      "view": "logistics_carrier_list",
+      "order": 44
+    },
+    {
+      "key": "menu.logistics_shipment_list",
+      "path": "/logistics/shipments",
+      "group": "logistics",
+      "view": "logistics_shipment_list",
+      "order": 45
+    },
+    {
+      "key": "menu.logistics_vehicle_list",
+      "path": "/logistics/fleet/vehicles",
+      "group": "logistics",
+      "view": "logistics_vehicle_list",
+      "order": 46
+    },
+    {
+      "key": "menu.logistics_driver_list",
+      "path": "/logistics/fleet/drivers",
+      "group": "logistics",
+      "view": "logistics_driver_list",
+      "order": 47
+    }
+  ]
+}

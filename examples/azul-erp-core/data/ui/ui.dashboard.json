@@ -1,0 +1,123 @@
+{
+  "views": {
+    "dashboard_main": {
+      "id": "dashboard_main",
+      "path": [
+        "/",
+        "/dashboard"
+      ],
+      "type": "dashboard",
+      "title_key": "view.dashboard.title",
+      "fields": [],
+      "sections": [
+        {
+          "kind": "panel",
+          "component": "KpiCard",
+          "settings": {
+            "title_key": "kpi.open_orders.title",
+            "api": "/api/dashboard/kpi/open-orders",
+            "icon": "ShoppingCartIcon"
+          }
+        },
+        {
+          "kind": "panel",
+          "component": "KpiCard",
+          "settings": {
+            "title_key": "kpi.revenue_mtd.title",
+            "api": "/api/dashboard/kpi/revenue-mtd",
+            "icon": "CurrencyDollarIcon"
+          }
+        },
+        {
+          "kind": "panel",
+          "component": "KpiCard",
+          "settings": {
+            "title_key": "kpi.overdue_invoices.title",
+            "api": "/api/dashboard/kpi/overdue-invoices",
+            "icon": "ExclamationCircleIcon"
+          }
+        },
+        {
+          "kind": "panel",
+          "component": "KpiCard",
+          "settings": {
+            "title_key": "kpi.inventory_alerts.title",
+            "api": "/api/dashboard/kpi/inventory-alerts",
+            "icon": "ArchiveIcon"
+          }
+        },
+        {
+          "kind": "panel",
+          "component": "KpiCard",
+          "settings": {
+            "title_key": "kpi.pending_approvals.title",
+            "api": "/api/dashboard/kpi/pending-approvals",
+            "icon": "ClockIcon"
+          }
+        },
+        {
+          "kind": "panel",
+          "component": "ChartCard",
+          "settings": {
+            "title_key": "chart.monthly_sales.title",
+            "api": "/api/dashboard/charts/monthly-sales",
+            "chart_type": "bar"
+          }
+        },
+        {
+          "kind": "panel",
+          "component": "ChartCard",
+          "settings": {
+            "title_key": "chart.cashflow.title",
+            "api": "/api/dashboard/chart/cashflow",
+            "chart_type": "line"
+          }
+        },
+        {
+          "kind": "panel",
+          "component": "ChartCard",
+          "settings": {
+            "title_key": "chart.top_customers.title",
+            "api": "/api/dashboard/chart/top-customers",
+            "chart_type": "horizontal_bar"
+          }
+        }
+      ]
+    },
+    "dashboard_activity_feed": {
+      "id": "dashboard_activity_feed",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/core/audit-log?limit=20"
+      },
+      "columns": [
+        {
+          "data_field": "timestamp",
+          "header_key": "fields.timestamp.label",
+          "type": "datetime"
+        },
+        {
+          "data_field": "action",
+          "header_key": "fields.action.label"
+        },
+        {
+          "data_field": "table_name",
+          "header_key": "fields.entity.label"
+        },
+        {
+          "data_field": "user_id",
+          "header_key": "fields.user.label"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.dashboard_main",
+      "path": "/",
+      "group": "dashboard",
+      "view": "dashboard_main",
+      "order": 0
+    }
+  ]
+}

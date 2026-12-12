@@ -1,0 +1,700 @@
+{
+  "views": {
+    "pm_project_detail": {
+      "id": "pm_project_detail",
+      "path": "/projects/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/pm/projects/:id"
+      },
+      "header": {
+        "title_field": "name",
+        "subtitle_field": "project_number",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.edit_project",
+            "path": "/projects/:id/edit",
+            "variant": "secondary"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "ProjectOverviewPanel",
+          "api": {
+            "get": "/api/pm/projects/:id/overview"
+          }
+        },
+        {
+          "key": "tab.tasks",
+          "component": "EmbeddedTable",
+          "view": "pm_task_list_embedded"
+        },
+        {
+          "key": "tab.time_entries",
+          "component": "EmbeddedTable",
+          "view": "pm_time_entry_list_embedded"
+        },
+        {
+          "key": "tab.documents",
+          "component": "EmbeddedTable",
+          "view": "core_document_list_embedded"
+        },
+        {
+          "key": "tab.expenses",
+          "component": "EmbeddedTable",
+          "view": "pm_expense_list_embedded"
+        },
+        {
+          "key": "tab.billing_milestones",
+          "component": "EmbeddedTable",
+          "view": "pm_billing_milestone_list_embedded"
+        }
+      ]
+    },
+    "pm_project_form": {
+      "id": "pm_project_form",
+      "path": [
+        "/projects/new",
+        "/projects/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.project_new.title",
+        "edit": "view.project_edit.title"
+      },
+      "api": {
+        "get": "/api/pm/projects/:id",
+        "post": "/api/pm/projects",
+        "put": "/api/pm/projects/:id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.project_name.label",
+          "required": true
+        },
+        {
+          "name": "project_number",
+          "type": "text",
+          "label_key": "fields.project_number.label"
+        },
+        {
+          "name": "company_id",
+          "type": "select_async",
+          "label_key": "fields.customer.label",
+          "options_source": "/api/sales/companies?brief=true"
+        },
+        {
+          "name": "status",
+          "type": "select",
+          "label_key": "fields.status.label",
+          "options_source": "/api/data/project-statuses",
+          "required": true
+        },
+        {
+          "name": "start_date",
+          "type": "date",
+          "label_key": "fields.start_date.label"
+        },
+        {
+          "name": "end_date",
+          "type": "date",
+          "label_key": "fields.end_date.label"
+        },
+        {
+          "name": "budget_hours",
+          "type": "decimal",
+          "label_key": "fields.budget_hours.label"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "pm_project_list": {
+      "id": "pm_project_list",
+      "path": "/projects",
+      "type": "table",
+      "title_key": "view.projects.title",
+      "api": {
+        "get": "/api/pm/projects"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_new_project",
+          "path": "/projects/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "project_number",
+          "header_key": "fields.project_number.label",
+          "sortable": true
+        },
+        {
+          "data_field": "name",
+          "header_key": "fields.project_name.label",
+          "sortable": true
+        },
+        {
+          "data_field": "company.name",
+          "header_key": "fields.customer.label",
+          "sortable": true
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        },
+        {
+          "data_field": "end_date",
+          "header_key": "fields.end_date.label",
+          "type": "date",
+          "sortable": true
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/projects/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "pm_task_list_embedded": {
+      "id": "pm_task_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/pm/tasks?project_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "title",
+          "header_key": "fields.title.label"
+        },
+        {
+          "data_field": "assignee.full_name",
+          "header_key": "fields.assignee.label"
+        },
+        {
+          "data_field": "due_date",
+          "header_key": "fields.due_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ]
+    },
+    "pm_time_entry_list_embedded": {
+      "id": "pm_time_entry_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/pm/time-entries?project_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "employee.full_name",
+          "header_key": "fields.employee.label"
+        },
+        {
+          "data_field": "entry_date",
+          "header_key": "fields.date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "description",
+          "header_key": "fields.description.label"
+        },
+        {
+          "data_field": "hours",
+          "header_key": "fields.hours.label",
+          "type": "number"
+        },
+        {
+          "data_field": "is_billable",
+          "header_key": "fields.is_billable.label",
+          "type": "boolean"
+        },
+        {
+          "data_field": "invoice.invoice_number",
+          "header_key": "fields.invoice_number.label"
+        }
+      ]
+    },
+    "pm_timesheet_user_view": {
+      "id": "pm_timesheet_user_view",
+      "path": "/projects/my-timesheet",
+      "type": "calendar",
+      "title_key": "view.my_timesheet.title",
+      "api": {
+        "get": "/api/pm/time-entries?employee_id=current"
+      },
+      "calendar_options": {
+        "default_view": "timeGridWeek",
+        "event_title_field": "project.name",
+        "event_start_field": "start_datetime",
+        "event_end_field": "end_datetime",
+        "editable": true,
+        "on_event_click_action_id": "open_time_entry_dialog"
+      },
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.add_time_entry",
+          "id": "open_time_entry_dialog",
+          "variant": "primary"
+        }
+      ]
+    },
+    "pm_time_entry_form": {
+      "id": "pm_time_entry_form",
+      "type": "form_modal",
+      "title_key": {
+        "new": "view.time_entry_new.title",
+        "edit": "view.time_entry_edit.title"
+      },
+      "api": {
+        "get": "/api/pm/time-entries/:id",
+        "post": "/api/pm/time-entries",
+        "put": "/api/pm/time-entries/:id"
+      },
+      "fields": [
+        {
+          "name": "project_id",
+          "type": "select_async",
+          "label_key": "fields.project.label",
+          "options_source": "/api/pm/projects?brief=true",
+          "required": true
+        },
+        {
+          "name": "task_id",
+          "type": "select_async",
+          "label_key": "fields.task.label",
+          "options_source": "/api/pm/tasks?project_id=:project_id",
+          "condition": "form_values.project_id != null"
+        },
+        {
+          "name": "entry_date",
+          "type": "date",
+          "label_key": "fields.date.label",
+          "required": true
+        },
+        {
+          "name": "hours",
+          "type": "decimal",
+          "label_key": "fields.hours.label",
+          "required": true
+        },
+        {
+          "name": "description",
+          "type": "textarea",
+          "label_key": "fields.description.label"
+        },
+        {
+          "name": "is_billable",
+          "type": "switch",
+          "label_key": "fields.is_billable.label",
+          "default": "true"
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    },
+    "pm_expense_report_list": {
+      "id": "pm_expense_report_list",
+      "path": "/projects/my-expenses",
+      "type": "table",
+      "title_key": "view.my_expenses.title",
+      "api": {
+        "get": "/api/pm/expense-reports?employee_id=current"
+      },
+      "actions": [
+        {
+          "type": "link",
+          "label_key": "actions.add_expense_report",
+          "path": "/projects/my-expenses/new",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "report_number",
+          "header_key": "fields.report_number.label"
+        },
+        {
+          "data_field": "submission_date",
+          "header_key": "fields.submission_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "total_amount",
+          "header_key": "fields.total_amount.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "link",
+          "label_key": "actions.view",
+          "path": "/projects/expenses/:id",
+          "icon": "ViewIcon"
+        }
+      ]
+    },
+    "pm_expense_report_form": {
+      "id": "pm_expense_report_form",
+      "path": [
+        "/projects/my-expenses/new",
+        "/projects/expenses/:id/edit"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.expense_report_new.title",
+        "edit": "view.expense_report_edit.title"
+      },
+      "api": {
+        "get": "/api/pm/expense-reports/:id",
+        "post": "/api/pm/expense-reports",
+        "put": "/api/pm/expense-reports/:id"
+      },
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.submit_for_approval",
+          "variant": "primary"
+        }
+      ],
+      "fields": [
+        {
+          "name": "submission_date",
+          "type": "date",
+          "label_key": "fields.submission_date.label",
+          "required": true,
+          "default": "today"
+        },
+        {
+          "name": "notes",
+          "type": "textarea",
+          "label_key": "fields.notes.label"
+        }
+      ],
+      "sections": [
+        {
+          "kind": "header",
+          "fields": [
+            {
+              "name": "submission_date",
+              "type": "date",
+              "label_key": "fields.submission_date.label",
+              "required": true,
+              "default": "today"
+            },
+            {
+              "name": "notes",
+              "type": "textarea",
+              "label_key": "fields.notes.label"
+            }
+          ]
+        },
+        {
+          "kind": "line_items",
+          "name": "lines",
+          "label_key": "sections.expenses",
+          "columns": [
+            {
+              "name": "expense_date",
+              "type": "date",
+              "label_key": "fields.date.label",
+              "required": true
+            },
+            {
+              "name": "project_id",
+              "type": "select_async",
+              "label_key": "fields.project.label",
+              "options_source": "/api/pm/projects?brief=true",
+              "required": true
+            },
+            {
+              "name": "category",
+              "type": "select",
+              "label_key": "fields.category.label",
+              "options_source": "/api/data/expense-categories",
+              "required": true
+            },
+            {
+              "name": "description",
+              "type": "text",
+              "label_key": "fields.description.label",
+              "required": true
+            },
+            {
+              "name": "amount",
+              "type": "decimal",
+              "label_key": "fields.amount.label",
+              "required": true
+            },
+            {
+              "name": "is_billable",
+              "type": "switch",
+              "label_key": "fields.is_billable.label",
+              "default": "false"
+            },
+            {
+              "name": "receipt_document_id",
+              "type": "file_upload",
+              "label_key": "fields.receipt.label"
+            }
+          ]
+        }
+      ]
+    },
+    "pm_expense_report_detail": {
+      "id": "pm_expense_report_detail",
+      "path": "/projects/expenses/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/pm/expense-reports/:id"
+      },
+      "header": {
+        "title_field": "report_number",
+        "subtitle_field": "employee.full_name",
+        "status_field": "status",
+        "actions": [
+          {
+            "type": "action",
+            "label_key": "actions.approve",
+            "api": "/api/pm/expense-reports/:id/approve",
+            "method": "POST",
+            "variant": "primary",
+            "condition": "record.status == 'SUBMITTED'"
+          },
+          {
+            "type": "action",
+            "label_key": "actions.reject",
+            "api": "/api/pm/expense-reports/:id/reject",
+            "method": "POST",
+            "variant": "secondary",
+            "condition": "record.status == 'SUBMITTED'"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.overview",
+          "component": "ExpenseReportOverviewPanel"
+        },
+        {
+          "key": "tab.lines",
+          "component": "EmbeddedTable",
+          "view": "pm_expense_lines_embedded"
+        }
+      ]
+    },
+    "pm_expense_lines_embedded": {
+      "id": "pm_expense_lines_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/pm/expense-reports/:parent_id/lines"
+      },
+      "columns": [
+        {
+          "data_field": "expense_date",
+          "header_key": "fields.date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "project.name",
+          "header_key": "fields.project.label"
+        },
+        {
+          "data_field": "category",
+          "header_key": "fields.category.label"
+        },
+        {
+          "data_field": "description",
+          "header_key": "fields.description.label"
+        },
+        {
+          "data_field": "amount",
+          "header_key": "fields.amount.label",
+          "type": "currency"
+        }
+      ]
+    },
+    "pm_expense_list_embedded": {
+      "id": "pm_expense_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/pm/expense-reports?project_id=:parent_id"
+      },
+      "columns": [
+        {
+          "data_field": "report_number",
+          "header_key": "fields.report_number.label"
+        },
+        {
+          "data_field": "employee.full_name",
+          "header_key": "fields.employee.label"
+        },
+        {
+          "data_field": "submission_date",
+          "header_key": "fields.date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "total_amount",
+          "header_key": "fields.total_amount.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ]
+    },
+    "pm_billing_milestone_list_embedded": {
+      "id": "pm_billing_milestone_list_embedded",
+      "type": "table_embedded",
+      "api": {
+        "get": "/api/pm/projects/:parent_id/milestones"
+      },
+      "actions": [
+        {
+          "type": "action",
+          "label_key": "actions.add_milestone",
+          "id": "open_milestone_dialog",
+          "variant": "primary"
+        }
+      ],
+      "columns": [
+        {
+          "data_field": "name",
+          "header_key": "fields.name.label"
+        },
+        {
+          "data_field": "due_date",
+          "header_key": "fields.due_date.label",
+          "type": "date"
+        },
+        {
+          "data_field": "amount",
+          "header_key": "fields.amount.label",
+          "type": "currency"
+        },
+        {
+          "data_field": "status",
+          "header_key": "fields.status.label",
+          "type": "status_pill"
+        }
+      ],
+      "row_actions": [
+        {
+          "type": "action",
+          "label_key": "actions.edit",
+          "id": "open_milestone_dialog",
+          "icon": "EditIcon"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.create_invoice",
+          "path": "/sales/invoices/new?milestone_id=:id",
+          "icon": "InvoiceIcon",
+          "condition": "record.status == 'READY_TO_BILL'"
+        }
+      ]
+    },
+    "pm_billing_milestone_form_modal": {
+      "id": "pm_billing_milestone_form_modal",
+      "type": "form_modal",
+      "title_key": {
+        "new": "view.milestone_new.title",
+        "edit": "view.milestone_edit.title"
+      },
+      "api": {
+        "get": "/api/pm/billing-milestones/:id",
+        "post": "/api/pm/projects/:parent_id/milestones",
+        "put": "/api/pm/billing-milestones/:id"
+      },
+      "fields": [
+        {
+          "name": "name",
+          "type": "text",
+          "label_key": "fields.name.label",
+          "required": true
+        },
+        {
+          "name": "description",
+          "type": "textarea",
+          "label_key": "fields.description.label"
+        },
+        {
+          "name": "due_date",
+          "type": "date",
+          "label_key": "fields.due_date.label"
+        },
+        {
+          "name": "amount",
+          "type": "decimal",
+          "label_key": "fields.amount.label",
+          "required": true
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.save",
+          "variant": "primary"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.pm_project_list",
+      "path": "/projects",
+      "group": "projects",
+      "view": "pm_project_list",
+      "order": 48
+    },
+    {
+      "key": "menu.pm_timesheet_user_view",
+      "path": "/projects/my-timesheet",
+      "group": "projects",
+      "view": "pm_timesheet_user_view",
+      "order": 49
+    },
+    {
+      "key": "menu.pm_expense_report_list",
+      "path": "/projects/my-expenses",
+      "group": "projects",
+      "view": "pm_expense_report_list",
+      "order": 50
+    }
+  ]
+}

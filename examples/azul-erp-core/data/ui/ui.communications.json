@@ -1,0 +1,101 @@
+{
+  "views": {
+    "comms_inbox_view": {
+      "id": "comms_inbox_view",
+      "path": "/inbox",
+      "type": "inbox",
+      "title_key": "view.inbox.title",
+      "api": {
+        "get": "/api/comms/messages"
+      }
+    },
+    "comms_message_detail": {
+      "id": "comms_message_detail",
+      "path": "/communications/messages/:id",
+      "type": "detail",
+      "api": {
+        "get": "/api/comms/messages/:id"
+      },
+      "header": {
+        "title_field": "subject",
+        "subtitle_field": "from_address",
+        "actions": [
+          {
+            "type": "link",
+            "label_key": "actions.reply",
+            "path": "/communications/compose?reply_to=:id",
+            "variant": "primary"
+          }
+        ]
+      },
+      "tabs": [
+        {
+          "key": "tab.content",
+          "component": "MessageContentPanel"
+        }
+      ]
+    },
+    "comms_compose_form": {
+      "id": "comms_compose_form",
+      "path": [
+        "/communications/compose",
+        "/communications/compose/:id"
+      ],
+      "type": "form",
+      "title_key": {
+        "new": "view.compose.title",
+        "edit": "view.reply.title"
+      },
+      "api": {
+        "post": "/api/comms/messages"
+      },
+      "fields": [
+        {
+          "name": "to_address",
+          "type": "text",
+          "label_key": "fields.to.label",
+          "required": true
+        },
+        {
+          "name": "cc_address",
+          "type": "text",
+          "label_key": "fields.cc.label"
+        },
+        {
+          "name": "subject",
+          "type": "text",
+          "label_key": "fields.subject.label",
+          "required": true
+        },
+        {
+          "name": "body_text",
+          "type": "textarea",
+          "label_key": "fields.body.label",
+          "required": true
+        }
+      ],
+      "actions": [
+        {
+          "type": "submit",
+          "label_key": "actions.send",
+          "variant": "primary"
+        },
+        {
+          "type": "link",
+          "label_key": "actions.cancel",
+          "path": "/communications/inbox",
+          "variant": "secondary"
+        }
+      ]
+    }
+  },
+  "menu": [
+    {
+      "key": "menu.comms_inbox_view",
+      "path": "/inbox",
+      "group": "communication",
+      "view": "comms_inbox_view",
+      "order": 59
+    }
+  ]
+}
