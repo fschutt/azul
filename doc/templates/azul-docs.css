@@ -35,7 +35,7 @@ body.docs {
 }
 .docs-hero h1 {
     font-family: var(--font-display);
-    font-size: 37.7px;
+    font-size: var(--fl-t1);
     font-weight: 500;
     line-height: 1.06;
     letter-spacing: 0.015em;
@@ -86,7 +86,7 @@ body.docs {
 }
 .docs-content p { margin: 0 0 0.65em; }
 .docs-content ul,
-.docs-content ol { margin: 0 0 20px; padding-left: 28px; }
+.docs-content ol { margin: 0 0 20px; padding-left: var(--fl-list-indent); }
 .docs-content li { margin-bottom: 0.3em; }
 .docs-content > :is(p, ul, ol, blockquote, h2, h3, h4, h5, h6, hr) {
     max-width: calc(31 * var(--fl-text) * 1.04);
@@ -177,36 +177,15 @@ p.dc-W span.dropcap { font-family: 'Kanzlei Initialen W', var(--font-serif); }
 p.dc-X span.dropcap { font-family: 'Kanzlei Initialen X', var(--font-serif); }
 p.dc-Y span.dropcap { font-family: 'Kanzlei Initialen Y', var(--font-serif); }
 p.dc-Z span.dropcap { font-family: 'Kanzlei Initialen Z', var(--font-serif); }
-/* h2 keeps the display hand; below that the ranks drop to the UI hand in
-   capitals, which stays readable at body-adjacent sizes. */
+/* The size, the case and the spacing of h2, h3 and h4 are the one scale of every text page: flora.css, "THE HEADINGS OF A
+   TEXT". Only what a docs page adds is here: a hairline under h2. */
 .docs-content h2 {
-    font-family: var(--font-display);
-    font-size: 22.1px;
-    font-weight: 500;
-    line-height: 1.18;
-    letter-spacing: 0.015em;
-    margin: 1.5em 0 0.6em;
     padding-bottom: 0.25em;
     border-bottom: 1px solid var(--fl-sep);
 }
-.docs-content h3 {
-    font-family: var(--font-ui);
-    font-size: 14.95px;
-    font-weight: 700;
-    letter-spacing: 0.02em;
-    margin: 1.1em 0 0.4em;
-}
-.docs-content h4 {
-    font-family: var(--font-caps);
-    font-size: 11.7px;
-    font-weight: 700;
-    font-variant: all-small-caps;
-    letter-spacing: 0.1em;
-    color: var(--fl-soft1);
-    margin: 32px 0 12px;
-}
 .docs-content h2:first-child,
-.docs-content h3:first-child { margin-top: 0; }
+.docs-content h3:first-child,
+.docs-content h4:first-child { margin-top: 0; }
 
 /* Links: accent + underline - NEVER default browser blue. :visited is
    pinned too (the old pages' unreadable-blue CTA bug came from unstyled
@@ -247,18 +226,7 @@ p.dc-Z span.dropcap { font-family: 'Kanzlei Initialen Z', var(--font-serif); }
     margin: 8px 0 24px;
 }
 
-/* ---- Code ---- */
-.docs-content code,
-.docs-content kbd {
-    font-family: var(--font-mono);
-    font-size: 0.86em;
-    color: var(--fl-ink2);
-    background: var(--fl-fld2);
-    border: 1px solid var(--fl-sep);
-    border-radius: var(--fl-r);
-    padding: 1px 6px;
-    box-shadow: var(--fl-well);
-}
+/* ---- Code ---- The code in a running text is one rule of flora.css (":not(pre) > code"), the same on every page. ---- */
 .docs-content pre {
     position: relative;
     background: var(--fl-code-bg);
@@ -448,7 +416,7 @@ p.dc-Z span.dropcap { font-family: 'Kanzlei Initialen Z', var(--font-serif); }
 }
 .docs-search-rail {
     position: sticky;
-    top: 72px;
+    top: calc(var(--fl-header-h) + var(--fl-anchor-gap));
     min-width: 0;
 }
 @media (max-width: 1024px) {
@@ -467,12 +435,6 @@ p.dc-Z span.dropcap { font-family: 'Kanzlei Initialen Z', var(--font-serif); }
 /* ---- Responsive ---- */
 @media (max-width: 768px) {
     .docs-hero { padding: 104px 0 8px; }
-    .docs-hero h1 { font-size: 26px; }
     .docs-hero .docs-lede { font-size: 17px; }
-    .docs-content h2 { font-size: 17.55px; margin-top: 44px; }
-    .docs-content h3 { font-size: 13.65px; }
     .docs-list-item h3 { font-size: 15.6px; }
-}
-@media (max-width: 480px) {
-    .docs-hero h1 { font-size: 21.45px; }
 }

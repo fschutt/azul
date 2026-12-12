@@ -313,6 +313,33 @@
     --fl-h2:    27.3px;
     --fl-sub:   var(--fl-lede);
 
+    /* The headings of a text (the guide, the docs of a product, the releases, the page of a tool, the widgets): four ranks,
+       each smaller than the one above and none smaller than the prose under it. The page title is the title of the band.
+       The ranks are set once here, and once for the phone after this block. The rules that use them are in the section
+       "THE HEADINGS OF A TEXT" below. */
+    --fl-prose: calc(var(--fl-text) * 1.04);
+    --fl-t1:    var(--fl-h1);
+    --fl-t2:    29.9px;
+    --fl-t3:    24.7px;
+    --fl-t4:    var(--fl-prose);
+    /* the hanging indent of a bullet list in a text */
+    --fl-list-indent: 28px;
+
+    /* The size of code in a running text, in em of the text around it. It is the x-height of Calmet (the text, 429 of 1000
+       units: OS/2 sxHeight of CalmetUI-Regular.ttf) divided by the x-height of Red Hat Mono at the weight of the code
+       (516 of 1000 units at 700: 488 at 400 plus the 28 units that MVAR `xhgt` adds at the bold end of the axis in
+       RedHatMono-VariableFont_wght.ttf): 429 / 516 = 0.831, so 0.83em. The small letters of the code stand as tall as the
+       small letters of the text, and the capitals follow. The weight is 700, a real instance of the variable font
+       (@font-face above: 300 to 700), so the browser draws no false bold. */
+    --fl-code-size:   0.83em;
+    --fl-code-weight: 700;
+
+    /* The height of the strip at the top of every page, and the room between it and a heading that a link scrolls to.
+       The strip, the beta banner under it, the sticky columns and the jump to an anchor all read these two, so they
+       cannot drift apart. The strip has this height at every width: below 900px the tabs and the socket stay inside it. */
+    --fl-header-h:    42px;
+    --fl-anchor-gap:  16px;
+
     /* ======================================================================
        MOTION
        One easing curve and three durations, so a widget port can reproduce
@@ -358,7 +385,7 @@
 }
 
 @media (max-width: 768px) {
-    :root { --fl-h1: 36.4px; --fl-h2: 22.1px; --fl-sub: 17px; }
+    :root { --fl-h1: 36.4px; --fl-h2: 22.1px; --fl-sub: 17px; --fl-t2: 26px; --fl-t3: 22.1px; }
 }
 @media (max-width: 480px) {
     :root { --fl-h2: 18.2px; }
@@ -522,6 +549,10 @@
 /* Instant Scrolling */
 html {
     scroll-behavior: auto;
+    /* A link to an anchor, a script that scrolls an element to the top, and the keyboard all stop at the strip, not under it:
+       the scrolled-to element lands below the fixed strip, with --fl-anchor-gap of air above it. No element states an
+       offset of its own. */
+    scroll-padding-top: calc(var(--fl-header-h) + var(--fl-anchor-gap));
     /* No text auto-sizing. Mobile WebKit (iOS/iPadOS Safari) and Chrome on
        Android inflate the text of any block they judge too wide to read
        after zooming, PER BLOCK — so in one <pre> the two long command lines
@@ -707,7 +738,7 @@ img { max-width: 100%; height: auto; }
     gap: 16px;
     padding-top: 9px;
     padding-bottom: 0;
-    min-height: 42px;
+    min-height: var(--fl-header-h);
 }
 
 /* The lamp and the socket are not tabs - they stay centred on the strip, and
@@ -1309,13 +1340,8 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
     border-radius: var(--fl-r2);
     box-shadow: var(--fl-shadow-3);
 }
-/* A tool page shows the drawing of its product page small and quiet under its title: the same SVG, scaled by its viewBox. */
-.pf-tool-preview { padding: 32px 0 0; }
-.pf-tool-preview .pf-media-diagram {
-    max-width: 320px;
-    padding: 14px 12px;
-    box-shadow: var(--fl-shadow-2);
-}
+/* A tool page shows the drawing of its product page in its band, with the same markup and the same rule as the band of
+   the product page (`.hero .pf-media-diagram`, ui-landing.css): there is no second block under the band. */
 /* The hero picture of ShareDot Pages (docgen::sharedot_hero): text and lines in the ink of the band, so both themes follow. */
 .pages-hero-svg{display:block;width:100%;height:auto}
 .pages-hero-svg text{font-family:var(--font-sans,Georgia,serif);font-size:14.5px;fill:var(--fl-band-ink,#ECEEF4)}
@@ -3390,15 +3416,27 @@ code, kbd, samp, pre {
     font-family: var(--font-mono);
 }
 
-/* Inline code: a sunken slip of paper, not an ink panel. */
-:not(pre) > code {
+/* Inline code: a sunken slip of paper, not an ink panel. This is the one rule of the site for code in a running text (the
+   guide, the docs of a product, the release notes, the page of a tool, the widgets): the size and the weight are the two
+   tokens of the root (--fl-code-size, --fl-code-weight, and why they have these values), the padding is in em of the
+   code itself, so it grows and shrinks with it, and the line height is 1, so a line that holds code is no taller than a
+   line that does not. The weight needs !important: the rule "Calmet has one weight" below forces 400 on everything. */
+:not(pre) > code,
+:not(pre) > kbd {
     padding: 0.1em 0.38em;
-    font-size: 0.86em;
+    font-size: var(--fl-code-size);
+    font-weight: var(--fl-code-weight) !important;
+    line-height: 1;
     color: var(--fl-ink2);
     background: var(--fl-fld2);
     border: 1px solid var(--fl-sep);
     border-radius: var(--fl-r);
     box-shadow: var(--fl-well);
+}
+/* A heading that holds code gives the code its own size and weight: the code is a name in the title. */
+h1 code, h2 code, h3 code, h4 code, h5 code, h6 code {
+    font-size: inherit;
+    font-weight: inherit !important;
 }
 
 pre[class*="language-"],
@@ -3937,7 +3975,7 @@ pre[class*="language-"] code {
    ========================================================================== */
 .fl-beta {
     position: absolute;
-    top: 42px;
+    top: var(--fl-header-h);
     left: 0;
     right: 0;
     z-index: 90;
@@ -4084,13 +4122,107 @@ body.nav-open .fl-beta { visibility: hidden; }
 }
 
 /* ==========================================================================
+   MASONRY (a waterfall of cards)
+   One utility for every page that lays out cards of different heights: the widgets (/ui/widgets, three columns on a wide
+   screen) and the use cases of the Sync SDK (/sdk, two columns). The container has the class `masonry`, the cards are its
+   children.
+
+   It is CSS multi-column layout (column-count, column-gap, break-inside: avoid). That works in the current Safari, Chrome
+   and Firefox, needs no script, and has no row: a card is as high as its own content, the next card goes under the
+   one above it in the same column, and the browser balances the columns. A card that grows (a longer language in its
+   code box) moves the cards under it and, if need be, the cards of the next column: the browser reflows by itself.
+   The order is top to bottom in a column, then the next column. `grid-template-rows: masonry` is not used: only
+   Firefox has it, and only behind a flag.
+
+   No card and no code box has a height, a minimum height or a row of equal height. One column on a phone, two from
+   650px, and three from 1280px where the container says `masonry-wide`.
+   The gaps are two variables of the container: --fl-masonry-col-gap (between the columns) and --fl-masonry-row-gap (under a card).
+   ========================================================================== */
+.masonry {
+    column-count: 1;
+    column-gap: var(--fl-masonry-col-gap, 24px);
+}
+.masonry > * {
+    margin: 0 0 var(--fl-masonry-row-gap, 24px);
+    break-inside: avoid;
+    -webkit-column-break-inside: avoid;
+    page-break-inside: avoid;
+}
+@media (min-width: 650px) {
+    .masonry { column-count: 2; }
+}
+@media (min-width: 1280px) {
+    .masonry.masonry-wide { column-count: 3; }
+}
+
+/* ==========================================================================
+   THE HEADINGS OF A TEXT
+   One scale for every page that reads as a text: the guide, the docs of a product (an app, the Storage Server, the
+   Sync SDK), the release notes, the page of a tool, the pages of an app and the widgets. The band at the top of a
+   page sets its own h1 from the same token, so the title is the same size everywhere (--fl-t1 is --fl-h1).
+
+     rank  token     desktop   phone    set in
+     h1    --fl-t1   40.3 px   36.4 px  capitals, the display hand
+     h2    --fl-t2   29.9 px   26 px    capitals, the display hand
+     h3    --fl-t3   24.7 px   22.1 px  small capitals, a capital at the start of each word
+     h4    --fl-t4   20.8 px   20.8 px  small capitals only, tracked wide, in the soft ink (the size of the prose)
+
+   Calmet has one weight, so the ranks differ in size, in case and in ink, never in weight. Every rank is at least as
+   large as the prose under it, and every rank is smaller than the one above it, at every width. A heading belongs to what
+   follows it: it has more room above than below. The sizes are in the root (flora.css, `--fl-t1` to `--fl-t4`), and
+   a page states no size of its own for these headings. Components (the title of a card, of a tile, of the strip)
+   are no headings of a text and keep their own size.
+   ========================================================================== */
+.docs-content h2,
+.app-section h2,
+.wg-group-title {
+    font-family: var(--font-display);
+    font-size: var(--fl-t2);
+    line-height: 1.15;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    overflow-wrap: anywhere;
+    margin: 1.7em 0 0.5em;
+}
+.docs-content h3,
+.app-section h3,
+.wg-event-group {
+    font-family: var(--font-ui);
+    font-size: var(--fl-t3);
+    line-height: 1.2;
+    letter-spacing: 0.05em;
+    text-transform: none;
+    font-variant-caps: small-caps;
+    overflow-wrap: anywhere;
+    margin: 1.5em 0 0.4em;
+}
+.docs-content h4,
+.app-section h4 {
+    font-family: var(--font-caps);
+    font-size: var(--fl-t4);
+    line-height: 1.25;
+    letter-spacing: 0.1em;
+    text-transform: none;
+    font-variant-caps: all-small-caps;
+    color: var(--fl-soft1);
+    overflow-wrap: anywhere;
+    margin: 1.4em 0 0.4em;
+}
+/* the lists of a text hang the same under their heading on every page */
+.app-copy ul,
+.app-copy ol {
+    margin: 0 0 20px;
+    padding-left: var(--fl-list-indent);
+}
+.app-copy li { margin-bottom: 0.3em; }
+
+/* ==========================================================================
    THE APPS - the index of the demo list, the page of an app and the strip of
    its screenshots. The strip is one row that scrolls sideways: the phone
    first, then the desktop. It takes the focus, so the keyboard can scroll
    it, and its images carry their size, so the page does not jump.
    ========================================================================== */
 .app-section { padding: 56px 0 24px; }
-.app-section h2 { margin: 28px 0 10px; }
 .app-list { list-style: none; margin: 0; padding: 0; columns: 3 220px; column-gap: 28px; }
 .app-list li { break-inside: avoid; margin: 0 0 6px; }
 .app-dl { margin: 0 0 20px; padding-left: 1.2em; }
@@ -4139,10 +4271,10 @@ body.nav-open .fl-beta { visibility: hidden; }
 .ws-steps .app-web { margin-left: 0; }
 /* The text of the apps comes from api.json: a column of readable width. */
 .app-copy { max-width: 46em; }
-.app-copy ul { padding-left: 1.2em; }
+.app-copy p { margin: 0 0 0.65em; }
 .app-card-text { margin: 0 0 14px; }
 .app-card-text p { margin: 0; }
-.app-release-date { margin: -4px 0 8px; color: var(--fl-soft1); }
+.app-copy .app-release-date { margin: -4px 0 8px; color: var(--fl-soft1); }
 /* ---- FEATURE SECTIONS of an app page ----------------------------------------------------
    The features one under the other: a heading and text beside a large picture, the next
    section mirrored. The markup comes from docgen::app_copy::sections_html. The text stands
@@ -4204,8 +4336,11 @@ body.nav-open .fl-beta { visibility: hidden; }
 .app-section .shots { margin: 24px 0 28px; }
 .app-section .app-actions { margin: 4px 0 0; }
 .app-section .app-links { margin-top: 20px; }
-/* The buttons of an app stand below its card. */
+/* The buttons of an app stand at the end of its card, in the box of its name, so the row has the left edge of the name and
+   of the text above it and the card has no gap of its own between the strip and the row. */
 .app-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 14px 0 0; }
+.app-card .shots { margin-bottom: 4px; }
+.app-card .app-actions { margin-top: 12px; }
 /* The Web link of an app: an external link, the arrow is an icon. */
 .app-web {
     display: inline-flex;

@@ -17,8 +17,8 @@
 /* ---- The list of contents ---- */
 .pd-toc {
     position: sticky;
-    top: 88px;
-    max-height: calc(100vh - 112px);
+    top: calc(var(--fl-header-h) + var(--fl-anchor-gap));
+    max-height: calc(100vh - var(--fl-header-h) - 2 * var(--fl-anchor-gap));
     overflow-y: auto;
     padding-right: 8px;
 }
@@ -63,8 +63,6 @@
 
 /* ---- The text column ---- */
 .pd-content { max-width: 820px; }
-.pd-section { scroll-margin-top: 88px; }
-.pd-content h2 { scroll-margin-top: 88px; }
 .pd-section:first-child h2 { margin-top: 0; }
 
 /* A row of facts: the first column is the name of the thing, so it stays on one line. */

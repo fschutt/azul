@@ -66,11 +66,8 @@
     color: var(--color-text);
 }
 
-/* Deep links (#st.Button, #Button.new, #m.dom) must land BELOW the fixed
-   fixed nav strip; the old fixed-sidebar layout never needed this. */
-#api [id] {
-    scroll-margin-top: 72px;
-}
+/* Deep links (#st.Button, #Button.new, #m.dom) land below the fixed nav strip: the scroll
+   padding of the page (flora.css, --fl-header-h) takes care of it for every anchor. */
 
 /* Keep a class/fn block on one printed page (was `.pbi` in main.css,
    which docs pages no longer load). */

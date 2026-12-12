@@ -317,7 +317,6 @@ body.ui-landing {
 
 .example-code {
     position: relative;
-    min-height: 420px;
     max-height: 500px;
     overflow: auto;
     background: var(--fl-code-bg);
