@@ -335,6 +335,12 @@ fn open_tag(html: &str) -> Option<(Vec<(String, String)>, &str)> {
     }
 }
 
+/// The comment that a page holds in the place of something a later pass puts in for a product: `start` is the
+/// start of the comment, as `<!-- HERO_PICTURE `, and the comment is `<!-- HERO_PICTURE ci -->`.
+pub fn product_marker(start: &str, product: &str) -> String {
+    format!("{start}{product} -->")
+}
+
 fn unescape(s: &str) -> String {
     s.replace("&quot;", "\"")
         .replace("&#39;", "'")

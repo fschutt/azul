@@ -30,6 +30,9 @@ use crate::docgen::example_block::esc;
 /// The tag of a hidden demo page: no search engine lists it.
 pub static NOINDEX: &str = "<meta name=\"robots\" content=\"noindex\">";
 
+/// The main button at the top of the page of an app or of a tool. It goes to the list of downloads below.
+pub static DOWNLOAD_BUTTON: &str = "<a class=\"btn btn-primary app-main\" href=\"#downloads\">Download</a>";
+
 /// The color set of the apps pages: they belong to the Workspace.
 static ACCENT: &str = "green";
 
@@ -208,12 +211,8 @@ pub struct Screen {
     pub key: Option<String>,
     /// Whether the picture is for the strip of the page. A picture that only a section of the
     /// page uses says `false`.
-    #[serde(default = "yes")]
+    #[serde(default = "crate::docgen::serde_defaults::yes")]
     pub strip: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 impl Screen {
@@ -628,7 +627,7 @@ fn main_button_html(app: &App, web: &str) -> String {
     let button = if builds_of(app).is_empty() {
         ""
     } else {
-        "<a class=\"btn btn-primary app-main\" href=\"#downloads\">Download</a>"
+        DOWNLOAD_BUTTON
     };
     if button.is_empty() && web.is_empty() {
         return String::new();

@@ -268,7 +268,7 @@ pub const MARKER_START: &str = "<!-- HERO_PICTURE ";
 
 /// The marker a page puts in the place of its hero picture, for the product `product`.
 pub fn marker(product: &str) -> String {
-    format!("{MARKER_START}{product} -->")
+    super::embed::product_marker(MARKER_START, product)
 }
 
 /// Replaces every marker `<!-- {start}<product> -->` of `html` by what `make` gives for the product. `None` when there is no marker.

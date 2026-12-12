@@ -18,8 +18,8 @@ use crate::docgen::example_block::esc;
 /// The most words of a closing line.
 pub const TITLE_WORDS_MAX: usize = 8;
 
-/// The most buttons in the band.
-pub const BUTTONS_MAX: usize = 3;
+/// The most buttons in the band: the band has the buttons of the top band, so it has its limit.
+pub const BUTTONS_MAX: usize = super::product_page::BUTTONS_MAX;
 
 /// The file of the lines, compiled into the binary.
 pub static CONTENT: &str = include_str!("../../page_cta.toml");
@@ -29,7 +29,7 @@ pub const MARKER_START: &str = "<!-- CLOSING_BAND ";
 
 /// The marker of a page of the product `product`.
 pub fn marker(product: &str) -> String {
-    format!("{MARKER_START}{product} -->")
+    super::embed::product_marker(MARKER_START, product)
 }
 
 #[derive(Debug, Deserialize)]

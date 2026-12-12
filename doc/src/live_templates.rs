@@ -65,6 +65,39 @@ pub fn data(rel: &str, compiled: &'static str) -> Cow<'static, str> {
     Cow::Borrowed(compiled)
 }
 
+/// Reads the text of a data file as TOML into `C`, and hands the value to `check`, which lists what
+/// is wrong with it. A text that is no TOML of that shape is one problem, `not readable: ...`. A
+/// value with no problem goes through `into`, which takes the part of it that the caller wants.
+pub fn parse_checked<C, T>(
+    text: &str,
+    check: impl FnOnce(&C) -> Vec<String>,
+    into: impl FnOnce(C) -> T,
+) -> Result<T, Vec<String>>
+where
+    C: serde::de::DeserializeOwned,
+{
+    let content: C = toml::from_str(text).map_err(|e| vec![format!("not readable: {e}")])?;
+    let problems = check(&content);
+    if problems.is_empty() {
+        Ok(into(content))
+    } else {
+        Err(problems)
+    }
+}
+
+/// The data file `rel` (its path under `doc/`) read through [`data`] and `parse`. A file that is not
+/// valid stops the program with its problems, one on each line: a test keeps the compiled-in file
+/// valid.
+pub fn load_data<T>(
+    rel: &str,
+    compiled: &'static str,
+    parse: impl FnOnce(&str) -> Result<T, Vec<String>>,
+) -> T {
+    parse(&data(rel, compiled)).unwrap_or_else(|problems| {
+        panic!("doc/{rel} is not valid:\n  {}", problems.join("\n  "))
+    })
+}
+
 /// The file `name` under `dir`, or `compiled` with a line on stderr when it
 /// cannot be read.
 fn read_from(dir: &Path, name: &str, compiled: &'static str) -> Cow<'static, str> {

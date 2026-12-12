@@ -80,12 +80,8 @@ pub static APP_MOTIFS: &[&str] = &["flame", "wreath", "vine", "horns"];
 pub struct GroupApp {
     pub package: String,
     pub name: String,
-    #[serde(default = "yes")]
+    #[serde(default = "crate::docgen::serde_defaults::yes")]
     pub linked: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 /// An app with a card on the front page: its name there, its package in the demo list and the
@@ -166,7 +162,7 @@ pub struct Page {
     pub standalone: bool,
     /// False for the entry of an app whose group entry says `linked = false`: the menus show the title as
     /// plain text, and no list of pages names the address. The file does not set it. `with_apps` does.
-    #[serde(skip_deserializing, default = "yes")]
+    #[serde(skip_deserializing, default = "crate::docgen::serde_defaults::yes")]
     pub linked: bool,
 }
 
@@ -222,23 +218,12 @@ impl SiteMap {
     /// The map compiled into the binary (in live mode, the file of the
     /// checkout). A test keeps it valid.
     pub fn embedded() -> SiteMap {
-        SiteMap::parse(&crate::live_templates::data("site_map.toml", EMBEDDED)).unwrap_or_else(|problems| {
-            panic!(
-                "doc/site_map.toml is not valid:\n  {}",
-                problems.join("\n  ")
-            )
-        })
+        crate::live_templates::load_data("site_map.toml", EMBEDDED, SiteMap::parse)
     }
 
     /// Reads and checks a map. Every problem is reported, not only the first.
     pub fn parse(text: &str) -> Result<SiteMap, Vec<String>> {
-        let map: SiteMap = toml::from_str(text).map_err(|e| vec![format!("not readable: {e}")])?;
-        let problems = map.validate();
-        if problems.is_empty() {
-            Ok(map)
-        } else {
-            Err(problems)
-        }
+        crate::live_templates::parse_checked(text, SiteMap::validate, |map| map)
     }
 
     /// Everything that can be wrong with the map without looking at the built site.

@@ -169,12 +169,7 @@ struct Content {
 
 /// The pages of the data file (in live mode, the file of the checkout). A test keeps it valid.
 pub fn embedded() -> Vec<PageData> {
-    parse(&crate::live_templates::data("product_pages.toml", EMBEDDED)).unwrap_or_else(|problems| {
-        panic!(
-            "doc/product_pages.toml is not valid:\n  {}",
-            problems.join("\n  ")
-        )
-    })
+    crate::live_templates::load_data("product_pages.toml", EMBEDDED, parse)
 }
 
 /// Reads and checks the data of the pages against the site map.
@@ -183,13 +178,11 @@ pub fn parse(text: &str) -> Result<Vec<PageData>, Vec<String>> {
     if !refused.is_empty() {
         return Err(refused);
     }
-    let content: Content = toml::from_str(text).map_err(|e| vec![format!("not readable: {e}")])?;
-    let problems = validate(&content.pages, &SiteMap::embedded());
-    if problems.is_empty() {
-        Ok(content.pages)
-    } else {
-        Err(problems)
-    }
+    crate::live_templates::parse_checked(
+        text,
+        |content: &Content| validate(&content.pages, &SiteMap::embedded()),
+        |content| content.pages,
+    )
 }
 
 /// The keys that the data of the pages no longer has: `status` of a feature (the pages show no
@@ -249,12 +242,7 @@ struct HeadlineContent {
 
 /// The headlines of the data file (in live mode, the file of the checkout). A test keeps it valid.
 pub fn headlines() -> Vec<Headline> {
-    parse_headlines(&crate::live_templates::data("page_headlines.toml", HEADLINES)).unwrap_or_else(|problems| {
-        panic!(
-            "doc/page_headlines.toml is not valid:\n  {}",
-            problems.join("\n  ")
-        )
-    })
+    crate::live_templates::load_data("page_headlines.toml", HEADLINES, parse_headlines)
 }
 
 /// The headline of the page of a product, if it has one. A page without one shows the name of the
@@ -265,13 +253,11 @@ pub fn headline_of(product: &str) -> Option<String> {
 
 /// Reads and checks the headlines against the site map.
 pub fn parse_headlines(text: &str) -> Result<Vec<Headline>, Vec<String>> {
-    let content: HeadlineContent = toml::from_str(text).map_err(|e| vec![format!("not readable: {e}")])?;
-    let problems = validate_headlines(&content.headlines, &SiteMap::embedded());
-    if problems.is_empty() {
-        Ok(content.headlines)
-    } else {
-        Err(problems)
-    }
+    crate::live_templates::parse_checked(
+        text,
+        |content: &HeadlineContent| validate_headlines(&content.headlines, &SiteMap::embedded()),
+        |content| content.headlines,
+    )
 }
 
 /// What can be wrong with the headlines: a product that the site map does not have, a product

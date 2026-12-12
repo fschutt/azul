@@ -71,7 +71,7 @@ pub struct Screen {
     /// The file names are positional and change when scenes are inserted. A page names a screen by its key.
     pub key: String,
     /// Whether the strip of the app shows the picture. A picture made only for a feature section says `false`.
-    #[serde(default = "yes")]
+    #[serde(default = "crate::docgen::serde_defaults::yes")]
     pub strip: bool,
     /// The file in the folder of the app.
     pub file: String,
@@ -84,10 +84,6 @@ pub struct Screen {
     pub pixel_width: u32,
     pub pixel_height: u32,
     pub bytes: u64,
-}
-
-fn yes() -> bool {
-    true
 }
 
 /// The screens of one app.
@@ -201,7 +197,7 @@ struct SceneData {
     name: String,
     alt: String,
     key: String,
-    #[serde(default = "yes")]
+    #[serde(default = "crate::docgen::serde_defaults::yes")]
     strip: bool,
     /// The bands of the preset that this scene leaves out of its picture, in points, when they are not the platform's.
     #[serde(default)]

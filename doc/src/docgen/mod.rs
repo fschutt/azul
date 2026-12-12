@@ -21,6 +21,7 @@ pub mod product_page;
 pub mod release_downloads;
 pub mod sharedot_hero;
 mod search;
+mod serde_defaults;
 pub mod site_map;
 pub mod site_nav;
 pub mod site_screens;
@@ -1329,31 +1330,28 @@ pub fn azlin_blog_orb() -> String {
 
 /// The two sockets around two copies of a mark, `home` for the link and `menu` for the button of a phone.
 fn orb_socket(home: &str, menu: &str) -> String {
-    format!(
-        r##"<a href="/" class="fl-orb fl-orb-home" aria-label="Go to the homepage">
-          <span class="fl-orb-well" aria-hidden="true">
+    let socket = |mark: &str| {
+        format!(
+            r##"          <span class="fl-orb-well" aria-hidden="true">
             <span class="fl-orb-well-shadow"></span>
             <span class="fl-orb-well-bounce"></span>
           </span>
           <span class="fl-orb-collar" aria-hidden="true"></span>
           <span class="fl-orb-stone">
-            {home}
+            {mark}
             <span class="fl-orb-gloss" aria-hidden="true"></span>
             <span class="fl-orb-edge" aria-hidden="true"></span>
-          </span>
+          </span>"##
+        )
+    };
+    let (home, menu) = (socket(home), socket(menu));
+    format!(
+        r##"<a href="/" class="fl-orb fl-orb-home" aria-label="Go to the homepage">
+{home}
         </a>
         <button class="fl-orb fl-orb-menu" type="button" aria-label="Open site navigation" aria-expanded="false" aria-controls="site-nav-panel"
           onclick="var o=document.body.classList.toggle('nav-open');this.setAttribute('aria-expanded',o);">
-          <span class="fl-orb-well" aria-hidden="true">
-            <span class="fl-orb-well-shadow"></span>
-            <span class="fl-orb-well-bounce"></span>
-          </span>
-          <span class="fl-orb-collar" aria-hidden="true"></span>
-          <span class="fl-orb-stone">
-            {menu}
-            <span class="fl-orb-gloss" aria-hidden="true"></span>
-            <span class="fl-orb-edge" aria-hidden="true"></span>
-          </span>
+{menu}
         </button>"##
     )
 }
