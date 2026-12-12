@@ -111,7 +111,7 @@ fn a_cut_off_region_and_a_region_with_more_are_refused() {
     more.extend_from_slice(&[0u8; 40]);
     assert_eq!(open(&more, 2).unwrap_err().code, "sdt-reject-meta-length");
     // the table says 2 blocks, the prelude says 3
-    assert_eq!(open(&good, 3).unwrap_err().code, "sdt-reject-meta-length");
+    assert_eq!(open(&good, 3).unwrap_err().code, "sdt-reject-meta-pages");
     // the table says 2 blocks, the prelude says 1
     assert_eq!(open(&good, 1).unwrap_err().code, "sdt-reject-meta-pages");
 }
