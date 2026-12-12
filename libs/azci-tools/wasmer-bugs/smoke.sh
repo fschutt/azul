@@ -93,8 +93,9 @@ if command -v wasixcc >/dev/null; then
     python3 "$BUGS/pad-wasm.py" "$child" 60
   done
   out="$(perl -e 'alarm shift; exec @ARGV' 300 "$W" run "$D/exec/exec-cache.wasm" --volume "$D/exec:/app" -- 12 2>&1)"
-  grep -q 'exec-cache: all steps ran the bytes on disk' <<<"$out"
-  result "a changed file runs the bytes on disk (exec cache): $(grep -c 'WRONG' <<<"$out") wrong steps" $?
+  wrong="$(grep -c 'WRONG' <<<"$out")"
+  [ "$wrong" = 0 ] && grep -q 'exec-cache: all steps ran the bytes on disk' <<<"$out"
+  result "a changed file runs the bytes on disk (exec cache): $wrong wrong steps" $?
   median="$(awk '/spawn ms:/ {print $6}' <<<"$out")"
   [ -n "$median" ] && [ "${median%.*}" -lt 30 ]
   result "a spawn of a 60 MB file that was spawned before takes under 30 ms (exec cache): median ${median:-none} ms" $?
