@@ -343,25 +343,28 @@ def walk(node, keys):
 
 
 def role_keys(role, keys):
-    """The permission keys a seeded role holds."""
+    """The permission keys a seeded role holds. The rule is the one of the app (`seed_permissions` in azul-erp's auth.rs): the viewer reads,
+    each other role has the modules of its work, every role has the `self:` keys of its own account, the administrator has every key."""
     def module(k):
         return k.split(":")[0]
 
     def action(k):
         return k.split(":")[2]
-    reads = [k for k in keys if action(k) in ("read", "read_own")]
+
+    def reads(k):
+        return action(k) in ("read", "read_own")
+    full = {
+        "accountant": {"accounting", "ar", "ap", "banking", "assets", "billing"},
+        "sales": {"sales", "crm", "returns", "ecommerce"},
+        "purchasing": {"procurement", "ap", "inventory"},
+        "warehouse": {"inventory", "logistics", "returns"},
+    }
     if role == "administrator":
         return list(keys)
     if role == "viewer":
-        return reads
-    sets = {
-        "accountant": ({"accounting", "ap", "ar", "assets", "banking", "billing", "dashboard", "imports"}, {"sales", "procurement", "inventory", "core", "hr"}),
-        "sales": ({"sales", "crm", "returns", "ar", "dashboard", "ecommerce"}, {"billing", "inventory", "core", "support"}),
-        "purchasing": ({"procurement", "inventory", "logistics", "ap", "dashboard"}, {"sales", "accounting", "core", "manufacturing"}),
-        "warehouse": ({"inventory", "logistics", "returns", "dashboard"}, {"procurement", "sales", "core"}),
-    }
-    full, read_only = sets[role]
-    return [k for k in keys if module(k) in full or (module(k) in read_only and k in reads)]
+        return [k for k in keys if reads(k) or module(k) == "self"]
+    read_only = {"sales": {"ar"}}.get(role, set())
+    return [k for k in keys if module(k) in full[role] or module(k) == "self" or (module(k) in read_only and action(k) == "read")]
 
 
 # ---------------------------------------------------------------- the company

@@ -13,8 +13,8 @@ company. The files are written by `scripts/azerp_fixtures.py`; do not edit them 
 
 | File | Bytes | Tables | Rows | What it is |
 |---|---|---|---|---|
-| `empty_company.json` | 108,065 | 14 | 632 | A set-up company with no documents: settings, 6 roles with their permissions, the chart of accounts (40), 4 tax rates, the fiscal years 2025 (closed) and 2026 (open), payment terms, dunning levels, number sequences, the administrator. For first-run and empty states. |
-| `mustermann.json` | 271,824 | 54 | 1,021 | The whole small company. It contains `empty_company.json` and adds what is listed below. |
+| `empty_company.json` | 95,849 | 14 | 548 | A set-up company with no documents: settings, 6 roles with their permissions, the chart of accounts (40), 4 tax rates, the fiscal years 2025 (closed) and 2026 (open), payment terms, dunning levels, number sequences, the administrator. For first-run and empty states. |
+| `mustermann.json` | 259,608 | 54 | 937 | The whole small company. It contains `empty_company.json` and adds what is listed below. |
 | `scenario_bad_drafts.json` | 5,417 | 2 | 12 | Four DRAFT entries that must not post: debit 1,000.00 against credit 900.00; a line with a debit and a credit; a negative amount; a line on the inactive account 9999. New rows only: load it on top of `mustermann.json`. |
 | `scenario_valid_drafts.json` | 3,985 | 2 | 9 | Three balanced DRAFT entries (100.00, 200.00, 300.00). New rows only, for the numbering tests. |
 
@@ -28,7 +28,7 @@ administrator, the roles and the seed data.
 | Part | Content |
 |---|---|
 | People | 3 users, all with `password_hash = "unset"` (a scene carries no hash): Erika Musterfrau (`administrator`), Max Mustermann (`accountant`), Vera Beispiel (`viewer`). 2 employees. |
-| Roles | `administrator`, `accountant`, `sales`, `purchasing`, `warehouse`, `viewer`; 538 role permissions over the permission keys of the API JSON. |
+| Roles | `administrator`, `accountant`, `sales`, `purchasing`, `warehouse`, `viewer`; 454 role permissions over the 223 permission keys of the API JSON. The administrator has every key; the other roles follow the seed rule of the app (`seed_permissions` in `azul-erp/src/auth.rs`): the viewer reads, the accountant has accounting, receivables, payables, banking, assets and billing, and so on. |
 | Chart of accounts | 40 accounts in the style of the SKR03: 0200 to 9999. 9999 is inactive. |
 | Customers, suppliers | 8 customers with an address and a contact each, 5 suppliers with an address and a made-up IBAN. |
 | Stock | 12 products (9 goods in stock, 3 services) in 2 warehouses. 34 stock movements; the 15 stock levels are their sums. |
