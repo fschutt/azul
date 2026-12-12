@@ -3300,3 +3300,21 @@ fn the_node_wrappers_reach_koffi_only_through_the_runtime_object() {
     assert_none("node/azul.js", offenders);
     assert!(text.contains("readArray(p, typeName, len)"), "the runtimes of the Node binding have no readArray");
 }
+
+/// A Vec of wrapped classes has a list of handles in the Haskell binding: `Azul.<Vec>.toList` gives
+/// the items as handles that own a copy each. Before, `<vec>ToList` existed only in the chunk modules
+/// of `Azul.Types`, which `Azul` does not re-export, and gave raw records no getter takes.
+#[test]
+fn a_haskell_vec_of_wrapped_items_has_a_list_of_handles() {
+    let files = generated_tree("haskell", &["hs"]);
+    let all: String = files.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(
+        all.contains("storageObjectInfoVecToList :: StorageObjectInfoVec -> IO [StorageObjectInfo]"),
+        "no handle-level list for StorageObjectInfoVec in the Haskell binding"
+    );
+    let class_module = files
+        .iter()
+        .find(|(path, _)| path.ends_with("/Azul/StorageObjectInfoVec.hs"))
+        .unwrap_or_else(|| panic!("no module Azul.StorageObjectInfoVec among {} Haskell files", files.len()));
+    assert!(class_module.1.contains("toList = I.storageObjectInfoVecToList"), "{}", class_module.1);
+}

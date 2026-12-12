@@ -185,7 +185,9 @@ def check_output(lang, proc):
 # What a program says when the call at its end fails because the folder has no conflict to settle.
 # The program has no handler, so the language says it: a message that names the missing conflict, the
 # call, or the way the language ends a program on an error. C ends with the exit code and says nothing.
-NO_CONFLICT_SAYS = ("no conflict", "resolve failed", "sync error", "result is Error", "NotFound", "ResultException")
+NO_CONFLICT_SAYS = (
+    "no conflict", "resolve failed", "sync error", "result is Error", "NotFound", "ResultException", "unwrap on Err",
+)
 
 
 def judge(case, proc):

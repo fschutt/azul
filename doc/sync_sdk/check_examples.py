@@ -278,9 +278,11 @@ def gen_haskell(outdir):
     vecs = {m["ret"][5:] for i in classes.values() for m in i["methods"] if m["ret"].startswith("list ")}
     for v in sorted(vecs):
         top.append(f"data {v}Vec = {v}Vec")
-        top.append(f"{lower_first(v)}VecToList :: {v}Vec -> IO [{v}]")
-        top.append(f"{lower_first(v)}VecToList _ = pure []")
     open(os.path.join(outdir, "AzlinSync.hs"), "w").write("\n".join(top) + "\n")
+    for v in sorted(vecs):
+        o = [f"module AzlinSync.{v}Vec where", "import AzlinSync",
+             f"toList :: {v}Vec -> IO [{v}]", "toList _ = pure []"]
+        open(os.path.join(outdir, "AzlinSync", v + "Vec.hs"), "w").write("\n".join(o) + "\n")
     for c, info in classes.items():
         if not info["methods"] and not info["fields"]: continue
         o = [f"module AzlinSync.{c} where", "import AzlinSync"]

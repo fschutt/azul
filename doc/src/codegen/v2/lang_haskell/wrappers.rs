@@ -2333,8 +2333,45 @@ fn emit_class_functions(b: &mut CodeBuilder, class: &str, ctx: &Ctx, module: &st
     }
     if emitted_any {
         emit_vec_from_list(b, class, ctx, module);
+        emit_vec_to_list(b, class, ctx, module);
         ctx.set_home(class, module);
     }
+}
+
+/// `<vec>ToList :: <Vec> -> IO [item]`: the elements of a Vec handle as a Haskell list, for a Vec of
+/// wrapped classes (`StorageObjectInfoVec`). Each item is a handle that owns a deep copy, so the list
+/// outlives the Vec. The helper of `Azul.Types` does the copying and returns the raw records; this
+/// one wraps each record in a handle. A Vec whose items have no deep copy export has no list.
+fn emit_vec_to_list(b: &mut CodeBuilder, class: &str, ctx: &Ctx, module: &str) {
+    let Some(s) = ctx.ir.find_struct(class).filter(|_| ctx.wrapped.contains(class)) else {
+        return;
+    };
+    let Some(item) = super::types::detect_vec_elem_type(s) else {
+        return;
+    };
+    let item_has_copy = ctx
+        .ir
+        .functions_for_class(&item)
+        .any(|f| f.kind == FunctionKind::DeepCopy);
+    if !ctx.wrapped.contains(&item) || !item_has_copy {
+        return;
+    }
+    let hs = haskell_data_name(class);
+    let class_prefix = lower_first(&hs);
+    let item_hs = haskell_data_name(&item);
+    let item_prefix = lower_first(&item_hs);
+    let name = ctx.unique_name(module, &format!("{class_prefix}ToList"));
+    let doc = "The items of the Vec, each a handle that owns a copy (the list outlives the Vec).";
+    b.line(&format!("-- | {doc}"));
+    b.line(&format!("{name} :: {hs} -> IO [{item_hs}]"));
+    b.line(&format!("{name} __v = do"));
+    b.indent();
+    b.line(&format!("__raw <- {class_prefix}ToValue __v"));
+    b.line(&format!("__items <- T.{class_prefix}ToList __raw"));
+    b.line(&format!("mapM {item_prefix}FromValue __items"));
+    b.dedent();
+    b.blank();
+    ctx.record_alias(class, &name, "toList", &[doc.to_string()]);
 }
 
 /// `<vec>FromList :: [item] -> IO <Vec>`: a Vec built from a Haskell list. The items are copied

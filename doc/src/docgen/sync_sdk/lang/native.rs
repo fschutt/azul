@@ -1439,7 +1439,7 @@ fn hs_steps(c: &mut Code, steps: &[Stmt], in_except: bool, types: &[(String, Str
                     c,
                     &list_name,
                     wrapper(false),
-                    &format!("{}VecToList {list}", camel(&snake(elem))),
+                    &format!("{elem}Vec.toList {list}"),
                 );
                 let header = format!("forM_ {list_name} $ \\{item} -> do");
                 c.line(&if in_except {
@@ -1499,6 +1499,7 @@ fn hs_modules(steps: &[Stmt], out: &mut BTreeSet<String>) {
             }
             Stmt::Each { elem, body, .. } => {
                 out.insert(elem.clone());
+                out.insert(format!("{elem}Vec"));
                 hs_modules(body, out);
             }
             Stmt::Say { .. } => {}
