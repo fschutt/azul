@@ -5,6 +5,7 @@ use super::{
     related::Method,
     snippets::Language,
 };
+use crate::docgen::heading_scale_test as sheets;
 use crate::docgen::language_button_html;
 
 /// The text of the rule of `css` that starts with `selector` (up to its closing brace).
@@ -483,13 +484,56 @@ fn the_lists_of_methods_wrap_on_a_phone_and_look_like_the_rest_of_the_events() {
     assert!(!css.contains("white-space: nowrap"), "nothing of the events is kept on one line");
 }
 
+/// The size in px of the text of an element of the page, at a width, from the cascade of the three sheets of the page: the
+/// chain is the element and what is above it in the page.
+fn size_of(rules: &[sheets::Rule], chain: &[sheets::El], width: u32) -> f64 {
+    let v = sheets::value(rules, chain, "font-size", width).unwrap_or_else(|| panic!("no size at {width}"));
+    v.strip_suffix("px").unwrap_or_else(|| panic!("{v} is not in px")).parse().unwrap()
+}
+
+/// The elements above the note: the page of the widgets is a docs page.
+fn above_the_note() -> Vec<sheets::El> {
+    vec![
+        sheets::el("html", &[], ""),
+        sheets::el("body", &["docs"], ""),
+        sheets::el("main", &[], "main-content"),
+        sheets::el("section", &["docs-body"], ""),
+        sheets::el("div", &["container", "wg-container"], ""),
+    ]
+}
+
 #[test]
-fn the_note_at_the_top_has_the_style_of_the_notes_and_room_before_the_page() {
-    let css = WIDGETS_CSS;
-    assert!(rule_of(css, ".wg-note {").contains("font-size: 14px"));
-    assert!(rule_of(css, ".wg-top-note {").contains("margin: 0 0 24px"));
-    // the note is no card and no table, and the script adds nothing to it: no button, no clipboard
-    assert!(!rule_of(css, ".wg-top-note {").contains("background"));
+fn the_text_of_the_note_at_the_top_is_the_size_of_the_text_of_the_page_at_every_width_and_cannot_shrink_again() {
+    let mut rules = sheets::rules_of(sheets::FLORA);
+    rules.extend(sheets::rules_of(sheets::DOCS));
+    rules.extend(sheets::rules_of(sheets::WIDGETS));
+    let mut note = above_the_note();
+    note.extend([sheets::el("div", &["wg-top-note"], "wg-builder-note"), sheets::el("p", &["wg-top-note-text"], "")]);
+    let mut small_note = above_the_note();
+    small_note.push(sheets::el("p", &["wg-note"], ""));
+    let body = &above_the_note()[..2];
+    for width in sheets::WIDTHS {
+        // the size of the text of the page is the size of the body: `--fl-text`
+        let text = size_of(&rules, body, width);
+        let size = size_of(&rules, &note, width);
+        assert!(size >= 16.0, "the text of the note is {size}px at {width}px, less than 1rem");
+        assert!(size >= text, "the text of the note is {size}px at {width}px, the text of the page {text}px");
+        assert!(size > size_of(&rules, &small_note, width), "at {width}px the note is as small as the small notes");
+    }
+    assert_eq!(size_of(&rules, &note, sheets::PHONE), 20.0, "the phone preset, written out");
+    // the size comes from the one reading size of the site and is stated in the rule of the text: no px of its own
+    let text_rule = rule_of(WIDGETS_CSS, ".wg-top-note-text {");
+    assert!(text_rule.contains("font-size: var(--fl-text)"), "{text_rule}");
+    // the box has room before the page and nothing else: no card, no table, no clipboard
+    let box_rule = rule_of(WIDGETS_CSS, ".wg-top-note {");
+    assert!(box_rule.contains("margin: 0 0 28px") && !box_rule.contains("background") && !box_rule.contains("font-size"), "{box_rule}");
+    // the buttons are the buttons of the app pages at their size: this sheet restyles none of them
+    assert!(!WIDGETS_CSS.contains(".btn") && !WIDGETS_CSS.contains(".app-actions"), "the sheet of the page changes the buttons");
+    // the rule of the old 15 px note went with the old sentence
+    assert!(!WIDGETS_CSS.contains("wg-note wg-top-note"));
+    assert!(rule_of(WIDGETS_CSS, ".wg-top-note-text {").contains("line-height: 1.4"));
+    // the small note style stays for the cards
+    assert!(rule_of(WIDGETS_CSS, ".wg-note {").contains("font-size: 14px"));
     let page_html = the_page(&[]);
     assert!(!main_of(&page_html).contains("wg-builder-note"), "a page built without a Builder link has no note");
 }

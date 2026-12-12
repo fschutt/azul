@@ -18,16 +18,17 @@
 //! every renderer draws it the same way, and it stays clear at 16 px. The drawing is a little smaller than the
 //! viewBox, to leave room for the shadow.
 //!
-//! The orb of the blog has the colors of the liturgical year in its disc, and the arrow of the logo on top. The
-//! disc is built in layers, in this order: the wheel, six copies of the wheel that blur it, the blue middle, the dome,
-//! the rim, the cap of light, the gold edge, and the arrow with its drop. The wheel is the drawing of the owner, with
-//! hard edges. A copy of it turned by a few degrees, laid over it with the opacity 1/2, then 1/3 and so on, makes
-//! the mean of all of them, as a spin blur does: the border of two wedges becomes a stair of seven steps, and the narrow
-//! wedges (the Triduum, Pentecost) lose most of their color. So the disc reads as a turning color wheel and not as
-//! a calendar. The middle is blue, as the disc of the logo is, and fades out toward the rim, so the wheel
-//! shows at the edge and the white arrow stands on the blue. One function (`Cycle::color`) gives the color of a point
-//! for the PNG, with the same copies, so both files look the same. The nav strip of the blog draws the same wheel
-//! inside the logo (`orb::blog_mark`): [`wheel_disc`] gives its layers.
+//! The orb of the blog is the blue disc of the logo with the colors of the liturgical year only at its edge. The
+//! disc is built in layers, in this order: the wheel, copies of the wheel that blur it, the blue middle, the dome,
+//! the rim, the cap of light, the gold edge, and the arrow with its drop. The wheel is the drawing of the church year,
+//! with hard edges and the gold of the site where the white seasons are. A copy of it turned clockwise by a few degrees,
+//! laid over it with the opacity 1/2, then 1/3 and so on, makes the mean of the copies. That is a trailing spin blur:
+//! the border of two wedges becomes a ramp that is many degrees wide, and the narrow wedges (the Triduum, Pentecost)
+//! are only a tint. No copy is turned the other way. The blue covers the wheel up to the last fifth of the radius, so the
+//! wheel shows only as a ring at the edge and it is not obvious what the icon stands for. One function (`Cycle::color`)
+//! gives the color of a point for the PNG, with the same copies, so both files look the same. The wheel is drawn once, in
+//! `<defs>`, and each copy is a `<use>` of it, so a copy costs a few bytes. The nav strip of the blog draws the same wheel
+//! inside the logo (`orb::blog_mark`): [`wheel_defs`] and [`wheel_disc`] give its parts.
 //!
 //! The PNG files are drawn here from the same numbers, with no renderer. Each layer of the SVG is
 //! composited again in each sample, six by six in each pixel. The shadow outside the disc has an alpha
@@ -142,27 +143,32 @@ static GLOSS_TILT: f64 = -20.0;
 /// one day, as 360 degrees stand for 365 days. The calendar fits the drawing. Advent is 4 weeks, about 25
 /// days. Christmas time to the Baptism of the Lord is about 18 days. Lent is 40 days of fasting, drawn as
 /// 39 degrees. Easter time is 50 days, drawn as 50 degrees. The Triduum is 3 days and Pentecost is 1 day.
-/// They are drawn 8 and 7 degrees wide, so that they stay visible after the spin blur. Ordinary Time pays for
+/// They are drawn 8 and 7 degrees wide, so that they show as a tint after the spin blur. Ordinary Time pays for
 /// it, with 54 and 159 degrees. The days from Ash Wednesday to Pentecost move with the date of Easter, by
 /// up to 35 days from year to year. The drawing shows a late Easter, like 20 April 2025.
+///
+/// The white seasons, Christmas and Easter, are gold, the light gold of the buttons and of the strip of the site
+/// (`--fl-gold-t` in `flora.css`), so the edge of the orb and the wheel are of one family.
 static CYCLE: [(f64, f64, &str); 8] = [
     (0.0, 25.0, "#6600b3"),
-    (25.0, 43.0, "#ffffff"),
+    (25.0, 43.0, "#dcc17c"),
     (43.0, 97.0, "#006000"),
     (97.0, 136.0, "#800080"),
     (136.0, 144.0, "#000000"),
-    (144.0, 194.0, "#ffffff"),
+    (144.0, 194.0, "#dcc17c"),
     (194.0, 201.0, "#cc0000"),
     (201.0, 360.0, "#006000"),
 ];
 /// The spin blur: the wheel is drawn this many times, the sharp one and the copies that blur it.
-static SPIN_COPIES: usize = 7;
-/// Each copy is turned from the sharp wheel by a multiple of this many degrees: 0, -1, +1, -2, +2, -3, +3 times it.
-static SPIN_STEP: f64 = 2.5;
-/// The blue of the middle is 1 up to this fraction of `RADIUS`, and falls to 0 at `BLUE_REACH`. The arrow lies on the
-/// middle, so the blue has to reach past it to be seen, and the wheel shows toward the rim.
-static BLUE_CORE: f64 = 0.25;
-static BLUE_REACH: f64 = 0.9;
+static SPIN_COPIES: usize = 30;
+/// Each copy is turned clockwise from the sharp wheel by a multiple of this many degrees: 0, 1, 2 and so on times it.
+/// The copies reach 58 degrees, so the border of two wedges is a ramp that wide.
+static SPIN_STEP: f64 = 2.0;
+/// The blue of the middle is 1 up to this fraction of `RADIUS`, and falls to 0 at `BLUE_REACH`. The blue covers the
+/// wheel almost all the way: only the last quarter of the radius shows the colors of the year, and the gold edge
+/// lies over its end.
+static BLUE_CORE: f64 = 0.72;
+static BLUE_REACH: f64 = 0.95;
 /// A wedge runs this many degrees under the next one, so there is no seam between them.
 static OVERLAP: f64 = 0.6;
 /// The radius of the wedges: a little inside the outer edge of the gold, so the gold covers their ends.
@@ -338,19 +344,10 @@ fn blue_weight(radius: f64) -> f64 {
     1.0 - smoothstep(BLUE_CORE, BLUE_REACH, radius)
 }
 
-/// The turn of each copy of the wheel, in degrees, in the order they are drawn: the sharp wheel (0), then the copies
-/// to the left and to the right of it, each pair a step wider than the one before.
+/// The turn of each copy of the wheel, in degrees, in the order they are drawn: the sharp wheel (0), then the copies,
+/// each one a step further clockwise than the one before. No copy is turned the other way.
 fn spin_offsets() -> Vec<f64> {
-    (0..SPIN_COPIES)
-        .map(|k| {
-            let steps = k.div_ceil(2) as f64;
-            if k % 2 == 1 {
-                -steps * SPIN_STEP
-            } else {
-                steps * SPIN_STEP
-            }
-        })
-        .collect()
+    (0..SPIN_COPIES).map(|k| k as f64 * SPIN_STEP).collect()
 }
 
 /// The liturgical wheel with its colors read out of [`CYCLE`].
@@ -376,8 +373,9 @@ impl Cycle {
     }
 
     /// The color of the spun wheel in the direction `angle`: the mean of the sharp wheel and its copies. A copy turned
-    /// clockwise by `turn` degrees shows in the direction `angle` what the sharp wheel shows at `angle - turn`. The SVG
-    /// lays the copies over each other with the opacity 1/2, 1/3 and so on, which makes the same mean.
+    /// clockwise by `turn` degrees shows in the direction `angle` what the sharp wheel shows at `angle - turn`, so a
+    /// color trails behind the border it started at. The SVG lays the copies over each other with the opacity 1/2, 1/3
+    /// and so on, which makes the same mean.
     fn wedge_color(&self, angle: f64) -> Rgb {
         let turns = spin_offsets();
         let mut sum = [0.0; 3];
@@ -390,7 +388,8 @@ impl Cycle {
     }
 
     /// The color at `angle` (degrees, clockwise from 12 o'clock) and `radius` (a fraction of `RADIUS`): the spun
-    /// wheel, pulled toward the blue of the logo in the middle. The SVG and the PNG both use this.
+    /// wheel at the edge, and the blue of the logo from the middle out to `BLUE_CORE`. The PNG uses this, and the SVG
+    /// draws the same colors with its layers.
     fn color(&self, angle: f64, radius: f64) -> Rgb {
         mix(self.wedge_color(angle), self.blue, blue_weight(radius))
     }
@@ -432,39 +431,50 @@ fn wedge_copy(cycle: &Cycle) -> String {
     out
 }
 
-/// A number with three decimals at most, no zeros at the end: for the opacity of a copy.
-fn num3(v: f64) -> String {
-    let text = format!("{v:.3}");
+/// A number with four decimals at most, no zeros at the end: for the opacity of a copy.
+fn num4(v: f64) -> String {
+    let text = format!("{v:.4}");
     text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-/// The wheel of the blog and its spin blur, in the units of the logo: the sharp wheel, then each copy turned about the
-/// center of the disc, in a group with the opacity 1/2, 1/3, 1/4 and so on. The copy `k` has the opacity `1 / (k + 1)`, so
-/// that the layers make the mean of all copies, and each one weighs the same.
-fn wheel_shapes(cycle: &Cycle) -> String {
-    let copy = wedge_copy(cycle);
-    let mut out = format!("{copy}\n");
+/// The wheel is the group with this id in `<defs>`, and each layer of the blur is a `<use>` of it.
+static WHEEL_ID: &str = "wheel";
+
+/// The wheel of the blog and its spin blur, in the units of the logo: the sharp wheel, then each copy turned clockwise
+/// about the center of the disc, with the opacity 1/2, 1/3, 1/4 and so on. The copy `k` has the opacity `1 / (k + 1)`, so
+/// that the layers make the mean of all copies, and each one weighs the same. The copies are `<use>` of the group in
+/// [`wheel_group`].
+fn wheel_shapes() -> String {
+    let mut out = format!("<use href=\"#{WHEEL_ID}\"/>\n");
     for (k, turn) in spin_offsets().iter().enumerate().skip(1) {
         out.push_str(&format!(
-            "<g opacity=\"{}\" transform=\"rotate({} {CENTER} {CENTER})\">{copy}</g>\n",
-            num3(1.0 / (k as f64 + 1.0)),
+            "<use href=\"#{WHEEL_ID}\" opacity=\"{}\" transform=\"rotate({} {CENTER} {CENTER})\"/>\n",
+            num4(1.0 / (k as f64 + 1.0)),
             num(*turn)
         ));
     }
     out
 }
 
+/// The sharp wheel as a group with the id of [`WHEEL_ID`], for the `<defs>`.
+fn wheel_group(cycle: &Cycle) -> String {
+    format!("<g id=\"{WHEEL_ID}\">{}</g>", wedge_copy(cycle))
+}
+
 /// The radial gradient of the blue middle: the blue of the logo at the center, with the opacity of `blue_weight` along
-/// the radius up to `BLUE_REACH`, in nine stops along its smooth step. `id` is the id of the gradient.
+/// the radius up to `BLUE_REACH`. The stops are the end of the flat middle and eight steps down along the smooth step.
+/// `id` is the id of the gradient.
 fn blue_gradient(cycle: &Cycle, id: &str) -> String {
-    let stops: String = (0..=8_i32)
-        .map(|k| {
-            let t = f64::from(k) / 8.0;
+    let mut radii = vec![0.0, BLUE_CORE];
+    radii.extend((1..=8_i32).map(|k| BLUE_CORE + (BLUE_REACH - BLUE_CORE) * f64::from(k) / 8.0));
+    let stops: String = radii
+        .iter()
+        .map(|radius| {
             format!(
                 "<stop offset=\"{}\" stop-color=\"{}\" stop-opacity=\"{}\"/>",
-                num(t),
+                num(radius / BLUE_REACH),
                 hex_text(cycle.blue),
-                num(blue_weight(t * BLUE_REACH))
+                num(blue_weight(*radius))
             )
         })
         .collect();
@@ -476,9 +486,11 @@ fn blue_shape() -> String {
     circle((BLUE_REACH * RADIUS * 100.0).round() / 100.0, "blue")
 }
 
-/// What the nav strip of the blog needs in the `<defs>` of the logo: the gradient of the blue middle. Its id is `blue`.
+/// What the nav strip of the blog needs in the `<defs>` of the logo: the gradient of the blue middle, with the id `blue`,
+/// and the wheel, with the id `wheel`.
 pub fn wheel_defs() -> String {
-    blue_gradient(&Cycle::new(), "blue")
+    let cycle = Cycle::new();
+    format!("{}\n{}", blue_gradient(&cycle, "blue"), wheel_group(&cycle))
 }
 
 /// The gold edge as the logo shows it: the outer half of its stroke. The logo paints the stroke under the fill of the
@@ -487,16 +499,16 @@ pub fn wheel_defs() -> String {
 fn outer_edge_shape() -> String {
     format!(
         "<circle cx=\"{CENTER}\" cy=\"{CENTER}\" r=\"{}\" fill=\"none\" stroke=\"url(#b)\" stroke-width=\"{}\"/>",
-        num3(RADIUS + EDGE / 4.0),
-        num3(EDGE / 2.0)
+        num(RADIUS + EDGE / 4.0),
+        num(EDGE / 2.0)
     )
 }
 
 /// The disc of the orb of the blog in the units of the logo, in the order they lie on each other: the wheel and its
 /// blur steps, the blue middle, and the gold edge over their ends. The logo of the nav strip puts these in the place
-/// of its blue disc. They use the gradients `blue` ([`wheel_defs`]) and `b` (the gold of the logo).
+/// of its blue disc. They use what [`wheel_defs`] defines and the gradient `b` (the gold of the logo).
 pub fn wheel_disc() -> String {
-    format!("{}{}{}", wheel_shapes(&Cycle::new()), blue_shape(), outer_edge_shape())
+    format!("{}{}{}", wheel_shapes(), blue_shape(), outer_edge_shape())
 }
 
 // ---- the SVG ---------------------------------------------------------------------------------------
@@ -609,12 +621,11 @@ fn arrow_shapes() -> String {
 /// steps, the blue middle, the dome, the rim, the cap of light, the gold edge, and last the drop of the arrow and the
 /// white arrow of the logo. The file holds no filter and no address.
 pub fn blog_svg() -> String {
-    let cycle = Cycle::new();
     let [cx, cy, r] = DISC_GRADIENT;
     format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {VIEW} {VIEW}\">\n\
          <defs>\n\
-         {blue_gradient}\n\
+         {wheel_defs}\n\
          <radialGradient id=\"dome\" cx=\"{cx}\" cy=\"{cy}\" r=\"{r}\" gradientTransform=\"{disc}\" gradientUnits=\"userSpaceOnUse\">{dome}</radialGradient>\n\
          {shared}\
          </defs>\n\
@@ -629,13 +640,13 @@ pub fn blog_svg() -> String {
          {arrow}\
          </g>\n\
          </svg>\n",
-        blue_gradient = blue_gradient(&cycle, "blue"),
+        wheel_defs = wheel_defs(),
         disc = matrix_text(&DISC_MATRIX),
         dome = stops_text(&DOME_STOPS, "#000"),
         shared = shared_defs(),
         shadow = shadow_shape(),
         group = matrix_text(&GROUP),
-        wheel = wheel_shapes(&cycle),
+        wheel = wheel_shapes(),
         blue_shape = blue_shape(),
         dome_shape = circle(RADIUS, "dome"),
         rim_shape = circle(RADIUS, "rim"),
@@ -651,7 +662,8 @@ pub fn blog_svg() -> String {
 enum Face {
     /// The radial gradient of the two tones of a product, and the white arrow.
     Product { hi: Rgb, lo: Rgb, arrow: Vec<(f64, f64)> },
-    /// The spun liturgical wheel of the blog on the dome of the disc, the white arrow and its drop on top.
+    /// The blue disc of the blog with the spun liturgical wheel at its edge, on the dome of the disc, and the white
+    /// arrow and its drop on top.
     Cycle { cycle: Cycle, arrow: Vec<(f64, f64)>, dropped: Vec<(f64, f64)> },
 }
 

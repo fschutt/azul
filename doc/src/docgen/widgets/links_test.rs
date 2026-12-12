@@ -7,15 +7,16 @@ use indexmap::IndexMap;
 
 use super::{
     events,
-    page::{page, BuilderLink, Card},
+    page::{page, BuilderLink, Card, BUILDER_NOTE},
     related,
     snippets::Language,
+    BUILDER_GUIDE, BUILDER_PACKAGE,
 };
 use crate::{
     api::ApiData,
     docgen::{
         apidocs::{class_hrefs, generate_api_site},
-        apps, UI_PATH,
+        apps, guide, UI_PATH,
     },
 };
 
@@ -157,10 +158,22 @@ const PAGE_SOURCES: [(&str, &str); 2] = [
     ("mod.rs", include_str!("mod.rs")),
 ];
 
+/// The note, built the way `widgets::build` builds it: the addresses come from the two helpers.
+fn builder_link() -> BuilderLink {
+    BuilderLink {
+        releases_href: apps::releases_link(BUILDER_PACKAGE).unwrap_or_else(|e| panic!("{e}")),
+        guide_href: guide::guide_link(BUILDER_GUIDE).unwrap_or_else(|e| panic!("{e}")),
+    }
+}
+
+/// The text of some html: what is between the tags.
+fn text_of(html: &str) -> String {
+    html.split('<').filter_map(|part| part.split_once('>').map(|(_, t)| t)).collect()
+}
+
 #[test]
-fn the_note_at_the_top_says_what_the_builder_does_and_links_its_releases_page() {
-    let (name, href) = apps::releases_link("AzBuilder").unwrap_or_else(|e| panic!("{e}"));
-    let builder = BuilderLink { name, href: href.clone() };
+fn the_note_at_the_top_is_the_words_of_the_owner_with_the_download_button_and_the_guide_under_it() {
+    let builder = builder_link();
     let html = page(
         &Vec::<Card>::new(),
         &[],
@@ -175,41 +188,68 @@ fn the_note_at_the_top_says_what_the_builder_does_and_links_its_releases_page() 
     assert!(html.find("<h1>Widgets</h1>").unwrap() < note_at);
     assert!(note_at < html.find("class=\"wg-layout\"").unwrap());
     assert!(note_at < html.find("<aside class=\"wg-side\"").unwrap());
-    let note = &html[html[..note_at].rfind("<p").unwrap()..note_at + html[note_at..].find("</p>").unwrap() + 4];
-    assert!(note.starts_with("<p class=\"wg-note wg-top-note\""), "the style of the other notes: {note}");
-    // two short sentences in plain words, and the link
-    let text = note.split('<').filter_map(|part| part.split_once('>').map(|(_, t)| t)).collect::<String>();
-    assert_eq!(text.matches(". ").count() + usize::from(text.ends_with('.')), 2, "{text}");
-    assert!(text.split_whitespace().count() <= 30, "{text}");
-    assert!(text.starts_with("The Azlin Builder shows an interface as a live preview"), "{text}");
-    assert_eq!(note.matches("<a href=").count(), 1);
-    assert!(note.contains(&format!("<a href=\"{href}\">Download the Azlin Builder</a>")), "{note}");
-    // the note claims what the Builder does today, and nothing of a step that does not exist yet
-    for word in ["paste", "copy", "clipboard", "drag", "from this page", "these widgets"] {
-        assert!(!text.to_lowercase().contains(word), "`{word}` is a claim of a feature that is not built: {text}");
+    let note = &html[html[..note_at].rfind("<div").unwrap()..];
+    let note = &note[..note.find("\n        </div>").unwrap() + "\n        </div>".len()];
+    assert!(note.starts_with("<div class=\"wg-top-note\" id=\"wg-builder-note\">"), "{note}");
+    // the words of the owner, exactly, in a paragraph of their own; the old sentence is gone
+    let line = "<p class=\"wg-top-note-text\">Note: Copy the JSON definitions and get a live preview with code exporting in AzBuilder</p>";
+    assert_eq!(note.matches(line).count(), 1, "{note}");
+    assert_eq!(BUILDER_NOTE, "Note: Copy the JSON definitions and get a live preview with code exporting in AzBuilder");
+    for old in ["shows an interface", "lets it be changed", "Download the Azlin", "wg-note wg-top-note"] {
+        assert!(!html.contains(old), "the old sentence is still there: `{old}`");
     }
-    // the address is the one of a page of the site: the releases page of the Builder is written
+    // under the line, the row of the buttons of the app pages: the primary one downloads, the other one opens the guide
+    let row_at = note.find("<p class=\"app-actions\">").expect("the row of the buttons");
+    assert!(note.find(line).unwrap() + line.len() < row_at, "the buttons are under the note");
+    let row = &note[row_at..note[row_at..].find("</p>").unwrap() + row_at];
+    assert_eq!(row.matches("<a ").count(), 2, "{row}");
+    let primary = format!("<a class=\"btn btn-primary\" href=\"{}\">Download</a>", builder.releases_href);
+    let secondary = format!("<a class=\"btn btn-secondary\" href=\"{}\">AzBuilder Guide</a>", builder.guide_href);
+    assert!(row.find(&primary).unwrap() < row.find(&secondary).unwrap(), "download first, the guide beside it: {row}");
+    // (the two buttons touch in the markup; the row puts a gap between them)
+    let spaced = text_of(&note.replace("</a>", "</a> "));
+    assert_eq!(spaced.split_whitespace().collect::<Vec<_>>().join(" "), format!("{BUILDER_NOTE} Download AzBuilder Guide"));
+    // the download address is the one the helper gives for the package, the guide address the one of the guide
+    assert_eq!(builder.releases_href, apps::releases_href("builder"));
+    assert_eq!(builder.guide_href, guide::page_href("architecture/gui-builder"));
+    // both are pages of the site. The releases page of the Builder is written by the build of the apps
     let files = apps::pages("0.2.0", "", std::path::Path::new("."), std::path::Path::new("/nonexistent"), &IndexMap::new());
-    let path = href.trim_start_matches('/');
+    let path = builder.releases_href.trim_start_matches('/');
     let (_, releases) = files
         .iter()
         .find(|(p, _)| p == path)
         .unwrap_or_else(|| panic!("the site has no page {path}"));
     assert!(releases.contains("Builder"), "{path} is the page of the Builder");
-    // and it is public: the site map links the app, so the page is in the navigation and the sitemap
     let map = apps::site_map();
-    assert!(map.page("app-builder").is_some_and(|p| p.href == href.trim_end_matches("/releases")));
-    // the address is built from the site map, not typed in the page or in the build
+    assert!(map.page("app-builder").is_some_and(|p| p.href == builder.releases_href.trim_end_matches("/releases")));
+    // and the guide has the page, in a file that is there: the address is the one the guide gives its own pages
+    let pages = guide::get_guide_list();
+    let page_of = pages
+        .iter()
+        .find(|g| guide::page_href(&g.file_name) == builder.guide_href)
+        .unwrap_or_else(|| panic!("the guide has no page at {}", builder.guide_href));
+    assert!(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("guide/en").join(format!("{}.md", page_of.file_name)).is_file(),
+        "{}",
+        page_of.file_name
+    );
+    // the addresses are built by the helpers, not written in the page or in the build
     for (file, source) in PAGE_SOURCES {
-        assert!(!source.contains("/apps/builder"), "{file} types the address of the Builder");
+        for typed in ["/apps/builder", "/ui/guide"] {
+            assert!(!source.contains(typed), "{file} types an address: `{typed}`");
+        }
     }
     // a page built without the link has no note
     let bare = page(&Vec::<Card>::new(), &[], &[], &languages(), &|class| format!("/ui/api/0.2.0#st.{class}"), None);
-    assert!(!bare.contains("wg-builder-note"));
+    assert!(!bare.contains("wg-builder-note") && !bare.contains("AzBuilder Guide"));
 }
 
 #[test]
-fn a_package_that_is_no_public_app_has_no_releases_link() {
+fn the_helpers_that_give_the_addresses_refuse_a_page_that_is_not_there() {
     assert!(apps::releases_link("AzNothing").unwrap_err().contains("no app"));
     assert_eq!(apps::releases_href("builder"), "/apps/builder/releases");
+    assert_eq!(apps::releases_link(BUILDER_PACKAGE).unwrap(), "/apps/builder/releases");
+    assert!(guide::guide_link("architecture/nothing-here").unwrap_err().contains("no page"));
+    assert_eq!(guide::guide_link(BUILDER_GUIDE).unwrap(), guide::page_href(BUILDER_GUIDE));
+    assert_eq!(guide::page_href("hello-world/rust"), format!("{UI_PATH}/guide/hello-world/rust"));
 }

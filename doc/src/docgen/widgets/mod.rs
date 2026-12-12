@@ -34,6 +34,13 @@ mod catalog_test;
 /// The colors of a preview picture at most; the encoder keeps fewer if the picture has fewer.
 const PICTURE_COLORS: usize = 128;
 
+/// The app of the note at the top of the page: its package in the demo list. The address of its releases page comes
+/// from the site map (`apps::releases_link`).
+pub const BUILDER_PACKAGE: &str = "AzBuilder";
+/// The page of the guide that the note points to: its name in the guide, as the guide lists it. The address comes from
+/// the guide (`guide::guide_link`), which fails the build for a page that is not there.
+pub const BUILDER_GUIDE: &str = "architecture/gui-builder";
+
 /// What the widgets page adds to the site.
 #[derive(Debug, Default)]
 pub struct Site {
@@ -123,11 +130,11 @@ pub fn build(api: &ApiData, settings: &ToolSettings) -> Result<Site, String> {
             .cloned()
             .unwrap_or_else(|| format!("{}/api/{latest}", crate::docgen::UI_PATH))
     };
-    // The note at the top points to the downloads of the Builder: its address comes from the site map.
-    let (builder_name, builder_href) = crate::docgen::apps::releases_link("AzBuilder")?;
+    // The note at the top points to the downloads of the Builder and to its page in the guide: the addresses come from
+    // the site map and from the guide, so a rename of either follows.
     let builder = page::BuilderLink {
-        name: builder_name,
-        href: builder_href,
+        releases_href: crate::docgen::apps::releases_link(BUILDER_PACKAGE)?,
+        guide_href: crate::docgen::guide::guide_link(BUILDER_GUIDE)?,
     };
     let html = page::page(
         &cards,

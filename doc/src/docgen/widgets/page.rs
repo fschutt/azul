@@ -52,11 +52,14 @@ pub struct Card {
 /// the dropdown, so a link such as `?theme=flat` is checked against this one list.
 pub const THEMES: [(&str, &str); 2] = [("flora", "Flora"), ("flat", "Flat")];
 
-/// Where the Builder can be had: the name of the app on its pages and the address of its releases page.
+/// The note at the top of the page, in the words of the owner.
+pub const BUILDER_NOTE: &str = "Note: Copy the JSON definitions and get a live preview with code exporting in AzBuilder";
+
+/// Where the Builder can be had and read about: the address of its releases page and of its page in the guide.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuilderLink {
-    pub name: String,
-    pub href: String,
+    pub releases_href: String,
+    pub guide_href: String,
 }
 
 /// The directory of the pictures below the site root of the docs.
@@ -380,13 +383,14 @@ fn side_list_html(id: &str, label: &str, items: &str) -> String {
     )
 }
 
-/// The note at the top of the page. It says what the Builder does today and links its downloads; it says
-/// nothing of copying a widget into it, because the Builder has no such step yet.
+/// The note at the top of the page: one line in the size of the text of the page, and under it the buttons of the
+/// pages of the apps in their row (`app-actions`): the primary one downloads the Builder, the other one opens its page in
+/// the guide.
 fn builder_note_html(builder: &BuilderLink) -> String {
     format!(
-        "        <p class=\"wg-note wg-top-note\" id=\"wg-builder-note\">The Azlin {name} shows an interface as a live preview, lets it be changed, and exports it as code. <a href=\"{href}\">Download the Azlin {name}</a>.</p>\n",
-        name = esc(&builder.name),
-        href = esc(&builder.href),
+        "        <div class=\"wg-top-note\" id=\"wg-builder-note\">\n          <p class=\"wg-top-note-text\">{BUILDER_NOTE}</p>\n          <p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"{releases}\">Download</a><a class=\"btn btn-secondary\" href=\"{guide}\">AzBuilder Guide</a></p>\n        </div>\n",
+        releases = esc(&builder.releases_href),
+        guide = esc(&builder.guide_href),
     )
 }
 

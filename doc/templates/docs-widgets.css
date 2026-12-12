@@ -198,9 +198,11 @@
 /* the names of the events and the functions are links to the API reference: the code in them takes the color of the link */
 .wg-events a code { color: inherit; }
 
-/* the note at the top of the page: the same note style as the others, with room before the page */
-.wg-top-note {
-    margin: 0 0 24px;
-    font-size: 15px;
-    line-height: 1.5;
+/* the note at the top of the page: one line in the size of the text of the page (the size of the body, never smaller),
+   and under it the row of buttons of the app pages (flora.css), which this sheet leaves alone */
+.wg-top-note { margin: 0 0 28px; }
+.wg-top-note-text {
+    margin: 0;
+    font-size: var(--fl-text);
+    line-height: 1.4;
 }

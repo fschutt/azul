@@ -647,13 +647,12 @@ pub fn releases_href(slug: &str) -> String {
     format!("/apps/{slug}/releases")
 }
 
-/// The name and the address of the releases page (the downloads) of a public app, by its package, for the
-/// pages that point to it. The name is the one of the app on its own pages (`Builder`). An app that is not
-/// linked has no public page to point to.
+/// The address of the releases page (the downloads) of a public app, by its package, for the pages that
+/// point to it. An app that is not linked has no public page to point to.
 ///
 /// # Errors
 /// The demo list has no such package, or the app is a hidden demo or not linked.
-pub fn releases_link(package: &str) -> Result<(String, String), String> {
+pub fn releases_link(package: &str) -> Result<String, String> {
     let map = site_map();
     let manifest = Manifest::embedded();
     let app = manifest
@@ -662,10 +661,7 @@ pub fn releases_link(package: &str) -> Result<(String, String), String> {
     if !is_linked(&map, app) {
         return Err(format!("`{package}` is not linked: its pages are not public"));
     }
-    Ok((
-        name_of(&map, app).to_string(),
-        releases_href(&slug(&map, app)),
-    ))
+    Ok(releases_href(&slug(&map, app)))
 }
 
 /// The links to the releases and the documentation of an app, under its main button.
