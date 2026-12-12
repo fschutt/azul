@@ -4275,6 +4275,21 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
     })
 }
 
+/// The period vault in `dir`: sealed under a random key the keyring holds (AZ-K13), plain only in
+/// a build without the encryption (tests of the plain paths, never shipped). Start and scenes
+/// both make it here.
+pub(crate) fn period_token_store(dir: PathBuf, keyrings: &keyrings::Keyrings) -> azcloud_kit::PeriodTokenStore {
+    #[cfg(feature = "encryption")]
+    {
+        azcloud_kit::PeriodTokenStore::sealed(dir, keyrings.user().clone())
+    }
+    #[cfg(not(feature = "encryption"))]
+    {
+        let _ = keyrings;
+        azcloud_kit::PeriodTokenStore::new(dir)
+    }
+}
+
 /// The folder of the paid checkouts' period tokens (one 0600 file per drive): beside the drives
 /// file (`<config dir>/azul-storage/period-tokens`), else a private folder of scratch - never
 /// the shared temp folder under a name every user can guess, where another user could have made
@@ -4736,14 +4751,7 @@ pub fn start() {
     // The period vault holds the issue keys of paid checkouts (bearers for months) and the
     // period tokens: sealed under a random key the keyring holds (AZ-K13), plain only in a build
     // without the encryption (tests of the plain paths, never shipped).
-    #[cfg(feature = "encryption")]
-    let period_tokens = azcloud_kit::PeriodTokenStore::sealed(
-        period_tokens_dir(drives_file.as_deref()),
-        keyrings.user().clone(),
-    );
-    #[cfg(not(feature = "encryption"))]
-    let period_tokens =
-        azcloud_kit::PeriodTokenStore::new(period_tokens_dir(drives_file.as_deref()));
+    let period_tokens = period_token_store(period_tokens_dir(drives_file.as_deref()), &keyrings);
     // Print's copies of a page (an emergency kit, cash by post's two) live there; a run before's
     // go first.
     paper::set_print_root(cache_dir.clone());

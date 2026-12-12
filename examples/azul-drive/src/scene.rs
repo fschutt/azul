@@ -659,10 +659,7 @@ impl DriveScene {
             &KitWorld::sandbox(),
         );
         let keyrings = keyrings::Keyrings::closed();
-        #[cfg(feature = "encryption")]
-        let period_tokens = azcloud_kit::PeriodTokenStore::sealed(root.join("period-tokens"), keyrings.user().clone());
-        #[cfg(not(feature = "encryption"))]
-        let period_tokens = azcloud_kit::PeriodTokenStore::new(root.join("period-tokens"));
+        let period_tokens = crate::period_token_store(root.join("period-tokens"), &keyrings);
         let token = azcloud_kit::endpoints::token_endpoint(None, None, &|_: &str| None, None);
         let sign_in_settings = crate::sign_in::SignInSettings::resolve(&|_: &str| None, None);
 
