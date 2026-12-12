@@ -152,8 +152,10 @@ def title_is(name):
     return [op("assert_text", selector=PREVIEW_TITLE, expected=name)]
 
 
-def test(name, description, steps, only_on, setup=None):
+def test(name, description, steps, only_on, setup=None, pending=None):
     out = {"name": name, "description": description, "only_on": only_on}
+    if pending is not None:
+        out["pending"] = pending
     if setup is not None:
         out["setup"] = setup
     out["steps"] = steps
@@ -163,8 +165,8 @@ def test(name, description, steps, only_on, setup=None):
 FILES = {}
 
 
-def add(stem, name, description, steps, only_on, setup=None):
-    FILES[stem] = [test(name, description, steps, only_on, setup)]
+def add(stem, name, description, steps, only_on, setup=None, pending=None):
+    FILES[stem] = [test(name, description, steps, only_on, setup, pending)]
 
 
 # ---- the desktop (1280 x 800) ----
@@ -498,14 +500,21 @@ def setup_of(state, width, height):
     return {"window_width": width, "window_height": height, "dpi": 96, "app_state": state}
 
 
-def scene_files(stem, name, description, steps_of, state_of, only_on=DESKTOPS):
+# The scene files wait for the app: its SceneState hook (lane L2) loads the scene, and the set-up and the login are L2's screens. A pending test runs
+# no step and never fails the gate. The marker goes when the hook and the screens are on master (run `python3 scripts/azerp_scenarios.py` after
+# setting this to None).
+SCENE_PENDING = ("waits for lane L2: the app's SceneState hook (setup.app_state) and the set-up, login and sidebar screens; "
+                 "the marker goes when they are on master")
+
+
+def scene_files(stem, name, description, steps_of, state_of, only_on=DESKTOPS, pending=SCENE_PENDING):
     """Two files of one scenario: the desktop (1280 x 800) and the phone's layout in a 412 x 915 window (the Pixel 8 preset).
     `steps_of(start, phone)` gives the steps after the start; `phone` is True for the second file."""
     _, width, height, preset = SCENE_PHONE
     add(stem + "_desktop", "azerp_%s_desktop" % name, description % "a desktop, 1280 x 800", steps_of(scene_start("off"), False), only_on,
-        setup_of(state_of(), 1280, 800))
+        setup_of(state_of(), 1280, 800), pending)
     add(stem + "_phone_host", "azerp_%s_phone_host" % name, description % "the phone's layout in a 412 x 915 window (a Pixel 8)",
-        steps_of(scene_start(preset), True), only_on, setup_of(state_of(), width, height))
+        steps_of(scene_start(preset), True), only_on, setup_of(state_of(), width, height), pending)
 
 
 scene_files(

@@ -7,6 +7,7 @@
       "macos",
       "windows"
     ],
+    "pending": "waits for lane L2: the app's SceneState hook (setup.app_state) and the set-up, login and sidebar screens; the marker goes when they are on master",
     "setup": {
       "window_width": 1280,
       "window_height": 800,
