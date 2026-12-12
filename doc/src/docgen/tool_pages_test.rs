@@ -242,7 +242,7 @@ fn main_of(html: &str) -> &str {
 #[test]
 fn the_pages_of_azlin_ci_and_page_proxy_show_the_file_of_each_system_with_the_link_of_its_release_and_say_nothing_of_a_missing_one() {
     for (path, systems, tag) in [
-        ("/ci/ctl", vec!["Linux x86-64", "Linux arm64", "macOS Apple Silicon", "macOS Intel", "Windows x86-64"], "azlin-ci-latest"),
+        ("/ci/ctl", vec!["Linux x86-64", "Linux arm64", "macOS Apple Silicon", "macOS Intel"], "azlin-ci-latest"),
         ("/pages/proxy", vec!["Linux x86-64", "Linux arm64"], "page-proxy-latest"),
     ] {
         let tool = tool(path);
@@ -785,6 +785,81 @@ fn no_page_has_a_line_about_a_server_tool_under_its_title() {
     }
     let css = include_str!("../../templates/flora.css");
     assert!(!css.contains(".hero-tool"), "the rule of the line is gone");
+}
+
+// ---- Azlin CI and Page Proxy: what the AzCI session's input says ------------------------------------------------
+
+#[test]
+fn the_page_of_azlin_ci_shows_the_command_with_no_os_flag_the_check_with_its_exit_code_and_no_windows_box() {
+    let tool = tool("/ci/ctl");
+    assert!(tool.usage.contains("azci run -- 'cargo test'"), "{}", tool.usage);
+    assert!(!tool.usage.contains("--os") && !tool.usage.contains("azci nodes"), "the program has no --os flag and no `nodes` command: {}", tool.usage);
+    assert!(tool.usage.contains("azci wait <job>") && tool.usage.contains("azci log <job> -n 50"), "a job has a number: {}", tool.usage);
+    assert!(tool.usage.contains("azci check .github/workflows/rust.yml") && tool.usage.contains("echo $?"), "{}", tool.usage);
+    assert!(tool.usage.contains("0, or 3 when a job cannot run"), "{}", tool.usage);
+    assert!(tool.usage.contains("azci node ls"), "{}", tool.usage);
+    assert_eq!(tool.platforms, ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"], "no Windows build is claimed");
+    assert!(!tool.files.contains_key("windows-x86_64"));
+    let html = written("/ci/ctl");
+    assert!(!html.contains("Windows") && !html.contains("--os linux"), "{html}");
+    assert!(tool.features.is_empty(), "the sections of WASM CI are on its product page, not here");
+}
+
+/// The lines of the draft copy of Page Proxy that are on the page, by the block that holds them (briefs/pageproxy_relay_design_2026-12-12.md,
+/// section 14). Line 1 is the summary. Line 3 is in the list of the block of line 2. Line 10 (a connection for an app) is not on the page.
+const PROXY_LINES: [(&str, &str); 7] = [
+    ("A database for a page", "A page can use a database. The real address and password stay on your server and never reach the page."),
+    ("Statements you approve", "In AzWorkspace you list the statements a page may run. Page Proxy runs only those, and refuses the rest."),
+    ("A log you can check", "Every write and every refusal goes into a log. AzWorkspace shows it and tells you if someone changed it."),
+    ("What you see", "Your visitors see your page. You see each site, its statements and its log in AzWorkspace."),
+    (
+        "Two versions online",
+        "Page Proxy can keep two versions of your site online and send a share of your visitors to the new one. If the new one fails more often, Page Proxy goes back by itself.",
+    ),
+    (
+        "Pages kept in memory",
+        "You can list the pages that must always be in memory. Page Proxy keeps room free for a page that suddenly becomes popular.",
+    ),
+    ("Charts, not single visits", "AzWorkspace shows requests, errors, speed and memory of each site as charts. It keeps summaries, not single visits."),
+];
+
+#[test]
+fn page_proxy_has_the_lines_one_to_nine_of_the_copy_and_the_seven_screens_in_order_and_no_line_ten() {
+    let tool = tool("/pages/proxy");
+    assert!(tool.summary.starts_with("Page Proxy keeps your pages in memory and serves many sites from one computer."), "line 1: {}", tool.summary);
+    let html = written("/pages/proxy");
+    assert!(html.contains(&format!("<p class=\"hero-subtitle\">{}</p>", esc(&tool.summary))), "line 1 is under the title");
+    let mut at = 0;
+    for (name, line) in PROXY_LINES {
+        let f = tool.features.iter().find(|f| f.name == name).unwrap_or_else(|| panic!("no block `{name}`"));
+        assert_eq!(f.text, line, "{name}");
+        at += html[at..].find(&format!("<p>{}</p>", esc(line))).unwrap_or_else(|| panic!("{name}: the line is not on the page, or not in its place"));
+    }
+    // line 3 stands in the list of the block of line 2
+    let database = tool.features.iter().find(|f| f.name == "A database for a page").unwrap();
+    assert!(database.items.iter().any(|i| i.contains("libsql://localhost")), "{:?}", database.items);
+    assert!(database.items.iter().any(|i| i == "Page Proxy puts its own address in its place."), "{:?}", database.items);
+    // the screens: the seven of AzWorkspace, each as what the reader sees, in one panel
+    let screens: Vec<&str> = tool.features.iter().map(|f| f.screen[0].split_whitespace().next().unwrap()).collect();
+    assert_eq!(screens, ["Backends", "Statements", "Limits", "Audit", "Pages", "Versions", "Health", "Monitor"], "{screens:?}");
+    for name in ["Backends", "Statements", "Limits", "Audit", "Health", "Versions", "Monitor"] {
+        assert!(screens.contains(&name), "{name}");
+    }
+    for f in &tool.features {
+        assert!(html.contains(&format!("role=\"region\" aria-label=\"Screen: {}\"", esc(&f.name))), "{}: one panel for the screen", f.name);
+    }
+    assert_eq!(html.matches("<p class=\"pf-caption\">example screen; names and numbers are made up</p>").count(), tool.features.len());
+    // the list of the sites has the public read-only mode and the warning of an old bundle
+    let sites = tool.features.iter().find(|f| f.name == "What you see").unwrap().screen.join("\n");
+    assert!(sites.contains("Public read-only") && sites.contains("older than the policy"), "{sites}");
+    // the blocks stand between the band and the boxes
+    assert!(html.find("Charts, not single visits").unwrap() < html.find("<h2 id=\"downloads\">").unwrap());
+    // line 10 and the sockets are not on the page, and no screen shows a value of a secret
+    let text = html.to_lowercase();
+    for gone in ["video meeting", "open a connection", "sockets", "kill switch"] {
+        assert!(!text.contains(gone), "`{gone}` is not on the page");
+    }
+    assert!(!sites.contains("password") && !database.screen.join(" ").contains("libsql://"), "a screen shows no address or password of a backend");
 }
 
 #[test]
