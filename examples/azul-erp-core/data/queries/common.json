@@ -333,6 +333,18 @@
                   "is_optional": true
                 },
                 {
+                  "name": "sort_by",
+                  "sql_type": "TEXT",
+                  "is_optional": true,
+                  "desc": "Column to sort by: 'timestamp', 'action' or 'table_name'."
+                },
+                {
+                  "name": "sort_order",
+                  "sql_type": "TEXT",
+                  "is_optional": true,
+                  "desc": "'ASC' or 'DESC'."
+                },
+                {
                   "name": "limit",
                   "sql_type": "INTEGER",
                   "desc": "Number of records to return.",
