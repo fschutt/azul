@@ -88,7 +88,7 @@ fn serve_runs_until_stopped_and_stops_the_listener() {
         flag.store(true, Ordering::SeqCst);
     });
     let mut log = Vec::new();
-    serve(&store, &local(0), &limits, &NoOpener, &LinkSim::new(), &clock, &stop, &mut |line| log.push(line.to_string())).unwrap();
+    serve(&store, &local(0), &limits, &NoOpener, &*LinkSim::new(), &clock, &stop, &mut |line| log.push(line.to_string())).unwrap();
     timer.join().unwrap();
     assert!(log.iter().any(|line| line.starts_with("listening on http://127.0.0.1:")), "{log:?}");
     assert!(log.iter().any(|line| line.starts_with("waiting: version 0: ")), "{log:?}");
