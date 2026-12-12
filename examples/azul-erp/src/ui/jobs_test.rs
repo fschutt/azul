@@ -80,7 +80,7 @@ fn unread(sample: bool, db: Option<Arc<dyn ErpDb>>) -> Erp {
 /// What the thread of the first read answers.
 fn answer(s: &Erp) -> Result<AssetsRead, String> {
     let db = s.db.clone().expect("a database");
-    asset_db::read_assets(db.as_ref(), s.files.as_deref().unwrap_or_default())
+    asset_db::read_assets(db.as_ref(), s.files.as_deref().unwrap_or_default(), s.sample)
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn the_first_read_is_due_once_the_database_is_open_and_the_files_are_in() {
     assert!(assets_job(&mut s).is_none(), "no files");
     s.files = Some(Vec::new());
     let (_, job) = assets_job(&mut s).expect("the read is due");
-    assert!(matches!(job, DbJob::Assets { epoch: 0, .. }));
+    assert!(matches!(job, DbJob::Assets { epoch: 0, sample: false, .. }));
     assert!((s.assets_loading, s.running) == (true, 1));
     assert!(assets_job(&mut s).is_none(), "one read at a time");
     s.state.loaded = true;
@@ -158,6 +158,18 @@ big_test! {
         assert_eq!(note["skipped"].as_u64(), Some(1));
     }
 
+    fn the_sample_flag_puts_the_fixture_into_an_empty_database_and_the_files_follow() {
+        let db = crate::fixtures_test::memdb();
+        let mut s = unread(true, Some(db));
+        s.files = Some(Vec::new());
+        let result = answer(&s);
+        assets_reply(&mut s, 0, result);
+        assert_eq!(s.state.book.assets.len(), 12);
+        assert!(s.state.on_database);
+        assert_eq!(s.state.queue.pending(), 28, "a file for every record");
+        assert!(s.state.notice.contains("sample"), "{}", s.state.notice);
+    }
+
     fn a_database_that_cannot_be_read_leaves_the_files_as_the_book_for_this_run() {
         let db = crate::fixtures_test::memdb();
         let files = crate::fixtures_test::old_files();
@@ -193,9 +205,9 @@ big_test! {
         let mut seeded = crate::app::State::new(crate::fixtures_test::today());
         seeded.attach(Arc::clone(&db), false);
         seeded.load_book(crate::store::Book::default(), Vec::new());
-        assert!(seeded.seed_sample(&mut crate::fixtures_test::ids()) > 0);
+        assert!(seeded.seed_fixture() > 0);
         let (held, _) = asset_db::load_book(db.as_ref()).expect("the rows");
-        assert!(!held.assets.is_empty());
+        assert_eq!(held.assets.len(), 12);
         // the database is open: a first start empties it
         let mut s = unread(false, Some(Arc::clone(&db)));
         s.fresh();
@@ -204,9 +216,9 @@ big_test! {
         assert_eq!(rows, crate::store::Book::default());
         // the database is not open yet: it is emptied when it is
         seeded.book = crate::store::Book::default();
-        assert!(seeded.seed_sample(&mut crate::fixtures_test::ids()) > 0);
+        assert!(seeded.seed_fixture() > 0);
         let (held, _) = asset_db::load_book(db.as_ref()).expect("the rows");
-        assert!(!held.assets.is_empty());
+        assert_eq!(held.assets.len(), 12);
         let mut early = unread(false, None);
         early.fresh();
         assert!(early.state.loaded && !early.state.on_database && early.reset_pending);

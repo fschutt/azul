@@ -15,8 +15,9 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use azul_erp_core::{limits::MAX_ROWS, DbError, ErpDb, Rows, Tx, Val};
-use azul_erp_sync::migrate::{self, MigrationReport};
+use azul_erp_sync::migrate::{self, KindCounts, MigrationReport};
 use chrono::NaiveDate;
+use serde_json::{Map, Value};
 
 use crate::{
     model::{self, Asset, Category, Checkout, Location, MaintenanceEntry, MaintenanceKind, Method, Status},
@@ -436,6 +437,52 @@ pub fn load_book(db: &dyn ErpDb) -> Result<(Book, Vec<Skipped>), DbError> {
     Ok(book_of(&tables))
 }
 
+/// A table of a scene as rows: the columns that any row names, a value that a row leaves out is NULL.
+fn rows_of_json(list: &[Map<String, Value>]) -> Result<Rows, String> {
+    let mut columns: Vec<String> = Vec::new();
+    for row in list {
+        for column in row.keys() {
+            if !columns.contains(column) {
+                columns.push(column.clone());
+            }
+        }
+    }
+    let mut out = Rows { columns, rows: Vec::with_capacity(list.len()) };
+    for row in list {
+        let mut values = Vec::with_capacity(out.columns.len());
+        for column in &out.columns {
+            values.push(match row.get(column) {
+                Some(value) => Val::from_json(value).map_err(|why| format!("{column}: {why}"))?,
+                None => Val::Null,
+            });
+        }
+        out.rows.push(values);
+    }
+    Ok(out)
+}
+
+/// The asset records of the packed fixture (Mustermann GmbH), as a book: the same rows
+/// `azul_erp_sync::migrate::load_sample` puts into the database.
+///
+/// # Errors
+///
+/// A sentence when the packed text is no table map or a row has a value no record can hold.
+pub fn fixture_book() -> Result<Book, String> {
+    let all: azul_erp_core::TableMap =
+        serde_json::from_str(azul_erp_core::fixtures::MUSTERMANN_JSON).map_err(|e| format!("the sample: {e}"))?;
+    let mut tables: BTreeMap<&str, Rows> = BTreeMap::new();
+    for table in TABLES {
+        if let Some(list) = all.get(table) {
+            tables.insert(table, rows_of_json(list).map_err(|why| format!("the sample, {table}: {why}"))?);
+        }
+    }
+    let (book, skipped) = book_of(&tables);
+    match skipped.first() {
+        Some(first) => Err(format!("the sample, {}: {}", first.key, first.reason)),
+        None => Ok(book),
+    }
+}
+
 // ==== The first read ====
 
 /// What the first read of the database found.
@@ -446,18 +493,44 @@ pub struct AssetsRead {
     pub skipped: Vec<Skipped>,
     /// What moving the old record files into the database did, when there were files.
     pub migration: Option<MigrationReport>,
+    /// What the sample put into the database, when it was asked for and the database held no asset.
+    pub sampled: Option<KindCounts>,
 }
 
 /// The first read after the sign-in: the record files of an older AzERP are moved into a database
-/// that holds no asset (`files`, the files under `erp/`), then the records are read.
+/// that holds no asset (`files`, the files under `erp/`), the sample register is put in when it was
+/// asked for (`sample`) and the database still holds no asset, then the records are read.
 ///
 /// # Errors
 ///
 /// A sentence: the database failed, or a file is not what the migration reads.
-pub fn read_assets(db: &dyn ErpDb, files: &[(String, Vec<u8>)]) -> Result<AssetsRead, String> {
+pub fn read_assets(db: &dyn ErpDb, files: &[(String, Vec<u8>)], sample: bool) -> Result<AssetsRead, String> {
     let migration = if files.is_empty() { None } else { Some(migrate::migrate_assets(db, files).map_err(|e| e.to_string())?) };
+    let sampled = if sample {
+        let done = migrate::load_sample(db, azul_erp_core::fixtures::MUSTERMANN_JSON).map_err(|e| e.to_string())?;
+        done.ran.then_some(done.counts)
+    } else {
+        None
+    };
     let (book, skipped) = load_book(db).map_err(|e| e.to_string())?;
-    Ok(AssetsRead { book, skipped, migration })
+    Ok(AssetsRead { book, skipped, migration, sampled })
+}
+
+/// The sample register (the asset part of the fixture) put into the database of an empty register,
+/// on the stack the engine needs; the records as a book afterwards.
+///
+/// # Errors
+///
+/// A sentence: the database failed, or it holds an asset already.
+pub fn put_sample(db: &Arc<dyn ErpDb>) -> Result<Book, String> {
+    let db = Arc::clone(db);
+    crate::ui::jobs::on_engine_stack(move || {
+        let done = migrate::load_sample(db.as_ref(), azul_erp_core::fixtures::MUSTERMANN_JSON).map_err(|e| e.to_string())?;
+        if !done.ran {
+            return Err(String::from("the database holds assets already"));
+        }
+        load_book(db.as_ref()).map(|(book, _)| book).map_err(|e| e.to_string())
+    })?
 }
 
 #[cfg(test)]

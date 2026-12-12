@@ -11,7 +11,7 @@ use azul::{
 };
 use azul_appkit::l10n::{t, t_args, Arg};
 
-use super::{mint, run_action, with_erp, Erp};
+use super::{run_action, with_erp, Erp};
 use crate::{
     ids,
     views::{
@@ -180,10 +180,10 @@ extern "C" fn on_load_sample(mut data: RefAny, mut info: CallbackInfo) -> Update
     with_erp(&mut data, &mut info, |s, _| load_sample(s))
 }
 
-/// Writes the sample register into an empty one; says how many records on stdout for scripts.
+/// Writes the sample register (Mustermann GmbH) into an empty one, into the database first; says how
+/// many records on stdout for scripts.
 pub(crate) fn load_sample(s: &mut Erp) {
-    let mut new_id = mint;
-    let n = s.state.seed_sample(&mut new_id);
+    let n = s.state.seed_fixture();
     if n > 0 {
         println!("AZERP_SAMPLE {n}");
     }

@@ -86,7 +86,9 @@ pub mod reports;
 #[cfg(test)]
 #[path = "real_db_test.rs"]
 mod real_db_test;
-/// The `--sample` register.
+/// The generated register the tests of the flows work on (the `--sample` register is the
+/// fixture's: `asset_db::fixture_book`).
+#[cfg(test)]
 pub mod sample;
 /// The whole window as one JSON text: what the e2e scenarios and the website's pictures set.
 pub mod scene;

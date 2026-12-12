@@ -292,6 +292,46 @@ big_test! {
         assert_eq!(from_rows, Book::default());
     }
 
+    fn the_fixture_register_is_the_database_after_a_sample_load_and_the_same_without_one() {
+        let db = memdb();
+        let mut s = state_on(&db);
+        let mut files = BTreeMap::new();
+        let n = s.seed_fixture();
+        assert_eq!(n, 28, "5 categories, 3 locations, 12 assets, 5 log entries, 3 check-outs");
+        assert_eq!(s.book.assets.len(), 12);
+        assert!(s.notice.contains("sample"), "{}", s.notice);
+        agree(&mut s, &db, &mut files);
+        assert_eq!(files.len(), 28);
+        assert_eq!(s.seed_fixture(), 0, "not twice");
+
+        // the same records without a database: from the packed text
+        let mut plain = State::new(today());
+        plain.load(&[]);
+        assert_eq!(plain.seed_fixture(), 28);
+        assert_eq!(plain.book, s.book);
+        assert!(!plain.on_database);
+        assert_eq!(plain.queue.pending(), 28);
+    }
+
+    fn the_sample_never_goes_into_a_database_that_holds_an_asset() {
+        let db = memdb();
+        let mut s = state_on(&db);
+        s.seed_sample(&mut ids());
+        let before = s.book.clone();
+        assert!(put_sample(&db).is_err());
+        assert_eq!(load_book(db.as_ref()).expect("the rows").0, sorted(&before));
+    }
+
+    fn the_packed_fixture_book_is_the_rows_the_sample_load_wrote() {
+        let db = memdb();
+        let book = put_sample(&db).expect("the sample");
+        assert_eq!(book, fixture_book().expect("the packed fixture"));
+        assert_eq!(book.assets.len(), 12);
+        assert_eq!(book.checkouts.len(), 3);
+        let first = book.asset_by_number("A-0001").expect("the first asset");
+        assert_eq!((first.cost, first.life_years), (159_664, 3));
+    }
+
     fn a_row_that_cannot_be_read_is_named_and_the_rest_is_read() {
         let db = memdb();
         let good = Asset::new("a-1", "A-0001", "Desk", today(), 100, 1);
@@ -324,7 +364,7 @@ big_test! {
         before.load(&files);
         // after: the files moved in once, the book read from the rows
         let db = memdb();
-        let first = read_assets(db.as_ref(), &files).expect("the first read");
+        let first = read_assets(db.as_ref(), &files, false).expect("the first read");
         let report = first.migration.as_ref().expect("a migration");
         assert!(report.ran);
         assert!(report.skipped.is_empty(), "{:?}", report.skipped);
@@ -355,7 +395,7 @@ big_test! {
         assert_eq!(listed_kinds.len(), 5, "every kind has a page with rows: {listed_kinds:?}");
         assert_eq!(reports::totals(&after.book, today()), reports::totals(&before.book, today()));
         // the second start finds the assets and moves nothing
-        let second = read_assets(db.as_ref(), &files).expect("the second read");
+        let second = read_assets(db.as_ref(), &files, false).expect("the second read");
         let report = second.migration.as_ref().expect("a migration that did not run");
         assert!(!report.ran);
         assert_eq!(second.book, after.book);
@@ -364,11 +404,20 @@ big_test! {
     fn a_database_that_has_assets_is_not_touched_by_the_old_files() {
         let db = memdb();
         let mut s = state_on(&db);
-        s.seed_sample(&mut ids());
+        s.seed_fixture();
         let before = s.book.clone();
-        let read = read_assets(db.as_ref(), &old_files()).expect("the read");
+        let read = read_assets(db.as_ref(), &old_files(), true).expect("the read");
         assert!(read.migration.as_ref().is_some_and(|m| !m.ran));
+        assert!(read.sampled.is_none(), "the sample is for an empty register");
         assert_eq!(read.book, sorted(&before));
     }
 
+    fn the_sample_flag_puts_the_fixture_in_after_the_files_when_there_is_nothing_to_move() {
+        let db = memdb();
+        let read = read_assets(db.as_ref(), &[], true).expect("the read");
+        assert!(read.migration.is_none());
+        let counts = read.sampled.expect("the sample was put in");
+        assert_eq!((counts.assets, counts.total()), (12, 28));
+        assert_eq!(read.book.assets.len(), 12);
+    }
 }

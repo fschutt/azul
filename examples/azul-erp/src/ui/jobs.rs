@@ -72,8 +72,8 @@ pub enum DbJob {
     List { page: String, source: Source, query: ListQuery },
     Counts { tables: Vec<String> },
     /// The first read of the asset records: the record files of an older AzERP are moved in, the
-    /// records are read (`epoch` says which start it is for).
-    Assets { files: Vec<(String, Vec<u8>)>, epoch: u64 },
+    /// sample is put in when asked for, the records are read (`epoch` says which start it is for).
+    Assets { files: Vec<(String, Vec<u8>)>, sample: bool, epoch: u64 },
 }
 
 /// What the database is like once it is open.
@@ -180,9 +180,9 @@ fn run(job: DbJob, db: Option<Arc<dyn ErpDb>>, all: &BTreeSet<String>) -> DbRepl
             }
             DbReply::Counts(counts)
         }
-        DbJob::Assets { files, epoch } => {
+        DbJob::Assets { files, sample, epoch } => {
             let result = match db {
-                Some(db) => asset_db::read_assets(db.as_ref(), &files),
+                Some(db) => asset_db::read_assets(db.as_ref(), &files, sample),
                 None => Err(t("azerp-db-closed")),
             };
             DbReply::Assets { epoch, result }
@@ -395,7 +395,7 @@ fn assets_job(s: &mut Erp) -> Option<(Arc<dyn ErpDb>, DbJob)> {
     let (db, files) = (s.db.clone()?, s.files.clone()?);
     s.assets_loading = true;
     s.running += 1;
-    Some((db, DbJob::Assets { files, epoch: s.assets_epoch }))
+    Some((db, DbJob::Assets { files, sample: s.sample, epoch: s.assets_epoch }))
 }
 
 /// Runs after every callback of the window: the table page the window shows asks for its rows when
@@ -547,7 +547,7 @@ fn assets_reply(s: &mut Erp, epoch: u64, result: Result<AssetsRead, String>) {
 
 /// The records the database holds are the book; what the first read did is said.
 fn assets_in(s: &mut Erp, read: AssetsRead) {
-    let AssetsRead { book, skipped, migration } = read;
+    let AssetsRead { book, skipped, migration, sampled } = read;
     for left in &skipped {
         eprintln!("[AzERP] {} left alone: {}", left.key, left.reason);
     }
@@ -567,6 +567,11 @@ fn assets_in(s: &mut Erp, read: AssetsRead) {
         let (key, bytes) = azul_erp_sync::migrate::marker(&report, &device, &crate::model::format_date(s.state.today));
         s.state.queue.put(key, bytes);
     }
+    if let Some(counts) = sampled {
+        s.state.queue_all_files();
+        s.state.notice = t_args("azerp-sample-in", &[("count", Arg::from(counts.assets))]);
+        println!("AZERP_SAMPLE {}", counts.total());
+    }
 }
 
 /// The database could not be read: the record files are the book for this run, and the window says so.
@@ -577,14 +582,14 @@ fn assets_from_files(s: &mut Erp, files: &[(String, Vec<u8>)], why: &str) {
     for left in &s.state.skipped {
         eprintln!("[AzERP] {} left alone: {}", left.key, left.reason);
     }
-    s.state.notice = t_args("azerp-assets-from-files", &[("why", Arg::from(why))]);
-}
-
-/// The records are in: the sample (`--sample`), a pending import, and scripts are told.
-fn ready(s: &mut Erp) {
     if s.sample {
         super::states::load_sample(s);
     }
+    s.state.notice = t_args("azerp-assets-from-files", &[("why", Arg::from(why))]);
+}
+
+/// The records are in: a pending import opens, and scripts are told.
+fn ready(s: &mut Erp) {
     if let Some((name, text)) = s.pending_import.take() {
         super::share::open_in(s, &name, text.as_bytes());
     }

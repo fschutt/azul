@@ -808,9 +808,58 @@ impl State {
         self.skipped = skipped;
     }
 
-    /// The sample register (`crate::sample`) written into an EMPTY register: into the database
-    /// first when the book comes from it, then the files. How many records; 0 when the register
-    /// has assets already or the database refused them.
+    /// Queues the file of every record of the book (a sample was put into the database; the
+    /// record files follow it, as every change's do).
+    pub fn queue_all_files(&mut self) {
+        let writes: Vec<(String, Vec<u8>)> = self
+            .book
+            .categories
+            .iter()
+            .map(store::write_of)
+            .chain(self.book.locations.iter().map(store::write_of))
+            .chain(self.book.assets.iter().map(store::write_of))
+            .chain(self.book.maintenance.iter().map(store::write_of))
+            .chain(self.book.checkouts.iter().map(store::write_of))
+            .collect();
+        for (key, bytes) in writes {
+            self.queue.put(key, bytes);
+        }
+    }
+
+    /// Puts the sample register (Mustermann GmbH, the asset part of the fixture) into an EMPTY
+    /// register: into the database first when the book comes from it, then the files. How many
+    /// records; 0 when the register has assets already or the sample could not be put in.
+    pub fn seed_fixture(&mut self) -> usize {
+        if !self.book.assets.is_empty() {
+            return 0;
+        }
+        let book = if self.on_database {
+            match &self.db {
+                Some(db) => asset_db::put_sample(db),
+                None => Err(t("azerp-db-closed")),
+            }
+        } else {
+            asset_db::fixture_book()
+        };
+        let book = match book {
+            Ok(book) => book,
+            Err(why) => {
+                self.notice = t_args("azerp-db-not-saved", &[("why", Arg::from(why))]);
+                return 0;
+            }
+        };
+        self.book = book;
+        self.queue_all_files();
+        self.notice = t_args(
+            "azerp-sample-in",
+            &[("count", Arg::from(self.book.assets.len()))],
+        );
+        self.book.keys().len()
+    }
+
+    /// The test register: the generated sample (`crate::sample`) written into an EMPTY register;
+    /// how many records.
+    #[cfg(test)]
     pub fn seed_sample(&mut self, new_id: &mut dyn FnMut() -> String) -> usize {
         if !self.book.assets.is_empty() {
             return 0;
