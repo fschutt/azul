@@ -1189,7 +1189,7 @@ def country_steps(app, stack, args, logs, out, binary, switches, env, keyring_fi
         dialog.page("country", lambda: dialog.click("choice_buy"))
         # The page's title, "Where do you live?", is its dialog window's title (the window
         # chrome, not the page); the page says why it asks.
-        for text in ("remembers it on this computer only", "United States"):
+        for text in ("saves it only on this computer", "United States"):
             dialog.win.until("the picker's %r" % text, lambda: dialog.shows(text))
         guess = add_id("country_option_us")
         dialog.win.until("the guess in the list", lambda: dialog.win.has(guess))
@@ -2007,7 +2007,7 @@ def run(args, logs):
         popup.text_input("#__azdrive_lockdown_cancel_code", wrong)
         popup.click(selector="#__azdrive_lockdown_cancel_confirm", frames=3)
         popup.until("another code refused", lambda: popup.shows(
-            "not this drive's current recovery code"))
+            "not the current recovery code"))
         if not stack.token.state.drives[paid].get("lockdown_pending_until"):
             raise Failure("another code cancelled the lockdown")
         retype(popup, "#__azdrive_lockdown_cancel_code", wrong,

@@ -706,8 +706,8 @@ def run(args, logs):
                 app.click(selector=".__azul-native-sidebar-status")
                 pop = e2e.modal_window(app)
                 pop.until("the sync popover", lambda: pop.has("#" + I("sync-popover")))
-                pop.until("its words: nothing syncs here",
-                          lambda: any("Nothing syncs here" in t for t in pop.texts()))
+                pop.until("its words: sync inactive here",
+                          lambda: any("Sync inactive here" in t for t in pop.texts()))
                 pop.until("the drive's space", lambda: any(" used of " in t for t in pop.texts()))
                 pop.key("escape")
                 app.until("the popover closed", lambda: len(app.window_ids()) <= windows_before)

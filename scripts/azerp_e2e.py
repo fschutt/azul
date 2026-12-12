@@ -2,7 +2,8 @@
 """AzERP end to end, headless, over the debug server: asset management on the
 interpreted ERP views, in the window of the widget family (the sidebar's pages, the ribbon's Home
 tab for the page's and the record's commands, the Preview). The files the flows write are checked
-on disk; the look of the window is the scenario files' (examples/azul-erp/e2e).
+on disk; the look of the window is the scenario files' (the `e2e` folder of the app's `dir` in
+scripts/demo_apps.toml, written by scripts/azerp_scenarios.py).
 
     1. starts AzERP with --sample in a fresh data folder (AZERP_TODAY=2026-10-03 so the
        book values are the same every run), waits for AZERP_READY 12 and the sample's

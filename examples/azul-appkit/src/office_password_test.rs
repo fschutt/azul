@@ -59,7 +59,9 @@ fn a_password_is_cut_at_the_most_office_takes_and_the_note_says_so() {
     assert_eq!(ask.note(), None, "exactly the most is no problem");
     ask.type_text(&"ä".repeat(MAX_CHARS + 40));
     assert_eq!(ask.typed().chars().count(), MAX_CHARS, "cut by characters, not by bytes");
-    assert_eq!(ask.note().as_deref(), Some("A password has at most 255 characters. The rest was left out."));
+    let said = crate::l10n::t_args("kit-office-password-too-long", &[("max", crate::l10n::Arg::from(MAX_CHARS))]);
+    assert_eq!(ask.note().as_deref(), Some(said.as_str()));
+    assert!(said.contains("255"), "the note names the most: {said}");
     ask.type_text("short");
     assert_eq!(ask.note(), None, "the note goes with the long text");
 }

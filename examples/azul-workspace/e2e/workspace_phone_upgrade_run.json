@@ -451,7 +451,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Azlin does nothing more by itself."
+        "text": "Azlin makes no automatic changes"
       },
       {
         "op": "assert_response",

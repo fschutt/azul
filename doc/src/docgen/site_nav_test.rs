@@ -720,3 +720,18 @@ fn the_contents_of_a_product_page_are_links_with_a_line_not_pills() {
     assert!(!DOCS_PRODUCT.contains("background: var(--fl-soft)"));
     assert!(DOCS_PRODUCT.contains("text-decoration-color: var(--fl-acc)"));
 }
+
+#[test]
+fn an_unlinked_page_is_plain_text_in_the_flyover_and_the_drawer() {
+    let mut map = map();
+    for page in map.products[0].groups.iter_mut().flat_map(|g| g.pages.iter_mut()) {
+        if page.id == "alpha-guide" {
+            page.linked = false;
+        }
+    }
+    for html in [tabs_html(&map, "alpha-home"), drawer_html(&map, "alpha-home")] {
+        assert!(html.contains("<li><span class=\"fl-plain\">Guide</span></li>"), "{html}");
+        assert!(!html.contains("/alpha/guide"), "no link and no address: {html}");
+        assert!(html.contains("<li><a href=\"/alpha/\" aria-current=\"page\">Overview</a></li>"), "the others stay links: {html}");
+    }
+}

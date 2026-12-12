@@ -1,0 +1,6 @@
+{"kind":"azerp","version":1,"state":{
+"company":{"name":"Mustermann GmbH","language":"en","today":"2026-10-03","currency":"EUR"},
+"session":null,
+"ui":{"route":"/","selection":null,"form":null,"dialog":null,"scroll":0.0,"filter":""},
+"tables":{}
+}}

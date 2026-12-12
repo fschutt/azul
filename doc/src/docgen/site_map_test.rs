@@ -354,6 +354,35 @@ fn a_page_that_is_public_shows_in_the_navigation_the_sitemap_and_the_search_alik
     assert!(map.search_json().contains("/alpha/later"));
 }
 
+/// `SMALL` with the page `alpha-later` public and then unlinked, as `with_apps` makes the entry of an app with `linked = false`.
+fn small_with_an_unlinked_page() -> SiteMap {
+    let text = SMALL.replace(
+        "planned = true\n\n[[product.group.page]]\nid = \"alpha-code\"",
+        "\n[[product.group.page]]\nid = \"alpha-code\"",
+    );
+    let mut map = SiteMap::parse(&text).unwrap_or_else(|p| panic!("{p:?}"));
+    for page in map.products[0].groups.iter_mut().flat_map(|g| g.pages.iter_mut()) {
+        if page.id == "alpha-later" {
+            page.linked = false;
+        }
+    }
+    map
+}
+
+#[test]
+fn an_unlinked_page_is_still_named_by_the_menus_and_by_no_list_of_addresses() {
+    let map = small_with_an_unlinked_page();
+    let named: Vec<&str> = map.product("alpha").unwrap().public_groups()[0].1.iter().map(|p| p.title.as_str()).collect();
+    assert_eq!(named, ["Overview", "Later", "Code"], "the menus name it, as plain text");
+    assert!(!map.sitemap_xml(&[]).contains("/alpha/later"));
+    assert!(map.sitemap_xml(&[]).contains("/alpha/<"), "the other pages stay");
+    assert!(!map.search_json().contains("Later") && !map.search_json().contains("/alpha/later"));
+    assert!(!map.public_paths().contains("/alpha/later") && map.public_paths().contains("/alpha/"));
+    // nothing links it, so a build without its file leaves no dead link
+    let dir = tree();
+    assert!(map.verify_tree(dir.path()).is_empty(), "{:?}", map.verify_tree(dir.path()));
+}
+
 // ---- the checks of the map itself ------------------------------------------------------------
 
 #[test]
@@ -424,6 +453,24 @@ fn two_apps_with_the_same_menu_name_are_refused() {
 fn an_unknown_field_in_a_group_of_apps_is_refused() {
     let odd = ONE_GROUP.replace("name = \"A\"", "name = \"A\"\nsentence = \"words\"");
     assert!(with_app_groups(&odd).iter().any(|p| p.contains("not readable")));
+}
+
+#[test]
+fn an_app_in_a_group_is_linked_unless_its_entry_says_linked_false() {
+    let text = format!("{ONE_GROUP}\n[[app_group.app]]\npackage = \"AzB\"\nname = \"B\"\nlinked = false\n");
+    let map = SiteMap::parse(&format!("{SMALL}\n{text}")).unwrap_or_else(|p| panic!("{p:?}"));
+    let flags: Vec<(&str, bool)> = map.app_groups[0].apps.iter().map(|a| (a.package.as_str(), a.linked)).collect();
+    assert_eq!(flags, [("AzA", true), ("AzB", false)]);
+    assert!(map.is_app_linked("AzA") && !map.is_app_linked("AzB"));
+    assert!(map.is_app_linked("AzC"), "an app in no group has no entry to unlink");
+    let odd = ONE_GROUP.replace("name = \"A\"", "name = \"A\"\nlinked = \"no\"");
+    assert!(with_app_groups(&odd).iter().any(|p| p.contains("not readable")), "the switch is true or false");
+}
+
+#[test]
+fn only_the_entry_of_an_app_has_the_switch_a_page_of_the_file_has_none() {
+    let problems = broken("title = \"Overview\"", "title = \"Overview\"\nlinked = false");
+    assert!(mentions(&problems, "not readable"), "{problems:?}");
 }
 
 fn front(name: &str, slug: &str, extra: &str) -> String {

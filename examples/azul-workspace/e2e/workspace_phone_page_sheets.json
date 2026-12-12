@@ -247,7 +247,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "is not an address that visitors can type"
+        "text": "is not a valid web address"
       },
       {
         "op": "assert_response",

@@ -1617,6 +1617,22 @@ jobs:
           cargo test -p azul-appkit-config --features trust --no-fail-fast 2>&1 | tee azul-appkit-config-trust-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-appkit-config-trust-tests.txt
 
+      - name: Run azul-appkit tests with the azul feature
+        # The shared UI of the apps (the settings page, the Office password dialog, the AI page) is behind `azul`.
+        # The run in azlin_tests has no libazul, so it never compiled these tests. A reworded text broke one of them
+        # and nothing said so for two days. This job has the libazul.
+        env:
+          AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
+        run: |
+          set -o pipefail
+          cargo test -p azul-appkit --features azul --no-fail-fast 2>&1 | tee azul-appkit-azul-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-appkit-azul-tests.txt
+          # The two switches that change what the shared UI draws: Haiku's icons and the anchors of a test build.
+          cargo test -p azul-appkit --features azul,haiku-icons --no-fail-fast 2>&1 | tee azul-appkit-azul-haiku-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-appkit-azul-haiku-tests.txt
+          cargo test -p azul-appkit --features azul,test-hooks --no-fail-fast 2>&1 | tee azul-appkit-azul-test-hooks-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-appkit-azul-test-hooks-tests.txt
+
       - name: Run azul-storage-azul tests
         # The adapters are its default feature and link the libazul of this job.
         env:

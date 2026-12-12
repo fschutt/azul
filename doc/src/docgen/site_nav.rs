@@ -65,7 +65,7 @@ pub fn orb_product<'a>(map: &'a SiteMap, active: &str) -> Option<&'a Product> {
 
 /// The lists of the groups of a product: for each group with a public page, its title and the
 /// names of its pages. The flyover and the drawer both draw their lists here. `class` is the class
-/// of the block of a group.
+/// of the block of a group. The name of an unlinked page is plain text: no link, no button.
 fn groups_html(product: &Product, active: &str, class: &str) -> String {
     let mut out = String::new();
     for (group, pages) in product.public_groups() {
@@ -75,6 +75,11 @@ fn groups_html(product: &Product, active: &str, class: &str) -> String {
             title = esc(&group.title),
         ));
         for page in pages {
+            if !page.linked {
+                // The name of an app that has no page to open: plain text, out of the tab order.
+                out.push_str(&format!("<li><span class=\"fl-plain\">{}</span></li>\n", esc(&page.title)));
+                continue;
+            }
             out.push_str(&format!(
                 "<li><a href=\"{href}\"{state}>{title}</a></li>\n",
                 href = esc(&page.href),

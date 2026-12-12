@@ -359,7 +359,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "has no reverse name"
+        "text": "has no reverse DNS record"
       },
       {
         "op": "assert_response",
