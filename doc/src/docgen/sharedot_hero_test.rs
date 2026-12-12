@@ -168,7 +168,7 @@ fn twelve_orbs_have_the_gloss_and_the_bounce_of_the_nav_well() {
         ("red", "#9e2e3c", "#2f0e12", "#d6a1a8"),
         ("black", "#36363b", "#0a0a0b", "#c0c0c6"),
     ] {
-        let tones = orb::tones(FLORA_CSS, accent).unwrap();
+        let tones = orb::tones(orb::FLORA, accent).unwrap();
         assert_eq!((tones.hi.as_str(), tones.lo.as_str()), (hi, lo), "{accent}");
         assert_eq!(edge_color(accent), edge, "{accent}");
         assert!(svg.contains(&format!("stop-color=\"{hi}\"")) && svg.contains(&format!("stop-color=\"{lo}\"")), "{accent}");
@@ -223,4 +223,19 @@ fn the_ring_of_the_storage_mesh_hugs_its_three_orbs() {
         let d = ((o.cx - cx).powi(2) + (o.cy - cy).powi(2)).sqrt();
         assert!(d - o.d / 2.0 > rad + 5.0, "{} stands clear of the ring", o.name);
     }
+}
+
+#[test]
+fn the_glow_of_an_accent_is_read_from_the_same_stylesheet_as_its_color() {
+    for accent in ["green", "pink", "red", "black"] {
+        let glow = glow(accent);
+        assert_eq!(Some(glow), orb::token(orb::FLORA, &format!("{accent}-glow")), "{accent}");
+        assert_ne!(Some(glow), orb::token(orb::FLORA, accent), "{accent}: the glow is not the color");
+    }
+}
+
+#[test]
+#[should_panic(expected = "flora.css has no glow for the accent `nowhere`")]
+fn an_accent_without_a_glow_stops_the_build() {
+    glow("nowhere");
 }
