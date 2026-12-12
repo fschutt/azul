@@ -241,9 +241,17 @@ to = "/blog"
 # drawer and the list of apps as plain text. No page links its address, and it is not in the sitemap or the
 # search. Its pages are still written, with `noindex` and without links of their own, so an address typed by
 # hand keeps working. Delete the line to link the app again.
+#
+# `tile` on a group is the motif of the band on the pages of its apps: flame, wreath, vine or horns (the
+# files in doc/templates/patterns). An app in no group, and a group without a `tile`, has the horns.
+# Workspace has the vine: the daily work of mail, documents and tables, the growth of a business.
+# Collaboration has the wreath: people round one table, calendars, notes and tasks shared in a ring.
+# Development has the horns: the tools of the system, hard and angular. Personal has the flame: warm,
+# private things such as maps, news and music.
 
 [[app_group]]
 title = "Workspace"
+tile = "vine"
 
 [[app_group.app]]
 package = "AzDrive"
@@ -275,6 +283,7 @@ name = "Present"
 
 [[app_group]]
 title = "Collaboration"
+tile = "wreath"
 
 [[app_group.app]]
 package = "AzCalendar"
@@ -298,6 +307,7 @@ name = "PasswordManager"
 
 [[app_group]]
 title = "Development"
+tile = "horns"
 
 [[app_group.app]]
 package = "AzCode"
@@ -321,6 +331,7 @@ name = "Terminal"
 
 [[app_group]]
 title = "Personal"
+tile = "flame"
 
 [[app_group.app]]
 package = "AzMaps"

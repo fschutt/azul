@@ -4535,9 +4535,10 @@ h1, h2, h3, h4, h5, h6 {
 
 /* --------------------------------------------------------------------------
    THE BANDS: stamped brocade.
-   Every product has an ornament of its own and every app of the suite a
-   medallion of its own (`tile_for` in docgen/product_page.rs names the tile
-   in the data-tile attribute of the page). The tile is drawn by
+   Every product has an ornament of its own. The apps of the suite wear the
+   four hand-drawn medallions, one for each group of apps (`tile` in the groups of
+   doc/site_map.toml; `tile_for` in docgen/product_page.rs names the tile in the
+   data-tile attribute of the page). The tile is drawn by
    scripts/site_style/make_brocade.py: gold ink with a faint light on the
    lower right rim and a faint shade on the upper left, pressed in very
    slightly, so that the text on the band keeps its contrast. The grain is a
@@ -4556,39 +4557,6 @@ html[data-tile="damask"] { --fl-tile: url("/ui/patterns/damask.svg"); --fl-tile-
 html[data-tile="rosette"] { --fl-tile: url("/ui/patterns/rosette.svg"); --fl-tile-size: 42px 69px; }
 html[data-tile="lattice"] { --fl-tile: url("/ui/patterns/lattice.svg"); --fl-tile-size: 36px 62px; }
 html[data-tile="rauten"] { --fl-tile: url("/ui/patterns/rauten.svg"); --fl-tile-size: 16px 52px; }
-html[data-tile="app-builder"] { --fl-tile: url("/ui/patterns/app-builder.svg"); }
-html[data-tile="app-calculator"] { --fl-tile: url("/ui/patterns/app-calculator.svg"); }
-html[data-tile="app-calendar"] { --fl-tile: url("/ui/patterns/app-calendar.svg"); }
-html[data-tile="app-clock"] { --fl-tile: url("/ui/patterns/app-clock.svg"); }
-html[data-tile="app-code"] { --fl-tile: url("/ui/patterns/app-code.svg"); }
-html[data-tile="app-companion"] { --fl-tile: url("/ui/patterns/app-companion.svg"); }
-html[data-tile="app-contacts"] { --fl-tile: url("/ui/patterns/app-contacts.svg"); }
-html[data-tile="app-dashboard"] { --fl-tile: url("/ui/patterns/app-dashboard.svg"); }
-html[data-tile="app-docs"] { --fl-tile: url("/ui/patterns/app-docs.svg"); }
-html[data-tile="app-drive"] { --fl-tile: url("/ui/patterns/app-drive.svg"); }
-html[data-tile="app-erp"] { --fl-tile: url("/ui/patterns/app-erp.svg"); }
-html[data-tile="app-mail"] { --fl-tile: url("/ui/patterns/app-mail.svg"); }
-html[data-tile="app-maps"] { --fl-tile: url("/ui/patterns/app-maps.svg"); }
-html[data-tile="app-meet"] { --fl-tile: url("/ui/patterns/app-meet.svg"); }
-html[data-tile="app-monitor"] { --fl-tile: url("/ui/patterns/app-monitor.svg"); }
-html[data-tile="app-music"] { --fl-tile: url("/ui/patterns/app-music.svg"); }
-html[data-tile="app-news"] { --fl-tile: url("/ui/patterns/app-news.svg"); }
-html[data-tile="app-notes"] { --fl-tile: url("/ui/patterns/app-notes.svg"); }
-html[data-tile="app-paint"] { --fl-tile: url("/ui/patterns/app-paint.svg"); }
-html[data-tile="app-passwordmanager"] { --fl-tile: url("/ui/patterns/app-passwordmanager.svg"); }
-html[data-tile="app-pdf"] { --fl-tile: url("/ui/patterns/app-pdf.svg"); }
-html[data-tile="app-photo"] { --fl-tile: url("/ui/patterns/app-photo.svg"); }
-html[data-tile="app-player"] { --fl-tile: url("/ui/patterns/app-player.svg"); }
-html[data-tile="app-present"] { --fl-tile: url("/ui/patterns/app-present.svg"); }
-html[data-tile="app-reader"] { --fl-tile: url("/ui/patterns/app-reader.svg"); }
-html[data-tile="app-review"] { --fl-tile: url("/ui/patterns/app-review.svg"); }
-html[data-tile="app-setup"] { --fl-tile: url("/ui/patterns/app-setup.svg"); }
-html[data-tile="app-sheets"] { --fl-tile: url("/ui/patterns/app-sheets.svg"); }
-html[data-tile="app-tasks"] { --fl-tile: url("/ui/patterns/app-tasks.svg"); }
-html[data-tile="app-term"] { --fl-tile: url("/ui/patterns/app-term.svg"); }
-html[data-tile="app-videocut"] { --fl-tile: url("/ui/patterns/app-videocut.svg"); }
-html[data-tile="app-widgets"] { --fl-tile: url("/ui/patterns/app-widgets.svg"); }
-html[data-tile="app-workspace"] { --fl-tile: url("/ui/patterns/app-workspace.svg"); }
 
 html[data-tile] .hero::before,
 html[data-tile] .cta-band::after {

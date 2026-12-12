@@ -54,10 +54,7 @@ pub fn short_name(name: &str) -> &str {
 /// The address of an app under `/apps`: the slug of its front page card, else its package name
 /// without the `Az`, in lower case (`AzReview` is `/apps/review`). No address has the `Az`.
 pub fn slug(map: &SiteMap, app: &App) -> String {
-    map.front_apps
-        .iter()
-        .find(|f| f.package == app.package)
-        .map_or_else(|| short_name(&app.package).to_lowercase(), |f| f.slug.clone())
+    map.app_slug(&app.package)
 }
 
 /// The app of the suite, when `app` is it.

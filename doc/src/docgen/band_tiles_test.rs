@@ -1,6 +1,6 @@
 //! The tiles of the bands: the cross of the front page and the damask, the rosette and the lattice of three products
 //! (doc/templates/patterns, scripts/site_style/make_cross.py and the others).
-use super::product_page::{tile_for, APP_TILES};
+use super::product_page::tile_for;
 use super::site_map::SiteMap;
 
 const FLORA: &str = include_str!("../../templates/flora.css");
@@ -10,6 +10,14 @@ const HORNS: &str = include_str!("../../templates/patterns/horns.svg");
 
 /// The new tiles with the product that owns each (the front page names its tile in its own template).
 const PRODUCT_TILES: [(&str, &str); 3] = [("damask", "storage"), ("rosette", "sdk"), ("lattice", "ci")];
+
+/// The ids of the pages of the apps as the build gives them out: `app-<slug>` for every app in a group of the site map.
+fn app_pages() -> Vec<String> {
+    let map = super::apps::site_map();
+    let ids: Vec<String> = map.products.iter().flat_map(|p| p.pages()).map(|p| p.id.clone()).filter(|id| id.starts_with("app-")).collect();
+    assert!(ids.len() >= 15, "{ids:?}");
+    ids
+}
 
 fn tile(name: &str) -> String {
     std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/patterns").join(format!("{name}.svg")))
@@ -158,8 +166,8 @@ fn the_front_page_wears_the_cross_and_no_other_page_does() {
         }
     }
     assert!(checked > 10, "{checked}");
-    for app in APP_TILES {
-        assert_ne!(tile_for(&format!("app-{app}")).as_deref(), Some("front-cross"));
+    for id in app_pages() {
+        assert_ne!(tile_for(&id).as_deref(), Some("front-cross"), "{id}");
     }
     assert_ne!(tile_for("app-nothing-here").as_deref(), Some("front-cross"));
     assert_eq!(tile_for("overview"), None);
@@ -193,8 +201,8 @@ fn storage_server_sync_sdk_and_wasm_ci_each_have_their_own_new_tile_and_no_other
                 assert_ne!(tile_for(&page.id).as_deref(), Some(name), "{}", page.id);
             }
         }
-        for app in APP_TILES {
-            assert_ne!(tile_for(&format!("app-{app}")).as_deref(), Some(name));
+        for id in app_pages() {
+            assert_ne!(tile_for(&id).as_deref(), Some(name), "{id}");
         }
         assert!(!FRONT.contains(&format!("data-tile=\"{name}\"")) && !UI.contains(&format!("data-tile=\"{name}\"")));
     }
@@ -227,9 +235,84 @@ fn pages_and_the_ui_framework_keep_their_tiles() {
     assert!(FLORA.contains(".ui-hero::before,\nhtml:has(.ui-hero) .cta-band::after {"));
     assert!(FLORA.contains("background-image: url(\"/ui/patterns/fleur.svg\"), url(\"/ui/patterns/grain.svg\");"));
     assert!(FLORA.contains("background-size: 62px 62px, 140px 140px;"));
-    // the apps keep their medallions, the suite pages their horns
-    assert_eq!(tile_for("app-mail").as_deref(), Some("app-mail"));
+    // the suite pages keep their horns
     assert_eq!(tile_for("workspace").as_deref(), Some("horns"));
+}
+
+/// The motif of each group of apps in doc/site_map.toml, with what the group is about.
+const GROUP_MOTIFS: [(&str, &str, &str); 4] = [
+    ("Workspace", "vine", "app-mail"),
+    ("Collaboration", "wreath", "app-calendar"),
+    ("Development", "horns", "app-code"),
+    ("Personal", "flame", "app-maps"),
+];
+
+#[test]
+fn every_app_page_has_the_motif_of_its_group_and_each_of_the_four_motifs_is_used() {
+    let map = super::apps::site_map();
+    let motifs = super::site_map::APP_MOTIFS;
+    assert_eq!(motifs, ["flame", "wreath", "vine", "horns"]);
+    let mut used: std::collections::BTreeMap<&str, usize> = Default::default();
+    let mut pages = 0;
+    for group in &map.app_groups {
+        let motif = group.tile.as_deref().unwrap_or_else(|| panic!("the group {} has no tile", group.title));
+        assert!(motifs.contains(&motif), "{}: {motif}", group.title);
+        for app in &group.apps {
+            let id = format!("app-{}", map.app_slug(&app.package));
+            assert_eq!(tile_for(&id).as_deref(), Some(motif), "{id}: the band has the motif of the group {}", group.title);
+            *used.entry(motif).or_default() += 1;
+            pages += 1;
+        }
+    }
+    assert!(pages >= 15, "{pages}");
+    // flame, wreath, vine and horns are each used by at least one group, and none by every page of the apps
+    for motif in motifs {
+        let n = used.get(motif).copied().unwrap_or(0);
+        assert!(n >= 1, "{motif} is on no app page");
+        assert!(n < pages, "{motif} is on every app page");
+    }
+    // the groups, as the owner's words were put into the map (a change of one is a change on purpose)
+    for (title, motif, id) in GROUP_MOTIFS {
+        assert_eq!(map.app_groups.iter().find(|g| g.title == title).and_then(|g| g.tile.as_deref()), Some(motif), "{title}");
+        assert_eq!(tile_for(id).as_deref(), Some(motif), "{id}");
+    }
+    // an app that no group names, the suite pages and the apps list keep the horns
+    assert_eq!(tile_for("app-nothing-here").as_deref(), Some("horns"));
+    assert_eq!(tile_for("app-workspace").as_deref(), Some("horns"));
+    assert_eq!(tile_for("workspace-apps").as_deref(), Some("horns"));
+    // every page of an app that is in a group is one of the pages that the build writes (a hidden or unlinked app is written as workspace-apps)
+    for id in app_pages() {
+        assert!(motifs.contains(&tile_for(&id).unwrap().as_str()), "{id}");
+    }
+}
+
+#[test]
+fn a_motif_that_a_page_wears_has_its_file_and_its_rule_and_no_generated_app_medallion_is_left() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/patterns");
+    for motif in super::site_map::APP_MOTIFS {
+        let svg = tile(motif);
+        assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 88 88\""), "{motif}: 88 units, shown at the default 72 px");
+        assert!(
+            FLORA.contains(&format!("html[data-tile=\"{motif}\"] {{ --fl-tile: url(\"/ui/patterns/{motif}.svg\"); }}")),
+            "{motif}: one rule, no size of its own"
+        );
+    }
+    // the 33 tiles that were made for single apps are gone, and so are their rules
+    let left: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().to_string()))
+        .filter(|n| n.starts_with("app-") || n.starts_with("app_"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(!FLORA.contains("data-tile=\"app-") && !FLORA.contains("patterns/app-"), "a rule for a medallion of one app is left in flora.css");
+    // no page names one in its html element, and every tile that the pages name has a file
+    let map = super::apps::site_map();
+    for id in app_pages() {
+        let tile_name = tile_for(&id).unwrap();
+        assert!(!tile_name.starts_with("app-"), "{id}");
+        assert!(dir.join(format!("{tile_name}.svg")).exists(), "{id}: {tile_name}.svg");
+    }
+    assert!(map.app_groups.iter().all(|g| g.tile.is_some()));
 }
 
 #[test]

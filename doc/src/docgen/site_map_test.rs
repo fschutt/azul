@@ -460,6 +460,23 @@ fn an_unknown_field_in_a_group_of_apps_is_refused() {
 }
 
 #[test]
+fn a_group_of_apps_names_the_motif_of_its_band_and_an_unknown_one_is_refused() {
+    let with = ONE_GROUP.replace("title = \"One\"", "title = \"One\"\ntile = \"flame\"");
+    let map = SiteMap::parse(&format!("{SMALL}\n{with}")).unwrap_or_else(|p| panic!("{p:?}"));
+    assert_eq!(map.app_tile("a"), "flame");
+    assert_eq!(map.app_tile("nothing"), "horns", "an app in no group has the horns");
+    let plain = SiteMap::parse(&format!("{SMALL}\n{ONE_GROUP}")).unwrap_or_else(|p| panic!("{p:?}"));
+    assert_eq!(plain.app_tile("a"), "horns", "a group without a tile has the horns");
+    for motif in APP_MOTIFS {
+        assert!(with_app_groups(&with.replace("flame", motif)).is_empty(), "{motif}");
+    }
+    for odd in ["fractal", "app-mail", "Flame", "front-cross", ""] {
+        let problems = with_app_groups(&with.replace("flame", odd));
+        assert!(mentions(&problems, "has the tile"), "{odd}: {problems:?}");
+    }
+}
+
+#[test]
 fn an_app_in_a_group_is_linked_unless_its_entry_says_linked_false() {
     let text = format!("{ONE_GROUP}\n[[app_group.app]]\npackage = \"AzB\"\nname = \"B\"\nlinked = false\n");
     let map = SiteMap::parse(&format!("{SMALL}\n{text}")).unwrap_or_else(|p| panic!("{p:?}"));

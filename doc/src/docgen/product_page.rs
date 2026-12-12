@@ -867,22 +867,14 @@ fn hero_with_media(title: &str, after: &str, media: &str) -> String {
     )
 }
 
-/// The tiles that the apps of the suite have of their own (`doc/templates/patterns/app-<slug>.svg`, one rule
-/// each in `flora.css`). An app that is not in the list takes the tile of the suite.
-pub const APP_TILES: &[&str] = &[
-    "builder", "calculator", "calendar", "clock", "code", "companion", "contacts", "dashboard", "docs",
-    "drive", "erp", "mail", "maps", "meet", "monitor", "music", "news", "notes", "paint", "passwordmanager",
-    "pdf", "photo", "player", "present", "reader", "review", "setup", "sheets", "tasks", "term",
-    "videocut", "widgets", "workspace",
-];
-
 /// The pattern of the band at the top of a page (`data-tile` of the page, one rule per name in
-/// `flora.css`). Every product has its own ornament, and every app of the suite has a medallion of its
-/// own. The pages of the suite that no app owns (the overview, the questions) have the horns. The front page has the cross
+/// `flora.css`). Every product has its own ornament. The pages of an app have the motif of its group in the
+/// site map (`tile` of the `[[app_group]]`: flame, wreath, vine or horns), and the pages of the suite that no app
+/// owns (the overview, the questions) have the horns. The front page has the cross
 /// (`front-cross`, named in its template), and /ui and Pages keep their own.
 pub fn tile_for(page_id: &str) -> Option<String> {
     if let Some(slug) = page_id.strip_prefix("app-") {
-        return Some(if APP_TILES.contains(&slug) { format!("app-{slug}") } else { "horns".to_string() });
+        return Some(SiteMap::embedded().app_tile(slug).to_string());
     }
     let tile = match page_id {
         "workspace" | "workspace-apps" | "workspace-faq" => "horns",
