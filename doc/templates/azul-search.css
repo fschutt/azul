@@ -38,36 +38,16 @@
    (unless the reader has explicitly asked for light), one for the explicit
    toggle. An UNGUARDED `prefers-color-scheme` block here would ignore the
    toggle and leave a dark search panel on a light page. Keep them in sync. */
+/* palette dark: note The dark colours are written once, in the block of the toggle below, between its begin and end markers. */
+/* palette dark: note The block of the system preference gets the same list when the stylesheet is written out (doc/src/css_palette.rs). */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .azul-search {
-    /* Standalone fallbacks: where flora.css is loaded these already follow
-       it, so only the panel's own bespoke values matter here. */
-    --azs-bg: var(--fl-sur, #24241F);
-    --azs-fg: var(--fl-ink, #E8E6DE);
-    --azs-muted: var(--fl-soft2, #8F8C80);
-    --azs-accent: var(--fl-qt, #BCAE86);
-    --azs-accent-soft: var(--fl-hB, #35342C);
-    --azs-border: var(--fl-bd2, #4E4D44);
-    --azs-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
-    --azs-mark: #4A4426;
-
-    /* Kind badges recut for the dark ground: the same hues, washed down. */
-    --azs-kind-bg: #2E2D26;  --azs-kind-fg: #ABA89C;
-    --azs-k-m-bg:  #262E27;  --azs-k-m-fg:  #93B79C;
-    --azs-k-s-bg:  #332826;  --azs-k-s-fg:  #C9998F;
-    --azs-k-e-bg:  #232E26;  --azs-k-e-fg:  #93B79C;
-    --azs-k-fp-bg: #2E2C22;  --azs-k-fp-fg: #C3B893;
-    --azs-k-fn-bg: #302D22;  --azs-k-fn-fg: #BCAE86;
-    --azs-k-cn-bg: #29272F;  --azs-k-cn-fg: #ACA3C4;
-    --azs-k-ev-bg: #322F23;  --azs-k-ev-fg: #C3B893;
-    --azs-k-f-bg:  #2B2A23;  --azs-k-f-fg:  #9D9A8E;
-    --azs-k-g-bg:  #302729;  --azs-k-g-fg:  #C2A2A7;
-    --azs-sig-fg:  #C3B893;
-    --azs-sig-bg:  #1F1E19;
+    /* palette dark: use */
   }
 }
 
 :root[data-theme="dark"] .azul-search {
+    /* palette dark: begin */
     /* Standalone fallbacks: where flora.css is loaded these already follow
        it, so only the panel's own bespoke values matter here. */
     --azs-bg: var(--fl-sur, #24241F);
@@ -92,6 +72,7 @@
     --azs-k-g-bg:  #302729;  --azs-k-g-fg:  #C2A2A7;
     --azs-sig-fg:  #C3B893;
     --azs-sig-bg:  #1F1E19;
+    /* palette dark: end */
 }
 
 .azul-search * { box-sizing: border-box; }

@@ -73,7 +73,8 @@ fn a_compiled_in_data_file_is_loaded_through_the_parser_and_a_wrong_one_stops_wi
 #[test]
 fn a_template_is_the_file_of_its_name_compiled_in() {
     assert!(!is_live());
-    assert_eq!(template!("flora.css"), include_str!("../templates/flora.css"));
+    // a stylesheet with a marked palette is read with the list written out
+    assert_eq!(template!("flora.css"), crate::css_palette::expanded(include_str!("../templates/flora.css")));
     assert_eq!(template!("api-nav.js"), include_str!("../templates/api-nav.js"));
 }
 
@@ -110,4 +111,11 @@ fn a_template_is_read_with_the_macro_and_not_with_its_name_written_twice() {
         }
     }
     assert!(files > 100, "only {files} sources read");
+}
+
+#[test]
+fn a_stylesheet_that_uses_a_list_twice_comes_out_with_the_list_written_out() {
+    let css = "/* palette p: begin */\nx: 1;\n/* palette p: end */\na {\n  /* palette p: use */\n}\n";
+    assert_eq!(get("a.css", css), "x: 1;\na {\n  x: 1;\n}\n");
+    assert_eq!(get("a.js", css), css, "only a stylesheet is read for markers");
 }
