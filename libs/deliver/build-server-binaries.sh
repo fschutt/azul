@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds azdrive (the one program of the mail server: `azdrive deliver` and `azdrive sync`) as a static musl binary for both server CPUs and writes the list
+# Builds azdrive (the one program of the mail server: `azdrive deliver` and `azdrive sync`) and azproxy (the page proxy, without its ssh part)
+# as static musl binaries for both server CPUs and writes the list
 # of them (server-binaries.json) that the AzWorkspace app pins.
 #
 #   libs/deliver/build-server-binaries.sh <out-dir> [<base-url>]
@@ -18,7 +19,7 @@ set -euo pipefail
 out="${1:?usage: build-server-binaries.sh <out-dir> [<base-url>]}"
 base="${2:-}"
 targets=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl)
-programs=(azdrive)
+programs=(azdrive azproxy)
 mkdir -p "$out"
 
 # No debug information and no symbols: the file is what a server downloads.
@@ -28,13 +29,15 @@ export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="${CARGO_TARGET_AARCH64_UN
 
 for target in "${targets[@]}"; do
   cargo build --release --target "$target" -p azlin-drive-cli
+  # the proxy of a server has no ssh part (the owner's computer has: `azproxy install --ssh`)
+  cargo build --release --target "$target" -p azlin-azproxy --no-default-features
   for program in "${programs[@]}"; do
     cp "target/$target/release/$program" "$out/$program-$target"
   done
 done
 
 # The size of the program, so that a jump (a new database tool, a new crate) shows in the log of every build.
-echo "azdrive binary sizes (stripped, static):"
+echo "binary sizes (stripped, static):"
 for target in "${targets[@]}"; do
   for program in "${programs[@]}"; do
     bytes="$(wc -c < "$out/$program-$target" | tr -d ' ')"
@@ -49,15 +52,15 @@ import hashlib, json, os, sys, re
 out, base, commit = sys.argv[1], sys.argv[2], sys.argv[3]
 def crate_version(path):
     return re.search(r'^version = "([^"]+)"', open(path).read(), re.M).group(1)
-version = crate_version("apps/drive-cli/Cargo.toml")
+versions = {"azdrive": crate_version("apps/drive-cli/Cargo.toml"), "azproxy": crate_version("libs/azproxy/Cargo.toml")}
 entries = []
 for target in ("x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"):
-    for name in ("azdrive",):
+    for name in ("azdrive", "azproxy"):
         path = os.path.join(out, f"{name}-{target}")
         data = open(path, "rb").read()
         entry = {
             "name": name,
-            "version": version,
+            "version": versions[name],
             "target": target,
             "url": f"{base.rstrip('/')}/{name}-{target}" if base else "",
             "sha256": hashlib.sha256(data).hexdigest(),
