@@ -19,6 +19,7 @@ use serde_derive::Deserialize;
 
 use super::{
     apps::{placeholder_screens, short_name, Screen},
+    markdown_lines,
     site_map::SiteMap,
 };
 use crate::{
@@ -256,24 +257,19 @@ pub fn docs_markdown_html(
 ) -> String {
     let mut out = String::new();
     let mut chunk: Vec<String> = Vec::new();
-    let mut fenced = false;
     let flush = |chunk: &mut Vec<String>, out: &mut String| {
         if !chunk.is_empty() {
             out.push_str(&markdown_html(chunk));
             chunk.clear();
         }
     };
-    for line in lines {
-        let fence = line.trim_start().starts_with("```");
-        if !fenced && !fence {
+    for (line, prose) in markdown_lines::with_prose(lines) {
+        if prose {
             if let Some((device, key)) = parse_shot_marker(line) {
                 flush(&mut chunk, &mut out);
                 out.push_str(&docs_figure_html(slug, device, key, copy, screens));
                 continue;
             }
-        }
-        if fence {
-            fenced = !fenced;
         }
         chunk.push(line.clone());
     }

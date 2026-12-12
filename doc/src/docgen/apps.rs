@@ -15,7 +15,7 @@ use serde_derive::Deserialize;
 use indexmap::IndexMap;
 
 use super::{
-    app_copy, product_docs,
+    app_copy, markdown_lines, product_docs,
     product_page::{hero_html, shell, shell_with_head, top_html_with_media},
     site_map::{AppGroup, FrontApp, Group, GroupApp, Page, SiteMap},
     UI_PATH,
@@ -799,7 +799,6 @@ fn split_doc_sections(lines: &[String]) -> (Vec<String>, Vec<(String, String, Ve
     let mut preamble: Vec<String> = Vec::new();
     let mut sections: Vec<(String, String, Vec<String>)> = Vec::new();
     let mut open: Option<(String, Vec<String>)> = None;
-    let mut fenced = false;
     let mut used_ids: Vec<String> = Vec::new();
 
     let push_section = |open: &mut Option<(String, Vec<String>)>,
@@ -823,9 +822,8 @@ fn split_doc_sections(lines: &[String]) -> (Vec<String>, Vec<(String, String, Ve
         }
     };
 
-    for line in lines {
-        let fence = line.trim_start().starts_with("```");
-        if !fenced && !fence {
+    for (line, prose) in markdown_lines::with_prose(lines) {
+        if prose {
             if let Some(heading) = line.strip_prefix("## ") {
                 let heading = heading.trim();
                 if !heading.is_empty() {
@@ -834,9 +832,6 @@ fn split_doc_sections(lines: &[String]) -> (Vec<String>, Vec<(String, String, Ve
                     continue;
                 }
             }
-        }
-        if fence {
-            fenced = !fenced;
         }
         match open.as_mut() {
             Some((_, body)) => body.push(line.clone()),
@@ -876,7 +871,7 @@ pub fn docs_html(
         } else {
             let toc: String = sections
                 .iter()
-                .map(|(id, title, _)| format!("<li><a href=\"#{id}\">{}</a></li>\n", esc(title)))
+                .map(|(id, title, _)| product_docs::toc_item_html(id, title))
                 .collect();
             let mut body = String::new();
             if preamble.iter().any(|l| !l.trim().is_empty()) {
@@ -884,17 +879,10 @@ pub fn docs_html(
             }
             for (id, title, sec_lines) in &sections {
                 let html = app_copy::docs_markdown_html(sec_lines, &slug, copy, screens);
-                body.push_str(&format!(
-                    "<section class=\"pd-section\" aria-labelledby=\"{id}\">\n<h2 id=\"{id}\">{title}</h2>\n{html}</section>\n",
-                    title = esc(title),
-                ));
+                body.push_str(&product_docs::section_html(id, title, &html));
             }
             (
-                format!(
-                    "<div class=\"pd-layout\">\n\
-                     <nav class=\"pd-toc\" aria-label=\"Contents\">\n<ol>\n{toc}</ol>\n</nav>\n\
-                     <div class=\"docs-content pd-content\">\n{body}</div>\n</div>\n"
-                ),
+                product_docs::layout_html(&toc, &body),
                 format!("<script>{}</script>\n", product_docs::SPY),
             )
         }

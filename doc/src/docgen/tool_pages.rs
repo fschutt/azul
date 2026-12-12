@@ -31,7 +31,7 @@ use serde_derive::Deserialize;
 use super::{
     app_copy,
     apps::{section, tile_html, unavailable_box_html, DOWNLOAD_BUTTON, NOINDEX, OS_FIRST},
-    example_block,
+    example_block, markdown_lines,
     product_page::{self, shell_with_head, top_html_with_media, Feature},
     site_map::SiteMap,
     storage_pages::{downloads, server},
@@ -164,12 +164,9 @@ pub fn parse(text: &str) -> Result<Vec<Tool>, Vec<String>> {
 
 /// The lines of a text that are not in a fenced code block.
 pub fn prose(text: &str) -> String {
-    let mut fenced = false;
     let mut out = String::new();
-    for line in text.lines() {
-        if line.trim_start().starts_with("```") {
-            fenced = !fenced;
-        } else if !fenced {
+    for (line, plain) in markdown_lines::with_prose(text.lines()) {
+        if plain {
             out.push_str(line);
             out.push('\n');
         }

@@ -3,9 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use comrak::options::{Extension, Parse, Plugins, Render, RenderPlugins};
-
-use super::UI_PATH;
+use super::{markdown, markdown_lines, UI_PATH};
 use crate::docgen::example_block::escape_text;
 
 /// Guide information structure
@@ -49,14 +47,7 @@ fn preprocess_markdown_content(content: &str) -> String {
     let mut in_fence = false;
 
     for line in content.lines() {
-        if line.trim().starts_with("```mermaid") {
-            in_mermaid_block = true;
-            continue;
-        }
-        if in_mermaid_block {
-            if line.trim() == "```" {
-                in_mermaid_block = false;
-            }
+        if markdown::skips_mermaid(&mut in_mermaid_block, line) {
             continue;
         }
         let trimmed = line.trim_start();
@@ -98,17 +89,10 @@ pub fn transform_german_quotes(content: &str) -> String {
     const CLOSE: char = '\u{201C}'; // "
 
     let mut out = String::with_capacity(content.len());
-    let mut in_fence = false;
     let mut prev_ch: Option<char> = None;
 
-    for line in content.split_inclusive('\n') {
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
-            out.push_str(line);
-            prev_ch = line.chars().last();
-            continue;
-        }
-        if in_fence {
+    for (line, prose) in markdown_lines::with_prose(content.split_inclusive('\n')) {
+        if !prose {
             out.push_str(line);
             prev_ch = line.chars().last();
             continue;
@@ -342,47 +326,13 @@ pub fn generate_guide_html(guide: &Guide, _version: &str) -> String {
     // thing from either of its two deployed locations.
     let processed_content = rewrite_md_links(&processed_content, &guide.file_name);
 
-    let content = comrak::markdown_to_html_with_plugins(
-        &processed_content,
-        &comrak::Options {
-            render: Render {
-                // We control the input - the <figure>/<img> emitted by
-                // expand_azul_render_blocks would otherwise be stripped to
-                // <!-- raw HTML omitted -->.
-                r#unsafe: true,
-                ..Render::default()
-            },
-            parse: Parse::default(),
-            extension: Extension {
-                strikethrough: true,
-                tagfilter: true,
-                table: true,
-                autolink: true,
-                tasklist: true,
-                superscript: true,
-                footnotes: true,
-                description_lists: true,
-                multiline_block_quotes: true,
-                alerts: true,
-                math_dollars: true,
-                math_code: true,
-                wikilinks_title_after_pipe: true,
-                wikilinks_title_before_pipe: true,
-                underline: true,
-                subscript: true,
-                spoiler: true,
-                greentext: true,
-                header_ids: Some(String::new()),
-                ..Default::default()
-            },
-        },
-        &Plugins {
-            render: RenderPlugins {
-                codefence_syntax_highlighter: None, // Syntax highlighting handled by Prism.js
-                heading_adapter: None,
-            },
-        },
-    );
+    let mut options = markdown::base_options();
+    // We control the input - the <figure>/<img> emitted by
+    // expand_azul_render_blocks would otherwise be stripped to
+    // <!-- raw HTML omitted -->.
+    options.render.r#unsafe = true;
+    options.extension.header_ids = Some(String::new());
+    let content = comrak::markdown_to_html_with_plugins(&processed_content, &options, &markdown::plugins());
 
     let mut content = content;
     if guide.file_name.starts_with("hello-world/") {

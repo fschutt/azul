@@ -18,7 +18,7 @@
 //! The page uses the docs shell of the guide (`azul-docs.css`, the family stylesheet
 //! `docs-product.css`), the navigation of its product and the beta bar.
 
-use super::site_map::Product;
+use super::{markdown_lines, site_map::Product};
 use crate::docgen::example_block::esc;
 
 /// The family stylesheet of the product docs pages.
@@ -62,11 +62,6 @@ pub fn slug(title: &str) -> String {
     out
 }
 
-/// True for the line that opens or closes a fenced code block.
-fn is_fence(line: &str) -> bool {
-    line.trim_start().starts_with("```")
-}
-
 /// True for the delimiter row of a Markdown table (`|---|:---:|`), the line that makes a table of the lines
 /// around it.
 fn is_table_rule(line: &str) -> bool {
@@ -102,10 +97,8 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
     i += 1;
     let mut sections: Vec<Section> = Vec::new();
     let mut open: Option<(String, Vec<&str>)> = None;
-    let mut fenced = false;
-    for line in lines[i..].iter().copied() {
-        let fence = is_fence(line);
-        if !fenced && !fence {
+    for (line, prose) in markdown_lines::with_prose(lines[i..].iter().copied()) {
+        if prose {
             if let Some(heading) = line.strip_prefix("## ") {
                 close_section(&mut open, &mut sections);
                 open = Some((heading.trim().to_string(), Vec::new()));
@@ -124,9 +117,6 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
                     "`{line}`: a docs page has no table, because a table does not fit a phone; write a list (`name: what it is`) or a code block"
                 ));
             }
-        }
-        if fence {
-            fenced = !fenced;
         }
         match open.as_mut() {
             Some((_, body)) => body.push(line),
@@ -230,31 +220,43 @@ pub fn docs_shell(
     )
 }
 
+/// One entry of the list of contents: a link to the section with its title.
+pub fn toc_item_html(id: &str, title: &str) -> String {
+    format!("<li><a href=\"#{id}\">{}</a></li>\n", esc(title))
+}
+
+/// One section of a docs page: its heading, with the id the list of contents links to, and its text as html.
+pub fn section_html(id: &str, title: &str, html: &str) -> String {
+    format!(
+        "<section class=\"pd-section\" aria-labelledby=\"{id}\">\n<h2 id=\"{id}\">{title}</h2>\n{html}</section>\n",
+        title = esc(title),
+    )
+}
+
+/// The two columns of a docs page: the list of contents (`toc`, the items of [`toc_item_html`]) and the sections.
+pub fn layout_html(toc: &str, sections: &str) -> String {
+    format!(
+        "<div class=\"pd-layout\">\n\
+         <nav class=\"pd-toc\" aria-label=\"Contents\">\n<ol>\n{toc}</ol>\n</nav>\n\
+         <div class=\"docs-content pd-content\">\n{sections}</div>\n</div>\n"
+    )
+}
+
 /// The whole page.
 pub fn page_html(docs: &Docs<'_>) -> Result<String, String> {
     let parsed = parse(docs.markdown)?;
-    let toc: String = parsed
-        .sections
-        .iter()
-        .map(|s| format!("<li><a href=\"#{}\">{}</a></li>\n", s.id, esc(&s.title)))
-        .collect();
+    let toc: String = parsed.sections.iter().map(|s| toc_item_html(&s.id, &s.title)).collect();
     let mut body = String::new();
     for section in &parsed.sections {
-        body.push_str(&format!(
-            "<section class=\"pd-section\" aria-labelledby=\"{id}\">\n<h2 id=\"{id}\">{title}</h2>\n{html}</section>\n",
-            id = section.id,
-            title = esc(&section.title),
-            html = body_html(section, docs.resolve)?,
-        ));
+        body.push_str(&section_html(&section.id, &section.title, &body_html(section, docs.resolve)?));
     }
     let main = format!(
         "<section class=\"docs-hero\">\n<div class=\"container\">\n\
          <h1>{title}</h1>\n</div>\n</section>\n\
-         <section class=\"docs-body\">\n<div class=\"container\">\n<div class=\"pd-layout\">\n\
-         <nav class=\"pd-toc\" aria-label=\"Contents\">\n<ol>\n{toc}</ol>\n</nav>\n\
-         <div class=\"docs-content pd-content\">\n{body}</div>\n</div>\n</div>\n</section>\n\
+         <section class=\"docs-body\">\n<div class=\"container\">\n{layout}</div>\n</section>\n\
          <script>{SPY}</script>\n",
         title = esc(&parsed.title),
+        layout = layout_html(&toc, &body),
     );
     Ok(docs_shell(
         &docs.product.accent,

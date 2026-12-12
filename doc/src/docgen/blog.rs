@@ -1,8 +1,6 @@
-use comrak::options::{Extension, Parse, Plugins, Render, RenderPlugins};
-
 use super::{azlin_page, AzlinPage};
 
-use super::{blog_header, embed, notify, site_map::SiteMap};
+use super::{blog_header, embed, markdown, notify, site_map::SiteMap};
 use crate::docgen::example_block::{esc, escape_text};
 
 /// The address of the blog. It is a page of the site root and belongs to no product. The posts are
@@ -128,14 +126,7 @@ fn preprocess_markdown_content(content: &str) -> String {
         }
 
         // Remove mermaid code blocks
-        if line.trim().starts_with("```mermaid") {
-            in_mermaid_block = true;
-            continue;
-        }
-        if in_mermaid_block {
-            if line.trim() == "```" {
-                in_mermaid_block = false;
-            }
+        if markdown::skips_mermaid(&mut in_mermaid_block, line) {
             continue;
         }
         result.push(line);
@@ -221,40 +212,7 @@ fn post_excerpt(post: &BlogPost) -> String {
 /// Render the post's markdown body to HTML (shared prose/code/img styles in
 /// azul-docs.css cover the output; Prism handles code fences client-side).
 pub(super) fn render_markdown(content: &str) -> String {
-    comrak::markdown_to_html_with_plugins(
-        content,
-        &comrak::Options {
-            render: Render::default(),
-            parse: Parse::default(),
-            extension: Extension {
-                strikethrough: true,
-                tagfilter: true,
-                table: true,
-                autolink: true,
-                tasklist: true,
-                superscript: true,
-                footnotes: true,
-                description_lists: true,
-                multiline_block_quotes: true,
-                alerts: true,
-                math_dollars: true,
-                math_code: true,
-                wikilinks_title_after_pipe: true,
-                wikilinks_title_before_pipe: true,
-                underline: true,
-                subscript: true,
-                spoiler: true,
-                greentext: true,
-                ..Default::default()
-            },
-        },
-        &Plugins {
-            render: RenderPlugins {
-                codefence_syntax_highlighter: None, // Syntax highlighting handled by Prism.js
-                heading_adapter: None,
-            },
-        },
-    )
+    comrak::markdown_to_html_with_plugins(content, &markdown::base_options(), &markdown::plugins())
 }
 
 /// Generate HTML for a specific blog post (azlin docs shell).

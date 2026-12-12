@@ -16,6 +16,8 @@ pub mod dropcap;
 pub mod guide;
 pub mod hero_devices;
 pub mod img_dims;
+pub mod markdown;
+pub mod markdown_lines;
 pub mod product_docs;
 pub mod product_page;
 pub mod release_downloads;
