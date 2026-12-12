@@ -227,3 +227,88 @@ fn a_site_written_without_hero_pictures_names_none_of_them_and_the_check_of_the_
     }
     assert_eq!(docgen::hero_devices::verify_tree(dir.path()), Vec::<String>::new());
 }
+
+/// Every address of a file of a release in a page, as (repository, tag).
+fn release_links_in(html: &str) -> Vec<(String, String)> {
+    let start = "https://github.com/";
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(i) = rest.find(start) {
+        rest = &rest[i + start.len()..];
+        let parts: Vec<&str> = rest.splitn(6, '/').collect();
+        if parts.len() >= 5 && parts[2] == "releases" && parts[3] == "download" {
+            out.push((format!("{}/{}", parts[0], parts[1]), parts[4].to_string()));
+        }
+    }
+    out
+}
+
+/// The releases of `release-downloads.json` as (repository, tag) with their pages.
+fn listed_releases(site: &Path) -> std::collections::BTreeMap<(String, String), Vec<String>> {
+    let text = fs::read_to_string(site.join(docgen::release_downloads::FILE)).expect("the site lists its releases");
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let mut out = std::collections::BTreeMap::new();
+    for release in value["releases"].as_array().expect("a list of releases") {
+        let text = |key: &str| release[key].as_str().unwrap_or_else(|| panic!("`{key}` is a string")).to_string();
+        let pages = release["pages"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect();
+        out.insert((text("repo"), text("tag")), pages);
+    }
+    out
+}
+
+/// The grep of the owner's rule: every page of the site that links a file of a release is a page the deploy marks, so a file that is
+/// not published is never a dead link. Pages that nobody lists would show the dead link.
+#[test]
+fn every_page_that_links_a_release_is_listed_for_the_deploy_to_mark() {
+    let (dir, pages) = written_site();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+    let api_data = crate::load_api_json(&root.join("api.json")).unwrap();
+    let version = api_data.get_latest_version_str().unwrap_or("0.0.0").to_string();
+    let listed = listed_releases(dir.path());
+    let mut found: std::collections::BTreeMap<(String, String), Vec<String>> = std::collections::BTreeMap::new();
+    for page in pages.iter().filter(|p| p.extension().is_some_and(|e| e == "html")) {
+        let relative = page.strip_prefix(dir.path()).unwrap().to_string_lossy().replace('\\', "/");
+        if relative.ends_with("index.html") {
+            continue; // the twin of `<path>.html`
+        }
+        let name = relative.trim_end_matches(".html").to_string();
+        for key in release_links_in(&fs::read_to_string(page).unwrap()) {
+            let at = found.entry(key).or_default();
+            if !at.contains(&name) {
+                at.push(name.clone());
+            }
+        }
+    }
+    for ((repo, tag), mut at) in found {
+        if tag == version {
+            continue; // the files of the version of the release page: the deploy prunes them in their own step
+        }
+        at.sort();
+        let marked = listed
+            .get(&(repo.clone(), tag.clone()))
+            .unwrap_or_else(|| panic!("the pages {at:?} link the release {repo} {tag}, and release-downloads.json does not list it: {listed:?}"));
+        assert_eq!(marked, &at, "{repo} {tag}: the pages that link it and the pages the deploy marks");
+    }
+    // the releases of the data, with the pages that must be there
+    let storage = docgen::storage_pages::server::Content::parse(&docgen::storage_pages::server::content_text()).unwrap().downloads.unwrap();
+    let must: [((String, String), &[&str]); 4] = [
+        ((storage.repo, storage.tag), &["storage/ctl", "storage/docs", "storage/releases"]),
+        (("fschutt/azul".to_string(), "azlin-ci-latest".to_string()), &["ci/ctl"]),
+        (("fschutt/azul".to_string(), "page-proxy-latest".to_string()), &["pages/proxy"]),
+        (("fschutt/azul".to_string(), docgen::tool_pages::releases().unwrap().iter().find(|r| r.tag.starts_with("server-tools-")).unwrap().tag.clone()), &["apps/drive/server"]),
+    ];
+    for (key, want) in must {
+        let at = listed.get(&key).unwrap_or_else(|| panic!("{key:?} is not listed: {listed:?}"));
+        for page in want {
+            assert!(at.iter().any(|p| p == page), "{key:?} lists {at:?}, and not {page}");
+        }
+    }
+    // every listed page is there, at both addresses
+    for (key, at) in &listed {
+        for page in at {
+            for file in [format!("{page}.html"), format!("{page}/index.html")] {
+                assert!(dir.path().join(&file).is_file(), "{key:?}: {file} is not in the site");
+            }
+        }
+    }
+}

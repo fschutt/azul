@@ -18,6 +18,7 @@ pub mod hero_devices;
 pub mod img_dims;
 pub mod product_docs;
 pub mod product_page;
+pub mod release_downloads;
 pub mod sharedot_hero;
 mod search;
 pub mod site_map;

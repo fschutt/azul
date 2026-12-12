@@ -346,6 +346,9 @@ pub fn write_site(
             &mut written,
         )?;
     }
+    // The releases whose files the pages link, and the pages that link them: the deploy marks the files that are not
+    // published yet (docgen::release_downloads).
+    docgen::release_downloads::write(root_dir, &written)?;
     println!("  [OK] Generated root marketing landing, product pages, redirects + flora.css");
     Ok(written)
 }

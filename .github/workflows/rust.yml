@@ -7126,43 +7126,26 @@ jobs:
             "website/ui/release/${AZUL_VERSION}.html" \
             "$REL/index.html"
 
-      # The page of the tool AzCtl (/storage/ctl) has a box for each system, and the docs page of the Storage Server
-      # (/storage/docs) lists every file of the release in a table. The Storage Server page (/storage) has a button that
-      # leads to the page of the tool. A job of a private repository builds the files and publishes them as the
-      # assets of one release of a public repository (doc/storage_pages/storage_server.toml names them; the pages list them
-      # in storage-downloads.json). What is not published yet is the words "Not yet available" in the table of the docs page, never a dead link.
-      # The page of the tool (/storage/ctl) is not marked: it shows the file of each system and the link of the release, as the pages
-      # of the other tools do. A release that does not exist yet is the same as an empty one.
-      - name: Mark the Storage Server downloads that are not published yet
+      # Some pages link the files of a release that is not this one: the pages of the Storage Server and of the tools. The
+      # release has a stable tag, in this or in another repository, and its files may not be published yet. A link to a file that
+      # is not there is never a dead link. It becomes the grey box "Not yet available", or those words. The site build writes
+      # release-downloads.json (doc/src/docgen/release_downloads.rs): each release with the pages that link it. No page is named here.
+      # The script asks GitHub for the assets of each release. A release that does not exist is an empty one. Any other failure of
+      # that call stops the step before it changes a page.
+      - name: Mark the downloads of the releases that are not published yet
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          cfg=website/storage-downloads.json
-          [ -f "$cfg" ] || { echo "no $cfg - skipping"; exit 0; }
-          repo=$(jq -r .repo "$cfg")
-          tag=$(jq -r .tag "$cfg")
-          if gh release view "$tag" --repo "$repo" --json assets -q '.assets[].name' > /tmp/storage-asset-names.txt 2> /tmp/storage-gh.err; then
-            echo "$(wc -l < /tmp/storage-asset-names.txt) assets in $repo $tag"
-          elif grep -qi 'not found' /tmp/storage-gh.err; then
-            echo "no release $tag in $repo yet: every download says Not yet available"
-            : > /tmp/storage-asset-names.txt
-          else
-            cat /tmp/storage-gh.err
-            echo "::error::could not list the assets of $repo $tag - refusing to mark the downloads, because a failed call would look like an empty release"
-            exit 1
-          fi
+          cfg=website/release-downloads.json
+          [ -f "$cfg" ] || { echo "::error::no $cfg - the site build writes it; without it a download that is not published would be a dead link"; exit 1; }
           python3 scripts/prune_dead_release_links.py \
-            --missing-label "Not yet available" \
-            --version "$tag" \
-            --repo "$repo" \
-            --release-dir website \
-            --release-assets /tmp/storage-asset-names.txt \
-            website/storage.html website/storage/index.html \
-            website/storage/docs.html website/storage/docs/index.html
+            --releases "$cfg" \
+            --site website \
+            --missing-label "Not yet available"
 
       # The install steps and the guides name a download by URL. After the trim, a Pages URL needs its file
-      # in the tree and a Release URL needs its asset. The two steps above cover the release page and the Storage Server page only.
+      # in the tree and a Release URL needs its asset. The two steps above cover the release page and the pages of the other releases (the Storage Server and the tools).
       # A missing file is a warning: some files come from builds that may fail, and the checks after the
       # deploy fail on those.
       - name: Check that every documented download exists

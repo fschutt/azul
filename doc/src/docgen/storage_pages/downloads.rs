@@ -8,10 +8,12 @@
 //! The links are computed from the repository and the stable tag of that release, so the site build
 //! needs no network and no access to the private repository.
 //!
-//! A file that is not published (yet) must not be a dead link. The page lists its files in
-//! `storage-downloads.json`, and the deploy of the site (rust.yml) asks GitHub which assets the
-//! release has and runs `scripts/prune_dead_release_links.py` on the page. A button whose file is
-//! missing becomes a disabled button that says "Not yet available".
+//! A file that is not published (yet) must not be a dead link. The build lists the pages that link the release in
+//! `release-downloads.json` (`docgen::release_downloads`), and the deploy of the site (rust.yml) asks GitHub which
+//! assets the release has and runs `scripts/prune_dead_release_links.py` on those pages. A button whose file is
+//! missing becomes a disabled button that says "Not yet available". A file in a table says it in words.
+//!
+//! The name of the repository is written once, in `repo` of the data file. Everything else reads it from there.
 
 use serde_derive::Deserialize;
 
@@ -248,18 +250,6 @@ pub fn files(settings: &Settings, downloads: &[Download], extra: &[File]) -> Vec
         .collect();
     out.push(settings.checksums.file.clone());
     out
-}
-
-/// `storage-downloads.json`: where the files are and which ones the page links. The deploy reads it.
-pub fn json(settings: &Settings, downloads: &[Download], extra: &[File]) -> String {
-    let mut text = serde_json::to_string_pretty(&serde_json::json!({
-        "repo": settings.repo,
-        "tag": settings.tag,
-        "files": files(settings, downloads, extra),
-    }))
-    .unwrap_or_default();
-    text.push('\n');
-    text
 }
 
 #[cfg(test)]

@@ -10,16 +10,15 @@
 //!
 //! The boxes show the real files. The address of a file comes from one function,
 //! [`downloads::release_asset_url`], so the day the downloads go through another host, one place changes.
-//! A system with no published file shows the grey box "Not yet available", the same box as the pages of
+//! A system for which the data names no file shows the grey box "Not yet available", the same box as the pages of
 //! the apps. The pages promise no date.
 //!
-//! The server tools, which are the files of the two releases the pages link:
+//! Where the files of a tool are is in the data, and nowhere else: the `source` of the tool in `doc/tool_pages.toml`, the
+//! release it names, and for the Storage Server the `[downloads]` table of `doc/storage_pages/storage_server.toml`.
+//! [`releases`] lists them. A hand-kept list here would drift from the data, so there is none.
 //!
-//! | Tool | Release | Files |
-//! |---|---|---|
-//! | azdrive | `server-tools-<version>` of this repository, listed in `examples/azlin-deliver/server-binaries.json` | `azdrive-x86_64-unknown-linux-musl`, `azdrive-aarch64-unknown-linux-musl` |
-//! | Azlin Control (AzCtl) | `storage-latest` of the public downloads repository of the Storage Server | the files of `Download Azlin Control` in `doc/storage_pages/storage_server.toml` |
-//! | Azlin CI (AzCI), Page Proxy (AzPageProxy) | none | none yet |
+//! A release that is not published when the site is deployed is not a dead link. The deploy greys the boxes out
+//! (`docgen::release_downloads`, `scripts/prune_dead_release_links.py`).
 
 use std::collections::BTreeMap;
 
@@ -369,6 +368,15 @@ pub fn storage_release(content: &server::Content) -> Result<Release, String> {
         checksums: settings.checksums.file.clone(),
         files,
     })
+}
+
+/// The release of each tool that has files, in the order of the data. Tools that share a release give it twice.
+pub fn releases() -> Result<Vec<Release>, String> {
+    let mut out = Vec::new();
+    for tool in embedded() {
+        out.extend(release_of(&tool)?);
+    }
+    Ok(out)
 }
 
 /// The release a tool takes its files from.

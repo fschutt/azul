@@ -17,6 +17,8 @@
 # `https://github.com/<repo>/releases/download/<tag>/<file>`, the one address builder of the site).
 # `preview` shows a drawing of a product page small under the title: the same drawing, not a copy. `platforms` are the boxes of the page,
 # shown in one fixed order. `files` names the file of each system that has one. A system with no file shows the grey box.
+# A file that the release does not have when the site is deployed shows the same grey box: the deploy asks GitHub and marks it
+# (release-downloads.json, scripts/prune_dead_release_links.py). The page of a new tool needs nothing else for that.
 #
 # The copy is Markdown. `install`, `use` and `fits` together are about 250 words without the code blocks.
 # The commands and flags are the ones the program prints for `--help`. A program that is not in the repository

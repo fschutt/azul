@@ -535,19 +535,64 @@ fn only_one_function_writes_the_address_of_a_release_file() {
             .sum()
     };
     assert_eq!(code(own), 0, "tool_pages.rs builds no address of its own");
+    assert_eq!(code(include_str!("release_downloads.rs")), 0, "release_downloads.rs asks the one function for the start of an address");
     assert_eq!(code(downloads), 1, "downloads.rs has the one place");
 }
 
 // ---- the deploy ----------------------------------------------------------------------------------------
 
 #[test]
-fn the_deploy_marks_the_missing_files_of_the_storage_pages_and_not_those_of_a_tool_page() {
+fn the_deploy_marks_the_missing_files_of_every_page_that_links_a_release_from_the_list_the_build_writes() {
     let yml = include_str!("../../../.github/workflows/rust.yml");
-    let step = yml.split("Mark the Storage Server downloads that are not published yet").nth(1).expect("the step");
-    let step = &step[..step.find("- name:").unwrap()];
-    assert!(!step.contains("website/storage/ctl"), "the page of a tool shows the file of each system and the link of its release: {step}");
-    assert!(step.contains("website/storage/docs.html website/storage/docs/index.html"), "{step}");
+    let step = yml.split("- name: Mark the downloads of the releases that are not published yet").nth(1).expect("the step");
+    // the step ends where the comment of the next step or the next step starts
+    let end = ["\n      #", "\n      - name:"].iter().filter_map(|marker| step.find(marker)).min().unwrap();
+    let step = &step[..end];
+    assert!(step.contains("website/release-downloads.json"), "the list of releases and pages is the one the build writes: {step}");
+    assert!(step.contains("--releases"), "{step}");
     assert!(step.contains("--missing-label \"Not yet available\""), "{step}");
+    assert!(!step.contains(".html"), "no page is named in the workflow: the pages come from the list: {step}");
+    assert!(!step.contains("website/storage") && !step.contains("website/pages") && !step.contains("website/ci/"), "{step}");
+    let script = include_str!("../../../scripts/prune_dead_release_links.py");
+    assert!(script.contains("--releases"), "the script reads the list");
+}
+
+/// The exact shape of a tile and of the line of the checksums. scripts/test_prune_dead_release_links.py holds the same
+/// text: the deploy reads it with a regular expression and rewrites it into the grey box and into words.
+#[test]
+fn the_tile_and_the_line_of_the_checksums_are_the_text_the_deploy_script_reads() {
+    assert_eq!(
+        tile_html("linux", "https://github.com/o/r/releases/download/t/AzX-linux-x86_64.tar.gz", "Linux x86-64", "AzX-linux-x86_64.tar.gz"),
+        "<a class=\"docs-card\" data-os=\"linux\" href=\"https://github.com/o/r/releases/download/t/AzX-linux-x86_64.tar.gz\"><h4>Linux x86-64</h4><p class=\"docs-card-file\">AzX-linux-x86_64.tar.gz</p></a>\n"
+    );
+    let release = Release {
+        repo: "o/r".to_string(),
+        tag: "t".to_string(),
+        checksums: "SHA256SUMS".to_string(),
+        files: vec!["AzX-linux-x86_64.tar.gz".to_string(), "SHA256SUMS".to_string()],
+    };
+    assert_eq!(
+        checksums_html(Some(&release)),
+        "<p class=\"app-copy\">SHA-256 of every file: <a href=\"https://github.com/o/r/releases/download/t/SHA256SUMS\">SHA256SUMS</a></p>\n"
+    );
+}
+
+#[test]
+fn the_releases_of_the_tools_are_the_ones_the_data_names() {
+    let list = releases().unwrap();
+    for tool in embedded() {
+        match release_of(&tool).unwrap() {
+            None => assert_eq!(tool.source, Source::None, "{}", tool.path),
+            Some(release) => assert!(list.contains(&release), "{}: {release:?} is not in {list:?}", tool.path),
+        }
+    }
+    let tags: Vec<&str> = list.iter().map(|r| r.tag.as_str()).collect();
+    for tag in ["azlin-ci-latest", "page-proxy-latest"] {
+        assert!(tags.contains(&tag), "{tag}: {tags:?}");
+    }
+    for release in &list {
+        assert!(release.files.contains(&release.checksums), "{}: the file of the checksums is one of its files", release.tag);
+    }
 }
 
 // ---- the tools in the menus, the footer and the hero ------------------------------------------------------

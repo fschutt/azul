@@ -13,6 +13,10 @@
 # site, scripts/prune_dead_release_links.py). The button `Download Azlin Control` leads to the page of the tool (/storage/ctl,
 # doc/tool_pages.toml), which lists these files, one for each system. The `name` of a file is the words of its link, and
 # `about` says what it is, on the docs page.
+#
+# `repo` is the one place in this repository that names the public repository. The pages, the page of the tool and the deploy
+# (release-downloads.json) read it from here, and a test fails when another file names it. To use another repository, change
+# this line and the repository the private publish job writes to.
 [downloads]
 repo = "fschutt/azlin-storage-downloads"
 tag = "storage-latest"

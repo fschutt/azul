@@ -361,13 +361,6 @@ pub fn write_assets(project_root: &Path, root_dir: &Path) -> anyhow::Result<()> 
         &*crate::live_templates::data("storage_pages/storage-pages.css", CSS),
     )?;
     let content = server::Content::parse(&server::content_text()).map_err(anyhow::Error::msg)?;
-    // the files the page links: the deploy marks the ones that are not published
-    if let Some(settings) = &content.downloads {
-        fs::write(
-            root_dir.join("storage-downloads.json"),
-            downloads::json(settings, &content.download, &content.extra_files),
-        )?;
-    }
     let from = project_root.join("doc").join("storage_pages").join("img");
     let to = root_dir.join(server::IMAGE_DIR);
     fs::create_dir_all(&to)?;

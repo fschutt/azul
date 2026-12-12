@@ -111,27 +111,6 @@ fn one_function_builds_the_address_of_a_file_of_a_release() {
 }
 
 #[test]
-fn the_json_twin_lists_the_files_the_pages_link() {
-    let content = Content::parse(CONTENT).unwrap();
-    let s = content.downloads.as_ref().unwrap();
-    let value: serde_json::Value =
-        serde_json::from_str(&json(s, &content.download, &content.extra_files)).unwrap();
-    assert_eq!(value["repo"], s.repo.as_str());
-    assert_eq!(value["tag"], s.tag.as_str());
-    let listed: Vec<&str> = value["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| f.as_str().unwrap())
-        .collect();
-    assert_eq!(listed, files(s, &content.download, &content.extra_files));
-    assert_eq!(listed.last(), Some(&"SHA256SUMS"));
-    for extra in &content.extra_files {
-        assert!(listed.contains(&extra.file.as_str()), "{}", extra.file);
-    }
-}
-
-#[test]
 fn the_table_lists_every_file_with_its_link_and_its_words() {
     let s = settings();
     let downloads = vec![
