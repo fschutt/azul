@@ -34,7 +34,13 @@ pub fn target(os: &str, cpu: &str) -> Option<&'static str> {
 
 /// The official release file for this system and its SHA-256 (the digests of the release).
 fn release() -> Result<(&'static str, &'static str), String> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
+    release_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// [`release`] for a system. The release has a file for Apple silicon, for Linux on x86_64 and on aarch64 and for Windows, and
+/// none for an Intel Mac.
+fn release_for(os: &str, arch: &str) -> Result<(&'static str, &'static str), String> {
+    match (os, arch) {
         ("macos", "aarch64") => Ok((
             "wasmer-darwin-arm64.tar.gz",
             "d3f071b3c09cf0ba847d0a734ee8da50fe37d4c97d2cea36a7230cf93cbe227a",
@@ -46,6 +52,9 @@ fn release() -> Result<(&'static str, &'static str), String> {
         ("linux", "aarch64") => Ok((
             "wasmer-linux-aarch64.tar.gz",
             "e9371a45b30661c78810119b2a130f76762b52562f5a50881d1096e6eb3f0f10",
+        )),
+        ("macos", "x86_64") => Err(format!(
+            "Wasmer {WASMER_VERSION} has no release for an Intel Mac (it has darwin-arm64, linux-amd64, linux-aarch64 and windows): install a Wasmer for this machine and set AZCI_WASMER"
         )),
         (os, arch) => Err(format!(
             "no pinned Wasmer for {os} {arch}: install Wasmer and set AZCI_WASMER"

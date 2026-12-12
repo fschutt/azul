@@ -12,6 +12,19 @@ fn the_store_names_each_system_by_its_target() {
 }
 
 #[test]
+fn the_release_has_a_file_for_each_system_it_ships_and_names_the_gap_of_an_intel_mac() {
+    assert_eq!(release_for("macos", "aarch64").unwrap().0, "wasmer-darwin-arm64.tar.gz");
+    assert_eq!(release_for("linux", "x86_64").unwrap().0, "wasmer-linux-amd64.tar.gz");
+    assert_eq!(release_for("linux", "aarch64").unwrap().0, "wasmer-linux-aarch64.tar.gz");
+    let intel = release_for("macos", "x86_64").unwrap_err();
+    assert!(intel.contains("no release for an Intel Mac"), "{intel}");
+    assert!(intel.contains("AZCI_WASMER"), "{intel}");
+    assert!(intel.contains(WASMER_VERSION), "{intel}");
+    let other = release_for("freebsd", "x86_64").unwrap_err();
+    assert!(other.contains("no pinned Wasmer for freebsd x86_64"), "{other}");
+}
+
+#[test]
 fn a_wasmer_without_its_digest_is_not_kept() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
