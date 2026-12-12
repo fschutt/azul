@@ -12,8 +12,8 @@
     width: auto;
     min-width: 0;
 }
-.hero-devices-pair .hero-devices-img-mobile { flex: 489 1 0; }
-.hero-devices-pair .hero-devices-img-desktop { flex: 1600 1 0; }
+.hero-devices-pair .hero-devices-img-mobile { flex: var(--fl-shot-mobile); }
+.hero-devices-pair .hero-devices-img-desktop { flex: var(--fl-shot-desktop); }
 .hero-devices-pair .hero-devices-img-desktop:only-child {
     flex: 1 1 auto;
     width: 100%;

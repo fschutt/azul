@@ -215,6 +215,9 @@
        edge under the label, in percent of the color of the product. Under the pointer and while the flyover is open the hint
        grows. The label stays the ink of the page. */
     --fl-tab-tint: 9%;  --fl-tab-tint-hover: 18%;  --fl-tab-edge: 75%;  --fl-tab-edge-hover: 100%;
+    /* the share of a phone picture and of a desktop picture in a pair (489 and 1600, the widths of the two screenshots), as the
+       flex of each. The pairs of the feature sections use them here, and the hero of an app page in apps.css. */
+    --fl-shot-mobile: 489 1 0;  --fl-shot-desktop: 1600 1 0;
 
     /* ---- THE SITE ACCENTS. Each product has a color set, picked by
             <html data-accent="...">. The stone (accent, deep, glow) and the soft tint have
@@ -4232,8 +4235,8 @@ body.nav-open .fl-beta { visibility: hidden; }
 }
 .app-feature-shots-pair { display: flex; align-items: flex-end; gap: 16px; }
 .app-feature-shots-pair .app-feature-shot { width: auto; min-width: 0; }
-.app-feature-shots-pair .app-feature-shot-mobile { flex: 489 1 0; }
-.app-feature-shots-pair .app-feature-shot-desktop { flex: 1600 1 0; }
+.app-feature-shots-pair .app-feature-shot-mobile { flex: var(--fl-shot-mobile); }
+.app-feature-shots-pair .app-feature-shot-desktop { flex: var(--fl-shot-desktop); }
 .app-feature-text-right .app-feature-shots-pair { flex-direction: row-reverse; }
 @media (max-width: 700px) {
     .app-features { gap: 44px; }
