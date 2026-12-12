@@ -15,7 +15,7 @@
 //!
 //! lane L1: owns this file. Lane L5 uses both functions for the fixtures and never edits it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 use serde_json::{Map, Value};
@@ -113,9 +113,10 @@ fn fits(column: &ColumnDef, value: &Val) -> Result<(), &'static str> {
     }
 }
 
-/// One checked row: its table, the arguments, and the column values by name.
+/// One checked row: its table, its number in the table of the scene, and the column values by name.
 struct Row<'a> {
     table: &'a TableDef,
+    index: usize,
     args: BTreeMap<String, Val>,
 }
 
@@ -141,96 +142,141 @@ fn check<'a>(registry: &'a Registry, tables: &TableMap) -> Result<Vec<Row<'a>>, 
                     return Err(wrong(name, index, &def.name, "the column is NOT NULL and has no default: a value is needed"));
                 }
             }
-            out.push(Row { table, args });
+            out.push(Row { table, index, args });
         }
     }
     Ok(out)
 }
 
+/// A value of a column that a foreign key points at: the table, the column and the value.
+type Key = (String, String, String);
+
 fn key_of(value: &Val) -> String {
     format!("{value:?}")
 }
 
-/// The statements that write the rows: inserts in an order that satisfies the foreign keys, then
-/// the patches for the columns that had to wait.
-fn plan(registry: &Registry, rows: Vec<Row<'_>>) -> Vec<Op> {
-    // The values of every foreign key target column that the scene has, and the ones written so far.
-    let mut targets: BTreeSet<(String, String)> = BTreeSet::new();
-    for (_, _, target, target_column) in registry.foreign_keys() {
-        targets.insert((target, target_column));
-    }
-    let mut in_scene: BTreeSet<(String, String, String)> = BTreeSet::new();
-    for row in &rows {
-        for (table, column) in &targets {
-            if *table == row.table.name {
-                if let Some(value) = row.args.get(column) {
-                    in_scene.insert((table.clone(), column.clone(), key_of(value)));
-                }
-            }
-        }
-    }
-    let mut done: BTreeSet<(String, String, String)> = BTreeSet::new();
-    let mut by_table: BTreeMap<&str, Vec<Row<'_>>> = BTreeMap::new();
-    for row in rows {
-        by_table.entry(row.table.name.as_str()).or_default().push(row);
-    }
-    let mut inserts = Vec::new();
-    let mut patches = Vec::new();
-    for name in registry.create_order() {
-        let Some(mut pending) = by_table.remove(name.as_str()) else { continue };
-        loop {
-            let mut waiting = Vec::new();
-            let mut progress = false;
-            for row in pending {
-                let blocked = blocked_columns(&row, &in_scene, &done);
-                if blocked.is_empty() {
-                    mark(&row, &targets, &mut done);
-                    inserts.push(insert_op(&row, &[]));
-                    progress = true;
-                } else {
-                    waiting.push(row);
-                }
-            }
-            pending = waiting;
-            if pending.is_empty() {
-                break;
-            }
-            if !progress {
-                // A cycle: write the rows with the blocked columns left empty, patch them later.
-                for row in pending {
-                    let blocked = blocked_columns(&row, &in_scene, &done);
-                    mark(&row, &targets, &mut done);
-                    inserts.push(insert_op(&row, &blocked));
-                    patches.push(patch_op(&row, &blocked));
-                }
-                break;
-            }
-        }
-    }
-    inserts.extend(patches);
-    inserts
-}
-
-/// The foreign key columns of `row` whose target row is in the scene and not written yet.
-fn blocked_columns(row: &Row<'_>, in_scene: &BTreeSet<(String, String, String)>, done: &BTreeSet<(String, String, String)>) -> Vec<String> {
+/// The keys `row` provides: its values in the columns that some foreign key points at.
+fn provided(row: &Row<'_>, targets: &BTreeSet<(String, String)>) -> Vec<Key> {
     let mut out = Vec::new();
-    for column in &row.table.columns {
-        let Some((target, target_column)) = &column.fk else { continue };
-        let Some(value) = row.args.get(&column.name).filter(|v| **v != Val::Null) else { continue };
-        let key = (target.clone(), target_column.clone(), key_of(value));
-        if in_scene.contains(&key) && !done.contains(&key) {
-            out.push(column.name.clone());
+    for (table, column) in targets {
+        if *table == row.table.name {
+            if let Some(value) = row.args.get(column) {
+                out.push((table.clone(), column.clone(), key_of(value)));
+            }
         }
     }
     out
 }
 
-/// Records the target column values of a written row.
-fn mark(row: &Row<'_>, targets: &BTreeSet<(String, String)>, done: &mut BTreeSet<(String, String, String)>) {
-    for (table, column) in targets {
-        if *table == row.table.name {
-            if let Some(value) = row.args.get(column) {
-                done.insert((table.clone(), column.clone(), key_of(value)));
+/// The foreign key columns of `row` whose target row is in the scene and is not the row itself:
+/// the column and the key it needs.
+fn needs(row: &Row<'_>, in_scene: &BTreeSet<Key>, own: &[Key]) -> Vec<(String, Key)> {
+    let mut out = Vec::new();
+    for column in &row.table.columns {
+        let Some((target, target_column)) = &column.fk else { continue };
+        let Some(value) = row.args.get(&column.name).filter(|v| **v != Val::Null) else { continue };
+        let key = (target.clone(), target_column.clone(), key_of(value));
+        if in_scene.contains(&key) && !own.contains(&key) {
+            out.push((column.name.clone(), key));
+        }
+    }
+    out
+}
+
+/// The statements that write the rows, in an order that satisfies the foreign keys.
+///
+/// A row is written when every row it points at is written (a row that points at itself is no
+/// obstacle). The tables are in the order of their foreign keys, but a cycle (employees and users,
+/// invoices and credit notes) makes that order only a guess, so the rows decide: each written row
+/// frees the rows that wait for it. When no row can go on, the cycle is broken at the first row whose
+/// waiting columns may be empty: it is written with them left out and patched with `<table>__update`
+/// at the end. When there is no such row, the scene cannot be written in any order and the error says
+/// where.
+fn plan(registry: &Registry, mut rows: Vec<Row<'_>>) -> Result<Vec<Op>, SceneError> {
+    let mut targets: BTreeSet<(String, String)> = BTreeSet::new();
+    for (_, _, target, target_column) in registry.foreign_keys() {
+        targets.insert((target, target_column));
+    }
+    let position: BTreeMap<&str, usize> = registry.create_order().iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+    rows.sort_by_key(|row| position.get(row.table.name.as_str()).copied().unwrap_or(usize::MAX));
+
+    let provides: Vec<Vec<Key>> = rows.iter().map(|row| provided(row, &targets)).collect();
+    let in_scene: BTreeSet<Key> = provides.iter().flatten().cloned().collect();
+    let mut open: Vec<usize> = Vec::with_capacity(rows.len());
+    let mut waiting: BTreeMap<Key, Vec<usize>> = BTreeMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        let keys: BTreeSet<Key> = needs(row, &in_scene, &provides[i]).into_iter().map(|(_, key)| key).collect();
+        open.push(keys.len());
+        for key in keys {
+            waiting.entry(key).or_default().push(i);
+        }
+    }
+
+    let mut done: BTreeSet<Key> = BTreeSet::new();
+    let mut written = vec![false; rows.len()];
+    let mut queue: VecDeque<usize> = (0..rows.len()).filter(|i| open[*i] == 0).collect();
+    let mut inserts = Vec::new();
+    let mut patches = Vec::new();
+    let mut count = 0;
+    while count < rows.len() {
+        while let Some(i) = queue.pop_front() {
+            if written[i] {
+                continue;
+            }
+            written[i] = true;
+            count += 1;
+            inserts.push(insert_op(&rows[i], &[]));
+            release(&provides[i], &mut done, &mut waiting, &mut open, &mut queue);
+        }
+        if count == rows.len() {
+            break;
+        }
+        // A cycle: no row can go on.
+        let mut broken = None;
+        let mut stuck = None;
+        for (i, row) in rows.iter().enumerate().filter(|(i, _)| !written[*i]) {
+            let blocked: Vec<String> =
+                needs(row, &in_scene, &provides[i]).into_iter().filter(|(_, key)| !done.contains(key)).map(|(column, _)| column).collect();
+            let all_empty_ok = blocked.iter().all(|name| row.table.columns.iter().any(|c| c.name == *name && !c.not_null && c.default.is_none()));
+            if all_empty_ok {
+                broken = Some((i, blocked));
+                break;
+            }
+            if stuck.is_none() {
+                stuck = blocked.into_iter().find(|name| row.table.columns.iter().any(|c| c.name == *name && (c.not_null || c.default.is_some()))).map(|name| (i, name));
+            }
+        }
+        match broken {
+            Some((i, blocked)) => {
+                written[i] = true;
+                count += 1;
+                inserts.push(insert_op(&rows[i], &blocked));
+                patches.push(patch_op(&rows[i], &blocked));
+                release(&provides[i], &mut done, &mut waiting, &mut open, &mut queue);
+            }
+            None => {
+                let (i, column) = stuck.unwrap_or((0, String::new()));
+                let (table, index) = rows.get(i).map_or((String::new(), 0), |row| (row.table.name.clone(), row.index));
+                return Err(wrong(&table, index, &column, "the rows point at each other and this column cannot be left empty: no order writes them"));
+            }
+        }
+    }
+    inserts.extend(patches);
+    Ok(inserts)
+}
+
+/// Records the keys a written row provides and frees the rows that waited for them.
+fn release(keys: &[Key], done: &mut BTreeSet<Key>, waiting: &mut BTreeMap<Key, Vec<usize>>, open: &mut [usize], queue: &mut VecDeque<usize>) {
+    for key in keys {
+        if !done.insert(key.clone()) {
+            continue;
+        }
+        for j in waiting.remove(key).unwrap_or_default() {
+            if let Some(count) = open.get_mut(j) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    queue.push_back(j);
+                }
             }
         }
     }
@@ -274,7 +320,7 @@ fn patch_op(row: &Row<'_>, blocked: &[String]) -> Op {
 pub fn load_tables(db: &dyn ErpDb, tables: &TableMap) -> Result<(), SceneError> {
     let registry = db.registry();
     let rows = check(registry, tables)?;
-    let ops = plan(registry, rows);
+    let ops = plan(registry, rows)?;
     if ops.is_empty() {
         return Ok(());
     }
