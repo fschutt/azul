@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests of the cooldown approvals (cooldown-approved.toml) in lockfile_guard.py and hold_back_young.py.
+"""Tests of lockfile_guard.py and hold_back_young.py: the cooldown approvals (cooldown-approved.toml), the publish dates, and the
+guard over every tracked Cargo.lock (the root lock and the lock of the on-device AI runtime, which ships in the demo apps).
 
     python3 -m unittest scripts/supply-chain/lockfile_guard_test.py
 
@@ -8,8 +9,11 @@ No network: the crates.io lookups are replaced by functions that answer "publish
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
+import re
+import subprocess
 import urllib.error
 import sys
 import tempfile
@@ -22,6 +26,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import hold_back_young as hby  # noqa: E402
 import lockfile_guard as lg  # noqa: E402
+import sc_common as sc  # noqa: E402
+
+ROOT = HERE.parents[1]
+RUNTIME_LOCK = Path("examples/azul-localai-candle/Cargo.lock")
 
 SUM = "a" * 64
 OTHER_SUM = "b" * 64
@@ -297,6 +305,217 @@ class HoldBackKeepsApprovedVersions(unittest.TestCase):
             self.assertEqual(hby.pick_target("rustls", candidates, {("rustls", "0.23.46")}, 14, cache), "0.23.46")
             self.assertEqual(hby.pick_target("rustls", candidates, set(), 14, cache), "0.23.45")
             self.assertIsNone(hby.pick_target("rustls", ["0.23.47"], set(), 14, cache))
+
+
+class PublishDates(unittest.TestCase):
+    def test_a_fraction_of_five_digits_is_read(self):
+        # crates.io leaves the trailing zeros off. The python3 of ubuntu-22.04 (3.10) cannot read this with fromisoformat.
+        when = lg.parse_published("2026-11-28T12:52:29.08852+00:00")
+        self.assertEqual(when, datetime(2026, 11, 28, 12, 52, 29, 88520, tzinfo=timezone.utc))
+
+    def test_every_length_of_fraction_and_a_z_are_read(self):
+        for text in ("2026-11-28T12:52:29+00:00", "2026-11-28T12:52:29.1+00:00", "2026-11-28T12:52:29.12+00:00",
+                     "2026-11-28T12:52:29.123+00:00", "2026-11-28T12:52:29.1234+00:00", "2026-11-28T12:52:29.123456Z",
+                     "2026-11-28T12:52:29.1234567+00:00", "2026-11-28T12:52:29"):
+            when = lg.parse_published(text)
+            self.assertEqual((when.year, when.month, when.day, when.hour, when.minute, when.second), (2026, 11, 28, 12, 52, 29), text)
+            self.assertEqual(when.utcoffset(), timedelta(0), text)
+
+    def test_the_cooldown_judges_a_version_published_with_such_a_date(self):
+        date = (datetime.now(timezone.utc) - timedelta(days=2, hours=12)).strftime("%Y-%m-%dT%H:%M:%S.08852+00:00")
+
+        def ask(pkgs, cache, delay=0.0):
+            return {(p["name"], p["version"]): date for p in pkgs}
+
+        with tempfile.TemporaryDirectory() as d:
+            lock = Path(d) / "Cargo.lock"
+            lock.write_text(lock_text(("rand", "0.10.5", SUM)), encoding="utf-8")
+            argv = ["lockfile_guard.py", "--lock", str(lock), "--no-cache", "--check", "cooldown",
+                    "--exempt-file", str(Path(d) / "none.txt"), "--approved-file", str(Path(d) / "none.toml")]
+            out = io.StringIO()
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(lg, "fetch_published", ask), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                rc = lg.main()
+        self.assertEqual(rc, 1, out.getvalue())
+        self.assertIn("published 2d ago", out.getvalue())
+
+
+class SeveralLocks(unittest.TestCase):
+    """The guard reads every Cargo.lock it is given (by default every tracked one), not only the root lock."""
+
+    def run_guard(self, locks: dict[str, str], extra: list[str] | None = None, checks=("cooldown",), approved: str | None = None,
+                  published=None, index=None) -> tuple[int, str, list[tuple[str, str]]]:
+        asked: list[tuple[str, str]] = []
+
+        def ask(pkgs, cache, delay=0.0):
+            asked.extend((p["name"], p["version"]) for p in pkgs)
+            return {(p["name"], p["version"]): (published or {}).get(p["name"], YESTERDAY) for p in pkgs}
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            argv = ["lockfile_guard.py", "--no-cache", "--exempt-file", str(root / "none.txt")]
+            for rel, text in locks.items():
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+                argv += ["--lock", str(path)]
+            if approved is not None:
+                (root / "approved.toml").write_text(approved, encoding="utf-8")
+                argv += ["--approved-file", str(root / "approved.toml")]
+            else:
+                argv += ["--approved-file", str(root / "none.toml")]
+            for c in checks:
+                argv += ["--check", c]
+            argv += extra or []
+            patches = [mock.patch.object(sys, "argv", argv), mock.patch.object(lg, "fetch_published", ask)]
+            if index is not None:
+                patches.append(mock.patch.object(lg, "fetch_index", lambda names, cache, workers=12: index))
+            out = io.StringIO()
+            with contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                stack.enter_context(contextlib.redirect_stdout(out))
+                stack.enter_context(contextlib.redirect_stderr(out))
+                rc = lg.main()
+        return rc, out.getvalue(), asked
+
+    def test_a_young_version_only_the_second_lock_has_is_refused(self):
+        locks = {"Cargo.lock": lock_text(("rand", "0.10.5", SUM)),
+                 "runtime/Cargo.lock": lock_text(("rand", "0.10.5", SUM), ("candle-core", "0.11.1", OTHER_SUM))}
+        rc, out, asked = self.run_guard(locks)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("candle-core 0.11.1", out)
+        self.assertIn("2 violation(s)", out)
+
+    def test_a_version_both_locks_hold_is_asked_once(self):
+        locks = {"Cargo.lock": lock_text(("rand", "0.10.5", SUM)), "runtime/Cargo.lock": lock_text(("rand", "0.10.5", SUM))}
+        _, _, asked = self.run_guard(locks)
+        self.assertEqual(asked, [("rand", "0.10.5")])
+
+    def test_old_versions_in_both_locks_pass(self):
+        old = (datetime.now(timezone.utc) - timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+        locks = {"Cargo.lock": lock_text(("rand", "0.10.5", SUM)), "runtime/Cargo.lock": lock_text(("candle-core", "0.11.1", OTHER_SUM))}
+        rc, out, _ = self.run_guard(locks, published={"rand": old, "candle-core": old})
+        self.assertEqual(rc, 0, out)
+
+    def test_an_approval_of_the_owner_covers_the_version_in_the_second_lock(self):
+        locks = {"Cargo.lock": lock_text(("rand", "0.10.5", SUM)), "runtime/Cargo.lock": lock_text(("ml-kem", "0.3.7", SUM))}
+        old = (datetime.now(timezone.utc) - timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+        rc, out, asked = self.run_guard(locks, approved=entry(), published={"rand": old})
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn(("ml-kem", "0.3.7"), asked)
+
+    def test_a_yanked_version_in_the_second_lock_is_found(self):
+        locks = {"Cargo.lock": lock_text(("rand", "0.10.5", SUM)), "runtime/Cargo.lock": lock_text(("candle-core", "0.11.1", OTHER_SUM))}
+        index = {"rand": {"0.10.5": {"yanked": False, "cksum": SUM}},
+                 "candle-core": {"0.11.1": {"yanked": True, "cksum": OTHER_SUM}}}
+        rc, out, _ = self.run_guard(locks, checks=("yanked", "cksum"), index=index)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("YANKED", out + "")
+
+    def test_a_lock_that_the_base_ref_does_not_have_is_checked_in_full(self):
+        # --changed-only: the root lock did not change; the runtime lock is new at the base, so all of it is in scope.
+        locks = {"Cargo.lock": lock_text(("rand", "0.10.5", SUM)), "runtime/Cargo.lock": lock_text(("candle-core", "0.11.1", OTHER_SUM))}
+
+        def changed(base, path):
+            return set() if Path(path).name == "Cargo.lock" and Path(path).parent.name != "runtime" else None
+
+        with mock.patch.object(lg, "changed_versions", changed):
+            rc, out, asked = self.run_guard(locks, extra=["--changed-only"])
+        self.assertEqual(asked, [("candle-core", "0.11.1")])
+        self.assertEqual(rc, 1, out)
+
+    def test_the_lock_of_a_package_with_another_checksum_is_listed_twice(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b, c = Path(d) / "a.lock", Path(d) / "b.lock", Path(d) / "c.lock"
+            a.write_text(lock_text(("rand", "0.10.5", SUM)), encoding="utf-8")
+            b.write_text(lock_text(("rand", "0.10.5", SUM)), encoding="utf-8")
+            c.write_text(lock_text(("rand", "0.10.5", OTHER_SUM)), encoding="utf-8")
+            self.assertEqual(len(lg.merge_locks([a, b])), 1)
+            self.assertEqual(len(lg.merge_locks([a, c])), 2)
+
+    def test_the_vendor_check_sees_a_checksum_one_of_the_locks_disagrees_with(self):
+        with tempfile.TemporaryDirectory() as d:
+            vendor = Path(d) / "vendor"
+            crate = vendor / "rand-0.10.5"
+            crate.mkdir(parents=True)
+            manifest = b'[package]\nname = "rand"\nversion = "0.10.5"\n'
+            (crate / "Cargo.toml").write_bytes(manifest)
+            (crate / ".cargo-checksum.json").write_text(
+                json.dumps({"files": {"Cargo.toml": hashlib.sha256(manifest).hexdigest()}, "package": SUM}), encoding="utf-8")
+            good = [{"name": "rand", "version": "0.10.5", "source": lg.CRATES_IO, "checksum": SUM}]
+            bad = good + [{"name": "rand", "version": "0.10.5", "source": lg.CRATES_IO, "checksum": OTHER_SUM}]
+            # the first lock agrees with the vendor tree, the second one does not: the check must not stop at the first
+            self.assertEqual([p["kind"] for p in lg.verify_vendor(vendor, good)], [])
+            self.assertEqual([p["kind"] for p in lg.verify_vendor(vendor, bad)], ["LOCK-MISMATCH"])
+
+    def test_list_locks_prints_the_locks_it_would_check(self):
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["lockfile_guard.py", "--list-locks", "--lock", "a/Cargo.lock", "--lock", "Cargo.lock"]), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(lg.main(), 0)
+        self.assertEqual(out.getvalue().split(), ["a/Cargo.lock", "Cargo.lock"])
+
+
+class TrackedLocks(unittest.TestCase):
+    def git(self, root: Path, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+    def test_every_tracked_lock_is_listed_the_root_one_first_and_an_untracked_one_is_not(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.git(root, "init", "-q")
+            for rel in ("Cargo.lock", "examples/runtime/Cargo.lock", "examples/other/Cargo.lock", "x/Cargo.toml"):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("version = 4\n", encoding="utf-8")
+            self.git(root, "add", "Cargo.lock", "examples/runtime/Cargo.lock", "x/Cargo.toml")
+            self.assertEqual(sc.tracked_locks(root), [Path("Cargo.lock"), Path("examples/runtime/Cargo.lock")])
+
+    def test_without_git_the_root_lock_is_the_only_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(sc.tracked_locks(Path(d)), [Path("Cargo.lock")])
+
+class MetadataOfSeveralWorkspaces(unittest.TestCase):
+    def doc(self, pkgs, edges):
+        return {"packages": [{"id": p, "name": p.split(" ")[0]} for p in pkgs],
+                "resolve": {"nodes": [{"id": a, "deps": [{"pkg": b, "dep_kinds": [{"kind": k}]}]} for a, b, k in edges]}}
+
+    def test_the_build_closure_walks_the_graphs_of_every_workspace(self):
+        a = self.doc(["app 1", "cc 1"], [("app 1", "cc 1", "build")])
+        b = self.doc(["rt 1", "pulp 1", "autocfg 1"], [("rt 1", "pulp 1", "build"), ("pulp 1", "autocfg 1", None)])
+        merged = sc.merge_metadata([a, b])
+        self.assertEqual(sc.build_dependency_closure(merged), {"cc", "pulp", "autocfg"})
+        self.assertEqual(sc.build_dependency_closure(a), {"cc"})
+
+    def test_a_crate_that_one_workspace_builds_with_a_build_dependency_keeps_it(self):
+        a = self.doc(["rt 1", "pulp 1", "autocfg 1"], [("rt 1", "pulp 1", None)])
+        b = self.doc(["rt 1", "pulp 1", "autocfg 1"], [("rt 1", "pulp 1", "build"), ("pulp 1", "autocfg 1", None)])
+        self.assertEqual(sc.build_dependency_closure(sc.merge_metadata([a, b])), {"pulp", "autocfg"})
+        self.assertEqual(sc.build_dependency_closure(sc.merge_metadata([b, a])), {"pulp", "autocfg"})
+        self.assertEqual(sc.build_dependency_closure(a), set())
+
+    def test_a_crate_both_workspaces_hold_is_one_package(self):
+        a = self.doc(["serde 1"], [])
+        self.assertEqual(len(sc.merge_metadata([a, a])["packages"]), 1)
+
+
+class HoldBackForALockOfItsOwn(unittest.TestCase):
+    def test_a_lock_the_base_ref_does_not_have_holds_no_version(self):
+        self.assertEqual(hby.base_versions("origin/no-such-ref-for-this-test", RUNTIME_LOCK), set())
+
+    def test_the_young_versions_of_a_lock_are_read_from_that_lock(self):
+        packages = [{"name": "candle-core", "version": "0.11.1", "source": lg.CRATES_IO, "checksum": SUM}]
+        seen = []
+
+        def parse(path):
+            seen.append(Path(path))
+            return packages
+
+        with mock.patch.object(lg, "parse_lock", parse), mock.patch.object(lg, "changed_versions", lambda base, lock: None), \
+                mock.patch.object(lg, "load_approved", lambda path: []), mock.patch.object(lg, "fetch_published", fake_published):
+            young = hby.young_versions(14, "origin/master", set(), mock.Mock(), RUNTIME_LOCK)
+        self.assertEqual(seen, [hby.ROOT / RUNTIME_LOCK])
+        self.assertEqual([(n, v) for n, v, _ in young], [("candle-core", "0.11.1")])
 
 
 if __name__ == "__main__":

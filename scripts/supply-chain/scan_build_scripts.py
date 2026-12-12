@@ -419,9 +419,9 @@ def main() -> int:
                     help="rewrite the policy file: refresh digests, add skeletons")
     ap.add_argument("--report-only", action="store_true", help="never exit non-zero")
     ap.add_argument("--print-rules", action="store_true")
-    ap.add_argument("--metadata", type=Path,
-                    help="cargo metadata JSON; without it the build-dependency "
-                         "closure is computed by invoking cargo")
+    ap.add_argument("--metadata", type=Path, action="append",
+                    help="cargo metadata JSON, once per workspace with a tracked lock; without it the "
+                         "build-dependency closure is computed by invoking cargo for each of them")
     ap.add_argument("--no-build-deps", action="store_true",
                     help="scan only build scripts and proc macros")
     args = ap.parse_args()

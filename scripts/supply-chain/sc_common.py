@@ -25,8 +25,11 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
 
 # --------------------------------------------------------------------------
 # TOML subset reader
@@ -465,18 +468,61 @@ def build_dependency_closure(metadata: dict) -> set[str]:
     return {id_to_name[p] for p in closure if p in id_to_name}
 
 
-def load_metadata(path: Path | None = None) -> dict:
-    """`cargo metadata` output, from a file if given else by invoking cargo."""
+def tracked_locks(root: Path = ROOT) -> list[Path]:
+    """Every Cargo.lock that git tracks, as a path from the repository root, the root lock first.
+
+    A crate with a lock of its own (examples/azul-localai-candle: the runtime library of the on-device AI, which
+    the demo apps ship) is gated by tracking that lock, and by nothing else: `.gitignore` ignores every `*.lock`
+    but the ones it names, and a lock that git ignores is a build against whatever crates.io offers that day.
+    Without git the root lock is the only one."""
+    try:
+        out = subprocess.run(["git", "ls-files", "-z", "--", "Cargo.lock", "*/Cargo.lock"], cwd=root,
+                             capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return [Path("Cargo.lock")]
+    found = sorted((Path(p) for p in out.split("\0") if p), key=lambda p: (len(p.parts), str(p)))
+    return found or [Path("Cargo.lock")]
+
+
+def merge_metadata(docs: list[dict]) -> dict:
+    """Several `cargo metadata` documents (one per workspace) as one: the packages and the resolve nodes of all.
+    A registry crate has the same id in every workspace, so the dependency walks see one graph. A crate that two
+    workspaces build with other features has the dependencies of both."""
+    packages: dict[str, dict] = {}
+    nodes: dict[str, dict] = {}
+    for doc in docs:
+        for pkg in doc.get("packages", []):
+            packages.setdefault(pkg["id"], pkg)
+        for node in (doc.get("resolve") or {}).get("nodes", []):
+            have = nodes.setdefault(node["id"], {**node, "deps": []})
+            known = {(d["pkg"], tuple(sorted(str(k.get("kind")) for k in d.get("dep_kinds", [])))) for d in have["deps"]}
+            for dep in node.get("deps", []):
+                key = (dep["pkg"], tuple(sorted(str(k.get("kind")) for k in dep.get("dep_kinds", []))))
+                if key not in known:
+                    known.add(key)
+                    have["deps"].append(dep)
+    return {"packages": list(packages.values()), "resolve": {"nodes": list(nodes.values())}}
+
+
+def load_metadata(paths: "Path | list[Path] | None" = None) -> dict:
+    """`cargo metadata` output of every workspace that has a tracked lock: from the files given, else by invoking
+    cargo for the manifest next to each tracked Cargo.lock."""
     import json
-    import subprocess
-    if path and path.is_file():
-        return json.loads(path.read_text(encoding="utf-8"))
-    out = subprocess.run(
-        ["cargo", "metadata", "--format-version=1", "--locked", "--all-features"],
-        capture_output=True, text=True)
-    if out.returncode != 0:
-        raise SystemExit(f"error: cargo metadata failed:\n{out.stderr[-2000:]}")
-    return json.loads(out.stdout)
+    if isinstance(paths, Path):
+        paths = [paths]
+    files = [p for p in (paths or []) if p.is_file()]
+    if files:
+        return merge_metadata([json.loads(p.read_text(encoding="utf-8")) for p in files])
+    docs = []
+    for lock in tracked_locks():
+        manifest = lock.parent / "Cargo.toml"
+        out = subprocess.run(
+            ["cargo", "metadata", "--format-version=1", "--locked", "--all-features", "--manifest-path", str(manifest)],
+            cwd=ROOT, capture_output=True, text=True)
+        if out.returncode != 0:
+            raise SystemExit(f"error: cargo metadata failed for {manifest}:\n{out.stderr[-2000:]}")
+        docs.append(json.loads(out.stdout))
+    return merge_metadata(docs)
 
 
 # --------------------------------------------------------------------------

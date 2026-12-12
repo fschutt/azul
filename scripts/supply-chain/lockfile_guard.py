@@ -45,11 +45,17 @@ so by default it runs only over versions that CHANGED against a base ref
 (`--changed-only`), which is both the fast path and the interesting one: a
 lockfile diff is exactly where a poisoned release enters.
 
+Every tracked Cargo.lock is checked, not only the root one: a library that ships from a crate with a
+lock of its own (examples/azul-localai-candle, the on-device AI runtime of the demo apps) is gated like the
+workspace. Without --lock the guard reads every Cargo.lock that git tracks; --lock names them (repeatable).
+The vendor tree holds the crates of all of them (`cargo vendor --sync <manifest> vendor`).
+
 Usage:
     lockfile_guard.py --check vendor --vendor vendor/
     lockfile_guard.py --check yanked --check cksum
     lockfile_guard.py --check cooldown --changed-only --base-ref origin/master
     lockfile_guard.py --check all --vendor vendor/ --min-age-days 14
+    lockfile_guard.py --list-locks
 
 Exit 0 when every locked version passes the selected checks; 1 otherwise.
 """
@@ -97,6 +103,21 @@ def parse_lock(path: Path) -> list[dict]:
     return out
 
 
+def merge_locks(paths: list[Path]) -> list[dict]:
+    """The packages of several locks as one list. A package that two locks hold alike (a path crate, a version
+    both resolved) is listed once; the same name and version with another checksum is listed twice, so a
+    checksum that differs between two locks is seen by every check."""
+    seen: set[tuple] = set()
+    out: list[dict] = []
+    for path in paths:
+        for p in parse_lock(path):
+            key = (p["name"], p["version"], p["source"], p["checksum"])
+            if key not in seen:
+                seen.add(key)
+                out.append(p)
+    return out
+
+
 APPROVED_FIELDS = ("name", "version", "checksum", "published", "reason", "approved_by", "approved")
 APPROVED_FILE = Path(__file__).resolve().parent / "cooldown-approved.toml"
 
@@ -134,6 +155,19 @@ def is_approved(pkg: dict, approved: list[dict]) -> bool:
         return False
     return any(e["name"] == pkg["name"] and e["version"] == pkg["version"]
                and e["checksum"] == pkg["checksum"] for e in approved)
+
+
+def parse_published(iso: str) -> datetime:
+    """The `created_at` of crates.io as a datetime. The python3 of ubuntu-22.04 is 3.10, whose fromisoformat reads a
+    fraction of exactly 3 or 6 digits, and crates.io leaves the trailing zeros off ("2026-11-28T12:52:29.08852+00:00"):
+    about one version in ten made the gate raise. The fraction is padded to 6 digits first."""
+    s = iso.strip().replace("Z", "+00:00")
+    m = re.match(r"^(.*?T\d\d:\d\d:\d\d)(?:\.(\d+))?(.*)$", s)
+    if m:
+        head, frac, zone = m.groups()
+        s = head + ("." + frac[:6].ljust(6, "0") if frac else "") + zone
+    when = datetime.fromisoformat(s)
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
 def index_path(name: str) -> str:
@@ -277,15 +311,16 @@ def verify_vendor(vendor: Path, lock: list[dict]) -> list[dict]:
     crates.io published — including the package-level checksum, which must also
     agree with Cargo.lock.
     """
-    by_id = {(p["name"], p["version"]): p for p in lock}
+    by_id: dict[tuple[str, str], list[dict]] = {}
+    for p in lock:
+        by_id.setdefault((p["name"], p["version"]), []).append(p)
     problems = []
     for crate in sc.walk_vendor(vendor):
         manifest = crate.path / ".cargo-checksum.json"
         if not manifest.is_file():
             # Path/git sources legitimately have none; a registry crate without
             # one cannot be verified and must be said out loud, not skipped.
-            if (crate.name, crate.version) in by_id and \
-                    by_id[(crate.name, crate.version)]["source"] == CRATES_IO:
+            if any(p["source"] == CRATES_IO for p in by_id.get((crate.name, crate.version), [])):
                 problems.append({"crate": crate.id, "kind": "NO-CHECKSUM-FILE",
                                  "detail": ".cargo-checksum.json missing"})
             continue
@@ -295,11 +330,11 @@ def verify_vendor(vendor: Path, lock: list[dict]) -> list[dict]:
             problems.append({"crate": crate.id, "kind": "UNREADABLE", "detail": str(e)})
             continue
 
-        locked = by_id.get((crate.name, crate.version))
         pkg_sum = doc.get("package")
-        if locked and locked["checksum"] and pkg_sum and locked["checksum"] != pkg_sum:
-            problems.append({"crate": crate.id, "kind": "LOCK-MISMATCH", "detail":
-                             f"Cargo.lock {locked['checksum'][:16]}… vs vendor {pkg_sum[:16]}…"})
+        for locked in by_id.get((crate.name, crate.version), []):
+            if locked["checksum"] and pkg_sum and locked["checksum"] != pkg_sum:
+                problems.append({"crate": crate.id, "kind": "LOCK-MISMATCH", "detail":
+                                 f"Cargo.lock {locked['checksum'][:16]}… vs vendor {pkg_sum[:16]}…"})
 
         files = doc.get("files", {})
         on_disk = {str(p.relative_to(crate.path)).replace("\\", "/")
@@ -325,7 +360,10 @@ def verify_vendor(vendor: Path, lock: list[dict]) -> list[dict]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--lock", type=Path, default=Path("Cargo.lock"))
+    ap.add_argument("--lock", type=Path, action="append", default=[], metavar="CARGO.LOCK",
+                    help="a lock to check (repeatable); default: every Cargo.lock that git tracks")
+    ap.add_argument("--list-locks", action="store_true",
+                    help="print the locks that would be checked, one per line, and stop")
     ap.add_argument("--vendor", type=Path, default=Path("vendor"))
     ap.add_argument("--check", action="append", default=[],
                     choices=("vendor", "yanked", "cksum", "cooldown", "all"))
@@ -345,16 +383,21 @@ def main() -> int:
     ap.add_argument("--report-only", action="store_true")
     args = ap.parse_args()
 
+    locks = args.lock or sc.tracked_locks()
+    if args.list_locks:
+        print("\n".join(p.as_posix() for p in locks))
+        return 0
+
     checks = set(args.check) or {"vendor", "yanked", "cksum"}
     if "all" in checks:
         checks = {"vendor", "yanked", "cksum", "cooldown"}
 
-    lock = parse_lock(args.lock)
+    lock = merge_locks(locks)
     registry = [p for p in lock if p["source"] == CRATES_IO]
     cache = Cache(None if args.no_cache else args.cache)
     violations: list[dict] = []
     md = [f"## 📌 Lockfile integrity — {len(lock)} packages "
-          f"({len(registry)} from crates.io)", ""]
+          f"({len(registry)} from crates.io) in {len(locks)} lock(s): {', '.join(str(p) for p in locks)}", ""]
 
     if "vendor" in checks:
         problems = verify_vendor(args.vendor, lock)
@@ -364,12 +407,16 @@ def main() -> int:
 
     scope = registry
     if args.changed_only:
-        changed = changed_versions(args.base_ref, args.lock)
-        if changed is None:
-            print(f"::warning::could not read {args.base_ref}:{args.lock} — checking everything")
-        else:
-            scope = [p for p in registry if (p["name"], p["version"]) in changed]
-            md.append(f"- **scope**: {len(scope)} version(s) changed against `{args.base_ref}`")
+        # Per lock: a lock the base ref does not have (a crate that just got one) is all changed.
+        in_scope: set[tuple[str, str]] = set()
+        for lock_path in locks:
+            changed = changed_versions(args.base_ref, lock_path)
+            if changed is None:
+                print(f"::warning::could not read {args.base_ref}:{lock_path} — checking everything in it")
+                changed = {(p["name"], p["version"]) for p in parse_lock(lock_path) if p["source"] == CRATES_IO}
+            in_scope |= changed
+        scope = [p for p in registry if (p["name"], p["version"]) in in_scope]
+        md.append(f"- **scope**: {len(scope)} version(s) changed against `{args.base_ref}`")
 
     if checks & {"yanked", "cksum"}:
         idx = fetch_index(sorted({p["name"] for p in scope}), cache)
@@ -433,7 +480,7 @@ def main() -> int:
                                    "crate": f'{p["name"]} {p["version"]}',
                                    "detail": "crates.io gave no publish date, so the floor could not be checked"})
                 continue
-            when = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+            when = parse_published(iso)
             age = (now - when).days
             if age < args.min_age_days:
                 young.append((p, age))

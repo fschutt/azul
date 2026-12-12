@@ -262,9 +262,9 @@ def main() -> int:
     ap.add_argument("--emit-env-allowlist", action="store_true",
                     help="print an `env -i ...` prefix that passes only allowed vars")
     ap.add_argument("--print-classes", action="store_true")
-    ap.add_argument("--metadata", type=Path,
-                    help="cargo metadata JSON; without it the build-dependency "
-                         "closure is computed by invoking cargo")
+    ap.add_argument("--metadata", type=Path, action="append",
+                    help="cargo metadata JSON, once per workspace with a tracked lock; without it the "
+                         "build-dependency closure is computed by invoking cargo for each of them")
     ap.add_argument("--no-build-deps", action="store_true")
     args = ap.parse_args()
 
