@@ -8,7 +8,11 @@ What is asserted, from the geometry of the files:
   * a tile is valid SVG, has the stamp filter and nine copies of its cell, and is as large as its viewBox says;
   * a tile is seamless: the ink of the nine cells it draws equals the ink of forty-nine cells (nothing beyond the nine reaches
     into the tile), and the nine tiles of a 3 x 3 window are equal, so the left edge continues the right edge and the top the bottom;
-  * the cross keeps the gap between its copies (the exact distance between the outlines, and the raster of two copies does not touch);
+  * the cross and the damask are a zipper like the rosette and the lattice: six neighbours at about the same distance (within 10
+    percent), the diagonal ones are the offset line (a drop of a hexagon), and no copy touches the copy next to it in its row, so no row
+    reads as a line (measure_tiles.py; the old cross had a drop of 0.60 and the old damask touched in the row); the sizes and the
+    numbers are those that the owner picked from the candidate sheet (cross 42 x 71, damask 72 x 119);
+  * the cross and the damask keep their gaps (the exact distances between the outlines, and the raster of two copies does not touch);
   * the cross is at least 1.5 times as dense as the tile the front page had, and no copy is larger than the ornament of that tile;
   * every tile is below the byte budget (60,000 bytes raw);
   * the committed tile is what the generator writes.
@@ -27,6 +31,7 @@ import make_cross  # noqa: E402
 import make_damask  # noqa: E402
 import make_lattice  # noqa: E402
 import make_rosette  # noqa: E402
+import measure_tiles as M  # noqa: E402
 import tilelib as T  # noqa: E402
 
 PATTERNS = os.path.join(HERE, "..", "..", "doc", "templates", "patterns")
@@ -127,20 +132,37 @@ class Cross(unittest.TestCase):
     def setUpClass(cls):
         cls.svg, cls.info = make_cross.build()
 
-    def test_the_copies_keep_the_gap_exactly_and_by_raster(self):
-        polys, W, H = self.info["polys"], self.info["W"], self.info["H"]
-        self.assertGreaterEqual(T.lattice_gap(polys, W, H), make_cross.GAP - 1e-9)
-        self.assertLess(self.info["gap"], make_cross.GAP + 1.0, "tight: the gap is the wanted one and the whole px of the tile")
-        # the raster: no copy touches another one, not even with the gap added (a quarter px less than the exact measure)
+    def check_gaps(self, polys, W, H, gap_row, gap):
+        """The exact distances hold, and the raster of two copies does not touch (the grown copy, a quarter px less than the gap)."""
+        row, other = T.lattice_gaps(polys, W, H)
+        self.assertGreaterEqual(row, gap_row - 1e-9)
+        self.assertGreaterEqual(other, gap - 1e-9)
         res = 8
         x0, y0, x1, y1 = T.bbox(polys)
-        pad = make_cross.GAP + 1
+        pad = max(gap_row, gap) + 1
         A = T.rasterise(polys, (x0 - pad, y0 - pad, x1 + pad, y1 + pad), res)
-        D = T.grown(A, (make_cross.GAP - 0.25) * res)
+        Dr, Do = T.grown(A, (gap_row - 0.25) * res), T.grown(A, (gap - 0.25) * res)
         for vx, vy in T.lattice_vectors(W, H, (x1 - x0 + pad, y1 - y0 + pad)):
+            D = Dr if (vy == 0 and abs(vx) == W) else Do
             self.assertFalse(T.collides(D, A, int(round(vx * res)), int(round(vy * res))), (vx, vy))
-        # and the lattice is a half-drop: the second copy is W/2 to the right and H/2 below
+
+    def test_the_cross_is_a_zipper_and_keeps_its_gaps_exactly_and_by_raster(self):
+        W, H = self.info["W"], self.info["H"]
+        self.assertEqual((W, H), (42, 71))
+        p = M.profile(self.info["polys"], W, H)
+        self.assertTrue(M.is_zipper(p), M.format_profile("front-cross", p))
+        self.assertTrue(make_cross.DROP[0] <= p["drop"] <= make_cross.DROP[1], p["drop"])
+        self.check_gaps(self.info["polys"], W, H, make_cross.GAP_ROW, make_cross.GAP)
+        self.assertGreaterEqual(p["gap_row"], make_cross.GAP_ROW - 1e-9)
+        # the lattice is a half-drop: the second copy is W/2 to the right and H/2 below
         self.assertIn('<use href="#s" x="%s" y="%s"/>' % (T.num(W / 2.0), T.num(H / 2.0)), self.svg)
+
+    def test_the_old_cross_would_fail_the_measure_and_the_new_tile_is_not_the_old_one(self):
+        # the tile of before: 44 x 53 px, drop 0.60, the four diagonal neighbours nearer than the two in the row
+        old = M.profile([np.array([[-20.0, -20.0], [20.0, -20.0], [20.0, 20.0], [-20.0, 20.0]])], 44, 53)
+        self.assertFalse(M.is_zipper(old))
+        self.assertAlmostEqual(old["spread"], 0.783, places=3)
+        self.assertGreaterEqual(M.profile(self.info["polys"], self.info["W"], self.info["H"])["drop"], 0.8)
 
     def test_the_tile_is_denser_than_the_old_one_and_no_copy_is_larger(self):
         W, H = self.info["W"], self.info["H"]
@@ -156,15 +178,97 @@ class Cross(unittest.TestCase):
         qx = [float(v) for v in re.findall(r"[ML](-?[0-9.]+),", re.search(r'<g id="q_horns">(.*?)</g>', horns, re.S).group(1))]
         self.assertAlmostEqual(2 * max(qx) * 72 / 88, make_cross.OLD_ORNAMENT[0], delta=2.5)
 
-    def test_the_gap_and_size_come_from_the_shape_not_from_the_eye(self):
-        # a different symbol gives a different pitch: a plain square of 40 px (no stamp, nothing else) needs 41.5 px of room
+    def test_the_gaps_and_the_pitch_come_from_the_shape_not_from_the_eye(self):
+        # a plain square of 40 px (no stamp, nothing else) in a band of drops: the row gap and the gap to the others are kept exactly
         square = [np.array([[-20.0, -20.0], [20.0, -20.0], [20.0, 20.0], [-20.0, 20.0]])]
-        W, H = T.tightest(square, 1.5 + 0.25)
-        self.assertGreaterEqual(W, 42)
-        self.assertGreaterEqual(H, 2 * 41)
+        W, H = T.zipper_pitch([square], 6.0, 1.5, (0.84, 0.89))
+        self.assertGreaterEqual(W, 46)
+        self.assertTrue(0.84 <= (H / 2.0) / W <= 0.89)
+        row, other = T.lattice_gaps(square, W, H)
+        self.assertGreaterEqual(row, 6.0 - 1e-9)
+        self.assertGreaterEqual(other, 1.5 - 1e-9)
 
 
-class Candidates(unittest.TestCase):
+class Measure(unittest.TestCase):
+    """measure_tiles.py: the numbers that say whether a tile reads as a zipper or as a grid."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.profiles = M.committed_profiles()
+
+    def test_the_rosette_and_the_lattice_are_the_reference_profile(self):
+        for name in ("rosette", "lattice"):
+            p = self.profiles[name]
+            with self.subTest(tile=name):
+                self.assertTrue(M.is_zipper(p), M.format_profile(name, p))
+                self.assertTrue(0.75 <= p["drop"] <= 0.98, p["drop"])
+                self.assertTrue(55.0 <= p["angle"] <= 62.0, p["angle"])
+
+    def test_the_cross_and_the_damask_have_the_profile_of_the_reference_and_the_numbers_of_the_pick(self):
+        # (tile size, drop, smallest gap in the row, smallest gap to the diagonal neighbours) as measured for the two that the owner picked
+        picked = {"front-cross": ((42, 71), 0.845, 6.2, 11.9), "damask": ((72, 119), 0.826, 6.6, 9.9)}
+        for name, (size, drop, row, diag) in picked.items():
+            p = self.profiles[name]
+            with self.subTest(tile=name):
+                self.assertEqual((p["W"], p["H"]), size)
+                self.assertTrue(M.is_zipper(p), M.format_profile(name, p))
+                # the six neighbours within 10 percent of the distance of the row: the diagonal ones are the offset line
+                self.assertTrue(0.9 <= p["diag"] / p["row"] <= 1.1)
+                self.assertAlmostEqual(p["drop"], drop, delta=0.005)
+                # no copy touches its neighbour in the row, so no row reads as a line, and no two copies touch
+                self.assertAlmostEqual(p["gap_row"], row, delta=0.1)
+                self.assertAlmostEqual(p["gap_diag"], diag, delta=0.1)
+                self.assertGreaterEqual(p["gap_row"], 6.0 - 1e-9)
+                self.assertLess(p["size"][0], p["W"])
+
+    def test_the_numbers_are_those_of_the_geometry(self):
+        # a square of 40 px, 50 wide and 100 high for two rows (a drop of 1): gaps of 10 to the row neighbour and to the diagonal ones
+        sq = [np.array([[-20.0, -20.0], [20.0, -20.0], [20.0, 20.0], [-20.0, 20.0]])]
+        p = M.profile(sq, 50, 100)
+        self.assertAlmostEqual(p["gap_row"], 10.0)
+        self.assertAlmostEqual(p["gap_diag"], 10.0)
+        self.assertAlmostEqual(p["gap_vert"], 60.0)
+        self.assertAlmostEqual(p["drop"], 1.0)
+        self.assertAlmostEqual(p["diag"], np.hypot(25, 50))
+        self.assertAlmostEqual(p["copies_per_mpx"], 400.0)
+        # a regular hexagon of copies: a drop of 0.866 and a spread of 1
+        q = M.profile(sq, 60, 104)
+        self.assertAlmostEqual(q["spread"], 1.0, delta=0.005)
+
+    def test_copies_that_touch_in_the_row_while_the_others_keep_away_read_as_lines(self):
+        wide = [np.array([[-40.0, -10.0], [40.0, -10.0], [40.0, 10.0], [-40.0, 10.0]])]
+        p = M.profile(wide, 80, 135)
+        self.assertEqual(p["gap_row"], 0.0)
+        self.assertTrue(M.row_is_a_line(p))
+        self.assertFalse(M.is_zipper(p))
+        # in the lattice all six touch, and that reads as a lattice
+        self.assertFalse(M.row_is_a_line(self.profiles["lattice"]))
+
+    def test_the_numbers_of_a_tile_file_are_those_of_its_generator(self):
+        for name, build in (("front-cross.svg", make_cross.build), ("damask.svg", make_damask.build), ("rosette.svg", make_rosette.build)):
+            with self.subTest(tile=name):
+                f = M.file_profile(committed(name))
+                svg, info = build()
+                g = M.profile(info["polys"], info["W"], info["H"])
+                for key in ("W", "H", "drop", "spread", "row", "diag"):
+                    self.assertAlmostEqual(f[key], g[key], places=6)
+                self.assertAlmostEqual(f["gap_row"], g["gap_row"], delta=0.05)
+                self.assertAlmostEqual(f["gap_diag"], g["gap_diag"], delta=0.05)
+
+    def test_the_damask_keeps_its_gaps_and_the_motif_is_narrower_than_the_pitch(self):
+        svg, info = make_damask.build()
+        W, H = info["W"], info["H"]
+        self.assertEqual((W, H), (72, 119))
+        p = M.profile(info["polys"], W, H)
+        self.assertTrue(make_damask.DROP[0] <= p["drop"] <= make_damask.DROP[1], p["drop"])
+        self.assertLess(p["size"][0], W)
+        row, other = T.lattice_gaps(info["polys"], W, H)
+        self.assertGreaterEqual(row, make_damask.GAP_ROW - 1e-9)
+        self.assertGreaterEqual(other, make_damask.GAP - 1e-9)
+        Tiles().check_tile(svg, W, H)
+
+
+class Generators(unittest.TestCase):
     def test_each_generator_writes_a_valid_seamless_tile(self):
         for name, build in (("damask", make_damask.build), ("rosette", make_rosette.build)):
             svg = build()[0]

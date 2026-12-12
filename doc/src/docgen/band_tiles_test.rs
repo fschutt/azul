@@ -91,20 +91,58 @@ fn bbox(p: &[Vec<(f64, f64)>]) -> (f64, f64, f64, f64) {
     r
 }
 
-/// The cross tile: its one symbol path, and the places of the two copies in the cell.
-fn cross() -> (String, Vec<Vec<(f64, f64)>>, Vec<(f64, f64)>, (f64, f64)) {
-    let svg = tile("front-cross");
-    let d = svg.split("<path id=\"s\" fill-rule=\"evenodd\" d=\"").nth(1).and_then(|r| r.split('"').next()).expect("the symbol path").to_string();
-    let uses: Vec<(f64, f64)> = svg
-        .split("<use href=\"#s\" x=\"")
+/// The polygons of one copy of a finished tile: every path between `<defs>` and the cell (the cross is one path, the damask 30).
+fn copy_polygons(svg: &str) -> Vec<Vec<(f64, f64)>> {
+    let defs = svg.split("<defs>").nth(1).and_then(|r| r.split("<g id=\"cell\"").next()).expect("the shapes of the copy");
+    defs.split(" d=\"").skip(1).flat_map(|r| polygons(r.split('"').next().unwrap())).collect()
+}
+
+/// The places of the copies in the cell: the `<use>` of the shape (`#s` for the cross, `#m` for the damask).
+fn places(svg: &str, id: &str) -> Vec<(f64, f64)> {
+    svg.split(&format!("<use href=\"#{id}\" x=\""))
         .skip(1)
         .map(|r| {
             let n = numbers(r.split("/>").next().unwrap());
             (n[0], n[1])
         })
-        .collect();
+        .collect()
+}
+
+/// The cross tile: its copy, the places of the two copies in the cell, the size of the tile.
+fn cross() -> (String, Vec<Vec<(f64, f64)>>, Vec<(f64, f64)>, (f64, f64)) {
+    let svg = tile("front-cross");
+    let polys = copy_polygons(&svg);
+    let uses = places(&svg, "s");
     let wh = view_box(&svg);
-    (svg.clone(), polygons(&d), uses, wh)
+    (svg, polys, uses, wh)
+}
+
+/// The smallest distance between a copy and its neighbour in the row (W to its right), and between a copy and every other neighbour of
+/// the half-drop lattice a = (W, 0), b = (W/2, H/2).
+fn lattice_gaps(polys: &[Vec<(f64, f64)>], w: f64, h: f64) -> (f64, f64, usize) {
+    let (x0, y0, x1, y1) = bbox(polys);
+    let (mut row, mut other, mut n) = (f64::INFINITY, f64::INFINITY, 0);
+    for j in -4..=4 {
+        for i in -4..=4 {
+            let (vx, vy) = (i as f64 * w + j as f64 * w / 2.0, j as f64 * h / 2.0);
+            if (i, j) == (0, 0) || vx < 0.0 || (vx == 0.0 && vy < 0.0) || vx > (x1 - x0) + 12.0 || vy.abs() > (y1 - y0) + 12.0 {
+                continue;
+            }
+            let d = distance(polys, &shifted(polys, vx, vy));
+            if (i, j) == (1, 0) {
+                row = row.min(d);
+            } else {
+                other = other.min(d);
+            }
+            n += 1;
+        }
+    }
+    (row, other, n)
+}
+
+/// 0.866 is a regular hexagon: the six neighbours of a copy are as far from it as each other.
+fn spread(w: f64, h: f64) -> f64 {
+    (w / 2.0).hypot(h / 2.0) / w
 }
 
 #[test]
@@ -261,25 +299,24 @@ fn the_cross_tile_is_seamless_from_its_geometry() {
 }
 
 #[test]
-fn the_cross_copies_interlock_without_touching_and_keep_the_gap() {
-    let (_svg, polys, _uses, (w, h)) = cross();
-    let (x0, y0, x1, y1) = bbox(&polys);
-    let mut best = f64::INFINITY;
-    let mut n = 0;
-    // a = (W, 0), b = (W/2, H/2): the half-drop lattice
-    for j in -4..=4 {
-        for i in -4..=4 {
-            let (vx, vy) = (i as f64 * w + j as f64 * w / 2.0, j as f64 * h / 2.0);
-            if (i, j) == (0, 0) || vx < 0.0 || (vx == 0.0 && vy < 0.0) || vx > (x1 - x0) + 3.0 || vy.abs() > (y1 - y0) + 3.0 {
-                continue;
-            }
-            best = best.min(distance(&polys, &shifted(&polys, vx, vy)));
-            n += 1;
-        }
+fn the_cross_and_the_damask_are_a_zipper_the_six_neighbours_are_as_far_as_each_other_and_no_row_is_a_line() {
+    for name in ["front-cross", "damask"] {
+        let svg = tile(name);
+        let polys = copy_polygons(&svg);
+        let (w, h) = view_box(&svg);
+        let (x0, _, x1, _) = bbox(&polys);
+        let (row, other, n) = lattice_gaps(&polys, w, h);
+        // the row neighbour and the two diagonal ones to the right (the left ones are the same distances); the one straight above is out of reach
+        assert_eq!(n, 3, "{name}: {n} neighbours");
+        // the diagonal neighbours stand as far as the two in the row (within 10 percent): a hexagonal half-drop, not a grid turned by 45 degrees
+        let s = spread(w, h);
+        assert!((0.9..=1.1).contains(&s), "{name}: the four diagonal neighbours are {s} times as far as the two in the row ({w} x {h})");
+        assert!(h / 2.0 / w >= 0.8, "{name}: the drop is {}", h / 2.0 / w);
+        // the copies of a row keep apart, so that no row reads as a line, and no two copies touch
+        assert!(x1 - x0 < w, "{name}: a copy is {} px wide in a pitch of {w}", x1 - x0);
+        assert!(row >= 6.0 - 1e-6, "{name}: the copies of a row are {row} px apart (the pitch was searched for 6)");
+        assert!(other >= 1.5 - 1e-6, "{name}: two copies come as close as {other} px");
     }
-    assert!(n >= 3, "{n} neighbours");
-    assert!(best >= 1.5 - 1e-6, "the copies come as close as {best} px (the gap is 1.5 px)");
-    assert!(best < 3.0, "the pitch is tight: the closest copies are {best} px apart");
 }
 
 #[test]

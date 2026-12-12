@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """make_damask.py <out-dir>
 
-A candidate band tile: a baroque damask in one ink, in the manner of gilt-leather wall hangings and tone-on-tone brocades: a
+The band tile of Storage Server: a baroque damask in one ink, in the manner of gilt-leather wall hangings and tone-on-tone brocades: a
 pomegranate on the axis with a crown of leaves above and a palmette below, and from it two broad acanthus scrolls that end in fat round
 bulbs with curled tips. The motif is drawn once for the right half and mirrored, and it repeats in a half-drop (the second motif is
 W/2 to the right and H/2 below), so the pattern is mirrored along the vertical axis and every second row is shifted.
-Drawn from a description and copied from no work. Writes <out-dir>/damask.svg and prints the report (repeats per 1000 x 1000 px,
-coverage, bytes). The stamp is that of the other bands (tilelib.py). It is a candidate for the band of a product.
+Drawn from a description and copied from no work.
+
+The first tile had a good drop (0.84), but its scrolls were as wide as the tile (77 px in 76): the motifs of a row touched, every row
+was one band, and the bands read as stripes, a grid. So the motif is rounder (a short main scroll) and narrower than its pitch. The pitch is
+searched in a band of drops (tilelib.zipper_pitch) so that the motifs of a row keep GAP_ROW px apart and all the others GAP px; the exact
+distances are then measured on the polygons (measure_tiles.py prints them). Writes <out-dir>/damask.svg and prints the report. The stamp is
+that of the other bands (tilelib.py).
 """
 import math
 import os
@@ -17,15 +22,19 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tilelib as T  # noqa: E402
 
-W, H = 76, 128                    # px: the tile holds two motifs, each 76 wide and 64 tall
+GAP = 1.5                         # smallest distance between two motifs that are not in a row, px
+GAP_ROW = 6.0                     # smallest distance between two motifs of a row, px
+DROP = (0.82, 0.88)               # the band of (H / 2) / W that the pitch is searched in (0.866 is the regular hexagon)
+SCROLL = 22.0                     # px, the length of the main scroll (the curl below was drawn for 34)
 
 
 def half():
     """The right half of the motif (x >= 0, y down, the pomegranate at the origin). A list of shapes (each a list of polygons)."""
     s = []
     P = math.pi
+    f = 34.0 / SCROLL
     # the scrolls first: the fat main scroll to the right, ending in a curl and a bulb, with an acanthus leaf on its back
-    a = T.tendril(5.0, 2.0, 0.05, 34, [(0, 0.0), (0.3, 0.0), (0.6, -0.09), (1.0, -0.55)])
+    a = T.tendril(5.0, 2.0, 0.05, SCROLL, [(0, 0.0), (0.3, 0.0), (0.6, -0.09 * f), (1.0, -0.55 * f)])
     s.append([T.ribbon(a, 7.6, head=0.22, tail_pow=0.5)])
     s.append([T.disc_poly(a[-1][0] + 1.2, a[-1][1] + 0.4, 3.9)])
     i = int(0.46 * (len(a) - 1))
@@ -69,21 +78,24 @@ def motif():
 
 
 def build():
+    """(svg, info): the tile, and its width, height and the polygons of one motif."""
     m = motif()
+    W, H = T.zipper_pitch(m, GAP_ROW, GAP, DROP)
     defs = '<g id="m">%s</g>' % T.shapes_svg(m)
     cell = '<use href="#m" x="0" y="0"/><use href="#m" x="%s" y="%s"/>' % (T.num(W / 2.0), T.num(H / 2.0))
-    return T.tile_svg(W, H, defs, cell), m
+    return T.tile_svg(W, H, defs, cell), dict(W=W, H=H, polys=[p for shape in m for p in shape])
 
 
-def report(svg):
+def report(svg, info):
+    import measure_tiles
     raw, gz = T.sizes(svg)
-    return ("tile %d x %d px, two motifs\nrepeats per 1000 x 1000 px: %.0f; ink coverage %.1f%%\nbytes raw %d, gzipped %d"
-            % (W, H, 2e6 / (W * H), 100 * T.tile_coverage(svg), raw, gz))
+    return "\n".join([measure_tiles.format_profile("damask", measure_tiles.profile(info["polys"], info["W"], info["H"])),
+                      "             ink coverage %.1f%%; bytes raw %d, gzipped %d" % (100 * T.tile_coverage(svg), raw, gz)])
 
 
 if __name__ == "__main__":
-    out = sys.argv[1]
-    os.makedirs(out, exist_ok=True)
-    svg, _ = build()
-    open(os.path.join(out, "damask.svg"), "w").write(svg)
-    print(report(svg))
+    os.makedirs(sys.argv[1], exist_ok=True)
+    svg, info = build()
+    with open(os.path.join(sys.argv[1], "damask.svg"), "w") as f:
+        f.write(svg)
+    print(report(svg, info))
