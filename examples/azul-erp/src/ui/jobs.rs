@@ -31,9 +31,10 @@ use azul_appkit::{
 use azul_crypto::rng::OsRng;
 use azul_erp_core::{ErpDb, GenericRecord, ListQuery, LocalDb};
 
-use super::{with_erp_quiet, Erp};
+use super::{mint, with_erp_quiet, Erp};
 use crate::{
     access::{wipe, Gate, Problem},
+    asset_db::{self, AssetsRead},
     auth::{self, LoginInput, LoginProblem, Opened, Passwords, SetUpInput, SetUpProblem},
     views::{
         generic::{self, Source, PAGE_ROWS},
@@ -70,6 +71,9 @@ pub enum DbJob {
     Login { input: LoginInput, phone: bool },
     List { page: String, source: Source, query: ListQuery },
     Counts { tables: Vec<String> },
+    /// The first read of the asset records: the record files of an older AzERP are moved in, the
+    /// records are read (`epoch` says which start it is for).
+    Assets { files: Vec<(String, Vec<u8>)>, epoch: u64 },
 }
 
 /// What the database is like once it is open.
@@ -87,6 +91,7 @@ pub enum DbReply {
     Login(Result<Opened, LoginProblem>, Vec<String>),
     List { page: String, rows: Result<Vec<GenericRecord>, String> },
     Counts(BTreeMap<String, usize>),
+    Assets { epoch: u64, result: Result<AssetsRead, String> },
 }
 
 /// The answer in the box the engine hands to [`on_reply`]; taken out once.
@@ -175,6 +180,13 @@ fn run(job: DbJob, db: Option<Arc<dyn ErpDb>>, all: &BTreeSet<String>) -> DbRepl
             }
             DbReply::Counts(counts)
         }
+        DbJob::Assets { files, epoch } => {
+            let result = match db {
+                Some(db) => asset_db::read_assets(db.as_ref(), &files),
+                None => Err(t("azerp-db-closed")),
+            };
+            DbReply::Assets { epoch, result }
+        }
     }
 }
 
@@ -203,6 +215,7 @@ enum Shape {
     Login,
     List(String),
     Counts,
+    Assets(u64),
 }
 
 impl Shape {
@@ -213,6 +226,7 @@ impl Shape {
             DbJob::Login { .. } => Shape::Login,
             DbJob::List { page, .. } => Shape::List(page.clone()),
             DbJob::Counts { .. } => Shape::Counts,
+            DbJob::Assets { epoch, .. } => Shape::Assets(*epoch),
         }
     }
 
@@ -224,6 +238,7 @@ impl Shape {
             Shape::Login => DbReply::Login(Err(LoginProblem::Failed), vec![format!("AZERP_LOGIN_FAILED {why}")]),
             Shape::List(page) => DbReply::List { page, rows: Err(why) },
             Shape::Counts => DbReply::Counts(BTreeMap::new()),
+            Shape::Assets(epoch) => DbReply::Assets { epoch, result: Err(why) },
         }
     }
 }
@@ -363,6 +378,26 @@ fn after_sign_in(s: &mut Erp, info: &mut CallbackInfo, app: &RefAny) {
     }
 }
 
+/// The first read of the asset records, once the window is signed in, the database is open and the
+/// record files are in: on its own thread, so that the window does not wait.
+fn start_assets(s: &mut Erp, info: &mut CallbackInfo, app: &RefAny) {
+    if let Some((db, job)) = assets_job(s) {
+        spawn(info, app, Some(db), BTreeSet::new(), job);
+    }
+}
+
+/// The first read, when it is due: the records are not in, no read is running, the database is open
+/// and the record files are in. The read is marked as running.
+fn assets_job(s: &mut Erp) -> Option<(Arc<dyn ErpDb>, DbJob)> {
+    if s.state.loaded || s.assets_loading {
+        return None;
+    }
+    let (db, files) = (s.db.clone()?, s.files.clone()?);
+    s.assets_loading = true;
+    s.running += 1;
+    Some((db, DbJob::Assets { files, epoch: s.assets_epoch }))
+}
+
 /// Runs after every callback of the window: the table page the window shows asks for its rows when
 /// it has none yet. (A page is shown by many callbacks - a row, a link, Back, a scene - and none
 /// of them has to know about the database.)
@@ -370,6 +405,7 @@ pub fn after(s: &mut Erp, info: &mut CallbackInfo, app: &RefAny) {
     if s.access.gate != Gate::Open {
         return;
     }
+    start_assets(s, info, app);
     let Some(view) = s.state.route().map(|r| r.view.clone()) else {
         return;
     };
@@ -409,6 +445,7 @@ pub fn apply(s: &mut Erp, info: &mut CallbackInfo, app: &RefAny, reply: DbReply)
     s.running = s.running.saturating_sub(1);
     match reply {
         DbReply::Opened(Ok(ready)) => {
+            s.state.attach(Arc::clone(&ready.db), std::mem::take(&mut s.reset_pending));
             s.db = Some(ready.db);
             s.access.company = ready.company;
             s.access.language = ready.language;
@@ -486,7 +523,72 @@ pub fn apply(s: &mut Erp, info: &mut CallbackInfo, app: &RefAny, reply: DbReply)
             };
         }
         DbReply::Counts(counts) => s.counts.extend(counts),
+        DbReply::Assets { epoch, result } => assets_reply(s, epoch, result),
     }
+}
+
+/// The answer of the first read.
+fn assets_reply(s: &mut Erp, epoch: u64, result: Result<AssetsRead, String>) {
+    s.assets_loading = false;
+    if epoch != s.assets_epoch {
+        // a first start came while the records were read: the register is the empty one
+        if std::mem::take(&mut s.reset_pending) {
+            s.state.empty_database();
+        }
+        return;
+    }
+    let files = s.files.take().unwrap_or_default();
+    match result {
+        Ok(read) => assets_in(s, read),
+        Err(why) => assets_from_files(s, &files, &why),
+    }
+    ready(s);
+}
+
+/// The records the database holds are the book; what the first read did is said.
+fn assets_in(s: &mut Erp, read: AssetsRead) {
+    let AssetsRead { book, skipped, migration } = read;
+    for left in &skipped {
+        eprintln!("[AzERP] {} left alone: {}", left.key, left.reason);
+    }
+    s.state.load_book(book, skipped);
+    if let Some(report) = migration.filter(|r| r.ran && (r.migrated > 0 || !r.skipped.is_empty())) {
+        println!("AZERP_MIGRATED {}", report.text());
+        let args = [
+            ("assets", Arg::from(report.counts.assets)),
+            ("categories", Arg::from(report.counts.categories)),
+            ("locations", Arg::from(report.counts.locations)),
+            ("maintenance", Arg::from(report.counts.maintenance)),
+            ("checkouts", Arg::from(report.counts.checkouts)),
+            ("skipped", Arg::from(report.skipped.len())),
+        ];
+        s.state.notice = t_args(if report.skipped.is_empty() { "azerp-migrated" } else { "azerp-migrated-skipped" }, &args);
+        let device = format!("dev-{}", mint());
+        let (key, bytes) = azul_erp_sync::migrate::marker(&report, &device, &crate::model::format_date(s.state.today));
+        s.state.queue.put(key, bytes);
+    }
+}
+
+/// The database could not be read: the record files are the book for this run, and the window says so.
+fn assets_from_files(s: &mut Erp, files: &[(String, Vec<u8>)], why: &str) {
+    println!("AZERP_ASSETS_FROM_FILES {why}");
+    s.state.load(files);
+    s.state.on_database = false;
+    for left in &s.state.skipped {
+        eprintln!("[AzERP] {} left alone: {}", left.key, left.reason);
+    }
+    s.state.notice = t_args("azerp-assets-from-files", &[("why", Arg::from(why))]);
+}
+
+/// The records are in: the sample (`--sample`), a pending import, and scripts are told.
+fn ready(s: &mut Erp) {
+    if s.sample {
+        super::states::load_sample(s);
+    }
+    if let Some((name, text)) = s.pending_import.take() {
+        super::share::open_in(s, &name, text.as_bytes());
+    }
+    println!("AZERP_READY {}", s.state.book.assets.len());
 }
 
 #[cfg(test)]

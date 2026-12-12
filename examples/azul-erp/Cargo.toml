@@ -29,6 +29,8 @@ azul-pim = { path = "../azul-pim" }
 # Plain Rust, no libazul: the app sees the database only through the `ErpDb` trait.
 azul-erp-core = { path = "../azul-erp-core" }
 azul-erp-glue = { path = "../azul-erp-glue" }
+# The move of the old asset files into the database, and the sample register's way in (plain Rust).
+azul-erp-sync = { path = "../azul-erp-sync" }
 azul-crypto = { path = "../azul-crypto" }
 # The view JSON and the record files.
 serde = { version = "1", features = ["derive"] }

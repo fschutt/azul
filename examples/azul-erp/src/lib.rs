@@ -31,11 +31,15 @@
 //! Check-outs, Reports) with their counts, the tab ribbon (File is the location, then Home, Reports,
 //! View) holds the commands the views name, the body is the record table (azul's DataTable,
 //! virtualised) or the record's page or a form, the Preview shows the selected record (its details
-//! behind (?) buttons), the status line says what is saved. Records are read on an azul `Thread` at
-//! start and written through azul-pim's write queue as azul-appkit file jobs.
+//! behind (?) buttons), the status line says what is saved. The records are rows of the device's database,
+//! read on an azul `Thread` after the sign-in; a change goes to the database first and then, through
+//! azul-pim's write queue, to the record file (azul-appkit file jobs).
 
 /// The app's state without a window: navigation, forms, what changes write.
 pub mod app;
+/// The five asset record kinds in the database of this device: what a change writes, the first
+/// read (the old record files moved in, the sample), the book read back.
+pub mod asset_db;
 /// Who is at the window: the gate in front of the ERP, the session, the sign-in drafts.
 pub mod access;
 /// The first-run set-up, the sign-in, the lock (passwords only through azul-crypto).

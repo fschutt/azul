@@ -13,7 +13,10 @@
 //! - a CloseGuard holds a window close while a form has unsaved edits.
 //!
 //! On stdout, for scripts (`scripts/azerp_e2e.py`, the scenario files): `AZERP_READY <assets>`
-//! when the records are in, `AZERP_PAGE <path>` after a navigation, `AZERP_FORM <view>` when a form
+//! when the asset records are in (the first read of the database, after the sign-in),
+//! `AZERP_MIGRATED <report>` when the old record files were moved into it,
+//! `AZERP_ASSETS_FROM_FILES <why>` when the database could not be read,
+//! `AZERP_PAGE <path>` after a navigation, `AZERP_FORM <view>` when a form
 //! opens, `AZERP_SELECTED <id>` when the selection moves to a record, `AZERP_SAVED <key>` /
 //! `AZERP_REMOVED <key>` per file written, `AZERP_REFUSED <field>: <why>` for a form that was not
 //! saved, `AZERP_EXPORTED <key>`, `AZERP_SAMPLE <n>` when the sample register was written,
@@ -105,6 +108,15 @@ pub struct Erp {
     pub window: (f32, f32),
     /// The batch of writes the file thread has.
     pub in_flight: Vec<Write>,
+    /// The record files the file thread read, until the first read of the database has used them.
+    pub files: Option<Vec<(String, Vec<u8>)>>,
+    /// The first read of the asset records from the database is on its thread.
+    pub assets_loading: bool,
+    /// Which first read an answer belongs to (a first start makes the running one stale).
+    pub assets_epoch: u64,
+    /// A first start came while the database was not open or was being read: it is emptied once
+    /// it is free.
+    pub reset_pending: bool,
     /// `--sample`: fill an empty register.
     pub sample: bool,
     /// A CSV file named on the command line, imported once the records are in.
@@ -178,6 +190,10 @@ impl Erp {
             follow: Follow::new(),
             window,
             in_flight: Vec::new(),
+            files: None,
+            assets_loading: false,
+            assets_epoch: 0,
+            reset_pending: false,
             sample,
             pending_import: None,
             asking: false,
@@ -206,6 +222,13 @@ impl Erp {
 
     /// Back to a first start (`azerp_reset`): no record, the register, the window as it opens.
     pub fn fresh(&mut self) {
+        // nothing is to be read any more: the register is empty and the database is the book
+        self.files = None;
+        self.assets_epoch += 1;
+        self.state.loaded = true;
+        self.state.on_database = self.db.is_some();
+        self.state.db = self.db.clone();
+        self.reset_pending = self.db.is_none() || self.assets_loading;
         self.state.reset();
         self.table = DataTableView::create();
         self.inner_table = DataTableView::create();
@@ -335,7 +358,8 @@ pub extern "C" fn on_files(mut data: RefAny, mut msg: RefAny, mut info: Callback
     })
 }
 
-/// The records are in: the book, the sample (`--sample`), a pending import.
+/// The record files are in: they wait for the database (`jobs::after` starts the first read once
+/// the window is signed in), which moves them in once and then is the book.
 fn loaded(s: &mut Erp, outcomes: &[FileOutcome]) {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     for outcome in outcomes {
@@ -349,17 +373,11 @@ fn loaded(s: &mut Erp, outcomes: &[FileOutcome]) {
             }
         }
     }
-    s.state.load(&files);
-    for skipped in &s.state.skipped {
-        eprintln!("[AzERP] {} left alone: {}", skipped.key, skipped.reason);
+    if s.state.loaded {
+        // a first start (`azerp_reset`) came before the files: they are not the register
+        return;
     }
-    if s.sample {
-        states::load_sample(s);
-    }
-    if let Some((name, text)) = s.pending_import.take() {
-        share::open_in(s, &name, text.as_bytes());
-    }
-    println!("AZERP_READY {}", s.state.book.assets.len());
+    s.files = Some(files);
 }
 
 /// A batch of writes landed (or some did not: kept for the next batch).
@@ -688,6 +706,12 @@ fn status_bar(s: &Erp) -> Dom {
             &[("value", Arg::from(money::format_amount(totals.book_value)))],
         ))),
     ];
+    if s.state.on_database {
+        segments.push(
+            StatusBarSegment::create(AzString::from(t("azerp-status-local-only")))
+                .with_marker(ids::STATUS_LOCAL),
+        );
+    }
     let writing = s.state.queue.pending() + s.in_flight.len();
     if writing > 0 {
         segments.push(

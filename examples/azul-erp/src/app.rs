@@ -1,30 +1,34 @@
 //! The app's state, without a window: where the user is (a path the views
 //! route), the open form, the records, and what changing them writes.
 //!
-//! Every change goes into the [`Book`] at once and queues the files it
-//! changed in azul-pim's write-behind [`WriteQueue`] (one write per key, one
-//! batch in flight); the window drains the queue as azul-appkit file jobs on
-//! a Thread (`crate::ui`). Nothing here blocks or touches a disk, so the
-//! flows are tested as plain Rust.
+//! The [`Book`] is the asset records in memory. Once the books are read from the database
+//! ([`State::load_book`]) every change goes to the database first ([`asset_db::write`], through
+//! the registered statements, waiting for the answer), then into the [`Book`], and then queues the
+//! files it changed in azul-pim's write-behind [`WriteQueue`] (one write per key, one batch in
+//! flight): the record files stay in step with the database until the change log lands. A change
+//! the database refuses changes nothing and says why. The window drains the queue as azul-appkit
+//! file jobs on a Thread (`crate::ui`). A state without a database (the tests of the flows) works
+//! on the book and the queue alone, as plain Rust.
 //!
 //! Navigation is the views' own: [`State::open`] routes a path; a `form` or
 //! `form_modal` view opens a [`FormDraft`] OVER the page (the RecordsShell's
 //! form pane, or a modal), every other view becomes the page.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use azul_appkit::l10n::{t, t_args, Arg};
+use azul_erp_core::ErpDb;
 use azul_pim::write_queue::WriteQueue;
 use chrono::{Datelike, NaiveDate};
 
 use crate::{
+    asset_db::{self, Change, Item},
     catalog::Catalog,
     csv_io, depreciation,
     model::{
-        self, Asset, Category, Checkout, Location, MaintenanceEntry, MaintenanceKind, Record,
-        Status,
+        self, Asset, Category, Checkout, Location, MaintenanceEntry, MaintenanceKind, Status,
     },
-    money, sample,
+    money,
     store::{self, Book, Kind, Skipped, Stored},
     views::{
         fill_path,
@@ -113,6 +117,10 @@ pub struct State {
     pub skipped: Vec<Skipped>,
     /// The files to write.
     pub queue: WriteQueue,
+    /// The database of this device, once it is open.
+    pub db: Option<Arc<dyn ErpDb>>,
+    /// The book was read from the database: every change goes to it first, then to the files.
+    pub on_database: bool,
     /// "Delete A-0001?" waits for an answer: the asset's id.
     pub confirm_delete: Option<String>,
     /// The record of the page's table the selection is on: what the Preview shows (and what the
@@ -146,6 +154,8 @@ impl State {
             notice: String::new(),
             skipped: Vec::new(),
             queue: WriteQueue::new(),
+            db: None,
+            on_database: false,
             confirm_delete: None,
             selected: None,
         }
@@ -155,6 +165,7 @@ impl State {
     /// register is the page, no form, no import, no selection. What a scenario file starts from
     /// (`azerp_reset`), so that a first launch is a first launch on every run.
     pub fn reset(&mut self) {
+        let refused = self.commit(vec![Change::Reset]).err();
         for key in self.book.keys() {
             self.queue.delete(key);
         }
@@ -166,8 +177,56 @@ impl State {
         self.import = None;
         self.run_step = 0;
         self.notice.clear();
+        if let Some(why) = refused {
+            self.notice = t_args("azerp-db-not-saved", &[("why", Arg::from(why))]);
+        }
         self.confirm_delete = None;
         self.selected = None;
+    }
+
+    /// The database of this device is open. After a first start that came before it (`first_start`),
+    /// the database is emptied as the first start would have emptied it, and is the book from here.
+    pub fn attach(&mut self, db: Arc<dyn ErpDb>, first_start: bool) {
+        self.db = Some(db);
+        if first_start {
+            self.on_database = true;
+            self.empty_database();
+        }
+    }
+
+    /// Every record of the five kinds is gone from the database (a notice when it refuses).
+    pub fn empty_database(&mut self) {
+        if let Err(why) = self.commit(vec![Change::Reset]) {
+            self.notice = t_args("azerp-db-not-saved", &[("why", Arg::from(why))]);
+        }
+    }
+
+    /// Runs `changes` on the database in one transaction and waits for it; nothing when the book
+    /// does not come from the database.
+    fn commit(&self, changes: Vec<Change>) -> Result<(), String> {
+        if !self.on_database {
+            return Ok(());
+        }
+        match &self.db {
+            Some(db) => asset_db::write(db, changes),
+            None => Err(t("azerp-db-closed")),
+        }
+    }
+
+    /// Writes records: the database first (one transaction, all of them or none), then the file of
+    /// each. The book is the caller's to change once this says yes.
+    fn write_records(&mut self, items: &[Item]) -> Result<(), String> {
+        self.commit(items.iter().cloned().map(Change::Put).collect())?;
+        for item in items {
+            let (key, bytes) = item.file();
+            self.queue.put(key, bytes);
+        }
+        Ok(())
+    }
+
+    /// What a form says when the database refused the record.
+    fn refused(why: String) -> Problems {
+        gone(&t_args("azerp-db-not-saved", &[("why", Arg::from(why))]))
     }
 
     /// The Preview shows the record of kind `kind` with id `id` (the row the selection is on).
@@ -402,7 +461,7 @@ impl State {
     ) -> Result<String, Problems> {
         let mut record = self.target(draft, new_id, blank)?;
         rows::apply(&mut record, fields, &draft.values)?;
-        self.put_write(&record);
+        self.write_records(&[record.item()]).map_err(State::refused)?;
         self.book.put(record);
         self.book.sort();
         Ok(t("azerp-saved"))
@@ -438,7 +497,7 @@ impl State {
         if !problems.is_empty() {
             return Err(problems);
         }
-        self.put_write(&asset);
+        self.write_records(&[Item::Asset(asset.clone())]).map_err(State::refused)?;
         let notice = t_args(
             "azerp-saved-asset",
             &[
@@ -482,7 +541,7 @@ impl State {
             by: String::new(),
         };
         rows::apply(&mut entry, fields, &draft.values)?;
-        self.put_write(&entry);
+        self.write_records(&[Item::Maintenance(entry.clone())]).map_err(State::refused)?;
         self.book.put(entry);
         self.book.sort();
         Ok(t_args(
@@ -524,8 +583,8 @@ impl State {
         rows::apply(&mut checkout, fields, &draft.values)?;
         asset.status = Status::CheckedOut;
         asset.custodian = checkout.custodian.clone();
-        self.put_write(&checkout);
-        self.put_write(&asset);
+        self.write_records(&[Item::Checkout(checkout.clone()), Item::Asset(asset.clone())])
+            .map_err(State::refused)?;
         let notice = t_args(
             "azerp-checked-out-to",
             &[
@@ -556,7 +615,7 @@ impl State {
         if !problems.is_empty() {
             return Err(problems);
         }
-        self.put_write(&asset);
+        self.write_records(&[Item::Asset(asset.clone())]).map_err(State::refused)?;
         let notice = t_args("azerp-disposed-of", &[("number", Arg::from(&asset.number))]);
         self.book.put(asset);
         Ok(notice)
@@ -569,12 +628,19 @@ impl State {
             return;
         };
         checkout.returned = Some(self.today);
-        self.put_write(&checkout);
-        self.book.put(checkout);
-        if let Some(mut a) = self.book.get::<Asset>(asset).cloned() {
+        let back = self.book.get::<Asset>(asset).cloned().map(|mut a| {
             a.status = Status::InUse;
             a.custodian.clear();
-            self.put_write(&a);
+            a
+        });
+        let mut items = vec![Item::Checkout(checkout.clone())];
+        items.extend(back.iter().cloned().map(Item::Asset));
+        if let Err(why) = self.write_records(&items) {
+            self.notice = t_args("azerp-db-not-saved", &[("why", Arg::from(why))]);
+            return;
+        }
+        self.book.put(checkout);
+        if let Some(a) = back {
             self.notice = t_args("azerp-checked-in", &[("number", Arg::from(&a.number))]);
             self.book.put(a);
         }
@@ -611,6 +677,10 @@ impl State {
             .get::<Asset>(asset)
             .map(|a| a.number.clone())
             .unwrap_or_default();
+        if let Err(why) = self.commit(vec![Change::DeleteAsset(asset.to_string())]) {
+            self.notice = t_args("azerp-db-not-saved", &[("why", Arg::from(why))]);
+            return;
+        }
         for key in self.book.remove_asset(asset) {
             self.queue.delete(key);
         }
@@ -708,7 +778,8 @@ impl State {
         key
     }
 
-    /// The records the load read (`(key, bytes)` of every file under `erp/`).
+    /// The records of the files a load read (`(key, bytes)` of every file under `erp/`): the book
+    /// of a state that has no database (the files are the books then).
     pub fn load(&mut self, files: &[(String, Vec<u8>)]) {
         let (book, skipped) = store::load(files);
         self.book = book;
@@ -722,38 +793,40 @@ impl State {
         self.skipped = skipped;
     }
 
-    /// Writes the sample register into an EMPTY register; how many records.
+    /// The book read from the database: from now on every change goes to the database first. A row
+    /// that could not be read is named (`skipped`) and said in the notice.
+    pub fn load_book(&mut self, book: Book, skipped: Vec<Skipped>) {
+        self.book = book;
+        self.loaded = true;
+        self.on_database = self.db.is_some();
+        if !skipped.is_empty() {
+            self.notice = t_args(
+                "azerp-records-unreadable",
+                &[("count", Arg::from(skipped.len()))],
+            );
+        }
+        self.skipped = skipped;
+    }
+
+    /// The sample register (`crate::sample`) written into an EMPTY register: into the database
+    /// first when the book comes from it, then the files. How many records; 0 when the register
+    /// has assets already or the database refused them.
     pub fn seed_sample(&mut self, new_id: &mut dyn FnMut() -> String) -> usize {
         if !self.book.assets.is_empty() {
             return 0;
         }
-        let sample = sample::book(self.today, new_id);
-        let mut n = 0;
-        for c in sample.categories {
-            self.put_write(&c);
-            self.book.put(c);
-            n += 1;
+        let sample = crate::sample::book(self.today, new_id);
+        let mut items: Vec<Item> = Vec::new();
+        items.extend(sample.categories.iter().map(Stored::item));
+        items.extend(sample.locations.iter().map(Stored::item));
+        items.extend(sample.assets.iter().map(Stored::item));
+        items.extend(sample.maintenance.iter().map(Stored::item));
+        items.extend(sample.checkouts.iter().map(Stored::item));
+        if self.write_records(&items).is_err() {
+            return 0;
         }
-        for l in sample.locations {
-            self.put_write(&l);
-            self.book.put(l);
-            n += 1;
-        }
-        for a in sample.assets {
-            self.put_write(&a);
-            self.book.put(a);
-            n += 1;
-        }
-        for m in sample.maintenance {
-            self.put_write(&m);
-            self.book.put(m);
-            n += 1;
-        }
-        for k in sample.checkouts {
-            self.put_write(&k);
-            self.book.put(k);
-            n += 1;
-        }
+        let n = items.len();
+        self.book = sample;
         self.book.sort();
         self.notice = t_args(
             "azerp-sample-in",
@@ -802,23 +875,30 @@ impl State {
         self.import = Some(draft);
     }
 
-    /// Imports the rows the preview shows; how many assets were written.
+    /// Imports the rows the preview shows; how many assets were written. The database takes them
+    /// in one transaction first; if it refuses, nothing is imported and the preview stays.
     pub fn commit_import(&mut self, new_id: &mut dyn FnMut() -> String) -> usize {
         let Some(draft) = self.import.take() else {
             return 0;
         };
         let done = csv_io::import_assets(&draft.table, &draft.mapping, &self.book, new_id);
+        let mut items: Vec<Item> = Vec::new();
+        items.extend(done.categories.iter().map(Stored::item));
+        items.extend(done.locations.iter().map(Stored::item));
+        items.extend(done.assets.iter().map(Stored::item));
+        if let Err(why) = self.write_records(&items) {
+            self.notice = t_args("azerp-db-not-saved", &[("why", Arg::from(why))]);
+            self.import = Some(draft);
+            return 0;
+        }
         for c in done.categories {
-            self.put_write(&c);
             self.book.put(c);
         }
         for l in done.locations {
-            self.put_write(&l);
             self.book.put(l);
         }
         let n = done.assets.len();
         for a in done.assets {
-            self.put_write(&a);
             self.book.put(a);
         }
         self.book.sort();
@@ -855,12 +935,6 @@ impl State {
         params.insert("asset_id".to_string(), asset.unwrap_or_default());
         Some(fill_path(pattern, &params))
     }
-
-    /// Queues the record's file.
-    pub fn put_write<R: Record>(&mut self, record: &R) {
-        let (key, bytes) = store::write_of(record);
-        self.queue.put(key, bytes);
-    }
 }
 
 #[cfg(test)]
@@ -868,6 +942,7 @@ mod tests {
     use azul_pim::write_queue::Write;
 
     use super::*;
+    use crate::model::Record;
 
     fn today() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 10, 3).unwrap()

@@ -276,6 +276,16 @@ azerp-imported = { $new } neue und { $changed } geänderte Anlagen aus { $file }
 azerp-imported-left-out = { $new } neue und { $changed } geänderte Anlagen aus { $file } importiert; { $left } Zeilen übersprungen.
 azerp-not-saved = { $key } konnte nicht gespeichert werden: { $why }
 azerp-file-missing = { $key } gibt es nicht.
+azerp-status-local-only = Alle anderen Daten bleiben auf diesem Gerät, bis die Synchronisierung eingeschaltet ist.
+azerp-db-not-saved = Die Datenbank hat es nicht übernommen: { $why }
+azerp-records-unreadable =
+    { $count ->
+        [one] 1 Datensatz der Datenbank konnte nicht gelesen werden.
+       *[other] { $count } Datensätze der Datenbank konnten nicht gelesen werden.
+    }
+azerp-assets-from-files = Die Datenbank konnte nicht gelesen werden. Die Anlagen kommen vorerst aus den Datensatzdateien: { $why }
+azerp-migrated = Die alten Datensatzdateien sind in der Datenbank: { $assets } Anlagen, { $categories } Kategorien, { $locations } Standorte, { $maintenance } Wartungen, { $checkouts } Ausleihen.
+azerp-migrated-skipped = Die alten Datensatzdateien sind in der Datenbank: { $assets } Anlagen, { $categories } Kategorien, { $locations } Standorte, { $maintenance } Wartungen, { $checkouts } Ausleihen. Ausgelassene Dateien: { $skipped }.
 
 ## Shortcuts
 

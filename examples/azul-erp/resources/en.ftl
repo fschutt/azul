@@ -276,6 +276,16 @@ azerp-imported = Imported { $new } new and { $changed } changed assets from { $f
 azerp-imported-left-out = Imported { $new } new and { $changed } changed assets from { $file }; { $left } rows skipped.
 azerp-not-saved = { $key } could not be saved: { $why }
 azerp-file-missing = { $key } does not exist.
+azerp-status-local-only = Other data stays on this device until sync is switched on.
+azerp-db-not-saved = The database did not take it: { $why }
+azerp-records-unreadable =
+    { $count ->
+        [one] 1 record of the database could not be read.
+       *[other] { $count } records of the database could not be read.
+    }
+azerp-assets-from-files = The database could not be read, so the assets come from the record files for now: { $why }
+azerp-migrated = The old record files are in the database: { $assets } assets, { $categories } categories, { $locations } locations, { $maintenance } maintenance entries, { $checkouts } check-outs.
+azerp-migrated-skipped = The old record files are in the database: { $assets } assets, { $categories } categories, { $locations } locations, { $maintenance } maintenance entries, { $checkouts } check-outs. Files left out: { $skipped }.
 
 ## Shortcuts
 

@@ -11,12 +11,16 @@
 //! erp/settings.json             azul-appkit's settings file
 //! ```
 //!
-//! The app reads every record at start (one azul-appkit `GetAll` of
-//! `erp/` on a Thread, [`load`]) and keeps them in a [`Book`]; a change puts
-//! the one file it changed ([`write_of`]) through the write queue. Nothing
-//! here touches a disk: it is plain data, tested without a window.
+//! The app reads the files at start (one azul-appkit `GetAll` of `erp/` on a Thread), moves the
+//! records of an older AzERP into the database once (`crate::asset_db`) and keeps the records in a
+//! [`Book`] read from the database; a change goes to the database first and then puts the one file
+//! it changed ([`write_of`]) through the write queue, so that the files stay in step until the
+//! change log lands. Nothing here touches a disk: it is plain data, tested without a window.
 
-use crate::model::{self, Asset, Category, Checkout, Location, MaintenanceEntry, Record};
+use crate::{
+    asset_db::Item,
+    model::{self, Asset, Category, Checkout, Location, MaintenanceEntry, Record},
+};
 
 /// The app's folder in the data tree (azul-appkit's `app_folder`).
 pub const APP_FOLDER: &str = "erp";
@@ -105,7 +109,8 @@ pub fn write_of<R: Record>(record: &R) -> (String, Vec<u8>) {
     (key(record), model::to_json(record).into_bytes())
 }
 
-/// A file that could not be read, and why.
+/// A file or a database row that could not be read, and why (`key` is the file's key, or
+/// `<table>/<id>` for a row).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skipped {
     pub key: String,
@@ -127,6 +132,8 @@ pub trait Stored: Record {
     const KIND: Kind;
     fn list(book: &Book) -> &Vec<Self>;
     fn list_mut(book: &mut Book) -> &mut Vec<Self>;
+    /// The record as one of the five kinds the database stores.
+    fn item(&self) -> Item;
 }
 
 impl Stored for Asset {
@@ -136,6 +143,10 @@ impl Stored for Asset {
     }
     fn list_mut(book: &mut Book) -> &mut Vec<Self> {
         &mut book.assets
+    }
+
+    fn item(&self) -> Item {
+        Item::Asset(self.clone())
     }
 }
 
@@ -147,6 +158,10 @@ impl Stored for Category {
     fn list_mut(book: &mut Book) -> &mut Vec<Self> {
         &mut book.categories
     }
+
+    fn item(&self) -> Item {
+        Item::Category(self.clone())
+    }
 }
 
 impl Stored for Location {
@@ -156,6 +171,10 @@ impl Stored for Location {
     }
     fn list_mut(book: &mut Book) -> &mut Vec<Self> {
         &mut book.locations
+    }
+
+    fn item(&self) -> Item {
+        Item::Location(self.clone())
     }
 }
 
@@ -167,6 +186,10 @@ impl Stored for MaintenanceEntry {
     fn list_mut(book: &mut Book) -> &mut Vec<Self> {
         &mut book.maintenance
     }
+
+    fn item(&self) -> Item {
+        Item::Maintenance(self.clone())
+    }
 }
 
 impl Stored for Checkout {
@@ -176,6 +199,10 @@ impl Stored for Checkout {
     }
     fn list_mut(book: &mut Book) -> &mut Vec<Self> {
         &mut book.checkouts
+    }
+
+    fn item(&self) -> Item {
+        Item::Checkout(self.clone())
     }
 }
 

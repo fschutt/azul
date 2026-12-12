@@ -4,7 +4,10 @@ The ERP's first section on azul: **asset management**. Fixed assets with straigh
 depreciation (monthly pro rata, money in integer minor units), categories, locations, a maintenance log,
 check-out and check-in, CSV import and export, reports. One window for a desktop and a phone.
 
-The records are files: one JSON file per record under `erp/` in the data folder, no server. The screens are
+The five record kinds are rows in the database of the device (`erp.db`), read after the sign-in. A change goes to the
+database first and then to the record file, one JSON file per record under `erp/` in the data folder, until sync takes
+over. The files of an older AzERP are moved into an empty database once (`erp/migrated-to-db.json` says what was moved);
+they are never deleted. No server. The screens are
 INTERPRETED from the ERP's view JSON (`ui.assets.json`, a corrected copy in `src/views`): the interpreter turns a
 `table`, `form`, `detail` or `wizard` view into the DataTable's columns, the form's fields, the record's tabs and the
 wizard's steps. The panels the JSON only names (the depreciation schedule, the overview) are built by hand.
@@ -91,6 +94,7 @@ only. The view types the asset file does not use (dashboard, kanban, calendar, i
 | `src/nav.rs`, `follow.rs`, `metrics.rs` | what the sidebar, the sheet and a phone's table are made of; the top-edge selection policy; the widths a phone's columns and the charts get (the table's height is the layout's: its rows are rendered into the box the layout gives it) |
 | `src/views/` | the view-JSON interpreter and the asset views |
 | `src/app.rs` | the state without a window: navigation, forms, what a change writes |
+| `src/asset_db.rs` | the five kinds in the database: what a change writes, the first read (the old files moved in, the sample), the book read back |
 | `src/store.rs`, `model.rs`, `money.rs`, `depreciation.rs`, `csv_io.rs`, `reports.rs` | the data tree and the records, money in minor units, schedules, CSV, totals |
 | `resources/en.ftl`, `de.ftl` | the words, English and German |
 | `e2e/` | the scenario files |

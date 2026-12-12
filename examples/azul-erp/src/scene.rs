@@ -150,8 +150,14 @@ pub(crate) fn build(
         &KitWorld::sandbox(),
     );
     let mut erp = Erp::new(kit, State::new(today), false, WINDOW);
-    // the register of a scene is empty and nothing is being read
+    // the asset records of a scene are the rows of its asset tables: the register shows what the
+    // database holds. A scene without any is an empty register, and nothing is being read.
     erp.state.loaded = true;
+    if crate::asset_db::TABLES.iter().any(|table| scene.tables.contains_key(*table)) {
+        let (book, skipped) = crate::asset_db::load_book(db.as_ref()).map_err(|e| e.to_string())?;
+        erp.state.attach(Arc::clone(&db), false);
+        erp.state.load_book(book, skipped);
+    }
     let all = erp.state.catalog.all_permissions();
     let now = chrono::Utc::now().naive_utc();
     erp.db = Some(Arc::clone(&db));

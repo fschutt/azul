@@ -152,6 +152,7 @@ dependencies = [
  "azul-dll",
  "azul-erp-core",
  "azul-erp-glue",
+ "azul-erp-sync",
  "azul-pim",
  "azul-storage",
  "chrono",

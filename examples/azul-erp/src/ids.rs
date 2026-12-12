@@ -87,6 +87,7 @@ names! {
     STATUS_COUNT = "status-count";
     STATUS_NOTICE = "status-notice";
     STATUS_SYNC = "status-sync";
+    STATUS_LOCAL = "status-local";
     /// A field row's class, a label's class, a pill's class.
     FIELD_ROW = "field-row";
     FIELD_LABEL = "field-label";

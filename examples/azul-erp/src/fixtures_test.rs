@@ -1,9 +1,12 @@
 //! What the window's tests share: the sample register as a state, the app on it.
 
+use std::sync::Arc;
+
 use azul::prelude::RefAny;
+use azul_erp_core::{ErpDb, MemDb};
 use chrono::NaiveDate;
 
-use crate::{app::State, ui::Erp};
+use crate::{app::State, store, ui::Erp};
 
 /// The day of every test: the sample's days are relative to it.
 pub(crate) fn today() -> NaiveDate {
@@ -42,4 +45,30 @@ pub(crate) fn empty_erp() -> Erp {
     let mut state = State::new(today());
     state.load(&[]);
     signed_in(Erp::new(RefAny::new(()), state, false, (1280.0, 800.0)))
+}
+
+/// Ids for the records a test makes: `00000000-0000-4000-8000-000000000001`, then on.
+pub(crate) fn ids() -> impl FnMut() -> String {
+    let mut n = 0;
+    move || {
+        n += 1;
+        format!("00000000-0000-4000-8000-{n:012}")
+    }
+}
+
+/// The real registry on the database in memory (a test that runs it is on `jobs::on_engine_stack`).
+pub(crate) fn memdb() -> Arc<dyn ErpDb> {
+    Arc::new(MemDb::new(crate::erp_data::registry().expect("the packed registry")).expect("the database"))
+}
+
+/// The record files of the old register: what an AzERP before the database wrote.
+pub(crate) fn old_files() -> Vec<(String, Vec<u8>)> {
+    let book = crate::sample::book(today(), &mut ids());
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    files.extend(book.categories.iter().map(store::write_of));
+    files.extend(book.locations.iter().map(store::write_of));
+    files.extend(book.assets.iter().map(store::write_of));
+    files.extend(book.maintenance.iter().map(store::write_of));
+    files.extend(book.checkouts.iter().map(store::write_of));
+    files
 }

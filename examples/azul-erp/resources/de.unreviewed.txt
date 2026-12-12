@@ -11,6 +11,9 @@ These words in de.ftl were written by the L2 lane, not by the owner:
 3. The database and list states: azerp-db-* (opening, could not open, try again) and azerp-list-* (reading, failed, empty, capped),
    and the new sentence of azerp-no-screen-detail.
 
+4. The sentences of the move into the database (lane L4a): azerp-status-local-only, azerp-db-not-saved, azerp-records-unreadable,
+   azerp-assets-from-files, azerp-migrated and azerp-migrated-skipped.
+
 All of it is formal ("Sie").
 
 The 912 labels of the views (the section "## The views' labels") are the owner's: the old translation files of the ERP are empty, so there is nothing to convert.
