@@ -11,7 +11,7 @@ timeout = 300
 
 [pass]
 exit = 0
-stdout_has = ["second start"]
+stdout_has = ["second start", "features file found in features/v1-"]
 
 [[pass.measure]]
 name = "second_over_first_percent"
