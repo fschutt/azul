@@ -2,8 +2,8 @@
 //! (doc/templates/patterns, scripts/site_style/make_cross.py and the others).
 use super::product_page::tile_for;
 use super::site_map::SiteMap;
+use crate::docgen::heading_scale_test::FLORA;
 
-const FLORA: &str = include_str!("../../templates/flora.css");
 const FRONT: &str = include_str!("../../templates/azlin-index.template.html");
 const UI: &str = include_str!("../../templates/index.template.html");
 const HORNS: &str = include_str!("../../templates/patterns/horns.svg");

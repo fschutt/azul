@@ -19,13 +19,7 @@ use crate::{
         apps, guide, UI_PATH,
     },
 };
-
-fn api() -> ApiData {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("api.json");
-    ApiData::from_str(&std::fs::read_to_string(path).expect("api.json")).expect("parses")
-}
+use crate::docgen::test_support::api;
 
 fn languages() -> Vec<Language> {
     vec![Language {

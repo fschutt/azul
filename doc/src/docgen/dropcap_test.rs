@@ -1,9 +1,8 @@
 // Tests of dropcap.rs. This file is the body of the module `dropcap_test`.
 use super::*;
 use crate::docgen::site_map::{SiteMap, ACCENTS};
+use crate::docgen::heading_scale_test::{be16, be32, be_i16, table, DOCS, FLORA};
 
-const DOCS: &str = include_str!("../../templates/azul-docs.css");
-const FLORA: &str = include_str!("../../templates/flora.css");
 const JUSTIFY: &str = include_str!("../../templates/docs-justify.js");
 
 fn fonts() -> std::path::PathBuf {
@@ -299,35 +298,19 @@ fn css_number(css: &str, name: &str) -> f64 {
     rest[..end].trim().parse().unwrap_or_else(|_| panic!("{name}: {}", &rest[..end]))
 }
 
-fn be16(d: &[u8], at: usize) -> i32 {
-    i32::from(i16::from_be_bytes([d[at], d[at + 1]]))
-}
-
-fn table(d: &[u8], tag: &[u8; 4]) -> usize {
-    let count = usize::from(u16::from_be_bytes([d[4], d[5]]));
-    for i in 0..count {
-        let at = 12 + 16 * i;
-        if &d[at..at + 4] == tag {
-            return u32::from_be_bytes([d[at + 8], d[at + 9], d[at + 10], d[at + 11]]) as usize;
-        }
-    }
-    panic!("no table {}", String::from_utf8_lossy(tag));
-}
-
 /// The metrics of a font file in em: the ascent and the descent of its line box as a browser takes them
 /// from `hhea`, and the cap height from `OS/2` (`None` for a font whose `OS/2` has no such field). The last
 /// value is the top of the ink, from `head`.
 fn metrics(path: &std::path::Path) -> (geometry::Face, f64) {
     let d = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let head = table(&d, b"head");
-    let upm = f64::from(u16::from_be_bytes([d[head + 18], d[head + 19]]));
-    let y_max = f64::from(be16(&d, head + 42)) / upm;
-    let hhea = table(&d, b"hhea");
-    let ascent = f64::from(be16(&d, hhea + 4)) / upm;
-    let descent = -f64::from(be16(&d, hhea + 6)) / upm;
-    let os2 = table(&d, b"OS/2");
-    let version = u16::from_be_bytes([d[os2], d[os2 + 1]]);
-    let cap = if version >= 2 { f64::from(be16(&d, os2 + 88)) / upm } else { 0.0 };
+    let head = table(&d, "head");
+    let upm = be16(head, 18) as f64;
+    let y_max = f64::from(be_i16(head, 42)) / upm;
+    let hhea = table(&d, "hhea");
+    let ascent = f64::from(be_i16(hhea, 4)) / upm;
+    let descent = -f64::from(be_i16(hhea, 6)) / upm;
+    let os2 = table(&d, "OS/2");
+    let cap = if be16(os2, 0) >= 2 { f64::from(be_i16(os2, 88)) / upm } else { 0.0 };
     (geometry::Face { ascent, descent, cap }, y_max)
 }
 
@@ -432,59 +415,51 @@ fn every_letter_is_a_family_of_its_own_with_one_face_and_one_rule() {
 
 use crate::docgen::heading_scale_test::{el, rules_of, value, Rule, PHONE};
 
-fn read_u16(d: &[u8], at: usize) -> u16 {
-    u16::from_be_bytes([d[at], d[at + 1]])
-}
-
 /// The advance widths of a font file, in em of the font: the `cmap` of the platform 3 (format 4) and the `hmtx`.
 struct Advances {
-    data: Vec<u8>,
     upm: f64,
-    cmap: usize,
-    hmtx: usize,
     metrics: usize,
+    cmap: Vec<u8>,
+    hmtx: Vec<u8>,
 }
 
 impl Advances {
     fn read(path: &std::path::Path) -> Advances {
         let data = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let (head, hhea) = (table(&data, b"head"), table(&data, b"hhea"));
         Advances {
-            upm: f64::from(read_u16(&data, head + 18)),
-            metrics: usize::from(read_u16(&data, hhea + 34)),
-            cmap: table(&data, b"cmap"),
-            hmtx: table(&data, b"hmtx"),
-            data,
+            upm: be16(table(&data, "head"), 18) as f64,
+            metrics: be16(table(&data, "hhea"), 34),
+            cmap: table(&data, "cmap").to_vec(),
+            hmtx: table(&data, "hmtx").to_vec(),
         }
     }
 
     fn glyph(&self, c: char) -> usize {
-        let d = &self.data;
+        let d = &self.cmap;
         let c = c as usize;
         assert!(c < 0x1_0000, "{c:x} is not in the basic plane");
-        let sub = (0..usize::from(read_u16(d, self.cmap + 2)))
+        let sub = (0..be16(d, 2))
             .find_map(|i| {
-                let record = self.cmap + 4 + 8 * i;
-                let offset = u32::from_be_bytes([d[record + 4], d[record + 5], d[record + 6], d[record + 7]]) as usize;
-                (read_u16(d, record) == 3 && read_u16(d, record + 2) == 1).then_some(self.cmap + offset)
+                let record = 4 + 8 * i;
+                (be16(d, record) == 3 && be16(d, record + 2) == 1).then(|| be32(d, record + 4))
             })
             .expect("a cmap for the platform 3");
-        assert_eq!(read_u16(d, sub), 4, "the cmap is of the format 4");
-        let segments = usize::from(read_u16(d, sub + 6)) / 2;
+        assert_eq!(be16(d, sub), 4, "the cmap is of the format 4");
+        let segments = be16(d, sub + 6) / 2;
         let (ends, starts) = (sub + 14, sub + 16 + 2 * segments);
         let (deltas, ranges) = (starts + 2 * segments, starts + 4 * segments);
         for k in 0..segments {
-            if c <= usize::from(read_u16(d, ends + 2 * k)) {
-                let start = usize::from(read_u16(d, starts + 2 * k));
+            if c <= be16(d, ends + 2 * k) {
+                let start = be16(d, starts + 2 * k);
                 if c < start {
                     return 0;
                 }
-                let delta = usize::from(read_u16(d, deltas + 2 * k));
-                let offset = usize::from(read_u16(d, ranges + 2 * k));
+                let delta = be16(d, deltas + 2 * k);
+                let offset = be16(d, ranges + 2 * k);
                 if offset == 0 {
                     return (c + delta) & 0xffff;
                 }
-                let glyph = usize::from(read_u16(d, ranges + 2 * k + offset + 2 * (c - start)));
+                let glyph = be16(d, ranges + 2 * k + offset + 2 * (c - start));
                 return if glyph == 0 { 0 } else { (glyph + delta) & 0xffff };
             }
         }
@@ -493,7 +468,7 @@ impl Advances {
 
     fn advance(&self, c: char) -> f64 {
         let metric = self.glyph(c).min(self.metrics - 1);
-        f64::from(read_u16(&self.data, self.hmtx + 4 * metric)) / self.upm
+        be16(&self.hmtx, 4 * metric) as f64 / self.upm
     }
 
     fn width(&self, text: &str) -> f64 {

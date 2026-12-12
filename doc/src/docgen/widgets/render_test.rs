@@ -1,25 +1,10 @@
 use super::{
-    catalog::{self, Catalog},
-    def, eval,
+    catalog, eval,
     images::encode_png,
     render::{Look, Rendered, Renderer, Shot, SCALE},
 };
-use crate::{api::ApiData, settings::ToolSettings};
-
-pub(super) fn api() -> ApiData {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("api.json");
-    ApiData::from_str(&std::fs::read_to_string(path).expect("api.json")).expect("parses")
-}
-
-pub(super) fn load(api: &ApiData) -> Catalog {
-    let version = api
-        .get_version(api.get_latest_version_str().expect("a version"))
-        .expect("version");
-    let defs = def::load_defs(&def::defs_dir()).unwrap_or_else(|e| panic!("{e}"));
-    catalog::build(version, &defs).unwrap_or_else(|e| panic!("{e}"))
-}
+use crate::settings::ToolSettings;
+use crate::docgen::test_support::{api, load};
 
 pub(super) fn distinct_colors(shot: &Shot) -> usize {
     let mut seen = std::collections::HashSet::new();

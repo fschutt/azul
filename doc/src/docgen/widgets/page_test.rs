@@ -7,30 +7,10 @@ use super::{
 };
 use crate::docgen::heading_scale_test as sheets;
 use crate::docgen::language_button_html;
+use crate::docgen::heading_scale_test::{rule_of, FLORA, WIDGETS};
+use crate::docgen::test_support::lang;
 
-/// The text of the rule of `css` that starts with `selector` (up to its closing brace).
-fn rule_of<'a>(css: &'a str, selector: &str) -> &'a str {
-    let start = css
-        .find(selector)
-        .unwrap_or_else(|| panic!("the stylesheet has no rule {selector}"));
-    let end = css[start..].find('}').expect("the rule ends");
-    &css[start..start + end]
-}
-
-const FLORA: &str = include_str!("../../../templates/flora.css");
-const WIDGETS_CSS: &str = include_str!("../../../templates/docs-widgets.css");
 const WIDGETS_JS: &str = include_str!("../../../templates/docs-widgets.js");
-
-fn lang(id: &str, name: &str, format: bool) -> Language {
-    Language {
-        id: id.to_string(),
-        name: name.to_string(),
-        highlight: id.to_string(),
-        dom: true,
-        format,
-        note: String::new(),
-    }
-}
 
 fn languages() -> Vec<Language> {
     vec![
@@ -165,7 +145,7 @@ fn the_selected_language_takes_its_border_from_the_shared_rules_not_from_the_pag
     );
     // The page loads that sheet, and has no rule for the picker of its own.
     assert!(the_page(&[]).contains("href='/flora.css'"));
-    for css in [WIDGETS_CSS] {
+    for css in [WIDGETS] {
         for needle in [
             ".lang-grid",
             ".tab-bar",
@@ -243,7 +223,7 @@ fn the_wiring_up_section_is_a_bullet_list_of_code_spans_with_no_table() {
     assert!(html.find(hover).expect("bullet") < html.find(focus).expect("bullet"));
     assert_eq!(html.matches("<li><a href=\"/ui/api/0.2.0#v.").count(), 3);
     // The names wrap on a phone: no sideways scrolling, no fixed column widths.
-    let css = WIDGETS_CSS;
+    let css = WIDGETS;
     assert!(rule_of(css, ".wg-events code {").contains("overflow-wrap: anywhere"));
     assert!(rule_of(css, ".wg-events li {").contains("overflow-wrap: anywhere"));
     for needle in [
@@ -342,7 +322,7 @@ fn a_page_without_events_has_no_events_section_in_the_sidebar() {
 
 #[test]
 fn the_sidebar_lists_are_flat_and_keep_the_hover_and_the_keyboard_focus_of_their_links() {
-    let css = WIDGETS_CSS;
+    let css = WIDGETS;
     assert!(!css.contains(".wg-nav ul ul"), "no rule for a list inside a list");
     assert!(rule_of(css, ".wg-nav a:hover {").contains("border-left-color: var(--fl-acc)"));
     assert!(rule_of(css, ".wg-nav a:focus-visible {").contains("outline: 2px solid var(--fl-acc)"));
@@ -356,7 +336,7 @@ fn the_cards_of_every_group_are_a_masonry_with_no_height_of_their_own() {
     let html = main_of(&page_html);
     assert_eq!(html.matches("<div class=\"wg-grid masonry masonry-wide\">").count(), 1, "the grid of the group is a masonry of up to three columns");
     assert!(!html.contains("class=\"wg-grid\""));
-    let css = WIDGETS_CSS;
+    let css = WIDGETS;
     for selector in [".wg-grid {", ".wg-card {", ".wg-stage {", ".wg-pane", ".wg-code"] {
         let Some(at) = css.find(selector) else { continue };
         let rule = &css[at..at + css[at..].find('}').unwrap()];
@@ -475,7 +455,7 @@ fn the_methods_of_an_event_are_a_list_under_its_bullet_with_their_docs_and_links
 
 #[test]
 fn the_lists_of_methods_wrap_on_a_phone_and_look_like_the_rest_of_the_events() {
-    let css = WIDGETS_CSS;
+    let css = WIDGETS;
     assert!(rule_of(css, ".wg-related {").contains("padding: 0 0 0 1.4em"));
     assert!(rule_of(css, ".wg-related li {").contains("font-size: 14px"));
     assert!(css.contains(".wg-related code,\n.wg-sig {\n    overflow-wrap: anywhere;"));
@@ -522,18 +502,18 @@ fn the_text_of_the_note_at_the_top_is_the_size_of_the_text_of_the_page_at_every_
     }
     assert_eq!(size_of(&rules, &note, sheets::PHONE), 20.0, "the phone preset, written out");
     // the size comes from the one reading size of the site and is stated in the rule of the text: no px of its own
-    let text_rule = rule_of(WIDGETS_CSS, ".wg-top-note-text {");
+    let text_rule = rule_of(WIDGETS, ".wg-top-note-text {");
     assert!(text_rule.contains("font-size: var(--fl-text)"), "{text_rule}");
     // the box has room before the page and nothing else: no card, no table, no clipboard
-    let box_rule = rule_of(WIDGETS_CSS, ".wg-top-note {");
+    let box_rule = rule_of(WIDGETS, ".wg-top-note {");
     assert!(box_rule.contains("margin: 0 0 28px") && !box_rule.contains("background") && !box_rule.contains("font-size"), "{box_rule}");
     // the buttons are the buttons of the app pages at their size: this sheet restyles none of them
-    assert!(!WIDGETS_CSS.contains(".btn") && !WIDGETS_CSS.contains(".app-actions"), "the sheet of the page changes the buttons");
+    assert!(!WIDGETS.contains(".btn") && !WIDGETS.contains(".app-actions"), "the sheet of the page changes the buttons");
     // the rule of the old 15 px note went with the old sentence
-    assert!(!WIDGETS_CSS.contains("wg-note wg-top-note"));
-    assert!(rule_of(WIDGETS_CSS, ".wg-top-note-text {").contains("line-height: 1.4"));
+    assert!(!WIDGETS.contains("wg-note wg-top-note"));
+    assert!(rule_of(WIDGETS, ".wg-top-note-text {").contains("line-height: 1.4"));
     // the small note style stays for the cards
-    assert!(rule_of(WIDGETS_CSS, ".wg-note {").contains("font-size: 14px"));
+    assert!(rule_of(WIDGETS, ".wg-note {").contains("font-size: 14px"));
     let page_html = the_page(&[]);
     assert!(!main_of(&page_html).contains("wg-builder-note"), "a page built without a Builder link has no note");
 }

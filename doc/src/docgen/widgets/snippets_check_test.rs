@@ -11,23 +11,8 @@ use std::{
     process::Command,
 };
 
-use super::{
-    catalog::{self, Catalog},
-    def, snippets,
-};
-use crate::api::ApiData;
-
-fn catalog() -> Catalog {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("api.json");
-    let api = ApiData::from_str(&std::fs::read_to_string(path).expect("api.json")).expect("parses");
-    let version = api
-        .get_version(api.get_latest_version_str().expect("a version"))
-        .expect("version");
-    let defs = def::load_defs(&def::defs_dir()).unwrap_or_else(|e| panic!("{e}"));
-    catalog::build(version, &defs).unwrap_or_else(|e| panic!("{e}"))
-}
+use super::{catalog, snippets};
+use crate::docgen::test_support::{api, catalog, on_a_big_stack};
 
 /// `true` if `tool` starts here (whatever its exit status says of the probe).
 fn has(tool: &str, arg: &str) -> bool {
@@ -288,16 +273,6 @@ fn the_page_shows_exactly_the_languages_of_the_ui_page() {
     );
 }
 
-/// The printers run on a deep stack: the catalog build nests deeply in a debug build.
-fn on_a_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    std::thread::Builder::new()
-        .stack_size(512 << 20)
-        .spawn(f)
-        .expect("spawns")
-        .join()
-        .expect("the thread finishes")
-}
-
 #[test]
 fn every_shipped_language_prints_every_widget_that_has_a_constructor() {
     let failures = on_a_big_stack(|| {
@@ -419,8 +394,7 @@ fn pascal_wraps_exactly_the_classes_with_a_delete_export() {
         for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
             classes_of(&catalog.module(w, false).expect("lowers"), &mut classes);
         }
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("api.json");
-        let api = ApiData::from_str(&std::fs::read_to_string(path).expect("api.json")).expect("parses");
+        let api = api();
         let version = api
             .get_version(api.get_latest_version_str().expect("a version"))
             .expect("version");
@@ -459,8 +433,7 @@ fn java_wraps_exactly_the_classes_with_a_wrapper_rule() {
         for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {
             classes_of(&catalog.module(w, false).expect("lowers"), &mut classes);
         }
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("api.json");
-        let api = ApiData::from_str(&std::fs::read_to_string(path).expect("api.json")).expect("parses");
+        let api = api();
         let version = api
             .get_version(api.get_latest_version_str().expect("a version"))
             .expect("version");

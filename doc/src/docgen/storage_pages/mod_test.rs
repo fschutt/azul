@@ -1,10 +1,7 @@
 use super::*;
 use crate::api::{DialectConfig, DialectVariant, LanguageInstallConfig};
 use crate::docgen::sync_sdk;
-
-fn manifest_dir() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::docgen::heading_scale_test::rule_of;
 
 /// The installation data of the language bar, with the shipped languages and the C++ standards.
 fn installation() -> Installation {
@@ -152,8 +149,7 @@ fn every_use_case_is_the_words_and_a_code_box_in_one_card_of_the_two_column_maso
     assert_eq!(part.matches("class=\"sdk-use-case-grid masonry\"").count(), 1, "one grid, not one section per example");
     assert_eq!(part.matches("<article class=\"sdk-use-case\"").count(), snippets.cases.len());
     // the columns, their number and the break rule are the masonry of flora.css; this sheet only sets the two gaps
-    let at = CSS.find(".sdk-use-case-grid {").expect("the rule of the grid");
-    let rule = &CSS[at..at + CSS[at..].find('}').unwrap()];
+    let rule = rule_of(CSS, ".sdk-use-case-grid {");
     assert!(!rule.contains("grid-template") && !rule.contains("grid-auto") && !rule.contains("display"), "no grid of rows: a card is as tall as its words and its code: {rule}");
     assert!(rule.contains("--fl-masonry-col-gap: 48px;") && rule.contains("--fl-masonry-row-gap: 40px;"), "the gaps of the cards: {rule}");
     let mut previous = 0;

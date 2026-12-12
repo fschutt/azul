@@ -1464,10 +1464,8 @@ pub fn write_page_clean_url(dir: &std::path::Path, name: &str, html: &str) -> an
 /// visual regression someone has to notice.
 #[cfg(test)]
 mod stylesheet_contract {
-    const FLORA: &str = include_str!("../../templates/flora.css");
-    const DOCS: &str = include_str!("../../templates/azul-docs.css");
-    const GUIDE: &str = include_str!("../../templates/docs-guide.css");
-    const LANDING: &str = include_str!("../../templates/ui-landing.css");
+    use super::heading_scale_test::{DOCS, FLORA, GUIDE, LANDING};
+
     const SEARCH: &str = include_str!("../../templates/azul-search.css");
 
     /// Sections of flora.css, in the order they appear. Every one of these has
@@ -1739,6 +1737,15 @@ mod calmet_italic_test;
 #[cfg(test)]
 #[path = "heading_scale_test.rs"]
 mod heading_scale_test;
+
+/// What the tests of several modules share: `api.json`, the catalog of the widgets, a deep stack.
+#[cfg(test)]
+mod test_support;
+
+/// What the tests of the hero pictures and of the screenshots share: a WebP file with a header, a site folder.
+#[cfg(test)]
+#[path = "shot_fixtures_test.rs"]
+mod shot_fixtures_test;
 
 /// The tiles of the bands: the cross of the front page, and the damask, rosette and lattice of three products.
 #[cfg(test)]

@@ -1,15 +1,6 @@
 use super::{bullets, event_names, load, path, sections, Bullet, EventGroup, Filter};
-use crate::{
-    api::ApiData,
-    docgen::widgets::related::{self, Related},
-};
-
-fn api() -> ApiData {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("api.json");
-    ApiData::from_str(&std::fs::read_to_string(path).expect("api.json")).expect("parses")
-}
+use crate::docgen::widgets::related::{self, Related};
+use crate::docgen::test_support::api;
 
 /// The methods of the file `doc/widgets/related.toml`, read from api.json.
 fn related_of(version: &crate::api::VersionData) -> Related {

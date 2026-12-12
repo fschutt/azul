@@ -1,6 +1,7 @@
 // Tests of notify.rs. This file is the body of the module `notify_test`.
 
 use super::*;
+use crate::docgen::heading_scale_test::css_rule;
 
 const SET: &str = "worker_url = \"https://azul-notify.example.workers.dev\"\nconsent_version = \"1\"\nprivacy_href = \"\"\n";
 
@@ -282,16 +283,6 @@ fn the_product_list_in_the_worker_config_is_the_site_map() {
 }
 
 // ---- the popover is compact ----------------------------------------------------------------------
-
-/// The declarations of the rule of `css` that starts with `selector`.
-fn css_rule<'a>(css: &'a str, selector: &str) -> &'a str {
-    let start = css
-        .find(&format!("\n{selector} {{"))
-        .unwrap_or_else(|| panic!("notify.css has no rule `{selector}`"))
-        + 1;
-    let end = css[start..].find("\n}").expect("the rule is never closed") + start;
-    &css[start..end]
-}
 
 /// The pixel value of `property` in a rule.
 fn px(rule: &str, property: &str) -> f64 {
