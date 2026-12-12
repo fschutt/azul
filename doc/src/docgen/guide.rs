@@ -171,6 +171,24 @@ fn substitute_placeholders(content: &str) -> String {
     content.replace("$$VERSION$$", v).replace("$VERSION", v)
 }
 
+/// The address of a page of the guide, by its path-like name (`architecture/gui-builder`, the `file_name` of a
+/// [`Guide`]): the one place that builds it.
+pub fn page_href(file_name: &str) -> String {
+    format!("{UI_PATH}/guide/{file_name}")
+}
+
+/// The address of a page that the guide has, for the pages that point to it.
+///
+/// # Errors
+/// The guide has no page of that name.
+pub fn guide_link(file_name: &str) -> Result<String, String> {
+    if get_guide_list().iter().any(|g| g.file_name == file_name) {
+        Ok(page_href(file_name))
+    } else {
+        Err(format!("the guide has no page `{file_name}`"))
+    }
+}
+
 pub fn get_guide_list() -> Vec<Guide> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let lang_dir = manifest_dir.join("guide").join("en");
@@ -383,15 +401,15 @@ pub fn generate_guide_html(guide: &Guide, _version: &str) -> String {
         String::from("<div class=\"docs-guide-footer\">\n<div class=\"docs-guide-prevnext\">\n");
     if let Some(p) = prev {
         footer.push_str(&format!(
-            "<a class=\"docs-guide-prev\" href=\"{UI_PATH}/guide/{}\">&larr; {}</a>\n",
-            p.file_name,
+            "<a class=\"docs-guide-prev\" href=\"{}\">&larr; {}</a>\n",
+            page_href(&p.file_name),
             transform_german_quotes(&p.title),
         ));
     }
     if let Some(n) = next {
         footer.push_str(&format!(
-            "<a class=\"docs-guide-next\" href=\"{UI_PATH}/guide/{}\">{} &rarr;</a>\n",
-            n.file_name,
+            "<a class=\"docs-guide-next\" href=\"{}\">{} &rarr;</a>\n",
+            page_href(&n.file_name),
             transform_german_quotes(&n.title),
         ));
     }
@@ -609,8 +627,8 @@ fn render_list_item(
     let head = if kids.is_empty() {
         format!(
             "<h3><a class=\"guide-link guide-link-lead\" \
-             href=\"{UI_PATH}/guide/{}\">{title}</a></h3>\n",
-            g.file_name,
+             href=\"{}\">{title}</a></h3>\n",
+            page_href(&g.file_name),
         )
     } else {
         format!("<h3>{title}</h3>\n")
@@ -634,8 +652,8 @@ fn render_list_item(
     if !kids.is_empty() {
         s.push_str("<div class=\"guide-links\">\n");
         s.push_str(&format!(
-            "<a class=\"guide-link\" href=\"{UI_PATH}/guide/{}\">Introduction</a>\n",
-            g.file_name,
+            "<a class=\"guide-link\" href=\"{}\">Introduction</a>\n",
+            page_href(&g.file_name),
         ));
         for k in kids {
             s.push_str(&render_sub_li(k, children));
@@ -652,8 +670,8 @@ fn render_sub_li(g: &Guide, _children: &std::collections::BTreeMap<String, Vec<&
     // own blurb already says what the group covers, and repeating a sentence
     // under every button is the prose this index is meant to be free of.
     format!(
-        "<a class=\"guide-link\" href=\"{UI_PATH}/guide/{}\">{}</a>\n",
-        g.file_name,
+        "<a class=\"guide-link\" href=\"{}\">{}</a>\n",
+        page_href(&g.file_name),
         transform_german_quotes(&index_label(g)),
     )
 }

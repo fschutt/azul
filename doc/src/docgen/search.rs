@@ -313,7 +313,7 @@ pub fn generate_guide_index(guides: &[crate::docgen::guide::Guide]) -> String {
                 "advanced" => "Advanced",
                 _ => "Getting Started",
             }),
-            a: format!("{}/guide/{}", crate::docgen::UI_PATH, g.file_name),
+            a: crate::docgen::guide::page_href(&g.file_name),
             // The chapter's prose, stripped of markdown furniture. Fences are
             // dropped whole: a search for a word should land on the chapter
             // that TEACHES it, not on one that happens to print it in a code
