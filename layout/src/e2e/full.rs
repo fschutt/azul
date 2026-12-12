@@ -16518,16 +16518,18 @@ fn resume_e2e_continuation_inner(
                 callback_info.modify_window_state(new_state);
 
                 if let Some(state) = setup.app_state.clone() {
-                    let mut cmd = serde_json::Map::new();
-                    cmd.insert(
-                        "op".into(),
-                        serde_json::Value::String("set_app_state".into()),
-                    );
-                    cmd.insert("state".into(), state);
-                    if let Ok(ev) =
-                        serde_json::from_value::<DebugEvent>(serde_json::Value::Object(cmd))
-                    {
-                        let (tx, _rx) = mpsc::channel();
+                    let setup_error = (|| {
+                        let mut cmd = serde_json::Map::new();
+                        cmd.insert(
+                            "op".into(),
+                            serde_json::Value::String("set_app_state".into()),
+                        );
+                        cmd.insert("state".into(), state);
+                        let ev = serde_json::from_value::<DebugEvent>(serde_json::Value::Object(cmd))
+                            .map_err(|e| {
+                                format!("setup.app_state: could not build set_app_state request: {e}")
+                            })?;
+                        let (tx, rx) = mpsc::channel();
                         let req = DebugRequest {
                             request_id: process_debug_hub().mint_request_id(),
                             event: ev,
@@ -16538,13 +16540,53 @@ fn resume_e2e_continuation_inner(
                             response_tx: tx,
                             answered: Mutex::new(None),
                         };
-                        let _ = process_debug_event(
+                        needs_update |= process_debug_event(
                             &req,
                             callback_info,
                             &mut app_data,
                             &cont.component_map,
                             session,
                         );
+                        match rx.try_recv() {
+                            Ok(DebugResponseData::Ok { .. }) => Ok(()),
+                            Ok(DebugResponseData::Err(message)) => {
+                                Err(format!("setup.app_state: {message}"))
+                            }
+                            Ok(DebugResponseData::PendingScreenshot(_)) => Err(
+                                "setup.app_state: set_app_state unexpectedly answered with a screenshot"
+                                    .to_string(),
+                            ),
+                            Err(e) => Err(format!(
+                                "setup.app_state: set_app_state sent no response: {e}"
+                            )),
+                        }
+                    })();
+
+                    if let Err(message) = setup_error {
+                        log(
+                            LogLevel::Info,
+                            DebugServer,
+                            format!("[E2E] {} setup failed: {message}", test.name),
+                            None,
+                        );
+                        cont.current_test_failed = true;
+                        cont.current_step_results.push(E2eStepResult {
+                            step_index: 0,
+                            op: "setup".into(),
+                            status: "fail".into(),
+                            duration_ms: 0,
+                            logs: Vec::new(),
+                            screenshot: None,
+                            error: Some(message),
+                            response: None,
+                        });
+                        // Setup did not establish the state the scenario asks
+                        // for. Finish on the next turn (after servicing the
+                        // resize), without running step 0 or a screenshot.
+                        cont.step_idx = test.steps.len();
+                        cont.app_data = app_data;
+                        session.pending = Some(cont);
+                        return true;
                     }
                 }
 
@@ -23927,13 +23969,24 @@ fn serve_debug_event(
                 // engine.
                 send_err(
                     request,
-                    "set_app_state: the app's RefAny has no deserialize fn, so state cannot be \
-                     restored into it"
+                    "set_app_state: the app's root RefAny has no deserialize fn, so state cannot \
+                     be restored into it (the app registers its JSON hooks on the root RefAny \
+                     with RefAny::set_serialize_fn and RefAny::set_deserialize_fn)"
                         .to_string(),
                 );
             } else {
                 // Convert serde_json::Value to our Json type
                 let json_string = state.to_string();
+                // A state past the cap is refused by name, before anything parses it again
+                // or an app builds a whole state from it.
+                if let Err(message) = super::limits::check_app_state_size(
+                    "set_app_state",
+                    "state",
+                    json_string.len(),
+                ) {
+                    send_err(request, message);
+                    return needs_update;
+                }
                 match Json::parse(&json_string) {
                     Ok(json) => {
                         // Shared restore (preserves the live serialize/deserialize/update
