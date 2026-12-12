@@ -22,7 +22,7 @@ pub fn keyset() -> Keyset {
 pub fn container(keys: &Keyset, site: [u8; 16], version: u64, files: &[(&str, &[u8])]) -> (Vec<u8>, Written) {
     let mut build = Build::new("Test site", site, [(version % 250) as u8 + 1; 16], version, 1_800_000_000);
     build.recipients = vec![Recipient { public: keys.bridge.slot_public(), for_bridge: true }, Recipient { public: keys.owner.slot_public(), for_bridge: false }];
-    let inputs: Vec<Input> = files.iter().map(|(path, bytes)| Input { path: (*path).to_string(), content: Box::new(bytes.to_vec()) }).collect();
+    let inputs: Vec<Input> = files.iter().map(|(path, bytes)| Input { path: if path.starts_with('/') { (*path).to_string() } else { format!("/{path}") }, content: Box::new(bytes.to_vec()) }).collect();
     let secrets = Keys { root: &*keys.owner.root, signer: Some(&*keys.owner.signing_seed) };
     let mut out = Cursor::new(Vec::new());
     let written = write(&mut out, &build, &secrets, &inputs, &Limits::default(), &mut OsRng).unwrap();

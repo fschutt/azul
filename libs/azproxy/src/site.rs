@@ -106,7 +106,7 @@ pub fn decode<S: ReadAt>(container: &Container<S>, dest: &Path) -> Result<Decode
         index.push_str(&format!("meta\t{name}\t{}\n", if value.is_empty() { "-" } else { &value }));
     }
     if let Some(page) = &manifest.not_found {
-        index.push_str(&format!("meta\tnot_found\t{page}\n"));
+        index.push_str(&format!("meta\tnot_found\t{}\n", page.strip_prefix('/').unwrap_or(page)));
     }
     let names: Vec<&str> = if manifest.index.is_empty() { DEFAULT_INDEX.to_vec() } else { manifest.index.iter().map(String::as_str).collect() };
     for name in names {
@@ -118,7 +118,7 @@ pub fn decode<S: ReadAt>(container: &Container<S>, dest: &Path) -> Result<Decode
             let path = files_dir.join(number.to_string());
             let mut file = fs::File::create(&path).map_err(|error| azlin_sdt::SdtError::io(format!("{}: {error}", path.display())))?;
             file.write_all(&body).map_err(|error| azlin_sdt::SdtError::io(format!("{}: {error}", path.display())))?;
-            index.push_str(&format!("file\t{number}\t{}\t{}\t{}\t{}\t{}\n", body.len(), row.etag, u8::from(row.immutable), row.content_type, row.path));
+            index.push_str(&format!("file\t{number}\t{}\t{}\t{}\t{}\t{}\n", body.len(), row.etag, u8::from(row.immutable), row.content_type, row.path.strip_prefix('/').unwrap_or(&row.path)));
             number += 1;
             bytes += body.len() as u64;
             Ok(())
