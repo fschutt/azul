@@ -24,8 +24,10 @@ use argon2::{Algorithm, Argon2, Block, Params, ParamsBuilder, Version};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::CryptoError;
+use crate::ids::SuiteId;
 use crate::limits::Limits;
 use crate::policy::Policy;
+use crate::rng::Rng;
 use crate::secret::Secret;
 
 /// The Argon2id cost of one password slot.
@@ -220,9 +222,170 @@ fn argon2id_in(password: &[u8], salt: &[u8], secret: &[u8], data: &[u8], cost: &
     Ok(out)
 }
 
+// ==== The password record ====
+
+/// The version prefix of the text of a [`PasswordRecord`]. The label of the tag below is part of
+/// this version: a change of the label is a new prefix (`azp2`).
+const RECORD_PREFIX: &str = "azp1";
+
+/// The context of the tag (domain separation): the tag is not the bare hash of the derived key.
+const RECORD_CONTEXT: &str = "azul-crypto password record v1";
+
+/// The longest password a record takes, in bytes. A longer one is refused with a typed error before
+/// it reaches Argon2 (the cap of [`password_hash`] itself is 4 KiB).
+pub const RECORD_MAX_PASSWORD: usize = 1024;
+
+/// The longest text [`PasswordRecord::parse`] reads, in bytes (a record is about 120).
+pub const RECORD_MAX_TEXT: usize = 256;
+
+/// What an app stores to check a password later: the suite, the cost, the salt and a tag. The tag
+/// is a keyed-context hash of the Argon2id key (`blake3_derive_key`, context
+/// `azul-crypto password record v1`), so the stored value is not the derived key and the tag of a
+/// password is not a key of anything else.
+///
+/// The text is `azp1.<suite>.<memory_kib>.<passes>.<lanes>.<salt hex>.<tag hex>`, all numbers in
+/// plain decimal and all hex in lower case. The suite is the id of `crate::registry` the record was
+/// made under (today 3, `SUITE_STRONG_1024`): a later suite adds its id to the registry and to the
+/// match in [`password_record_new`]; a record of the old suite keeps its id in its text and still
+/// opens. The cost is in the text too, so it can rise for a new record while an old record
+/// still opens.
+///
+/// A caller that finds `record.cost().below_floor(&policy.limits)` after a successful
+/// [`password_record_verify`] makes a new record of the password it holds and stores that one
+/// (rehash on login). This module does not do it: it holds no storage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasswordRecord {
+    suite: SuiteId,
+    cost: KdfCost,
+    salt: [u8; 16],
+    tag: [u8; 32],
+}
+
+impl PasswordRecord {
+    /// The suite the record was made under.
+    #[must_use]
+    pub fn suite(&self) -> SuiteId {
+        self.suite
+    }
+
+    /// The Argon2id cost the record holds.
+    #[must_use]
+    pub fn cost(&self) -> KdfCost {
+        self.cost
+    }
+
+    /// The text to store.
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        format!(
+            "{RECORD_PREFIX}.{}.{}.{}.{}.{}.{}",
+            self.suite.0,
+            self.cost.memory_kib,
+            self.cost.passes,
+            self.cost.lanes,
+            crate::vectors::encode_hex(&self.salt),
+            crate::vectors::encode_hex(&self.tag)
+        )
+    }
+
+    /// Reads the stored text.
+    ///
+    /// # Errors
+    ///
+    /// `Malformed("password-record")` for a text over [`RECORD_MAX_TEXT`] bytes (before it is
+    /// split), another version prefix, a wrong number of fields (extra fields included), a space,
+    /// a number that is not plain decimal, a hex field with an upper-case or other non-hex digit,
+    /// a salt that is not 16 bytes or a tag that is not 32 bytes; `UnknownSuite` for a suite id
+    /// the registry does not know.
+    pub fn parse(text: &str) -> Result<PasswordRecord, CryptoError> {
+        let bad = || CryptoError::Malformed("password-record");
+        if text.len() > RECORD_MAX_TEXT {
+            return Err(bad());
+        }
+        let parts: Vec<&str> = text.split('.').collect();
+        let [prefix, suite, memory, passes, lanes, salt, tag] = parts.as_slice() else {
+            return Err(bad());
+        };
+        if *prefix != RECORD_PREFIX {
+            return Err(bad());
+        }
+        let number = |t: &str| -> Result<u32, CryptoError> {
+            let plain = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) && (t == "0" || !t.starts_with('0'));
+            if plain {
+                t.parse::<u32>().map_err(|_| bad())
+            } else {
+                Err(bad())
+            }
+        };
+        let hex = |t: &str| -> Result<Vec<u8>, CryptoError> {
+            if t.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                crate::vectors::decode_hex(t).ok_or_else(bad)
+            } else {
+                Err(bad())
+            }
+        };
+        let suite = SuiteId(u16::try_from(number(suite)?).map_err(|_| bad())?);
+        crate::registry::suite(suite)?;
+        let cost = KdfCost { memory_kib: number(memory)?, passes: number(passes)?, lanes: number(lanes)? };
+        let salt = <[u8; 16]>::try_from(hex(salt)?).map_err(|_| bad())?;
+        let tag = <[u8; 32]>::try_from(hex(tag)?).map_err(|_| bad())?;
+        Ok(PasswordRecord { suite, cost, salt, tag })
+    }
+}
+
+/// The tag of `password` under `salt` and `cost`. The Argon2id key lives only in here: it is wiped
+/// (`Secret` zeroizes on drop) before the function returns, and no text holds it.
+fn record_tag(policy: &Policy, password: &[u8], salt: &[u8; 16], cost: &KdfCost) -> Result<[u8; 32], CryptoError> {
+    crate::limits::cap("password", password.len(), RECORD_MAX_PASSWORD)?;
+    let key = password_hash(policy, password, salt, cost)?;
+    let tag = crate::kdf::blake3_derive_key(RECORD_CONTEXT, key.expose());
+    drop(key);
+    Ok(*tag)
+}
+
+/// Makes the record of `password` under `cost`: a fresh salt from `rng`, the Argon2id key, its tag.
+/// A NEW record needs at least the floor of the policy ([`KdfCost::below_floor`]).
+///
+/// # Errors
+///
+/// `CostOutOfRange` for a cost over the caps or under the floor, `TooLarge` for a password over
+/// [`RECORD_MAX_PASSWORD`] bytes, `Rng` when the random source fails.
+pub fn password_record_new(policy: &Policy, password: &[u8], cost: &KdfCost, rng: &mut dyn Rng) -> Result<PasswordRecord, CryptoError> {
+    crate::limits::cap("password", password.len(), RECORD_MAX_PASSWORD)?;
+    check_cost(policy, cost)?;
+    if cost.below_floor(&policy.limits) {
+        return Err(CryptoError::CostOutOfRange {
+            what: "kdf-memory-kib",
+            value: u64::from(cost.memory_kib),
+            min: u64::from(policy.limits.min_new_kdf_memory_kib),
+            max: u64::from(policy.limits.max_kdf_memory_kib),
+        });
+    }
+    let mut salt = [0u8; 16];
+    rng.fill(&mut salt)?;
+    let tag = record_tag(policy, password, &salt, cost)?;
+    Ok(PasswordRecord { suite: crate::registry::SUITE_STRONG_1024, cost: *cost, salt, tag })
+}
+
+/// Whether `password` is the one `record` was made of. An old cost still opens: the caps apply,
+/// not the floor. The tags are compared in constant time.
+///
+/// # Errors
+///
+/// `CostOutOfRange` for a record whose cost is over the caps, `TooLarge` for a password over
+/// [`RECORD_MAX_PASSWORD`] bytes. A wrong password is `Ok(false)`.
+pub fn password_record_verify(policy: &Policy, record: &PasswordRecord, password: &[u8]) -> Result<bool, CryptoError> {
+    let tag = record_tag(policy, password, &record.salt, &record.cost)?;
+    Ok(crate::ct::ct_eq(&tag, &record.tag))
+}
+
 #[cfg(test)]
 #[path = "pwhash_test.rs"]
 mod pwhash_test;
+
+#[cfg(test)]
+#[path = "pwhash_record_test.rs"]
+mod pwhash_record_test;
 
 #[cfg(test)]
 #[path = "pwhash_memory_test.rs"]
