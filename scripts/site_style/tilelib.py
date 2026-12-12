@@ -547,3 +547,65 @@ def tightest(polys, gap=1.5, res=8):
                 best = (W, H)
                 break
     return best
+
+
+def lattice_gaps(polys, W, H):
+    """(gap in the row, gap to every other neighbour): the exact smallest distances between a copy and the copy W to its right, and
+    between a copy and all the other copies of the half-drop lattice."""
+    x0, y0, x1, y1 = bbox(polys)
+    reach = (x1 - x0 + W, y1 - y0 + H)
+    row, other = float("inf"), float("inf")
+    for vx, vy in lattice_vectors(W, H, reach):
+        if vx < 0 or (vx == 0 and vy < 0):
+            continue
+        d = min_distance(polys, [p + np.array([vx, vy]) for p in polys])
+        if vy == 0 and vx == W:
+            row = min(row, d)
+        else:
+            other = min(other, d)
+    return row, other
+
+
+def union_mask(shapes, box, res):
+    """The mask of a copy drawn from several shapes (each a list of polygons, even-odd inside the shape, the shapes may overlap)."""
+    m = None
+    for shape in shapes:
+        r = rasterise(shape, box, res)
+        m = r if m is None else (m | r)
+    return m
+
+
+def zipper_pitch(shapes, gap_row, gap=1.5, drop=(0.82, 0.90), res=8):
+    """(W, H) in whole px of the smallest half-drop tile whose rows are shifted like a hexagonal arrangement: the drop (H / 2) / W
+    lies in `drop`, the copies of a row keep `gap_row` px apart and all the other copies `gap` px. `shapes` is one copy, a list of shapes
+    (each a list of polygons, even-odd inside it; shapes may overlap). A mask search with the copy grown by the gaps; the exact
+    distances are measured afterwards and the margin grows until they hold."""
+    polys = [p for shape in shapes for p in shape]
+    x0, y0, x1, y1 = bbox(polys)
+    w, h = x1 - x0, y1 - y0
+    margin = 0.0
+    while True:
+        gr, go = gap_row + margin, gap + margin
+        pad = max(gr, go) + 1
+        A = union_mask(shapes, (x0 - pad, y0 - pad, x1 + pad, y1 + pad), res)
+        Dr, Do = grown(A, gr * res), grown(A, go * res)
+        best = None
+        for W in range(int(0.5 * w), int(2.2 * w)):
+            for H in range(int(math.ceil(2 * drop[0] * W)), int(2 * drop[1] * W) + 1):
+                if best and W * H >= best[0] * best[1]:
+                    break
+                ok = True
+                for vx, vy in lattice_vectors(W, H, (w + max(gr, go) + 2, h + max(gr, go) + 2)):
+                    if vx < 0 or (vx == 0 and vy < 0):
+                        continue
+                    if collides(Dr if (vy == 0 and vx == W) else Do, A, int(round(vx * res)), int(round(vy * res))):
+                        ok = False
+                        break
+                if ok:
+                    best = (W, H)
+                    break
+        if best is not None:
+            row, other = lattice_gaps(polys, best[0], best[1])
+            if row >= gap_row - 1e-9 and other >= gap - 1e-9:
+                return best
+        margin += 0.125

@@ -48,6 +48,11 @@ def motifs():
     return shapes, gap
 
 
+def copy_polys():
+    """Every polygon of one star with its rosette (for measure_tiles.py)."""
+    return [p for shape in motifs()[0] for p in shape]
+
+
 def build():
     s, g = motifs()
     down = [[T.ccw(p * np.array([1.0, -1.0])) for p in shape] for shape in g]    # the other kind of triangle points the other way
