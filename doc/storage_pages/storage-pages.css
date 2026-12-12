@@ -139,23 +139,9 @@
     min-width: 0;
 }
 
-.sdk-use-case h2.feature-title {
-    margin-bottom: 20px;
-    font-family: var(--font-display);
-    font-size: var(--fl-h2);
-    font-weight: 500;
-    line-height: 1.12;
-    letter-spacing: 0.015em;
-    color: var(--color-text);
-}
-
 .sdk-use-case .description {
     margin-bottom: 24px;
-    font-family: var(--font-serif);
-    font-size: var(--fl-text);
     font-weight: 400;
-    line-height: 1.68;
-    color: var(--color-text-light);
 }
 
 .sdk-use-case .description p {
