@@ -5,9 +5,11 @@ tab for the page's and the record's commands, the Preview). The files the flows 
 on disk; the look of the window is the scenario files' (the `e2e` folder of the app's `dir` in
 scripts/demo_apps.toml, written by scripts/azerp_scenarios.py).
 
-    1. starts AzERP with --sample in a fresh data folder (AZERP_TODAY=2026-10-03 so the
-       book values are the same every run), waits for AZERP_READY 12 and the sample's
-       28 files (erp/<kind>/<uuid>.json, one per record);
+    1. starts AzERP with --sample in a fresh data folder and a fresh working folder (the
+       database of the device is a folder of the working folder; AZERP_TODAY=2026-10-03 so
+       the book values are the same every run), makes the first administrator at the
+       set-up screen, waits for AZERP_READY 12 (printed after the sign-in) and the
+       sample's 28 files (erp/<kind>/<uuid>.json, one per record);
     2. NEW ASSET: "New asset" (the ribbon's Home tab) opens the form as the body (AZERP_FORM), a name, a
        German amount "2.400,00" and 8 years are typed, Save writes erp/assets/<id>.json and
        opens the asset; its schedule tab shows the first year's 3 months: 75.00;
@@ -20,9 +22,9 @@ scripts/demo_apps.toml, written by scripts/azerp_scenarios.py).
     6. EXPORT, REPORTS, RUN: "Export CSV" writes erp/exports/assets-2026-10-03.csv; the
        Reports tab shows the figures; the depreciation run of 2026 posts its journal to
        erp/exports/depreciation-run-2026.csv;
-    7. RESTART + IMPORT: AzERP again on the same folder with a CSV file argument - the 12
-       sample assets read back (the new one was deleted), the import preview names 1 new
-       asset, Import writes it;
+    7. RESTART + IMPORT: AzERP again on the same folders with a CSV file argument, signed in
+       at the login - the 12 sample assets read back (the new one was deleted), the import
+       preview names 1 new asset, Import writes it;
     8. screenshots after each step, flat light; dark at the end, then flora by night and by day
        (9-flora-dark.png, 10-flora-light.png).
 
@@ -63,6 +65,32 @@ def saved(app):
     return len(app.printed("AZERP_SAVED"))
 
 
+# The administrator of the flows: invented, for these runs only.
+ADMIN_COMPANY = "Mustermann GmbH"
+ADMIN_NAME = "Erika Musterfrau"
+ADMIN_EMAIL = "erika.musterfrau@example.test"
+ADMIN_PASSWORD = "Mustermann-Test-2026"
+
+
+def sign_in(app):
+    """The window opens at the set-up on the first start of a device (no user in its database) and at the login on the starts after it:
+    the first start makes the administrator through the screen, the next ones sign in with the same address and password. The records
+    are read after this, so `AZERP_READY` comes after it. The password check takes a second or more (the strongest cost of the device):
+    the sign-in is waited for on the line the window prints (`AZERP_SETUP ok`, `AZERP_LOGIN ok`)."""
+    app.until("the set-up or the login", lambda: app.has_id("__azerp_setup") or app.has_id("__azerp_login"))
+    if app.has_id("__azerp_setup"):
+        for field, text in (("company", ADMIN_COMPANY), ("name", ADMIN_NAME), ("email", ADMIN_EMAIL),
+                            ("password", ADMIN_PASSWORD), ("password-again", ADMIN_PASSWORD)):
+            app.text_input("#__azerp_setup-" + field, text)
+        app.click(selector="#__azerp_setup-submit")
+        app.until("the set-up", lambda: app.printed("AZERP_SETUP", "ok"))
+    else:
+        app.text_input("#__azerp_login-email", ADMIN_EMAIL)
+        app.text_input("#__azerp_login-password", ADMIN_PASSWORD)
+        app.click(selector="#__azerp_login-submit")
+        app.until("the sign-in", lambda: app.printed("AZERP_LOGIN", "ok"))
+
+
 def delete_asks_first(app, data_dir, key, out):
     """4b: on the asset `key`'s page, Delete asks; Cancel keeps it, the question's Delete
     removes its files and it leaves the register."""
@@ -97,13 +125,20 @@ def delete_asks_first(app, data_dir, key, out):
 
 
 def body(args, logs, out):
-    binary = e2e.find_binary("AzERP", args.bin, "AZERP_BIN")
+    binary = os.path.abspath(e2e.find_binary("AzERP", args.bin, "AZERP_BIN"))
+    out = os.path.abspath(out)
     data_dir = os.path.join(logs, "data")
     os.makedirs(data_dir, exist_ok=True)
+    # The database of the device is a folder of the working folder (`azerp-device-state/`): a working folder of its own makes the first
+    # start a first start, and no other run's users are in it.
+    work = os.path.join(logs, "work")
+    os.makedirs(work, exist_ok=True)
+    os.chdir(work)
 
     # ---- 1. the sample register ----
     app = start(args, logs, binary, data_dir, ["--sample"], TAG)
     try:
+        sign_in(app)
         app.until("the register", lambda: app.printed("AZERP_READY", r"\d+"))
         ready = int(app.printed("AZERP_READY", r"\d+")[-1])
         if ready != SAMPLE_ASSETS:
@@ -252,6 +287,7 @@ def body(args, logs, out):
         f.write("Ladder;Tools;01.03.2026;189,00;5\n")
     again = start(args, logs, binary, data_dir, [csv_path], TAG + "2")
     try:
+        sign_in(again)
         again.until("the register again", lambda: again.printed("AZERP_READY", r"\d+"))
         ready = int(again.printed("AZERP_READY", r"\d+")[-1])
         # The sample's assets (the new one was deleted in 4b).
