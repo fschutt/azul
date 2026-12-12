@@ -117,7 +117,8 @@ impl Fleet {
             }
         }
         let mut added = Vec::new();
-        for host in names.iter().filter(|host| !self.runs.contains_key(*host)) {
+        let fresh: Vec<&String> = names.iter().filter(|host| !self.runs.contains_key(*host)).collect();
+        for host in fresh {
             if self.runs.len() >= self.limits.sites {
                 if self.noted.insert(host.clone()) {
                     log(&format!("{host}: not served: the proxy serves {} sites already, the most it takes (setting sites)", self.runs.len()));

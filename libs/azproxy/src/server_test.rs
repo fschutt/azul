@@ -171,24 +171,33 @@ mod https {
 
     const NOW: u64 = 1_800_000_000;
 
+    fn loaded(pki: &pki::Pki) -> tls::Loaded {
+        tls::load(&pki.chain_pem, &pki.key_pem, &Limits::default(), Policy::Hybrid, NOW).unwrap()
+    }
+
+    /// The table with the certificate of `pki` for `example.test`.
     fn certificates(pki: &pki::Pki) -> Arc<Certificates> {
         let certificates = Arc::new(Certificates::new());
-        certificates.set(tls::load(&pki.chain_pem, &pki.key_pem, &Limits::default(), Policy::Hybrid, NOW).unwrap());
+        certificates.set("example.test", loaded(pki));
         certificates
     }
 
     fn secure(shared: Arc<Shared>, certificates: &Arc<Certificates>, limits: Limits) -> Running {
+        secure_sites(one_site(shared), certificates, limits)
+    }
+
+    fn secure_sites(sites: Arc<Sites>, certificates: &Arc<Certificates>, limits: Limits) -> Running {
         let clock: Clock = Arc::new(|| 784_111_777);
         let config = tls::server_config(Arc::clone(certificates), Policy::Hybrid).unwrap();
-        let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates: Arc::clone(certificates) }, shared, limits, clock).unwrap();
+        let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates: Arc::clone(certificates) }, sites, limits, clock).unwrap();
         let (addr, stop) = (server.addr(), server.stop_handle());
         Running { addr, stop, thread: Some(thread::spawn(move || server.run())) }
     }
 
-    fn redirecting(certificates: &Arc<Certificates>, https_port: u16) -> Running {
+    fn redirecting(sites: Arc<Sites>, certificates: &Arc<Certificates>, https_port: u16) -> Running {
         let clock: Clock = Arc::new(|| 784_111_777);
         let mode = Mode::Redirect { https_port, certificates: Arc::clone(certificates) };
-        let server = Server::bind_mode("127.0.0.1", 0, mode, Arc::new(Sites::new()), Limits::default(), clock).unwrap();
+        let server = Server::bind_mode("127.0.0.1", 0, mode, sites, Limits::default(), clock).unwrap();
         let (addr, stop) = (server.addr(), server.stop_handle());
         Running { addr, stop, thread: Some(thread::spawn(move || server.run())) }
     }
