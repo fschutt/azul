@@ -7,6 +7,9 @@ Local, measuring-only changes to Wasmer v7.6.0 (with the patches of tools.json a
              AZCI_EXEC_CACHE=1     the binary factory remembers the sha256 of an executable by path, size and mtime, and a repeated spawn asks the
                                    module cache with that hash instead of reading and hashing the file again.
              AZCI_SINGLE_FLIGHT=1  the fallback cache lets one task at a time load a module from its folder; the next ones look in the memory cache again.
+  detect     (plain 7.6.0 too) timing lines on stderr, "AZCI ...", for Features::detect_from_wasm: when it starts and ends, each of its two validate_all calls and
+             its parse pass, and the validate_all of the compiler crate. Absolute wall clock in microseconds.
+  guest      (plain 7.6.0 too) one line "AZCI guest begin= end= us=" around the call of the start function of a module (the program itself, to its exit).
 Every anchor must occur exactly once, or the script stops."""
 import sys
 from pathlib import Path
@@ -261,7 +264,60 @@ def spawn(src):
     print("spawn tracing and the two switches added")
 
 
+def detect(src):
+    edit(src / "lib/types/src/features.rs", [
+        ("        let mut features = Self::default();\n\n        // Simple test for exceptions - try to validate with exceptions disabled\n",
+         "        let az_detect = azci_now_us();\n        eprintln!(\"AZCI detect begin t={az_detect}\");\n"
+         "        let mut features = Self::default();\n\n        // Simple test for exceptions - try to validate with exceptions disabled\n"),
+        ("        if let Err(e) = validator.validate_all(wasm_bytes) {\n            let err_msg = e.to_string();\n            if err_msg.contains(\"exception\") {\n",
+         "        if let Err(e) = azci_timed(\"validate_all-1\", || validator.validate_all(wasm_bytes)) {\n            let err_msg = e.to_string();\n            if err_msg.contains(\"exception\") {\n"),
+        ("        match validator.validate_all(wasm_bytes) {\n            Err(e) => {\n",
+         "        match azci_timed(\"validate_all-2\", || validator.validate_all(wasm_bytes)) {\n            Err(e) => {\n"),
+        ("        // A simple pass to detect certain common patterns\n        for payload in Parser::new(0).parse_all(wasm_bytes) {\n",
+         "        // A simple pass to detect certain common patterns\n        let az_parse = azci_now_us();\n        for payload in Parser::new(0).parse_all(wasm_bytes) {\n"),
+        ("        Ok(features)\n    }\n\n    /// Extend this feature set with another set.",
+         "        eprintln!(\"AZCI parse_all us={}\", azci_now_us() - az_parse);\n"
+         "        eprintln!(\"AZCI detect end t={} us={}\", azci_now_us(), azci_now_us() - az_detect);\n"
+         "        Ok(features)\n    }\n\n    /// Extend this feature set with another set."),
+    ])
+    with (src / "lib/types/src/features.rs").open("a") as f:
+        f.write("""
+#[allow(dead_code)]
+fn azci_now_us() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros())
+        .unwrap_or(0)
+}
+
+#[allow(dead_code)]
+fn azci_timed<R>(name: &str, f: impl FnOnce() -> R) -> R {
+    let b = azci_now_us();
+    let r = f();
+    let e = azci_now_us();
+    eprintln!("AZCI {name} begin={b} end={e} us={}", e - b);
+    r
+}
+""")
+    edit(src / "lib/compiler/src/compiler.rs", [(
+        "        let mut validator = Validator::new_with_features(wasm_features);\n        validator\n            .validate_all(data)\n            .map_err(|e| CompileError::Validate(format!(\"{e}\")))?;\n",
+        "        let mut validator = Validator::new_with_features(wasm_features);\n        let az_t = std::time::Instant::now();\n        let az_r = validator.validate_all(data);\n"
+        "        eprintln!(\"AZCI compiler-validate us={}\", az_t.elapsed().as_micros());\n"
+        "        az_r.map_err(|e| CompileError::Validate(format!(\"{e}\")))?;\n")])
+    print("detect: timing lines added to features.rs and compiler.rs")
+
+
+def guest(src):
+    edit(src / "lib/wasix/src/bin_factory/exec.rs", [(
+        "    let (mut store, mut call_ret) =\n        ContextSwitchingEnvironment::run_main_context(&ctx, store, start.clone(), vec![]);\n",
+        "    let az_now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or(0);\n"
+        "    let az_g0 = az_now();\n"
+        "    let (mut store, mut call_ret) =\n        ContextSwitchingEnvironment::run_main_context(&ctx, store, start.clone(), vec![]);\n"
+        "    let az_g1 = az_now();\n    eprintln!(\"AZCI guest begin={az_g0} end={az_g1} us={}\", az_g1 - az_g0);\n")])
+    print("guest: timing line added to exec.rs")
+
+
 if __name__ == "__main__":
     src = Path(sys.argv[1])
     for name in sys.argv[2:]:
-        {"cranelift": cranelift, "spawn": spawn}[name](src)
+        {"cranelift": cranelift, "spawn": spawn, "detect": detect, "guest": guest}[name](src)
