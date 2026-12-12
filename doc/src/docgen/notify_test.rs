@@ -135,6 +135,22 @@ fn the_form_is_labelled_and_announces_its_messages() {
 }
 
 #[test]
+fn the_longest_address_is_the_same_in_the_form_the_script_of_the_page_and_the_worker() {
+    let number_after = |text: &str, before: &str| -> usize {
+        let at = text.find(before).unwrap_or_else(|| panic!("`{before}` is not there")) + before.len();
+        let digits: String = text[at..].chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().unwrap_or_else(|_| panic!("no number after `{before}`"))
+    };
+    let form = form_html(Placement::Page, &config("https://x.example.workers.dev", ""), &map());
+    let script = include_str!("../../templates/notify.js");
+    let worker = include_str!("../../workers/notify/validate.js");
+    assert_eq!(EMAIL_MAX, 254);
+    assert_eq!(number_after(&form, "maxlength=\""), EMAIL_MAX, "the field of the form");
+    assert_eq!(number_after(script, "address.length > "), EMAIL_MAX, "the check of the script of the page");
+    assert_eq!(number_after(worker, "MAX_EMAIL_LENGTH = "), EMAIL_MAX, "the check of the worker");
+}
+
+#[test]
 fn the_honeypot_is_hidden_from_everyone_but_robots() {
     let html = form_html(Placement::Popover, &config("", ""), &map());
     assert!(html.contains("class=\"fl-notify-hp\" aria-hidden=\"true\""));

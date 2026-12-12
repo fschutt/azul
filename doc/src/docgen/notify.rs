@@ -34,6 +34,10 @@ pub const PRIVACY_LINK: &str = "Privacy policy";
 /// The label of the field that only a robot fills. It is hidden from everyone else.
 const TRAP_LABEL: &str = "Website";
 
+/// The longest address a form takes. RFC 5321 allows 254 characters. The script of the page and
+/// the worker hold the same number. A test reads all three.
+pub const EMAIL_MAX: usize = 254;
+
 /// Every version of the consent text, oldest first: the version, the product line and the blog line.
 /// The Worker stores the version of the line a visitor saw. Add a row when a line changes and raise
 /// `consent_version` in `doc/notify.toml`. A test holds the last row against the lines above.
@@ -196,7 +200,7 @@ pub fn form_html(placement: Placement, config: &Config, map: &SiteMap) -> String
          <label for=\"{id}-email\">{EMAIL_LABEL}</label>\n\
          <div class=\"fl-notify-row\">\n\
          <input id=\"{id}-email\" type=\"email\" name=\"email\" autocomplete=\"email\" inputmode=\"email\" \
-         autocapitalize=\"off\" spellcheck=\"false\" maxlength=\"254\" required aria-describedby=\"{id}-status\">\n\
+         autocapitalize=\"off\" spellcheck=\"false\" maxlength=\"{EMAIL_MAX}\" required aria-describedby=\"{id}-status\">\n\
          <button class=\"btn btn-primary\" type=\"submit\">{SUBMIT}</button>\n\
          </div>\n\
          <input type=\"hidden\" name=\"consent\" value=\"{consent}\">\n\

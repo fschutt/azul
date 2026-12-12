@@ -55,6 +55,22 @@ fn the_home_page_and_the_pages_of_the_products_are_written() {
 }
 
 #[test]
+fn the_deploy_and_the_writer_of_the_site_copy_the_same_brand_files() {
+    // Two places copy the logo and the icon of the site to the root: `dllgen/deploy.rs` for the deploy and
+    // `marketing.rs` for the site build. Each keeps its own copy of the names, so a name that changes in one
+    // place and not in the other fails here.
+    let deploy = include_str!("dllgen/deploy.rs");
+    let writer = include_str!("marketing.rs");
+    let templates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+    for name in ["logo.svg", "favicon.ico"] {
+        let copy = format!("templates_dir.join(\"{name}\")");
+        assert!(deploy.contains(&copy), "dllgen/deploy.rs does not copy {name}");
+        assert!(writer.contains(&copy), "marketing.rs does not copy {name}");
+        assert!(templates.join(name).is_file(), "doc/templates/{name} is missing");
+    }
+}
+
+#[test]
 fn the_blog_is_written_at_the_root_and_the_old_addresses_forward_to_it() {
     let (dir, pages) = written_site();
     let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));

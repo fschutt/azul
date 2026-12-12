@@ -68,7 +68,10 @@ fn the_hero_data_of_the_repository_has_the_top_band_pictures_and_feature_picture
     for product in HERO_PICTURE_PRODUCTS {
         assert!(map.product(product).is_some(), "{product} is no product of doc/site_map.toml");
     }
-    assert_eq!(map.products.len(), CTA_PRODUCTS.len(), "the CTA list still covers every product of the site");
+    let ids: std::collections::BTreeSet<&str> = map.products.iter().map(|p| p.id.as_str()).collect();
+    let cta: std::collections::BTreeSet<&str> = CTA_PRODUCTS.iter().copied().collect();
+    assert_eq!(cta.len(), CTA_PRODUCTS.len(), "a product is listed twice in the CTA list");
+    assert_eq!(ids, cta, "the CTA list names every product of doc/site_map.toml and no other");
     // about 40 to 70 KB for a picture; the page shows the picture at half its pixels
     assert_eq!((sizes.width, sizes.height), (1200, 760));
     assert_eq!(sizes.width % SCALE, 0);
