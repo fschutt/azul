@@ -11,7 +11,8 @@ import hashlib, os, subprocess, sys, time
 CODECS = {
     "zstd3":   (["zstd", "-3", "-T4", "-q", "-c"], ["zstd", "-d", "-q", "-c"]),
     "zstd19":  (["zstd", "-19", "-T4", "--long=27", "-q", "-c"], ["zstd", "-d", "--long=27", "-q", "-c"]),
-    "zstd22":  (["zstd", "--ultra", "-22", "-T4", "--long=31", "-q", "-c"], ["zstd", "-d", "--long=31", "-q", "-c"]),
+    "zstd22":  (["zstd", "--ultra", "-22", "-T4", "--long=27", "-q", "-c"], ["zstd", "-d", "--long=27", "-q", "-c"]),
+    "zstd22w31": (["zstd", "--ultra", "-22", "-T4", "--long=31", "-q", "-c"], ["zstd", "-d", "--long=31", "-q", "-c"]),
     "brotli11": (["brotli", "-q", "11", "-w", "24", "-c"], ["brotli", "-d", "-c"]),
     "xz9e":    (["xz", "-9e", "-T4", "-c"], ["xz", "-d", "-c"]),
 }
@@ -71,7 +72,7 @@ for arg in sys.argv[1:]:
     for codec, (enc, dec) in CODECS.items():
         if want and codec not in want:
             continue
-        if plain > BIG and codec in ("zstd22", "brotli11") and os.environ.get("FULL") != "1":
+        if plain > BIG and codec in ("zstd22", "zstd22w31", "brotli11") and os.environ.get("FULL") != "1":
             continue
         z = os.path.join(OUT, "bench.%s.z" % codec)
         tc, rc, err = run(enc, path, z)
