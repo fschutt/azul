@@ -71,9 +71,14 @@
 .pd-content pre code { white-space: pre; overflow-wrap: normal; }
 .pd-section:first-child h2 { margin-top: 0; }
 
-/* A row of facts: the first column is the name of the thing, so it stays on one line. */
-.pd-content table td:first-child { white-space: nowrap; }
+/* The list of files of a release is the one table of a docs page. It is as wide as its words, so a box holds it: the box keeps to
+   the column and scrolls sideways, and the table never widens the page. The first column is the name of a file, so it stays on
+   one line where there is room. */
+.pd-content .sp-files-box { max-width: 100%; min-width: 0; margin: 0 0 24px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.pd-content .sp-files-box table { margin: 0; }
+.pd-content .sp-files td:first-child { white-space: nowrap; }
 .pd-content table .is-missing { opacity: 0.65; }
+.pd-content .sp-files-box:focus-visible { outline: 2px solid var(--fl-glow, currentColor); outline-offset: 2px; }
 
 /* ---- Figures: a picture of AzCtl in the place where the text talks about it ---- */
 .pd-figure { margin: 8px 0 28px; }
@@ -97,9 +102,11 @@
         font-size: 14px;
     }
     .pd-toc a[aria-current="true"] { text-decoration-color: var(--fl-acc); }
-    /* a table is as wide as its words: it scrolls in its own box, not the page */
-    .pd-content table { display: block; overflow-x: auto; }
-    .pd-content table td:first-child { white-space: normal; }
+    /* the names of the files wrap and the cells are tight, so the table fits the column of a phone; a table that is still wider
+       scrolls in its own box, not the page */
+    .pd-content .sp-files td:first-child { white-space: normal; }
+    .pd-content .sp-files th,
+    .pd-content .sp-files td { padding: 8px 10px; }
     /* a block of code scrolls sideways in its own box on a phone; it keeps the room of the Copy button on the right */
     .pd-content pre,
     .pd-content pre[class*="language-"] {

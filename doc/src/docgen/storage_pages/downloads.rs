@@ -228,15 +228,20 @@ fn row_html(settings: &Settings, f: &File) -> String {
 /// The table of the docs page: every file of the release in the order of [`files`], each linked by
 /// its name beside the words that say what it is. A file that is not published shows "Not yet available"
 /// in place of its link (the deploy of the site).
+///
+/// It is the one table of a docs page. A box holds it (`sp-files-box`): the box keeps to the column and
+/// scrolls sideways, so a table that is wider than a phone never widens the page. The box can take the
+/// focus, so the keys can scroll it.
 pub fn table_html(settings: &Settings, downloads: &[Download], extra: &[File]) -> String {
     let mut out = String::from(
-        "<table class=\"sp-files\">\n<thead><tr><th>File</th><th>What it is</th></tr></thead>\n<tbody>\n",
+        "<div class=\"sp-files-box\" role=\"region\" aria-label=\"Files of the release\" tabindex=\"0\">\n\
+         <table class=\"sp-files\">\n<thead><tr><th>File</th><th>What it is</th></tr></thead>\n<tbody>\n",
     );
     for f in downloads.iter().flat_map(|d| d.files.iter()).chain(extra.iter()) {
         out.push_str(&row_html(settings, f));
     }
     out.push_str(&row_html(settings, &settings.checksums));
-    out.push_str("</tbody>\n</table>\n");
+    out.push_str("</tbody>\n</table>\n</div>\n");
     out
 }
 

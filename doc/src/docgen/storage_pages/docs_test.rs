@@ -21,6 +21,60 @@ fn content_part(html: &str) -> &str {
     &html[html.find("<div class=\"docs-content pd-content\">").unwrap()..]
 }
 
+/// The words of a text in lower case, the apostrophe kept (`you're`).
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// The words of a text that address the reader: `you`, `your` and the forms of them.
+fn you_words(text: &str) -> Vec<String> {
+    words(text)
+        .into_iter()
+        .filter(|w| matches!(w.as_str(), "you" | "your" | "yours" | "yourself" | "you're" | "you'll" | "you've"))
+        .collect()
+}
+
+fn you_in(text: &str) -> bool {
+    !you_words(text).is_empty()
+}
+
+/// What a reader sees of some html: the text between the tags.
+fn plain(html: &str) -> String {
+    html.split('<').filter_map(|part| part.split_once('>').map(|(_, t)| t)).collect::<Vec<_>>().join(" ")
+}
+
+/// The contents list and every heading of a page, as html.
+fn headings_of(html: &str) -> Vec<String> {
+    let toc_start = html.find("<nav class=\"pd-toc\"").unwrap();
+    let mut out = vec![html[toc_start..toc_start + html[toc_start..].find("</nav>").unwrap()].to_string()];
+    for open in ["<h1>", "<h2 id="] {
+        let mut rest = html;
+        while let Some(i) = rest.find(open) {
+            let end = rest[i..].find("</h").unwrap();
+            out.push(rest[i..i + end].to_string());
+            rest = &rest[i + end..];
+        }
+    }
+    out
+}
+
+/// The part of a page between the heading of one section and the heading of the next one.
+fn section_html<'a>(html: &'a str, id: &str, next: &str) -> &'a str {
+    let from = html.find(&format!("<h2 id=\"{id}\">")).unwrap_or_else(|| panic!("no section {id}"));
+    let to = html.find(&format!("<h2 id=\"{next}\">")).unwrap_or_else(|| panic!("no section {next}"));
+    &html[from..to]
+}
+
+/// The text of each `<li>` of the first list in some html.
+fn items_of(html: &str) -> Vec<&str> {
+    let list = &html[html.find("<ul>").expect("a list")..];
+    let list = &list[..list.find("</ul>").expect("the end of the list")];
+    list.split("<li>").skip(1).map(|item| item.split("</li>").next().unwrap()).collect()
+}
+
 #[test]
 fn the_storage_docs_have_the_sections_of_the_owner_in_order_and_the_drive_command_line_after_the_keys() {
     let parsed = product_docs::parse(STORAGE_MD).unwrap();
@@ -339,8 +393,6 @@ fn the_sdk_docs_have_no_table_and_no_sentence_full_of_inline_code_for_a_type() {
     }
     // the blocks are fenced-block markup, so the Copy button and the scrolling of the docs shell apply to them
     assert!(api.matches("<pre><code>").count() >= 25);
-    // the Storage Server docs keep the table of their downloads: this change is for the SDK page
-    assert!(storage_page().contains("<table class=\"sp-files\">"));
 }
 
 #[test]
@@ -348,36 +400,19 @@ fn the_sdk_docs_say_payment_and_use_no_you_or_your() {
     let html = sdk_page();
     assert!(html.contains("<h2 id=\"payment\">Payment</h2>"));
     assert!(!html.contains("How you pay") && !html.contains("how-you-pay"));
-    let words = |text: &str| -> Vec<String> {
-        text.split(|c: char| !(c.is_alphanumeric() || c == '\''))
-            .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
-            .collect()
-    };
-    let is_you = |w: &String| matches!(w.as_str(), "you" | "your" | "yours" | "yourself" | "you're" | "you'll" | "you've");
     // every heading, the contents list and the title
-    let toc_start = html.find("<nav class=\"pd-toc\"").unwrap();
-    let toc = &html[toc_start..toc_start + html[toc_start..].find("</nav>").unwrap()];
-    let mut headings = vec![toc.to_string()];
-    let mut rest = html.as_str();
-    while let Some(i) = rest.find("<h2 id=") {
-        let end = rest[i..].find("</h2>").unwrap();
-        headings.push(rest[i..i + end].to_string());
-        rest = &rest[i + end..];
-    }
-    for h in &headings {
-        assert!(!words(h).iter().any(is_you), "a heading says you: {h}");
+    for h in headings_of(&html) {
+        assert!(!you_in(&h), "a heading says you: {h}");
     }
     // every sentence of the content, code blocks included
     let body = content_part(&html);
     let body = &body[..body.find("</main>").unwrap_or(body.len())];
-    let plain: String = body.split('<').filter_map(|part| part.split_once('>').map(|(_, t)| t)).collect::<Vec<_>>().join(" ");
-    let found: Vec<String> = words(&plain).into_iter().filter(|w| is_you(w)).collect();
+    let found = you_words(&plain(body));
     assert!(found.is_empty(), "the docs say {found:?}");
     // the use cases printed on the page come from use_cases.txt: their titles and texts say no you either
     let snippets = sync_sdk::embedded().unwrap();
     for case in &snippets.cases {
-        assert!(!words(&format!("{} {}", case.title, case.text)).iter().any(is_you), "{}", case.id);
+        assert!(!you_in(&format!("{} {}", case.title, case.text)), "{}", case.id);
     }
 }
 
@@ -459,7 +494,7 @@ fn the_storage_docs_hold_the_long_material_in_the_words_without_cli_and_without_
     let content = content_part(&html);
     for held in [
         "Install and set up",
-        "Any 2 dead disks",
+        "any 2 dead disks",
         "Amazon's servers",
         "Selling storage",
         "azctl check",
@@ -588,4 +623,108 @@ fn the_releases_page_of_the_storage_server_leads_back_at_the_top_and_ends_with_n
     // nothing after the sentence about the checksums but the end of the page
     let tail = &html[html.find("before using it.</p>").expect("the sentence about the checksums")..];
     assert!(!tail[..tail.find("</main>").unwrap()].contains("<a "), "{tail}");
+}
+
+#[test]
+fn the_storage_docs_have_one_table_the_list_of_files_inside_a_box_that_scrolls() {
+    let html = storage_page();
+    assert_eq!(html.matches("<table").count(), 1, "the list of files is the one table of /storage/docs");
+    let table_at = html.find("<table").unwrap();
+    let end_at = html.find("</table>").unwrap() + "</table>".len();
+    // the box opens right before the table and closes right after it
+    let before = html[..table_at].trim_end();
+    assert!(before.ends_with("tabindex=\"0\">"), "the box holds the table: {}", &before[before.len().saturating_sub(120)..]);
+    assert!(before[..before.len() - 1].rsplit_once("<div").unwrap().1.contains("class=\"sp-files-box\""));
+    assert!(html[end_at..].trim_start().starts_with("</div>"), "the box closes after the table");
+    // the box can take the focus, so the keys can scroll it, and it says what it holds
+    assert!(before.contains("role=\"region\"") && before.contains("aria-label=\"Files of the release\""));
+    // no row, no head, no cell outside of the table
+    let outside = format!("{}{}", &html[..table_at], &html[end_at..]);
+    for tag in ["<tr", "<th", "<td", "<thead", "<tbody", "<table"] {
+        assert!(!outside.contains(tag), "`{tag}` outside the list of files");
+    }
+    // the file has no table, and the build refuses one
+    for line in STORAGE_MD.lines() {
+        assert!(!line.trim_start().starts_with('|'), "a table line in storage_docs.md: {line}");
+    }
+    assert!(product_docs::parse(&STORAGE_MD.replace("## Commands\n", "## Commands\n\n| a | b |\n|---|---|\n")).is_err());
+    // the page of the releases has the same box
+    let content = content();
+    let table = downloads::table_html(content.downloads.as_ref().unwrap(), &content.download, &content.extra_files);
+    assert!(table.starts_with("<div class=\"sp-files-box\"") && table.trim_end().ends_with("</div>"));
+}
+
+#[test]
+fn the_list_of_files_scrolls_in_its_own_box_on_a_phone_and_never_widens_the_page() {
+    let css = include_str!("../../../templates/docs-product.css");
+    let rule = |from: &str| -> String {
+        let at = css.find(from).unwrap_or_else(|| panic!("no rule `{from}`"));
+        css[at..at + css[at..].find('}').unwrap()].to_string()
+    };
+    let box_rule = rule(".pd-content .sp-files-box {");
+    for want in ["max-width: 100%", "min-width: 0", "overflow-x: auto"] {
+        assert!(box_rule.contains(want), "the box lacks `{want}`: {box_rule}");
+    }
+    // the table is not made a block: it would lose its table in the reading of a screen reader, the box does the scrolling
+    assert!(!css.contains(".pd-content table { display: block"), "no table that is a block");
+    // on a phone the names wrap and the cells are tight, and the column is one minmax(0, 1fr) the table cannot widen
+    let phone = &css[css.find("@media (max-width: 900px)").unwrap()..];
+    let phone = &phone[..phone.find("\n}\n").unwrap()];
+    assert!(phone.contains(".pd-content .sp-files td:first-child { white-space: normal; }"), "{phone}");
+    assert!(phone.contains("padding: 8px 10px"), "{phone}");
+    assert!(phone.contains("grid-template-columns: minmax(0, 1fr)"), "{phone}");
+    // where there is room the names of the files stay on one line
+    assert!(css.contains(".pd-content .sp-files td:first-child { white-space: nowrap; }"));
+}
+
+#[test]
+fn the_commands_the_layouts_and_the_comparison_are_lists_with_every_row_of_the_old_tables() {
+    let html = storage_page();
+    // the 15 rows of the commands, each one `command: what it does`, then the three global options
+    let commands = section_html(&html, "commands", "data-protection");
+    let (list, options) = commands.split_once("Global options on every command:").expect("the global options");
+    let items = items_of(list);
+    let first = [
+        "status", "check", "disks", "capacity", "connections", "selftest", "locate object &lt;bucket&gt; &lt;key&gt;",
+        "map show", "server add", "repair status", "rollout start &lt;version&gt;", "image list", "prices show",
+        "alerts list", "dev up",
+    ];
+    assert_eq!(items.len(), first.len(), "{items:?}");
+    for (item, command) in items.iter().zip(first) {
+        assert!(item.starts_with(&format!("<code>{command}</code>")), "`{command}` is not first in `{item}`");
+        assert!(item.contains("</code>: "), "a command and what it does: {item}");
+    }
+    assert_eq!(items_of(options).len(), 3, "--env, --dry-run, --json");
+    // the four layouts, each with what it survives
+    let layouts = items_of(section_html(&html, "data-protection", "security-and-keys"));
+    assert_eq!(layouts.len(), 4, "{layouts:?}");
+    assert_eq!(layouts[0], "One server with 12 disks: survives any 2 dead disks.");
+    assert!(layouts.iter().all(|l| l.contains(": survives ")), "{layouts:?}");
+    // S3 and the Storage Server, one pair of lines for each of the four rows
+    let section = section_html(&html, "interface-and-buckets", "selling-storage");
+    for topic in ["Interface", "Keys", "Servers", "Bill"] {
+        let at = section.find(&format!("<strong>{topic}.</strong>")).unwrap_or_else(|| panic!("no `{topic}`"));
+        let pair = items_of(&section[at..]);
+        assert_eq!(pair.len(), 2, "{topic}: {pair:?}");
+        assert!(pair[0].starts_with("S3: ") && pair[1].starts_with("Storage Server: "), "{topic}: {pair:?}");
+    }
+}
+
+#[test]
+fn the_storage_docs_say_no_you_or_your_in_a_heading_a_sentence_or_the_text_of_a_picture() {
+    let html = storage_page();
+    for h in headings_of(&html) {
+        assert!(!you_in(&h), "a heading says you: {h}");
+    }
+    let body = content_part(&html);
+    let body = &body[..body.find("</main>").unwrap_or(body.len())];
+    let found = you_words(&plain(body));
+    assert!(found.is_empty(), "the docs say {found:?}");
+    // the text a picture has for the ones who do not see it
+    for alt in body.split("alt=\"").skip(1) {
+        let alt = alt.split('"').next().unwrap();
+        assert!(!you_in(alt), "a picture says you: {alt}");
+    }
+    // and the file the page is made of
+    assert!(you_words(STORAGE_MD).is_empty(), "storage_docs.md says {:?}", you_words(STORAGE_MD));
 }

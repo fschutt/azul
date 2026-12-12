@@ -9,8 +9,11 @@
 //! - There is no other level of heading. A page that has one fails the build, so that the list of
 //!   contents always matches the page.
 //! - A fenced code block gets the Copy button of the docs shell.
+//! - There is no table. A table does not fit a phone, so a page that has one fails the build. Facts
+//!   in rows are a list (`name: what it is`) or a code block. The only table of a docs page is the
+//!   list of files of a release, which an insert makes inside a box that scrolls.
 //! - A line `<!-- insert:name -->` is replaced by html that the build makes: the download links,
-//!   a picture of AzCtl, the tables of an API. A name that nobody can fill fails the build.
+//!   a picture of AzCtl, the code blocks of an API. A name that nobody can fill fails the build.
 //!
 //! The page uses the docs shell of the guide (`azul-docs.css`, the family stylesheet
 //! `docs-product.css`), the navigation of its product and the beta bar.
@@ -63,6 +66,13 @@ fn is_fence(line: &str) -> bool {
     line.trim_start().starts_with("```")
 }
 
+/// True for the delimiter row of a Markdown table (`|---|:---:|`), the line that makes a table of the lines
+/// around it.
+fn is_table_rule(line: &str) -> bool {
+    let t = line.trim();
+    t.contains('|') && t.contains('-') && t.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+}
+
 /// Ends the section that is open and puts it into the list.
 fn close_section<'a>(open: &mut Option<(String, Vec<&'a str>)>, sections: &mut Vec<Section>) {
     if let Some((title, body)) = open.take() {
@@ -106,6 +116,11 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
             if line.starts_with("###") {
                 return Err(format!(
                     "`{line}`: a docs page has one level of headings (`## `), so that the list of contents matches it"
+                ));
+            }
+            if is_table_rule(line) {
+                return Err(format!(
+                    "`{line}`: a docs page has no table, because a table does not fit a phone; write a list (`name: what it is`) or a code block"
                 ));
             }
         }
@@ -165,7 +180,6 @@ fn body_html(
 ) -> Result<String, String> {
     let mut options = comrak::Options::default();
     options.render.r#unsafe = true;
-    options.extension.table = true;
     options.extension.strikethrough = true;
     let mut html = comrak::markdown_to_html(&section.body, &options);
     for name in markers(&section.body) {

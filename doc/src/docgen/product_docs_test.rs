@@ -1,7 +1,7 @@
 use super::*;
 use crate::docgen::site_map::SiteMap;
 
-const GOOD: &str = "# Thing docs\n\n## First part\n\nSome text.\n\n```bash\n## not a heading\nthing --run\n```\n\n## Second part\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<!-- insert:extra -->\n";
+const GOOD: &str = "# Thing docs\n\n## First part\n\nSome text.\n\n```bash\n## not a heading\nthing --run\n```\n\n## Second part\n\n- a: b\n- c: d\n\n<!-- insert:extra -->\n";
 
 fn no_inserts(name: &str) -> Result<String, String> {
     Err(format!("`{name}` is not known"))
@@ -112,9 +112,10 @@ fn the_contents_list_matches_the_headings_of_the_page() {
 }
 
 #[test]
-fn markdown_becomes_a_table_and_a_code_block_and_the_insert_is_filled() {
+fn markdown_becomes_a_list_and_a_code_block_and_the_insert_is_filled() {
     let html = page(GOOD, &|_| Ok("<p id=\"made\">made</p>".to_string())).unwrap();
-    assert!(html.contains("<table>"));
+    assert!(html.contains("<li>a: b</li>"));
+    assert!(!html.contains("<table"), "a docs page has no table of its own");
     assert!(html.contains("<pre><code class=\"language-bash\">"));
     assert!(html.contains("<p id=\"made\">made</p>"));
     assert!(!html.contains("<!-- insert:"), "every insert is replaced");
@@ -141,4 +142,23 @@ fn the_script_marks_the_section_in_view() {
     let html = page(GOOD, &|_| Ok(String::new())).unwrap();
     assert!(html.contains("IntersectionObserver"));
     assert!(html.contains("aria-current"));
+}
+
+#[test]
+fn a_table_in_a_docs_file_is_refused_so_that_no_page_has_one_that_cannot_scroll() {
+    for rule in ["|---|---|", "| --- | :---: |", "|:--|--:|", "a | b\n--|--"] {
+        let (head, delimiter) = rule.rsplit_once('\n').unwrap_or(("| a | b |", rule));
+        let text = GOOD.replace("- a: b\n- c: d", &format!("{head}\n{delimiter}\n| 1 | 2 |"));
+        let err = parse(&text).unwrap_err();
+        assert!(err.contains("no table") && err.contains("phone"), "{rule}: {err}");
+    }
+}
+
+#[test]
+fn a_rule_a_list_a_pipe_in_code_and_a_table_in_a_fence_are_no_table() {
+    let text = "# T\n\n## One\n\n---\n\n- a | b\n\nSay `a | b` or `a --- b`.\n\n```text\n|---|---|\n```\n";
+    assert!(parse(text).is_ok());
+    let html = page(text, &|_| Ok(String::new())).unwrap();
+    assert!(!html.contains("<table"), "the line in the fence stays text");
+    assert!(html.contains("|---|---|"));
 }
