@@ -17,7 +17,7 @@ use std::{
 use crate::{
     expr::{self, Tri},
     ready::Scope,
-    workflow::{self, Job, Os, Step, What, Workflow},
+    workflow::{self, Arch, Job, Os, Step, What, Workflow},
 };
 
 /// The most steps of one job, and the most bytes of all the files of an export.
@@ -103,15 +103,25 @@ pub(crate) fn open_parts(text: &str) -> Vec<String> {
     expr::references_in(text)
 }
 
+/// The architecture that `RUNNER_ARCH` says for the steps of a job: the one its `runs-on` names, else that of this machine.
+pub(crate) fn runner_arch(job: &Job) -> Arch {
+    match job.platform.arch {
+        Arch::Unknown => crate::plan::this_arch(),
+        named => named,
+    }
+}
+
 /// What every script of a job starts with: the files `GITHUB_ENV` and `GITHUB_PATH` name, the variables of a runner, and the
 /// function that carries what a step wrote there on to the next one.
-pub(crate) fn prelude() -> String {
+pub(crate) fn prelude(arch: Arch) -> String {
     let mut text = String::new();
     text.push_str("set -u\n");
     text.push_str(
         "if [ -z \"${GITHUB_ENV:-}\" ]; then GITHUB_ENV=\"$PWD/.azci-github-env\"; GITHUB_PATH=\"$PWD/.azci-github-path\"; : > \"$GITHUB_ENV\"; : > \"$GITHUB_PATH\"; export GITHUB_ENV GITHUB_PATH; fi\n",
     );
-    text.push_str("export CI=true GITHUB_ACTIONS=true RUNNER_OS=Linux RUNNER_ARCH=X64 RUNNER_TEMP=\"${RUNNER_TEMP:-${TMPDIR:-/tmp}}\"\n");
+    // the architecture the steps run on: none is written for one that is not x64 or arm64, so a script that asks for it fails
+    let runner_arch = arch.runner_name().map(|name| format!(" RUNNER_ARCH={name}")).unwrap_or_default();
+    text.push_str(&format!("export CI=true GITHUB_ACTIONS=true RUNNER_OS=Linux{runner_arch} RUNNER_TEMP=\"${{RUNNER_TEMP:-${{TMPDIR:-/tmp}}}}\"\n"));
     text.push_str(
         "azci_carry() { local l; if [ -s \"$GITHUB_ENV\" ]; then while IFS= read -r l; do case \"$l\" in *=*) export \"${l%%=*}=${l#*=}\" ;; esac; done < \"$GITHUB_ENV\"; fi; if [ -n \"${GITHUB_PATH:-}\" ] && [ -s \"$GITHUB_PATH\" ]; then while IFS= read -r l; do [ -n \"$l\" ] && PATH=\"$l:$PATH\"; done < \"$GITHUB_PATH\"; export PATH; fi; }\n",
     );
@@ -142,7 +152,7 @@ pub fn job_files_with(workflow: &Workflow, job: &Job, folder: &str, unknown: Unk
     let mut main = String::new();
     main.push_str("#!/usr/bin/env bash\n");
     main.push_str(&format!("# job {}: {}\n", job.id, job.name.replace('\n', " ")));
-    main.push_str(&prelude());
+    main.push_str(&prelude(runner_arch(job)));
     for (key, value) in &job.env {
         main.push_str(&format!("export {}={}\n", env_name(key)?, quote(value)));
     }

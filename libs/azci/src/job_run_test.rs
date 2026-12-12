@@ -411,6 +411,19 @@ fn plan_of_first(workflow: &Workflow) -> Plan {
 }
 
 #[test]
+fn the_wrapper_of_a_step_says_the_architecture_of_the_runner_the_job_names() {
+    let flow = of("jobs:\n  x:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: uname -m\n  a:\n    runs-on: ubuntu-22.04-arm\n    steps:\n      - run: uname -m\n");
+    let (x64, arm) = (plan_of_first(&flow), plan(&flow, &flow.jobs[1], Unknown::Skip, Path::new("/there-is-none")).unwrap());
+    assert_eq!((x64.arch, arm.arch), (Arch::X64, Arch::Arm64));
+    let (x64_text, arm_text) = (
+        wrapper_text(x64.arch, &x64.job_env, 1, "bash", &[], None),
+        wrapper_text(arm.arch, &arm.job_env, 1, "bash", &[], None),
+    );
+    assert!(x64_text.contains("RUNNER_ARCH=X64 "), "{x64_text}");
+    assert!(arm_text.contains("RUNNER_ARCH=ARM64 "), "{arm_text}");
+}
+
+#[test]
 fn a_step_that_reads_the_cache_hit_of_a_cache_step_reads_a_miss() {
     let text = "
 jobs:

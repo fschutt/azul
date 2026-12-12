@@ -86,6 +86,40 @@ fn a_job_is_one_script_with_a_script_for_each_step_that_runs_a_command() {
 }
 
 #[test]
+fn the_runner_arch_of_a_script_is_that_of_the_runner_the_job_names() {
+    let w = of("jobs:
+  x64:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo ${RUNNER_ARCH}
+  arm:
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - run: echo ${RUNNER_ARCH}
+");
+    let (x64, arm) = (&w.jobs[0], &w.jobs[1]);
+    assert_eq!((runner_arch(x64), runner_arch(arm)), (Arch::X64, Arch::Arm64));
+    let main = |job: &Job| job_files(&w, job, "out", Unknown::Skip).unwrap().remove(0).text;
+    let (x64_text, arm_text) = (main(x64), main(arm));
+    assert!(x64_text.contains(" RUNNER_OS=Linux RUNNER_ARCH=X64 RUNNER_TEMP="), "{x64_text}");
+    assert!(arm_text.contains(" RUNNER_OS=Linux RUNNER_ARCH=ARM64 RUNNER_TEMP="), "{arm_text}");
+    assert!(!arm_text.contains("RUNNER_ARCH=X64"), "{arm_text}");
+}
+
+#[test]
+fn a_job_that_names_no_architecture_gets_that_of_this_machine_and_an_unknown_one_gets_none() {
+    let w = of("jobs:\n  x:\n    runs-on: [self-hosted, linux]\n    steps:\n      - run: echo x\n");
+    let job = &w.jobs[0];
+    assert_eq!(job.platform.arch, Arch::Unknown);
+    assert_eq!(runner_arch(job), crate::plan::this_arch());
+    let none = prelude(Arch::Unknown);
+    assert!(none.contains(" RUNNER_OS=Linux RUNNER_TEMP="), "{none}");
+    assert!(!none.contains("RUNNER_ARCH"), "{none}");
+    assert!(prelude(Arch::X64).contains("RUNNER_ARCH=X64 "));
+    assert!(prelude(Arch::Arm64).contains("RUNNER_ARCH=ARM64 "));
+}
+
+#[test]
 fn a_step_whose_condition_is_not_known_runs_when_asked() {
     let w = of(FLOW);
     let job = chosen(&w, &["checks".to_string()]).unwrap()[0];

@@ -38,7 +38,7 @@ use crate::{
     step_class::{self, Class, Context as ClassContext, PathState},
     stepwise::{tail_of, Workspace},
     tool_use, workaround,
-    workflow::{self, Job, What, Workflow},
+    workflow::{self, Arch, Job, What, Workflow},
 };
 
 /// The folder of the files this command writes in the folder the steps run in.
@@ -94,6 +94,8 @@ pub struct Planned {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
+    /// The architecture `RUNNER_ARCH` says in the steps.
+    pub arch: Arch,
     pub job_env: Vec<(String, String)>,
     pub steps: Vec<Planned>,
     /// Lines for what could not be resolved.
@@ -302,7 +304,7 @@ pub fn plan(workflow: &Workflow, job: &Job, unknown: Unknown, root: &Path) -> Re
         };
         steps.push(Planned { number, label, raw: raw_index, guess, act });
     }
-    Ok(Plan { job_env, steps, unresolved })
+    Ok(Plan { arch: export::runner_arch(job), job_env, steps, unresolved })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -438,12 +440,12 @@ impl Exec for NativeExec {
 
 /// The text of the script that runs one step: the variables of the job, what the earlier steps carried on, the variables of the
 /// step, its folder and its shell. The step's own script is a file next to it.
-fn wrapper_text(job_env: &[(String, String)], number: usize, interpreter: &str, env: &[(String, String)], dir: Option<&str>) -> String {
+fn wrapper_text(arch: Arch, job_env: &[(String, String)], number: usize, interpreter: &str, env: &[(String, String)], dir: Option<&str>) -> String {
     let mut text = String::from("#!/usr/bin/env bash\n");
     // the files are in the folder of the job, so that the steps after this one find what it wrote there
     text.push_str("export GITHUB_ENV=\"$PWD/.azci-github-env\" GITHUB_PATH=\"$PWD/.azci-github-path\" GITHUB_OUTPUT=\"$PWD/.azci-github-output\"\n");
     text.push_str(": >> \"$GITHUB_ENV\"; : >> \"$GITHUB_PATH\"; : >> \"$GITHUB_OUTPUT\"\n");
-    text.push_str(&export::prelude());
+    text.push_str(&export::prelude(arch));
     text.push_str("AZCI_ROOT=\"$PWD\"\n");
     for (key, value) in job_env {
         text.push_str(&format!("export {key}={}\n", export::quote(value)));
@@ -904,7 +906,7 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, planned: &Planned, report: &mut 
     let work = exec.work();
     let number = planned.number;
     let written = fs::write(work.join(WORK).join(format!("script.{number}.sh")), format!("{script}\n"))
-        .and_then(|_| fs::write(work.join(WORK).join(format!("step.{number}.sh")), wrapper_text(&plan.job_env, number, interpreter, env, dir)));
+        .and_then(|_| fs::write(work.join(WORK).join(format!("step.{number}.sh")), wrapper_text(plan.arch, &plan.job_env, number, interpreter, env, dir)));
     if let Err(why) = written {
         report.state = StepState::NotRun;
         report.reason = format!("the script could not be written: {why}");

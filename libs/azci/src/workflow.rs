@@ -47,6 +47,17 @@ pub enum Arch {
     Unknown,
 }
 
+impl Arch {
+    /// The value of `runner.arch` on GitHub.
+    pub fn runner_name(self) -> Option<&'static str> {
+        match self {
+            Arch::X64 => Some("X64"),
+            Arch::Arm64 => Some("ARM64"),
+            Arch::Unknown => None,
+        }
+    }
+}
+
 /// What a job runs on, from its `runs-on`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Platform {
@@ -104,11 +115,7 @@ impl Platform {
     }
 
     pub fn runner_arch(&self) -> Option<&'static str> {
-        match self.arch {
-            Arch::X64 => Some("X64"),
-            Arch::Arm64 => Some("ARM64"),
-            Arch::Unknown => None,
-        }
+        self.arch.runner_name()
     }
 
     /// `linux/x64`
