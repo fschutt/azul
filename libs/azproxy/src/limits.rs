@@ -15,7 +15,7 @@ pub struct Limits {
     pub connections: usize,
     /// The seconds a client has to send its request head.
     pub read_seconds: u64,
-    /// The seconds a client has to take a response.
+    /// The seconds a client has to take the next piece of a response.
     pub write_seconds: u64,
     /// The seconds between two looks at the place.
     pub poll_seconds: u64,
@@ -44,7 +44,7 @@ pub static SETTINGS: [Setting; 6] = [
     Setting { name: "header-bytes", what: "the size of a request head", least: 1024, most: 65_536 },
     Setting { name: "connections", what: "requests answered at the same moment", least: 1, most: 4096 },
     Setting { name: "read-seconds", what: "time a client has to send its request", least: 1, most: 300 },
-    Setting { name: "write-seconds", what: "time a client has to take a response", least: 1, most: 3600 },
+    Setting { name: "write-seconds", what: "time a client has to take the next piece of a response", least: 1, most: 3600 },
     Setting { name: "poll-seconds", what: "time between two looks at the place", least: 5, most: 86_400 },
     Setting { name: "versions-kept", what: "decoded versions kept on disk", least: 1, most: 100 },
 ];

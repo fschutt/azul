@@ -1,0 +1,153 @@
+use azlin_sdt::{BridgeKey, OwnerKeys, Suite};
+use azul_crypto::rng::OsRng;
+use azul_storage::testing::TempDir;
+
+use super::*;
+use crate::fixtures::{container, put, small_site, Keyset, SITE};
+
+fn words(line: &str) -> Vec<String> {
+    line.split_whitespace().map(str::to_string).collect()
+}
+
+fn env(dir: &TempDir) -> Env {
+    Env { home: Some(dir.path().join("home")), exe_dir: Some(dir.path().to_path_buf()), now: 1_800_000_000 }
+}
+
+fn go(env: &Env, line: &str) -> (i32, String, String) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(&words(line), env, &mut out, &mut err);
+    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+}
+
+#[test]
+fn no_arguments_help_and_version_print_the_text_and_succeed() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (code, out, _) = go(&env, "");
+    assert_eq!(code, 0);
+    assert!(out.starts_with("azproxy ") && out.contains("Commands:") && out.contains("Not in this version"), "{out}");
+    assert_eq!(go(&env, "help").1, out);
+    assert_eq!(go(&env, "--help").1, out);
+    assert!(go(&env, "help install").1.starts_with("azproxy install --ssh USER@HOST[:PORT] --key FILE"));
+    assert_eq!(go(&env, "install --help").1, go(&env, "help install").1);
+    assert!(go(&env, "help limits").1.contains("header-bytes"));
+    assert_eq!(go(&env, "version").1, format!("azproxy {}\n", env!("CARGO_PKG_VERSION")));
+    assert_eq!(go(&env, "--version").1, go(&env, "version").1);
+}
+
+#[test]
+fn a_wrong_command_or_flag_is_a_usage_failure_with_one_line_on_the_error_output() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    for line in ["nope", "help nope", "serve --nope", "probe", "probe --port x", "connect", "connect place.txt", "connect place.txt --proxy a --root /x", "serve --port 0", "serve --bind localhost", "serve --limit nonsense", "serve --limit connections=0", "install --key k"] {
+        let (code, out, err) = go(&env, line);
+        assert_eq!(code, 64, "{line}: {err}");
+        assert!(out.is_empty() && err.starts_with("azproxy: ") && err.lines().count() == 1, "{line}: {out:?} {err:?}");
+    }
+}
+
+#[test]
+fn keygen_print_unit_and_status_work_on_a_state_folder() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let root = dir.path().join("lib");
+    let (code, out, _) = go(&env, &format!("keygen --root {}", root.display()));
+    assert_eq!(code, 0);
+    assert!(out.starts_with("BRIDGE_PUBLIC=") && out.ends_with("AZ-STATE=changed\n"), "{out}");
+    assert!(go(&env, &format!("keygen --root {}", root.display())).1.ends_with("AZ-STATE=unchanged\n"));
+    let (_, unit, _) = go(&env, &format!("print-unit --root {}", root.display()));
+    assert!(unit.contains(&format!("ReadWritePaths={}\n", root.display())), "{unit}");
+    let (code, status, _) = go(&env, &format!("status --root {}", root.display()));
+    assert_eq!(code, 0);
+    assert!(status.contains("nothing yet: run azproxy connect") && status.contains("no look yet"), "{status}");
+}
+
+#[test]
+fn connect_then_sync_takes_the_file_at_the_place_and_says_so_and_a_refused_file_is_exit_2() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let root = dir.path().join("lib");
+    let drive = dir.path().join("drive");
+    std::fs::create_dir_all(&drive).unwrap();
+    go(&env, &format!("keygen --root {}", root.display()));
+    let place = dir.path().join("place.txt");
+    std::fs::write(&place, format!("azproxy-place 1\nfolder {}\nobject pages/site.sdt\nfollow latest\n", drive.display())).unwrap();
+    let (code, out, err) = go(&env, &format!("connect {} --root {}", place.display(), root.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("connected") && out.contains("pages/site.sdt on a folder") && out.lines().last().unwrap().starts_with("Next: azproxy serve --root "), "{out}");
+
+    let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
+    assert_eq!((code, out.as_str()), (0, "waiting: version 0: the place has no file yet\n"));
+
+    let bridge = Store::new(&root).bridge_key().unwrap();
+    let keys = Keyset { owner: OwnerKeys::generate(Suite::V1, &mut OsRng).unwrap(), bridge };
+    let (bytes, _) = container(&keys, SITE, 1, &small_site());
+    put(&drive, "pages/site.sdt", &bytes, 1_700_000_100);
+    let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
+    assert_eq!((code, out.as_str()), (0, "serving: version 1: version 1 is live (4 files)\n"));
+    let (_, status, _) = go(&env, &format!("status --root {}", root.display()));
+    assert!(status.contains("state         serving, version 1") && status.contains("versions      1 on disk"), "{status}");
+
+    let older = Keyset { owner: keys.owner, bridge: BridgeKey::from_text(&keys.bridge.to_text()).unwrap() };
+    let (bytes, _) = container(&older, SITE, 0, &small_site());
+    put(&drive, "pages/site.sdt", &bytes, 1_700_000_200);
+    let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
+    assert_eq!(code, 2, "{out}");
+    assert!(out.starts_with("refused: version 1: ") && out.contains("older"), "{out}");
+}
+
+#[test]
+fn a_publisher_that_is_not_a_key_and_an_owner_key_that_is_not_there_are_refused_before_anything_is_written() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let place = dir.path().join("place.txt");
+    std::fs::write(&place, "azproxy-place 1\nfolder /srv\nobject a.sdt\nfollow latest\n").unwrap();
+    let root = dir.path().join("lib");
+    assert_eq!(go(&env, &format!("connect {} --root {} --publisher abc", place.display(), root.display())).0, 64);
+    let (code, _, err) = go(&env, &format!("connect {} --root {} --pin-owner", place.display(), root.display()));
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("no owner key"), "{err}");
+    assert!(!root.exists());
+    assert_eq!(go(&env, &format!("connect {} --root {} --pin-owner --publisher {}", place.display(), root.display(), "ab".repeat(32))).0, 64);
+}
+
+#[test]
+fn list_says_there_is_nothing_or_one_line_for_each_proxy() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (code, out, _) = go(&env, "list");
+    assert_eq!(code, 0);
+    assert!(out.starts_with("no proxies yet"), "{out}");
+    let home = Home::new(env.home.clone().unwrap());
+    home.save_record(&crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [1; 32], version: "v".to_string(), object: Some("a.sdt".to_string()), publisher: None }).unwrap();
+    let (_, out, _) = go(&env, "list");
+    assert_eq!(out, "web              u@example.org:22  http://example.org:8080/  follows a.sdt\n");
+    assert_eq!(go(&Env { home: None, ..env.clone() }, "list").0, 78);
+}
+
+#[test]
+fn the_settings_file_is_read_and_a_flag_overrides_it() {
+    let dir = TempDir::new("azproxy-cli");
+    let file = dir.path().join("azproxy.conf");
+    std::fs::write(&file, "azproxy-config 1\nroot /srv/azproxy\nbind 127.0.0.1\nport 9000\npoll 60\n").unwrap();
+    let parsed = args::parse(help::find("serve").unwrap(), &words(&format!("--config {} --port 9100 --limit connections=5", file.display()))).unwrap();
+    let (config, store) = resolve(&parsed).unwrap();
+    assert_eq!((config.port, config.bind.as_str(), config.poll_seconds, store.root().to_str()), (9100, "127.0.0.1", 60, Some("/srv/azproxy")));
+    let limits = limits_of(&parsed, &config).unwrap();
+    assert_eq!((limits.poll_seconds, limits.connections), (60, 5));
+    let missing = args::parse(help::find("serve").unwrap(), &words("--config /nonexistent/azproxy.conf")).unwrap();
+    assert_eq!(resolve(&missing).err().unwrap().exit, 2);
+}
+
+#[cfg(feature = "install")]
+#[test]
+fn install_needs_its_two_flags_and_status_of_an_unknown_proxy_says_what_to_run() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (code, _, err) = go(&env, "install --ssh root@example.org");
+    assert_eq!(code, 64);
+    assert!(err.contains("--key is needed"), "{err}");
+    let (code, _, err) = go(&env, "status --proxy nope");
+    assert_eq!(code, 2);
+    assert!(err.contains("azproxy install --ssh"), "{err}");
+}

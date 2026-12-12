@@ -1,0 +1,346 @@
+//! `azproxy install --ssh USER@HOST`: put the program on a server and start it as a service, or bring one
+//! that is there to this version. It can be run again and again: what is as wanted is left alone, and the
+//! last line of the script says whether anything changed. The steps are the same as `azci node add`: a count
+//! in front of each, a check at the end, and the next command as the last line.
+//!
+//! 1. connect: the host key is confirmed (or checked against the one that was), the server is asked what it is.
+//! 2. copy: the program goes to a private folder in `/tmp`; its CPU is checked against the server's, and its
+//!    SHA-256 is compared on the server after the copy.
+//! 3. install: the user `azproxy`, the folders, the program, the key of the proxy, the unit; the service is
+//!    started, or restarted when the program, the unit or the settings changed.
+//! 4. check: the service is active and answers on its port.
+
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+use azdrive_cli::tools::{
+    exit::{self, Failure},
+    perm,
+};
+use azlin_sdt::{
+    text::{hex, unhex},
+    Suite,
+};
+use azul_crypto::Rng;
+use azworkspace_core::{
+    ssh::{HostKey, Output, SshTransport, Target},
+    stalwart_plan::{sh_quote, triple_for, StepState},
+};
+
+use crate::{
+    config::{valid_bind, DEFAULT_BIND, DEFAULT_PORT},
+    home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX},
+    random::hex_token,
+    remote::{pick, state, trust_host, Remote, SCRIPT_SECONDS},
+    unit::{BINARY_PATH, CONFIG_PATH, SERVICE, USER},
+};
+
+/// The largest program this command copies.
+pub const BINARY_MAX: u64 = 256 * 1024 * 1024;
+
+/// What the command was given.
+#[derive(Clone, Debug, Default)]
+pub struct InstallArgs {
+    /// `USER@HOST` or `USER@HOST:PORT`.
+    pub ssh: String,
+    pub key: PathBuf,
+    pub name: Option<String>,
+    pub binary: Option<PathBuf>,
+    pub port: Option<u16>,
+    pub bind: Option<String>,
+    pub host_key: Option<String>,
+}
+
+/// `user@host[:port]` as the login and the ssh port.
+///
+/// # Errors
+///
+/// A usage failure (64) for a target that is not that.
+pub fn parse_target(target: &str) -> Result<(String, u16), Failure> {
+    let (login, port) = match target.rsplit_once(':') {
+        Some((login, port)) => (login, port.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| Failure::usage(format!("{port:?} is not an ssh port (1 to 65535)")))?),
+        None => (target, 22),
+    };
+    split_login(login)?;
+    Ok((login.to_string(), port))
+}
+
+/// What the server is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Facts {
+    pub arch: String,
+    pub triple: &'static str,
+    pub installed: String,
+}
+
+/// The first script: what the server is, and a private folder for the program.
+#[must_use]
+pub fn probe_script(stage: &str) -> String {
+    format!(
+        "set -u\n\
+         echo \"KERNEL=$(uname -s)\"\n\
+         echo \"ARCH=$(uname -m)\"\n\
+         if [ \"$(id -u)\" = 0 ]; then echo 'PRIVILEGE=root'; elif sudo -n true 2>/dev/null; then echo 'PRIVILEGE=sudo'; else echo 'PRIVILEGE=none'; fi\n\
+         if [ -d /run/systemd/system ]; then echo 'SYSTEMD=1'; else echo 'SYSTEMD=0'; fi\n\
+         echo \"INSTALLED=$({BINARY_PATH} version 2>/dev/null | head -n 1)\"\n\
+         if mkdir -m 0700 {stage} 2>/dev/null; then echo 'STAGE=ok'; else echo 'STAGE=no'; fi\n",
+        stage = sh_quote(stage)
+    )
+}
+
+/// Reads the answer of [`probe_script`].
+///
+/// # Errors
+///
+/// A failure that says what the server must be: Linux on x86_64 or aarch64, with systemd, and root or
+/// `sudo` without a password.
+pub fn parse_probe(output: &Output) -> Result<Facts, Failure> {
+    let value = |name: &str| pick(output, name).unwrap_or_default();
+    let unfit = |code: &str, why: &str| Failure::new(exit::REFUSED, code, format!("the server cannot take azproxy: {why}"));
+    if value("KERNEL") != "Linux" {
+        return Err(unfit("not-linux", &format!("it is {:?}, not Linux", value("KERNEL"))));
+    }
+    let arch = value("ARCH");
+    let triple = triple_for(&arch).map_err(|_| unfit("cpu", &format!("its CPU is {arch:?}; x86_64 and aarch64 are supported")))?;
+    if value("PRIVILEGE") == "none" || value("PRIVILEGE").is_empty() {
+        return Err(unfit("no-sudo", "the user is not root and sudo asks for a password; use root, or allow sudo without a password for this user"));
+    }
+    if value("SYSTEMD") != "1" {
+        return Err(unfit("no-systemd", "it does not run systemd; this version installs a systemd service only"));
+    }
+    if value("STAGE") != "ok" {
+        return Err(unfit("no-stage", "a private folder cannot be made in /tmp"));
+    }
+    Ok(Facts { arch, triple, installed: value("INSTALLED") })
+}
+
+/// The CPU an ELF program is for, from its first bytes.
+///
+/// # Errors
+///
+/// A failure (2) for a file that is not a 64-bit little-endian ELF program.
+pub fn elf_arch(head: &[u8]) -> Result<&'static str, Failure> {
+    let not = || Failure::new(exit::REFUSED, "not-elf", "the program is not a 64-bit Linux program (an ELF file): build it for the server with --target x86_64-unknown-linux-musl or aarch64-unknown-linux-musl");
+    if head.len() < 20 || &head[..4] != b"\x7fELF" || head[4] != 2 || head[5] != 1 {
+        return Err(not());
+    }
+    match u16::from_le_bytes([head[18], head[19]]) {
+        0x3e => Ok("x86_64"),
+        0xb7 => Ok("aarch64"),
+        _ => Err(not()),
+    }
+}
+
+/// Which file is the program for this server: the one named, else `azproxy-<triple>` beside this program.
+///
+/// # Errors
+///
+/// A failure (2) that says what to build and how to name it.
+pub fn find_binary(explicit: Option<&Path>, beside: Option<&Path>, triple: &str) -> Result<PathBuf, Failure> {
+    if let Some(file) = explicit {
+        return if file.is_file() { Ok(file.to_path_buf()) } else { Err(Failure::new(exit::REFUSED, "no-binary", format!("there is no program file {}", file.display()))) };
+    }
+    let name = format!("azproxy-{triple}");
+    if let Some(found) = beside.map(|dir| dir.join(&name)).filter(|file| file.is_file()) {
+        return Ok(found);
+    }
+    Err(Failure::new(
+        exit::REFUSED,
+        "no-binary",
+        format!("there is no {name} beside this program. Build the program for the server and name it: cargo build --release --no-default-features --target {triple} -p azlin-azproxy, then azproxy install ... --binary target/{triple}/release/azproxy"),
+    ))
+}
+
+/// The second script: everything that is not a copy. `stage` holds the program; `sha256` is what it must
+/// hash to; `force_config` rewrites the settings with `bind` and `port` (when `--port` or `--bind` was given).
+#[must_use]
+pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_config: bool) -> String {
+    format!(
+        r#"set -eu
+if [ "$(id -u)" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi
+STAGE={stage}
+WANT={sha256}
+BIN={BINARY_PATH}
+CONF={CONFIG_PATH}
+ROOT=/var/lib/azproxy
+UNIT=/etc/systemd/system/{SERVICE}
+BIND={bind}
+PORT={port}
+FORCE={force}
+trap 'rm -rf "$STAGE"' EXIT
+GOT=$(sha256sum "$STAGE/azproxy" | awk '{{ print $1 }}')
+if [ "$GOT" != "$WANT" ]; then echo 'AZ-ERROR=checksum' >&2; exit 41; fi
+chmod 0755 "$STAGE/azproxy"
+if ! "$STAGE/azproxy" version >/dev/null 2>&1; then echo 'AZ-ERROR=binary-does-not-run' >&2; exit 42; fi
+CHANGED=0
+BIN_CHANGED=0
+CONF_CHANGED=0
+UNIT_CHANGED=0
+if ! id {USER} >/dev/null 2>&1; then
+  $SUDO useradd --system --user-group --home-dir "$ROOT" --no-create-home --shell /usr/sbin/nologin {USER}
+  CHANGED=1
+fi
+$SUDO install -d -m 0700 -o {USER} -g {USER} "$ROOT"
+$SUDO install -d -m 0755 /etc/azproxy
+if ! $SUDO cmp -s "$STAGE/azproxy" "$BIN" 2>/dev/null; then
+  $SUDO install -m 0755 "$STAGE/azproxy" "$BIN.new"
+  $SUDO mv -f "$BIN.new" "$BIN"
+  BIN_CHANGED=1
+  CHANGED=1
+fi
+if ! $SUDO test -f "$CONF" || [ "$FORCE" = 1 ]; then
+  POLL=30
+  if $SUDO test -f "$CONF"; then
+    P=$($SUDO sed -n 's/^poll //p' "$CONF" | head -n 1)
+    if [ -n "$P" ]; then POLL=$P; fi
+  fi
+  printf 'azproxy-config 1\nroot %s\nbind %s\nport %s\npoll %s\n' "$ROOT" "$BIND" "$PORT" "$POLL" > "$STAGE/conf"
+  if ! $SUDO test -f "$CONF" || ! $SUDO cmp -s "$STAGE/conf" "$CONF"; then
+    $SUDO install -m 0644 "$STAGE/conf" "$CONF"
+    CONF_CHANGED=1
+    CHANGED=1
+  fi
+fi
+KEYS=$($SUDO "$BIN" keygen --root "$ROOT")
+$SUDO chown -R {USER}:{USER} "$ROOT"
+printf '%s\n' "$KEYS" | grep '^BRIDGE_PUBLIC='
+case "$KEYS" in *AZ-STATE=changed*) CHANGED=1 ;; esac
+$SUDO "$BIN" print-unit --root "$ROOT" > "$STAGE/unit"
+if ! $SUDO test -f "$UNIT" || ! $SUDO cmp -s "$STAGE/unit" "$UNIT"; then
+  $SUDO install -m 0644 "$STAGE/unit" "$UNIT"
+  $SUDO systemctl daemon-reload
+  UNIT_CHANGED=1
+  CHANGED=1
+fi
+$SUDO systemctl enable {SERVICE} >/dev/null 2>&1 || true
+ACTIVE=$(systemctl is-active {SERVICE} 2>/dev/null || true)
+if [ "$ACTIVE" != active ]; then
+  $SUDO systemctl start {SERVICE}
+  CHANGED=1
+elif [ "$BIN_CHANGED" = 1 ] || [ "$CONF_CHANGED" = 1 ] || [ "$UNIT_CHANGED" = 1 ]; then
+  $SUDO systemctl restart {SERVICE}
+fi
+echo "VERSION=$("$BIN" version | head -n 1)"
+if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchanged'; fi
+"#,
+        stage = sh_quote(stage),
+        sha256 = sh_quote(sha256),
+        bind = sh_quote(bind),
+        force = u8::from(force_config),
+    )
+}
+
+/// The third script: is the service up, and does it answer.
+#[must_use]
+pub fn check_script() -> String {
+    format!(
+        r#"set -u
+if [ "$(id -u)" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi
+for _ in $(seq 1 20); do
+  if [ "$(systemctl is-active {SERVICE} 2>/dev/null || true)" = active ]; then break; fi
+  sleep 1
+done
+echo "SERVICE=$(systemctl is-active {SERVICE} 2>/dev/null || true)"
+PORT=$(sed -n 's/^port //p' {CONFIG_PATH} | head -n 1)
+HOST=$(sed -n 's/^bind //p' {CONFIG_PATH} | head -n 1)
+case "$HOST" in 0.0.0.0) HOST=127.0.0.1 ;; '::') HOST='::1' ;; esac
+CODE=''
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  CODE=$({BINARY_PATH} probe --host "$HOST" --port "$PORT" 2>/dev/null | sed -n 's/^AZ-HTTP=//p') || true
+  if [ -n "$CODE" ]; then break; fi
+  sleep 1
+done
+echo "BIND=$(sed -n 's/^bind //p' {CONFIG_PATH} | head -n 1)"
+echo "PORT=$PORT"
+echo "HTTP=$CODE"
+if [ "$(systemctl is-active {SERVICE} 2>/dev/null || true)" != active ]; then
+  $SUDO journalctl -u {SERVICE} -n 12 --no-pager 2>&1 | sed 's/^/LOG=/' || true
+fi
+"#
+    )
+}
+
+/// What the command does, with the transport, the home, the answer to "is this your server" and the random
+/// source handed in. Progress goes to `err`, the result to `out`.
+///
+/// # Errors
+///
+/// The failure of the first step that did not work; what was done before stays (the command is safe to run
+/// again).
+#[allow(clippy::too_many_arguments)]
+pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Option<&Path>, ask: &mut dyn FnMut(&HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+    let (login, ssh_port) = parse_target(&args.ssh)?;
+    let (user, host) = split_login(&login)?;
+    let name = args.name.clone().unwrap_or_else(|| host.chars().take(NAME_MAX).collect());
+    if !valid_name(&name) {
+        return Err(Failure::usage(format!("{name:?} cannot name a proxy: use letters, digits, . _ - (at most {NAME_MAX}); name it with --name")));
+    }
+    let key = std::path::absolute(&args.key).map_err(|error| Failure::io(&args.key.display().to_string(), &error))?;
+    if !key.is_file() {
+        return Err(Failure::new(exit::REFUSED, "no-key", format!("there is no key file {}", key.display())));
+    }
+    let bind = args.bind.clone().unwrap_or_else(|| DEFAULT_BIND.to_string());
+    if !valid_bind(&bind) {
+        return Err(Failure::usage(format!("--bind {bind:?} is not an IP address (0.0.0.0 for every address, 127.0.0.1 for this computer only)")));
+    }
+    let port = args.port.unwrap_or(DEFAULT_PORT);
+    if port == 0 {
+        return Err(Failure::usage("--port is from 1 to 65535"));
+    }
+    if let Ok(known) = home.record(&name) {
+        if known.login != login || known.ssh_port != ssh_port {
+            return Err(Failure::new(exit::REFUSED, "name-taken", format!("the name {name:?} is a proxy on {}:{}; give this one another name with --name", known.login, known.ssh_port)));
+        }
+    }
+    let say = |err: &mut dyn Write, line: String| {
+        let _ = writeln!(err, "{line}");
+    };
+
+    let target = Target { host: host.to_string(), port: ssh_port, user: user.to_string(), key_path: key, known_hosts: home.known_hosts() };
+    let remote = Remote::new(ssh, target);
+    remote.validate()?;
+    perm::make_private_dir(home.dir())?;
+    let fingerprint = trust_host(ssh, home, host, ssh_port, args.host_key.as_deref(), ask)?;
+    say(err, format!("[1/4] connected to {login}:{ssh_port}, host key {fingerprint}"));
+    let stage = format!("/tmp/azlin-stage.azproxy-{}", hex_token(rng, 8)?);
+    let facts = parse_probe(&remote.run_ok(&probe_script(&stage), SCRIPT_SECONDS, "asking the server what it is")?)?;
+
+    let binary = find_binary(args.binary.as_deref(), beside, facts.triple)?;
+    let bytes = perm::read_capped(&binary, BINARY_MAX)?;
+    let built_for = elf_arch(&bytes)?;
+    if built_for != facts.arch.replace("amd64", "x86_64").replace("arm64", "aarch64") {
+        return Err(Failure::new(exit::REFUSED, "wrong-cpu", format!("{} is built for {built_for} and the server is {}: build it for the server", binary.display(), facts.arch)));
+    }
+    let sha256 = hex(&Suite::V1.digest(&[&bytes]));
+    say(err, format!("[2/4] copying {} ({built_for}, {:.1} MiB) to the server", binary.display(), bytes.len() as f64 / (1024.0 * 1024.0)));
+    remote.copy(&binary, &format!("{stage}/azproxy"))?;
+
+    say(err, "[3/4] installing: the user, the folders, the program, the key of the proxy, the service".to_string());
+    let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some()), SCRIPT_SECONDS, "installing")?;
+    let bridge_public = pick(&installed, "BRIDGE_PUBLIC").and_then(|text| unhex::<32>(&text)).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the public key of the proxy"))?;
+    let version = pick(&installed, "VERSION").unwrap_or_default();
+    let changed = state(&installed) == StepState::Changed;
+
+    say(err, format!("[4/4] checking that {SERVICE} is active and answers"));
+    let checked = remote.run(&check_script(), SCRIPT_SECONDS)?;
+    let active = pick(&checked, "SERVICE").unwrap_or_default();
+    let listening_on = pick(&checked, "PORT").and_then(|text| text.parse::<u16>().ok()).unwrap_or(port);
+    let http = pick(&checked, "HTTP").unwrap_or_default();
+    if active != "active" || http.is_empty() {
+        let log: Vec<&str> = checked.stdout.lines().filter_map(|line| line.strip_prefix("LOG=")).collect();
+        return Err(Failure::new(exit::FAILED, "not-running", format!("{SERVICE} is {active:?} and {} on its port{}", if http.is_empty() { "does not answer" } else { "answers" }, if log.is_empty() { String::new() } else { format!(". Its log:\n{}", log.join("\n")) })));
+    }
+    let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), publisher: home.record(&name).ok().and_then(|known| known.publisher) };
+    home.save_record(&configured)?;
+
+    let _ = writeln!(out, "{version} is installed on {login} as {name:?} ({})", if changed { "changed" } else { "unchanged: it was as wanted" });
+    let _ = writeln!(out, "it answers on port {listening_on} (HTTP {http}{})", if http == "503" { ": no page yet" } else { "" });
+    let _ = writeln!(out, "Next: azproxy connect PLACE-FILE --proxy {name}");
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "install_test.rs"]
+mod tests;

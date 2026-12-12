@@ -33,6 +33,7 @@ azlin-crypto = { path = "../crypto", default-features = false, features = ["os-r
 # The SSH layer of AzWorkspace: the transport (the machine's own ssh, a scripted one in the tests), the host key
 # pinned before the first command, a script on the standard input of `sh -s`. Not written a second time.
 azlin-workspace-core = { path = "../workspace-core", optional = true }
+serde_json = "1"
 zeroize = { version = "1.8", features = ["alloc"] }
 
 [dev-dependencies]

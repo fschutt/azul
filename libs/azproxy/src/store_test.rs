@@ -1,0 +1,106 @@
+use azlin_sdt::{keys::BRIDGE_HEADER, Suite};
+use azul_storage::testing::TempDir;
+
+use super::*;
+
+fn root_of(byte: u8) -> [u8; 32] {
+    [byte; 32]
+}
+
+#[test]
+fn a_version_folder_sorts_by_version_and_names_its_root() {
+    let low = version_name(2, &root_of(0xff));
+    let high = version_name(10, &root_of(0x00));
+    assert!(low < high, "{low} {high}");
+    assert!(is_version_name(&low) && is_version_name(&high));
+    assert_eq!(low, format!("00000000000000000002-{}", "ff".repeat(32)));
+    for bad in ["", "current", "2-ab", "00000000000000000002-FF", &format!("0000000000000000000x-{}", "ab".repeat(32)), &format!("00000000000000000002-{}.partial", "ab".repeat(32))] {
+        assert!(!is_version_name(bad), "{bad}");
+    }
+}
+
+#[test]
+fn the_folders_are_made_private_and_current_is_none_until_set() {
+    let dir = TempDir::new("azproxy-store");
+    let store = Store::new(dir.path().join("state-root"));
+    store.ensure().unwrap();
+    assert!(store.state_dir().is_dir() && store.incoming_dir().is_dir() && store.versions_dir().is_dir());
+    assert_eq!(store.current().unwrap(), None);
+    store.ensure().unwrap();
+}
+
+#[test]
+fn current_names_a_folder_that_is_there() {
+    let dir = TempDir::new("azproxy-store");
+    let store = Store::new(dir.path());
+    store.ensure().unwrap();
+    let name = version_name(3, &root_of(1));
+    store.set_current(&name).unwrap();
+    assert_eq!(store.current().unwrap(), None, "the folder is not there yet");
+    fs::create_dir(store.versions_dir().join(&name)).unwrap();
+    assert_eq!(store.current().unwrap(), Some(store.versions_dir().join(&name)));
+    let newer = version_name(4, &root_of(2));
+    store.set_current(&newer).unwrap();
+    assert_eq!(store.current().unwrap(), None);
+}
+
+#[test]
+fn a_damaged_current_file_is_a_config_failure() {
+    let dir = TempDir::new("azproxy-store");
+    let store = Store::new(dir.path());
+    store.ensure().unwrap();
+    fs::write(store.current_file(), "azproxy-current 1\ndir ../../etc\n").unwrap();
+    assert_eq!(store.current().unwrap_err().exit, 78);
+    fs::write(store.current_file(), "azproxy-current 2\ndir x\n").unwrap();
+    assert_eq!(store.current().unwrap_err().code, "file-version");
+}
+
+#[test]
+fn prune_keeps_the_newest_and_the_live_one_and_drops_half_decoded_folders() {
+    let dir = TempDir::new("azproxy-store");
+    let store = Store::new(dir.path());
+    store.ensure().unwrap();
+    let names: Vec<String> = (1..=5).map(|n| version_name(n, &root_of(n as u8))).collect();
+    for name in &names {
+        fs::create_dir(store.versions_dir().join(name)).unwrap();
+    }
+    fs::create_dir(store.versions_dir().join(format!("{}.partial", names[4]))).unwrap();
+    store.prune(2, &names[0]);
+    let left = store.versions();
+    assert_eq!(left, [names[0].clone(), names[3].clone(), names[4].clone()], "the live (oldest) one stays");
+    assert!(!store.versions_dir().join(format!("{}.partial", names[4])).exists());
+    store.prune(0, &names[4]);
+    assert!(store.versions().contains(&names[4]), "at least one is kept");
+}
+
+#[test]
+fn the_bridge_key_is_read_from_a_private_file_only() {
+    let dir = TempDir::new("azproxy-store");
+    let store = Store::new(dir.path());
+    store.ensure().unwrap();
+    assert_eq!(store.bridge_key().unwrap_err().exit, 2);
+    let mut rng = azul_crypto::rng::OsRng;
+    let key = BridgeKey::generate(Suite::V1, &mut rng).unwrap();
+    perm::write_file(&store.bridge_key_file(), key.to_text().as_bytes(), 0o600, false).unwrap();
+    let read = store.bridge_key().unwrap();
+    assert_eq!(read.slot_public(), key.slot_public());
+    assert!(key.to_text().starts_with(BRIDGE_HEADER));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(store.bridge_key_file(), fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(store.bridge_key().unwrap_err().code, "file-too-open");
+    }
+}
+
+#[test]
+fn a_place_is_read_and_a_missing_one_says_what_to_run() {
+    let dir = TempDir::new("azproxy-store");
+    let store = Store::new(dir.path());
+    store.ensure().unwrap();
+    let error = store.place().unwrap_err();
+    assert_eq!(error.code, "not-connected");
+    assert!(error.message.contains("azproxy connect"), "{}", error.message);
+    fs::write(store.place_file(), "azproxy-place 1\nfolder /srv/drive\nobject site.sdt\nfollow latest\n").unwrap();
+    assert_eq!(store.place().unwrap().object, "site.sdt");
+}

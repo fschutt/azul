@@ -24,6 +24,12 @@ fn flags_with_and_without_values_and_the_positional_word() {
 }
 
 #[test]
+fn a_lone_dash_is_a_word() {
+    let parsed = parse(&COMMAND, &words(&["-"])).unwrap();
+    assert_eq!(parsed.positionals, ["-"]);
+}
+
+#[test]
 fn a_value_may_start_with_a_dash() {
     let parsed = parse(&COMMAND, &words(&["--key", "-weird"])).unwrap();
     assert_eq!(parsed.value("key"), Some("-weird"));
@@ -31,7 +37,7 @@ fn a_value_may_start_with_a_dash() {
 
 #[test]
 fn every_misuse_is_a_usage_failure_that_names_the_help() {
-    for bad in [&["--nope"][..], &["--key"], &["--once=1"], &["-k"], &["a", "b"], &["-"]] {
+    for bad in [&["--nope"][..], &["--key"], &["--once=1"], &["-k"], &["a", "b"]] {
         let error = parse(&COMMAND, &words(bad)).unwrap_err();
         assert_eq!(error.exit, 64, "{bad:?}");
         assert!(error.message.starts_with("demo: "), "{}", error.message);
