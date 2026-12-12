@@ -740,3 +740,16 @@ fn a_whole_store_carries_its_artifacts_and_a_copy_by_name_does_not() {
         fs::read(blob_of(&root_of(&master), &digest)).unwrap()
     );
 }
+
+#[test]
+fn a_web_store_that_cannot_be_written_does_not_say_where_it_is() {
+    let folder = folder("web-readonly");
+    let (master, _) = store_of(&folder, &three());
+    let address = stand_in(root_of(&master));
+    let web = Location::parse(&address, None);
+    let why = copy(&master, &web, &[]).unwrap_err();
+    assert!(why.contains("a web store can only be read"), "{why}");
+    assert!(!why.contains("127.0.0.1") && !why.contains("/v1"), "{why}");
+    assert!(web.names_an_address());
+    assert!(!master.names_an_address());
+}

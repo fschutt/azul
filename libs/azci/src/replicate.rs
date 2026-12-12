@@ -770,10 +770,7 @@ impl Web {
     }
 
     fn read_only<T>(&self) -> Result<T, String> {
-        Err(format!(
-            "{} can only be read (a libsql server is written libsql://…)",
-            self.url
-        ))
+        Err("a web store can only be read (a libsql server is written libsql://…)".to_string())
     }
 }
 
@@ -800,7 +797,7 @@ impl ToolSource for Web {
             let last = at.saturating_add(location::LARGEST_PART).min(end) - 1;
             let part = location::fetch(&url, Some((at, last)), &self.scratch)?;
             if part.len() as u64 != last - at + 1 {
-                return Err(format!("{url}: a part arrived with the wrong length"));
+                return Err(format!("the tool store ({}): a part arrived with the wrong length", blob_name(digest)?));
             }
             data.extend(part);
             at = last + 1;
@@ -1220,6 +1217,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
     replicate(reading.as_ref(), writing.as_ref(), &names, &mut |line| crate::say(&line))?;
     if to == "local" {
         crate::say("it is in your local cache");
+    } else if target.names_an_address() {
+        // an address is not written into a log
+        crate::say("the copy is yours: with AZCI_TOOLS set to the place you gave as --to AzCI uses it and no other store");
     } else {
         crate::say(&format!(
             "the copy is yours: with AZCI_TOOLS={} AzCI uses it and no other store",
