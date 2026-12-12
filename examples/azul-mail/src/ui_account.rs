@@ -1628,6 +1628,7 @@ extern "C" fn on_create_drive(mut data: RefAny, mut info: CallbackInfo) -> Updat
                 token_url: url,
                 name: String::from("AzMail"),
                 root: s.root.clone(),
+                keyring: s.keyrings.user(),
             },
         );
         Update::RefreshDom

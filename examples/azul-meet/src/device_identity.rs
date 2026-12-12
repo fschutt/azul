@@ -31,13 +31,27 @@ fn outcome_words(result: &KeyringResult) -> (&'static str, &'static str) {
     }
 }
 
-/// This device's identity: from the identity file (`--identity-file`) at once, else the keyring
-/// is asked (its answer is the window's `KeyringResult` event: `on_keyring_result`).
+/// This device's identity at the start: from the identity file (`--identity-file`) at once. The
+/// keyring is NOT asked here: the start does no keyring operation, and the key waits for the
+/// person's Unlock ([`load_identity_asked`]).
 pub(crate) fn load_identity(data: &mut RefAny, info: &mut CallbackInfo) {
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
         return;
     };
-    let s = &mut *guard;
+    load_identity_with(&mut *guard, info, false);
+}
+
+/// The person asked for this device's key (Unlock, or a step that needs it): the keyring's gate opens
+/// and the keyring is asked (its answer is the window's `KeyringResult` event: `on_keyring_result`).
+pub(crate) fn load_identity_asked(data: &mut RefAny, info: &mut CallbackInfo) {
+    let Some(mut guard) = data.downcast_mut::<MeetState>() else {
+        return;
+    };
+    load_identity_with(&mut *guard, info, true);
+}
+
+/// [`load_identity_asked`] for code that holds the state already.
+pub(crate) fn load_identity_with(s: &mut MeetState, info: &mut CallbackInfo, asked: bool) {
     if s.identity.is_some() || s.keyring.is_some() {
         return;
     }
@@ -49,11 +63,15 @@ pub(crate) fn load_identity(data: &mut RefAny, info: &mut CallbackInfo) {
                 session_identity(s, Phrase::new("azmeet-keyring-file-unused").arg("why", why.as_str()).into());
             }
         },
-        None => {
-            eprintln!("[azmeet] {}: asking the keyring for this device's key", s.name);
-            info.keyring_get(identity::KEYRING_KEY);
-            s.keyring = Some(KeyringStep::Get);
+        None if asked => {
+            s.keyrings.gate().open("unlock this device's key");
+            if s.keyrings.gate().admit("get").is_ok() {
+                eprintln!("[azmeet] {}: asking the keyring for this device's key", s.name);
+                info.keyring_get(identity::KEYRING_KEY);
+                s.keyring = Some(KeyringStep::Get);
+            }
         }
+        None => eprintln!("[azmeet] {}: the keyring is asked when the person unlocks this device's key", s.name),
     }
 }
 
@@ -176,8 +194,10 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
                 match crypto::Identity::generate() {
                     Ok(me) => {
                         let json = me.to_secret_json();
-                        info.keyring_store(identity::KEYRING_KEY, json.as_str());
-                        s.keyring = Some(KeyringStep::Store);
+                        if s.keyrings.gate().admit("store").is_ok() {
+                            info.keyring_store(identity::KEYRING_KEY, json.as_str());
+                            s.keyring = Some(KeyringStep::Store);
+                        }
                         identity_ready(s, me, identity::Source::Keyring, true);
                     }
                     Err(e) => {

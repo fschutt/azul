@@ -3,7 +3,7 @@
 //! and puts [`content`] in it:
 //!
 //! ```text
-//! let panel = ai_page::AiPanel::create(&kit_ref, ai_page::models_root(&kit));   // once; the app keeps the RefAny
+//! let panel = ai_page::AiPanel::create(&kit_ref, ai_page::models_root(&kit), keyrings.clone());   // once; the app keeps the RefAny
 //! AppSection { category, title: "ai-page-title".into(), content: ai_page::content(&panel) }
 //! ```
 //!
@@ -34,7 +34,10 @@ use azul_localai::{
     transport_fetch::TransportFetch,
 };
 use azul_storage::{beneath::free_space, cap::Cap};
-use azul_storage_azul::{azul_transport::AzulTransport};
+use azul_storage_azul::azul_transport::AzulTransport;
+/// The keyrings of an app (one gate, a handle for the person's actions, one for timers): the app builds one at its start and hands it to
+/// [`AiPanel::create`], so the key of a provider is read only after the person acted.
+pub use azul_storage_azul::azul_keyring::AppKeyrings;
 
 use crate::{
     ai_remote::{self, RemoteForm},
@@ -139,14 +142,18 @@ pub struct AiPanel {
     pub(crate) sample: bool,
     /// The form of the other providers ([`ai_remote`]).
     pub(crate) remote: RemoteForm,
+    /// The app's keyrings, behind its gate: the page's key buttons use the person's one.
+    pub(crate) keyrings: AppKeyrings,
 }
 
 impl AiPanel {
-    /// A panel for the kit `kit` and the models at `store_root`. The app keeps the `RefAny`.
+    /// A panel for the kit `kit` and the models at `store_root`, whose provider keys are kept in the app's
+    /// `keyrings` (behind the app's gate: the panel reads and writes nothing until a button of it is pressed).
+    /// The app keeps the `RefAny`.
     ///
     /// In a `--sample` run the folder gets the fake model files of [`azul_localai::sample`] first, and the panel starts no download.
     #[must_use]
-    pub fn create(kit: &RefAny, store_root: PathBuf) -> RefAny {
+    pub fn create(kit: &RefAny, store_root: PathBuf, keyrings: AppKeyrings) -> RefAny {
         let (sample, initial_provider) = {
             let mut handle = kit.clone();
             let found = match handle.downcast_ref::<Kit>() {
@@ -172,6 +179,7 @@ impl AiPanel {
             free_ram_mb: system_free_ram_mb(),
             sample,
             remote: RemoteForm::new(initial_provider.as_deref()),
+            keyrings,
         })
     }
 

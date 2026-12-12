@@ -307,7 +307,7 @@ fn notes_written_on_this_device_have_no_badge_and_no_problem_line() {
 fn a_stop_ends_a_provider_run_before_anything_leaves_the_device() {
     let _words = crate::l10n::in_english();
     let remote = Remote::from_preset(&azul_localai::remote::PRESETS[0]);
-    assert_eq!(write_notes_at(&remote, "Release night", TRANSCRIPT, None, &|| true), Err(Failure::Stopped));
+    assert_eq!(write_notes_at(&remote, &azul_storage::keyring::MemoryKeyring::new(), "Release night", TRANSCRIPT, None, &|| true), Err(Failure::Stopped));
 }
 
 #[test]

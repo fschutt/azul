@@ -241,6 +241,10 @@ pub(crate) fn closed(ws: &mut Ws, sheet: &MailSheet) {
 
 /// The act the timer runs now, if one is due.
 pub(crate) fn due(ws: &Ws, now: u64) -> Option<Act> {
+    // The probe goes through the SSH of a server: a key in the key store waits for the person.
+    if ws.servers_wait_for_keys() {
+        return None;
+    }
     ws_port25::due(ws, now).then(|| ws_port25::act(Port25Act::Probe))
 }
 

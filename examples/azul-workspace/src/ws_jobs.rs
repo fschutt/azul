@@ -9,13 +9,13 @@
 //! A pasted private key goes into a job and nowhere else: [`WsJob`] prints no more than its name,
 //! so the key is in no log.
 
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use azul::{
     prelude::*,
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
 };
-use azul_storage::keyring::Asking;
+use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     admin_model::{self, ConnectPath, Install, Mailbox, Page, StepStatus, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
@@ -43,7 +43,7 @@ use azworkspace_core::{
 
 use crate::{
     ws::{DriftLook, MailTest, Releases, Services, Sheet, VersionsLook, Ws},
-    ws_keystore::DeviceKeys,
+    ws_keystore::KeyringKeys,
     ws_onboard::Quick,
 };
 
@@ -75,12 +75,12 @@ pub(crate) enum WsJob {
     /// Write `text` to `path`.
     SaveText { path: PathBuf, text: String },
     /// Take the key the user pasted into the key store of the device. The text is in this job and
-    /// nowhere else; it is no file and never in the workspace file. `sample`: a sample run keeps it
-    /// in memory and touches no keyring.
-    ImportKey { label: String, pasted: Secret, sample: bool },
+    /// nowhere else; it is no file and never in the workspace file. `keyring`: the keyring of the
+    /// services that made the job; `None` in a sample run, which keeps it in memory and touches no keyring.
+    ImportKey { label: String, pasted: Secret, keyring: Option<Arc<dyn KeyringStore>> },
     /// Make a key the user puts on the server, and keep its private half in the key store of the
-    /// device. `sample`: as for `ImportKey`.
-    MakeKey { label: String, sample: bool },
+    /// device. `keyring`: as for `ImportKey`.
+    MakeKey { label: String, keyring: Option<Arc<dyn KeyringStore>> },
     /// Read the key a server shows and compare it with what was confirmed.
     ScanHostKey { server: String, host: String, port: u16, known_hosts: PathBuf, services: Services },
     /// Remember the key the user confirmed.
@@ -110,8 +110,8 @@ pub(crate) enum WsJob {
     /// Work of the Sync tab of Mail: look at the copy program, write its rule, stop its deleting.
     Sync(Box<crate::ws_sync::Job>),
     /// Keep the part of a share link that opens a page in the key store (`Some`), or forget what was
-    /// kept (`None`). `sample`: a sample run touches no keyring.
-    KeepShare { name: String, part: Option<SharePart>, sample: bool },
+    /// kept (`None`). `keyring`: as for `ImportKey`.
+    KeepShare { name: String, part: Option<SharePart>, keyring: Option<Arc<dyn KeyringStore>> },
     /// Work of the Sending tab of Mail: look at port 25, keep or use the key for a ticket, send it.
     Mail(Box<crate::ws_mail_work::Job>),
     /// The steps of the copy to the drive.
@@ -284,13 +284,12 @@ impl Next {
     }
 }
 
-/// The key store a job keeps keys in: the keyring of the device, and in a sample run one in memory
-/// (nothing is kept anywhere).
-fn key_store(sample: bool) -> Box<dyn KeyStore> {
-    if sample {
-        Box::new(MemoryKeyStore::new())
-    } else {
-        Box::new(DeviceKeys::new(Asking::User))
+/// The key store a job keeps keys in: the keyring the job was given (the device's, behind the gate), and
+/// in a sample run (`None`) one in memory (nothing is kept anywhere).
+fn key_store(keyring: Option<Arc<dyn KeyringStore>>) -> Box<dyn KeyStore> {
+    match keyring {
+        Some(keyring) => Box::new(KeyringKeys::new(keyring)),
+        None => Box::new(MemoryKeyStore::new()),
     }
 }
 
@@ -584,16 +583,16 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
                 Err(_) => Err(Words::new("azworkspace-model-save-failed").arg("path", path.display())),
             })
         }
-        WsJob::KeepShare { name, part, sample } => {
-            let keys = key_store(sample);
+        WsJob::KeepShare { name, part, keyring } => {
+            let keys = key_store(keyring);
             let result = match &part {
                 Some(part) => keys.put(&name, part.secret()),
                 None => keys.remove(&name),
             };
             WsResult::ShareKept { name, result }
         }
-        WsJob::ImportKey { label, pasted, sample } => WsResult::KeyReady(ssh_keys::import_pasted(key_store(sample).as_ref(), &label, pasted, limits)),
-        WsJob::MakeKey { label, sample } => WsResult::KeyReady(ssh_keys::generate_in_store(key_store(sample).as_ref(), &label)),
+        WsJob::ImportKey { label, pasted, keyring } => WsResult::KeyReady(ssh_keys::import_pasted(key_store(keyring).as_ref(), &label, pasted, limits)),
+        WsJob::MakeKey { label, keyring } => WsResult::KeyReady(ssh_keys::generate_in_store(key_store(keyring).as_ref(), &label)),
         WsJob::ScanHostKey { server, host, port, known_hosts, services } => {
             let result = ssh::check_host_key(services.ssh.as_ref(), &known_hosts, &host, port);
             WsResult::HostScanned { server, result }

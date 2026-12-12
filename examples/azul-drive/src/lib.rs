@@ -182,6 +182,12 @@ mod files_tests;
 /// The window's close while transfers, sync passes or an encryption run.
 mod closing;
 /// When a drive's keys are read from the keychain (lazily, quietly, in rounds) and wiped.
+mod keyrings;
+#[cfg(test)]
+mod keyrings_tests;
+mod lifecycle;
+#[cfg(test)]
+mod lifecycle_tests;
 mod unlock;
 #[cfg(test)]
 mod unlock_tests;
@@ -425,7 +431,7 @@ use azul::{
     widgets::{AlertKind, Dialog, IconGridView, ToastKind},
 };
 use azul_storage::{config::{self, DriveEntry, DriveLocation, DrivesFile}, keyring::KeyringNamespace, key, scratch::{self, Scratch}, Credentials, Drive, DriveError, LocalDrive};
-use azul_storage_azul::{azul_keyring::azul_namespace, azul_transport::AzulTransport};
+use azul_storage_azul::{azul_keyring::ui_namespace, azul_transport::AzulTransport};
 use azul_appkit::l10n::{Phrase, Text};
 use browse::{Entry, History, Place};
 use l10n::drive_error_text;
@@ -607,8 +613,12 @@ pub(crate) struct AzlinWorld<'a> {
 #[cfg(feature = "encryption")]
 impl<'a> AzlinWorld<'a> {
     /// This computer's: the Azlin transport, the node list of the drive `drive_id` kept beside the drives,
-    /// the dialer `AZCLOUD_TRANSPORT` allows, this computer's keyring and cache folder.
-    pub(crate) fn here(drive_id: &str, relay: Option<&'a str>) -> AzlinWorld<'a> {
+    /// the dialer `AZCLOUD_TRANSPORT` allows, `keyring` (the app's, behind its gate) and the cache folder.
+    pub(crate) fn here(
+        drive_id: &str,
+        relay: Option<&'a str>,
+        keyring: &azcloud_kit::SharedKeyring,
+    ) -> AzlinWorld<'a> {
         AzlinWorld {
             transports: Arc::new(|| {
                 Box::new(AzulTransport::azlin(USER_AGENT)) as Box<dyn azul_storage::Transport>
@@ -620,7 +630,7 @@ impl<'a> AzlinWorld<'a> {
             // AZCLOUD_TRANSPORT=https keeps to HTTPS.
             iroh: crate::iroh_lane::dialer(&|var: &str| std::env::var(var).ok())
                 .map(|dialer| (dialer, relay)),
-            layers: encryption::Layers::here(),
+            layers: encryption::Layers::here(keyring.store_arc()),
         }
     }
 }
@@ -718,7 +728,7 @@ impl Slot {
         relay: Option<&str>,
         keyring: &azcloud_kit::SharedKeyring,
     ) -> Result<Arc<dyn Drive>, DriveError> {
-        let world = AzlinWorld::here(&self.entry.id, relay);
+        let world = AzlinWorld::here(&self.entry.id, relay, keyring);
         self.open_azlin_in(rotated, records, token_url, keyring, world)
     }
 
@@ -1434,15 +1444,13 @@ pub(crate) struct DriveState {
     pub rotated: RotatedSessions,
     /// The Azlin drives that opened encrypted on worker threads, for the drives file.
     pub key_records: KeyRecords,
-    /// The keyring as the worker threads read and write it (azul's blocking keyring calls),
-    /// with the locks every AzDrive of this user shares beside the drives file: an Azlin
-    /// drive's session (its refreshes), the unfinished checkouts.
-    pub keyring: azcloud_kit::SharedKeyring,
-    /// The same keyring for the window's background work (the claims of the checkouts, the
-    /// daily look at the periods, the recovery registrations sent again): it never shows a
-    /// prompt - an entry the keychain hands over only after asking fails, and the work tries
-    /// again later.
-    pub quiet_keyring: azcloud_kit::SharedKeyring,
+    /// The keyrings, behind ONE gate that stays closed until the person's first action that needs
+    /// a credential ([`keyrings`]): the keyring as the worker threads read and write it (azul's
+    /// blocking keyring calls), with the locks every AzDrive of this user shares beside the
+    /// drives file - an Azlin drive's session (its refreshes), the unfinished checkouts.
+    pub keyrings: keyrings::Keyrings,
+    /// What waits for the keyring and what already started ([`lifecycle`]).
+    pub lifecycle: lifecycle::Lifecycle,
     /// Which drives' keys are wanted, read now, or wait for the user's Unlock (`unlock.rs`).
     pub unlocks: unlock::Unlocks,
     /// The action that waits for Touch ID or the password (`presence.rs`); one at a time.
@@ -1506,6 +1514,15 @@ pub(crate) struct DriveState {
 }
 
 impl DriveState {
+    /// The person's action `why` needs a credential: the keyring gate opens (once; later calls
+    /// change nothing), and the background work that waited for it starts after this callback
+    /// ([`lifecycle::drain`]). The ONE way the gate opens. Never from a timer or the start.
+    pub fn open_keyring(&mut self, why: &'static str) {
+        if self.keyrings.gate().open(why) {
+            self.lifecycle.gate_opened();
+        }
+    }
+
     /// The backstage page showing: the Options only while azul-appkit's settings page is open
     /// (its OK / Cancel close it), About while it is chosen.
     pub fn backstage_shown(&self) -> Option<usize> {
@@ -1910,6 +1927,11 @@ impl DriveState {
 // ==== Worker threads ====
 
 pub(crate) fn spawn(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, job: Job) {
+    // A job that is the person's action and needs the keyring opens its gate; background work
+    // never does (it waits for the gate: `lifecycle.rs`).
+    if let jobs::KeyringUse::Person(why) = job.keyring_use(&s.keyrings) {
+        s.open_keyring(why);
+    }
     s.running += 1;
     // A job a close would cut off half done is counted from here until it ends.
     let inflight = job
@@ -1921,6 +1943,7 @@ pub(crate) fn spawn(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, j
             RefAny::new(JobInit {
                 job: Some(job),
                 inflight,
+                keyrings: s.keyrings.clone(),
             }),
             app.clone(),
             jobs::job_thread,
@@ -1940,7 +1963,7 @@ pub(crate) fn open_slot(s: &mut DriveState, index: usize) -> Option<Arc<dyn Driv
     let records = s.key_records.clone();
     let token_url = s.token.url.clone();
     let relay = s.token.relay.clone();
-    let keyring = s.keyring.clone();
+    let keyring = s.keyrings.user().clone();
     let opened = s.slots.get_mut(index)?.open(
         &rotated,
         &records,
@@ -2543,8 +2566,9 @@ pub(crate) fn count_drive_roots(info: &mut CallbackInfo, app: &RefAny, s: &mut D
 }
 
 /// Reads a drive's keys from the keyring for the user (once at a time); the system may ask
-/// them. While the window's start gathers, the keys join its quiet round instead
-/// ([`unlock::Unlocks`]): nothing the window does by itself shows a prompt.
+/// them, and the person's action opens the keyring's gate. What the window does by itself - its
+/// start, the sync's timers - gathers instead (`unlocks.gathering`): it reads nothing while the
+/// gate is closed, and the drive waits for the person's Unlock ([`unlock::Unlocks`]).
 pub(crate) fn unlock(info: &mut CallbackInfo, s: &mut DriveState, index: usize) {
     let drive_id = s.slots[index].entry.id.clone();
     if matches!(&s.keyring_waiting, Some(KeyringOp::Unlock { drive_id: id }) if *id == drive_id)
@@ -2557,7 +2581,7 @@ pub(crate) fn unlock(info: &mut CallbackInfo, s: &mut DriveState, index: usize) 
         return;
     }
     if s.unlocks.gathering {
-        s.unlocks.want(&drive_id);
+        unlock::by_window(s, &drive_id);
         return;
     }
     let name = s.slots[index].entry.name.clone();
@@ -2885,7 +2909,7 @@ pub(crate) fn save_settings(info: &mut CallbackInfo, app: &RefAny, s: &mut Drive
 
 /// A keyring operation of the UI thread in flight or queued (the keyring answers one at a
 /// time). An Azlin drive's session is never written here: the worker threads write it under
-/// the drive's lock (`DriveState::keyring`), where a later write of the UI thread could put a
+/// the drive's lock (`DriveState::keyrings`), where a later write of the UI thread could put a
 /// spent drive token back over a newer one.
 pub(crate) enum KeyringOp {
     /// Reading a drive's keyring entry (keys, a session, secret settings) to open it.
@@ -3015,30 +3039,56 @@ pub(crate) enum KeyringCall {
 }
 
 /// Every keyring call of AzDrive's UI goes to the namespace the Azlin apps share: the drive
-/// sessions there are the ones the jobs' `AzulKeyring` re-reads and rotates.
-fn issue(info: &mut CallbackInfo, call: &KeyringCall) {
-    let shared = || azul_namespace(&KeyringNamespace::azlin_shared());
+/// sessions there are the ones the jobs' keyring re-reads and rotates. The call is made only when
+/// the keyring's gate admits it; whether it was made.
+fn issue(info: &mut CallbackInfo, gate: &azul_storage::keyring::KeyringGate, call: &KeyringCall) -> bool {
+    let op = match call {
+        KeyringCall::Get(_) => "get",
+        KeyringCall::Store(..) => "store",
+        #[cfg(not(feature = "encryption"))]
+        KeyringCall::Delete(_) => "delete",
+    };
+    let Some(shared) = ui_namespace(gate, op, &KeyringNamespace::azlin_shared()) else {
+        return false;
+    };
     match call {
-        KeyringCall::Get(key) => info.keyring_get_in(shared(), key.as_str()),
+        KeyringCall::Get(key) => info.keyring_get_in(shared, key.as_str()),
         KeyringCall::Store(key, secret) => {
-            info.keyring_store_in(shared(), key.as_str(), secret.as_str())
+            info.keyring_store_in(shared, key.as_str(), secret.as_str())
         }
         #[cfg(not(feature = "encryption"))]
-        KeyringCall::Delete(key) => info.keyring_delete_in(shared(), key.as_str()),
+        KeyringCall::Delete(key) => info.keyring_delete_in(shared, key.as_str()),
+    }
+    true
+}
+
+impl KeyringOp {
+    /// The person's action this operation serves, for the gate's record of what opened it.
+    fn why(&self) -> &'static str {
+        match self {
+            KeyringOp::Unlock { .. } => "unlock",
+            KeyringOp::Store { .. } => "keep a drive's keys",
+            #[cfg(not(feature = "encryption"))]
+            KeyringOp::Forget => "forget a drive's keys",
+            KeyringOp::BridgePassword => "copy the bridge password",
+        }
     }
 }
 
 /// Sends a keyring request now, or after the one in flight (the keyring's
-/// answer does not say which request it answers, so there is one at a time).
+/// answer does not say which request it answers, so there is one at a time). Every request is the
+/// person's: it opens the keyring's gate.
 pub(crate) fn keyring(
     info: &mut CallbackInfo,
     s: &mut DriveState,
     op: KeyringOp,
     call: KeyringCall,
 ) {
+    s.open_keyring(op.why());
     if s.keyring_waiting.is_none() {
-        issue(info, &call);
-        s.keyring_waiting = Some(op);
+        if issue(info, s.keyrings.gate(), &call) {
+            s.keyring_waiting = Some(op);
+        }
     } else {
         s.keyring_queue.push_back((op, call));
     }
@@ -3121,8 +3171,9 @@ extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackInfo) -> Upd
         },
     }
     if let Some((next, call)) = s.keyring_queue.pop_front() {
-        issue(&mut info, &call);
-        s.keyring_waiting = Some(next);
+        if issue(&mut info, s.keyrings.gate(), &call) {
+            s.keyring_waiting = Some(next);
+        }
     }
     Update::RefreshDom
 }
@@ -3943,6 +3994,8 @@ pub(crate) fn with_state(
         return Update::DoNothing;
     };
     f(info, &app, &mut guard);
+    // What waited for the keyring starts when this action opened it (`lifecycle.rs`).
+    lifecycle::drain(info, &app, &mut guard);
     // A dialog that waited for the one the user just closed.
     guard.popup.show_waiting();
     Update::RefreshDom
@@ -4172,8 +4225,9 @@ fn path_of(dir: Option<FilePath>) -> Option<PathBuf> {
 
 extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |info, app, s| {
-        // What the start opens by itself - the place it shows, the synced drives - reads its
-        // drives' keys quietly, in one round when the start is done: never a prompt.
+        // What the start opens by itself - the place it shows, the synced drives - reads no
+        // drive's keys: a drive whose keys are in the keyring waits for the person's Unlock
+        // (`unlock.rs`), and the keyring's gate stays closed.
         s.unlocks.gathering = true;
         azul_appkit::ui::on_window_created(&s.kit, info);
         // The size the window opened at (a window manager may have changed it).
@@ -4190,19 +4244,15 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
         // The trash of the drives on this computer: what is a month old and was found so a week
         // ago goes (AZ-U16).
         trash::start(info, app, s);
-        // A drive paid after "Stop waiting", or while AzDrive was closed, arrives now.
-        add_flow::start_claims(info, app, s);
-        // An Azlin drive whose period nears its end gets its next month from a kept token: now,
-        // then once a day while AzDrive runs.
-        periods::start_redemptions(info, app, s, None);
-        periods::start_timer(info, app, s);
-        // A recovery code the token server did not take yet is sent again (and a code from
-        // before the registration was kept is looked up in the server's list).
-        #[cfg(feature = "encryption")]
-        encryption::retry_registrations(info, app, s, None);
+        // Nothing of the keyring starts here: no claims of the checkouts, no look at the Azlin
+        // drives' periods, no recovery registration sent again. They wait for the person's first
+        // action that needs a credential ([`lifecycle`]).
         // Encrypted drives get smaller while the computer is idle on mains power.
         #[cfg(feature = "encryption")]
         encryption::start_recompression(info, app);
+        // The window's own timer: the notices, the trash, and - after the keyring opened - the
+        // looks that need it.
+        periods::start_timer(info, app, s);
         // This computer's client health: what the background work below scales by.
         health::note(s, health::read());
         // The drives' indexes catch up with what changed while AzDrive was closed - on a
@@ -4212,7 +4262,8 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
                 update_index(info, app, s, &drive_id);
             }
         }
-        // The synced drives show their kept states, and sync.
+        // The synced drives show their kept states, and sync. A drive whose keys are in the
+        // keyring waits for the person's Unlock: nothing is read here.
         sync_jobs::start(info, app, s);
         s.unlocks.gathering = false;
         unlock::flush(info, app, s);
@@ -4472,21 +4523,9 @@ pub fn start() {
         }
         _ => place,
     };
-    // The keyring as the worker threads use it (azul's blocking calls); the locks of its
-    // entries are the keyring's, shared by every Azlin app and profile of this user.
-    let keyring = azcloud_kit::SharedKeyring::new(
-        Arc::new(azul_storage_azul::azul_keyring::azlin_keyring(
-            azul_storage::keyring::Asking::User,
-        )),
-        KeyringNamespace::azlin_shared(),
-    );
-    // The same entries and locks, for background work: never a prompt.
-    let quiet_keyring = azcloud_kit::SharedKeyring::new(
-        Arc::new(azul_storage_azul::azul_keyring::azlin_keyring(
-            azul_storage::keyring::Asking::Never,
-        )),
-        KeyringNamespace::azlin_shared(),
-    );
+    // The keyrings, behind ONE closed gate: nothing of the start touches the system's keyring, and
+    // the first action of the person that needs a credential opens it (`keyrings.rs`).
+    let keyrings = keyrings::Keyrings::closed();
     // The caches' folder: `--cache-dir`, else AzDrive's in the user's cache folder; none in a
     // `--shot` run without the switch. The drives' index copies (encryption) live there too.
     let cache_dir = match &args.cache_dir {
@@ -4510,7 +4549,7 @@ pub fn start() {
     #[cfg(feature = "encryption")]
     let period_tokens = azcloud_kit::PeriodTokenStore::sealed(
         period_tokens_dir(drives_file.as_deref()),
-        keyring.clone(),
+        keyrings.user().clone(),
     );
     #[cfg(not(feature = "encryption"))]
     let period_tokens =
@@ -4640,8 +4679,8 @@ pub fn start() {
         token,
         rotated: RotatedSessions::default(),
         key_records: KeyRecords::default(),
-        keyring,
-        quiet_keyring,
+        keyrings,
+        lifecycle: lifecycle::Lifecycle::default(),
         unlocks: unlock::Unlocks::default(),
         presence: None,
         claims: claims_clock::ClaimsClock::default(),

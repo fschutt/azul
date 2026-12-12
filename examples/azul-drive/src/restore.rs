@@ -218,7 +218,7 @@ fn start(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
         drive_id,
         as_of,
         token_url,
-        keyring: s.keyring.clone(),
+        keyring: s.keyrings.user().clone(),
         encrypted,
     };
     spawn(info, app, s, job);

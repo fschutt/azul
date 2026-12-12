@@ -80,7 +80,7 @@ use azul_storage::{durable, keyring::Asking, crypto::{
         merge::keep_both, DriveBucket, IndexProfile, Maintained, Maintenance, MetaIndexProvider,
         MetaRepo, ReclaimOptions, RestoreSource,
     }, migrate::{migrate, MigrationState}, recompress::{run_pass, RecompressPolicy, RecompressState}, rotation::{self, reencrypt_pass, ReencryptState}, time::now_unix, trust::{EncState, RestoreKind, Via}, Drive, LocalDrive};
-use azul_storage_azul::{azul_keyring::azlin_keyring, azul_transport::AzulTransport};
+use azul_storage_azul::azul_transport::AzulTransport;
 
 use crate::{
     browse,
@@ -190,11 +190,11 @@ pub(crate) struct Layers {
 }
 
 impl Layers {
-    /// This computer's: the keys of the Azlin apps' shared keyring (it may ask the user), the run's cache
-    /// folder.
-    pub(crate) fn here() -> Layers {
+    /// This computer's: the keys of the Azlin apps' shared keyring (`keyring`: the app's, behind its gate;
+    /// it may ask the user), the run's cache folder.
+    pub(crate) fn here(keyring: Arc<dyn KeyringStore>) -> Layers {
         Layers {
-            keyring: Arc::new(azlin_keyring(Asking::User)),
+            keyring,
             index_root: drive_index_root(),
         }
     }
@@ -298,8 +298,9 @@ pub(crate) fn start_forget(
     // An Azlin drive's period vault on this computer is compared with the drive's own when the
     // job runs: months that are only here are not thrown away with the drive.
     let vault = s.slots[index].entry.azlin().map(|_| VaultCheck {
-        store: crate::periods::store_through(&s.period_tokens, &s.keyring),
+        store: crate::periods::store_through(&s.period_tokens, s.keyrings.user()),
         azlin: s.slots[index].azlin.clone(),
+        keyring: s.keyrings.user().clone(),
     });
     // A synced drive's pairing goes with it: its passes stop now; its state folder (the base, the
     // states and the logs, which name its files) is taken off with the rest; the files stay where
@@ -325,7 +326,7 @@ pub(crate) fn start_forget(
         sync_root: crate::sync_jobs::state_root(s),
         nodes_root: crate::nodes_root(),
         period_tokens: s.period_tokens.clone(),
-        outbox: s.keyring.outbox(),
+        outbox: s.keyrings.user().outbox(),
         picked_scratch: crate::picker::picked_scratch(),
         scratch_root: None,
     };
@@ -356,6 +357,8 @@ pub(crate) fn start_forget(
 pub(crate) struct VaultCheck {
     store: azcloud_kit::PeriodTokenStore,
     azlin: Option<Arc<azcloud_kit::AzlinAccount>>,
+    /// The keyring the drive's vault key is read from: the app's, behind its gate.
+    keyring: azcloud_kit::SharedKeyring,
 }
 
 impl VaultCheck {
@@ -365,7 +368,8 @@ impl VaultCheck {
     fn redundant(&self, drive_id: &str) -> Result<bool, String> {
         // A drive with no vault of its own (its key is not here) is held by this computer's alone:
         // not redundant unless it holds nothing.
-        let tokens = crate::jobs::drive_tokens(&self.store, drive_id, self.azlin.as_ref())?;
+        let tokens =
+            crate::jobs::drive_tokens(&self.store, drive_id, self.azlin.as_ref(), &self.keyring)?;
         tokens.local_is_redundant().map_err(|e| e.to_string())
     }
 }
@@ -1871,7 +1875,7 @@ fn restore_encrypted(auto: &AutoEncrypted, as_of: i64) -> Result<usize, String> 
     // state's policy touches none). The key permit's RestoreAsOf cell: a key change that is not over
     // refuses it (the repository would be opened with the key the change replaces).
     let permit = device::restore_permit(
-        &azlin_keyring(Asking::User),
+        auto.keyring().as_ref(),
         auto.drive(),
         state.has_drive_index(),
     )
@@ -1881,7 +1885,7 @@ fn restore_encrypted(auto: &AutoEncrypted, as_of: i64) -> Result<usize, String> 
         let key = device::unlock_for_restore(
             &permit,
             bucket.as_ref(),
-            &azlin_keyring(Asking::User),
+            auto.keyring().as_ref(),
             auto.drive(),
         )
         .map_err(|e| e.to_string())?
@@ -2958,6 +2962,36 @@ pub(crate) struct RotationStopped {
     pub taken: RecordTaken,
 }
 
+impl EncryptionJob {
+    /// What the job does with the keyring, for `spawn` ([`crate::jobs::KeyringUse`]). Every job is
+    /// the person's action, but the work that runs by itself in the background: the look at a
+    /// drive's keys and the registration of a recovery key sent again hold the app's quiet
+    /// keyring, and the idle passes (maintenance, recompression, the totals) work on a drive
+    /// that is open already.
+    pub(crate) fn keyring_use(&self, keyrings: &crate::keyrings::Keyrings) -> crate::jobs::KeyringUse {
+        use crate::jobs::KeyringUse;
+        let quiet = |keyring: &azcloud_kit::SharedKeyring, why: &'static str| {
+            if keyrings.is_background(keyring) {
+                KeyringUse::Background
+            } else {
+                KeyringUse::Person(why)
+            }
+        };
+        match self {
+            EncryptionJob::Maintain { .. }
+            | EncryptionJob::Recompress { .. }
+            | EncryptionJob::Totals { .. } => KeyringUse::Background,
+            EncryptionJob::RegisterRecoveryKey { keyring, .. } => {
+                quiet(keyring, "register a recovery key")
+            }
+            EncryptionJob::Keys(crate::recovery_keys::KeysJob::List { keyring, .. }) => {
+                quiet(keyring, "list the recovery keys")
+            }
+            _ => KeyringUse::Person("encrypt a drive"),
+        }
+    }
+}
+
 /// What an encryption task found.
 pub(crate) enum EncryptionOutcome {
     /// The recovery code to show (`Err`: why there is none).
@@ -3072,9 +3106,10 @@ pub(crate) enum EncryptionOutcome {
     },
 }
 
-/// Runs on a worker thread.
-pub(crate) fn run(job: EncryptionJob) -> EncryptionOutcome {
-    let keyring = azlin_keyring(Asking::User);
+/// Runs on a worker thread. `keyrings`: the app's, behind their gate; the job's own keyring is the one
+/// the person's actions use.
+pub(crate) fn run(job: EncryptionJob, keyrings: &crate::keyrings::Keyrings) -> EncryptionOutcome {
+    let keyring = keyrings.store(Asking::User);
     match job {
         EncryptionJob::SetUp {
             drive_id,
@@ -3312,7 +3347,7 @@ pub(crate) fn run(job: EncryptionJob) -> EncryptionOutcome {
             }
         }
         EncryptionJob::Contacts(job) => {
-            EncryptionOutcome::Contacts(crate::recovery_contacts::run(job))
+            EncryptionOutcome::Contacts(crate::recovery_contacts::run(job, keyrings))
         }
         EncryptionJob::CountDevices { drive_id, auto } => {
             let result = device::other_devices(auto.bucket().as_ref(), &keyring, auto.drive())
@@ -3838,7 +3873,7 @@ pub(crate) fn invite_device(
         drive_id: drive_id.to_string(),
         auto,
         token_url,
-        shared: s.keyring.clone(),
+        shared: s.keyrings.user().clone(),
         name: drive_name(s, drive_id),
     };
     spawn(info, app, s, Job::Encryption(job));
@@ -3997,7 +4032,7 @@ pub(crate) fn begin_registration(
     let job = EncryptionJob::RegisterRecoveryKey {
         drive_id: drive_id.to_string(),
         token_url,
-        keyring: s.keyring.clone(),
+        keyring: s.keyrings.user().clone(),
         pending,
     };
     spawn(info, app, s, Job::Encryption(job));
@@ -4193,7 +4228,7 @@ pub(crate) fn retry_registrations(
         let job = EncryptionJob::RegisterRecoveryKey {
             drive_id,
             token_url,
-            keyring: s.quiet_keyring.clone(),
+            keyring: s.keyrings.background().clone(),
             pending,
         };
         spawn(info, app, s, Job::Encryption(job));
@@ -5029,7 +5064,7 @@ extern "C" fn on_recovery_lockdown(mut data: RefAny, mut info: CallbackInfo) -> 
             drive_id,
             code,
             token_url,
-            keyring: s.keyring.clone(),
+            keyring: s.keyrings.user().clone(),
         };
         spawn(info, app, s, Job::Encryption(job));
     })
@@ -5037,6 +5072,11 @@ extern "C" fn on_recovery_lockdown(mut data: RefAny, mut info: CallbackInfo) -> 
 
 #[cfg(test)]
 mod tests {
+    /// The job run on the keyrings of a test (the process's map, an open gate).
+    fn run_test(job: EncryptionJob) -> EncryptionOutcome {
+        super::run(job, &crate::keyrings::test_keyrings())
+    }
+
     use azul::sensor::NetworkKind;
     use azul_storage::{crypto::DriveKey, footprint::KeyEntry, trust::EncState};
 
@@ -5822,7 +5862,7 @@ mod tests {
             Arc::new(MemoryKeyring::new()),
             None,
         ));
-        let outcome = run(EncryptionJob::Migrate {
+        let outcome = run_test(EncryptionJob::Migrate {
             drive_id: String::from("d_1"),
             auto,
             state_file: file.clone(),
@@ -6895,7 +6935,7 @@ mod tests {
         assert!(proof(&UnreadableKeyring, a_checked_code(), Some(&NeverAsked)).is_none());
     }
 
-    /// X-TESTFIX-AZUL2-4: the keyring `run` and `wrap` build - `azlin_keyring`, the one place - is,
+    /// X-TESTFIX-AZUL2-4: the keyring `run` and `wrap` build - `azlin_keyring`, the one place, behind the gate - is,
     /// in this crate's test build, a map in this process and NOT the system keychain. The test
     /// binary links a libazul built without its own `test-hooks`, which ignores `AZ_KEYRING=memory`:
     /// the two `x_delta_azdrive_keys_20_*` tests below left their drives' keys in the owner's real
@@ -6906,11 +6946,11 @@ mod tests {
     fn x_testfix_azul2_4_the_keyring_a_test_build_reaches_is_a_map_of_this_process_and_never_the_system_keychain(
     ) {
         for asking in [Asking::User, Asking::Never] {
-            let keyring = azlin_keyring(asking);
+            let keyring = crate::keyrings::test_keyring(asking);
             assert_eq!(
                 keyring.protection(),
                 azul_storage::keyring::Protection::Memory,
-                "azlin_keyring({asking:?}) is the SYSTEM keyring in this test build: a test that \
+                "test_keyring({asking:?}) is the SYSTEM keyring in this test build: a test that \
                  reaches it writes the owner's real keychain. azul-storage's cargo feature \
                  `memory-keyring` belongs in this crate's [dev-dependencies]"
             );
@@ -6918,8 +6958,8 @@ mod tests {
         // Only now, with the map known to be the one in front of it: what one asking writes the
         // other reads (one map per process), and an entry that is not there is no error.
         let entry = "x-testfix-azul2-4/seam";
-        let user = azlin_keyring(Asking::User);
-        let never = azlin_keyring(Asking::Never);
+        let user = crate::keyrings::test_keyring(Asking::User);
+        let never = crate::keyrings::test_keyring(Asking::Never);
         assert_eq!(never.get(entry), Ok(None));
         user.set(entry, "kept in memory").unwrap();
         assert_eq!(never.get(entry).unwrap().as_deref(), Some("kept in memory"));
@@ -6942,14 +6982,14 @@ mod tests {
         let auto = Arc::new(AutoEncrypted::new(
             bucket.clone(),
             drive,
-            Arc::new(azlin_keyring(Asking::User)),
+            Arc::new(crate::keyrings::test_keyring(Asking::User)),
             Some(Arc::new(MemoryProvider)),
         ));
         let seen: Arc<Mutex<Option<(bool, bool)>>> = Arc::new(Mutex::new(None));
         let before: Before = {
             let (seen, bucket) = (Arc::clone(&seen), Arc::clone(&bucket));
             Box::new(move || {
-                let key = device::load_drive_key(&azlin_keyring(Asking::User), drive)
+                let key = device::load_drive_key(&crate::keyrings::test_keyring(Asking::User), drive)
                     .map_err(|e| e.to_string())?
                     .is_some();
                 let files = device::is_encrypted(bucket.as_ref()).map_err(|e| e.to_string())?;
@@ -6957,7 +6997,7 @@ mod tests {
                 Ok(())
             })
         };
-        let outcome = run(EncryptionJob::SetUp {
+        let outcome = run_test(EncryptionJob::SetUp {
             drive_id: drive.to_string(),
             auto,
             new_drive: false,
@@ -6973,7 +7013,7 @@ mod tests {
             "when the mark was saved there was no key in the keyring and no key file in the bucket"
         );
         assert!(
-            device::load_drive_key(&azlin_keyring(Asking::User), drive)
+            device::load_drive_key(&crate::keyrings::test_keyring(Asking::User), drive)
                 .unwrap()
                 .is_some(),
             "and then the key was made"
@@ -6991,12 +7031,12 @@ mod tests {
         let auto = Arc::new(AutoEncrypted::new(
             bucket.clone(),
             drive,
-            Arc::new(azlin_keyring(Asking::User)),
+            Arc::new(crate::keyrings::test_keyring(Asking::User)),
             Some(Arc::new(MemoryProvider)),
         ));
         let before: Before =
             Box::new(|| Err(String::from("the settings folder cannot be written")));
-        let outcome = run(EncryptionJob::SetUp {
+        let outcome = run_test(EncryptionJob::SetUp {
             drive_id: drive.to_string(),
             auto,
             new_drive: false,
@@ -7009,7 +7049,7 @@ mod tests {
             _ => panic!("a mark that is not on disk is an error"),
         }
         assert!(
-            device::load_drive_key(&azlin_keyring(Asking::User), drive)
+            device::load_drive_key(&crate::keyrings::test_keyring(Asking::User), drive)
                 .unwrap()
                 .is_none(),
             "no key was made"
@@ -9255,7 +9295,7 @@ mod tests {
     #[test]
     fn x_delta_keys5_1_the_check_code_job_looks_at_the_wrap_in_both_arms() {
         let drive = "x-delta-keys5-1-run";
-        let keyring = azlin_keyring(Asking::User);
+        let keyring = crate::keyrings::test_keyring(Asking::User);
         let bucket = Arc::new(azul_storage::meta::MemoryBucket::new());
         let (_held, c3) =
             device::setup_new_drive(bucket.as_ref(), &keyring, drive, cheap_kdf().unwrap())
@@ -9263,10 +9303,10 @@ mod tests {
         let auto = Arc::new(AutoEncrypted::new(
             bucket.clone(),
             drive,
-            Arc::new(azlin_keyring(Asking::User)),
+            Arc::new(crate::keyrings::test_keyring(Asking::User)),
             Some(Arc::new(MemoryProvider)),
         ));
-        let look = |look: WrapLook, code: &RecoveryCode| match run(EncryptionJob::CheckCode {
+        let look = |look: WrapLook, code: &RecoveryCode| match run_test(EncryptionJob::CheckCode {
             drive_id: drive.to_string(),
             auto: Arc::clone(&auto),
             code: code.clone(),
@@ -9460,7 +9500,7 @@ mod tests {
     #[test]
     fn x_delta_keys5_6_the_new_code_job_answers_its_own_outcome() {
         let drive = "x-delta-keys5-6-run";
-        let keyring = azlin_keyring(Asking::User);
+        let keyring = crate::keyrings::test_keyring(Asking::User);
         let bucket = Arc::new(azul_storage::meta::MemoryBucket::new());
         device::setup_new_drive(bucket.as_ref(), &keyring, drive, cheap_kdf().unwrap()).unwrap();
         let mut faults = WrapFaults::over(&bucket);
@@ -9468,10 +9508,10 @@ mod tests {
         let auto = Arc::new(AutoEncrypted::new(
             Arc::new(faults),
             drive,
-            Arc::new(azlin_keyring(Asking::User)),
+            Arc::new(crate::keyrings::test_keyring(Asking::User)),
             Some(Arc::new(MemoryProvider)),
         ));
-        match run(EncryptionJob::NewCode {
+        match run_test(EncryptionJob::NewCode {
             drive_id: drive.to_string(),
             auto,
             before: None,
@@ -9913,7 +9953,7 @@ mod tests {
     #[test]
     fn x_delta_keys3_6_the_restore_of_a_version_is_refused_while_a_key_change_is_not_over() {
         let drive = "d_k36_restore";
-        let keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring(Asking::User));
+        let keyring: Arc<dyn KeyringStore> = Arc::new(crate::keyrings::test_keyring(Asking::User));
         let bucket = a_rotation_stopped_after_its_members_step(drive, Arc::clone(&keyring));
         let auto = drive_over(drive, Arc::clone(&keyring), Arc::clone(&bucket));
         let manifest = bucket.objects();

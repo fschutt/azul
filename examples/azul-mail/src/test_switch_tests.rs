@@ -121,11 +121,13 @@ fn this_shipped_process_takes_nothing_from_its_environment() {
 /// own word, made before any entry is touched.
 #[test]
 fn the_keyring_a_test_build_reaches_is_a_map_of_this_process_and_never_the_system_keychain() {
-    use azul_storage::{keyring::{Asking, KeyringStore, Protection}};
-    use azul_storage_azul::{azul_keyring::azlin_keyring};
+    use azul_storage::keyring::{Asking, KeyringGate, KeyringStore, Protection};
+    use azul_storage_azul::azul_keyring::azlin_keyring;
+    // A gate that is open: only the object's own word is asked, and no entry is touched.
+    let gate = KeyringGate::opened_for("a test of the keyring's protection");
     for asking in [Asking::User, Asking::Never] {
         assert_eq!(
-            azlin_keyring(asking).protection(),
+            azlin_keyring(&gate, asking).protection(),
             Protection::Memory,
             "azlin_keyring({asking:?}) is the SYSTEM keyring in this test build: a test that \
              reaches it writes the owner's real keychain. azul-storage's cargo feature \

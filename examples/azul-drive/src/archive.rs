@@ -574,7 +574,7 @@ pub(crate) fn register_device_key(
     };
     let job = Job::RegisterDeviceKey {
         token_url,
-        keyring: s.keyring.clone(),
+        keyring: s.keyrings.user().clone(),
         drive_id: azlin_id,
     };
     spawn(info, app, s, job);
@@ -622,7 +622,7 @@ pub(crate) fn prove_start(
     s.info(Phrase::new("azdrive-archive-proving").arg("drive", name.as_str()));
     let job = Job::ArchiveProve {
         token_url,
-        keyring: s.keyring.clone(),
+        keyring: s.keyrings.user().clone(),
         drive_id: azlin_id,
         via,
         checkout,

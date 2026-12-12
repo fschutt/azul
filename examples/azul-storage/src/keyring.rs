@@ -9,13 +9,23 @@
 //! the new one; azcloud-kit does both under a lock every process shares. Nothing here logs a
 //! secret or puts one in `Debug` output.
 
-use std::fmt;
+use std::{
+    fmt,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, OnceLock,
+    },
+};
 
 pub use crate::footprint::{Allow, Protection};
 
 /// Why the keyring could not help.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyringError {
+    /// The app has not opened its keyring gate yet ([`KeyringGate`]): nothing the person did needs
+    /// the keyring so far, so no operation reached it. Not the system's answer: no prompt was
+    /// shown, no entry was read.
+    Deferred,
     /// The user refused (a biometric prompt cancelled or failed).
     Denied,
     /// There is no keyring on this system (none installed, none running).
@@ -27,6 +37,9 @@ pub enum KeyringError {
 impl fmt::Display for KeyringError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            KeyringError::Deferred => f.write_str(
+                "the keyring is not opened yet (it opens with the first action that needs it)",
+            ),
             KeyringError::Denied => f.write_str("the keyring refused (the prompt was declined)"),
             KeyringError::Unavailable => f.write_str("no keyring is available on this system"),
             KeyringError::Failed(why) => write!(f, "the keyring failed: {why}"),
@@ -118,6 +131,207 @@ pub trait KeyringStore: Send + Sync {
     fn hold(&self, key: &str) -> Result<crate::lock::HeldLock, KeyringError> {
         crate::lock::in_process(key, ENTRY_LOCK_WAIT)
             .map_err(|e| KeyringError::Failed(e.to_string()))
+    }
+}
+
+/// Whether an app may touch the system keyring yet.
+///
+/// One gate per app. It is made closed at the app's root and cloned into everything that holds a
+/// keyring. The clones share one state.
+///
+/// A normal start of an app does no keyring operation at all: no read, no write, no delete, no
+/// quiet read. The keychain asks the person for a password on the first one, and nobody has asked
+/// for anything yet. The gate guarantees it. Every keyring an app reaches the system through is a
+/// [`GatedKeyring`] over this gate, and a closed gate answers [`KeyringError::Deferred`] without
+/// calling the system.
+///
+/// The app opens the gate ([`KeyringGate::open`]) from the person's first action that needs a
+/// credential: Unlock, Sync now, a drive added, a payment claimed. Opening is idempotent. Only the
+/// first call answers `true`, and that caller starts the background work that waited for the
+/// keyring.
+///
+/// The counts are for tests and diagnostics. [`KeyringGate::refused`] counts what a closed gate
+/// turned away. An app that works as designed has none: it never asks before the person acts.
+/// [`KeyringGate::admitted`] counts what an open gate let through.
+#[derive(Clone, Debug)]
+pub struct KeyringGate {
+    state: Arc<GateState>,
+}
+
+#[derive(Debug, Default)]
+struct GateState {
+    opened: AtomicBool,
+    why: OnceLock<&'static str>,
+    refused: AtomicUsize,
+    admitted: AtomicUsize,
+}
+
+impl KeyringGate {
+    /// A closed gate: the state of an app at its start.
+    #[must_use]
+    pub fn closed() -> KeyringGate {
+        KeyringGate {
+            state: Arc::new(GateState::default()),
+        }
+    }
+
+    /// A gate that is open from the start, for a program whose whole run is one explicit action
+    /// (a command line tool the person typed, a test): `why` names the action.
+    #[must_use]
+    pub fn opened_for(why: &'static str) -> KeyringGate {
+        let gate = KeyringGate::closed();
+        gate.open(why);
+        gate
+    }
+
+    /// Opens the gate, from the person's action `why` (a short name for diagnostics: "unlock",
+    /// "add drive"). Answers `true` for the call that opened it and `false` for every later one:
+    /// the caller that sees `true` starts the background work that waited.
+    pub fn open(&self, why: &'static str) -> bool {
+        if self
+            .state
+            .opened
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return false;
+        }
+        let _ = self.state.why.set(why);
+        true
+    }
+
+    /// Whether the gate is open.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        self.state.opened.load(Ordering::SeqCst)
+    }
+
+    /// The action that opened the gate (`None` while it is closed).
+    #[must_use]
+    pub fn opened_by(&self) -> Option<&'static str> {
+        self.state.why.get().copied()
+    }
+
+    /// How many operations the closed gate turned away.
+    #[must_use]
+    pub fn refused(&self) -> usize {
+        self.state.refused.load(Ordering::SeqCst)
+    }
+
+    /// How many operations the open gate let through.
+    #[must_use]
+    pub fn admitted(&self) -> usize {
+        self.state.admitted.load(Ordering::SeqCst)
+    }
+
+    /// Counts and decides one operation `op` (`get`, `set`, `delete`).
+    ///
+    /// # Errors
+    ///
+    /// [`KeyringError::Deferred`] while the gate is closed.
+    pub fn admit(&self, op: &str) -> Result<(), KeyringError> {
+        if self.is_open() {
+            self.state.admitted.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        }
+        let before = self.state.refused.fetch_add(1, Ordering::SeqCst);
+        // The first few say where the app asked too early; a loop of them says it once.
+        if before < REFUSALS_SAID {
+            eprintln!(
+                "[keyring] {op} turned away: no action of the person has opened the keyring yet"
+            );
+        }
+        Err(KeyringError::Deferred)
+    }
+}
+
+/// How many turned-away operations are said on stderr.
+const REFUSALS_SAID: usize = 3;
+
+/// A keyring behind a [`KeyringGate`]: every `get`, `set` and `delete` asks the gate first, and a
+/// closed one answers [`KeyringError::Deferred`] without calling `inner`. The system's keyring is
+/// never reachable in any other way.
+pub struct GatedKeyring<K> {
+    inner: K,
+    gate: KeyringGate,
+    /// The person's action this keyring serves: its first operation opens the gate.
+    opens: Option<&'static str>,
+}
+
+impl<K> GatedKeyring<K> {
+    /// `inner` behind `gate`. It never opens the gate: it is the keyring of work that runs by
+    /// itself (a timer, a retry), which waits until the person opened it.
+    #[must_use]
+    pub fn new(inner: K, gate: KeyringGate) -> Self {
+        GatedKeyring {
+            inner,
+            gate,
+            opens: None,
+        }
+    }
+
+    /// This keyring as the one of what the person does: its first operation IS the person's action
+    /// `why` reaching for a credential, so it opens the gate (once; later ones change nothing).
+    /// Work that runs by itself must never hold this one.
+    #[must_use]
+    pub fn opening_for(mut self, why: &'static str) -> Self {
+        self.opens = Some(why);
+        self
+    }
+
+    fn admit(&self, op: &str) -> Result<(), KeyringError> {
+        if let Some(why) = self.opens {
+            self.gate.open(why);
+        }
+        self.gate.admit(op)
+    }
+
+    /// The gate this keyring asks.
+    #[must_use]
+    pub fn gate(&self) -> &KeyringGate {
+        &self.gate
+    }
+
+    /// The keyring behind the gate: for what the gate does not decide (its namespace, whether it
+    /// is quiet). Its operations are not reachable from here without the gate: a caller that
+    /// holds it already has the key to the system.
+    #[must_use]
+    pub fn inner(&self) -> &K {
+        &self.inner
+    }
+}
+
+impl<K> fmt::Debug for GatedKeyring<K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GatedKeyring")
+            .field("open", &self.gate.is_open())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<K: KeyringStore> KeyringStore for GatedKeyring<K> {
+    fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        self.admit("get")?;
+        self.inner.get(key)
+    }
+
+    fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
+        self.admit("set")?;
+        self.inner.set(key, secret)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), KeyringError> {
+        self.admit("delete")?;
+        self.inner.delete(key)
+    }
+
+    fn protection(&self) -> Protection {
+        self.inner.protection()
+    }
+
+    fn hold(&self, key: &str) -> Result<crate::lock::HeldLock, KeyringError> {
+        // A hold is a lock file of this user, not an operation on the system's keyring.
+        self.inner.hold(key)
     }
 }
 
@@ -218,5 +432,103 @@ impl KeyringStore for MemoryKeyring {
 
     fn protection(&self) -> Protection {
         Protection::Memory
+    }
+}
+
+/// A keyring in a map that counts every operation, for tests of the lifecycle: an app that must
+/// not touch the keyring at its start asserts [`CountingKeyring::operations`] is zero. `Debug`
+/// shows the counts, never a text.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Default)]
+pub struct CountingKeyring {
+    inner: MemoryKeyring,
+    gets: AtomicUsize,
+    sets: AtomicUsize,
+    deletes: AtomicUsize,
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl CountingKeyring {
+    /// An empty keyring that has seen no operation.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Reads, writes and removals, in this order.
+    #[must_use]
+    pub fn counts(&self) -> (usize, usize, usize) {
+        (
+            self.gets.load(Ordering::SeqCst),
+            self.sets.load(Ordering::SeqCst),
+            self.deletes.load(Ordering::SeqCst),
+        )
+    }
+
+    /// Every operation seen: reads, writes and removals.
+    #[must_use]
+    pub fn operations(&self) -> usize {
+        let (gets, sets, deletes) = self.counts();
+        gets + sets + deletes
+    }
+
+    /// The names of the entries (never a text).
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        self.inner.names()
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl fmt::Debug for CountingKeyring {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CountingKeyring")
+            .field("counts", &self.counts())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl KeyringStore for CountingKeyring {
+    fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        self.gets.fetch_add(1, Ordering::SeqCst);
+        self.inner.get(key)
+    }
+
+    fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
+        self.sets.fetch_add(1, Ordering::SeqCst);
+        self.inner.set(key, secret)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), KeyringError> {
+        self.deletes.fetch_add(1, Ordering::SeqCst);
+        self.inner.delete(key)
+    }
+
+    fn protection(&self) -> Protection {
+        Protection::Memory
+    }
+}
+
+/// A shared keyring is a keyring: a test keeps its handle on the counter while the gate owns a clone.
+impl<T: KeyringStore + ?Sized> KeyringStore for Arc<T> {
+    fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        (**self).get(key)
+    }
+
+    fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
+        (**self).set(key, secret)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), KeyringError> {
+        (**self).delete(key)
+    }
+
+    fn protection(&self) -> Protection {
+        (**self).protection()
+    }
+
+    fn hold(&self, key: &str) -> Result<crate::lock::HeldLock, KeyringError> {
+        (**self).hold(key)
     }
 }

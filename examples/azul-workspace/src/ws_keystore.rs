@@ -1,8 +1,9 @@
 //! The key store of the system as the core's `KeyStore`: the keyring of the device, and the SSH of a
 //! server whose key is kept there.
 //!
-//! The core names a seam ([`azworkspace_core::key_store::KeyStore`]) and the app binds it here to
-//! `azlin_keyring`, the one place the Azlin apps' keyring is built. A value goes in and comes out as
+//! The core names a seam ([`azworkspace_core::key_store::KeyStore`]) and the app binds it here to the
+//! keyring of its services ([`crate::ws::Services::keyring`], made once behind the keyring's gate: nothing
+//! here builds a keyring). A value goes in and comes out as
 //! a [`Secret`], which is wiped when it is dropped. A refusal of the keyring is words that name the
 //! entry and never its value.
 //!
@@ -17,8 +18,7 @@ use std::{
     time::Duration,
 };
 
-use azul_storage::keyring::{Asking, KeyringStore};
-use azul_storage_azul::azul_keyring::azlin_keyring;
+use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     key_store::{load, KeyStore},
     ssh::{HostKey, OpenSsh, Output, SshTransport, Target},
@@ -29,17 +29,9 @@ use azworkspace_core::{
     words::{Outcome, Words},
 };
 
-/// The keyring of this device. `Asking::User` may show the system's unlock dialog, `Asking::Never`
-/// answers a refusal where it would have had to.
-pub(crate) struct DeviceKeys {
-    asking: Asking,
-}
-
-impl DeviceKeys {
-    pub(crate) fn new(asking: Asking) -> DeviceKeys {
-        DeviceKeys { asking }
-    }
-}
+/// The key store of a run that reads no key: the SSH that only scans host keys makes its own key and
+/// asks nobody for one.
+struct NoKeys;
 
 /// The key store over a keyring that a job was given: the keyring of the device, or the one a
 /// sample run keeps in memory. A job that makes a key for a server it orders keeps it here, and
@@ -72,17 +64,17 @@ impl KeyStore for KeyringKeys {
     }
 }
 
-impl KeyStore for DeviceKeys {
-    fn put(&self, name: &str, key: &Secret) -> Outcome<()> {
-        azlin_keyring(self.asking).set(name, key.expose()).map_err(|_| failed(name))
+impl KeyStore for NoKeys {
+    fn put(&self, name: &str, _key: &Secret) -> Outcome<()> {
+        Err(failed(name))
     }
 
     fn get(&self, name: &str) -> Outcome<Option<Secret>> {
-        azlin_keyring(self.asking).get(name).map(|found| found.map(Secret::from_string)).map_err(|_| failed(name))
+        Err(failed(name))
     }
 
     fn remove(&self, name: &str) -> Outcome<()> {
-        azlin_keyring(self.asking).delete(name).map_err(|_| failed(name))
+        Err(failed(name))
     }
 }
 
@@ -105,9 +97,9 @@ pub(crate) struct StoreSsh {
 }
 
 impl StoreSsh {
-    /// The SSH of the key `name` of the keyring of this device.
-    pub(crate) fn device(name: String) -> StoreSsh {
-        StoreSsh::over(Arc::new(DeviceKeys::new(Asking::User)), name)
+    /// The SSH of the key `name` of `keyring`, the keyring of the services that made the job.
+    pub(crate) fn device(keyring: Arc<dyn KeyringStore>, name: String) -> StoreSsh {
+        StoreSsh::over(Arc::new(KeyringKeys::new(keyring)), name)
     }
 
     /// The SSH of the key `name` of `keys`.
@@ -118,7 +110,7 @@ impl StoreSsh {
     /// The SSH that only reads host keys, for a computer that has no `ssh-keyscan` (a phone): the
     /// pure-Rust client with a key made for it. It signs in nowhere.
     pub(crate) fn scanner() -> StoreSsh {
-        StoreSsh { keys: Arc::new(DeviceKeys::new(Asking::Never)), source: Source::Throwaway, client: Mutex::new(None) }
+        StoreSsh { keys: Arc::new(NoKeys), source: Source::Throwaway, client: Mutex::new(None) }
     }
 
     /// The transport of this key: made at the first call, the same one after it.

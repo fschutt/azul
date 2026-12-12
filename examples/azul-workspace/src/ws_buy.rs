@@ -627,7 +627,7 @@ fn look_expiry(ws: &mut Ws, out: &mut Vec<Effect>) {
 }
 
 /// Whether the buy cards are on a page that is open now.
-fn offer_visible(ws: &Ws) -> bool {
+pub(crate) fn offer_visible(ws: &Ws) -> bool {
     if ws.onboarding_open {
         return ws.workspace.onboarding.page == azworkspace_core::admin_model::Page::WebAddress && ws.onboard.picker.mode == Mode::NoDomain;
     }
@@ -639,6 +639,10 @@ fn offer_visible(ws: &Ws) -> bool {
 /// does any of it by itself.
 pub(crate) fn due(ws: &Ws, now: u64) -> Option<BuyAct> {
     if ws.services.sample_dns.is_some() || ws.running > 0 {
+        return None;
+    }
+    // The first look reads the keys of the sellers for a purchase that is open: it waits for the person.
+    if !ws.services.keys_ready() {
         return None;
     }
     if !ws.buy.loaded {

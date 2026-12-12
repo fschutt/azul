@@ -13,7 +13,7 @@ use std::{
 };
 
 use azul_storage::{
-    keyring::{Asking, KeyringStore},
+    keyring::{Asking, KeyringGate, KeyringStore},
     transport::Transport,
 };
 use azul_storage_azul::azul_keyring::{azlin_keyring, azlin_keyring_of};
@@ -55,8 +55,14 @@ pub(crate) struct Services {
     /// What "Get a domain" touches besides the web: the journals of the purchases and the clock (and the simulators of a sample run).
     pub(crate) buy: crate::ws_buy_fakes::BuyServices,
     /// The keyring of the system: the tokens and secrets of the user live here and nowhere else.
-    /// Blocking: only a worker reads or writes it.
+    /// Blocking: only a worker reads or writes it. It is the keyring of what the person does: its
+    /// first operation opens the gate. Behind the gate the start of the app does nothing with it.
     pub(crate) keyring: Arc<dyn KeyringStore>,
+    /// The keyring of what runs by itself (the timer's looks): the same keyring behind the same gate,
+    /// but it never opens it and never shows the system's prompt.
+    pub(crate) timer_keyring: Arc<dyn KeyringStore>,
+    /// The gate of both: closed until the person's first action that reaches for a credential.
+    pub(crate) gate: KeyringGate,
     /// What the move of a domain's DNS to Cloudflare touches besides the web: the name servers, the clock, the saved state.
     pub(crate) mover: crate::ws_move_fakes::MoveServices,
     /// The stores of secrets and the question to the person before a value is shown.
@@ -76,6 +82,8 @@ impl Services {
         // a phone has no `ssh-keyscan`: it reads a host key with the pure-Rust client
         let ssh: Arc<dyn SshTransport> = if cfg!(any(target_os = "android", target_os = "ios")) { Arc::new(StoreSsh::scanner()) } else { Arc::new(OpenSsh::default()) };
         let http: Arc<dyn Transport> = Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace"));
+        // The start reaches for no credential: the gate opens with the person's first action that does.
+        let gate = KeyringGate::closed();
         Services {
             ssh,
             reach: Arc::new(TcpReach::default()),
@@ -84,7 +92,9 @@ impl Services {
             sample_dns: None,
             vm: crate::ws_vm_fakes::VmServices::real(),
             buy: crate::ws_buy_fakes::BuyServices::real(),
-            keyring: Arc::new(azlin_keyring(Asking::User)),
+            keyring: Arc::new(azlin_keyring(&gate, Asking::User).opening_for("a workspace action")),
+            timer_keyring: Arc::new(azlin_keyring(&gate, Asking::Never)),
+            gate,
             mover: crate::ws_move_fakes::MoveServices::real(),
             secrets: crate::ws_secrets::SecretServices::real(),
         }
@@ -95,15 +105,33 @@ impl Services {
     /// services as they are.
     pub(crate) fn for_key(&self, key: Option<&KeyRef>) -> Services {
         match key.and_then(KeyRef::store_name) {
-            Some(name) if self.sample_dns.is_none() => Services { ssh: Arc::new(StoreSsh::device(name)), ..self.clone() },
+            Some(name) if self.sample_dns.is_none() => Services { ssh: Arc::new(StoreSsh::device(self.keyring.clone(), name)), ..self.clone() },
             _ => self.clone(),
         }
+    }
+
+    /// The services of work that starts by itself (a timer's look): the keyring of it never opens the
+    /// gate and never asks the person.
+    pub(crate) fn for_timer(&self) -> Services {
+        Services { keyring: self.timer_keyring.clone(), ..self.clone() }
+    }
+
+    /// The keyring a job that keeps a key is given: none in a sample run (it keeps the key in memory and
+    /// touches no keyring).
+    pub(crate) fn keyring_for_jobs(&self) -> Option<Arc<dyn KeyringStore>> {
+        self.sample_dns.is_none().then(|| self.keyring.clone())
+    }
+
+    /// Whether a credential may be read: the person's action opened the gate (a sample run has none).
+    pub(crate) fn keys_ready(&self) -> bool {
+        self.gate.is_open()
     }
 
     /// The stand-ins: nothing leaves this computer.
     pub(crate) fn sample() -> Services {
         let world = crate::ws_vm_fakes::VmWorld::new();
         let buy_world = crate::ws_buy_fakes::BuyWorld::new();
+        let keyring: Arc<dyn KeyringStore> = Arc::new(ws_fakes::SampleKeyring::default());
         Services {
             ssh: Arc::new(ws_fakes::SampleSsh::default()),
             reach: Arc::new(ws_fakes::SampleReach(true)),
@@ -112,7 +140,9 @@ impl Services {
             sample_dns: Some(0),
             vm: crate::ws_vm_fakes::VmServices::sample(world),
             buy: crate::ws_buy_fakes::BuyServices::sample(buy_world),
-            keyring: Arc::new(ws_fakes::SampleKeyring::default()),
+            timer_keyring: keyring.clone(),
+            keyring,
+            gate: KeyringGate::opened_for("a sample run"),
             mover: crate::ws_move_fakes::MoveServices::sample(crate::ws_move_fakes::MoveWorld::new()),
             secrets: crate::ws_secrets::SecretServices::sample(),
         }
@@ -626,7 +656,9 @@ impl Ws {
         let mut services = services;
         // the stores of secrets live in `<azlin folder>/ci`, where AzCI looks too
         if real {
-            let keyring = Arc::new(azlin_keyring_of(azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::User));
+            let keyring = Arc::new(
+                azlin_keyring_of(&services.gate, azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::User).opening_for("a workspace action"),
+            );
             services.secrets = crate::ws_secrets::SecretServices::real_in(dir.join("ci"), keyring);
         }
         let mut ws = Ws::with(dir, workspace, limits, services, unreadable);
@@ -713,6 +745,26 @@ impl Ws {
         self.tab = 0;
         self.sheet = Sheet::None;
         self.onboarding_open = false;
+    }
+
+    /// Whether a look of the timer that needs the SSH key of a server has to wait: the key is in the key
+    /// store, and the person has not opened the keyring yet.
+    pub(crate) fn servers_wait_for_keys(&self) -> bool {
+        !self.services.keys_ready() && self.workspace.servers.iter().any(|s| s.key.as_ref().and_then(KeyRef::store_name).is_some())
+    }
+
+    /// Whether the page that is open waits for the person to read the saved keys: its first look needs the
+    /// keyring, and the gate is closed. The frame shows a line with the button then.
+    pub(crate) fn waits_for_keys(&self) -> bool {
+        if self.services.keys_ready() || self.onboarding_open {
+            return false;
+        }
+        match (self.section, self.view()) {
+            (Section::Runners, View::Stores) | (Section::Servers, View::Order) => true,
+            (Section::Domains, _) => crate::ws_buy::offer_visible(self),
+            (Section::Servers, View::Versions) | (Section::Mail, View::Health | View::Sync | View::Sending) => self.servers_wait_for_keys(),
+            _ => false,
+        }
     }
 
     /// The workspace's own `known_hosts`: the keys the user confirmed.

@@ -295,6 +295,10 @@ pub(crate) fn due(ws: &Ws, _now: u64) -> Option<SecretsAct> {
     if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open {
         return None;
     }
+    // The first look probes the keyring: it waits until the person asked for the stores.
+    if !ws.services.keys_ready() {
+        return None;
+    }
     let on_tab = ws.section == Section::Runners && ws.view() == View::Stores;
     (on_tab && !ws.secrets_ui.loaded).then_some(SecretsAct::Reload)
 }

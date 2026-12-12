@@ -17,12 +17,10 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use azul_forge::accounts::{GrantStore, IndexFile};
 use azul_forge::credential::{parse_request, Action, Helper, Silence, MAX_BYTES};
-use azul_storage_azul::azul_keyring::azlin_keyring;
-use azul_storage::keyring::Asking;
+use azul_storage_azul::azul_keyring::AppKeyrings;
 
 fn main() {
     let action = std::env::args().nth(1).as_deref().and_then(Action::from_arg);
@@ -46,7 +44,9 @@ fn main() {
         return;
     };
     let index = IndexFile::at(path);
-    let grants = GrantStore::new(Arc::new(azlin_keyring(Asking::Never)));
+    // git runs this helper for one credential request the person made (a fetch, a push): the gate is open
+    // from the start, and the keyring never shows a prompt.
+    let grants = GrantStore::new(AppKeyrings::opened_for("a git credential request").background());
     let helper = Helper {
         index: &index,
         grants: &grants,

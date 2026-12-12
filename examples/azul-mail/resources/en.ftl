@@ -166,6 +166,7 @@ azmail-filter-applied = Filter applied
 azmail-status-items = Items: { $count }
 azmail-status-unread = Unread: { $count }
 azmail-status-syncing = { $status } ({ $percent }%)
+azmail-status-keys-waiting = Passwords not fetched yet. Press Send / Receive.
 azmail-no-account = No account
 azmail-up-to-date-azlin = All folders are up to date · Connected to Azlin drive { $drive }
 azmail-up-to-date-server = All folders are up to date.   Connected to { $server }

@@ -152,7 +152,9 @@ fn statuses(s: &MailApp) -> Vec<SidebarStatus> {
         SyncState::Running { percent, .. } => Some(*percent),
         _ => None,
     };
-    if let Some((fraction, tone)) = sync_pie(kind, percent) {
+    if let Some(hint) = ui_main::keys_waiting_line(s) {
+        out.push(SidebarStatus::create(t("azmail-tab-send-receive"), 0.0, PieTone::Busy).with_text("").with_detail(hint.as_str()));
+    } else if let Some((fraction, tone)) = sync_pie(kind, percent) {
         out.push(
             SidebarStatus::create(t("azmail-tab-send-receive"), fraction, tone)
                 .with_text(sync_text(kind, percent).as_str())

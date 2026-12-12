@@ -32,7 +32,7 @@ use azul_localai::{
     remote_settings::Use,
     summary::Source,
 };
-use azul_storage::{Drive, LocalDrive};
+use azul_storage::{keyring::KeyringStore, Drive, LocalDrive};
 
 use super::*;
 use crate::notes::{self, Writer};
@@ -60,6 +60,8 @@ struct Job {
     voice: Voice,
     /// The provider the person allowed for meeting notes, read on the window's thread; `None` is this device.
     remote: Option<Remote>,
+    /// The keyring the provider's key is read from: it never asks the person, and it waits while the gate is closed.
+    keyring: Arc<dyn KeyringStore>,
     /// The models folder of this computer, and what the device has free in memory now, read on the window's thread.
     models: PathBuf,
     free_mb: Option<u64>,
@@ -342,6 +344,7 @@ pub(crate) fn write_notes_here(
 /// [`Failure::Stopped`] when `stop` said so; else the words of why the notes could not be written.
 pub(crate) fn write_notes_at(
     remote: &Remote,
+    keyring: &dyn KeyringStore,
     title: &str,
     transcript: &str,
     chat: Option<&str>,
@@ -350,7 +353,7 @@ pub(crate) fn write_notes_at(
     if stop() {
         return Err(Failure::Stopped);
     }
-    let sent = notes::write_with_provider(remote, title, transcript, chat, &Limits::DEFAULT, stop, &mut |_| {});
+    let sent = notes::write_with_provider(remote, keyring, title, transcript, chat, &Limits::DEFAULT, stop, &mut |_| {});
     if stop() {
         return Err(Failure::Stopped);
     }
@@ -387,7 +390,7 @@ extern "C" fn notes_thread(mut init: RefAny, mut sender: ThreadSender, _receiver
     let transcript = transcript.unwrap_or_default();
     let (result, local_problem) = match &job.remote {
         // The person allowed a provider for meeting notes: the transcript goes there.
-        Some(remote) => (write_notes_at(remote, &job.title, &transcript, chat.as_deref(), &stopped), None),
+        Some(remote) => (write_notes_at(remote, job.keyring.as_ref(), &job.title, &transcript, chat.as_deref(), &stopped), None),
         // This computer: the writer model installed here, else the key sentences, in the language of the thread.
         None => match write_notes_here(&job.models, job.free_mb, &job.title, &transcript, chat.as_deref(), &stopped) {
             Ok((output, problem)) => (Ok(output), problem),
@@ -413,6 +416,10 @@ pub(crate) extern "C" fn on_write(mut data: RefAny, mut info: CallbackInfo) -> U
     let inputs = data_tree::files_root().map(|root| Inputs::Files(root.to_path_buf()));
     // The person's choice on the On-device AI page, read here on the window's thread; the thread only gets the answer.
     let remote = ai_remote::chosen_of(&s.kit, Use::Meet);
+    // The person asked for the notes: a provider's key may be read now (the thread never asks the person).
+    if remote.is_some() {
+        s.keyrings.gate().open("write the notes of a meeting");
+    }
     begin(s, &mut info, app, &room, inputs, remote);
     Update::RefreshDom
 }
@@ -434,7 +441,8 @@ pub(crate) fn begin(s: &mut MeetState, info: &mut CallbackInfo, app: RefAny, roo
     s.notes.hold(stop.clone());
     let models = azul_appkit::ai_page::models_root_of(&s.kit);
     let free_mb = azul_appkit::ai_page::free_ram_mb();
-    let job = Job { meeting: room.to_string(), title, inputs, voice: Voice::here(), remote, models, free_mb, stop };
+    let keyring = s.keyrings.background();
+    let job = Job { meeting: room.to_string(), title, inputs, voice: Voice::here(), remote, keyring, models, free_mb, stop };
     info.add_thread(ThreadId::unique(), Thread::create(RefAny::new(job), app, notes_thread));
 }
 

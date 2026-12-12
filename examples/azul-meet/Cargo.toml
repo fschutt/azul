@@ -46,6 +46,10 @@ azul-room-core = { path = "../azul-room-core" }
 [features]
 bench-inputs = []
 
+# The tests' keyring (a map): the notes' provider key is read from a keyring that is handed in.
+[dev-dependencies]
+azul-storage = { path = "../azul-storage", features = ["testing"] }
+
 [lib]
 name = "azmeet"
 path = "src/lib.rs"

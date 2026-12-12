@@ -69,7 +69,7 @@ fn redeem(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
         code,
         tier: String::new(),
         drive: Some(drive_id),
-        keyring: s.keyring.clone(),
+        keyring: s.keyrings.user().clone(),
     };
     spawn(info, app, s, job);
 }

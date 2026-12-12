@@ -525,6 +525,10 @@ pub(crate) fn due(ws: &Ws, now: u64) -> Option<VmAct> {
     if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open {
         return None;
     }
+    // The journal's look reads the provider's token: it waits for the person.
+    if !ws.services.keys_ready() {
+        return None;
+    }
     if ws.section != Section::Servers || ws.view() != View::Order {
         return None;
     }

@@ -191,6 +191,14 @@ impl SharedKeyring {
         self.keyring.as_ref()
     }
 
+    /// The same keyring as a shared handle, for what keeps one beyond a call (the encryption's
+    /// key flows hold it for as long as the drive is open). It is the gated keyring the app made:
+    /// a closed gate turns its operations away, whoever holds the handle.
+    #[must_use]
+    pub fn store_arc(&self) -> Arc<dyn KeyringStore> {
+        Arc::clone(&self.keyring)
+    }
+
     /// Where the locks are.
     #[must_use]
     pub fn locks(&self) -> &LockDir {

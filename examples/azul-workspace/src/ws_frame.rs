@@ -257,6 +257,9 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     if let Some(words) = &ws.notice {
         column.push(notice(app, &crate::ws_look::say(words)));
     }
+    if ws.waits_for_keys() {
+        column.push(keys_waiting(app));
+    }
     column.push(page);
     pieces::column("flex-grow: 1; min-height: 0px; min-width: 0px;", column).with_id(s("workspace-body"))
 }
@@ -272,6 +275,19 @@ fn notice(app: &RefAny, text: &str) -> Dom {
         ],
     )
     .with_id(s("workspace-notice"))
+}
+
+/// The line over a page whose first look needs the saved keys: nothing was read at the start, and the
+/// button reads them (the system may ask to unlock its keyring then).
+fn keys_waiting(app: &RefAny) -> Dom {
+    pieces::flex_row(
+        "gap: 10px; padding: 8px 16px; background: rgba(127, 127, 127, 0.12); flex-shrink: 0;",
+        vec![
+            pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(t("azworkspace-keys-waiting").as_str())),
+            crate::ws_look::primary(app, "azworkspace-keys-read", "workspace-keys-read", Act::ReadKeys),
+        ],
+    )
+    .with_id(s("workspace-keys-waiting"))
 }
 
 // ---- the foot ----

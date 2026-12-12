@@ -149,3 +149,90 @@ fn a_quiet_round_reads_every_entry_even_after_a_refusal() {
     assert_eq!(answers[2].1, Ok(None), "an entry that is not there");
     assert_eq!(keyring.reads.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
+
+/// The gate of an app's keyring: closed at the start, it turns every operation away before the
+/// keyring behind it sees one, and it counts what it turned away.
+#[test]
+fn a_closed_gate_never_reaches_the_keyring_behind_it() {
+    use crate::keyring::{CountingKeyring, GatedKeyring, KeyringGate};
+    let counting = Arc::new(CountingKeyring::new());
+    let gate = KeyringGate::closed();
+    let keyring = GatedKeyring::new(counting.clone(), gate.clone());
+    assert_eq!(keyring.get("a"), Err(KeyringError::Deferred));
+    assert_eq!(keyring.set("a", "1"), Err(KeyringError::Deferred));
+    assert_eq!(keyring.delete("a"), Err(KeyringError::Deferred));
+    assert_eq!(counting.operations(), 0, "no operation reached the keyring");
+    assert_eq!(gate.refused(), 3);
+    assert_eq!(gate.admitted(), 0);
+    assert!(!gate.is_open());
+    assert_eq!(gate.opened_by(), None);
+}
+
+/// The person's first action opens the gate for every clone of it; opening again is no news, so
+/// the background work that waited starts once.
+#[test]
+fn an_open_gate_lets_every_operation_through_and_opens_once() {
+    use crate::keyring::{CountingKeyring, GatedKeyring, KeyringGate};
+    let counting = Arc::new(CountingKeyring::new());
+    let gate = KeyringGate::closed();
+    let one = GatedKeyring::new(counting.clone(), gate.clone());
+    let two = GatedKeyring::new(counting.clone(), gate.clone());
+    assert!(gate.open("unlock"), "the first call opens it");
+    assert!(!gate.open("sync now"), "a later call is no news");
+    assert_eq!(gate.opened_by(), Some("unlock"), "the first action stays the reason");
+    one.set("a", "1").unwrap();
+    assert_eq!(two.get("a").unwrap().as_deref(), Some("1"));
+    two.delete("a").unwrap();
+    assert_eq!(counting.counts(), (1, 1, 1));
+    assert_eq!(gate.admitted(), 3);
+    assert_eq!(gate.refused(), 0);
+}
+
+/// A program whose whole run is one action (a command line tool, a test) has no closed phase.
+#[test]
+fn a_gate_made_open_for_an_action_is_open_at_once() {
+    use crate::keyring::KeyringGate;
+    let gate = KeyringGate::opened_for("command line");
+    assert!(gate.is_open());
+    assert_eq!(gate.opened_by(), Some("command line"));
+    assert!(!gate.open("again"));
+}
+
+/// A hold is a lock file of this user, not a keyring operation: it is neither counted nor turned
+/// away.
+#[test]
+fn a_hold_is_not_a_keyring_operation() {
+    use crate::keyring::{CountingKeyring, GatedKeyring, KeyringGate};
+    let gate = KeyringGate::closed();
+    let keyring = GatedKeyring::new(CountingKeyring::new(), gate.clone());
+    let _held = keyring.hold("azul-storage/entry/a").unwrap();
+    assert_eq!(gate.refused(), 0);
+    assert_eq!(gate.admitted(), 0);
+}
+
+#[test]
+fn the_deferred_error_says_it_is_no_answer_of_the_system() {
+    let said = KeyringError::Deferred.to_string();
+    assert!(said.contains("not opened yet"), "{said}");
+}
+
+/// The keyring of what the person does opens the gate with its first operation; the one of what
+/// runs by itself never does, and waits at a closed gate.
+#[test]
+fn the_keyring_of_the_person_opens_the_gate_and_the_one_of_a_timer_never_does() {
+    use crate::keyring::{CountingKeyring, GatedKeyring, KeyringGate};
+    let counting = Arc::new(CountingKeyring::new());
+    let gate = KeyringGate::closed();
+    let person = GatedKeyring::new(counting.clone(), gate.clone()).opening_for("a click");
+    let timer = GatedKeyring::new(counting.clone(), gate.clone());
+
+    assert_eq!(timer.get("a"), Err(KeyringError::Deferred));
+    assert!(!gate.is_open(), "a timer's operation opens nothing");
+    assert_eq!(counting.operations(), 0);
+
+    person.set("a", "1").unwrap();
+    assert!(gate.is_open(), "the person's first operation opens it");
+    assert_eq!(gate.opened_by(), Some("a click"));
+    assert_eq!(timer.get("a").unwrap().as_deref(), Some("1"), "and the timer's keyring follows");
+    assert_eq!(counting.counts(), (1, 1, 0));
+}

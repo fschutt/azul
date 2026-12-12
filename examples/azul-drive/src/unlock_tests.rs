@@ -1,15 +1,22 @@
-//! When AzDrive reads a drive's keys from the keychain: the start, a timer or a poll read them
-//! only quietly (no read of theirs can show a prompt), all the drives they want in one round; a
-//! drive whose keys only a prompt hands over waits for the user's Unlock; "Unlock drives" asks
+//! When AzDrive reads a drive's keys from the keychain: the start reads nothing (the keyring's gate
+//! is closed and the drive waits for the user's Unlock); after the person opened the gate a timer or
+//! a poll reads quietly (no read of theirs can show a prompt), all the drives they want in one round;
+//! a drive whose keys only a prompt hands over waits for the user's Unlock; "Unlock drives" asks
 //! in one round, which the user's first "No" ends. A drive's keys are kept for the session and
 //! wiped when it is locked or the window closes.
 
+use std::sync::Arc;
+
 use azul_storage::{
-    config::{DriveAuth, DriveEntry, DriveLocation},
-    keyring::{Asking, KeyringError},
+    config::{self, DriveAuth, DriveEntry, DriveLocation},
+    keyring::{Asking, CountingKeyring, KeyringError, KeyringGate, KeyringStore},
+    testing::TempDir,
 };
 
-use crate::unlock::{Read, Unlocks};
+use crate::{
+    keyrings::Keyrings,
+    unlock::{read_round, KeysRound, Read, Unlocks},
+};
 
 fn ids(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_string()).collect()
@@ -30,9 +37,10 @@ fn s3_slot(id: &str) -> crate::Slot {
 }
 
 /// The window's start (and a timer's poll) asks for several drives at once: their reads are
-/// gathered while it runs and read in one quiet round when it ends - never one read each.
+/// gathered while it runs and, once the gate is open, read in one quiet round when it ends - never one
+/// read each.
 #[test]
-fn the_start_reads_every_locked_drive_in_one_quiet_round() {
+fn the_wanted_drives_are_read_in_one_quiet_round_when_the_start_ends() {
     let mut unlocks = Unlocks::default();
     unlocks.gathering = true;
     unlocks.want("a");
@@ -120,6 +128,16 @@ fn a_reads_answer_says_whether_the_drive_opens_waits_or_cannot_be_opened() {
         Read::Refused
     ));
     assert!(matches!(Read::of_answer(Ok(None), Asking::User), Read::Missing));
+    // A gate that is closed is a keychain that would have to ask: the drive waits for the user,
+    // whoever read.
+    assert!(matches!(
+        Read::of_answer(Err(KeyringError::Deferred), Asking::Never),
+        Read::NeedsUser
+    ));
+    assert!(matches!(
+        Read::of_answer(Err(KeyringError::Deferred), Asking::User),
+        Read::NeedsUser
+    ));
     assert!(matches!(
         Read::of_answer(Err(KeyringError::Unavailable), Asking::Never),
         Read::Unavailable
@@ -144,4 +162,49 @@ fn a_drives_keys_are_wiped_when_it_is_locked() {
     assert!(slot.secret.is_none());
     assert!(slot.drive.is_none());
     assert!(slot.locked());
+}
+
+/// The round of the start's reads, over a keyring that holds the drives' keys: with the gate closed
+/// every drive waits for the user and the keyring is not touched; once the person opened it the same
+/// round reads them.
+#[test]
+fn a_round_reads_nothing_while_the_gate_is_closed_and_the_keys_once_it_is_open() {
+    let dir = TempDir::new("azdrive-unlock-round");
+    let gate = KeyringGate::closed();
+    let user = Arc::new(CountingKeyring::new());
+    let background = Arc::new(CountingKeyring::new());
+    for store in [&user, &background] {
+        store.set(&config::keyring_key("a"), "keys-a").unwrap();
+        store.set(&config::keyring_key("b"), "keys-b").unwrap();
+    }
+    let keyrings = Keyrings::over(
+        &gate,
+        Arc::clone(&user) as Arc<dyn KeyringStore>,
+        Arc::clone(&background) as Arc<dyn KeyringStore>,
+        dir.path(),
+    );
+    let round = |asking| KeysRound {
+        asking,
+        drives: ids(&["a", "b"]),
+    };
+
+    let before = (user.counts().0, background.counts().0);
+    for asking in [Asking::Never, Asking::User] {
+        let read = read_round(round(asking), &keyrings);
+        assert_eq!(read.reads.len(), 2);
+        assert!(
+            read.reads.iter().all(|(_, read)| matches!(read, Read::NeedsUser)),
+            "a closed gate leaves every drive waiting for the user"
+        );
+    }
+    assert_eq!((user.counts().0, background.counts().0), before, "no read reached a keyring");
+
+    gate.open("unlock drives");
+    let read = read_round(round(Asking::Never), &keyrings);
+    assert!(
+        read.reads.iter().all(|(_, read)| matches!(read, Read::Secret(_))),
+        "the open gate reads the keys"
+    );
+    assert_eq!(background.counts().0, before.1 + 2, "one read each, on the quiet keyring");
+    assert_eq!(user.counts().0, before.0, "the quiet round did not use the prompting one");
 }

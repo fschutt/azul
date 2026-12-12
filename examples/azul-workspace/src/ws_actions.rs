@@ -35,6 +35,9 @@ pub(crate) enum Act {
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
     CheckNow,
     CloseSheet,
+    /// "Read the saved keys": the person asks for the keys of the system's keyring. This opens the
+    /// keyring's gate; the looks that waited for it start with the next step of the timer.
+    ReadKeys,
     /// Opens what the line with this id is about, or runs its fix.
     Fix(String),
     /// Takes away the last notice.
@@ -558,6 +561,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::Fix(id) => fix(ws, &id, &mut out),
         Act::Dismiss => {}
+        Act::ReadKeys => {
+            let _opened = ws.services.gate.open("read the saved keys");
+        }
         Act::Sync(act) => crate::ws_sync::reduce(ws, act, &mut out),
         Act::Mail(act) => crate::ws_mail_work::reduce(ws, act, &mut out),
         Act::Drive(act) => crate::ws_drive::reduce(ws, act, &mut out),
@@ -672,12 +678,12 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             if pasted.expose().trim().is_empty() {
                 ws.notice = Some(Words::new("azworkspace-server-key-empty"));
             } else {
-                let job = WsJob::ImportKey { label: key_label(ws), pasted, sample: ws.services.sample_dns.is_some() };
+                let job = WsJob::ImportKey { label: key_label(ws), pasted, keyring: ws.services.keyring_for_jobs() };
                 work(ws, "azworkspace-busy-key", job, &mut out);
             }
         }
         Act::MakeKey => {
-            let job = WsJob::MakeKey { label: key_label(ws), sample: ws.services.sample_dns.is_some() };
+            let job = WsJob::MakeKey { label: key_label(ws), keyring: ws.services.keyring_for_jobs() };
             work(ws, "azworkspace-busy-key", job, &mut out);
         }
         Act::SubmitServer => submit_server(ws, &mut out),
@@ -941,13 +947,34 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
     }
 }
 
-/// Carries out `act`: the state changes, the effects happen.
+/// Carries out `act` of the person (a click, a key): the state changes, the effects happen. The work
+/// it starts holds the keyring of the person's actions: its first reach for a credential opens the
+/// keyring's gate.
 pub(crate) fn run(app: &mut RefAny, info: &mut CallbackInfo, act: Act) -> Update {
+    carry_out(app, info, act, false)
+}
+
+/// Carries out `act` of the window's timer (a look that is due). The work it starts holds the
+/// keyring of what runs by itself: it never opens the gate and never asks the person, so no timer
+/// is the first to reach for a credential.
+pub(crate) fn run_timed(app: &mut RefAny, info: &mut CallbackInfo, act: Act) -> Update {
+    carry_out(app, info, act, true)
+}
+
+fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool) -> Update {
     let handle = app.clone();
     let Some(mut guard) = app.downcast_mut::<Manager>() else {
         return Update::DoNothing;
     };
-    let effects = reduce(&mut guard.ws, act);
+    let effects = if by_timer {
+        let person = guard.ws.services.clone();
+        guard.ws.services = person.for_timer();
+        let effects = reduce(&mut guard.ws, act);
+        guard.ws.services = person;
+        effects
+    } else {
+        reduce(&mut guard.ws, act)
+    };
     let limits = guard.ws.limits.clone();
     let save = effects.contains(&Effect::Save).then(|| (guard.ws.dir.clone(), guard.ws.workspace.clone()));
     drop(guard);
@@ -999,7 +1026,7 @@ pub(crate) const HEALTH_EVERY_SECS: u64 = 15 * 60;
 /// The server whose install is to be looked at now: the health page is open (it looks when it
 /// opens and every 15 minutes while it stays), the server has its key confirmed, and nothing runs.
 pub(crate) fn health_due(ws: &Ws, now: u64) -> Option<String> {
-    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open {
+    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open || ws.servers_wait_for_keys() {
         return None;
     }
     if ws.section != Section::Mail || ws.view() != crate::ws_nav::View::Health {
@@ -1015,7 +1042,7 @@ pub(crate) fn health_due(ws: &Ws, now: u64) -> Option<String> {
 /// run (it looks when it opens) or the list of new versions is due again (every six hours, and no
 /// sooner than a quarter of an hour after a try that failed).
 pub(crate) fn versions_due(ws: &Ws, now: u64) -> bool {
-    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open {
+    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open || ws.servers_wait_for_keys() {
         return false;
     }
     if ws.section != Section::Servers || ws.view() != crate::ws_nav::View::Versions {
@@ -1046,43 +1073,43 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
         None => return TimerCallbackReturn::terminate_unchanged(),
     };
     if waiting.is_some() {
-        let _updated = run(app, &mut info.callback_info, Act::WaitLook);
+        let _updated = run_timed(app, &mut info.callback_info, Act::WaitLook);
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if let Some(domain) = due {
-        let _updated = run(app, &mut info.callback_info, Act::LookNow(domain));
+        let _updated = run_timed(app, &mut info.callback_info, Act::LookNow(domain));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if let Some(server) = health {
-        let _updated = run(app, &mut info.callback_info, Act::LookInstall(server));
+        let _updated = run_timed(app, &mut info.callback_info, Act::LookInstall(server));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if versions {
-        let _updated = run(app, &mut info.callback_info, Act::LookVersions);
+        let _updated = run_timed(app, &mut info.callback_info, Act::LookVersions);
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if sync {
-        let _updated = run(app, &mut info.callback_info, Act::Sync(crate::ws_sync::SyncAct::Look));
+        let _updated = run_timed(app, &mut info.callback_info, Act::Sync(crate::ws_sync::SyncAct::Look));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if let Some(act) = mail {
-        let _updated = run(app, &mut info.callback_info, act);
+        let _updated = run_timed(app, &mut info.callback_info, act);
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if let Some(act) = vm {
-        let _updated = run(app, &mut info.callback_info, Act::Vm(act));
+        let _updated = run_timed(app, &mut info.callback_info, Act::Vm(act));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if let Some(act) = mover {
-        let _updated = run(app, &mut info.callback_info, Act::Move(act));
+        let _updated = run_timed(app, &mut info.callback_info, Act::Move(act));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if let Some(act) = buy {
-        let _updated = run(app, &mut info.callback_info, Act::Buy(act));
+        let _updated = run_timed(app, &mut info.callback_info, Act::Buy(act));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if let Some(act) = secrets {
-        let _updated = run(app, &mut info.callback_info, Act::Secrets(act));
+        let _updated = run_timed(app, &mut info.callback_info, Act::Secrets(act));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if redraw {

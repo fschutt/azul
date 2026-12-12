@@ -180,8 +180,8 @@ use azul_appkit::{
     l10n::{t, t_args, t_text, Arg, Phrase, Text},
     ui as kit,
 };
-use azul_storage::{keyring::Asking, Drive};
-use azul_storage_azul::{azul_keyring::azlin_keyring, azul_transport::AzulTransport};
+use azul_storage::Drive;
+use azul_storage_azul::{azul_keyring::AppKeyrings, azul_transport::AzulTransport};
 use listing::{FolderInfo, ListRow, LocalFlags};
 use message::MessageView;
 use store::{DriveFolder, FolderState, IndexEntry, MailStore};
@@ -232,6 +232,9 @@ pub(crate) struct MailApp {
     /// The keyring operation whose answer is awaited (one at a time: azul keeps only the last
     /// answer).
     pub(crate) keyring: Option<KeyringOp>,
+    /// The app's keyrings behind its gate: the start reads nothing, and the person's first action that
+    /// needs a secret opens the gate ([`keyring_call`], the workers' person keyring).
+    pub(crate) keyrings: AppKeyrings,
     /// Keyring calls waiting for the one in flight ([`keyring_call`]).
     pub(crate) keyring_queue: std::collections::VecDeque<KeyringCall>,
     /// DKIM private keys in memory for this run, by account id: made under Account Settings,
@@ -500,6 +503,22 @@ pub(crate) enum KeyringOp {
     GetBridge,
 }
 
+impl KeyringOp {
+    /// The person's action this operation serves, for the gate's record of what opened it.
+    fn why(&self) -> &'static str {
+        match self {
+            KeyringOp::Store => "keep a password",
+            KeyringOp::Get { .. } => "read a password",
+            KeyringOp::StoreDkim => "keep a signing key",
+            KeyringOp::GetDkim { .. } => "read a signing key",
+            KeyringOp::StoreRelay => "keep a relay key",
+            KeyringOp::GetRelay { .. } => "read a relay key",
+            KeyringOp::GetMigrate { .. } => "move mail",
+            KeyringOp::GetBridge => "copy the bridge password",
+        }
+    }
+}
+
 /// A keyring call: store `secret` under `key`, or (`secret` is `None`) read `key`.
 pub(crate) struct KeyringCall {
     pub(crate) op: KeyringOp,
@@ -562,8 +581,9 @@ impl MailApp {
         );
         // The account sessions' locks are the keyring's: every AzMail and Azlin app of this
         // user that reaches the same entries takes turns there.
+        let keyrings = AppKeyrings::closed("a mail action");
         let shared_keyring = azcloud_kit::SharedKeyring::new(
-            std::sync::Arc::new(azlin_keyring(Asking::User)),
+            keyrings.user(),
             azul_storage::keyring::KeyringNamespace::azlin_shared(),
         );
         // A drive "Create a new drive" made whose recovery code may not have been shown: said once
@@ -584,7 +604,7 @@ impl MailApp {
             let models = handle
                 .downcast_ref::<kit::Kit>()
                 .map_or_else(std::path::PathBuf::new, |k| azul_appkit::ai_page::models_root(&k));
-            azul_appkit::ai_page::AiPanel::create(&kit, models)
+            azul_appkit::ai_page::AiPanel::create(&kit, models, keyrings.clone())
         };
         let mut app = MailApp {
             root,
@@ -597,6 +617,7 @@ impl MailApp {
             local_used: false,
             secrets: HashMap::new(),
             keyring: None,
+            keyrings,
             keyring_queue: std::collections::VecDeque::new(),
             dkim_keys: HashMap::new(),
             relay_keys: HashMap::new(),
@@ -1369,6 +1390,19 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
     .unwrap_or(Update::DoNothing)
 }
 
+/// Whether Send / Receive of `account` has to read the keyring before it can start: the account has no
+/// secret in memory yet (typed, read before, or the headless test password). The window's own timer
+/// leaves such an account alone until the person opened the keyring.
+pub(crate) fn needs_keyring_read(s: &MailApp, account: &Account) -> bool {
+    !s.secrets.contains_key(&account.id) && (account.is_azlin() || test_secret().is_none())
+}
+
+/// Whether the keychain has not been asked yet and an account waits for it: the status bar says so until the
+/// first Send / Receive (the start asks the keychain nothing).
+pub(crate) fn keys_waiting(s: &MailApp) -> bool {
+    !s.keyrings.gate().is_open() && s.accounts.iter().any(|account| needs_keyring_read(s, account))
+}
+
 /// Asks the keyring now, or after the call in flight (azul keeps only the last answer, so
 /// the calls go one at a time; [`on_keyring_result`] starts the next).
 pub(crate) fn keyring_call(s: &mut MailApp, info: &mut CallbackInfo, call: KeyringCall) {
@@ -1385,10 +1419,13 @@ fn keyring_next(s: &mut MailApp, info: &mut CallbackInfo) {
         return;
     };
     // The namespace the Azlin apps share: the drive token the sync thread's keyring rotates
-    // is the one read here.
-    let shared = azul_storage_azul::azul_keyring::azul_namespace(
-        &azul_storage::keyring::KeyringNamespace::azlin_shared(),
-    );
+    // is the one read here. Every call of the UI thread is the person's: it opens the gate.
+    let Some(shared) = s.keyrings.ui_namespace_for(
+        call.op.why(),
+        if call.secret.is_some() { "store" } else { "get" },
+    ) else {
+        return;
+    };
     match &call.secret {
         Some(secret) => info.keyring_store_in(shared, call.key.clone(), secret.expose()),
         None => info.keyring_get_in(shared, call.key.clone()),
@@ -1596,6 +1633,7 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         relay_key,
         endpoints: s.endpoints.clone(),
         keyring: s.shared_keyring.clone(),
+        background: s.keyrings.background(),
         store_first,
         window: s.window,
         categorize: s.show_chips,
@@ -1642,6 +1680,8 @@ struct SyncInit {
     endpoints: azlin::Endpoints,
     /// The keyring and the locks an Azlin account's session is refreshed under.
     keyring: azcloud_kit::SharedKeyring,
+    /// The keyring of what the pass does by itself (the sorting with a provider's key): it never asks.
+    background: std::sync::Arc<dyn azul_storage::keyring::KeyringStore>,
     /// An Azlin account's `secret` is new (typed, a new drive's): kept in the keyring first.
     store_first: bool,
     /// How much of a folder the first Send/Receive downloads.
@@ -1991,7 +2031,7 @@ fn sync_drive(
                 session,
                 job.endpoints.s3_url.as_deref(),
                 Box::new(transport.clone()),
-                &azlin_keyring(Asking::User),
+                job.keyring.store(),
             )
         },
         || {
@@ -1999,7 +2039,7 @@ fn sync_drive(
                 session,
                 job.endpoints.s3_url.as_deref(),
                 Box::new(transport.clone()),
-                std::sync::Arc::new(azlin_keyring(Asking::User)),
+                job.keyring.store_arc(),
             )
         },
     )?;
@@ -2171,7 +2211,7 @@ fn run_sync(
         Ok((ai_rules, _notes)) if !ai_rules.is_empty() => {
             let limits = azul_localai::limits::Limits::DEFAULT;
             if let Some(remote) = ai {
-                sort_with_provider(&mut report, &store, &ai_rules, remote, &limits);
+                sort_with_provider(&mut report, &store, &ai_rules, remote, job.background.as_ref(), &limits);
             } else {
                 sort_with_local(&mut report, &store, &ai_rules, models, &limits);
             }
@@ -2216,9 +2256,10 @@ fn sort_with_provider(
     store: &MailStore,
     rules: &[azul_localai::sorter::Rule],
     remote: &azul_localai::remote::Remote,
+    keyring: &dyn azul_storage::keyring::KeyringStore,
     limits: &azul_localai::limits::Limits,
 ) {
-    let run = azul_appkit::ai_remote::with_engine(remote, Asking::Never, |mut engine| {
+    let run = azul_appkit::ai_remote::with_engine(remote, keyring, |mut engine| {
         let result = ai_run::after_sync(store, rules, Some(&mut engine), limits, &|| false);
         (result, engine.requests_sent(), engine.last_error())
     });
@@ -2591,6 +2632,8 @@ pub(crate) struct AzlinContext {
     pub(crate) session: Secret,
     pub(crate) endpoints: azlin::Endpoints,
     pub(crate) store_root: DriveFolder,
+    /// The person's keyring of the app, behind its gate: the drive's keys are read through it.
+    pub(crate) keyring: std::sync::Arc<dyn azul_storage::keyring::KeyringStore>,
 }
 
 impl AzlinContext {
@@ -2608,6 +2651,7 @@ impl AzlinContext {
             account,
             session,
             endpoints: s.endpoints.clone(),
+            keyring: s.keyrings.user(),
         })
     }
 
@@ -2629,7 +2673,7 @@ impl AzlinContext {
             &session,
             self.endpoints.s3_url.as_deref(),
             Box::new(AzulTransport::azlin(USER_AGENT)),
-            std::sync::Arc::new(azlin_keyring(Asking::User)),
+            self.keyring.clone(),
         )
         .map_err(|e| e.to_string())
     }
@@ -2868,6 +2912,7 @@ pub(crate) enum IoJob {
         token_url: String,
         name: String,
         root: DriveFolder,
+        keyring: std::sync::Arc<dyn azul_storage::keyring::KeyringStore>,
     },
     /// The user said they saved the new drive's recovery code ("I saved the code"): the marker that
     /// said it might not have been shown is taken away (X-DELTA-SYNC4-15).
@@ -3058,6 +3103,7 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
             token_url,
             name,
             root,
+            keyring,
         } => {
             use azlin::CloudAccount;
             let transport = AzulTransport::azlin(USER_AGENT);
@@ -3082,7 +3128,7 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
                         pending_code::encrypt_new_drive(
                             &root.path(),
                             &bucket,
-                            &azlin_keyring(Asking::User),
+                            keyring.as_ref(),
                             &session.drive_id,
                             kdf,
                         )

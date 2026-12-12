@@ -1,7 +1,7 @@
 //! The "Other providers" part of the On-device AI page: the person pastes their own key for a provider, tests the connection, and
 //! allows that provider for sorting mail or for writing meeting notes. Nothing leaves the device before that.
 //!
-//! - The key is kept in the keyring of this device (`azlin_keyring`, entry `ai-remote/<provider>`), read and written on a worker thread.
+//! - The key is kept in the app's keyring, behind its gate (entry `ai-remote/<provider>`), read and written on a worker thread.
 //!   The settings file keeps only the fact that a key is saved. The key is in no file, no log and no command line. The text field shows
 //!   bullets, and what was typed is cleared when Save key is pressed.
 //! - A provider is allowed for one use at a time: the two checkboxes set the engine of mail sorting and of meeting notes
@@ -23,8 +23,8 @@ use azul_localai::{
     remote::{preset, Remote, RemoteEngine, RemoteError, Secret, CUSTOM_ID, PRESETS},
     remote_settings::{engine_choice, key_saved, key_saved_key, keyring_name, model_key, remote_of, url_key, Use, ENGINE_LOCAL},
 };
-use azul_storage::{keyring::{Asking, KeyringStore}};
-use azul_storage_azul::{azul_keyring::azlin_keyring, azul_transport::AzulTransport};
+use azul_storage::keyring::KeyringStore;
+use azul_storage_azul::azul_transport::AzulTransport;
 
 use crate::{
     ai_page::AiPanel,
@@ -96,16 +96,17 @@ pub fn chosen_of(kit: &RefAny, use_: Use) -> Option<Remote> {
 }
 
 /// Runs `work` with an engine for `remote`. Call it on a worker thread: the keyring may wait, and the request waits for the network.
-/// The key is read from the keyring here and goes into one header of the request; `asking` says whether the system may ask the person
-/// (`Asking::User` for a button of the page, `Asking::Never` for a sync or a job in the background).
+/// The key is read from `keyring` here and goes into one header of the request. The app's keyrings are behind its gate: a button of
+/// the page passes the person's keyring (its read opens the gate), a sync or a job in the background passes the one of work that
+/// runs by itself (it never opens the gate and never shows a prompt).
 ///
 /// # Errors
 ///
 /// [`RemoteError::NoKey`] when a provider that needs a key has none saved, [`RemoteError::Keyring`] when the keyring cannot be read.
 /// What `work` returns is its own (the engine is a `Classifier` and a `Generator`, and counts its requests).
-pub fn with_engine<T>(remote: &Remote, asking: Asking, work: impl FnOnce(RemoteEngine<'_>) -> T) -> Result<T, RemoteError> {
+pub fn with_engine<T>(remote: &Remote, keyring: &dyn KeyringStore, work: impl FnOnce(RemoteEngine<'_>) -> T) -> Result<T, RemoteError> {
     let key = if remote.needs_key() {
-        match azlin_keyring(asking).get(&keyring_name(&remote.provider)) {
+        match keyring.get(&keyring_name(&remote.provider)) {
             Ok(Some(text)) if !text.trim().is_empty() => Some(Secret::new(text.trim().to_string())),
             Ok(_) => return Err(RemoteError::NoKey),
             Err(_) => return Err(RemoteError::Keyring),
@@ -398,8 +399,8 @@ extern "C" fn on_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((panel, action)) = data.downcast_ref::<Click>().map(|c| (c.panel.clone(), c.action)) else { return Update::DoNothing };
     let Some(view) = view_of(&panel) else { return Update::DoNothing };
     let mut handle = panel.clone();
-    let (board, sample) = match handle.downcast_ref::<AiPanel>() {
-        Some(p) => (p.remote.board.clone(), p.sample),
+    let (board, sample, keyring) = match handle.downcast_ref::<AiPanel>() {
+        Some(p) => (p.remote.board.clone(), p.sample, p.keyrings.user()),
         None => return Update::DoNothing,
     };
     // A picture or a scenario sends nothing and touches no keyring.
@@ -432,7 +433,7 @@ extern "C" fn on_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
                 &panel,
                 &board,
                 Spec { verb: "ai-job-saving-key", subject: &name, budget: None },
-                move |_token| match azlin_keyring(Asking::User).set(&keyring_name(provider), key.expose().trim()) {
+                move |_token| match keyring.set(&keyring_name(provider), key.expose().trim()) {
                     Ok(()) => Ok(Done::KeySaved(provider)),
                     Err(_) => Err(failure_of(&RemoteError::Keyring)),
                 },
@@ -445,7 +446,7 @@ extern "C" fn on_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
             &panel,
             &board,
             Spec { verb: "ai-job-removing-key", subject: &name, budget: None },
-            move |_token| match azlin_keyring(Asking::User).delete(&keyring_name(provider)) {
+            move |_token| match keyring.delete(&keyring_name(provider)) {
                 Ok(()) => Ok(Done::KeyRemoved(provider)),
                 Err(_) => Err(failure_of(&RemoteError::Keyring)),
             },
@@ -457,7 +458,7 @@ extern "C" fn on_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
             &panel,
             &board,
             Spec { verb: "ai-job-testing", subject: &name, budget: None },
-            move |_token| with_engine(&remote, Asking::User, |engine| engine.test()).and_then(|tested| tested).map(|()| Done::Tested).map_err(|e| failure_of(&e)),
+            move |_token| with_engine(&remote, keyring.as_ref(), |engine| engine.test()).and_then(|tested| tested).map(|()| Done::Tested).map_err(|e| failure_of(&e)),
             on_done,
             None,
         ),

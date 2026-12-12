@@ -377,8 +377,12 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
     let result = match name.as_str() {
         OP_LOAD_SAMPLE => match load_sample(&mut s) {
             Some(added) => answer(&serde_json::json!({ "success": true, "rooms": added })),
-            // the identity comes from the keyring a moment after the start: asked again next turn
-            None => answer(&serde_json::json!({ "success": true, "pending": true })),
+            // the identity comes from the keyring a moment after the start: asked again next turn. The start asks the
+            // keyring for nothing, so this op is the person's Unlock for a scenario.
+            None => {
+                crate::device_identity::load_identity_with(&mut s, &mut info, true);
+                answer(&serde_json::json!({ "success": true, "pending": true }))
+            }
         },
         OP_OPEN_ROOM => {
             let which = text("room");

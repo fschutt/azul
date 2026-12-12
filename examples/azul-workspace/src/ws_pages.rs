@@ -158,8 +158,8 @@ fn first(notes: Vec<Words>) -> Option<Words> {
 /// Asks the key store to keep the part of a share link that opens the page (`Some`), or to forget
 /// what it kept (`None`).
 fn keep_share(ws: &Ws, page: &str, part: Option<SharePart>, out: &mut Vec<Effect>) {
-    let sample = ws.services.sample_dns.is_some();
-    out.push(Effect::Job(Box::new(WsJob::KeepShare { name: share_store_name(page), part, sample })));
+    let keyring = ws.services.keyring_for_jobs();
+    out.push(Effect::Job(Box::new(WsJob::KeepShare { name: share_store_name(page), part, keyring })));
 }
 
 /// The lines of the pages that need a look: a page that does not answer, a certificate that ends,

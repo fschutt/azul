@@ -126,6 +126,9 @@ pub(crate) fn open_asked(data: &mut RefAny, info: &mut CallbackInfo, link: Strin
         };
         if s.identity.is_none() {
             s.asked_link = Some(link);
+            // A link the person opened asks for the device's key: the keychain is asked now.
+            drop(s);
+            crate::device_identity::load_identity_asked(data, info);
             return Update::DoNothing;
         }
         // a call, a waiting room or a meeting being opened is not left for a link

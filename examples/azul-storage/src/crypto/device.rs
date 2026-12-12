@@ -510,6 +510,9 @@ fn invite_member(invite: &MemberSecret) -> String {
 /// A keyring's refusal as a drive's error (never the secret).
 fn keyring_error(entry: &str, e: KeyringError) -> DriveError {
     match e {
+        KeyringError::Deferred => DriveError::Denied {
+            message: format!("the keyring is not opened yet ({entry})"),
+        },
         KeyringError::Denied => DriveError::Denied {
             message: format!("the keyring refused {entry}"),
         },

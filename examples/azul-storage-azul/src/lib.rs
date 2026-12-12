@@ -2,7 +2,8 @@
 //!
 //! - [`azul_transport`]: `AzulTransport`, azul's HTTP client as a `Transport`.
 //! - [`azul_iroh`]: `IrohTransport`, S3 over an iroh stream.
-//! - [`azul_keyring`]: `AzulKeyring`, `azlin_keyring` and `azlin_keyring_of`, the system keyring through azul.
+//! - [`azul_keyring`]: the system keyring through azul, always behind a `KeyringGate` that is closed until the person acts: `AppKeyrings` (an
+//!   app's gate, its keyring for the person's actions and its keyring for timers), `azlin_keyring(gate, ..)` and `azlin_keyring_of(gate, ..)`.
 //! - [`azul_documents`]: `AzulDocuments`, the granted folders of a phone.
 //!
 //! They were modules of azul-storage behind its `azul` feature. They moved here when libazul began

@@ -1954,7 +1954,10 @@ pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
     if !s.notice.is_empty() {
         segments.push(StatusBarSegment::create(s.notice.as_str()));
     }
-    let (label, kind) = sync_line(&s.sync, s.accounts.is_empty(), || up_to_date(s));
+    let (label, kind) = match keys_waiting_line(s) {
+        Some(hint) => (hint, StatusBarSyncKind::Offline),
+        None => sync_line(&s.sync, s.accounts.is_empty(), || up_to_date(s)),
+    };
     let bar = StatusBar::create(segments).with_sync(StatusBarSync::create(label, kind).with_on_click(
         action_ref(app, Action::SendReceive),
         on_action as ButtonOnClickCallbackType,
@@ -1966,6 +1969,18 @@ pub(crate) fn status_bar(s: &MailApp, app: &RefAny, phone: bool) -> Dom {
         .with_on_zoom_in(action_ref(app, Action::ZoomIn), on_action as ButtonOnClickCallbackType)
         .with_on_slider_change(app.clone(), on_zoom_slider as SliderOnValueChangeCallbackType);
     bar.with_zoom(zoom).dom()
+}
+
+/// The hint that stands in the sync line while no Send / Receive has asked the keychain for the passwords: the start asks
+/// nothing, so "all folders are up to date" would not be true. `None` once the keychain was asked, or while a run goes on.
+pub(crate) fn keys_waiting_line(s: &MailApp) -> Option<String> {
+    keys_hint_due(&s.sync, !s.accounts.is_empty(), crate::keys_waiting(s)).then(|| t("azmail-status-keys-waiting"))
+}
+
+/// Whether the hint stands in the sync line: nothing runs (and nothing failed or stopped, which have their own words), an
+/// account exists, and the keychain has not been asked for the passwords.
+pub(crate) fn keys_hint_due(sync: &SyncState, has_accounts: bool, keys_waiting: bool) -> bool {
+    matches!(sync, SyncState::Idle | SyncState::Done(_)) && has_accounts && keys_waiting
 }
 
 /// The status bar's sync line: a running Send / Receive's step, else what the last one came

@@ -1126,9 +1126,10 @@ pub(crate) fn request_pass(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveS
             return;
         }
     }
-    // A pass never asks for the drive's keys: they are read quietly (the start's and a poll's
-    // drives in one round), and the pass follows once they are in; keys only a prompt hands
-    // over wait for the user's Unlock (`unlock.rs`).
+    // A pass never asks for the drive's keys. Before the person's first action that needs a
+    // credential nothing is read: the drive waits for Unlock. After it the keys are read quietly
+    // (a poll's drives in one round), and the pass follows once they are in; keys only a prompt
+    // hands over wait for the user's Unlock (`unlock.rs`).
     if s.slot_index(drive_id).is_some_and(|index| s.slots[index].locked()) {
         crate::unlock::read_quietly(info, app, s, &[drive_id.to_string()]);
         sync_view::say_status(s, drive_id);

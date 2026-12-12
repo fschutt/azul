@@ -206,6 +206,8 @@ fn a_purchase_that_waits_is_a_reason_not_to_review_another() {
 #[test]
 fn the_timer_asks_for_the_journals_first_then_looks_every_few_seconds_and_never_in_a_sample() {
     let mut ws = real_window();
+    assert_eq!(due(&ws, 1_000_000), None, "the start reads no keys: the timer waits until the person opened the gate");
+    ws.services.gate.open("a test: the person acted");
     assert_eq!(due(&ws, 1_000_000), Some(BuyAct::Load));
     ws.buy.loaded = true;
     ws.buy.keys_read = true;
@@ -228,6 +230,7 @@ fn the_timer_asks_for_the_journals_first_then_looks_every_few_seconds_and_never_
 #[test]
 fn the_timer_asks_for_the_keys_only_when_the_cards_are_on_the_page_and_for_the_expiry_twice_a_day() {
     let mut ws = real_window();
+    ws.services.gate.open("a test: the person acted");
     ws.buy.loaded = true;
     ws.buy.expiry_at = 1_000_000;
     assert_eq!(due(&ws, 1_000_100), None);

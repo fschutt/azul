@@ -41,7 +41,6 @@ use azul_storage::{keyring::Asking, crypto::{
         keys::{MemberKey, RecoveryCode},
         Zeroizing,
     }, time::now_unix};
-use azul_storage_azul::{azul_keyring::azlin_keyring};
 
 use crate::{
     encryption::{Dialog, EncryptionJob},
@@ -1042,7 +1041,7 @@ extern "C" fn on_recover(mut data: RefAny, mut info: CallbackInfo) -> Update {
             drive_id,
             shares,
             token_url,
-            keyring: s.keyring.clone(),
+            keyring: s.keyrings.user().clone(),
         };
         spawn(info, app, s, Job::Encryption(EncryptionJob::Contacts(job)));
     })
@@ -1123,8 +1122,8 @@ fn lookup_drive(code: &RecoveryCode, token_url: &str) -> Result<String, String> 
 }
 
 /// Runs on a worker thread.
-pub(crate) fn run(job: ContactsJob) -> ContactsDone {
-    let keyring = azlin_keyring(Asking::User);
+pub(crate) fn run(job: ContactsJob, keyrings: &crate::keyrings::Keyrings) -> ContactsDone {
+    let keyring = keyrings.store(Asking::User);
     match job {
         ContactsJob::NewKey => ContactsDone::NewKey(
             new_contact_key(&keyring)

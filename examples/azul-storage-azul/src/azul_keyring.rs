@@ -7,9 +7,19 @@
 //! reach). Call it from an azul `Thread`, never from a UI callback: a read may wait for the
 //! system's unlock prompt.
 //!
-//! A quiet keyring ([`AzulKeyring::quiet`]: azul's `*_quietly_in` ops) never shows a prompt:
-//! where the system would have to ask the user it answers [`KeyringError::Denied`]. Background
-//! work reads and writes with it, so a start or a timer never raises a dialog.
+//! A quiet keyring ([`Asking::Never`]: azul's `*_quietly_in` ops) never shows a prompt: where the
+//! system would have to ask the user it answers [`KeyringError::Denied`]. Background work that
+//! runs after the person's first action reads and writes with it, so a timer never raises a
+//! dialog.
+//!
+//! # The gate
+//!
+//! Every keyring this module makes is behind a [`KeyringGate`]. A closed gate answers
+//! [`KeyringError::Deferred`] and never calls the system, so an app that starts with a closed gate
+//! does no keyring operation until the person's first action opens it. The factories take the
+//! gate as their first argument. [`AzulKeyring`] itself has no public constructor, and nothing
+//! outside this module reaches azul's keyring calls except through [`ui_namespace`], which asks
+//! the gate as well.
 //!
 //! # The tests' keyring (cargo feature `memory-keyring`)
 //!
@@ -41,11 +51,15 @@
 use azul::misc::KeyringNamespace as AzulNamespace;
 
 use azul_storage::{
-    keyring::{Asking, KeyringError, KeyringNamespace, KeyringStore, Protection, ENTRY_LOCK_WAIT},
+    keyring::{
+        Asking, GatedKeyring, KeyringError, KeyringGate, KeyringNamespace, KeyringStore,
+        Protection, ENTRY_LOCK_WAIT,
+    },
     lock::{HeldLock, LockDir},
 };
 
-/// The system keyring through azul, in one namespace. Call only from an azul `Thread`.
+/// The system keyring through azul, in one namespace. Call only from an azul `Thread`. It has no
+/// public constructor: [`azlin_keyring`] and [`azlin_keyring_of`] make it, behind a gate.
 #[derive(Debug, Clone)]
 pub struct AzulKeyring {
     /// The keyring service every entry of this keyring lives in.
@@ -61,7 +75,7 @@ impl AzulKeyring {
     /// The keyring of `namespace` (the Azlin apps: [`KeyringNamespace::azlin_shared`]); an op
     /// may show the system's prompt.
     #[must_use]
-    pub fn new(namespace: KeyringNamespace) -> Self {
+    fn new(namespace: KeyringNamespace) -> Self {
         AzulKeyring {
             namespace,
             quiet: false,
@@ -72,7 +86,7 @@ impl AzulKeyring {
     /// The keyring of `namespace` that never shows a prompt: an op the system would have to
     /// ask the user for answers [`KeyringError::Denied`].
     #[must_use]
-    pub fn quiet(namespace: KeyringNamespace) -> Self {
+    fn quiet(namespace: KeyringNamespace) -> Self {
         AzulKeyring {
             namespace,
             quiet: true,
@@ -83,7 +97,7 @@ impl AzulKeyring {
     /// This keyring with `locks` as the folder its entries are held under: every app and window of
     /// the user that reaches the same entries takes turns at the same locks.
     #[must_use]
-    pub fn with_locks(mut self, locks: LockDir) -> Self {
+    fn with_locks(mut self, locks: LockDir) -> Self {
         self.locks = Some(locks);
         self
     }
@@ -113,32 +127,119 @@ impl AzulKeyring {
 pub const MEMORY_KEYRING_MARKER: &str =
     "AZLIN-BUILD-MARKER:memory-keyring:the-azlin-keyring-of-this-build-is-a-map-of-the-process";
 
-/// The keyring of the Azlin apps - AzDrive, AzMail, the bridge - in their shared namespace: the
-/// ONE place such a keyring is built (the K5/K7 policy of what a keyring is, and the locks its
-/// entries are changed under, are applied here and nowhere else). `asking` says whether it may
-/// show the system's prompt: `Asking::User` for what the user asked for, `Asking::Never` for
-/// background work. Its entries are held under the locks every process of this user shares
-/// (`<config dir>/azlin/locks/<namespace>`) when the system names a configuration folder. In a
-/// test build (cargo feature `memory-keyring`, see the module's doc) it is a map of this process,
-/// held under this process's locks, and the binary holds `MEMORY_KEYRING_MARKER`.
+/// The keyring of the Azlin apps - AzDrive, AzMail, the bridge - in their shared namespace, behind
+/// the app's `gate`: the ONE place such a keyring is built (the K5/K7 policy of what a keyring is,
+/// and the locks its entries are changed under, are applied here and nowhere else).
+///
+/// `asking` says whether it may show the system's prompt: `Asking::User` for what the person asked
+/// for, `Asking::Never` for background work that runs after the gate opened. A closed gate turns
+/// every operation away ([`KeyringError::Deferred`]) before the system is called.
+///
+/// Its entries are held under the locks every process of this user shares
+/// (`<config dir>/azlin/locks/<namespace>`) when the system names a configuration folder. In a test
+/// build (cargo feature `memory-keyring`, see the module's doc) it is a map of this process, held
+/// under this process's locks, and the binary holds `MEMORY_KEYRING_MARKER`.
 #[must_use]
-pub fn azlin_keyring(asking: Asking) -> AzulKeyring {
-    keyring_in(KeyringNamespace::azlin_shared(), asking)
+pub fn azlin_keyring(gate: &KeyringGate, asking: Asking) -> GatedKeyring<AzulKeyring> {
+    keyring_in(gate, KeyringNamespace::azlin_shared(), asking)
 }
 
 /// The keyring of the service `service` (reverse-DNS), built where [`azlin_keyring`] builds the
-/// Azlin apps' one: with the same locks, the same policy and, in a test build, the same map of the
-/// process. For a library that names its own service: the secrets library of AzCI and AzWorkspace
-/// keeps its tokens and keys in `io.azlin.ci`, and both apps must read the same items. A blank
-/// `service` is the app's own namespace.
+/// Azlin apps' one: with the same gate rules, the same locks, the same policy and, in a test build,
+/// the same map of the process. For a library that names its own service: the secrets library of
+/// AzCI and AzWorkspace keeps its tokens and keys in `io.azlin.ci`, and both apps must read the same
+/// items. A blank `service` is the app's own namespace.
 #[must_use]
-pub fn azlin_keyring_of(service: &str, asking: Asking) -> AzulKeyring {
-    keyring_in(KeyringNamespace::named(service), asking)
+pub fn azlin_keyring_of(
+    gate: &KeyringGate,
+    service: &str,
+    asking: Asking,
+) -> GatedKeyring<AzulKeyring> {
+    keyring_in(gate, KeyringNamespace::named(service), asking)
+}
+
+/// The Azlin apps' keyring, twice, behind ONE gate: what an app that does not have AzDrive's lifecycle
+/// holds at its root (AzMail, AzMeet, AzChat, the bridge). Clones share the gate.
+///
+/// - [`AppKeyrings::user`] is the keyring of what the person does. It may show the system's prompt, and
+///   its first operation opens the gate (the operation IS the person's action reaching for a
+///   credential). Hold it in the work of a click, a typed command, a dialog.
+/// - [`AppKeyrings::background`] never opens the gate and never shows the prompt. A timer, a retry
+///   and a sync poll hold this one: until the person acted it answers [`KeyringError::Deferred`], after
+///   it only what the keychain gives without asking.
+///
+/// The start of the app makes both and calls neither.
+#[derive(Clone)]
+pub struct AppKeyrings {
+    gate: KeyringGate,
+    user: std::sync::Arc<GatedKeyring<AzulKeyring>>,
+    background: std::sync::Arc<GatedKeyring<AzulKeyring>>,
+}
+
+impl AppKeyrings {
+    /// The Azlin apps' keyrings behind a closed gate. `why` names the person's action their first
+    /// operation stands for, for the gate's record (`"a mail action"`).
+    #[must_use]
+    pub fn closed(why: &'static str) -> AppKeyrings {
+        AppKeyrings::behind(KeyringGate::closed(), KeyringNamespace::azlin_shared(), why)
+    }
+
+    /// The keyrings of the service `service` behind a closed gate.
+    #[must_use]
+    pub fn closed_in(service: &str, why: &'static str) -> AppKeyrings {
+        AppKeyrings::behind(KeyringGate::closed(), KeyringNamespace::named(service), why)
+    }
+
+    /// The Azlin apps' keyrings behind a gate that is open from the start: for a program whose whole
+    /// run is one explicit action (a command the person typed, a test).
+    #[must_use]
+    pub fn opened_for(why: &'static str) -> AppKeyrings {
+        AppKeyrings::behind(KeyringGate::opened_for(why), KeyringNamespace::azlin_shared(), why)
+    }
+
+    fn behind(gate: KeyringGate, namespace: KeyringNamespace, why: &'static str) -> AppKeyrings {
+        AppKeyrings {
+            user: std::sync::Arc::new(keyring_in(&gate, namespace.clone(), Asking::User).opening_for(why)),
+            background: std::sync::Arc::new(keyring_in(&gate, namespace, Asking::Never)),
+            gate,
+        }
+    }
+
+    /// The gate of both.
+    #[must_use]
+    pub fn gate(&self) -> &KeyringGate {
+        &self.gate
+    }
+
+    /// The person's keyring: its first operation opens the gate.
+    #[must_use]
+    pub fn user(&self) -> std::sync::Arc<dyn KeyringStore> {
+        self.user.clone()
+    }
+
+    /// The keyring of work that runs by itself: never opens the gate, never asks.
+    #[must_use]
+    pub fn background(&self) -> std::sync::Arc<dyn KeyringStore> {
+        self.background.clone()
+    }
+
+    /// The person's action `why` reaches for a credential on the UI thread (azul's `CallbackInfo::keyring_*`):
+    /// the gate opens, and the namespace for the call is given (`op` names it for the count).
+    /// `None` only if the call is not admitted, which an open gate does not do.
+    #[must_use]
+    pub fn ui_namespace_for(&self, why: &'static str, op: &str) -> Option<AzulNamespace> {
+        self.gate.open(why);
+        ui_namespace(&self.gate, op, self.user.inner().namespace())
+    }
 }
 
 /// The one function that makes a keyring: `new` for a keyring that may ask, `quiet` for one that
-/// never does.
-fn keyring_in(namespace: KeyringNamespace, asking: Asking) -> AzulKeyring {
+/// never does, both behind `gate`.
+fn keyring_in(
+    gate: &KeyringGate,
+    namespace: KeyringNamespace,
+    asking: Asking,
+) -> GatedKeyring<AzulKeyring> {
     // A binary that builds the Azlin keyring in a build with the feature keeps the marker.
     #[cfg(feature = "memory-keyring")]
     backing::keep_marker();
@@ -146,14 +247,22 @@ fn keyring_in(namespace: KeyringNamespace, asking: Asking) -> AzulKeyring {
         Asking::User => AzulKeyring::new(namespace),
         Asking::Never => AzulKeyring::quiet(namespace),
     };
-    backing::shared_locks(keyring)
+    GatedKeyring::new(backing::shared_locks(keyring), gate.clone())
 }
 
-/// azul's form of `namespace`, for a UI callback's `CallbackInfo::keyring_*_in`: the entries
-/// it reads and writes are this crate's [`AzulKeyring`]'s of the same namespace.
+/// azul's form of `namespace` for the UI thread's `CallbackInfo::keyring_*_in` - the entries it
+/// reads and writes are this crate's keyring's of the same namespace - or `None` while `gate` is
+/// closed. The UI thread's way to the keyring goes through here, so it is behind the gate as well:
+/// a caller that gets `None` makes no call. `op` names the operation for the count and the
+/// diagnostic (`get`, `store`, `delete`).
 #[must_use]
-pub fn azul_namespace(namespace: &KeyringNamespace) -> AzulNamespace {
-    AzulNamespace::create(namespace.as_str())
+pub fn ui_namespace(
+    gate: &KeyringGate,
+    op: &str,
+    namespace: &KeyringNamespace,
+) -> Option<AzulNamespace> {
+    gate.admit(op).ok()?;
+    Some(AzulNamespace::create(namespace.as_str()))
 }
 
 impl KeyringStore for AzulKeyring {
@@ -189,11 +298,17 @@ impl KeyringStore for AzulKeyring {
 mod backing {
     use azul::{error::KeyringResult, misc::Keyring};
 
-    use super::{azul_namespace, AzulKeyring};
+    use super::{AzulKeyring, AzulNamespace};
     use azul_storage::{
         keyring::{KeyringError, KeyringNamespace, Protection},
         lock::LockDir,
     };
+
+    /// azul's form of `namespace`. Private: only the ops of this module call azul's keyring, and
+    /// each of them was admitted by the gate before it got here.
+    fn azul_namespace(namespace: &KeyringNamespace) -> AzulNamespace {
+        AzulNamespace::create(namespace.as_str())
+    }
 
     /// The operating system's keyring.
     pub(super) const PROTECTION: Protection = Protection::Os;
@@ -367,11 +482,65 @@ mod backing {
 mod tests {
     use super::*;
 
+    /// A gate that is open: these tests are about the entries, not the gate.
+    fn gate() -> KeyringGate {
+        KeyringGate::opened_for("a test of the entries")
+    }
+
+    /// A closed gate never calls the system: not a read, not a write, not a delete, and no azul
+    /// namespace is handed to the UI thread.
+    #[test]
+    fn a_closed_gate_turns_every_operation_away_and_hands_the_ui_thread_no_namespace() {
+        let closed = KeyringGate::closed();
+        let user = azlin_keyring(&closed, Asking::User);
+        let never = azlin_keyring(&closed, Asking::Never);
+        let entry = "azul-storage/tests/memory-keyring/closed";
+        for keyring in [&user, &never] {
+            assert_eq!(keyring.get(entry), Err(KeyringError::Deferred));
+            assert_eq!(keyring.set(entry, "x"), Err(KeyringError::Deferred));
+            assert_eq!(keyring.delete(entry), Err(KeyringError::Deferred));
+        }
+        assert!(ui_namespace(&closed, "get", &KeyringNamespace::azlin_shared()).is_none());
+        assert_eq!(closed.refused(), 7);
+        assert_eq!(closed.admitted(), 0);
+        // the map was not touched: after the gate opens the entry is not there
+        assert!(closed.open("a test"));
+        assert_eq!(user.get(entry), Ok(None));
+        assert!(ui_namespace(&closed, "get", &KeyringNamespace::azlin_shared()).is_some());
+    }
+
+    /// The app's two keyrings behind one gate: the background one waits for the person, and the
+    /// person's first operation - on a worker or on the UI thread - opens it for both.
+    #[test]
+    fn the_background_keyring_waits_and_the_persons_opens_the_gate_for_both() {
+        let entry = "azul-storage/tests/memory-keyring/app-keyrings";
+        let keyrings = AppKeyrings::closed("a test action");
+        assert_eq!(keyrings.background().get(entry), Err(KeyringError::Deferred));
+        assert!(!keyrings.gate().is_open(), "a background read opens nothing");
+        assert_eq!(keyrings.gate().refused(), 1);
+
+        assert_eq!(keyrings.user().get(entry), Ok(None));
+        assert!(keyrings.gate().is_open(), "the person's read opened it");
+        assert_eq!(keyrings.gate().opened_by(), Some("a test action"));
+        keyrings.user().set(entry, "kept").unwrap();
+        assert_eq!(keyrings.background().get(entry).unwrap().as_deref(), Some("kept"));
+        keyrings.user().delete(entry).unwrap();
+
+        let clone = keyrings.clone();
+        assert!(clone.gate().is_open(), "the clones share the gate");
+
+        let ui = AppKeyrings::closed("another action");
+        assert!(!ui.gate().is_open());
+        assert!(ui.ui_namespace_for("the UI thread's call", "get").is_some());
+        assert_eq!(ui.gate().opened_by(), Some("the UI thread's call"));
+        assert!(AppKeyrings::opened_for("a command").gate().is_open());
+    }
+
     /// X-TESTFIX-AZUL2-4: what the Azlin apps' keyring is in a test build - a map of this process, whose
     /// entries read back, replace, and go with a delete (one that is not there is no error).
     #[test]
     fn the_azlin_keyring_of_a_test_build_is_a_map_that_reads_back_what_was_stored() {
-        let keyring = azlin_keyring(Asking::User);
+        let keyring = azlin_keyring(&gate(), Asking::User);
         assert_eq!(keyring.protection(), Protection::Memory);
         let entry = "azul-storage/tests/memory-keyring/round-trip";
         assert_eq!(keyring.get(entry), Ok(None));
@@ -394,9 +563,9 @@ mod tests {
     #[test]
     fn the_two_askings_share_one_map_and_two_namespaces_are_apart() {
         let entry = "azul-storage/tests/memory-keyring/shared";
-        let user = azlin_keyring(Asking::User);
-        let never = azlin_keyring(Asking::Never);
-        assert!(!user.is_quiet() && never.is_quiet());
+        let user = azlin_keyring(&gate(), Asking::User);
+        let never = azlin_keyring(&gate(), Asking::Never);
+        assert!(!user.inner().is_quiet() && never.inner().is_quiet());
         user.set(entry, "by the user").unwrap();
         assert_eq!(never.get(entry).unwrap().as_deref(), Some("by the user"));
         never.set(entry, "in the background").unwrap();
@@ -404,7 +573,10 @@ mod tests {
             user.get(entry).unwrap().as_deref(),
             Some("in the background")
         );
-        let other = AzulKeyring::new(KeyringNamespace::named("org.example.memory-keyring-test"));
+        let other = GatedKeyring::new(
+            AzulKeyring::new(KeyringNamespace::named("org.example.memory-keyring-test")),
+            gate(),
+        );
         assert_eq!(
             other.get(entry),
             Ok(None),
@@ -423,11 +595,11 @@ mod tests {
     #[test]
     fn a_keyring_of_another_service_shares_its_own_entries_and_is_apart_from_the_azlin_ones() {
         let entry = "azul-storage/tests/memory-keyring/service";
-        let user = azlin_keyring_of("io.azlin.ci", Asking::User);
-        let never = azlin_keyring_of("io.azlin.ci", Asking::Never);
-        let azlin = azlin_keyring(Asking::User);
-        assert_eq!(user.namespace().as_str(), "io.azlin.ci");
-        assert!(!user.is_quiet() && never.is_quiet());
+        let user = azlin_keyring_of(&gate(), "io.azlin.ci", Asking::User);
+        let never = azlin_keyring_of(&gate(), "io.azlin.ci", Asking::Never);
+        let azlin = azlin_keyring(&gate(), Asking::User);
+        assert_eq!(user.inner().namespace().as_str(), "io.azlin.ci");
+        assert!(!user.inner().is_quiet() && never.inner().is_quiet());
         user.set(entry, "kept").unwrap();
         assert_eq!(never.get(entry).unwrap().as_deref(), Some("kept"));
         assert_eq!(azlin.get(entry), Ok(None), "the Azlin namespace does not see it");
@@ -473,7 +645,7 @@ mod tests {
     #[test]
     fn x_delta_struct3_5_a_build_with_the_feature_holds_the_marker_in_its_binary() {
         // What every binary that builds the Azlin keyring does; the map's own ops call it as well.
-        let keyring = azlin_keyring(Asking::User);
+        let keyring = azlin_keyring(&gate(), Asking::User);
         assert_eq!(keyring.protection(), Protection::Memory);
         let needle: Vec<u8> = ":gniryek-yromem:REKRAM-DLIUB-NILZA".bytes().rev().collect();
         let exe = std::env::current_exe().expect("the path of the test binary");
@@ -526,8 +698,8 @@ mod tests {
     /// user's (nothing is written to the configuration folder), and an entry is held and let go.
     #[test]
     fn the_entries_of_a_test_build_are_held_in_process_and_no_lock_folder_is_named() {
-        let keyring = azlin_keyring(Asking::User);
-        assert!(keyring.locks.is_none(), "{keyring:?}");
+        let keyring = azlin_keyring(&gate(), Asking::User);
+        assert!(keyring.inner().locks.is_none(), "{keyring:?}");
         let held = keyring
             .hold("azul-storage/tests/memory-keyring/held")
             .unwrap();

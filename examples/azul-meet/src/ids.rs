@@ -66,6 +66,8 @@ pub const COPY_LINK: AzString = AzString::from_const_str("__azmeet_copy_link");
 
 /// "Connection settings" under a meetings service that cannot be used: Settings > Meetings.
 pub const CONNECTION_SETTINGS: AzString = AzString::from_const_str("__azmeet_connection_settings");
+/// The start screen's "Unlock this device's key".
+pub const UNLOCK_KEY: AzString = AzString::from_const_str("__azmeet_unlock_key");
 pub const JOIN_FIELD: AzString = AzString::from_const_str("__azmeet_join_field");
 pub const NEW_MEETING: AzString = AzString::from_const_str("__azmeet_new");
 pub const NEW_CHAT_ROOM: AzString = AzString::from_const_str("__azmeet_new_chat_room");

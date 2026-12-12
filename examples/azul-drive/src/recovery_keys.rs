@@ -55,7 +55,7 @@ use azul_storage::{config::DriveEntry, crypto::{
         keys::{RecoveryCode, RecoveryKdf},
         Zeroizing,
     }, encrypted::AutoEncrypted, time::now_unix};
-use azul_storage_azul::{azul_keyring::azlin_keyring, azul_transport::AzulTransport};
+use azul_storage_azul::azul_transport::AzulTransport;
 
 use crate::{
     encryption::{Dialog, EncryptionJob, Sheet},
@@ -210,7 +210,7 @@ pub(crate) fn check_keys(
     s: &mut DriveState,
     drive_id: &str,
 ) {
-    let keyring = s.keyring.clone();
+    let keyring = s.keyrings.user().clone();
     list_keys(info, app, s, drive_id, keyring);
 }
 
@@ -222,7 +222,7 @@ pub(crate) fn check_keys_quietly(
     s: &mut DriveState,
     drive_id: &str,
 ) {
-    let keyring = s.quiet_keyring.clone();
+    let keyring = s.keyrings.background().clone();
     list_keys(info, app, s, drive_id, keyring);
 }
 
@@ -652,7 +652,7 @@ extern "C" fn on_keys_button(mut data: RefAny, mut info: CallbackInfo) -> Update
             let job = KeysJob::Finish {
                 drive_id,
                 token_url: pending.token_url,
-                keyring: s.keyring.clone(),
+                keyring: s.keyrings.user().clone(),
                 name: t("azdrive-keys-recovered-name"),
             };
             spawn(info, app, s, Job::Encryption(EncryptionJob::Keys(job)));
@@ -706,7 +706,7 @@ extern "C" fn on_found_lockdown(mut data: RefAny, mut info: CallbackInfo) -> Upd
             drive_id,
             code,
             token_url,
-            keyring: s.keyring.clone(),
+            keyring: s.keyrings.user().clone(),
         };
         spawn(info, app, s, Job::Encryption(EncryptionJob::Keys(job)));
     })
@@ -740,7 +740,7 @@ extern "C" fn on_sign_ok(mut data: RefAny, mut info: CallbackInfo) -> Update {
             set_error(s, t("azdrive-no-token-server"));
             return;
         };
-        let keyring = s.keyring.clone();
+        let keyring = s.keyrings.user().clone();
         let job = match action {
             KeyAction::AddCode => {
                 let Some(auto) = crate::encryption::auto_for(s, &drive_id) else {
@@ -1216,10 +1216,10 @@ pub(crate) fn run(job: KeysJob) -> KeysDone {
                 let kdf = RecoveryKdf::fresh().map_err(|e| e.to_string())?;
                 // The wrap's file is named by the code's key at the token server, so that a removal of
                 // the key from another computer finds it (X-DELTA-AZDRIVE-KEYS-28).
-                let drive_keyring = azlin_keyring(azul_storage::keyring::Asking::User);
+                let drive_keyring = keyring.store();
                 let (file, code) = device::add_recovery_code_for_key(
                     auto.bucket().as_ref(),
-                    &drive_keyring,
+                    drive_keyring,
                     auto.drive(),
                     kdf,
                     |code| findable_key_of(code).public_base64(),
@@ -1243,7 +1243,7 @@ pub(crate) fn run(job: KeysJob) -> KeysDone {
                     // No key at the token server: no second kit in the bucket either.
                     Err(e) => Err(rolled_back(
                         auto.bucket().as_ref(),
-                        &drive_keyring,
+                        drive_keyring,
                         auto.drive(),
                         &file,
                         token_text(&e),
@@ -1298,7 +1298,7 @@ pub(crate) fn run(job: KeysJob) -> KeysDone {
             let permit = match (&extra_file, &auto) {
                 (Some(_), Some(auto)) => Some(device::wraps_permit(
                     azul_storage::crypto::keystate::Op::RemoveCode,
-                    &azlin_keyring(azul_storage::keyring::Asking::User),
+                    keyring.store(),
                     auto.drive(),
                 )),
                 _ => None,
@@ -2125,18 +2125,19 @@ mod tests {
     fn x_delta_keys3_6_a_kit_is_not_removed_while_a_key_change_is_not_over() {
         use azul_storage::{
             crypto::{keystate::Refusal, DriveKey},
-            keyring::{Asking, KeyringNamespace, KeyringStore, MemoryKeyring},
+            keyring::{KeyringNamespace, KeyringStore, MemoryKeyring},
             meta::MemoryBucket,
             testing::TempDir,
             Drive,
         };
         let _words = crate::l10n::in_english();
         let drive = "d_k36_removecode";
-        let held = azlin_keyring(Asking::User);
+        // The one keyring of the drive: the key change, the job's wrap permit and the open drive all see it.
+        let held = Arc::new(MemoryKeyring::new());
         let bucket = Arc::new(MemoryBucket::new());
-        device::setup_new_drive(bucket.as_ref(), &held, drive, cheap()).unwrap();
+        device::setup_new_drive(bucket.as_ref(), held.as_ref(), drive, cheap()).unwrap();
         let (file, _code) =
-            device::add_recovery_code(bucket.as_ref(), &held, drive, cheap()).unwrap();
+            device::add_recovery_code(bucket.as_ref(), held.as_ref(), drive, cheap()).unwrap();
         let wrap = bucket.get(&file).unwrap();
         let dir = TempDir::new("keys-36-remove");
         let removal = |extra_file: &str| KeysJob::Remove {
@@ -2147,7 +2148,7 @@ mod tests {
             auto: Some(Arc::new(azul_storage::AutoEncrypted::new(
                 Arc::clone(&bucket) as Arc<dyn Drive>,
                 drive,
-                Arc::new(azlin_keyring(Asking::User)),
+                Arc::clone(&held) as Arc<dyn KeyringStore>,
                 None,
             ))),
             first_code: false,
@@ -2155,14 +2156,14 @@ mod tests {
             // never reached: the wrap's permit is asked first
             token_url: String::from("https://token.invalid"),
             keyring: SharedKeyring::with_lock_root(
-                Arc::new(MemoryKeyring::new()),
+                Arc::clone(&held) as Arc<dyn KeyringStore>,
                 KeyringNamespace::azlin_shared(),
                 dir.path(),
             ),
         };
 
         let (_, next) = device::rotation_key_entries(drive);
-        let _planted = device::stash(&held, &next, &DriveKey::generate().unwrap()).unwrap();
+        let _planted = device::stash(held.as_ref(), &next, &DriveKey::generate().unwrap()).unwrap();
         let KeysDone::Removed { result, .. } = run(removal(&file)) else {
             panic!("a removal answers Removed");
         };

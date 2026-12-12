@@ -18,7 +18,7 @@ use azul_localai::{
     remote::{Remote, RemoteError},
     summary::{extractive, parse_transcript, shared_links, summarize, to_markdown, Headings, Source, Step, Summary},
 };
-use azul_storage::keyring::Asking;
+use azul_storage::keyring::KeyringStore;
 
 use crate::store::{meeting_folder, parse_chat};
 
@@ -163,7 +163,7 @@ pub struct Sent {
 }
 
 /// [`write`] with the provider the person allowed for meeting notes. Call it on a worker thread, after the call (never during it). The
-/// key is read from the keyring (`Asking::Never`: a job in the background does not ask) and the transcript goes to the provider, in
+/// key is read from `keyring` (the background one of the app: a job does not ask the person, and it waits while the gate is closed) and the transcript goes to the provider, in
 /// pieces, as the model on this device would read it. A provider that cannot be used gives the key sentences and says why in
 /// [`Sent::error`].
 ///
@@ -172,6 +172,7 @@ pub struct Sent {
 /// [`AiError::Cancelled`], and only that.
 pub fn write_with_provider(
     remote: &Remote,
+    keyring: &dyn KeyringStore,
     title: &str,
     transcript: &str,
     chat: Option<&str>,
@@ -179,7 +180,7 @@ pub fn write_with_provider(
     cancel: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(Step),
 ) -> Result<Sent, AiError> {
-    let run = ai_remote::with_engine(remote, Asking::Never, |mut engine| {
+    let run = ai_remote::with_engine(remote, keyring, |mut engine| {
         let written = write(title, transcript, chat, Writer::Provider { generator: &mut engine, name: &remote.name }, limits, cancel, progress);
         (written, engine.requests_sent(), engine.last_error())
     });

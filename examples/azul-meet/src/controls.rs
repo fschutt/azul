@@ -160,6 +160,13 @@ pub(crate) extern "C" fn on_connection_settings(mut data: RefAny, _info: Callbac
     Update::RefreshDom
 }
 
+/// The start screen's "Unlock this device's key": the person asks for it, the gate opens and the keyring is
+/// asked (its answer is the window's `KeyringResult` event).
+pub(crate) extern "C" fn on_unlock_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    load_identity_asked(&mut data, &mut info);
+    Update::RefreshDom
+}
+
 /// The microphone picked (the waiting room, the settings), remembered by its name.
 /// (`MicrophoneWidget` and `AudioSink` open the system's default device on every platform
 /// today; the pick is kept for when they take one.)

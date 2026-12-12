@@ -62,3 +62,19 @@ fn a_send_receive_waiting_for_the_keyring_says_what_it_waits_for() {
     });
     assert_eq!(line, azul_appkit::l10n::t("azmail-reading-password"));
 }
+
+#[test]
+fn the_sync_line_says_the_passwords_are_not_fetched_until_the_keychain_was_asked() {
+    let _words = crate::l10n::in_english();
+    use crate::ui_main::keys_hint_due;
+    assert!(keys_hint_due(&SyncState::Idle, true, true), "the start asked nothing: the line says so");
+    assert!(keys_hint_due(&SyncState::Done(String::from("done")), true, true));
+    assert!(!keys_hint_due(&SyncState::Idle, true, false), "the keychain was asked: the usual line");
+    assert!(!keys_hint_due(&SyncState::Idle, false, true), "no account, nothing to fetch");
+    assert!(!keys_hint_due(&SyncState::Failed(String::from("no")), true, true), "a failure keeps its own words");
+    assert!(!keys_hint_due(&running(3), true, true), "a run that goes on says its step");
+    assert_eq!(
+        azul_appkit::l10n::t("azmail-status-keys-waiting"),
+        "Passwords not fetched yet. Press Send / Receive."
+    );
+}

@@ -122,10 +122,11 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
         window: None,
         endpoints: azlin::Endpoints::default(),
         keyring: azcloud_kit::SharedKeyring::with_lock_root(
-            keyring,
+            keyring.clone(),
             KeyringNamespace::azlin_shared(),
             &locks.0,
         ),
+        background: keyring,
         store_first: false,
         categorize: false,
         tls_memory: azmail_core::tls::TlsMemory::new(),

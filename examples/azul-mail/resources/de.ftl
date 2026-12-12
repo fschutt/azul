@@ -166,6 +166,7 @@ azmail-filter-applied = Filter angewendet
 azmail-status-items = Elemente: { $count }
 azmail-status-unread = Ungelesen: { $count }
 azmail-status-syncing = { $status } ({ $percent } %)
+azmail-status-keys-waiting = Passwörter noch nicht abgerufen. Drücken Sie Senden/Empfangen.
 azmail-no-account = Kein Konto
 azmail-up-to-date-azlin = Alle Ordner sind aktuell · Verbunden mit Azlin-Laufwerk { $drive }
 azmail-up-to-date-server = Alle Ordner sind auf dem neuesten Stand.   Verbunden mit { $server }

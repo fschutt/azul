@@ -242,7 +242,12 @@ pub(crate) extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Up
     if let Some(job) = first_check {
         spawn_http(&mut info, data.clone(), job);
     }
-    load_identity(&mut data, &mut info);
+    // The start reads no keychain. A command line that asks for a meeting is the person's command: it reads the key.
+    if autostart_asked() {
+        load_identity_asked(&mut data, &mut info);
+    } else {
+        load_identity(&mut data, &mut info);
+    }
     autostart(&mut data, &mut info)
 }
 

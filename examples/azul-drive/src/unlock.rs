@@ -6,18 +6,21 @@
 //! session in its slot, as text that is zeroed when it is dropped: by the user's Lock and when
 //! the window closes ([`wipe`]).
 //!
-//! Who reads decides whether the keychain may ask:
-//! - What the window does by itself - its start, the sync's poll and watch timers - reads
-//!   QUIETLY (azul's `*_quietly_in` ops, which never show a prompt), every drive it wants in one
-//!   round ([`Unlocks`]). An entry the keychain hands over only after asking (a build it does
-//!   not trust yet, a locked keychain) makes the drive wait for the user: the source list shows
-//!   it locked, its sync says so, the bar over the content offers Unlock, and no timer reads it
-//!   again. So no prompt ever comes from a start or a timer. The background look at the
-//!   checkouts, the periods and the recovery registrations reads quietly too
-//!   (`DriveState::quiet_keyring`).
-//! - What the user does - opening the drive, Unlock, "Unlock drives", "Sync now" - may ask. One
-//!   round reads every drive that waits, and the user's first "No" ends it: never one prompt
-//!   per drive.
+//! Who reads decides whether the keychain may ask - and whether anything is read at all:
+//! - The START reads nothing. The keyring's gate is closed ([`crate::keyrings`]): no drive's keys
+//!   are read, not even quietly. A drive whose keys are in the keychain waits for the user: the
+//!   source list shows it locked, its sync says so, and the bar over the content offers Unlock.
+//!   Its timers - the sync's poll and watch - find it waiting and read nothing either, so no
+//!   prompt ever comes from a start or a timer.
+//! - What the user does - opening the drive, Unlock, "Unlock drives", "Sync now" - opens the
+//!   gate and may ask. One round reads every drive that waits, and the user's first "No" ends it:
+//!   never one prompt per drive.
+//! - After the gate opened, what the window does by itself - the sync's poll and watch timers -
+//!   reads QUIETLY (azul's `*_quietly_in` ops, which never show a prompt), every drive it wants in
+//!   one round ([`Unlocks`]). An entry the keychain hands over only after asking (a build it does
+//!   not trust yet, a locked keychain) makes the drive wait for the user, and no timer reads it
+//!   again. The background look at the checkouts, the periods and the recovery registrations reads
+//!   quietly too (`Keyrings::background`).
 //!
 //! The two tiers of AzDrive's secrets, the interim rule until the key vault (a key bound to
 //! this computer's hardware) replaces it:
@@ -51,9 +54,7 @@ use azul::{
 };
 use azul_appkit::l10n::{label, t_phrase, Phrase, Text};
 use azul_storage::{config, keyring::{read_entries, Asking, KeyringError}};
-use azul_storage_azul::{azul_keyring::azlin_keyring};
-
-use crate::{ids, jobs::Job, spawn, with_state, DriveState, Slot};
+use crate::{ids, jobs::Job, keyrings::Keyrings, spawn, with_state, DriveState, Slot};
 
 // ==== The rounds ====
 
@@ -173,6 +174,9 @@ impl Read {
         match answer {
             Ok(Some(text)) => Read::Secret(Zeroizing::new(text)),
             Ok(None) => Read::Missing,
+            // A gate that is closed (the person has not asked for anything yet) is the same as a
+            // keychain that would have to ask: the drive waits for the user.
+            Err(KeyringError::Deferred) => Read::NeedsUser,
             Err(KeyringError::Denied) if asking == Asking::Never => Read::NeedsUser,
             Err(KeyringError::Denied) => Read::Refused,
             Err(KeyringError::Unavailable) => Read::Unavailable,
@@ -224,11 +228,11 @@ pub(crate) struct KeysRead {
 
 /// Runs on a worker thread: every drive's entry of the namespace the Azlin apps share, one
 /// after the other - quietly, or asking until the user's first "No".
-pub(crate) fn read_round(round: KeysRound) -> KeysRead {
+pub(crate) fn read_round(round: KeysRound, keyrings: &Keyrings) -> KeysRead {
     let asking = round.asking;
-    let keyring = azlin_keyring(asking);
+    let keyring = keyrings.store(asking);
     let keys: Vec<String> = round.drives.iter().map(|id| config::keyring_key(id)).collect();
-    let answers = read_entries(&keyring, &keys, asking);
+    let answers = read_entries(keyring.as_ref(), &keys, asking);
     let reads = round
         .drives
         .into_iter()
@@ -240,8 +244,38 @@ pub(crate) fn read_round(round: KeysRound) -> KeysRead {
 
 // ==== The window's side ====
 
+/// Drive `drive_id`'s keys are wanted by what the window does by itself (the place the start
+/// shows, a sync's poll, a tree node that was open): they are read in the next quiet round once
+/// the person has opened the keyring's gate. Before that nothing is read: the drive waits for the
+/// person's Unlock.
+pub(crate) fn by_window(s: &mut DriveState, drive_id: &str) {
+    if s.keyrings.gate().is_open() {
+        s.unlocks.want(drive_id);
+    } else {
+        wait_for_user(s, drive_id);
+    }
+}
+
+/// Drive `drive_id` waits for the person's Unlock, and nothing is read: its open folder shows it
+/// locked, its sync says so, and the bar over the content offers Unlock.
+pub(crate) fn wait_for_user(s: &mut DriveState, drive_id: &str) {
+    let Some(index) = s.slot_index(drive_id) else {
+        return;
+    };
+    // A poll finds it waiting again and again: it is said once.
+    let said = s.unlocks.waits_for_user(drive_id);
+    s.unlocks.needs_user(drive_id);
+    let is_current = s.current_drive() == Some(index);
+    stopped(s, drive_id, is_current, false);
+    if !said {
+        println!("AZDRIVE_KEYS_WAIT {drive_id}");
+        crate::sync_view::say_status(s, drive_id);
+    }
+}
+
 /// Reads the keys of `drive_ids` quietly: in the round that starts now, or - while one runs or
-/// the window gathers - in the next.
+/// the window gathers - in the next. Before the person opened the keyring's gate nothing is read:
+/// the drives wait for Unlock ([`by_window`]).
 pub(crate) fn read_quietly(
     info: &mut CallbackInfo,
     app: &RefAny,
@@ -249,13 +283,17 @@ pub(crate) fn read_quietly(
     drive_ids: &[String],
 ) {
     for drive_id in drive_ids {
-        s.unlocks.want(drive_id);
+        by_window(s, drive_id);
     }
     flush(info, app, s);
 }
 
-/// Starts the quiet round of the drives wanted, unless one runs or the window gathers.
+/// Starts the quiet round of the drives wanted, unless one runs, the window gathers or the
+/// keyring's gate is closed.
 pub(crate) fn flush(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    if !s.keyrings.gate().is_open() {
+        return;
+    }
     if let Some(drives) = s.unlocks.next_round() {
         println!("AZDRIVE_KEYS_ROUND quiet {}", drives.len());
         let round = KeysRound {
@@ -269,6 +307,8 @@ pub(crate) fn flush(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
 /// "Unlock drives" (and Unlock of the one drive that waits): every drive that waits, in one
 /// round that may ask.
 pub(crate) fn unlock_waiting(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    // The person asked for it: the keyring's gate opens.
+    s.open_keyring("unlock drives");
     if let Some(drives) = s.unlocks.user_round() {
         println!("AZDRIVE_KEYS_ROUND asking {}", drives.len());
         let round = KeysRound {

@@ -142,7 +142,7 @@ extern "C" fn on_remove(mut data: RefAny, mut info: CallbackInfo) -> Update {
             token_url,
             drive_id,
             member,
-            keyring: s.keyring.clone(),
+            keyring: s.keyrings.user().clone(),
         };
         spawn(info, app, s, job);
     })

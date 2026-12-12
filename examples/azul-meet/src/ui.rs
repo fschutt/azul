@@ -216,6 +216,9 @@ pub(crate) struct LobbyView {
     pub rooms: Vec<RoomRow>,
     /// This device's identity is loaded: rooms can be made and joined.
     pub identity_ready: bool,
+    /// The identity is not loaded and the keyring was not asked: the start reads nothing, and the
+    /// person's "Unlock this device's key" does.
+    pub key_waiting: bool,
 }
 
 /// The meeting the waiting room is about.
@@ -530,6 +533,8 @@ pub(crate) struct Actions {
     pub test_mic: ButtonOnClickCallbackType,
     /// The start screen's "Connection settings": Settings > Meetings.
     pub connection_settings: ButtonOnClickCallbackType,
+    /// The start screen's "Unlock this device's key": the keyring is asked for it.
+    pub unlock_key: ButtonOnClickCallbackType,
     /// Settings > Meetings: the relay's choice, and the custom relay's field.
     pub relay_choice: DropDownOnChoiceChangeCallbackType,
     pub relay_text: TextInputOnTextInputCallbackType,
@@ -1655,7 +1660,17 @@ pub(crate) fn start_page(view: &CallView, data: &RefAny, actions: &Actions, phon
                     ),
             );
         }
-        if !lobby.identity_ready {
+        if lobby.key_waiting {
+            card = card
+                .with_child(text(&t("azmeet-key-waiting"), SECONDARY))
+                .with_child(
+                    Button::create(label("azmeet-key-unlock"))
+                        .with_on_click(data.clone(), actions.unlock_key)
+                        .dom()
+                        .with_id(ids::UNLOCK_KEY)
+                        .with_css(format!("margin-top: 8px; {touch}").as_str()),
+                );
+        } else if !lobby.identity_ready {
             card = card.with_child(text(&t("azmeet-loading-key"), SECONDARY));
         }
     }
@@ -2507,6 +2522,7 @@ mod tests {
             schedule_minutes: String::new(),
             rooms: Vec::new(),
             identity_ready: true,
+            key_waiting: false,
         }
     }
 

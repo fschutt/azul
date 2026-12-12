@@ -653,7 +653,8 @@ fn x_delta_struct3_16_an_account_is_never_asked_for_another_drives_vault() {
         .expect("the slot holds the account");
     let dir = TempDir::new("struct3-16-store");
     let store = azcloud_kit::PeriodTokenStore::new(dir.path().join("tokens"));
-    let asked_for_b = jobs::drive_tokens(&store, "d_other", Some(&account));
+    let keyring = crate::keyrings::test_keyrings().user().clone();
+    let asked_for_b = jobs::drive_tokens(&store, "d_other", Some(&account), &keyring);
     match asked_for_b {
         Err(why) => assert!(why.contains("d_other") && why.contains(DRIVE), "{why}"),
         Ok(_) => panic!("drive B's tokens were answered from drive A's account"),
@@ -664,7 +665,7 @@ fn x_delta_struct3_16_an_account_is_never_asked_for_another_drives_vault() {
     );
     assert_eq!(fake.writes(), Vec::new(), "and nothing reached A's bucket");
     // The control: its own id is answered (this computer's vault: the key is not here).
-    assert!(jobs::drive_tokens(&store, DRIVE, Some(&account)).is_ok());
+    assert!(jobs::drive_tokens(&store, DRIVE, Some(&account), &keyring).is_ok());
 }
 
 /// X-DELTA-STRUCT4-2. The drives file is a file any process of the user can write, and the drive's id has two

@@ -124,10 +124,10 @@ pub fn open(choice: KeyringChoice, secrets: FileSecrets) -> Result<Arc<dyn Keyri
 
 #[cfg(feature = "os-keyring")]
 fn os_keyring() -> Result<Arc<dyn KeyringStore>, String> {
-    // The namespace AzDrive and AzMail keep the drive sessions in.
-    Ok(Arc::new(azul_storage_azul::azul_keyring::azlin_keyring(
-        azul_storage::keyring::Asking::User,
-    )))
+    // The namespace AzDrive and AzMail keep the drive sessions in. The bridge is a command line
+    // program and a service: every run of it is one command the person typed (or the service
+    // they started), so its gate is open from the start. Nothing else of the Azlin apps is.
+    Ok(azul_storage_azul::azul_keyring::AppKeyrings::opened_for("an azul-bridge command").user())
 }
 
 #[cfg(not(feature = "os-keyring"))]

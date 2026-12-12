@@ -478,7 +478,7 @@ pub(crate) fn tick(app: &mut RefAny, info: &mut CallbackInfo) -> bool {
         None => return false,
     };
     if look {
-        let _updated = crate::ws_actions::run(app, info, crate::ws_actions::Act::Monitor(MonitorAct::Tick));
+        let _updated = crate::ws_actions::run_timed(app, info, crate::ws_actions::Act::Monitor(MonitorAct::Tick));
     }
     if redraw {
         if let Some(mut m) = app.downcast_mut::<crate::Manager>() {

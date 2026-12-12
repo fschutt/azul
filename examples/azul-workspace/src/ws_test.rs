@@ -96,3 +96,88 @@ fn the_services_of_a_sample_run_sign_and_the_signer_that_fails_does_not() {
     services.signer = None;
     assert!(!services.can_sign());
 }
+
+// ==== The keyring's gate: the start reads nothing, the person's action opens it ====
+
+/// A window whose services are the real shape for the timer (not a sample run) behind a gate that is
+/// closed, as at the start of the app, over a keyring that counts what reaches it.
+fn closed_window() -> (Ws, std::sync::Arc<azul_storage::keyring::CountingKeyring>) {
+    use azul_storage::keyring::{CountingKeyring, GatedKeyring, KeyringGate, KeyringStore};
+    let counting = std::sync::Arc::new(CountingKeyring::new());
+    let gate = KeyringGate::closed();
+    let person: Arc<dyn KeyringStore> = Arc::new(GatedKeyring::new(counting.clone(), gate.clone()).opening_for("a workspace action"));
+    let timer: Arc<dyn KeyringStore> = Arc::new(GatedKeyring::new(counting.clone(), gate.clone()));
+    let services = Services { sample_dns: None, keyring: person, timer_keyring: timer, gate, ..Services::sample() };
+    let ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), azworkspace_core::runners_sample::sample_with_runners(), Limits::default(), services, None);
+    (ws, counting)
+}
+
+#[test]
+fn nothing_the_timer_asks_for_waits_on_a_page_that_needs_the_keys_until_the_person_reads_them() {
+    let (mut ws, counting) = closed_window();
+    // The Stores tab, the order page, the buy cards and the first look of a purchase that is open.
+    ws.open_section(Section::Runners);
+    ws.tab = crate::ws_monitor::tab_of(Section::Runners, View::Stores).expect("the Stores tab");
+    assert_eq!(crate::ws_secrets::due(&ws, 0), None, "the first look of the stores waits");
+    assert!(ws.waits_for_keys(), "the page says so");
+    ws.open_section(Section::Servers);
+    ws.tab = crate::ws_monitor::tab_of(Section::Servers, View::Order).expect("the order tab");
+    assert_eq!(crate::ws_vm_picker::due(&ws, 0), None, "the journal's look of the order page waits");
+    ws.open_section(Section::Overview);
+    assert_eq!(crate::ws_buy::due(&ws, 1_000_000), None, "the buy journals' first look waits");
+    assert_eq!(counting.operations(), 0, "nothing reached the keyring");
+    assert_eq!(ws.services.gate.refused(), 0, "and nothing even tried");
+
+    // The person's own act: the gate opens and the looks are due.
+    let _jobs = crate::ws_actions::reduce(&mut ws, crate::ws_actions::Act::ReadKeys);
+    assert!(ws.services.keys_ready());
+    assert_eq!(ws.services.gate.opened_by(), Some("read the saved keys"));
+    assert!(!ws.waits_for_keys());
+    assert_eq!(crate::ws_buy::due(&ws, 1_000_000), Some(crate::ws_buy::BuyAct::Load));
+}
+
+#[test]
+fn the_timers_services_never_open_the_gate_and_the_persons_do() {
+    let (ws, counting) = closed_window();
+    let timer = ws.services.for_timer();
+    assert_eq!(timer.keyring.get("a"), Err(azul_storage::keyring::KeyringError::Deferred));
+    assert!(!ws.services.keys_ready(), "a timer's reach opens nothing");
+    assert_eq!(counting.operations(), 0);
+
+    assert_eq!(ws.services.keyring.get("a"), Ok(None));
+    assert!(ws.services.keys_ready(), "the person's first reach opens it");
+    assert_eq!(ws.services.gate.opened_by(), Some("a workspace action"));
+    assert_eq!(timer.keyring.get("a"), Ok(None), "and the timer's keyring follows");
+    assert_eq!(counting.counts(), (2, 0, 0));
+}
+
+#[test]
+fn a_server_key_in_the_key_store_makes_the_timers_looks_over_ssh_wait() {
+    let (mut ws, counting) = closed_window();
+    ws.workspace = sample();
+    let by_file = azworkspace_core::ssh_keys::KeyRef {
+        label: "mail".to_string(),
+        path: "/home/anna/.ssh/id_ed25519".to_string(),
+        algorithm: "ssh-ed25519".to_string(),
+        public_line: None,
+        fingerprint: None,
+        key_id: None,
+        generated: false,
+    };
+    let in_store = azworkspace_core::ssh_keys::KeyRef { path: String::new(), key_id: Some("0123456789abcdef".to_string()), ..by_file.clone() };
+    assert!(!ws.workspace.servers.is_empty(), "the sample has a server");
+    for server in &mut ws.workspace.servers {
+        server.key = Some(by_file.clone());
+    }
+    assert!(!ws.servers_wait_for_keys(), "a key file is no keyring's business");
+    for server in &mut ws.workspace.servers {
+        server.key = Some(in_store.clone());
+    }
+    assert!(ws.servers_wait_for_keys(), "a key in the key store waits for the person");
+    assert!(!crate::ws_actions::versions_due(&ws, 1_000_000));
+    assert_eq!(crate::ws_actions::health_due(&ws, 1_000_000), None);
+    assert!(!crate::ws_sync::due(&ws, 1_000_000));
+    assert_eq!(counting.operations(), 0);
+    ws.services.gate.open("a click");
+    assert!(!ws.servers_wait_for_keys());
+}

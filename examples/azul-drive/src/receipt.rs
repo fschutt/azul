@@ -188,7 +188,7 @@ pub(crate) fn file_name(record: &PaidRecord) -> String {
 
 /// Opens the receipts of this computer: everything it paid, newest first.
 pub(crate) fn open(s: &mut DriveState) {
-    let (records, error) = shown(s.keyring.paid());
+    let (records, error) = shown(s.keyrings.user().paid());
     s.popups_opened += 1;
     s.popup.open(Popup::Receipts { records, error });
 }

@@ -804,6 +804,13 @@ impl AutoEncrypted {
         &self.bucket
     }
 
+    /// The keyring this drive's keys are kept in: the app's, behind its gate. A job on the drive
+    /// uses it and builds no keyring of its own.
+    #[must_use]
+    pub fn keyring(&self) -> &Arc<dyn KeyringStore> {
+        &self.keyring
+    }
+
     /// The drive's id its keys are kept and bound under (an Azlin drive's id: the same in every
     /// app of this computer).
     #[must_use]

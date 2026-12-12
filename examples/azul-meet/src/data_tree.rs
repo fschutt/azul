@@ -602,6 +602,9 @@ pub(crate) fn begin_new_room(
         let s = &mut *guard;
         if s.identity.is_none() {
             s.notice = Text::key("azmeet-key-not-loaded");
+            // The person asked for a meeting: the key is read now (the system may ask to unlock the keychain).
+            drop(guard);
+            load_identity_asked(data, info);
             return Update::RefreshDom;
         }
         let Some(room) = s.room.as_mut() else {
@@ -654,6 +657,9 @@ pub(crate) fn begin_join(data: &mut RefAny, info: &mut CallbackInfo, text: &str,
         let s = &mut *guard;
         if s.identity.is_none() {
             s.notice = Text::key("azmeet-key-not-loaded");
+            // The person asked for a meeting: the key is read now (the system may ask to unlock the keychain).
+            drop(guard);
+            load_identity_asked(data, info);
             return Update::RefreshDom;
         }
         let Some(room) = s.room.as_mut() else {
@@ -1024,6 +1030,15 @@ pub(crate) fn open_link(data: &mut RefAny, info: &mut CallbackInfo, text: &str) 
         return Update::RefreshDom;
     }
     begin_join(data, info, text, false)
+}
+
+/// Whether the command line asks for a step of its own (`--open`, `--join`, `--autocreate`, a call or
+/// a waiting room): such a start is the person's command, so the device's key is read for it.
+pub(crate) fn autostart_asked() -> bool {
+    setting("AZMEET_OPEN").is_some()
+        || setting("AZMEET_JOIN").is_some()
+        || setting_on("AZMEET_AUTOCREATE")
+        || matches!(launch_args().screen, args::Screen::Call | args::Screen::Waiting)
 }
 
 /// What the command line asked to start with, once this device's identity is loaded (nothing is

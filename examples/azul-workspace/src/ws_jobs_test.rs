@@ -324,7 +324,7 @@ fn a_key_that_is_ready_goes_to_the_form_and_the_pasted_text_is_let_go() {
 
 #[test]
 fn a_job_with_a_pasted_key_never_prints_the_key() {
-    let job = WsJob::ImportKey { label: "mail".to_string(), pasted: Secret::from_string("-----BEGIN OPENSSH PRIVATE KEY----- secret".to_string()), sample: true };
+    let job = WsJob::ImportKey { label: "mail".to_string(), pasted: Secret::from_string("-----BEGIN OPENSSH PRIVATE KEY----- secret".to_string()), keyring: None };
     let shown = format!("{job:?}");
     assert!(!shown.contains("secret") && !shown.contains("BEGIN"), "{shown}");
     assert_eq!(job.name(), "import-key");
@@ -333,7 +333,7 @@ fn a_job_with_a_pasted_key_never_prints_the_key() {
 #[test]
 fn a_pasted_key_is_taken_into_the_key_store_and_the_answer_holds_its_public_half_only() {
     let pair = ssh_keys::generate("test").expect("a key pair");
-    let job = WsJob::ImportKey { label: "mail".to_string(), pasted: Secret::from_string(pair.private_pem.clone()), sample: true };
+    let job = WsJob::ImportKey { label: "mail".to_string(), pasted: Secret::from_string(pair.private_pem.clone()), keyring: None };
     let WsResult::KeyReady(Ok(key)) = run(job, &Limits::default()) else { panic!("the key was taken") };
     assert!(key.path.is_empty(), "no file holds it: it is in the key store");
     assert!(!key.generated);
@@ -350,7 +350,7 @@ fn a_pasted_key_is_taken_into_the_key_store_and_the_answer_holds_its_public_half
 #[test]
 fn a_pasted_text_that_is_no_private_key_is_refused_and_its_words_hold_none_of_it() {
     for text in ["hello this-is-my-secret-text", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGk2Qm7Xv0cD9fT1pL3sH8nW4eRzY6uJ5aB2xKq7NtVo me@example.org"] {
-        let job = WsJob::ImportKey { label: "mail".to_string(), pasted: Secret::from_string(text.to_string()), sample: true };
+        let job = WsJob::ImportKey { label: "mail".to_string(), pasted: Secret::from_string(text.to_string()), keyring: None };
         let WsResult::KeyReady(Err(words)) = run(job, &Limits::default()) else { panic!("{text} was refused") };
         assert!(words.args.iter().all(|(_, value)| !value.contains("this-is-my-secret-text") && !value.contains("AAAAC3")), "{words:?}");
     }
@@ -358,7 +358,7 @@ fn a_pasted_text_that_is_no_private_key_is_refused_and_its_words_hold_none_of_it
 
 #[test]
 fn a_key_the_app_makes_is_kept_in_the_key_store_and_the_answer_holds_its_public_half_only() {
-    let WsResult::KeyReady(Ok(key)) = run(WsJob::MakeKey { label: "mail".to_string(), sample: true }, &Limits::default()) else { panic!("the key was made") };
+    let WsResult::KeyReady(Ok(key)) = run(WsJob::MakeKey { label: "mail".to_string(), keyring: None }, &Limits::default()) else { panic!("the key was made") };
     assert!(key.path.is_empty(), "no file holds it");
     assert!(key.generated);
     assert!(key.public_line.as_deref().is_some_and(|line| line.starts_with("ssh-ed25519 ")));
@@ -369,10 +369,10 @@ fn a_key_the_app_makes_is_kept_in_the_key_store_and_the_answer_holds_its_public_
 #[test]
 fn a_key_job_of_a_sample_run_touches_no_keyring() {
     // `sample` picks the key store of the job: one in memory that is gone when the job ends
-    let store = key_store(true);
+    let store = key_store(None);
     let pair = ssh_keys::generate("test").expect("a key pair");
     store.put("a-name", &Secret::from_string(pair.private_pem)).expect("kept in memory");
-    assert!(key_store(true).get("a-name").expect("asked").is_none(), "another sample store knows nothing of it");
+    assert!(key_store(None).get("a-name").expect("asked").is_none(), "another sample store knows nothing of it");
 }
 
 #[test]
@@ -385,7 +385,7 @@ fn a_server_whose_key_is_in_the_key_store_is_reached_through_the_ssh_that_reads_
         .add_server(NewServer { name: "Mail".to_string(), host: "203.0.113.10".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Mail] }, &Limits::default())
         .expect("a server")
         .id;
-    let WsResult::KeyReady(Ok(key)) = run(WsJob::MakeKey { label: "mail".to_string(), sample: true }, &Limits::default()) else { panic!("the key was made") };
+    let WsResult::KeyReady(Ok(key)) = run(WsJob::MakeKey { label: "mail".to_string(), keyring: None }, &Limits::default()) else { panic!("the key was made") };
     ws.workspace.server_mut(&id).expect("the server").key = Some(key);
     let Some(WsJob::HostCheck { target, services, .. }) = host_check_job(&ws, &id) else { panic!("a look at the host") };
     assert!(target.key_path.as_os_str().is_empty(), "the target names no file");
@@ -523,13 +523,13 @@ fn keeping_the_part_of_a_share_link_in_a_sample_run_touches_no_keyring_and_says_
         &Limits::default(),
     )
     .expect("a link");
-    let job = WsJob::KeepShare { name: name.clone(), part: Some(part), sample: true };
+    let job = WsJob::KeepShare { name: name.clone(), part: Some(part), keyring: None };
     assert_eq!(job.name(), "keep-share");
     assert!(!format!("{job:?}").contains("1111"), "the log of a job holds no digit of the link");
     let WsResult::ShareKept { name: kept, result } = run(job, &Limits::default()) else { panic!("a share was kept") };
     assert_eq!(kept, name);
     assert!(result.is_ok());
-    let WsResult::ShareKept { result, .. } = run(WsJob::KeepShare { name, part: None, sample: true }, &Limits::default()) else { panic!("a share was forgotten") };
+    let WsResult::ShareKept { result, .. } = run(WsJob::KeepShare { name, part: None, keyring: None }, &Limits::default()) else { panic!("a share was forgotten") };
     assert!(result.is_ok());
 }
 

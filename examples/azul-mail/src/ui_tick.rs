@@ -183,9 +183,13 @@ extern "C" fn on_tick(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbac
 /// One tick; whether the window has to be drawn again.
 fn tick(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) -> bool {
     let syncing = matches!(s.sync, SyncState::Running { .. } | SyncState::Waiting(_));
+    // The start reads no password: the timer takes an account that needs the keyring only after the
+    // person's own action opened it (Send / Receive, a sign-in, a copy of mail).
+    let opened = s.keyrings.gate().is_open();
     let candidates: Vec<Candidate<'_>> = s
         .accounts
         .iter()
+        .filter(|account| opened || !crate::needs_keyring_read(s, account))
         .map(|account| Candidate {
             id: account.id.as_str(),
             has_secret: s.secrets.contains_key(&account.id),

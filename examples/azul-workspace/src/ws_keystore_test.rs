@@ -13,10 +13,11 @@ fn a_refusal_names_the_entry_and_nothing_else() {
 }
 
 #[test]
-fn the_device_keys_are_a_key_store_that_can_be_asked_through_the_seam() {
-    // only the seam is checked here: a test never touches the keyring of the person who runs it
-    fn takes(_store: &dyn KeyStore) {}
-    takes(&DeviceKeys::new(Asking::Never));
+fn the_keys_of_a_run_that_reads_none_refuse_every_call_and_name_the_entry_only() {
+    let words = NoKeys.get("azlin-workspace-ssh-mail-x").expect_err("no key store");
+    assert_eq!(words.key, "azworkspace-key-store-failed");
+    assert!(NoKeys.put("a", &Secret::from_string("secret".to_string())).is_err());
+    assert!(NoKeys.remove("a").is_err());
 }
 
 /// A key store that counts the questions put to it.

@@ -881,6 +881,10 @@ struct MeetState {
     identity_source: Option<identity::Source>,
     /// What the keyring was asked last (its answer arrives as a window event).
     keyring: Option<KeyringStep>,
+    /// The keyrings of this app and the gate in front of them: closed at the start, opened by the person's "Unlock"
+    /// (or by a start, a join or a link that needs the key, or the notes written by a provider). Until then
+    /// the keyring is not asked.
+    keyrings: azul_appkit::ai_page::AppKeyrings,
     /// The start's own steps (`--join`, `--autocreate`, `--open`) wait for the identity.
     autostart_due: bool,
     /// A link the system asked this app to open (`share::on_open`) before the identity was loaded:
@@ -1007,12 +1011,13 @@ struct Unsaved {
 
 impl MeetState {
     fn new(name: &str, kit: RefAny) -> Self {
+        let keyrings = azul_appkit::ai_page::AppKeyrings::closed("unlock this device's key");
         let ai = {
             let mut handle = kit.clone();
             let root = handle
                 .downcast_ref::<azul_appkit::ui::Kit>()
                 .map_or_else(std::path::PathBuf::new, |k| azul_appkit::ai_page::models_root(&k));
-            azul_appkit::ai_page::AiPanel::create(&kit, root)
+            azul_appkit::ai_page::AiPanel::create(&kit, root, keyrings.clone())
         };
         MeetState {
             ai,
@@ -1086,6 +1091,7 @@ impl MeetState {
             identity: None,
             identity_source: None,
             keyring: None,
+            keyrings,
             autostart_due: true,
             asked_link: None,
             chats: BTreeMap::new(),
@@ -1661,6 +1667,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         schedule_minutes: room.schedule_minutes.clone(),
         rooms,
         identity_ready: s.identity.is_some(),
+        key_waiting: s.identity.is_none() && s.keyring.is_none(),
     });
     let waiting = s.room.as_ref().and_then(|room| {
         room.waiting.as_ref().map(|found| {
@@ -1972,6 +1979,7 @@ const ACTIONS: ui::Actions = ui::Actions {
     test_speakers: on_test_speakers,
     test_mic: on_test_mic,
     connection_settings: on_connection_settings,
+    unlock_key: on_unlock_key,
     relay_choice: on_relay_choice,
     relay_text: on_relay_text,
     relay_key: on_relay_key,

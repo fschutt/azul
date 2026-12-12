@@ -52,7 +52,7 @@ use azul_forge_ui::{
     place_view::place_dom,
 };
 use azul_storage::keyring::Asking;
-use azul_storage_azul::{azul_keyring::azlin_keyring, azul_transport::AzulTransport};
+use azul_storage_azul::azul_transport::AzulTransport;
 
 use crate::{actions::Action, ui_command_bar, ui_git, DriveState};
 
@@ -215,7 +215,7 @@ fn make_env(s: &DriveState) -> ForgeEnv {
         .unwrap_or_else(|| PathBuf::from(azul_appkit::data::ROOT_DIR));
     let path = index_location(var.as_deref(), home.as_deref(), &data_root);
     // The page was asked for by the user: the system may ask for the keyring's unlock. The reads are on a Thread.
-    let grants = GrantStore::new(Arc::new(azlin_keyring(Asking::User)));
+    let grants = GrantStore::new(s.keyrings.store(Asking::User));
     let doors = RealDoors::new(
         Arc::new(AzulTransport::foreign(crate::USER_AGENT)),
         Arc::new(ProcessSpawner::default()),
@@ -234,6 +234,8 @@ fn make_env(s: &DriveState) -> ForgeEnv {
 
 fn env_of(s: &mut DriveState) -> ForgeEnv {
     if s.forge.env.is_none() {
+        // The page is the person's own action: the grants are read from here on.
+        s.open_keyring("forge accounts");
         let env = make_env(s);
         s.forge.env = Some(env);
     }

@@ -386,7 +386,7 @@ pub(crate) fn look_if_due(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSt
     {
         return;
     }
-    crate::add_flow::start_claims(info, app, s);
+    crate::add_flow::run_claims_in_background(info, app, s);
 }
 
 // ==== The pages: save, print ====

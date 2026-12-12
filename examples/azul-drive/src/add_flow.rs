@@ -183,6 +183,10 @@ pub(crate) fn open(s: &mut DriveState) {
     }
     print_page(&d);
     s.popup.open(Popup::AddDrive(d));
+    // The unfinished checkouts are on the keyring's list: the person entered the flow that needs
+    // them, so the claims look at them now (`lifecycle::drain` starts them after this action) -
+    // not at the start.
+    s.lifecycle.want_claims();
 }
 
 /// Opens Buy storage for the next months of the drive `renew` (Renew): on its tier, any other
@@ -986,7 +990,7 @@ fn buy_parts(s: &mut DriveState) -> Option<(String, String, String, u64)> {
 /// session into the keyring like a test drive's; the answer is a bought drive's.
 fn redeem_voucher(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     let token_url = s.token.url.clone();
-    let keyring = s.keyring.clone();
+    let keyring = s.keyrings.user().clone();
     let Some(d) = dialog(s) else {
         return;
     };
@@ -1029,7 +1033,7 @@ fn create_test_drive(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) 
         d.step = BuyStep::Creating;
         d.notice = t("azdrive-add-creating-test-drive");
     }
-    let keyring = s.keyring.clone();
+    let keyring = s.keyrings.user().clone();
     spawn(
         info,
         app,
@@ -1177,7 +1181,7 @@ fn buy_on_the_payment_page(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveS
         }
         None => return,
     };
-    let keyring = s.keyring.clone();
+    let keyring = s.keyrings.user().clone();
     let renew = dialog_ref(s).and_then(|d| renew_job(s, d));
     let quote = dialog_ref(s).and_then(|d| d.quote_for(None));
     if let Some(d) = dialog(s) {
@@ -1295,7 +1299,7 @@ fn run_effect(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, effect:
         }
         Effect::Abandon { checkout_id } => {
             let token_url = s.token.url.clone().unwrap_or_default();
-            let keyring = s.keyring.clone();
+            let keyring = s.keyrings.user().clone();
             let token_url = match dialog(s) {
                 Some(d) => checkout_token_url(d, &token_url),
                 None => token_url,
@@ -1364,7 +1368,7 @@ fn start_pay_checkout(
     payer: Option<azul_pay::Payer>,
 ) {
     let token_url = s.token.url.clone();
-    let keyring = s.keyring.clone();
+    let keyring = s.keyrings.user().clone();
     let renew = dialog_ref(s).and_then(|d| renew_job(s, d));
     let Some(d) = dialog(s) else {
         return;
@@ -1437,7 +1441,7 @@ fn open_browser(s: &mut DriveState, url: &SecretUrl) {
 
 /// The dialog waits for the drive of the machine's checkout (the claim flow's wait).
 fn start_poll(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, checkout_id: &str) {
-    let keyring = s.keyring.clone();
+    let keyring = s.keyrings.user().clone();
     let Some(d) = dialog(s) else {
         return;
     };
@@ -1597,7 +1601,7 @@ fn checkout_made(
     serial: u64,
     result: Result<Started, Text>,
 ) {
-    let keyring = s.keyring.clone();
+    let keyring = s.keyrings.user().clone();
     if dialog_of(s, serial).is_none() {
         match result {
             // A checkout through a provider whose popover nobody sees: nobody pays it.
@@ -1814,17 +1818,32 @@ pub(crate) fn bought(
 
 // ==== The claims: a paid drive reaches AzDrive however late ====
 
-/// Starts the background claims of the keyring's unfinished checkouts, unless they run: at
-/// every start, after "Stop waiting".
+/// Starts the background claims of the keyring's unfinished checkouts, unless they run: when the
+/// person enters the Add drive flow ([`crate::lifecycle`]), after a purchase and after "Stop
+/// waiting". It is the person's action: it opens the keyring's gate. The list of the checkouts
+/// is in the keyring, so looking at it needs the keyring, and nobody asked for it before.
 pub(crate) fn start_claims(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    s.open_keyring("claim checkouts");
+    run_claims(info, app, s);
+}
+
+/// The window's timer starts the next run of the claims, if the keyring was opened already. It
+/// never opens it.
+pub(crate) fn run_claims_in_background(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
+    if s.keyrings.gate().is_open() {
+        run_claims(info, app, s);
+    }
+}
+
+fn run_claims(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     // One run at a time; this run decides when the next is due ([`ClaimsClock::start`]).
     if !s.claims.start() {
         return;
     }
     // The cash orders are asked in this run: their next daily look is a day from now.
     crate::cash::looked(s);
-    // Background work: an entry only a prompt would hand over waits for the next start.
-    let keyring = s.quiet_keyring.clone();
+    // Background work: an entry only a prompt would hand over waits for the next run.
+    let keyring = s.keyrings.background().clone();
     let token_url = s.token.url.clone();
     let store = crate::periods::store_through(&s.period_tokens, &keyring);
     let cash_every = s.cash_looks.every();
@@ -1915,7 +1934,7 @@ pub(crate) fn claimed(
     if in_drives_file {
         let azlin = crate::periods::azlin_drives(s).remove(&drive_id);
         let job = Job::FinishCheckout {
-            keyring: s.keyring.clone(),
+            keyring: s.keyrings.user().clone(),
             store: s.period_tokens.clone(),
             azlin,
             checkout: checkout.clone(),
@@ -2023,7 +2042,7 @@ pub(crate) fn checkout_dropped(s: &mut DriveState, checkout_id: &str, why: &str)
 /// checkout onto the keyring's list on a worker thread; then the background claims ask for it.
 fn pick_up(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     let token_url = s.token.url.clone().unwrap_or_default();
-    let keyring = s.keyring.clone();
+    let keyring = s.keyrings.user().clone();
     let Some(d) = dialog(s) else {
         return;
     };
@@ -2176,7 +2195,7 @@ pub(crate) fn claims_if_due(info: &mut CallbackInfo, app: &RefAny, s: &mut Drive
     if s.claims
         .due(crate::actions::now_secs(), crate::claims_clock::mono_secs())
     {
-        start_claims(info, app, s);
+        run_claims_in_background(info, app, s);
     }
 }
 

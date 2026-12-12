@@ -662,6 +662,85 @@ impl Job {
     }
 }
 
+/// What a job does with the keyring, as `spawn` needs to know it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyringUse {
+    /// It never touches the keyring.
+    None,
+    /// It is background work that runs by itself after the gate opened (the claims, the looks at
+    /// the periods, a registration sent again): it holds the quiet keyring, and spawning it never
+    /// opens the gate.
+    Background,
+    /// It is the person's action (`&str`: which, for the record of what opened the gate): spawning
+    /// it opens the gate.
+    Person(&'static str),
+}
+
+impl Job {
+    /// What this job does with the keyring. The match names every kind of job: a new kind must
+    /// say what it does before the app builds, so none reaches the keyring by accident.
+    pub(crate) fn keyring_use(&self, keyrings: &crate::keyrings::Keyrings) -> KeyringUse {
+        match self {
+            Job::CreateTestDrive { .. } => KeyringUse::Person("create a test drive"),
+            Job::Checkout { .. } => KeyringUse::Person("buy storage"),
+            Job::Abandon { .. } => KeyringUse::Person("abandon a checkout"),
+            Job::AwaitPayment { .. } => KeyringUse::Person("wait for a payment"),
+            Job::FinishCheckout { .. } => KeyringUse::Person("finish a checkout"),
+            Job::ArchiveProve { .. } => KeyringUse::Person("prove a purchase"),
+            Job::RegisterDeviceKey { .. } => KeyringUse::Person("register a device key"),
+            Job::RedeemVoucher { .. } => KeyringUse::Person("redeem a voucher"),
+            Job::RemoveDevice { .. } => KeyringUse::Person("remove a device"),
+            Job::RestoreDrive { .. } => KeyringUse::Person("restore a drive"),
+            Job::PickUp { .. } => KeyringUse::Person("pick up a claim code"),
+            Job::CancelPlan { .. } => KeyringUse::Person("end a monthly plan"),
+            Job::PlanAction { .. } => KeyringUse::Person("ask about a monthly plan"),
+            Job::Join { .. } => KeyringUse::Person("join with a code"),
+            Job::Claims { .. } | Job::RedeemPeriods { .. } => KeyringUse::Background,
+            Job::ReadKeys(round) => match round.asking {
+                azul_storage::keyring::Asking::User => KeyringUse::Person("unlock"),
+                azul_storage::keyring::Asking::Never => KeyringUse::Background,
+            },
+            #[cfg(feature = "encryption")]
+            Job::Encryption(job) => job.keyring_use(keyrings),
+            Job::Scan { .. }
+            | Job::Stat { .. }
+            | Job::Count { .. }
+            | Job::Folders { .. }
+            | Job::Plan { .. }
+            | Job::Run { .. }
+            | Job::Delete { .. }
+            | Job::RestoreTrash { .. }
+            | Job::PurgeTrash { .. }
+            | Job::Rename { .. }
+            | Job::Create { .. }
+            | Job::Undo { .. }
+            | Job::Preview { .. }
+            | Job::Measure { .. }
+            | Job::Metadata { .. }
+            | Job::Zip { .. }
+            | Job::Open { .. }
+            | Job::Test { .. }
+            | Job::OAuthExchange { .. }
+            | Job::Tiers { .. }
+            | Job::Options { .. }
+            | Job::Surface { .. }
+            | Job::SaveNotice { .. }
+            | Job::Rescue { .. }
+            | Job::SaveSettings { .. }
+            | Job::Thumbnails { .. }
+            | Job::Find { .. }
+            | Job::FindRemote { .. }
+            | Job::IndexDrive { .. }
+            | Job::RemoveIndex { .. }
+            | Job::BucketSpace { .. }
+            | Job::Sync(_) => {
+                let _ = keyrings;
+                KeyringUse::None
+            }
+        }
+    }
+}
+
 /// A search of a cloud drive's folder, as the window asks for it.
 #[derive(Debug, Clone)]
 pub(crate) struct RemoteFind {
@@ -1017,6 +1096,9 @@ pub(crate) enum Outcome {
 pub(crate) struct JobInit {
     pub job: Option<Job>,
     pub inflight: Option<crate::closing::Inflight>,
+    /// The app's keyrings, behind their gate: the code of a job that needs a keyring takes it
+    /// from here and builds none of its own.
+    pub keyrings: crate::keyrings::Keyrings,
 }
 
 /// A thread's answer, taken out once by the write-back.
@@ -2741,7 +2823,7 @@ fn start_checkout(
     // lock": nothing is ordered at today's price then (X-DELTA-AZDRIVE-MONEY-6).
     let lock = match renew.filter(|r| !r.order.change_tier) {
         None => None,
-        Some(r) => match renewal_lock_of(r) {
+        Some(r) => match renewal_lock_of(r, keyring) {
             Ok(lock) => lock,
             Err(why) => {
                 return Err(StartFailed::from(Text::from(
@@ -2825,8 +2907,11 @@ fn order_and_start(
 /// The price lock of the drive a Renew order is for, when it has one - looked for in ALL the
 /// drive's vaults ([`DriveTokens::state_of_all`]): a lock in a vault this computer could not read
 /// is not "no lock". Why not, when the vaults were not all read.
-fn renewal_lock_of(renew: &RenewJob) -> Result<Option<azcloud_kit::RenewalLock>, String> {
-    let tokens = drive_tokens(&renew.store, &renew.order.drive_id, renew.azlin.as_ref())?;
+fn renewal_lock_of(
+    renew: &RenewJob,
+    keyring: &SharedKeyring,
+) -> Result<Option<azcloud_kit::RenewalLock>, String> {
+    let tokens = drive_tokens(&renew.store, &renew.order.drive_id, renew.azlin.as_ref(), keyring)?;
     let kept = tokens.state_of_all().map_err(|e| e.to_string())?;
     Ok(kept.renewal_lock(&renew.order.tier).cloned())
 }
@@ -3527,7 +3612,7 @@ pub(crate) fn claim_run(
                 continue;
             }
             if let Some(owed) = &checkout.period {
-                let tokens = match drive_tokens(store, &owed.drive_id, drives.get(&owed.drive_id)) {
+                let tokens = match drive_tokens(store, &owed.drive_id, drives.get(&owed.drive_id), keyring) {
                     Ok(tokens) => tokens,
                     // tried again next round, quietly
                     Err(_) => continue,
@@ -3707,13 +3792,14 @@ pub(crate) fn drive_tokens(
     store: &PeriodTokenStore,
     drive_id: &str,
     azlin: Option<&Arc<azcloud_kit::AzlinAccount>>,
+    keyring: &SharedKeyring,
 ) -> Result<DriveTokens, String> {
     use azcloud_kit::NoVault;
     #[cfg(feature = "encryption")]
     let why = match azlin {
         Some(azlin) => {
-            let keyring =
-                azul_storage_azul::azul_keyring::azlin_keyring(azul_storage::keyring::Asking::User);
+            // The job's own keyring - the quiet one when the job is background work: a keyring
+            // of its own made here would be one more way past the gate and past "never a prompt".
             // The vault is sealed under the drive key and lies below the gate on purpose: the account
             // hands its own handle to the vault's code and to nothing else (ARCH29 C6d). It is opened
             // under the ACCOUNT's drive id: an account that is another drive's than `drive_id` is a bug
@@ -3724,7 +3810,7 @@ pub(crate) fn drive_tokens(
                     azlin.drive_id()
                 ));
             }
-            match azlin.unlocked(&keyring) {
+            match azlin.unlocked(keyring.store()) {
                 Ok(Some(unlocked)) => return store.for_drive(&unlocked).map_err(|e| e.to_string()),
                 // a plain drive, or its key not here yet
                 Ok(None) => NoVault::NoKey,
@@ -3761,7 +3847,7 @@ fn redeem_periods(
         let Ok(server) = TokenServer::new(token_url, &transport) else {
             continue;
         };
-        let Ok(tokens) = drive_tokens(store, drive_id, azlin.as_ref()) else {
+        let Ok(tokens) = drive_tokens(store, drive_id, azlin.as_ref(), keyring) else {
             continue;
         };
         let look = look_at_drive(&server, keyring, store, &tokens, now);
@@ -3885,10 +3971,11 @@ fn cancel_plan(
     azlin: Option<&Arc<azcloud_kit::AzlinAccount>>,
     drive_id: &str,
     checkout_id: &str,
+    keyring: &SharedKeyring,
 ) -> Result<(), String> {
     let transport = AzulTransport::azlin(USER_AGENT);
     let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
-    let issue_key = plan_issue_key(store, azlin, drive_id, checkout_id)?;
+    let issue_key = plan_issue_key(store, azlin, drive_id, checkout_id, keyring)?;
     server
         .cancel_plan(checkout_id, &issue_key)
         .map_err(|e| e.to_string())
@@ -3900,8 +3987,9 @@ fn plan_issue_key(
     azlin: Option<&Arc<azcloud_kit::AzlinAccount>>,
     drive_id: &str,
     checkout_id: &str,
+    keyring: &SharedKeyring,
 ) -> Result<String, String> {
-    let tokens = drive_tokens(store, drive_id, azlin)?;
+    let tokens = drive_tokens(store, drive_id, azlin, keyring)?;
     let state = tokens.state().map_err(|e| e.to_string())?;
     state
         .grant(checkout_id)
@@ -3916,10 +4004,11 @@ fn plan_action(
     azlin: Option<&Arc<azcloud_kit::AzlinAccount>>,
     drive_id: &str,
     checkout_id: &str,
+    keyring: &SharedKeyring,
 ) -> Result<azcloud_kit::azlin_contract::ActionAnswer, String> {
     let transport = AzulTransport::azlin(USER_AGENT);
     let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
-    let issue_key = plan_issue_key(store, azlin, drive_id, checkout_id)?;
+    let issue_key = plan_issue_key(store, azlin, drive_id, checkout_id, keyring)?;
     server
         .plan_action(checkout_id, &issue_key)
         .map_err(|e| e.to_string())
@@ -3954,7 +4043,7 @@ fn finish_checkout(
     // ([`pending::claimed`] stamped them, [`pending::finish`] reads them there).
     let owed = PendingTokens::of(grant, drive_id, 0);
     let transport = AzulTransport::azlin(USER_AGENT);
-    let finished = match (TokenServer::new(token_url, &transport), drive_tokens(store, drive_id, azlin)) {
+    let finished = match (TokenServer::new(token_url, &transport), drive_tokens(store, drive_id, azlin, keyring)) {
         (Ok(server), Ok(tokens)) => {
             let now = crate::actions::now_secs();
             pending::finish(&server, keyring, store, &tokens, checkout, &owed, now)
@@ -3965,7 +4054,7 @@ fn finish_checkout(
     outcome(Ok(Some(finished)))
 }
 
-fn run_job(job: Job, sender: &mut ThreadSender) -> Outcome {
+fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyrings) -> Outcome {
     match job {
         Job::Scan {
             drive,
@@ -4311,7 +4400,14 @@ fn run_job(job: Job, sender: &mut ThreadSender) -> Outcome {
             drive_id,
             checkout_id,
         } => Outcome::PlanCancelled {
-            result: cancel_plan(&token_url, &store, azlin.as_ref(), &drive_id, &checkout_id),
+            result: cancel_plan(
+                &token_url,
+                &store,
+                azlin.as_ref(),
+                &drive_id,
+                &checkout_id,
+                keyrings.user(),
+            ),
             drive_id,
         },
         Job::PlanAction {
@@ -4321,7 +4417,14 @@ fn run_job(job: Job, sender: &mut ThreadSender) -> Outcome {
             drive_id,
             checkout_id,
         } => Outcome::PlanAction {
-            result: plan_action(&token_url, &store, azlin.as_ref(), &drive_id, &checkout_id),
+            result: plan_action(
+                &token_url,
+                &store,
+                azlin.as_ref(),
+                &drive_id,
+                &checkout_id,
+                keyrings.user(),
+            ),
             drive_id,
         },
         Job::SaveNotice { drive, key, text } => Outcome::NoticeSaved {
@@ -4548,7 +4651,7 @@ fn run_job(job: Job, sender: &mut ThreadSender) -> Outcome {
             run_find_remote(&search, &*drive, &cancel, &mut emit)
         }
         #[cfg(feature = "encryption")]
-        Job::Encryption(job) => Outcome::Encryption(crate::encryption::run(job)),
+        Job::Encryption(job) => Outcome::Encryption(crate::encryption::run(job, keyrings)),
         Job::BucketSpace { azlin_id, azlin } => Outcome::BucketSpace {
             result: azlin.space().map_err(|e| e.to_string()),
             azlin_id,
@@ -4584,7 +4687,7 @@ fn run_job(job: Job, sender: &mut ThreadSender) -> Outcome {
             let mut emit = |outcome: Outcome| send(sender, outcome);
             crate::sync_jobs::run(job, &mut emit)
         }
-        Job::ReadKeys(round) => Outcome::KeysRead(crate::unlock::read_round(round)),
+        Job::ReadKeys(round) => Outcome::KeysRead(crate::unlock::read_round(round, keyrings)),
         Job::RestoreDrive {
             drive_id,
             as_of,
@@ -4733,13 +4836,12 @@ pub(crate) extern "C" fn job_thread(
     mut sender: ThreadSender,
     _receiver: ThreadReceiver,
 ) {
-    let Some((job, inflight)) = init
-        .downcast_mut::<JobInit>()
-        .and_then(|mut init| Some((init.job.take()?, init.inflight.take())))
-    else {
+    let Some((job, inflight, keyrings)) = init.downcast_mut::<JobInit>().and_then(|mut init| {
+        Some((init.job.take()?, init.inflight.take(), init.keyrings.clone()))
+    }) else {
         return;
     };
-    let outcome = run_job(job, &mut sender);
+    let outcome = run_job(job, &mut sender, &keyrings);
     // The claim goes with the answer and ends when the window has handled it: a close that comes
     // before then still waits (`closing::after_job` lets it go afterwards).
     send_message(&mut sender, answered(outcome, inflight));
@@ -4760,7 +4862,8 @@ mod tests {
     fn x_ar5b_7_a_drive_that_is_not_open_says_why_its_tokens_have_no_vault() {
         let dir = TempDir::new("azdrive-tokens");
         let store = PeriodTokenStore::new(dir.path().join("period-tokens"));
-        let tokens = drive_tokens(&store, "d_1", None).expect("this computer's vault");
+        let tokens = drive_tokens(&store, "d_1", None, crate::keyrings::test_keyrings().user())
+            .expect("this computer's vault");
         let kept = tokens
             .join(&azcloud_kit::VaultState::with_spent("aa"))
             .expect("kept on this computer");

@@ -516,7 +516,7 @@ pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
 /// Whether the tab looks now: it is open, a storage is linked, nothing runs, and the last look is
 /// old (or there was none in this run).
 pub(crate) fn due(ws: &Ws, now: u64) -> bool {
-    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open {
+    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open || ws.servers_wait_for_keys() {
         return false;
     }
     if ws.section != Section::Mail || ws.view() != crate::ws_nav::View::Sync || !linked(ws) {

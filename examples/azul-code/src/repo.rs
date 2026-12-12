@@ -42,8 +42,7 @@ use azul_forge_ui::{
     place::{CopyOpener, Done, ForgeEnv, Job, Place, Screen, Step},
     place_view::place_dom,
 };
-use azul_storage::keyring::Asking;
-use azul_storage_azul::{azul_keyring::azlin_keyring, azul_transport::AzulTransport};
+use azul_storage_azul::{azul_keyring::AppKeyrings, azul_transport::AzulTransport};
 
 use crate::{
     app::AppState,
@@ -252,7 +251,8 @@ fn make_env(data_root: &Path) -> ForgeEnv {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
     let path = index_location(var.as_deref(), home.as_deref(), data_root);
     // The page was asked for by the user: the system may ask for the keyring's unlock. The reads are on a Thread.
-    let grants = GrantStore::new(Arc::new(azlin_keyring(Asking::User)));
+    // The environment is made when the page opens, never at the start of AzCode: the gate is open from here.
+    let grants = GrantStore::new(AppKeyrings::opened_for("the repository page").user());
     let doors = RealDoors::new(Arc::new(AzulTransport::foreign(USER_AGENT)), Arc::new(ProcessSpawner::default()));
     // The copy of the forge in the repository's refs is read with `git`, which a phone does not run.
     let copy: Option<Arc<dyn CopyOpener>> =

@@ -225,6 +225,11 @@ pub(crate) fn start_redemptions(
     s: &mut DriveState,
     only: Option<&str>,
 ) {
+    // The look reads the drives' sessions and the vaults' seal from the keyring: not before the
+    // person's first action that needs a credential opened it.
+    if !s.keyrings.gate().is_open() {
+        return;
+    }
     let fallback = s.token.url.clone();
     let azlin: Vec<(String, String)> = s
         .slots
@@ -263,9 +268,9 @@ pub(crate) fn start_redemptions(
     // The daily look runs by itself and reads quietly; the look after a paid checkout follows
     // the user's purchase.
     let keyring = if only.is_none() {
-        s.quiet_keyring.clone()
+        s.keyrings.background().clone()
     } else {
-        s.keyring.clone()
+        s.keyrings.user().clone()
     };
     let job = Job::RedeemPeriods {
         store: store_through(&s.period_tokens, &keyring),
@@ -500,7 +505,8 @@ pub(crate) fn lockdown_cancelled(s: &mut DriveState, drive_id: &str) {
     s.info(Text::key("azdrive-lockdown-cancelled"));
 }
 
-/// Starts the timer of the looks (from the window's start, after the first look).
+/// Starts the window's timer (from the window's start): the notices and the trash, and - once the
+/// keyring was opened - the looks that need it.
 pub(crate) fn start_timer(info: &mut CallbackInfo, app: &RefAny, s: &DriveState) {
     let get_time = info.get_system_time_fn();
     let tick_ms = s.redemptions.tick().saturating_mul(1000);
@@ -517,16 +523,22 @@ extern "C" fn on_period_timer(mut data: RefAny, info: TimerCallbackInfo) -> Time
     let Some(mut s) = data.downcast_mut::<DriveState>() else {
         return TimerCallbackReturn::continue_unchanged();
     };
-    if !s.redemptions.running {
+    // What waited for the keyring starts when an action of the person opened it.
+    crate::lifecycle::drain(&mut callback_info, &app, &mut s);
+    // The looks that read the keyring run only after it was opened and the activation started.
+    let keyring_open = s.keyrings.gate().is_open() && s.lifecycle.activated();
+    if keyring_open && !s.redemptions.running {
         start_redemptions(&mut callback_info, &app, &mut s, None);
     }
     // A transient storage problem nobody asked about again notifies once its half hour is up.
     crate::problems::notify_due(&mut callback_info, &mut s);
-    // A cash order's daily look (its letter may have arrived).
-    crate::cash::look_if_due(&mut callback_info, &app, &mut s);
-    // The next run of the claims for what the last one left with a pace of its own: a receipt
-    // awaited, a payment taken back.
-    crate::add_flow::claims_if_due(&mut callback_info, &app, &mut s);
+    if keyring_open {
+        // A cash order's daily look (its letter may have arrived).
+        crate::cash::look_if_due(&mut callback_info, &app, &mut s);
+        // The next run of the claims for what the last one left with a pace of its own: a receipt
+        // awaited, a payment taken back.
+        crate::add_flow::claims_if_due(&mut callback_info, &app, &mut s);
+    }
     // The trash of the local drives, once a day (the start looked at it once).
     crate::trash::look_if_due(&mut callback_info, &app, &mut s);
     // A banned drive's banner counts its hours down.
