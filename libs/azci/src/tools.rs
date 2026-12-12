@@ -139,6 +139,8 @@ impl Database {
 pub struct Patch {
     pub file: String,
     pub why: String,
+    /// The sha384 of the patch, 96 hex digits, or empty when the record has none.
+    pub sha384: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,10 +176,31 @@ impl Provenance {
             Some(patches) => Provenance::Patched(
                 patches
                     .iter()
-                    .map(|p| Patch { file: text(p, "file"), why: text(p, "why") })
+                    .map(|p| Patch { file: text(p, "file"), why: text(p, "why"), sha384: text(p, "sha384") })
                     .collect(),
             ),
         }
+    }
+
+    /// The patch set of the artifacts: the sha384 of the text that holds the sha384 of each patch, in the order of the record,
+    /// each followed by a newline. A tool with no patch has the digest of the empty text. `None` when the record says
+    /// nothing, cannot be read, or has a patch without its digest: then the engine cannot be told from another.
+    pub fn patch_set(&self) -> Option<String> {
+        let patches: &[Patch] = match self {
+            Provenance::Original => &[],
+            Provenance::Patched(patches) => patches,
+            Provenance::NotRecorded | Provenance::Unreadable => return None,
+        };
+        let mut lines = String::new();
+        for patch in patches {
+            let whole = patch.sha384.len() == 96 && patch.sha384.chars().all(|c| c.is_ascii_hexdigit());
+            if !whole {
+                return None;
+            }
+            lines.push_str(&patch.sha384.to_ascii_lowercase());
+            lines.push('\n');
+        }
+        crate::replicate::sha384(|out| std::io::Write::write_all(out, lines.as_bytes()).map_err(|e| e.to_string())).ok()
     }
 
     /// For the list of tools.

@@ -59,6 +59,37 @@ fn no_patches_means_original_and_no_record_says_so() {
 }
 
 #[test]
+fn the_patch_set_is_the_digest_of_the_digests_of_the_patches_in_the_order_of_the_record() {
+    let record = |first: &str, second: &str| {
+        format!(r#"{{"patches":[{{"file":"a","sha384":"{first}","why":""}},{{"file":"b","sha384":"{second}","why":""}}]}}"#)
+    };
+    let (a, b) = ("aa".repeat(48), "bb".repeat(48));
+    let set = |record: &str| tool(Some(record)).provenance.patch_set();
+    // sha384 of the two digests, each followed by a newline, from Python's hashlib
+    assert_eq!(
+        set(&record(&a, &b)).as_deref(),
+        Some("sha384:e52ad8526a49187da14c705e8210ff3c1aa0cefeb43a154fb1f92b441c2adab2e45c5cd7e812ab12be0fa44e251f358b")
+    );
+    // the other order is another engine, and the case of the hex digits does not matter
+    assert_eq!(
+        set(&record(&b, &a)).as_deref(),
+        Some("sha384:c1fdb371ff663b64fa657bc155a9b4b00ac7eb6dda40e70719e4af2b2ed76163218532ebe33f13a24cb4a96e426bef21")
+    );
+    assert_eq!(set(&record(&a.to_ascii_uppercase(), &b)), set(&record(&a, &b)));
+    // no patch: the digest of the empty text
+    assert_eq!(
+        set(r#"{"patches":[]}"#).as_deref(),
+        Some("sha384:38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b")
+    );
+    // a patch with no digest, a short one, or a record that says nothing: the engine is not known
+    assert_eq!(set(&record(&a, "")), None);
+    assert_eq!(set(&record(&a, "bb")), None);
+    assert_eq!(set(PATCHED), None);
+    assert_eq!(tool(None).provenance.patch_set(), None);
+    assert_eq!(set("{"), None);
+}
+
+#[test]
 fn a_record_that_cannot_be_read_is_never_taken_for_original() {
     for record in ["", "{", "[]", r#"{"base":{}}"#, r#"{"patches":"none"}"#] {
         let tool = tool(Some(record));

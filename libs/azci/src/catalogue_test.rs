@@ -68,7 +68,7 @@ fn a_program_belongs_to_one_tool_only() {
 
 #[test]
 fn rows_of_a_store_are_built_and_say_whether_they_are_patched() {
-    let patched = Provenance::Patched(vec![Patch { file: "a.patch".to_string(), why: "it hung".to_string() }]);
+    let patched = Provenance::Patched(vec![Patch { file: "a.patch".to_string(), why: "it hung".to_string(), sha384: String::new() }]);
     let catalogue = Catalogue::from_store(
         &[row("wasmer", patched), row("cargo", Provenance::Original), row("x", Provenance::Unreadable)],
         "the store",
