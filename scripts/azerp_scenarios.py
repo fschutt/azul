@@ -558,8 +558,9 @@ scene_files(
     login_scene)
 
 def open_drawer(phone):
-    """On a phone the sidebar is a rail with a toggle: the toggle opens it as the drawer. On a desktop it stands open."""
-    return click(TOGGLE) if phone else []
+    """On a phone the sidebar is a rail with a toggle: the toggle opens it as the drawer, which slides in: the next click waits until the
+    window is at rest. On a desktop it stands open."""
+    return click(TOGGLE) + settle() if phone else []
 
 
 scene_files(

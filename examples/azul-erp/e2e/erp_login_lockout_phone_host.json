@@ -234,6 +234,15 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
         "op": "click",
         "selector": "#__azerp_sign-out"
       },

@@ -77,6 +77,15 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
         "op": "assert_exists",
         "selector": "#__azerp_sidebar"
       },
