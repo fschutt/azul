@@ -164,6 +164,8 @@ fn every_product_has_the_color_of_its_pill_and_a_page_of_no_product_the_red() {
         ("app-erp", "green"),
         ("storage-docs", "pink"),
         ("sdk-docs", "red"),
+        ("ci-docs", "violet"),
+        ("pages-proxy-docs", "black"),
         ("ci", "violet"),
         ("pages", "black"),
     ] {

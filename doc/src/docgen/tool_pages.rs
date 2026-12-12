@@ -121,13 +121,19 @@ pub struct Tool {
     /// The file of each system that has one, by the id of the system.
     #[serde(default)]
     pub files: BTreeMap<String, String>,
-    /// Markdown: how to get the program and put it in place.
+    /// Markdown: how to get the program and put it in place. A tool with a `docs` page may leave it to the docs.
+    #[serde(default)]
     pub install: String,
-    /// Markdown: the commands to type, as the program's own help prints them.
-    #[serde(rename = "use")]
+    /// Markdown: the commands to type, as the program's own help prints them. A tool with a `docs` page may leave it to the docs.
+    #[serde(default, rename = "use")]
     pub usage: String,
-    /// Markdown: where the tool fits, with a link to the page of its product.
+    /// Markdown: where the tool fits, with a link to the page of its product. A tool with a `docs` page may leave it to the docs.
+    #[serde(default)]
     pub fits: String,
+    /// The path of the documentation page of the tool, a page of the site map. The band links it under the main button, and the
+    /// page has nothing between the band and the downloads.
+    #[serde(default)]
+    pub docs: Option<String>,
     /// The release of a tool with `source = "release"`.
     #[serde(default)]
     pub release: Option<ReleaseData>,
@@ -281,9 +287,17 @@ pub fn validate(tools: &[Tool], map: &SiteMap) -> Vec<String> {
         for feature in &tool.features {
             problems.extend(product_page::feature_problems(&what, feature));
         }
+        if let Some(docs) = &tool.docs {
+            if !public.contains(docs.as_str()) {
+                problems.push(format!("{what}: `docs` is `{docs}`, which is no page of the site map"));
+            }
+            if !tool.features.is_empty() {
+                problems.push(format!("{what}: a tool with a `docs` page has no blocks between its band and its downloads"));
+            }
+        }
         let copy = [&tool.summary, &tool.install, &tool.usage, &tool.fits];
         for (part, text) in [("install", &tool.install), ("use", &tool.usage), ("fits", &tool.fits)] {
-            if text.trim().is_empty() {
+            if text.trim().is_empty() && tool.docs.is_none() {
                 problems.push(format!("{what}: `{part}` is empty"));
             }
         }
@@ -480,23 +494,27 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
             .map(|p| p.id.clone())
             .ok_or_else(|| format!("the product `{}` has no public page", product.id))?,
     };
-    let button = "<p class=\"app-actions\"><a class=\"btn btn-primary app-main\" href=\"#downloads\">Download</a></p>\n";
+    let docs_link = tool
+        .docs
+        .as_ref()
+        .map(|docs| format!("<p class=\"app-links\"><a href=\"{}\">Documentation</a></p>\n", esc(docs)))
+        .unwrap_or_default();
+    let button = format!("<p class=\"app-actions\"><a class=\"btn btn-primary app-main\" href=\"#downloads\">Download</a></p>\n{docs_link}");
     let preview = match &tool.preview {
         Some(kind) => preview_html(kind)?,
         None => String::new(),
     };
-    let top = top_html_with_media(&tool.name, Some(&tool.summary), button, "", &preview);
+    let top = top_html_with_media(&tool.name, Some(&tool.summary), &button, "", &preview);
     let blocks = product_page::editorial_sections_html(&tool.features);
     // the Copy buttons of the printed sessions need the script that copies a command
     let script = if tool.features.iter().any(|f| !f.terminal.is_empty()) { example_block::commands_script_html() } else { String::new() };
-    let body = format!(
-        "<h2 id=\"downloads\">Downloads</h2>\n{}{}<div class=\"app-copy\">\n<h2>Install</h2>\n{}<h2>Use</h2>\n{}<h2>Where it fits</h2>\n{}</div>\n",
-        boxes_html(tool, release)?,
-        checksums_html(release),
-        markdown(&tool.install),
-        markdown(&tool.usage),
-        markdown(&tool.fits),
-    );
+    let copy = [("Install", &tool.install), ("Use", &tool.usage), ("Where it fits", &tool.fits)]
+        .iter()
+        .filter(|(_, text)| !text.trim().is_empty())
+        .map(|(heading, text)| format!("<h2>{heading}</h2>\n{}", markdown(text)))
+        .collect::<String>();
+    let copy = if copy.is_empty() { String::new() } else { format!("<div class=\"app-copy\">\n{copy}</div>\n") };
+    let body = format!("<h2 id=\"downloads\">Downloads</h2>\n{}{}{copy}", boxes_html(tool, release)?, checksums_html(release));
     Ok(shell_with_head(
         &format!("{} - Azlin", tool.name),
         &product.accent,

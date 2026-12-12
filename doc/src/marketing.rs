@@ -297,6 +297,11 @@ pub fn write_site(
     for (path, html) in docgen::tool_pages::pages(&docgen::apps::site_map()).map_err(anyhow::Error::msg)? {
         write_page(root_dir, &path, &html, &mut written)?;
     }
+    // The docs of two tools: the commands of Azlin CI (/ci/docs) and what Page Proxy does beyond its
+    // download (/pages/proxy/docs).
+    for (path, html) in docgen::tool_docs::pages(&docgen::apps::site_map()).map_err(anyhow::Error::msg)? {
+        write_page(root_dir, &path, &html, &mut written)?;
+    }
     // The blog: a page of the root that belongs to no product (`blog` in site_map.toml), and a stub for each
     // post at the address it had below /ui. The index at /ui/blog is a redirect of the site map.
     for (path, html) in docgen::blog::pages() {

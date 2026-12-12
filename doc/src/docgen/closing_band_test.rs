@@ -326,7 +326,7 @@ fn the_front_pages_of_ci_and_pages_end_their_main_part_with_the_marker_before_th
 
 #[test]
 fn the_shell_puts_no_marker_in_any_page_so_the_tool_pages_and_the_other_pages_of_a_product_have_no_band() {
-    for id in ["ci", "pages", "sdk", "storage", "app-drive", "workspace-apps", "workspace-faq", "storage-docs", "sdk-docs", "storage-releases"] {
+    for id in ["ci", "pages", "sdk", "storage", "app-drive", "workspace-apps", "workspace-faq", "storage-docs", "sdk-docs", "storage-releases", "ci-docs", "pages-proxy-docs"] {
         let html = crate::docgen::product_page::shell("Title - Azlin", "blue", id, "<p>Blocks.</p>");
         assert!(!html.contains(MARKER_START), "{id}");
     }

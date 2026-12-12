@@ -188,6 +188,11 @@ title = "Overview"
 href = "/ci"
 
 [[product.group.page]]
+id = "ci-docs"
+title = "Documentation"
+href = "/ci/docs"
+
+[[product.group.page]]
 id = "ci-ctl"
 title = "Azlin CI"
 href = "/ci/ctl"
@@ -212,6 +217,11 @@ title = "About"
 id = "pages"
 title = "Overview"
 href = "/pages"
+
+[[product.group.page]]
+id = "pages-proxy-docs"
+title = "Documentation"
+href = "/pages/proxy/docs"
 
 [[product.group.page]]
 id = "pages-proxy"

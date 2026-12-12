@@ -31,10 +31,12 @@ fn headings(html: &str) -> Vec<String> {
     out
 }
 
-/// The part of a page with the boxes of the systems: from the heading `Downloads` to `Install`.
+/// The part of a page with the boxes of the systems: from the heading `Downloads` to `Install`, or to the end of the section on a page
+/// that has no Install (a tool with a documentation page).
 fn downloads_block(html: &str) -> &str {
     let from = html.find("<h2 id=\"downloads\">").expect("the downloads heading");
-    &html[from..from + html[from..].find("<h2>Install</h2>").expect("the install heading")]
+    let rest = &html[from..];
+    &rest[..rest.find("<h2>Install</h2>").or_else(|| rest.find("</section>")).expect("the end of the downloads")]
 }
 
 /// Every `href` of the tiles (`<a class="docs-card"`) of a page, in order.
@@ -137,6 +139,14 @@ fn the_data_is_checked() {
     // a tool page has its entry under its product, or names the page it belongs to: not both and not none
     has(with("lights = \"ci\"\n", ""), "has its entry under its product");
     has(with("\"/ci/more\"", "\"/ci/ctl\""), "one of the two");
+    // a tool with a documentation page: the page is one of the site map, the tool has no blocks, and the three parts may be left out
+    has(with("fits = \"It fits.\"", "fits = \"It fits.\"\ndocs = \"/ci/nowhere\""), "which is no page of the site map");
+    has(
+        with("fits = \"It fits.\"", "fits = \"It fits.\"\ndocs = \"/ci/docs\"\n[[tool.feature]]\nname = \"A\"\ntext = \"One.\""),
+        "no blocks between its band and its downloads",
+    );
+    assert!(broken(&with("install = \"Install it.\"\nuse = \"Use it.\"\nfits = \"It fits.\"", "docs = \"/ci/docs\"")).is_empty());
+    has(with("fits = \"It fits.\"", ""), "`fits` is empty");
 }
 
 #[test]
@@ -150,18 +160,27 @@ fn code_blocks_do_not_count_as_words_and_may_hold_angle_brackets_and_urls() {
 }
 
 #[test]
-fn the_copy_of_every_page_is_short_and_has_the_three_parts() {
+fn the_copy_of_every_page_is_short_and_has_the_three_parts_unless_the_documentation_has_them() {
     for tool in embedded() {
         let words: usize = [&tool.summary, &tool.install, &tool.usage, &tool.fits]
             .iter()
             .map(|t| words_outside_code(t))
             .sum();
-        assert!((80..=WORDS_MAX).contains(&words), "{}: {words} words", tool.name);
         let html = written(&tool.path);
+        if tool.docs.is_some() {
+            // the band and the downloads only: what is more is in the documentation
+            assert!(words <= WORDS_MAX, "{}: {words} words", tool.name);
+            assert!(tool.install.trim().is_empty() && tool.usage.trim().is_empty() && tool.fits.trim().is_empty(), "{}", tool.name);
+            for heading in ["<h2>Install</h2>", "<h2>Use</h2>", "<h2>Where it fits</h2>"] {
+                assert!(!html.contains(heading), "{}: {heading} is in the documentation", tool.name);
+            }
+            continue;
+        }
+        assert!((80..=WORDS_MAX).contains(&words), "{}: {words} words", tool.name);
         for heading in ["<h2>Install</h2>", "<h2>Use</h2>", "<h2>Where it fits</h2>"] {
             assert!(html.contains(heading), "{}: {heading}", tool.name);
         }
-        assert!(html.contains("<pre><code class=\"language-bash\">") || tool.name == "Page Proxy", "{}: the commands are code", tool.name);
+        assert!(html.contains("<pre><code class=\"language-bash\">"), "{}: the commands are code", tool.name);
     }
 }
 
@@ -528,6 +547,13 @@ fn where_it_fits_links_a_page_of_the_site() {
     let m = map();
     let known = m.public_paths();
     for tool in embedded() {
+        if tool.docs.is_some() {
+            // the page has no `Where it fits`: its band links the documentation, which is a page of the site map
+            let docs = tool.docs.as_deref().unwrap();
+            assert!(known.contains(docs), "{}: `{docs}` is no page of the site map", tool.name);
+            assert!(written(&tool.path).contains(&format!("<a href=\"{docs}\">Documentation</a>")), "{}: the link to the documentation", tool.name);
+            continue;
+        }
         let mut links = 0;
         let mut rest = tool.fits.as_str();
         while let Some(i) = rest.find("](/") {
@@ -805,71 +831,44 @@ fn the_page_of_azlin_ci_shows_the_command_with_no_os_flag_the_check_with_its_exi
     assert!(tool.features.is_empty(), "the sections of WASM CI are on its product page, not here");
 }
 
-/// The lines of the draft copy of Page Proxy that are on the page, by the block that holds them (briefs/pageproxy_relay_design_2026-12-12.md,
-/// section 14). Line 1 is the summary. Line 3 is in the list of the block of line 2. Line 10 (a connection for an app) is not on the page.
-const PROXY_LINES: [(&str, &str); 7] = [
-    ("A database for a page", "A page can use a database. The real address and password stay on your server and never reach the page."),
-    ("Statements you approve", "In AzWorkspace you list the statements a page may run. Page Proxy runs only those, and refuses the rest."),
-    ("A log you can check", "Every write and every refusal goes into a log. AzWorkspace shows it and tells you if someone changed it."),
-    ("What you see", "Your visitors see your page. You see each site, its statements and its log in AzWorkspace."),
-    (
-        "Two versions online",
-        "Page Proxy can keep two versions of your site online and send a share of your visitors to the new one. If the new one fails more often, Page Proxy goes back by itself.",
-    ),
-    (
-        "Pages kept in memory",
-        "You can list the pages that must always be in memory. Page Proxy keeps room free for a page that suddenly becomes popular.",
-    ),
-    ("Charts, not single visits", "AzWorkspace shows requests, errors, speed and memory of each site as charts. It keeps summaries, not single visits."),
-];
-
 #[test]
-fn page_proxy_has_the_lines_one_to_nine_of_the_copy_and_the_seven_screens_in_order_and_no_line_ten() {
+fn page_proxy_is_the_band_the_downloads_and_the_link_to_the_documentation_and_nothing_between() {
     let tool = tool("/pages/proxy");
     assert!(tool.summary.starts_with("Page Proxy keeps your pages in memory and serves many sites from one computer."), "line 1: {}", tool.summary);
+    assert_eq!(tool.docs.as_deref(), Some("/pages/proxy/docs"));
+    assert!(tool.features.is_empty(), "the blocks of Page Proxy are in the documentation");
     let html = written("/pages/proxy");
-    assert!(html.contains(&format!("<p class=\"hero-subtitle\">{}</p>", esc(&tool.summary))), "line 1 is under the title");
-    let mut at = 0;
-    for (name, line) in PROXY_LINES {
-        let f = tool.features.iter().find(|f| f.name == name).unwrap_or_else(|| panic!("no block `{name}`"));
-        assert_eq!(f.text, line, "{name}");
-        at += html[at..].find(&format!("<p>{}</p>", esc(line))).unwrap_or_else(|| panic!("{name}: the line is not on the page, or not in its place"));
-    }
-    // line 3 stands in the list of the block of line 2
-    let database = tool.features.iter().find(|f| f.name == "A database for a page").unwrap();
-    assert!(database.items.iter().any(|i| i.contains("libsql://localhost")), "{:?}", database.items);
-    assert!(database.items.iter().any(|i| i == "Page Proxy puts its own address in its place."), "{:?}", database.items);
-    // the screens: the seven of AzWorkspace, each as what the reader sees, in one panel
-    let screens: Vec<&str> = tool.features.iter().map(|f| f.screen[0].split_whitespace().next().unwrap()).collect();
-    assert_eq!(screens, ["Backends", "Statements", "Limits", "Audit", "Pages", "Versions", "Health", "Monitor"], "{screens:?}");
-    for name in ["Backends", "Statements", "Limits", "Audit", "Health", "Versions", "Monitor"] {
-        assert!(screens.contains(&name), "{name}");
-    }
-    for f in &tool.features {
-        assert!(html.contains(&format!("role=\"region\" aria-label=\"Screen: {}\"", esc(&f.name))), "{}: one panel for the screen", f.name);
-    }
-    assert_eq!(html.matches("<p class=\"pf-caption\">example screen; names and numbers are made up</p>").count(), tool.features.len());
-    // the list of the sites has the public read-only mode and the warning of an old bundle
-    let sites = tool.features.iter().find(|f| f.name == "What you see").unwrap().screen.join("\n");
-    assert!(sites.contains("Public read-only") && sites.contains("older than the policy"), "{sites}");
-    // the blocks stand between the band and the boxes
-    assert!(html.find("Charts, not single visits").unwrap() < html.find("<h2 id=\"downloads\">").unwrap());
-    // line 10 and the sockets are not on the page, and no screen shows a value of a secret
-    let text = html.to_lowercase();
-    for gone in ["video meeting", "open a connection", "sockets", "kill switch"] {
-        assert!(!text.contains(gone), "`{gone}` is not on the page");
-    }
-    assert!(!sites.contains("password") && !database.screen.join(" ").contains("libsql://"), "a screen shows no address or password of a backend");
+    assert!(html.contains(&format!("<p class=\"hero-subtitle\">{}</p>", esc(&tool.summary))), "the summary is under the title");
+    // the band has the Download button and the link to the documentation under it
+    let band_end = html.find("</section>").unwrap();
+    let band = &html[..band_end];
+    assert!(
+        band.contains("href=\"#downloads\">Download</a></p>\n<p class=\"app-links\"><a href=\"/pages/proxy/docs\">Documentation</a></p>"),
+        "{band}"
+    );
+    // the next section of the page is the downloads: no block, no screen, no sentence between the band and them
+    let rest = &html[band_end..];
+    let section_start = rest.find("<section").unwrap();
+    let section_end = section_start + rest[section_start..].find("</section>").unwrap();
+    assert!(rest[section_start..].starts_with("<section class=\"app-section\">\n<div class=\"container\">\n<h2 id=\"downloads\">Downloads</h2>"), "{}", &rest[section_start..section_start + 200]);
+    let between = &rest[..section_start];
+    assert!(!between.contains("feature-section") && !between.contains("<h2"), "nothing between the band and the downloads: {between}");
+    let after = &rest[section_end..];
+    assert!(!after.contains("feature-section") && !after.contains("<h2 class=\"feature-title\">"), "nothing under the downloads either");
+    assert_eq!(main_of(&html).matches("<h2").count(), 1, "the one heading of the page, below the title, is `Downloads`");
+    assert!(!html.contains("pf-caption") && !html.contains("role=\"region\" aria-label=\"Screen:"), "no screen on the page");
+    // the downloads are the boxes of the two systems
+    assert_eq!(headings(downloads_block(&html)), ["Linux x86-64", "Linux arm64"]);
 }
 
 #[test]
 fn the_blocks_of_a_tool_have_the_limits_of_the_blocks_of_a_product_page() {
     let with = |feature: &str| broken(&format!("{MINIMAL}\n[[tool.feature]]\n{feature}\n"));
-    assert!(with("name = \"A\"\ntext = \"One sentence.\"\nscreen = [\"Backends\", \"  main\"]\ncaption = \"example screen\"").is_empty());
+    assert!(with("name = \"A\"\ntext = \"One sentence.\"\nscreen = [\"Backends\", \"  main\"]").is_empty());
     let long = "word ".repeat(41);
     assert!(with(&format!("name = \"A\"\ntext = \"{}\"", long.trim())).iter().any(|p| p.contains("40 words")));
     assert!(with("name = \"A\"\ntext = \"One.\"\nscreen = [\"$ azci run\"]").iter().any(|p| p.contains("shows no command")));
-    assert!(with("name = \"A\"\ntext = \"One.\"\ncaption = \"alone\"").iter().any(|p| p.contains("nothing to put it under")));
+    assert!(with("name = \"A\"\ntext = \"One.\"\ncaption = \"alone\"").iter().any(|p| p.contains("not readable")), "the caption of a screen is gone");
     assert!(with("name = \"A\"\ntext = \"One.\"\nterminal = [\"$ x\"]\nscreen = [\"y\"]").iter().any(|p| p.contains("one of code, terminal and screen")));
     assert!(with("name = \"A\"\ntext = \"One.\"\nstatus = \"planned\"").iter().any(|p| p.contains("not readable")), "a key the blocks do not have is refused");
 }
