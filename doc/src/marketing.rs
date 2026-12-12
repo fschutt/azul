@@ -198,6 +198,9 @@ pub fn write_site(
     // The "Get notified" form: its script, its styles and /notify.html,
     // the page for visitors whose browser runs no script.
     docgen::notify::write_site_files(root_dir)?;
+    // The script of the video facades: a YouTube video of a post is a box with a button, and the script makes the frame
+    // when the visitor clicks it.
+    docgen::embed::write_site_files(root_dir)?;
     // Shared docs shell stylesheet (api/guide/releases/donate/blog).
     // Debug mode links it externally; production inlines it (see
     // get_docs_head_tags).

@@ -1,3 +1,6 @@
+---
+author: Felix Schütt
+---
 # Hello World - First Blog Post
 
 Welcome to the Azul GUI Framework blog! This is our first post where we'll share updates, 
@@ -12,6 +15,8 @@ using the Mozilla WebRender rendering engine. It focuses on:
 - **Simplicity**: DOM-based layout with CSS styling
 - **Cross-platform**: Works on Windows, macOS, and Linux
 - **Multi-language**: Bindings for C, C++, Python, and native Rust support
+
+https://www.youtube.com/watch?v=kWL0ehf4wwI
 
 ## Getting Started
 

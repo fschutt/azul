@@ -63,14 +63,23 @@ fn the_blog_is_written_at_the_root_and_the_old_addresses_forward_to_it() {
         assert!(read(name).contains("<h1>Blog</h1>"), "{name}");
     }
     for post in docgen::blog::get_blog_list() {
-        for name in [format!("blog/{}.html", post.file_name), format!("blog/{}/index.html", post.file_name)] {
+        // the post is at its address without the date
+        for name in [format!("blog/{}.html", post.slug), format!("blog/{}/index.html", post.slug)] {
             assert!(pages.contains(&dir.path().join(&name)), "{name} is not in the list of the pages written");
             assert!(read(&name).contains(&post.title), "{name}");
         }
-        // the old address of the post forwards
-        for name in [format!("ui/blog/{}.html", post.file_name), format!("ui/blog/{}/index.html", post.file_name)] {
+        // both old addresses of the post forward to it: the one below /ui and the one with the date
+        for name in [
+            format!("ui/blog/{}.html", post.file_name),
+            format!("ui/blog/{}/index.html", post.file_name),
+            format!("blog/{}.html", post.file_name),
+            format!("blog/{}/index.html", post.file_name),
+        ] {
             let stub = read(&name);
-            assert!(stub.contains(&format!("url=/blog/{}", post.file_name)) && stub.contains("noindex"), "{name}: {stub}");
+            let to = format!("/blog/{}", post.slug);
+            assert!(stub.contains(&format!("http-equiv=\"refresh\" content=\"0; url={to}\"")), "{name}: {stub}");
+            assert!(stub.contains(&format!("<link rel=\"canonical\" href=\"{to}\">")) && stub.contains("noindex"), "{name}: {stub}");
+            assert!(!stub.contains("<h1>") && !stub.contains(&post.title), "{name} is a small page, not a copy of the post");
         }
     }
     // the index of the old address forwards by the site map
@@ -81,6 +90,30 @@ fn the_blog_is_written_at_the_root_and_the_old_addresses_forward_to_it() {
     let front = read("index.html");
     assert!(front.find(">FAQ</a>").unwrap() < front.find("href=\"/blog\"").unwrap());
     assert!(!front.contains("/ui/blog"));
+}
+
+#[test]
+fn the_sitemap_and_the_search_index_know_the_post_at_its_address_only() {
+    let (dir, _) = written_site();
+    let listed = docgen::blog::listed_paths(&dir.path().join("blog"));
+    assert_eq!(listed, ["/blog/hello-world"]);
+    let map = docgen::apps::site_map();
+    let sitemap = map.sitemap_xml(&listed);
+    assert!(sitemap.contains("/blog/hello-world</loc>"), "{sitemap}");
+    assert!(!sitemap.contains("2025-12-13-hello-world"), "the dated address is in the sitemap");
+    assert!(!map.search_json().contains("2025-12-13-hello-world"));
+    // no link of any page of the blog and no entry of the menu has the date in it
+    for name in ["blog/index.html", "blog/hello-world/index.html", "index.html"] {
+        let html = fs::read_to_string(dir.path().join(name)).unwrap();
+        assert!(!html.contains("blog/2025-12-13"), "{name} links the dated address");
+    }
+    // the pages name this site by a path, never by its full address
+    assert!(docgen::site_urls::lint(dir.path()).iter().all(|line| !line.starts_with("blog/")), "{:?}", docgen::site_urls::lint(dir.path()));
+    // the script of the video of the post is a file of the site, and the post asks for it
+    assert!(dir.path().join("embed.js").is_file(), "embed.js is not written");
+    let post = fs::read_to_string(dir.path().join("blog/hello-world/index.html")).unwrap();
+    assert_eq!(post.matches("<script src=\"/embed.js\" defer></script>").count(), 1, "{post}");
+    assert!(post.contains(" data-id=\"kWL0ehf4wwI\"") && !post.contains("<iframe") && !post.contains("youtube-nocookie.com"), "the video of the post is a facade");
 }
 
 #[test]
@@ -99,7 +132,7 @@ fn the_icons_of_the_products_are_written_and_the_pages_link_them() {
         let file = dir.path().join(format!("favicons/blog-{size}.png"));
         assert!(fs::read(&file).unwrap().starts_with(b"\x89PNG"), "{}", file.display());
     }
-    for name in ["blog/index.html", "blog/2025-12-13-hello-world/index.html"] {
+    for name in ["blog/index.html", "blog/hello-world/index.html"] {
         let html = fs::read_to_string(dir.path().join(name)).unwrap();
         assert!(html.contains("href=\"/favicons/blog.svg\""), "{name}");
         assert!(html.contains("href=\"/favicons/blog-180.png\""), "{name}");
