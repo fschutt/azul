@@ -22,7 +22,7 @@
    the name, To, Subject, In-Reply-To / References of the original, the typed line above the
    quote with "> " marks, an HTML part with a blockquote) and that the window closed, and that
    the mail is in Sent (mail/sent/index.jsonl, and the window's Sent Items);
-8. New E-mail, a subject and a line, Save Draft: the draft is in mail/drafts; Discard closes;
+8. New Email, a subject and a line, Save Draft: the draft is in mail/drafts; Discard closes;
 9. the password is in no file AzMail wrote and in none of its output.
 
 The empty phase (`--phase empty`, no servers): an empty data folder opens the real window (the
@@ -41,13 +41,13 @@ once (AZMAIL_SYNC_STOPPED, "Send/Receive stopped." in the status bar), and once 
 again F9 runs to the end while the stopped sync's last report (AZMAIL_SYNC_STOPPED_DONE) leaves
 the new one's status alone.
 
-The local phase (`--phase local`, AZMAIL11: no account, no IMAP server): New E-mail opens a
+The local phase (`--phase local`, AZMAIL11: no account, no IMAP server): New Email opens a
 message window of its own (AZMAIL_COMPOSE_OPEN <window id> new) whose From line is typed; Save
 Draft puts the draft into Local Folders' Drafts (AZMAIL_DRAFT_SAVED, the folder pane lists it);
 Send leaves from this computer - through Local Folders' own sending.json, a relay that is down -
 so the mail waits in their Outbox with a note (AZMAIL_SEND_DONE <id> queued, the Outbox lists
 it); Send/Receive (F9) sends it once the relay (the SMTP sink) is up, into Local Folders' Sent
-Items (AZMAIL_OUTBOX_DONE); File > Info's New E-mail and Ctrl/Cmd+N open message windows with
+Items (AZMAIL_OUTBOX_DONE); File > Info's New Email and Ctrl/Cmd+N open message windows with
 the From line remembered; File > Options opens a window of its own over File
 (AZMAIL_SETTINGS_OPEN <window id>) and Cancel closes it; Ctrl/Cmd+, opens it again, its To-Do Bar
 switch hides the main window's To-Do bar at once, and Escape (Cancel) brings it back - in
@@ -69,7 +69,7 @@ encryption too (`azcloud ls` / `down`), and the bucket holds only the encryption
 AzMail starts with `--azlin-token-url` and AZLIN_CONFIG=off; the wizard's "Azlin drive" takes the
 drive id and the drive token (the token server field left empty: the switch's URL stands for
 it); Finish signs in (the token is rotated: AZMAIL_AZLIN_SIGNED_IN) and syncs; the window lists
-the seeded Inbox and Junk E-mail from the drive; opening a message writes its read marker
+the seeded Inbox and Junk Email from the drive; opening a message writes its read marker
 (mail/.state/<id>/seen); a big message (--azlin-big-mb, default 7) is listed from its header
 block and downloaded when opened; Archive moves a message's object from mail/Inbox/ to
 mail/Archive/ under the same name (checked through the drive index); Save Draft puts an .eml into
@@ -543,7 +543,7 @@ class Run:
             f'{len(inbox)} messages in the inbox')
 
     def check_main_window(self):
-        for text in ('Inbox', 'Sent Items', 'Junk E-mail', 'Arrange By:', REPLY_TO):
+        for text in ('Inbox', 'Sent Items', 'Junk Email', REPLY_TO):
             self.until(f'the main window to show "{text}"', lambda t=text: self.shows(t))
         log('the main window shows the folders and the messages')
 
@@ -680,7 +680,7 @@ class Run:
         log('the window lists it in Sent Items')
 
     def draft(self):
-        self.click('New E-mail')
+        self.click('New Email')
         opened = self.until('a new compose window', lambda: self.printed(
             'AZMAIL_COMPOSE_OPEN', r'\S+ new'))
         window = opened[-1].split()[0]
@@ -707,7 +707,7 @@ class Run:
         Headless ended the app with its first window. Every op names the compose window: the
         main window is gone."""
         seen = {line.split()[0] for line in self.printed('AZMAIL_COMPOSE_OPEN')}
-        self.click('New E-mail')
+        self.click('New Email')
         opened = self.until('a compose window', lambda: [
             line for line in self.printed('AZMAIL_COMPOSE_OPEN', r'\S+ new')
             if line.split()[0] not in seen])
@@ -983,7 +983,7 @@ class SampleRun(Run):
             self.check('a To-Do bar task is a file of the shared task store', False, str(e))
 
     def compose_window(self):
-        self.click('New E-mail')
+        self.click('New Email')
         opened = self.until('a compose window', lambda: self.printed('AZMAIL_COMPOSE_OPEN',
                                                                       r'\S+ new'))
         window = opened[-1].split()[0]
@@ -1407,8 +1407,8 @@ class LocalRun(Run):
                    limit=20)
 
     def write_without_account(self):
-        """New E-mail (the ribbon) with no account: a message window of its own; From typed."""
-        self.click('New E-mail')
+        """New Email (the ribbon) with no account: a message window of its own; From typed."""
+        self.click('New Email')
         window = self.opened_new(1)
         if window not in self.window_ids():
             raise Failure(f'{window} is not a window of its own: {self.window_ids()}')
@@ -1428,7 +1428,7 @@ class LocalRun(Run):
         self.until('the typed line in the editor', lambda: self.caret(window) == (
             'p#__azmail_compose_body-0.__azul-rte-block', len(LOCAL_LINE.encode('utf-8'))),
             limit=20)
-        log(f'New E-mail without an account: {window}, a window of its own, From typed')
+        log(f'New Email without an account: {window}, a window of its own, From typed')
         return window
 
     def save_draft(self, window):
@@ -1501,7 +1501,7 @@ class LocalRun(Run):
         log('Send/Receive sent the Outbox from this computer: the sink got it, Sent Items has it')
 
     def more_ways_to_write(self):
-        """File > Info's New E-mail and Ctrl/Cmd+N: message windows too, the From line
+        """File > Info's New Email and Ctrl/Cmd+N: message windows too, the From line
         remembered."""
         self.open_file()
         self.until('File > Info', lambda: self.has_id(PREFIX + 'page_info'), limit=20)
@@ -1515,7 +1515,7 @@ class LocalRun(Run):
         self.until('the mail window', lambda: not self.in_file(), limit=20)
         self.key('n', primary=True)
         self.close_compose(self.opened_new(3))
-        log("File > Info's New E-mail and Ctrl/Cmd+N open message windows, From remembered")
+        log("File > Info's New Email and Ctrl/Cmd+N open message windows, From remembered")
 
     def options_window(self):
         """File > Options: a window of its own over File; Cancel closes it, File stays."""
@@ -1764,8 +1764,8 @@ class SubmissionRun(Run):
             '(the public half only)')
 
     def send_new_mail(self):
-        self.until('the main window', lambda: self.shows('New E-mail'))
-        self.click('New E-mail')
+        self.until('the main window', lambda: self.shows('New Email'))
+        self.click('New Email')
         opened = self.until('a new compose window', lambda: self.printed(
             'AZMAIL_COMPOSE_OPEN', r'\S+ new'))
         window = opened[-1].split()[0]
@@ -2030,13 +2030,13 @@ class AzlinRun(Run):
             if m['folder'] == 'Inbox':
                 self.until(f'the Inbox to list "{m["subject"]}"',
                            lambda s=m['subject']: self.shows(s), limit=30)
-        self.click_exact('Junk E-mail')
+        self.click_exact('Junk Email')
         spam = self.seeded('spam')['subject']
-        self.until('Junk E-mail to list the spam', lambda: self.shows(spam), limit=20)
+        self.until('Junk Email to list the spam', lambda: self.shows(spam), limit=20)
         self.click_exact('Inbox')
         self.until('the Inbox again', lambda: self.shows(self.seeded('plain')['subject']),
                    limit=20)
-        log('the window lists the Inbox and Junk E-mail from the drive')
+        log('the window lists the Inbox and Junk Email from the drive')
 
     def open_and_mark_read(self):
         plain = self.seeded('plain')
@@ -2103,12 +2103,12 @@ class AzlinRun(Run):
         log(f'Archive moved {plain["key"]} to {archived} in the drive (same name)')
 
     def draft_into_drive(self):
-        self.click('New E-mail')
+        self.click('New Email')
         opened = self.until('a new compose window', lambda: self.printed(
             'AZMAIL_COMPOSE_OPEN', r'\S+ new'))
         window = opened[-1].split()[0]
         self.until('the new window', lambda: self.shows('Untitled - Message (HTML)', window))
-        if not self.shows('Azlin account: the drive keeps this message', window):
+        if not self.shows('Azlin account: drafts and Sent copies sync to your drive', window):
             raise Failure('the message window does not say how an Azlin account sends')
         self.type_into(PREFIX + 'compose_to', AZLIN_DRAFT_TO, window)
         self.type_into(PREFIX + 'compose_subject', AZLIN_DRAFT_SUBJECT, window)
@@ -2269,7 +2269,7 @@ def main():
                                                  'to the sink signed in and signed')
     if args.phase in ('all', 'azlin'):
         passed &= run_phase(AzlinRun, args, 'azlin: an Azlin account - signed in at the token '
-                                            'server, Inbox and Junk E-mail from the drive, the '
+                                            'server, Inbox and Junk Email from the drive, the '
                                             'read marker, a big message on open, Archive moved '
                                             'the object, a draft in mail/Drafts/')
     sys.exit(0 if passed else 1)

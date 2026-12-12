@@ -9,7 +9,7 @@
    and the app is started again: a phone app has no command line, hence no `--sample`, and it reads AZMAIL_DATA with std::env::var, which a phone's
    `debug.az.env` does not reach (the engine's environment reader answers from it, the process environment does not hold it);
 3. best effort, each step a picture and a dump whatever happens: a tap on the first message of the list (the reading pane), a tap on the
-   `New E-mail` command (compose; no BACK in between: it leaves the app on a phone). A step whose label the dump does not show says so; nothing aborts the rest.
+   `New Email` command (compose; no BACK in between: it leaves the app on a phone). A step whose label the dump does not show says so; nothing aborts the rest.
 
 Everything lands in DIR: shots/NN-<name>.png (the device's own pixels), ui/<name>.xml (the dumps), azmail.log (the app's lines of logcat), steps.json
 (what each step did and found). Exit 0 whenever the app ran; 1 when the APK did not install. Nothing here judges the app: the pictures are the answer."""
@@ -25,9 +25,9 @@ import mobile_qa as q  # noqa: E402
 
 # the sample messages' subjects (examples/azul-mail/scripts/sample_mail/INBOX), most telling first
 SUBJECTS = ("Garden Weekly", "Re: Garden plan", "Seed invoice", "Grüße aus München")
-NEW_MAIL = ("New E-mail", "New Email", "New Message")
+NEW_MAIL = ("New Email", "New Message")
 # The inbox's own command, by its exact label: the compose window has a status line "New message" that a substring match takes for it.
-INBOX_COMMAND = ("New E-mail", "New Email")
+INBOX_COMMAND = ("New Email",)
 
 
 def find_label(xml_text, wanted):
@@ -193,7 +193,7 @@ def main(argv):
                 dump_ui(dev, out, f"compose{tag}")
                 step("compose", True, f"tapped {hit[0]!r} at {hit[1]},{hit[2]}")
             else:
-                step("compose", False, "no New E-mail command in the dump")
+                step("compose", False, "no New Email command in the dump")
             dev.sh("cmd uimode night yes")
             time.sleep(8.0)
             shot(f"azmail-dark{tag}")
@@ -211,9 +211,9 @@ def main(argv):
                 step(
                     "back-from-compose",
                     inbox_again,
-                    "the inbox is on the screen again (the New E-mail command is in the dump)"
+                    "the inbox is on the screen again (the New Email command is in the dump)"
                     if inbox_again
-                    else "the New E-mail command is not in the dump: the compose window is still on top, or the app left",
+                    else "the New Email command is not in the dump: the compose window is still on top, or the app left",
                 )
                 if not inbox_again:
                     # An engine without pushed views leaves the app on BACK (the activity finishes, the process ends): the launcher is on the

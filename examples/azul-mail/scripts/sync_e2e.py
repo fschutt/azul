@@ -444,7 +444,7 @@ class Run:
         log(f'{len(expected)} messages in {len(FOLDERS)} folders, byte for byte, spam in mail/spam')
 
         # The window: folders, messages, a reply's quotes, a newsletter's HTML part.
-        for text in ('Inbox', 'Junk E-mail', 'Garden Weekly: bulbs, frost and a sale'):
+        for text in ('Inbox', 'Junk Email', 'Garden Weekly: bulbs, frost and a sale'):
             self.until(f'the window to show "{text}"', lambda: self.shows(text))
         self.click('Re: Garden plan for October')
         self.until('the reply\'s body', lambda: self.shows('I can bring the tulip bulbs'))

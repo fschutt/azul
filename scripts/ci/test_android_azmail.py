@@ -14,7 +14,7 @@ REPO = Path(__file__).resolve().parents[2]
 
 UI = (
     '<node text="Home" bounds="[0,130][200,190]"/>'
-    '<node text="New E-mail" bounds="[0,200][300,260]"/>'
+    '<node text="New Email" bounds="[0,200][300,260]"/>'
     '<node text="Garden Weekly: bulbs, frost and a sale" bounds="[0,600][1080,700]"/>'
     '<node content-desc="Re: Garden plan for October" bounds="[0,700][1080,800]"/>'
 )
@@ -27,8 +27,8 @@ class LabelTests(unittest.TestCase):
         self.assertEqual((x, y), (540, 650))
 
     def test_the_exact_label_comes_before_a_substring(self):
-        label, _x, _y = a.find_label(UI, ("New E-mail",))
-        self.assertEqual(label, "New E-mail")
+        label, _x, _y = a.find_label(UI, ("New Email",))
+        self.assertEqual(label, "New Email")
 
     def test_a_content_description_counts(self):
         self.assertEqual(a.find_label(UI, ("Re: Garden plan",))[0], "Re: Garden plan for October")

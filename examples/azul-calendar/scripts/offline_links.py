@@ -159,7 +159,7 @@ def run(opts, logs, children):
         raise Failure("the popover says there is no meeting server")
     type_title(dbg, TITLE)
     press(dbg, sel("draft-meet"))
-    dbg.until("the popover to say a link will be made", lambda: dbg.shows("A new AzMeet link is made"))
+    dbg.until("the popover to say a link will be made", lambda: dbg.shows("A new AzMeet link is generated"))
     press(dbg, sel("draft-save"))
     files = dbg.until("the event file, written at once (offline)", lambda: event_files(data) or None)
     name = files[0]

@@ -190,7 +190,7 @@ def set_source(app, box, rel, out):
     kept in the config, and the summary names it."""
     url = rel.url("{app}/{channel}.json")
     app.until("the source's field", lambda: app.has_id("workspace-source"))
-    if not app.shows("No update source is set"):
+    if not app.shows("No update source configured yet"):
         raise Failure("the Updates page does not say that there is no update source")
     app.screenshot(os.path.join(out, "5a-no-source.png"))
     next_to(app, "ready")

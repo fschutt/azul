@@ -5,7 +5,7 @@
 # with the scenario examples/azul-widgets/e2e/overlays_phone.json, portrait then the phone turned to landscape: per orientation the device's own
 # pictures of a plain start and, per file, a recording and the engine's frames (demo-out/qa-tabs/<mode>/tabs-<orientation>/). With
 # AZ_OVERLAYS_AZMAIL_RUN=<run id of `android_build_smoke.sh AzMail`> AzMail's APK of that run goes on the same phone, its sample mailbox with it: the
-# session taps `New E-mail` (scripts/ci/android_azmail.py) and takes the device's picture of what the screen shows then - the compose window, which
+# session taps `New Email` (scripts/ci/android_azmail.py) and takes the device's picture of what the screen shows then - the compose window, which
 # is a view pushed over the inbox on a phone.
 #
 # With AZ_QA_TAP_PROBE=1 the session also opens the Popover and the Dialog with REAL taps (adb input tap, not the debug server's click op) and
