@@ -123,7 +123,20 @@ pub fn build(api: &ApiData, settings: &ToolSettings) -> Result<Site, String> {
             .cloned()
             .unwrap_or_else(|| format!("{}/api/{latest}", crate::docgen::UI_PATH))
     };
-    let html = page::page(&cards, &groups, &event_sections, &languages, &class_href);
+    // The note at the top points to the downloads of the Builder: its address comes from the site map.
+    let (builder_name, builder_href) = crate::docgen::apps::releases_link("AzBuilder")?;
+    let builder = page::BuilderLink {
+        name: builder_name,
+        href: builder_href,
+    };
+    let html = page::page(
+        &cards,
+        &groups,
+        &event_sections,
+        &languages,
+        &class_href,
+        Some(&builder),
+    );
     let stats = related.stats();
     println!(
         "  [widgets] {} widgets, {} languages, {} pictures ({} bytes), snippets {} bytes, page {} bytes",

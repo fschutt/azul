@@ -52,6 +52,13 @@ pub struct Card {
 /// the dropdown, so a link such as `?theme=flat` is checked against this one list.
 pub const THEMES: [(&str, &str); 2] = [("flora", "Flora"), ("flat", "Flat")];
 
+/// Where the Builder can be had: the name of the app on its pages and the address of its releases page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuilderLink {
+    pub name: String,
+    pub href: String,
+}
+
 /// The directory of the pictures below the site root of the docs.
 pub const IMAGE_DIR: &str = "widgets/img";
 /// The directory of the code files below the site root of the docs.
@@ -373,6 +380,16 @@ fn side_list_html(id: &str, label: &str, items: &str) -> String {
     )
 }
 
+/// The note at the top of the page. It says what the Builder does today and links its downloads; it says
+/// nothing of copying a widget into it, because the Builder has no such step yet.
+fn builder_note_html(builder: &BuilderLink) -> String {
+    format!(
+        "        <p class=\"wg-note wg-top-note\" id=\"wg-builder-note\">The Azlin {name} shows an interface as a live preview, lets it be changed, and exports it as code. <a href=\"{href}\">Download the Azlin {name}</a>.</p>\n",
+        name = esc(&builder.name),
+        href = esc(&builder.href),
+    )
+}
+
 /// The whole page.
 #[must_use]
 pub fn page(
@@ -381,6 +398,7 @@ pub fn page(
     events: &[Section],
     langs: &[Language],
     class_href: &dyn Fn(&str) -> String,
+    builder: Option<&BuilderLink>,
 ) -> String {
     let mut nav = String::new();
     let mut body = String::new();
@@ -427,7 +445,7 @@ pub fn page(
     </section>
     <section class="docs-body">
       <div class="container wg-container">
-        <div class="wg-layout">
+{note}        <div class="wg-layout">
           <aside class="wg-side" aria-label="Theme, language, widgets and events">
           {theme}
           <p class="wg-side-label">Language</p>
@@ -441,6 +459,7 @@ pub fn page(
     <script type="application/json" id="wg-langs">{langs_json}</script>
     <script>{js}</script>"##,
         langs_json = languages_json(langs),
+        note = builder.map(builder_note_html).unwrap_or_default(),
         theme = theme_html(),
         default_theme = THEMES[0].0,
         picker = picker_html(langs),
