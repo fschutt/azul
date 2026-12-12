@@ -118,4 +118,44 @@ echo "== install the same program again: nothing changes, nothing restarts"
 "$azproxy" install "${install_args[@]}" --binary "$base/azproxy-newer" 2>&1 | tee "$base/install3.log"
 has 'unchanged: it was as wanted' "$base/install3.log"
 wait_for '<h1>two</h1>' 30
-echo "ok: azproxy installed, connected, served two versions and updated itself on $(id -un)@127.0.0.1"
+echo "== HTTPS: install turns it on, cert puts a certificate in place, a rotation changes what is served"
+https_port=18443
+redirect_port=18081
+"$azproxy" install "${install_args[@]}" --binary "$base/azproxy-newer" --https-bind 127.0.0.1 --https-port "$https_port" --redirect-port "$redirect_port" 2>&1 | tee "$base/install4.log"
+has 'HTTPS is on, and there is no certificate yet' "$base/install4.log"
+test "$(tail -n 1 "$base/install4.log")" = "Next: azproxy cert --proxy here --cert FILE --key FILE"
+wait_for '<h1>two</h1>' 60
+got="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: smoke.test' "http://127.0.0.1:$redirect_port/")"
+[ "$got" = 503 ] || { echo "FAIL: the redirect answered $got before there was a certificate, expected 503"; exit 1; }
+mkcert() { # name
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$base/$1.key" -out "$base/$1.pem" -days 30 -subj "/CN=smoke.test" -addext "subjectAltName=DNS:smoke.test" 2>/dev/null
+  chmod 600 "$base/$1.key"
+}
+mkcert one
+mkcert two
+served() { openssl s_client -connect "127.0.0.1:$https_port" -servername smoke.test </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256; }
+printed() { openssl x509 -in "$base/$1.pem" -noout -fingerprint -sha256; }
+"$azproxy" cert --proxy here --cert "$base/one.pem" --key "$base/one.key" 2>&1 | tee "$base/cert1.log"
+has 'here serves it now' "$base/cert1.log"
+test "$(tail -n 1 "$base/cert1.log")" = "Next: open https://smoke.test/"
+[ "$(served)" = "$(printed one)" ] || { echo "FAIL: the certificate served is not the first one"; exit 1; }
+curl -sS --cacert "$base/one.pem" --resolve "smoke.test:$https_port:127.0.0.1" -D "$base/https.head" -o "$base/https.body" "https://smoke.test:$https_port/"
+[ "$(cat "$base/https.body")" = '<h1>two</h1>' ] || { echo "FAIL: the page over https is \"$(cat "$base/https.body")\""; exit 1; }
+has 'strict-transport-security: max-age=15552000' <(tr 'A-Z' 'a-z' < "$base/https.head")
+moved="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Host: smoke.test' "http://127.0.0.1:$redirect_port/docs/?a=1")"
+[ "$moved" = "308 https://smoke.test:$https_port/docs/?a=1" ] || { echo "FAIL: the redirect is \"$moved\""; exit 1; }
+other="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.test' "http://127.0.0.1:$redirect_port/")"
+[ "$other" = 421 ] || { echo "FAIL: a host that is not the certificate's answered $other, expected 421"; exit 1; }
+"$azproxy" status --proxy here | tee "$base/status.log"
+has 'certificate   serving' "$base/status.log"
+has 'handshakes' "$base/status.log"
+
+echo "== rotation: a second certificate is served from the next handshake; a pair that does not match is refused and the second keeps serving"
+"$azproxy" cert --proxy here --cert "$base/two.pem" --key "$base/two.key" 2>&1 | tee "$base/cert2.log"
+has 'here serves it now' "$base/cert2.log"
+[ "$(served)" = "$(printed two)" ] || { echo "FAIL: the certificate served is not the second one"; exit 1; }
+if "$azproxy" cert --proxy here --cert "$base/one.pem" --key "$base/two.key" > "$base/cert3.log" 2>&1; then echo "FAIL: a certificate with the wrong key was taken"; exit 1; fi
+has 'not the key of the certificate' "$base/cert3.log"
+[ "$(served)" = "$(printed two)" ] || { echo "FAIL: the second certificate stopped serving after a refused pair"; exit 1; }
+wait_for '<h1>two</h1>' 30
+echo "ok: azproxy installed, connected, served two versions, updated itself, and served https with a rotation on $(id -un)@127.0.0.1"

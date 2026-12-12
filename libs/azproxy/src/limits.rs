@@ -21,13 +21,21 @@ pub struct Limits {
     pub poll_seconds: u64,
     /// The decoded versions kept on disk, the live one included.
     pub versions_kept: usize,
+    /// The bytes of a certificate chain file (PEM text).
+    pub chain_bytes: usize,
+    /// The certificates of a chain.
+    pub chain_certs: usize,
+    /// The bytes of a private key file (PEM text).
+    pub key_bytes: usize,
+    /// The days before a certificate runs out at which a new one is looked for.
+    pub renew_days: u64,
     /// The caps of the container.
     pub sdt: SdtLimits,
 }
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { header_bytes: 8 * 1024, connections: 64, read_seconds: 10, write_seconds: 30, poll_seconds: 30, versions_kept: 3, sdt: SdtLimits::default() }
+        Limits { header_bytes: 8 * 1024, connections: 64, read_seconds: 10, write_seconds: 30, poll_seconds: 30, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 30, sdt: SdtLimits::default() }
     }
 }
 
@@ -40,13 +48,17 @@ pub struct Setting {
 }
 
 /// The settings of azproxy itself, in the order the help prints them.
-pub static SETTINGS: [Setting; 6] = [
+pub static SETTINGS: [Setting; 10] = [
     Setting { name: "header-bytes", what: "the size of a request head", least: 1024, most: 65_536 },
     Setting { name: "connections", what: "requests answered at the same moment", least: 1, most: 4096 },
     Setting { name: "read-seconds", what: "time a client has to send its request", least: 1, most: 300 },
     Setting { name: "write-seconds", what: "time a client has to take the next piece of a response", least: 1, most: 3600 },
     Setting { name: "poll-seconds", what: "time between two looks at the place", least: 5, most: 86_400 },
     Setting { name: "versions-kept", what: "decoded versions kept on disk", least: 1, most: 100 },
+    Setting { name: "chain-bytes", what: "the size of a certificate chain file", least: 1024, most: 1_048_576 },
+    Setting { name: "chain-certs", what: "certificates in a chain", least: 1, most: 32 },
+    Setting { name: "key-bytes", what: "the size of a private key file", least: 256, most: 65_536 },
+    Setting { name: "renew-days", what: "days before expiry at which a new certificate is looked for", least: 1, most: 90 },
 ];
 
 impl Limits {
@@ -73,7 +85,11 @@ impl Limits {
             "read-seconds" => self.read_seconds = number,
             "write-seconds" => self.write_seconds = number,
             "poll-seconds" => self.poll_seconds = number,
-            _ => self.versions_kept = wide,
+            "versions-kept" => self.versions_kept = wide,
+            "chain-bytes" => self.chain_bytes = wide,
+            "chain-certs" => self.chain_certs = wide,
+            "key-bytes" => self.key_bytes = wide,
+            _ => self.renew_days = number,
         }
         Ok(())
     }
@@ -94,7 +110,7 @@ impl Limits {
     /// The caps as lines for the help text: the name, the value now, the range, what it caps.
     #[must_use]
     pub fn describe(&self) -> String {
-        let now = [self.header_bytes as u64, self.connections as u64, self.read_seconds, self.write_seconds, self.poll_seconds, self.versions_kept as u64];
+        let now = [self.header_bytes as u64, self.connections as u64, self.read_seconds, self.write_seconds, self.poll_seconds, self.versions_kept as u64, self.chain_bytes as u64, self.chain_certs as u64, self.key_bytes as u64, self.renew_days];
         let mut out = String::new();
         for (setting, now) in SETTINGS.iter().zip(now) {
             out.push_str(&format!("  {:<17}{now:>14}   from {:>4} to {:>6}   {}\n", setting.name, setting.least, setting.most, setting.what));

@@ -1,12 +1,17 @@
 //! `/etc/azproxy/azproxy.conf`: where the proxy keeps its state and where it listens. `install` writes it
-//! when it is not there and keeps it when it is (an update keeps the settings); `--port` of `install` is
-//! the one flag that rewrites it. The flags of `serve` override a line for one run.
+//! when it is not there and keeps it when it is (an update keeps the settings); `--port` and the HTTPS flags of
+//! `install` are the flags that rewrite it. The flags of `serve` override a line for one run.
+//!
+//! `bind` and `port` are the plain listener, which is on this computer's own address only. The lines after `poll` are
+//! the public part, and each is optional: `https-bind` and `https-port` (the HTTPS listener), `redirect-port` (plain
+//! HTTP on the same address that sends visitors to HTTPS), and `groups` (`hybrid`, the default, or
+//! `post-quantum-only`).
 
 use std::path::PathBuf;
 
 use azdrive_cli::tools::exit::{self, Failure};
 
-use crate::strict::Lines;
+use crate::{strict::Lines, tls::Policy};
 
 /// The first line of the file.
 pub const HEADER: &str = "azproxy-config 1";
@@ -19,6 +24,18 @@ pub static DEFAULT_BIND: &str = "127.0.0.1";
 /// The default port: one a user without privileges can listen on.
 pub const DEFAULT_PORT: u16 = 8080;
 
+/// The public part: HTTPS, and the redirect to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Https {
+    /// The address of the HTTPS listener and of the redirect listener.
+    pub bind: String,
+    pub port: u16,
+    /// The port of plain HTTP that answers with a redirect to HTTPS (and, in a later version, the certificate
+    /// authority's challenge). `None`: there is none.
+    pub redirect_port: Option<u16>,
+    pub policy: Policy,
+}
+
 /// The settings of one proxy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -26,11 +43,13 @@ pub struct Config {
     pub bind: String,
     pub port: u16,
     pub poll_seconds: u64,
+    /// `None`: no HTTPS, only the plain listener on this computer.
+    pub https: Option<Https>,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { root: PathBuf::from(DEFAULT_ROOT), bind: DEFAULT_BIND.to_string(), port: DEFAULT_PORT, poll_seconds: 30 }
+        Config { root: PathBuf::from(DEFAULT_ROOT), bind: DEFAULT_BIND.to_string(), port: DEFAULT_PORT, poll_seconds: 30, https: None }
     }
 }
 
@@ -46,9 +65,9 @@ pub fn is_loopback(bind: &str) -> bool {
     bind.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-/// The rule for an address to listen on: plain HTTP only on this computer's own address. Any other
-/// address needs HTTPS, and this version has none, so it is refused with what to do (`tls` is whether
-/// HTTPS is set up for the listener; it is never true in this version).
+/// The rule for an address to listen on: plain HTTP only on this computer's own address. Any other address needs
+/// HTTPS (`tls` is true for the HTTPS listener and for the redirect listener, which serves no content), so a plain
+/// listener on a public address is refused with what to do.
 ///
 /// # Errors
 ///
@@ -60,7 +79,7 @@ pub fn check_bind(bind: &str, tls: bool) -> Result<(), Failure> {
     Err(Failure::new(
         exit::REFUSED,
         "plain-http-public",
-        format!("{bind} is not an address of this computer only, and this version has no HTTPS. A proxy on a public address would send every page in plain text, so it listens on 127.0.0.1 or ::1 only. Put a TLS front of yours in front of it, on the same server. HTTPS with certificates comes in a later version"),
+        format!("{bind} is not an address of this computer only, and plain HTTP is never served there: a page would travel in plain text. The plain listener stays on 127.0.0.1 or ::1. A public address is the HTTPS listener (--https-bind, with a certificate: azproxy cert), or a TLS front of yours in front of the plain listener on the same server"),
     ))
 }
 
@@ -68,7 +87,17 @@ impl Config {
     /// The text of the file.
     #[must_use]
     pub fn to_text(&self) -> String {
-        format!("{HEADER}\nroot {}\nbind {}\nport {}\npoll {}\n", self.root.display(), self.bind, self.port, self.poll_seconds)
+        let mut text = format!("{HEADER}\nroot {}\nbind {}\nport {}\npoll {}\n", self.root.display(), self.bind, self.port, self.poll_seconds);
+        if let Some(https) = &self.https {
+            text.push_str(&format!("https-bind {}\nhttps-port {}\n", https.bind, https.port));
+            if let Some(port) = https.redirect_port {
+                text.push_str(&format!("redirect-port {port}\n"));
+            }
+            if https.policy != Policy::Hybrid {
+                text.push_str(&format!("groups {}\n", https.policy.word()));
+            }
+        }
+        text
     }
 
     /// Reads the text of the file.
@@ -83,8 +112,32 @@ impl Config {
         let bind = lines.line("bind")?;
         let port = lines.line("port")?;
         let poll = lines.line("poll")?;
+        let https_bind = lines.optional("https-bind")?;
+        let https_port = if https_bind.is_some() { Some(lines.line("https-port")?) } else { None };
+        let redirect = lines.optional("redirect-port")?;
+        let groups = lines.optional("groups")?;
         lines.end()?;
         let bad = |what: &str| Failure::config("config-bad", format!("the config file has a bad {what}"));
+        let port_of = |text: &str, what: &str| -> Result<u16, Failure> { text.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad(what)) };
+        let https = match (https_bind, https_port) {
+            (Some(bind), Some(port)) => {
+                if !valid_bind(bind) {
+                    return Err(bad("https-bind (an IP address)"));
+                }
+                let policy = match groups {
+                    Some(word) => Policy::from_word(word).ok_or_else(|| bad("groups (hybrid or post-quantum-only)"))?,
+                    None => Policy::Hybrid,
+                };
+                let redirect_port = redirect.map(|text| port_of(text, "redirect-port (1 to 65535)")).transpose()?;
+                Some(Https { bind: bind.to_string(), port: port_of(port, "https-port (1 to 65535)")?, redirect_port, policy })
+            }
+            _ => {
+                if redirect.is_some() || groups.is_some() {
+                    return Err(bad("line: redirect-port and groups need https-bind first"));
+                }
+                None
+            }
+        };
         if !root.starts_with('/') || root.contains("..") {
             return Err(bad("root (an absolute path)"));
         }
@@ -93,7 +146,7 @@ impl Config {
         }
         let port: u16 = port.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad("port (1 to 65535)"))?;
         let poll_seconds: u64 = poll.parse().ok().filter(|poll| (5..=86_400).contains(poll)).ok_or_else(|| bad("poll (5 to 86400 seconds)"))?;
-        Ok(Config { root: PathBuf::from(root), bind: bind.to_string(), port, poll_seconds })
+        Ok(Config { root: PathBuf::from(root), bind: bind.to_string(), port, poll_seconds, https })
     }
 }
 

@@ -1,0 +1,372 @@
+use azul_storage::testing::TempDir;
+
+use super::*;
+use crate::pki;
+
+const NOW: u64 = 1_800_000_000;
+
+fn limits() -> Limits {
+    Limits::default()
+}
+
+fn bundle_of(pki: &pki::Pki) -> Vec<u8> {
+    join_bundle(&pki.chain_pem, &pki.key_pem)
+}
+
+fn pki_of(hosts: &[&str]) -> pki::Pki {
+    pki::make(hosts, pki::LONG, 1)
+}
+
+fn put(store: &Store, bytes: &[u8]) {
+    perm::write_file(&store.bundle_file(), bytes, 0o600, true).unwrap();
+}
+
+#[test]
+fn a_bundle_is_split_into_the_chain_and_the_key_in_any_order() {
+    let pki = pki_of(&["a.test"]);
+    let (chain, key) = split_bundle(&bundle_of(&pki), &limits()).unwrap();
+    assert_eq!(chain, pki.chain_pem);
+    assert_eq!(key, pki.key_pem);
+    let swapped = [pki.key_pem.clone(), pki.chain_pem.clone()].concat();
+    let (chain, key) = split_bundle(&swapped, &limits()).unwrap();
+    assert_eq!((chain, key), (pki.chain_pem.clone(), pki.key_pem.clone()), "the key may come first");
+    assert!(check(&swapped, &limits(), Policy::Hybrid, NOW).is_ok());
+}
+
+#[test]
+fn text_between_the_blocks_and_blocks_of_other_kinds_are_left_out() {
+    let pki = pki_of(&["a.test"]);
+    let mut text = b"# my certificate\n".to_vec();
+    text.extend_from_slice(b"-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n");
+    text.extend_from_slice(&bundle_of(&pki));
+    text.extend_from_slice(b"trailing words\n");
+    let (chain, key) = split_bundle(&text, &limits()).unwrap();
+    assert_eq!((chain, key), (pki.chain_pem, pki.key_pem));
+}
+
+#[test]
+fn a_bundle_that_is_not_usable_is_refused_with_the_reason() {
+    let pki = pki_of(&["a.test"]);
+    let key = String::from_utf8(pki.key_pem.clone()).unwrap();
+    let cases: Vec<(Vec<u8>, &str)> = vec![
+        (b"hello".to_vec(), "no certificate"),
+        (pki.chain_pem.clone(), "no private key"),
+        (pki.key_pem.clone(), "no certificate"),
+        (vec![0x30, 0x82, 0xff, 0xfe, 0x80], "not text"),
+        (b"-----BEGIN CERTIFICATE-----\nAAAA\n".to_vec(), "not closed"),
+        (b"-----BEGIN CERTIFICATE\nAAAA\n".to_vec(), "does not end with -----"),
+        ([pki.chain_pem.clone(), pki.key_pem.clone(), pki.key_pem.clone()].concat(), "more than one private key"),
+        ([pki.chain_pem.clone(), key.replace("PRIVATE KEY", "ENCRYPTED PRIVATE KEY").into_bytes()].concat(), "encrypted"),
+    ];
+    for (bytes, word) in cases {
+        let error = split_bundle(&bytes, &limits()).unwrap_err();
+        assert_eq!(error.exit, 65, "{word}");
+        assert!(error.message.contains(word), "{word}: {}", error.message);
+    }
+}
+
+#[test]
+fn a_bundle_over_the_caps_is_refused_before_it_is_read() {
+    let mut small = limits();
+    small.chain_bytes = 1024;
+    small.key_bytes = 1024;
+    let error = split_bundle(&vec![b'a'; 2049], &small).unwrap_err();
+    assert_eq!(error.code, "certificate-too-big");
+    assert!(error.message.contains("chain-bytes"), "{}", error.message);
+}
+
+#[test]
+fn a_pair_that_would_serve_is_imported_and_one_that_would_not_is_never_written() {
+    let dir = TempDir::new("azproxy-certs");
+    let store = Store::new(dir.path().join("state"));
+    let one = pki::make_with(&["a.test"], pki::LONG, 1, 2);
+    let loaded = import(&store, &bundle_of(&one), &limits(), Policy::Hybrid, NOW).unwrap();
+    assert_eq!(loaded.facts.names, vec!["a.test".to_string()]);
+    let written = std::fs::read(store.bundle_file()).unwrap();
+    assert_eq!(written, bundle_of(&one));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(store.bundle_file()).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let other_key = pki::make_with(&["a.test"], pki::LONG, 1, 9);
+    let wrong = join_bundle(&one.chain_pem, &other_key.key_pem);
+    assert_eq!(import(&store, &wrong, &limits(), Policy::Hybrid, NOW).unwrap_err().code, "certificate-key");
+    assert_eq!(std::fs::read(store.bundle_file()).unwrap(), written, "the pair that was refused did not touch the file");
+}
+
+#[test]
+fn the_status_file_round_trips_and_a_damaged_one_is_refused() {
+    let status = CertStatus { checked: NOW, state: State::Kept, sha256: Some([0xab; 32]), not_after: NOW + 90 * 86_400, names: vec!["a.test".to_string(), "*.b.test".to_string()], policy: Policy::PostQuantumOnly, hybrid: 7, classical: 2, note: "the key does not match".to_string() };
+    assert_eq!(CertStatus::parse(&status.to_text()).unwrap(), status);
+    let bare = CertStatus { state: State::None, sha256: None, not_after: 0, names: Vec::new(), note: String::new(), policy: Policy::Hybrid, ..status.clone() };
+    assert_eq!(CertStatus::parse(&bare.to_text()).unwrap(), bare);
+    assert_eq!(status.days_left(NOW), 90);
+    assert_eq!(status.days_left(NOW + 100 * 86_400), 0);
+    for (from, to) in [("state kept-old", "state fine"), ("sha256 abab", "sha256 zz"), ("hybrid 7", "hybrid x"), ("groups post-quantum-only", "groups none"), ("checked", "looked")] {
+        assert!(CertStatus::parse(&status.to_text().replace(from, to)).is_err(), "{to}");
+    }
+    assert!(CertStatus::parse(&format!("{}extra 1\n", status.to_text())).is_err());
+}
+
+#[test]
+fn a_note_cannot_carry_a_new_line() {
+    let status = CertStatus { checked: 1, state: State::None, sha256: None, not_after: 0, names: Vec::new(), policy: Policy::Hybrid, hybrid: 0, classical: 0, note: "one\ntwo\rthree".to_string() };
+    let parsed = CertStatus::parse(&status.to_text()).unwrap();
+    assert_eq!(parsed.note, "onetwothree");
+}
+
+fn keeper() -> Keeper {
+    Keeper { certificates: Arc::new(Certificates::new()), policy: Policy::Hybrid }
+}
+
+#[test]
+fn a_look_with_no_file_says_there_is_no_certificate_yet() {
+    let dir = TempDir::new("azproxy-certs");
+    let store = Store::new(dir.path().join("state"));
+    store.ensure().unwrap();
+    let keeper = keeper();
+    let (status, log) = keeper.look(&store, &limits(), NOW);
+    assert_eq!((status.state, log), (State::None, None));
+    assert!(status.note.contains("azproxy cert"), "{}", status.note);
+    assert_eq!(CertStatus::load(&store).unwrap().unwrap(), status);
+}
+
+#[test]
+fn a_look_takes_a_new_certificate_once_and_says_so() {
+    let dir = TempDir::new("azproxy-certs");
+    let store = Store::new(dir.path().join("state"));
+    store.ensure().unwrap();
+    let keeper = keeper();
+    let one = pki::make_with(&["a.test"], pki::LONG, 1, 2);
+    put(&store, &bundle_of(&one));
+    let (status, log) = keeper.look(&store, &limits(), NOW);
+    assert_eq!(status.state, State::Serving);
+    assert_eq!(status.names, vec!["a.test".to_string()]);
+    assert_eq!(status.sha256, Some(azul_crypto::compat::sha256(&one.leaf_der)));
+    assert!(log.unwrap().starts_with("certificate "), "the first certificate is logged");
+    assert_eq!(keeper.certificates.get().unwrap().chain, 2);
+    let (again, log) = keeper.look(&store, &limits(), NOW + 30);
+    assert_eq!((again.state, log), (State::Serving, None), "a look at the same file says nothing");
+    assert_eq!(again.checked, NOW + 30);
+}
+
+#[test]
+fn a_rotation_swaps_the_certificate_and_a_bad_file_leaves_the_old_one_serving() {
+    let dir = TempDir::new("azproxy-certs");
+    let store = Store::new(dir.path().join("state"));
+    store.ensure().unwrap();
+    let keeper = keeper();
+    let one = pki::make_with(&["a.test"], pki::LONG, 1, 2);
+    let two = pki::make_with(&["a.test", "b.test"], pki::LONG, 1, 3);
+    put(&store, &bundle_of(&one));
+    keeper.look(&store, &limits(), NOW);
+    put(&store, &bundle_of(&two));
+    let (status, log) = keeper.look(&store, &limits(), NOW + 30);
+    assert_eq!(status.state, State::Serving);
+    assert_eq!(status.names, vec!["a.test".to_string(), "b.test".to_string()]);
+    assert!(log.is_some());
+    assert_eq!(keeper.certificates.get().unwrap().leaf_sha256, azul_crypto::compat::sha256(&two.leaf_der));
+
+    let mismatch = join_bundle(&one.chain_pem, &two.key_pem);
+    put(&store, &mismatch);
+    let (status, log) = keeper.look(&store, &limits(), NOW + 60);
+    assert_eq!(status.state, State::Kept);
+    assert!(status.note.contains("not the key of the certificate"), "{}", status.note);
+    assert!(log.unwrap().contains("not taken"));
+    assert_eq!(keeper.certificates.get().unwrap().leaf_sha256, azul_crypto::compat::sha256(&two.leaf_der), "the old certificate still serves");
+
+    put(&store, b"garbage");
+    assert_eq!(keeper.look(&store, &limits(), NOW + 90).0.state, State::Kept);
+    let expired = pki::make_with(&["a.test"], (1_577_836_800, 1_580_515_200), 1, 4);
+    put(&store, &bundle_of(&expired));
+    let (status, _) = keeper.look(&store, &limits(), NOW + 120);
+    assert_eq!(status.state, State::Kept);
+    assert!(status.note.contains("ran out"), "{}", status.note);
+
+    put(&store, &bundle_of(&one));
+    assert_eq!(keeper.look(&store, &limits(), NOW + 150).0.state, State::Serving, "a good file after a bad one is taken");
+}
+
+#[test]
+fn a_file_that_goes_away_leaves_the_certificate_in_use() {
+    let dir = TempDir::new("azproxy-certs");
+    let store = Store::new(dir.path().join("state"));
+    store.ensure().unwrap();
+    let keeper = keeper();
+    put(&store, &bundle_of(&pki_of(&["a.test"])));
+    keeper.look(&store, &limits(), NOW);
+    std::fs::remove_file(store.bundle_file()).unwrap();
+    assert_eq!(keeper.look(&store, &limits(), NOW + 30).0.state, State::Serving);
+}
+
+#[test]
+fn a_bundle_file_over_the_cap_is_a_note_and_not_a_crash() {
+    let dir = TempDir::new("azproxy-certs");
+    let store = Store::new(dir.path().join("state"));
+    store.ensure().unwrap();
+    let mut small = limits();
+    small.chain_bytes = 1024;
+    small.key_bytes = 1024;
+    put(&store, &vec![b'x'; 5000]);
+    let (status, _) = keeper().look(&store, &small, NOW);
+    assert_eq!(status.state, State::None);
+    assert!(status.note.contains("chain-bytes") || status.note.contains("bigger") || status.note.contains("larger"), "{}", status.note);
+}
+
+#[test]
+fn the_days_left_note_starts_under_renew_days() {
+    let dir = TempDir::new("azproxy-certs");
+    let store = Store::new(dir.path().join("state"));
+    store.ensure().unwrap();
+    let soon = pki::make(&["a.test"], (NOW - 86_400, NOW + 10 * 86_400 + 100), 1);
+    put(&store, &bundle_of(&soon));
+    let keeper = keeper();
+    let (status, _) = keeper.look(&store, &limits(), NOW);
+    assert_eq!(status.state, State::Serving);
+    assert!(status.note.contains("10 days left") && status.note.contains("renew-days 30"), "{}", status.note);
+    let (status, _) = keeper.look(&store, &limits(), NOW + 9 * 86_400);
+    assert!(status.note.contains("1 day left"), "{}", status.note);
+    let mut early = limits();
+    early.renew_days = 5;
+    assert_eq!(keeper.look(&store, &early, NOW).0.note, "", "outside renew-days the note is empty");
+}
+
+#[test]
+fn the_report_of_a_check_names_the_certificate() {
+    let pki = pki_of(&["a.test", "b.test"]);
+    let mut out = Vec::new();
+    check_report(&bundle_of(&pki), &limits(), NOW, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains(&format!("AZ-CERT-SHA256={}\n", hex(&azul_crypto::compat::sha256(&pki.leaf_der)))), "{text}");
+    assert!(text.contains("AZ-CERT-NAMES=a.test,b.test\n") && text.contains(&format!("AZ-CERT-NOT-AFTER={}\n", pki::LONG.1)), "{text}");
+    assert!(text.contains(&format!("AZ-CERT-DAYS={}\n", (pki::LONG.1 - NOW) / 86_400)), "{text}");
+    assert!(check_report(b"nope", &limits(), NOW, &mut Vec::new()).is_err());
+}
+
+#[test]
+fn the_handshake_counts_are_in_the_status() {
+    let dir = TempDir::new("azproxy-certs");
+    let store = Store::new(dir.path().join("state"));
+    store.ensure().unwrap();
+    let keeper = keeper();
+    let (status, _) = keeper.look(&store, &limits(), NOW);
+    assert_eq!((status.hybrid, status.classical), (0, 0));
+}
+
+#[cfg(feature = "install")]
+mod remote {
+    use azul_crypto::rng::testing::SeqRng;
+    use azworkspace_core::ssh::pin;
+
+    use super::*;
+    use crate::{
+        certs::remote_cert::{cert_script, TAKE_SECONDS},
+        home::{Home, ProxyRecord},
+        scripted::{output, Scripted},
+    };
+
+    fn parses(script: &str) -> bool {
+        use std::{
+            io::Write as _,
+            process::{Command, Stdio},
+        };
+        let mut child = Command::new("sh").arg("-n").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}\n{script}", String::from_utf8_lossy(&out.stderr));
+        true
+    }
+
+    fn record() -> ProxyRecord {
+        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, publisher: None }
+    }
+
+    fn setup(answers: Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>>) -> (TempDir, Home, Scripted) {
+        let dir = TempDir::new("azproxy-certs");
+        let home = Home::new(dir.path());
+        home.save_record(&record()).unwrap();
+        let ssh = Scripted::new(1).answering(answers);
+        pin(&home.known_hosts(), &ssh.key).unwrap();
+        (dir, home, ssh)
+    }
+
+    #[test]
+    fn the_script_is_valid_shell_and_carries_the_bundle_in_a_here_document() {
+        let pki = pki_of(&["a.test"]);
+        let bundle = bundle_of(&pki);
+        let script = cert_script(&bundle, "0123456789abcdef", &mut SeqRng::new(&[0xab; 64])).unwrap();
+        assert!(parses(&script));
+        assert!(script.contains("<<'AZPROXY_END_ABABABABABABABAB'\n-----BEGIN CERTIFICATE-----"), "{script}");
+        assert!(script.contains(&String::from_utf8(pki.key_pem.clone()).unwrap()));
+        assert!(script.contains("AZPROXY_END_ABABABABABABABAB\n"));
+        for line in ["cert-check <", "install -m 0600 -o azproxy -g azproxy", "mv -f \"$ROOT/tls/.bundle.new\" \"$ROOT/tls/bundle.pem\"", "AZ-ERROR=not-installed", "*0123456789abcdef*"] {
+            assert!(script.contains(line), "{line}\n{script}");
+        }
+        assert!(script.find("cert-check").unwrap() < script.find("bundle.pem").unwrap(), "the pair is checked before it is put in place");
+        assert!(script.contains(&format!("seq 1 {}", TAKE_SECONDS / 2)));
+    }
+
+    #[test]
+    fn the_command_line_has_no_secret_in_any_argument() {
+        let pki = pki_of(&["a.test"]);
+        let key = String::from_utf8(pki.key_pem).unwrap();
+        let body: String = key.lines().filter(|line| !line.starts_with("-----")).collect();
+        let script = cert_script(&bundle_of(&pki_of(&["a.test"])), "ab", &mut SeqRng::new(&[1; 64])).unwrap();
+        for line in script.lines().filter(|line| line.contains("$BIN") || line.contains("$SUDO")) {
+            assert!(!line.contains(&body), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_marker_that_is_in_the_text_is_not_used() {
+        let mut bundle = bundle_of(&pki_of(&["a.test"]));
+        bundle.extend_from_slice(b"# AZPROXY_END_ABABABABABABABAB\n");
+        let mut bytes = vec![0xab; 8];
+        bytes.extend_from_slice(&[0xcd; 8]);
+        let script = cert_script(&bundle, "ab", &mut SeqRng::new(&bytes)).unwrap();
+        assert!(script.contains("<<'AZPROXY_END_CDCDCDCDCDCDCDCD'"), "{script}");
+    }
+
+    #[test]
+    fn a_certificate_that_the_proxy_takes_is_reported_with_the_next_command() {
+        let pki = pki_of(&["a.test", "www.a.test"]);
+        let loaded = check(&bundle_of(&pki), &limits(), Policy::Hybrid, NOW).unwrap();
+        let short = hex(&loaded.leaf_sha256)[..16].to_string();
+        let said = format!("AZ-CERT-SHA256={}\nAZ-TAKEN=yes\nAZ-CERTIFICATE=serving, 90 days left, sha256 {short}\nAZ-STATE=changed\n", hex(&loaded.leaf_sha256));
+        let (_dir, home, ssh) = setup(vec![output(0, &said, "")]);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        remote_cert::cert_remote(&ssh, &home, "web", &bundle_of(&pki), &loaded, NOW, &mut azul_crypto::rng::OsRng, &mut out, &mut err).unwrap();
+        let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
+        assert!(out.contains("certificate for a.test, www.a.test:"), "{out}");
+        assert!(out.contains("web serves it now: serving, 90 days left"), "{out}");
+        assert_eq!(out.lines().last(), Some("Next: open https://a.test/"));
+        assert!(err.contains("[1/3]") && err.contains("[2/3]") && err.contains("[3/3]"), "{err}");
+        assert_eq!(ssh.scripts().len(), 1);
+        assert!(ssh.scripts()[0].contains(&format!("*{short}*")));
+    }
+
+    #[test]
+    fn a_certificate_that_is_in_place_but_not_taken_yet_says_so() {
+        let pki = pki_of(&["a.test"]);
+        let loaded = check(&bundle_of(&pki), &limits(), Policy::Hybrid, NOW).unwrap();
+        let (_dir, home, ssh) = setup(vec![output(0, "AZ-TAKEN=no\nAZ-CERTIFICATE=none\nAZ-STATE=changed\n", "")]);
+        let mut out = Vec::new();
+        remote_cert::cert_remote(&ssh, &home, "web", &bundle_of(&pki), &loaded, NOW, &mut azul_crypto::rng::OsRng, &mut out, &mut Vec::new()).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("has not taken it yet"));
+    }
+
+    #[test]
+    fn a_server_that_refuses_the_pair_and_a_proxy_that_is_not_installed_are_failures() {
+        let pki = pki_of(&["a.test"]);
+        let loaded = check(&bundle_of(&pki), &limits(), Policy::Hybrid, NOW).unwrap();
+        let (_d1, home, ssh) = setup(vec![output(43, "", "AZ-ERROR=azproxy: the certificate ran out on Mon, 01 Jan 2024\n")]);
+        let refused = remote_cert::cert_remote(&ssh, &home, "web", &bundle_of(&pki), &loaded, NOW, &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        assert!(refused.message.contains("ran out"), "{}", refused.message);
+        let (_d2, home, ssh) = setup(vec![output(40, "", "AZ-ERROR=not-installed\n")]);
+        let missing = remote_cert::cert_remote(&ssh, &home, "web", &bundle_of(&pki), &loaded, NOW, &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        assert_eq!(missing.code, "not-installed");
+        let unknown = remote_cert::cert_remote(&ssh, &home, "nope", &bundle_of(&pki), &loaded, NOW, &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        assert_eq!(unknown.code, "unknown-proxy");
+    }
+}

@@ -17,6 +17,7 @@ use azlin_sdt::{text::hex, BridgeKey, Suite};
 use azul_crypto::rng::OsRng;
 
 use crate::{
+    certs::{CertStatus, State as CertState},
     config::Config,
     place::Source,
     status::{Status, State},
@@ -91,6 +92,37 @@ pub fn ago(now: u64, then: u64) -> String {
     }
 }
 
+/// The lines about HTTPS: what is set, the certificate in use and the days it has left, the handshakes by kind.
+fn certificate_lines(store: &Store, config: &Config, now: u64, out: &mut dyn Write) -> Result<(), Failure> {
+    let Some(https) = &config.https else {
+        return say(out, "https         off: plain HTTP on this computer only (install --https-bind turns it on)");
+    };
+    let redirect = https.redirect_port.map_or_else(String::new, |port| format!(", port {port} sends visitors to https"));
+    say(out, &format!("https         {}:{}{redirect}; key exchange {}", https.bind, https.port, https.policy.word()))?;
+    match CertStatus::load(store)? {
+        None => say(out, "certificate   not looked at yet: the proxy has not run since HTTPS was turned on"),
+        Some(cert) => {
+            let names = match cert.names.as_slice() {
+                [] => "no host".to_string(),
+                [one] => one.clone(),
+                [first, rest @ ..] => format!("{first} and {} more", rest.len()),
+            };
+            let sha = cert.sha256.map_or_else(String::new, |sha| format!(", sha256 {}", &hex(&sha)[..16]));
+            let line = match cert.state {
+                CertState::None => "none yet: put one in place with azproxy cert".to_string(),
+                CertState::Serving => format!("serving, {} days left (until {}), {names}{sha}", cert.days_left(now), crate::http::http_date(cert.not_after)),
+                CertState::Kept => format!("kept: the file holds one that was not taken, the old one serves, {} days left, {names}{sha}", cert.days_left(now)),
+            };
+            say(out, &format!("certificate   {line}"))?;
+            if !cert.note.is_empty() {
+                say(out, &format!("cert note     {}", cert.note))?;
+            }
+            let classical = if cert.classical > 0 { " (a client that knows no post-quantum group gets a classical one)" } else { "" };
+            say(out, &format!("handshakes    {} with a hybrid post-quantum key exchange, {} with a classical one{classical}", cert.hybrid, cert.classical))
+        }
+    }
+}
+
 /// What this proxy is and what it does now. It prints no secret: not the key, not the credentials.
 ///
 /// # Errors
@@ -99,7 +131,8 @@ pub fn ago(now: u64, then: u64) -> String {
 pub fn status(store: &Store, config: &Config, now: u64, out: &mut dyn Write) -> Result<(), Failure> {
     say(out, &format!("azproxy {}", env!("CARGO_PKG_VERSION")))?;
     say(out, &format!("folder        {}", store.root().display()))?;
-    say(out, &format!("listens on    {}:{}", config.bind, config.port))?;
+    say(out, &format!("listens on    {}:{} (plain HTTP, this computer only)", config.bind, config.port))?;
+    certificate_lines(store, config, now, out)?;
     match store.place() {
         Ok(place) => {
             let kind = match place.source {

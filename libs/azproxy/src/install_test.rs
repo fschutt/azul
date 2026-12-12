@@ -42,14 +42,15 @@ fn a_target_is_user_host_and_an_optional_port() {
 #[test]
 fn the_scripts_are_valid_shell() {
     assert!(parses(&probe_script("/tmp/azlin-stage.azproxy-0011223344556677")));
-    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "0.0.0.0", 8080, false)));
-    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 80, true)));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "0.0.0.0", 8080, false, None)));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 80, true, None)));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 8080, true, Some("https-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"))));
     assert!(parses(&check_script()));
 }
 
 #[test]
 fn the_install_script_checks_the_hash_before_it_changes_anything_and_keeps_what_is_as_wanted() {
-    let script = install_script("/tmp/azlin-stage.azproxy-00", &"cd".repeat(32), "0.0.0.0", 8080, false);
+    let script = install_script("/tmp/azlin-stage.azproxy-00", &"cd".repeat(32), "0.0.0.0", 8080, false, None);
     let hash_at = script.find("AZ-ERROR=checksum").unwrap();
     let first_change = script.find("useradd").unwrap();
     assert!(hash_at < first_change, "the hash is checked before the first change");
@@ -57,7 +58,7 @@ fn the_install_script_checks_the_hash_before_it_changes_anything_and_keeps_what_
     for line in [want.as_str(), "BIND='0.0.0.0'", "PORT=8080", "FORCE=0", "AZ-ERROR=binary-does-not-run", "cmp -s", "systemctl restart azproxy.service"] {
         assert!(script.contains(line), "{line}");
     }
-    assert!(install_script("/tmp/x", "ab", "0.0.0.0", 1, true).contains("FORCE=1"));
+    assert!(install_script("/tmp/x", "ab", "0.0.0.0", 1, true, None).contains("FORCE=1"));
 }
 
 #[test]
@@ -231,4 +232,47 @@ fn a_hash_that_does_not_match_and_a_service_that_does_not_start_are_failures_tha
     assert_eq!(error.code, "not-running");
     assert!(error.message.contains("cannot listen on 0.0.0.0:8080") && error.message.contains("\"failed\""), "{}", error.message);
     assert!(bench.home.record("example.org").is_err(), "a proxy that does not run is not remembered");
+}
+
+#[test]
+fn the_https_lines_are_the_ones_the_settings_file_has() {
+    let lines = |args: InstallArgs| https_lines(&args);
+    assert_eq!(lines(InstallArgs::default()).unwrap(), None);
+    let on = InstallArgs { https_bind: Some("0.0.0.0".to_string()), ..InstallArgs::default() };
+    assert_eq!(lines(on.clone()).unwrap().as_deref(), Some("https-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"));
+    let more = InstallArgs { https_port: Some(8443), redirect_port: Some(0), require_post_quantum: true, ..on.clone() };
+    assert_eq!(lines(more).unwrap().as_deref(), Some("https-bind 0.0.0.0\nhttps-port 8443\ngroups post-quantum-only\n"));
+    for bad in [
+        InstallArgs { https_port: Some(443), ..InstallArgs::default() },
+        InstallArgs { require_post_quantum: true, ..InstallArgs::default() },
+        InstallArgs { https_bind: Some("example.org".to_string()), ..InstallArgs::default() },
+        InstallArgs { https_port: Some(0), ..on.clone() },
+        InstallArgs { https_port: Some(80), ..on.clone() },
+    ] {
+        assert_eq!(lines(bad.clone()).unwrap_err().exit, 64, "{bad:?}");
+    }
+    let text = format!("{}{}", Config::default().to_text(), lines(on).unwrap().unwrap());
+    assert!(Config::parse(&text).unwrap().https.is_some(), "what install adds is what the program reads: {text}");
+}
+
+#[test]
+fn an_install_with_https_rewrites_the_settings_and_asks_for_a_certificate_next() {
+    let mut bench = bench(vec![
+        output(0, PROBE_OK, ""),
+        output(0, &format!("BRIDGE_PUBLIC={}\nVERSION=azproxy 0.1.0\nAZ-STATE=changed\n", "ab".repeat(32)), ""),
+        output(0, "SERVICE=active\nBIND=127.0.0.1\nPORT=8080\nHTTP=503\nHTTPS=on\nCERTIFICATE=none\n", ""),
+    ]);
+    bench.args.https_bind = Some("0.0.0.0".to_string());
+    let (result, out, _) = go(&bench);
+    result.unwrap();
+    let script = &bench.ssh.scripts()[1];
+    assert!(script.contains("FORCE=1") && script.contains("HTTPS_GIVEN=1") && script.contains("https-bind 0.0.0.0"), "{script}");
+    assert!(out.contains("HTTPS is on, and there is no certificate yet"), "{out}");
+    assert_eq!(out.lines().last(), Some("Next: azproxy cert --proxy example.org --cert FILE --key FILE"));
+}
+
+#[test]
+fn an_install_without_an_https_flag_keeps_the_https_lines_the_server_has() {
+    let script = install_script("/tmp/x", "ab", "127.0.0.1", 9000, true, None);
+    assert!(script.contains("HTTPS_GIVEN=0") && script.contains("/^https-bind /,$p"), "{script}");
 }

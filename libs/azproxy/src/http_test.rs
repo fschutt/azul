@@ -4,7 +4,7 @@ use super::*;
 use crate::fixtures::{container, keyset, open, small_site, SITE};
 
 fn get(path: &str) -> Request {
-    Request { method: Method::Get, path: path.to_string(), if_none_match: None }
+    Request { method: Method::Get, path: path.to_string(), if_none_match: None, host: None, query: None }
 }
 
 fn site(dir: &TempDir) -> Site {
@@ -31,7 +31,7 @@ fn the_end_of_a_head_is_the_empty_line() {
 #[test]
 fn a_request_is_read_with_its_path_decoded_and_its_query_dropped() {
     let request = parse(b"GET /a%20b/%C3%A4.html?x=1#top HTTP/1.1\r\nHost: example\r\nIf-None-Match: \"abc\"").unwrap();
-    assert_eq!(request, Request { method: Method::Get, path: "/a b/\u{e4}.html".to_string(), if_none_match: Some("\"abc\"".to_string()) });
+    assert_eq!(request, Request { method: Method::Get, path: "/a b/\u{e4}.html".to_string(), if_none_match: Some("\"abc\"".to_string()), host: Some("example".to_string()), query: Some("x=1".to_string()) });
     assert_eq!(parse(b"HEAD / HTTP/1.0").unwrap().method, Method::Head);
     assert_eq!(parse(b"OPTIONS * HTTP/1.1").unwrap().path, "*");
     assert_eq!(parse(b"GET /x HTTP/1.1\nHost: a").unwrap().path, "/x");
@@ -121,11 +121,75 @@ fn a_folder_without_its_slash_is_moved_and_a_missing_path_gets_the_page_of_the_s
 fn no_live_version_is_a_503_that_says_when_to_come_back_and_options_is_a_204() {
     let none = respond(None, &get("/"), 0);
     assert_eq!((none.status, none.header("Retry-After")), (503, Some("30")));
-    let options = respond(None, &Request { method: Method::Options, path: "*".to_string(), if_none_match: None }, 0);
+    let options = respond(None, &Request { method: Method::Options, path: "*".to_string(), if_none_match: None, host: None, query: None }, 0);
     assert_eq!((options.status, options.header("Allow")), (204, Some("GET, HEAD, OPTIONS")));
     let refused = refuse(&Refusal::Method, 0);
     assert_eq!((refused.status, refused.header("Allow")), (405, Some("GET, HEAD, OPTIONS")));
     let bad = refuse(&Refusal::Bad("why"), 0);
     assert_eq!(bad.status, 400);
     assert!(sent(&bad, None).contains("bad request: why"));
+}
+
+#[test]
+fn the_host_is_read_in_lower_case_without_its_port() {
+    let host = |text: &str| parse(format!("GET / HTTP/1.1\r\nHost: {text}").as_bytes()).unwrap().host;
+    assert_eq!(host("Example.TEST"), Some("example.test".to_string()));
+    assert_eq!(host("example.test:8443"), Some("example.test".to_string()));
+    assert_eq!(host("  a-b_c.test "), Some("a-b_c.test".to_string()));
+    for bad in ["", "[::1]:80", "[::1]", "a b", "a/b", "a:x", "a@b", "exa\u{e4}mple.test"] {
+        assert_eq!(host(bad), None, "{bad:?}");
+    }
+    assert_eq!(host(&"a".repeat(254)), None);
+    assert_eq!(parse(b"GET / HTTP/1.1").unwrap().host, None);
+}
+
+#[test]
+fn the_first_host_header_counts() {
+    let request = parse(b"GET / HTTP/1.1\r\nHost: first.test\r\nHost: second.test").unwrap();
+    assert_eq!(request.host.as_deref(), Some("first.test"));
+}
+
+#[test]
+fn a_query_is_kept_for_a_redirect_only_when_it_is_safe() {
+    let query = |target: &str| parse(format!("GET {target} HTTP/1.1").as_bytes()).unwrap().query;
+    assert_eq!(query("/a?x=1&y=%20z"), Some("x=1&y=%20z".to_string()));
+    assert_eq!(query("/a?x=1#frag"), Some("x=1".to_string()));
+    assert_eq!(query("/a"), None);
+    assert_eq!(query("/a?"), None);
+    assert_eq!(query("/a?x=<script>"), None);
+    assert_eq!(query("/a?x=\"1\""), None);
+    assert_eq!(query(&format!("/a?{}", "q".repeat(MAX_QUERY + 1))), None);
+    assert_eq!(query(&format!("/a?{}", "q".repeat(MAX_QUERY))).map(|q| q.len()), Some(MAX_QUERY));
+}
+
+#[test]
+fn a_redirect_to_https_keeps_the_path_and_the_query_and_the_method() {
+    let request = parse(b"GET /docs/a%20b/?x=1 HTTP/1.1\r\nHost: example.test").unwrap();
+    let response = redirect_to_https("example.test", 443, &request, 0);
+    assert_eq!(response.status, 308);
+    assert_eq!(response.header("Location"), Some("https://example.test/docs/a%20b/?x=1"));
+    assert!(response.send_body);
+    let other = redirect_to_https("example.test", 8443, &request, 0);
+    assert_eq!(other.header("Location"), Some("https://example.test:8443/docs/a%20b/?x=1"));
+    let head = parse(b"HEAD / HTTP/1.1\r\nHost: example.test").unwrap();
+    assert!(!redirect_to_https("example.test", 443, &head, 0).send_body);
+    let star = parse(b"OPTIONS * HTTP/1.1\r\nHost: example.test").unwrap();
+    assert_eq!(redirect_to_https("example.test", 443, &star, 0).header("Location"), Some("https://example.test/"));
+}
+
+#[test]
+fn a_redirect_cannot_be_made_to_carry_a_header_of_the_clients_choosing() {
+    let request = parse(b"GET /a%0d%0aSet-Cookie:x HTTP/1.1\r\nHost: example.test");
+    assert!(matches!(request, Err(Refusal::Bad(_))), "a control character in the path is refused before a redirect is made");
+    let request = parse(b"GET /a?x=1%0d%0aSet-Cookie:x HTTP/1.1\r\nHost: example.test").unwrap();
+    let location = redirect_to_https("example.test", 443, &request, 0).header("Location").unwrap().to_string();
+    assert!(!location.contains(['\r', '\n']), "{location:?}");
+}
+
+#[test]
+fn hsts_is_added_on_request() {
+    let mut response = plain(200, "x", 0);
+    assert_eq!(response.header("Strict-Transport-Security"), None);
+    add_hsts(&mut response);
+    assert_eq!(response.header("Strict-Transport-Security"), Some("max-age=15552000"));
 }

@@ -9,6 +9,8 @@
 //! state/seen.txt        the object as the last look saw it (size, tag, date), so a refused file is not fetched again
 //! state/publisher.txt   the public key that signed the first version taken (every later one must match)
 //! state/current         the folder of the live version
+//! state/certificate.txt what the last look at the certificate found
+//! tls/bundle.pem        the certificate chain and the private key in one PEM file (mode 0600; `azproxy cert` writes it)
 //! incoming/             the file being downloaded
 //! versions/<n>-<root>/  a decoded version: site.idx and f/<number> for every file
 //! ```
@@ -81,6 +83,24 @@ impl Store {
     #[must_use]
     pub fn status_file(&self) -> PathBuf {
         self.state_dir().join("status.txt")
+    }
+
+    /// What the last look at the certificate found.
+    #[must_use]
+    pub fn certificate_file(&self) -> PathBuf {
+        self.state_dir().join("certificate.txt")
+    }
+
+    /// The folder of the certificate and its key.
+    #[must_use]
+    pub fn tls_dir(&self) -> PathBuf {
+        self.root.join("tls")
+    }
+
+    /// The certificate chain and the private key in one PEM file (mode 0600).
+    #[must_use]
+    pub fn bundle_file(&self) -> PathBuf {
+        self.tls_dir().join("bundle.pem")
     }
 
     #[must_use]

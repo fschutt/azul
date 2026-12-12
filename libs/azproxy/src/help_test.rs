@@ -37,7 +37,7 @@ fn the_overview_lists_every_command_and_what_is_left_out() {
     for command in &COMMANDS {
         assert!(text.contains(&format!("  {:<10} {}", command.name, command.summary)), "{}", command.name);
     }
-    assert!(text.contains("Not in this version:\n  HTTPS") && text.contains("azproxy help limits"));
+    assert!(text.contains("Not in this version:\n  certificates from a certificate authority") && text.contains("azproxy help limits"));
     assert!(text.lines().all(|line| line.len() < 100), "{text}");
 }
 

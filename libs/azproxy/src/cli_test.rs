@@ -204,3 +204,91 @@ fn a_build_without_the_ssh_part_says_so_for_every_command_that_needs_it() {
         assert!(err.contains("no ssh part"), "{err}");
     }
 }
+
+mod cert {
+    use super::*;
+    use crate::{certs, pki};
+
+    fn files(dir: &TempDir, pki: &pki::Pki) -> (std::path::PathBuf, std::path::PathBuf) {
+        let cert = dir.path().join("fullchain.pem");
+        let key = dir.path().join("privkey.pem");
+        std::fs::write(&cert, &pki.chain_pem).unwrap();
+        azdrive_cli::tools::perm::write_file(&key, &pki.key_pem, 0o600, true).unwrap();
+        (cert, key)
+    }
+
+    #[test]
+    fn a_certificate_is_put_in_place_in_a_state_folder_on_this_computer() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        let pki = pki::make(&["example.test"], pki::LONG, 1);
+        let (cert, key) = files(&dir, &pki);
+        let root = dir.path().join("lib");
+        let (code, out, err) = go(&env, &format!("cert --root {} --cert {} --key {}", root.display(), cert.display(), key.display()));
+        assert_eq!(code, 0, "{err}");
+        assert!(out.starts_with("certificate for example.test: "), "{out}");
+        assert!(out.lines().last().unwrap().starts_with("Next: azproxy status --root "), "{out}");
+        let written = std::fs::read(Store::new(&root).bundle_file()).unwrap();
+        assert_eq!(written, certs::join_bundle(&pki.chain_pem, &pki.key_pem));
+    }
+
+    #[test]
+    fn a_file_that_holds_both_needs_no_key_flag() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        let pki = pki::make(&["example.test"], pki::LONG, 1);
+        let both = dir.path().join("both.pem");
+        azdrive_cli::tools::perm::write_file(&both, &certs::join_bundle(&pki.chain_pem, &pki.key_pem), 0o600, true).unwrap();
+        let (code, _, err) = go(&env, &format!("cert --root {} --cert {}", dir.path().join("lib").display(), both.display()));
+        assert_eq!(code, 0, "{err}");
+    }
+
+    #[test]
+    fn a_certificate_without_a_key_a_pair_that_does_not_match_and_a_key_open_to_others_are_refused_before_anything_is_written() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        let pki = pki::make_with(&["example.test"], pki::LONG, 1, 2);
+        let other = pki::make_with(&["example.test"], pki::LONG, 1, 9);
+        let (cert, key) = files(&dir, &pki);
+        let root = dir.path().join("lib");
+        let (code, _, err) = go(&env, &format!("cert --root {} --cert {}", root.display(), cert.display()));
+        assert_eq!(code, 64, "{err}");
+        assert!(err.contains("--key FILE"), "{err}");
+        let wrong = dir.path().join("wrong.pem");
+        azdrive_cli::tools::perm::write_file(&wrong, &other.key_pem, 0o600, true).unwrap();
+        let (code, _, err) = go(&env, &format!("cert --root {} --cert {} --key {}", root.display(), cert.display(), wrong.display()));
+        assert_eq!(code, 65, "{err}");
+        assert!(err.contains("not the key of the certificate"), "{err}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let (code, _, err) = go(&env, &format!("cert --root {} --cert {} --key {}", root.display(), cert.display(), key.display()));
+            assert_eq!(code, 78, "{err}");
+            assert!(err.contains("private key") || err.contains("readable"), "{err}");
+        }
+        assert!(!Store::new(&root).bundle_file().exists(), "nothing was written");
+    }
+
+    #[test]
+    fn the_flags_of_cert_are_checked() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        for line in ["cert", "cert --cert x", "cert --proxy a --root /x --cert y", "cert --root /x --cert /nonexistent --key /nonexistent"] {
+            let code = go(&env, line).0;
+            assert!(code == 64 || code == 2, "{line}: {code}");
+        }
+        assert_eq!(go(&env, "cert --proxy nope --cert /nonexistent").0, 2);
+    }
+
+    #[test]
+    fn a_certificate_that_has_run_out_is_refused() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        let old = pki::make(&["example.test"], (1_577_836_800, 1_580_515_200), 1);
+        let (cert, key) = files(&dir, &old);
+        let (code, _, err) = go(&env, &format!("cert --root {} --cert {} --key {}", dir.path().join("lib").display(), cert.display(), key.display()));
+        assert_eq!(code, 65);
+        assert!(err.contains("ran out"), "{err}");
+    }
+}
