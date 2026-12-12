@@ -471,3 +471,56 @@ fn a_caller_that_does_not_ask_gets_every_picture_of_the_data_and_the_other_pages
         assert_eq!(html_a == html_b, path_a != "ci", "{path_a}: only the page with a hero picture in a block differs");
     }
 }
+
+#[test]
+fn the_pages_of_the_hero_scan_are_all_the_html_files_below_the_root_in_the_order_of_their_paths() {
+    // a picture shown only by a deep page counts as shown, a name in a file that is no html page does not
+    let site = site_with(&[
+        ("a/b/c/page.html", "<img src=\"/heroes/deep.webp\">"),
+        ("z.html", "<img src=\"/heroes/gone-z.webp\">"),
+        ("a/p.html", "<img src=\"/heroes/gone-a.webp\">"),
+        ("notes.txt", "/heroes/only-in-a-note.webp"),
+        ("page.htm", "/heroes/only-in-a-htm.webp"),
+        ("heroes/deep.webp", "x"),
+        ("heroes/only-in-a-note.webp", "x"),
+        ("heroes/only-in-a-htm.webp", "x"),
+    ]);
+    assert_eq!(
+        verify_tree(site.path()),
+        vec![
+            "a/p.html shows /heroes/gone-a.webp, which is not in the site".to_string(),
+            "z.html shows /heroes/gone-z.webp, which is not in the site".to_string(),
+            "/heroes/only-in-a-htm.webp is in the site but no page shows it".to_string(),
+            "/heroes/only-in-a-note.webp is in the site but no page shows it".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn the_markers_left_are_found_in_the_html_files_below_the_root_only_and_listed_in_the_order_of_their_paths() {
+    let site = site_with(&[
+        ("index.html", "<!-- HERO_PICTURE ci -->"),
+        ("a/b/c/index.html", "<!-- CLOSING_BAND ci -->"),
+        ("notes.txt", "<!-- HERO_PICTURE ci -->"),
+        ("page.htm", "<!-- HERO_PICTURE ci -->"),
+    ]);
+    assert_eq!(
+        markers_left(site.path()),
+        vec![
+            "a/b/c/index.html still has the marker <!-- CLOSING_BAND".to_string(),
+            "index.html still has the marker <!-- HERO_PICTURE".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn the_markers_are_filled_in_the_html_files_below_the_root_and_in_no_other_file() {
+    let site = site_with(&[
+        ("index.html", "<!-- HERO_PICTURE ci -->"),
+        ("a/b/c/index.html", "<!-- HERO_PICTURE ui -->"),
+        ("notes.txt", "<!-- HERO_PICTURE ci -->"),
+    ]);
+    assert_eq!(fill_tree(site.path(), &[]).unwrap(), 2);
+    assert_eq!(fs::read_to_string(site.path().join("notes.txt")).unwrap(), "<!-- HERO_PICTURE ci -->");
+    assert!(markers_left(site.path()).is_empty());
+}

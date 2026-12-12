@@ -543,3 +543,32 @@ fn publishing_copies_the_images_of_every_scene_at_the_size_of_the_scene() {
     let total: usize = d.apps.iter().map(|a| a.scenes.len()).sum();
     assert_eq!(copied, total);
 }
+
+#[test]
+fn the_pages_of_the_screenshot_scan_are_the_html_files_at_the_root_and_below_apps_in_the_order_of_their_paths() {
+    // pages under `apps/` count at any depth. A page under another folder, and a file that is no html page, are not read.
+    let site = site_with(&[
+        ("apps/docs/a.webp", "x"),
+        ("apps/docs/b.webp", "x"),
+        ("apps/docs/c.webp", "x"),
+        ("apps/docs/d.webp", "x"),
+        ("apps/docs/e.webp", "x"),
+        ("index.html", r#"<img src="/apps/docs/a.webp"><img src="/apps/docs/gone-root.webp">"#),
+        ("apps/docs/deeper/still/page.html", r#"<img src="/apps/docs/b.webp"><img src="/apps/docs/gone-deep.webp">"#),
+        ("apps/index.html", r#"<img src="/apps/docs/gone-apps.webp">"#),
+        ("ui/page.html", r#"<img src="/apps/docs/c.webp">"#),
+        ("blog/post/index.html", r#"<img src="/apps/docs/d.webp">"#),
+        ("notes.txt", "/apps/docs/e.webp"),
+    ]);
+    assert_eq!(
+        verify_tree(site.path()),
+        [
+            "apps/docs/deeper/still/page.html shows /apps/docs/gone-deep.webp, which is not in the site",
+            "apps/index.html shows /apps/docs/gone-apps.webp, which is not in the site",
+            "index.html shows /apps/docs/gone-root.webp, which is not in the site",
+            "/apps/docs/c.webp is in the site but no page shows it",
+            "/apps/docs/d.webp is in the site but no page shows it",
+            "/apps/docs/e.webp is in the site but no page shows it",
+        ]
+    );
+}
