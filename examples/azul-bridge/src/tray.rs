@@ -1,6 +1,8 @@
 //! The tray (menu-bar) item of `azul-bridge-tray` as data: what its menu says and what each entry
 //! copies, decided and tested without a window. The binary (feature `tray`, `src/tray_main.rs`)
-//! draws it with azul's `TrayIconData` and runs `serve` beside it.
+//! draws it with azul's `TrayIconData` and starts `serve` beside it when the person chooses
+//! "Start serving". Until then the tray is idle: it reads no secret, so a login item that starts
+//! it at every login asks the keychain for nothing.
 
 use azcloud_kit::bridge::{BridgeSettings, Row};
 
@@ -9,6 +11,8 @@ use azcloud_kit::bridge::{BridgeSettings, Row};
 pub enum Entry {
     /// A line that says how the bridge is (greyed).
     Status,
+    /// Start `serve`: the first click that reads the keyring and opens the ports.
+    StartServing,
     /// Copy what a mail program is told (IMAP and SMTP).
     CopyMail,
     /// Copy the WebDAV address.
@@ -17,7 +21,7 @@ pub enum Entry {
     CopyCalendars,
     /// Copy every setting (no password).
     CopyAll,
-    /// Copy the password (the binary has it in memory: `serve` read it at the start).
+    /// Copy the password (read from the keyring when the entry is chosen, never before).
     CopyPassword,
     /// Make the login item (`true`) or remove it (`false`): [`crate::autostart`].
     StartAtLogin(bool),
@@ -25,37 +29,109 @@ pub enum Entry {
     Separator,
 }
 
-/// The menu, top to bottom: `(label, entry)`. `serving` is `Err` with why `serve` stopped;
-/// `at_login` whether the login item is there; `has_password` whether the password was read.
+/// Whether the bridge serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Serve<'a> {
+    /// The tray started and `serve` did not: nothing has asked the keyring.
+    Idle,
+    /// `serve` runs.
+    Serving,
+    /// `serve` stopped, with why.
+    Stopped(&'a str),
+}
+
+/// Whether a language name (`de`, `de_DE.UTF-8`, `de-AT`) is German.
+#[must_use]
+pub fn is_german(language: &str) -> bool {
+    let language = language.trim().to_ascii_lowercase();
+    language == "de" || language.starts_with("de_") || language.starts_with("de-") || language.starts_with("de.")
+}
+
+/// The words of the menu in one language.
+struct Words {
+    idle: &'static str,
+    start: &'static str,
+    serving: &'static str,
+    serving_at: &'static str,
+    stopped: &'static str,
+    copy_mail: &'static str,
+    copy_files: &'static str,
+    copy_calendars: &'static str,
+    copy_all: &'static str,
+    copy_password: &'static str,
+    at_login: &'static str,
+    not_at_login: &'static str,
+    quit: &'static str,
+}
+
+const ENGLISH: Words = Words {
+    idle: "Azlin Bridge: idle until started",
+    start: "Start serving",
+    serving: "Azlin Bridge: serving",
+    serving_at: "Azlin Bridge: serving ",
+    stopped: "Azlin Bridge: not serving",
+    copy_mail: "Copy mail settings (IMAP / SMTP)",
+    copy_files: "Copy the WebDAV address (Finder, Explorer)",
+    copy_calendars: "Copy the CalDAV / CardDAV address",
+    copy_all: "Copy all settings",
+    copy_password: "Copy password",
+    at_login: "Start at login",
+    not_at_login: "Do not start at login",
+    quit: "Quit",
+};
+
+const GERMAN: Words = Words {
+    idle: "Azlin Bridge: wartet auf den Start",
+    start: "Bereitstellung starten",
+    serving: "Azlin Bridge: läuft",
+    serving_at: "Azlin Bridge: läuft unter ",
+    stopped: "Azlin Bridge: läuft nicht",
+    copy_mail: "Mail-Einstellungen kopieren (IMAP / SMTP)",
+    copy_files: "WebDAV-Adresse kopieren (Finder, Explorer)",
+    copy_calendars: "CalDAV- und CardDAV-Adresse kopieren",
+    copy_all: "Alle Einstellungen kopieren",
+    copy_password: "Passwort kopieren",
+    at_login: "Beim Anmelden starten",
+    not_at_login: "Nicht beim Anmelden starten",
+    quit: "Beenden",
+};
+
+/// The menu, top to bottom: `(label, entry)`, in German when `german`. `serve` says whether the
+/// bridge serves; `at_login` whether the login item is there. Nothing here reads a secret: the
+/// password is offered whenever the bridge is set up, and read when it is chosen.
 #[must_use]
 pub fn menu(
     settings: Option<&BridgeSettings>,
-    serving: Result<(), &str>,
+    serve: Serve<'_>,
     at_login: bool,
-    has_password: bool,
+    german: bool,
 ) -> Vec<(String, Entry)> {
-    let status = match (serving, settings) {
-        (Err(why), _) => format!("Azlin Bridge: not serving ({why})"),
-        (Ok(()), Some(settings)) => format!("Azlin Bridge: serving {}", settings.address),
-        (Ok(()), None) => String::from("Azlin Bridge: serving"),
+    let words = if german { &GERMAN } else { &ENGLISH };
+    let status = match (serve, settings) {
+        (Serve::Idle, _) => words.idle.to_string(),
+        (Serve::Stopped(why), _) => format!("{} ({why})", words.stopped),
+        (Serve::Serving, Some(settings)) => format!("{}{}", words.serving_at, settings.address),
+        (Serve::Serving, None) => words.serving.to_string(),
     };
-    let mut out = vec![(status, Entry::Status), (String::new(), Entry::Separator)];
-    if settings.is_some() {
-        out.push((String::from("Copy mail settings (IMAP / SMTP)"), Entry::CopyMail));
-        out.push((String::from("Copy the WebDAV address (Finder, Explorer)"), Entry::CopyFiles));
-        out.push((String::from("Copy the CalDAV / CardDAV address"), Entry::CopyCalendars));
-        out.push((String::from("Copy all settings"), Entry::CopyAll));
+    let mut out = vec![(status, Entry::Status)];
+    if serve == Serve::Idle {
+        out.push((words.start.to_string(), Entry::StartServing));
     }
-    if has_password {
-        out.push((String::from("Copy password"), Entry::CopyPassword));
+    out.push((String::new(), Entry::Separator));
+    if settings.is_some() {
+        out.push((words.copy_mail.to_string(), Entry::CopyMail));
+        out.push((words.copy_files.to_string(), Entry::CopyFiles));
+        out.push((words.copy_calendars.to_string(), Entry::CopyCalendars));
+        out.push((words.copy_all.to_string(), Entry::CopyAll));
+        out.push((words.copy_password.to_string(), Entry::CopyPassword));
     }
     out.push((String::new(), Entry::Separator));
     out.push(if at_login {
-        (String::from("Do not start at login"), Entry::StartAtLogin(false))
+        (words.not_at_login.to_string(), Entry::StartAtLogin(false))
     } else {
-        (String::from("Start at login"), Entry::StartAtLogin(true))
+        (words.at_login.to_string(), Entry::StartAtLogin(true))
     });
-    out.push((String::from("Quit"), Entry::Quit));
+    out.push((words.quit.to_string(), Entry::Quit));
     out
 }
 
@@ -99,7 +175,7 @@ mod tests {
     #[test]
     fn the_menu_says_whether_the_bridge_serves_and_offers_each_setting_and_the_login_item() {
         let s = settings();
-        let menu = menu(Some(&s), Ok(()), false, true);
+        let menu = menu(Some(&s), Serve::Serving, false, false);
         assert_eq!(menu[0], (String::from("Azlin Bridge: serving ada@example.org"), Entry::Status));
         let entries: Vec<&Entry> = menu.iter().map(|(_, entry)| entry).collect();
         for wanted in [
@@ -113,10 +189,34 @@ mod tests {
         ] {
             assert!(entries.contains(&&wanted), "{wanted:?}: {menu:?}");
         }
-        let stopped = super::menu(None, Err("port 1143 is taken"), true, false);
+        assert!(!entries.contains(&&Entry::StartServing), "a bridge that serves has nothing to start: {menu:?}");
+        let stopped = super::menu(None, Serve::Stopped("port 1143 is taken"), true, false);
         assert_eq!(stopped[0].0, "Azlin Bridge: not serving (port 1143 is taken)");
         assert!(stopped.iter().all(|(_, entry)| *entry != Entry::CopyMail && *entry != Entry::CopyPassword));
         assert!(stopped.iter().any(|(_, entry)| *entry == Entry::StartAtLogin(false)));
+    }
+
+    #[test]
+    fn an_idle_tray_says_so_and_offers_to_start_serving_before_anything_else() {
+        let s = settings();
+        let idle = menu(Some(&s), Serve::Idle, true, false);
+        assert_eq!(idle[0], (String::from("Azlin Bridge: idle until started"), Entry::Status));
+        assert_eq!(idle[1], (String::from("Start serving"), Entry::StartServing));
+        assert!(idle.iter().any(|(_, entry)| *entry == Entry::CopyMail), "the settings to copy need no secret: {idle:?}");
+        let german = menu(Some(&s), Serve::Idle, false, true);
+        assert_eq!(german[0].0, "Azlin Bridge: wartet auf den Start");
+        assert_eq!(german[1], (String::from("Bereitstellung starten"), Entry::StartServing));
+        assert_eq!(german.last().map(|(label, _)| label.as_str()), Some("Beenden"));
+    }
+
+    #[test]
+    fn the_language_names_of_a_system_tell_german_from_the_rest() {
+        for german in ["de", "de_DE.UTF-8", "de-AT", "DE", " de_CH "] {
+            assert!(is_german(german), "{german}");
+        }
+        for other in ["en_US.UTF-8", "den", "fr-DE", "", "C"] {
+            assert!(!is_german(other), "{other}");
+        }
     }
 
     #[test]

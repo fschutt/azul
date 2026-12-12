@@ -1,6 +1,6 @@
-//! `azul-bridge-tray`: `azul-bridge serve` with an item in the menu bar (macOS), the notification
-//! area (Windows) or the status notifier (Linux): how the bridge is, its settings to copy into
-//! other programs, its password, the login item, Quit. Built with the `tray` feature, which links
+//! `azul-bridge-tray`: the bridge with an item in the menu bar (macOS), the notification area
+//! (Windows) or the status notifier (Linux): how the bridge is, its settings to copy into other
+//! programs, its password, the login item, Quit. Built with the `tray` feature, which links
 //! libazul (`AZ_LINK_PATH`):
 //!
 //! ```text
@@ -9,8 +9,12 @@
 //! ```
 //!
 //! It takes `serve`'s command line, so "Start at login" (the login item of `autostart`, made with
-//! this program) starts the tray at every login. The menu is made once, when the bridge has
-//! started (or failed to: it then says why); what it copies is `azul_bridge::tray`'s.
+//! this program) starts the tray at every login. The tray starts IDLE: it reads no secret and
+//! opens no port, so a login does not ask the keychain for anything. "Start serving" starts the
+//! bridge: the tray starts again with `serve` running (the menu of a tray item is made once, and
+//! the new menu says how the bridge is), and `serve` reads the keyring as it did before. The
+//! password is read from the keyring when "Copy password" is chosen, not before. The menu is
+//! `azul_bridge::tray`'s.
 
 use std::{
     path::{Path, PathBuf},
@@ -27,17 +31,20 @@ use azul::{
 };
 use azul_appkit::secret_clipboard::{clipboard_secret, content_of, forget_copied};
 use azul_bridge::{
-    autostart, cli,
+    autostart, cli, config,
     secrets::{KeyringStore, PASSWORD_ENTRY},
-    tray::{self, Entry},
+    tray::{self, Entry, Serve},
 };
+
+/// Set by the tray on the copy of itself that "Start serving" starts: that copy starts `serve`.
+const SERVE_NOW: &str = "AZUL_BRIDGE_TRAY_SERVE";
 
 /// What the menu's entries reach.
 struct Tray {
     state: PathBuf,
+    /// The command line of this run: "Copy password" opens the same keyring `serve` would.
+    options: cli::Options,
     settings: Option<BridgeSettings>,
-    /// Read once at the start, as `serve` reads it; only ever put on the clipboard.
-    password: Option<String>,
 }
 
 /// One entry's data.
@@ -75,6 +82,44 @@ fn login_item(on: bool, state: &Path) -> String {
     }
 }
 
+/// The bridge's password, read from the keyring now: the person chose "Copy password".
+fn password_of(options: &cli::Options) -> Result<Option<String>, String> {
+    let opened = cli::open_state(options)?;
+    opened.secrets.get(PASSWORD_ENTRY).map_err(|e| e.to_string())
+}
+
+/// "Start serving": this program again, with the same command line and `serve` running.
+fn start_serving() -> Result<(), String> {
+    let binary = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(binary)
+        .args(std::env::args_os().skip(1))
+        .env(SERVE_NOW, "1")
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("the bridge could not be started: {e}"))
+}
+
+/// The language of the system as far as the environment says (`AZ_SYSTEM_LANGUAGE`, `LC_ALL`,
+/// `LC_MESSAGES`, `LANG`), else the system's own setting.
+fn system_language() -> Option<String> {
+    ["AZ_SYSTEM_LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        .or_else(os_language)
+}
+
+/// The first of the languages macOS lists (`defaults read -g AppleLanguages`: `("de-DE", "en-DE")`).
+#[cfg(target_os = "macos")]
+fn os_language() -> Option<String> {
+    let out = std::process::Command::new("defaults").args(["read", "-g", "AppleLanguages"]).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).split('"').nth(1).map(str::to_string)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn os_language() -> Option<String> {
+    None
+}
+
 extern "C" fn on_entry(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut tray_ref, entry)) = data
         .downcast_ref::<EntryRef>()
@@ -92,17 +137,25 @@ extern "C" fn on_entry(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     match &entry {
-        Entry::CopyPassword => {
-            if let Some(password) = &t.password {
-                // A secret: concealed from clipboard managers, taken off again after a minute
-                // (X-DELTA-AZDRIVE-KEYS-24: it went there plain and stayed for ever).
-                clipboard_secret(
-                    &mut info,
-                    password,
-                    "AZUL_BRIDGE_PASSWORD_CLIPBOARD_CLEARED",
-                );
+        Entry::StartServing => match start_serving() {
+            // The copy has the tray now: this one goes (nothing was copied here).
+            Ok(()) => {
+                forget_copied(&mut info);
+                std::process::exit(0);
             }
-        }
+            Err(why) => eprintln!("azul-bridge-tray: {why}"),
+        },
+        Entry::CopyPassword => match password_of(&t.options) {
+            // A secret: concealed from clipboard managers, taken off again after a minute
+            // (X-DELTA-AZDRIVE-KEYS-24: it went there plain and stayed for ever).
+            Ok(Some(password)) => clipboard_secret(
+                &mut info,
+                &password,
+                "AZUL_BRIDGE_PASSWORD_CLIPBOARD_CLEARED",
+            ),
+            Ok(None) => eprintln!("azul-bridge-tray: the bridge has no password yet: run `azul-bridge init`"),
+            Err(why) => eprintln!("azul-bridge-tray: {why}"),
+        },
         Entry::StartAtLogin(on) => println!("{}", login_item(*on, &t.state)),
         other => {
             if let Some(text) = t.settings.as_ref().and_then(|s| tray::text_of(other, s)) {
@@ -129,32 +182,43 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let opened = match cli::open_state(&options) {
-        Ok(opened) => opened,
-        Err(text) => {
-            eprintln!("azul-bridge-tray: {text}");
-            std::process::exit(1);
-        }
+    // No keyring here: the tray starts idle, and the state folder is only looked at.
+    let Some(state) = config::state_dir(
+        options.state_dir.clone(),
+        std::env::var(config::HOME_VAR).ok(),
+        dirs::config_dir(),
+    ) else {
+        eprintln!("azul-bridge-tray: no state folder: pass --state-dir or set AZUL_BRIDGE_HOME");
+        std::process::exit(1);
     };
-    let password = opened.secrets.get(PASSWORD_ENTRY).ok().flatten();
-    let settings = BridgeSettings::load(&opened.state);
-    let state = opened.state.clone();
-    drop(opened);
+    let settings = BridgeSettings::load(&state);
 
-    // `serve` beside the tray: a start that fails (a port taken, no drive) says so in the menu.
-    let (sender, receiver) = mpsc::channel();
-    let serve_options = options.clone();
-    std::thread::spawn(move || {
-        let outcome = cli::run(&serve_options);
-        if let Err(why) = &outcome {
-            eprintln!("azul-bridge-tray: {why}");
+    // `serve` beside the tray, only in the copy that "Start serving" made: a start that fails (a
+    // port taken, no drive) says so in the menu.
+    let serve_now = std::env::var_os(SERVE_NOW).is_some();
+    let failure: Option<String> = if serve_now {
+        let (sender, receiver) = mpsc::channel();
+        let serve_options = options.clone();
+        std::thread::spawn(move || {
+            let outcome = cli::run(&serve_options);
+            if let Err(why) = &outcome {
+                eprintln!("azul-bridge-tray: {why}");
+            }
+            let _ = sender.send(outcome);
+        });
+        match receiver.recv_timeout(Duration::from_secs(2)) {
+            Ok(Ok(())) => Some(String::from("it stopped")),
+            Ok(Err(why)) => Some(why),
+            Err(_) => None,
         }
-        let _ = sender.send(outcome);
-    });
-    let serving: Result<(), String> = match receiver.recv_timeout(Duration::from_secs(2)) {
-        Ok(Ok(())) => Err(String::from("it stopped")),
-        Ok(Err(why)) => Err(why),
-        Err(_) => Ok(()),
+    } else {
+        println!("AZUL_BRIDGE_TRAY_IDLE");
+        None
+    };
+    let serve = match (serve_now, failure.as_deref()) {
+        (false, _) => Serve::Idle,
+        (true, None) => Serve::Serving,
+        (true, Some(why)) => Serve::Stopped(why),
     };
     let at_login = match (autostart::System::current(), dirs::home_dir(), dirs::config_dir()) {
         (Some(system), Some(home), Some(config)) => autostart::is_enabled(system, &home, &config),
@@ -163,15 +227,11 @@ fn main() {
 
     let data = RefAny::new(Tray {
         state,
+        options: options.clone(),
         settings: settings.clone(),
-        password: password.clone(),
     });
-    let entries = tray::menu(
-        settings.as_ref(),
-        serving.as_ref().map(|_| ()).map_err(String::as_str),
-        at_login,
-        password.is_some(),
-    );
+    let german = system_language().is_some_and(|language| tray::is_german(&language));
+    let entries = tray::menu(settings.as_ref(), serve, at_login, german);
     let items: Vec<MenuItem> = entries
         .into_iter()
         .map(|(label, entry)| match entry {
@@ -190,9 +250,10 @@ fn main() {
             )),
         })
         .collect();
-    let tooltip = match &serving {
-        Ok(()) => String::from("Azlin Bridge"),
-        Err(why) => format!("Azlin Bridge: not serving ({why})"),
+    let tooltip = match serve {
+        Serve::Serving => String::from("Azlin Bridge"),
+        Serve::Idle => String::from("Azlin Bridge: idle until started"),
+        Serve::Stopped(why) => format!("Azlin Bridge: not serving ({why})"),
     };
     let tray = TrayIconData::create(AzString::from("io.azlin.bridge"), AzString::from("Azlin Bridge"))
         .with_named_icon(AzString::from("cloud"))
