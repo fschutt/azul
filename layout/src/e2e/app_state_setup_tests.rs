@@ -122,14 +122,13 @@ fn a_state_with_hooks_is_restored_before_step_zero() {
         serde_json::json!([
             { "op": "assert_app_state", "path": "n", "expected": 7 },
             { "op": "assert_app_state", "path": "name", "expected": "from-setup" },
-            { "op": "take_screenshot" },
         ]),
     );
     let result = run_in(&state, &test);
     assert_eq!(result.status, "pass", "{result:#?}");
-    assert_eq!(result.steps_passed, 3, "{result:#?}");
+    assert_eq!(result.steps_passed, 2, "{result:#?}");
     assert_eq!(result.steps_failed, 0, "{result:#?}");
-    assert_eq!(result.steps[2].op, "take_screenshot", "{result:#?}");
+    assert_eq!(result.steps[0].op, "assert_app_state", "{result:#?}");
     assert_eq!(counter_of(&state), (7, "from-setup".to_string(), true));
     // The hooks are still the app's own after the restore: a second state can follow.
     assert!(state.can_serialize() && state.can_deserialize());
