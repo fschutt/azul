@@ -37,7 +37,7 @@ use crate::{
     l10n::drive_error_text,
     listing,
     model::{self, GroupBy, ViewLayout},
-    open_current, open_drive, place_up, preview, refresh, save_settings, spawn, transfer_actions,
+    open_current, open_drive, open_slot, place_up, preview, refresh, save_settings, spawn, transfer_actions,
     ui_view, with_state, ClipboardItems, DriveState, Popup, PreviewState, PropertiesState,
     Renaming, Slot, TransferJob, UndoOp,
 };
