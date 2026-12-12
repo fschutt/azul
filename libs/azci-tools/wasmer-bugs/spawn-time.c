@@ -29,10 +29,16 @@ int main(int argc, char **argv) {
     }
     int count = atoi(argv[1]);
     int bad = 0;
+    int null_fd = open("/dev/null", O_WRONLY);
+    if (null_fd < 0) {
+        perror("/dev/null");
+        return 2;
+    }
     for (int i = 1; i <= count; i++) {
         posix_spawn_file_actions_t actions;
         posix_spawn_file_actions_init(&actions);
-        posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+        posix_spawn_file_actions_adddup2(&actions, null_fd, 1);
+        posix_spawn_file_actions_addclose(&actions, null_fd);
         pid_t pid;
         double t0 = now_ms();
         int err = posix_spawn(&pid, argv[2], &actions, NULL, argv + 2, environ);

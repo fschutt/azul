@@ -115,8 +115,9 @@ export GITHUB_TOKEN="$KEEP_TOKEN" # the download of wasixcc asks the GitHub API;
 for i in 1 2 3 4 5; do
   for role in stock patched; do
     python3 -I "$REGRESS/run_case.py" "$role" exec-cache > "$T/log/case-$role-$i.log" 2>&1
-    med="$(grep -a -o 'MEASURE spawn_ms [0-9.]*' "$T/log/case-$role-$i.log" | awk '{print $3}')"
-    first="$(grep -a -o 'MEASURE first_spawn_ms [0-9.]*' "$T/log/case-$role-$i.log" | awk '{print $3}')"
+    # the verdict line of run_case.py carries the measures: "... | spawn_ms=65.7, first_spawn_ms=513.1 | ..."
+    med="$(grep -a -o -m1 ' spawn_ms=[0-9.]*' "$T/log/case-$role-$i.log" | head -n 1 | cut -d= -f2)"
+    first="$(grep -a -o -m1 'first_spawn_ms=[0-9.]*' "$T/log/case-$role-$i.log" | head -n 1 | cut -d= -f2)"
     printf '%s\t%s\t%s\t%s\n' "$role" "$i" "${med:-none}" "${first:-none}" >> "$T/case.tsv"
     echo "run $i $role: spawn median ${med:-none} ms, first spawn ${first:-none} ms | $(grep -a -E '^(VERDICT|INVALID)' "$T/log/case-$role-$i.log" | cut -c1-160) | $(grep -a -c ' WRONG' "$T/log/case-$role-$i.log") wrong steps"
   done
