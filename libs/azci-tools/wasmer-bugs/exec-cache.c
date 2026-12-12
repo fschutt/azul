@@ -3,6 +3,7 @@
 //   wasixcc exec-cache.c -o exec-cache.wasm            (and exec-cache-child.c twice, with -DTAG='"A"' and -DTAG='"B"')
 //   wasmer run exec-cache.wasm --volume <dir>:/app -- 40
 //
+// The program waits three seconds after it wrote the file: the patch does not remember a file changed less than two seconds ago.
 // The folder holds child-a.wasm and child-b.wasm: the same size, different bytes (the tag), and a large custom section so that
 // reading and hashing the file costs something. The program copies one of them to /app/child.wasm and spawns it. It prints
 //   spawn ms: first <ms> median <ms> of <n>
@@ -141,6 +142,8 @@ int main(int argc, char **argv) {
     }
     unlink(CHILD);
     write_file(CHILD, a, la);
+    // the engine remembers only a file that is older than two seconds (see the patch): wait, then spawn
+    sleep(3);
 
     double first = 0, *ms = calloc(rounds, sizeof(double));
     char out[64];
