@@ -1,12 +1,15 @@
 /* ==========================================================================
-   docs-api.css - API reference family stylesheet (api.html + api/<ver>.html)
+   docs-api.css - API reference family stylesheet (api.html + api/<ver>.html
+   + api/<ver>/<module>/)
 
    Layers on flora.css (tokens) + azul-docs.css (docs shell). Replaces the
    old API_CSS inline <style> block from apidocs.rs; every rule is scoped
-   to #api / .api-* so nothing leaks into other docs families.
+   to #api / .api-* so nothing leaks into other docs families. Written once
+   as api/api.css (with docs-guide.css) and linked by every page.
 
    Markup contract (do not break - search JS + deep links depend on it):
      #api > ul > li.m > details.api-mod#m.<module>      module section
+       (one module, or one run of a long module, per page)
        li.st.e/.s/.fnty > details.api-class#st.<Class>  enum / struct / fnptr
          details.api-group                  fields / variants / ctors / methods
            .api-variants                    the ONE group that starts closed
@@ -15,9 +18,12 @@
        li.cn / li.fn                        ctor / method, id="<Class>.<member>"
        p.doc variants (m/class/v/f/arg/cn/fn/ret + doc)  doc rows
        span.chd                             "has destructor" badge
+     #api.api-index                         the module list of the index page
+     .api-jump                              the sidebar: modules, types of the
+                                            module of the page (ul.api-toc)
 
-   Everything is open by default except a variant list; `reveal_script` in
-   apidocs.rs opens whatever holds a deep-link target.
+   Everything is open by default except a variant list; `api-nav.js` opens
+   whatever holds a deep-link target.
    ========================================================================== */
 
 /* ---- Listing typography: Red Hat Mono, compact, no list bullets ---- */
@@ -396,7 +402,9 @@
     margin-top: 48px;
     padding-top: 24px;
     border-top: 1px solid var(--color-border);
+    font-family: var(--font-serif);
     font-size: 15px;
+    line-height: 1.38;
 }
 .api-backlink a,
 .api-backlink a:visited {
@@ -432,4 +440,99 @@
     #api li.st .fn {
         margin-left: 14px;
     }
+}
+
+/* ---- The sidebar on a module page ------------------------------------
+   The module of the page is the pressed button of the list; below the
+   list, the types of that module, one link each. The list is long for a
+   long module (the widgets have six hundred), so it scrolls with the rest
+   of the rail. */
+.api-jump a.guide-link[aria-current="page"] {
+    background: linear-gradient(var(--fl-pT), var(--fl-pB));
+    box-shadow: inset 0 1px 3px rgba(48, 45, 38, 0.18);
+    color: var(--color-accent);
+}
+.api-toc {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+.api-toc li {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.7;
+}
+.api-toc a,
+.api-toc a:visited {
+    color: var(--fl-ink);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+.api-toc a:hover {
+    color: var(--color-accent);
+}
+
+/* ---- Where the page is: the crumbs, and the pages of a long module ---- */
+.api-crumbs,
+.api-pager {
+    margin: 0 0 20px;
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--fl-soft2);
+}
+.api-pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 10px;
+    margin: 0 0 20px;
+}
+.api-crumbs a,
+.api-crumbs a:visited,
+.api-pager a,
+.api-pager a:visited {
+    color: var(--color-accent);
+    font-weight: 600;
+    text-decoration: none;
+}
+.api-pager a {
+    min-width: 2ch;
+    padding: 0 6px;
+    text-align: center;
+    border: 1px solid var(--fl-bd2);
+    border-radius: var(--fl-r);
+}
+.api-pager a[aria-current="page"] {
+    background: linear-gradient(var(--fl-pT), var(--fl-pB));
+    color: var(--fl-ink);
+}
+.api-pager .api-part {
+    font-family: var(--font-caps);
+    font-variant: all-small-caps;
+    letter-spacing: 0.08em;
+}
+
+/* ---- The index of a version: one row for each module ---- */
+.api-lead {
+    margin: 0 0 8px;
+    max-width: 70ch;
+    font-family: var(--font-serif);
+    font-size: calc(var(--fl-text) * 1.04);
+    line-height: 1.38;
+}
+#api.api-index > ul > li.m,
+#api.api-index > ul > li.m:first-child {
+    padding: 22px 0 10px;
+}
+#api.api-index > ul > li.m:first-child {
+    border-top: none;
+}
+#api.api-index > ul > li.m > h3 {
+    display: inline;
+    margin-right: 12px;
+}
+#api.api-index > ul > li.m > .doc-block {
+    margin-top: 10px;
 }

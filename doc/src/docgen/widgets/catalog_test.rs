@@ -253,12 +253,13 @@ fn every_widget_prints_in_every_language_that_prints_a_dom() {
 fn every_card_links_to_an_entry_of_the_api_page() {
     let api = api();
     let latest = api.get_latest_version_str().expect("a version").to_string();
-    let page = crate::docgen::apidocs::generate_api_html(&api, &latest);
+    // The reference has one page for each module; the entry of a widget is on one of them.
+    let hrefs = crate::docgen::apidocs::class_hrefs(&api, &latest);
     let catalog = load(&api);
     let missing: Vec<&str> = catalog
         .widgets
         .iter()
-        .filter(|w| !page.contains(&format!("id=\"st.{}\"", w.class)))
+        .filter(|w| !hrefs.contains_key(&w.class))
         .map(|w| w.class.as_str())
         .collect();
     assert!(

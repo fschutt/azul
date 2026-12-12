@@ -94,13 +94,14 @@ fn look_words(look: Look) -> String {
     )
 }
 
-fn gap_card_html(card: &Card, reason: &str, version: &str) -> String {
+fn gap_card_html(card: &Card, reason: &str, class_href: &dyn Fn(&str) -> String) -> String {
     let class = &card.class;
+    let api = class_href(class);
     format!(
         r##"    <article class="wg-card wg-gap" id="w-{class}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
       <header class="wg-head">
         <h3 id="h-{class}"><a href="#w-{class}">{class}</a></h3>
-        <a class="wg-api" href="{UI_PATH}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
+        <a class="wg-api" href="{api}" aria-label="{class} in the API reference">API reference</a>
 {summary}      </header>
       <p class="wg-note">No picture and no code: {reason}</p>
     </article>
@@ -110,11 +111,12 @@ fn gap_card_html(card: &Card, reason: &str, version: &str) -> String {
     )
 }
 
-fn card_html(card: &Card, version: &str) -> String {
+fn card_html(card: &Card, class_href: &dyn Fn(&str) -> String) -> String {
     if let Some(reason) = &card.gap {
-        return gap_card_html(card, reason, version);
+        return gap_card_html(card, reason, class_href);
     }
     let class = &card.class;
+    let api = class_href(class);
     let mut shots = String::new();
     for s in &card.shots {
         let _ = writeln!(
@@ -139,7 +141,7 @@ fn card_html(card: &Card, version: &str) -> String {
         r##"    <article class="wg-card" id="w-{class}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
       <header class="wg-head">
         <h3 id="h-{class}"><a href="#w-{class}">{class}</a></h3>
-        <a class="wg-api" href="{UI_PATH}/api/{version}#st.{class}" aria-label="{class} in the API reference">API reference</a>
+        <a class="wg-api" href="{api}" aria-label="{class} in the API reference">API reference</a>
 {summary}      </header>
 {stage}      <section class="wg-code" aria-label="{class} code"></section>
     </article>
@@ -189,13 +191,14 @@ fn json_str(s: &str) -> String {
 
 /// One bullet of the "Wiring up" section: the names of its filters, each a link to its enum in
 /// the API reference, then the description they share.
-fn bullet_html(bullet: &Bullet, version: &str) -> String {
+fn bullet_html(bullet: &Bullet, class_href: &dyn Fn(&str) -> String) -> String {
     let names: Vec<String> = bullet
         .names()
         .into_iter()
         .map(|(class, text)| {
             format!(
-                "<a href=\"{UI_PATH}/api/{version}#st.{class}\"><code>{}</code></a>",
+                "<a href=\"{}\"><code>{}</code></a>",
+                class_href(&class),
                 esc(&text)
             )
         })
@@ -211,7 +214,7 @@ fn bullet_html(bullet: &Bullet, version: &str) -> String {
 /// The "Wiring up" section: its entry in the list of groups, and its HTML. Every bullet is the
 /// event filters that share a description, then the first sentence of their docs. A group
 /// without a bullet has no heading; with no group at all there is no section.
-fn events_html(sections: &[Section], version: &str) -> (String, String) {
+fn events_html(sections: &[Section], class_href: &dyn Fn(&str) -> String) -> (String, String) {
     let sections: Vec<&Section> = sections.iter().filter(|s| !s.bullets.is_empty()).collect();
     if sections.is_empty() {
         return (String::new(), String::new());
@@ -234,7 +237,7 @@ fn events_html(sections: &[Section], version: &str) -> (String, String) {
             esc(&s.title)
         );
         for bullet in &s.bullets {
-            body.push_str(&bullet_html(bullet, version));
+            body.push_str(&bullet_html(bullet, class_href));
         }
         body.push_str("            </ul>\n");
     }
@@ -283,7 +286,7 @@ pub fn page(
     groups: &[Group],
     events: &[Section],
     langs: &[Language],
-    version: &str,
+    class_href: &dyn Fn(&str) -> String,
 ) -> String {
     let mut nav = String::new();
     let mut body = String::new();
@@ -301,12 +304,12 @@ pub fn page(
         );
         for class in &g.widgets {
             if let Some(card) = cards.iter().find(|c| &c.class == class) {
-                body.push_str(&card_html(card, version));
+                body.push_str(&card_html(card, class_href));
             }
         }
         body.push_str("            </div>\n          </section>\n");
     }
-    let wiring = events_html(events, version);
+    let wiring = events_html(events, class_href);
     nav.push_str(&wiring.0);
     body.push_str(&wiring.1);
     let css = crate::live_templates::get(

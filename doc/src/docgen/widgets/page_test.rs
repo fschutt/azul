@@ -60,7 +60,7 @@ fn the_page(events: &[Section]) -> String {
         &groups,
         events,
         &languages(),
-        "0.2.0",
+        &|class| format!("/ui/api/0.2.0#st.{class}"),
     )
 }
 

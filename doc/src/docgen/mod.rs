@@ -83,10 +83,10 @@ pub fn generate_docs(
         )?,
     );
 
-    // Generate API documentation for each version
+    // Generate API documentation for each version: the index, one page for each
+    // module (a long module has several), and the map from a class to its page.
     for version in api_data.get_sorted_versions() {
-        let api_html = apidocs::generate_api_html(api_data, &version);
-        docs.insert(format!("api/{}.html", version), api_html);
+        docs.extend(apidocs::generate_api_site(api_data, &version));
 
         // Per-version client-side search index. Consumed by azul-search.js
         // and small enough (~tens of KB gzipped) that we inline-load it on
@@ -104,6 +104,9 @@ pub fn generate_docs(
         let manifest = serde_json::json!({ "latest": latest, "versions": versions }).to_string();
         docs.insert("api/index.json".to_string(), manifest);
     }
+
+    // The stylesheet and the scripts that every page of the reference shares.
+    docs.extend(apidocs::api_assets());
 
     // Generate combined API page
     docs.insert(

@@ -95,7 +95,14 @@ pub fn build(api: &ApiData, settings: &ToolSettings) -> Result<Site, String> {
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
-    let html = page::page(&cards, &groups, &event_sections, &languages, latest);
+    let hrefs = crate::docgen::apidocs::class_hrefs(api, latest);
+    let class_href = |class: &str| {
+        hrefs
+            .get(class)
+            .cloned()
+            .unwrap_or_else(|| format!("{}/api/{latest}", crate::docgen::UI_PATH))
+    };
+    let html = page::page(&cards, &groups, &event_sections, &languages, &class_href);
     println!(
         "  [widgets] {} widgets, {} languages, {} pictures ({} bytes), snippets {} bytes, page {} bytes",
         cards.len(),

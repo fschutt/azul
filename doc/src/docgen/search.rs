@@ -1,10 +1,11 @@
 //! Build a compact JSON search index from `api.json`.
 //!
-//! The output ships alongside each version's `api/<version>.html` and is
-//! consumed by `azul-search.js` for client-side fuzzy search. Anchors match
-//! the IDs already emitted by `apidocs::generate_api_html` (`#m.<module>`,
-//! `#st.<Class>`, `#<Class>.<member>`) so a click jumps to the existing
-//! deep-link target.
+//! The output ships alongside each version's reference (`api/<version>/`) and
+//! is consumed by `azul-search.js` for client-side fuzzy search. Anchors match
+//! the IDs emitted by `apidocs::generate_api_site` (`#m.<module>`,
+//! `#st.<Class>`, `#<Class>.<member>`) so a click jumps to the deep-link
+//! target. The reference has one page per module, so the index names the map
+//! from a class to its page (`pg`, see `apidocs.rs`); the script joins the two.
 //!
 //! Field names are intentionally short (`n`, `k`, `m`, `p`, `a`, `d`, `s`)
 //! to keep the on-the-wire size small once gzipped.
@@ -28,7 +29,7 @@ struct Entry<'a> {
     /// Parent class for variants/fields/methods/constructors.
     #[serde(skip_serializing_if = "Option::is_none")]
     p: Option<&'a str>,
-    /// Anchor fragment within the api page (no leading `#`).
+    /// Anchor fragment within the page of the class (no leading `#`).
     a: String,
     /// Plain-text doc body. Empty string when the source has no doc.
     d: String,
@@ -40,6 +41,8 @@ struct Entry<'a> {
 #[derive(Serialize)]
 struct Index<'a> {
     v: &'a str,
+    /// Where the map from a class to its page is: `/ui/api/<version>.pages.json`.
+    pg: String,
     e: Vec<Entry<'a>>,
 }
 
@@ -161,6 +164,7 @@ pub fn generate_search_index(version: &str, version_data: &VersionData) -> Strin
 
     let index = Index {
         v: version,
+        pg: format!("{}/api/{version}.pages.json", crate::docgen::UI_PATH),
         e: entries,
     };
     serde_json::to_string(&index).unwrap_or_else(|_| String::from("{\"v\":\"\",\"e\":[]}"))
