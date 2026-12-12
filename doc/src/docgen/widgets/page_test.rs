@@ -2,6 +2,7 @@ use super::{
     events::{bullets, Bullet, Filter, Section},
     groups::Group,
     page::{page, Card},
+    related::Method,
     snippets::Language,
 };
 use crate::docgen::language_button_html;
@@ -82,6 +83,7 @@ fn filter(class: &str, variant: &str, doc: &str) -> Filter {
 fn section(title: &str, filters: Vec<Filter>) -> Section {
     Section {
         title: title.to_string(),
+        intro: None,
         bullets: bullets(filters),
     }
 }
@@ -188,7 +190,7 @@ fn the_selected_language_takes_its_border_from_the_shared_rules_not_from_the_pag
 fn the_wiring_up_section_is_a_bullet_list_of_code_spans_with_no_table() {
     let events = [
         section(
-            "Where it fires",
+            "Event filters",
             vec![
                 filter(
                     "EventFilter",
@@ -224,20 +226,20 @@ fn the_wiring_up_section_is_a_bullet_list_of_code_spans_with_no_table() {
     );
     assert!(html.contains("<ul class=\"wg-events\">"));
     let hover =
-        "<li><a href=\"/ui/api/0.2.0#st.EventFilter\"><code>EventFilter::Hover</code></a>, \
-                 <a href=\"/ui/api/0.2.0#st.EventFilter\"><code>::Window</code></a>: \
+        "<li><a href=\"/ui/api/0.2.0#v.EventFilter.Hover\"><code>EventFilter::Hover</code></a>, \
+                 <a href=\"/ui/api/0.2.0#v.EventFilter.Window\"><code>::Window</code></a>: \
                  Fires while the <code>mouse</code> is over the element.</li>";
     assert!(
         html.contains(hover),
         "the shared description is one bullet:\n{html}"
     );
     let focus =
-        "<li><a href=\"/ui/api/0.2.0#st.EventFilter\"><code>EventFilter::Focus</code></a>: \
+        "<li><a href=\"/ui/api/0.2.0#v.EventFilter.Focus\"><code>EventFilter::Focus</code></a>: \
                  Fires while the element is focused.</li>";
     assert!(html.contains(focus));
     // The order of the table: the bullet of the first filter stays first.
     assert!(html.find(hover).expect("bullet") < html.find(focus).expect("bullet"));
-    assert_eq!(html.matches("<li><a href=\"/ui/api/0.2.0#st.").count(), 3);
+    assert_eq!(html.matches("<li><a href=\"/ui/api/0.2.0#v.").count(), 3);
     // The names wrap on a phone: no sideways scrolling, no fixed column widths.
     let css = WIDGETS_CSS;
     assert!(rule_of(css, ".wg-events code {").contains("overflow-wrap: anywhere"));
@@ -257,6 +259,7 @@ fn the_wiring_up_section_is_a_bullet_list_of_code_spans_with_no_table() {
 fn a_group_without_events_has_no_heading_and_no_group_means_no_wiring_up_section() {
     let empty = Section {
         title: "Nothing here".to_string(),
+        intro: None,
         bullets: Vec::<Bullet>::new(),
     };
     let page_html = the_page(&[
@@ -288,7 +291,7 @@ fn side_of(html: &str) -> &str {
 fn two_sections() -> [Section; 2] {
     [
         section(
-            "Where it fires",
+            "Event filters",
             vec![filter("EventFilter", "Hover", "Fires while the `mouse` is over the element.")],
         ),
         section("Media", vec![filter("ExternalEventFilter", "Play", "Media playback started.")]),
@@ -314,7 +317,7 @@ fn the_sidebar_has_widgets_and_events_as_two_sections_after_the_theme_and_the_la
     let (widgets, events) = (&side[at(">Widgets<")..events_at], &side[events_at..]);
     assert!(widgets.contains("href=\"#g-basic-controls\">Basic controls</a>"));
     assert!(!widgets.contains("g-wiring-up"), "no event in the list of the widgets: {widgets}");
-    assert!(events.contains("href=\"#g-wiring-up-where-it-fires\">Where it fires</a>"));
+    assert!(events.contains("href=\"#g-wiring-up-event-filters\">Event filters</a>"));
     assert!(events.contains("href=\"#g-wiring-up-media\">Media</a>"));
     assert!(!events.contains("g-basic-controls"), "no widget group in the list of the events: {events}");
     // flat: no list inside a list, no tree, and no entry that holds a list
@@ -362,4 +365,118 @@ fn the_cards_of_every_group_are_a_masonry_with_no_height_of_their_own() {
     assert!(!css.contains("display: grid") || css.find("display: grid").unwrap() > css.find(".wg-layout {").unwrap(), "the group grid is no CSS grid");
     // the card may scroll its code (max-height of the code only), never stretch to a row
     assert!(rule_of(css, ".wg-card .wg-pre {").contains("max-height: 340px"));
+}
+
+fn method(name: &str, doc: &str, signature: &str) -> Method {
+    Method {
+        name: name.to_string(),
+        doc: doc.to_string(),
+        signature: signature.to_string(),
+    }
+}
+
+/// A section with the events of `PenDown` and the methods under it.
+fn pen_section() -> Section {
+    let mut section = section(
+        "Pen",
+        vec![
+            filter("HoverEventFilter", "PenDown", "The pen touched the element."),
+            filter("HoverEventFilter", "PenUp", "The pen left the element."),
+        ],
+    );
+    section.bullets[0].related_for = vec!["PenDown".to_string()];
+    section.bullets[0].related = vec![
+        method("get_pen_pressure", "Get current pen pressure (0.0 to 1.0) as `OptionF32`.", "(&self) -> OptionF32"),
+        method("get_current_mouse_state", "", "(&self) -> MouseState"),
+    ];
+    section
+}
+
+#[test]
+fn the_group_title_is_event_filters_and_one_sentence_stands_under_it() {
+    let mut first = section(
+        "Event filters",
+        vec![filter("EventFilter", "Hover", "Fires while the mouse is over the element.")],
+    );
+    first.intro = Some("The outer variant sets the scope, the inner enum names the event: `MouseDown` is a hover event.".to_string());
+    let page_html = the_page(&[first]);
+    let html = main_of(&page_html);
+    assert!(!html.contains("Where it fires"));
+    let heading = "<h3 class=\"wg-event-group\" id=\"g-wiring-up-event-filters\">Event filters</h3>\n            \
+                   <p class=\"wg-event-intro\">The outer variant sets the scope, the inner enum names the event: \
+                   <code>MouseDown</code> is a hover event.</p>\n            <ul class=\"wg-events\">";
+    assert!(html.contains(heading), "heading, sentence, list:\n{html}");
+    // a group without a sentence has none
+    let page_html = the_page(&[section("Media", vec![filter("ExternalEventFilter", "Play", "Media playback started.")])]);
+    assert!(!main_of(&page_html).contains("wg-event-intro"));
+}
+
+#[test]
+fn every_filter_name_is_a_link_to_its_variant_in_the_api_pages() {
+    let page_html = the_page(&[section(
+        "Click and pointer",
+        vec![
+            filter("HoverEventFilter", "MouseDown", "Any button pressed on the hovered element."),
+            filter("HoverEventFilter", "LeftMouseDown", "Any button pressed on the hovered element."),
+            filter("WindowEventFilter", "MouseDown", "Any button pressed on the hovered element."),
+            filter("FocusEventFilter", "MouseDown", "Any button pressed on the focused element."),
+        ],
+    )]);
+    let html = main_of(&page_html);
+    // the first name in full, the next of the same enum short, a new enum in full again; each links to its own variant
+    let bullet = "<li><a href=\"/ui/api/0.2.0#v.HoverEventFilter.MouseDown\"><code>HoverEventFilter::MouseDown</code></a>, \
+                  <a href=\"/ui/api/0.2.0#v.HoverEventFilter.LeftMouseDown\"><code>::LeftMouseDown</code></a>, \
+                  <a href=\"/ui/api/0.2.0#v.WindowEventFilter.MouseDown\"><code>WindowEventFilter::MouseDown</code></a>: \
+                  Any button pressed on the hovered element.</li>";
+    assert!(html.contains(bullet), "{html}");
+    assert!(html.contains("<a href=\"/ui/api/0.2.0#v.FocusEventFilter.MouseDown\"><code>FocusEventFilter::MouseDown</code></a>"));
+    // no name is plain text: every `<code>` of the list is inside a link
+    let list = &html[html.find("<ul class=\"wg-events\">").unwrap()..];
+    assert_eq!(list.matches("<code>").count(), list.matches("<a href=").count());
+    // the link is built from the address of the enum, not typed: another address, another link
+    let moved = page(
+        &[card("Button")],
+        &[Group { title: "Basic controls".to_string(), widgets: vec!["Button".to_string()] }],
+        &[section("Click", vec![filter("HoverEventFilter", "Click", "A click.")])],
+        &languages(),
+        &|class| format!("/elsewhere/{class}/#st.{class}"),
+    );
+    assert!(moved.contains("<a href=\"/elsewhere/HoverEventFilter/#v.HoverEventFilter.Click\">"), "{moved}");
+}
+
+#[test]
+fn the_methods_of_an_event_are_a_list_under_its_bullet_with_their_docs_and_links() {
+    let page_html = the_page(&[pen_section()]);
+    let html = main_of(&page_html);
+    let (list_indent, item_indent) = (" ".repeat(16), " ".repeat(18));
+    let bullet = format!(
+        "<li><a href=\"/ui/api/0.2.0#v.HoverEventFilter.PenDown\"><code>HoverEventFilter::PenDown</code></a>: The pen touched the element.\n\
+         {list_indent}<ul class=\"wg-related\" aria-label=\"CallbackInfo functions for PenDown\">\n\
+         {item_indent}<li><a href=\"/ui/api/0.2.0#CallbackInfo.get_pen_pressure\"><code>CallbackInfo::get_pen_pressure</code></a>: Get current pen pressure (0.0 to 1.0) as <code>OptionF32</code>.</li>\n"
+    );
+    assert!(html.contains(&bullet), "{html}");
+    // a method without a doc shows its signature and no sentence
+    let bare = "<li><a href=\"/ui/api/0.2.0#CallbackInfo.get_current_mouse_state\"><code>CallbackInfo::get_current_mouse_state</code></a> \
+                <code class=\"wg-sig\">(&amp;self) -&gt; MouseState</code></li>";
+    assert!(html.contains(bare), "{html}");
+    assert!(!html.contains("get_current_mouse_state</code></a>:"), "no made-up sentence");
+    // the second bullet has no list
+    let at = html.find("PenUp").unwrap();
+    assert!(!html[at..].contains("wg-related"), "the bullet of PenUp has no methods");
+    // the line under the heading says what the lists are, and only when there are lists
+    assert!(html.contains("<p class=\"wg-events-note\">Under an event: the <code>CallbackInfo</code> functions that handle its data.</p>"));
+    let none = the_page(&[section("Media", vec![filter("ExternalEventFilter", "Play", "Media playback started.")])]);
+    assert!(!main_of(&none).contains("wg-events-note") && !main_of(&none).contains("wg-related"));
+    assert!(!html.contains("<table"));
+}
+
+#[test]
+fn the_lists_of_methods_wrap_on_a_phone_and_look_like_the_rest_of_the_events() {
+    let css = WIDGETS_CSS;
+    assert!(rule_of(css, ".wg-related {").contains("padding: 0 0 0 1.4em"));
+    assert!(rule_of(css, ".wg-related li {").contains("font-size: 14px"));
+    assert!(css.contains(".wg-related code,\n.wg-sig {\n    overflow-wrap: anywhere;"));
+    assert!(rule_of(css, ".wg-event-intro").contains("font-size: 15px"));
+    assert!(rule_of(css, ".wg-events a code {").contains("color: inherit"));
+    assert!(!css.contains("white-space: nowrap"), "nothing of the events is kept on one line");
 }

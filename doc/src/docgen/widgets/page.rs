@@ -11,10 +11,12 @@ use std::fmt::Write as _;
 use super::{
     events::{Bullet, Section},
     groups::{anchor, Group},
+    related::{self, Method},
     render::Look,
     snippets::Language,
 };
 use crate::docgen::{
+    apidocs::{inside_entry, member_anchor, variant_anchor},
     azlin_page, get_language_picker_script, get_prism_script, language_button_html,
     language_picker_html, AzlinPage, UI_PATH,
 };
@@ -44,6 +46,11 @@ pub struct Card {
     /// showing a picture.
     pub blank: Option<String>,
 }
+
+/// The themes of the page: the id and the name in the dropdown. The first is the one the page
+/// opens with. The dropdown is built from this list, and the script reads its list of themes from
+/// the dropdown, so a link such as `?theme=flat` is checked against this one list.
+pub const THEMES: [(&str, &str); 2] = [("flora", "Flora"), ("flat", "Flat")];
 
 /// The directory of the pictures below the site root of the docs.
 pub const IMAGE_DIR: &str = "widgets/img";
@@ -189,17 +196,65 @@ fn json_str(s: &str) -> String {
     out
 }
 
-/// One bullet of the "Wiring up" section: the names of its filters, each a link to its enum in
-/// the API reference, then the description they share.
+/// The address of a variant of an event enum in the API pages, from the address of the enum.
+fn variant_href(class_href: &dyn Fn(&str) -> String, class: &str, variant: &str) -> String {
+    inside_entry(&class_href(class), class, &variant_anchor(class, variant))
+}
+
+/// The address of a method of `CallbackInfo` in the API pages.
+fn method_href(class_href: &dyn Fn(&str) -> String, name: &str) -> String {
+    inside_entry(
+        &class_href(related::CLASS),
+        related::CLASS,
+        &member_anchor(related::CLASS, name),
+    )
+}
+
+/// One method under an event: its name as a link to the API entry, then its doc from api.json. A
+/// method whose doc is missing shows its signature instead of a sentence.
+fn method_html(m: &Method, class_href: &dyn Fn(&str) -> String) -> String {
+    let tail = if m.has_no_doc() {
+        format!(" <code class=\"wg-sig\">{}</code>", esc(&m.signature))
+    } else {
+        format!(": {}", inline(&m.doc))
+    };
+    format!(
+        "                  <li><a href=\"{}\"><code>{}::{}</code></a>{tail}</li>\n",
+        method_href(class_href, &m.name),
+        related::CLASS,
+        esc(&m.name),
+    )
+}
+
+/// The methods of `CallbackInfo` under a bullet; nothing when the bullet has none.
+fn related_html(bullet: &Bullet, class_href: &dyn Fn(&str) -> String) -> String {
+    if bullet.related.is_empty() {
+        return String::new();
+    }
+    let mut out = format!(
+        "\n                <ul class=\"wg-related\" aria-label=\"{} functions for {}\">\n",
+        related::CLASS,
+        esc(&bullet.related_for.join(", "))
+    );
+    for m in &bullet.related {
+        out.push_str(&method_html(m, class_href));
+    }
+    out.push_str("                </ul>\n              ");
+    out
+}
+
+/// One bullet of the "Wiring up" section: the names of its filters, each a link to its variant in
+/// the API reference, then the description they share, then the methods of `CallbackInfo` that
+/// belong to them.
 fn bullet_html(bullet: &Bullet, class_href: &dyn Fn(&str) -> String) -> String {
     let names: Vec<String> = bullet
         .names()
         .into_iter()
-        .map(|(class, text)| {
+        .map(|name| {
             format!(
                 "<a href=\"{}\"><code>{}</code></a>",
-                class_href(&class),
-                esc(&text)
+                variant_href(class_href, name.class, name.variant),
+                esc(&name.text)
             )
         })
         .collect();
@@ -208,8 +263,15 @@ fn bullet_html(bullet: &Bullet, class_href: &dyn Fn(&str) -> String) -> String {
     } else {
         format!(": {}", inline(&bullet.doc))
     };
-    format!("              <li>{}{doc}</li>\n", names.join(", "))
+    format!(
+        "              <li>{}{doc}{}</li>\n",
+        names.join(", "),
+        related_html(bullet, class_href)
+    )
 }
+
+/// The line under "Wiring up" that says what the lists under the events are.
+const RELATED_NOTE: &str = "Under an event: the `CallbackInfo` functions that handle its data.";
 
 /// The "Wiring up" section: its entries for the "Events" list of the sidebar (one flat list, one entry
 /// for each group of events), and its HTML. Every bullet is the event filters that share a
@@ -225,6 +287,16 @@ fn events_html(sections: &[Section], class_href: &dyn Fn(&str) -> String) -> (St
     let mut body = format!(
         "          <section class=\"wg-group\" aria-labelledby=\"{id}\">\n            <h2 class=\"wg-group-title\" id=\"{id}\">Wiring up</h2>\n"
     );
+    if sections
+        .iter()
+        .any(|s| s.bullets.iter().any(|b| !b.related.is_empty()))
+    {
+        let _ = writeln!(
+            body,
+            "            <p class=\"wg-events-note\">{}</p>",
+            inline(RELATED_NOTE)
+        );
+    }
     for s in sections {
         let sub = anchor(&format!("Wiring up {}", s.title));
         let _ = writeln!(
@@ -234,9 +306,17 @@ fn events_html(sections: &[Section], class_href: &dyn Fn(&str) -> String) -> (St
         );
         let _ = writeln!(
             body,
-            "            <h3 class=\"wg-event-group\" id=\"{sub}\">{}</h3>\n            <ul class=\"wg-events\">",
+            "            <h3 class=\"wg-event-group\" id=\"{sub}\">{}</h3>",
             esc(&s.title)
         );
+        if let Some(intro) = &s.intro {
+            let _ = writeln!(
+                body,
+                "            <p class=\"wg-event-intro\">{}</p>",
+                inline(intro)
+            );
+        }
+        body.push_str("            <ul class=\"wg-events\">\n");
         for bullet in &s.bullets {
             body.push_str(&bullet_html(bullet, class_href));
         }
@@ -268,15 +348,21 @@ fn picker_html(langs: &[Language]) -> String {
 }
 
 /// The one theme dropdown of the page, as wide as the sidebar. It is a `select` of the shared
-/// `.tab-bar`, so it looks like the other dropdown of the picker.
-fn theme_html() -> &'static str {
-    r#"<p class="wg-side-label"><label for="wg-theme">Theme</label></p>
-          <div class="tab-bar wg-theme">
-            <select id="wg-theme">
-              <option value="flora" selected>Flora</option>
-              <option value="flat">Flat</option>
-            </select>
-          </div>"#
+/// `.tab-bar`, so it looks like the other dropdown of the picker. Its options are [`THEMES`].
+fn theme_html() -> String {
+    let options: String = THEMES
+        .iter()
+        .enumerate()
+        .map(|(i, (id, name))| {
+            format!(
+                "              <option value=\"{id}\"{}>{name}</option>\n",
+                if i == 0 { " selected" } else { "" }
+            )
+        })
+        .collect();
+    format!(
+        "<p class=\"wg-side-label\"><label for=\"wg-theme\">Theme</label></p>\n          <div class=\"tab-bar wg-theme\">\n            <select id=\"wg-theme\">\n{options}            </select>\n          </div>"
+    )
 }
 
 /// One list of the sidebar: its label (a paragraph like "Theme" and "Language") and the flat list of links
@@ -347,7 +433,7 @@ pub fn page(
           <p class="wg-side-label">Language</p>
           {picker}
 {lists}          </aside>
-          <div class="wg-sections" id="wg" data-style="flora" data-snippets="{UI_PATH}/{SNIPPET_DIR}">
+          <div class="wg-sections" id="wg" data-style="{default_theme}" data-snippets="{UI_PATH}/{SNIPPET_DIR}">
 {body}          </div>
         </div>
       </div>
@@ -356,6 +442,7 @@ pub fn page(
     <script>{js}</script>"##,
         langs_json = languages_json(langs),
         theme = theme_html(),
+        default_theme = THEMES[0].0,
         picker = picker_html(langs),
     );
     azlin_page(
