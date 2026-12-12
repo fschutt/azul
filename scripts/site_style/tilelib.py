@@ -1,7 +1,7 @@
-"""tilelib.py: what the band tile generators of scripts/site_style share (make_cross.py, make_damask.py, make_rosette.py,
-make_lattice.py). Needs numpy.
+"""tilelib.py: what the band tile generators of scripts/site_style share (make_brocade.py, make_fleur.py, make_cross.py,
+make_damask.py, make_rosette.py, make_lattice.py). Needs numpy.
 
-  * the stamp (light, shade, rim, faint body) of make_brocade.py and make_fleur.py, drawn in px of the displayed tile;
+  * the stamp (light, shade, rim, faint body), drawn in px of the displayed tile, or in the design units of make_brocade.py;
   * a path reader that flattens M L H V C S Q T A Z to polygons, so that the geometry of a tile can be measured;
   * an even-odd rasteriser and the exact distance between two sets of polygons;
   * the writer of a tile: nine copies of the cell inside one filter, so that the stamp is seamless over the tile edge.
@@ -27,33 +27,42 @@ MAX_TILE_BYTES = 60000                                  # the Pages artifact is 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def num(v):
-    """A number with at most two decimals and no trailing zeros."""
-    return ("%.2f" % v).rstrip("0").rstrip(".") if abs(v) >= 0.005 else "0"
+def num(v, signed_zero=False):
+    """A number with at most two decimals and no trailing zeros. A value that rounds to zero is "0". With `signed_zero` a small negative
+    value stays "-0": the tiles of make_brocade.py were written so, and their bytes do not change."""
+    s = ("%.2f" % v).rstrip("0").rstrip(".")
+    return "0" if s == "-0" and not signed_zero else s
 
 
 # ------------------------------------------------------------------------------------------------ the stamp and the tile
-def stamp_filter(W, H):
-    """The filter of the other bands, over the region of the nine copies of a W x H tile."""
+def stamp_filter_svg(x, y, w, h, rim, blur, shade_a, light_a, ink, body_a):
+    """The filter of the stamp over the region (x, y, w, h). The offset of the rims, the blur and the strengths are text already, so that
+    a script writes them as it always did: make_brocade.py in design units ("0.6"), the others in px ("0.491")."""
     return ('<filter id="st" filterUnits="userSpaceOnUse" x="%d" y="%d" width="%d" height="%d" color-interpolation-filters="sRGB">'
-            '<feOffset in="SourceAlpha" dx="%.3f" dy="%.3f" result="down"/>'
-            '<feOffset in="SourceAlpha" dx="-%.3f" dy="-%.3f" result="up"/>'
+            '<feOffset in="SourceAlpha" dx="%s" dy="%s" result="down"/>'
+            '<feOffset in="SourceAlpha" dx="-%s" dy="-%s" result="up"/>'
             '<feComposite in="SourceAlpha" in2="down" operator="out" result="tl"/>'
             '<feComposite in="SourceAlpha" in2="up" operator="out" result="br"/>'
             '<feFlood flood-color="#000" flood-opacity="%s"/><feComposite in2="tl" operator="in" result="shade0"/>'
-            '<feGaussianBlur in="shade0" stdDeviation="%.3f" result="shade"/>'
+            '<feGaussianBlur in="shade0" stdDeviation="%s" result="shade"/>'
             '<feFlood flood-color="#fff" flood-opacity="%s"/><feComposite in2="br" operator="in" result="light0"/>'
-            '<feGaussianBlur in="light0" stdDeviation="%.3f" result="light"/>'
+            '<feGaussianBlur in="light0" stdDeviation="%s" result="light"/>'
             '<feFlood flood-color="%s" flood-opacity="%s"/><feComposite in2="SourceAlpha" operator="in" result="body"/>'
             '<feMerge><feMergeNode in="body"/><feMergeNode in="shade"/><feMergeNode in="light"/></feMerge>'
-            '</filter>') % (-W, -H, 3 * W, 3 * H, RIM, RIM, RIM, RIM, SHADE_A, BLUR, LIGHT_A, BLUR, INK, BODY_A)
+            '</filter>') % (x, y, w, h, rim, rim, rim, rim, shade_a, blur, light_a, blur, ink, body_a)
 
 
-def tile_svg(W, H, defs, cell):
-    """The tile: `cell` (SVG of one W x H cell, in px) drawn nine times inside the filter, the viewBox is the middle one."""
+def stamp_filter(W, H):
+    """The filter of the other bands, over the region of the nine copies of a W x H tile."""
+    return stamp_filter_svg(-W, -H, 3 * W, 3 * H, "%.3f" % RIM, "%.3f" % BLUR, SHADE_A, LIGHT_A, INK, BODY_A)
+
+
+def tile_svg(W, H, defs, cell, stamp=None):
+    """The tile: `cell` (SVG of one W x H cell, in px) drawn nine times inside the filter, the viewBox is the middle one. `stamp` is
+    the filter (the stamp of the tile by default)."""
     uses = "".join('<use href="#cell" x="%d" y="%d"/>' % (i * W, j * H) for i in (-1, 0, 1) for j in (-1, 0, 1))
     return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d"><defs>%s<g id="cell" fill="#fff">%s</g>%s</defs>'
-            '<g filter="url(#st)">%s</g></svg>\n' % (W, H, W, H, defs, cell, stamp_filter(W, H), uses))
+            '<g filter="url(#st)">%s</g></svg>\n' % (W, H, W, H, defs, cell, stamp or stamp_filter(W, H), uses))
 
 
 def sizes(svg_text):
@@ -208,12 +217,12 @@ def read_symbol(path):
     return vb, ds[0]
 
 
-def poly_d(polys, k=1.0, dx=0.0, dy=0.0):
-    """Polygons (arrays) as an `M L Z` path in px: (p * k + (dx, dy)), two decimals."""
+def poly_d(polys, k=1.0, dx=0.0, dy=0.0, sep="L", signed_zero=False):
+    """Polygons (arrays) as an `M L Z` path in px: (p * k + (dx, dy)), two decimals, the points `sep` apart (see `num` for signed_zero)."""
     out = []
     for p in polys:
         q = p * k + np.array([dx, dy])
-        out.append("M" + "L".join("%s,%s" % (num(a), num(b)) for a, b in q) + "Z")
+        out.append("M" + sep.join("%s,%s" % (num(a, signed_zero), num(b, signed_zero)) for a, b in q) + "Z")
     return "".join(out)
 
 
@@ -435,7 +444,9 @@ def tendril(x, y, th, L, keys, n=56):
     return np.array(pts)
 
 
-def _along(pts, width_of):
+def _along(pts, width_of, fix_winding=True):
+    """The outline of a stroke along pts: the left side out, the right side back. `fix_winding` turns it to positive area (see `ccw`);
+    without it the points stay in the order in which they were walked."""
     n = len(pts) - 1
     left, right = [], []
     for i, (x, y) in enumerate(pts):
@@ -446,18 +457,19 @@ def _along(pts, width_of):
         w = width_of(i / n)
         left.append((x + nx * w / 2, y + ny * w / 2))
         right.append((x - nx * w / 2, y - ny * w / 2))
-    return ccw(np.array(left + right[::-1]))
+    walked = np.array(left + right[::-1])
+    return ccw(walked) if fix_winding else walked
 
 
-def ribbon(pts, wmax, head=0.18, tail_pow=0.9):
+def ribbon(pts, wmax, head=0.18, tail_pow=0.9, fix_winding=True):
     """A filled stroke along pts: swells to wmax over the first `head`, thins towards the end."""
-    return _along(pts, lambda s: wmax * math.sin(min(s / head, 1.0) * math.pi / 2) * max(1.0 - s, 0.0) ** tail_pow)
+    return _along(pts, lambda s: wmax * math.sin(min(s / head, 1.0) * math.pi / 2) * max(1.0 - s, 0.0) ** tail_pow, fix_winding)
 
 
-def leaf(x, y, th, L, w, bend=0.0, n=20, pow_=0.8):
+def leaf(x, y, th, L, w, bend=0.0, n=20, pow_=0.8, fix_winding=True):
     """A leaf from (x, y) heading th, widest in the middle."""
     pts = tendril(x, y, th, L, [(0, bend), (1, bend * 1.6)], n=n)
-    return _along(pts, lambda s: w * math.sin(math.pi * s) ** pow_)
+    return _along(pts, lambda s: w * math.sin(math.pi * s) ** pow_, fix_winding)
 
 
 def disc_poly(x, y, r, n=28, ry=None):
