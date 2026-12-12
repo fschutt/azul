@@ -18,6 +18,9 @@ company. The files are written by `scripts/azerp_fixtures.py`; do not edit them 
 | `scenario_bad_drafts.json` | 5,417 | 2 | 12 | Four DRAFT entries that must not post: debit 1,000.00 against credit 900.00; a line with a debit and a credit; a negative amount; a line on the inactive account 9999. New rows only: load it on top of `mustermann.json`. |
 | `scenario_valid_drafts.json` | 3,985 | 2 | 9 | Three balanced DRAFT entries (100.00, 200.00, 300.00). New rows only, for the numbering tests. |
 
+`permission_keys.json` is not a table map. It is the list of the 223 permission keys that the
+roles are made from (`{"keys": [...]}`), the input of the script.
+
 The first run of the app has no fixture: its database is empty, and the set-up creates the
 administrator, the roles and the seed data.
 
@@ -55,8 +58,8 @@ administrator, the roles and the seed data.
 ## Who reads the files
 
 - `tests/rules_fixtures.rs` checks the files themselves: the shape, the invented data, and the global
-  invariants. `tests/rules_db.rs` loads them into the database and dumps them back (ignored until
-  the database is built).
+  invariants. `tests/rules_db.rs` loads them into the database and dumps them back, and tries the
+  posted-entry lock and the period lock there.
 - `scripts/azerp_scenarios.py` cuts scenes out of them: `scripts/site_screens/states/erp-*.json`
   and the `setup.app_state` of the e2e scenarios `examples/azul-erp/e2e/erp_*.json`.
   `tests/rules_scenes.rs` checks that every scene decodes and holds rows of these files only.
@@ -70,8 +73,10 @@ python3 scripts/azerp_fixtures.py --verify          # write the files and test t
 python3 scripts/azerp_fixtures.py --check           # fail when a file is not what the script writes
 ```
 
-The script reads the schema from `data/schema.json` of this crate and the permission keys from
-`data/api/`. `--schema FILE` and `--erp-json DIR` name other places. The depreciation of the
+The script reads the schema from `data/schema.json` and the money columns from
+`data/money_columns.json` of this crate, and the permission keys from `permission_keys.json` next
+to the fixtures. `--schema FILE` names another schema; `--erp-json DIR` reads the keys from the
+`api/` folder of the old ERP instead. The depreciation of the
 assets is the schedule of `azul-erp/src/depreciation.rs`, ported to the script.
 
 ## Size, small now and full later

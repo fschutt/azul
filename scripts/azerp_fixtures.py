@@ -23,8 +23,8 @@ the check digits 00, which never pass the checksum, and the VAT id is DE00000000
                                 assets with their records, the ledger and a bank account
   fixtures/scenario_*.json      small overlays that a single test loads on top of mustermann (new rows only)
 
-The schema is the crate's `data/schema.json` (or `--schema`); the permission keys are read from the crate's `data/api/*.json`
-(or `--erp-json DIR`, the folder with `api/`). The money columns are `data/money_columns.json` when it exists, else the
+The schema is the crate's `data/schema.json` (or `--schema`). The permission keys are the list in `fixtures/permission_keys.json`
+(or, to make that list again, `--erp-json DIR`, the folder of the old ERP with `api/`). The money columns are `data/money_columns.json` when it exists, else the
 columns named like money. `--verify` loads the files into a SQLite database made from the same schema (foreign keys, unique
 and not-null checks) and tests the books: every posted entry balances (G1), the trial balance is zero (G2), the stock levels
 equal the sum of the movements (G3), the invoices, the receivables, the accumulated depreciation and the assets agree.
@@ -318,16 +318,18 @@ def schedule(cost, residual, life_years, method, rate_bp, start, end=None):
 # ---------------------------------------------------------------- the permission keys
 
 def permission_keys(erp_json):
-    folders = [crate_dir("erp-core") / "data" / "api"]
+    """The permission keys: the old ERP's API files when `--erp-json` names them, else the list that sits next to the fixtures."""
     if erp_json:
-        folders.insert(0, pathlib.Path(erp_json) / "api")
-    keys = set()
-    for folder in folders:
-        for path in sorted(glob.glob(str(folder / "*.json"))):
+        keys = set()
+        for path in sorted(glob.glob(str(pathlib.Path(erp_json) / "api" / "*.json"))):
             walk(json.load(open(path, encoding="utf-8")), keys)
-        if keys:
-            return sorted(keys)
-    sys.exit("azerp_fixtures.py: no permission keys: the crate has no data/api and --erp-json is not given")
+        if not keys:
+            sys.exit("azerp_fixtures.py: %s/api has no permission keys" % erp_json)
+        return sorted(keys)
+    listed = crate_dir("erp-core") / "fixtures" / "permission_keys.json"
+    if not listed.exists():
+        sys.exit("azerp_fixtures.py: %s does not exist; give --erp-json" % listed)
+    return sorted(json.load(open(listed, encoding="utf-8"))["keys"])
 
 
 def walk(node, keys):
@@ -1170,7 +1172,7 @@ def main():
     ap.add_argument("--check", action="store_true", help="fail when a file on disk is not what this script writes")
     ap.add_argument("--verify", action="store_true", help="load the files into SQLite and test the books")
     ap.add_argument("--schema", help="schema.json (default: data/schema.json of the crate)")
-    ap.add_argument("--erp-json", help="a folder with api/*.json for the permission keys (default: data/api of the crate)")
+    ap.add_argument("--erp-json", help="a folder with api/*.json to read the permission keys from (default: fixtures/permission_keys.json)")
     ap.add_argument("--out", help="the folder to write (default: fixtures/ of the crate)")
     args = ap.parse_args()
     core = crate_dir("erp-core")
@@ -1205,7 +1207,7 @@ def main():
                 problems.append(name)
         if out.exists():
             for name in sorted(os.listdir(out)):
-                if name.endswith(".json") and name not in texts:
+                if name.endswith(".json") and name not in texts and name != "permission_keys.json":
                     problems.append(name + " (nothing writes it)")
         if problems:
             print("not what scripts/azerp_fixtures.py writes:", ", ".join(problems))
