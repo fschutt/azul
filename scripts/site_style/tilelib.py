@@ -313,32 +313,6 @@ def lattice_gap(polys, W, H):
     return best
 
 
-def render_tile_mask(polys, W, H, res=4, rows=1):
-    """The mask of the W x H tile (res samples per px) from the copies of the half-drop lattice that touch it (a copy at every lattice
-    point within reach, not only the nine of the tile), `polys` centred on their lattice point."""
-    x0, y0, x1, y1 = bbox(polys)
-    mask = np.zeros((int(H * res), int(W * res)), bool)
-    for j in range(-8, 9):
-        for i in range(-8, 9):
-            cx, cy = i * W + j * W / 2.0, j * H / 2.0
-            if cx + x1 < 0 or cx + x0 > W or cy + y1 < 0 or cy + y0 > H:
-                continue
-            q = [p + np.array([cx, cy]) for p in polys]
-            mask |= rasterise(q, (0, 0, W, H), res)
-    return mask
-
-
-def nine_cell_mask(polys, W, H, res=4):
-    """The same mask from only what the tile draws: the copies of the two cell positions in the nine cells (what the SVG holds)."""
-    mask = np.zeros((int(H * res), int(W * res)), bool)
-    for ci in (-1, 0, 1):
-        for cj in (-1, 0, 1):
-            for (px, py) in ((0.0, 0.0), (W / 2.0, H / 2.0)):
-                q = [p + np.array([ci * W + px, cj * H + py]) for p in polys]
-                mask |= rasterise(q, (0, 0, W, H), res)
-    return mask
-
-
 # ------------------------------------------------------------------------------------------------ reading a finished tile
 def _matrix(t):
     """The 2x3 matrix (a, b, c, d, e, f) of an SVG transform list (translate, scale, rotate, matrix)."""
