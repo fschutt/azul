@@ -17,6 +17,7 @@
 # `https://github.com/<repo>/releases/download/<tag>/<file>`, the one address builder of the site).
 # `preview` shows a drawing of a product page small under the title: the same drawing, not a copy. `platforms` are the boxes of the page,
 # shown in one fixed order. `files` names the file of each system that has one. A system with no file shows the grey box.
+# A tool with a release has one more tile after the systems, for the file with the SHA-256 of every file.
 # A file that the release does not have when the site is deployed shows the same grey box: the deploy asks GitHub and marks it
 # (release-downloads.json, scripts/prune_dead_release_links.py). The page of a new tool needs nothing else for that.
 #

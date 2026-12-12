@@ -1,4 +1,5 @@
 use super::*;
+use crate::docgen::example_block::esc;
 use crate::docgen::{apps, product_page, site_nav};
 use crate::docgen::heading_scale_test::{rule_of, FLORA, LANDING};
 
@@ -50,6 +51,11 @@ fn tile_links(html: &str) -> Vec<String> {
         rest = &tag[h + end..];
     }
     out
+}
+
+/// The headings of the boxes of a tool with a release: the systems, then the tile of the checksums.
+fn and_checksums(systems: &[&str]) -> Vec<String> {
+    systems.iter().copied().chain([CHECKSUMS_HEADING]).map(str::to_string).collect()
 }
 
 fn broken(text: &str) -> Vec<String> {
@@ -231,7 +237,7 @@ fn a_tool_with_no_file_shows_the_grey_box_for_every_system_and_promises_no_date(
     assert_eq!(block.matches("docs-card-unavailable").count(), 3);
     assert_eq!(block.matches("Not yet available").count(), 3);
     assert!(tile_links(&html).is_empty(), "no link to a file that does not exist");
-    assert!(!html.contains("SHA-256 of every file"), "no checksums line without a file");
+    assert!(!html.contains(CHECKSUMS_HEADING), "no tile of the checksums without a file");
 }
 
 /// The words of the page under its title, from the first band to the footer.
@@ -250,14 +256,14 @@ fn the_pages_of_azlin_ci_and_page_proxy_show_the_file_of_each_system_with_the_li
         assert_eq!(tool.source, Source::Release, "{path}");
         let html = written(path);
         let block = downloads_block(&html);
-        assert_eq!(headings(block), systems, "{path}: the fixed order of the systems");
-        let want: Vec<String> = PLATFORMS
+        assert_eq!(headings(block), and_checksums(&systems), "{path}: the fixed order of the systems, then the checksums");
+        let mut want: Vec<String> = PLATFORMS
             .iter()
             .filter(|p| tool.platforms.iter().any(|id| id == p.id))
             .map(|p| downloads::release_asset_url("fschutt/azul", tag, &tool.files[p.id]))
             .collect();
-        assert_eq!(tile_links(&html), want, "{path}: one link for each system, from the one address builder");
-        assert!(html.contains(&format!("href=\"{}\"", downloads::release_asset_url("fschutt/azul", tag, "SHA256SUMS"))), "{path}: the checksums");
+        want.push(downloads::release_asset_url("fschutt/azul", tag, "SHA256SUMS"));
+        assert_eq!(tile_links(&html), want, "{path}: one link for each system and one for the checksums, from the one address builder");
         assert_eq!(block.matches("docs-card-unavailable").count(), 0, "{path}");
         let lower = main_of(&html).to_lowercase();
         for gone in ["not yet available", "not published", "no file is published", "not built", "not yet built"] {
@@ -348,13 +354,13 @@ fn the_page_of_azctl_links_the_files_of_the_storage_release_with_the_one_url_bui
     let content = server::Content::parse(&server::content_text()).unwrap();
     let settings = content.downloads.as_ref().unwrap();
     let azctl = content.download.iter().find(|d| d.label == "Download Azlin Control").unwrap();
-    let want: Vec<String> = azctl.files.iter().map(|f| downloads::url(settings, &f.file)).collect();
-    assert_eq!(tile_links(&html), want);
+    let mut want: Vec<String> = azctl.files.iter().map(|f| downloads::url(settings, &f.file)).collect();
+    want.push(downloads::url(settings, "SHA256SUMS"));
+    assert_eq!(tile_links(&html), want, "one link for each system, then the checksums");
     assert_eq!(
         headings(downloads_block(&html)),
-        ["Linux x86-64", "macOS Apple Silicon", "macOS Intel", "Windows x86-64", "Android arm64 APK"]
+        and_checksums(&["Linux x86-64", "macOS Apple Silicon", "macOS Intel", "Windows x86-64", "Android arm64 APK"])
     );
-    assert!(html.contains(&format!("href=\"{}\"", downloads::url(settings, "SHA256SUMS"))), "the checksums");
     assert!(!html.contains("docs-card-unavailable"), "the build knows the files; the deploy greys out the missing ones");
 }
 
@@ -367,11 +373,11 @@ fn the_page_of_azdrive_links_the_two_files_of_the_server_tools_release_exactly_a
     for url in &urls {
         assert!(tile_links(&html).contains(url), "{url} is a tile of the page: {:?}", tile_links(&html));
     }
-    assert_eq!(headings(downloads_block(&html)), ["Linux x86-64", "Linux arm64"]);
+    assert_eq!(headings(downloads_block(&html)), and_checksums(&["Linux x86-64", "Linux arm64"]));
     let release = server_tools_release(SERVER_BINARIES).unwrap();
     assert!(
         html.contains(&format!(
-            "href=\"{}\">server-binaries.json</a>",
+            "<a class=\"docs-card\" href=\"{}\"><h4>SHA-256 of every file</h4><p class=\"docs-card-file\">server-binaries.json</p></a>",
             downloads::release_asset_url(SERVER_TOOLS_REPO, &release.tag, "server-binaries.json")
         )),
         "the checksums of the release"
@@ -406,7 +412,7 @@ fn a_system_the_tool_does_not_list_has_no_box_and_a_listed_one_without_a_file_ha
     let release = server_tools_release(SERVER_BINARIES).unwrap();
     let html = page_html(&map(), &azdrive, Some(&release)).unwrap();
     let block = downloads_block(&html);
-    assert_eq!(headings(block), ["Linux x86-64", "Linux arm64"]);
+    assert_eq!(headings(block), and_checksums(&["Linux x86-64", "Linux arm64"]));
     assert_eq!(block.matches("docs-card-unavailable").count(), 1);
     assert!(!block.contains("macOS") && !block.contains("Windows"), "a server program has no box for a system it is not built for");
 }
@@ -586,10 +592,10 @@ fn the_deploy_marks_the_missing_files_of_every_page_that_links_a_release_from_th
     assert!(script.contains("--releases"), "the script reads the list");
 }
 
-/// The exact shape of a tile and of the line of the checksums. scripts/test_prune_dead_release_links.py holds the same
-/// text: the deploy reads it with a regular expression and rewrites it into the grey box and into words.
+/// The exact shape of a tile and of the tile of the checksums. scripts/test_prune_dead_release_links.py holds the same
+/// text: the deploy reads it with a regular expression and rewrites it into the grey box.
 #[test]
-fn the_tile_and_the_line_of_the_checksums_are_the_text_the_deploy_script_reads() {
+fn the_tile_and_the_tile_of_the_checksums_are_the_text_the_deploy_script_reads() {
     assert_eq!(
         tile_html("linux", "https://github.com/o/r/releases/download/t/AzX-linux-x86_64.tar.gz", "Linux x86-64", "AzX-linux-x86_64.tar.gz"),
         "<a class=\"docs-card\" data-os=\"linux\" href=\"https://github.com/o/r/releases/download/t/AzX-linux-x86_64.tar.gz\"><h4>Linux x86-64</h4><p class=\"docs-card-file\">AzX-linux-x86_64.tar.gz</p></a>\n"
@@ -601,9 +607,34 @@ fn the_tile_and_the_line_of_the_checksums_are_the_text_the_deploy_script_reads()
         files: vec!["AzX-linux-x86_64.tar.gz".to_string(), "SHA256SUMS".to_string()],
     };
     assert_eq!(
-        checksums_html(Some(&release)),
-        "<p class=\"app-copy\">SHA-256 of every file: <a href=\"https://github.com/o/r/releases/download/t/SHA256SUMS\">SHA256SUMS</a></p>\n"
+        checksums_tile_html(&release),
+        "<a class=\"docs-card\" href=\"https://github.com/o/r/releases/download/t/SHA256SUMS\"><h4>SHA-256 of every file</h4><p class=\"docs-card-file\">SHA256SUMS</p></a>\n"
     );
+    assert_eq!(CHECKSUMS_HEADING, "SHA-256 of every file");
+}
+
+#[test]
+fn the_checksums_are_one_more_tile_of_the_grid_of_the_systems_the_last_one_with_no_system_and_no_line_of_its_own() {
+    for path in ["/ci/ctl", "/pages/proxy", "/storage/ctl", "/apps/drive/server"] {
+        let html = written(path);
+        let block = downloads_block(&html);
+        // one grid, one tile of the checksums in it, after the tiles of the systems
+        assert_eq!(block.matches("<div class=\"docs-card-grid\">").count(), 1, "{path}");
+        assert_eq!(block.matches(CHECKSUMS_HEADING).count(), 1, "{path}: one tile of the checksums");
+        let grid = &block[block.find("<div class=\"docs-card-grid\">").unwrap()..];
+        let grid = &grid[..grid.find("</div>\n<script>").expect("the grid ends where the script of the page starts")];
+        let last = &grid[grid.rfind("<a class=\"docs-card\"").unwrap()..];
+        assert!(last.contains(CHECKSUMS_HEADING) && last.ends_with("</a>\n"), "{path}: the checksums are the last tile: {last}");
+        // no system: the script of the page moves the tiles of the systems and leaves this one where it is
+        assert!(!last.contains("data-os"), "{path}: {last}");
+        assert_eq!(grid.matches("data-os").count(), grid.matches("<a class=\"docs-card\"").count() - 1, "{path}");
+        // the line of the old page is gone, and the file is no link anywhere else on the page
+        assert!(!html.contains("SHA-256 of every file:"), "{path}: the line of the checksums is gone");
+        assert!(!block.contains("<p class=\"app-copy\">"), "{path}: no paragraph in the block of the downloads");
+    }
+    // a tool with no file has no tile of the checksums
+    let none: Tool = toml::from_str::<Content>(MINIMAL).unwrap().tools.remove(0);
+    assert!(!page_html(&map(), &none, None).unwrap().contains(CHECKSUMS_HEADING));
 }
 
 #[test]

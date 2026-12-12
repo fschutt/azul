@@ -203,8 +203,8 @@ class StorageDownloadsTest(Harness):
         self.assertEqual(out, html)
 
 
-# The page of a tool, as docgen's tool_pages.rs writes it: a tile for each system, a line with the checksums. The two
-# strings are the text tool_pages_test.rs holds the generator to. A tool names its own release (here: owner/tools, the
+# The page of a tool, as docgen's tool_pages.rs writes it: a tile for each system and, last in the same grid, the tile of
+# the checksums. The strings are the text tool_pages_test.rs holds the generator to. A tool names its own release (here: owner/tools, the
 # tag page-proxy-latest), and the page of the Storage Server another one.
 TOOL_REPO = "owner/tools"
 TOOL_TAG = "page-proxy-latest"
@@ -216,8 +216,13 @@ def tile(os_name, heading, file, url=TOOL_URL):
             f'<p class="docs-card-file">{file}</p></a>\n')
 
 
-def checksums_line(url=TOOL_URL):
-    return f'<p class="app-copy">SHA-256 of every file: <a href="{url}/SHA256SUMS">SHA256SUMS</a></p>\n'
+CHECKSUMS_HEADING = "SHA-256 of every file"
+
+
+def checksums_tile(url=TOOL_URL):
+    """The tile of the checksums: the tile of a file that is no build for a system, so it has no data-os."""
+    return (f'<a class="docs-card" href="{url}/SHA256SUMS"><h4>{CHECKSUMS_HEADING}</h4>'
+            '<p class="docs-card-file">SHA256SUMS</p></a>\n')
 
 
 def grey_box(heading):
@@ -231,10 +236,10 @@ ARM = tile("linux", "Linux arm64", "AzPageProxy-linux-arm64.tar.gz")
 
 
 def tool_page(*tiles, checksums=True):
-    """A tool page: the navigation (a link that is no release link), the boxes, the checksums, the copy."""
+    """A tool page: the navigation (a link that is no release link), the boxes with the checksums last, the copy."""
     return ('<nav><a href="/storage">Storage</a> <a href="https://github.com/owner/tools">Source</a></nav>\n'
-            '<h2 id="downloads">Downloads</h2>\n<div class="docs-card-grid">\n' + "".join(tiles) + "</div>\n"
-            + (checksums_line() if checksums else "") + '<div class="app-copy"><h2>Install</h2></div>\n')
+            '<h2 id="downloads">Downloads</h2>\n<div class="docs-card-grid">\n' + "".join(tiles)
+            + (checksums_tile() if checksums else "") + "</div>\n" + '<div class="app-copy"><h2>Install</h2></div>\n')
 
 
 class ToolPageTest(Harness):
@@ -252,10 +257,11 @@ class ToolPageTest(Harness):
         out, _ = self.tool(tool_page(LINUX, ARM), assets=[])
         self.assertEqual(out.count(grey_box("Linux x86-64")), 1)
         self.assertEqual(out.count(grey_box("Linux arm64")), 1)
+        self.assertEqual(out.count(grey_box(CHECKSUMS_HEADING)), 1, "the tile of the checksums is a grey box like the others")
         self.assertEqual(out.count("Not yet available"), 3, out)
         self.assertNotIn(TOOL_URL, out)
         self.assertNotIn("data-os", out)
-        self.assertIn("SHA-256 of every file: <span class='release-link-missing is-missing'>SHA256SUMS &mdash; Not yet available</span>", out)
+        self.assertNotIn("release-link-missing", out, "no line of words is left: every file of the page is a tile")
         # the other links of the page are not the business of the script
         self.assertIn('<a href="/storage">Storage</a> <a href="https://github.com/owner/tools">Source</a>', out)
         self.assertIn('<h2 id="downloads">Downloads</h2>', out)
@@ -266,13 +272,13 @@ class ToolPageTest(Harness):
         self.assertIn(LINUX, out)
         self.assertNotIn("AzPageProxy-linux-arm64.tar.gz", out)
         self.assertIn(f"{LINUX}{grey_box('Linux arm64')}", out, "the grey box stands where the tile was")
-        self.assertIn(checksums_line(), out)
+        self.assertIn(checksums_tile(), out)
         self.assertEqual(out.count("Not yet available"), 1)
 
-    def test_a_tool_page_whose_checksums_are_missing_marks_only_that_line(self):
+    def test_a_tool_page_whose_checksums_are_missing_marks_only_that_tile(self):
         out, _ = self.tool(tool_page(LINUX), assets=["AzPageProxy-linux-x86_64.tar.gz"])
-        self.assertIn(LINUX, out)
-        self.assertIn("SHA256SUMS &mdash; Not yet available", out)
+        self.assertIn(f"{LINUX}{grey_box(CHECKSUMS_HEADING)}", out, "the grey box stands where the tile was, with its heading")
+        self.assertNotIn("SHA256SUMS", out)
         self.assertEqual(out.count("Not yet available"), 1)
 
     def test_a_tool_page_without_a_file_has_nothing_to_mark(self):

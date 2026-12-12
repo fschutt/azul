@@ -30,13 +30,12 @@ use serde_derive::Deserialize;
 
 use super::{
     app_copy,
-    apps::{section, tile_html, unavailable_box_html, DOWNLOAD_BUTTON, NOINDEX, OS_FIRST},
+    apps::{card_html, section, tile_html, unavailable_box_html, DOWNLOAD_BUTTON, NOINDEX, OS_FIRST},
     example_block, markdown_lines,
     product_page::{self, shell_with_head, top_html_with_media, Feature},
     site_map::SiteMap,
     storage_pages::{downloads, server},
 };
-use crate::docgen::example_block::esc;
 
 /// The tools, compiled into the binary.
 static EMBEDDED: &str = include_str!("../../tool_pages.toml");
@@ -403,8 +402,12 @@ fn release_of(tool: &Tool) -> Result<Option<Release>, String> {
     }
 }
 
+/// The heading of the tile of the file with the SHA-256 of every file of a release.
+pub const CHECKSUMS_HEADING: &str = "SHA-256 of every file";
+
 /// The box of each system of the tool, in the one order of the pages: a tile with the link of the file
-/// for a system that has one, the grey box for one that has none. `release` is where the files are.
+/// for a system that has one, the grey box for one that has none. The tile of the checksums is the last one of
+/// the grid, from the one builder of the tiles. `release` is where the files are.
 fn boxes_html(tool: &Tool, release: Option<&Release>) -> Result<String, String> {
     let mut tiles = String::new();
     for platform in PLATFORMS.iter().filter(|p| tool.platforms.iter().any(|id| id == p.id)) {
@@ -422,19 +425,17 @@ fn boxes_html(tool: &Tool, release: Option<&Release>) -> Result<String, String> 
             _ => tiles.push_str(&unavailable_box_html(platform.heading)),
         }
     }
+    if let Some(release) = release {
+        tiles.push_str(&checksums_tile_html(release));
+    }
     Ok(format!("<div class=\"docs-card-grid\">\n{tiles}</div>\n{OS_FIRST}"))
 }
 
-/// The line under the boxes that links the file with the SHA-256 of every file. A tool with no file has none.
-fn checksums_html(release: Option<&Release>) -> String {
-    match release {
-        Some(release) => format!(
-            "<p class=\"app-copy\">SHA-256 of every file: <a href=\"{}\">{}</a></p>\n",
-            esc(&downloads::release_asset_url(&release.repo, &release.tag, &release.checksums)),
-            esc(&release.checksums)
-        ),
-        None => String::new(),
-    }
+/// The tile that links the file with the SHA-256 of every file. It has no system, so the script of the page never moves
+/// it, and it stands after the tiles of the systems. A tool with no file has none.
+fn checksums_tile_html(release: &Release) -> String {
+    let href = downloads::release_asset_url(&release.repo, &release.tag, &release.checksums);
+    card_html(None, &href, CHECKSUMS_HEADING, &release.checksums)
 }
 
 fn markdown(text: &str) -> String {
@@ -477,9 +478,8 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
     // the Copy buttons of the printed sessions need the script that copies a command
     let script = if tool.features.iter().any(|f| !f.terminal.is_empty()) { example_block::commands_script_html() } else { String::new() };
     let body = format!(
-        "<h2 id=\"downloads\">Downloads</h2>\n{}{}<div class=\"app-copy\">\n<h2>Install</h2>\n{}<h2>Use</h2>\n{}<h2>Where it fits</h2>\n{}</div>\n",
+        "<h2 id=\"downloads\">Downloads</h2>\n{}<div class=\"app-copy\">\n<h2>Install</h2>\n{}<h2>Use</h2>\n{}<h2>Where it fits</h2>\n{}</div>\n",
         boxes_html(tool, release)?,
-        checksums_html(release),
         markdown(&tool.install),
         markdown(&tool.usage),
         markdown(&tool.fits),
