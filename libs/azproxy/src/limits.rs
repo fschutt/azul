@@ -1,0 +1,109 @@
+//! The caps of azproxy, in one place. A number over its cap is refused with a sentence that names the
+//! setting which raises it; nothing here crashes the program. `azproxy help` prints [`Limits::describe`],
+//! so the numbers are written once. The caps of the `.sdt` container (its size, its entries, its paths) are
+//! `azlin-sdt`'s and are set the same way.
+
+use azdrive_cli::tools::exit::Failure;
+use azlin_sdt::Limits as SdtLimits;
+
+/// The caps of one program run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The bytes of a request head (the request line and the headers).
+    pub header_bytes: usize,
+    /// The requests answered at the same moment. One more is answered with 503 and closed.
+    pub connections: usize,
+    /// The seconds a client has to send its request head.
+    pub read_seconds: u64,
+    /// The seconds a client has to take a response.
+    pub write_seconds: u64,
+    /// The seconds between two looks at the place.
+    pub poll_seconds: u64,
+    /// The decoded versions kept on disk, the live one included.
+    pub versions_kept: usize,
+    /// The caps of the container.
+    pub sdt: SdtLimits,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { header_bytes: 8 * 1024, connections: 64, read_seconds: 10, write_seconds: 30, poll_seconds: 30, versions_kept: 3, sdt: SdtLimits::default() }
+    }
+}
+
+/// One setting of azproxy: its name, what it caps, and the least and the most it can be set to.
+pub struct Setting {
+    pub name: &'static str,
+    pub what: &'static str,
+    pub least: u64,
+    pub most: u64,
+}
+
+/// The settings of azproxy itself, in the order the help prints them.
+pub static SETTINGS: [Setting; 6] = [
+    Setting { name: "header-bytes", what: "the size of a request head", least: 1024, most: 65_536 },
+    Setting { name: "connections", what: "requests answered at the same moment", least: 1, most: 4096 },
+    Setting { name: "read-seconds", what: "time a client has to send its request", least: 1, most: 300 },
+    Setting { name: "write-seconds", what: "time a client has to take a response", least: 1, most: 3600 },
+    Setting { name: "poll-seconds", what: "time between two looks at the place", least: 5, most: 86_400 },
+    Setting { name: "versions-kept", what: "decoded versions kept on disk", least: 1, most: 100 },
+];
+
+impl Limits {
+    /// Sets one cap by its name from text. The names of azproxy are [`SETTINGS`]; every other name is the
+    /// container's (`container-bytes`, `entries`, `path-bytes`, `entry-bytes`, `manifest-bytes`), which
+    /// take digits or digits with `k`, `m`, `g`.
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) for an unknown name, a value that is no number, or one outside the range
+    /// that is written in the help.
+    pub fn set(&mut self, name: &str, value: &str) -> Result<(), Failure> {
+        let Some(setting) = SETTINGS.iter().find(|setting| setting.name == name) else {
+            return self.sdt.set(name, value).map_err(|error| Failure::usage(format!("--limit {name}={value}: {error}")));
+        };
+        let number: u64 = value.parse().map_err(|_| Failure::usage(format!("--limit {name}={value}: the value is a number of digits")))?;
+        if number < setting.least || number > setting.most {
+            return Err(Failure::usage(format!("--limit {name}={value}: {name} is from {} to {}", setting.least, setting.most)));
+        }
+        let wide = usize::try_from(number).unwrap_or(usize::MAX);
+        match name {
+            "header-bytes" => self.header_bytes = wide,
+            "connections" => self.connections = wide,
+            "read-seconds" => self.read_seconds = number,
+            "write-seconds" => self.write_seconds = number,
+            "poll-seconds" => self.poll_seconds = number,
+            _ => self.versions_kept = wide,
+        }
+        Ok(())
+    }
+
+    /// Sets every `NAME=VALUE` of the `--limit` flags.
+    ///
+    /// # Errors
+    ///
+    /// As [`Limits::set`], and a usage failure for a word with no `=`.
+    pub fn set_all(&mut self, words: &[&str]) -> Result<(), Failure> {
+        for word in words {
+            let (name, value) = word.split_once('=').ok_or_else(|| Failure::usage(format!("--limit {word}: write NAME=VALUE")))?;
+            self.set(name, value)?;
+        }
+        Ok(())
+    }
+
+    /// The caps as lines for the help text: the name, the value now, the range, what it caps.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let now = [self.header_bytes as u64, self.connections as u64, self.read_seconds, self.write_seconds, self.poll_seconds, self.versions_kept as u64];
+        let mut out = String::new();
+        for (setting, now) in SETTINGS.iter().zip(now) {
+            out.push_str(&format!("  {:<17}{now:>14}   from {:>4} to {:>6}   {}\n", setting.name, setting.least, setting.most, setting.what));
+        }
+        out.push_str(&self.sdt.describe());
+        out
+    }
+}
+
+#[cfg(test)]
+#[path = "limits_test.rs"]
+mod tests;
