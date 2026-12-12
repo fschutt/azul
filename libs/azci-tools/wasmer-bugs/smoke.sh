@@ -55,7 +55,7 @@ r = subprocess.run(sys.argv[1:], capture_output=True, text=True)
 lines = r.stdout.strip().splitlines()
 print("%.2f %s" % (time.time() - t, lines[-1] if lines else "no output"))' "$@"; }
 first="$(WASMER_DIR="$FEAT" timed "$W" run --singlepass "$D/features-big.wasm" --invoke go)"
-remembered="$(ls "$FEAT/cache/features" 2>/dev/null | wc -l | tr -d ' ')"
+remembered="$(find "$FEAT/cache/features" -type f 2>/dev/null | wc -l | tr -d ' ')"   # <cache dir>/features/v1-<version>/<sha256>.txt
 second="$(WASMER_DIR="$FEAT" timed "$W" run --singlepass "$D/features-big.wasm" --invoke go)"
 mv "$FEAT/cache/features" "$FEAT/cache/features-off" 2>/dev/null
 third="$(WASMER_DIR="$FEAT" timed "$W" run --singlepass "$D/features-big.wasm" --invoke go)"

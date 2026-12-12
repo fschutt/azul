@@ -71,7 +71,7 @@
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/features-remembered.patch",
-          "sha384": "dc5725d21c9788db5fc4a3b2a16156b8cb359f4763762e011a05fe3a9c2ad152b024ac261eaac5bdeb20cf7761385f67",
+          "sha384": "0edb8fd566d083021f77ac5b77a8fc2f13e66cfdfe092b624fb6a3b0cea21fc6bfb3b408dcd88eaab386b1bd0db02acb",
           "upstream": null,
           "why": "Every start of a large module validated it twice to find its features, 1.7 s for a module of 111 MB. The features are now remembered by the hash of the module."
         },
@@ -83,7 +83,7 @@
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/exec-cache.patch",
-          "sha384": "90f800bfbf1d091520684f3e3f2f7a7b8a8e5e213a2a80501fb0910ed090902af254bac27af199c0c11132add1971156",
+          "sha384": "b2a015ec23a8a36c1f0165da844b9c268d9904f59f8a27688ad4f27c809a8bf6434e5d0bb722ee45abbdd385eae91636",
           "upstream": null,
           "why": "Every start of an executable read the whole file and hashed it again, 160 ms for a module of 116 MB. The start now remembers the hash by the identity of the file (device, inode, length, modification time, change time) and asks the module cache with it while the file is the same."
         }
