@@ -339,8 +339,8 @@ pub(crate) mod remote_cert {
         unit::{BINARY_PATH, SERVICE, USER},
     };
 
-    /// The seconds the script waits for the proxy to take the certificate: its look is every `poll-seconds`
-    /// (30 by default).
+    /// The seconds the script waits for the proxy to take the certificate: its look is every `poll-seconds` (the
+    /// default is in `limits.rs`).
     pub const TAKE_SECONDS: u64 = 90;
 
     /// The script: the bundle arrives in the text itself (the standard input of `sh -s`, never an argument), inside a
@@ -399,7 +399,13 @@ pub(crate) mod remote_cert {
         say(err, format!("[2/3] sending the certificate for {names} to {name}"));
         let short = hex(&loaded.leaf_sha256)[..16].to_string();
         let script = cert_script(bundle, &short, rng)?;
-        say(err, format!("[3/3] waiting for {SERVICE} to take it (it looks every 30 s)"));
+        let poll = crate::limits::Limits::default().poll_seconds;
+        say(
+            err,
+            format!(
+                "[3/3] waiting for {SERVICE} to take it (it looks every poll-seconds, {poll} s by default; I wait up to {TAKE_SECONDS} s)"
+            ),
+        );
         let output = remote.run_ok(&script, SCRIPT_SECONDS + TAKE_SECONDS, "certificate")?;
         let taken = pick(&output, "AZ-TAKEN").is_some_and(|word| word == "yes");
         let _ = writeln!(out, "certificate for {names}: {} days left", loaded.days_left(now));

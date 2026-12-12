@@ -9,7 +9,8 @@
 //! is not built by any program of ours.
 //!
 //! The counts are exact: one more call is a new site, one fewer a stale count. Comments, strings and test items are
-//! not read.
+//! not read. The roots are apps, libs and examples, and the three engine crates that call the provider (core, layout
+//! and doc); no other directory of the repository calls it.
 
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,10 @@ const ROOTS: &[Root] = &[
     Root { dir: "apps", min_files: 150 },
     Root { dir: "libs", min_files: 250 },
     Root { dir: "examples", min_files: 2 },
+    // the engine crates build the provider too (the file counts are those of env_gate and keyring_gate)
+    Root { dir: "core/src", min_files: 20 },
+    Root { dir: "layout/src", min_files: 50 },
+    Root { dir: "doc/src", min_files: 5 },
 ];
 
 const BUILT: &str = "tls-provider-built";
@@ -85,6 +90,37 @@ const ALLOWED: &[Allow] = &[
         BUILT,
         1,
         "the HTTPS client that fetches the routing data: hybrid first, classical after",
+    ),
+    Allow::exactly(
+        "core/src/tls_testing.rs",
+        BUILT,
+        4,
+        "the loopback TLS server of the trust tests (feature `tls-testing`, never part of an app): the classical \
+         provider for `serve_tls_with` and for the key of a throwaway certificate, the hybrid provider for \
+         `serve_tls_hybrid`, and the hybrid provider cut down to one key exchange group for \
+         `serve_tls_group_only_with`, so a test can say which group a client takes",
+    ),
+    Allow::exactly(
+        "layout/src/http.rs",
+        BUILT,
+        2,
+        "the HTTPS clients of azul (feature `http`): `agent_config_trusting` is the ureq agent of every request, \
+         `rustls_client_config` the rustls client configuration of the crash report's STARTTLS; both have the hybrid \
+         groups first and a classical group after",
+    ),
+    Allow::exactly(
+        "doc/src/gene2e.rs",
+        BUILT,
+        1,
+        "the HTTPS client of the end-to-end test generator (`gene2e`) for the Anthropic API: a developer tool, not \
+         part of an app; hybrid groups first, like `make_https_agent` of the reftests",
+    ),
+    Allow::exactly(
+        "doc/src/reftest/mod.rs",
+        BUILT,
+        1,
+        "`make_https_agent`, the HTTPS client of the reftest tools (debug, regression and telegram report): a \
+         developer tool, not part of an app; hybrid groups first",
     ),
 ];
 
