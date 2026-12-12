@@ -1327,6 +1327,9 @@ first sample of the first job) and 49018318004 (commit 9746a4a192, the same Rust
   checks it by decoding; a node keeps plain files in `tools/blobs`, whatever the store keeps. `Web::chunk` cuts its ranges over `stored_size`.
   A row with no usable `chunks` or `stored_size` (none, more than 8192 chunks, over 4 GiB) is refused.
 - Chunk keys in a database: the digest for `identity`, `<encoding>:<digest>` for the others, as the tools agent wrote them, so that a repack is one UPDATE.
+  When a copy lists a tool in a new form, the database drops the chunks of the same bytes in the other forms, unless another listed tool or artifact
+  still asks for that form (two tools with the same bytes share a key), and says how many ("dropped 3 chunks of the old form of ..."). A copy of
+  a whole store does the same for the artifacts that its table replaced. A folder keeps one blob under the digest, so it has nothing to drop.
   A fetch that fails keeps the chunks it has (the next try goes on); a fetch whose check fails removes them and tries once more from scratch.
 - `azci tool pack <file> --encoding azc1|zstd|identity --out <file> [--level N] [--window-log N]` writes the packed form and prints one line:
   `sha384:<hex> <stored size> <encoding>`. It unpacks what it wrote and compares the sha384 before it renames the file into place. It refuses
@@ -1361,7 +1364,6 @@ first sample of the first job) and 49018318004 (commit 9746a4a192, the same Rust
 - Nothing in a run takes an artifact. `azci run` and `azci job` do not call `bring_artifact`: that needs the way Wasmer loads a compiled artifact (a file
   for `wasmer run`, or the folder of its compiled modules) and the tools agent's 26.2, the exact strings of compiler, settings and cpu.
   The store has no artifact yet either, so the first job of a node (23.4) still compiles its modules.
-- A database that was repacked keeps the chunks of the old key until someone removes them. Nothing reads them.
 - The digest does not use the crypto crate (23.3).
 
 ### 23.3 The program that makes the digest

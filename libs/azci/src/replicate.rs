@@ -54,6 +54,9 @@ static SCHEMA: [&str; 2] = [
 /// A row of a table: every column with its value.
 pub type Row = Map<String, Value>;
 
+/// The forms a blob can be kept in.
+static FORMS: [Encoding; 3] = [Encoding::Identity, Encoding::Azc1, Encoding::Zstd];
+
 /// A table besides `tools` and `chunks`: what else a store says about its tools, for
 /// example which engines run them.
 pub struct Table {
@@ -85,6 +88,11 @@ pub trait ToolSink {
     /// Lists a tool, or replaces what is said about it. Only once its bytes are here.
     fn list(&self, tool: &Row) -> Result<(), String>;
     fn add_table(&self, table: &Table) -> Result<(), String>;
+    /// Drops the chunks of a blob in the form `stored` unless a listed tool or artifact still asks for that form.
+    /// The number of chunks dropped. A store that keeps a blob under the digest alone has nothing to drop.
+    fn release(&self, _digest: &str, _stored: &Stored) -> Result<u64, String> {
+        Ok(0)
+    }
 }
 
 pub trait ToolStore: ToolSource + ToolSink {}
@@ -430,6 +438,26 @@ impl Sql<'_> {
         Ok(missing.len() as u64)
     }
 
+    /// The keys of the chunks that a row of `tools` or `artifacts` asks for, as a query. A table that is not there, or
+    /// has no digest, asks for none.
+    fn asked_keys(&self) -> Result<String, String> {
+        let mut parts = Vec::new();
+        for table in ["tools", ARTIFACTS] {
+            let columns = self.columns(table)?;
+            if !columns.iter().any(|column| column == "digest") {
+                continue;
+            }
+            // the key of a chunk is `Encoding::chunk_key`: the digest for identity, else `<encoding>:<digest>`
+            let key = if columns.iter().any(|column| column == "encoding") {
+                "CASE WHEN coalesce(encoding, 'identity') = 'identity' THEN digest ELSE encoding || ':' || digest END"
+            } else {
+                "digest"
+            };
+            parts.push(format!("SELECT {key} FROM {table} WHERE digest IS NOT NULL"));
+        }
+        Ok(if parts.is_empty() { "SELECT ''".to_string() } else { parts.join(" UNION ") })
+    }
+
     /// Whether the chunks in the table decode to the plain bytes of the digest.
     fn check(&self, digest: &str, stored: &Stored) -> Result<(), String> {
         let get = |number: u64| bytes(&self.chunk(digest, stored, number)?);
@@ -534,6 +562,20 @@ impl ToolSink for Sql<'_> {
 
     fn add_table(&self, table: &Table) -> Result<(), String> {
         self.make_table(table)
+    }
+
+    fn release(&self, digest: &str, stored: &Stored) -> Result<u64, String> {
+        let from = format!(
+            "FROM chunks WHERE digest = {} AND digest NOT IN ({})",
+            quoted(&stored.key(digest)),
+            self.asked_keys()?
+        );
+        let count = self.query(&format!("SELECT count(*) {from}"))?;
+        let count: u64 = count.first().and_then(|n| n.parse().ok()).ok_or("the chunks of the store cannot be counted")?;
+        if count > 0 {
+            self.query(&format!("DELETE {from}"))?;
+        }
+        Ok(count)
     }
 }
 
@@ -898,12 +940,20 @@ fn copy_tool(
         .map_err(|why| format!("{label}: {why}"))?;
     // listed last: a tool that is listed is complete
     to.list(tool)?;
+    // and then the chunks of the same bytes in another form that nothing asks for any more (a tool that was repacked)
+    let mut dropped = 0;
+    for form in FORMS.iter().filter(|form| **form != stored.encoding) {
+        dropped += to.release(digest, &Stored { encoding: *form, ..stored })?;
+    }
     let chunks = stored.chunks;
     if fetched < chunks {
         let had = chunks - fetched;
         say(format!("copied {label}, {had} of {chunks} chunks were there already"));
     } else {
         say(format!("copied {label}"));
+    }
+    if dropped > 0 {
+        say(format!("dropped {dropped} chunks of the old form of {label}"));
     }
     Ok(())
 }
@@ -930,8 +980,10 @@ pub fn replicate(
             // an artifact is for one machine and one Wasmer: it is not carried along with a
             // tool, only with a whole store
             if names.is_empty() {
+                let before = artifact_rows(to)?;
                 copy_artifacts(from, to, &table, say)?;
                 to.add_table(&table)?;
+                release_artifacts(to, &before, say)?;
             }
         } else {
             to.add_table(&table)?;
@@ -943,6 +995,21 @@ pub fn replicate(
 /// The table of the precompiled modules, as upload.py makes it.
 const ARTIFACTS: &str = "artifacts";
 
+/// Drops the chunks of the artifacts that were listed before and that no row asks for now (a module that was compiled
+/// again has another blob, and one that was repacked another form).
+fn release_artifacts(store: &dyn ToolStore, before: &[Row], say: &mut dyn FnMut(String)) -> Result<(), String> {
+    let mut dropped = 0;
+    for row in before {
+        if let (Ok(digest), Ok(stored)) = (checked(field(row, "digest")), Stored::of(row)) {
+            dropped += store.release(digest, &stored)?;
+        }
+    }
+    if dropped > 0 {
+        say(format!("dropped {dropped} chunks of artifacts that were replaced"));
+    }
+    Ok(())
+}
+
 /// The blobs of the artifacts that a table lists. The table is added after them: an artifact
 /// that is listed is complete.
 fn copy_artifacts(
@@ -951,12 +1018,7 @@ fn copy_artifacts(
     table: &Table,
     say: &mut dyn FnMut(String),
 ) -> Result<(), String> {
-    let there: Vec<Row> = to
-        .tables()?
-        .into_iter()
-        .filter(|t| t.name == ARTIFACTS)
-        .flat_map(|t| t.rows)
-        .collect();
+    let there = artifact_rows(to)?;
     for row in &table.rows {
         let module: String = field(row, "module").chars().skip(7).take(12).collect();
         let label = format!("artifact {module} {} ({})", field(row, "compiler"), field(row, "target"));
