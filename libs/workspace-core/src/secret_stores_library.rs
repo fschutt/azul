@@ -117,9 +117,7 @@ fn seam_info(info: lib::SecretInfo) -> SecretInfo {
 /// The failure of the app's keyring as the library's.
 fn keyring_error(error: KeyringError) -> lib::KeyringError {
     match error {
-        KeyringError::Deferred => {
-            lib::KeyringError::Failed(String::from("the keyring is not opened yet"))
-        }
+        KeyringError::Deferred => lib::KeyringError::Deferred,
         KeyringError::Denied => lib::KeyringError::Denied,
         KeyringError::Unavailable => lib::KeyringError::Unavailable,
         KeyringError::Failed(why) => lib::KeyringError::Failed(why),

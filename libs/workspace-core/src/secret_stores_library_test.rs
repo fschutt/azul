@@ -3,7 +3,10 @@
 //! sqlite3, as the library's own tests do) with the library's keyring in memory. The system keyring
 //! is never reached.
 
-use azul_storage::testing::TempDir;
+use azul_storage::{
+    keyring::{CountingKeyring, GatedKeyring, KeyringGate},
+    testing::TempDir,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
 use super::*;
@@ -113,6 +116,7 @@ fn an_item_that_is_no_text_is_not_stored() {
 fn the_failures_of_the_keyring_of_the_app_are_the_libraries() {
     for (given, wanted) in [
         (KeyringError::Denied, lib::KeyringError::Denied),
+        (KeyringError::Deferred, lib::KeyringError::Deferred),
         (KeyringError::Unavailable, lib::KeyringError::Unavailable),
         (KeyringError::Failed("locked".to_string()), lib::KeyringError::Failed("locked".to_string())),
     ] {
@@ -131,6 +135,22 @@ fn a_keyring_that_says_no_is_told_to_the_window_as_a_kind() {
     let none = LibraryStores::lazy(dir.path().join("ci"), Arc::new(Refusing(KeyringError::Unavailable)));
     assert_eq!(none.keyring_status(), Err(StoreError::NoKeyring));
     assert_eq!(none.stores().map(|stores| stores.len()), Ok(1), "the list of stores needs no keyring");
+}
+
+#[test]
+fn a_keyring_behind_a_closed_gate_is_told_as_not_opened_yet_and_is_never_asked() {
+    let said = StoreError::Other("the keyring is not opened yet: nothing the person did needs it so far".to_string());
+    let backend = Arc::new(CountingKeyring::new());
+    let closed = Arc::new(GatedKeyring::new(backend.clone(), KeyringGate::closed()));
+    let keyring = StorageKeyring::new(closed.clone());
+    assert_eq!(lib::Keyring::get(&keyring, "x").err(), Some(lib::KeyringError::Deferred));
+    assert_eq!(lib::Keyring::put(&keyring, "x", b"y").err(), Some(lib::KeyringError::Deferred));
+    assert_eq!(lib::Keyring::remove(&keyring, "x").err(), Some(lib::KeyringError::Deferred));
+    let dir = TempDir::new("secret-adapter-closed");
+    let stores = LibraryStores::lazy(dir.path().join("ci"), closed);
+    assert_eq!(stores.keyring_status(), Err(said.clone()));
+    assert_eq!(stores.put(&org("TOKEN"), "value"), Err(said));
+    assert_eq!(backend.operations(), 0, "the system keyring was not reached");
 }
 
 // ---- the late start ----
