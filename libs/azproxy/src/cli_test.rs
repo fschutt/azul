@@ -39,7 +39,7 @@ fn no_arguments_help_and_version_print_the_text_and_succeed() {
 fn a_wrong_command_or_flag_is_a_usage_failure_with_one_line_on_the_error_output() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
-    for line in ["nope", "help nope", "serve --nope", "probe", "probe --port x", "connect", "connect place.txt", "connect place.txt --proxy a --root /x", "serve --port 0", "serve --bind localhost", "serve --limit nonsense", "serve --limit connections=0", "install --key k"] {
+    for line in ["nope", "help nope", "serve --nope", "probe", "probe --port x", "connect", "connect place.txt", "connect place.txt --proxy a --root /x", "serve --port 0", "serve --bind localhost", "serve --limit nonsense", "serve --limit connections=0"] {
         let (code, out, err) = go(&env, line);
         assert_eq!(code, 64, "{line}: {err}");
         assert!(out.is_empty() && err.starts_with("azproxy: ") && err.lines().count() == 1, "{line}: {out:?} {err:?}");
@@ -184,10 +184,23 @@ fn the_settings_file_is_read_and_a_flag_overrides_it() {
 fn install_needs_its_two_flags_and_status_of_an_unknown_proxy_says_what_to_run() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
+    assert_eq!(go(&env, "install --key k").0, 64);
     let (code, _, err) = go(&env, "install --ssh root@example.org");
     assert_eq!(code, 64);
     assert!(err.contains("--key is needed"), "{err}");
     let (code, _, err) = go(&env, "status --proxy nope");
     assert_eq!(code, 2);
     assert!(err.contains("azproxy install --ssh"), "{err}");
+}
+
+#[cfg(not(feature = "install"))]
+#[test]
+fn a_build_without_the_ssh_part_says_so_for_every_command_that_needs_it() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    for line in ["install --ssh root@example.org --key k", "connect place.txt --proxy web", "status --proxy web"] {
+        let (code, _, err) = go(&env, line);
+        assert_eq!(code, 2, "{line}");
+        assert!(err.contains("no ssh part"), "{err}");
+    }
 }

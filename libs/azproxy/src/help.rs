@@ -137,7 +137,7 @@ pub fn overview() -> String {
     for command in &COMMANDS {
         text.push_str(&format!("  {:<10} {}\n", command.name, command.summary));
     }
-    text.push_str("\nThe first run: azproxy install --ssh USER@HOST --key FILE, then azproxy package FOLDER --proxy NAME --out FILE, then azproxy connect PLACE-FILE --proxy NAME.\n\n");
+    text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE\n  azproxy package FOLDER --proxy NAME --out FILE\n  azproxy connect PLACE-FILE --proxy NAME\n\n");
     text.push_str(LEFT_OUT);
     text.push_str("\n\nRun: azproxy help COMMAND   (azproxy help limits for the caps)\n");
     text
