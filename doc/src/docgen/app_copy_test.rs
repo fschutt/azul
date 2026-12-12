@@ -82,6 +82,53 @@ fn azdrive_has_the_section_live_preview_in_eight_layouts_and_nothing_names_it_th
     assert!(!API_JSON.contains("Eight layouts and live preview"), "the old headline is gone from api.json");
 }
 
+/// Every line of the words of an app that a visitor reads: the card, the description, the sections and the docs.
+fn words_of(copy: &AppCopy) -> Vec<String> {
+    copy.card
+        .iter()
+        .chain(&copy.description)
+        .chain(copy.sections.iter().flat_map(|s| s.text.iter()))
+        .chain(&copy.docs)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn the_copy_of_the_presentation_app_calls_it_present_and_never_by_its_package() {
+    let copy = the_real_copy();
+    let show = &copy["AzShow"];
+    for line in words_of(show) {
+        assert!(!line.contains("AzShow"), "the package is the technical name, the page says Present: {line}");
+    }
+    assert!(show.description[0].starts_with("Azlin Present is a native presentation editor"), "{}", show.description[0]);
+    assert!(show.docs.iter().any(|l| l.starts_with("Azlin Present opens PowerPoint")), "{:?}", show.docs);
+}
+
+#[test]
+fn the_copy_of_the_erp_says_sidebar_sign_in_and_database_and_names_no_part_that_is_not_built() {
+    let copy = the_real_copy();
+    let erp = &copy["AzERP"];
+    let docs = erp.docs.join("\n");
+    assert!(docs.contains("## Sign-in and database"), "{docs}");
+    assert!(docs.contains("sign in with your email address and password"), "{docs}");
+    assert!(docs.contains("database on your device"), "{docs}");
+    assert!(docs.contains("sidebar lists the pages of the ERP in groups"), "{docs}");
+    assert!(docs.contains("Pick a page in the sidebar: Register, Categories"), "the pages are in the sidebar: {docs}");
+    assert!(!docs.contains("Switch tabs"), "the pages are no tabs any more: {docs}");
+    // the asset register is still what the ERP shows first: the sign-in section is the first of the docs
+    assert_eq!(erp.docs[0], "## Sign-in and database");
+    // what is not built yet is named nowhere: the sync of the database through AzDrive, mail, the PDF of a document
+    for line in words_of(erp) {
+        let lower = line.to_lowercase();
+        for word in lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()) {
+            assert!(
+                !["sync", "synced", "azdrive", "drive", "mail", "pdf", "invoice", "invoices"].contains(&word),
+                "`{word}` names a part that is not built: {line}"
+            );
+        }
+    }
+}
+
 #[test]
 fn an_app_that_is_pending_has_no_copy_yet() {
     let copy = the_real_copy();

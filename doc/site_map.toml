@@ -233,7 +233,8 @@ to = "/blog"
 # ---------------------------------------------------------------------------------------------
 # The groups of apps in the flyover of the Workspace, the drawer and the list of apps, in order, and
 # the apps in each group in order. `package` is the app in scripts/demo_apps.toml, `name` the name the
-# menu shows. An app of the demo list that is in none of these groups is a hidden demo: its pages are
+# menu and the pages of the app show (the title, the headings, the releases). The package stays the
+# technical name. An app of the demo list that is in none of these groups is a hidden demo: its pages are
 # written and carry `noindex`, and no menu, list, card or sitemap names it.
 #
 # `linked = false` on an app is the one switch that takes it off the links. Its name stays in the menu, the
@@ -270,9 +271,7 @@ name = "Sheets"
 
 [[app_group.app]]
 package = "AzShow"
-name = "Show"
-
-# AzERP (/apps/erp) is not listed on purpose: it is a hidden demo, built and reachable by its address, named in no menu.
+name = "Present"
 
 [[app_group]]
 title = "Collaboration"
@@ -310,7 +309,7 @@ name = "Review"
 
 [[app_group.app]]
 package = "AzCompanion"
-name = "ReviewCompanion"
+name = "Review Companion"
 
 [[app_group.app]]
 package = "AzBuilder"
@@ -335,12 +334,12 @@ name = "News"
 package = "AzPlayer"
 name = "Player"
 
+# The Reader is in no group: its mobile layout does not work yet, so it is a hidden demo. Its pages are
+# written with `noindex` and nothing names it. Add an entry here when the layout is fixed.
+
 [[app_group.app]]
-package = "AzReader"
-name = "Reader"
-# The mobile layout of the Reader does not work yet. Its name stays here as plain text and nothing links it.
-# Delete this line when the layout is fixed.
-linked = false
+package = "AzERP"
+name = "ERP"
 
 # ---------------------------------------------------------------------------------------------
 # The apps with a card on the front page. `name` is the name on the card, `package` the app in

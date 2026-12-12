@@ -735,3 +735,28 @@ fn an_unlinked_page_is_plain_text_in_the_flyover_and_the_drawer() {
         assert!(html.contains("<li><a href=\"/alpha/\" aria-current=\"page\">Overview</a></li>"), "the others stay links: {html}");
     }
 }
+
+#[test]
+fn the_apps_of_the_workspace_are_in_the_flyover_and_the_drawer_with_erp_in_the_place_of_the_reader() {
+    let map = crate::docgen::apps::site_map();
+    for html in [tabs_html(&map, "workspace"), drawer_html(&map, "workspace")] {
+        // the group Personal lists the four apps in order, as links
+        let open = html.find("<ul aria-label=\"Personal\">").expect("the group Personal");
+        let personal = &html[open..open + html[open..].find("</ul>").unwrap()];
+        let entries: Vec<&str> = personal.split("<li>").skip(1).collect();
+        assert_eq!(
+            entries,
+            [
+                "<a href=\"/apps/maps\">Maps</a></li>\n",
+                "<a href=\"/apps/news\">News</a></li>\n",
+                "<a href=\"/apps/player\">Player</a></li>\n",
+                "<a href=\"/apps/erp\">ERP</a></li>\n",
+            ],
+            "{personal}"
+        );
+        assert!(!html.contains("Reader") && !html.contains("/apps/reader"), "the Reader is in no menu");
+        // the presentation app has the name of the app
+        assert!(html.contains("<li><a href=\"/apps/present\">Present</a></li>"), "{html}");
+        assert!(!html.contains(">Show<"), "{html}");
+    }
+}

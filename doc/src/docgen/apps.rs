@@ -65,10 +65,23 @@ fn suite_of<'a>(map: &'a SiteMap, app: &App) -> Option<&'a FrontApp> {
     map.suite_app().filter(|s| s.package == app.package)
 }
 
-/// The name of an app on its pages. The app of the suite has the name of its entry in the site
-/// map, the others the name of the demo list.
+/// The entry of an app in a group of the site map: the name the menu shows.
+fn entry_of<'a>(map: &'a SiteMap, app: &App) -> Option<&'a GroupApp> {
+    map.app_groups.iter().flat_map(|g| g.apps.iter()).find(|a| a.package == app.package)
+}
+
+/// The name of an app on its pages: the title, the headings, the releases and the links. The app of the
+/// suite has the name of its entry in the site map. An app in a group has the name the menu shows for it,
+/// so the menu and the page cannot call it two things. A hidden demo has the name of the demo list without
+/// the `Az`. The package stays the technical name, see [`short_name`].
 fn name_of<'a>(map: &'a SiteMap, app: &'a App) -> &'a str {
-    suite_of(map, app).map_or_else(|| short_name(app.display_name()), |s| s.name.as_str())
+    if let Some(suite) = suite_of(map, app) {
+        return suite.name.as_str();
+    }
+    match entry_of(map, app) {
+        Some(entry) => entry.name.as_str(),
+        None => short_name(app.display_name()),
+    }
 }
 
 /// True when the app is in a group of the site map or is the app of the suite: it is in the menu,

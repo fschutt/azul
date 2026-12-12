@@ -433,7 +433,7 @@ fn the_pre_check_finds_a_box_and_cuts_its_tags() {
 }
 
 #[test]
-fn with_the_switch_off_no_file_of_the_site_links_the_reader_and_its_pages_are_still_written() {
+fn no_file_of_the_site_links_the_reader_and_its_pages_are_still_written() {
     let (dir, pages) = written_site();
     // an address typed by hand keeps working: the pages of the app are written at both addresses
     for name in ["apps/reader.html", "apps/reader/index.html", "apps/reader/releases.html", "apps/reader/docs.html"] {
@@ -449,9 +449,10 @@ fn with_the_switch_off_no_file_of_the_site_links_the_reader_and_its_pages_are_st
         }
     }
     assert!(seen > 100, "the check saw {seen} files");
-    // the name stays in the menus as plain text, and the other apps of the group keep their links
+    // the Reader is in no group: no menu names it, not even as plain text. The other apps keep their links, ERP among them.
     let front = fs::read_to_string(dir.path().join("index.html")).unwrap();
-    assert_eq!(front.matches("<li><span class=\"fl-plain\">Reader</span></li>").count(), 2, "the flyover and the drawer");
+    assert!(!front.contains("<span class=\"fl-plain\">Reader</span>"), "no menu names the Reader");
+    assert_eq!(front.matches("<li><a href=\"/apps/erp\">ERP</a></li>").count(), 2, "the flyover and the drawer");
     assert!(front.contains("<li><a href=\"/apps/player\">Player</a></li>"));
     // the sitemap of the deploy is the pages found below /apps without the hidden addresses
     let found = docgen::site_map::pages_in(&dir.path().join("apps"), "/apps");
@@ -459,7 +460,7 @@ fn with_the_switch_off_no_file_of_the_site_links_the_reader_and_its_pages_are_st
     let hidden = docgen::apps::hidden_paths();
     let listed: Vec<String> = found.into_iter().filter(|path| !docgen::apps::is_hidden_path(&hidden, path)).collect();
     let xml = docgen::apps::site_map().sitemap_xml(&listed);
-    assert!(!xml.contains("/apps/reader") && xml.contains("/apps/player</loc>"), "{xml}");
+    assert!(!xml.contains("/apps/reader") && xml.contains("/apps/player</loc>") && xml.contains("/apps/erp</loc>"), "{xml}");
 }
 
 // ---- the blocks of the front page ----------------------------------------------------------------------------------
@@ -641,7 +642,7 @@ fn no_page_of_the_site_ends_with_the_name_of_a_product_or_an_app_as_a_bare_link(
 #[test]
 fn the_releases_page_of_an_app_leads_back_in_its_head_and_the_page_does_not_end_with_the_name() {
     let (dir, _) = written_site();
-    for slug in ["contacts", "present", "drive"] {
+    for slug in ["contacts", "present", "erp", "drive"] {
         let html = fs::read_to_string(dir.path().join(format!("apps/{slug}/releases/index.html"))).unwrap();
         let back = format!("<p class=\"app-links\"><a href=\"/apps/{slug}\">&larr; ");
         assert!(html.contains(&back), "apps/{slug}/releases has no link back: {html}");

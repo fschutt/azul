@@ -202,12 +202,16 @@ fn the_five_groups_of_apps_of_the_owner_are_in_the_real_map_in_his_order() {
     assert_eq!(
         groups,
         vec![
-            ("Workspace", vec!["Drive", "Mail", "Meet", "Chat", "Writer", "Sheets", "Show"]),
+            ("Workspace", vec!["Drive", "Mail", "Meet", "Chat", "Writer", "Sheets", "Present"]),
             ("Collaboration", vec!["Calendar", "Notes", "Tasks", "Contacts", "PasswordManager"]),
-            ("Development", vec!["Code", "Review", "ReviewCompanion", "Builder", "Terminal"]),
-            ("Personal", vec!["Maps", "News", "Player", "Reader"]),
+            ("Development", vec!["Code", "Review", "Review Companion", "Builder", "Terminal"]),
+            ("Personal", vec!["Maps", "News", "Player", "ERP"]),
         ]
     );
+    // the Reader is in no group, and no entry is switched off: every app of a group is linked
+    assert!(map.app_groups.iter().flat_map(|g| g.apps.iter()).all(|a| a.linked && a.package != "AzReader"));
+    assert!(map.app_groups.iter().flat_map(|g| g.apps.iter()).any(|a| a.package == "AzERP" && a.name == "ERP"));
+    assert!(map.validate().is_empty(), "{:?}", map.validate());
 }
 
 #[test]
