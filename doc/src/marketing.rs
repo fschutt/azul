@@ -170,7 +170,7 @@ pub fn write_site(
     }
     // Brand logo for the marketing nav (same asset the /ui docs use).
     fs::copy(templates_dir.join("logo.svg"), root_dir.join("logo.svg"))?;
-    // The icon of each product: the orb in its color, as an SVG and as two PNG files.
+    // The icon of each product: the orb in its color, as an SVG and as two PNG files. The blog has its own orb.
     for (path, bytes) in docgen::favicon::files(&docgen::apps::site_map()).map_err(anyhow::Error::msg)? {
         let dest = root_dir.join(path.trim_start_matches('/'));
         if let Some(parent) = dest.parent() {

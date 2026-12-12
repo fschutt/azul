@@ -93,6 +93,18 @@ fn the_icons_of_the_products_are_written_and_the_pages_link_them() {
             assert!(fs::read(&file).unwrap().starts_with(b"\x89PNG"), "{}", file.display());
         }
     }
+    // the blog belongs to no product: its orb has the three files, and its pages link them
+    assert!(dir.path().join("favicons/blog.svg").is_file(), "blog.svg");
+    for size in docgen::favicon::SIZES {
+        let file = dir.path().join(format!("favicons/blog-{size}.png"));
+        assert!(fs::read(&file).unwrap().starts_with(b"\x89PNG"), "{}", file.display());
+    }
+    for name in ["blog/index.html", "blog/2025-12-13-hello-world/index.html"] {
+        let html = fs::read_to_string(dir.path().join(name)).unwrap();
+        assert!(html.contains("href=\"/favicons/blog.svg\""), "{name}");
+        assert!(html.contains("href=\"/favicons/blog-180.png\""), "{name}");
+        assert!(!html.contains("favicon.ico"), "{name}");
+    }
     assert!(dir.path().join("favicon.ico").is_file(), "the default icon stays for a page of no product");
     for (name, product) in [("index.html", "workspace"), ("ci/index.html", "ci"), ("pages/index.html", "pages"), ("storage/index.html", "storage")] {
         let html = fs::read_to_string(dir.path().join(name)).unwrap();

@@ -32,23 +32,100 @@ fn page(path: &str) -> String {
         .1
 }
 
-// ---- the drawing -------------------------------------------------------------------------------
+// ---- reading the pixels ------------------------------------------------------------------------------
+
+/// The RGBA bytes of a PNG file that is `size` by `size`.
+fn decode(bytes: &[u8], size: u32) -> Vec<u8> {
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader = decoder.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    assert_eq!((info.width, info.height), (size, size));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    buf
+}
+
+/// The pixel in column `x` and row `y` of an image that is `size` by `size`.
+fn rgba(buf: &[u8], size: u32, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * size + x) * 4) as usize;
+    [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+}
+
+/// The pixel at `angle` degrees (12 o'clock is 0, clockwise) and `fraction` of the radius of the disc, its gold
+/// edge included. The center is the center of the disc: the middle of the image, moved up by the group.
+fn at(buf: &[u8], size: u32, angle: f64, fraction: f64) -> [u8; 4] {
+    let scale = f64::from(size) / VIEW;
+    let (cx, cy) = apply(&GROUP, (CENTER, CENTER));
+    let radius = OUTER * GROUP[0] * fraction;
+    let (s, c) = angle.to_radians().sin_cos();
+    let x = ((cx + radius * s) * scale).floor();
+    let y = ((cy - radius * c) * scale).floor();
+    rgba(buf, size, x as u32, y as u32)
+}
+
+fn luma(p: [u8; 4]) -> f64 {
+    0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2])
+}
+
+/// The distance of two colors in the cube of red, green and blue.
+fn distance(a: [u8; 4], b: [u8; 4]) -> f64 {
+    (0..3_usize).map(|i| (f64::from(a[i]) - f64::from(b[i])).powi(2)).sum::<f64>().sqrt()
+}
+
+/// What every SVG of an icon holds and none holds: the layers of the gloss inside the file, and nothing a
+/// page could abuse.
+fn assert_glossy_and_clean(svg: &str, what: &str) {
+    for layer in [
+        "id=\"shadow\"",
+        "id=\"rim\"",
+        "id=\"gloss\"",
+        "fill=\"url(#shadow)\"",
+        "fill=\"url(#rim)\"",
+        "fill=\"url(#gloss)\"",
+        "stroke=\"url(#b)\"",
+    ] {
+        assert!(svg.contains(layer), "{what}: no `{layer}`");
+    }
+    for absent in ["filter", "feGaussianBlur", "<text", "<script", "<image", "style=", "xlink:href"] {
+        assert!(!svg.contains(absent), "{what}: `{absent}`");
+    }
+}
+
+/// The top left (315 degrees) against the mirrored point at the bottom right (135 degrees).
+fn lit_from_the_top_left(buf: &[u8], size: u32, fraction: f64) -> (f64, f64) {
+    (luma(at(buf, size, 315.0, fraction)), luma(at(buf, size, 135.0, fraction)))
+}
+
+/// The shadow: soft and black just outside the disc at the bottom right, none above, clear corners.
+fn assert_shadow_and_corners(buf: &[u8], size: u32, what: &str) {
+    let shade = at(buf, size, 160.0, 1.12);
+    assert!(shade[3] > 0 && shade[3] < 255, "{what} {size}: the shadow has the alpha {}", shade[3]);
+    assert!(shade[..3].iter().all(|v| *v < 10), "{what} {size}: the shadow is black: {shade:?}");
+    assert_eq!(rgba(buf, size, size / 2, 0)[3], 0, "{what} {size}: no shadow above the disc");
+    for (x, y) in [(0, 0), (size - 1, 0), (0, size - 1), (size - 1, size - 1)] {
+        assert_eq!(rgba(buf, size, x, y)[3], 0, "{what} {size}: the corner ({x}, {y}) is clear");
+    }
+}
+
+// ---- the drawing of a product -----------------------------------------------------------------------
 
 #[test]
-fn the_svg_is_the_logo_without_its_blur_in_the_tones_of_the_product() {
+fn the_svg_is_the_logo_with_its_gloss_in_the_tones_of_the_product() {
     for product in &map().products {
         let tones = orb::accent_tones(&product.accent);
         let svg = svg(&tones);
         assert!(svg.contains(&format!("stop-color=\"{}\"", tones.hi)), "{}", product.id);
         assert!(svg.contains(&format!("stop-color=\"{}\"", tones.lo)), "{}", product.id);
         assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 26.458 26.458\">"), "{svg}");
-        for absent in ["filter", "feGaussianBlur", "<text", "<script", "<image", "style="] {
-            assert!(!svg.contains(absent), "{}: {absent}", product.id);
-        }
-        assert!(svg.len() < 2000, "{}: {} bytes", product.id, svg.len());
-        // the same shapes: one disc, one arrow
-        assert_eq!(svg.matches("<circle").count(), 1);
-        assert_eq!(svg.matches("<path").count(), 1);
+        assert_glossy_and_clean(&svg, &product.id);
+        assert!(svg.len() < 3000, "{}: {} bytes", product.id, svg.len());
+        // the shapes: the shadow, the disc, the rim and the gold edge are circles; the arrow and the cap of light are paths
+        assert_eq!(svg.matches("<circle").count(), 4, "{}", product.id);
+        assert_eq!(svg.matches("<path").count(), 2, "{}", product.id);
+        assert!(svg.contains(ARROW_PATH), "{}", product.id);
+        // the gold edge is the last shape: it covers the ends of the layers below it
+        assert!(svg.rfind("stroke=\"url(#b)\"").unwrap() > svg.rfind("fill=\"url(#gloss)\"").unwrap(), "{}", product.id);
     }
 }
 
@@ -73,9 +150,73 @@ fn the_numbers_are_the_ones_of_the_logo() {
         assert!(logo.contains(needle), "the logo has no `{needle}`");
     }
     let drawn = svg(&tones_of("ci"));
-    for needle in ["matrix(1.9882 1.4077 -1.6338 2.3076 3.6338 -19.845)", "matrix(1.2604 0 0 1.2604 -3.4443 -3.4443)", ARROW_PATH] {
+    for needle in [
+        "cx=\"13.229\" cy=\"13.229\" r=\"12.434\"",
+        "stroke-width=\"1.1815\"",
+        "matrix(1.9882 1.4077 -1.6338 2.3076 3.6338 -19.845)",
+        "matrix(1.2604 0 0 1.2604 -3.4443 -3.4443)",
+        ARROW_PATH,
+    ] {
         assert!(drawn.contains(needle), "the icon has no `{needle}`");
     }
+}
+
+#[test]
+fn the_derived_numbers_agree_with_the_ones_they_come_from() {
+    assert!((INNER - (RADIUS - EDGE / 2.0)).abs() < 1e-9, "{INNER}");
+    assert!((OUTER - (RADIUS + EDGE / 2.0)).abs() < 1e-9, "{OUTER}");
+    assert_eq!(RIM[2], INNER, "the rim ends where the gold edge starts");
+    // the group is a scale about the center of the logo and a move up by 0.5 units
+    assert!(GROUP[0] == GROUP[3] && GROUP[1] == 0.0 && GROUP[2] == 0.0, "{GROUP:?}");
+    let (x, y) = apply(&GROUP, (CENTER, CENTER));
+    assert!((x - CENTER).abs() < 1e-9 && (y - (CENTER - 0.5)).abs() < 1e-9, "({x}, {y})");
+    // the edge stays inside the icon, and there is room below it for the shadow
+    let (_, top) = apply(&GROUP, (CENTER, CENTER - OUTER));
+    let (_, bottom) = apply(&GROUP, (CENTER, CENTER + OUTER));
+    assert!(top > 0.5 && VIEW - bottom > 1.5, "top {top}, bottom {bottom}");
+    // the shadow circle lies inside the icon and lower than the disc
+    let [sx, sy, sr] = SHADOW;
+    assert!(sx - sr >= 0.0 && sx + sr <= VIEW && sy - sr >= 0.0 && sy + sr <= VIEW, "{SHADOW:?}");
+    assert!(sy > y, "the shadow lies lower than the disc");
+    // the page's numbers: the gloss is white at 0.62 at the top, 0.22 at the middle and 0.03 at the foot
+    assert_eq!(ramp(&GLOSS_STOPS, 0.0), 0.62);
+    assert!((ramp(&GLOSS_STOPS, 0.52) - 0.22).abs() < 1e-12);
+    assert!((ramp(&GLOSS_STOPS, 1.0) - 0.03).abs() < 1e-12);
+}
+
+#[test]
+fn the_gloss_is_the_cap_of_the_page_turned_to_the_top_left() {
+    // the box of the page: the sides 11 % in, the top 4 % down, the height 46 % of the diameter
+    let (w, top, h) = gloss_box();
+    assert!((w - 2.0 * INNER * 0.78).abs() < 1e-9, "{w}");
+    assert!((h - 2.0 * INNER * 0.46).abs() < 1e-9, "{h}");
+    assert!((top - (CENTER - INNER + 2.0 * INNER * 0.04)).abs() < 1e-9, "{top}");
+    // a grid over the logo: the cap stays inside the gold edge, never exceeds its top opacity, covers a good
+    // part of the disc and lies at the top left
+    let (mut lit, mut sum_x, mut sum_y) = (0, 0.0, 0.0);
+    for iy in 0..120 {
+        for ix in 0..120 {
+            let q = (f64::from(ix) * 0.22, f64::from(iy) * 0.22);
+            let a = gloss_alpha(q);
+            assert!((0.0..=0.62).contains(&a), "{q:?}: {a}");
+            if a > 0.0 {
+                let d = ((q.0 - CENTER).powi(2) + (q.1 - CENTER).powi(2)).sqrt();
+                assert!(d < INNER, "{q:?} is {d} from the center, outside the gold edge");
+                lit += 1;
+                sum_x += q.0 - CENTER;
+                sum_y += q.1 - CENTER;
+            }
+        }
+    }
+    assert!(lit > 1500, "{lit} cells of the grid are lit");
+    assert!(sum_x < 0.0 && sum_y < 0.0, "the cap is at the top left: {sum_x}, {sum_y}");
+    let on = |angle: f64, fraction: f64| {
+        let (s, c) = angle.to_radians().sin_cos();
+        gloss_alpha((CENTER + fraction * RADIUS * s, CENTER - fraction * RADIUS * c))
+    };
+    assert!(on(315.0, 0.75) > 0.3, "{}", on(315.0, 0.75));
+    assert_eq!(on(135.0, 0.75), 0.0);
+    assert_eq!(on(180.0, 0.9), 0.0);
 }
 
 #[test]
@@ -112,21 +253,10 @@ fn the_corners_of_the_arrow_are_the_ones_of_its_path() {
 #[test]
 fn the_png_is_a_png_of_the_size_with_a_clear_corner_a_disc_and_a_white_arrow() {
     for size in SIZES {
-        let bytes = png(&tones_of("storage"), size).unwrap();
-        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
-        let decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
-        let mut reader = decoder.read_info().unwrap();
-        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut buf).unwrap();
-        assert_eq!((info.width, info.height), (size, size));
-        assert_eq!(info.color_type, png::ColorType::Rgba);
-        let px = |x: u32, y: u32| {
-            let i = ((y * size + x) * 4) as usize;
-            [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
-        };
-        assert_eq!(px(0, 0)[3], 0, "{size}: the corner is clear");
-        assert_eq!(px(size - 1, size - 1)[3], 0, "{size}: the other corner is clear");
-        let side = px(size / 8 + 1, size / 2);
+        let buf = decode(&png(&tones_of("storage"), size).unwrap(), size);
+        assert_eq!(rgba(&buf, size, 0, 0)[3], 0, "{size}: the corner is clear");
+        assert_eq!(rgba(&buf, size, size - 1, size - 1)[3], 0, "{size}: the other corner is clear");
+        let side = rgba(&buf, size, size / 8 + 1, size / 2);
         assert_eq!(side[3], 255, "{size}: the disc is solid");
         assert!(side[0] > side[2], "{size}: the Storage Server is pink, not blue: {side:?}");
         let white = buf.chunks(4).filter(|p| p[0] > 245 && p[1] > 245 && p[2] > 245 && p[3] == 255).count();
@@ -135,10 +265,46 @@ fn the_png_is_a_png_of_the_size_with_a_clear_corner_a_disc_and_a_white_arrow() {
 }
 
 #[test]
+fn the_orb_of_a_product_is_lit_from_the_top_left_at_both_sizes() {
+    // the radius 0.75 keeps both points off the white arrow; the light point must be lighter than the
+    // brightest tone of the disc, which only the white cap can do
+    for product in map().products.iter().map(|p| p.id.clone()) {
+        let tones = tones_of(&product);
+        let hi = hex(&tones.hi);
+        let hi_luma = 0.299 * hi[0] + 0.587 * hi[1] + 0.114 * hi[2];
+        let sizes: &[u32] = if product == "ci" || product == "storage" { &SIZES } else { &SIZES[..1] };
+        for &size in sizes {
+            let buf = decode(&png(&tones, size).unwrap(), size);
+            let (light, dark) = lit_from_the_top_left(&buf, size, 0.75);
+            assert!(light > dark + 40.0, "{product} at {size}: top left {light}, bottom right {dark}");
+            assert!(light > hi_luma + 20.0, "{product} at {size}: top left {light}, the tone of the disc {hi_luma}");
+        }
+    }
+}
+
+#[test]
+fn the_orb_of_a_product_casts_a_soft_shadow_and_keeps_its_corners_clear() {
+    for size in SIZES {
+        let buf = decode(&png(&tones_of("ci"), size).unwrap(), size);
+        assert_shadow_and_corners(&buf, size, "ci");
+    }
+    // at 180 px a point nearer to the disc is darker still, and the alpha is a real mix
+    let buf = decode(&png(&tones_of("ci"), 180).unwrap(), 180);
+    let near = at(&buf, 180, 160.0, 1.05);
+    let far = at(&buf, 180, 160.0, 1.12);
+    assert!(near[3] > far[3] && far[3] > 0 && near[3] < 255, "{near:?} against {far:?}");
+}
+
+#[test]
 fn a_png_is_small() {
     let tones = tones_of("ci");
-    assert!(png(&tones, 32).unwrap().len() < 6_000);
-    assert!(png(&tones, 180).unwrap().len() < 60_000);
+    for (what, small, big) in [
+        ("ci", png(&tones, 32).unwrap(), png(&tones, 180).unwrap()),
+        ("blog", blog_png(32).unwrap(), blog_png(180).unwrap()),
+    ] {
+        assert!(small.len() < 6_000, "{what}: {} bytes", small.len());
+        assert!(big.len() < 60_000, "{what}: {} bytes", big.len());
+    }
 }
 
 #[test]
@@ -146,8 +312,11 @@ fn the_products_have_different_icons_and_the_ui_keeps_the_blue_of_the_logo() {
     let all = files(&map()).unwrap();
     let get = |path: &str| all.iter().find(|(p, _)| p == path).unwrap_or_else(|| panic!("{path}")).1.clone();
     let m = map();
-    let products: Vec<&str> = m.products.iter().map(|p| p.id.as_str()).collect();
+    let mut products: Vec<&str> = m.products.iter().map(|p| p.id.as_str()).collect();
     assert!(products.len() >= 6, "{products:?}");
+    assert!(!products.contains(&BLOG_ID), "the blog is no product");
+    // the orb of the blog differs from the orb of every product
+    products.push(BLOG_ID);
     for (i, a) in products.iter().enumerate() {
         for b in &products[i + 1..] {
             assert_ne!(get(&svg_path(a)), get(&svg_path(b)), "{a} and {b} share an svg");
@@ -157,6 +326,13 @@ fn the_products_have_different_icons_and_the_ui_keeps_the_blue_of_the_logo() {
     }
     let ui = String::from_utf8(get(&svg_path("ui"))).unwrap();
     assert!(ui.contains("#0071d3") && ui.contains("#000741"), "{ui}");
+    // the three files of the blog are written, and they are what the generators give
+    assert_eq!(get(&svg_path(BLOG_ID)), blog_svg().into_bytes());
+    for size in SIZES {
+        let bytes = get(&png_path(BLOG_ID, size));
+        assert!(bytes.starts_with(b"\x89PNG"), "{size}");
+        assert_eq!(bytes, blog_png(size).unwrap(), "{size}");
+    }
 }
 
 #[test]
@@ -164,12 +340,195 @@ fn two_runs_write_the_same_bytes() {
     let first = files(&map()).unwrap();
     let second = files(&map()).unwrap();
     assert_eq!(first, second);
-    assert_eq!(first.len(), map().products.len() * (1 + SIZES.len()));
+    // three files for each product, and three for the orb of the blog
+    assert_eq!(first.len(), map().products.len() * (1 + SIZES.len()) + (1 + SIZES.len()));
     assert!(first.iter().all(|(path, bytes)| path.starts_with("/favicons/") && !bytes.is_empty()));
     let mut paths: Vec<&str> = first.iter().map(|(p, _)| p.as_str()).collect();
     paths.sort_unstable();
     paths.dedup();
     assert_eq!(paths.len(), first.len(), "no path twice");
+    for path in [svg_path(BLOG_ID), png_path(BLOG_ID, 32), png_path(BLOG_ID, 180)] {
+        assert!(paths.contains(&path.as_str()), "{path}");
+    }
+}
+
+// ---- the orb of the blog -------------------------------------------------------------------------------
+
+#[test]
+fn the_numbers_are_formatted_short() {
+    for (v, text) in [(13.229, "13.23"), (0.0, "0"), (10.0, "10"), (0.42, "0.42"), (1.0, "1"), (5.6, "5.6"), (100.0, "100")] {
+        assert_eq!(num(v), text, "{v}");
+    }
+}
+
+#[test]
+fn the_wheel_has_the_arcs_of_the_drawing_and_closes() {
+    let mut at = 0.0;
+    for (from, to, color) in CYCLE {
+        assert_eq!(from, at, "the arcs follow each other");
+        assert!(to > from, "{from} {to}");
+        assert!(color.starts_with('#') && color.len() == 7, "{color}");
+        at = to;
+    }
+    assert_eq!(at, 360.0, "the wheel closes");
+    // the drawing: Advent violet, Christmas white, Ordinary Time green, Lent purple, the Triduum black,
+    // Easter white, Pentecost red, Ordinary Time green
+    let colors: Vec<&str> = CYCLE.iter().map(|(_, _, c)| *c).collect();
+    assert_eq!(colors, ["#6600b3", "#ffffff", "#006000", "#800080", "#000000", "#ffffff", "#cc0000", "#006000"]);
+    let arcs: Vec<(f64, f64)> = CYCLE.iter().map(|(from, to, _)| (*from, *to)).collect();
+    assert_eq!(
+        arcs,
+        [(0.0, 25.0), (25.0, 43.0), (43.0, 97.0), (97.0, 136.0), (136.0, 144.0), (144.0, 194.0), (194.0, 201.0), (201.0, 360.0)]
+    );
+}
+
+#[test]
+fn the_wheel_is_the_color_of_its_wedge_in_the_middle_of_it_and_blue_in_the_middle_of_the_disc() {
+    let cycle = Cycle::new();
+    let close = |a: Rgb, b: Rgb| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-6);
+    for (angle, color) in [(70.0, "#006000"), (120.0, "#800080"), (170.0, "#ffffff"), (300.0, "#006000"), (12.0, "#6600b3"), (34.0, "#ffffff")] {
+        assert!(close(cycle.wedge_color(angle), hex(color)), "{angle}: {:?}", cycle.wedge_color(angle));
+    }
+    // the blue is the blue of the logo, in the middle only
+    let blue = hex(&orb::accent_tones("blue").hi);
+    assert!(close(cycle.color(33.0, 0.0), blue), "{:?}", cycle.color(33.0, 0.0));
+    assert!(close(cycle.color(33.0, BLUE_REACH), cycle.wedge_color(33.0)));
+    assert!(close(cycle.color(250.0, 1.0), cycle.wedge_color(250.0)));
+    let halfway = cycle.color(250.0, BLUE_REACH / 2.0);
+    assert!(close(halfway, mix(cycle.wedge_color(250.0), blue, 0.5)), "{halfway:?}");
+}
+
+#[test]
+fn the_wedges_blend_smoothly_across_their_borders_and_across_the_top() {
+    let cycle = Cycle::new();
+    let gap = |a: Rgb, b: Rgb| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+    // half a degree at a time, around the whole wheel: no hard edge (the black of the Triduum next to the
+    // white of Easter is 441 apart, the steps are far smaller)
+    for i in 0..720 {
+        let angle = f64::from(i) * 0.5;
+        let step = gap(cycle.wedge_color(angle), cycle.wedge_color((angle + 0.5).rem_euclid(360.0)));
+        assert!(step < 30.0, "at {angle} degrees the step is {step}");
+    }
+    // across the top, where the green of Ordinary Time meets the violet of Advent
+    assert!(gap(cycle.wedge_color(359.5), cycle.wedge_color(0.5)) < 30.0);
+    // the border itself is a half of each
+    let border = cycle.wedge_color(97.0);
+    assert!(gap(border, mix(hex("#006000"), hex("#800080"), 0.5)) < 1.0, "{border:?}");
+    // a narrow wedge keeps most of its color in its middle
+    let red = cycle.wedge_color(197.5);
+    assert!(red[0] > 150.0 && red[0] > red[1] * 2.0 && red[0] > red[2] * 2.0, "{red:?}");
+    let black = cycle.wedge_color(140.0);
+    assert!(black[0] < 60.0 && black[1] < 60.0 && black[2] < 60.0, "{black:?}");
+}
+
+#[test]
+fn the_blog_svg_has_the_wheel_the_blue_middle_and_the_gloss() {
+    let svg = blog_svg();
+    assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 26.458 26.458\">"), "{svg}");
+    assert_glossy_and_clean(&svg, "blog");
+    for layer in ["id=\"blue\"", "id=\"dome\"", "fill=\"url(#blue)\"", "fill=\"url(#dome)\""] {
+        assert!(svg.contains(layer), "no `{layer}`");
+    }
+    assert!(svg.len() < 6000 && svg.len() > 3000, "{} bytes", svg.len());
+    // no arrow: it would hide the blue middle and vanish on the white wedges
+    assert!(!svg.contains(ARROW_PATH));
+    assert!(!svg.contains("fill=\"#fff\""));
+    // the shadow, the blue, the dome, the rim and the gold edge are circles; the slices and the cap are paths
+    assert_eq!(svg.matches("<circle").count(), 5);
+    let paths = svg.matches("<path").count();
+    assert!((20..=50).contains(&paths), "{paths} paths");
+    // the slices are the colors of the wheel: the flat ones of the wedges, and the first one at 2 degrees
+    for color in ["#6600b3", "#006000", "#800080", "#ffffff"] {
+        assert!(svg.contains(&format!("fill=\"{color}\"")), "no slice in {color}");
+    }
+    let first = hex_text(Cycle::new().color(0.5 * SLICE, 1.0));
+    let head = &svg[svg.find("<path d=\"M13.23 13.23L13.23 0.23A13 13 0 0 1 ").expect("a slice at 12 o'clock")..];
+    let fill = &head[head.find("fill=\"").unwrap() + 6..][..7];
+    assert_eq!(fill, first, "the first slice has the color of the wheel at 2 degrees");
+    // the gold edge is the last shape
+    assert!(svg.rfind("stroke=\"url(#b)\"").unwrap() > svg.rfind("fill=\"url(#gloss)\"").unwrap());
+    // the blue middle ends where the weight of the blue is gone
+    assert!(svg.contains("<circle cx=\"13.229\" cy=\"13.229\" r=\"5.6\" fill=\"url(#blue)\"/>"), "{svg}");
+}
+
+#[test]
+fn the_blog_png_shows_the_wheel_blurred_with_blue_in_the_middle() {
+    let size = 180;
+    let buf = decode(&blog_png(size).unwrap(), size);
+    // the middle is blue
+    let middle = at(&buf, size, 0.0, 0.0);
+    assert!(middle[3] == 255 && middle[2] > middle[0] && middle[2] > middle[1], "{middle:?}");
+    // 70 degrees is Ordinary Time, green
+    let green = at(&buf, size, 70.0, 0.7);
+    assert!(green[1] > green[0] && green[1] > green[2], "{green:?}");
+    // 170 degrees is Easter, white: shaded a little by the dome and the rim, but all three channels equal
+    let white = at(&buf, size, 170.0, 0.6);
+    assert!(white[..3].iter().all(|v| *v > 150), "{white:?}");
+    assert!(white[..3].iter().max().unwrap() - white[..3].iter().min().unwrap() < 40, "{white:?}");
+    // 140 degrees is the Triduum, black: much darker than Easter at the same distance from the middle
+    let triduum = at(&buf, size, 140.0, 0.7);
+    let easter = at(&buf, size, 170.0, 0.7);
+    assert!(luma(triduum) < 0.6 * luma(easter), "the Triduum {triduum:?}, Easter {easter:?}");
+    // two points 4 degrees apart on both sides of the border of green and purple at 97 degrees lie closer
+    // than two points one wedge apart: the border is blended, the wedges are not the same
+    let (before, after) = (at(&buf, size, 95.0, 0.7), at(&buf, size, 99.0, 0.7));
+    let (ordinary, lent) = (at(&buf, size, 70.0, 0.7), at(&buf, size, 120.0, 0.7));
+    assert!(distance(ordinary, lent) > 100.0, "{ordinary:?} against {lent:?}");
+    assert!(distance(before, after) < 0.7 * distance(ordinary, lent), "{before:?} {after:?} against {ordinary:?} {lent:?}");
+    assert!(distance(before, after) > 5.0, "the border is not one flat color: {before:?} {after:?}");
+    // the orb is lit from the top left, as the orb of a product is (no arrow here, so the radius is 0.55)
+    let (light, dark) = lit_from_the_top_left(&buf, size, 0.55);
+    assert!(light > dark + 30.0, "top left {light}, bottom right {dark}");
+    // the shadow and the clear corners
+    assert_shadow_and_corners(&buf, size, "blog");
+    let near = at(&buf, size, 160.0, 1.05);
+    assert!(near[3] > at(&buf, size, 160.0, 1.12)[3] && near[3] < 255, "{near:?}");
+}
+
+#[test]
+fn the_blog_png_at_the_size_of_a_tab_has_the_same_look() {
+    let size = 32;
+    let buf = decode(&blog_png(size).unwrap(), size);
+    let middle = at(&buf, size, 0.0, 0.0);
+    assert!(middle[3] == 255 && middle[2] > middle[0] && middle[2] > middle[1], "{middle:?}");
+    let green = at(&buf, size, 70.0, 0.7);
+    assert!(green[1] > green[0] && green[1] > green[2], "{green:?}");
+    let white = at(&buf, size, 170.0, 0.6);
+    assert!(white[..3].iter().all(|v| *v > 150), "{white:?}");
+    assert!(luma(at(&buf, size, 140.0, 0.7)) < 0.6 * luma(at(&buf, size, 170.0, 0.7)));
+    let (light, dark) = lit_from_the_top_left(&buf, size, 0.55);
+    assert!(light > dark + 30.0, "top left {light}, bottom right {dark}");
+    assert_shadow_and_corners(&buf, size, "blog");
+}
+
+#[test]
+fn the_links_of_the_blog_are_the_ones_of_a_product_with_its_id() {
+    let links = links_for_product(BLOG_ID);
+    assert!(links.contains("<link rel=\"icon\" type=\"image/svg+xml\" sizes=\"any\" href=\"/favicons/blog.svg\">"), "{links}");
+    assert!(links.contains("<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/favicons/blog-32.png\">"), "{links}");
+    assert!(links.contains("<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/favicons/blog-180.png\">"), "{links}");
+}
+
+#[test]
+fn the_pages_of_the_blog_have_the_orb_of_the_blog_and_no_product_icon() {
+    let blog = [svg_path(BLOG_ID), png_path(BLOG_ID, 32), png_path(BLOG_ID, 180)];
+    assert_eq!(blog, ["/favicons/blog.svg", "/favicons/blog-32.png", "/favicons/blog-180.png"]);
+    let mut pages = vec![("the index".to_string(), crate::docgen::blog::generate_blog_index())];
+    for post in crate::docgen::blog::get_blog_list() {
+        pages.push((post.file_name.clone(), crate::docgen::blog::generate_blog_post_html(&post)));
+    }
+    for (what, html) in pages {
+        assert_eq!(icon_hrefs(&html), blog, "{what}");
+        assert!(!html.contains("favicon.ico") && !html.contains("/favicons/ui."), "{what}");
+    }
+    // the three files are written with the others, and a page of no product keeps the one icon
+    let written: Vec<String> = files(&map()).unwrap().into_iter().map(|(path, _)| path).collect();
+    for path in &blog {
+        assert!(written.contains(path), "{path}");
+    }
+    assert_eq!(product_of(&map(), "blog"), None);
+    assert_eq!(links_or("blog", "x"), links_for_product(BLOG_ID));
+    assert_eq!(links_or("no-such-page", "x"), "x");
 }
 
 // ---- the links ------------------------------------------------------------------------------------
