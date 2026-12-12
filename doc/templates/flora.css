@@ -1367,8 +1367,10 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 }
 /* A tool page shows the drawing of its product page in its band, with the same markup and the same rule as the band of
    the product page (`.hero .pf-media-diagram`, ui-landing.css): there is no second block under the band. */
-/* The hero picture of ShareDot Pages (docgen::sharedot_hero): text and lines in the ink of the band, so both themes follow. */
-.pages-hero-svg{display:block;width:100%;height:auto}
+/* The hero picture of ShareDot Pages (docgen::sharedot_hero): text and lines in the ink of the band, so both themes follow.
+   It is 80% of the column, centred. On a phone the column is 364px wide (412px minus 2 x 24px of padding) and the picture keeps
+   that width: the floor of 364px, or the whole column when the column is narrower still. */
+.pages-hero-svg{display:block;width:max(80%,min(100%,364px));height:auto;margin:0 auto}
 .pages-hero-svg text{font-family:var(--font-sans,Georgia,serif);font-size:14.5px;fill:var(--fl-band-ink,#ECEEF4)}
 .pages-hero-svg .pg-prog,.pages-hero-svg .pg-tag{font-family:var(--font-serif,Georgia,serif);font-style:italic;font-size:13.5px;fill:var(--fl-band-soft,rgba(236,238,244,.74))}
 .pages-hero-svg .pg-tag{font-size:13px}
@@ -4136,8 +4138,6 @@ body.nav-open .fl-beta { visibility: hidden; }
 .pf-defs { margin: 0 0 10px; }
 .pf-defs dt { margin: 10px 0 0; overflow-wrap: anywhere; }
 .pf-defs dd { margin: 0 0 0 1.2em; }
-/* The line under a printed session or screen of a block: it says what is real output and what is made up. */
-.pf-caption { margin: 6px 0 0; font-size: 13px; font-style: italic; opacity: 0.8; }
 .pf img { display: block; max-width: 100%; height: auto; margin: 0 0 10px; border-radius: var(--fl-r); }
 .pf pre { margin: 0 0 10px; overflow-x: auto; }
 

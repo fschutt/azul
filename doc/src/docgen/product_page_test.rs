@@ -57,15 +57,14 @@ fn the_unshipped_products_get_a_page_at_the_address_of_the_site_map() {
 }
 
 #[test]
-fn every_ci_feature_is_a_two_column_section_but_the_block_of_azdrive_and_the_list_of_commands_and_has_no_planned_label() {
+fn every_ci_feature_is_a_two_column_section_but_the_block_of_azdrive_and_has_no_planned_label() {
     let html = page("ci");
     let data = data_of("ci");
-    assert!(data.features.len() >= 14, "the page has its blocks");
+    assert!(data.features.len() >= 10, "the page has its blocks");
     for f in &data.features {
-        // every block is a two-column session, but the one that says how Azlin CI and AzDrive belong together (a picture) and the
-        // list of the commands (words only)
+        // every block is a two-column session, but the one that says how Azlin CI and AzDrive belong together (a picture)
         assert!(
-            is_pair(f) && !f.terminal.is_empty() || f.name == "Integrated with AzDrive" && f.terminal.is_empty() || f.name == "Commands" && f.terminal.is_empty(),
+            is_pair(f) && !f.terminal.is_empty() || f.name == "Integrated with AzDrive" && f.terminal.is_empty(),
             "{}: every /ci block is a 2-column terminal section",
             f.name
         );
@@ -335,17 +334,19 @@ fn the_sign_up_takes_sharedot_pages() {
     assert!(line.split('"').nth(1).unwrap().split(',').any(|id| id == "pages"), "{line}");
 }
 
-/// ShareDot Pages has its mesh in the hero band. The one feature below it carries the real
-/// Workspace Pages phone and desktop screenshots, with no planned label or boxed card grid.
+/// ShareDot Pages has its mesh in the hero band. The second section carries the real Workspace Pages phone and desktop
+/// screenshots, with no planned label or boxed card grid.
 #[test]
-fn sharedot_pages_has_its_diagram_in_the_hero_and_device_screenshots_in_the_first_section() {
+fn sharedot_pages_has_its_diagram_in_the_hero_and_device_screenshots_in_the_second_section() {
     let page = data_of("pages");
-    // The owner took three blocks away (2026-12-10: "less is more for now"), and the AzCI session's input of 2026-12-12 gives the page
-    // six sections, the first of them the one with the screenshots.
+    // The page was written again on 2026-12-12 for the owner of a small shop: four sections, each with what the person wants, what they do
+    // and what they see. The screenshots of AzWorkspace stand with the step that puts the site online.
     let names: Vec<&str> = page.features.iter().map(|f| f.name.as_str()).collect();
-    assert_eq!(names, ["Publish a page", "Start from a template", "Package and send", "What the admin sees", "Link or Proxy", "Visitors"]);
-    assert!(is_pair(&page.features[0]), "the first feature has its two screenshots");
-    let pair = page.features[0].image_pair.as_ref().expect("the phone and desktop screenshots");
+    assert_eq!(names, PAGES_SECTIONS.map(|(name, _)| name));
+    let at = names.iter().position(|n| *n == "Put it online").unwrap();
+    assert!(is_pair(&page.features[at]), "the section that puts the site online has its two screenshots");
+    assert_eq!(page.features.iter().filter(|f| f.image_pair.is_some()).count(), 1, "one pair of screenshots");
+    let pair = page.features[at].image_pair.as_ref().expect("the phone and desktop screenshots");
     assert!(pair.mobile.src.ends_with("workspace-pages-mobile.webp"));
     assert!(pair.desktop.src.ends_with("workspace-pages-desktop.webp"));
     let html = written("pages");
@@ -675,11 +676,15 @@ fn the_storage_page_has_a_section_for_each_block_an_image_column_for_each_pictur
 const COLUMN_CHARS: usize = 64;
 const COMMAND_CHARS: usize = 58;
 
+/// The blocks of /ci whose session is made up, because the commands or their outputs are not built yet. The page says nothing
+/// about it: an example is an example. The other sessions are the real outputs of the program.
+const MADE_UP_BLOCKS: [&str; 3] = ["Secrets", "After a push", "Agents"];
+
 #[test]
 fn every_line_of_a_made_up_session_of_wasm_ci_fits_the_code_column_and_a_real_one_fits_the_limit_of_a_line() {
     let data = data_of("ci");
     for f in &data.features {
-        let (command_max, line_max) = if f.caption.as_deref() == Some(MADE_UP) { (COMMAND_CHARS, COLUMN_CHARS) } else { (TERMINAL_CHARS_MAX, TERMINAL_CHARS_MAX) };
+        let (command_max, line_max) = if MADE_UP_BLOCKS.contains(&f.name.as_str()) { (COMMAND_CHARS, COLUMN_CHARS) } else { (TERMINAL_CHARS_MAX, TERMINAL_CHARS_MAX) };
         for line in &f.terminal {
             let (len, max) = match line.strip_prefix("$ ") {
                 Some(command) => (command.chars().count(), command_max),
@@ -745,9 +750,9 @@ fn an_intro_is_one_or_two_short_sentences_and_a_page_may_go_without() {
 fn the_examples_of_wasm_ci_are_printed_sessions_with_commands_that_have_a_copy_button() {
     let data = data_of("ci");
     let sessions: Vec<&Feature> = data.features.iter().filter(|f| !f.terminal.is_empty()).collect();
-    assert!(sessions.len() >= 11, "the eleven sections show a session each");
+    assert!(sessions.len() >= 10, "the ten flows show a session each");
     let plain: Vec<&str> = data.features.iter().filter(|f| f.terminal.is_empty()).map(|f| f.name.as_str()).collect();
-    assert_eq!(plain, ["Integrated with AzDrive", "Commands"], "every other /ci block has a terminal session");
+    assert_eq!(plain, ["Integrated with AzDrive"], "every other /ci block has a terminal session");
     let html = written("ci");
     for f in &sessions {
         assert!(f.terminal[0].starts_with("$ "), "{}", f.name);
@@ -1092,13 +1097,17 @@ fn the_hero_picture_of_sharedot_pages_has_the_orbs_the_flow_and_text_a_phone_can
         assert!(svg.contains(&format!(">{words}</text>")), "{words}");
     }
     // a text alternative that tells the story, and the same words as the title of the picture
-    assert!(svg.contains("role=\"img\" aria-label=\"A developer publishes a page file"), "{svg}");
+    assert!(svg.contains("role=\"img\" aria-label=\"A developer sends a site to a safe store."), "{svg}");
     let alt = &svg[svg.find("aria-label=\"").unwrap() + 12..];
     let alt = &alt[..alt.find('"').unwrap()];
     assert!(svg.contains(&format!("<title>{alt}</title>")));
     assert!(alt.split_whitespace().count() <= 45, "{alt}");
-    for part in ["developer", "encrypted storage", "Sync", "proxy", "users", "administrator", "domain", "Workspace"] {
+    for part in ["developer", "safe store", "server", "visitors", "administrator", "address"] {
         assert!(alt.contains(part), "the alt text names {part}");
+    }
+    // the words of the alt text are the words of a person, not the names of the parts of the system
+    for jargon in [".sdt", "encrypted", "Sync", "proxy", "domain", "DNS", "Workspace"] {
+        assert!(!alt.contains(jargon), "the alt text has no `{jargon}`");
     }
     // every text stands inside the 300 x 244 picture
     for text in svg.split("<text ").skip(1) {
@@ -1129,6 +1138,41 @@ fn the_hero_picture_of_sharedot_pages_has_the_orbs_the_flow_and_text_a_phone_can
     }
 }
 
+/// The width the picture of /pages has in a column of this width, by the rule of flora.css: `max(80%, min(100%, 364px))`.
+fn picture_width(column: f64) -> f64 {
+    (0.8 * column).max(column.min(PHONE_COLUMN))
+}
+
+/// The column of the band on the phone preset of 412 px: the screen minus 2 x 24 px of padding of `.container`.
+const PHONE_COLUMN: f64 = 364.0;
+
+#[test]
+fn the_picture_of_pages_is_80_percent_of_its_column_and_keeps_the_width_it_has_on_a_phone() {
+    let css = include_str!("../../templates/flora.css");
+    let rule = css.lines().find(|l| l.starts_with(".pages-hero-svg{")).expect("the rule of the size");
+    assert_eq!(rule, ".pages-hero-svg{display:block;width:max(80%,min(100%,364px));height:auto;margin:0 auto}");
+    // the phone column is the screen of the preset minus the padding of the container
+    assert!(css.contains(".container {\n    max-width: 1200px;\n    margin: 0 auto;\n    padding: 0 24px;\n}"));
+    assert_eq!(412.0 - 2.0 * 24.0, PHONE_COLUMN);
+    // the columns of the band: two columns of the widest container (1200 - 2 x 24 - 48) / 2, the same at 1024 px, the single column
+    // at its widest (600 px), the phone, and a small phone (360 - 48)
+    let before_and_after = [(552.0, 441.6), (464.0, 371.2), (600.0, 480.0), (364.0, 364.0), (312.0, 312.0)];
+    assert_eq!((1200.0 - 2.0 * 24.0 - 48.0) / 2.0, 552.0);
+    assert_eq!((1024.0 - 2.0 * 24.0 - 48.0) / 2.0, 464.0);
+    for (column, want) in before_and_after {
+        assert!((picture_width(column) - want).abs() < 0.05, "{column}: {} but {want}", picture_width(column));
+    }
+    // 80% of the column wherever the column is wider than the phone's, and never narrower than the phone's
+    for column in [460.0, 552.0, 600.0] {
+        assert!((picture_width(column) - 0.8 * column).abs() < 0.001, "{column}");
+    }
+    for column in [320.0, 364.0, 400.0] {
+        assert!(picture_width(column) >= column.min(PHONE_COLUMN) - 0.001, "{column}");
+    }
+    // the drawing itself is untouched: the same box, 300 x 244
+    assert!(sharedot_hero_svg().contains("viewBox=\"0 0 300 244\""));
+}
+
 #[test]
 fn the_mesh_is_drawn_once_in_the_band_and_the_sections_below_it_have_none() {
     let html = written("pages");
@@ -1146,7 +1190,11 @@ fn every_product_has_a_tile_of_its_own_and_every_app_the_motif_of_its_group() {
     assert_eq!(tile_for("storage-docs").as_deref(), Some("damask"));
     assert_eq!(tile_for("sdk").as_deref(), Some("rosette"));
     assert_eq!(tile_for("ci").as_deref(), Some("lattice"));
+    assert_eq!(tile_for("ci-docs").as_deref(), Some("lattice"));
+    assert_eq!(tile_for("ci-ctl").as_deref(), Some("lattice"));
     assert_eq!(tile_for("pages").as_deref(), Some("rauten"));
+    assert_eq!(tile_for("pages-proxy").as_deref(), Some("rauten"));
+    assert_eq!(tile_for("pages-proxy-docs").as_deref(), Some("rauten"));
     assert_eq!(tile_for("workspace-apps").as_deref(), Some("horns"));
     // the groups of apps of the site map: Workspace, Collaboration, Personal and Development
     assert_eq!(tile_for("app-mail").as_deref(), Some("vine"));
@@ -1190,24 +1238,21 @@ fn every_tile_has_its_file_and_its_rule_in_the_stylesheet() {
     assert!(dir.join("patterns/fleur.svg").exists());
 }
 
-// ---- /ci: the eleven sections, the commands, the made-up line ----------------------------------------------------
+// ---- /ci: the flows, and no line about the outputs ------------------------------------------------------------------
 
-/// The line under every printed session of /ci: the outputs are examples, not real runs.
-const MADE_UP: &str = "example output; names and numbers are made up";
-
-/// The sections of /ci in the order of the list of the AzCI session, each with the start of the command that its session shows.
-const CI_SECTIONS: [(&str, &str); 11] = [
+/// The boxes of /ci in the order of the flows a person goes through, each with the start of the command that its session shows. The
+/// rare commands (export, trace, bench, metrics, workaround, explain, cache gc and purge, tool replicate) are in the documentation only.
+const CI_SECTIONS: [(&str, &str); 10] = [
     ("Run a command", "azci run -- "),
+    ("Many steps at once", "azci split "),
     ("Can it run at all?", "azci check "),
     ("Where would it go?", "azci plan "),
     ("Your own machines", "azci node add "),
     ("A workflow file", "azci inventory "),
     ("Cache", "azci cache stats"),
-    ("Tools", "azci tool ls"),
     ("Secrets", "azci run --secret "),
-    ("Numbers", "azci report "),
-    ("Native steps", "azci native allow macos"),
-    ("Workarounds", "azci explain "),
+    ("After a push", "azci install git-hook"),
+    ("Agents", "azci enable --agents"),
 ];
 
 /// The verbs of `azci`: the commands of its help text, then the projected commands that an example shows.
@@ -1215,14 +1260,6 @@ const AZCI_VERBS: &[&str] = &[
     "setup", "run", "status", "wait", "log", "cancel", "files", "get", "split", "job", "inventory", "check", "plan", "export", "cache",
     "tool", "node", "report", "metrics", "workaround", "explain", "native", "secret", "bench", "trace", "install", "enable", "repos",
     "artifacts",
-];
-
-/// The commands of the help text of the program that the list of commands names, each as the start of a term.
-const BUILT_COMMANDS: &[&str] = &[
-    "azci setup", "azci run ", "azci status", "azci wait ", "azci log ", "azci cancel ", "azci files ", "azci get ", "azci split ",
-    "azci job ", "azci inventory ", "azci check ", "azci plan ", "azci export ", "azci cache ", "azci tool ", "azci node add ",
-    "azci node ls", "azci report", "azci metrics ", "azci workaround ", "azci explain ", "azci native allow macos", "azci secret",
-    "azci bench ", "azci trace ",
 ];
 
 /// The text a reader sees in the body of a page: what stands between `<main` and `</main>`, without scripts, styles and tags.
@@ -1265,12 +1302,14 @@ fn the_four_pages() -> Vec<(String, String)> {
     all
 }
 
+
 #[test]
-fn wasm_ci_has_the_eleven_sections_in_the_order_of_the_list_each_with_its_command() {
+fn wasm_ci_has_the_ten_flows_in_order_each_with_its_command_and_nothing_else_before_the_drive_block() {
     let data = data_of("ci");
-    let names: Vec<&str> = data.features.iter().take(CI_SECTIONS.len()).map(|f| f.name.as_str()).collect();
-    let want: Vec<&str> = CI_SECTIONS.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names, want, "the eleven sections come first, in this order");
+    let names: Vec<&str> = data.features.iter().map(|f| f.name.as_str()).collect();
+    let mut want: Vec<&str> = CI_SECTIONS.iter().map(|(name, _)| *name).collect();
+    want.push("Integrated with AzDrive");
+    assert_eq!(names, want, "the flows come in this order, then the block of AzDrive");
     let html = written("ci");
     let mut at = 0;
     for (name, command) in CI_SECTIONS {
@@ -1285,48 +1324,40 @@ fn wasm_ci_has_the_eleven_sections_in_the_order_of_the_list_each_with_its_comman
     }
 }
 
-/// The line under a session of real output that has lines left out, and under one that has a made-up network.
-const REAL_CUT: &str = "real output, shortened; ... marks lines left out";
-const PLAN_MIX: &str = "real output, shortened; the second plan uses made-up nodes";
-
-/// The line under the session of each section of /ci. A session of real output has none unless something is left out or made up.
-/// The made-up line stands only under the sessions whose commands are not built, or whose output is not built.
-const CI_CAPTIONS: [(&str, Option<&str>); 14] = [
-    ("Run a command", None),
-    ("Can it run at all?", Some(REAL_CUT)),
-    ("Where would it go?", Some(PLAN_MIX)),
-    ("Your own machines", Some(REAL_CUT)),
-    ("A workflow file", Some(REAL_CUT)),
-    ("Cache", Some(REAL_CUT)),
-    ("Tools", None),
-    ("Secrets", Some(MADE_UP)),
-    ("Numbers", Some(REAL_CUT)),
-    ("Native steps", Some(MADE_UP)),
-    ("Workarounds", Some(REAL_CUT)),
-    ("After a push", Some(MADE_UP)),
-    ("Agents", Some(MADE_UP)),
-    ("Logs and files", Some(MADE_UP)),
-];
+#[test]
+fn the_page_of_ci_has_no_list_of_commands_and_links_to_the_documentation_that_has_it() {
+    let data = data_of("ci");
+    assert!(!data.features.iter().any(|f| f.name == "Commands" || !f.definitions.is_empty()), "the list of commands is on /ci/docs");
+    for gone in ["Tools", "Numbers", "Native steps", "Workarounds", "Logs and files"] {
+        assert!(!data.features.iter().any(|f| f.name == gone), "`{gone}` is in the documentation, not on the page");
+    }
+    let html = written("ci");
+    assert!(!html.contains("<dl class=\"pf-defs\">"), "no list of definitions on the page");
+    assert!(hero_of(&html).contains("href=\"/ci/docs\""), "the band links to the documentation");
+    // the rare commands are not on the page, in no box and no session
+    let text = visible_text(&html);
+    for rare in ["azci export", "azci trace", "azci bench", "azci metrics", "azci workaround", "azci explain", "azci cache gc", "azci cache purge", "azci tool replicate"] {
+        assert!(!text.contains(rare), "`{rare}` is for the documentation");
+    }
+}
 
 #[test]
-fn every_session_of_ci_says_under_it_what_is_real_and_what_is_made_up_and_a_block_without_a_session_has_no_line() {
-    let data = data_of("ci");
-    let html = written("ci");
-    let sessions: Vec<&Feature> = data.features.iter().filter(|f| !f.terminal.is_empty()).collect();
-    assert_eq!(sessions.len(), CI_CAPTIONS.len());
-    for (f, (name, caption)) in sessions.iter().zip(CI_CAPTIONS) {
-        assert_eq!(f.name, name);
-        assert_eq!(f.caption.as_deref(), caption, "{name}");
+fn no_page_has_a_line_under_a_session_that_says_the_output_is_an_example_or_made_up() {
+    let map = map();
+    let mut all = pages(&map);
+    all.extend(crate::docgen::tool_pages::pages(&map).expect("the tool pages"));
+    for (path, html) in &all {
+        assert!(!html.contains("pf-caption"), "{path}: a line under a session");
+        let text = visible_text(html).to_lowercase();
+        for line in ["example output", "example screen", "names and numbers are made up", "real output, shortened", "marks lines left out", "the second plan uses made-up nodes"] {
+            assert!(!text.contains(line), "{path}: `{line}`");
+        }
     }
-    for f in data.features.iter().filter(|f| f.terminal.is_empty()) {
-        assert_eq!(f.caption, None, "{}: a block with no session has no line about its outputs", f.name);
+    let css = include_str!("../../templates/flora.css");
+    assert!(!css.contains("pf-caption"), "the rule of the line is gone with the line");
+    for toml in [include_str!("../../product_pages.toml"), include_str!("../../tool_pages.toml")] {
+        assert!(!toml.lines().any(|l| l.trim_start().starts_with("caption")), "no caption in the data");
     }
-    let lines = CI_CAPTIONS.iter().filter(|(_, c)| c.is_some()).count();
-    assert_eq!(html.matches("<p class=\"pf-caption\">").count(), lines, "one line under each session that has one");
-    assert_eq!(html.matches(&format!("<p class=\"pf-caption\">{MADE_UP}</p>")).count(), 5, "the made-up line stands under five sessions only");
-    // the line stands in the right column under the session, not among the words
-    let at = html.find("<p class=\"pf-caption\">").unwrap();
-    assert!(html[..at].rfind("class=\"feature-code\"").unwrap() > html[..at].rfind("class=\"feature-intro\"").unwrap(), "the line stands under the session");
 }
 
 #[test]
@@ -1412,49 +1443,21 @@ fn a_workflow_file_says_that_waited_for_jobs_are_assumed_and_a_publishing_step_n
     assert!(f.text.contains("A step that publishes is never run"), "{}", f.text);
     assert!(f.items.iter().any(|i| i == "The jobs it waits for are assumed, not run."), "{:?}", f.items);
     assert!(f.terminal.iter().any(|l| l.starts_with("$ azci inventory ")), "the only command of this block that has a real output");
-    for command in ["inventory", "job", "export"] {
+    for command in ["inventory", "job"] {
         assert!(f.items.iter().any(|i| i.starts_with(command)), "{command} has its item: {:?}", f.items);
     }
+    assert!(!f.items.iter().any(|i| i.starts_with("export")), "export is for the documentation");
     assert!(!f.terminal.iter().any(|l| l.contains("azci workflow")), "the built command is `job`");
 }
 
 #[test]
-fn the_native_steps_name_the_five_reasons_of_the_closed_list_and_the_secrets_name_the_scopes() {
+fn the_secrets_name_the_scopes_and_the_cache_leaves_the_rare_commands_to_the_documentation() {
     let data = data_of("ci");
-    let native = data.features.iter().find(|f| f.name == "Native steps").expect("the section");
-    for (item, reason) in native.items.iter().zip(["wasm-lib-fails", "graphics", "os-sdk", "memory", "kernel"]) {
-        assert!(item.starts_with(&format!("{reason}: ")), "{item}");
-    }
-    assert_eq!(native.items.len(), 5, "the list is closed");
-    assert!(native.text.contains("@macos"), "{}", native.text);
     let secrets = data.features.iter().find(|f| f.name == "Secrets").expect("the section");
     assert!(secrets.text.contains("only the secrets it names") && secrets.text.contains("runner, environment, repository, organization"), "{}", secrets.text);
     assert!(secrets.text.contains("narrowest scope wins"), "{}", secrets.text);
-}
-
-#[test]
-fn the_numbers_section_has_the_privacy_line_of_the_metrics() {
-    let f = data_of("ci").features.into_iter().find(|f| f.name == "Numbers").expect("the section");
-    assert!(f.items.iter().any(|i| i.starts_with("Numbers and ids only, never a command line, a variable or a path")), "{:?}", f.items);
-    assert!(f.items.iter().any(|i| i.contains("At most 2 KB a second")), "{:?}", f.items);
-    assert!(f.items.iter().any(|i| i.contains("AZCI_METRICS=off")), "{:?}", f.items);
-    assert!(f.terminal.iter().any(|l| l.starts_with("$ azci report ")), "the table of a run");
-}
-
-#[test]
-fn the_commands_of_ci_are_a_list_of_definitions_with_one_entry_for_each_command_of_the_program() {
-    let data = data_of("ci");
-    let commands = data.features.iter().find(|f| f.name == "Commands").expect("the block of the commands");
-    assert!(commands.terminal.is_empty() && commands.caption.is_none() && !is_pair(commands), "a list of words, one column");
-    for start in BUILT_COMMANDS {
-        assert!(commands.definitions.iter().any(|d| d.term.starts_with(start)), "no entry for `{start}`");
-    }
-    assert!(!commands.definitions.iter().any(|d| d.term.contains("regress")), "the cases of the project are not for the site");
-    let html = written("ci");
-    assert_eq!(html.matches("<dl class=\"pf-defs\">").count(), 1);
-    assert_eq!(html.matches("<dt><code>").count(), commands.definitions.len(), "one term for each entry");
-    assert_eq!(html.matches("<dd>").count(), commands.definitions.len());
-    assert!(html.contains("-- '&lt;cmd&gt;'</code></dt>"), "the terms are escaped");
+    let cache = data.features.iter().find(|f| f.name == "Cache").expect("the section");
+    assert!(!cache.items.iter().any(|i| i.starts_with("gc ") || i.contains("purge")), "gc and purge are for the documentation: {:?}", cache.items);
 }
 
 #[test]
@@ -1503,16 +1506,15 @@ fn the_pages_of_ci_show_no_private_name_and_the_nodes_are_called_what_they_are()
     assert!(ci.contains("example-node"), "the example node is called example-node");
 }
 
-// ---- /pages: the six sections of ShareDot Pages ------------------------------------------------------------------
+// ---- /pages: four sections for the owner of a small shop ---------------------------------------------------------
 
-/// The sections of /pages in the order of the AzCI session's input (3.2), each with a phrase its words or its screen must hold.
-const PAGES_SECTIONS: [(&str, &str); 6] = [
-    ("Publish a page", ".azlin/pages"),
-    ("Start from a template", "New folder from template"),
-    ("Package and send", "Package as page (.sdt)"),
-    ("What the admin sees", "What this page asks for"),
-    ("Link or Proxy", "Proxy"),
-    ("Visitors", "azl.signIn()"),
+/// The sections of /pages in order, each with a phrase that its words must hold. Each says what the person wants, what they do and
+/// what they see. The details (file endings, folders, servers, the sign-in modes) are in the documentation.
+const PAGES_SECTIONS: [(&str, &str); 4] = [
+    ("Start your site", "New folder from template"),
+    ("Put it online", "Package as page"),
+    ("Change it later", "Package the folder again"),
+    ("Choose who sees it", "passkey"),
 ];
 
 fn all_words_of(f: &Feature) -> String {
@@ -1524,8 +1526,16 @@ fn all_words_of(f: &Feature) -> String {
     out
 }
 
+/// The words of a text in lower case.
+fn lower_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '.'))
+        .map(|w| w.trim_matches('.').to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
 #[test]
-fn sharedot_pages_has_the_six_sections_in_order_and_each_says_its_key_words() {
+fn sharedot_pages_has_the_four_sections_in_order_and_each_says_its_key_words() {
     let data = data_of("pages");
     let names: Vec<&str> = data.features.iter().map(|f| f.name.as_str()).collect();
     let want: Vec<&str> = PAGES_SECTIONS.iter().map(|(name, _)| *name).collect();
@@ -1540,56 +1550,77 @@ fn sharedot_pages_has_the_six_sections_in_order_and_each_says_its_key_words() {
 }
 
 #[test]
-fn the_page_file_is_explained_before_its_extension_and_a_sdt_is_never_called_a_zip() {
+fn each_section_of_pages_says_what_the_person_wants_then_what_to_do_in_one_or_two_steps() {
     let data = data_of("pages");
-    let first = data.features.iter().find(|f| all_words_of(f).contains(".sdt")).expect("a section names .sdt");
-    let words = all_words_of(first);
-    assert!(words.find("page file").expect("the words `page file`") < words.find(".sdt").unwrap(), "{words}");
-    assert_eq!(first.name, "Publish a page", "the first section is the first use");
-    let text = visible_text(&written("pages")).to_lowercase();
-    assert!(!text.contains("zip"), "a .sdt is not a zip");
+    for f in &data.features {
+        let first = f.text.split(". ").next().unwrap();
+        assert!(first.starts_with("You "), "{}: the first sentence is what the person wants: `{first}`", f.name);
+        // the steps are short, and a section has one or two of them; the last section lists the choices instead
+        for item in &f.items {
+            assert!(item.split_whitespace().count() <= 12, "{}: `{item}` is a long step", f.name);
+        }
+        if f.name != "Choose who sees it" {
+            assert!((1..=2).contains(&f.items.len()), "{}: {:?}", f.name, f.items);
+        }
+        // short sentences, about twelve words
+        for sentence in f.text.split(". ").chain(f.items.iter().map(String::as_str)) {
+            assert!(sentence.split_whitespace().count() <= 14, "{}: `{sentence}` is a long sentence", f.name);
+        }
+    }
 }
 
 #[test]
-fn the_sections_of_pages_name_the_templates_the_link_and_the_five_sign_in_modes_in_order() {
+fn the_copy_of_pages_has_no_jargon_and_no_marketing_word_and_the_details_are_in_the_documentation() {
     let data = data_of("pages");
-    let section = |name: &str| data.features.iter().find(|f| f.name == name).expect(name);
-    let templates = section("Start from a template").items.join("\n");
-    let order = ["Blank", "Astro Starter", "Astro Starlight", "Vite app with the Azlin client"];
-    let mut at = 0;
-    for t in order {
-        at += templates[at..].find(t).unwrap_or_else(|| panic!("{t} is not in the list, or not in order")) + t.len();
+    // what a small shop does not know, and what the first lines must not show: file endings, folders, the names of the parts of the system
+    const JARGON: &[&str] = &[".sdt", ".azlin", ".azlin/pages", "pages vm", "dns", "sync", "synced", "encrypted", "relay", "link", "proxy", "ssh", "tls", "https", "wasm", "webassembly", "token", "mesh", "bundle"];
+    const MARKETING: &[&str] = &[
+        "seamless", "seamlessly", "powerful", "effortless", "effortlessly", "blazing", "revolutionary", "easy", "easily", "simply", "robust", "cutting-edge",
+        "world-class", "best-in-class", "unlock", "leverage", "supercharge", "game-changing", "magic", "magical", "ultimate", "next-generation", "enterprise-grade",
+    ];
+    for f in &data.features {
+        let words = lower_words(&all_words_of(f));
+        for jargon in JARGON {
+            let found = if jargon.starts_with('.') { all_words_of(f).to_lowercase().contains(jargon) } else { words.iter().any(|w| w == jargon) };
+            assert!(!found, "{}: `{jargon}` is for the documentation", f.name);
+        }
+        for word in MARKETING {
+            assert!(!words.iter().any(|w| w == word), "{}: `{word}` is a marketing word", f.name);
+        }
+        assert!(!all_words_of(f).contains("zip"), "{}: a page file is not a zip", f.name);
     }
-    assert!(templates.contains("Astro Starter") && section("Start from a template").items.iter().any(|l| l.contains("Astro Starter") && l.contains("default")));
-    assert!(section("Start from a template").text.contains("static files") && section("Start from a template").text.contains("no login form"));
-    let send = section("Package and send");
-    assert!(send.text.contains("Share link") && send.text.contains("Send to admin"), "{}", send.text);
-    assert!(send.items.iter().any(|i| i.contains("A bare public link is not offered")), "{:?}", send.items);
-    let admin = section("What the admin sees");
-    assert!(admin.text.contains("Nothing runs before the admin approves"), "{}", admin.text);
-    let asked = admin.items.join(" ").to_lowercase();
-    for part in ["statements", "sign-in mode", "external hosts", "dependencies", "publisher"] {
-        assert!(asked.contains(part), "{part}");
+    // the details are written down on the page of the documentation
+    let docs = crate::docgen::tool_docs::proxy_markdown();
+    for detail in [".sdt", "azproxy package", "azproxy install", "azproxy connect", "azproxy cert", "azl.signIn()", "New folder from template", "Package as page"] {
+        assert!(docs.contains(detail), "the documentation of Page Proxy lacks `{detail}`");
     }
-    let mode = section("Link or Proxy");
-    assert!(mode.text.contains("Link means the share link is the page") && mode.text.contains("Proxy means a Pages VM serves it"), "{}", mode.text);
-    assert!(mode.items.iter().any(|i| i.contains("caching") && i.contains("pre-compressed") && i.contains("certificate")), "{:?}", mode.items);
-    let visitors = section("Visitors");
+}
+
+#[test]
+fn the_sign_in_choices_of_pages_are_four_plain_sentences_and_the_five_modes_are_in_the_documentation_in_order() {
+    let data = data_of("pages");
+    let choose = data.features.iter().find(|f| f.name == "Choose who sees it").expect("the section");
     assert_eq!(
-        visitors.items,
-        ["Anonymous.", "Your own identity provider.", "Passkeys at the site.", "Team members only.", "Key as account."],
-        "the five modes, in this order"
+        choose.items,
+        ["Anyone can open it.", "Visitors sign in with a passkey.", "Visitors sign in with an account you already run.", "Only your team opens it."]
     );
-    assert!(visitors.text.contains("never handles a token"), "{}", visitors.text);
+    let docs = crate::docgen::tool_docs::proxy_markdown();
+    let at = docs.find("## Who may visit").expect("the section of the sign-in modes");
+    let part = &docs[at..];
+    let part = &part[..part[3..].find("\n## ").map_or(part.len(), |n| n + 3)];
+    let mut from = 0;
+    for mode in ["Anonymous.", "An identity provider", "Passkeys at the site.", "Team members only.", "Key as account."] {
+        from += part[from..].find(mode).unwrap_or_else(|| panic!("`{mode}` is not in the documentation, or not in order")) + mode.len();
+    }
+    assert!(part.contains("never handles a token"), "{part}");
 }
 
-// ---- a printed screen, a caption and a list of definitions ---------------------------------------------------
+// ---- a printed screen and a list of definitions ---------------------------------------------------
 
 #[test]
-fn a_screen_a_caption_and_a_list_of_definitions_are_checked_like_the_other_parts_of_a_block() {
+fn a_screen_and_a_list_of_definitions_are_checked_like_the_other_parts_of_a_block() {
     let mut f = feature("A", "One sentence.");
     f.screen = vec!["Screen".to_string(), "  row".to_string()];
-    f.caption = Some("example screen".to_string());
     assert_eq!(feature_problems("p", &f), Vec::<String>::new());
     let has = |f: &Feature, what: &str| feature_problems("p", f).iter().any(|p| p.contains(what));
     let mut long = f.clone();
@@ -1604,12 +1635,6 @@ fn a_screen_a_caption_and_a_list_of_definitions_are_checked_like_the_other_parts
     let mut two = f.clone();
     two.terminal = vec!["$ azci ls".to_string()];
     assert!(has(&two, "one of code, terminal and screen"));
-    let mut alone = feature("A", "One sentence.");
-    alone.caption = Some("example screen".to_string());
-    assert!(has(&alone, "nothing to put it under"));
-    let mut wordy = f.clone();
-    wordy.caption = Some("word ".repeat(CAPTION_WORDS_MAX + 1));
-    assert!(has(&wordy, "caption"));
     let mut defs = feature("A", "One sentence.");
     defs.definitions = vec![Definition { term: "azci run".to_string(), text: "Start a job.".to_string() }];
     assert_eq!(feature_problems("p", &defs), Vec::<String>::new());
@@ -1624,17 +1649,14 @@ fn a_screen_a_caption_and_a_list_of_definitions_are_checked_like_the_other_parts
 }
 
 #[test]
-fn a_screen_is_the_right_column_with_its_caption_and_definitions_are_a_list_and_never_a_table() {
+fn a_screen_is_the_right_column_and_definitions_are_a_list_and_never_a_table() {
     let mut f = feature("Backends", "One sentence.");
     f.screen = vec!["Backends   shop".to_string(), "  main   <libsql>".to_string()];
-    f.caption = Some("example screen; names and numbers are made up".to_string());
     assert!(is_pair(&f), "a block with a screen has two columns");
     let html = pair_section_html(&f);
     assert!(html.contains("role=\"region\" aria-label=\"Screen: Backends\""), "{html}");
     assert!(html.contains("&lt;libsql&gt;") && !html.contains("copy-btn"), "{html}");
-    let code = html.find("class=\"feature-code\"").expect("the right column");
-    let caption = html.find("<p class=\"pf-caption\">example screen; names and numbers are made up</p>").expect("the line under the screen");
-    assert!(code < caption && caption < html.find("</section>").unwrap(), "the line stands in the right column, under the panel");
+    assert!(!html.contains("pf-caption"), "no line under a screen: {html}");
     let mut g = feature("Commands", "One sentence.");
     g.definitions = vec![Definition { term: "azci run -- '<cmd>'".to_string(), text: "Start a job.".to_string() }];
     assert!(!is_pair(&g), "a list of definitions is words, one column");
@@ -1643,7 +1665,7 @@ fn a_screen_is_the_right_column_with_its_caption_and_definitions_are_a_list_and_
         assert!(!html.contains("<table"), "{html}");
     }
     let css = include_str!("../../templates/flora.css");
-    for rule in [".pf-defs dt {", ".pf-defs dd {", ".pf-caption {"] {
+    for rule in [".pf-defs dt {", ".pf-defs dd {"] {
         assert!(css.contains(rule), "flora.css has `{rule}`");
     }
     assert!(!css.contains("pf-defs td") && !css.contains("pf-defs th"), "no table rules for a list");

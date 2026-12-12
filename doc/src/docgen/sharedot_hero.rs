@@ -123,8 +123,8 @@ static TAGS: [(&str, &[&str], bool); 2] = [("sync-1", &["Sync"], true), ("sync-2
 static RING_LABELS: [(&str, &str, &str); 1] = [("store", "Storage Mesh", "encrypted")];
 
 /// The description of the picture, the same as its `<title>`.
-static ALT: &str = "A developer publishes a page file to encrypted storage with Sync. A proxy serves it to users via a link. \
-                    An administrator points the domain at the proxy with Workspace.";
+static ALT: &str = "A developer sends a site to a safe store. A server shows it to visitors. \
+                    An administrator points the address at the server.";
 
 // ---- the seed, the generator of numbers, smooth noise ------------------------------------------------
 

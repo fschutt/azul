@@ -43,9 +43,6 @@ pub const DEFINITIONS_MAX: usize = 40;
 pub const DEFINITION_TERM_CHARS_MAX: usize = 110;
 pub const DEFINITION_WORDS_MAX: usize = 24;
 
-/// The most words of the caption under a terminal session or a screen.
-pub const CAPTION_WORDS_MAX: usize = 12;
-
 /// The most buttons under the title of a page.
 pub const BUTTONS_MAX: usize = 3;
 
@@ -85,9 +82,6 @@ pub struct Feature {
     /// has no Copy button. A block has one of `code`, `terminal` and `screen`.
     #[serde(default)]
     pub screen: Vec<String>,
-    /// One short line under the terminal session or the screen, for example that its names and numbers are made up.
-    #[serde(default)]
-    pub caption: Option<String>,
     /// A list of definitions under the text: a term (a command, for example) and what it does, one below the other. It is a list of
     /// words, never a table, so it reads on a phone.
     #[serde(default)]
@@ -420,14 +414,6 @@ pub fn feature_problems(what: &str, feature: &Feature) -> Vec<String> {
             problems.push(format!("{what}: the screen of `{name}` shows no command (`$ `); that is a terminal"));
         }
     }
-    if let Some(caption) = &feature.caption {
-        if caption.trim().is_empty() || caption.split_whitespace().count() > CAPTION_WORDS_MAX {
-            problems.push(format!("{what}: the caption of `{name}` is one line of at most {CAPTION_WORDS_MAX} words"));
-        }
-        if feature.code.is_none() && feature.terminal.is_empty() && feature.screen.is_empty() {
-            problems.push(format!("{what}: `{name}` has a caption and nothing to put it under"));
-        }
-    }
     if feature.items.len() > ITEMS_MAX {
         problems.push(format!("{what}: `{name}` lists at most {ITEMS_MAX} items"));
     }
@@ -514,11 +500,6 @@ fn lists_html(feature: &Feature) -> String {
         out.push_str("</dl>\n");
     }
     out
-}
-
-/// The line under the right column of a block, when the block has one.
-fn caption_html(feature: &Feature) -> String {
-    feature.caption.as_ref().map(|c| format!("<p class=\"pf-caption\">{}</p>\n", esc(c))).unwrap_or_default()
 }
 
 /// The words of a block: the heading with its flag, the sentence and the lists.
@@ -621,7 +602,7 @@ pub fn pair_section_html(feature: &Feature) -> String {
         ));
     }
     if let Some(code) = right {
-        out.push_str(&format!("<div class=\"feature-code\">\n{code}\n{}</div>\n", caption_html(feature)));
+        out.push_str(&format!("<div class=\"feature-code\">\n{code}\n</div>\n"));
     }
     out.push_str("</div>\n</div>\n</section>\n");
     out
@@ -880,8 +861,8 @@ pub fn tile_for(page_id: &str) -> Option<String> {
         "workspace" | "workspace-apps" | "workspace-faq" => "horns",
         "storage" | "storage-releases" | "storage-docs" | "storage-ctl" => "damask",
         "sdk" | "sdk-docs" => "rosette",
-        "ci" | "ci-ctl" => "lattice",
-        "pages" | "pages-proxy" => "rauten",
+        "ci" | "ci-docs" | "ci-ctl" => "lattice",
+        "pages" | "pages-proxy" | "pages-proxy-docs" => "rauten",
         _ => return None,
     };
     Some(tile.to_string())
