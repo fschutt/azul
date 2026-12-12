@@ -64,6 +64,15 @@ if reads:
         label, len(reads), len(big), sum(1 for d in big if d["owned"] == 1), sum(1 for d in big if d["owned"] == 0)))
     stats("read: open", [d["open_us"] for d in big])
     stats("read: read", [d["read_us"] for d in big])
+    sizes = collections.Counter(d["size"] for d in big)
+    print("RESULT | spawn trace | %s | sizes of the files read (over 1 MB): %s" % (
+        label, ", ".join("%d bytes (%.1f MB) x%d" % (k, k / 1048576.0, v) for k, v in sizes.most_common(4))))
+    rates = sorted(d["size"] / d["read_us"] / 1000.0 for d in big if d["read_us"] > 0)
+    if rates:
+        print("RESULT | spawn trace | %s | read rate of those files: median %.2f GB/s" % (label, statistics.median(rates)))
+    hrates = sorted(d["size"] / (d["hashed"] - d["found"]) / 1000.0 for d in spawn if d.get("kind") == "wasm" and d.get("size", 0) > 1000000 and d["hashed"] > d["found"])
+    if hrates:
+        print("RESULT | spawn trace | %s | sha256 rate over those files: median %.2f GB/s" % (label, statistics.median(hrates)))
 lx = ev.get("LOADEXE", [])
 if lx:
     stats("loadexe ok", [d["us"] for d in lx if d["ok"] == "true"])
