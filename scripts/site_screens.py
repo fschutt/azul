@@ -21,7 +21,8 @@ into screens.json. The file names are positional and can change when scenes are 
 A scene with `strip = false` is for a feature section only: the front strip of the app leaves it out.
 A scene may name `open` (a file the system hands to the app), `args` (more switches) and `data` (a folder of the repository
 whose files are copied into the fresh data folder of the run, in the layout the app keeps its data in). A scene with an
-`app_state` table instead restores that JSON object through setup.app_state / set_app_state and takes only its picture.
+`app_state` table (or an `app_state_file`, a JSON file of the repository) instead restores that JSON object through setup.app_state /
+set_app_state and takes only its picture. The display preset of a phone scene is still set before it.
 An app that shows the desktop only says `platforms = ["desktop"]`. An app that no page of /apps shows says `platforms = []`: it has
 hero scenes only. It may name its binary (`bin`) and the features of its package that the binary needs (`features`).
 A `[[app.hero_scene]]` is a scene for a hero picture only. It is run like a scene and leaves no picture in the folder of the app, so
@@ -98,7 +99,7 @@ MOBILE_ASPECT = (16 / 9, 20 / 9)
 # The scenario ends with the one picture of the scene. A scene must not take its own.
 FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # The keys a scene may set.
-SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom", "app_state"}
+SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "data", "theme", "mode", "env", "preset", "crop_top", "crop_bottom", "app_state", "app_state_file"}
 APP_KEYS = {"package", "bin", "features", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene", "hero_scene"}
 # The name of a binary of a package: `bin` of an app.
 BIN_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
@@ -117,6 +118,21 @@ PRESETS = ("off", "pixel8", "iphone_island", "iphone_notch", "iphone_home_button
 
 class DataError(Exception):
     """The scene data is wrong. The message names the place."""
+
+
+def read_app_state(name):
+    """The JSON object of the file `name` (from the root of the repository) and none, or none and why not. A file of states is the
+    app's own envelope: the app's name, its format's version and the state (`kind`, `version`, `state`)."""
+    path = ROOT / name
+    if not path.is_file():
+        return None, "app_state_file names %s, which is not a file of the repository" % name
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return None, "app_state_file %s is not JSON: %s" % (name, error)
+    if not isinstance(state, dict):
+        return None, "app_state_file %s is not a JSON object" % name
+    return state, None
 
 
 def load(path=SCENES):
@@ -252,6 +268,15 @@ def load(path=SCENES):
                     errors.append("%s: a step is a table with an op" % at)
                 elif step["op"] in FORBIDDEN_OPS:
                     errors.append("%s: the step %s is the scenario's own, the scene ends with one picture" % (at, step["op"]))
+            if "app_state_file" in scene:
+                if "app_state" in scene:
+                    errors.append("%s: app_state and app_state_file are one or the other" % at)
+                else:
+                    state, why = read_app_state(scene["app_state_file"])
+                    if why:
+                        errors.append("%s: %s" % (at, why))
+                    else:
+                        scene["app_state"] = state
             if "app_state" in scene:
                 if not isinstance(scene["app_state"], dict):
                     errors.append("%s: app_state is the JSON object of the application's RefAny state" % at)
@@ -580,6 +605,12 @@ def scenario(m, app, scene, dump=None):
     printed after every step (a try of a new scene: the log names what the next step can click)."""
     if "app_state" in scene:
         steps = []
+        if scene.get("preset", "off") != "off":
+            # The preset is the window's environment (the bars, the touch), not the app's state: it is set over the state
+            preset_step = {"op": "set_display_preset", "preset": scene["preset"]}
+            if scene.get("under_bars"):
+                preset_step["under_bars"] = True
+            steps += [preset_step, {"op": "wait_frame"}, {"op": "wait_frame"}, {"op": "wait_settled", "timeout_ms": 3000}]
         if dump:
             steps += [{"op": "get_html_string"}, {"op": "print_response"}, {"op": "get_accessibility_tree"}, {"op": "print_response"}]
         steps.append({"op": "take_screenshot"})

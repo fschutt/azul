@@ -628,7 +628,63 @@ class Scenarios(unittest.TestCase):
             "dpi": 192,
             "app_state": {"place": "home", "entries": [{"name": "fake.txt"}]},
         })
+        # a phone scene sets the preset (the window's environment) over the state, then settles; the picture is the only other step
+        self.assertEqual(scenario["steps"], [
+            {"op": "set_display_preset", "preset": "pixel8"},
+            {"op": "wait_frame"},
+            {"op": "wait_frame"},
+            {"op": "wait_settled", "timeout_ms": 3000},
+            {"op": "take_screenshot"},
+        ])
+
+    def test_an_app_state_scene_of_a_desktop_has_no_preset_to_set(self):
+        text = SMALL.replace('alt = "A document."', 'alt = "A document."\napp_state = { place = "home" }')
+        m = small(text)
+        app = m["app"][0]
+        scenario = ss.scenario(m, app, app["scene"][1])[0]
+        self.assertEqual(scenario["setup"]["app_state"], {"place": "home"})
         self.assertEqual(scenario["steps"], [{"op": "take_screenshot"}])
+
+    def test_an_app_state_scene_can_name_a_json_file_of_the_repository(self):
+        text = SMALL.replace(
+            'alt = "A document."',
+            'alt = "A document."\napp_state_file = "scripts/site_screens/states/drive-connect.json"',
+        )
+        m = small(text)
+        scene = m["app"][0]["scene"][1]
+        expected = json.loads((ss.ROOT / "scripts/site_screens/states/drive-connect.json").read_text(encoding="utf-8"))
+        self.assertEqual(scene["app_state"], expected)
+        self.assertEqual(ss.scenario(m, m["app"][0], scene)[0]["setup"]["app_state"], expected)
+
+    def test_an_app_state_file_that_is_missing_or_not_an_object_or_given_twice_is_refused(self):
+        for line, words in (
+            ('app_state_file = "scripts/site_screens/states/no-such-file.json"', "which is not a file of the repository"),
+            ('app_state_file = "scripts/site_screens/samples/contacts.csv"', "is not JSON"),
+            ('app_state_file = "scripts/site_screens/states/drive-connect.json"\napp_state = { place = "home" }', "one or the other"),
+        ):
+            text = SMALL.replace('alt = "A document."', 'alt = "A document."\n' + line)
+            with self.assertRaises(ss.DataError) as raised:
+                small(text)
+            self.assertIn(words, str(raised.exception), line)
+
+    def test_every_scene_of_azdrive_is_a_state_of_the_app_and_fits_its_window(self):
+        m = ss.load()
+        drive = next(app for app in m["app"] if app["slug"] == "drive")
+        scenes = drive["scene"] + drive["hero_scene"]
+        self.assertEqual(len(scenes), 6)
+        for scene in scenes:
+            state = scene["app_state"]
+            self.assertEqual((state["kind"], state["version"]), ("azdrive", 1), scene["id"])
+            self.assertNotIn("steps", scene, scene["id"])
+            spec = m["platform"][scene["platform"]]
+            window = state["state"]["window"]
+            self.assertEqual((window["width"], window["height"]), (spec["width"], spec["height"]), scene["id"])
+            self.assertEqual(state["state"]["form"], "phone" if scene["platform"] == "mobile" else "desktop", scene["id"])
+            self.assertEqual(scene["args"].count("--cache-dir"), 1, scene["id"])
+            self.assertEqual(scene["args"][scene["args"].index("--cache-dir") + 1], "{data}/cache", scene["id"])
+            made = ss.scenario(m, drive, scene)[0]
+            self.assertEqual(made["setup"]["app_state"], state, scene["id"])
+            self.assertEqual(made["steps"][-1], {"op": "take_screenshot"}, scene["id"])
 
     def test_an_app_state_scene_cannot_hide_extra_steps_or_an_open_action(self):
         text = SMALL.replace(

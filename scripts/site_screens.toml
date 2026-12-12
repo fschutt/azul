@@ -513,8 +513,11 @@ alt = "The merge screen with two contacts side by side and a choice of value for
 args = ["--screen", "duplicates"]
 
 # ---------------------------------------------------------------------------------------------------
-# AzDrive reads a copy of the sample folder as its home, in the data folder of the run: that is not a git checkout, so the
-# status bar shows no branch. It shows its dialogs inside the window.
+# AzDrive's pictures are made from a state: each scene names a JSON file of scripts/site_screens/states (the fake drives, the rows
+# of the folder, the view, the tabs, a search, the output of a command, a dialog), the e2e runner sets it as the app's whole state
+# (setup.app_state) and takes the picture. Nothing of the computer is read for it: the folder, the drives and the kit are made
+# from fixtures in the folder of the run. The switches only keep the window's own start away from the user's folders and drives.
+# The scenes show the dialogs inside the window.
 [[app]]
 package = "AzDrive"
 slug = "drive"
@@ -529,40 +532,16 @@ name = "Connect"
 key = "connect"
 strip = false
 alt = "The form to connect a data source, with the fields of an S3 drive filled in with sample values."
-args = ["--dialogs", "inline", "--drives", "{data}/drives.json"]
-steps = [
-  { op = "click", selector = "#__azdrive_side_add_drive" },
-  { op = "click", text = "Connect data source" },
-  { op = "click", selector = "#__azdrive_add_service_s3" },
-  { op = "click", selector = "#__azdrive_add_name" },
-  { op = "key_down", key = "a", modifiers = { ctrl = true } },
-  { op = "key_up", key = "a" },
-  { op = "text_input", text = "Family photos" },
-  { op = "click", selector = "#__azdrive_add_field_endpoint" },
-  { op = "text_input", text = "https://s3.example.com" },
-  { op = "click", selector = "#__azdrive_add_field_region" },
-  { op = "text_input", text = "eu-central-1" },
-  { op = "click", selector = "#__azdrive_add_field_bucket" },
-  { op = "text_input", text = "family-photos" },
-  { op = "click", selector = "#__azdrive_add_field_access_key_id" },
-  { op = "text_input", text = "AKIAEXAMPLE0000" },
-  { op = "click", selector = "#__azdrive_add_field_secret_access_key" },
-  { op = "text_input", text = "example-secret-key" },
-]
+args = ["--home", "{data}/home", "--downloads", "{data}/downloads", "--drives", "{data}/drives.json", "--cache-dir", "{data}/cache"]
+app_state_file = "scripts/site_screens/states/drive-connect.json"
 
 [[app.scene]]
 platform = "desktop"
 name = "Layouts"
 key = "layouts"
 alt = "A folder in the details layout with the preview of a picture docked at the right."
-data = "scripts/site_screens/samples"
-args = ["--home", "{data}/drive-home", "--open", "Home", "--layout", "details", "--drives", "{data}/drives.json"]
-steps = [
-  { op = "wait", ms = 500 },
-  { op = "click", x = 100.0, y = 298.0 },
-  { op = "click", selector = ".__azul-native-sidebar-toggle" },
-  { op = "wait", ms = 500 },
-]
+args = ["--home", "{data}/home", "--downloads", "{data}/downloads", "--drives", "{data}/drives.json", "--cache-dir", "{data}/cache"]
+app_state_file = "scripts/site_screens/states/drive-layouts.json"
 
 [[app.scene]]
 platform = "desktop"
@@ -570,14 +549,9 @@ name = "Search"
 key = "search"
 strip = false
 alt = "A word typed in the bar lists the best results in a panel under it, while the folder stays open."
-data = "scripts/site_screens/samples"
-args = ["--home", "{data}/drive-home", "--open", "Home", "--drives", "{data}/drives.json"]
+args = ["--home", "{data}/home", "--downloads", "{data}/downloads", "--drives", "{data}/drives.json", "--cache-dir", "{data}/cache"]
 # The results are a popover. On a desktop it is a window of its own, and the picture of the window holds it over the page.
-steps = [
-  { op = "click", selector = "#__azbar_input" },
-  { op = "text_input", text = "garden" },
-  { op = "wait", ms = 1000, real = true },
-]
+app_state_file = "scripts/site_screens/states/drive-search.json"
 
 [[app.scene]]
 platform = "desktop"
@@ -585,53 +559,23 @@ name = "Tabs"
 key = "tabs"
 strip = false
 alt = "Two folder tabs and the command line at the foot with the output of a command."
-data = "scripts/site_screens/samples"
-args = ["--home", "{data}/drive-home", "--open", "Home", "--drives", "{data}/drives.json"]
-steps = [
-  { op = "wait", ms = 500 },
-  { op = "key_down", key = "t", modifiers = { ctrl = true } },
-  { op = "key_up", key = "t" },
-  { op = "key_down", key = "f", modifiers = { ctrl = true, meta = true } },
-  { op = "key_up", key = "f" },
-  { op = "text_input", text = "/go Home/Garden" },
-  { op = "key_down", key = "Return" },
-  { op = "key_up", key = "Return" },
-  { op = "wait", ms = 800 },
-  { op = "key_down", key = "f", modifiers = { ctrl = true, meta = true } },
-  { op = "key_up", key = "f" },
-  { op = "key_down", key = "a", modifiers = { ctrl = true } },
-  { op = "key_up", key = "a" },
-  { op = "text_input", text = "/sh cat seed-order.txt" },
-  { op = "key_down", key = "Return" },
-  { op = "key_up", key = "Return" },
-  # The command is a process of the machine: it needs real time, not frames, to print its output.
-  { op = "wait", ms = 2500, real = true },
-]
+args = ["--home", "{data}/home", "--downloads", "{data}/downloads", "--drives", "{data}/drives.json", "--cache-dir", "{data}/cache"]
+app_state_file = "scripts/site_screens/states/drive-tabs.json"
 
-# The scenes of the hero pictures: the phone layout of AzDrive (--form phone is AZDRIVE_FORM=phone), over the same sample folder.
+# The scenes of the hero pictures: the phone layout of AzDrive, over the same sample folder (the state says `form: phone`).
 [[app.hero_scene]]
 platform = "mobile"
 name = "Home"
 key = "home"
-data = "scripts/site_screens/samples"
-args = ["--home", "{data}/drive-home", "--open", "Home", "--drives", "{data}/drives.json"]
-env = { AZDRIVE_FORM = "phone" }
-steps = [
-  { op = "wait", ms = 500 },
-]
+args = ["--home", "{data}/home", "--downloads", "{data}/downloads", "--drives", "{data}/drives.json", "--cache-dir", "{data}/cache"]
+app_state_file = "scripts/site_screens/states/drive-hero-home.json"
 
 [[app.hero_scene]]
 platform = "mobile"
 name = "Drives"
 key = "drives"
-data = "scripts/site_screens/samples"
-args = ["--home", "{data}/drive-home", "--open", "Home", "--drives", "{data}/drives.json"]
-env = { AZDRIVE_FORM = "phone" }
-steps = [
-  { op = "wait", ms = 500 },
-  { op = "click", selector = ".__azul-native-sidebar-toggle" },
-  { op = "wait", ms = 500 },
-]
+args = ["--home", "{data}/home", "--downloads", "{data}/downloads", "--drives", "{data}/drives.json", "--cache-dir", "{data}/cache"]
+app_state_file = "scripts/site_screens/states/drive-hero-drives.json"
 
 # ---------------------------------------------------------------------------------------------------
 [[app]]
