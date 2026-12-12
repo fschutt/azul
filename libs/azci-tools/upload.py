@@ -150,9 +150,10 @@ class Turso:
         except urllib.error.HTTPError as e:
             sys.exit(f"Turso answered HTTP {e.code}")
         except urllib.error.URLError as e:
-            sys.exit(f"Turso is not reachable: {e.reason}")
+            # the reason can carry the host name: say only what kind of failure it was
+            sys.exit(f"Turso is not reachable ({type(e.reason).__name__})")
         if first["type"] != "ok":
-            sys.exit(f"Turso refused a statement: {first['error']['message']}")
+            sys.exit(f"Turso refused a statement: {first['error']['message'][:200]}")
         return [[self.decode(c) for c in row] for row in first["response"]["result"]["rows"]]
 
 
