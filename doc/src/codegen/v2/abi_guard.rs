@@ -301,6 +301,8 @@ pub fn rust_items(ir: &CodegenIR, config: &CodegenConfig) -> String {
             b.blank();
             b.line("#[cold]");
             b.line("#[inline(never)]");
+            // The volatile read only keeps the static linked; a function pointer is not the composite value the lint is about.
+            b.line("#[allow(clippy::volatile_composites)]");
             b.line("fn az_abi_check_slow() {");
             b.indent();
             b.line("// Names the load-time entry below: a linker that pulls this code in");
@@ -310,7 +312,7 @@ pub fn rust_items(ir: &CodegenIR, config: &CodegenConfig) -> String {
             b.line("// whole app fails (\"ADRP out of range\"); the section type is a root of the");
             b.line("// linker's dead stripping, the entry is kept without being named.");
             b.line("#[cfg(not(target_vendor = \"apple\"))]");
-            b.line("let _ = unsafe { core::ptr::read_volatile(&AZ_ABI_CHECK_AT_LOAD) };");
+            b.line("let _ = unsafe { core::ptr::read_volatile(&raw const AZ_ABI_CHECK_AT_LOAD) };");
             b.line("az_abi_check_hash(unsafe { AzAbi_getHash() });");
             b.line("AZ_ABI_CHECKED.store(true, core::sync::atomic::Ordering::Relaxed);");
             b.dedent();
@@ -331,10 +333,7 @@ pub fn rust_items(ir: &CodegenIR, config: &CodegenConfig) -> String {
     b.line("if app_hash == lib_hash {");
     b.line("    return None;");
     b.line("}");
-    b.line(&format!(
-        "Some(::std::format!(\"{}\", app_hash, lib_hash))",
-        rust_message_format()
-    ));
+    b.line(&format!("Some(::std::format!(\"{}\"))", rust_message_format()));
     b.dedent();
     b.line("}");
     b.blank();
@@ -345,7 +344,7 @@ pub fn rust_items(ir: &CodegenIR, config: &CodegenConfig) -> String {
     b.indent();
     b.line("if let Some(message) = az_abi_mismatch_message(AZ_ABI_HASH, lib_hash) {");
     b.indent();
-    b.line("::std::eprintln!(\"{}\", message);");
+    b.line("::std::eprintln!(\"{message}\");");
     b.line("::std::process::abort();");
     b.dedent();
     b.line("}");
@@ -414,11 +413,12 @@ pub fn hex_literal(hash: u64) -> String {
     format!("0x{hash:016x}")
 }
 
-/// The mismatch message as a Rust format string (`{:016x}` app, then lib).
+/// The mismatch message as a Rust format string (`{app_hash:016x}`, then `{lib_hash:016x}`: the two parameters of
+/// `az_abi_mismatch_message`).
 fn rust_message_format() -> String {
     format!(
-        "azul: ABI mismatch - this app was built against the azul ABI {{:016x}}, but the libazul \
-         it loaded has the ABI {{:016x}} (its struct layouts or function signatures differ; \
+        "azul: ABI mismatch - this app was built against the azul ABI {{app_hash:016x}}, but the libazul \
+         it loaded has the ABI {{lib_hash:016x}} (its struct layouts or function signatures differ; \
          calling into it would misread memory) - {REBUILD_HINT}."
     )
 }
@@ -785,7 +785,8 @@ mod tests {
     fn the_mismatch_message_names_both_hashes_and_the_rebuild_hint() {
         let rust = rust_items(ir(), &CodegenConfig::dll_dynamic());
         assert!(rust.contains(REBUILD_HINT));
-        assert_eq!(rust_message_format().matches("{:016x}").count(), 2);
+        assert_eq!(rust_message_format().matches("{app_hash:016x}").count(), 1);
+        assert_eq!(rust_message_format().matches("{lib_hash:016x}").count(), 1);
         let c = c_items(ir());
         assert!(c.contains(REBUILD_HINT));
         assert_eq!(c_message_format().matches("%016llx").count(), 2);

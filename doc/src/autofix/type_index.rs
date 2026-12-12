@@ -3925,8 +3925,10 @@ fn extract_custom_impls_from_items(items: &[Item]) -> BTreeMap<String, Vec<Strin
                 let tokens = m.mac.tokens.to_string();
                 let type_name = tokens.trim().to_string();
                 if !type_name.is_empty() {
+                    // the macro also writes `impl Copy for <type> {}`: the type is a plain function pointer
                     let callback_traits = vec![
                         "Clone",
+                        "Copy",
                         "Debug",
                         "Hash",
                         "PartialEq",

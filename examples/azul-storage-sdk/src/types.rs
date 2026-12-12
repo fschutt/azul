@@ -364,7 +364,7 @@ impl StoragePutOptions {
     }
 }
 
-/// The settings of an S3-compatible bucket: AWS S3, Cloudflare R2, MinIO.
+/// The settings of an S3-compatible bucket: AWS S3, Cloudflare R2, `MinIO`.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct StorageS3Config {

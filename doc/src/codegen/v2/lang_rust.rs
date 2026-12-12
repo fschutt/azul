@@ -22,6 +22,30 @@ use super::{
 
 pub struct RustGenerator;
 
+/// The clippy lints of the `pedantic` and `nursery` groups that the generated Rust files allow, by name.
+/// The reasons and the counts stand in the header the generator writes (see `generate`).
+static STYLE_LINTS_OF_THE_SHAPES: &[&str] = &[
+    "use_self",
+    "ref_as_ptr",
+    "ptr_as_ptr",
+    "transmute_ptr_to_ptr",
+    "ptr_cast_constness",
+    "must_use_candidate",
+    "return_self_not_must_use",
+    "missing_const_for_fn",
+    "option_if_let_else",
+    "missing_errors_doc",
+    "unreadable_literal",
+    "cloned_instead_of_copied",
+    "pub_underscore_fields",
+    "similar_names",
+    "too_long_first_doc_paragraph",
+    "non_send_fields_in_send_ty",
+    "ignored_unit_patterns",
+    "redundant_closure_for_method_calls",
+    "fn_params_excessive_bools",
+];
+
 /// The prefix every C-ABI symbol carries, unconditionally.
 ///
 /// `IrBuilder` spells every export as `format!("Az{type}_{method}")` — see
@@ -86,10 +110,30 @@ impl LanguageGenerator for RustGenerator {
         //     which is exactly how this module is structured.
         //   non_upper_case_globals (253) — constant names come from api.json and
         //     must match the C ABI spelling, not Rust convention.
-        //   variant_size_differences (234) — FFI enum layout is dictated by
-        //     api.json; the generator has no freedom to box a large variant.
+        //   variant_size_differences (234) and clippy::large_enum_variant (57) — FFI enum
+        //     layout is dictated by api.json; the generator has no freedom to box a large variant.
         //   elided_lifetimes_in_paths (59), let_underscore_drop (51),
         //   missing_copy_implementations / missing_debug_implementations (127).
+        //
+        // The clippy lints below are the style lints of the `pedantic` and `nursery` groups that fire in the file
+        // (clippy 1.100, default features, 2026-12-12). The groups themselves are not allowed: a lint of them that
+        // is not named here reports. The default groups (`clippy::all`) are not allowed at all: the generator is
+        // changed where one of them fires. The counts are the findings in `dll_api_internal.rs`.
+        //
+        //   use_self (42,989), ref_as_ptr (16,426), ptr_as_ptr (41,642), transmute_ptr_to_ptr (4,792),
+        //   ptr_cast_constness (438) — one shape for every type: `&*(self as *const AzX as *const <real path>)`.
+        //     Written with `Self`, `ptr::from_ref` and `.cast()`, every one of the emitters changes, for no
+        //     difference in the machine code.
+        //   must_use_candidate (13,663), return_self_not_must_use (1,393) — a `#[must_use]` on every wrapper would
+        //     change which calls of the Rust API warn. That is a decision about the API, not about the lint.
+        //   missing_const_for_fn (1,652) — the wrappers call `extern "C"` functions, and the accessors are
+        //     `const`-able only by accident of their bodies.
+        //   option_if_let_else (524) — the `From<Option<T>>` match reads like the C enum it builds.
+        //   The rest come from the text of api.json (docs, constant values, field names, `fn_body` strings), so a
+        //   change is a change of api.json, one finding at a time: missing_errors_doc (50), unreadable_literal (34),
+        //   cloned_instead_of_copied (31), pub_underscore_fields (27), similar_names (8),
+        //   too_long_first_doc_paragraph (4), non_send_fields_in_send_ty (3), ignored_unit_patterns (2),
+        //   redundant_closure_for_method_calls (2), fn_params_excessive_bools (1).
         //
         // Deliberately NOT allowed, so they keep reporting: private_interfaces,
         // dead_code, unknown_lints, and anything unsafe-related.
@@ -100,6 +144,10 @@ impl LanguageGenerator for RustGenerator {
         builder.line("    unreachable_pub,");
         builder.line("    non_upper_case_globals,");
         builder.line("    variant_size_differences,");
+        builder.line("    clippy::large_enum_variant,");
+        for lint in STYLE_LINTS_OF_THE_SHAPES {
+            builder.line(&format!("    clippy::{lint},"));
+        }
         builder.line("    elided_lifetimes_in_paths,");
         builder.line("    let_underscore_drop,");
         builder.line("    missing_copy_implementations,");
@@ -438,7 +486,7 @@ impl RustGenerator {
             // instead of transmute (no access to azul_core).
 
             // First, generate Ref<T> and RefMut<T> RAII borrow guards
-            builder.line("/// RAII guard for a shared borrow from RefAny.");
+            builder.line("/// RAII guard for a shared borrow from `RefAny`.");
             builder.line("#[repr(C)]");
             builder.line(&format!("pub struct {}Ref<'a, T> {{", prefix));
             builder.indent();
@@ -447,14 +495,14 @@ impl RustGenerator {
             builder.dedent();
             builder.line("}");
             builder.blank();
-            builder.line(&format!("impl<'a, T> Drop for {}Ref<'a, T> {{", prefix));
+            builder.line(&format!("impl<T> Drop for {}Ref<'_, T> {{", prefix));
             builder.indent();
             builder.line("fn drop(&mut self) { self.sharing_info.decrease_ref(); }");
             builder.dedent();
             builder.line("}");
             builder.blank();
             builder.line(&format!(
-                "impl<'a, T> core::ops::Deref for {}Ref<'a, T> {{",
+                "impl<T> core::ops::Deref for {}Ref<'_, T> {{",
                 prefix
             ));
             builder.indent();
@@ -464,7 +512,7 @@ impl RustGenerator {
             builder.line("}");
             builder.blank();
 
-            builder.line("/// RAII guard for a mutable borrow from RefAny.");
+            builder.line("/// RAII guard for a mutable borrow from `RefAny`.");
             builder.line("#[repr(C)]");
             builder.line(&format!("pub struct {}RefMut<'a, T> {{", prefix));
             builder.indent();
@@ -473,14 +521,14 @@ impl RustGenerator {
             builder.dedent();
             builder.line("}");
             builder.blank();
-            builder.line(&format!("impl<'a, T> Drop for {}RefMut<'a, T> {{", prefix));
+            builder.line(&format!("impl<T> Drop for {}RefMut<'_, T> {{", prefix));
             builder.indent();
             builder.line("fn drop(&mut self) { self.sharing_info.decrease_refmut(); }");
             builder.dedent();
             builder.line("}");
             builder.blank();
             builder.line(&format!(
-                "impl<'a, T> core::ops::Deref for {}RefMut<'a, T> {{",
+                "impl<T> core::ops::Deref for {}RefMut<'_, T> {{",
                 prefix
             ));
             builder.indent();
@@ -490,7 +538,7 @@ impl RustGenerator {
             builder.line("}");
             builder.blank();
             builder.line(&format!(
-                "impl<'a, T> core::ops::DerefMut for {}RefMut<'a, T> {{",
+                "impl<T> core::ops::DerefMut for {}RefMut<'_, T> {{",
                 prefix
             ));
             builder.indent();
@@ -509,18 +557,18 @@ impl RustGenerator {
             builder.line("use core::any::TypeId;");
             builder.line("let t = TypeId::of::<T>();");
             builder.line(
-                "let bytes = unsafe { core::slice::from_raw_parts((&t as *const TypeId) as *const \
-                 u8, core::mem::size_of::<TypeId>()) };",
+                "let bytes = unsafe { core::slice::from_raw_parts(core::ptr::from_ref(&t).cast::<u8>(), \
+                 core::mem::size_of::<TypeId>()) };",
             );
             builder.line(
-                "bytes.iter().enumerate().take(8).map(|(i, b)| (*b as u64) << (i * 8)).sum()",
+                "bytes.iter().enumerate().take(8).map(|(i, b)| u64::from(*b) << (i * 8)).sum()",
             );
             builder.dedent();
             builder.line("}");
             builder.blank();
 
             // new<T>
-            builder.line("/// Creates a new type-erased RefAny containing the given value.");
+            builder.line("/// Creates a new type-erased `RefAny` containing the given value.");
             builder.line("pub fn new<T: 'static>(value: T) -> Self {");
             builder.indent();
             builder.line("extern \"C\" fn destructor<U: 'static>(ptr: *mut c_void) {");
@@ -541,7 +589,7 @@ impl RustGenerator {
             builder.line("let s = Self::new_c(");
             builder.indent();
             builder.line(&format!(
-                "{}GlVoidPtrConst {{ ptr: (&value as *const T) as *const c_void, run_destructor: \
+                "{}GlVoidPtrConst {{ ptr: core::ptr::from_ref(&value).cast::<c_void>(), run_destructor: \
                  true }},",
                 prefix
             ));
@@ -561,7 +609,7 @@ impl RustGenerator {
 
             // downcast_ref<T>
             builder.line(&format!(
-                "pub fn downcast_ref<'a, T: 'static>(&'a mut self) -> Option<{}Ref<'a, T>> {{",
+                "pub fn downcast_ref<T: 'static>(&mut self) -> Option<{}Ref<'_, T>> {{",
                 prefix
             ));
             builder.indent();
@@ -586,7 +634,7 @@ impl RustGenerator {
 
             // downcast_mut<T>
             builder.line(&format!(
-                "pub fn downcast_mut<'a, T: 'static>(&'a mut self) -> Option<{}RefMut<'a, T>> {{",
+                "pub fn downcast_mut<T: 'static>(&mut self) -> Option<{}RefMut<'_, T>> {{",
                 prefix
             ));
             builder.indent();
@@ -619,7 +667,7 @@ impl RustGenerator {
             builder.indent();
 
             // new<T>
-            builder.line("/// Creates a new type-erased RefAny containing the given value.");
+            builder.line("/// Creates a new type-erased `RefAny` containing the given value.");
             builder.line("pub fn new<T: 'static>(value: T) -> Self {");
             builder.indent();
             builder.line("use core::mem::transmute;");
@@ -796,7 +844,7 @@ impl RustGenerator {
         builder.blank();
 
         // into_string() - converts to owned String
-        builder.line("/// Converts the AzString into an owned `String`.");
+        builder.line("/// Converts the `AzString` into an owned `String`.");
         builder.line("/// ");
         builder.line("/// If the memory was library-allocated, takes ownership without copying.");
         builder.line("/// Otherwise clones the memory.");
@@ -865,15 +913,15 @@ impl RustGenerator {
         builder.line("}");
         builder.blank();
 
-        // Into<String> implementation
+        // The conversion to `String`: a `From` gives the `Into` for free (clippy: from_over_into)
         builder.line(&format!(
-            "impl Into<alloc::string::String> for {}String {{",
+            "impl From<{}String> for alloc::string::String {{",
             prefix
         ));
         builder.indent();
-        builder.line("fn into(self) -> alloc::string::String {");
+        builder.line(&format!("fn from(value: {}String) -> alloc::string::String {{", prefix));
         builder.indent();
-        builder.line("self.into_string()");
+        builder.line("value.into_string()");
         builder.dedent();
         builder.line("}");
         builder.dedent();
@@ -1043,7 +1091,7 @@ impl RustGenerator {
         builder.indent();
 
         // new_serde<T> - main entry point
-        builder.line("/// Creates a new RefAny with JSON serialization support.");
+        builder.line("/// Creates a new `RefAny` with JSON serialization support.");
         builder.line("///");
         builder.line("/// Unlike `new()`, this version stores function pointers for");
         builder.line("/// serializing/deserializing the value to/from JSON. This enables");
@@ -1329,9 +1377,6 @@ impl RustGenerator {
             let prefixed_name = config.apply_prefix(&enum_def.name);
             let prefixed_inner = config.apply_prefix(inner_type);
 
-            // Check if this type derives Copy - if so, we don't need forget
-            let is_copy = enum_def.derives.contains(&"Copy".to_string());
-
             builder.line(&format!("impl {} {{", prefixed_name));
             builder.indent();
 
@@ -1346,21 +1391,16 @@ impl RustGenerator {
                 prefixed_inner
             ));
             builder.indent();
-            builder.line("match &self {");
+            // `ManuallyDrop` keeps `self` from being dropped after the payload is moved out. `mem::forget` says
+            // the same, but clippy reports it on every type without drop glue (forget_non_drop), and the
+            // generator does not know which those are.
+            builder.line("let this = core::mem::ManuallyDrop::new(self);");
+            builder.line("match &*this {");
             builder.indent();
-            builder.line(&format!("{}::Some(val) => {{", prefixed_name));
-            builder.indent();
-            builder.line("let v = unsafe { core::ptr::read(val) };");
-            // For Copy types, forget does nothing and generates a warning
-            // For non-Copy types, we need forget to prevent double-drop
-            if is_copy {
-                builder.line("let _ = self;");
-            } else {
-                builder.line("core::mem::forget(self);");
-            }
-            builder.line("Some(v)");
-            builder.dedent();
-            builder.line("}");
+            builder.line(&format!(
+                "{}::Some(val) => Some(unsafe {{ core::ptr::read(val) }}),",
+                prefixed_name
+            ));
             builder.line(&format!("{}::None => None,", prefixed_name));
             builder.dedent();
             builder.line("}");
@@ -1491,17 +1531,19 @@ impl RustGenerator {
             builder.line("}");
             builder.blank();
 
-            // Default implementation (returns None)
-            builder.line(&format!("impl Default for {} {{", prefixed_name));
-            builder.indent();
-            builder.line("fn default() -> Self {");
-            builder.indent();
-            builder.line(&format!("{}::None", prefixed_name));
-            builder.dedent();
-            builder.line("}");
-            builder.dedent();
-            builder.line("}");
-            builder.blank();
+            // Default implementation (returns None): `generate_enum` derives it where it can
+            if !option_default_is_derived(enum_def, config) {
+                builder.line(&format!("impl Default for {} {{", prefixed_name));
+                builder.indent();
+                builder.line("fn default() -> Self {");
+                builder.indent();
+                builder.line(&format!("{}::None", prefixed_name));
+                builder.dedent();
+                builder.line("}");
+                builder.dedent();
+                builder.line("}");
+                builder.blank();
+            }
         }
     }
 
@@ -1817,7 +1859,7 @@ impl RustGenerator {
             builder.line("Ok(v) => v,");
             builder.line("Err(e) => {");
             builder.indent();
-            builder.line("std::eprintln!(\"azul: a callback failed: {:?}\", e);");
+            builder.line("std::eprintln!(\"azul: a callback failed: {e:?}\");");
             builder.line(&fallback);
             builder.dedent();
             builder.line("}");
@@ -1850,7 +1892,7 @@ impl RustGenerator {
             builder.line("fn from_residual(r: Result<core::convert::Infallible, E>) -> Self {");
             builder.indent();
             builder.line("let Err(e) = r;");
-            builder.line("std::eprintln!(\"azul: a callback failed: {:?}\", e);");
+            builder.line("std::eprintln!(\"azul: a callback failed: {e:?}\");");
             builder.line(&fallback);
             builder.dedent();
             builder.line("}");
@@ -2669,6 +2711,9 @@ impl RustGenerator {
     }
 
     fn generate_reexports(&self, builder: &mut CodeBuilder, inner_module: &str) {
+        // The file is `include!`d into a private module of azul-dll; the glob stays `pub` for the modules that
+        // include it as a public one.
+        builder.line("#[allow(unreachable_pub)]");
         builder.line(&format!("pub use {}::dll::*;", inner_module));
     }
 
@@ -2950,6 +2995,10 @@ impl RustGenerator {
         if need_derive_clone {
             builder.line("#[derive(Clone)]");
         }
+        let default_is_derived = option_default_is_derived(enum_def, config);
+        if default_is_derived {
+            builder.line("#[derive(Default)]");
+        }
 
         // Repr attribute - automatically determine based on whether enum has variant data
         // Enums with variant data (tagged unions) need repr(C, u8) for proper C ABI
@@ -2976,6 +3025,9 @@ impl RustGenerator {
         for variant in &enum_def.variants {
             match &variant.kind {
                 EnumVariantKind::Unit => {
+                    if default_is_derived && variant.name == "None" {
+                        builder.line("#[default]");
+                    }
                     builder.line(&format!("{},", variant.name));
                 }
                 EnumVariantKind::Tuple(types) => {
@@ -4059,7 +4111,7 @@ impl RustGenerator {
             builder.line("fn hash<H: core::hash::Hasher>(&self, state: &mut H) {");
             builder.indent();
             builder.line(&format!(
-                "core::hash::Hasher::write_u64(state, unsafe {{ {}(self) }})",
+                "core::hash::Hasher::write_u64(state, unsafe {{ {}(self) }});",
                 sym("hash")
             ));
             builder.dedent();
@@ -4356,6 +4408,37 @@ impl RustGenerator {
 // ============================================================================
 
 impl RustGenerator {
+    /// The `# Safety` section of an exported C-ABI function.
+    ///
+    /// clippy's `missing_safety_doc` wants one on every `pub unsafe fn`, and the contract is the same for a
+    /// caller from C: what it may pass, and who owns the values after the call.
+    fn emit_safety_doc(builder: &mut CodeBuilder, func: &FunctionDef, byref: bool) {
+        builder.line("/// # Safety");
+        let text = if byref {
+            "`__ret`, when the function returns a value, must be valid for a write of that type. Every other pointer must point to a live, initialised value of its C type. The values that the plain function takes by value are moved out of their pointers: the caller must neither use nor free them afterwards."
+        } else if matches!(func.kind, FunctionKind::Delete) {
+            "`instance` must point to a live value of its C type. The value is dropped in place: the caller must not use it again."
+        } else if func.args.iter().any(|a| !matches!(a.ref_kind, ArgRefKind::Owned)) {
+            "Every pointer and reference argument must point to a live, initialised value of its C type, and a mutable one must not be aliased during the call. Arguments passed by value are moved into the function."
+        } else {
+            "Every argument must be an initialised value of its C type. It is moved into the function."
+        };
+        builder.line(&format!("/// {text}"));
+    }
+
+    /// The attribute line of a function whose body comes from api.json.
+    ///
+    /// A `fn_body` ends in `.into()` where the real type differs from the C-ABI type. Where the body already
+    /// returns the C-ABI type, that conversion is the identity, and the generator cannot see the type of a body
+    /// that people wrote. So a body with `.into()` allows `useless_conversion`, and no other body does.
+    fn body_allow_attr(body: &str) -> &'static str {
+        if body.contains(".into()") {
+            "#[allow(unused_variables, clippy::useless_conversion)]"
+        } else {
+            "#[allow(unused_variables)]"
+        }
+    }
+
     fn generate_function_definition(
         &self,
         builder: &mut CodeBuilder,
@@ -4421,7 +4504,7 @@ impl RustGenerator {
                 if is_export_only {
                     builder.line(&gate);
                 }
-                builder.line("#[allow(unused_variables)]");
+                builder.line(Self::body_allow_attr(&body));
                 builder.line("#[inline(never)]");
                 builder.line(&format!(
                     "unsafe extern \"C\" fn __body_{}({}){} {}",
@@ -4432,6 +4515,7 @@ impl RustGenerator {
                 }
                 builder.line("#[allow(unused_variables)]");
                 builder.line(&export_attr);
+                Self::emit_safety_doc(builder, func, false);
                 builder.line(&format!(
                     "pub unsafe extern \"C\" fn {}({}){} {{ __body_{}({}) }}",
                     func.c_name,
@@ -4444,8 +4528,9 @@ impl RustGenerator {
                 if is_export_only {
                     builder.line(&gate);
                 }
-                builder.line("#[allow(unused_variables)]");
+                builder.line(Self::body_allow_attr(&body));
                 builder.line(&export_attr);
+                Self::emit_safety_doc(builder, func, false);
                 builder.line(&format!(
                     "pub unsafe extern \"C\" fn {}({}){} {}",
                     func.c_name, args, return_str, body
@@ -4481,10 +4566,11 @@ impl RustGenerator {
         if is_export_only {
             builder.line(&format!("#[cfg(feature = \"{export_feature}\")]"));
         }
-        builder.line("#[allow(unused_variables)]");
+        builder.line(Self::body_allow_attr(&body_raw));
         builder.line(&format!(
             "#[cfg_attr(feature = \"{export_feature}\", no_mangle)]"
         ));
+        Self::emit_safety_doc(builder, func, false);
         builder.line(&format!(
             "pub unsafe extern \"C\" fn {}({}){} {}",
             func.c_name, args_raw, return_str, body_raw
@@ -4503,10 +4589,11 @@ impl RustGenerator {
         if is_export_only {
             builder.line(&format!("#[cfg(feature = \"{export_feature}\")]"));
         }
-        builder.line("#[allow(unused_variables)]");
+        builder.line(Self::body_allow_attr(&body_ctx));
         builder.line(&format!(
             "#[cfg_attr(feature = \"{export_feature}\", no_mangle)]"
         ));
+        Self::emit_safety_doc(builder, func, false);
         builder.line(&format!(
             "pub unsafe extern \"C\" fn {}WithCtx({}){} {}",
             func.c_name, args_ctx, return_str, body_ctx
@@ -4530,10 +4617,11 @@ impl RustGenerator {
         if is_export_only {
             builder.line(&format!("#[cfg(feature = \"{export_feature}\")]"));
         }
-        builder.line("#[allow(unused_variables)]");
+        builder.line(Self::body_allow_attr(&body));
         builder.line(&format!(
             "#[cfg_attr(feature = \"{export_feature}\", no_mangle)]"
         ));
+        Self::emit_safety_doc(builder, func, false);
         builder.line(&format!(
             "pub unsafe extern \"C\" fn {}Struct({}){} {}",
             func.c_name, args_struct, return_str, body
@@ -4652,8 +4740,8 @@ impl RustGenerator {
                     .map(|a| a.name.as_str())
                     .unwrap_or("instance");
                 format!(
-                    "{{ core::ptr::drop_in_place({} as *mut {} as *mut {}); }}",
-                    arg_name, prefixed_name, external_path
+                    "{{ core::ptr::drop_in_place({} as *mut {}); }}",
+                    arg_name, external_path
                 )
             }
             FunctionKind::DeepCopy => {
@@ -4663,38 +4751,35 @@ impl RustGenerator {
                     .map(|a| a.name.as_str())
                     .unwrap_or("object");
                 format!(
-                    "{{ core::mem::transmute::<{}, {}>((*({}  as *const {} as *const \
-                     {})).clone()) }}",
-                    external_path, prefixed_name, arg_name, prefixed_name, external_path
+                    "{{ core::mem::transmute::<{}, {}>((*({} as *const {})).clone()) }}",
+                    external_path, prefixed_name, arg_name, external_path
                 )
             }
             FunctionKind::PartialEq => {
                 format!(
-                    "{{ (*(a as *const {} as *const {})) == (*(b as *const {} as *const {})) }}",
-                    prefixed_name, external_path, prefixed_name, external_path
+                    "{{ (*(a as *const {real})) == (*(b as *const {real})) }}",
+                    real = external_path
                 )
             }
             FunctionKind::PartialCmp => {
                 format!(
-                    "{{ match (*(a as *const {} as *const {})).partial_cmp(&*(b as *const {} as \
-                     *const {})) {{
+                    "{{ match (*(a as *const {real})).partial_cmp(&*(b as *const {real})) {{
         Some(core::cmp::Ordering::Less) => 0,
         Some(core::cmp::Ordering::Equal) => 1,
         Some(core::cmp::Ordering::Greater) => 2,
         None => 255,
     }} }}",
-                    prefixed_name, external_path, prefixed_name, external_path
+                    real = external_path
                 )
             }
             FunctionKind::Cmp => {
                 format!(
-                    "{{ match (*(a as *const {} as *const {})).cmp(&*(b as *const {} as *const \
-                     {})) {{
+                    "{{ match (*(a as *const {real})).cmp(&*(b as *const {real})) {{
         core::cmp::Ordering::Less => 0,
         core::cmp::Ordering::Equal => 1,
         core::cmp::Ordering::Greater => 2,
     }} }}",
-                    prefixed_name, external_path, prefixed_name, external_path
+                    real = external_path
                 )
             }
             FunctionKind::Hash => {
@@ -4706,10 +4791,9 @@ impl RustGenerator {
                 // The hasher is the same for every type: it lives once in `dll/src/ffi_glue.rs`
                 // and receives the type's `Hash::hash` as a function. Same SipHash 1-3 value.
                 format!(
-                    "{{ crate::ffi_glue::hash_value({arg} as *const {mirror} as *const {real} \
-                     as *const (), crate::ffi_glue::hash_fn_of::<{real}>()) }}",
+                    "{{ crate::ffi_glue::hash_value({arg} as *const {real} as *const (), \
+                     crate::ffi_glue::hash_fn_of::<{real}>()) }}",
                     arg = arg_name,
-                    mirror = prefixed_name,
                     real = external_path
                 )
             }
@@ -4736,12 +4820,11 @@ impl RustGenerator {
                     .unwrap_or_else(|| "azul_css::corety::AzString".to_string());
                 format!(
                     "{{ core::mem::transmute::<{string_path}, {prefix}String>(\
-                     crate::ffi_glue::debug_string({arg} as *const {mirror} as *const {real} \
-                     as *const (), crate::ffi_glue::debug_fmt_of::<{real}>())) }}",
+                     crate::ffi_glue::debug_string({arg} as *const {real} as *const (), \
+                     crate::ffi_glue::debug_fmt_of::<{real}>())) }}",
                     string_path = string_path,
                     prefix = config.type_prefix,
                     arg = arg_name,
-                    mirror = prefixed_name,
                     real = external_path
                 )
             }
@@ -4797,6 +4880,7 @@ impl RustGenerator {
                         false,            // keep_self_name
                         false,            // force_clone_self
                         &BTreeSet::new(), // skip_args - empty, we want to transmute all args
+                        &types_that_are_their_own_external(ir, config),
                     )
                 } else {
                     // No fn_body - generate error or stub
@@ -5069,6 +5153,7 @@ impl RustGenerator {
                 params.push(format!("{}: {}{}", arg.name, ref_prefix, type_name));
             }
         }
+        Self::emit_safety_doc(builder, func, true);
         builder.line(&format!(
             "pub unsafe extern \"C\" fn {}Byref({}) {{",
             func.c_name,
@@ -5266,10 +5351,17 @@ impl RustGenerator {
             // expected name. The ctx field is named per the IR struct
             // definition — `ctx` for core/layout, `callable` for widget
             // callbacks — see `callback_ctx_field`.
+            // `cb` is both the field and, usually, the argument: say it once (clippy: redundant_field_names)
+            let cb_init = if arg.name == "cb" {
+                "cb".to_string()
+            } else {
+                format!("cb: {}", arg.name)
+            };
             prologue.push_str(&format!(
-                "let {arg} = {ty} {{ cb: {arg}, {field}: {ctx} }}; ",
+                "let {arg} = {ty} {{ {cb_init}, {field}: {ctx} }}; ",
                 arg = arg.name,
                 ty = wrapper_ty,
+                cb_init = cb_init,
                 field = ctx_field,
                 ctx = ctx_expr,
             ));
@@ -5421,6 +5513,54 @@ impl RustGenerator {
 // ============================================================================
 // Helper Functions
 // ============================================================================
+
+/// Whether an Option mirror gets its `Default` (the `None` variant) from `#[derive(Default)]`.
+///
+/// The shape is the one `generate_option_convenience_methods` uses for an Option: a `Some` that carries one field
+/// and a unit `None`. That function is only run where there are C-ABI functions, and it wrote the `impl Default` by
+/// hand before; clippy's `derivable_impls` asked for the derive. A mirror in a mode without those functions keeps
+/// the `Default` it gets from the trait emitters.
+fn option_default_is_derived(enum_def: &EnumDef, config: &CodegenConfig) -> bool {
+    if matches!(config.cabi_functions, CAbiFunctionMode::None) || !enum_def.generic_params.is_empty() {
+        return false;
+    }
+    let some_has_one_field = enum_def.variants.iter().any(|v| {
+        v.name == "Some" && matches!(&v.kind, EnumVariantKind::Tuple(types) if types.len() == 1)
+    });
+    let none_is_unit = enum_def
+        .variants
+        .iter()
+        .any(|v| v.name == "None" && matches!(v.kind, EnumVariantKind::Unit));
+    some_has_one_field && none_is_unit
+}
+
+/// The mirror types that are the very type they mirror, so that a transmute between them says nothing
+/// (clippy: `useless_transmute`): a type alias of a primitive (`GLuint = u32`) or of a pointer to one
+/// (`X11Visual = *const c_void`), and a callback typedef whose arguments and result are primitives or `c_void`
+/// pointers (`RefAnyDestructorType`). Names carry the config's prefix.
+fn types_that_are_their_own_external(ir: &CodegenIR, config: &CodegenConfig) -> BTreeSet<String> {
+    let mut same = BTreeSet::new();
+    // `*mut c_void` and `&u32` are as plain as `u32`: a pointer to a primitive is the same type on both sides
+    let plain = |type_name: &str| {
+        let bare = type_name.trim();
+        let bare = bare.trim_start_matches("*mut ").trim_start_matches("*const ");
+        let bare = bare.trim_start_matches("&mut ").trim_start_matches('&').trim();
+        is_primitive_type(bare)
+    };
+    for alias in &ir.type_aliases {
+        if alias.generic_args.is_empty() && alias.monomorphized_def.is_none() && plain(&alias.target) {
+            same.insert(config.apply_prefix(&alias.name));
+        }
+    }
+    for typedef in &ir.callback_typedefs {
+        let args_plain = typedef.args.iter().all(|a| plain(&a.type_name));
+        let ret_plain = typedef.return_type.as_deref().is_none_or(|r| plain(r));
+        if args_plain && ret_plain {
+            same.insert(config.apply_prefix(&typedef.name));
+        }
+    }
+    same
+}
 
 fn is_primitive_type(type_name: &str) -> bool {
     matches!(

@@ -1,4 +1,4 @@
-//! Unified [`Db`] handle (`desktop::extra::sqlite` on desktop, IndexedDB host bridge on wasm).
+//! Unified [`Db`] handle (`desktop::extra::sqlite` on desktop, `IndexedDB` host bridge on wasm).
 //!
 //! The stub keeps an identical `#[repr(C)]` layout for C-ABI exports and completes requests
 //! with `DbErrorKind::NoEngine` / `Disconnected` instead of hanging.

@@ -23,7 +23,7 @@ use azul_layout::callbacks::ResultU8VecString;
 /// CSS px per PDF point: a point is 1/72 inch, a CSS px 1/96 inch.
 pub const PDF_PX_PER_PT: f32 = 96.0 / 72.0;
 
-/// A page's size in PDF points (1/72 inch), from its MediaBox.
+/// A page's size in PDF points (1/72 inch), from its `MediaBox`.
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct PdfPageSize {
