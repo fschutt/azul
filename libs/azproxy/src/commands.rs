@@ -98,7 +98,7 @@ pub fn ago(now: u64, then: u64) -> String {
 /// A config failure (78) for a state file that is damaged.
 pub fn status(store: &Store, config: &Config, now: u64, out: &mut dyn Write) -> Result<(), Failure> {
     say(out, &format!("azproxy {}", env!("CARGO_PKG_VERSION")))?;
-    say(out, &format!("state folder  {}", store.root().display()))?;
+    say(out, &format!("folder        {}", store.root().display()))?;
     say(out, &format!("listens on    {}:{}", config.bind, config.port))?;
     match store.place() {
         Ok(place) => {

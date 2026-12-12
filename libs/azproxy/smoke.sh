@@ -56,6 +56,8 @@ printf 'azproxy-place 1\nfolder %s\nobject pages/site.sdt\nfollow latest\n' "$dr
 "$azproxy" package "$base/site" --proxy here --out "$drive/pages/site.sdt" --version 1 | tee "$base/package.log"
 grep -F 'packaged' "$base/package.log"
 "$azproxy" connect "$base/place.txt" --proxy here --pin-owner 2>&1 | tee "$base/connect.log"
+grep -F 'status: serving' "$base/connect.log"
+for _ in $(seq 1 30); do curl -s -o /dev/null "$url/" && break; sleep 1; done
 wait_for '<h1>one</h1>' 120
 test "$(curl -fsS "$url/docs/a.txt")" = "in a folder"
 test "$(curl -s -o /dev/null -w '%{http_code}' "$url/nothing-here")" = 404
