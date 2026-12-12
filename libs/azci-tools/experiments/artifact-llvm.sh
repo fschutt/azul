@@ -187,7 +187,7 @@ if [ -s "$LLART" ]; then
   for i in 1 2 3; do
     WASMER_DIR="$T/h-llvm" /usr/bin/time -f "RESULT | node | cache folder, LLVM artifact, run $i | %e s wall, %M KB peak, exit %x" "${CMD[@]}" "$RW" -- --version 2>&1 | tail -n 2 | cut -c1-240
   done
-  echo "the file in the cache folder after the runs: $([ "$before" = "$(sha256sum "$T/h-llvm/$rel" | cut -c1-16)" ] && echo unchanged || echo REWRITTEN); other .bin files: $(find "$T/h-llvm" -name '*.bin' | wc -l)"
+  echo "the file in the cache folder after the runs: $([ "$before" = "$(sha256sum "$T/h-llvm/$rel" | cut -c1-16)" ] && echo unchanged || echo REWRITTEN); .bin files in the folder: $(find "$T/h-llvm" -name '*.bin' | wc -l)"
   echo "--- the same start on the Cranelift artifact"
   for i in 1 2 3; do
     /usr/bin/time -f "RESULT | node | cache folder, Cranelift artifact, run $i | %e s wall, %M KB peak, exit %x" "${CMD[@]}" "$RW" -- --version 2>&1 | tail -n 2 | cut -c1-240
@@ -201,7 +201,7 @@ if [ -s "$LLART" ]; then
   EXTRA_CU="-C codegen-units=1"
   WASMER_DIR="$T/home" python3 -I "$HERE/engine-run.py" wasmer "$T/cmd-wasm.json" 3 "node, Cranelift artifact, regex-automata cgu=1" "${KV[@]}" extra="$EXTRA_CU"
   WASMER_DIR="$T/h-llvm" python3 -I "$HERE/engine-run.py" wasmer "$T/cmd-wasm.json" 3 "node, LLVM artifact, regex-automata cgu=1" "${KV[@]}" extra="$EXTRA_CU"
-  echo "other .bin files in the LLVM cache folder after the build (modules the node had to compile itself): $(find "$T/h-llvm" -name '*.bin' | wc -l)"
+  echo ".bin files in the LLVM cache folder after the build (the artifact, plus the modules the node had to compile itself): $(find "$T/h-llvm" -name '*.bin' | wc -l)"
 else
   echo "RESULT | node | no LLVM artifact of rustc.wasm"
 fi

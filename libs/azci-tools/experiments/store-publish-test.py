@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""store-publish-test.py <work folder>: tests of experiments/store-publish.sh without a network and without a store.
+
+What it proves:
+  1. a run id is digits and nothing else: `../x`, `*`, an empty word, `123abc`, a list with one bad word, all fail with status 2
+  2. `gh run view` is asked for every id, and a run that did not end with conclusion success is refused (fake `gh` in front of the path)
+  3. `prepare` and `list` refuse to start when a secret of the store is in the environment
+  4. `write` compares GO with the exact text first (case, a trailing blank, an empty value: refused, before any other check),
+     needs both secrets, and runs only upload.py (a copy of the script in a work tree with a fake upload.py that records its arguments);
+     it never runs ingest.sh and never calls `gh`
+  5. the workflow .github/workflows/tools-store.yml (read as text): the secrets are named in one step, the last step of the job `write`; the job `ingest`
+     has no environment and no secret; `write` has the environment, needs `ingest` and does not run for dry-run; the actions are pinned to a commit
+Run: python3 -I libs/azci-tools/experiments/store-publish-test.py <work folder>
+"""
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+SCRIPT = HERE / "store-publish.sh"
+GO = "the owner said go (T2)"
+failures = []
+
+
+def check(name, ok, detail=""):
+    print(("ok    " if ok else "FAIL  ") + name + ("" if ok else "  " + detail))
+    if not ok:
+        failures.append(name)
+
+
+def run(script, args, env_extra=None, path_front=None, cwd=None, drop=()):
+    env = {k: v for k, v in os.environ.items() if k not in ("AZCI_TURSO_URL", "AZCI_TURSO_TOKEN", "GO", "ARTIFACT_RUN", "INGEST_RUNS") and k not in drop}
+    if path_front:
+        env["PATH"] = str(path_front) + os.pathsep + env["PATH"]
+    env.update(env_extra or {})
+    p = subprocess.run(["bash", str(script)] + args, env=env, cwd=cwd, capture_output=True, text=True, timeout=60)
+    return p.returncode, p.stdout + p.stderr
+
+
+def main():
+    if len(sys.argv) != 2:
+        print(__doc__)
+        return 2
+    work = pathlib.Path(sys.argv[1]).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    if any(work.iterdir()):
+        print("the work folder is not empty: " + str(work))
+        return 2
+
+    # 1. run ids
+    good = "49018810775"
+    code, out = run(SCRIPT, ["check-ids", good])
+    check("check-ids: a good id", code == 0 and out.strip() == "ok", out)
+    code, out = run(SCRIPT, ["check-ids", good, "49021326363"])
+    check("check-ids: two good ids", code == 0, out)
+    code, out = run(SCRIPT, ["check-ids"])
+    check("check-ids: an empty list is fine", code == 0, out)
+    for bad in ["../x", "*", "", "123abc", "-1", "12 34 ../x", "1;ls", "$(id)", "12/34", "١٢٣"]:
+        code, out = run(SCRIPT, ["check-ids", bad])
+        check("check-ids: refuses %r" % bad, code == 2 and "not a run id" in out, "%d %s" % (code, out))
+    code, out = run(SCRIPT, ["check-ids", good, "../x"])
+    check("check-ids: a list with one bad word", code == 2 and "not a run id: ../x" in out, "%d %s" % (code, out))
+    # the folder with a file `1` in it: a glob must not turn into the file name
+    glob_dir = work / "globdir"
+    glob_dir.mkdir()
+    (glob_dir / "1").write_text("")
+    code, out = run(SCRIPT, ["check-ids", "*"], cwd=glob_dir)
+    check("check-ids: a glob is not expanded", code == 2 and "not a run id: *" in out, "%d %s" % (code, out))
+
+    # 2. check-runs with a fake gh
+    fake = work / "fakebin"
+    fake.mkdir()
+    calls = work / "gh-calls.txt"
+    (fake / "gh").write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "$*" >> "%s"\n'
+        'id="$3"\n'
+        'case "$id" in\n'
+        '  111) echo \'{"conclusion":"success","event":"workflow_dispatch","headSha":"aaaa","workflowName":"remote"}\' ;;\n'
+        '  222) echo \'{"conclusion":"failure","event":"workflow_dispatch","headSha":"bbbb","workflowName":"remote"}\' ;;\n'
+        '  333) echo \'{"conclusion":"","event":"workflow_dispatch","headSha":"cccc","workflowName":"remote"}\' ;;\n'
+        '  *) echo "HTTP 404: Not Found" >&2; exit 1 ;;\n'
+        "esac\n" % calls
+    )
+    (fake / "gh").chmod(0o755)
+    code, out = run(SCRIPT, ["check-runs", "111"], path_front=fake)
+    check("check-runs: a successful run", code == 0 and "run 111:" in out and "aaaa" in out, "%d %s" % (code, out))
+    code, out = run(SCRIPT, ["check-runs", "111", "222"], path_front=fake)
+    check("check-runs: a failed run is refused", code == 1 and "did not end with conclusion success" in out, "%d %s" % (code, out))
+    code, out = run(SCRIPT, ["check-runs", "333"], path_front=fake)
+    check("check-runs: a run that is not finished is refused", code == 1, "%d %s" % (code, out))
+    code, out = run(SCRIPT, ["check-runs", "999"], path_front=fake)
+    check("check-runs: an unknown run is refused", code == 1 and "gh run view failed" in out, "%d %s" % (code, out))
+    calls.write_text("")
+    code, out = run(SCRIPT, ["check-runs", "111", "../x"], path_front=fake)
+    check("check-runs: a bad id stops before any call of gh", code == 2 and calls.read_text() == "", "%d %s calls=%r" % (code, out, calls.read_text()))
+
+    # 3. the steps with foreign code refuse the secrets
+    for mode in ["prepare", "dry-run", "list"]:
+        code, out = run(SCRIPT, [mode], env_extra={"AZCI_TURSO_TOKEN": "x"}, path_front=fake)
+        check("%s: refuses to start with a secret in the environment" % mode, code == 3 and "secrets" in out, "%d %s" % (code, out))
+        code, out = run(SCRIPT, [mode], env_extra={"AZCI_TURSO_URL": "x"}, path_front=fake)
+        check("%s: refuses with the address of the store" % mode, code == 3, "%d %s" % (code, out))
+
+    # 4. write: a copy of the script in a work tree, with a fake upload.py and a gh that must not be called
+    tree = work / "tree"
+    exp = tree / "libs" / "azci-tools" / "experiments"
+    exp.mkdir(parents=True)
+    shutil.copy(SCRIPT, exp / "store-publish.sh")
+    record = work / "upload-args.txt"
+    (tree / "libs" / "azci-tools" / "upload.py").write_text(
+        "import sys\nopen(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n" % str(record)
+    )
+    (tree / "libs" / "azci-tools" / "ingest.sh").write_text('echo "ingest.sh must not run" >> %s\n' % str(work / "ingest-ran.txt"))
+    (tree / "azci-out").mkdir()
+    (tree / "azci-out" / "ingest.json").write_text("{}")
+    s = exp / "store-publish.sh"
+    gh_calls_before = calls.read_text()
+    secrets = {"AZCI_TURSO_URL": "libsql://nowhere.invalid", "AZCI_TURSO_TOKEN": "tok"}
+    for op in ["migrate", "upload", "recompress"]:
+        for go in ["", "go", "GO", "yes", GO.upper(), GO + " ", " " + GO, "the owner said go (t2)"]:
+            code, out = run(s, ["write", op], env_extra=dict(secrets, GO=go), path_front=fake)
+            check("write %s: GO=%r is refused" % (op, go), code == 3 and "Nothing was done" in out and not record.exists(), "%d %s" % (code, out))
+        code, out = run(s, ["write", op], env_extra={"GO": GO, "AZCI_TURSO_URL": "x"}, path_front=fake)
+        check("write %s: needs both secrets (token missing)" % op, code == 3 and not record.exists(), "%d %s" % (code, out))
+        code, out = run(s, ["write", op], env_extra={"GO": GO, "AZCI_TURSO_TOKEN": "x"}, path_front=fake)
+        check("write %s: needs both secrets (address missing)" % op, code == 3 and not record.exists(), "%d %s" % (code, out))
+    code, out = run(s, ["write", "delete"], env_extra=dict(secrets, GO=GO), path_front=fake)
+    check("write: an unknown operation is refused", code == 2 and not record.exists(), "%d %s" % (code, out))
+    code, out = run(s, ["write"], env_extra=dict(secrets, GO=GO), path_front=fake)
+    check("write: no operation is refused", code == 2 and not record.exists(), "%d %s" % (code, out))
+
+    # the three that are allowed run exactly upload.py with the arguments below, and nothing else
+    want = {"migrate": "--migrate", "upload": "azci-out", "recompress": "--recompress azci-out"}
+    for op, args in want.items():
+        if record.exists():
+            record.write_text("")
+        code, out = run(s, ["write", op], env_extra=dict(secrets, GO=GO), path_front=fake, cwd=tree)
+        got = record.read_text().strip() if record.exists() else ""
+        check("write %s: with the exact go and both secrets runs upload.py %s" % (op, args), code == 0 and got == args, "%d %r %s" % (code, got, out))
+    check("write: ingest.sh never ran", not (work / "ingest-ran.txt").exists())
+    check("write: gh was never called", calls.read_text() == gh_calls_before, calls.read_text())
+    (tree / "azci-out" / "ingest.json").unlink()
+    code, out = run(s, ["write", "upload"], env_extra=dict(secrets, GO=GO), path_front=fake, cwd=tree)
+    check("write upload: no folder from the job ingest is an error", code == 1 and "azci-out/ingest.json is missing" in out, "%d %s" % (code, out))
+
+    # 5. the workflow
+    wf = HERE.parent.parent.parent / ".github" / "workflows" / "tools-store.yml"
+    if wf.is_file():
+        text = wf.read_text()
+        lines = text.splitlines()
+        jobs = [i for i, l in enumerate(lines) if l.startswith("  ") and not l.startswith("   ") and l.strip().endswith(":") and i > lines.index("jobs:")]
+        names = [lines[i].strip().rstrip(":") for i in jobs]
+        check("workflow: the jobs are ingest and write", names == ["ingest", "write"], str(names))
+        if names == ["ingest", "write"]:
+            ingest = "\n".join(lines[jobs[0]:jobs[1]])
+            write = "\n".join(lines[jobs[1]:])
+            head = "\n".join(lines[: jobs[0]])
+            code_lines = [l for l in lines if not l.lstrip().startswith("#")]
+            used = [l for l in code_lines if "secrets." in l]
+            check("workflow: the two secrets are named once each", len(used) == 2 and any("WASIX_TOOL_STORE_URL" in l for l in used) and any("WASIX_TOOL_STORE_APIKEY" in l for l in used), str(used))
+            check("workflow: no secret in the job ingest, nor in the head", "secrets." not in "\n".join(l for l in ingest.splitlines() if not l.lstrip().startswith("#")) and "secrets." not in "\n".join(l for l in head.splitlines() if not l.lstrip().startswith("#")))
+            last_step = write[write.rindex("      - name:"):]
+            check("workflow: the secrets are in the last step of write, whose run line is store-publish.sh write", last_step.count("secrets.") == 2 and 'store-publish.sh write "$MODE"' in last_step, last_step)
+            check("workflow: nothing but that step names a secret", write.count("secrets.") == 2)
+            check("workflow: write has the environment tools-store", "    environment: tools-store" in write and "environment:" not in ingest)
+            check("workflow: write needs ingest and does not run for dry-run", "    needs: ingest" in write and "if: inputs.mode != 'dry-run'" in write)
+            check("workflow: concurrency, one at a time, no cancel", "group: tools-store" in head and "cancel-in-progress: false" in head)
+            check("workflow: ingest and write do not interpolate inputs into a script", not any(("${{ inputs." in l and "run:" in l) for l in lines))
+            for l in lines:
+                if "uses:" in l:
+                    ref = l.split("uses:")[1].split("#")[0].strip()
+                    check("workflow: pinned to a commit: " + ref.split("@")[0], len(ref.split("@")[-1]) == 40, ref)
+            check("workflow: no gh and no ingest.sh in the job write", "gh " not in write.replace("github.", "") and "ingest.sh" not in "\n".join(l for l in write.splitlines() if not l.lstrip().startswith("#")))
+    else:
+        print("skip  the workflow is not in this checkout: " + str(wf))
+
+    print()
+    if failures:
+        print("store-publish-test: %d failed: %s" % (len(failures), ", ".join(failures)))
+        return 1
+    print("store-publish-test: all passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
