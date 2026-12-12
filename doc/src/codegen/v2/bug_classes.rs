@@ -3266,3 +3266,37 @@ fn the_rust_bindings_string_has_a_const_constructor_for_static_names() {
     assert!(defining > 0, "no Rust binding defines `pub struct AzString {{` - the pattern broke");
     assert!(offenders.is_empty(), "{}", offenders.join("\n"));
 }
+
+/// The Node binding names `koffi` only inside `loadNodeKoffi`, where `require('koffi')` declares it.
+/// The Vec iterators called `koffi.decode` inside the wrapper classes, where the name does not exist,
+/// so every `for (const x of vec)` threw a ReferenceError. The wrappers reach the loaded runtime
+/// through `azulFFI`, whose `readArray` stands for that call on every runtime.
+#[test]
+fn the_node_wrappers_reach_koffi_only_through_the_runtime_object() {
+    let text = generated("node/azul.js");
+    let mut offenders = Vec::new();
+    let mut in_loader = false;
+    for (n, line) in text.lines().enumerate() {
+        if line.starts_with("function loadNodeKoffi()") {
+            in_loader = true;
+            continue;
+        }
+        if in_loader {
+            in_loader = line != "}";
+            continue;
+        }
+        let code = line.trim_start();
+        if code.starts_with("//") || code.starts_with('*') || code.starts_with("/*") {
+            continue;
+        }
+        for (at, _) in line.match_indices("koffi.") {
+            let before = line[..at].chars().next_back();
+            let is_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '\'' | '"' | '-' | '/');
+            if !before.is_some_and(is_name) {
+                offenders.push(format!("azul.js:{}: {}", n + 1, line.trim()));
+            }
+        }
+    }
+    assert_none("node/azul.js", offenders);
+    assert!(text.contains("readArray(p, typeName, len)"), "the runtimes of the Node binding have no readArray");
+}

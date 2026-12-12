@@ -388,6 +388,14 @@ function loadDeno() {
             encode(t, value, new DataView(new Deno.UnsafePointerView(p).getArrayBuffer(t.size)), 0);
         },
         readBytes(p, len) { return new Uint8Array(new Deno.UnsafePointerView(p).getArrayBuffer(len)).slice(); },
+        // `len` values of the named type, read out of native memory (Vec iterators).
+        readArray(p, typeName, len) {
+            const t = resolve(typeName);
+            const view = new DataView(new Deno.UnsafePointerView(p).getArrayBuffer(t.size * len));
+            const out = [];
+            for (let i = 0; i < len; i++) out.push(decode(t, view, i * t.size));
+            return out;
+        },
         ptr: 'pointer',
     };
 }
@@ -642,6 +650,8 @@ fn emit_load_lib(b: &mut CodeBuilder) {
     b.line("encodeInto(p, typeName, value) { koffi.encode(p, typeName, value); },");
     b.line("// Copy `len` bytes out of native memory (AzString decode).");
     b.line("readBytes(p, len) { return koffi.decode(p, 'uint8_t', len); },");
+    b.line("// Read `len` values of the named type out of native memory (Vec iterators).");
+    b.line("readArray(p, typeName, len) { return koffi.decode(p, typeName, len); },");
     b.line("ptr: 'void *',");
     b.dedent();
     b.line("};");
@@ -745,6 +755,8 @@ fn emit_load_lib(b: &mut CodeBuilder) {
     b.line("writeInt32(p, v) { new DataView(toArrayBuffer(p, 0, 4)).setInt32(0, v, true); },");
     b.line("// Copy `len` bytes out of native memory (AzString decode).");
     b.line("readBytes(p, len) { return new Uint8Array(toArrayBuffer(p, 0, len)).slice(); },");
+    b.line("// Bun without koffi has no layout of the structs to read an array of them.");
+    b.line("readArray() { throw new Error('Vec iteration needs the koffi runtime on Bun: install koffi'); },");
     b.line("ptr: FFIType.ptr,");
     b.dedent();
     b.line("};");
