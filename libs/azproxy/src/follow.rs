@@ -55,7 +55,7 @@ impl LinkSyncer<'_> {
         let fetched = LinkFetch { transport: self.transport, link, limits: self.limits }.fetch(known.as_deref(), &part);
         let result = match fetched {
             Ok(Fetched::NotModified) => Ok(Outcome::Unchanged),
-            Ok(Fetched::Gone(code)) => Ok(Outcome::Gone(code)),
+            Ok(Fetched::Gone(code, text)) => Ok(Outcome::Gone(code, text)),
             Ok(Fetched::Changed) => Ok(Outcome::Busy),
             Ok(Fetched::TooBig { etag, size }) => adopter.refuse(&Seen { size, etag: Some(etag), modified: None }, format!("the file is {size} bytes and the limit is {}: raise it with --limit container-bytes=VALUE", self.limits.sdt.container_bytes)),
             Ok(Fetched::Downloaded { etag, size }) => adopter.adopt(&part, &Seen { size, etag: Some(etag), modified: None }, current),

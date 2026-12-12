@@ -71,6 +71,8 @@ pub fn script_failure(output: &Output, step: &str) -> Failure {
         "checksum" => ("checksum", "the program that arrived is not the one that was sent (its checksum differs)".to_string()),
         "binary-does-not-run" => ("binary-does-not-run", "the program does not run on the server (wrong CPU or a missing system library)".to_string()),
         "no-sudo" => ("no-sudo", "the user is not root and sudo asks for a password: the install needs root, or sudo without a password".to_string()),
+        "site-needed" => ("site-needed", "the proxy has no site yet, or has more than one: say which with --site HOST (azproxy status --proxy NAME lists the sites)".to_string()),
+        "sites-full" => ("sites-full", format!("the proxy serves {} sites already, the most it takes (setting sites): take one away first", crate::limits::Limits::default().sites)),
         other if !other.is_empty() => ("script", format!("the script said {other}")),
         _ => {
             let tail: Vec<&str> = output.stderr.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect();
@@ -78,6 +80,27 @@ pub fn script_failure(output: &Output, step: &str) -> Failure {
         }
     };
     Failure::new(exit::FAILED, code, format!("{step}: {why}"))
+}
+
+/// The lines of a script that set `SITE` to the site it works on: the one that was named (a host name that is checked here,
+/// so it can be put in a script), or the only site the proxy has. A script that names none and finds no site or several
+/// ends with `AZ-ERROR=site-needed`; one that names a new site on a proxy that has as many sites as the setting `sites`
+/// allows ends with `AZ-ERROR=sites-full`. `ROOT` must be set before.
+///
+/// # Errors
+///
+/// A usage failure (64) for a name that cannot be the name of a site.
+pub fn site_fragment(site: Option<&str>) -> Result<String, Failure> {
+    let most = crate::limits::Limits::default().sites;
+    match site {
+        Some(host) => {
+            if !crate::store::valid_site_name(host) {
+                return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
+            }
+            Ok(format!("SITE={host}\nif [ ! -d \"$ROOT/sites/$SITE\" ] && [ \"$(ls -1 \"$ROOT/sites\" 2>/dev/null | wc -l)\" -ge {most} ]; then echo 'AZ-ERROR=sites-full' >&2; exit 45; fi\n"))
+        }
+        None => Ok("SITE=''\nfor D in \"$ROOT\"/sites/*; do\n  [ -d \"$D\" ] || continue\n  if [ -n \"$SITE\" ]; then echo 'AZ-ERROR=site-needed' >&2; exit 44; fi\n  SITE=$(basename \"$D\")\ndone\nif [ -z \"$SITE\" ]; then echo 'AZ-ERROR=site-needed' >&2; exit 44; fi\n".to_string()),
+    }
 }
 
 /// A login on a server.
@@ -139,6 +162,13 @@ impl<'a> Remote<'a> {
 #[must_use]
 pub fn pick(output: &Output, name: &str) -> Option<String> {
     values(&output.stdout, name, 300).into_iter().next().map(str::to_string)
+}
+
+/// The site a script says it worked on (`AZ-SITE`), when that is a host name, else the one that was asked for. The words
+/// of a server are only printed, but they are not printed when they are not a name.
+#[must_use]
+pub fn picked_site(output: &Output, asked: Option<&str>) -> Option<String> {
+    pick(output, "AZ-SITE").filter(|host| crate::store::valid_site_name(host)).or_else(|| asked.map(str::to_string))
 }
 
 /// What the script changed.

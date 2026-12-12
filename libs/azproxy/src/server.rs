@@ -7,7 +7,11 @@
 //! A listener has one of three modes ([`Mode`]): plain HTTP (on this computer's own address only), HTTPS
 //! (the handshake runs under the same time cap as the head of the request, and every answer says
 //! `Strict-Transport-Security`), or the redirect (plain HTTP on a public address, which answers every request with
-//! a 308 to the same address on HTTPS, for the hosts of the certificate and for no other).
+//! a 308 to the same address on HTTPS, for the hosts of the sites and for no other).
+//!
+//! Which site answers is the table [`Sites`]: see its page for the rules by mode. A host that is no site is a 421, and
+//! a certificate of one site is never shown for another: the name of the handshake picks the certificate, and the
+//! `Host` of the request must be that same name.
 
 use std::{
     io::{self, Write},
@@ -26,6 +30,7 @@ use crate::{
     http,
     limits::Limits,
     site::Site,
+    sites::{Route, Sites},
     tls::{Certificates, TlsConfig, TlsStream},
 };
 
@@ -77,8 +82,8 @@ pub enum Mode {
     Plain,
     /// HTTPS, with the certificates in use.
     Tls { config: TlsConfig, certificates: Arc<Certificates> },
-    /// Plain HTTP that sends every visitor to HTTPS: to port `https_port` of the same host, if the certificate is for
-    /// that host.
+    /// Plain HTTP that sends every visitor to HTTPS: to port `https_port` of the same host, if the host is a site that
+    /// has a certificate.
     Redirect { https_port: u16, certificates: Arc<Certificates> },
 }
 
@@ -92,7 +97,7 @@ impl Mode {
 pub struct Server {
     listener: TcpListener,
     mode: Mode,
-    shared: Arc<Shared>,
+    sites: Arc<Sites>,
     limits: Limits,
     clock: Clock,
     active: Arc<AtomicUsize>,
@@ -187,28 +192,61 @@ fn read_head(wire: &mut Wire, limits: &Limits) -> Result<Vec<u8>, HeadError> {
     }
 }
 
-/// The answer of the redirect listener to a request that was understood.
-fn redirect(certificates: &Certificates, https_port: u16, request: &http::Request, now: u64) -> http::Response {
-    let Some(loaded) = certificates.get() else {
+/// The answer of the redirect listener to a request that was understood: a 308 for the host of a site that has a
+/// certificate that names it, a 503 for a site that has none yet, a 421 for every other host.
+fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, request: &http::Request, now: u64) -> http::Response {
+    let Some(host) = request.host.as_deref().filter(|host| sites.get(host).is_some()) else {
+        return http::plain(421, "this host is not served here", now);
+    };
+    if certificates.get(host).is_some_and(|loaded| loaded.names_host(host)) {
+        http::redirect_to_https(host, https_port, request, now)
+    } else {
         let mut response = http::plain(503, "https is not ready yet: the certificate is not in place", now);
         response.headers.push(("Retry-After", http::RETRY_SECONDS.to_string()));
-        return response;
-    };
-    match request.host.as_deref().filter(|host| loaded.names_host(host)) {
-        Some(host) => http::redirect_to_https(host, https_port, request, now),
-        None => http::plain(421, "this host is not served here", now),
+        response
     }
 }
 
-fn answer(stream: TcpStream, mode: &Mode, shared: &Shared, limits: &Limits, clock: &Clock) {
+/// The answer of a site to a request, and the version it was taken from.
+fn from_site(shared: &Shared, request: &http::Request, now: u64) -> (http::Response, Option<Arc<Site>>) {
+    let site = shared.get();
+    (http::respond(site.as_deref(), request, now), site)
+}
+
+/// The answer of the plain listener: the site the `Host` names (or the only site), a 421 otherwise.
+fn plain_site(sites: &Sites, request: &http::Request, now: u64) -> (http::Response, Option<Arc<Site>>) {
+    match sites.route_plain(request.host.as_deref()) {
+        Route::Site(shared) => from_site(&shared, request, now),
+        Route::Nobody => (http::respond(None, request, now), None),
+        Route::Foreign => (http::plain(421, "this host is not served here", now), None),
+    }
+}
+
+/// The answer on HTTPS: the site of the name the handshake used, if the `Host` of the request is that name.
+fn tls_site(sites: &Sites, server_name: Option<&str>, request: &http::Request, now: u64) -> (http::Response, Option<Arc<Site>>) {
+    let Some(name) = server_name else {
+        return (http::plain(421, "this host is not served here", now), None);
+    };
+    if request.host.as_deref().is_some_and(|host| host != name) {
+        return (http::plain(421, "this host is not served on this connection: the certificate is for another name", now), None);
+    }
+    match sites.get(name) {
+        Some(shared) => from_site(&shared, request, now),
+        None => (http::plain(421, "this host is not served here", now), None),
+    }
+}
+
+fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock: &Clock) {
     let _ = stream.set_nodelay(true);
     let now = clock();
     let _ = stream.set_write_timeout(Some(Duration::from_secs(limits.write_seconds)));
+    let mut server_name = None;
     let mut wire = match mode {
         Mode::Tls { config, certificates } => match TlsStream::accept(config, certificates, stream, Instant::now() + Duration::from_secs(limits.read_seconds)) {
             Ok(tls) => {
                 // The handshake used the time that was left of its own; a response gets the full write time.
                 let _ = tls.socket().set_write_timeout(Some(Duration::from_secs(limits.write_seconds)));
+                server_name = tls.server_name().map(str::to_string);
                 Wire::Tls(Box::new(tls))
             }
             Err(_) => return,
@@ -220,11 +258,9 @@ fn answer(stream: TcpStream, mode: &Mode, shared: &Shared, limits: &Limits, cloc
         Err(HeadError::TooLarge) => (http::plain(431, "the request head is too long", now), None),
         Ok(head) => match http::parse(&head) {
             Ok(request) => match mode {
-                Mode::Redirect { https_port, certificates } => (redirect(certificates, *https_port, &request, now), None),
-                _ => {
-                    let site = shared.get();
-                    (http::respond(site.as_deref(), &request, now), site)
-                }
+                Mode::Redirect { https_port, certificates } => (redirect(sites, certificates, *https_port, &request, now), None),
+                Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, now),
+                Mode::Plain => plain_site(sites, &request, now),
             },
             Err(refusal) => (http::refuse(&refusal, now), None),
         },
@@ -256,8 +292,8 @@ impl Server {
     /// A config failure (78) for an address that is none, a refusal (2) for an address that is not this
     /// computer's own (plain HTTP only there: [`crate::config::check_bind`]), an IO failure (74) for a port
     /// that cannot be taken, with what to do about it.
-    pub fn bind(bind: &str, port: u16, shared: Arc<Shared>, limits: Limits, clock: Clock) -> Result<Server, Failure> {
-        Server::bind_mode(bind, port, Mode::Plain, shared, limits, clock)
+    pub fn bind(bind: &str, port: u16, sites: Arc<Sites>, limits: Limits, clock: Clock) -> Result<Server, Failure> {
+        Server::bind_mode(bind, port, Mode::Plain, sites, limits, clock)
     }
 
     /// Binds `bind:port` for a mode. An address that is not this computer's own needs HTTPS or the redirect: plain
@@ -266,7 +302,7 @@ impl Server {
     /// # Errors
     ///
     /// As [`Server::bind`].
-    pub fn bind_mode(bind: &str, port: u16, mode: Mode, shared: Arc<Shared>, limits: Limits, clock: Clock) -> Result<Server, Failure> {
+    pub fn bind_mode(bind: &str, port: u16, mode: Mode, sites: Arc<Sites>, limits: Limits, clock: Clock) -> Result<Server, Failure> {
         let ip: IpAddr = bind.parse().map_err(|_| Failure::config("bind", format!("{bind:?} is not an IP address (127.0.0.1 is this computer)")))?;
         crate::config::check_bind(bind, !matches!(mode, Mode::Plain))?;
         let listener = TcpListener::bind(SocketAddr::new(ip, port)).map_err(|error| {
@@ -277,7 +313,7 @@ impl Server {
             };
             Failure::new(74, "listen", format!("cannot listen on {ip}:{port}: {error}{hint}"))
         })?;
-        Ok(Server { listener, mode, shared, limits, clock, active: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)) })
+        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)) })
     }
 
     /// The address that is bound (the port that was chosen when `port` was 0).
@@ -318,10 +354,10 @@ impl Server {
                 drop(slot);
                 continue;
             }
-            let (mode, shared, limits, clock) = (self.mode.clone(), Arc::clone(&self.shared), self.limits.clone(), Arc::clone(&self.clock));
+            let (mode, sites, limits, clock) = (self.mode.clone(), Arc::clone(&self.sites), self.limits.clone(), Arc::clone(&self.clock));
             let _ = thread::Builder::new().name("azproxy-connection".to_string()).spawn(move || {
                 let _slot = slot;
-                answer(stream, &mode, &shared, &limits, &clock);
+                answer(stream, &mode, &sites, &limits, &clock);
             });
         }
     }

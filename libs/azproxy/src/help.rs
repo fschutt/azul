@@ -8,6 +8,7 @@ use crate::{
 
 const ROOT_FLAG: Flag = Flag { name: "root", value: Some("DIR"), help: "the state folder of the proxy (default /var/lib/azproxy)" };
 const CONFIG_FLAG: Flag = Flag { name: "config", value: Some("FILE"), help: "the settings file (default /etc/azproxy/azproxy.conf; the built-in settings when it is not there)" };
+const SITE_FLAG: Flag = Flag { name: "site", value: Some("HOST"), help: "the site, by its host (pages.example.org); not needed when the proxy has just one site. A host that is new makes a new site" };
 const LIMIT_FLAG: Flag = Flag { name: "limit", value: Some("NAME=VALUE"), help: "raise or lower a cap for this run (see: azproxy help limits); can be given more than once" };
 
 static INSTALL_FLAGS: [Flag; 11] = [
@@ -24,36 +25,41 @@ static INSTALL_FLAGS: [Flag; 11] = [
     Flag { name: "host-key", value: Some("SHA256:..."), help: "the fingerprint of the server's host key as your provider shows it; asked on the terminal when it is not given" },
 ];
 
-static CERT_FLAGS: [Flag; 5] = [
+static CERT_FLAGS: [Flag; 6] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy to put the certificate on (made by install)" },
     Flag { name: "root", value: Some("DIR"), help: "put it in this state folder on this computer instead; run as the user the proxy runs as" },
     Flag { name: "cert", value: Some("FILE"), help: "the certificate chain, PEM text, the certificate of the site first (required)" },
     Flag { name: "key", value: Some("FILE"), help: "the private key, PEM text, unencrypted (not needed when --cert holds it); the file must not be readable by others" },
+    SITE_FLAG,
     LIMIT_FLAG,
 ];
 
-static CONNECT_FLAGS: [Flag; 4] = [
+static CONNECT_FLAGS: [Flag; 5] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy to connect (made by install)" },
     Flag { name: "root", value: Some("DIR"), help: "connect a proxy that runs on this computer, in this state folder, instead; run as the user the proxy runs as" },
     Flag { name: "pin-owner", value: None, help: "only take files signed by the owner key of this computer" },
     Flag { name: "publisher", value: Some("HEX"), help: "only take files signed by this public key (64 hexadecimal digits)" },
+    SITE_FLAG,
 ];
 
-static FOLLOW_FLAGS: [Flag; 2] = [
+static FOLLOW_FLAGS: [Flag; 3] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy that follows the link (made by install)" },
     Flag { name: "root", value: Some("DIR"), help: "tie a proxy that runs on this computer, in this state folder, instead; run as the user the proxy runs as" },
+    SITE_FLAG,
 ];
 
-static PUSH_FLAGS: [Flag; 3] = [
+static PUSH_FLAGS: [Flag; 4] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy to put the file on (made by install)" },
     Flag { name: "root", value: Some("DIR"), help: "put it in this state folder on this computer instead; run as the user the proxy runs as" },
+    SITE_FLAG,
     LIMIT_FLAG,
 ];
 
-static ACCEPT_FLAGS: [Flag; 3] = [CONFIG_FLAG, ROOT_FLAG, LIMIT_FLAG];
+static ACCEPT_FLAGS: [Flag; 4] = [CONFIG_FLAG, ROOT_FLAG, SITE_FLAG, LIMIT_FLAG];
 
-static PACKAGE_FLAGS: [Flag; 6] = [
+static PACKAGE_FLAGS: [Flag; 7] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy the file is for (made by install); the file is sealed to its key (required)" },
+    Flag { name: "site", value: Some("HOST"), help: "the site of the proxy the page is for, when the proxy has more than one; each site has its own id" },
     Flag { name: "out", value: Some("FILE"), help: "the .sdt file to write; it is replaced when it is there (required)" },
     Flag { name: "version", value: Some("N"), help: "the version of this build (default: the time now in seconds; every build of a page needs a higher one)" },
     Flag { name: "name", value: Some("TEXT"), help: "the name of the page (default: the name of the folder)" },
@@ -69,13 +75,13 @@ static SERVE_FLAGS: [Flag; 5] = [
     LIMIT_FLAG,
 ];
 
-static SYNC_FLAGS: [Flag; 3] = [CONFIG_FLAG, ROOT_FLAG, LIMIT_FLAG];
+static SYNC_FLAGS: [Flag; 4] = [CONFIG_FLAG, ROOT_FLAG, SITE_FLAG, LIMIT_FLAG];
 
-static STATUS_FLAGS: [Flag; 3] = [Flag { name: "proxy", value: Some("NAME"), help: "ask the proxy installed on a server (over ssh) instead of this computer" }, CONFIG_FLAG, ROOT_FLAG];
+static STATUS_FLAGS: [Flag; 4] = [Flag { name: "proxy", value: Some("NAME"), help: "ask the proxy installed on a server (over ssh) instead of this computer" }, CONFIG_FLAG, ROOT_FLAG, Flag { name: "site", value: Some("HOST"), help: "say only this site (default: every site)" }];
 
 static ROOT_ONLY: [Flag; 1] = [ROOT_FLAG];
 
-static CHECK_FLAGS: [Flag; 1] = [LIMIT_FLAG];
+static CHECK_FLAGS: [Flag; 2] = [Flag { name: "site", value: Some("HOST"), help: "refuse a certificate that does not name this host" }, LIMIT_FLAG];
 
 static PROBE_FLAGS: [Flag; 3] = [
     Flag { name: "port", value: Some("N"), help: "the port to ask (required)" },
@@ -98,8 +104,8 @@ pub static COMMANDS: [Command; 17] = [
     Command {
         name: "follow",
         summary: "tie a proxy to a public link of your page",
-        usage: "follow LINK (--proxy NAME | --root DIR)",
-        details: "LINK is the whole link, with the part after the #: https://drive.azlin.io/l/abcdefghijkl#pk=<64 hexadecimal digits>. The part after the # is the public key of the publisher. The proxy keeps it and takes only files that this key signed. Quote the link in your shell: the # starts a comment there.\n\nThe proxy asks the link every poll-seconds (60 by default) with the tag of the file it saw last. The answer 304 means nothing changed and costs one small request. A new file is read in pieces, checked with every rule (it must be for this proxy, signed by the key of the link, the same site, not older than the live version), and switched in. The old version answers until then. A link that is gone (404 or 410) or does not answer leaves the live version in place, and the proxy asks again, with longer waits (backoff-seconds) while it fails.\n\nOnly https links are followed (http only for this computer). A redirect is never followed: use the address it points to. The fragment is not sent to the server and is not kept apart from the key.\n\nThe proxy looks at once and says what it found.",
+        usage: "follow LINK (--proxy NAME | --root DIR) [--site HOST]",
+        details: "LINK is the whole link, with the part after the #: https://drive.azlin.io/l/abcdefghijkl#pk=<64 hexadecimal digits>. The part after the # is the public key of the publisher. The proxy keeps it and takes only files that this key signed. Quote the link in your shell: the # starts a comment there.\n\nThe proxy asks the link every poll-seconds (60 by default) with the tag of the file it saw last. The answer 304 means nothing changed and costs one small request. A new file is read in pieces, checked with every rule (it must be for this proxy, signed by the key of the link, the same site, not older than the live version), and switched in. The old version answers until then. A link that is gone (404 or 410) or does not answer leaves the live version in place, and the proxy asks again, with longer waits (backoff-seconds) while it fails.\n\nOnly https links are followed (http only for this computer). A redirect is never followed: use the address it points to. The fragment is not sent to the server and is not kept apart from the key.\n\nThe site is named with --site HOST: the host of its address (pages.example.org). The first time that names a new site, the proxy makes its folder. A proxy with one site needs no --site.\n\nThe proxy looks at once and says what it found.",
         flags: &FOLLOW_FLAGS,
         positionals: 1,
         examples: &["azproxy follow 'https://drive.azlin.io/l/abcdefghijkl#pk=9f2c...' --proxy pages"],
@@ -107,8 +113,8 @@ pub static COMMANDS: [Command; 17] = [
     Command {
         name: "push",
         summary: "put a .sdt file on a proxy by hand, without a link",
-        usage: "push FILE.sdt (--proxy NAME | --root DIR) [--limit NAME=VALUE]",
-        details: "Copies the file to the server over ssh (the host key is checked first) and hands it to `azproxy accept` as the user the proxy runs as. The file goes through the same checks as a file from a link: it must be for the key of this proxy, signed by the publisher, the same site, and not older than the live version (refuse-older). The proxy switches to it within a second. A file it refuses is said with the reason, and the live version keeps answering.\n\nIf the proxy follows a link too, its next look at the link sees an older file and refuses it. Push is for a page that has no link, or for the hour in which the link is down.",
+        usage: "push FILE.sdt (--proxy NAME | --root DIR) [--site HOST] [--limit NAME=VALUE]",
+        details: "Copies the file to the server over ssh (the host key is checked first) and hands it to `azproxy accept` as the user the proxy runs as. The file goes through the same checks as a file from a link: it must be for the key of this proxy, signed by the publisher, the same site, and not older than the live version (refuse-older). The proxy switches to it within a second. A file it refuses is said with the reason, and the live version keeps answering.\n\nIf the proxy follows a link too, its next look at the link sees an older file and refuses it. Push is for a page that has no link, or for the hour in which the link is down. A push and the look at the link may meet: the file with the higher version wins, and the live version is whole at every moment.\n\nThe file goes to the site named with --site HOST, or to the only site the proxy has.",
         flags: &PUSH_FLAGS,
         positionals: 1,
         examples: &["azproxy push site.sdt --proxy pages"],
@@ -116,8 +122,8 @@ pub static COMMANDS: [Command; 17] = [
     Command {
         name: "accept",
         summary: "take one file into the proxy of this computer (what push runs on the server)",
-        usage: "accept FILE [--config FILE] [--root DIR] [--limit NAME=VALUE]",
-        details: "Run it as the user the proxy runs as. It makes the checks of push, decodes the version, and names it in state/current. Exit status: 0 when the file is live (or already was), 2 when it was refused, with the reason.",
+        usage: "accept FILE [--config FILE] [--root DIR] [--site HOST] [--limit NAME=VALUE]",
+        details: "Run it as the user the proxy runs as. It makes the checks of push, decodes the version, and names it in state/current. Exit status: 0 when the file is live (or already was), 2 when it was refused, with the reason. It works on the site named with --site HOST, or on the only site there is.",
         flags: &ACCEPT_FLAGS,
         positionals: 1,
         examples: &["sudo -u azproxy azproxy accept /tmp/site.sdt"],
@@ -125,7 +131,7 @@ pub static COMMANDS: [Command; 17] = [
     Command {
         name: "connect",
         summary: "tie a proxy to a place on a drive (tests, and drive links)",
-        usage: "connect PLACE-FILE (--proxy NAME | --root DIR) [--pin-owner] [--publisher HEX]",
+        usage: "connect PLACE-FILE (--proxy NAME | --root DIR) [--site HOST] [--pin-owner] [--publisher HEX]",
         details: "The place file is text:\n\n  azproxy-place 1\n  link /home/me/.config/azdrive/drive.json\n  object pages/site.sdt\n  follow latest\n\n`link` is the drive link file of AzDrive and azdrive (a `folder /path` stands in for a drive that is a folder on the server). `follow latest` is the one rule this version has: the proxy takes the newest file at `object` that it can verify. A line `publisher HEX` makes the proxy refuse a file signed by any other key.\n\nThe link and its credentials are read on this computer and sent over ssh with the place; nothing secret is in an argument list. Credentials that end (a 12-hour key) end the proxy's reading too: connect again to renew them.\n\nThe proxy looks at once and says what it found: a version is live, the place has no file yet, or the file was refused and why.",
         flags: &CONNECT_FLAGS,
         positionals: 1,
@@ -134,7 +140,7 @@ pub static COMMANDS: [Command; 17] = [
     Command {
         name: "package",
         summary: "make the .sdt file of a folder for a proxy",
-        usage: "package FOLDER --proxy NAME --out FILE [--version N] [--name TEXT] [--allow PATH] [--limit NAME=VALUE]",
+        usage: "package FOLDER --proxy NAME [--site HOST] --out FILE [--version N] [--name TEXT] [--allow PATH] [--limit NAME=VALUE]",
         details: "Reads every file under FOLDER (links are refused; .DS_Store is left out) and writes one file: sealed to the key of the proxy, so only it reads it, sealed to your own key, so you can read it back, and signed by your key. The first time it makes your key (a file in the folder of azproxy on this computer) and the id of the page; both stay the same for every later build. A file that looks like a secret (.env, *.pem, id_*, .git/) is refused unless it is named with --allow. It prints the key that signed it: a link to the page ends with #pk= and that key. Publish the file at a public link (AzDrive: Package as page), and the proxy that follows the link takes it at its next look when its version is higher than the live one. Or put it on a proxy by hand with azproxy push.",
         flags: &PACKAGE_FLAGS,
         positionals: 1,
@@ -143,8 +149,8 @@ pub static COMMANDS: [Command; 17] = [
     Command {
         name: "cert",
         summary: "put a certificate and its key on a proxy, for HTTPS",
-        usage: "cert (--proxy NAME | --root DIR) --cert FILE [--key FILE] [--limit NAME=VALUE]",
-        details: "Reads the certificate chain and the private key (PEM text). Checks on this computer that the pair would serve. Sends it over ssh, checks it again on the server with the server's clock, and puts it in place.\n\nThe proxy takes it at its next look (every poll-seconds), without a restart. Open connections go on with the old certificate. The next handshake uses the new one.\n\nChecked: the key is the key of the certificate (it signs, and the public key of the certificate checks the signature). The certificate has not run out and has begun. It names at least one host. The chain and the key are inside the caps (chain-bytes, chain-certs, key-bytes).\n\nNot checked: that the chain leads to a root that browsers trust. A chain from the origin authority of a CDN leads to a root that only that CDN knows. A visitor checks the chain of a public authority.\n\nA pair that does not load is never written. A pair that stops loading later (it ran out) leaves the old one serving, and the reason is a line in `azproxy status`. Run this command again before a certificate runs out. `azproxy status` says the days left. renew-days is the number of days where it starts to say so.\n\nThe TLS is the pure-Rust provider rustls-rustcrypto-azul (the one azdrive uses), TLS 1.3 only. Its README says it is not audited, and its ML-KEM code is not audited either. ring, the other provider in this code base, has classical groups only and is not part of this program. Until the secrets store takes them over, the key and the certificate are a file of mode 0600 in the state folder.",
+        usage: "cert (--proxy NAME | --root DIR) [--site HOST] --cert FILE [--key FILE] [--limit NAME=VALUE]",
+        details: "Reads the certificate chain and the private key (PEM text). Checks on this computer that the pair would serve. Sends it over ssh, checks it again on the server with the server's clock, and puts it in place.\n\nThe proxy takes it at its next look (every poll-seconds), without a restart. Open connections go on with the old certificate. The next handshake uses the new one.\n\nChecked: the key is the key of the certificate (it signs, and the public key of the certificate checks the signature). The certificate has not run out and has begun. It names at least one host. The chain and the key are inside the caps (chain-bytes, chain-certs, key-bytes).\n\nNot checked: that the chain leads to a root that browsers trust. A chain from the origin authority of a CDN leads to a root that only that CDN knows. A visitor checks the chain of a public authority.\n\nThe certificate must name the host of its site. A certificate is only served for a host that it names, and the proxy never shows the certificate of one site to a visitor of another. A pair that names another host is refused and nothing is written.\n\nA pair that does not load is never written. A pair that stops loading later (it ran out) leaves the old one serving, and the reason is a line in `azproxy status`. Run this command again before a certificate runs out. `azproxy status` says the days left. renew-days is the number of days where it starts to say so.\n\nThe TLS is the pure-Rust provider rustls-rustcrypto-azul (the one azdrive uses), TLS 1.3 only. Its README says it is not audited, and its ML-KEM code is not audited either. ring, the other provider in this code base, has classical groups only and is not part of this program. Until the secrets store takes them over, the key and the certificate are one file of mode 0600 in the folder of the site: sites/HOST/tls/bundle.pem.",
         flags: &CERT_FLAGS,
         positionals: 0,
         examples: &["azproxy cert --proxy pages --cert fullchain.pem --key privkey.pem"],
@@ -153,7 +159,7 @@ pub static COMMANDS: [Command; 17] = [
         name: "serve",
         summary: "run the proxy: answer requests and follow the place (what the service runs)",
         usage: "serve [--config FILE] [--root DIR] [--bind ADDRESS] [--port N] [--limit NAME=VALUE]",
-        details: "Answers GET, HEAD and OPTIONS for the files of the newest verified version. It decodes each version once and runs no code. The old version keeps answering until the new one is verified. Every poll-seconds it looks at the place again. It re-reads the place file and the key each time, so connect needs no restart.\n\nThe plain listener (--bind, --port) is on this computer's own address only. When the settings say HTTPS (install --https-bind), the proxy also answers HTTPS on the public address. On the redirect port it sends every request to the same address on HTTPS.\n\nA file that is refused (not for this key, not signed by the publisher, an older version, another site, damaged) is a line in `azproxy status`. It is never a crash.\n\nHTTPS is TLS 1.3 only. The proxy reads the first message of the browser. A browser that lists a post-quantum hybrid group gets one (P-384 with ML-KEM-1024, or X25519 with ML-KEM-768), even if it lists a classical group first. Any other browser gets a classical group. With the setting tls-require-post-quantum that browser gets no answer. `azproxy status` counts the handshakes of each kind.\n\nThe provider (rustls-rustcrypto-azul) is not audited, and its ML-KEM code is not audited either. ring, the other provider in this code base, has classical groups only and is not used.",
+        details: "Answers GET, HEAD and OPTIONS for the files of the newest verified version of each site. It decodes each version once and runs no code. The old version keeps answering until the new one is verified. Every poll-seconds it looks at the place of each site again. It re-reads the place file and the key each time, so connect needs no restart.\n\nOne proxy serves many sites, each by its host. Every site has its own folder, /var/lib/azproxy/sites/HOST/ (the place, the versions and the certificate). The key of the proxy, bridge.key, stays in /var/lib/azproxy/ and is shared by all sites. A request is answered by the site its Host names. A host that is no site gets 421. A site has its own thread: a link that is down or a file that is refused for one site changes nothing for the others. The settings sites and memory-mb cap the number of sites and the memory all their page indexes may take together. A folder in sites/ that appears is started within a second, and one that goes is stopped. A proxy of the first version keeps its files in the folder itself; they are moved into sites/HOST/ at the start, where HOST is the first name of its certificate.\n\nThe plain listener (--bind, --port) is on this computer's own address only. When the settings say HTTPS (install --https-bind), the proxy also answers HTTPS on the public address. On the redirect port it sends every request to the same address on HTTPS.\n\nA file that is refused (not for this key, not signed by the publisher, an older version, another site, damaged) is a line in `azproxy status`. It is never a crash.\n\nHTTPS is TLS 1.3 only. The proxy reads the first message of the browser. A browser that lists a post-quantum hybrid group gets one (P-384 with ML-KEM-1024, or X25519 with ML-KEM-768), even if it lists a classical group first. Any other browser gets a classical group. With the setting tls-require-post-quantum that browser gets no answer. `azproxy status` counts the handshakes of each kind.\n\nThe provider (rustls-rustcrypto-azul) is not audited, and its ML-KEM code is not audited either. ring, the other provider in this code base, has classical groups only and is not used.",
         flags: &SERVE_FLAGS,
         positionals: 0,
         examples: &["azproxy serve --root ./state --port 8080 --bind 127.0.0.1"],
@@ -161,7 +167,7 @@ pub static COMMANDS: [Command; 17] = [
     Command {
         name: "sync",
         summary: "look at the place once and say what was found",
-        usage: "sync [--config FILE] [--root DIR] [--limit NAME=VALUE]",
+        usage: "sync [--config FILE] [--root DIR] [--site HOST] [--limit NAME=VALUE]",
         details: "One look, as serve makes it, then the result as a line. Run it as the user the proxy runs as. Exit status: 0 when a version is live or the place has no file yet, 2 when the file was refused, 75 when the place could not be reached.",
         flags: &SYNC_FLAGS,
         positionals: 0,
@@ -170,8 +176,8 @@ pub static COMMANDS: [Command; 17] = [
     Command {
         name: "status",
         summary: "what the proxy is doing now",
-        usage: "status [--proxy NAME | --root DIR] [--config FILE]",
-        details: "Prints the state of the proxy: where it listens, what it follows, whether a version is live, and the note of the last look. It prints no key and no credential. With --proxy it asks the proxy installed on a server, over ssh.",
+        usage: "status [--proxy NAME | --root DIR] [--config FILE] [--site HOST]",
+        details: "Prints the state of the proxy: where it listens, how many sites it has and the memory they may take, and for every site what it follows, whether a version is live, its certificate and the note of the last look. If the server of a link says why it refused (a plan limit, a link that is not for you yet), those words are printed, shortened. They are only shown: the proxy acts on the status code. It prints no key and no credential. --site HOST prints one site. With --proxy it asks the proxy installed on a server, over ssh.",
         flags: &STATUS_FLAGS,
         positionals: 0,
         examples: &["azproxy status --proxy pages"],
@@ -179,7 +185,7 @@ pub static COMMANDS: [Command; 17] = [
     Command { name: "list", summary: "the proxies installed from this computer", usage: "list", details: "One line for each proxy: its name, its login, its address and what it follows.", flags: &[], positionals: 0, examples: &[] },
     Command { name: "keygen", summary: "make the key of the proxy when there is none, and print its public half", usage: "keygen [--root DIR]", details: "Prints BRIDGE_PUBLIC=<64 hexadecimal digits>, the key a page is sealed to, and AZ-STATE=changed or unchanged. The secret half stays in bridge.key (mode 0600) and is never printed. install runs this; you rarely do.", flags: &ROOT_ONLY, positionals: 0, examples: &[] },
     Command { name: "print-unit", summary: "print the systemd unit of the service", usage: "print-unit [--root DIR]", details: "The unit install writes: its own user, no new privileges, a read-only disk except the state folder, the one capability to bind a low port.", flags: &ROOT_ONLY, positionals: 0, examples: &[] },
-    Command { name: "cert-check", summary: "check a certificate and key that arrive on the standard input", usage: "cert-check [--limit NAME=VALUE]", details: "Reads PEM text (the chain and the key) from the standard input, checks that the pair would serve, and prints AZ-CERT-SHA256, AZ-CERT-NAMES, AZ-CERT-NOT-AFTER and AZ-CERT-DAYS. Nothing is written. cert runs it on the server before it puts the pair in place.", flags: &CHECK_FLAGS, positionals: 0, examples: &[] },
+    Command { name: "cert-check", summary: "check a certificate and key that arrive on the standard input", usage: "cert-check [--site HOST] [--limit NAME=VALUE]", details: "Reads PEM text (the chain and the key) from the standard input, checks that the pair would serve, and prints AZ-CERT-SHA256, AZ-CERT-NAMES, AZ-CERT-NOT-AFTER and AZ-CERT-DAYS. Nothing is written. cert runs it on the server before it puts the pair in place.", flags: &CHECK_FLAGS, positionals: 0, examples: &[] },
     Command { name: "probe", summary: "ask a server for a path and print the HTTP status", usage: "probe --port N [--host ADDRESS] [--path PATH]", details: "Prints AZ-HTTP=<status>. Exit status 75 when nothing answers. install uses it to check the service.", flags: &PROBE_FLAGS, positionals: 0, examples: &["azproxy probe --port 8080"] },
     Command { name: "help", summary: "this text, or the text of one command", usage: "help [COMMAND | limits]", details: "`azproxy help limits` prints every cap and how to change it.", flags: &[], positionals: 1, examples: &[] },
     Command { name: "version", summary: "print the version", usage: "version", details: "Prints `azproxy VERSION`.", flags: &[], positionals: 0, examples: &[] },
@@ -192,7 +198,7 @@ pub fn find(name: &str) -> Option<&'static Command> {
 }
 
 /// What this version leaves out.
-pub static LEFT_OUT: &str = "Not in this version:\n  certificates from a certificate authority (ACME): a certificate is a file you give it\n  the certificate and key in the secrets store (a 0600 file in the state folder for now)\n  range requests and compressed bodies (gzip and br files of a container are refused)\n  more than one manifest page (about 4,000 files at most)\n  any rule but `follow latest` (no pinned root)\n  a drive link that renews its credentials (connect again to renew)\n  more than one site for a proxy (one site for each proxy in this version)\n  Windows servers";
+pub static LEFT_OUT: &str = "Not in this version:\n  certificates from a certificate authority (ACME): a certificate is a file you give it\n  the certificate and key in the secrets store (a 0600 file in the state folder for now)\n  range requests and compressed bodies (gzip and br files of a container are refused)\n  more than one manifest page (about 4,000 files at most)\n  any rule but `follow latest` (no pinned root)\n  a drive link that renews its credentials (connect again to renew)\n  Windows servers";
 
 /// The text of `azproxy help`.
 #[must_use]
@@ -201,7 +207,7 @@ pub fn overview() -> String {
     for command in &COMMANDS {
         text.push_str(&format!("  {:<10} {}\n", command.name, command.summary));
     }
-    text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE [--https-bind 0.0.0.0]\n  azproxy cert --proxy NAME --cert FILE --key FILE   (for HTTPS)\n  azproxy package FOLDER --proxy NAME --out FILE\n  azproxy follow LINK --proxy NAME      (or: azproxy push FILE --proxy NAME)\n\n");
+    text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE [--https-bind 0.0.0.0]\n  azproxy cert --proxy NAME --site HOST --cert FILE --key FILE   (for HTTPS)\n  azproxy package FOLDER --proxy NAME --out FILE\n  azproxy follow LINK --proxy NAME --site HOST   (or: azproxy push FILE --proxy NAME)\n\nSites:\n  One proxy serves many sites, each by its host. A site has its own folder:\n  /var/lib/azproxy/sites/HOST/ (place, versions, certificate). The key of the\n  proxy, bridge.key, stays in /var/lib/azproxy/ for all sites.\n\n");
     text.push_str(LEFT_OUT);
     text.push_str("\n\nRun: azproxy help COMMAND   (azproxy help limits for the caps)\n");
     text

@@ -148,6 +148,21 @@ pub fn server_root() -> PathBuf {
     PathBuf::from(crate::config::DEFAULT_ROOT)
 }
 
+/// Where the drive file of the site `site` is on a proxy that was installed by `install`: a place file of a drive link
+/// points there.
+///
+/// # Errors
+///
+/// A usage failure (64) for no site (the place file is written here, so the site must be known) and for a name that is
+/// no host name.
+pub fn server_drive_file(site: Option<&str>) -> Result<PathBuf, Failure> {
+    let host = site.ok_or_else(|| Failure::usage("connect: with --proxy, name the site: --site HOST (the place file points at a file in the folder of the site)"))?;
+    if !crate::store::valid_site_name(host) {
+        return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
+    }
+    Ok(server_root().join("sites").join(host).join("drive.json"))
+}
+
 #[cfg(feature = "install")]
 pub use remote_connect::connect_remote;
 
@@ -163,7 +178,7 @@ pub(crate) mod remote_connect {
     use crate::{
         home::{split_login, Home},
         random::hex_token,
-        remote::{pick, trust_host, Remote, SCRIPT_SECONDS},
+        remote::{pick, picked_site, site_fragment, trust_host, Remote, SCRIPT_SECONDS},
         unit::{BINARY_PATH, SERVICE, USER},
     };
 
@@ -172,9 +187,10 @@ pub(crate) mod remote_connect {
     ///
     /// # Errors
     ///
-    /// A failure (1) when the random source does not answer.
-    pub fn connect_script(bundle: &Bundle, rng: &mut dyn Rng) -> Result<String, Failure> {
+    /// A failure (1) when the random source does not answer, a usage failure (64) for a site that is no host name.
+    pub fn connect_script(bundle: &Bundle, site: Option<&str>, rng: &mut dyn Rng) -> Result<String, Failure> {
         let root = super::server_root().display().to_string();
+        let chosen = site_fragment(site)?;
         let place = bundle.place.to_text();
         let marker = |payload: &str, rng: &mut dyn Rng| -> Result<String, Failure> {
             loop {
@@ -185,23 +201,24 @@ pub(crate) mod remote_connect {
             }
         };
         let mut script = format!(
-            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nROOT={root}\nBIN={BINARY_PATH}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\nTMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\n"
+            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nROOT={root}\nBIN={BINARY_PATH}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\n$SUDO install -d -m 0700 -o {USER} -g {USER} \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/state\"\n"
         );
         let word = marker(&place, rng)?;
         script.push_str(&format!("cat > \"$TMP/place\" <<'{word}'\n{place}{word}\n"));
         if let Some(json) = &bundle.drive_json {
             let word = marker(json, rng)?;
             script.push_str(&format!("cat > \"$TMP/drive\" <<'{word}'\n{}\n{word}\n", json.as_str()));
-            script.push_str(&format!("$SUDO install -m 0600 -o {USER} -g {USER} \"$TMP/drive\" \"$ROOT/drive.json\"\n"));
+            script.push_str(&format!("$SUDO install -m 0600 -o {USER} -g {USER} \"$TMP/drive\" \"$ROOT/sites/$SITE/drive.json\"\n"));
         }
         script.push_str(&format!(
-            "$SUDO install -m 0600 -o {USER} -g {USER} \"$TMP/place\" \"$ROOT/place.txt\"\n\
-             $SUDO rm -f \"$ROOT/state/seen.txt\" \"$ROOT/state/status.txt\"\n\
+            "$SUDO install -m 0600 -o {USER} -g {USER} \"$TMP/place\" \"$ROOT/sites/$SITE/place.txt\"\n\
+             $SUDO rm -f \"$ROOT/sites/$SITE/state/seen.txt\" \"$ROOT/sites/$SITE/state/status.txt\"\n\
              $SUDO systemctl restart {SERVICE}\n\
              LINE=''\n\
-             for _ in $(seq 1 30); do\n  LINE=$($SUDO \"$BIN\" status --root \"$ROOT\" | sed -n 's/^state  *//p' | head -n 1) || true\n  case \"$LINE\" in 'no look yet'|'') sleep 1 ;; *) break ;; esac\ndone\n\
+             for _ in $(seq 1 30); do\n  LINE=$($SUDO \"$BIN\" status --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^state  *//p' | head -n 1) || true\n  case \"$LINE\" in 'no look yet'|'') sleep 1 ;; *) break ;; esac\ndone\n\
              echo \"AZ-STATUS=$LINE\"\n\
-             echo \"AZ-NOTE=$($SUDO \"$BIN\" status --root \"$ROOT\" | sed -n 's/^note  *//p' | head -n 1)\"\n\
+             echo \"AZ-NOTE=$($SUDO \"$BIN\" status --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^note  *//p' | head -n 1)\"\n\
+             echo \"AZ-SITE=$SITE\"\n\
              echo 'AZ-STATE=changed'\n"
         ));
         Ok(script)
@@ -214,7 +231,7 @@ pub(crate) mod remote_connect {
     /// A failure for an unknown proxy (2), a connection that does not work, a host key that is not the
     /// one that was confirmed (77), a proxy that is not installed, a first look that was refused (2) or
     /// could not reach the place (75).
-    pub fn connect_remote(ssh: &dyn SshTransport, home: &Home, name: &str, bundle: &Bundle, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+    pub fn connect_remote(ssh: &dyn SshTransport, home: &Home, name: &str, site: Option<&str>, bundle: &Bundle, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
         let mut record = home.record(name)?;
         let (user, host) = split_login(&record.login)?;
         let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
@@ -227,7 +244,7 @@ pub(crate) mod remote_connect {
         let mut never = |_: &azworkspace_core::ssh::HostKey| false;
         trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
         say(err, format!("[2/3] sending the place to {name} ({})", summary(&bundle.place)));
-        let script = connect_script(bundle, rng)?;
+        let script = connect_script(bundle, site, rng)?;
         say(err, "[3/3] waiting for the first look at the place".to_string());
         let output = remote.run_ok(&script, SCRIPT_SECONDS, "connect")?;
         let status = pick(&output, "AZ-STATUS").unwrap_or_default();
@@ -244,9 +261,11 @@ pub(crate) mod remote_connect {
         });
         record.publisher = bundle.place.publisher;
         home.save_record(&record)?;
-        let _ = writeln!(out, "connected {name} to {}", summary(&bundle.place));
+        let served = picked_site(&output, site);
+        let _ = writeln!(out, "connected {name} to {}{}", summary(&bundle.place), served.as_ref().map_or_else(String::new, |host| format!(" (site {host})")));
         let _ = writeln!(out, "status: {}{}", if status.is_empty() { "no look yet" } else { &status }, if note.is_empty() { String::new() } else { format!(" ({note})") });
-        let _ = writeln!(out, "Next: open http://{}/", record.address());
+        let address = served.as_ref().map_or_else(|| record.address(), |host| format!("{host}:{}", record.port));
+        let _ = writeln!(out, "Next: open http://{address}/");
         Ok(())
     }
 }

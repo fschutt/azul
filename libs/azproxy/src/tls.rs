@@ -8,8 +8,11 @@
 //!   holds, a key that is not the key of the certificate (proved by a signature, because the provider can only
 //!   compare the keys of one kind), a certificate that has run out or is not valid yet, a certificate that names no
 //!   host.
-//! * [`Certificates`] is the certificate that is in use now. [`Certificates::set`] replaces it; a connection that
-//!   is open keeps the one it began with, the next handshake takes the new one, so a rotation drops nothing.
+//! * [`Certificates`] is the table of the certificates in use: one for each site, by the host of the site. The TLS layer
+//!   asks it with the server name the client sent (SNI), and a name that is not in the table, or a certificate that does
+//!   not name the host it was asked for, gets no certificate and no handshake. [`Certificates::set`] replaces the
+//!   certificate of one site; a connection that is open keeps the one it began with, the next handshake takes the new
+//!   one, so a rotation drops nothing.
 //! * [`server_config`] is a TLS 1.3 server over that slot. TLS 1.2 is not offered. The key exchange is the
 //!   hybrid post-quantum groups (P-384 with ML-KEM-1024, then X25519 with ML-KEM-768) first, with the classical groups
 //!   after them ([`Policy::Hybrid`]), or the hybrid groups alone ([`Policy::PostQuantumOnly`]), where a client that
@@ -27,11 +30,12 @@
 //! authority leads to a root that only that CDN knows, and a chain of a public authority is checked by the visitor.
 
 use std::{
+    collections::BTreeMap,
     io::{self, Read, Write},
     net::{Shutdown, TcpStream},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
     },
     time::{Duration, Instant},
 };
@@ -201,13 +205,16 @@ fn proves_key(provider: &CryptoProvider, certified: &CertifiedKey, facts: &Facts
     }
 }
 
-/// The certificate in use, and the count of the handshakes by the kind of their key exchange. It is shared by the
-/// listener (which reads it at each handshake) and by the thread that renews it (which sets it).
+/// The certificates in use, one for each site by the host of the site, and the count of the handshakes by the kind
+/// of their key exchange. It is shared by the listener (which reads it at each handshake) and by the thread that
+/// renews the certificates (which sets them).
 #[derive(Debug, Default)]
 pub struct Certificates {
-    current: RwLock<Option<Arc<Loaded>>>,
+    table: RwLock<BTreeMap<String, Arc<Loaded>>>,
     hybrid: AtomicU64,
     classical: AtomicU64,
+    /// The handshakes of each site (hybrid, classical). A name that is no site is counted in the totals only.
+    by_site: Mutex<BTreeMap<String, (u64, u64)>>,
 }
 
 impl Certificates {
@@ -216,33 +223,78 @@ impl Certificates {
         Certificates::default()
     }
 
-    /// The certificate that is served now.
-    #[must_use]
-    pub fn get(&self) -> Option<Arc<Loaded>> {
-        self.current.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, BTreeMap<String, Arc<Loaded>>> {
+        self.table.read().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Serves `loaded` from the next handshake on. Connections that are open keep the certificate they began with.
-    pub fn set(&self, loaded: Loaded) {
-        *self.current.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(loaded));
+    /// The certificate that is served for `host` now.
+    #[must_use]
+    pub fn get(&self, host: &str) -> Option<Arc<Loaded>> {
+        self.read().get(host).cloned()
     }
 
-    /// The handshakes that ended with a hybrid group and with a classical group, since the start.
+    /// Serves `loaded` for `host` from the next handshake on. Connections that are open keep the certificate they began
+    /// with.
+    pub fn set(&self, host: &str, loaded: Loaded) {
+        self.table.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(host.to_string(), Arc::new(loaded));
+    }
+
+    /// Serves no certificate for `host` any more (the site is gone).
+    pub fn remove(&self, host: &str) {
+        self.table.write().unwrap_or_else(std::sync::PoisonError::into_inner).remove(host);
+        self.by_site.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(host);
+    }
+
+    /// The hosts that have a certificate.
     #[must_use]
-    pub fn handshakes(&self) -> (u64, u64) {
+    pub fn hosts(&self) -> Vec<String> {
+        self.read().keys().cloned().collect()
+    }
+
+    /// The handshakes that ended with a hybrid group and with a classical group, since the start, for all sites.
+    #[must_use]
+    pub fn handshakes_total(&self) -> (u64, u64) {
         (self.hybrid.load(Ordering::Relaxed), self.classical.load(Ordering::Relaxed))
     }
 
-    fn count(&self, group: Option<u16>) {
-        let counter = if group.is_some_and(is_post_quantum) { &self.hybrid } else { &self.classical };
+    /// The same for one site.
+    #[must_use]
+    pub fn handshakes(&self, host: &str) -> (u64, u64) {
+        self.by_site.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(host).copied().unwrap_or((0, 0))
+    }
+
+    fn count(&self, host: Option<&str>, group: Option<u16>) {
+        let post_quantum = group.is_some_and(is_post_quantum);
+        let counter = if post_quantum { &self.hybrid } else { &self.classical };
         counter.fetch_add(1, Ordering::Relaxed);
+        if let Some(host) = host.filter(|host| self.read().contains_key(*host)) {
+            let mut by_site = self.by_site.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = by_site.entry(host.to_string()).or_insert((0, 0));
+            if post_quantum {
+                entry.0 += 1;
+            } else {
+                entry.1 += 1;
+            }
+        }
     }
 }
 
 impl ResolvesServerCert for Certificates {
-    fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        self.get().map(|loaded| Arc::clone(&loaded.key))
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let name = hello.server_name()?.to_ascii_lowercase();
+        let loaded = self.get(&name)?;
+        // A certificate is never served for a name it does not name, whatever the table says.
+        loaded.names_host(&name).then(|| Arc::clone(&loaded.key))
     }
+}
+
+/// The first host of the leaf certificate of a chain that can be the name of a site (an exact name, not a wildcard),
+/// whether or not the certificate is still valid: where a proxy of the first version, which had one certificate and no
+/// host, finds the name of its only site.
+#[must_use]
+pub fn first_host(chain_pem: &[u8]) -> Option<String> {
+    let leaf = CertificateDer::pem_slice_iter(chain_pem).next()?.ok()?;
+    der::facts(&leaf)?.names.into_iter().find(|name| !name.starts_with("*.") && crate::store::valid_site_name(name))
 }
 
 /// The settings of the TLS server, shared by every connection: what the other files of azproxy hold, so that only this
@@ -297,6 +349,7 @@ pub struct TlsStream {
     conn: ServerConnection,
     sock: TcpStream,
     group: Option<u16>,
+    server_name: Option<String>,
 }
 
 fn timed_out() -> io::Error {
@@ -359,8 +412,9 @@ impl TlsStream {
             }
         }
         let group = conn.negotiated_key_exchange_group().map(|group| u16::from(group.name()));
-        certificates.count(group);
-        Ok(TlsStream { conn, sock, group })
+        let server_name = conn.server_name().map(str::to_ascii_lowercase);
+        certificates.count(server_name.as_deref(), group);
+        Ok(TlsStream { conn, sock, group, server_name })
     }
 
     /// Reads the first message of the client, chooses the config by the groups it lists, and gives the connection
@@ -387,6 +441,12 @@ impl TlsStream {
                 Err((error, alert)) => return Err(refuse(sock, alert, error)),
             }
         }
+    }
+
+    /// The name the client asked for (SNI), in lower case: the site this connection is for.
+    #[must_use]
+    pub fn server_name(&self) -> Option<&str> {
+        self.server_name.as_deref()
     }
 
     /// The code point of the key exchange group of this connection.

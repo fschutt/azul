@@ -139,7 +139,7 @@ fn an_install_goes_through_four_steps_and_ends_with_the_next_command() {
     for step in ["[1/4] connected to deploy@example.org:22", "[2/4] copying", "[3/4] installing", "[4/4] checking"] {
         assert!(err.contains(step), "{step}\n{err}");
     }
-    assert_eq!(out.lines().last(), Some("Next: azproxy follow LINK --proxy example.org"));
+    assert_eq!(out.lines().last(), Some("Next: azproxy follow LINK --proxy example.org --site HOST"));
     assert!(out.contains("azproxy 0.1.0 is installed on deploy@example.org as \"example.org\" (changed)"), "{out}");
     assert!(out.contains("it answers on port 8080 (HTTP 503: no page yet)"), "{out}");
     let record = bench.home.record("example.org").unwrap();
@@ -270,7 +270,7 @@ fn an_install_with_https_rewrites_the_settings_and_asks_for_a_certificate_next()
     let script = &bench.ssh.scripts()[1];
     assert!(script.contains("FORCE=1") && script.contains("HTTPS_GIVEN=1") && script.contains("https-bind 0.0.0.0"), "{script}");
     assert!(out.contains("HTTPS is on, and there is no certificate yet"), "{out}");
-    assert_eq!(out.lines().last(), Some("Next: azproxy cert --proxy example.org --cert FILE --key FILE"));
+    assert_eq!(out.lines().last(), Some("Next: azproxy cert --proxy example.org --site HOST --cert FILE --key FILE"));
 }
 
 #[test]

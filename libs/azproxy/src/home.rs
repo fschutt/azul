@@ -177,17 +177,23 @@ impl Home {
         self.dir.join("sites")
     }
 
-    /// The id of the site the proxy `name` serves: made at the first page that is packaged for it and kept,
-    /// so that every version is of one site.
+    /// The id of the site the proxy `name` serves (the site `site`, when the proxy has more than one): made at the first
+    /// page that is packaged for it and kept, so that every version is of one site. Every site has an id of its own.
     ///
     /// # Errors
     ///
-    /// A usage failure (64) for a name that cannot be one, (78) for a file that is damaged, (74) for the disk.
-    pub fn site_id(&self, name: &str, rng: &mut dyn azul_crypto::Rng) -> Result<[u8; 16], Failure> {
+    /// A usage failure (64) for a name that cannot be one or a site that is no host name, (78) for a file that is damaged,
+    /// (74) for the disk.
+    pub fn site_id(&self, name: &str, site: Option<&str>, rng: &mut dyn azul_crypto::Rng) -> Result<[u8; 16], Failure> {
         if !valid_name(name) {
             return Err(Failure::usage(format!("{name:?} cannot name a proxy")));
         }
-        let path = self.sites_dir().join(name);
+        let file = match site {
+            None => name.to_string(),
+            Some(host) if crate::store::valid_site_name(host) && host.len() + name.len() < 250 => format!("{name}@{host}"),
+            Some(host) => return Err(Failure::usage(format!("{host:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), not more than {} characters with the name of the proxy", 249 - name.len()))),
+        };
+        let path = self.sites_dir().join(file);
         if path.is_file() {
             let bytes = perm::read_capped(&path, crate::strict::MAX_BYTES as u64)?;
             let text = String::from_utf8(bytes).map_err(|_| Failure::config("site-id", format!("{} is not text", path.display())))?;

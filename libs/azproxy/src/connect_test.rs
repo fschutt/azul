@@ -91,6 +91,14 @@ fn connecting_on_this_computer_writes_the_files_and_forgets_the_old_looks() {
 }
 
 #[test]
+fn the_drive_file_of_a_site_on_a_server_is_in_the_folder_of_the_site_and_needs_its_name() {
+    assert_eq!(server_drive_file(Some("pages.test")).unwrap(), PathBuf::from("/var/lib/azproxy/sites/pages.test/drive.json"));
+    assert_eq!(server_drive_file(None).unwrap_err().exit, 64);
+    assert_eq!(server_drive_file(Some("../x")).unwrap_err().exit, 64);
+    assert_eq!(server_drive_file(Some("Pages.test")).unwrap_err().exit, 64);
+}
+
+#[test]
 fn a_publisher_is_64_hex_digits() {
     assert_eq!(parse_publisher(&"ab".repeat(32)).unwrap(), [0xab; 32]);
     assert_eq!(parse_publisher("abc").unwrap_err().exit, 64);
@@ -119,12 +127,23 @@ mod remote {
     #[test]
     fn the_script_carries_the_files_in_here_documents_and_never_in_an_argument() {
         let bundle = Bundle { drive_json: Some(Zeroizing::new("{\"x\":1}".to_string())), ..folder_bundle("a.sdt") };
-        let script = connect_script(&bundle, &mut SeqRng::new(&[0xab; 64])).unwrap();
+        let script = connect_script(&bundle, Some("pages.test"), &mut SeqRng::new(&[0xab; 64])).unwrap();
         assert!(script.contains("<<'AZPROXY_END_ABABABABABABABAB'\nazproxy-place 1\nfolder /srv/drive\nobject a.sdt\nfollow latest\nAZPROXY_END_ABABABABABABABAB\n"), "{script}");
         assert!(script.contains("{\"x\":1}\n"));
-        assert!(script.contains("install -m 0600 -o azproxy -g azproxy \"$TMP/drive\" \"$ROOT/drive.json\""));
+        assert!(script.contains("install -m 0600 -o azproxy -g azproxy \"$TMP/drive\" \"$ROOT/sites/$SITE/drive.json\""));
         assert!(script.contains("systemctl restart azproxy.service"));
         assert!(script.contains("AZ-ERROR=not-installed"));
+        assert!(script.contains("SITE=pages.test\n") && script.contains("\"$TMP/place\" \"$ROOT/sites/$SITE/place.txt\""), "{script}");
+        assert!(script.contains("status --root \"$ROOT\" --site \"$SITE\""), "{script}");
+        assert!(!script.contains("$ROOT/place.txt") && !script.contains("$ROOT/drive.json"), "nothing is written outside the folder of the site: {script}");
+    }
+
+    #[test]
+    fn without_a_name_the_script_finds_the_only_site_on_the_server_and_a_bad_name_is_no_script() {
+        let script = connect_script(&folder_bundle("a.sdt"), None, &mut SeqRng::new(&[0xab; 64])).unwrap();
+        assert!(script.contains("sites/*") && script.contains("AZ-ERROR=site-needed"), "{script}");
+        assert_eq!(connect_script(&folder_bundle("a.sdt"), Some("a b"), &mut SeqRng::new(&[0xab; 64])).unwrap_err().exit, 64);
+        assert_eq!(connect_script(&folder_bundle("a.sdt"), Some("$(reboot)"), &mut SeqRng::new(&[0xab; 64])).unwrap_err().exit, 64);
     }
 
     #[test]
@@ -132,7 +151,7 @@ mod remote {
         let bundle = folder_bundle("AZPROXY_END_ABABABABABABABAB");
         let mut bytes = vec![0xab; 8];
         bytes.extend_from_slice(&[0xcd; 8]);
-        let script = connect_script(&bundle, &mut SeqRng::new(&bytes)).unwrap();
+        let script = connect_script(&bundle, None, &mut SeqRng::new(&bytes)).unwrap();
         assert!(script.contains("<<'AZPROXY_END_CDCDCDCDCDCDCDCD'"), "{script}");
     }
 
@@ -149,7 +168,7 @@ mod remote {
     fn a_proxy_that_serves_after_the_first_look_is_connected_and_remembered() {
         let (_dir, home, ssh) = setup(vec![output(0, "AZ-STATUS=serving, version 1, looked 0 s ago\nAZ-NOTE=version 1 is live (2 files)\nAZ-STATE=changed\n", "")]);
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        connect_remote(&ssh, &home, "web", &folder_bundle("pages/site.sdt"), &mut azul_crypto::rng::OsRng, &mut out, &mut err).unwrap();
+        connect_remote(&ssh, &home, "web", None, &folder_bundle("pages/site.sdt"), &mut azul_crypto::rng::OsRng, &mut out, &mut err).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(out.starts_with("connected web to pages/site.sdt on a folder\n"), "{out}");
         assert!(out.contains("status: serving, version 1, looked 0 s ago (version 1 is live (2 files))"), "{out}");
@@ -161,29 +180,47 @@ mod remote {
     }
 
     #[test]
+    fn the_site_is_in_the_words_and_the_next_line_names_it() {
+        let (_dir, home, ssh) = setup(vec![output(0, "AZ-STATUS=serving, version 1, looked 0 s ago\nAZ-SITE=pages.test\nAZ-STATE=changed\n", "")]);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        connect_remote(&ssh, &home, "web", Some("pages.test"), &folder_bundle("pages/site.sdt"), &mut azul_crypto::rng::OsRng, &mut out, &mut err).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.starts_with("connected web to pages/site.sdt on a folder (site pages.test)\n"), "{out}");
+        assert_eq!(out.lines().last(), Some("Next: open http://pages.test:8080/"));
+        assert!(ssh.scripts()[0].contains("SITE=pages.test"), "{}", ssh.scripts()[0]);
+        let (_dir, home, ssh) = setup(Vec::new());
+        let error = connect_remote(&ssh, &home, "web", Some("Pages.Test"), &folder_bundle("a.sdt"), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        assert_eq!(error.exit, 64);
+        assert!(ssh.scripts().is_empty(), "nothing was sent for a bad name");
+        let (_dir, home, ssh) = setup(vec![output(44, "", "AZ-ERROR=site-needed\n")]);
+        let error = connect_remote(&ssh, &home, "web", None, &folder_bundle("a.sdt"), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        assert_eq!(error.code, "site-needed");
+    }
+
+    #[test]
     fn a_refused_file_and_a_place_that_is_down_are_failures_with_the_reason() {
         let (_d1, home, ssh) = setup(vec![output(0, "AZ-STATUS=refused, version 0, looked 0 s ago\nAZ-NOTE=the signature of the footer is not valid (sdt-reject-signature)\nAZ-STATE=changed\n", "")]);
-        let refused = connect_remote(&ssh, &home, "web", &folder_bundle("a.sdt"), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        let refused = connect_remote(&ssh, &home, "web", None, &folder_bundle("a.sdt"), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
         assert_eq!(refused.exit, 2);
         assert!(refused.message.contains("sdt-reject-signature"), "{}", refused.message);
         assert_eq!(home.record("web").unwrap().object, None, "a refused connection is not remembered");
         let (_d2, home, ssh) = setup(vec![output(0, "AZ-STATUS=down, version 0, looked 0 s ago\nAZ-NOTE=the credential has expired\nAZ-STATE=changed\n", "")]);
-        let down = connect_remote(&ssh, &home, "web", &folder_bundle("a.sdt"), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        let down = connect_remote(&ssh, &home, "web", None, &folder_bundle("a.sdt"), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
         assert_eq!(down.exit, 75);
     }
 
     #[test]
     fn a_proxy_that_is_not_installed_an_unknown_proxy_and_an_unpinned_host_stop_before_or_at_the_first_script() {
         let (_d, home, ssh) = setup(vec![output(40, "", "AZ-ERROR=not-installed\n")]);
-        let error = connect_remote(&ssh, &home, "web", &folder_bundle("a.sdt"), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        let error = connect_remote(&ssh, &home, "web", None, &folder_bundle("a.sdt"), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
         assert_eq!(error.code, "not-installed");
-        let unknown = connect_remote(&ssh, &home, "nope", &folder_bundle("a.sdt"), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        let unknown = connect_remote(&ssh, &home, "nope", None, &folder_bundle("a.sdt"), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
         assert_eq!(unknown.code, "unknown-proxy");
         let dir = TempDir::new("azproxy-connect");
         let fresh = Home::new(dir.path());
         fresh.save_record(&record()).unwrap();
         let ssh = Scripted::new(1);
-        let unpinned = connect_remote(&ssh, &fresh, "web", &folder_bundle("a.sdt"), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        let unpinned = connect_remote(&ssh, &fresh, "web", None, &folder_bundle("a.sdt"), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
         assert_eq!(unpinned.code, "host-key-unconfirmed");
         assert!(ssh.scripts().is_empty(), "nothing was sent to a server that was not confirmed");
     }

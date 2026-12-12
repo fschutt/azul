@@ -30,8 +30,20 @@ use azlin_sdt::{
 pub const SITE_HEADER: &str = "azproxy-site 1";
 /// The largest `site.idx` that is read: 100,000 files with the longest path and type each.
 pub const MAX_INDEX_BYTES: u64 = 512 * 1024 * 1024;
+/// What one file of a version costs in memory besides the bytes of its path, type and tag: the row, the entry of the table by
+/// path, and what the allocator adds. An estimate that was reasoned, not measured: the row holds three strings, two
+/// numbers and a flag (about 80 bytes), the table entry a string and a number (about 48 bytes), and each string
+/// allocation rounds up.
+pub const ROW_MEMORY_BYTES: u64 = 192;
 /// The index names of a site that names none.
 pub static DEFAULT_INDEX: [&str; 1] = ["index.html"];
+
+/// The memory the index of a version holds for files with these lengths of path, type and tag: the path is held twice (in
+/// the row and in the table by path).
+#[must_use]
+pub fn index_memory(rows: impl Iterator<Item = (usize, usize, usize)>) -> u64 {
+    rows.map(|(path, content_type, etag)| ROW_MEMORY_BYTES + 2 * path as u64 + content_type as u64 + etag as u64).sum()
+}
 
 /// One file of a version.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,6 +213,12 @@ impl Site {
             }
         }
         Ok(Site { dir: dir.to_path_buf(), root, version, site_id, signer, name, not_found, index, files, by_path })
+    }
+
+    /// The memory the index of this version holds (see [`index_memory`]).
+    #[must_use]
+    pub fn memory_bytes(&self) -> u64 {
+        index_memory(self.files.iter().map(|file| (file.path.len(), file.content_type.len(), file.etag.len())))
     }
 
     #[must_use]

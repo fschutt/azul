@@ -1,6 +1,7 @@
 //! `azproxy push FILE.sdt` and `azproxy accept FILE`: put one file in front of a proxy by hand, without a link.
 //!
-//! `accept` is the part that runs on the server, as the user the proxy runs as. It takes a file through the same
+//! `accept` is the part that runs on the server, as the user the proxy runs as, for one site (`--site HOST`, or the only
+//! site the proxy has; a host that is new makes a new site). It takes a file through the same
 //! checks as a file that came from a link (`adopt.rs`): the key of the proxy opens it, the publisher's key signed it,
 //! it is the same site, it is not older than the live version (`refuse-older`), every block is right. If all of that
 //! holds, the version is decoded, `state/current` names it, and the running proxy switches within a second. A file
@@ -66,7 +67,7 @@ pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path) -> Result<A
         }
         Outcome::Unchanged => Ok(Accepted::Same { version: current.map_or(0, |site| site.version) }),
         Outcome::Refused(why) => Err(Failure::new(exit::REFUSED, "refused", why)),
-        Outcome::Missing | Outcome::Busy | Outcome::Gone(_) => Err(Failure::new(exit::FAILED, "accept", "the file could not be read as a whole")),
+        Outcome::Missing | Outcome::Busy | Outcome::Gone(..) => Err(Failure::new(exit::FAILED, "accept", "the file could not be read as a whole")),
     }
 }
 
@@ -106,7 +107,7 @@ pub(crate) mod remote_push {
     use crate::{
         home::{split_login, Home},
         random::hex_token,
-        remote::{pick, trust_host, Remote, SCRIPT_SECONDS},
+        remote::{pick, picked_site, site_fragment, trust_host, Remote, SCRIPT_SECONDS},
         unit::{BINARY_PATH, USER},
     };
 
@@ -116,27 +117,33 @@ pub(crate) mod remote_push {
         format!("set -eu\numask 077\nmkdir -m 0700 {}\necho 'STAGE=ok'\n", sh_quote(stage))
     }
 
-    /// The script that hands the copied file to `accept` as the user the proxy runs as. `limits` are the `--limit`
-    /// arguments, already checked by the caller.
-    #[must_use]
-    pub fn accept_script(stage: &str, root: &str, limits: &[String]) -> String {
+    /// The script that hands the copied file to `accept` as the user the proxy runs as, for the site `site` (or the
+    /// only site the proxy has). `limits` are the `--limit` arguments, already checked by the caller.
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) for a site that is no host name.
+    pub fn accept_script(stage: &str, root: &str, site: Option<&str>, limits: &[String]) -> Result<String, Failure> {
         let flags: String = limits.iter().map(|limit| format!(" --limit {}", sh_quote(limit))).collect();
-        format!(
+        let chosen = site_fragment(site)?;
+        Ok(format!(
             "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; AS='runuser -u {USER} --'; else SUDO='sudo -n'; AS='sudo -n -u {USER}'; fi\n\
              STAGE={stage}\nROOT={root}\nBIN={BINARY_PATH}\n\
              trap '$SUDO rm -rf \"$STAGE\"' EXIT\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
-             $SUDO install -d -m 0700 -o {USER} -g {USER} \"$ROOT/incoming\"\n\
-             $SUDO install -m 0600 -o {USER} -g {USER} \"$STAGE/push.sdt\" \"$ROOT/incoming/push.sdt\"\n\
+             {chosen}\
+             $SUDO install -d -m 0700 -o {USER} -g {USER} \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/incoming\"\n\
+             $SUDO install -m 0600 -o {USER} -g {USER} \"$STAGE/push.sdt\" \"$ROOT/sites/$SITE/incoming/push.sdt\"\n\
              RC=0\n\
-             OUT=$($AS \"$BIN\" accept \"$ROOT/incoming/push.sdt\" --root \"$ROOT\"{flags} 2>&1) || RC=$?\n\
-             $SUDO rm -f \"$ROOT/incoming/push.sdt\"\n\
+             OUT=$($AS \"$BIN\" accept \"$ROOT/sites/$SITE/incoming/push.sdt\" --root \"$ROOT\" --site \"$SITE\"{flags} 2>&1) || RC=$?\n\
+             $SUDO rm -f \"$ROOT/sites/$SITE/incoming/push.sdt\"\n\
              echo \"AZ-RC=$RC\"\n\
              echo \"AZ-NOTE=$(printf '%s' \"$OUT\" | tail -n 1)\"\n\
+             echo \"AZ-SITE=$SITE\"\n\
              echo 'AZ-STATE=changed'\n",
             stage = sh_quote(stage),
             root = sh_quote(root),
-        )
+        ))
     }
 
     /// The size of the file to push, checked against the cap before anything is sent.
@@ -164,7 +171,7 @@ pub(crate) mod remote_push {
     /// not the one that was confirmed (77), a proxy that is not installed, and (2) a file the proxy refused, with its
     /// sentence.
     #[allow(clippy::too_many_arguments)]
-    pub fn push_remote(ssh: &dyn SshTransport, home: &Home, name: &str, file: &Path, limits: &[String], cap: u64, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+    pub fn push_remote(ssh: &dyn SshTransport, home: &Home, name: &str, site: Option<&str>, file: &Path, limits: &[String], cap: u64, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
         let record = home.record(name)?;
         let (user, host) = split_login(&record.login)?;
         let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
@@ -178,19 +185,21 @@ pub(crate) mod remote_push {
         let mut never = |_: &azworkspace_core::ssh::HostKey| false;
         trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
         let stage = format!("/tmp/azlin-stage.azproxy-{}", hex_token(rng, 8)?);
+        // Before anything is sent: a name that is no host is a failure here and leaves nothing on the server.
+        let script = accept_script(&stage, &crate::connect::server_root().display().to_string(), site, limits)?;
         remote.run_ok(&stage_script(&stage), SCRIPT_SECONDS, "making a private folder on the server")?;
         say(err, format!("[2/3] copying {} ({size} bytes) to {name}", file.display()));
         remote.copy(file, &format!("{stage}/push.sdt"))?;
         say(err, "[3/3] the proxy checks the file and switches to it".to_string());
-        let script = accept_script(&stage, &crate::connect::server_root().display().to_string(), limits);
         let output = remote.run_ok(&script, SCRIPT_SECONDS, "push")?;
         let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(1);
         let note = pick(&output, "AZ-NOTE").unwrap_or_default();
         let note = note.strip_prefix("azproxy: ").unwrap_or(&note).to_string();
         match code {
             0 => {
-                let _ = writeln!(out, "{name}: {note}");
-                let _ = writeln!(out, "Next: azproxy status --proxy {name}");
+                let served = picked_site(&output, site);
+                let _ = writeln!(out, "{name}{}: {note}", served.as_ref().map_or_else(String::new, |host| format!(" (site {host})")));
+                let _ = writeln!(out, "Next: azproxy status --proxy {name}{}", served.as_ref().map_or_else(String::new, |host| format!(" --site {host}")));
                 Ok(())
             }
             2 => Err(Failure::new(exit::REFUSED, "refused", format!("the proxy refused the file: {note}"))),

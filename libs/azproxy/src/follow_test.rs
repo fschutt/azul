@@ -84,6 +84,45 @@ fn the_first_version_goes_live_and_the_key_of_the_link_is_the_publisher() {
 }
 
 #[test]
+fn an_index_over_the_share_of_memory_of_a_site_is_refused_with_the_settings_that_raise_it_and_the_live_version_stays() {
+    let mut setup = Setup::new();
+    // 16 MiB for 256 sites is 64 KiB for each: a value for the test, lower than `set_all` takes.
+    setup.limits.memory_mb = 16;
+    setup.limits.sites = 256;
+    assert_eq!(setup.limits.site_memory_bytes(), 64 * 1024);
+    let names: Vec<String> = (0..800).map(|number| format!("p{number:04}.html")).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|name| (name.as_str(), &b"x"[..])).collect();
+    setup.publish_version(1, &files[..50]);
+    let site = setup.syncer().pass(1, None).switched.expect("50 files fit the share");
+    assert!(site.memory_bytes() < setup.limits.site_memory_bytes(), "{} bytes", site.memory_bytes());
+    setup.publish_version(2, &files);
+    let pass = setup.syncer().pass(2, Some(&site));
+    let note = refused(&pass).to_string();
+    assert!(note.contains("memory-mb=16") && note.contains("sites=256") && note.contains("raise memory-mb"), "{note}");
+    assert!(note.contains("800 files"), "{note}");
+    assert_eq!((pass.status.version, setup.live().unwrap().version), (1, 1));
+    assert!(setup.store.versions().len() == 1, "the refused file was not decoded: {:?}", setup.store.versions());
+}
+
+#[test]
+fn the_indexes_of_all_the_sites_of_a_proxy_stay_in_the_total_when_each_one_stays_in_its_share() {
+    let limits = Limits { sites: 4, memory_mb: 16, ..Limits::default() };
+    limits.check().unwrap();
+    let names: Vec<String> = (0..300).map(|number| format!("p{number:04}.html")).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|name| (name.as_str(), &b"x"[..])).collect();
+    let mut total = 0;
+    for index in 0..limits.sites {
+        let mut setup = Setup::new();
+        setup.limits = limits.clone();
+        setup.publish_version(1 + index as u64, &files);
+        let site = setup.syncer().pass(1, None).switched.expect("300 files fit a share of 4 MiB");
+        assert!(site.memory_bytes() <= limits.site_memory_bytes());
+        total += site.memory_bytes();
+    }
+    assert!(total <= limits.memory_mb * 1024 * 1024, "{total} bytes for {} sites", limits.sites);
+}
+
+#[test]
 fn the_second_look_sends_the_etag_and_a_304_changes_nothing() {
     let setup = Setup::new();
     setup.publish_version(1, &[("index.html", b"one")]);
@@ -203,6 +242,23 @@ fn a_file_over_the_cap_is_refused_with_the_setting_that_raises_it_and_not_read_a
     assert_eq!(setup.asked(), asked + 1);
     assert_eq!(setup.sim.seen().last().unwrap().status, 304, "the second look is one small request");
     assert!(setup.live().is_none());
+}
+
+#[test]
+fn what_a_server_says_with_a_410_or_a_403_is_shown_and_the_live_version_stays() {
+    let setup = Setup::new();
+    setup.publish_version(1, &[("index.html", b"one")]);
+    let site = setup.syncer().pass(1, None).switched.expect("version 1 is live");
+    setup.sim.fault(ID, Fault::StatusText(410, "this link is paused: ask the owner".to_string()));
+    let paused = setup.syncer().pass(2, Some(&site));
+    assert_eq!(paused.status.state, State::Serving, "{:?}", paused.status);
+    assert!(paused.status.note.contains("(the server says: \"this link is paused: ask the owner\")") && paused.status.note.contains("the live version still answers"), "{}", paused.status.note);
+    assert!(paused.switched.is_none());
+    setup.sim.fault(ID, Fault::StatusText(403, "your plan allows 10 downloads a day".to_string()));
+    let denied = setup.syncer().pass(3, Some(&site));
+    assert_eq!(denied.status.state, State::Down);
+    assert!(denied.status.note.contains("The server says: \"your plan allows 10 downloads a day\""), "{}", denied.status.note);
+    assert_eq!(denied.status.version, 1, "the live version is named and keeps answering");
 }
 
 #[test]

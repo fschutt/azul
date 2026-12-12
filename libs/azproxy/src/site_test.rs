@@ -121,3 +121,15 @@ fn an_index_that_is_not_what_decode_writes_is_refused() {
     fs::write(&idx, good.replacen("style.css", "index.html", 1)).unwrap();
     assert!(Site::load(site.dir()).is_err(), "two files with one path");
 }
+
+#[test]
+fn the_memory_of_an_index_is_a_row_for_each_file_and_the_path_twice() {
+    assert_eq!(index_memory(std::iter::empty()), 0);
+    assert_eq!(index_memory([(10, 9, 16)].into_iter()), ROW_MEMORY_BYTES + 20 + 9 + 16);
+    assert_eq!(index_memory([(10, 9, 16), (4, 3, 2)].into_iter()), 2 * ROW_MEMORY_BYTES + 20 + 9 + 16 + 8 + 3 + 2);
+    let dir = TempDir::new("azproxy-site");
+    let (site, _) = decoded(&dir);
+    let by_hand: u64 = site.files().iter().map(|file| ROW_MEMORY_BYTES + 2 * file.path.len() as u64 + file.content_type.len() as u64 + file.etag.len() as u64).sum();
+    assert_eq!(site.memory_bytes(), by_hand);
+    assert!(site.memory_bytes() >= 4 * ROW_MEMORY_BYTES);
+}

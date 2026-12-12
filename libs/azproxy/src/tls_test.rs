@@ -27,7 +27,7 @@ fn loaded(pki: &pki::Pki) -> Loaded {
 
 fn certificates(pki: &pki::Pki) -> Arc<Certificates> {
     let certificates = Arc::new(Certificates::new());
-    certificates.set(loaded(pki));
+    certificates.set("example.test", loaded(pki));
     certificates
 }
 
@@ -80,7 +80,12 @@ fn transfer(from: &mut Connection, to: &mut Connection) -> Result<bool, rustls::
 /// A handshake in memory, with the server chosen the way `TlsStream::accept` chooses it: by the groups in the first
 /// message. The two ends, or the error one end raised.
 fn handshake(client: Arc<ClientConfig>, server: TlsConfig) -> Result<(Connection, Connection), rustls::Error> {
-    let mut client: Connection = ClientConnection::new(client, name()).unwrap().into();
+    handshake_as(client, server, "example.test")
+}
+
+/// The same with the name the client asks for (SNI) given.
+fn handshake_as(client: Arc<ClientConfig>, server: TlsConfig, host: &str) -> Result<(Connection, Connection), rustls::Error> {
+    let mut client: Connection = ClientConnection::new(client, ServerName::try_from(host.to_string()).unwrap()).unwrap().into();
     let mut first = Vec::new();
     while client.wants_write() {
         client.write_tls(&mut first).unwrap();
@@ -327,7 +332,7 @@ fn a_new_certificate_is_served_from_the_next_handshake_and_an_open_connection_ke
     let seen = |client: &Connection| client.peer_certificates().unwrap()[0].as_ref().to_vec();
     assert_eq!(seen(&old_client), first.leaf_der);
 
-    certificates.set(load(&second.chain_pem, &second.key_pem, &limits(), Policy::Hybrid, NOW).unwrap());
+    certificates.set("example.test", load(&second.chain_pem, &second.key_pem, &limits(), Policy::Hybrid, NOW).unwrap());
 
     let (new_client, _) = handshake(hybrid_client(&first), config).unwrap();
     assert_eq!(seen(&new_client), second.leaf_der, "the second handshake takes the new certificate");
@@ -340,13 +345,78 @@ fn a_new_certificate_is_served_from_the_next_handshake_and_an_open_connection_ke
 }
 
 #[test]
-fn the_certificates_count_handshakes_by_the_kind_of_their_group() {
+fn the_certificates_count_handshakes_by_the_kind_of_their_group_in_all_and_for_each_site() {
     let certificates = Certificates::new();
-    certificates.count(Some(X25519_MLKEM768));
-    certificates.count(Some(X25519));
-    certificates.count(Some(X25519));
-    certificates.count(None);
-    assert_eq!(certificates.handshakes(), (1, 3));
+    certificates.set("a.test", loaded(&pki_of(&["a.test"])));
+    certificates.set("b.test", loaded(&pki_of(&["b.test"])));
+    certificates.count(Some("a.test"), Some(X25519_MLKEM768));
+    certificates.count(Some("a.test"), Some(X25519));
+    certificates.count(Some("b.test"), Some(X25519));
+    certificates.count(Some("nope.test"), Some(X25519));
+    certificates.count(None, None);
+    assert_eq!(certificates.handshakes_total(), (1, 4));
+    assert_eq!(certificates.handshakes("a.test"), (1, 1));
+    assert_eq!(certificates.handshakes("b.test"), (0, 1));
+    assert_eq!(certificates.handshakes("nope.test"), (0, 0), "a name that is no site is counted in the total only");
+    certificates.remove("a.test");
+    assert_eq!(certificates.handshakes("a.test"), (0, 0), "a site that is gone has no count");
+    assert_eq!(certificates.hosts(), vec!["b.test".to_string()]);
+}
+
+#[test]
+fn every_site_gets_its_own_certificate_by_the_name_the_client_asks_for() {
+    let (a, b) = (pki_of(&["a.test"]), pki_of(&["example.test"]));
+    let certificates = Arc::new(Certificates::new());
+    certificates.set("a.test", loaded(&a));
+    certificates.set("example.test", loaded(&b));
+    let server = server_config(certificates, Policy::Hybrid).unwrap();
+    let seen = |client: &Connection| client.peer_certificates().unwrap()[0].as_ref().to_vec();
+    let (for_a, _) = handshake_as(hybrid_client(&a), Arc::clone(&server), "a.test").unwrap();
+    assert_eq!(seen(&for_a), a.leaf_der);
+    let (for_b, _) = handshake_as(hybrid_client(&b), server, "example.test").unwrap();
+    assert_eq!(seen(&for_b), b.leaf_der);
+}
+
+#[test]
+fn a_name_that_is_no_site_gets_no_certificate_and_no_handshake() {
+    let (a, other) = (pki_of(&["a.test"]), pki_of(&["example.test"]));
+    let certificates = Arc::new(Certificates::new());
+    certificates.set("a.test", loaded(&a));
+    let server = server_config(certificates, Policy::Hybrid).unwrap();
+    assert!(handshake_as(hybrid_client(&other), Arc::clone(&server), "example.test").is_err(), "a name that is not in the table");
+    assert!(handshake_as(hybrid_client(&a), server, "A.TEST.evil.test").is_err(), "a name that only looks like one");
+}
+
+#[test]
+fn a_certificate_is_never_served_for_a_host_it_does_not_name() {
+    // The table says b.test, the certificate names a.test: the handshake for b.test ends, whatever the table holds.
+    let a = pki_of(&["a.test"]);
+    let certificates = Arc::new(Certificates::new());
+    certificates.set("b.test", loaded(&a));
+    let server = server_config(certificates, Policy::Hybrid).unwrap();
+    assert!(handshake_as(hybrid_client(&a), Arc::clone(&server), "b.test").is_err());
+    assert!(handshake_as(hybrid_client(&a), server, "a.test").is_err(), "and a.test is no entry of the table");
+}
+
+#[test]
+fn a_wildcard_certificate_serves_the_sites_it_covers_each_under_its_own_name() {
+    let wild = pki_of(&["*.pages.test"]);
+    let certificates = Arc::new(Certificates::new());
+    certificates.set("shop.pages.test", loaded(&wild));
+    certificates.set("blog.pages.test", loaded(&wild));
+    certificates.set("a.b.pages.test", loaded(&wild));
+    let server = server_config(certificates, Policy::Hybrid).unwrap();
+    assert!(handshake_as(hybrid_client(&wild), Arc::clone(&server), "shop.pages.test").is_ok());
+    assert!(handshake_as(hybrid_client(&wild), Arc::clone(&server), "blog.pages.test").is_ok());
+    assert!(handshake_as(hybrid_client(&wild), server, "a.b.pages.test").is_err(), "a wildcard covers one label");
+}
+
+#[test]
+fn first_host_is_the_first_exact_name_of_the_leaf() {
+    assert_eq!(first_host(&pki_of(&["*.pages.test", "pages.test", "www.pages.test"]).chain_pem).as_deref(), Some("pages.test"));
+    assert_eq!(first_host(&pki_of(&["*.pages.test"]).chain_pem), None);
+    assert_eq!(first_host(b"not a chain"), None);
+    assert_eq!(first_host(&pki_of(&["Example.test"]).chain_pem).as_deref(), Some("example.test"));
 }
 
 /// A server that answers one connection on a socket: it reads the head, writes `reply`, and says goodbye. The
@@ -404,7 +474,7 @@ fn a_stream_over_a_socket_serves_one_request_and_counts_the_handshake() {
     let (group, head) = handle.join().unwrap().unwrap();
     assert_eq!(group, Some(SECP384R1_MLKEM1024));
     assert!(head.starts_with("GET / HTTP/1.1"), "{head:?}");
-    assert_eq!(certificates.handshakes(), (1, 0));
+    assert_eq!(certificates.handshakes("example.test"), (1, 0));
 }
 
 #[test]
@@ -414,7 +484,7 @@ fn a_classical_client_over_a_socket_is_counted_as_classical() {
     let answer = fetch(addr, classical_client(&pki)).unwrap();
     assert!(answer.starts_with("HTTP/1.1 204"), "{answer:?}");
     assert_eq!(handle.join().unwrap().unwrap().0, Some(X25519));
-    assert_eq!(certificates.handshakes(), (0, 1));
+    assert_eq!(certificates.handshakes("example.test"), (0, 1));
 }
 
 #[test]
@@ -423,7 +493,7 @@ fn a_client_that_lists_a_hybrid_group_after_a_classical_one_gets_it_over_a_socke
     let (addr, certificates, handle) = serve_once(&pki, Policy::Hybrid, "HTTP/1.1 204 No Content\r\n\r\n");
     fetch(addr, classical_first_client(&pki)).unwrap();
     assert_eq!(handle.join().unwrap().unwrap().0, Some(X25519_MLKEM768));
-    assert_eq!(certificates.handshakes(), (1, 0));
+    assert_eq!(certificates.handshakes("example.test"), (1, 0));
 }
 
 #[test]
@@ -432,7 +502,7 @@ fn the_post_quantum_only_policy_refuses_a_classical_client_over_a_socket_with_an
     let (addr, certificates, handle) = serve_once(&pki, Policy::PostQuantumOnly, "HTTP/1.1 204 No Content\r\n\r\n");
     assert!(fetch(addr, classical_client(&pki)).is_err());
     assert!(handle.join().unwrap().is_err());
-    assert_eq!(certificates.handshakes(), (0, 0), "a refused handshake is not counted");
+    assert_eq!(certificates.handshakes_total(), (0, 0), "a refused handshake is not counted");
 }
 
 #[test]

@@ -27,6 +27,7 @@ use crate::{
     runner::Runner,
     serve,
     server::{Clock, Shared},
+    sites::pick_site,
     status::State,
     store::Store,
     tls::Policy,
@@ -96,8 +97,9 @@ fn say(out: &mut dyn Write, text: &str) -> Result<(), Failure> {
 }
 
 fn sync_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let (config, store) = resolve(parsed)?;
+    let (config, proxy) = resolve(parsed)?;
     let limits = limits_of(parsed, &config)?;
+    let store = pick_site(&proxy, parsed.value("site"), false, &limits)?;
     store.ensure()?;
     let shared = Shared::new(serve::load_current(&store, &mut |line| {
         let _ = writeln!(err, "azproxy: {line}");
@@ -141,7 +143,7 @@ fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i3
     limits.set_all(&parsed.values("limit"))?;
     let allow: Vec<String> = parsed.values("allow").iter().map(|path| if path.starts_with('/') { (*path).to_string() } else { format!("/{path}") }).collect();
     let home = home_of(env)?;
-    let request = Request { folder: Path::new(folder), out: Path::new(target), proxy, version, name: parsed.value("name"), allow, now: env.now };
+    let request = Request { folder: Path::new(folder), out: Path::new(target), proxy, site: parsed.value("site"), version, name: parsed.value("name"), allow, now: env.now };
     let made = package::package(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
     let next = match home.record(proxy)?.object {
         Some(object) if object.starts_with("http") => format!("Next: publish {target} at the link {object}, or: azproxy push {target} --proxy {proxy}"),
@@ -174,30 +176,35 @@ fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
     let bytes = bundle_of(parsed, &limits)?;
-    let loaded = certs::check(&bytes, &limits, Policy::Hybrid, env.now)?;
     match (parsed.value("proxy"), parsed.value("root")) {
         (Some(_), Some(_)) => Err(Failure::usage("cert: give --proxy or --root, not both")),
         (None, None) => Err(Failure::usage("cert: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
         (None, Some(root)) => {
-            let store = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
-            certs::import(&store, &bytes, &limits, Policy::Hybrid, env.now)?;
-            say(out, &format!("certificate for {}: {} days left\nin place: {}; the proxy takes it at its next look\nNext: azproxy status --root {}\n", loaded.facts.names.join(", "), loaded.days_left(env.now), store.bundle_file().display(), store.root().display()))?;
+            let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            // A site is only made for a certificate that names it.
+            certs::check(&bytes, &limits, Policy::Hybrid, env.now, parsed.value("site"))?;
+            let store = pick_site(&proxy, parsed.value("site"), true, &limits)?;
+            let loaded = certs::import(&store, &bytes, &limits, Policy::Hybrid, env.now)?;
+            say(out, &format!("certificate for {}: {} days left\nin place: {}; the proxy takes it at its next look\nNext: azproxy status --root {}\n", loaded.facts.names.join(", "), loaded.days_left(env.now), store.bundle_file().display(), proxy.root().display()))?;
             Ok(exit::OK)
         }
-        (Some(name), None) => cert_proxy(name, &bytes, &loaded, env, out, err),
+        (Some(name), None) => {
+            let loaded = certs::check(&bytes, &limits, Policy::Hybrid, env.now, parsed.value("site"))?;
+            cert_proxy(name, parsed.value("site"), &bytes, &loaded, env, out, err)
+        }
     }
 }
 
 #[cfg(feature = "install")]
-fn cert_proxy(name: &str, bytes: &[u8], loaded: &crate::tls::Loaded, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn cert_proxy(name: &str, site: Option<&str>, bytes: &[u8], loaded: &crate::tls::Loaded, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let ssh = azworkspace_core::ssh::OpenSsh::default();
-    certs::cert_remote(&ssh, &home, name, bytes, loaded, env.now, &mut azul_crypto::rng::OsRng, out, err)?;
+    certs::cert_remote(&ssh, &home, name, site, bytes, loaded, env.now, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
 
 #[cfg(not(feature = "install"))]
-fn cert_proxy(_name: &str, _bytes: &[u8], _loaded: &crate::tls::Loaded, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+fn cert_proxy(_name: &str, _site: Option<&str>, _bytes: &[u8], _loaded: &crate::tls::Loaded, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
     Err(no_ssh())
 }
 
@@ -208,7 +215,7 @@ fn cert_check_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result
     let cap = certs::bundle_cap(&limits);
     let mut bytes = Vec::new();
     std::io::stdin().take(cap as u64 + 1).read_to_end(&mut bytes).map_err(|error| Failure::io("the standard input", &error))?;
-    certs::check_report(&bytes, &limits, env.now, out)?;
+    certs::check_report(&bytes, &limits, env.now, parsed.value("site"), out)?;
     Ok(exit::OK)
 }
 
@@ -281,27 +288,29 @@ fn connect_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         (Some(_), Some(_)) => Err(Failure::usage("connect: give --proxy or --root, not both")),
         (None, None) => Err(Failure::usage("connect: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
         (None, Some(root)) => {
-            let store = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            let store = pick_site(&proxy, parsed.value("site"), true, &Limits::default())?;
             let bundle = prepare(Path::new(place_file), &store.drive_file(), env.now, publisher)?;
             connect_local(&store, &bundle)?;
-            say(out, &format!("connected {} to {}\nNext: azproxy serve --root {}\n", store.root().display(), connect::summary(&bundle.place), store.root().display()))?;
+            say(out, &format!("connected {} to {}\nNext: azproxy serve --root {}\n", store.root().display(), connect::summary(&bundle.place), proxy.root().display()))?;
             Ok(exit::OK)
         }
-        (Some(name), None) => connect_proxy(name, Path::new(place_file), publisher, env, out, err),
+        (Some(name), None) => connect_proxy(name, parsed.value("site"), Path::new(place_file), publisher, env, out, err),
     }
 }
 
 #[cfg(feature = "install")]
-fn connect_proxy(name: &str, place_file: &Path, publisher: Option<[u8; 32]>, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn connect_proxy(name: &str, site: Option<&str>, place_file: &Path, publisher: Option<[u8; 32]>, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
-    let bundle = prepare(place_file, &connect::server_root().join("drive.json"), env.now, publisher)?;
+    // The drive file of a link lands in the folder of the site: the script names it with the site it picks.
+    let bundle = prepare(place_file, &connect::server_drive_file(site)?, env.now, publisher)?;
     let ssh = azworkspace_core::ssh::OpenSsh::default();
-    connect::connect_remote(&ssh, &home, name, &bundle, &mut azul_crypto::rng::OsRng, out, err)?;
+    connect::connect_remote(&ssh, &home, name, site, &bundle, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
 
 #[cfg(not(feature = "install"))]
-fn connect_proxy(_name: &str, _place_file: &Path, _publisher: Option<[u8; 32]>, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+fn connect_proxy(_name: &str, _site: Option<&str>, _place_file: &Path, _publisher: Option<[u8; 32]>, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
     Err(no_ssh())
 }
 
@@ -312,25 +321,26 @@ fn follow_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
         (Some(_), Some(_)) => Err(Failure::usage("follow: give --proxy or --root, not both")),
         (None, None) => Err(Failure::usage("follow: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
         (None, Some(root)) => {
-            let store = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            let store = pick_site(&proxy, parsed.value("site"), true, &Limits::default())?;
             connect_local(&store, &bundle)?;
-            say(out, &format!("connected {} to {}\nNext: azproxy serve --root {}\n", store.root().display(), connect::summary(&bundle.place), store.root().display()))?;
+            say(out, &format!("connected {} to {}\nNext: azproxy serve --root {}\n", store.root().display(), connect::summary(&bundle.place), proxy.root().display()))?;
             Ok(exit::OK)
         }
-        (Some(name), None) => follow_proxy(name, &bundle, env, out, err),
+        (Some(name), None) => follow_proxy(name, parsed.value("site"), &bundle, env, out, err),
     }
 }
 
 #[cfg(feature = "install")]
-fn follow_proxy(name: &str, bundle: &connect::Bundle, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn follow_proxy(name: &str, site: Option<&str>, bundle: &connect::Bundle, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let ssh = azworkspace_core::ssh::OpenSsh::default();
-    connect::connect_remote(&ssh, &home, name, bundle, &mut azul_crypto::rng::OsRng, out, err)?;
+    connect::connect_remote(&ssh, &home, name, site, bundle, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
 
 #[cfg(not(feature = "install"))]
-fn follow_proxy(_name: &str, _bundle: &connect::Bundle, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+fn follow_proxy(_name: &str, _site: Option<&str>, _bundle: &connect::Bundle, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
     Err(no_ssh())
 }
 
@@ -342,47 +352,50 @@ fn push_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
         (Some(_), Some(_)) => Err(Failure::usage("push: give --proxy or --root, not both")),
         (None, None) => Err(Failure::usage("push: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
         (None, Some(root)) => {
-            let store = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            let store = pick_site(&proxy, parsed.value("site"), true, &limits)?;
             push::accept_report(&store, &limits, env.now, Path::new(file), out)?;
             Ok(exit::OK)
         }
-        (Some(name), None) => push_proxy(name, file, &limits, &parsed.values("limit"), env, out, err),
+        (Some(name), None) => push_proxy(name, parsed.value("site"), file, &limits, &parsed.values("limit"), env, out, err),
     }
 }
 
 #[cfg(feature = "install")]
-fn push_proxy(name: &str, file: &str, limits: &Limits, limit_args: &[&str], env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn push_proxy(name: &str, site: Option<&str>, file: &str, limits: &Limits, limit_args: &[&str], env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let ssh = azworkspace_core::ssh::OpenSsh::default();
     let forwarded: Vec<String> = limit_args.iter().map(|text| (*text).to_string()).collect();
-    push::push_remote(&ssh, &home, name, Path::new(file), &forwarded, limits.sdt.container_bytes as u64, &mut azul_crypto::rng::OsRng, out, err)?;
+    push::push_remote(&ssh, &home, name, site, Path::new(file), &forwarded, limits.sdt.container_bytes as u64, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
 
 #[cfg(not(feature = "install"))]
-fn push_proxy(_name: &str, _file: &str, _limits: &Limits, _limit_args: &[&str], _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+fn push_proxy(_name: &str, _site: Option<&str>, _file: &str, _limits: &Limits, _limit_args: &[&str], _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
     Err(no_ssh())
 }
 
 fn accept_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let file = parsed.positionals.first().ok_or_else(|| Failure::usage("accept: the file is needed. Try: azproxy help accept"))?;
-    let (config, store) = resolve(parsed)?;
+    let (config, proxy) = resolve(parsed)?;
     let limits = limits_of(parsed, &config)?;
+    let store = pick_site(&proxy, parsed.value("site"), true, &limits)?;
     push::accept_report(&store, &limits, env.now, Path::new(file), out)?;
     Ok(exit::OK)
 }
 
 fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     if let Some(name) = parsed.value("proxy") {
-        return status_proxy(name, env, out);
+        return status_proxy(name, parsed.value("site"), env, out);
     }
     let (config, store) = resolve(parsed)?;
-    commands::status(&store, &config, env.now, out)?;
+    let limits = limits_of(parsed, &config)?;
+    commands::status(&store, &config, &limits, env.now, parsed.value("site"), out)?;
     Ok(exit::OK)
 }
 
 #[cfg(feature = "install")]
-fn status_proxy(name: &str, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+fn status_proxy(name: &str, site: Option<&str>, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     use azworkspace_core::ssh::Target;
 
     use crate::{
@@ -398,13 +411,18 @@ fn status_proxy(name: &str, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
     let remote = Remote::new(&ssh, target);
     remote.validate()?;
     trust_host(&ssh, &home, host, record.ssh_port, None, &mut |_| false)?;
-    let answer = remote.run_ok(&format!("set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n$SUDO {BINARY_PATH} status\n"), SCRIPT_SECONDS, "status")?;
+    let only = match site {
+        Some(host) if crate::store::valid_site_name(host) => format!(" --site {host}"),
+        Some(host) => return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)"))),
+        None => String::new(),
+    };
+    let answer = remote.run_ok(&format!("set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n$SUDO {BINARY_PATH} status{only}\n"), SCRIPT_SECONDS, "status")?;
     say(out, &answer.stdout)?;
     Ok(exit::OK)
 }
 
 #[cfg(not(feature = "install"))]
-fn status_proxy(_name: &str, _env: &Env, _out: &mut dyn Write) -> Result<i32, Failure> {
+fn status_proxy(_name: &str, _site: Option<&str>, _env: &Env, _out: &mut dyn Write) -> Result<i32, Failure> {
     Err(no_ssh())
 }
 

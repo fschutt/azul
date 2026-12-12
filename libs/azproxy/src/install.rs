@@ -310,7 +310,7 @@ echo "BIND=$(sed -n 's/^bind //p' {CONFIG_PATH} | head -n 1)"
 echo "PORT=$PORT"
 echo "HTTP=$CODE"
 if grep -q '^https-bind ' {CONFIG_PATH}; then echo 'HTTPS=on'; else echo 'HTTPS=off'; fi
-if [ -f /var/lib/azproxy/tls/bundle.pem ] || $SUDO test -f /var/lib/azproxy/tls/bundle.pem; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
+if $SUDO find /var/lib/azproxy -maxdepth 4 -name bundle.pem -path '*/tls/*' 2>/dev/null | grep -q .; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
 if [ "$(systemctl is-active {SERVICE} 2>/dev/null || true)" != active ]; then
   $SUDO journalctl -u {SERVICE} -n 12 --no-pager 2>&1 | sed 's/^/LOG=/' || true
 fi
@@ -394,17 +394,17 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
     home.save_record(&configured)?;
 
     let _ = writeln!(out, "{version} is installed on {login} as {name:?} ({})", if changed { "changed" } else { "unchanged: it was as wanted" });
-    let _ = writeln!(out, "it answers on port {listening_on} (HTTP {http}{})", if http == "503" { ": no page yet" } else { "" });
+    let _ = writeln!(out, "it answers on port {listening_on} (HTTP {http}{})", match http.as_str() { "503" => ": no page yet", "421" => ": the proxy has several sites and the check names none", _ => "" });
     let kept = home.record(&name).ok().and_then(|known| known.object);
     let wants_certificate = pick(&checked, "HTTPS").is_some_and(|word| word == "on") && pick(&checked, "CERTIFICATE").is_none_or(|word| word == "none");
     if wants_certificate {
         let _ = writeln!(out, "HTTPS is on, and there is no certificate yet");
-        let _ = writeln!(out, "Next: azproxy cert --proxy {name} --cert FILE --key FILE");
+        let _ = writeln!(out, "Next: azproxy cert --proxy {name} --site HOST --cert FILE --key FILE");
     } else if let Some(object) = kept {
         let _ = writeln!(out, "it follows {object}");
         let _ = writeln!(out, "Next: azproxy status --proxy {name}");
     } else {
-        let _ = writeln!(out, "Next: azproxy follow LINK --proxy {name}");
+        let _ = writeln!(out, "Next: azproxy follow LINK --proxy {name} --site HOST");
     }
     Ok(())
 }
