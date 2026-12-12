@@ -14,7 +14,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "SELECT p.*, pcl.channel_specific_price, pcl.listing_status, pcl.channel_product_id FROM products p JOIN product_channel_listings pcl ON p.id = pcl.product_id WHERE p.is_ecommerce_enabled = 1 AND pcl.sales_channel_id = ?",
+          "sql": "SELECT p.*, pcl.channel_specific_price, pcl.listing_status, pcl.channel_product_id FROM products p JOIN product_channel_listings pcl ON p.id = pcl.product_id WHERE p.is_ecommerce_enabled = 1 AND pcl.sales_channel_id = :sales_channel_id",
           "returns": {
             "schema_ref": "products",
             "is_array": true,
@@ -32,10 +32,11 @@
           "params": [
             {
               "name": "product_ids",
-              "sql_type": "ARRAY<TEXT>"
+              "sql_type": "TEXT",
+              "desc": "A JSON array of ids."
             }
           ],
-          "sql": "SELECT sl.product_id, SUM(sl.quantity_on_hand - sl.quantity_committed) as available_stock FROM stock_levels sl JOIN warehouses w ON sl.warehouse_id = w.id WHERE w.is_fulfillment_center = 1 AND sl.product_id IN (?) GROUP BY sl.product_id",
+          "sql": "SELECT sl.product_id, SUM(sl.quantity_on_hand - sl.quantity_committed) as available_stock FROM stock_levels sl JOIN warehouses w ON sl.warehouse_id = w.id WHERE w.is_fulfillment_center = 1 AND sl.product_id IN (SELECT value FROM json_each(:product_ids)) GROUP BY sl.product_id",
           "returns": {
             "is_array": true,
             "items": {
@@ -55,7 +56,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "SELECT MAX(timestamp) as last_sync_at FROM ecommerce_sync_log WHERE sync_type = ? AND status = 'SUCCESS'",
+          "sql": "SELECT MAX(timestamp) as last_sync_at FROM ecommerce_sync_log WHERE sync_type = :sync_type AND status = 'SUCCESS'",
           "returns": {
             "type": "object",
             "properties": {
@@ -89,7 +90,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO ecommerce_sync_log (id, sync_type, status, log_message, timestamp) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)"
+          "sql": "INSERT INTO ecommerce_sync_log (id, sync_type, status, log_message, timestamp) VALUES (:id, :sync_type, :status, :log_message, CURRENT_TIMESTAMP)"
         },
         {
           "name": "ecommerce_list_channels",
@@ -109,7 +110,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT * FROM sales_channels ORDER BY name LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM sales_channels ORDER BY name LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "sales_channels",
             "is_array": true
@@ -127,7 +128,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "SELECT * FROM sales_channels WHERE id = ?",
+          "sql": "SELECT * FROM sales_channels WHERE id = :id",
           "returns": {
             "schema_ref": "sales_channels"
           }
@@ -155,7 +156,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT * FROM ecommerce_sync_log WHERE (? IS NULL OR sync_type = ?) ORDER BY timestamp DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM ecommerce_sync_log WHERE (:sync_type IS NULL OR sync_type = :sync_type) ORDER BY timestamp DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "ecommerce_sync_log",
             "is_array": true

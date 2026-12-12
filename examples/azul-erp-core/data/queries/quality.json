@@ -27,7 +27,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO quality_inspection_plans (id, name, product_id, inspection_trigger) VALUES (?, ?, ?, ?)",
+          "sql": "INSERT INTO quality_inspection_plans (id, name, product_id, inspection_trigger) VALUES (:id, :name, :product_id, :inspection_trigger)",
           "returns": {
             "schema_ref": "quality_inspection_plans"
           }
@@ -42,10 +42,10 @@
             {
               "name": "checks",
               "sql_type": "TEXT",
-              "desc": "An array of check records to insert. (JSON array string)"
+              "desc": "A JSON array of objects, one per row, keyed by column name."
             }
           ],
-          "sql": "INSERT INTO quality_plan_checks (id, plan_id, check_name, check_type, specifications) VALUES (?, ?, ?, ?, ?)"
+          "sql": "INSERT INTO quality_plan_checks (id, plan_id, check_name, check_type, specifications) SELECT json_extract(value, '$.id'), json_extract(value, '$.plan_id'), json_extract(value, '$.check_name'), json_extract(value, '$.check_type'), json_extract(value, '$.specifications') FROM json_each(:checks)"
         },
         {
           "name": "quality_list_inspection_plans_paginated",
@@ -65,7 +65,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT * FROM quality_inspection_plans ORDER BY name ASC LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM quality_inspection_plans ORDER BY name ASC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "quality_inspection_plans",
             "is_array": true
@@ -87,7 +87,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "SELECT * FROM quality_inspection_plans WHERE product_id = ? AND inspection_trigger = ? LIMIT 1",
+          "sql": "SELECT * FROM quality_inspection_plans WHERE product_id = :product_id AND inspection_trigger = :inspection_trigger LIMIT 1",
           "returns": {
             "schema_ref": "quality_inspection_plans"
           }
@@ -120,7 +120,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO quality_inspections (id, plan_id, status, reference_type, reference_id) VALUES (?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO quality_inspections (id, plan_id, status, reference_type, reference_id) VALUES (:id, :plan_id, :status, :reference_type, :reference_id)",
           "returns": {
             "schema_ref": "quality_inspections"
           }
@@ -148,7 +148,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT * FROM quality_inspections WHERE (? IS NULL OR status = ?) ORDER BY created_at DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM quality_inspections WHERE (:status IS NULL OR status = :status) ORDER BY created_at DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "quality_inspections",
             "is_array": true
@@ -167,10 +167,10 @@
             }
           ],
           "parent": {
-            "sql": "SELECT * FROM quality_inspections WHERE id = ?"
+            "sql": "SELECT * FROM quality_inspections WHERE id = :id"
           },
           "children": {
-            "sql": "SELECT qpc.* FROM quality_plan_checks qpc JOIN quality_inspections qi ON qpc.plan_id = qi.plan_id WHERE qi.id = ?"
+            "sql": "SELECT qpc.* FROM quality_plan_checks qpc JOIN quality_inspections qi ON qpc.plan_id = qi.plan_id WHERE qi.id = :id"
           },
           "returns": {
             "schema_ref": "quality_inspections",
@@ -189,10 +189,10 @@
             {
               "name": "results",
               "sql_type": "TEXT",
-              "desc": "An array of result records to insert. (JSON array string)"
+              "desc": "A JSON array of objects, one per row, keyed by column name."
             }
           ],
-          "sql": "INSERT INTO quality_inspection_results (id, inspection_id, plan_check_id, result, measured_value) VALUES (?, ?, ?, ?, ?)"
+          "sql": "INSERT INTO quality_inspection_results (id, inspection_id, plan_check_id, result, measured_value) SELECT json_extract(value, '$.id'), json_extract(value, '$.inspection_id'), json_extract(value, '$.plan_check_id'), json_extract(value, '$.result'), json_extract(value, '$.measured_value') FROM json_each(:results)"
         },
         {
           "name": "quality_update_inspection_status",
@@ -210,7 +210,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "UPDATE quality_inspections SET status = ? WHERE id = ?"
+          "sql": "UPDATE quality_inspections SET status = :status WHERE id = :id"
         },
         {
           "name": "quality_get_plan_with_checks",
@@ -225,7 +225,7 @@
               "desc": "The ID of the record."
             }
           ],
-          "sql": "SELECT * FROM quality_inspection_plans WHERE id = ?",
+          "sql": "SELECT * FROM quality_inspection_plans WHERE id = :id",
           "returns": {
             "schema_ref": "quality_inspection_plans"
           }
@@ -263,18 +263,17 @@
             {
               "type": "update",
               "table": "quality_inspection_plans",
-              "sql": "UPDATE quality_inspection_plans SET name = ?, product_id = ?, inspection_trigger = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+              "sql": "UPDATE quality_inspection_plans SET name = :name, product_id = :product_id, inspection_trigger = :inspection_trigger, updated_at = CURRENT_TIMESTAMP WHERE id = :plan_id"
             },
             {
               "type": "delete",
               "table": "quality_plan_checks",
-              "sql": "DELETE FROM quality_plan_checks WHERE plan_id = ?"
+              "sql": "DELETE FROM quality_plan_checks WHERE plan_id = :plan_id"
             },
             {
               "type": "insert",
               "table": "quality_plan_checks",
-              "sql": "INSERT INTO quality_plan_checks (id, plan_id, check_name, check_type, specifications) VALUES (?, ?, ?, ?, ?)",
-              "is_batch": true
+              "sql": "INSERT INTO quality_plan_checks (id, plan_id, check_name, check_type, specifications) SELECT json_extract(value, '$.id'), :plan_id, json_extract(value, '$.check_name'), json_extract(value, '$.check_type'), json_extract(value, '$.specifications') FROM json_each(:checks)"
             }
           ],
           "returns": {
@@ -307,13 +306,12 @@
             {
               "type": "insert",
               "table": "quality_inspection_results",
-              "sql": "INSERT INTO quality_inspection_results (id, inspection_id, plan_check_id, result, measured_value) VALUES (?, ?, ?, ?, ?)",
-              "is_batch": true
+              "sql": "INSERT INTO quality_inspection_results (id, inspection_id, plan_check_id, result, measured_value) SELECT json_extract(value, '$.id'), :inspection_id, json_extract(value, '$.plan_check_id'), json_extract(value, '$.result'), json_extract(value, '$.measured_value') FROM json_each(:results)"
             },
             {
               "type": "update",
               "table": "quality_inspections",
-              "sql": "UPDATE quality_inspections SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+              "sql": "UPDATE quality_inspections SET status = :overall_status, updated_at = CURRENT_TIMESTAMP WHERE id = :inspection_id"
             }
           ],
           "returns": {
@@ -346,7 +344,7 @@
               "desc": "The ID of the triggering document."
             }
           ],
-          "sql": "INSERT INTO quality_inspections (id, plan_id, status, reference_type, reference_id) SELECT ?, qip.id, 'PENDING', ?, ? FROM quality_inspection_plans qip WHERE qip.product_id = ? AND qip.inspection_trigger = ? LIMIT 1",
+          "sql": "INSERT INTO quality_inspections (id, plan_id, status, reference_type, reference_id) SELECT :id, qip.id, 'PENDING', :trigger_type, :reference_id FROM quality_inspection_plans qip WHERE qip.product_id = :product_id AND qip.inspection_trigger = :trigger_type LIMIT 1",
           "returns": {
             "schema_ref": "quality_inspections"
           }

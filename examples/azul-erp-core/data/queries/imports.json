@@ -35,7 +35,7 @@
               "desc": "The ID of the user who initiated the import."
             }
           ],
-          "sql": "INSERT INTO import_jobs (id, entity_type, uploaded_file_document_id, status, started_by_user_id, started_at) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+          "sql": "INSERT INTO import_jobs (id, entity_type, uploaded_file_document_id, status, started_by_user_id, started_at) VALUES (:id, :entity_type, :uploaded_file_document_id, :status, :started_by_user_id, CURRENT_TIMESTAMP)",
           "returns": {
             "schema_ref": "import_jobs"
           }
@@ -53,7 +53,7 @@
               "desc": "The primary key of the import job."
             }
           ],
-          "sql": "SELECT * FROM import_jobs WHERE id = ?",
+          "sql": "SELECT * FROM import_jobs WHERE id = :id",
           "returns": {
             "schema_ref": "import_jobs"
           }
@@ -76,7 +76,7 @@
               "desc": "The new status, e.g., 'VALIDATING', 'READY_TO_IMPORT', 'FAILED'."
             }
           ],
-          "sql": "UPDATE import_jobs SET status = ? WHERE id = ?"
+          "sql": "UPDATE import_jobs SET status = :status WHERE id = :id"
         },
         {
           "name": "imports_update_job_after_validation",
@@ -112,7 +112,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE import_jobs SET status = ?, total_rows = ?, failed_rows = ?, results_file_document_id = ? WHERE id = ?"
+          "sql": "UPDATE import_jobs SET status = :status, total_rows = :total_rows, failed_rows = :failed_rows, results_file_document_id = :results_file_document_id WHERE id = :id"
         },
         {
           "name": "imports_update_job_progress",
@@ -137,7 +137,7 @@
               "desc": "The number to add to failed_rows (usually 1 or 0)."
             }
           ],
-          "sql": "UPDATE import_jobs SET successful_rows = successful_rows + ?, failed_rows = failed_rows + ? WHERE id = ?"
+          "sql": "UPDATE import_jobs SET successful_rows = successful_rows + :successful_increment, failed_rows = failed_rows + :failed_increment WHERE id = :id"
         },
         {
           "name": "imports_finalize_job",
@@ -163,7 +163,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE import_jobs SET status = ?, results_file_document_id = ?, completed_at = CURRENT_TIMESTAMP WHERE id = ?"
+          "sql": "UPDATE import_jobs SET status = :status, results_file_document_id = :results_file_document_id, completed_at = CURRENT_TIMESTAMP WHERE id = :id"
         },
         {
           "name": "imports_list_jobs_paginated",
@@ -203,11 +203,23 @@
               "on": "import_jobs.started_by_user_id = users.id"
             }
           ],
-          "sql": "SELECT j.id, j.entity_type, j.status, j.started_at, j.total_rows, j.successful_rows, j.failed_rows, u.full_name as started_by_user_name FROM import_jobs j JOIN users u ON j.started_by_user_id = u.id WHERE 1=1 ORDER BY j.started_at DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT j.id, j.entity_type, j.status, j.started_at, j.total_rows, j.successful_rows, j.failed_rows, u.full_name as started_by_user_name FROM import_jobs j JOIN users u ON j.started_by_user_id = u.id WHERE 1=1 ORDER BY j.started_at DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "import_jobs",
             "is_array": true
-          }
+          },
+          "filters": [
+            {
+              "param": "entity_type",
+              "column": "j.entity_type",
+              "op": "eq"
+            },
+            {
+              "param": "status",
+              "column": "j.status",
+              "op": "eq"
+            }
+          ]
         },
         {
           "name": "imports_list_job_errors_paginated",
@@ -222,7 +234,7 @@
               "desc": "The import job ID."
             }
           ],
-          "sql": "SELECT id, entity_type, status, total_rows, successful_rows, failed_rows FROM import_jobs WHERE id = ? AND failed_rows > 0",
+          "sql": "SELECT id, entity_type, status, total_rows, successful_rows, failed_rows FROM import_jobs WHERE id = :job_id AND failed_rows > 0",
           "returns": {
             "schema_ref": "import_jobs"
           }

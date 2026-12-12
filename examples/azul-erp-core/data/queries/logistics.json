@@ -32,7 +32,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO carriers (id, name, tracking_url_template, account_number) VALUES (?, ?, ?, ?)",
+          "sql": "INSERT INTO carriers (id, name, tracking_url_template, account_number) VALUES (:id, :name, :tracking_url_template, :account_number)",
           "returns": {
             "schema_ref": "carriers"
           }
@@ -80,7 +80,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE carriers SET name = ?, tracking_url_template = ?, account_number = ? WHERE id = ?",
+          "sql": "UPDATE carriers SET name = :name, tracking_url_template = :tracking_url_template, account_number = :account_number WHERE id = :id",
           "returns": {
             "schema_ref": "carriers"
           }
@@ -91,55 +91,7 @@
           "type": "insert",
           "table": "shipments",
           "penalty": 8,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "UUID for the new shipment."
-            },
-            {
-              "name": "shipment_number",
-              "sql_type": "TEXT",
-              "desc": "The generated unique shipment number."
-            },
-            {
-              "name": "delivery_note_id",
-              "sql_type": "TEXT",
-              "desc": "The delivery note this shipment fulfills."
-            },
-            {
-              "name": "carrier_id",
-              "sql_type": "TEXT",
-              "desc": "The ID of the assigned carrier."
-            },
-            {
-              "name": "tracking_number",
-              "sql_type": "TEXT",
-              "desc": "The main tracking number for the shipment.",
-              "is_optional": true
-            },
-            {
-              "name": "status",
-              "sql_type": "TEXT",
-              "desc": "Initial status, typically 'PENDING'."
-            },
-            {
-              "name": "shipped_on",
-              "sql_type": "TEXT",
-              "desc": "The date the shipment was dispatched.",
-              "is_optional": true
-            },
-            {
-              "name": "expected_delivery_date",
-              "sql_type": "TEXT",
-              "desc": "The carrier's initial ETA.",
-              "is_optional": true
-            }
-          ],
-          "sql": "INSERT INTO shipments (id, shipment_number, delivery_note_id, carrier_id, tracking_number, status, shipped_on, expected_delivery_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-          "returns": {
-            "schema_ref": "shipments"
-          }
+          "generated": "insert"
         },
         {
           "name": "logistics_list_shipments_by_delivery_note",
@@ -160,7 +112,7 @@
               "on": "shipments.carrier_id = carriers.id"
             }
           ],
-          "sql": "SELECT s.*, c.name as carrier_name FROM shipments s JOIN carriers c ON s.carrier_id = c.id WHERE s.delivery_note_id = ? ORDER BY s.shipped_on DESC",
+          "sql": "SELECT s.*, s.carrier as carrier_name FROM shipments s WHERE s.delivery_note_id = :delivery_note_id ORDER BY s.shipped_on DESC",
           "returns": {
             "schema_ref": "shipments",
             "is_array": true,
@@ -188,7 +140,7 @@
               "on": "shipments.carrier_id = carriers.id"
             }
           ],
-          "sql": "SELECT s.*, c.name as carrier_name FROM shipments s JOIN carriers c ON s.carrier_id = c.id WHERE s.id = ?",
+          "sql": "SELECT s.*, s.carrier as carrier_name FROM shipments s WHERE s.id = :id",
           "returns": {
             "schema_ref": "shipments",
             "with": [
@@ -230,7 +182,7 @@
               "desc": "The status description from the carrier."
             }
           ],
-          "sql": "INSERT INTO shipment_tracking_events (id, shipment_id, timestamp, location, status_description) VALUES (?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO shipment_tracking_events (id, shipment_id, timestamp, location, status_description) VALUES (:id, :shipment_id, :timestamp, :location, :status_description)",
           "returns": {
             "schema_ref": "shipment_tracking_events"
           }
@@ -248,7 +200,7 @@
               "desc": "The ID of the shipment."
             }
           ],
-          "sql": "SELECT * FROM shipment_tracking_events WHERE shipment_id = ? ORDER BY timestamp DESC",
+          "sql": "SELECT * FROM shipment_tracking_events WHERE shipment_id = :shipment_id ORDER BY timestamp DESC",
           "returns": {
             "schema_ref": "shipment_tracking_events",
             "is_array": true
@@ -306,7 +258,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO service_appointments (id, appointment_number, company_id, project_id, scheduled_start_datetime, scheduled_end_datetime, status, assigned_technician_id, service_address_id, work_description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO service_appointments (id, appointment_number, company_id, project_id, scheduled_start_datetime, scheduled_end_datetime, status, assigned_technician_id, service_address_id, work_description) VALUES (:id, :appointment_number, :company_id, :project_id, :scheduled_start_datetime, :scheduled_end_datetime, :status, :assigned_technician_id, :service_address_id, :work_description)",
           "returns": {
             "schema_ref": "service_appointments"
           }
@@ -370,7 +322,7 @@
               "type": "LEFT"
             }
           ],
-          "sql": "SELECT sa.*, c.name as company_name, e.first_name || ' ' || e.last_name as technician_name FROM service_appointments sa JOIN companies c ON sa.company_id = c.id LEFT JOIN employees e ON sa.assigned_technician_id = e.id WHERE 1=1 ORDER BY sa.scheduled_start_datetime DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT sa.*, c.name as company_name, e.first_name || ' ' || e.last_name as technician_name FROM service_appointments sa JOIN companies c ON sa.company_id = c.id LEFT JOIN employees e ON sa.assigned_technician_id = e.id WHERE 1=1 ORDER BY sa.scheduled_start_datetime DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "service_appointments",
             "is_array": true,
@@ -378,7 +330,34 @@
               "company",
               "employee"
             ]
-          }
+          },
+          "filters": [
+            {
+              "param": "technician_id",
+              "column": "sa.assigned_technician_id",
+              "op": "eq"
+            },
+            {
+              "param": "company_id",
+              "column": "sa.company_id",
+              "op": "eq"
+            },
+            {
+              "param": "status",
+              "column": "sa.status",
+              "op": "eq"
+            },
+            {
+              "param": "start_date",
+              "column": "sa.scheduled_start_datetime",
+              "op": "ge"
+            },
+            {
+              "param": "end_date",
+              "column": "sa.scheduled_start_datetime",
+              "op": "le"
+            }
+          ]
         },
         {
           "name": "logistics_create_service_report",
@@ -420,7 +399,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO service_reports (id, appointment_id, work_summary, hours_worked, materials_used, customer_signature_doc_id, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO service_reports (id, appointment_id, work_summary, hours_worked, materials_used, customer_signature_doc_id, completed_at) VALUES (:id, :appointment_id, :work_summary, :hours_worked, :materials_used, :customer_signature_doc_id, :completed_at)",
           "returns": {
             "schema_ref": "service_reports"
           }
@@ -465,7 +444,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO fleet_vehicles (id, license_plate, vin, make, model, year, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO fleet_vehicles (id, license_plate, vin, make, model, year, status) VALUES (:id, :license_plate, :vin, :make, :model, :year, :status)",
           "returns": {
             "schema_ref": "fleet_vehicles"
           }
@@ -493,7 +472,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT * FROM fleet_vehicles WHERE (? IS NULL OR status = ?) ORDER BY license_plate ASC LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM fleet_vehicles WHERE (:status IS NULL OR status = :status) ORDER BY license_plate ASC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "fleet_vehicles",
             "is_array": true
@@ -519,7 +498,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO fleet_drivers (id, employee_id, license_number) VALUES (?, ?, ?)",
+          "sql": "INSERT INTO fleet_drivers (id, employee_id, license_number) VALUES (:id, :employee_id, :license_number)",
           "returns": {
             "schema_ref": "fleet_drivers"
           }
@@ -586,7 +565,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO shipment_legs (id, shipment_id, leg_number, vehicle_id, driver_id, estimated_departure, estimated_arrival) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO shipment_legs (id, shipment_id, leg_number, vehicle_id, driver_id, estimated_departure, estimated_arrival) VALUES (:id, :shipment_id, :leg_number, :vehicle_id, :driver_id, :estimated_departure, :estimated_arrival)",
           "returns": {
             "schema_ref": "shipment_legs"
           }
@@ -615,7 +594,7 @@
               "type": "LEFT"
             }
           ],
-          "sql": "SELECT sl.*, fv.license_plate, e.first_name || ' ' || e.last_name as driver_name FROM shipment_legs sl LEFT JOIN fleet_vehicles fv ON sl.vehicle_id = fv.id LEFT JOIN fleet_drivers fd ON sl.driver_id = fd.id LEFT JOIN employees e ON fd.employee_id = e.id WHERE sl.shipment_id = ? ORDER BY sl.leg_number ASC",
+          "sql": "SELECT sl.*, fv.license_plate, e.first_name || ' ' || e.last_name as driver_name FROM shipment_legs sl LEFT JOIN fleet_vehicles fv ON sl.vehicle_id = fv.id LEFT JOIN fleet_drivers fd ON sl.driver_id = fd.id LEFT JOIN employees e ON fd.employee_id = e.id WHERE sl.shipment_id = :shipment_id ORDER BY sl.leg_number ASC",
           "returns": {
             "schema_ref": "shipment_legs",
             "is_array": true,
@@ -638,7 +617,7 @@
               "desc": "The ID of the record."
             }
           ],
-          "sql": "SELECT * FROM service_appointments WHERE id = ?",
+          "sql": "SELECT * FROM service_appointments WHERE id = :id",
           "returns": {
             "schema_ref": "service_appointments"
           }
@@ -649,22 +628,7 @@
           "type": "update",
           "table": "service_appointments",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The ID of the record to update."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "The name value."
-            }
-          ],
-          "sql": "UPDATE service_appointments SET name = ? WHERE id = ?",
-          "returns": {
-            "schema_ref": "service_appointments"
-          }
+          "generated": "update"
         },
         {
           "name": "logistics_update_fleet_vehicle",
@@ -672,22 +636,7 @@
           "type": "update",
           "table": "fleet_vehicles",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The ID of the record to update."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "The name value."
-            }
-          ],
-          "sql": "UPDATE fleet_vehicles SET name = ? WHERE id = ?",
-          "returns": {
-            "schema_ref": "fleet_vehicles"
-          }
+          "generated": "update"
         },
         {
           "name": "logistics_get_fleet_vehicle_by_id",
@@ -702,7 +651,7 @@
               "desc": "The ID of the fleet vehicle."
             }
           ],
-          "sql": "SELECT * FROM fleet_vehicles WHERE id = ?",
+          "sql": "SELECT * FROM fleet_vehicles WHERE id = :id",
           "returns": {
             "schema_ref": "fleet_vehicles"
           }
@@ -720,7 +669,7 @@
               "desc": "The ID of the carrier."
             }
           ],
-          "sql": "SELECT * FROM carriers WHERE id = ?",
+          "sql": "SELECT * FROM carriers WHERE id = :id",
           "returns": {
             "schema_ref": "carriers"
           }
@@ -761,7 +710,7 @@
               "default": "PENDING"
             }
           ],
-          "sql": "INSERT INTO shipments (id, shipment_number, delivery_note_id, carrier, tracking_number, status) VALUES (?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO shipments (id, shipment_number, delivery_note_id, carrier, tracking_number, status) VALUES (:id, :shipment_number, :delivery_note_id, :carrier, :tracking_number, :status)",
           "returns": {
             "schema_ref": "shipments"
           }
@@ -800,12 +749,12 @@
             {
               "type": "update",
               "table": "service_appointments",
-              "sql": "UPDATE service_appointments SET status = 'COMPLETED', updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+              "sql": "UPDATE service_appointments SET status = 'COMPLETED', updated_at = CURRENT_TIMESTAMP WHERE id = :appointment_id"
             },
             {
               "type": "insert",
               "table": "service_reports",
-              "sql": "INSERT INTO service_reports (id, appointment_id, work_summary, hours_worked, materials_used, completed_at) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)"
+              "sql": "INSERT INTO service_reports (id, appointment_id, work_summary, hours_worked, materials_used, completed_at) VALUES (:report_id, :appointment_id, :work_summary, :hours_worked, :materials_used, CURRENT_TIMESTAMP)"
             }
           ],
           "returns": {

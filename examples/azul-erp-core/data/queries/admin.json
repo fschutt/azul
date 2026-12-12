@@ -82,7 +82,7 @@
               "default": "ASC"
             }
           ],
-          "sql": "SELECT u.id, u.full_name, u.email, u.last_login_at, u.is_active, r.name as role_name FROM users u JOIN roles r ON u.role_id = r.id WHERE (u.full_name LIKE ? OR u.email LIKE ?) AND (? IS NULL OR u.role_id = ?) AND (? IS NULL OR u.is_active = ?) ORDER BY u.full_name ASC LIMIT ? OFFSET ?",
+          "sql": "SELECT u.id, u.full_name, u.email, u.last_login_at, u.is_active, r.name as role_name FROM users u JOIN roles r ON u.role_id = r.id WHERE (u.full_name LIKE '%' || COALESCE(:q, '') || '%' OR u.email LIKE '%' || COALESCE(:q, '') || '%') AND (:role_id IS NULL OR u.role_id = :role_id) AND (:is_active IS NULL OR u.is_active = :is_active) ORDER BY u.full_name ASC LIMIT :limit OFFSET :offset",
           "returns": {
             "type": "array",
             "items": {
@@ -98,7 +98,13 @@
                 "role"
               ]
             }
-          }
+          },
+          "order_by": [
+            "u.full_name",
+            "u.email",
+            "u.last_login_at",
+            "r.name"
+          ]
         },
         {
           "name": "admin_count_users",
@@ -126,7 +132,7 @@
               "is_optional": true
             }
           ],
-          "sql": "SELECT COUNT(*) as total FROM users WHERE (full_name LIKE ? OR email LIKE ?) AND (? IS NULL OR role_id = ?) AND (? IS NULL OR is_active = ?)",
+          "sql": "SELECT COUNT(*) as total FROM users WHERE (full_name LIKE '%' || COALESCE(:q, '') || '%' OR email LIKE '%' || COALESCE(:q, '') || '%') AND (:role_id IS NULL OR role_id = :role_id) AND (:is_active IS NULL OR is_active = :is_active)",
           "returns": {
             "type": "integer"
           }
@@ -169,7 +175,7 @@
               "desc": "Active status."
             }
           ],
-          "sql": "INSERT INTO users (id, email, full_name, password_hash, role_id, is_active) VALUES (?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO users (id, email, full_name, password_hash, role_id, is_active) VALUES (:id, :email, :full_name, :password_hash, :role_id, :is_active)",
           "returns": {
             "schema_ref": "users"
           }
@@ -187,7 +193,7 @@
               "desc": "The user's ID."
             }
           ],
-          "sql": "SELECT u.*, r.name as role_name FROM users u JOIN roles r ON u.role_id = r.id WHERE u.id = ?",
+          "sql": "SELECT u.*, r.name as role_name FROM users u JOIN roles r ON u.role_id = r.id WHERE u.id = :id",
           "returns": {
             "schema_ref": "users",
             "with": [
@@ -223,7 +229,7 @@
               "desc": "Active status."
             }
           ],
-          "sql": "UPDATE users SET full_name = ?, role_id = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+          "sql": "UPDATE users SET full_name = :full_name, role_id = :role_id, is_active = :is_active, updated_at = CURRENT_TIMESTAMP WHERE id = :id",
           "returns": {
             "schema_ref": "users"
           }
@@ -246,7 +252,7 @@
               "desc": "The new hashed password."
             }
           ],
-          "sql": "UPDATE users SET password_hash = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+          "sql": "UPDATE users SET password_hash = :password_hash, updated_at = CURRENT_TIMESTAMP WHERE id = :id"
         },
         {
           "name": "admin_list_roles",
@@ -274,7 +280,7 @@
               "desc": "The ID of the role."
             }
           ],
-          "sql": "SELECT r.*, GROUP_CONCAT(rp.permission_key) as permissions FROM roles r LEFT JOIN role_permissions rp ON r.id = rp.role_id WHERE r.id = ? GROUP BY r.id",
+          "sql": "SELECT r.*, GROUP_CONCAT(rp.permission_key) as permissions FROM roles r LEFT JOIN role_permissions rp ON r.id = rp.role_id WHERE r.id = :id GROUP BY r.id",
           "returns": {
             "schema_ref": "roles",
             "with": [
@@ -290,13 +296,12 @@
             {
               "type": "delete",
               "table": "role_permissions",
-              "sql": "DELETE FROM role_permissions WHERE role_id = ?"
+              "sql": "DELETE FROM role_permissions WHERE role_id = :role_id"
             },
             {
               "type": "insert",
               "table": "role_permissions",
-              "sql": "INSERT INTO role_permissions (role_id, permission_key) VALUES (?, ?)",
-              "is_batch": true
+              "sql": "INSERT INTO role_permissions (role_id, permission_key) SELECT :role_id, value FROM json_each(:permissions)"
             }
           ],
           "penalty": 15,
@@ -333,7 +338,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT a.id, a.name, a.key_prefix, a.last_used_at, a.is_active, r.name as role_name, u.full_name as scoped_user_name FROM api_keys a JOIN roles r ON a.role_id = r.id LEFT JOIN users u ON a.scoped_user_id = u.id ORDER BY a.created_at DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT a.id, a.name, a.key_prefix, a.last_used_at, a.is_active, r.name as role_name, u.full_name as scoped_user_name FROM api_keys a JOIN roles r ON a.role_id = r.id LEFT JOIN users u ON a.scoped_user_id = u.id ORDER BY a.created_at DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "api_keys",
             "is_array": true,
@@ -385,7 +390,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO api_keys (id, key_prefix, hashed_key, name, created_by_user_id, scoped_user_id, role_id, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO api_keys (id, key_prefix, hashed_key, name, created_by_user_id, scoped_user_id, role_id, expires_at) VALUES (:id, :key_prefix, :hashed_key, :name, :created_by_user_id, :scoped_user_id, :role_id, :expires_at)",
           "returns": {
             "schema_ref": "api_keys"
           }
@@ -429,7 +434,7 @@
               "desc": "The primary key of the user to delete."
             }
           ],
-          "sql": "DELETE FROM users WHERE id = ?"
+          "sql": "DELETE FROM users WHERE id = :id"
         },
         {
           "name": "admin_list_company_access_for_user",
@@ -444,7 +449,7 @@
               "desc": "The ID of the user."
             }
           ],
-          "sql": "SELECT uca.company_id, uca.role_id, c.name as company_name, r.name as role_name FROM user_company_access uca JOIN companies c ON uca.company_id = c.id JOIN roles r ON uca.role_id = r.id WHERE uca.user_id = ?",
+          "sql": "SELECT uca.company_id, uca.role_id, c.name as company_name, r.name as role_name FROM user_company_access uca JOIN companies c ON uca.company_id = c.id JOIN roles r ON uca.role_id = r.id WHERE uca.user_id = :user_id",
           "returns": {
             "is_array": true,
             "schema_ref": "user_company_access",
@@ -470,7 +475,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "DELETE FROM user_company_access WHERE user_id = ? AND company_id = ?"
+          "sql": "DELETE FROM user_company_access WHERE user_id = :user_id AND company_id = :company_id"
         },
         {
           "name": "admin_revoke_api_key",
@@ -485,7 +490,7 @@
               "desc": "The primary key of the API key to revoke."
             }
           ],
-          "sql": "DELETE FROM api_keys WHERE id = ?"
+          "sql": "DELETE FROM api_keys WHERE id = :id"
         },
         {
           "name": "admin_create_custom_field_definition",
@@ -493,22 +498,7 @@
           "type": "insert",
           "table": "custom_field_definitions",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The id value."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "The name value."
-            }
-          ],
-          "sql": "INSERT INTO custom_field_definitions (id, name) VALUES (?, ?)",
-          "returns": {
-            "schema_ref": "custom_field_definitions"
-          }
+          "generated": "insert"
         },
         {
           "name": "admin_update_custom_field_definition",
@@ -516,22 +506,7 @@
           "type": "update",
           "table": "custom_field_definitions",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The ID of the record to update."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "The name value."
-            }
-          ],
-          "sql": "UPDATE custom_field_definitions SET name = ? WHERE id = ?",
-          "returns": {
-            "schema_ref": "custom_field_definitions"
-          }
+          "generated": "update"
         },
         {
           "name": "admin_update_number_sequence",
@@ -539,46 +514,7 @@
           "type": "update",
           "table": "number_sequences",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The ID of the record to update."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "The name value."
-            }
-          ],
-          "sql": "UPDATE number_sequences SET name = ? WHERE id = ?",
-          "returns": {
-            "schema_ref": "number_sequences"
-          }
-        },
-        {
-          "name": "system_list_audit_log_paginated",
-          "desc": "Lists audit_logs with pagination support.",
-          "type": "select",
-          "table": "audit_logs",
-          "penalty": 20,
-          "params": [
-            {
-              "name": "limit",
-              "sql_type": "INTEGER",
-              "desc": "Pagination limit."
-            },
-            {
-              "name": "offset",
-              "sql_type": "INTEGER",
-              "desc": "Pagination offset."
-            }
-          ],
-          "sql": "SELECT * FROM audit_logs ORDER BY id LIMIT ? OFFSET ?",
-          "returns": {
-            "is_array": true,
-            "schema_ref": "audit_logs"
-          }
+          "generated": "update"
         },
         {
           "name": "admin_get_custom_field_definition_by_id",
@@ -593,7 +529,7 @@
               "desc": "The ID of the custom field definition."
             }
           ],
-          "sql": "SELECT * FROM custom_field_definitions WHERE id = ?",
+          "sql": "SELECT * FROM custom_field_definitions WHERE id = :id",
           "returns": {
             "schema_ref": "custom_field_definitions"
           }
@@ -611,7 +547,7 @@
               "desc": "The ID of the number sequence."
             }
           ],
-          "sql": "SELECT * FROM number_sequences WHERE id = ?",
+          "sql": "SELECT * FROM number_sequences WHERE id = :id",
           "returns": {
             "schema_ref": "number_sequences"
           }
@@ -634,7 +570,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT * FROM audit_logs ORDER BY id LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM audit_logs ORDER BY id LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "audit_logs"
@@ -661,13 +597,12 @@
             {
               "type": "delete",
               "table": "role_permissions",
-              "sql": "DELETE FROM role_permissions WHERE role_id = ?"
+              "sql": "DELETE FROM role_permissions WHERE role_id = :role_id"
             },
             {
               "type": "insert",
               "table": "role_permissions",
-              "sql": "INSERT INTO role_permissions (role_id, permission_key) VALUES (?, ?)",
-              "is_batch": true
+              "sql": "INSERT INTO role_permissions (role_id, permission_key) SELECT :role_id, value FROM json_each(:permissions)"
             }
           ]
         },
@@ -701,13 +636,12 @@
             {
               "type": "insert",
               "table": "ui_profiles",
-              "sql": "INSERT INTO ui_profiles (id, name, description) VALUES (?, ?, ?)"
+              "sql": "INSERT INTO ui_profiles (id, name, description) VALUES (:id, :name, :description)"
             },
             {
               "type": "insert",
               "table": "ui_profile_elements",
-              "sql": "INSERT INTO ui_profile_elements (ui_profile_id, element_id, visibility) VALUES (?, ?, ?)",
-              "is_batch": true
+              "sql": "INSERT INTO ui_profile_elements (ui_profile_id, element_id, visibility) SELECT :id, json_extract(value, '$.element_id'), json_extract(value, '$.visibility') FROM json_each(:elements)"
             }
           ],
           "returns": {
@@ -744,18 +678,17 @@
             {
               "type": "update",
               "table": "ui_profiles",
-              "sql": "UPDATE ui_profiles SET name = ?, description = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+              "sql": "UPDATE ui_profiles SET name = :name, description = :description, updated_at = CURRENT_TIMESTAMP WHERE id = :id"
             },
             {
               "type": "delete",
               "table": "ui_profile_elements",
-              "sql": "DELETE FROM ui_profile_elements WHERE ui_profile_id = ?"
+              "sql": "DELETE FROM ui_profile_elements WHERE ui_profile_id = :id"
             },
             {
               "type": "insert",
               "table": "ui_profile_elements",
-              "sql": "INSERT INTO ui_profile_elements (ui_profile_id, element_id, visibility) VALUES (?, ?, ?)",
-              "is_batch": true
+              "sql": "INSERT INTO ui_profile_elements (ui_profile_id, element_id, visibility) SELECT :id, json_extract(value, '$.element_id'), json_extract(value, '$.visibility') FROM json_each(:elements)"
             }
           ],
           "returns": {

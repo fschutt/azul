@@ -17,8 +17,8 @@
             },
             {
               "name": "status_in",
-              "sql_type": "TEXT[]",
-              "desc": "Array of statuses to filter by (e.g., ['APPROVED', 'PARTIALLY_PAID']).",
+              "sql_type": "TEXT",
+              "desc": "A JSON array of statuses, for example [\"APPROVED\",\"PAID\"].",
               "is_optional": true
             },
             {
@@ -64,14 +64,38 @@
               "on": "supplier_invoices.supplier_id = suppliers.id"
             }
           ],
-          "sql": "SELECT si.id, si.invoice_number, si.issue_date, si.due_date, si.total_amount, si.status, s.name as supplier_name FROM supplier_invoices si JOIN suppliers s ON si.supplier_id = s.id WHERE 1=1 ORDER BY si.due_date DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT si.id, si.invoice_number, si.issue_date, si.due_date, si.total_amount, si.status, s.name as supplier_name FROM supplier_invoices si JOIN suppliers s ON si.supplier_id = s.id WHERE 1=1 AND (:status_in IS NULL OR si.status IN (SELECT value FROM json_each(:status_in))) AND (:payment_run_id IS NULL OR si.id IN (SELECT supplier_invoice_id FROM payment_run_invoices WHERE payment_run_id = :payment_run_id)) ORDER BY si.due_date DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "supplier_invoices",
             "is_array": true,
             "with": [
               "supplier"
             ]
-          }
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "si.invoice_number",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "s.name",
+              "op": "like"
+            },
+            {
+              "param": "due_date_before",
+              "column": "si.due_date",
+              "op": "le"
+            }
+          ],
+          "order_by": [
+            "si.due_date",
+            "si.invoice_number",
+            "si.total_amount",
+            "si.status",
+            "s.name"
+          ]
         },
         {
           "name": "ap_create_supplier_invoice",
@@ -128,7 +152,7 @@
               "default": 0
             }
           ],
-          "sql": "INSERT INTO supplier_invoices (id, invoice_number, supplier_id, issue_date, due_date, status, subtotal, total_tax, total_amount, amount_paid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO supplier_invoices (id, invoice_number, supplier_id, issue_date, due_date, status, subtotal, total_tax, total_amount, amount_paid) VALUES (:id, :invoice_number, :supplier_id, :issue_date, :due_date, :status, :subtotal, :total_tax, :total_amount, :amount_paid)",
           "returns": {
             "schema_ref": "supplier_invoices"
           }
@@ -152,7 +176,7 @@
               "on": "supplier_invoices.supplier_id = suppliers.id"
             }
           ],
-          "sql": "SELECT si.*, s.name as supplier_name FROM supplier_invoices si JOIN suppliers s ON si.supplier_id = s.id WHERE si.id = ?",
+          "sql": "SELECT si.*, s.name as supplier_name FROM supplier_invoices si JOIN suppliers s ON si.supplier_id = s.id WHERE si.id = :id",
           "returns": {
             "schema_ref": "supplier_invoices",
             "with": [
@@ -180,7 +204,7 @@
               "desc": "The new status."
             }
           ],
-          "sql": "UPDATE supplier_invoices SET status = ? WHERE id = ?"
+          "sql": "UPDATE supplier_invoices SET status = :status WHERE id = :id"
         },
         {
           "name": "ap_create_payment_made",
@@ -226,7 +250,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO payments_made (id, supplier_id, payment_date, amount, currency, payment_method, bank_account_id, reference, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO payments_made (id, supplier_id, payment_date, amount, currency, payment_method, bank_account_id, reference, status) VALUES (:id, :supplier_id, :payment_date, :amount, :currency, :payment_method, :bank_account_id, :reference, :status)",
           "returns": {
             "schema_ref": "payments_made"
           }
@@ -255,7 +279,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO supplier_invoice_payment_allocations (payment_id, supplier_invoice_id, allocated_amount, allocation_date) VALUES (?, ?, ?, ?)"
+          "sql": "INSERT INTO supplier_invoice_payment_allocations (payment_id, supplier_invoice_id, allocated_amount, allocation_date) VALUES (:payment_id, :supplier_invoice_id, :allocated_amount, :allocation_date)"
         },
         {
           "name": "ap_update_supplier_invoice_paid_amount",
@@ -273,7 +297,7 @@
               "sql_type": "NUMERIC"
             }
           ],
-          "sql": "UPDATE supplier_invoices SET amount_paid = amount_paid + ? WHERE id = ?"
+          "sql": "UPDATE supplier_invoices SET amount_paid = amount_paid + :paid_amount_increment WHERE id = :id"
         },
         {
           "name": "ap_list_payment_runs_paginated",
@@ -303,7 +327,7 @@
               "on": "payment_runs.bank_account_id = bank_accounts.id"
             }
           ],
-          "sql": "SELECT pr.*, u.full_name as user_name, ba.name as bank_account_name FROM payment_runs pr JOIN users u ON pr.generated_by_user_id = u.id JOIN bank_accounts ba ON pr.bank_account_id = ba.id ORDER BY run_date DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT pr.*, u.full_name as user_name, ba.name as bank_account_name FROM payment_runs pr JOIN users u ON pr.generated_by_user_id = u.id JOIN bank_accounts ba ON pr.bank_account_id = ba.id ORDER BY run_date DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "payment_runs",
             "is_array": true,
@@ -357,7 +381,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO payment_runs (id, run_number, run_date, payment_method, bank_account_id, status, total_amount, invoice_count, generated_by_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO payment_runs (id, run_number, run_date, payment_method, bank_account_id, status, total_amount, invoice_count, generated_by_user_id) VALUES (:id, :run_number, :run_date, :payment_method, :bank_account_id, :status, :total_amount, :invoice_count, :generated_by_user_id)",
           "returns": {
             "schema_ref": "payment_runs"
           }
@@ -382,7 +406,7 @@
               "sql_type": "NUMERIC"
             }
           ],
-          "sql": "INSERT INTO payment_run_invoices (payment_run_id, supplier_invoice_id, amount_to_pay) VALUES (?, ?, ?)"
+          "sql": "INSERT INTO payment_run_invoices (payment_run_id, supplier_invoice_id, amount_to_pay) VALUES (:payment_run_id, :supplier_invoice_id, :amount_to_pay)"
         },
         {
           "name": "ap_get_payment_run_details",
@@ -396,7 +420,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "SELECT * FROM payment_runs WHERE id = ?",
+          "sql": "SELECT * FROM payment_runs WHERE id = :id",
           "returns": {
             "schema_ref": "payment_runs"
           }
@@ -423,7 +447,7 @@
               "on": "supplier_invoices.supplier_id = suppliers.id"
             }
           ],
-          "sql": "SELECT si.*, s.name as supplier_name, pri.amount_to_pay FROM payment_run_invoices pri JOIN supplier_invoices si ON pri.supplier_invoice_id = si.id JOIN suppliers s ON si.supplier_id = s.id WHERE pri.payment_run_id = ?",
+          "sql": "SELECT si.*, s.name as supplier_name, pri.amount_to_pay FROM payment_run_invoices pri JOIN supplier_invoices si ON pri.supplier_invoice_id = si.id JOIN suppliers s ON si.supplier_id = s.id WHERE pri.payment_run_id = :payment_run_id",
           "returns": {
             "schema_ref": "supplier_invoices",
             "is_array": true,
@@ -445,7 +469,7 @@
               "desc": "The ID of the record."
             }
           ],
-          "sql": "SELECT * FROM aging_reports WHERE id = ?",
+          "sql": "SELECT * FROM aging_reports WHERE id = :id",
           "returns": {
             "schema_ref": "aging_reports"
           }
@@ -468,7 +492,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT pm.*, s.name as supplier_name FROM payments_made pm LEFT JOIN suppliers s ON pm.supplier_id = s.id ORDER BY pm.payment_date DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT pm.*, s.name as supplier_name FROM payments_made pm LEFT JOIN suppliers s ON pm.supplier_id = s.id ORDER BY pm.payment_date DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "payments_made",

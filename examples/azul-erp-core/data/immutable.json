@@ -1,0 +1,30 @@
+{
+  "desc": "The second wall of the rule 'posted is immutable' (design section 8.1, open item OI-14). The first wall is the posting function in Rust. The loader turns this file into BEFORE triggers that abort a forbidden change with a sentence that starts with 'azerp:'. Nothing here holds a value of a row.",
+  "locked_rows": [
+    {
+      "table": "journal_entries",
+      "column": "status",
+      "locked": ["POSTED", "REVERSED"],
+      "final": ["REVERSED"],
+      "open_columns": ["status", "updated_at"],
+      "update_message": "azerp: a posted journal entry cannot be changed",
+      "delete_message": "azerp: a posted journal entry cannot be deleted"
+    }
+  ],
+  "locked_children": [
+    {
+      "table": "journal_lines",
+      "fk": "journal_entry_id",
+      "parent": "journal_entries",
+      "parent_column": "status",
+      "locked": ["POSTED", "REVERSED"],
+      "message": "azerp: the journal entry of this line is posted"
+    }
+  ],
+  "append_only": [
+    {
+      "table": "audit_logs",
+      "message": "azerp: the audit log is append only"
+    }
+  ]
+}

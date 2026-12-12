@@ -231,7 +231,7 @@
               "desc": "The payment term ID."
             }
           ],
-          "sql": "SELECT * FROM payment_terms WHERE id = ?",
+          "sql": "SELECT * FROM payment_terms WHERE id = :id",
           "returns": {
             "schema_ref": "payment_terms"
           }
@@ -277,7 +277,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO payment_terms (id, name, due_days, discount_1_days, discount_1_percent, is_default) VALUES (?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO payment_terms (id, name, due_days, discount_1_days, discount_1_percent, is_default) VALUES (:id, :name, :due_days, :discount_1_days, :discount_1_percent, :is_default)",
           "returns": {
             "schema_ref": "payment_terms"
           }
@@ -325,7 +325,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE payment_terms SET name = ?, due_days = ?, discount_1_days = ?, discount_1_percent = ?, is_default = ? WHERE id = ?",
+          "sql": "UPDATE payment_terms SET name = :name, due_days = :due_days, discount_1_days = :discount_1_days, discount_1_percent = :discount_1_percent, is_default = :is_default WHERE id = :id",
           "returns": {
             "schema_ref": "payment_terms"
           }

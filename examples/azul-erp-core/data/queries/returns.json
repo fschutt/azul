@@ -30,7 +30,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT r.*, c.name as company_name FROM rmas r LEFT JOIN companies c ON r.company_id = c.id WHERE (? IS NULL OR r.status = ?) AND (? IS NULL OR r.company_id = ?) ORDER BY r.requested_at DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT r.*, c.name as company_name FROM rmas r LEFT JOIN companies c ON r.company_id = c.id WHERE (:status IS NULL OR r.status = :status) AND (:company_id IS NULL OR r.company_id = :company_id) ORDER BY r.requested_at DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "rmas",
             "is_array": true
@@ -49,14 +49,16 @@
             }
           ],
           "sql": {
-            "parent": "SELECT r.*, c.name as company_name FROM rmas r LEFT JOIN companies c ON r.company_id = c.id WHERE r.id = ?",
+            "parent": "SELECT r.*, c.name as company_name FROM rmas r LEFT JOIN companies c ON r.company_id = c.id WHERE r.id = :id",
             "children": {
-              "rma_lines": "SELECT rl.*, p.sku as product_sku, p.name as product_name FROM rma_lines rl LEFT JOIN products p ON rl.product_id = p.id WHERE rl.rma_id = ? ORDER BY rl.id"
+              "rma_lines": "SELECT rl.*, p.sku as product_sku, p.name as product_name FROM rma_lines rl LEFT JOIN products p ON rl.product_id = p.id WHERE rl.rma_id = :id ORDER BY rl.id"
             }
           },
           "returns": {
             "schema_ref": "rmas",
-            "with": ["rma_lines"]
+            "with": [
+              "rma_lines"
+            ]
           }
         },
         {
@@ -92,7 +94,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO rmas (id, rma_number, company_id, sales_order_id, status, reason, requested_at) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+          "sql": "INSERT INTO rmas (id, rma_number, company_id, sales_order_id, status, reason, requested_at) VALUES (:id, :rma_number, :company_id, :sales_order_id, :status, :reason, CURRENT_TIMESTAMP)",
           "returns": {
             "schema_ref": "rmas"
           }
@@ -113,7 +115,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "UPDATE rmas SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+          "sql": "UPDATE rmas SET status = :status, updated_at = CURRENT_TIMESTAMP WHERE id = :id"
         },
         {
           "name": "returns_list_rma_lines_by_rma_id",
@@ -127,7 +129,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "SELECT rl.*, p.sku as product_sku, p.name as product_name FROM rma_lines rl LEFT JOIN products p ON rl.product_id = p.id WHERE rl.rma_id = ? ORDER BY rl.id",
+          "sql": "SELECT rl.*, p.sku as product_sku, p.name as product_name FROM rma_lines rl LEFT JOIN products p ON rl.product_id = p.id WHERE rl.rma_id = :rma_id ORDER BY rl.id",
           "returns": {
             "schema_ref": "rma_lines",
             "is_array": true
@@ -167,7 +169,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO rma_lines (id, rma_id, product_id, quantity_requested, quantity_received, sales_order_line_id) VALUES (?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO rma_lines (id, rma_id, product_id, quantity_requested, quantity_received, sales_order_line_id) VALUES (:id, :rma_id, :product_id, :quantity_requested, :quantity_received, :sales_order_line_id)",
           "returns": {
             "schema_ref": "rma_lines"
           }
@@ -193,7 +195,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE rma_lines SET quantity_received = ?, disposition = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+          "sql": "UPDATE rma_lines SET quantity_received = :quantity_received, disposition = :disposition, updated_at = CURRENT_TIMESTAMP WHERE id = :id"
         }
       ]
     }

@@ -52,7 +52,7 @@
               "is_optional": true
             }
           ],
-          "sql": "SELECT c.id, c.customer_number, c.name, c.total_revenue, c.status, con.first_name || ' ' || con.last_name as primary_contact_full_name, adr.city FROM companies c LEFT JOIN contacts con ON c.id = con.company_id AND con.is_primary = 1 LEFT JOIN company_addresses ca ON c.id = ca.company_id AND ca.address_type = 'BILLING' AND ca.is_default = 1 LEFT JOIN addresses adr ON ca.address_id = adr.id WHERE 1=1 ORDER BY c.name ASC LIMIT ? OFFSET ?",
+          "sql": "SELECT c.id, c.customer_number, c.name, c.total_revenue, c.status, con.first_name || ' ' || con.last_name as primary_contact_full_name, adr.city FROM companies c LEFT JOIN contacts con ON c.id = con.company_id AND con.is_primary = 1 LEFT JOIN company_addresses ca ON c.id = ca.company_id AND ca.address_type = 'BILLING' AND ca.is_default = 1 LEFT JOIN addresses adr ON ca.address_id = adr.id WHERE 1=1 ORDER BY c.name ASC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "companies",
             "is_array": true,
@@ -67,7 +67,35 @@
               "primary_contact",
               "default_billing_address"
             ]
-          }
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "c.name",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "c.customer_number",
+              "op": "like"
+            },
+            {
+              "param": "type",
+              "column": "c.type",
+              "op": "eq"
+            },
+            {
+              "param": "status",
+              "column": "c.status",
+              "op": "eq"
+            }
+          ],
+          "order_by": [
+            "c.name",
+            "c.customer_number",
+            "c.total_revenue",
+            "c.status"
+          ]
         },
         {
           "name": "sales_get_company_details_by_id",
@@ -82,7 +110,7 @@
               "desc": "The primary key of the company."
             }
           ],
-          "sql": "SELECT * FROM companies WHERE id = ?",
+          "sql": "SELECT * FROM companies WHERE id = :id",
           "returns": {
             "schema_ref": "companies"
           }
@@ -100,7 +128,7 @@
               "desc": "The primary key of the parent company."
             }
           ],
-          "sql": "SELECT a.*, ca.address_type, ca.is_default FROM addresses a JOIN company_addresses ca ON a.id = ca.address_id WHERE ca.company_id = ?",
+          "sql": "SELECT a.*, ca.address_type, ca.is_default FROM addresses a JOIN company_addresses ca ON a.id = ca.address_id WHERE ca.company_id = :company_id",
           "returns": {
             "schema_ref": "addresses",
             "is_array": true,
@@ -122,7 +150,7 @@
               "desc": "The primary key of the parent company."
             }
           ],
-          "sql": "SELECT * FROM contacts WHERE company_id = ?",
+          "sql": "SELECT * FROM contacts WHERE company_id = :company_id",
           "returns": {
             "schema_ref": "contacts",
             "is_array": true
@@ -165,7 +193,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO companies (id, customer_number, name, type, status, created_by_user_id, vat_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO companies (id, customer_number, name, type, status, created_by_user_id, vat_id) VALUES (:id, :customer_number, :name, :type, :status, :created_by_user_id, :vat_id)",
           "returns": {
             "schema_ref": "companies"
           }
@@ -201,7 +229,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "UPDATE companies SET name = ?, status = ?, vat_id = ?, updated_by_user_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+          "sql": "UPDATE companies SET name = :name, status = :status, vat_id = :vat_id, updated_by_user_id = :updated_by_user_id, updated_at = CURRENT_TIMESTAMP WHERE id = :id",
           "returns": {
             "schema_ref": "companies"
           }
@@ -227,8 +255,8 @@
             },
             {
               "name": "status_in",
-              "sql_type": "TEXT[]",
-              "desc": "Filter by a list of statuses (e.g., ['POSTED', 'OVERDUE']).",
+              "sql_type": "TEXT",
+              "desc": "A JSON array of statuses.",
               "is_optional": true
             },
             {
@@ -254,7 +282,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT i.id, i.invoice_number, i.issue_date, i.due_date, i.total_amount, i.amount_due, i.status, c.name as company_name, dl.name as dunning_level_name FROM invoices i JOIN companies c ON i.company_id = c.id LEFT JOIN dunning_levels dl ON i.dunning_level_id = dl.id WHERE 1=1 LIMIT ? OFFSET ?",
+          "sql": "SELECT i.id, i.invoice_number, i.issue_date, i.due_date, i.total_amount, i.amount_due, i.status, c.name as company_name, dl.name as dunning_level_name FROM invoices i JOIN companies c ON i.company_id = c.id LEFT JOIN dunning_levels dl ON i.dunning_level_id = dl.id WHERE 1=1 AND (:status_in IS NULL OR i.status IN (SELECT value FROM json_each(:status_in))) ORDER BY i.issue_date DESC, i.invoice_number DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "invoices",
             "is_array": true,
@@ -262,7 +290,34 @@
               "company",
               "dunning_level"
             ]
-          }
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "i.invoice_number",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "c.name",
+              "op": "like"
+            },
+            {
+              "param": "company_id",
+              "column": "i.company_id",
+              "op": "eq"
+            },
+            {
+              "param": "issue_date_start",
+              "column": "i.issue_date",
+              "op": "ge"
+            },
+            {
+              "param": "issue_date_end",
+              "column": "i.issue_date",
+              "op": "le"
+            }
+          ]
         },
         {
           "name": "sales_get_invoice_with_lines_by_id",
@@ -277,7 +332,7 @@
               "desc": "The primary key of the invoice."
             }
           ],
-          "sql": "SELECT * FROM invoices WHERE id = ?",
+          "sql": "SELECT * FROM invoices WHERE id = :id",
           "desc_long": "This logical query should be executed as two separate SQL queries to avoid cartesian products and improve performance: one for the header, one for the lines.",
           "returns": {
             "schema_ref": "invoices",
@@ -302,7 +357,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "UPDATE invoices SET status = 'POSTED', is_posted = 1, posted_at = CURRENT_TIMESTAMP, journal_entry_id = ? WHERE id = ? AND status = 'DRAFT'"
+          "sql": "UPDATE invoices SET status = 'POSTED', is_posted = 1, posted_at = CURRENT_TIMESTAMP, journal_entry_id = :journal_entry_id WHERE id = :id AND status = 'DRAFT'"
         },
         {
           "name": "sales_update_invoice_payment_status",
@@ -317,7 +372,7 @@
               "desc": "The invoice ID to update."
             }
           ],
-          "sql": "UPDATE invoices SET amount_paid = (SELECT SUM(allocated_amount) FROM invoice_payment_allocations WHERE invoice_id = ?), amount_due = total_amount - amount_paid, status = CASE WHEN amount_due <= 0 THEN 'PAID' ELSE 'PARTIALLY_PAID' END WHERE id = ?",
+          "sql": "UPDATE invoices SET amount_paid = COALESCE((SELECT SUM(allocated_amount) FROM invoice_payment_allocations WHERE invoice_id = :id), 0), amount_due = total_amount - COALESCE((SELECT SUM(allocated_amount) FROM invoice_payment_allocations WHERE invoice_id = :id), 0), status = CASE WHEN total_amount - COALESCE((SELECT SUM(allocated_amount) FROM invoice_payment_allocations WHERE invoice_id = :id), 0) <= 0 THEN 'PAID' ELSE 'PARTIALLY_PAID' END WHERE id = :id",
           "desc_long": "The logic here is complex and better handled in the application layer. The query represents the final state update."
         },
         {
@@ -326,36 +381,7 @@
           "type": "insert",
           "table": "payments_received",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT"
-            },
-            {
-              "name": "company_id",
-              "sql_type": "TEXT"
-            },
-            {
-              "name": "payment_date",
-              "sql_type": "TEXT"
-            },
-            {
-              "name": "amount",
-              "sql_type": "NUMERIC"
-            },
-            {
-              "name": "payment_method",
-              "sql_type": "TEXT"
-            },
-            {
-              "name": "status",
-              "sql_type": "TEXT"
-            }
-          ],
-          "sql": "INSERT INTO payments_received (id, company_id, payment_date, amount, payment_method, status) VALUES (?, ?, ?, ?, ?, ?)",
-          "returns": {
-            "schema_ref": "payments_received"
-          }
+          "generated": "insert"
         },
         {
           "name": "sales_create_payment_allocation",
@@ -381,7 +407,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO invoice_payment_allocations (payment_id, invoice_id, allocated_amount, allocation_date) VALUES (?, ?, ?, ?)"
+          "sql": "INSERT INTO invoice_payment_allocations (payment_id, invoice_id, allocated_amount, allocation_date) VALUES (:payment_id, :invoice_id, :allocated_amount, :allocation_date)"
         },
         {
           "name": "sales_list_overdue_invoices_for_dunning_preview",
@@ -396,7 +422,7 @@
               "desc": "The date the dunning run is being performed."
             }
           ],
-          "sql": "SELECT i.*, c.name as company_name, COALESCE(dl.level, 0) as current_dunning_level, COALESCE(dl.grace_days, 0) as current_grace_days FROM invoices i JOIN companies c ON i.company_id = c.id LEFT JOIN dunning_levels dl ON i.dunning_level_id = dl.id WHERE i.status IN ('POSTED', 'OVERDUE', 'PARTIALLY_PAID') AND i.due_date < ? AND (i.last_dunned_at IS NULL OR date(i.last_dunned_at, '+' || current_grace_days || ' days') < ?)",
+          "sql": "SELECT i.*, c.name as company_name, COALESCE(dl.level, 0) as current_dunning_level, COALESCE(dl.grace_days, 0) as current_grace_days FROM invoices i JOIN companies c ON i.company_id = c.id LEFT JOIN dunning_levels dl ON i.dunning_level_id = dl.id WHERE i.status IN ('POSTED', 'OVERDUE', 'PARTIALLY_PAID') AND i.due_date < :run_date AND (i.last_dunned_at IS NULL OR date(i.last_dunned_at, '+' || current_grace_days || ' days') < :run_date)",
           "desc_long": "This is a complex query that finds invoices overdue beyond their current dunning level's grace period. Logic might be simplified in the application layer."
         },
         {
@@ -417,7 +443,7 @@
               "desc": "The ID of the new dunning level."
             }
           ],
-          "sql": "UPDATE invoices SET dunning_level_id = ?, last_dunned_at = CURRENT_TIMESTAMP WHERE id = ?"
+          "sql": "UPDATE invoices SET dunning_level_id = :new_dunning_level_id, last_dunned_at = CURRENT_TIMESTAMP WHERE id = :id"
         },
         {
           "name": "sales_get_active_discount_rules",
@@ -457,7 +483,7 @@
               "sql_type": "NUMERIC"
             }
           ],
-          "sql": "INSERT INTO sales_order_applied_discounts (sales_order_id, discount_rule_id, applied_amount) VALUES (?, ?, ?)"
+          "sql": "INSERT INTO sales_order_applied_discounts (sales_order_id, discount_rule_id, applied_amount) VALUES (:sales_order_id, :discount_rule_id, :applied_amount)"
         },
         {
           "name": "sales_create_product_warranty",
@@ -479,7 +505,7 @@
               "sql_type": "INTEGER"
             }
           ],
-          "sql": "INSERT INTO product_warranties (id, name, duration_months) VALUES (?, ?, ?)",
+          "sql": "INSERT INTO product_warranties (id, name, duration_months) VALUES (:id, :name, :duration_months)",
           "returns": {
             "schema_ref": "product_warranties"
           }
@@ -516,7 +542,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO asset_warranties (id, serial_number_id, company_id, warranty_id, purchase_date, expiry_date) VALUES (?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO asset_warranties (id, serial_number_id, company_id, warranty_id, purchase_date, expiry_date) VALUES (:id, :serial_number_id, :company_id, :warranty_id, :purchase_date, :expiry_date)",
           "returns": {
             "schema_ref": "asset_warranties"
           }
@@ -547,7 +573,7 @@
               "on": "asset_warranties.warranty_id = product_warranties.id"
             }
           ],
-          "sql": "SELECT aw.id, p.name as product_name, isn.serial_number, aw.purchase_date, aw.expiry_date, pw.name as warranty_name FROM asset_warranties aw JOIN inventory_serial_numbers isn ON aw.serial_number_id = isn.id JOIN products p ON isn.product_id = p.id JOIN product_warranties pw ON aw.warranty_id = pw.id WHERE aw.company_id = ? ORDER BY aw.purchase_date DESC",
+          "sql": "SELECT aw.id, p.name as product_name, isn.serial_number, aw.purchase_date, aw.expiry_date, pw.name as warranty_name FROM asset_warranties aw JOIN inventory_serial_numbers isn ON aw.serial_number_id = isn.id JOIN products p ON isn.product_id = p.id JOIN product_warranties pw ON aw.warranty_id = pw.id WHERE aw.company_id = :company_id ORDER BY aw.purchase_date DESC",
           "returns": {
             "is_array": true,
             "schema_ref": "asset_warranties",
@@ -570,7 +596,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "SELECT id, name FROM companies WHERE customer_group = ?",
+          "sql": "SELECT id, name FROM companies WHERE customer_group = :customer_group",
           "returns": {
             "schema_ref": "companies",
             "is_array": true,
@@ -613,7 +639,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO rmas (id, rma_number, company_id, sales_order_id, status, reason, requested_at) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+          "sql": "INSERT INTO rmas (id, rma_number, company_id, sales_order_id, status, reason, requested_at) VALUES (:id, :rma_number, :company_id, :sales_order_id, :status, :reason, CURRENT_TIMESTAMP)",
           "returns": {
             "schema_ref": "rmas"
           }
@@ -646,7 +672,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT * FROM rmas WHERE (? IS NULL OR status = ?) AND (? IS NULL OR company_id = ?) ORDER BY requested_at DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM rmas WHERE (:status IS NULL OR status = :status) AND (:company_id IS NULL OR company_id = :company_id) ORDER BY requested_at DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "rmas",
             "is_array": true
@@ -668,7 +694,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "UPDATE rmas SET status = ? WHERE id = ?"
+          "sql": "UPDATE rmas SET status = :status WHERE id = :id"
         },
         {
           "name": "sales_get_rma_with_lines",
@@ -684,9 +710,9 @@
             }
           ],
           "sql": {
-            "parent": "SELECT r.*, c.name as company_name FROM rmas r JOIN companies c ON r.company_id = c.id WHERE r.id = ?",
+            "parent": "SELECT r.*, c.name as company_name FROM rmas r JOIN companies c ON r.company_id = c.id WHERE r.id = :id",
             "children": {
-              "rma_lines": "SELECT rl.*, p.sku as product_sku, p.name as product_name FROM rma_lines rl LEFT JOIN products p ON rl.product_id = p.id WHERE rl.rma_id = ? ORDER BY rl.id"
+              "rma_lines": "SELECT rl.*, p.sku as product_sku, p.name as product_name FROM rma_lines rl LEFT JOIN products p ON rl.product_id = p.id WHERE rl.rma_id = :id ORDER BY rl.id"
             }
           },
           "returns": {
@@ -709,7 +735,7 @@
               "desc": "The ID of the contact."
             }
           ],
-          "sql": "SELECT * FROM contacts WHERE id = ?",
+          "sql": "SELECT * FROM contacts WHERE id = :id",
           "returns": {
             "schema_ref": "contacts"
           }
@@ -727,7 +753,7 @@
               "desc": "The channel ID."
             }
           ],
-          "sql": "SELECT * FROM sales_channels WHERE id = ?",
+          "sql": "SELECT * FROM sales_channels WHERE id = :id",
           "returns": {
             "schema_ref": "sales_channels"
           }
@@ -755,7 +781,7 @@
               "desc": "Channel type."
             }
           ],
-          "sql": "INSERT INTO sales_channels (id, name, type) VALUES (?, ?, ?)",
+          "sql": "INSERT INTO sales_channels (id, name, type) VALUES (:id, :name, :type)",
           "returns": {
             "schema_ref": "sales_channels"
           }
@@ -785,7 +811,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE sales_channels SET name = ?, type = ? WHERE id = ?",
+          "sql": "UPDATE sales_channels SET name = :name, type = :type WHERE id = :id",
           "returns": {
             "schema_ref": "sales_channels"
           }
@@ -808,7 +834,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT dn.*, c.name as company_name FROM delivery_notes dn LEFT JOIN companies c ON dn.company_id = c.id ORDER BY dn.delivery_date DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT dn.*, c.name as company_name FROM delivery_notes dn LEFT JOIN companies c ON dn.company_id = c.id ORDER BY dn.delivery_date DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "delivery_notes",
@@ -830,7 +856,7 @@
               "desc": "The delivery note ID."
             }
           ],
-          "sql": "SELECT dn.*, c.name as company_name FROM delivery_notes dn LEFT JOIN companies c ON dn.company_id = c.id WHERE dn.id = ?",
+          "sql": "SELECT dn.*, c.name as company_name FROM delivery_notes dn LEFT JOIN companies c ON dn.company_id = c.id WHERE dn.id = :id",
           "returns": {
             "schema_ref": "delivery_notes",
             "with": [
@@ -851,7 +877,7 @@
               "desc": "The promotion ID."
             }
           ],
-          "sql": "SELECT * FROM promotions WHERE id = ?",
+          "sql": "SELECT * FROM promotions WHERE id = :id",
           "returns": {
             "schema_ref": "promotions"
           }
@@ -899,7 +925,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE promotions SET name = ?, code = ?, is_active = ?, valid_from = ?, valid_to = ? WHERE id = ?",
+          "sql": "UPDATE promotions SET name = :name, code = :code, is_active = :is_active, valid_from = :valid_from, valid_to = :valid_to WHERE id = :id",
           "returns": {
             "schema_ref": "promotions"
           }

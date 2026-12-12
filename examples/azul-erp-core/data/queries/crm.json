@@ -79,7 +79,7 @@
               "desc": "FK to the user responsible for the opportunity."
             }
           ],
-          "sql": "INSERT INTO opportunities (id, name, company_id, stage, expected_value, probability, expected_close_date, assigned_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO opportunities (id, name, company_id, stage, expected_value, probability, expected_close_date, assigned_user_id) VALUES (:id, :name, :company_id, :stage, :expected_value, :probability, :expected_close_date, :assigned_user_id)",
           "returns": {
             "schema_ref": "opportunities"
           }
@@ -97,7 +97,7 @@
               "desc": "The primary key of the opportunity."
             }
           ],
-          "sql": "SELECT * FROM opportunities WHERE id = ?",
+          "sql": "SELECT * FROM opportunities WHERE id = :id",
           "returns": {
             "schema_ref": "opportunities"
           }
@@ -157,7 +157,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE opportunities SET name = ?, company_id = ?, stage = ?, expected_value = ?, probability = ?, expected_close_date = ?, assigned_user_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+          "sql": "UPDATE opportunities SET name = :name, company_id = :company_id, stage = :stage, expected_value = :expected_value, probability = :probability, expected_close_date = :expected_close_date, assigned_user_id = :assigned_user_id, updated_at = CURRENT_TIMESTAMP WHERE id = :id",
           "returns": {
             "schema_ref": "opportunities"
           }
@@ -180,7 +180,7 @@
               "desc": "The new stage for the opportunity."
             }
           ],
-          "sql": "UPDATE opportunities SET stage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+          "sql": "UPDATE opportunities SET stage = :stage, updated_at = CURRENT_TIMESTAMP WHERE id = :id"
         },
         {
           "name": "crm_list_activities_paginated",
@@ -203,8 +203,8 @@
             },
             {
               "name": "types",
-              "sql_type": "TEXT[]",
-              "desc": "Filter by a list of activity types (e.g., ['TASK', 'CALL']).",
+              "sql_type": "TEXT",
+              "desc": "A JSON array of activity types.",
               "is_optional": true
             },
             {
@@ -254,7 +254,7 @@
               "type": "LEFT"
             }
           ],
-          "sql": "SELECT a.*, u.full_name as assigned_user_name, COALESCE(c.name, o.name) as related_to_name FROM activities a JOIN users u ON a.assigned_user_id = u.id LEFT JOIN companies c ON a.related_to_id = c.id AND a.related_to_type = 'company' LEFT JOIN opportunities o ON a.related_to_id = o.id AND a.related_to_type = 'opportunity' WHERE 1=1 ORDER BY a.due_date DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT a.*, u.full_name as assigned_user_name, COALESCE(c.name, o.name) as related_to_name FROM activities a JOIN users u ON a.assigned_user_id = u.id LEFT JOIN companies c ON a.related_to_id = c.id AND a.related_to_type = 'company' LEFT JOIN opportunities o ON a.related_to_id = o.id AND a.related_to_type = 'opportunity' WHERE 1=1 AND (:types IS NULL OR a.type IN (SELECT value FROM json_each(:types))) ORDER BY a.due_date DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "activities",
@@ -262,7 +262,34 @@
               "assigned_user",
               "related_to"
             ]
-          }
+          },
+          "filters": [
+            {
+              "param": "assigned_user_id",
+              "column": "a.assigned_user_id",
+              "op": "eq"
+            },
+            {
+              "param": "status",
+              "column": "a.status",
+              "op": "eq"
+            },
+            {
+              "param": "due_date_start",
+              "column": "a.due_date",
+              "op": "ge"
+            },
+            {
+              "param": "due_date_end",
+              "column": "a.due_date",
+              "op": "le"
+            },
+            {
+              "param": "related_to_id",
+              "column": "a.related_to_id",
+              "op": "eq"
+            }
+          ]
         },
         {
           "name": "crm_create_activity",
@@ -318,7 +345,7 @@
               "default": "'NORMAL'"
             }
           ],
-          "sql": "INSERT INTO activities (id, type, subject, description, related_to_type, related_to_id, assigned_user_id, due_date, status, priority) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO activities (id, type, subject, description, related_to_type, related_to_id, assigned_user_id, due_date, status, priority) VALUES (:id, :type, :subject, :description, :related_to_type, :related_to_id, :assigned_user_id, :due_date, :status, :priority)",
           "returns": {
             "schema_ref": "activities"
           }
@@ -336,7 +363,7 @@
               "desc": "The primary key of the activity."
             }
           ],
-          "sql": "SELECT * FROM activities WHERE id = ?",
+          "sql": "SELECT * FROM activities WHERE id = :id",
           "returns": {
             "schema_ref": "activities"
           }
@@ -379,7 +406,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE activities SET type = ?, subject = ?, description = ?, due_date = ?, priority = ? WHERE id = ?",
+          "sql": "UPDATE activities SET type = :type, subject = :subject, description = :description, due_date = :due_date, priority = :priority WHERE id = :id",
           "returns": {
             "schema_ref": "activities"
           }
@@ -397,7 +424,7 @@
               "desc": "The primary key of the activity."
             }
           ],
-          "sql": "UPDATE activities SET status = 'COMPLETED', completed_at = CURRENT_TIMESTAMP WHERE id = ?"
+          "sql": "UPDATE activities SET status = 'COMPLETED', completed_at = CURRENT_TIMESTAMP WHERE id = :id"
         }
       ]
     }

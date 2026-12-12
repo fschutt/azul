@@ -40,7 +40,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT cm.id, cm.subject, cm.from_address, cm.status, cm.received_at, u.full_name as assigned_user_name FROM comm_messages cm LEFT JOIN users u ON cm.assigned_user_id = u.id WHERE 1=1 ORDER BY cm.received_at DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT cm.id, cm.subject, cm.from_address, cm.status, cm.received_at, u.full_name as assigned_user_name FROM comm_messages cm LEFT JOIN users u ON cm.assigned_user_id = u.id WHERE 1=1 ORDER BY cm.received_at DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "items": {
@@ -56,7 +56,24 @@
                 "assigned_user"
               ]
             }
-          }
+          },
+          "filters": [
+            {
+              "param": "status",
+              "column": "cm.status",
+              "op": "eq"
+            },
+            {
+              "param": "assigned_user_id",
+              "column": "cm.assigned_user_id",
+              "op": "eq"
+            },
+            {
+              "param": "channel_type",
+              "column": "cm.channel_type",
+              "op": "eq"
+            }
+          ]
         },
         {
           "name": "comm_get_message_by_id",
@@ -78,7 +95,7 @@
               "type": "LEFT"
             }
           ],
-          "sql": "SELECT cm.*, u.full_name as assigned_user_name FROM comm_messages cm LEFT JOIN users u ON cm.assigned_user_id = u.id WHERE cm.id = ?",
+          "sql": "SELECT cm.*, u.full_name as assigned_user_name FROM comm_messages cm LEFT JOIN users u ON cm.assigned_user_id = u.id WHERE cm.id = :id",
           "returns": {
             "schema_ref": "comm_messages",
             "with": [
@@ -104,7 +121,7 @@
               "desc": "The new status for the message."
             }
           ],
-          "sql": "UPDATE comm_messages SET status = ? WHERE id = ?",
+          "sql": "UPDATE comm_messages SET status = :status WHERE id = :id",
           "returns": {
             "type": "integer",
             "desc": "Number of rows affected, expected to be 1."
@@ -129,7 +146,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE comm_messages SET assigned_user_id = ? WHERE id = ?"
+          "sql": "UPDATE comm_messages SET assigned_user_id = :assigned_user_id WHERE id = :id"
         },
         {
           "name": "comm_link_message_to_entity",
@@ -154,7 +171,7 @@
               "desc": "The primary key of the entity instance."
             }
           ],
-          "sql": "UPDATE comm_messages SET linked_entity_type = ?, linked_entity_id = ? WHERE id = ?"
+          "sql": "UPDATE comm_messages SET linked_entity_type = :linked_entity_type, linked_entity_id = :linked_entity_id WHERE id = :id"
         },
         {
           "name": "comm_get_message_and_mark_read",
@@ -171,24 +188,27 @@
             {
               "name": "user_id",
               "sql_type": "TEXT",
-              "desc": "The current user's ID for context."
+              "desc": "The current user's ID for context.",
+              "is_optional": true
             }
           ],
           "steps": [
             {
-              "step_id": "mark_read",
-              "sql": "UPDATE comm_messages SET status = 'READ', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'UNREAD'",
-              "params": ["message_id"]
+              "type": "update",
+              "table": "comm_messages",
+              "sql": "UPDATE comm_messages SET status = 'READ', updated_at = CURRENT_TIMESTAMP WHERE id = :message_id AND status = 'UNREAD'"
             },
             {
-              "step_id": "fetch",
-              "sql": "SELECT cm.*, u.full_name as assigned_user_name FROM comm_messages cm LEFT JOIN users u ON cm.assigned_user_id = u.id WHERE cm.id = ?",
-              "params": ["message_id"]
+              "type": "select",
+              "table": "comm_messages",
+              "sql": "SELECT cm.*, u.full_name as assigned_user_name FROM comm_messages cm LEFT JOIN users u ON cm.assigned_user_id = u.id WHERE cm.id = :message_id"
             }
           ],
           "returns": {
             "schema_ref": "comm_messages",
-            "with": ["assigned_user"]
+            "with": [
+              "assigned_user"
+            ]
           }
         },
         {
@@ -228,7 +248,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE comm_messages SET status = COALESCE(?, status), assigned_user_id = COALESCE(?, assigned_user_id), linked_entity_type = COALESCE(?, linked_entity_type), linked_entity_id = COALESCE(?, linked_entity_id), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+          "sql": "UPDATE comm_messages SET status = COALESCE(:status, status), assigned_user_id = COALESCE(:assigned_user_id, assigned_user_id), linked_entity_type = COALESCE(:linked_entity_type, linked_entity_type), linked_entity_id = COALESCE(:linked_entity_id, linked_entity_id), updated_at = CURRENT_TIMESTAMP WHERE id = :message_id",
           "returns": {
             "schema_ref": "comm_messages"
           }
@@ -272,7 +292,7 @@
               "desc": "Initial status, e.g., 'QUEUED_FOR_SENDING'."
             }
           ],
-          "sql": "INSERT INTO comm_messages (id, channel_type, subject, body_html, from_address, to_address, status, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+          "sql": "INSERT INTO comm_messages (id, channel_type, subject, body_html, from_address, to_address, status, received_at) VALUES (:id, :channel_type, :subject, :body_html, :from_address, :to_address, :status, CURRENT_TIMESTAMP)",
           "returns": {
             "schema_ref": "comm_messages"
           }

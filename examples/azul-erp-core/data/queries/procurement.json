@@ -66,7 +66,7 @@
               "desc": "Checks for the existence of a BOM."
             }
           ],
-          "sql": "SELECT p.id, p.sku, p.name, p.type, p.sale_price, SUM(sl.quantity_on_hand) as quantity_on_hand, CASE WHEN b.id IS NOT NULL THEN 1 ELSE 0 END as has_bom FROM products p LEFT JOIN stock_levels sl ON p.id = sl.product_id LEFT JOIN bills_of_materials b ON p.id = b.product_id WHERE (? IS NULL OR p.name LIKE ? OR p.sku LIKE ? OR p.description LIKE ?) AND (? IS NULL OR p.type = ?) AND (? IS NULL OR p.is_stock_tracked = ?) GROUP BY p.id ORDER BY p.name ASC LIMIT ? OFFSET ?",
+          "sql": "SELECT p.id, p.sku, p.name, p.type, p.sale_price, SUM(sl.quantity_on_hand) as quantity_on_hand, CASE WHEN b.id IS NOT NULL THEN 1 ELSE 0 END as has_bom FROM products p LEFT JOIN stock_levels sl ON p.id = sl.product_id LEFT JOIN bills_of_materials b ON p.id = b.product_id WHERE (:q IS NULL OR p.name LIKE '%' || COALESCE(:q, '') || '%' OR p.sku LIKE '%' || COALESCE(:q, '') || '%' OR p.description LIKE '%' || COALESCE(:q, '') || '%') AND (:type IS NULL OR p.type = :type) AND (:is_stock_tracked IS NULL OR p.is_stock_tracked = :is_stock_tracked) GROUP BY p.id ORDER BY p.name ASC LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "items": {
@@ -89,7 +89,13 @@
                 }
               ]
             }
-          }
+          },
+          "order_by": [
+            "p.name",
+            "p.sku",
+            "p.type",
+            "p.sale_price"
+          ]
         },
         {
           "name": "procurement_create_product",
@@ -177,7 +183,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO products (id, sku, name, description, type, category_id, unit_of_measure, sale_price, purchase_price, sales_tax_rate_id, purchase_tax_rate_id, is_stock_tracked, is_active, supplier_id, tracking_method, created_by_user_id, updated_by_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO products (id, sku, name, description, type, category_id, unit_of_measure, sale_price, purchase_price, sales_tax_rate_id, purchase_tax_rate_id, is_stock_tracked, is_active, supplier_id, tracking_method, created_by_user_id, updated_by_user_id) VALUES (:id, :sku, :name, :description, :type, :category_id, :unit_of_measure, :sale_price, :purchase_price, :sales_tax_rate_id, :purchase_tax_rate_id, :is_stock_tracked, :is_active, :supplier_id, :tracking_method, :created_by_user_id, :updated_by_user_id)",
           "returns": {
             "schema_ref": "products"
           }
@@ -224,7 +230,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "UPDATE products SET name = ?, description = ?, sale_price = ?, purchase_price = ?, is_active = ?, updated_by_user_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+          "sql": "UPDATE products SET name = :name, description = :description, sale_price = :sale_price, purchase_price = :purchase_price, is_active = :is_active, updated_by_user_id = :updated_by_user_id, updated_at = CURRENT_TIMESTAMP WHERE id = :id",
           "returns": {
             "schema_ref": "products"
           }
@@ -248,7 +254,7 @@
               "default": 20
             }
           ],
-          "sql": "SELECT id, sku, name, description, sale_price, purchase_price, unit_of_measure FROM products WHERE (name LIKE ? OR sku LIKE ?) AND is_active = 1 LIMIT ?",
+          "sql": "SELECT id, sku, name, description, sale_price, purchase_price, unit_of_measure FROM products WHERE (name LIKE '%' || COALESCE(:q, '') || '%' OR sku LIKE '%' || COALESCE(:q, '') || '%') AND is_active = 1 LIMIT :limit",
           "returns": {
             "is_array": true,
             "items": {
@@ -291,7 +297,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT id, supplier_number, name, email, phone FROM suppliers WHERE (name LIKE ? OR supplier_number LIKE ? OR email LIKE ?) LIMIT ? OFFSET ?",
+          "sql": "SELECT id, supplier_number, name, email, phone FROM suppliers WHERE (name LIKE '%' || COALESCE(:q, '') || '%' OR supplier_number LIKE '%' || COALESCE(:q, '') || '%' OR email LIKE '%' || COALESCE(:q, '') || '%') LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "items": {
@@ -359,7 +365,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO purchase_orders (id, po_number, supplier_id, order_date, expected_delivery_date, status, currency, subtotal, total_tax, total_amount, created_by_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO purchase_orders (id, po_number, supplier_id, order_date, expected_delivery_date, status, currency, subtotal, total_tax, total_amount, created_by_user_id) VALUES (:id, :po_number, :supplier_id, :order_date, :expected_delivery_date, :status, :currency, :subtotal, :total_tax, :total_amount, :created_by_user_id)",
           "returns": {
             "schema_ref": "purchase_orders"
           }
@@ -409,7 +415,7 @@
               "sql_type": "NUMERIC"
             }
           ],
-          "sql": "INSERT INTO purchase_order_lines (id, purchase_order_id, line_number, product_id, description, quantity, unit_price, tax_rate_id, line_total) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+          "sql": "INSERT INTO purchase_order_lines (id, purchase_order_id, line_number, product_id, description, quantity, unit_price, tax_rate_id, line_total) VALUES (:id, :purchase_order_id, :line_number, :product_id, :description, :quantity, :unit_price, :tax_rate_id, :line_total)"
         },
         {
           "name": "procurement_get_purchase_order_for_receipt",
@@ -434,7 +440,7 @@
               "on": "purchase_order_lines.product_id = products.id"
             }
           ],
-          "sql": "SELECT po.*, pol.id as line_id, pol.quantity as quantity_ordered, pol.quantity_received as quantity_already_received, p.name as product_name FROM purchase_orders po JOIN purchase_order_lines pol ON po.id = pol.purchase_order_id JOIN products p ON pol.product_id = p.id WHERE po.id = ?",
+          "sql": "SELECT po.*, pol.id as line_id, pol.quantity as quantity_ordered, pol.quantity_received as quantity_already_received, p.name as product_name FROM purchase_orders po JOIN purchase_order_lines pol ON po.id = pol.purchase_order_id JOIN products p ON pol.product_id = p.id WHERE po.id = :id",
           "returns": {
             "schema_ref": "purchase_orders",
             "with": [
@@ -480,7 +486,7 @@
               "on": "purchase_orders.supplier_id = suppliers.id"
             }
           ],
-          "sql": "SELECT po.id, po.po_number, po.order_date, po.total_amount, po.status, s.name as supplier_name FROM purchase_orders po JOIN suppliers s ON po.supplier_id = s.id WHERE (po.po_number LIKE ? OR s.name LIKE ?) AND po.status = ? LIMIT ? OFFSET ?",
+          "sql": "SELECT po.id, po.po_number, po.order_date, po.total_amount, po.status, s.name as supplier_name FROM purchase_orders po JOIN suppliers s ON po.supplier_id = s.id WHERE 1=1 ORDER BY po.order_date DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "items": {
@@ -496,7 +502,24 @@
                 "supplier"
               ]
             }
-          }
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "po.po_number",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "s.name",
+              "op": "like"
+            },
+            {
+              "param": "status",
+              "column": "po.status",
+              "op": "eq"
+            }
+          ]
         },
         {
           "name": "procurement_get_products_for_count",
@@ -523,7 +546,7 @@
               "on": "stock_levels.product_id = products.id"
             }
           ],
-          "sql": "SELECT sl.product_id, sl.bin_location, sl.quantity_on_hand FROM stock_levels sl JOIN products p ON sl.product_id = p.id WHERE sl.warehouse_id = ? AND (? IS NULL OR p.category_id = ?)",
+          "sql": "SELECT sl.product_id, sl.bin_location, sl.quantity_on_hand FROM stock_levels sl JOIN products p ON sl.product_id = p.id WHERE sl.warehouse_id = :warehouse_id AND (:product_category_id IS NULL OR p.category_id = :product_category_id)",
           "returns": {
             "is_array": true,
             "items": {
@@ -574,7 +597,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO inventory_counts (id, count_number, warehouse_id, status, count_type, created_by_user_id, started_at) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+          "sql": "INSERT INTO inventory_counts (id, count_number, warehouse_id, status, count_type, created_by_user_id, started_at) VALUES (:id, :count_number, :warehouse_id, :status, :count_type, :created_by_user_id, CURRENT_TIMESTAMP)",
           "returns": {
             "schema_ref": "inventory_counts"
           }
@@ -589,10 +612,10 @@
             {
               "name": "lines",
               "sql_type": "TEXT",
-              "desc": "An array of line items to insert, derived from 'procurement_get_products_for_count'. (JSON array string)"
+              "desc": "A JSON array of objects, one per row, keyed by column name."
             }
           ],
-          "sql": "INSERT INTO inventory_count_lines (id, inventory_count_id, product_id, bin_location, system_quantity, status) VALUES (?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO inventory_count_lines (id, inventory_count_id, product_id, bin_location, system_quantity, status) SELECT json_extract(value, '$.id'), json_extract(value, '$.inventory_count_id'), json_extract(value, '$.product_id'), json_extract(value, '$.bin_location'), json_extract(value, '$.system_quantity'), COALESCE(json_extract(value, '$.status'), 'PENDING') FROM json_each(:lines)",
           "returns": {
             "type": "integer",
             "desc": "The number of lines inserted."
@@ -616,7 +639,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT * FROM product_categories ORDER BY id LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM product_categories ORDER BY id LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "product_categories"
@@ -640,7 +663,7 @@
               "desc": "The name value."
             }
           ],
-          "sql": "INSERT INTO product_categories (id, name) VALUES (?, ?)",
+          "sql": "INSERT INTO product_categories (id, name) VALUES (:id, :name)",
           "returns": {
             "schema_ref": "product_categories"
           }
@@ -663,7 +686,7 @@
               "desc": "The name value."
             }
           ],
-          "sql": "UPDATE product_categories SET name = ? WHERE id = ?",
+          "sql": "UPDATE product_categories SET name = :name WHERE id = :id",
           "returns": {
             "schema_ref": "product_categories"
           }
@@ -674,22 +697,7 @@
           "type": "insert",
           "table": "suppliers",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The id value."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "The name value."
-            }
-          ],
-          "sql": "INSERT INTO suppliers (id, name) VALUES (?, ?)",
-          "returns": {
-            "schema_ref": "suppliers"
-          }
+          "generated": "insert"
         },
         {
           "name": "procurement_update_supplier",
@@ -709,7 +717,7 @@
               "desc": "The name value."
             }
           ],
-          "sql": "UPDATE suppliers SET name = ? WHERE id = ?",
+          "sql": "UPDATE suppliers SET name = :name WHERE id = :id",
           "returns": {
             "schema_ref": "suppliers"
           }
@@ -727,7 +735,7 @@
               "desc": "The ID of the record."
             }
           ],
-          "sql": "SELECT * FROM purchase_orders WHERE id = ?",
+          "sql": "SELECT * FROM purchase_orders WHERE id = :id",
           "returns": {
             "schema_ref": "purchase_orders"
           }
@@ -750,7 +758,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT * FROM purchase_requisitions ORDER BY id LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM purchase_requisitions ORDER BY id LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "purchase_requisitions"
@@ -769,7 +777,7 @@
               "desc": "The ID of the product."
             }
           ],
-          "sql": "SELECT * FROM products WHERE id = ?",
+          "sql": "SELECT * FROM products WHERE id = :id",
           "returns": {
             "schema_ref": "products"
           }
@@ -787,7 +795,7 @@
               "desc": "The ID of the requisition."
             }
           ],
-          "sql": "SELECT * FROM purchase_requisitions WHERE id = ?",
+          "sql": "SELECT * FROM purchase_requisitions WHERE id = :id",
           "returns": {
             "schema_ref": "purchase_requisitions"
           }
@@ -805,7 +813,7 @@
               "desc": "The ID of the supplier."
             }
           ],
-          "sql": "SELECT * FROM suppliers WHERE id = ?",
+          "sql": "SELECT * FROM suppliers WHERE id = :id",
           "returns": {
             "schema_ref": "suppliers"
           }
@@ -823,7 +831,7 @@
               "desc": "The ID of the product category."
             }
           ],
-          "sql": "SELECT * FROM product_categories WHERE id = ?",
+          "sql": "SELECT * FROM product_categories WHERE id = :id",
           "returns": {
             "schema_ref": "product_categories"
           }
@@ -841,7 +849,7 @@
               "desc": "The goods receipt ID."
             }
           ],
-          "sql": "SELECT gr.*, s.name as supplier_name FROM goods_receipts gr LEFT JOIN suppliers s ON gr.supplier_id = s.id WHERE gr.id = ?",
+          "sql": "SELECT gr.*, s.name as supplier_name FROM goods_receipts gr LEFT JOIN suppliers s ON gr.supplier_id = s.id WHERE gr.id = :id",
           "returns": {
             "schema_ref": "goods_receipts",
             "with": [
@@ -892,18 +900,17 @@
             {
               "type": "update",
               "table": "purchase_orders",
-              "sql": "UPDATE purchase_orders SET supplier_id = ?, order_date = ?, expected_delivery_date = ?, currency = ?, notes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'DRAFT'"
+              "sql": "UPDATE purchase_orders SET supplier_id = :supplier_id, order_date = :order_date, expected_delivery_date = :expected_delivery_date, currency = :currency, notes = :notes, updated_at = CURRENT_TIMESTAMP WHERE id = :po_id AND status = 'DRAFT'"
             },
             {
               "type": "delete",
               "table": "purchase_order_lines",
-              "sql": "DELETE FROM purchase_order_lines WHERE purchase_order_id = ?"
+              "sql": "DELETE FROM purchase_order_lines WHERE purchase_order_id = :po_id"
             },
             {
               "type": "insert",
               "table": "purchase_order_lines",
-              "sql": "INSERT INTO purchase_order_lines (id, purchase_order_id, line_number, product_id, description, quantity, unit_price, tax_rate_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-              "is_batch": true
+              "sql": "INSERT INTO purchase_order_lines (id, purchase_order_id, line_number, product_id, description, quantity, unit_price, tax_rate_id, line_total) SELECT json_extract(value, '$.id'), :po_id, json_extract(value, '$.line_number'), json_extract(value, '$.product_id'), json_extract(value, '$.description'), json_extract(value, '$.quantity'), json_extract(value, '$.unit_price'), json_extract(value, '$.tax_rate_id'), CAST(ROUND(json_extract(value, '$.quantity') * json_extract(value, '$.unit_price')) AS INTEGER) FROM json_each(:lines)"
             }
           ],
           "returns": {
@@ -944,13 +951,12 @@
             {
               "type": "insert",
               "table": "purchase_requisitions",
-              "sql": "INSERT INTO purchase_requisitions (id, requisition_number, status, requested_by_employee_id, notes) VALUES (?, ?, 'PENDING', ?, ?)"
+              "sql": "INSERT INTO purchase_requisitions (id, requisition_number, status, requested_by_employee_id, notes) VALUES (:id, :requisition_number, 'PENDING', :requested_by_employee_id, :notes)"
             },
             {
               "type": "insert",
               "table": "purchase_requisition_lines",
-              "sql": "INSERT INTO purchase_requisition_lines (id, requisition_id, product_id, description, quantity, suggested_supplier_id) VALUES (?, ?, ?, ?, ?, ?)",
-              "is_batch": true
+              "sql": "INSERT INTO purchase_requisition_lines (id, requisition_id, product_id, description, quantity, suggested_supplier_id) SELECT json_extract(value, '$.id'), :id, json_extract(value, '$.product_id'), json_extract(value, '$.description'), json_extract(value, '$.quantity'), json_extract(value, '$.suggested_supplier_id') FROM json_each(:lines)"
             }
           ],
           "returns": {

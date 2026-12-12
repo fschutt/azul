@@ -16,7 +16,7 @@
               "is_optional": true
             },
             {
-              "name": "category",
+              "name": "category_id",
               "sql_type": "TEXT",
               "desc": "Filter by asset category.",
               "is_optional": true
@@ -40,7 +40,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT id, asset_number, name, category, acquisition_date, acquisition_cost, book_value, status FROM fixed_assets WHERE (name LIKE ? OR asset_number LIKE ?) AND category = ? AND status = ? ORDER BY asset_number ASC LIMIT ? OFFSET ?",
+          "sql": "SELECT fa.id, fa.asset_number, fa.name, fa.category_id, ac.name AS category_name, fa.location_id, al.name AS location_name, fa.acquisition_date, fa.acquisition_cost, fa.book_value, fa.status FROM fixed_assets fa LEFT JOIN asset_categories ac ON fa.category_id = ac.id LEFT JOIN asset_locations al ON fa.location_id = al.id WHERE 1=1 ORDER BY fa.asset_number ASC LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "items": {
@@ -56,7 +56,29 @@
                 "status"
               ]
             }
-          }
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "fa.name",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "fa.asset_number",
+              "op": "like"
+            },
+            {
+              "param": "category_id",
+              "column": "fa.category_id",
+              "op": "eq"
+            },
+            {
+              "param": "status",
+              "column": "fa.status",
+              "op": "eq"
+            }
+          ]
         },
         {
           "name": "assets_create_fixed_asset",
@@ -64,62 +86,7 @@
           "type": "insert",
           "table": "fixed_assets",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The new asset's UUID."
-            },
-            {
-              "name": "asset_number",
-              "sql_type": "TEXT",
-              "desc": "Unique asset number."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "Human-readable name of the asset."
-            },
-            {
-              "name": "category",
-              "sql_type": "TEXT",
-              "desc": "Asset category."
-            },
-            {
-              "name": "acquisition_date",
-              "sql_type": "TEXT",
-              "desc": "Date of purchase."
-            },
-            {
-              "name": "acquisition_cost",
-              "sql_type": "NUMERIC",
-              "desc": "Original cost of the asset."
-            },
-            {
-              "name": "book_value",
-              "sql_type": "NUMERIC",
-              "desc": "Initial book value, usually the same as acquisition_cost."
-            },
-            {
-              "name": "useful_life_years",
-              "sql_type": "INTEGER",
-              "desc": "Estimated useful life in years."
-            },
-            {
-              "name": "depreciation_method",
-              "sql_type": "TEXT",
-              "desc": "e.g., 'STRAIGHT_LINE'."
-            },
-            {
-              "name": "status",
-              "sql_type": "TEXT",
-              "desc": "Initial status, usually 'ACTIVE'."
-            }
-          ],
-          "sql": "INSERT INTO fixed_assets (id, asset_number, name, category, acquisition_date, acquisition_cost, book_value, useful_life_years, depreciation_method, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          "returns": {
-            "schema_ref": "fixed_assets"
-          }
+          "generated": "insert"
         },
         {
           "name": "assets_update_fixed_asset",
@@ -127,35 +94,7 @@
           "type": "update",
           "table": "fixed_assets",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The ID of the asset to update."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "Updated name of the asset.",
-              "is_optional": true
-            },
-            {
-              "name": "category",
-              "sql_type": "TEXT",
-              "desc": "Updated asset category.",
-              "is_optional": true
-            },
-            {
-              "name": "useful_life_years",
-              "sql_type": "INTEGER",
-              "desc": "Updated useful life in years.",
-              "is_optional": true
-            }
-          ],
-          "sql": "UPDATE fixed_assets SET name = ?, category = ?, useful_life_years = ? WHERE id = ?",
-          "returns": {
-            "schema_ref": "fixed_assets"
-          }
+          "generated": "update"
         },
         {
           "name": "assets_get_assets_for_depreciation_preview",
@@ -187,42 +126,7 @@
           "type": "insert",
           "table": "depreciation_runs",
           "penalty": 5,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "UUID for the new run."
-            },
-            {
-              "name": "run_date",
-              "sql_type": "TEXT",
-              "desc": "The date for which depreciation is calculated."
-            },
-            {
-              "name": "period",
-              "sql_type": "TEXT",
-              "desc": "The accounting period, e.g., '2025-01'."
-            },
-            {
-              "name": "status",
-              "sql_type": "TEXT",
-              "desc": "Initial status, e.g., 'POSTED'."
-            },
-            {
-              "name": "journal_entry_id",
-              "sql_type": "TEXT",
-              "desc": "The ID of the summary journal entry created."
-            },
-            {
-              "name": "created_by_user_id",
-              "sql_type": "TEXT",
-              "desc": "The user who initiated the run."
-            }
-          ],
-          "sql": "INSERT INTO depreciation_runs (id, run_date, period, status, journal_entry_id, created_by_user_id) VALUES (?, ?, ?, ?, ?, ?)",
-          "returns": {
-            "schema_ref": "depreciation_runs"
-          }
+          "generated": "insert"
         },
         {
           "name": "assets_create_depreciation_detail",
@@ -252,7 +156,7 @@
               "desc": "The calculated depreciation amount for this period."
             }
           ],
-          "sql": "INSERT INTO depreciation_details (id, depreciation_run_id, fixed_asset_id, depreciation_amount) VALUES (?, ?, ?, ?)"
+          "sql": "INSERT INTO depreciation_details (id, depreciation_run_id, fixed_asset_id, depreciation_amount) VALUES (:id, :depreciation_run_id, :fixed_asset_id, :depreciation_amount)"
         },
         {
           "name": "assets_update_asset_values_after_depreciation",
@@ -272,7 +176,7 @@
               "desc": "The amount to add to accumulated_depreciation and subtract from book_value."
             }
           ],
-          "sql": "UPDATE fixed_assets SET book_value = book_value - ?, accumulated_depreciation = accumulated_depreciation + ? WHERE id = ?"
+          "sql": "UPDATE fixed_assets SET book_value = book_value - :depreciation_amount, accumulated_depreciation = accumulated_depreciation + :depreciation_amount WHERE id = :id"
         },
         {
           "name": "assets_mark_asset_fully_depreciated",
@@ -287,7 +191,7 @@
               "desc": "The ID of the fully depreciated asset."
             }
           ],
-          "sql": "UPDATE fixed_assets SET status = 'FULLY_DEPRECIATED' WHERE id = ?"
+          "sql": "UPDATE fixed_assets SET status = 'FULLY_DEPRECIATED' WHERE id = :id"
         },
         {
           "name": "assets_get_fixed_asset_by_id",
@@ -302,7 +206,7 @@
               "desc": "The ID of the fixed asset."
             }
           ],
-          "sql": "SELECT * FROM fixed_assets WHERE id = ?",
+          "sql": "SELECT * FROM fixed_assets WHERE id = :id",
           "returns": {
             "schema_ref": "fixed_assets"
           }

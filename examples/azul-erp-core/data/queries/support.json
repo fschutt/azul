@@ -46,7 +46,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT t.id, t.ticket_number, t.subject, t.status, t.priority, t.created_at, c.name as company_name, u.full_name as assigned_user_name FROM tickets t LEFT JOIN companies c ON t.company_id = c.id LEFT JOIN users u ON t.assigned_user_id = u.id WHERE 1=1 ORDER BY t.created_at DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT t.id, t.ticket_number, t.subject, t.status, t.priority, t.created_at, c.name as company_name, u.full_name as assigned_user_name FROM tickets t LEFT JOIN companies c ON t.company_id = c.id LEFT JOIN users u ON t.assigned_user_id = u.id WHERE 1=1 ORDER BY t.created_at DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "type": "array",
             "items": {
@@ -64,7 +64,34 @@
                 "assigned_user"
               ]
             }
-          }
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "t.ticket_number",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "t.subject",
+              "op": "like"
+            },
+            {
+              "param": "company_id",
+              "column": "t.company_id",
+              "op": "eq"
+            },
+            {
+              "param": "status",
+              "column": "t.status",
+              "op": "eq"
+            },
+            {
+              "param": "assigned_user_id",
+              "column": "t.assigned_user_id",
+              "op": "eq"
+            }
+          ]
         },
         {
           "name": "support_create_ticket",
@@ -120,7 +147,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO tickets (id, ticket_number, subject, description, status, priority, requester_contact_id, company_id, assigned_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO tickets (id, ticket_number, subject, description, status, priority, requester_contact_id, company_id, assigned_user_id) VALUES (:id, :ticket_number, :subject, :description, :status, :priority, :requester_contact_id, :company_id, :assigned_user_id)",
           "returns": {
             "schema_ref": "tickets"
           }
@@ -138,7 +165,7 @@
               "desc": "The primary key of the ticket."
             }
           ],
-          "sql": "SELECT t.*, c.name as company_name, u.full_name as assigned_user_name, con.first_name || ' ' || con.last_name as requester_contact_name FROM tickets t LEFT JOIN companies c ON t.company_id = c.id LEFT JOIN users u ON t.assigned_user_id = u.id LEFT JOIN contacts con ON t.requester_contact_id = con.id WHERE t.id = ?",
+          "sql": "SELECT t.*, c.name as company_name, u.full_name as assigned_user_name, con.first_name || ' ' || con.last_name as requester_contact_name FROM tickets t LEFT JOIN companies c ON t.company_id = c.id LEFT JOIN users u ON t.assigned_user_id = u.id LEFT JOIN contacts con ON t.requester_contact_id = con.id WHERE t.id = :id",
           "returns": {
             "schema_ref": "tickets",
             "with": [
@@ -179,7 +206,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE tickets SET status = ?, priority = ?, assigned_user_id = ? WHERE id = ?",
+          "sql": "UPDATE tickets SET status = :status, priority = :priority, assigned_user_id = :assigned_user_id WHERE id = :id",
           "returns": {
             "schema_ref": "tickets"
           }
@@ -209,7 +236,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT tc.*, u.full_name as author_user_name, c.first_name || ' ' || c.last_name as author_contact_name FROM ticket_comments tc LEFT JOIN users u ON tc.author_user_id = u.id LEFT JOIN contacts c ON tc.author_contact_id = c.id WHERE tc.ticket_id = ? ORDER BY tc.created_at ASC LIMIT ? OFFSET ?",
+          "sql": "SELECT tc.*, u.full_name as author_user_name, c.first_name || ' ' || c.last_name as author_contact_name FROM ticket_comments tc LEFT JOIN users u ON tc.author_user_id = u.id LEFT JOIN contacts c ON tc.author_contact_id = c.id WHERE tc.ticket_id = :ticket_id ORDER BY tc.created_at ASC LIMIT :limit OFFSET :offset",
           "returns": {
             "type": "array",
             "items": {
@@ -261,7 +288,7 @@
               "desc": "Flag if the comment is for internal staff only."
             }
           ],
-          "sql": "INSERT INTO ticket_comments (id, ticket_id, author_user_id, author_contact_id, body, is_internal_note) VALUES (?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO ticket_comments (id, ticket_id, author_user_id, author_contact_id, body, is_internal_note) VALUES (:id, :ticket_id, :author_user_id, :author_contact_id, :body, :is_internal_note)",
           "returns": {
             "schema_ref": "ticket_comments"
           }
@@ -284,7 +311,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT * FROM sla_policies ORDER BY id LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM sla_policies ORDER BY id LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "sla_policies"
@@ -321,7 +348,7 @@
               "desc": "JSON string of priority-based SLA rules."
             }
           ],
-          "sql": "INSERT INTO sla_policies (id, name, description, is_active, rules) VALUES (?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO sla_policies (id, name, description, is_active, rules) VALUES (:id, :name, :description, :is_active, :rules)",
           "returns": {
             "schema_ref": "sla_policies"
           }
@@ -347,7 +374,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE tickets SET status = 'CLOSED', assigned_user_id = ?, description = COALESCE(description || '\n\nResolution: ' || ?, description), updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+          "sql": "UPDATE tickets SET status = 'CLOSED', assigned_user_id = :closing_user_id, description = COALESCE(description || '\n\nResolution: ' || :resolution_note, description), updated_at = CURRENT_TIMESTAMP WHERE id = :ticket_id"
         },
         {
           "name": "support_apply_sla_to_ticket",
@@ -361,7 +388,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "UPDATE tickets SET response_due_at = datetime('now', '+' || COALESCE((SELECT json_extract(sp.rules, '$.default_response_hours') FROM sla_policies sp WHERE sp.is_active = 1 LIMIT 1), '24') || ' hours'), updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+          "sql": "UPDATE tickets SET response_due_at = datetime('now', '+' || COALESCE((SELECT json_extract(sp.rules, '$.default_response_hours') FROM sla_policies sp WHERE sp.is_active = 1 LIMIT 1), '24') || ' hours'), updated_at = CURRENT_TIMESTAMP WHERE id = :ticket_id",
           "returns": {
             "schema_ref": "tickets"
           }
@@ -407,7 +434,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO asset_warranties (id, serial_number_id, company_id, warranty_id, purchase_date, expiry_date) VALUES (?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO asset_warranties (id, serial_number_id, company_id, warranty_id, purchase_date, expiry_date) VALUES (:id, :serial_number_id, :company_id, :warranty_id, :purchase_date, :expiry_date)",
           "returns": {
             "schema_ref": "asset_warranties"
           }
@@ -424,7 +451,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "SELECT aw.* FROM asset_warranties aw JOIN inventory_serial_numbers isn ON aw.serial_number_id = isn.id WHERE isn.serial_number = ? AND aw.expiry_date >= date('now') LIMIT 1",
+          "sql": "SELECT aw.* FROM asset_warranties aw JOIN inventory_serial_numbers isn ON aw.serial_number_id = isn.id WHERE isn.serial_number = :serial_number AND aw.expiry_date >= date('now') LIMIT 1",
           "returns": {
             "schema_ref": "asset_warranties"
           }

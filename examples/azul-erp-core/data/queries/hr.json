@@ -44,7 +44,7 @@
               "is_optional": true
             }
           ],
-          "sql": "SELECT e.id, e.employee_number, e.first_name, e.last_name, e.status, p.title as position_title, d.name as department_name FROM employees e LEFT JOIN employee_contracts ec ON e.id = ec.employee_id AND ec.is_active = 1 LEFT JOIN positions p ON ec.position_id = p.id LEFT JOIN departments d ON p.department_id = d.id WHERE 1=1 ORDER BY e.last_name ASC LIMIT ? OFFSET ?",
+          "sql": "SELECT e.id, e.employee_number, e.first_name, e.last_name, e.status, p.title as position_title, d.name as department_name FROM employees e LEFT JOIN employee_contracts ec ON e.id = ec.employee_id AND ec.is_active = 1 LEFT JOIN positions p ON ec.position_id = p.id LEFT JOIN departments d ON p.department_id = d.id WHERE 1=1 ORDER BY e.last_name ASC LIMIT :limit OFFSET :offset",
           "returns": {
             "type": "array",
             "items": {
@@ -71,7 +71,35 @@
                 }
               }
             }
-          }
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "e.first_name",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "e.last_name",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "e.employee_number",
+              "op": "like"
+            },
+            {
+              "param": "status",
+              "column": "e.status",
+              "op": "eq"
+            }
+          ],
+          "order_by": [
+            "e.last_name",
+            "e.first_name",
+            "e.employee_number",
+            "e.status"
+          ]
         },
         {
           "name": "hr_list_employees_brief",
@@ -87,7 +115,7 @@
               "is_optional": true
             }
           ],
-          "sql": "SELECT id, first_name || ' ' || last_name as full_name FROM employees WHERE status = 'ACTIVE' AND (first_name LIKE ? OR last_name LIKE ?) ORDER BY full_name ASC LIMIT 50",
+          "sql": "SELECT id, first_name || ' ' || last_name as full_name FROM employees WHERE status = 'ACTIVE' AND (first_name LIKE '%' || COALESCE(:q, '') || '%' OR last_name LIKE '%' || COALESCE(:q, '') || '%') ORDER BY full_name ASC LIMIT 50",
           "returns": {
             "type": "array",
             "items": {
@@ -175,7 +203,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO employees (id, employee_number, first_name, last_name, personal_email, date_of_birth, start_date, end_date, status, tax_class, social_security_number, health_insurance_provider, iban, bic) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO employees (id, employee_number, first_name, last_name, personal_email, date_of_birth, start_date, end_date, status, tax_class, social_security_number, health_insurance_provider, iban, bic) VALUES (:id, :employee_number, :first_name, :last_name, :personal_email, :date_of_birth, :start_date, :end_date, :status, :tax_class, :social_security_number, :health_insurance_provider, :iban, :bic)",
           "returns": {
             "schema_ref": "employees"
           }
@@ -228,7 +256,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE employees SET first_name = ?, last_name = ?, personal_email = ?, date_of_birth = ?, start_date = ?, end_date = ?, status = ? WHERE id = ?",
+          "sql": "UPDATE employees SET first_name = :first_name, last_name = :last_name, personal_email = :personal_email, date_of_birth = :date_of_birth, start_date = :start_date, end_date = :end_date, status = :status WHERE id = :id",
           "returns": {
             "schema_ref": "employees"
           }
@@ -239,14 +267,7 @@
           "type": "select",
           "table": "departments",
           "penalty": 35,
-          "params": [
-            {
-              "name": "brief",
-              "sql_type": "BOOLEAN",
-              "desc": "If true, returns only id and name.",
-              "is_optional": true
-            }
-          ],
+          "params": [],
           "sql": "SELECT d.*, e.first_name || ' ' || e.last_name as manager_full_name FROM departments d LEFT JOIN employees e ON d.manager_employee_id = e.id",
           "returns": {
             "schema_ref": "departments",
@@ -275,7 +296,7 @@
               "sql_type": "INTEGER"
             }
           ],
-          "sql": "SELECT p.id, p.title, d.name as department_name FROM positions p JOIN departments d ON p.department_id = d.id ORDER BY p.title ASC LIMIT ? OFFSET ?",
+          "sql": "SELECT p.id, p.title, d.name as department_name FROM positions p JOIN departments d ON p.department_id = d.id ORDER BY p.title ASC LIMIT :limit OFFSET :offset",
           "returns": {
             "type": "array",
             "items": {
@@ -316,7 +337,7 @@
               "sql_type": "INTEGER"
             }
           ],
-          "sql": "SELECT a.*, e.first_name || ' ' || e.last_name as employee_full_name FROM absences a JOIN employees e ON a.employee_id = e.id WHERE (? IS NULL OR a.employee_id = ?) ORDER BY a.start_datetime DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT a.*, e.first_name || ' ' || e.last_name as employee_full_name FROM absences a JOIN employees e ON a.employee_id = e.id WHERE (:employee_id IS NULL OR a.employee_id = :employee_id) ORDER BY a.start_datetime DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "absences",
             "is_array": true,
@@ -365,7 +386,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO absences (id, employee_id, type, start_datetime, end_datetime, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO absences (id, employee_id, type, start_datetime, end_datetime, status, notes) VALUES (:id, :employee_id, :type, :start_datetime, :end_datetime, :status, :notes)",
           "returns": {
             "schema_ref": "absences"
           }
@@ -393,7 +414,7 @@
               "desc": "The user who approved/rejected the request."
             }
           ],
-          "sql": "UPDATE absences SET status = ?, approved_by_user_id = ? WHERE id = ? AND status = 'REQUESTED'",
+          "sql": "UPDATE absences SET status = :status, approved_by_user_id = :approved_by_user_id WHERE id = :id AND status = 'REQUESTED'",
           "returns": {
             "schema_ref": "absences"
           }
@@ -411,7 +432,7 @@
               "desc": "The employee whose contracts are being fetched."
             }
           ],
-          "sql": "SELECT ec.*, p.title as position_title FROM employee_contracts ec LEFT JOIN positions p ON ec.position_id = p.id WHERE ec.employee_id = ? ORDER BY ec.start_date DESC",
+          "sql": "SELECT ec.*, p.title as position_title FROM employee_contracts ec LEFT JOIN positions p ON ec.position_id = p.id WHERE ec.employee_id = :employee_id ORDER BY ec.start_date DESC",
           "returns": {
             "schema_ref": "employee_contracts",
             "is_array": true,
@@ -466,7 +487,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO job_requisitions (id, requisition_number, position_id, department_id, hiring_manager_employee_id, status, reason, justification, open_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_DATE)",
+          "sql": "INSERT INTO job_requisitions (id, requisition_number, position_id, department_id, hiring_manager_employee_id, status, reason, justification, open_date) VALUES (:id, :requisition_number, :position_id, :department_id, :hiring_manager_employee_id, :status, :reason, :justification, CURRENT_DATE)",
           "returns": {
             "schema_ref": "job_requisitions"
           }
@@ -509,7 +530,7 @@
               "on": "job_requisitions.department_id = departments.id"
             }
           ],
-          "sql": "SELECT jr.*, p.title as position_title, d.name as department_name FROM job_requisitions jr JOIN positions p ON jr.position_id = p.id JOIN departments d ON jr.department_id = d.id WHERE (? IS NULL OR jr.status = ?) AND (? IS NULL OR jr.department_id = ?) ORDER BY jr.open_date DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT jr.*, p.title as position_title, d.name as department_name FROM job_requisitions jr JOIN positions p ON jr.position_id = p.id JOIN departments d ON jr.department_id = d.id WHERE (:status IS NULL OR jr.status = :status) AND (:department_id IS NULL OR jr.department_id = :department_id) ORDER BY jr.open_date DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "job_requisitions",
             "is_array": true,
@@ -553,7 +574,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO candidates (id, first_name, last_name, email, phone, cv_document_id) VALUES (?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO candidates (id, first_name, last_name, email, phone, cv_document_id) VALUES (:id, :first_name, :last_name, :email, :phone, :cv_document_id)",
           "returns": {
             "schema_ref": "candidates"
           }
@@ -591,7 +612,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO job_applications (id, job_requisition_id, candidate_id, application_date, source, status) VALUES (?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO job_applications (id, job_requisition_id, candidate_id, application_date, source, status) VALUES (:id, :job_requisition_id, :candidate_id, :application_date, :source, :status)",
           "returns": {
             "schema_ref": "job_applications"
           }
@@ -631,7 +652,7 @@
               "on": "job_applications.candidate_id = candidates.id"
             }
           ],
-          "sql": "SELECT ja.*, c.first_name, c.last_name, c.email FROM job_applications ja JOIN candidates c ON ja.candidate_id = c.id WHERE ja.job_requisition_id = ? AND (? IS NULL OR ja.status = ?) ORDER BY ja.application_date DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT ja.*, c.first_name, c.last_name, c.email FROM job_applications ja JOIN candidates c ON ja.candidate_id = c.id WHERE ja.job_requisition_id = :job_requisition_id AND (:status IS NULL OR ja.status = :status) ORDER BY ja.application_date DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "job_applications",
             "is_array": true,
@@ -658,7 +679,7 @@
               "desc": "The new status of the application."
             }
           ],
-          "sql": "UPDATE job_applications SET status = ? WHERE id = ?",
+          "sql": "UPDATE job_applications SET status = :status WHERE id = :id",
           "returns": {
             "schema_ref": "job_applications"
           }
@@ -670,7 +691,7 @@
           "table": "departments",
           "penalty": 60,
           "params": [],
-          "sql": "SELECT d.id, d.name, d.budgeted_headcount, COUNT(e.id) as actual_headcount, (d.budgeted_headcount - COUNT(e.id)) as variance FROM departments d LEFT JOIN employees e ON d.id = e.department_id AND e.status = 'ACTIVE' GROUP BY d.id, d.name, d.budgeted_headcount ORDER BY d.name",
+          "sql": "SELECT d.id, d.name, d.budgeted_headcount, COUNT(DISTINCT e.id) as actual_headcount, (d.budgeted_headcount - COUNT(DISTINCT e.id)) as variance FROM departments d LEFT JOIN positions po ON po.department_id = d.id LEFT JOIN employee_contracts ec ON ec.position_id = po.id AND ec.is_active = 1 LEFT JOIN employees e ON e.id = ec.employee_id AND e.status = 'ACTIVE' GROUP BY d.id, d.name, d.budgeted_headcount ORDER BY d.name",
           "returns": {
             "is_array": true,
             "items": {
@@ -723,7 +744,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO employee_reviews (id, employee_id, review_period, reviewer_employee_id, status) VALUES (?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO employee_reviews (id, employee_id, review_period, reviewer_employee_id, status) VALUES (:id, :employee_id, :review_period, :reviewer_employee_id, :status)",
           "returns": {
             "schema_ref": "employee_reviews"
           }
@@ -740,7 +761,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "SELECT * FROM employee_reviews WHERE employee_id = ? ORDER BY review_period DESC",
+          "sql": "SELECT * FROM employee_reviews WHERE employee_id = :employee_id ORDER BY review_period DESC",
           "returns": {
             "schema_ref": "employee_reviews",
             "is_array": true
@@ -811,7 +832,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO performance_improvement_plans (id, employee_id, manager_employee_id, start_date, end_date, reason, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO performance_improvement_plans (id, employee_id, manager_employee_id, start_date, end_date, reason, status) VALUES (:id, :employee_id, :manager_employee_id, :start_date, :end_date, :reason, :status)",
           "returns": {
             "schema_ref": "performance_improvement_plans"
           }
@@ -854,7 +875,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO employee_certifications (employee_id, certification_id, issue_date, expiry_date) VALUES (?, ?, ?, ?)",
+          "sql": "INSERT INTO employee_certifications (employee_id, certification_id, issue_date, expiry_date) VALUES (:employee_id, :certification_id, :issue_date, :expiry_date)",
           "returns": {
             "schema_ref": "employee_certifications"
           }
@@ -877,7 +898,7 @@
               "desc": "The name value."
             }
           ],
-          "sql": "INSERT INTO departments (id, name) VALUES (?, ?)",
+          "sql": "INSERT INTO departments (id, name) VALUES (:id, :name)",
           "returns": {
             "schema_ref": "departments"
           }
@@ -900,7 +921,7 @@
               "desc": "The name value."
             }
           ],
-          "sql": "UPDATE departments SET name = ? WHERE id = ?",
+          "sql": "UPDATE departments SET name = :name WHERE id = :id",
           "returns": {
             "schema_ref": "departments"
           }
@@ -911,22 +932,7 @@
           "type": "insert",
           "table": "positions",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The id value."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "The name value."
-            }
-          ],
-          "sql": "INSERT INTO positions (id, name) VALUES (?, ?)",
-          "returns": {
-            "schema_ref": "positions"
-          }
+          "generated": "insert"
         },
         {
           "name": "hr_update_position",
@@ -934,22 +940,7 @@
           "type": "update",
           "table": "positions",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The ID of the record to update."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "The name value."
-            }
-          ],
-          "sql": "UPDATE positions SET name = ? WHERE id = ?",
-          "returns": {
-            "schema_ref": "positions"
-          }
+          "generated": "update"
         },
         {
           "name": "hr_update_contract",
@@ -957,22 +948,7 @@
           "type": "update",
           "table": "employee_contracts",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The ID of the record to update."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "The name value."
-            }
-          ],
-          "sql": "UPDATE employee_contracts SET name = ? WHERE id = ?",
-          "returns": {
-            "schema_ref": "employee_contracts"
-          }
+          "generated": "update"
         },
         {
           "name": "hr_update_employee_review",
@@ -980,22 +956,7 @@
           "type": "update",
           "table": "employee_reviews",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The ID of the record to update."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "The name value."
-            }
-          ],
-          "sql": "UPDATE employee_reviews SET name = ? WHERE id = ?",
-          "returns": {
-            "schema_ref": "employee_reviews"
-          }
+          "generated": "update"
         },
         {
           "name": "hr_update_pip",
@@ -1003,22 +964,7 @@
           "type": "update",
           "table": "performance_improvement_plans",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The ID of the record to update."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "The name value."
-            }
-          ],
-          "sql": "UPDATE performance_improvement_plans SET name = ? WHERE id = ?",
-          "returns": {
-            "schema_ref": "performance_improvement_plans"
-          }
+          "generated": "update"
         },
         {
           "name": "hr_list_payslips_for_employee",
@@ -1038,7 +984,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT * FROM payslips ORDER BY id LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM payslips ORDER BY id LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "payslips"
@@ -1057,7 +1003,7 @@
               "desc": "The ID of the employee review."
             }
           ],
-          "sql": "SELECT * FROM employee_reviews WHERE id = ?",
+          "sql": "SELECT * FROM employee_reviews WHERE id = :id",
           "returns": {
             "schema_ref": "employee_reviews"
           }
@@ -1075,7 +1021,7 @@
               "desc": "The ID of the PIP."
             }
           ],
-          "sql": "SELECT * FROM performance_improvement_plans WHERE id = ?",
+          "sql": "SELECT * FROM performance_improvement_plans WHERE id = :id",
           "returns": {
             "schema_ref": "performance_improvement_plans"
           }
@@ -1093,7 +1039,7 @@
               "desc": "The ID of the position."
             }
           ],
-          "sql": "SELECT * FROM positions WHERE id = ?",
+          "sql": "SELECT * FROM positions WHERE id = :id",
           "returns": {
             "schema_ref": "positions"
           }
@@ -1111,7 +1057,7 @@
               "desc": "The ID of the department."
             }
           ],
-          "sql": "SELECT * FROM departments WHERE id = ?",
+          "sql": "SELECT * FROM departments WHERE id = :id",
           "returns": {
             "schema_ref": "departments"
           }
@@ -1129,7 +1075,7 @@
               "desc": "The ID of the contract."
             }
           ],
-          "sql": "SELECT * FROM employee_contracts WHERE id = ?",
+          "sql": "SELECT * FROM employee_contracts WHERE id = :id",
           "returns": {
             "schema_ref": "employee_contracts"
           }
@@ -1147,7 +1093,7 @@
               "desc": "The ID of the employee."
             }
           ],
-          "sql": "SELECT * FROM employees WHERE id = ?",
+          "sql": "SELECT * FROM employees WHERE id = :id",
           "returns": {
             "schema_ref": "employees"
           }
@@ -1190,7 +1136,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO absences (id, employee_id, type, start_datetime, end_datetime, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO absences (id, employee_id, type, start_datetime, end_datetime, status, notes) VALUES (:id, :employee_id, :type, :start_datetime, :end_datetime, :status, :notes)",
           "returns": {
             "schema_ref": "absences"
           }
@@ -1254,7 +1200,7 @@
               "default": 1
             }
           ],
-          "sql": "INSERT INTO employee_contracts (id, employee_id, position_id, start_date, end_date, contract_type, salary_per_year, hourly_rate, hours_per_week, vacation_days_per_year, is_active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO employee_contracts (id, employee_id, position_id, start_date, end_date, contract_type, salary_per_year, hourly_rate, hours_per_week, vacation_days_per_year, is_active) VALUES (:id, :employee_id, :position_id, :start_date, :end_date, :contract_type, :salary_per_year, :hourly_rate, :hours_per_week, :vacation_days_per_year, :is_active)",
           "returns": {
             "schema_ref": "employee_contracts"
           }
@@ -1273,10 +1219,11 @@
             },
             {
               "name": "initiating_user_id",
-              "sql_type": "TEXT"
+              "sql_type": "TEXT",
+              "is_optional": true
             }
           ],
-          "sql": "INSERT INTO employee_reviews (id, employee_id, review_period, reviewer_employee_id, status) SELECT lower(hex(randomblob(16))), e.id, ?, e.id, 'DRAFT' FROM employees e WHERE e.status = 'ACTIVE'",
+          "sql": "INSERT INTO employee_reviews (id, employee_id, review_period, reviewer_employee_id, status) SELECT lower(hex(randomblob(16))), e.id, :review_period, e.id, 'DRAFT' FROM employees e WHERE e.status = 'ACTIVE'",
           "returns": {
             "schema_ref": "employee_reviews",
             "is_array": true
@@ -1294,7 +1241,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "SELECT er.*, (e.first_name || ' ' || e.last_name) as reviewer_name FROM employee_reviews er LEFT JOIN employees e ON er.reviewer_employee_id = e.id WHERE er.employee_id = ? ORDER BY er.review_period DESC",
+          "sql": "SELECT er.*, (e.first_name || ' ' || e.last_name) as reviewer_name FROM employee_reviews er LEFT JOIN employees e ON er.reviewer_employee_id = e.id WHERE er.employee_id = :employee_id ORDER BY er.review_period DESC",
           "returns": {
             "schema_ref": "employee_reviews",
             "is_array": true

@@ -33,7 +33,7 @@
               "is_optional": true
             }
           ],
-          "sql": "SELECT s.*, c.name as company_name, sp.name as plan_name FROM subscriptions s JOIN companies c ON s.company_id = c.id JOIN subscription_plans sp ON s.plan_id = sp.id WHERE (? IS NULL OR s.status = ?) AND (? IS NULL OR s.company_id = ?)",
+          "sql": "SELECT s.*, c.name as company_name, sp.name as plan_name FROM subscriptions s JOIN companies c ON s.company_id = c.id JOIN subscription_plans sp ON s.plan_id = sp.id WHERE (:status IS NULL OR s.status = :status) AND (:company_id IS NULL OR s.company_id = :company_id)",
           "returns": {
             "schema_ref": "subscriptions",
             "is_array": true,
@@ -55,7 +55,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "SELECT * FROM subscriptions WHERE status = 'ACTIVE' AND next_billing_date <= ?",
+          "sql": "SELECT * FROM subscriptions WHERE status = 'ACTIVE' AND next_billing_date <= :run_date",
           "returns": {
             "schema_ref": "subscriptions",
             "is_array": true
@@ -67,22 +67,7 @@
           "type": "insert",
           "table": "subscription_plans",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The id value."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "The name value."
-            }
-          ],
-          "sql": "INSERT INTO subscription_plans (id, name) VALUES (?, ?)",
-          "returns": {
-            "schema_ref": "subscription_plans"
-          }
+          "generated": "insert"
         },
         {
           "name": "billing_get_subscription_by_id",
@@ -97,7 +82,7 @@
               "desc": "The ID of the subscription."
             }
           ],
-          "sql": "SELECT * FROM subscriptions WHERE id = ?",
+          "sql": "SELECT * FROM subscriptions WHERE id = :id",
           "returns": {
             "schema_ref": "subscriptions"
           }

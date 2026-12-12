@@ -54,7 +54,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO projects (id, project_number, name, company_id, status, start_date, end_date, budget_hours) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO projects (id, project_number, name, company_id, status, start_date, end_date, budget_hours) VALUES (:id, :project_number, :name, :company_id, :status, :start_date, :end_date, :budget_hours)",
           "returns": {
             "schema_ref": "projects"
           }
@@ -108,7 +108,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE projects SET name = ?, company_id = ?, status = ?, start_date = ?, end_date = ?, budget_hours = ? WHERE id = ?",
+          "sql": "UPDATE projects SET name = :name, company_id = :company_id, status = :status, start_date = :start_date, end_date = :end_date, budget_hours = :budget_hours WHERE id = :id",
           "returns": {
             "schema_ref": "projects"
           }
@@ -131,7 +131,7 @@
               "desc": "Offset for pagination."
             }
           ],
-          "sql": "SELECT p.*, c.name as company_name FROM projects p LEFT JOIN companies c ON p.company_id = c.id ORDER BY p.project_number DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT p.*, c.name as company_name FROM projects p LEFT JOIN companies c ON p.company_id = c.id ORDER BY p.project_number DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "projects",
@@ -153,7 +153,7 @@
               "desc": "The project's primary key ID."
             }
           ],
-          "sql": "SELECT p.*, c.name as company_name FROM projects p LEFT JOIN companies c ON p.company_id = c.id WHERE p.id = ?",
+          "sql": "SELECT p.*, c.name as company_name FROM projects p LEFT JOIN companies c ON p.company_id = c.id WHERE p.id = :id",
           "returns": {
             "schema_ref": "projects",
             "with": [
@@ -174,7 +174,7 @@
               "desc": "The ID of the project."
             }
           ],
-          "sql": "SELECT p.budget_hours, (SELECT SUM(te.hours) FROM time_entries te WHERE te.project_id = p.id) as total_logged_hours FROM projects p WHERE p.id = ?",
+          "sql": "SELECT p.budget_hours, (SELECT SUM(te.hours) FROM time_entries te WHERE te.project_id = p.id) as total_logged_hours FROM projects p WHERE p.id = :project_id",
           "returns": {
             "type": "object",
             "properties": {
@@ -200,7 +200,7 @@
               "desc": "The FK ID of the parent project."
             }
           ],
-          "sql": "SELECT t.*, e.first_name || ' ' || e.last_name as assignee_name FROM tasks t LEFT JOIN employees e ON t.assignee_employee_id = e.id WHERE t.project_id = ? ORDER BY t.due_date ASC",
+          "sql": "SELECT t.*, e.first_name || ' ' || e.last_name as assignee_name FROM tasks t LEFT JOIN employees e ON t.assignee_employee_id = e.id WHERE t.project_id = :project_id ORDER BY t.due_date ASC",
           "returns": {
             "is_array": true,
             "schema_ref": "tasks",
@@ -259,7 +259,7 @@
               "desc": "Whether this time is billable to the customer."
             }
           ],
-          "sql": "INSERT INTO time_entries (id, employee_id, project_id, task_id, entry_date, hours, description, is_billable) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO time_entries (id, employee_id, project_id, task_id, entry_date, hours, description, is_billable) VALUES (:id, :employee_id, :project_id, :task_id, :entry_date, :hours, :description, :is_billable)",
           "returns": {
             "schema_ref": "time_entries"
           }
@@ -313,7 +313,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE time_entries SET project_id = ?, task_id = ?, entry_date = ?, hours = ?, description = ?, is_billable = ? WHERE id = ?",
+          "sql": "UPDATE time_entries SET project_id = :project_id, task_id = :task_id, entry_date = :entry_date, hours = :hours, description = :description, is_billable = :is_billable WHERE id = :id",
           "returns": {
             "schema_ref": "time_entries"
           }
@@ -331,7 +331,7 @@
               "desc": "The FK ID of the parent project."
             }
           ],
-          "sql": "SELECT te.*, e.first_name || ' ' || e.last_name as employee_name, i.invoice_number FROM time_entries te JOIN employees e ON te.employee_id = e.id LEFT JOIN invoices i ON te.invoice_id = i.id WHERE te.project_id = ? ORDER BY te.entry_date DESC",
+          "sql": "SELECT te.*, e.first_name || ' ' || e.last_name as employee_name, i.invoice_number FROM time_entries te JOIN employees e ON te.employee_id = e.id LEFT JOIN invoices i ON te.invoice_id = i.id WHERE te.project_id = :project_id ORDER BY te.entry_date DESC",
           "returns": {
             "is_array": true,
             "schema_ref": "time_entries",
@@ -364,7 +364,7 @@
               "desc": "The end of the date range to fetch."
             }
           ],
-          "sql": "SELECT te.*, p.name as project_name FROM time_entries te JOIN projects p ON te.project_id = p.id WHERE te.employee_id = ? AND te.entry_date BETWEEN ? AND ?",
+          "sql": "SELECT te.*, p.name as project_name FROM time_entries te JOIN projects p ON te.project_id = p.id WHERE te.employee_id = :employee_id AND te.entry_date BETWEEN :start_date AND :end_date",
           "returns": {
             "is_array": true,
             "schema_ref": "time_entries",
@@ -386,7 +386,7 @@
               "desc": "The ID of the time entry."
             }
           ],
-          "sql": "SELECT * FROM time_entries WHERE id = ?",
+          "sql": "SELECT * FROM time_entries WHERE id = :id",
           "returns": {
             "schema_ref": "time_entries"
           }
@@ -409,7 +409,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT er.*, e.first_name || ' ' || e.last_name as employee_name FROM expense_reports er LEFT JOIN employees e ON er.employee_id = e.id ORDER BY er.submission_date DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT er.*, e.first_name || ' ' || e.last_name as employee_name FROM expense_reports er LEFT JOIN employees e ON er.employee_id = e.id ORDER BY er.submission_date DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "expense_reports",
@@ -431,7 +431,7 @@
               "desc": "The expense report ID."
             }
           ],
-          "sql": "SELECT er.*, e.first_name || ' ' || e.last_name as employee_name FROM expense_reports er LEFT JOIN employees e ON er.employee_id = e.id WHERE er.id = ?",
+          "sql": "SELECT er.*, e.first_name || ' ' || e.last_name as employee_name FROM expense_reports er LEFT JOIN employees e ON er.employee_id = e.id WHERE er.id = :id",
           "returns": {
             "schema_ref": "expense_reports",
             "with": [
@@ -464,7 +464,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE expense_reports SET status = ?, notes = ? WHERE id = ?",
+          "sql": "UPDATE expense_reports SET status = :status, notes = :notes WHERE id = :id",
           "returns": {
             "schema_ref": "expense_reports"
           }
@@ -513,7 +513,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO expense_reports (id, report_number, employee_id, submission_date, status, total_amount, notes) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO expense_reports (id, report_number, employee_id, submission_date, status, total_amount, notes) VALUES (:id, :report_number, :employee_id, :submission_date, :status, :total_amount, :notes)",
           "returns": {
             "schema_ref": "expense_reports"
           }
@@ -531,7 +531,7 @@
               "desc": "The parent expense report ID."
             }
           ],
-          "sql": "SELECT * FROM expense_report_lines WHERE expense_report_id = ? ORDER BY expense_date ASC",
+          "sql": "SELECT * FROM expense_report_lines WHERE expense_report_id = :expense_report_id ORDER BY expense_date ASC",
           "returns": {
             "is_array": true,
             "schema_ref": "expense_report_lines"
@@ -550,7 +550,7 @@
               "desc": "The milestone ID."
             }
           ],
-          "sql": "SELECT * FROM project_billing_milestones WHERE id = ?",
+          "sql": "SELECT * FROM project_billing_milestones WHERE id = :id",
           "returns": {
             "schema_ref": "project_billing_milestones"
           }
@@ -592,7 +592,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE project_billing_milestones SET name = ?, due_date = ?, amount = ?, status = ? WHERE id = ?",
+          "sql": "UPDATE project_billing_milestones SET name = :name, due_date = :due_date, amount = :amount, status = :status WHERE id = :id",
           "returns": {
             "schema_ref": "project_billing_milestones"
           }
@@ -610,7 +610,7 @@
               "desc": "The project ID."
             }
           ],
-          "sql": "SELECT * FROM project_billing_milestones WHERE project_id = ? ORDER BY due_date ASC",
+          "sql": "SELECT * FROM project_billing_milestones WHERE project_id = :project_id ORDER BY due_date ASC",
           "returns": {
             "is_array": true,
             "schema_ref": "project_billing_milestones"
@@ -656,7 +656,7 @@
               "desc": "Initial status."
             }
           ],
-          "sql": "INSERT INTO project_billing_milestones (id, project_id, name, due_date, amount, status) VALUES (?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO project_billing_milestones (id, project_id, name, due_date, amount, status) VALUES (:id, :project_id, :name, :due_date, :amount, :status)",
           "returns": {
             "schema_ref": "project_billing_milestones"
           }
@@ -674,9 +674,9 @@
             }
           ],
           "sql": {
-            "parent": "SELECT p.*, e.full_name as project_manager_name, c.name as company_name, (SELECT COALESCE(SUM(te.hours), 0) FROM time_entries te WHERE te.project_id = p.id) as total_hours_logged FROM projects p LEFT JOIN employees e ON p.project_manager_employee_id = e.id LEFT JOIN companies c ON p.company_id = c.id WHERE p.id = ?",
+            "parent": "SELECT p.*, e.first_name || ' ' || e.last_name as project_manager_name, c.name as company_name, (SELECT COALESCE(SUM(te.hours), 0) FROM time_entries te WHERE te.project_id = p.id) as total_hours_logged FROM projects p LEFT JOIN employees e ON p.project_manager_employee_id = e.id LEFT JOIN companies c ON p.company_id = c.id WHERE p.id = :project_id",
             "children": {
-              "milestones": "SELECT * FROM project_billing_milestones WHERE project_id = ? ORDER BY due_date"
+              "milestones": "SELECT * FROM project_billing_milestones WHERE project_id = :project_id ORDER BY due_date"
             }
           },
           "returns": {

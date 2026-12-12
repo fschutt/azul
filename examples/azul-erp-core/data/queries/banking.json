@@ -16,7 +16,7 @@
               "is_optional": true
             }
           ],
-          "sql": "SELECT ba.*, coa.name as ledger_account_name FROM bank_accounts ba JOIN chart_of_accounts coa ON ba.ledger_account_id = coa.id WHERE ba.is_active = ?",
+          "sql": "SELECT ba.*, coa.name as ledger_account_name FROM bank_accounts ba JOIN chart_of_accounts coa ON ba.ledger_account_id = coa.id WHERE ba.is_active = :is_active",
           "returns": {
             "schema_ref": "bank_accounts",
             "is_array": true,
@@ -41,7 +41,7 @@
               "desc": "The primary key of the bank account."
             }
           ],
-          "sql": "SELECT * FROM bank_accounts WHERE id = ?",
+          "sql": "SELECT * FROM bank_accounts WHERE id = :id",
           "returns": {
             "schema_ref": "bank_accounts"
           }
@@ -85,7 +85,7 @@
               "desc": "The corresponding asset account in the GL."
             }
           ],
-          "sql": "INSERT INTO bank_accounts (id, name, bank_name, iban, bic, currency, ledger_account_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO bank_accounts (id, name, bank_name, iban, bic, currency, ledger_account_id) VALUES (:id, :name, :bank_name, :iban, :bic, :currency, :ledger_account_id)",
           "returns": {
             "schema_ref": "bank_accounts"
           }
@@ -118,7 +118,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE bank_accounts SET name = ?, bank_name = ?, is_active = ? WHERE id = ?",
+          "sql": "UPDATE bank_accounts SET name = :name, bank_name = :bank_name, is_active = :is_active WHERE id = :id",
           "returns": {
             "schema_ref": "bank_accounts"
           }
@@ -136,7 +136,7 @@
               "desc": "The bank transaction ID."
             }
           ],
-          "sql": "SELECT bt.*, ba.name as bank_account_name FROM bank_transactions bt JOIN bank_accounts ba ON bt.bank_account_id = ba.id WHERE bt.id = ?",
+          "sql": "SELECT bt.*, ba.name as bank_account_name FROM bank_transactions bt JOIN bank_accounts ba ON bt.bank_account_id = ba.id WHERE bt.id = :id",
           "returns": {
             "schema_ref": "bank_transactions"
           }
@@ -154,17 +154,27 @@
               "desc": "The bank transaction ID to find suggestions for."
             }
           ],
-          "sql": "SELECT 'INVOICE' as match_type, i.id as entity_id, i.invoice_number as reference, i.total_amount as amount, c.name as counterparty FROM invoices i JOIN companies c ON i.company_id = c.id WHERE i.status = 'POSTED' AND i.total_amount = (SELECT ABS(amount) FROM bank_transactions WHERE id = ?) UNION ALL SELECT 'SUPPLIER_INVOICE' as match_type, si.id as entity_id, si.invoice_number as reference, si.total_amount as amount, s.name as counterparty FROM supplier_invoices si JOIN suppliers s ON si.supplier_id = s.id WHERE si.status = 'APPROVED' AND si.total_amount = (SELECT ABS(amount) FROM bank_transactions WHERE id = ?)",
+          "sql": "SELECT 'INVOICE' as match_type, i.id as entity_id, i.invoice_number as reference, i.total_amount as amount, c.name as counterparty FROM invoices i JOIN companies c ON i.company_id = c.id WHERE i.status = 'POSTED' AND i.total_amount = (SELECT ABS(amount) FROM bank_transactions WHERE id = :transaction_id) UNION ALL SELECT 'SUPPLIER_INVOICE' as match_type, si.id as entity_id, si.invoice_number as reference, si.total_amount as amount, s.name as counterparty FROM supplier_invoices si JOIN suppliers s ON si.supplier_id = s.id WHERE si.status = 'APPROVED' AND si.total_amount = (SELECT ABS(amount) FROM bank_transactions WHERE id = :transaction_id)",
           "returns": {
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
-                "match_type": { "type": "string" },
-                "entity_id": { "type": "string" },
-                "reference": { "type": "string" },
-                "amount": { "type": "number" },
-                "counterparty": { "type": "string" }
+                "match_type": {
+                  "type": "string"
+                },
+                "entity_id": {
+                  "type": "string"
+                },
+                "reference": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "counterparty": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -212,7 +222,7 @@
               "default": 0
             }
           ],
-          "sql": "SELECT * FROM bank_transactions WHERE bank_account_id = ? AND (? IS NULL OR is_reconciled = ?) AND (transaction_date BETWEEN ? AND ?) ORDER BY transaction_date DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM bank_transactions WHERE bank_account_id = :bank_account_id AND (:is_reconciled IS NULL OR is_reconciled = :is_reconciled) AND (transaction_date BETWEEN :start_date AND :end_date) ORDER BY transaction_date DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "bank_transactions",
             "is_array": true
@@ -263,7 +273,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO bank_transactions (id, bank_account_id, transaction_date, amount, currency, description, counterparty_name, counterparty_iban, reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO bank_transactions (id, bank_account_id, transaction_date, amount, currency, description, counterparty_name, counterparty_iban, reference) VALUES (:id, :bank_account_id, :transaction_date, :amount, :currency, :description, :counterparty_name, :counterparty_iban, :reference)",
           "returns": {
             "schema_ref": "bank_transactions"
           }
@@ -291,7 +301,7 @@
               "desc": "The user who performed the reconciliation."
             }
           ],
-          "sql": "UPDATE bank_transactions SET is_reconciled = 1, reconciled_at = CURRENT_TIMESTAMP, journal_entry_id = ?, reconciled_by_user_id = ? WHERE id = ?",
+          "sql": "UPDATE bank_transactions SET is_reconciled = 1, reconciled_at = CURRENT_TIMESTAMP, journal_entry_id = :journal_entry_id, reconciled_by_user_id = :reconciled_by_user_id WHERE id = :id",
           "returns": {
             "type": "integer",
             "desc": "Number of rows affected, expected to be 1."
@@ -310,7 +320,7 @@
               "desc": "The primary key of the transaction to unmatch."
             }
           ],
-          "sql": "UPDATE bank_transactions SET is_reconciled = 0, reconciled_at = NULL, journal_entry_id = NULL, reconciled_by_user_id = NULL WHERE id = ?",
+          "sql": "UPDATE bank_transactions SET is_reconciled = 0, reconciled_at = NULL, journal_entry_id = NULL, reconciled_by_user_id = NULL WHERE id = :id",
           "returns": {
             "type": "integer",
             "desc": "Number of rows affected, expected to be 1."
@@ -334,7 +344,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT * FROM bank_transactions ORDER BY id LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM bank_transactions ORDER BY id LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "bank_transactions"
@@ -353,7 +363,7 @@
               "desc": "The ID of the record."
             }
           ],
-          "sql": "SELECT * FROM chart_of_accounts WHERE id = ?",
+          "sql": "SELECT * FROM chart_of_accounts WHERE id = :id",
           "returns": {
             "schema_ref": "chart_of_accounts"
           }

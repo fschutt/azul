@@ -1,0 +1,14 @@
+{
+  "desc": "How each table is merged between devices (design section 7.3, rule 2). A table that is not listed here is Rows: the later clock wins per row. Append tables are immutable and merge as a union. Derived tables are computed from other rows, are not shipped and are rebuilt after a replay.",
+  "append": [
+    "journal_lines",
+    "stock_movements",
+    "stock_movement_lots",
+    "audit_logs",
+    "payments_made",
+    "payments_received"
+  ],
+  "derived": [
+    "stock_levels"
+  ]
+}

@@ -35,7 +35,7 @@
               "desc": "How many units this BOM produces."
             }
           ],
-          "sql": "INSERT INTO bills_of_materials (id, product_id, name, is_active, yield_quantity) VALUES (?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO bills_of_materials (id, product_id, name, is_active, yield_quantity) VALUES (:id, :product_id, :name, :is_active, :yield_quantity)",
           "returns": {
             "schema_ref": "bills_of_materials"
           }
@@ -78,7 +78,7 @@
               "desc": "Additional percentage for expected scrap."
             }
           ],
-          "sql": "INSERT INTO bill_of_material_lines (id, bom_id, line_number, component_product_id, quantity, scrap_factor_percent) VALUES (?, ?, ?, ?, ?, ?)"
+          "sql": "INSERT INTO bill_of_material_lines (id, bom_id, line_number, component_product_id, quantity, scrap_factor_percent) VALUES (:id, :bom_id, :line_number, :component_product_id, :quantity, :scrap_factor_percent)"
         },
         {
           "name": "manufacturing_list_boms_paginated",
@@ -98,7 +98,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT b.id, b.name, b.is_active, p.name as product_name FROM bills_of_materials b JOIN products p ON b.product_id = p.id ORDER BY p.name LIMIT ? OFFSET ?",
+          "sql": "SELECT b.id, b.name, b.is_active, p.name as product_name FROM bills_of_materials b JOIN products p ON b.product_id = p.id ORDER BY p.name LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "bills_of_materials",
@@ -120,10 +120,10 @@
             }
           ],
           "parent": {
-            "sql": "SELECT * FROM bills_of_materials WHERE id = ?"
+            "sql": "SELECT * FROM bills_of_materials WHERE id = :id"
           },
           "children": {
-            "sql": "SELECT * FROM bill_of_material_lines WHERE bom_id = ?"
+            "sql": "SELECT * FROM bill_of_material_lines WHERE bom_id = :id"
           },
           "returns": {
             "schema_ref": "bills_of_materials",
@@ -145,7 +145,7 @@
               "desc": "The ID of the parent BOM."
             }
           ],
-          "sql": "DELETE FROM bill_of_material_lines WHERE bom_id = ?"
+          "sql": "DELETE FROM bill_of_material_lines WHERE bom_id = :bom_id"
         },
         {
           "name": "manufacturing_hard_delete_bom_by_id",
@@ -160,7 +160,7 @@
               "desc": "The ID of the BOM to delete."
             }
           ],
-          "sql": "DELETE FROM bills_of_materials WHERE id = ?"
+          "sql": "DELETE FROM bills_of_materials WHERE id = :id"
         },
         {
           "name": "manufacturing_create_work_order",
@@ -205,7 +205,7 @@
               "desc": "Optional scheduled start date."
             }
           ],
-          "sql": "INSERT INTO work_orders (id, work_order_number, product_id, bom_id, quantity_to_produce, status, scheduled_start_date) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO work_orders (id, work_order_number, product_id, bom_id, quantity_to_produce, status, scheduled_start_date) VALUES (:id, :work_order_number, :product_id, :bom_id, :quantity_to_produce, :status, :scheduled_start_date)",
           "returns": {
             "schema_ref": "work_orders"
           }
@@ -223,7 +223,7 @@
               "desc": "The ID of the finished product."
             }
           ],
-          "sql": "SELECT * FROM bills_of_materials WHERE product_id = ? AND is_active = 1 LIMIT 1",
+          "sql": "SELECT * FROM bills_of_materials WHERE product_id = :product_id AND is_active = 1 LIMIT 1",
           "returns": {
             "schema_ref": "bills_of_materials"
           }
@@ -241,7 +241,7 @@
               "desc": "The ID of the BOM."
             }
           ],
-          "sql": "SELECT * FROM bill_of_material_lines WHERE bom_id = ?",
+          "sql": "SELECT * FROM bill_of_material_lines WHERE bom_id = :bom_id",
           "returns": {
             "is_array": true,
             "schema_ref": "bill_of_material_lines"
@@ -271,7 +271,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT w.*, p.name as product_name FROM work_orders w JOIN products p ON w.product_id = p.id WHERE (? IS NULL OR w.status = ?) ORDER BY w.work_order_number DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT w.*, p.name as product_name FROM work_orders w JOIN products p ON w.product_id = p.id WHERE (:status IS NULL OR w.status = :status) ORDER BY w.work_order_number DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "work_orders",
@@ -316,7 +316,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE work_orders SET status = ?, actual_start_date = COALESCE(?, actual_start_date), completed_date = COALESCE(?, completed_date), quantity_produced = COALESCE(?, quantity_produced) WHERE id = ?"
+          "sql": "UPDATE work_orders SET status = :status, actual_start_date = COALESCE(:actual_start_date, actual_start_date), completed_date = COALESCE(:completed_date, completed_date), quantity_produced = COALESCE(:quantity_produced, quantity_produced) WHERE id = :id"
         },
         {
           "name": "manufacturing_check_bom_usage",
@@ -331,7 +331,7 @@
               "desc": "The ID of the BOM to check."
             }
           ],
-          "sql": "SELECT COUNT(*) as count FROM work_orders WHERE bom_id = ?",
+          "sql": "SELECT COUNT(*) as count FROM work_orders WHERE bom_id = :bom_id",
           "returns": {
             "type": "object",
             "properties": {
@@ -357,7 +357,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "(SELECT sol.product_id, SUM(sol.quantity - sol.quantity_shipped) as required_quantity FROM sales_order_lines sol JOIN sales_orders so ON sol.sales_order_id = so.id WHERE so.expected_delivery_date BETWEEN ? AND ? AND so.status NOT IN ('SHIPPED', 'CANCELLED') GROUP BY sol.product_id) UNION ALL (SELECT df.product_id, SUM(df.forecasted_quantity) as required_quantity FROM demand_forecasts df WHERE df.period BETWEEN ? AND ? GROUP BY df.product_id)",
+          "sql": "SELECT sol.product_id, SUM(sol.quantity - sol.quantity_shipped) as required_quantity FROM sales_order_lines sol JOIN sales_orders so ON sol.sales_order_id = so.id WHERE so.expected_delivery_date BETWEEN :start_date AND :end_date AND so.status NOT IN ('SHIPPED', 'CANCELLED') GROUP BY sol.product_id UNION ALL SELECT df.product_id, SUM(df.forecasted_quantity) as required_quantity FROM demand_forecasts df WHERE df.period BETWEEN :start_date AND :end_date GROUP BY df.product_id",
           "returns": {
             "is_array": true,
             "items": {
@@ -383,10 +383,10 @@
             {
               "name": "product_ids",
               "sql_type": "TEXT",
-              "desc": "An array of product IDs to check supply for. (JSON array string)"
+              "desc": "A JSON array of product ids."
             }
           ],
-          "sql": "SELECT products.id as product_id, (SELECT SUM(sl.quantity_on_hand) FROM stock_levels sl WHERE sl.product_id = products.id) as on_hand, (SELECT SUM(pol.quantity - pol.quantity_received) FROM purchase_order_lines pol JOIN purchase_orders po ON pol.purchase_order_id = po.id WHERE pol.product_id = products.id AND po.status IN ('SENT', 'PARTIALLY_RECEIVED')) as on_order, (SELECT SUM(wo.quantity_to_produce - wo.quantity_produced) FROM work_orders wo WHERE wo.product_id = products.id AND wo.status IN ('PENDING', 'IN_PROGRESS')) as in_production FROM products WHERE products.id IN (?)",
+          "sql": "SELECT products.id as product_id, (SELECT SUM(sl.quantity_on_hand) FROM stock_levels sl WHERE sl.product_id = products.id) as on_hand, (SELECT SUM(pol.quantity - pol.quantity_received) FROM purchase_order_lines pol JOIN purchase_orders po ON pol.purchase_order_id = po.id WHERE pol.product_id = products.id AND po.status IN ('SENT', 'PARTIALLY_RECEIVED')) as on_order, (SELECT SUM(wo.quantity_to_produce - wo.quantity_produced) FROM work_orders wo WHERE wo.product_id = products.id AND wo.status IN ('PENDING', 'IN_PROGRESS')) as in_production FROM products WHERE products.id IN (SELECT value FROM json_each(:product_ids))",
           "returns": {
             "is_array": true,
             "items": {
@@ -428,7 +428,7 @@
               "sql_type": "TEXT"
             }
           ],
-          "sql": "INSERT INTO mrp_runs (id, run_date, status) VALUES (?, ?, ?)",
+          "sql": "INSERT INTO mrp_runs (id, run_date, status) VALUES (:id, :run_date, :status)",
           "returns": {
             "schema_ref": "mrp_runs"
           }
@@ -443,10 +443,10 @@
             {
               "name": "suggestions",
               "sql_type": "TEXT",
-              "desc": "An array of suggestion records to insert. (JSON array string)"
+              "desc": "A JSON array of objects, one per row, keyed by column name."
             }
           ],
-          "sql": "INSERT INTO mrp_suggestions (id, mrp_run_id, suggestion_type, product_id, quantity, due_date, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO mrp_suggestions (id, mrp_run_id, suggestion_type, product_id, quantity, due_date, status) SELECT json_extract(value, '$.id'), json_extract(value, '$.mrp_run_id'), json_extract(value, '$.suggestion_type'), json_extract(value, '$.product_id'), json_extract(value, '$.quantity'), json_extract(value, '$.due_date'), COALESCE(json_extract(value, '$.status'), 'PENDING') FROM json_each(:suggestions)",
           "returns": {
             "type": "integer",
             "desc": "Number of suggestions inserted."
@@ -471,7 +471,7 @@
               "on": "fixed_assets.id = maintenance_plans.asset_id"
             }
           ],
-          "sql": "SELECT fixed_assets.* FROM fixed_assets JOIN maintenance_plans mp ON fixed_assets.id = mp.asset_id WHERE fixed_assets.status = 'ACTIVE' AND (SELECT date(MAX(ml.maintenance_date), '+' || mp.interval_days || ' days') FROM maintenance_logs ml WHERE ml.asset_id = fixed_assets.id) <= ?",
+          "sql": "SELECT fixed_assets.* FROM fixed_assets JOIN maintenance_plans mp ON fixed_assets.id = mp.asset_id WHERE fixed_assets.status = 'ACTIVE' AND (SELECT date(MAX(ml.maintenance_date), '+' || mp.interval_days || ' days') FROM maintenance_logs ml WHERE ml.asset_id = fixed_assets.id) <= :as_of_date",
           "returns": {
             "schema_ref": "fixed_assets",
             "is_array": true
@@ -506,7 +506,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO maintenance_logs (id, asset_id, maintenance_date, description, cost) VALUES (?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO maintenance_logs (id, asset_id, maintenance_date, description, cost) VALUES (:id, :asset_id, :maintenance_date, :description, :cost)",
           "returns": {
             "schema_ref": "maintenance_logs"
           }
@@ -541,7 +541,7 @@
               "is_optional": true
             }
           ],
-          "sql": "INSERT INTO maintenance_plans (id, asset_id, plan_type, interval_days, interval_hours) VALUES (?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO maintenance_plans (id, asset_id, plan_type, interval_days, interval_hours) VALUES (:id, :asset_id, :plan_type, :interval_days, :interval_hours)",
           "returns": {
             "schema_ref": "maintenance_plans"
           }
@@ -564,7 +564,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT * FROM maintenance_logs ORDER BY id LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM maintenance_logs ORDER BY id LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "maintenance_logs"
@@ -588,7 +588,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT * FROM maintenance_plans ORDER BY id LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM maintenance_plans ORDER BY id LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "maintenance_plans"
@@ -612,7 +612,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT * FROM mrp_suggestions ORDER BY id LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM mrp_suggestions ORDER BY id LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "mrp_suggestions"
@@ -636,7 +636,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT * FROM routings ORDER BY id LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM routings ORDER BY id LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "routings"
@@ -648,22 +648,7 @@
           "type": "insert",
           "table": "routings",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The id value."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "The name value."
-            }
-          ],
-          "sql": "INSERT INTO routings (id, name) VALUES (?, ?)",
-          "returns": {
-            "schema_ref": "routings"
-          }
+          "generated": "insert"
         },
         {
           "name": "generic_get_list_work_centers",
@@ -683,7 +668,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT * FROM work_centers ORDER BY id LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM work_centers ORDER BY id LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "work_centers"
@@ -695,22 +680,7 @@
           "type": "insert",
           "table": "work_centers",
           "penalty": 10,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The id value."
-            },
-            {
-              "name": "name",
-              "sql_type": "TEXT",
-              "desc": "The name value."
-            }
-          ],
-          "sql": "INSERT INTO work_centers (id, name) VALUES (?, ?)",
-          "returns": {
-            "schema_ref": "work_centers"
-          }
+          "generated": "insert"
         },
         {
           "name": "manufacturing_get_work_order_by_id",
@@ -725,7 +695,7 @@
               "desc": "The ID of the work order."
             }
           ],
-          "sql": "SELECT * FROM work_orders WHERE id = ?",
+          "sql": "SELECT * FROM work_orders WHERE id = :id",
           "returns": {
             "schema_ref": "work_orders"
           }
@@ -743,7 +713,7 @@
               "desc": "The routing ID."
             }
           ],
-          "sql": "SELECT r.*, p.name as product_name FROM routings r LEFT JOIN products p ON r.product_id = p.id WHERE r.id = ?",
+          "sql": "SELECT r.*, p.name as product_name FROM routings r LEFT JOIN products p ON r.product_id = p.id WHERE r.id = :id",
           "returns": {
             "schema_ref": "routings",
             "with": [
@@ -776,7 +746,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE routings SET name = ?, is_default = ? WHERE id = ?",
+          "sql": "UPDATE routings SET name = :name, is_default = :is_default WHERE id = :id",
           "returns": {
             "schema_ref": "routings"
           }
@@ -794,7 +764,7 @@
               "desc": "The work center ID."
             }
           ],
-          "sql": "SELECT * FROM work_centers WHERE id = ?",
+          "sql": "SELECT * FROM work_centers WHERE id = :id",
           "returns": {
             "schema_ref": "work_centers"
           }
@@ -830,7 +800,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE work_centers SET name = ?, code = ?, capacity_hours_per_day = ? WHERE id = ?",
+          "sql": "UPDATE work_centers SET name = :name, code = :code, capacity_hours_per_day = :capacity_hours_per_day WHERE id = :id",
           "returns": {
             "schema_ref": "work_centers"
           }
@@ -848,7 +818,7 @@
               "desc": "The work order ID."
             }
           ],
-          "sql": "SELECT rs.*, wc.name as work_center_name FROM routing_steps rs LEFT JOIN work_centers wc ON rs.work_center_id = wc.id JOIN work_orders wo ON wo.routing_id = rs.routing_id WHERE wo.id = ? ORDER BY rs.step_number ASC",
+          "sql": "SELECT rs.*, wc.name as work_center_name FROM routing_steps rs LEFT JOIN work_centers wc ON rs.work_center_id = wc.id JOIN work_orders wo ON wo.routing_id = rs.routing_id WHERE wo.id = :work_order_id ORDER BY rs.step_number ASC",
           "returns": {
             "is_array": true,
             "schema_ref": "routing_steps",
@@ -896,13 +866,12 @@
             {
               "type": "insert",
               "table": "bills_of_materials",
-              "sql": "INSERT INTO bills_of_materials (id, product_id, name, is_active, yield_quantity) VALUES (?, ?, ?, ?, ?)"
+              "sql": "INSERT INTO bills_of_materials (id, product_id, name, is_active, yield_quantity) VALUES (:id, :product_id, :name, :is_active, :yield_quantity)"
             },
             {
               "type": "insert",
               "table": "bill_of_material_lines",
-              "sql": "INSERT INTO bill_of_material_lines (id, bom_id, line_number, component_product_id, quantity, scrap_factor_percent) VALUES (?, ?, ?, ?, ?, ?)",
-              "is_batch": true
+              "sql": "INSERT INTO bill_of_material_lines (id, bom_id, line_number, component_product_id, quantity, scrap_factor_percent) SELECT json_extract(value, '$.id'), :id, json_extract(value, '$.line_number'), json_extract(value, '$.component_product_id'), json_extract(value, '$.quantity'), COALESCE(json_extract(value, '$.scrap_factor_percent'), 0) FROM json_each(:lines)"
             }
           ],
           "returns": {
@@ -942,18 +911,17 @@
             {
               "type": "update",
               "table": "bills_of_materials",
-              "sql": "UPDATE bills_of_materials SET name = ?, is_active = ?, yield_quantity = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+              "sql": "UPDATE bills_of_materials SET name = :name, is_active = :is_active, yield_quantity = :yield_quantity, updated_at = CURRENT_TIMESTAMP WHERE id = :bom_id"
             },
             {
               "type": "delete",
               "table": "bill_of_material_lines",
-              "sql": "DELETE FROM bill_of_material_lines WHERE bom_id = ?"
+              "sql": "DELETE FROM bill_of_material_lines WHERE bom_id = :bom_id"
             },
             {
               "type": "insert",
               "table": "bill_of_material_lines",
-              "sql": "INSERT INTO bill_of_material_lines (id, bom_id, line_number, component_product_id, quantity, scrap_factor_percent) VALUES (?, ?, ?, ?, ?, ?)",
-              "is_batch": true
+              "sql": "INSERT INTO bill_of_material_lines (id, bom_id, line_number, component_product_id, quantity, scrap_factor_percent) SELECT json_extract(value, '$.id'), :bom_id, json_extract(value, '$.line_number'), json_extract(value, '$.component_product_id'), json_extract(value, '$.quantity'), COALESCE(json_extract(value, '$.scrap_factor_percent'), 0) FROM json_each(:lines)"
             }
           ],
           "returns": {

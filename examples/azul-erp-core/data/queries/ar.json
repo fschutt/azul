@@ -28,7 +28,7 @@
               "on": "dunning_runs.run_by_user_id = users.id"
             }
           ],
-          "sql": "SELECT dr.id, dr.run_date, dr.status, dr.dunned_invoices_count, u.full_name as run_by_user_name FROM dunning_runs dr JOIN users u ON dr.run_by_user_id = u.id ORDER BY dr.run_date DESC LIMIT ? OFFSET ?",
+          "sql": "SELECT dr.id, dr.run_date, dr.status, dr.dunned_invoices_count, u.full_name as run_by_user_name FROM dunning_runs dr JOIN users u ON dr.run_by_user_id = u.id ORDER BY dr.run_date DESC LIMIT :limit OFFSET :offset",
           "returns": {
             "schema_ref": "dunning_runs",
             "is_array": true,
@@ -56,7 +56,7 @@
               "on": "dunning_runs.run_by_user_id = users.id"
             }
           ],
-          "sql": "SELECT dr.*, u.full_name as run_by_user_name FROM dunning_runs dr JOIN users u ON dr.run_by_user_id = u.id WHERE dr.id = ?",
+          "sql": "SELECT dr.*, u.full_name as run_by_user_name FROM dunning_runs dr JOIN users u ON dr.run_by_user_id = u.id WHERE dr.id = :id",
           "returns": {
             "schema_ref": "dunning_runs",
             "with": [
@@ -88,7 +88,7 @@
               "on": "invoices.company_id = companies.id"
             }
           ],
-          "sql": "SELECT i.id, i.invoice_number, i.due_date, i.amount_due, c.name as company_name, current_dl.level as current_dunning_level, next_dl.level as next_dunning_level, next_dl.fee as next_dunning_fee FROM invoices i JOIN companies c ON i.company_id = c.id LEFT JOIN dunning_levels current_dl ON i.dunning_level_id = current_dl.id JOIN dunning_levels next_dl ON (current_dl.level + 1 = next_dl.level OR (current_dl.id IS NULL AND next_dl.level = 1)) WHERE i.status IN ('POSTED', 'OVERDUE') AND i.amount_due > 0 AND date(i.due_date, '+' || COALESCE(current_dl.grace_days, 0) || ' days') < ? ",
+          "sql": "SELECT i.id, i.invoice_number, i.due_date, i.amount_due, c.name as company_name, current_dl.level as current_dunning_level, next_dl.level as next_dunning_level, next_dl.fee as next_dunning_fee FROM invoices i JOIN companies c ON i.company_id = c.id LEFT JOIN dunning_levels current_dl ON i.dunning_level_id = current_dl.id JOIN dunning_levels next_dl ON (current_dl.level + 1 = next_dl.level OR (current_dl.id IS NULL AND next_dl.level = 1)) WHERE i.status IN ('POSTED', 'OVERDUE') AND i.amount_due > 0 AND date(i.due_date, '+' || COALESCE(current_dl.grace_days, 0) || ' days') < :run_date ",
           "returns": {
             "schema_ref": "invoices",
             "is_array": true,
@@ -132,7 +132,7 @@
               "desc": "ID of the user executing the run."
             }
           ],
-          "sql": "INSERT INTO dunning_runs (id, run_date, status, run_by_user_id) VALUES (?, ?, ?, ?)"
+          "sql": "INSERT INTO dunning_runs (id, run_date, status, run_by_user_id) VALUES (:id, :run_date, :status, :run_by_user_id)"
         },
         {
           "name": "ar_link_invoice_to_dunning_run",
@@ -167,7 +167,7 @@
               "desc": "Status of this specific dunning action, e.g., 'SENT'."
             }
           ],
-          "sql": "INSERT INTO dunning_run_invoices (dunning_run_id, invoice_id, dunning_level_id, fee_applied, status) VALUES (?, ?, ?, ?, ?)"
+          "sql": "INSERT INTO dunning_run_invoices (dunning_run_id, invoice_id, dunning_level_id, fee_applied, status) VALUES (:dunning_run_id, :invoice_id, :dunning_level_id, :fee_applied, :status)"
         },
         {
           "name": "ar_update_invoice_dunning_status",
@@ -192,7 +192,7 @@
               "desc": "The timestamp of the dunning action."
             }
           ],
-          "sql": "UPDATE invoices SET dunning_level_id = ?, last_dunned_at = ? WHERE id = ?"
+          "sql": "UPDATE invoices SET dunning_level_id = :dunning_level_id, last_dunned_at = :last_dunned_at WHERE id = :id"
         },
         {
           "name": "ar_update_dunning_run_summary",
@@ -222,7 +222,7 @@
               "desc": "Invoices that were actually dunned."
             }
           ],
-          "sql": "UPDATE dunning_runs SET status = ?, processed_invoices_count = ?, dunned_invoices_count = ? WHERE id = ?"
+          "sql": "UPDATE dunning_runs SET status = :status, processed_invoices_count = :processed_invoices_count, dunned_invoices_count = :dunned_invoices_count WHERE id = :id"
         },
         {
           "name": "ar_create_payment_received",
@@ -267,7 +267,7 @@
               "desc": "Initial status, e.g., 'UNALLOCATED' or 'ALLOCATED'."
             }
           ],
-          "sql": "INSERT INTO payments_received (id, company_id, payment_date, amount, currency, payment_method, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "sql": "INSERT INTO payments_received (id, company_id, payment_date, amount, currency, payment_method, status) VALUES (:id, :company_id, :payment_date, :amount, :currency, :payment_method, :status)",
           "returns": {
             "schema_ref": "payments_received"
           }
@@ -300,7 +300,7 @@
               "desc": "The date of the allocation."
             }
           ],
-          "sql": "INSERT INTO invoice_payment_allocations (payment_id, invoice_id, allocated_amount, allocation_date) VALUES (?, ?, ?, ?)"
+          "sql": "INSERT INTO invoice_payment_allocations (payment_id, invoice_id, allocated_amount, allocation_date) VALUES (:payment_id, :invoice_id, :allocated_amount, :allocation_date)"
         },
         {
           "name": "ar_update_invoice_payment_status",
@@ -320,7 +320,7 @@
               "desc": "The new total paid amount for the invoice."
             }
           ],
-          "sql": "UPDATE invoices SET amount_paid = ?, amount_due = total_amount - ?, status = CASE WHEN total_amount - ? <= 0 THEN 'PAID' ELSE 'PARTIALLY_PAID' END WHERE id = ?"
+          "sql": "UPDATE invoices SET amount_paid = :new_paid_amount, amount_due = total_amount - :new_paid_amount, status = CASE WHEN total_amount - :new_paid_amount <= 0 THEN 'PAID' ELSE 'PARTIALLY_PAID' END WHERE id = :id"
         },
         {
           "name": "ar_get_aging_report_data",
@@ -335,7 +335,7 @@
               "desc": "The date for which to calculate the aging buckets."
             }
           ],
-          "sql": "SELECT c.id as company_id, c.name as company_name, SUM(CASE WHEN i.due_date >= ? THEN i.amount_due ELSE 0 END) as current, SUM(CASE WHEN date(i.due_date) BETWEEN date(?, '-30 days') AND date(?, '-1 day') THEN i.amount_due ELSE 0 END) as '1-30_days', SUM(CASE WHEN date(i.due_date) BETWEEN date(?, '-60 days') AND date(?, '-31 days') THEN i.amount_due ELSE 0 END) as '31-60_days', SUM(CASE WHEN date(i.due_date) < date(?, '-60 days') THEN i.amount_due ELSE 0 END) as '60+_days', SUM(i.amount_due) as total_due FROM invoices i JOIN companies c ON i.company_id = c.id WHERE i.status IN ('POSTED', 'OVERDUE', 'PARTIALLY_PAID') AND i.issue_date <= ? GROUP BY c.id, c.name ORDER BY total_due DESC",
+          "sql": "SELECT c.id as company_id, c.name as company_name, SUM(CASE WHEN i.due_date >= :as_of_date THEN i.amount_due ELSE 0 END) as current, SUM(CASE WHEN date(i.due_date) BETWEEN date(:as_of_date, '-30 days') AND date(:as_of_date, '-1 day') THEN i.amount_due ELSE 0 END) as '1-30_days', SUM(CASE WHEN date(i.due_date) BETWEEN date(:as_of_date, '-60 days') AND date(:as_of_date, '-31 days') THEN i.amount_due ELSE 0 END) as '31-60_days', SUM(CASE WHEN date(i.due_date) < date(:as_of_date, '-60 days') THEN i.amount_due ELSE 0 END) as '60+_days', SUM(i.amount_due) as total_due FROM invoices i JOIN companies c ON i.company_id = c.id WHERE i.status IN ('POSTED', 'OVERDUE', 'PARTIALLY_PAID') AND i.issue_date <= :as_of_date GROUP BY c.id, c.name ORDER BY total_due DESC",
           "returns": {
             "type": "array",
             "items": {
@@ -361,7 +361,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT * FROM credit_notes ORDER BY id LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM credit_notes ORDER BY id LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "credit_notes"
@@ -380,7 +380,7 @@
               "desc": "The ID of the record."
             }
           ],
-          "sql": "SELECT * FROM credit_notes WHERE id = ?",
+          "sql": "SELECT * FROM credit_notes WHERE id = :id",
           "returns": {
             "schema_ref": "credit_notes"
           }
@@ -403,7 +403,7 @@
               "desc": "Pagination offset."
             }
           ],
-          "sql": "SELECT * FROM payments_received ORDER BY id LIMIT ? OFFSET ?",
+          "sql": "SELECT * FROM payments_received ORDER BY id LIMIT :limit OFFSET :offset",
           "returns": {
             "is_array": true,
             "schema_ref": "payments_received"
@@ -422,7 +422,7 @@
               "desc": "The ID of the record."
             }
           ],
-          "sql": "SELECT * FROM payments_received WHERE id = ?",
+          "sql": "SELECT * FROM payments_received WHERE id = :id",
           "returns": {
             "schema_ref": "payments_received"
           }
@@ -446,7 +446,7 @@
               "is_optional": true
             }
           ],
-          "sql": "UPDATE dunning_runs SET status = ? WHERE id = ?",
+          "sql": "UPDATE dunning_runs SET status = :status WHERE id = :id",
           "returns": {
             "schema_ref": "dunning_runs"
           }

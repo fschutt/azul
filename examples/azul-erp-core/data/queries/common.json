@@ -18,7 +18,7 @@
                   "desc": "The user's unique email address. Must be indexed."
                 }
               ],
-              "sql": "SELECT u.*, r.name as role_name, r.is_system_role FROM users u JOIN roles r ON u.role_id = r.id WHERE u.email = ?",
+              "sql": "SELECT u.*, r.name as role_name, r.is_system_role FROM users u JOIN roles r ON u.role_id = r.id WHERE u.email = :email",
               "returns": {
                 "schema_ref": "users",
                 "with": [
@@ -39,7 +39,7 @@
                   "desc": "The SHA-256 hash of the API key. Must be indexed and unique."
                 }
               ],
-              "sql": "SELECT a.*, r.name as role_name FROM api_keys a JOIN roles r ON a.role_id = r.id WHERE a.hashed_key = ? AND a.is_active = 1",
+              "sql": "SELECT a.*, r.name as role_name FROM api_keys a JOIN roles r ON a.role_id = r.id WHERE a.hashed_key = :hashed_key AND a.is_active = 1",
               "returns": {
                 "schema_ref": "api_keys",
                 "with": [
@@ -60,7 +60,7 @@
                   "desc": "The ID of the role. The primary key of this table should be (role_id, permission_key)."
                 }
               ],
-              "sql": "SELECT permission_key FROM role_permissions WHERE role_id = ?",
+              "sql": "SELECT permission_key FROM role_permissions WHERE role_id = :role_id",
               "returns": {
                 "type": "array",
                 "items": {
@@ -81,7 +81,7 @@
                   "desc": "The user's primary key ID."
                 }
               ],
-              "sql": "UPDATE users SET last_login_at = CURRENT_TIMESTAMP, failed_login_attempts = 0 WHERE id = ?"
+              "sql": "UPDATE users SET last_login_at = CURRENT_TIMESTAMP, failed_login_attempts = 0 WHERE id = :user_id"
             }
           ],
           "generic": [
@@ -101,7 +101,8 @@
               "sql": "SELECT * FROM ${tableName} WHERE id = ?",
               "returns": {
                 "schema_ref": "${tableName}"
-              }
+              },
+              "template": true
             },
             {
               "name": "generic_check_existence_by_id",
@@ -119,7 +120,8 @@
               "sql": "SELECT 1 FROM ${tableName} WHERE id = ?",
               "returns": {
                 "type": "boolean"
-              }
+              },
+              "template": true
             },
             {
               "name": "generic_soft_delete_by_id",
@@ -138,7 +140,8 @@
               "returns": {
                 "type": "integer",
                 "desc": "Number of rows affected, expected to be 1."
-              }
+              },
+              "template": true
             },
             {
               "name": "generic_hard_delete_by_id",
@@ -157,7 +160,8 @@
               "returns": {
                 "type": "integer",
                 "desc": "Number of rows affected, expected to be 1."
-              }
+              },
+              "template": true
             }
           ],
           "ui_helpers": [
@@ -195,7 +199,8 @@
                     }
                   }
                 }
-              }
+              },
+              "template": true
             }
           ],
           "system": [
@@ -212,7 +217,7 @@
                   "desc": "The type of entity needing a number (e.g., 'invoice', 'sales_order')."
                 }
               ],
-              "sql": "SELECT next_number, prefix, padding, suffix FROM number_sequences WHERE entity_type = ? FOR UPDATE",
+              "sql": "SELECT next_number, prefix, padding, suffix FROM number_sequences WHERE entity_type = :entity_type",
               "returns": {
                 "schema_ref": "number_sequences",
                 "subset": [
@@ -236,52 +241,55 @@
                   "desc": "The type of entity whose sequence needs incrementing."
                 }
               ],
-              "sql": "UPDATE number_sequences SET next_number = next_number + 1 WHERE entity_type = ?"
+              "sql": "UPDATE number_sequences SET next_number = next_number + 1 WHERE entity_type = :entity_type"
             },
             {
               "name": "system_log_audit_event",
               "desc": "Inserts a new record into the immutable audit log. This is a high-frequency write operation.",
               "type": "insert",
-              "table": "audit_log",
+              "table": "audit_logs",
               "penalty": 15,
               "params": [
                 {
+                  "name": "id",
+                  "sql_type": "TEXT"
+                },
+                {
                   "name": "user_id",
                   "sql_type": "TEXT",
-                  "desc": "The user performing the action."
+                  "is_optional": true
                 },
                 {
                   "name": "action",
-                  "sql_type": "TEXT",
-                  "desc": "e.g., 'CREATE', 'UPDATE', 'DELETE'."
+                  "sql_type": "TEXT"
                 },
                 {
                   "name": "table_name",
                   "sql_type": "TEXT",
-                  "desc": "The table that was affected."
+                  "is_optional": true
                 },
                 {
                   "name": "record_id",
                   "sql_type": "TEXT",
-                  "desc": "The PK of the affected record."
+                  "is_optional": true
                 },
                 {
                   "name": "old_values",
                   "sql_type": "TEXT",
-                  "desc": "JSON blob of old field values."
+                  "is_optional": true
                 },
                 {
                   "name": "new_values",
                   "sql_type": "TEXT",
-                  "desc": "JSON blob of new field values."
+                  "is_optional": true
                 },
                 {
                   "name": "ip_address",
                   "sql_type": "TEXT",
-                  "desc": "Client IP address."
+                  "is_optional": true
                 }
               ],
-              "sql": "INSERT INTO audit_log (user_id, action, table_name, record_id, old_values, new_values, ip_address) VALUES (?, ?, ?, ?, ?, ?, ?)",
+              "sql": "INSERT INTO audit_logs (id, user_id, action, table_name, record_id, old_values, new_values, ip_address) VALUES (:id, :user_id, :action, :table_name, :record_id, :old_values, :new_values, :ip_address)",
               "returns": {
                 "type": "integer",
                 "desc": "The auto-incrementing ID of the new log entry."
@@ -291,7 +299,7 @@
               "name": "system_list_audit_log_paginated",
               "desc": "Retrieves audit log entries with filtering and pagination. A non-paginated version is omitted as this table can grow to millions of rows.",
               "type": "select",
-              "table": "audit_log",
+              "table": "audit_logs",
               "penalty": 80,
               "params": [
                 {
@@ -337,11 +345,43 @@
                   "default": 0
                 }
               ],
-              "sql": "SELECT a.timestamp, a.action, a.table_name, a.record_id, u.full_name as user_name FROM audit_log a JOIN users u ON a.user_id = u.id WHERE ... ORDER BY a.timestamp DESC LIMIT ? OFFSET ?",
+              "sql": "SELECT a.id, a.timestamp, a.action, a.table_name, a.record_id, a.user_id, u.full_name as user_name FROM audit_logs a LEFT JOIN users u ON a.user_id = u.id WHERE 1=1 ORDER BY a.timestamp DESC LIMIT :limit OFFSET :offset",
               "returns": {
                 "schema_ref": "audit_log",
                 "is_array": true
-              }
+              },
+              "filters": [
+                {
+                  "param": "user_id",
+                  "column": "a.user_id",
+                  "op": "eq"
+                },
+                {
+                  "param": "start_date",
+                  "column": "a.timestamp",
+                  "op": "ge"
+                },
+                {
+                  "param": "end_date",
+                  "column": "a.timestamp",
+                  "op": "le"
+                },
+                {
+                  "param": "action",
+                  "column": "a.action",
+                  "op": "eq"
+                },
+                {
+                  "param": "table_name",
+                  "column": "a.table_name",
+                  "op": "eq"
+                }
+              ],
+              "order_by": [
+                "a.timestamp",
+                "a.action",
+                "a.table_name"
+              ]
             }
           ]
         }
