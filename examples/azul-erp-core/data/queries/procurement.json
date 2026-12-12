@@ -1,0 +1,969 @@
+{
+  "queries": {
+    "modules": {
+      "procurement": [
+        {
+          "name": "procurement_list_products_paginated",
+          "desc": "Lists products with filtering, sorting, and pagination for the main product catalog view. Omitting a non-paginated version as this table can be very large.",
+          "type": "select",
+          "table": "products",
+          "penalty": 65,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Free-text search query on product name, SKU, and description.",
+              "is_optional": true
+            },
+            {
+              "name": "type",
+              "sql_type": "TEXT",
+              "desc": "Filter by product type (e.g., 'GOODS', 'SERVICE').",
+              "is_optional": true
+            },
+            {
+              "name": "is_stock_tracked",
+              "sql_type": "BOOLEAN",
+              "desc": "Filter by stock tracking status.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Number of records for pagination.",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Offset for pagination.",
+              "default": 0
+            },
+            {
+              "name": "sort_by",
+              "sql_type": "TEXT",
+              "desc": "Column to sort by (e.g., 'name', 'sku').",
+              "is_optional": true
+            },
+            {
+              "name": "sort_order",
+              "sql_type": "TEXT",
+              "desc": "'ASC' or 'DESC'.",
+              "is_optional": true
+            }
+          ],
+          "joins": [
+            {
+              "table": "stock_levels",
+              "on": "products.id = stock_levels.product_id",
+              "type": "LEFT",
+              "desc": "Aggregates total quantity on hand across all warehouses."
+            },
+            {
+              "table": "bills_of_materials",
+              "on": "products.id = bills_of_materials.product_id",
+              "type": "LEFT",
+              "desc": "Checks for the existence of a BOM."
+            }
+          ],
+          "sql": "SELECT p.id, p.sku, p.name, p.type, p.sale_price, SUM(sl.quantity_on_hand) as quantity_on_hand, CASE WHEN b.id IS NOT NULL THEN 1 ELSE 0 END as has_bom FROM products p LEFT JOIN stock_levels sl ON p.id = sl.product_id LEFT JOIN bills_of_materials b ON p.id = b.product_id WHERE (:q IS NULL OR p.name LIKE '%' || COALESCE(:q, '') || '%' OR p.sku LIKE '%' || COALESCE(:q, '') || '%' OR p.description LIKE '%' || COALESCE(:q, '') || '%') AND (:type IS NULL OR p.type = :type) AND (:is_stock_tracked IS NULL OR p.is_stock_tracked = :is_stock_tracked) GROUP BY p.id ORDER BY p.name ASC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "schema_ref": "products",
+              "subset": [
+                "id",
+                "sku",
+                "name",
+                "type",
+                "sale_price"
+              ],
+              "computed_fields": [
+                {
+                  "name": "quantity_on_hand",
+                  "type": "NUMERIC"
+                },
+                {
+                  "name": "has_bom",
+                  "type": "BOOLEAN"
+                }
+              ]
+            }
+          },
+          "order_by": [
+            "p.name",
+            "p.sku",
+            "p.type",
+            "p.sale_price"
+          ]
+        },
+        {
+          "name": "procurement_create_product",
+          "desc": "Inserts a new product into the database.",
+          "type": "insert",
+          "table": "products",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The new product's UUID."
+            },
+            {
+              "name": "sku",
+              "sql_type": "TEXT",
+              "desc": "Stock Keeping Unit."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "Product name."
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "type",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "category_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "unit_of_measure",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "sale_price",
+              "sql_type": "NUMERIC",
+              "is_optional": true
+            },
+            {
+              "name": "purchase_price",
+              "sql_type": "NUMERIC",
+              "is_optional": true
+            },
+            {
+              "name": "sales_tax_rate_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "purchase_tax_rate_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "is_stock_tracked",
+              "sql_type": "BOOLEAN"
+            },
+            {
+              "name": "is_active",
+              "sql_type": "BOOLEAN"
+            },
+            {
+              "name": "supplier_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "tracking_method",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "created_by_user_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "updated_by_user_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO products (id, sku, name, description, type, category_id, unit_of_measure, sale_price, purchase_price, sales_tax_rate_id, purchase_tax_rate_id, is_stock_tracked, is_active, supplier_id, tracking_method, created_by_user_id, updated_by_user_id) VALUES (:id, :sku, :name, :description, :type, :category_id, :unit_of_measure, :sale_price, :purchase_price, :sales_tax_rate_id, :purchase_tax_rate_id, :is_stock_tracked, :is_active, :supplier_id, :tracking_method, :created_by_user_id, :updated_by_user_id)",
+          "returns": {
+            "schema_ref": "products"
+          }
+        },
+        {
+          "name": "procurement_update_product",
+          "desc": "Updates an existing product's details.",
+          "type": "update",
+          "table": "products",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the product to update."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "sale_price",
+              "sql_type": "NUMERIC",
+              "is_optional": true
+            },
+            {
+              "name": "purchase_price",
+              "sql_type": "NUMERIC",
+              "is_optional": true
+            },
+            {
+              "name": "is_active",
+              "sql_type": "BOOLEAN",
+              "is_optional": true
+            },
+            {
+              "name": "updated_by_user_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "UPDATE products SET name = :name, description = :description, sale_price = :sale_price, purchase_price = :purchase_price, is_active = :is_active, updated_by_user_id = :updated_by_user_id, updated_at = CURRENT_TIMESTAMP WHERE id = :id",
+          "returns": {
+            "schema_ref": "products"
+          }
+        },
+        {
+          "name": "procurement_product_lookup",
+          "desc": "A lightweight product search for populating UI selectors in line-item fields. Returns a minimal set of data.",
+          "type": "select",
+          "table": "products",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Search query for product name and SKU."
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Limit number of results.",
+              "default": 20
+            }
+          ],
+          "sql": "SELECT id, sku, name, description, sale_price, purchase_price, unit_of_measure FROM products WHERE (name LIKE '%' || COALESCE(:q, '') || '%' OR sku LIKE '%' || COALESCE(:q, '') || '%') AND is_active = 1 LIMIT :limit",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "schema_ref": "products",
+              "subset": [
+                "id",
+                "sku",
+                "name",
+                "description",
+                "sale_price",
+                "purchase_price",
+                "unit_of_measure"
+              ]
+            }
+          }
+        },
+        {
+          "name": "procurement_list_suppliers_paginated",
+          "desc": "Lists suppliers with filtering and pagination. The non-paginated version is intended only for `brief=true` mode.",
+          "type": "select",
+          "table": "suppliers",
+          "penalty": 40,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Free-text search on supplier name, number, and email.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit.",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset.",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT id, supplier_number, name, email, phone FROM suppliers WHERE (name LIKE '%' || COALESCE(:q, '') || '%' OR supplier_number LIKE '%' || COALESCE(:q, '') || '%' OR email LIKE '%' || COALESCE(:q, '') || '%') LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "schema_ref": "suppliers",
+              "subset": [
+                "id",
+                "supplier_number",
+                "name",
+                "email",
+                "phone"
+              ]
+            }
+          }
+        },
+        {
+          "name": "procurement_create_purchase_order",
+          "desc": "Inserts the header record for a new purchase order.",
+          "type": "insert",
+          "table": "purchase_orders",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "po_number",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "supplier_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "order_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "expected_delivery_date",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "currency",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "subtotal",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "total_tax",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "total_amount",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "created_by_user_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO purchase_orders (id, po_number, supplier_id, order_date, expected_delivery_date, status, currency, subtotal, total_tax, total_amount, created_by_user_id) VALUES (:id, :po_number, :supplier_id, :order_date, :expected_delivery_date, :status, :currency, :subtotal, :total_tax, :total_amount, :created_by_user_id)",
+          "returns": {
+            "schema_ref": "purchase_orders"
+          }
+        },
+        {
+          "name": "procurement_create_purchase_order_line",
+          "desc": "Inserts a single line item for a purchase order.",
+          "type": "insert",
+          "table": "purchase_order_lines",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "purchase_order_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "line_number",
+              "sql_type": "INTEGER"
+            },
+            {
+              "name": "product_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "quantity",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "unit_price",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "tax_rate_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "line_total",
+              "sql_type": "NUMERIC"
+            }
+          ],
+          "sql": "INSERT INTO purchase_order_lines (id, purchase_order_id, line_number, product_id, description, quantity, unit_price, tax_rate_id, line_total) VALUES (:id, :purchase_order_id, :line_number, :product_id, :description, :quantity, :unit_price, :tax_rate_id, :line_total)"
+        },
+        {
+          "name": "procurement_get_purchase_order_for_receipt",
+          "desc": "Retrieves purchase order details specifically for pre-filling a Goods Receipt form, including quantities already received.",
+          "type": "select_one",
+          "table": "purchase_orders",
+          "penalty": 35,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the Purchase Order."
+            }
+          ],
+          "joins": [
+            {
+              "table": "purchase_order_lines",
+              "on": "purchase_orders.id = purchase_order_lines.purchase_order_id"
+            },
+            {
+              "table": "products",
+              "on": "purchase_order_lines.product_id = products.id"
+            }
+          ],
+          "sql": "SELECT po.*, pol.id as line_id, pol.quantity as quantity_ordered, pol.quantity_received as quantity_already_received, p.name as product_name FROM purchase_orders po JOIN purchase_order_lines pol ON po.id = pol.purchase_order_id JOIN products p ON pol.product_id = p.id WHERE po.id = :id",
+          "returns": {
+            "schema_ref": "purchase_orders",
+            "with": [
+              "lines_for_receipt"
+            ]
+          }
+        },
+        {
+          "name": "procurement_list_purchase_orders_paginated",
+          "desc": "Lists purchase orders with support for filtering, sorting, and pagination.",
+          "type": "select",
+          "table": "purchase_orders",
+          "penalty": 50,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Free-text search on PO number and supplier name.",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Filter by PO status.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit.",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset.",
+              "default": 0
+            }
+          ],
+          "joins": [
+            {
+              "table": "suppliers",
+              "on": "purchase_orders.supplier_id = suppliers.id"
+            }
+          ],
+          "sql": "SELECT po.id, po.po_number, po.order_date, po.total_amount, po.status, s.name as supplier_name FROM purchase_orders po JOIN suppliers s ON po.supplier_id = s.id WHERE 1=1 ORDER BY po.order_date DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "schema_ref": "purchase_orders",
+              "subset": [
+                "id",
+                "po_number",
+                "order_date",
+                "total_amount",
+                "status"
+              ],
+              "with": [
+                "supplier"
+              ]
+            }
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "po.po_number",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "s.name",
+              "op": "like"
+            },
+            {
+              "param": "status",
+              "column": "po.status",
+              "op": "eq"
+            }
+          ]
+        },
+        {
+          "name": "procurement_get_products_for_count",
+          "desc": "Selects all relevant stock levels for a new inventory count, creating a snapshot of the system quantity at that moment.",
+          "type": "select",
+          "table": "stock_levels",
+          "penalty": 50,
+          "params": [
+            {
+              "name": "warehouse_id",
+              "sql_type": "TEXT",
+              "desc": "The warehouse to be counted."
+            },
+            {
+              "name": "product_category_id",
+              "sql_type": "TEXT",
+              "desc": "Optional filter to count only a specific product category.",
+              "is_optional": true
+            }
+          ],
+          "joins": [
+            {
+              "table": "products",
+              "on": "stock_levels.product_id = products.id"
+            }
+          ],
+          "sql": "SELECT sl.product_id, sl.bin_location, sl.quantity_on_hand FROM stock_levels sl JOIN products p ON sl.product_id = p.id WHERE sl.warehouse_id = :warehouse_id AND (:product_category_id IS NULL OR p.category_id = :product_category_id)",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "type": "object",
+              "properties": {
+                "product_id": {
+                  "type": "string"
+                },
+                "bin_location": {
+                  "type": "string"
+                },
+                "quantity_on_hand": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "procurement_create_inventory_count",
+          "desc": "Inserts the header record for a new stocktaking event.",
+          "type": "insert",
+          "table": "inventory_counts",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "count_number",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "warehouse_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "count_type",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "created_by_user_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO inventory_counts (id, count_number, warehouse_id, status, count_type, created_by_user_id, started_at) VALUES (:id, :count_number, :warehouse_id, :status, :count_type, :created_by_user_id, CURRENT_TIMESTAMP)",
+          "returns": {
+            "schema_ref": "inventory_counts"
+          }
+        },
+        {
+          "name": "procurement_create_inventory_count_lines_batch",
+          "desc": "Inserts all line items for a new stocktake in a single batch operation.",
+          "type": "insert_batch",
+          "table": "inventory_count_lines",
+          "penalty": 40,
+          "params": [
+            {
+              "name": "lines",
+              "sql_type": "TEXT",
+              "desc": "A JSON array of objects, one per row, keyed by column name."
+            }
+          ],
+          "sql": "INSERT INTO inventory_count_lines (id, inventory_count_id, product_id, bin_location, system_quantity, status) SELECT json_extract(value, '$.id'), json_extract(value, '$.inventory_count_id'), json_extract(value, '$.product_id'), json_extract(value, '$.bin_location'), json_extract(value, '$.system_quantity'), COALESCE(json_extract(value, '$.status'), 'PENDING') FROM json_each(:lines)",
+          "returns": {
+            "type": "integer",
+            "desc": "The number of lines inserted."
+          }
+        },
+        {
+          "name": "procurement_list_product_categories",
+          "desc": "Lists product_categories with pagination support.",
+          "type": "select",
+          "table": "product_categories",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM product_categories ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "product_categories"
+          }
+        },
+        {
+          "name": "procurement_create_product_category",
+          "desc": "Inserts a new product_categorie record.",
+          "type": "insert",
+          "table": "product_categories",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The id value."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "The name value."
+            }
+          ],
+          "sql": "INSERT INTO product_categories (id, name) VALUES (:id, :name)",
+          "returns": {
+            "schema_ref": "product_categories"
+          }
+        },
+        {
+          "name": "procurement_update_product_category",
+          "desc": "Updates an existing product_categorie record.",
+          "type": "update",
+          "table": "product_categories",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record to update."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "The name value."
+            }
+          ],
+          "sql": "UPDATE product_categories SET name = :name WHERE id = :id",
+          "returns": {
+            "schema_ref": "product_categories"
+          }
+        },
+        {
+          "name": "procurement_create_supplier",
+          "desc": "Inserts a new supplier record.",
+          "type": "insert",
+          "table": "suppliers",
+          "penalty": 10,
+          "generated": "insert"
+        },
+        {
+          "name": "procurement_update_supplier",
+          "desc": "Updates an existing supplier record.",
+          "type": "update",
+          "table": "suppliers",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record to update."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "The name value."
+            }
+          ],
+          "sql": "UPDATE suppliers SET name = :name WHERE id = :id",
+          "returns": {
+            "schema_ref": "suppliers"
+          }
+        },
+        {
+          "name": "procurement_get_purchase_order_with_lines",
+          "desc": "Retrieves a single purchase_order by ID.",
+          "type": "select_one",
+          "table": "purchase_orders",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record."
+            }
+          ],
+          "sql": "SELECT * FROM purchase_orders WHERE id = :id",
+          "returns": {
+            "schema_ref": "purchase_orders"
+          }
+        },
+        {
+          "name": "procurement_list_requisitions_paginated",
+          "desc": "Lists purchase_requisitions with pagination support.",
+          "type": "select",
+          "table": "purchase_requisitions",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM purchase_requisitions ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "purchase_requisitions"
+          }
+        },
+        {
+          "name": "procurement_get_product_by_id",
+          "type": "select_one",
+          "table": "products",
+          "desc": "Retrieves a single product by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the product."
+            }
+          ],
+          "sql": "SELECT * FROM products WHERE id = :id",
+          "returns": {
+            "schema_ref": "products"
+          }
+        },
+        {
+          "name": "procurement_get_requisition_by_id",
+          "type": "select_one",
+          "table": "purchase_requisitions",
+          "desc": "Retrieves a single purchase requisition by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the requisition."
+            }
+          ],
+          "sql": "SELECT * FROM purchase_requisitions WHERE id = :id",
+          "returns": {
+            "schema_ref": "purchase_requisitions"
+          }
+        },
+        {
+          "name": "procurement_get_supplier_by_id",
+          "type": "select_one",
+          "table": "suppliers",
+          "desc": "Retrieves a single supplier by their ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the supplier."
+            }
+          ],
+          "sql": "SELECT * FROM suppliers WHERE id = :id",
+          "returns": {
+            "schema_ref": "suppliers"
+          }
+        },
+        {
+          "name": "procurement_get_product_category_by_id",
+          "type": "select_one",
+          "table": "product_categories",
+          "desc": "Retrieves a single product category by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the product category."
+            }
+          ],
+          "sql": "SELECT * FROM product_categories WHERE id = :id",
+          "returns": {
+            "schema_ref": "product_categories"
+          }
+        },
+        {
+          "name": "procurement_get_goods_receipt_by_id",
+          "desc": "Retrieves a goods receipt with its lines.",
+          "type": "select_one",
+          "table": "goods_receipts",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The goods receipt ID."
+            }
+          ],
+          "sql": "SELECT gr.*, s.name as supplier_name FROM goods_receipts gr LEFT JOIN suppliers s ON gr.supplier_id = s.id WHERE gr.id = :id",
+          "returns": {
+            "schema_ref": "goods_receipts",
+            "with": [
+              "supplier"
+            ]
+          }
+        },
+        {
+          "name": "procurement_update_draft_purchase_order",
+          "desc": "Updates a draft purchase order header and replaces its lines.",
+          "type": "transaction",
+          "table": "purchase_orders",
+          "penalty": 40,
+          "params": [
+            {
+              "name": "po_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "supplier_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "order_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "expected_delivery_date",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "currency",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "notes",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "lines",
+              "sql_type": "TEXT",
+              "desc": "Array of {id, line_number, product_id, description, quantity, unit_price, tax_rate_id}. (JSON array string)"
+            }
+          ],
+          "steps": [
+            {
+              "type": "update",
+              "table": "purchase_orders",
+              "sql": "UPDATE purchase_orders SET supplier_id = :supplier_id, order_date = :order_date, expected_delivery_date = :expected_delivery_date, currency = :currency, notes = :notes, updated_at = CURRENT_TIMESTAMP WHERE id = :po_id AND status = 'DRAFT'"
+            },
+            {
+              "type": "delete",
+              "table": "purchase_order_lines",
+              "sql": "DELETE FROM purchase_order_lines WHERE purchase_order_id = :po_id"
+            },
+            {
+              "type": "insert",
+              "table": "purchase_order_lines",
+              "sql": "INSERT INTO purchase_order_lines (id, purchase_order_id, line_number, product_id, description, quantity, unit_price, tax_rate_id, line_total) SELECT json_extract(value, '$.id'), :po_id, json_extract(value, '$.line_number'), json_extract(value, '$.product_id'), json_extract(value, '$.description'), json_extract(value, '$.quantity'), json_extract(value, '$.unit_price'), json_extract(value, '$.tax_rate_id'), CAST(ROUND(json_extract(value, '$.quantity') * json_extract(value, '$.unit_price')) AS INTEGER) FROM json_each(:lines)"
+            }
+          ],
+          "returns": {
+            "schema_ref": "purchase_orders"
+          }
+        },
+        {
+          "name": "procurement_create_requisition",
+          "desc": "Creates a purchase requisition with its line items.",
+          "type": "transaction",
+          "table": "purchase_requisitions",
+          "penalty": 30,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "requisition_number",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "requested_by_employee_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "notes",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "lines",
+              "sql_type": "TEXT",
+              "desc": "Array of {id, product_id, description, quantity, suggested_supplier_id}. (JSON array string)"
+            }
+          ],
+          "steps": [
+            {
+              "type": "insert",
+              "table": "purchase_requisitions",
+              "sql": "INSERT INTO purchase_requisitions (id, requisition_number, status, requested_by_employee_id, notes) VALUES (:id, :requisition_number, 'PENDING', :requested_by_employee_id, :notes)"
+            },
+            {
+              "type": "insert",
+              "table": "purchase_requisition_lines",
+              "sql": "INSERT INTO purchase_requisition_lines (id, requisition_id, product_id, description, quantity, suggested_supplier_id) SELECT json_extract(value, '$.id'), :id, json_extract(value, '$.product_id'), json_extract(value, '$.description'), json_extract(value, '$.quantity'), json_extract(value, '$.suggested_supplier_id') FROM json_each(:lines)"
+            }
+          ],
+          "returns": {
+            "schema_ref": "purchase_requisitions"
+          }
+        }
+      ]
+    }
+  }
+}

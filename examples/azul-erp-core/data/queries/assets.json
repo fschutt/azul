@@ -1,0 +1,202 @@
+{
+  "queries": {
+    "modules": {
+      "assets": [
+        {
+          "name": "assets_list_fixed_assets_paginated",
+          "desc": "Retrieves a paginated list of all fixed assets with key summary data for the main table view. Pagination is included as this list could grow over time.",
+          "type": "select",
+          "table": "fixed_assets",
+          "penalty": 40,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Search query on asset_number and name.",
+              "is_optional": true
+            },
+            {
+              "name": "category_id",
+              "sql_type": "TEXT",
+              "desc": "Filter by asset category.",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Filter by asset status.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Number of records to return for pagination.",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Offset for pagination.",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT fa.id, fa.asset_number, fa.name, fa.category_id, ac.name AS category_name, fa.location_id, al.name AS location_name, fa.acquisition_date, fa.acquisition_cost, fa.book_value, fa.status FROM fixed_assets fa LEFT JOIN asset_categories ac ON fa.category_id = ac.id LEFT JOIN asset_locations al ON fa.location_id = al.id WHERE 1=1 ORDER BY fa.asset_number ASC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "schema_ref": "fixed_assets",
+              "subset": [
+                "id",
+                "asset_number",
+                "name",
+                "category",
+                "acquisition_date",
+                "acquisition_cost",
+                "book_value",
+                "status"
+              ]
+            }
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "fa.name",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "fa.asset_number",
+              "op": "like"
+            },
+            {
+              "param": "category_id",
+              "column": "fa.category_id",
+              "op": "eq"
+            },
+            {
+              "param": "status",
+              "column": "fa.status",
+              "op": "eq"
+            }
+          ]
+        },
+        {
+          "name": "assets_create_fixed_asset",
+          "desc": "Inserts a new fixed asset record into the database.",
+          "type": "insert",
+          "table": "fixed_assets",
+          "penalty": 10,
+          "generated": "insert"
+        },
+        {
+          "name": "assets_update_fixed_asset",
+          "desc": "Updates the details of an existing fixed asset. Certain fields like acquisition_cost may be locked after the first depreciation.",
+          "type": "update",
+          "table": "fixed_assets",
+          "penalty": 10,
+          "generated": "update"
+        },
+        {
+          "name": "assets_get_assets_for_depreciation_preview",
+          "desc": "Selects all active fixed assets that are not fully depreciated, providing the necessary data to calculate the next depreciation amount.",
+          "type": "select",
+          "table": "fixed_assets",
+          "penalty": 50,
+          "params": [],
+          "sql": "SELECT id, acquisition_cost, book_value, useful_life_years, depreciation_method, acquisition_date, residual_value FROM fixed_assets WHERE status <> 'DISPOSED' AND book_value > residual_value",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "schema_ref": "fixed_assets",
+              "subset": [
+                "id",
+                "acquisition_cost",
+                "book_value",
+                "useful_life_years",
+                "depreciation_method",
+                "acquisition_date",
+                "residual_value"
+              ]
+            }
+          }
+        },
+        {
+          "name": "assets_create_depreciation_run",
+          "desc": "Inserts a header record for a new depreciation run.",
+          "type": "insert",
+          "table": "depreciation_runs",
+          "penalty": 5,
+          "generated": "insert"
+        },
+        {
+          "name": "assets_create_depreciation_detail",
+          "desc": "Inserts a detail line for a single asset within a depreciation run.",
+          "type": "insert",
+          "table": "depreciation_details",
+          "penalty": 2,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "UUID for the detail line."
+            },
+            {
+              "name": "depreciation_run_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the parent depreciation run."
+            },
+            {
+              "name": "fixed_asset_id",
+              "sql_type": "TEXT",
+              "desc": "The asset being depreciated."
+            },
+            {
+              "name": "depreciation_amount",
+              "sql_type": "NUMERIC",
+              "desc": "The calculated depreciation amount for this period."
+            }
+          ],
+          "sql": "INSERT INTO depreciation_details (id, depreciation_run_id, fixed_asset_id, depreciation_amount) VALUES (:id, :depreciation_run_id, :fixed_asset_id, :depreciation_amount)"
+        },
+        {
+          "name": "assets_update_asset_values_after_depreciation",
+          "desc": "Updates a single asset's book value and accumulated depreciation after a depreciation run. This should be run in a transaction for each asset.",
+          "type": "update",
+          "table": "fixed_assets",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the asset to update."
+            },
+            {
+              "name": "depreciation_amount",
+              "sql_type": "NUMERIC",
+              "desc": "The amount to add to accumulated_depreciation and subtract from book_value."
+            }
+          ],
+          "sql": "UPDATE fixed_assets SET book_value = book_value - :depreciation_amount, accumulated_depreciation = accumulated_depreciation + :depreciation_amount WHERE id = :id"
+        },
+        {
+          "name": "assets_get_fixed_asset_by_id",
+          "type": "select_one",
+          "table": "fixed_assets",
+          "desc": "Retrieves a single fixed asset by its primary key.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the fixed asset."
+            }
+          ],
+          "sql": "SELECT * FROM fixed_assets WHERE id = :id",
+          "returns": {
+            "schema_ref": "fixed_assets"
+          }
+        }
+      ]
+    }
+  }
+}

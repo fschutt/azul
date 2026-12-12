@@ -1,0 +1,692 @@
+{
+  "queries": {
+    "modules": {
+      "pm": [
+        {
+          "name": "pm_create_project",
+          "desc": "Inserts a new project into the database.",
+          "type": "insert",
+          "table": "projects",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The new project's UUID."
+            },
+            {
+              "name": "project_number",
+              "sql_type": "TEXT",
+              "desc": "The generated project number."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "The name of the project."
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the customer company.",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Initial project status, e.g., 'PLANNING'."
+            },
+            {
+              "name": "start_date",
+              "sql_type": "TEXT",
+              "desc": "Scheduled start date in 'YYYY-MM-DD' format.",
+              "is_optional": true
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT",
+              "desc": "Scheduled end date in 'YYYY-MM-DD' format.",
+              "is_optional": true
+            },
+            {
+              "name": "budget_hours",
+              "sql_type": "NUMERIC",
+              "desc": "Total budgeted hours.",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO projects (id, project_number, name, company_id, status, start_date, end_date, budget_hours) VALUES (:id, :project_number, :name, :company_id, :status, :start_date, :end_date, :budget_hours)",
+          "returns": {
+            "schema_ref": "projects"
+          }
+        },
+        {
+          "name": "pm_update_project",
+          "desc": "Updates an existing project's details.",
+          "type": "update",
+          "table": "projects",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the project to update."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "The name of the project.",
+              "is_optional": true
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the customer company.",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "New project status.",
+              "is_optional": true
+            },
+            {
+              "name": "start_date",
+              "sql_type": "TEXT",
+              "desc": "Scheduled start date.",
+              "is_optional": true
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT",
+              "desc": "Scheduled end date.",
+              "is_optional": true
+            },
+            {
+              "name": "budget_hours",
+              "sql_type": "NUMERIC",
+              "desc": "Total budgeted hours.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE projects SET name = :name, company_id = :company_id, status = :status, start_date = :start_date, end_date = :end_date, budget_hours = :budget_hours WHERE id = :id",
+          "returns": {
+            "schema_ref": "projects"
+          }
+        },
+        {
+          "name": "pm_list_projects_paginated",
+          "desc": "Retrieves a paginated list of projects with associated company names, for the main project list view.",
+          "type": "select",
+          "table": "projects",
+          "penalty": 30,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Number of records for pagination."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Offset for pagination."
+            }
+          ],
+          "sql": "SELECT p.*, c.name as company_name FROM projects p LEFT JOIN companies c ON p.company_id = c.id ORDER BY p.project_number DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "projects",
+            "with": [
+              "company"
+            ]
+          }
+        },
+        {
+          "name": "pm_get_project_details_by_id",
+          "desc": "Retrieves the full details of a single project, including the customer's name.",
+          "type": "select_one",
+          "table": "projects",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The project's primary key ID."
+            }
+          ],
+          "sql": "SELECT p.*, c.name as company_name FROM projects p LEFT JOIN companies c ON p.company_id = c.id WHERE p.id = :id",
+          "returns": {
+            "schema_ref": "projects",
+            "with": [
+              "company"
+            ]
+          }
+        },
+        {
+          "name": "pm_get_project_overview_kpis",
+          "desc": "Calculates key performance indicators for a project's overview panel, such as total hours logged vs. budget.",
+          "type": "select_one",
+          "table": "projects",
+          "penalty": 40,
+          "params": [
+            {
+              "name": "project_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the project."
+            }
+          ],
+          "sql": "SELECT p.budget_hours, (SELECT SUM(te.hours) FROM time_entries te WHERE te.project_id = p.id) as total_logged_hours FROM projects p WHERE p.id = :project_id",
+          "returns": {
+            "type": "object",
+            "properties": {
+              "budget_hours": {
+                "type": "number"
+              },
+              "total_logged_hours": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "name": "pm_list_tasks_by_project_id",
+          "desc": "Retrieves all tasks associated with a specific project, including the assignee's name.",
+          "type": "select",
+          "table": "tasks",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "project_id",
+              "sql_type": "TEXT",
+              "desc": "The FK ID of the parent project."
+            }
+          ],
+          "sql": "SELECT t.*, e.first_name || ' ' || e.last_name as assignee_name FROM tasks t LEFT JOIN employees e ON t.assignee_employee_id = e.id WHERE t.project_id = :project_id ORDER BY t.due_date ASC",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "tasks",
+            "with": [
+              "assignee"
+            ]
+          }
+        },
+        {
+          "name": "pm_create_time_entry",
+          "desc": "Inserts a new time entry for an employee on a project/task.",
+          "type": "insert",
+          "table": "time_entries",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The new time entry's UUID."
+            },
+            {
+              "name": "employee_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the employee logging time."
+            },
+            {
+              "name": "project_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the project."
+            },
+            {
+              "name": "task_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the task, if applicable.",
+              "is_optional": true
+            },
+            {
+              "name": "entry_date",
+              "sql_type": "TEXT",
+              "desc": "The date the work was performed."
+            },
+            {
+              "name": "hours",
+              "sql_type": "NUMERIC",
+              "desc": "The number of hours logged."
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT",
+              "desc": "Description of the work performed.",
+              "is_optional": true
+            },
+            {
+              "name": "is_billable",
+              "sql_type": "BOOLEAN",
+              "desc": "Whether this time is billable to the customer."
+            }
+          ],
+          "sql": "INSERT INTO time_entries (id, employee_id, project_id, task_id, entry_date, hours, description, is_billable) VALUES (:id, :employee_id, :project_id, :task_id, :entry_date, :hours, :description, :is_billable)",
+          "returns": {
+            "schema_ref": "time_entries"
+          }
+        },
+        {
+          "name": "pm_update_time_entry",
+          "desc": "Updates an existing time entry.",
+          "type": "update",
+          "table": "time_entries",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the time entry to update."
+            },
+            {
+              "name": "project_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the project.",
+              "is_optional": true
+            },
+            {
+              "name": "task_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the task.",
+              "is_optional": true
+            },
+            {
+              "name": "entry_date",
+              "sql_type": "TEXT",
+              "desc": "The date of the work.",
+              "is_optional": true
+            },
+            {
+              "name": "hours",
+              "sql_type": "NUMERIC",
+              "desc": "The number of hours.",
+              "is_optional": true
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT",
+              "desc": "Description of the work.",
+              "is_optional": true
+            },
+            {
+              "name": "is_billable",
+              "sql_type": "BOOLEAN",
+              "desc": "Billable status.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE time_entries SET project_id = :project_id, task_id = :task_id, entry_date = :entry_date, hours = :hours, description = :description, is_billable = :is_billable WHERE id = :id",
+          "returns": {
+            "schema_ref": "time_entries"
+          }
+        },
+        {
+          "name": "pm_list_time_entries_by_project_id",
+          "desc": "Retrieves all time entries for a specific project, including employee name and invoice number.",
+          "type": "select",
+          "table": "time_entries",
+          "penalty": 60,
+          "params": [
+            {
+              "name": "project_id",
+              "sql_type": "TEXT",
+              "desc": "The FK ID of the parent project."
+            }
+          ],
+          "sql": "SELECT te.*, e.first_name || ' ' || e.last_name as employee_name, i.invoice_number FROM time_entries te JOIN employees e ON te.employee_id = e.id LEFT JOIN invoices i ON te.invoice_id = i.id WHERE te.project_id = :project_id ORDER BY te.entry_date DESC",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "time_entries",
+            "with": [
+              "employee",
+              "invoice"
+            ]
+          }
+        },
+        {
+          "name": "pm_list_time_entries_for_employee_timesheet",
+          "desc": "Retrieves time entries for a specific employee within a date range, for populating the 'My Timesheet' calendar view.",
+          "type": "select",
+          "table": "time_entries",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "employee_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the employee."
+            },
+            {
+              "name": "start_date",
+              "sql_type": "TEXT",
+              "desc": "The start of the date range to fetch."
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT",
+              "desc": "The end of the date range to fetch."
+            }
+          ],
+          "sql": "SELECT te.*, p.name as project_name FROM time_entries te JOIN projects p ON te.project_id = p.id WHERE te.employee_id = :employee_id AND te.entry_date BETWEEN :start_date AND :end_date",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "time_entries",
+            "with": [
+              "project"
+            ]
+          }
+        },
+        {
+          "name": "pm_get_time_entry_by_id",
+          "type": "select_one",
+          "table": "time_entries",
+          "desc": "Retrieves a single time entry by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the time entry."
+            }
+          ],
+          "sql": "SELECT * FROM time_entries WHERE id = :id",
+          "returns": {
+            "schema_ref": "time_entries"
+          }
+        },
+        {
+          "name": "pm_list_expense_reports_paginated",
+          "desc": "Lists expense reports with employee names.",
+          "type": "select",
+          "table": "expense_reports",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT er.*, e.first_name || ' ' || e.last_name as employee_name FROM expense_reports er LEFT JOIN employees e ON er.employee_id = e.id ORDER BY er.submission_date DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "expense_reports",
+            "with": [
+              "employee"
+            ]
+          }
+        },
+        {
+          "name": "pm_get_expense_report_by_id",
+          "desc": "Retrieves a single expense report by ID.",
+          "type": "select_one",
+          "table": "expense_reports",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The expense report ID."
+            }
+          ],
+          "sql": "SELECT er.*, e.first_name || ' ' || e.last_name as employee_name FROM expense_reports er LEFT JOIN employees e ON er.employee_id = e.id WHERE er.id = :id",
+          "returns": {
+            "schema_ref": "expense_reports",
+            "with": [
+              "employee"
+            ]
+          }
+        },
+        {
+          "name": "pm_update_expense_report",
+          "desc": "Updates an expense report.",
+          "type": "update",
+          "table": "expense_reports",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The expense report ID."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "New status.",
+              "is_optional": true
+            },
+            {
+              "name": "notes",
+              "sql_type": "TEXT",
+              "desc": "Notes.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE expense_reports SET status = :status, notes = :notes WHERE id = :id",
+          "returns": {
+            "schema_ref": "expense_reports"
+          }
+        },
+        {
+          "name": "pm_create_expense_report",
+          "desc": "Creates a new expense report.",
+          "type": "insert",
+          "table": "expense_reports",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "New UUID."
+            },
+            {
+              "name": "report_number",
+              "sql_type": "TEXT",
+              "desc": "Generated report number."
+            },
+            {
+              "name": "employee_id",
+              "sql_type": "TEXT",
+              "desc": "FK to employee."
+            },
+            {
+              "name": "submission_date",
+              "sql_type": "TEXT",
+              "desc": "Submission date."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Initial status."
+            },
+            {
+              "name": "total_amount",
+              "sql_type": "NUMERIC",
+              "desc": "Total amount."
+            },
+            {
+              "name": "notes",
+              "sql_type": "TEXT",
+              "desc": "Notes.",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO expense_reports (id, report_number, employee_id, submission_date, status, total_amount, notes) VALUES (:id, :report_number, :employee_id, :submission_date, :status, :total_amount, :notes)",
+          "returns": {
+            "schema_ref": "expense_reports"
+          }
+        },
+        {
+          "name": "pm_list_expense_report_lines",
+          "desc": "Lists lines for an expense report.",
+          "type": "select",
+          "table": "expense_report_lines",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "expense_report_id",
+              "sql_type": "TEXT",
+              "desc": "The parent expense report ID."
+            }
+          ],
+          "sql": "SELECT * FROM expense_report_lines WHERE expense_report_id = :expense_report_id ORDER BY expense_date ASC",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "expense_report_lines"
+          }
+        },
+        {
+          "name": "pm_get_billing_milestone_by_id",
+          "desc": "Retrieves a single billing milestone by ID.",
+          "type": "select_one",
+          "table": "project_billing_milestones",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The milestone ID."
+            }
+          ],
+          "sql": "SELECT * FROM project_billing_milestones WHERE id = :id",
+          "returns": {
+            "schema_ref": "project_billing_milestones"
+          }
+        },
+        {
+          "name": "pm_update_billing_milestone",
+          "desc": "Updates a billing milestone.",
+          "type": "update",
+          "table": "project_billing_milestones",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The milestone ID."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "Name.",
+              "is_optional": true
+            },
+            {
+              "name": "due_date",
+              "sql_type": "TEXT",
+              "desc": "Due date.",
+              "is_optional": true
+            },
+            {
+              "name": "amount",
+              "sql_type": "NUMERIC",
+              "desc": "Amount.",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Status.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE project_billing_milestones SET name = :name, due_date = :due_date, amount = :amount, status = :status WHERE id = :id",
+          "returns": {
+            "schema_ref": "project_billing_milestones"
+          }
+        },
+        {
+          "name": "pm_list_milestones_for_project",
+          "desc": "Lists billing milestones for a project.",
+          "type": "select",
+          "table": "project_billing_milestones",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "project_id",
+              "sql_type": "TEXT",
+              "desc": "The project ID."
+            }
+          ],
+          "sql": "SELECT * FROM project_billing_milestones WHERE project_id = :project_id ORDER BY due_date ASC",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "project_billing_milestones"
+          }
+        },
+        {
+          "name": "pm_create_billing_milestone",
+          "desc": "Creates a new billing milestone for a project.",
+          "type": "insert",
+          "table": "project_billing_milestones",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "New UUID."
+            },
+            {
+              "name": "project_id",
+              "sql_type": "TEXT",
+              "desc": "FK to project."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "Milestone name."
+            },
+            {
+              "name": "due_date",
+              "sql_type": "TEXT",
+              "desc": "Due date.",
+              "is_optional": true
+            },
+            {
+              "name": "amount",
+              "sql_type": "NUMERIC",
+              "desc": "Amount.",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Initial status."
+            }
+          ],
+          "sql": "INSERT INTO project_billing_milestones (id, project_id, name, due_date, amount, status) VALUES (:id, :project_id, :name, :due_date, :amount, :status)",
+          "returns": {
+            "schema_ref": "project_billing_milestones"
+          }
+        },
+        {
+          "name": "pm_get_project_overview",
+          "desc": "Retrieves project details with aggregated time entry and billing milestone data.",
+          "type": "select_one_with_many",
+          "table": "projects",
+          "penalty": 50,
+          "params": [
+            {
+              "name": "project_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": {
+            "parent": "SELECT p.*, e.first_name || ' ' || e.last_name as project_manager_name, c.name as company_name, (SELECT COALESCE(SUM(te.hours), 0) FROM time_entries te WHERE te.project_id = p.id) as total_hours_logged FROM projects p LEFT JOIN employees e ON p.project_manager_employee_id = e.id LEFT JOIN companies c ON p.company_id = c.id WHERE p.id = :project_id",
+            "children": {
+              "milestones": "SELECT * FROM project_billing_milestones WHERE project_id = :project_id ORDER BY due_date"
+            }
+          },
+          "returns": {
+            "schema_ref": "projects",
+            "with": [
+              "project_billing_milestones"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

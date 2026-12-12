@@ -1,0 +1,203 @@
+{
+  "queries": {
+    "modules": {
+      "returns": [
+        {
+          "name": "returns_list_rmas_paginated",
+          "desc": "Lists RMAs with filtering and pagination for the returns module.",
+          "type": "select",
+          "table": "rmas",
+          "penalty": 40,
+          "params": [
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT r.*, c.name as company_name FROM rmas r LEFT JOIN companies c ON r.company_id = c.id WHERE (:status IS NULL OR r.status = :status) AND (:company_id IS NULL OR r.company_id = :company_id) ORDER BY r.requested_at DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "rmas",
+            "is_array": true
+          }
+        },
+        {
+          "name": "returns_get_rma_by_id",
+          "desc": "Retrieves a single RMA with its lines and company details.",
+          "type": "select_one_with_many",
+          "table": "rmas",
+          "penalty": 25,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": {
+            "parent": "SELECT r.*, c.name as company_name FROM rmas r LEFT JOIN companies c ON r.company_id = c.id WHERE r.id = :id",
+            "children": {
+              "rma_lines": "SELECT rl.*, p.sku as product_sku, p.name as product_name FROM rma_lines rl LEFT JOIN products p ON rl.product_id = p.id WHERE rl.rma_id = :id ORDER BY rl.id"
+            }
+          },
+          "returns": {
+            "schema_ref": "rmas",
+            "with": [
+              "rma_lines"
+            ]
+          }
+        },
+        {
+          "name": "returns_create_rma",
+          "desc": "Inserts a new RMA header record.",
+          "type": "insert",
+          "table": "rmas",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "rma_number",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "sales_order_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "reason",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO rmas (id, rma_number, company_id, sales_order_id, status, reason, requested_at) VALUES (:id, :rma_number, :company_id, :sales_order_id, :status, :reason, CURRENT_TIMESTAMP)",
+          "returns": {
+            "schema_ref": "rmas"
+          }
+        },
+        {
+          "name": "returns_update_rma_status",
+          "desc": "Updates the status of an RMA.",
+          "type": "update",
+          "table": "rmas",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "UPDATE rmas SET status = :status, updated_at = CURRENT_TIMESTAMP WHERE id = :id"
+        },
+        {
+          "name": "returns_list_rma_lines_by_rma_id",
+          "desc": "Lists all RMA lines for a given RMA.",
+          "type": "select",
+          "table": "rma_lines",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "rma_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT rl.*, p.sku as product_sku, p.name as product_name FROM rma_lines rl LEFT JOIN products p ON rl.product_id = p.id WHERE rl.rma_id = :rma_id ORDER BY rl.id",
+          "returns": {
+            "schema_ref": "rma_lines",
+            "is_array": true
+          }
+        },
+        {
+          "name": "returns_create_rma_line",
+          "desc": "Inserts a new RMA line item.",
+          "type": "insert",
+          "table": "rma_lines",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "rma_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "product_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "quantity_requested",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "quantity_received",
+              "sql_type": "NUMERIC",
+              "default": 0
+            },
+            {
+              "name": "sales_order_line_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO rma_lines (id, rma_id, product_id, quantity_requested, quantity_received, sales_order_line_id) VALUES (:id, :rma_id, :product_id, :quantity_requested, :quantity_received, :sales_order_line_id)",
+          "returns": {
+            "schema_ref": "rma_lines"
+          }
+        },
+        {
+          "name": "returns_update_rma_line_received",
+          "desc": "Updates the received quantity and disposition for an RMA line.",
+          "type": "update",
+          "table": "rma_lines",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "quantity_received",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "disposition",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE rma_lines SET quantity_received = :quantity_received, disposition = :disposition, updated_at = CURRENT_TIMESTAMP WHERE id = :id"
+        }
+      ]
+    }
+  }
+}

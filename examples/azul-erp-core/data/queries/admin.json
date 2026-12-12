@@ -1,0 +1,712 @@
+{
+  "queries": {
+    "modules": {
+      "admin": [
+        {
+          "name": "admin_list_all_permissions",
+          "desc": "Provides a comprehensive, static list of all permission keys available in the system, grouped by module.",
+          "type": "static_list",
+          "table": null,
+          "penalty": 0,
+          "note": "This query is conceptual and should be generated from compile-time constants, not a database query.",
+          "params": [],
+          "sql": "-- Static list, generated from code constants.",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "desc": "The permission key (e.g., 'admin:users:create')."
+                },
+                "description": {
+                  "type": "string",
+                  "desc": "A human-readable description of the permission."
+                },
+                "group": {
+                  "type": "string",
+                  "desc": "The module group the permission belongs to."
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "admin_list_users_paginated",
+          "desc": "Lists users with support for pagination, sorting, and filtering. Designed to power the main User Management table view.",
+          "type": "select",
+          "table": "users",
+          "penalty": 30,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Full-text search query for 'full_name' and 'email'.",
+              "is_optional": true
+            },
+            {
+              "name": "role_id",
+              "sql_type": "TEXT",
+              "desc": "Filter by a specific role ID.",
+              "is_optional": true
+            },
+            {
+              "name": "is_active",
+              "sql_type": "BOOLEAN",
+              "desc": "Filter by active status (true or false).",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Number of records to return for pagination.",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Offset for pagination.",
+              "default": 0
+            },
+            {
+              "name": "sort_by",
+              "sql_type": "TEXT",
+              "desc": "Column to sort by (e.g., 'full_name', 'last_login_at').",
+              "default": "full_name"
+            },
+            {
+              "name": "sort_order",
+              "sql_type": "TEXT",
+              "desc": "'ASC' or 'DESC'.",
+              "default": "ASC"
+            }
+          ],
+          "sql": "SELECT u.id, u.full_name, u.email, u.last_login_at, u.is_active, r.name as role_name FROM users u JOIN roles r ON u.role_id = r.id WHERE (u.full_name LIKE '%' || COALESCE(:q, '') || '%' OR u.email LIKE '%' || COALESCE(:q, '') || '%') AND (:role_id IS NULL OR u.role_id = :role_id) AND (:is_active IS NULL OR u.is_active = :is_active) ORDER BY u.full_name ASC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "type": "array",
+            "items": {
+              "schema_ref": "users",
+              "subset": [
+                "id",
+                "full_name",
+                "email",
+                "last_login_at",
+                "is_active"
+              ],
+              "with": [
+                "role"
+              ]
+            }
+          },
+          "order_by": [
+            "u.full_name",
+            "u.email",
+            "u.last_login_at",
+            "r.name"
+          ]
+        },
+        {
+          "name": "admin_count_users",
+          "desc": "Counts the total number of users matching a given filter set, used for pagination controls.",
+          "type": "select_one",
+          "table": "users",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Full-text search query for 'full_name' and 'email'.",
+              "is_optional": true
+            },
+            {
+              "name": "role_id",
+              "sql_type": "TEXT",
+              "desc": "Filter by a specific role ID.",
+              "is_optional": true
+            },
+            {
+              "name": "is_active",
+              "sql_type": "BOOLEAN",
+              "desc": "Filter by active status (true or false).",
+              "is_optional": true
+            }
+          ],
+          "sql": "SELECT COUNT(*) as total FROM users WHERE (full_name LIKE '%' || COALESCE(:q, '') || '%' OR email LIKE '%' || COALESCE(:q, '') || '%') AND (:role_id IS NULL OR role_id = :role_id) AND (:is_active IS NULL OR is_active = :is_active)",
+          "returns": {
+            "type": "integer"
+          }
+        },
+        {
+          "name": "admin_create_user",
+          "desc": "Inserts a new user record into the database.",
+          "type": "insert",
+          "table": "users",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The new user's UUID."
+            },
+            {
+              "name": "email",
+              "sql_type": "TEXT",
+              "desc": "User's unique email."
+            },
+            {
+              "name": "full_name",
+              "sql_type": "TEXT",
+              "desc": "User's full name."
+            },
+            {
+              "name": "password_hash",
+              "sql_type": "TEXT",
+              "desc": "The Argon2id hashed password."
+            },
+            {
+              "name": "role_id",
+              "sql_type": "TEXT",
+              "desc": "The user's role ID."
+            },
+            {
+              "name": "is_active",
+              "sql_type": "BOOLEAN",
+              "desc": "Active status."
+            }
+          ],
+          "sql": "INSERT INTO users (id, email, full_name, password_hash, role_id, is_active) VALUES (:id, :email, :full_name, :password_hash, :role_id, :is_active)",
+          "returns": {
+            "schema_ref": "users"
+          }
+        },
+        {
+          "name": "admin_get_user_by_id_with_details",
+          "desc": "Retrieves a single user's full details, including role name, for the user edit form.",
+          "type": "select_one",
+          "table": "users",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The user's ID."
+            }
+          ],
+          "sql": "SELECT u.*, r.name as role_name FROM users u JOIN roles r ON u.role_id = r.id WHERE u.id = :id",
+          "returns": {
+            "schema_ref": "users",
+            "with": [
+              "role"
+            ]
+          }
+        },
+        {
+          "name": "admin_update_user",
+          "desc": "Updates an existing user's details. Does not update password.",
+          "type": "update",
+          "table": "users",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the user to update."
+            },
+            {
+              "name": "full_name",
+              "sql_type": "TEXT",
+              "desc": "User's full name."
+            },
+            {
+              "name": "role_id",
+              "sql_type": "TEXT",
+              "desc": "The user's role ID."
+            },
+            {
+              "name": "is_active",
+              "sql_type": "BOOLEAN",
+              "desc": "Active status."
+            }
+          ],
+          "sql": "UPDATE users SET full_name = :full_name, role_id = :role_id, is_active = :is_active, updated_at = CURRENT_TIMESTAMP WHERE id = :id",
+          "returns": {
+            "schema_ref": "users"
+          }
+        },
+        {
+          "name": "admin_update_user_password",
+          "desc": "Updates only the password hash for a specific user.",
+          "type": "update",
+          "table": "users",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the user to update."
+            },
+            {
+              "name": "password_hash",
+              "sql_type": "TEXT",
+              "desc": "The new hashed password."
+            }
+          ],
+          "sql": "UPDATE users SET password_hash = :password_hash, updated_at = CURRENT_TIMESTAMP WHERE id = :id"
+        },
+        {
+          "name": "admin_list_roles",
+          "desc": "Retrieves a list of all user roles, typically for populating dropdowns.",
+          "type": "select",
+          "table": "roles",
+          "penalty": 2,
+          "params": [],
+          "sql": "SELECT id, name, description FROM roles ORDER BY name ASC",
+          "returns": {
+            "schema_ref": "roles",
+            "is_array": true
+          }
+        },
+        {
+          "name": "admin_get_role_with_permissions",
+          "desc": "Retrieves a single role and all its associated permission keys.",
+          "type": "select_one",
+          "table": "roles",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the role."
+            }
+          ],
+          "sql": "SELECT r.*, GROUP_CONCAT(rp.permission_key) as permissions FROM roles r LEFT JOIN role_permissions rp ON r.id = rp.role_id WHERE r.id = :id GROUP BY r.id",
+          "returns": {
+            "schema_ref": "roles",
+            "with": [
+              "role_permissions"
+            ]
+          }
+        },
+        {
+          "name": "admin_replace_permissions_for_role",
+          "desc": "Atomically replaces all permissions for a given role. This involves a DELETE followed by multiple INSERTs inside a transaction.",
+          "type": "transaction",
+          "steps": [
+            {
+              "type": "delete",
+              "table": "role_permissions",
+              "sql": "DELETE FROM role_permissions WHERE role_id = :role_id"
+            },
+            {
+              "type": "insert",
+              "table": "role_permissions",
+              "sql": "INSERT INTO role_permissions (role_id, permission_key) SELECT :role_id, value FROM json_each(:permissions)"
+            }
+          ],
+          "penalty": 15,
+          "params": [
+            {
+              "name": "role_id",
+              "sql_type": "TEXT",
+              "desc": "The role to update."
+            },
+            {
+              "name": "permissions",
+              "sql_type": "TEXT",
+              "desc": "The new list of permission keys. (JSON array string)"
+            }
+          ]
+        },
+        {
+          "name": "admin_list_api_keys_paginated",
+          "desc": "Lists all API keys, excluding the secret hash, with pagination.",
+          "type": "select",
+          "table": "api_keys",
+          "penalty": 25,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit.",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset.",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT a.id, a.name, a.key_prefix, a.last_used_at, a.is_active, r.name as role_name, u.full_name as scoped_user_name FROM api_keys a JOIN roles r ON a.role_id = r.id LEFT JOIN users u ON a.scoped_user_id = u.id ORDER BY a.created_at DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "api_keys",
+            "is_array": true,
+            "with": [
+              "role",
+              "scoped_user"
+            ]
+          }
+        },
+        {
+          "name": "admin_create_api_key",
+          "desc": "Inserts a new API key record into the database.",
+          "type": "insert",
+          "table": "api_keys",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "key_prefix",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "hashed_key",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "created_by_user_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "scoped_user_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "role_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "expires_at",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO api_keys (id, key_prefix, hashed_key, name, created_by_user_id, scoped_user_id, role_id, expires_at) VALUES (:id, :key_prefix, :hashed_key, :name, :created_by_user_id, :scoped_user_id, :role_id, :expires_at)",
+          "returns": {
+            "schema_ref": "api_keys"
+          }
+        },
+        {
+          "name": "admin_list_custom_field_definitions",
+          "desc": "Retrieves all custom field definitions.",
+          "type": "select",
+          "table": "custom_field_definitions",
+          "penalty": 5,
+          "params": [],
+          "sql": "SELECT * FROM custom_field_definitions ORDER BY entity_type, display_order",
+          "returns": {
+            "schema_ref": "custom_field_definitions",
+            "is_array": true
+          }
+        },
+        {
+          "name": "admin_list_number_sequences",
+          "desc": "Retrieves all number sequence configurations.",
+          "type": "select",
+          "table": "number_sequences",
+          "penalty": 2,
+          "params": [],
+          "sql": "SELECT * FROM number_sequences ORDER BY entity_type",
+          "returns": {
+            "schema_ref": "number_sequences",
+            "is_array": true
+          }
+        },
+        {
+          "name": "admin_delete_user",
+          "desc": "Deletes a user record. In a production system, this should be a soft delete by setting `is_active` to 0.",
+          "type": "delete",
+          "table": "users",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the user to delete."
+            }
+          ],
+          "sql": "DELETE FROM users WHERE id = :id"
+        },
+        {
+          "name": "admin_list_company_access_for_user",
+          "desc": "Fetches the company-specific access rules for a user to populate the embedded table in the user form.",
+          "type": "select",
+          "table": "user_company_access",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "user_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the user."
+            }
+          ],
+          "sql": "SELECT uca.company_id, uca.role_id, c.name as company_name, r.name as role_name FROM user_company_access uca JOIN companies c ON uca.company_id = c.id JOIN roles r ON uca.role_id = r.id WHERE uca.user_id = :user_id",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "user_company_access",
+            "with": [
+              "company",
+              "role"
+            ]
+          }
+        },
+        {
+          "name": "admin_delete_company_access",
+          "desc": "Removes a specific company access grant from a user.",
+          "type": "delete",
+          "table": "user_company_access",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "user_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "DELETE FROM user_company_access WHERE user_id = :user_id AND company_id = :company_id"
+        },
+        {
+          "name": "admin_revoke_api_key",
+          "desc": "Revokes an API key, making it invalid. This can be a hard delete or setting an `is_active` flag to 0.",
+          "type": "delete",
+          "table": "api_keys",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the API key to revoke."
+            }
+          ],
+          "sql": "DELETE FROM api_keys WHERE id = :id"
+        },
+        {
+          "name": "admin_create_custom_field_definition",
+          "desc": "Inserts a new custom_field_definition record.",
+          "type": "insert",
+          "table": "custom_field_definitions",
+          "penalty": 10,
+          "generated": "insert"
+        },
+        {
+          "name": "admin_update_custom_field_definition",
+          "desc": "Updates an existing custom_field_definition record.",
+          "type": "update",
+          "table": "custom_field_definitions",
+          "penalty": 10,
+          "generated": "update"
+        },
+        {
+          "name": "admin_update_number_sequence",
+          "desc": "Updates an existing number_sequence record.",
+          "type": "update",
+          "table": "number_sequences",
+          "penalty": 10,
+          "generated": "update"
+        },
+        {
+          "name": "admin_get_custom_field_definition_by_id",
+          "type": "select_one",
+          "table": "custom_field_definitions",
+          "desc": "Retrieves a single custom field definition by its primary key.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the custom field definition."
+            }
+          ],
+          "sql": "SELECT * FROM custom_field_definitions WHERE id = :id",
+          "returns": {
+            "schema_ref": "custom_field_definitions"
+          }
+        },
+        {
+          "name": "admin_get_number_sequence_by_id",
+          "type": "select_one",
+          "table": "number_sequences",
+          "desc": "Retrieves a single number sequence by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the number sequence."
+            }
+          ],
+          "sql": "SELECT * FROM number_sequences WHERE id = :id",
+          "returns": {
+            "schema_ref": "number_sequences"
+          }
+        },
+        {
+          "name": "admin_list_audit_log_paginated",
+          "type": "select",
+          "table": "audit_logs",
+          "desc": "Lists audit_logs with pagination support.",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM audit_logs ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "audit_logs"
+          }
+        },
+        {
+          "name": "admin_update_role_permissions",
+          "desc": "Atomically replaces all permissions for a given role. Deletes existing permissions and inserts new ones.",
+          "type": "transaction",
+          "table": "role_permissions",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "role_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "permissions",
+              "sql_type": "TEXT",
+              "desc": "Array of permission key strings to assign. (JSON array string)"
+            }
+          ],
+          "steps": [
+            {
+              "type": "delete",
+              "table": "role_permissions",
+              "sql": "DELETE FROM role_permissions WHERE role_id = :role_id"
+            },
+            {
+              "type": "insert",
+              "table": "role_permissions",
+              "sql": "INSERT INTO role_permissions (role_id, permission_key) SELECT :role_id, value FROM json_each(:permissions)"
+            }
+          ]
+        },
+        {
+          "name": "admin_create_ui_profile",
+          "desc": "Creates a new UI profile with its associated element visibility rules.",
+          "type": "transaction",
+          "table": "ui_profiles",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "elements",
+              "sql_type": "TEXT",
+              "desc": "Array of {element_id, visibility} objects. (JSON array string)"
+            }
+          ],
+          "steps": [
+            {
+              "type": "insert",
+              "table": "ui_profiles",
+              "sql": "INSERT INTO ui_profiles (id, name, description) VALUES (:id, :name, :description)"
+            },
+            {
+              "type": "insert",
+              "table": "ui_profile_elements",
+              "sql": "INSERT INTO ui_profile_elements (ui_profile_id, element_id, visibility) SELECT :id, json_extract(value, '$.element_id'), json_extract(value, '$.visibility') FROM json_each(:elements)"
+            }
+          ],
+          "returns": {
+            "schema_ref": "ui_profiles"
+          }
+        },
+        {
+          "name": "admin_update_ui_profile",
+          "desc": "Updates a UI profile and replaces its element visibility rules.",
+          "type": "transaction",
+          "table": "ui_profiles",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "elements",
+              "sql_type": "TEXT",
+              "desc": "Array of {element_id, visibility} objects. (JSON array string)"
+            }
+          ],
+          "steps": [
+            {
+              "type": "update",
+              "table": "ui_profiles",
+              "sql": "UPDATE ui_profiles SET name = :name, description = :description, updated_at = CURRENT_TIMESTAMP WHERE id = :id"
+            },
+            {
+              "type": "delete",
+              "table": "ui_profile_elements",
+              "sql": "DELETE FROM ui_profile_elements WHERE ui_profile_id = :id"
+            },
+            {
+              "type": "insert",
+              "table": "ui_profile_elements",
+              "sql": "INSERT INTO ui_profile_elements (ui_profile_id, element_id, visibility) SELECT :id, json_extract(value, '$.element_id'), json_extract(value, '$.visibility') FROM json_each(:elements)"
+            }
+          ],
+          "returns": {
+            "schema_ref": "ui_profiles"
+          }
+        }
+      ]
+    },
+    "admin_list_number_sequences": {
+      "type": "select",
+      "module": "admin",
+      "table": "number_sequences",
+      "description": "Retrieves all number sequence configurations.",
+      "penalty": 2,
+      "sql": "SELECT * FROM number_sequences ORDER BY entity_type",
+      "returns": {
+        "schema_ref": "array<schema:number_sequences>"
+      }
+    }
+  }
+}

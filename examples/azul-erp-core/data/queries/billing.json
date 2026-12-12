@@ -1,0 +1,93 @@
+{
+  "queries": {
+    "modules": {
+      "billing": [
+        {
+          "name": "billing_list_subscription_plans",
+          "desc": "Retrieves all available subscription plans.",
+          "type": "select",
+          "table": "subscription_plans",
+          "penalty": 5,
+          "params": [],
+          "sql": "SELECT * FROM subscription_plans WHERE is_active = 1",
+          "returns": {
+            "schema_ref": "subscription_plans",
+            "is_array": true
+          }
+        },
+        {
+          "name": "billing_list_subscriptions_paginated",
+          "desc": "Lists customer subscriptions with filtering and pagination.",
+          "type": "select",
+          "table": "subscriptions",
+          "penalty": 30,
+          "params": [
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "SELECT s.*, c.name as company_name, sp.name as plan_name FROM subscriptions s JOIN companies c ON s.company_id = c.id JOIN subscription_plans sp ON s.plan_id = sp.id WHERE (:status IS NULL OR s.status = :status) AND (:company_id IS NULL OR s.company_id = :company_id)",
+          "returns": {
+            "schema_ref": "subscriptions",
+            "is_array": true,
+            "with": [
+              "company",
+              "plan"
+            ]
+          }
+        },
+        {
+          "name": "billing_get_subscriptions_due_for_invoicing",
+          "desc": "Finds all active subscriptions where the next billing date is today or in the past. This is the primary query for the billing run tool.",
+          "type": "select",
+          "table": "subscriptions",
+          "penalty": 25,
+          "params": [
+            {
+              "name": "run_date",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT * FROM subscriptions WHERE status = 'ACTIVE' AND next_billing_date <= :run_date",
+          "returns": {
+            "schema_ref": "subscriptions",
+            "is_array": true
+          }
+        },
+        {
+          "name": "generic_insert",
+          "desc": "Inserts a new subscription_plan record.",
+          "type": "insert",
+          "table": "subscription_plans",
+          "penalty": 10,
+          "generated": "insert"
+        },
+        {
+          "name": "billing_get_subscription_by_id",
+          "type": "select_one",
+          "table": "subscriptions",
+          "desc": "Retrieves a single subscription by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the subscription."
+            }
+          ],
+          "sql": "SELECT * FROM subscriptions WHERE id = :id",
+          "returns": {
+            "schema_ref": "subscriptions"
+          }
+        }
+      ]
+    }
+  }
+}

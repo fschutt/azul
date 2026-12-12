@@ -1,0 +1,934 @@
+{
+  "queries": {
+    "modules": {
+      "manufacturing": [
+        {
+          "name": "manufacturing_create_bom_header",
+          "desc": "Inserts a new Bill of Materials header record, linking it to a finished product.",
+          "type": "insert",
+          "table": "bills_of_materials",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The new BOM's UUID."
+            },
+            {
+              "name": "product_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the finished product."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "A human-readable name for this BOM."
+            },
+            {
+              "name": "is_active",
+              "sql_type": "BOOLEAN",
+              "desc": "Whether this BOM is active for use."
+            },
+            {
+              "name": "yield_quantity",
+              "sql_type": "NUMERIC",
+              "desc": "How many units this BOM produces."
+            }
+          ],
+          "sql": "INSERT INTO bills_of_materials (id, product_id, name, is_active, yield_quantity) VALUES (:id, :product_id, :name, :is_active, :yield_quantity)",
+          "returns": {
+            "schema_ref": "bills_of_materials"
+          }
+        },
+        {
+          "name": "manufacturing_create_bom_line",
+          "desc": "Inserts a single component line into a Bill of Materials.",
+          "type": "insert",
+          "table": "bill_of_material_lines",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The new BOM line's UUID."
+            },
+            {
+              "name": "bom_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the parent BOM header."
+            },
+            {
+              "name": "line_number",
+              "sql_type": "INTEGER",
+              "desc": "The sequence of this component."
+            },
+            {
+              "name": "component_product_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the component product."
+            },
+            {
+              "name": "quantity",
+              "sql_type": "NUMERIC",
+              "desc": "The quantity of the component required."
+            },
+            {
+              "name": "scrap_factor_percent",
+              "sql_type": "NUMERIC",
+              "desc": "Additional percentage for expected scrap."
+            }
+          ],
+          "sql": "INSERT INTO bill_of_material_lines (id, bom_id, line_number, component_product_id, quantity, scrap_factor_percent) VALUES (:id, :bom_id, :line_number, :component_product_id, :quantity, :scrap_factor_percent)"
+        },
+        {
+          "name": "manufacturing_list_boms_paginated",
+          "desc": "Retrieves a paginated list of all Bills of Materials, joining with the products table to show the finished good's name.",
+          "type": "select",
+          "table": "bills_of_materials",
+          "penalty": 25,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT b.id, b.name, b.is_active, p.name as product_name FROM bills_of_materials b JOIN products p ON b.product_id = p.id ORDER BY p.name LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "bills_of_materials",
+            "with": [
+              "product"
+            ]
+          }
+        },
+        {
+          "name": "manufacturing_get_bom_with_lines_by_id",
+          "desc": "Retrieves a single BOM header and all of its associated component lines.",
+          "type": "select_one_with_many",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the BOM to retrieve."
+            }
+          ],
+          "parent": {
+            "sql": "SELECT * FROM bills_of_materials WHERE id = :id"
+          },
+          "children": {
+            "sql": "SELECT * FROM bill_of_material_lines WHERE bom_id = :id"
+          },
+          "returns": {
+            "schema_ref": "bills_of_materials",
+            "with": [
+              "bill_of_material_lines"
+            ]
+          }
+        },
+        {
+          "name": "manufacturing_delete_bom_lines_by_bom_id",
+          "desc": "Deletes all component lines associated with a specific BOM. Used when updating a BOM.",
+          "type": "delete",
+          "table": "bill_of_material_lines",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "bom_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the parent BOM."
+            }
+          ],
+          "sql": "DELETE FROM bill_of_material_lines WHERE bom_id = :bom_id"
+        },
+        {
+          "name": "manufacturing_hard_delete_bom_by_id",
+          "desc": "Permanently deletes a bill of materials header record.",
+          "type": "delete",
+          "table": "bills_of_materials",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the BOM to delete."
+            }
+          ],
+          "sql": "DELETE FROM bills_of_materials WHERE id = :id"
+        },
+        {
+          "name": "manufacturing_create_work_order",
+          "desc": "Inserts a new work order record into the database.",
+          "type": "insert",
+          "table": "work_orders",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The new work order's UUID."
+            },
+            {
+              "name": "work_order_number",
+              "sql_type": "TEXT",
+              "desc": "The generated unique work order number."
+            },
+            {
+              "name": "product_id",
+              "sql_type": "TEXT",
+              "desc": "The product to be manufactured."
+            },
+            {
+              "name": "bom_id",
+              "sql_type": "TEXT",
+              "desc": "The BOM version to be used."
+            },
+            {
+              "name": "quantity_to_produce",
+              "sql_type": "NUMERIC",
+              "desc": "The target quantity."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "The initial status, e.g., 'PENDING'."
+            },
+            {
+              "name": "scheduled_start_date",
+              "sql_type": "TEXT",
+              "desc": "Optional scheduled start date."
+            }
+          ],
+          "sql": "INSERT INTO work_orders (id, work_order_number, product_id, bom_id, quantity_to_produce, status, scheduled_start_date) VALUES (:id, :work_order_number, :product_id, :bom_id, :quantity_to_produce, :status, :scheduled_start_date)",
+          "returns": {
+            "schema_ref": "work_orders"
+          }
+        },
+        {
+          "name": "manufacturing_get_active_bom_for_product",
+          "desc": "Finds the currently active Bill of Materials for a given product ID. Used when creating a new work order.",
+          "type": "select_one",
+          "table": "bills_of_materials",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "product_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the finished product."
+            }
+          ],
+          "sql": "SELECT * FROM bills_of_materials WHERE product_id = :product_id AND is_active = 1 LIMIT 1",
+          "returns": {
+            "schema_ref": "bills_of_materials"
+          }
+        },
+        {
+          "name": "manufacturing_get_bom_components_by_bom_id",
+          "desc": "Retrieves all component lines for a given BOM ID. Used to calculate required materials for a work order.",
+          "type": "select",
+          "table": "bill_of_material_lines",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "bom_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the BOM."
+            }
+          ],
+          "sql": "SELECT * FROM bill_of_material_lines WHERE bom_id = :bom_id",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "bill_of_material_lines"
+          }
+        },
+        {
+          "name": "manufacturing_list_work_orders_paginated",
+          "desc": "Retrieves a paginated list of work orders, including the name of the product being manufactured.",
+          "type": "select",
+          "table": "work_orders",
+          "penalty": 30,
+          "params": [
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Optional filter by work order status.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT w.*, p.name as product_name FROM work_orders w JOIN products p ON w.product_id = p.id WHERE (:status IS NULL OR w.status = :status) ORDER BY w.work_order_number DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "work_orders",
+            "with": [
+              "product"
+            ]
+          }
+        },
+        {
+          "name": "manufacturing_update_work_order_status",
+          "desc": "Updates the status and relevant timestamps of a work order.",
+          "type": "update",
+          "table": "work_orders",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the work order to update."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "The new status."
+            },
+            {
+              "name": "actual_start_date",
+              "sql_type": "TEXT",
+              "desc": "Timestamp when production started.",
+              "is_optional": true
+            },
+            {
+              "name": "completed_date",
+              "sql_type": "TEXT",
+              "desc": "Timestamp when production finished.",
+              "is_optional": true
+            },
+            {
+              "name": "quantity_produced",
+              "sql_type": "NUMERIC",
+              "desc": "The final quantity produced.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE work_orders SET status = :status, actual_start_date = COALESCE(:actual_start_date, actual_start_date), completed_date = COALESCE(:completed_date, completed_date), quantity_produced = COALESCE(:quantity_produced, quantity_produced) WHERE id = :id"
+        },
+        {
+          "name": "manufacturing_check_bom_usage",
+          "desc": "Checks if a Bill of Materials is currently or was previously used in any work orders.",
+          "type": "select_one",
+          "table": "work_orders",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "bom_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the BOM to check."
+            }
+          ],
+          "sql": "SELECT COUNT(*) as count FROM work_orders WHERE bom_id = :bom_id",
+          "returns": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "name": "manufacturing_get_total_demand_for_period",
+          "desc": "A heavy analytical query that aggregates all sources of demand (open sales orders, demand forecasts) for a given period. This is a primary input for an MRP run.",
+          "type": "select",
+          "table": "sales_order_lines",
+          "penalty": 80,
+          "params": [
+            {
+              "name": "start_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT sol.product_id, SUM(sol.quantity - sol.quantity_shipped) as required_quantity FROM sales_order_lines sol JOIN sales_orders so ON sol.sales_order_id = so.id WHERE so.expected_delivery_date BETWEEN :start_date AND :end_date AND so.status NOT IN ('SHIPPED', 'CANCELLED') GROUP BY sol.product_id UNION ALL SELECT df.product_id, SUM(df.forecasted_quantity) as required_quantity FROM demand_forecasts df WHERE df.period BETWEEN :start_date AND :end_date GROUP BY df.product_id",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "type": "object",
+              "properties": {
+                "product_id": {
+                  "type": "string"
+                },
+                "required_quantity": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "manufacturing_get_current_supply",
+          "desc": "Aggregates all sources of supply (inventory on hand, open purchase orders, open work orders) for a list of products. This is a primary input for an MRP run.",
+          "type": "select",
+          "table": "products",
+          "penalty": 75,
+          "params": [
+            {
+              "name": "product_ids",
+              "sql_type": "TEXT",
+              "desc": "A JSON array of product ids."
+            }
+          ],
+          "sql": "SELECT products.id as product_id, (SELECT SUM(sl.quantity_on_hand) FROM stock_levels sl WHERE sl.product_id = products.id) as on_hand, (SELECT SUM(pol.quantity - pol.quantity_received) FROM purchase_order_lines pol JOIN purchase_orders po ON pol.purchase_order_id = po.id WHERE pol.product_id = products.id AND po.status IN ('SENT', 'PARTIALLY_RECEIVED')) as on_order, (SELECT SUM(wo.quantity_to_produce - wo.quantity_produced) FROM work_orders wo WHERE wo.product_id = products.id AND wo.status IN ('PENDING', 'IN_PROGRESS')) as in_production FROM products WHERE products.id IN (SELECT value FROM json_each(:product_ids))",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "type": "object",
+              "properties": {
+                "product_id": {
+                  "type": "string"
+                },
+                "on_hand": {
+                  "type": "number"
+                },
+                "on_order": {
+                  "type": "number"
+                },
+                "in_production": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "manufacturing_create_mrp_run",
+          "desc": "Inserts a header record to log the execution of an MRP run.",
+          "type": "insert",
+          "table": "mrp_runs",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "run_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO mrp_runs (id, run_date, status) VALUES (:id, :run_date, :status)",
+          "returns": {
+            "schema_ref": "mrp_runs"
+          }
+        },
+        {
+          "name": "manufacturing_create_mrp_suggestions_batch",
+          "desc": "Inserts the results of an MRP calculation (the suggested POs and WOs) in a single batch operation.",
+          "type": "insert_batch",
+          "table": "mrp_suggestions",
+          "penalty": 30,
+          "params": [
+            {
+              "name": "suggestions",
+              "sql_type": "TEXT",
+              "desc": "A JSON array of objects, one per row, keyed by column name."
+            }
+          ],
+          "sql": "INSERT INTO mrp_suggestions (id, mrp_run_id, suggestion_type, product_id, quantity, due_date, status) SELECT json_extract(value, '$.id'), json_extract(value, '$.mrp_run_id'), json_extract(value, '$.suggestion_type'), json_extract(value, '$.product_id'), json_extract(value, '$.quantity'), json_extract(value, '$.due_date'), COALESCE(json_extract(value, '$.status'), 'PENDING') FROM json_each(:suggestions)",
+          "returns": {
+            "type": "integer",
+            "desc": "Number of suggestions inserted."
+          }
+        },
+        {
+          "name": "manufacturing_list_assets_for_maintenance",
+          "desc": "Retrieves a list of fixed assets (machines) that are due for maintenance based on their plans.",
+          "type": "select",
+          "table": "fixed_assets",
+          "penalty": 45,
+          "params": [
+            {
+              "name": "as_of_date",
+              "sql_type": "TEXT",
+              "desc": "The date to check for due maintenance."
+            }
+          ],
+          "joins": [
+            {
+              "table": "maintenance_plans",
+              "on": "fixed_assets.id = maintenance_plans.asset_id"
+            }
+          ],
+          "sql": "SELECT fixed_assets.* FROM fixed_assets JOIN maintenance_plans mp ON fixed_assets.id = mp.asset_id WHERE fixed_assets.status <> 'DISPOSED' AND (SELECT date(MAX(ml.maintenance_date), '+' || mp.interval_days || ' days') FROM maintenance_logs ml WHERE ml.asset_id = fixed_assets.id) <= :as_of_date",
+          "returns": {
+            "schema_ref": "fixed_assets",
+            "is_array": true
+          }
+        },
+        {
+          "name": "manufacturing_create_maintenance_log",
+          "desc": "Inserts a new log entry after a maintenance activity has been performed on an asset.",
+          "type": "insert",
+          "table": "maintenance_logs",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "asset_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "maintenance_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "cost",
+              "sql_type": "NUMERIC",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO maintenance_logs (id, asset_id, maintenance_date, description, cost) VALUES (:id, :asset_id, :maintenance_date, :description, :cost)",
+          "returns": {
+            "schema_ref": "maintenance_logs"
+          }
+        },
+        {
+          "name": "manufacturing_create_maintenance_plan",
+          "desc": "Inserts a new maintenance plan for a fixed asset.",
+          "type": "insert",
+          "table": "maintenance_plans",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "asset_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "plan_type",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "interval_days",
+              "sql_type": "INTEGER",
+              "is_optional": true
+            },
+            {
+              "name": "interval_hours",
+              "sql_type": "INTEGER",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO maintenance_plans (id, asset_id, plan_type, interval_days, interval_hours) VALUES (:id, :asset_id, :plan_type, :interval_days, :interval_hours)",
+          "returns": {
+            "schema_ref": "maintenance_plans"
+          }
+        },
+        {
+          "name": "manufacturing_list_maintenance_logs",
+          "desc": "Lists maintenance_logs with pagination support.",
+          "type": "select",
+          "table": "maintenance_logs",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM maintenance_logs ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "maintenance_logs"
+          }
+        },
+        {
+          "name": "manufacturing_list_maintenance_plans",
+          "desc": "Lists maintenance_plans with pagination support.",
+          "type": "select",
+          "table": "maintenance_plans",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM maintenance_plans ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "maintenance_plans"
+          }
+        },
+        {
+          "name": "manufacturing_list_mrp_suggestions",
+          "desc": "Lists mrp_suggestions with pagination support.",
+          "type": "select",
+          "table": "mrp_suggestions",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM mrp_suggestions ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "mrp_suggestions"
+          }
+        },
+        {
+          "name": "generic_get_list_routings",
+          "desc": "Lists routings with pagination support.",
+          "type": "select",
+          "table": "routings",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM routings ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "routings"
+          }
+        },
+        {
+          "name": "generic_insert_routing",
+          "desc": "Inserts a new routing record.",
+          "type": "insert",
+          "table": "routings",
+          "penalty": 10,
+          "generated": "insert"
+        },
+        {
+          "name": "generic_get_list_work_centers",
+          "desc": "Lists work_centers with pagination support.",
+          "type": "select",
+          "table": "work_centers",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM work_centers ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "work_centers"
+          }
+        },
+        {
+          "name": "generic_insert_work_center",
+          "desc": "Inserts a new work_center record.",
+          "type": "insert",
+          "table": "work_centers",
+          "penalty": 10,
+          "generated": "insert"
+        },
+        {
+          "name": "manufacturing_get_work_order_by_id",
+          "type": "select_one",
+          "table": "work_orders",
+          "desc": "Retrieves a single work order by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the work order."
+            }
+          ],
+          "sql": "SELECT * FROM work_orders WHERE id = :id",
+          "returns": {
+            "schema_ref": "work_orders"
+          }
+        },
+        {
+          "name": "manufacturing_get_routing_by_id",
+          "desc": "Retrieves a single routing by ID.",
+          "type": "select_one",
+          "table": "routings",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The routing ID."
+            }
+          ],
+          "sql": "SELECT r.*, p.name as product_name FROM routings r LEFT JOIN products p ON r.product_id = p.id WHERE r.id = :id",
+          "returns": {
+            "schema_ref": "routings",
+            "with": [
+              "product"
+            ]
+          }
+        },
+        {
+          "name": "manufacturing_update_routing",
+          "desc": "Updates a routing.",
+          "type": "update",
+          "table": "routings",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The routing ID."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "Routing name.",
+              "is_optional": true
+            },
+            {
+              "name": "is_default",
+              "sql_type": "BOOLEAN",
+              "desc": "Default flag.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE routings SET name = :name, is_default = :is_default WHERE id = :id",
+          "returns": {
+            "schema_ref": "routings"
+          }
+        },
+        {
+          "name": "manufacturing_get_work_center_by_id",
+          "desc": "Retrieves a single work center by ID.",
+          "type": "select_one",
+          "table": "work_centers",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The work center ID."
+            }
+          ],
+          "sql": "SELECT * FROM work_centers WHERE id = :id",
+          "returns": {
+            "schema_ref": "work_centers"
+          }
+        },
+        {
+          "name": "manufacturing_update_work_center",
+          "desc": "Updates a work center.",
+          "type": "update",
+          "table": "work_centers",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The work center ID."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "Name.",
+              "is_optional": true
+            },
+            {
+              "name": "code",
+              "sql_type": "TEXT",
+              "desc": "Code.",
+              "is_optional": true
+            },
+            {
+              "name": "capacity_hours_per_day",
+              "sql_type": "NUMERIC",
+              "desc": "Daily capacity.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE work_centers SET name = :name, code = :code, capacity_hours_per_day = :capacity_hours_per_day WHERE id = :id",
+          "returns": {
+            "schema_ref": "work_centers"
+          }
+        },
+        {
+          "name": "manufacturing_list_routing_steps_for_work_order",
+          "desc": "Lists routing steps for a work order via its routing.",
+          "type": "select",
+          "table": "routing_steps",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "work_order_id",
+              "sql_type": "TEXT",
+              "desc": "The work order ID."
+            }
+          ],
+          "sql": "SELECT rs.*, wc.name as work_center_name FROM routing_steps rs LEFT JOIN work_centers wc ON rs.work_center_id = wc.id JOIN work_orders wo ON wo.routing_id = rs.routing_id WHERE wo.id = :work_order_id ORDER BY rs.step_number ASC",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "routing_steps",
+            "with": [
+              "work_center"
+            ]
+          }
+        },
+        {
+          "name": "manufacturing_create_bom",
+          "desc": "Creates a Bill of Materials header and its component lines in a single transaction.",
+          "type": "transaction",
+          "table": "bills_of_materials",
+          "penalty": 40,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "product_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "is_active",
+              "sql_type": "INTEGER",
+              "default": 1
+            },
+            {
+              "name": "yield_quantity",
+              "sql_type": "NUMERIC",
+              "default": 1
+            },
+            {
+              "name": "lines",
+              "sql_type": "TEXT",
+              "desc": "Array of {id, line_number, component_product_id, quantity, scrap_factor_percent}. (JSON array string)"
+            }
+          ],
+          "steps": [
+            {
+              "type": "insert",
+              "table": "bills_of_materials",
+              "sql": "INSERT INTO bills_of_materials (id, product_id, name, is_active, yield_quantity) VALUES (:id, :product_id, :name, :is_active, :yield_quantity)"
+            },
+            {
+              "type": "insert",
+              "table": "bill_of_material_lines",
+              "sql": "INSERT INTO bill_of_material_lines (id, bom_id, line_number, component_product_id, quantity, scrap_factor_percent) SELECT json_extract(value, '$.id'), :id, json_extract(value, '$.line_number'), json_extract(value, '$.component_product_id'), json_extract(value, '$.quantity'), COALESCE(json_extract(value, '$.scrap_factor_percent'), 0) FROM json_each(:lines)"
+            }
+          ],
+          "returns": {
+            "schema_ref": "bills_of_materials"
+          }
+        },
+        {
+          "name": "manufacturing_update_bom",
+          "desc": "Updates a BOM by replacing its component lines with a new set.",
+          "type": "transaction",
+          "table": "bills_of_materials",
+          "penalty": 45,
+          "params": [
+            {
+              "name": "bom_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "is_active",
+              "sql_type": "INTEGER"
+            },
+            {
+              "name": "yield_quantity",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "lines",
+              "sql_type": "TEXT",
+              "desc": "Array of {id, line_number, component_product_id, quantity, scrap_factor_percent}. (JSON array string)"
+            }
+          ],
+          "steps": [
+            {
+              "type": "update",
+              "table": "bills_of_materials",
+              "sql": "UPDATE bills_of_materials SET name = :name, is_active = :is_active, yield_quantity = :yield_quantity, updated_at = CURRENT_TIMESTAMP WHERE id = :bom_id"
+            },
+            {
+              "type": "delete",
+              "table": "bill_of_material_lines",
+              "sql": "DELETE FROM bill_of_material_lines WHERE bom_id = :bom_id"
+            },
+            {
+              "type": "insert",
+              "table": "bill_of_material_lines",
+              "sql": "INSERT INTO bill_of_material_lines (id, bom_id, line_number, component_product_id, quantity, scrap_factor_percent) SELECT json_extract(value, '$.id'), :bom_id, json_extract(value, '$.line_number'), json_extract(value, '$.component_product_id'), json_extract(value, '$.quantity'), COALESCE(json_extract(value, '$.scrap_factor_percent'), 0) FROM json_each(:lines)"
+            }
+          ],
+          "returns": {
+            "schema_ref": "bills_of_materials"
+          }
+        }
+      ]
+    }
+  }
+}

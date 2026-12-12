@@ -1,0 +1,327 @@
+{
+  "queries": {
+    "modules": {
+      "inventory": [
+        {
+          "name": "inventory_list_stock_levels_paginated",
+          "desc": "Lists the current inventory levels for all products across all warehouses. Supports filtering by product and warehouse. Expected to handle a large number of rows (products * warehouses).",
+          "type": "select",
+          "table": "stock_levels",
+          "penalty": 65,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Free-text search query on product name and SKU. Requires a join to the products table.",
+              "is_optional": true
+            },
+            {
+              "name": "warehouse_id",
+              "sql_type": "TEXT",
+              "desc": "Filter stock levels for a specific warehouse.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Number of records to return for pagination.",
+              "default": 100
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Offset for pagination.",
+              "default": 0
+            }
+          ],
+          "joins": [
+            {
+              "table": "products",
+              "on": "stock_levels.product_id = products.id"
+            },
+            {
+              "table": "warehouses",
+              "on": "stock_levels.warehouse_id = warehouses.id"
+            }
+          ],
+          "sql": "SELECT sl.*, p.sku as product_sku, p.name as product_name, w.name as warehouse_name FROM stock_levels sl JOIN products p ON sl.product_id = p.id JOIN warehouses w ON sl.warehouse_id = w.id WHERE (:q IS NULL OR p.name LIKE '%' || COALESCE(:q, '') || '%' OR p.sku LIKE '%' || COALESCE(:q, '') || '%') AND (:warehouse_id IS NULL OR sl.warehouse_id = :warehouse_id) ORDER BY p.name, w.name LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "stock_levels",
+            "is_array": true,
+            "with": [
+              "product",
+              "warehouse"
+            ]
+          }
+        },
+        {
+          "name": "inventory_list_warehouses",
+          "desc": "Lists all warehouses. Typically a small table, so no pagination needed.",
+          "type": "select",
+          "table": "warehouses",
+          "penalty": 5,
+          "params": [],
+          "sql": "SELECT * FROM warehouses ORDER BY name",
+          "returns": {
+            "schema_ref": "warehouses",
+            "is_array": true
+          }
+        },
+        {
+          "name": "inventory_get_stock_level_for_update",
+          "desc": "Retrieves a single stock_levels record for a specific product and warehouse, and locks the row to prevent race conditions during an update.",
+          "type": "select_one",
+          "table": "stock_levels",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "product_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the product."
+            },
+            {
+              "name": "warehouse_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the warehouse."
+            }
+          ],
+          "sql": "SELECT * FROM stock_levels WHERE product_id = :product_id AND warehouse_id = :warehouse_id",
+          "returns": {
+            "schema_ref": "stock_levels"
+          }
+        },
+        {
+          "name": "inventory_update_stock_level_quantity",
+          "desc": "Updates the quantity_on_hand for a specific product in a specific warehouse. To be used within a transaction after locking the row.",
+          "type": "update",
+          "table": "stock_levels",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "product_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the product to update."
+            },
+            {
+              "name": "warehouse_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the warehouse to update."
+            },
+            {
+              "name": "new_quantity_on_hand",
+              "sql_type": "NUMERIC",
+              "desc": "The new absolute quantity on hand."
+            }
+          ],
+          "sql": "UPDATE stock_levels SET quantity_on_hand = :new_quantity_on_hand WHERE product_id = :product_id AND warehouse_id = :warehouse_id"
+        },
+        {
+          "name": "inventory_create_stock_movement",
+          "desc": "Inserts a new record into the immutable stock_movements log to track an inventory change.",
+          "type": "insert",
+          "table": "stock_movements",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "UUID for the new movement."
+            },
+            {
+              "name": "product_id",
+              "sql_type": "TEXT",
+              "desc": "The product being moved."
+            },
+            {
+              "name": "from_warehouse_id",
+              "sql_type": "TEXT",
+              "desc": "Source warehouse ID (NULL for adjustments/receipts).",
+              "is_optional": true
+            },
+            {
+              "name": "to_warehouse_id",
+              "sql_type": "TEXT",
+              "desc": "Destination warehouse ID (NULL for adjustments/shipments).",
+              "is_optional": true
+            },
+            {
+              "name": "quantity",
+              "sql_type": "NUMERIC",
+              "desc": "The quantity moved (positive for additions, negative for subtractions)."
+            },
+            {
+              "name": "movement_type",
+              "sql_type": "TEXT",
+              "desc": "e.g., 'ADJUSTMENT', 'GOODS_RECEIPT'."
+            },
+            {
+              "name": "movement_date",
+              "sql_type": "TEXT",
+              "desc": "The date of the movement."
+            },
+            {
+              "name": "created_by_user_id",
+              "sql_type": "TEXT",
+              "desc": "The user performing the action."
+            },
+            {
+              "name": "project_id",
+              "sql_type": "TEXT",
+              "desc": "Optional project ID for job costing.",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO stock_movements (id, product_id, from_warehouse_id, to_warehouse_id, quantity, movement_type, movement_date, created_by_user_id, project_id) VALUES (:id, :product_id, :from_warehouse_id, :to_warehouse_id, :quantity, :movement_type, :movement_date, :created_by_user_id, :project_id)",
+          "returns": {
+            "schema_ref": "stock_movements"
+          }
+        },
+        {
+          "name": "inventory_list_lots_for_product_paginated",
+          "desc": "Lists all inventory lots for a specific product, ordered by expiry or received date. Could grow large for high-volume products.",
+          "type": "select",
+          "table": "inventory_lots",
+          "penalty": 40,
+          "params": [
+            {
+              "name": "product_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the product to fetch lots for."
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit.",
+              "default": 100
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset.",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT * FROM inventory_lots WHERE product_id = :product_id ORDER BY received_date DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "inventory_lots",
+            "is_array": true
+          }
+        },
+        {
+          "name": "inventory_list_serial_numbers_for_product_paginated",
+          "desc": "Lists all serial numbers for a specific product. This could become a very large table.",
+          "type": "select",
+          "table": "inventory_serial_numbers",
+          "penalty": 70,
+          "params": [
+            {
+              "name": "product_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the product to fetch serial numbers for."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Filter by status (e.g., 'IN_STOCK').",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit.",
+              "default": 100
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset.",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT * FROM inventory_serial_numbers WHERE product_id = :product_id AND status = :status ORDER BY serial_number LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "inventory_serial_numbers",
+            "is_array": true
+          }
+        },
+        {
+          "name": "inventory_list_inventory_counts_paginated",
+          "desc": "Lists stock_counts with pagination support.",
+          "type": "select",
+          "table": "inventory_counts",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM inventory_counts ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "inventory_counts"
+          }
+        },
+        {
+          "name": "inventory_get_count_with_lines",
+          "desc": "Retrieves a single stock_count by ID.",
+          "type": "select_one",
+          "table": "inventory_counts",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record."
+            }
+          ],
+          "sql": "SELECT * FROM inventory_counts WHERE id = :id",
+          "returns": {
+            "schema_ref": "inventory_counts"
+          }
+        },
+        {
+          "name": "inventory_update_count_line",
+          "desc": "Updates an existing stock_count_line record.",
+          "type": "update",
+          "table": "inventory_count_lines",
+          "penalty": 10,
+          "generated": "update"
+        },
+        {
+          "name": "inventory_list_stock_movements_paginated",
+          "desc": "Lists stock movements with optional product filter.",
+          "type": "select",
+          "table": "stock_movements",
+          "penalty": 25,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT sm.*, p.name as product_name FROM stock_movements sm LEFT JOIN products p ON sm.product_id = p.id ORDER BY sm.movement_date DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "stock_movements",
+            "with": [
+              "product"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

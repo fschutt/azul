@@ -1,0 +1,936 @@
+{
+  "queries": {
+    "modules": {
+      "sales": [
+        {
+          "name": "sales_list_companies_paginated",
+          "desc": "Retrieves a paginated list of companies with joins to get primary contact and default address info. Designed for the main company list view.",
+          "type": "select",
+          "table": "companies",
+          "penalty": 65,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Full-text search query on companies.name, companies.customer_number, and companies.vat_id.",
+              "is_optional": true
+            },
+            {
+              "name": "type",
+              "sql_type": "TEXT",
+              "desc": "Filter by company type (e.g., 'CUSTOMER', 'LEAD').",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Filter by status (e.g., 'ACTIVE').",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Number of records for pagination.",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Offset for pagination.",
+              "default": 0
+            },
+            {
+              "name": "sort_by",
+              "sql_type": "TEXT",
+              "desc": "Column to sort by (e.g., 'name', 'total_revenue').",
+              "is_optional": true
+            },
+            {
+              "name": "sort_order",
+              "sql_type": "TEXT",
+              "desc": "'ASC' or 'DESC'.",
+              "is_optional": true
+            }
+          ],
+          "sql": "SELECT c.id, c.customer_number, c.name, c.total_revenue, c.status, con.first_name || ' ' || con.last_name as primary_contact_full_name, adr.city FROM companies c LEFT JOIN contacts con ON c.id = con.company_id AND con.is_primary = 1 LEFT JOIN company_addresses ca ON c.id = ca.company_id AND ca.address_type = 'BILLING' AND ca.is_default = 1 LEFT JOIN addresses adr ON ca.address_id = adr.id WHERE 1=1 ORDER BY c.name ASC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "companies",
+            "is_array": true,
+            "subset": [
+              "id",
+              "customer_number",
+              "name",
+              "total_revenue",
+              "status"
+            ],
+            "with": [
+              "primary_contact",
+              "default_billing_address"
+            ]
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "c.name",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "c.customer_number",
+              "op": "like"
+            },
+            {
+              "param": "type",
+              "column": "c.type",
+              "op": "eq"
+            },
+            {
+              "param": "status",
+              "column": "c.status",
+              "op": "eq"
+            }
+          ],
+          "order_by": [
+            "c.name",
+            "c.customer_number",
+            "c.total_revenue",
+            "c.status"
+          ]
+        },
+        {
+          "name": "sales_get_company_details_by_id",
+          "desc": "Fetches a single company's complete details, including all associated addresses and contacts. Used for the company detail view.",
+          "type": "select_one",
+          "table": "companies",
+          "penalty": 30,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the company."
+            }
+          ],
+          "sql": "SELECT * FROM companies WHERE id = :id",
+          "returns": {
+            "schema_ref": "companies"
+          }
+        },
+        {
+          "name": "sales_list_addresses_for_company",
+          "desc": "Retrieves all addresses linked to a specific company.",
+          "type": "select",
+          "table": "addresses",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "company_id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the parent company."
+            }
+          ],
+          "sql": "SELECT a.*, ca.address_type, ca.is_default FROM addresses a JOIN company_addresses ca ON a.id = ca.address_id WHERE ca.company_id = :company_id",
+          "returns": {
+            "schema_ref": "addresses",
+            "is_array": true,
+            "with": [
+              "company_address_link_details"
+            ]
+          }
+        },
+        {
+          "name": "sales_list_contacts_for_company",
+          "desc": "Retrieves all contacts for a specific company.",
+          "type": "select",
+          "table": "contacts",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "company_id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the parent company."
+            }
+          ],
+          "sql": "SELECT * FROM contacts WHERE company_id = :company_id",
+          "returns": {
+            "schema_ref": "contacts",
+            "is_array": true
+          }
+        },
+        {
+          "name": "sales_create_company",
+          "desc": "Inserts a new company record.",
+          "type": "insert",
+          "table": "companies",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "customer_number",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "type",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "created_by_user_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "vat_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO companies (id, customer_number, name, type, status, created_by_user_id, vat_id) VALUES (:id, :customer_number, :name, :type, :status, :created_by_user_id, :vat_id)",
+          "returns": {
+            "schema_ref": "companies"
+          }
+        },
+        {
+          "name": "sales_update_company",
+          "desc": "Updates core details of an existing company.",
+          "type": "update",
+          "table": "companies",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "vat_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "updated_by_user_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "UPDATE companies SET name = :name, status = :status, vat_id = :vat_id, updated_by_user_id = :updated_by_user_id, updated_at = CURRENT_TIMESTAMP WHERE id = :id",
+          "returns": {
+            "schema_ref": "companies"
+          }
+        },
+        {
+          "name": "sales_list_invoices_paginated",
+          "desc": "Retrieves a paginated list of invoices with complex filtering for the main invoice list view. This is a heavy, frequently used query.",
+          "type": "select",
+          "table": "invoices",
+          "penalty": 85,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Full-text search on invoice_number and company.name.",
+              "is_optional": true
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT",
+              "desc": "Filter by a specific company.",
+              "is_optional": true
+            },
+            {
+              "name": "status_in",
+              "sql_type": "TEXT",
+              "desc": "A JSON array of statuses.",
+              "is_optional": true
+            },
+            {
+              "name": "issue_date_start",
+              "sql_type": "TEXT",
+              "desc": "Date range filter for issue_date.",
+              "is_optional": true
+            },
+            {
+              "name": "issue_date_end",
+              "sql_type": "TEXT",
+              "desc": "Date range filter for issue_date.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT i.id, i.invoice_number, i.issue_date, i.due_date, i.total_amount, i.amount_due, i.status, c.name as company_name, dl.name as dunning_level_name FROM invoices i JOIN companies c ON i.company_id = c.id LEFT JOIN dunning_levels dl ON i.dunning_level_id = dl.id WHERE 1=1 AND (:status_in IS NULL OR i.status IN (SELECT value FROM json_each(:status_in))) ORDER BY i.issue_date DESC, i.invoice_number DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "invoices",
+            "is_array": true,
+            "with": [
+              "company",
+              "dunning_level"
+            ]
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "i.invoice_number",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "c.name",
+              "op": "like"
+            },
+            {
+              "param": "company_id",
+              "column": "i.company_id",
+              "op": "eq"
+            },
+            {
+              "param": "issue_date_start",
+              "column": "i.issue_date",
+              "op": "ge"
+            },
+            {
+              "param": "issue_date_end",
+              "column": "i.issue_date",
+              "op": "le"
+            }
+          ]
+        },
+        {
+          "name": "sales_get_invoice_with_lines_by_id",
+          "desc": "Fetches a single invoice and all its associated line items.",
+          "type": "select",
+          "table": "invoices",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the invoice."
+            }
+          ],
+          "sql": "SELECT * FROM invoices WHERE id = :id",
+          "desc_long": "This logical query should be executed as two separate SQL queries to avoid cartesian products and improve performance: one for the header, one for the lines.",
+          "returns": {
+            "schema_ref": "invoices",
+            "with": [
+              "invoice_lines"
+            ]
+          }
+        },
+        {
+          "name": "sales_post_invoice",
+          "desc": "Updates an invoice's status to 'POSTED', sets the posted_at timestamp, and links it to a journal entry.",
+          "type": "update",
+          "table": "invoices",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "journal_entry_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "UPDATE invoices SET status = 'POSTED', is_posted = 1, posted_at = CURRENT_TIMESTAMP, journal_entry_id = :journal_entry_id WHERE id = :id AND status = 'DRAFT'"
+        },
+        {
+          "name": "sales_update_invoice_payment_status",
+          "desc": "Updates the amount_paid and amount_due on an invoice after a payment is allocated. Also updates the status if fully paid.",
+          "type": "update",
+          "table": "invoices",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The invoice ID to update."
+            }
+          ],
+          "sql": "UPDATE invoices SET amount_paid = COALESCE((SELECT SUM(allocated_amount) FROM invoice_payment_allocations WHERE invoice_id = :id), 0), amount_due = total_amount - COALESCE((SELECT SUM(allocated_amount) FROM invoice_payment_allocations WHERE invoice_id = :id), 0), status = CASE WHEN total_amount - COALESCE((SELECT SUM(allocated_amount) FROM invoice_payment_allocations WHERE invoice_id = :id), 0) <= 0 THEN 'PAID' ELSE 'PARTIALLY_PAID' END WHERE id = :id",
+          "desc_long": "The logic here is complex and better handled in the application layer. The query represents the final state update."
+        },
+        {
+          "name": "sales_create_payment_received",
+          "desc": "Inserts a record for a payment received from a customer.",
+          "type": "insert",
+          "table": "payments_received",
+          "penalty": 10,
+          "generated": "insert"
+        },
+        {
+          "name": "sales_create_payment_allocation",
+          "desc": "Creates a link between a payment and an invoice, allocating a specific amount.",
+          "type": "insert",
+          "table": "invoice_payment_allocations",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "payment_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "invoice_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "allocated_amount",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "allocation_date",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO invoice_payment_allocations (payment_id, invoice_id, allocated_amount, allocation_date) VALUES (:payment_id, :invoice_id, :allocated_amount, :allocation_date)"
+        },
+        {
+          "name": "sales_list_overdue_invoices_for_dunning_preview",
+          "desc": "Selects all invoices that are overdue and eligible for the next dunning level, for use in the dunning run preview.",
+          "type": "select",
+          "table": "invoices",
+          "penalty": 70,
+          "params": [
+            {
+              "name": "run_date",
+              "sql_type": "TEXT",
+              "desc": "The date the dunning run is being performed."
+            }
+          ],
+          "sql": "SELECT i.*, c.name as company_name, COALESCE(dl.level, 0) as current_dunning_level, COALESCE(dl.grace_days, 0) as current_grace_days FROM invoices i JOIN companies c ON i.company_id = c.id LEFT JOIN dunning_levels dl ON i.dunning_level_id = dl.id WHERE i.status IN ('POSTED', 'OVERDUE', 'PARTIALLY_PAID') AND i.due_date < :run_date AND (i.last_dunned_at IS NULL OR date(i.last_dunned_at, '+' || current_grace_days || ' days') < :run_date)",
+          "desc_long": "This is a complex query that finds invoices overdue beyond their current dunning level's grace period. Logic might be simplified in the application layer."
+        },
+        {
+          "name": "sales_update_invoice_dunning_level",
+          "desc": "Updates an invoice's dunning level and last dunned timestamp after a dunning run.",
+          "type": "update",
+          "table": "invoices",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The invoice ID."
+            },
+            {
+              "name": "new_dunning_level_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the new dunning level."
+            }
+          ],
+          "sql": "UPDATE invoices SET dunning_level_id = :new_dunning_level_id, last_dunned_at = CURRENT_TIMESTAMP WHERE id = :id"
+        },
+        {
+          "name": "sales_get_active_discount_rules",
+          "desc": "Retrieves all active discount rules with their associated conditions and actions. This is a critical, high-frequency query for the discount engine.",
+          "type": "select",
+          "table": "discount_rules",
+          "penalty": 50,
+          "params": [],
+          "sql": "SELECT * FROM discount_rules WHERE is_active = 1 ORDER BY priority ASC",
+          "desc_long": "This is logically three queries: fetch all active rules, then fetch all conditions and actions for those rule IDs.",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "discount_rules",
+            "with": [
+              "discount_conditions",
+              "discount_actions"
+            ]
+          }
+        },
+        {
+          "name": "sales_create_applied_discount",
+          "desc": "Creates an immutable record linking a sales order line or header to a discount rule that was applied.",
+          "type": "insert",
+          "table": "sales_order_applied_discounts",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "sales_order_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "discount_rule_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "applied_amount",
+              "sql_type": "NUMERIC"
+            }
+          ],
+          "sql": "INSERT INTO sales_order_applied_discounts (sales_order_id, discount_rule_id, applied_amount) VALUES (:sales_order_id, :discount_rule_id, :applied_amount)"
+        },
+        {
+          "name": "sales_create_product_warranty",
+          "desc": "Inserts a new product warranty policy.",
+          "type": "insert",
+          "table": "product_warranties",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "duration_months",
+              "sql_type": "INTEGER"
+            }
+          ],
+          "sql": "INSERT INTO product_warranties (id, name, duration_months) VALUES (:id, :name, :duration_months)",
+          "returns": {
+            "schema_ref": "product_warranties"
+          }
+        },
+        {
+          "name": "sales_create_asset_warranty",
+          "desc": "Creates a warranty record for a specific serialized asset sold to a customer.",
+          "type": "insert",
+          "table": "asset_warranties",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "serial_number_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "warranty_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "purchase_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "expiry_date",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO asset_warranties (id, serial_number_id, company_id, warranty_id, purchase_date, expiry_date) VALUES (:id, :serial_number_id, :company_id, :warranty_id, :purchase_date, :expiry_date)",
+          "returns": {
+            "schema_ref": "asset_warranties"
+          }
+        },
+        {
+          "name": "sales_list_warranties_for_customer",
+          "desc": "Lists all registered assets and their warranty status for a specific customer.",
+          "type": "select",
+          "table": "asset_warranties",
+          "penalty": 40,
+          "params": [
+            {
+              "name": "company_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "joins": [
+            {
+              "table": "inventory_serial_numbers",
+              "on": "asset_warranties.serial_number_id = inventory_serial_numbers.id"
+            },
+            {
+              "table": "products",
+              "on": "inventory_serial_numbers.product_id = products.id"
+            },
+            {
+              "table": "product_warranties",
+              "on": "asset_warranties.warranty_id = product_warranties.id"
+            }
+          ],
+          "sql": "SELECT aw.id, p.name as product_name, isn.serial_number, aw.purchase_date, aw.expiry_date, pw.name as warranty_name FROM asset_warranties aw JOIN inventory_serial_numbers isn ON aw.serial_number_id = isn.id JOIN products p ON isn.product_id = p.id JOIN product_warranties pw ON aw.warranty_id = pw.id WHERE aw.company_id = :company_id ORDER BY aw.purchase_date DESC",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "asset_warranties",
+            "with": [
+              "product",
+              "serial_number",
+              "warranty"
+            ]
+          }
+        },
+        {
+          "name": "sales_get_companies_by_customer_group",
+          "desc": "Retrieves all companies belonging to a specific customer group.",
+          "type": "select",
+          "table": "companies",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "customer_group",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT id, name FROM companies WHERE customer_group = :customer_group",
+          "returns": {
+            "schema_ref": "companies",
+            "is_array": true,
+            "subset": [
+              "id",
+              "name"
+            ]
+          }
+        },
+        {
+          "name": "sales_create_rma",
+          "desc": "Inserts a new Return Merchandise Authorization (RMA) header.",
+          "type": "insert",
+          "table": "rmas",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "rma_number",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "sales_order_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "reason",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO rmas (id, rma_number, company_id, sales_order_id, status, reason, requested_at) VALUES (:id, :rma_number, :company_id, :sales_order_id, :status, :reason, CURRENT_TIMESTAMP)",
+          "returns": {
+            "schema_ref": "rmas"
+          }
+        },
+        {
+          "name": "sales_list_rmas_paginated",
+          "desc": "Lists RMAs with filtering and pagination.",
+          "type": "select",
+          "table": "rmas",
+          "penalty": 40,
+          "params": [
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT * FROM rmas WHERE (:status IS NULL OR status = :status) AND (:company_id IS NULL OR company_id = :company_id) ORDER BY requested_at DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "rmas",
+            "is_array": true
+          }
+        },
+        {
+          "name": "sales_update_rma_status",
+          "desc": "Updates the status of an RMA as it moves through the workflow.",
+          "type": "update",
+          "table": "rmas",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "UPDATE rmas SET status = :status WHERE id = :id"
+        },
+        {
+          "name": "sales_get_rma_with_lines",
+          "type": "select_one_with_many",
+          "table": "rmas",
+          "desc": "Retrieves a single RMA header along with all its associated lines and related details.",
+          "penalty": 25,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the RMA."
+            }
+          ],
+          "sql": {
+            "parent": "SELECT r.*, c.name as company_name FROM rmas r JOIN companies c ON r.company_id = c.id WHERE r.id = :id",
+            "children": {
+              "rma_lines": "SELECT rl.*, p.sku as product_sku, p.name as product_name FROM rma_lines rl LEFT JOIN products p ON rl.product_id = p.id WHERE rl.rma_id = :id ORDER BY rl.id"
+            }
+          },
+          "returns": {
+            "schema_ref": "rmas",
+            "with": [
+              "rma_lines"
+            ]
+          }
+        },
+        {
+          "name": "sales_get_contact_by_id",
+          "type": "select_one",
+          "table": "contacts",
+          "desc": "Retrieves a single contact by their ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the contact."
+            }
+          ],
+          "sql": "SELECT * FROM contacts WHERE id = :id",
+          "returns": {
+            "schema_ref": "contacts"
+          }
+        },
+        {
+          "name": "sales_get_channel_by_id",
+          "desc": "Retrieves a single sales channel by ID.",
+          "type": "select_one",
+          "table": "sales_channels",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The channel ID."
+            }
+          ],
+          "sql": "SELECT * FROM sales_channels WHERE id = :id",
+          "returns": {
+            "schema_ref": "sales_channels"
+          }
+        },
+        {
+          "name": "sales_create_channel",
+          "desc": "Creates a new sales channel.",
+          "type": "insert",
+          "table": "sales_channels",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "New UUID."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "Channel name."
+            },
+            {
+              "name": "type",
+              "sql_type": "TEXT",
+              "desc": "Channel type."
+            }
+          ],
+          "sql": "INSERT INTO sales_channels (id, name, type) VALUES (:id, :name, :type)",
+          "returns": {
+            "schema_ref": "sales_channels"
+          }
+        },
+        {
+          "name": "sales_update_channel",
+          "desc": "Updates a sales channel.",
+          "type": "update",
+          "table": "sales_channels",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The channel ID."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "Name.",
+              "is_optional": true
+            },
+            {
+              "name": "type",
+              "sql_type": "TEXT",
+              "desc": "Type.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE sales_channels SET name = :name, type = :type WHERE id = :id",
+          "returns": {
+            "schema_ref": "sales_channels"
+          }
+        },
+        {
+          "name": "sales_list_delivery_notes_paginated",
+          "desc": "Lists delivery notes with order and company info.",
+          "type": "select",
+          "table": "delivery_notes",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT dn.*, c.name as company_name FROM delivery_notes dn LEFT JOIN companies c ON dn.company_id = c.id ORDER BY dn.delivery_date DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "delivery_notes",
+            "with": [
+              "company"
+            ]
+          }
+        },
+        {
+          "name": "sales_get_delivery_note_by_id",
+          "desc": "Retrieves a single delivery note by ID.",
+          "type": "select_one",
+          "table": "delivery_notes",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The delivery note ID."
+            }
+          ],
+          "sql": "SELECT dn.*, c.name as company_name FROM delivery_notes dn LEFT JOIN companies c ON dn.company_id = c.id WHERE dn.id = :id",
+          "returns": {
+            "schema_ref": "delivery_notes",
+            "with": [
+              "company"
+            ]
+          }
+        },
+        {
+          "name": "sales_get_promotion_by_id",
+          "desc": "Retrieves a single promotion by ID.",
+          "type": "select_one",
+          "table": "promotions",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The promotion ID."
+            }
+          ],
+          "sql": "SELECT * FROM promotions WHERE id = :id",
+          "returns": {
+            "schema_ref": "promotions"
+          }
+        },
+        {
+          "name": "sales_update_promotion",
+          "desc": "Updates a promotion.",
+          "type": "update",
+          "table": "promotions",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The promotion ID."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "Name.",
+              "is_optional": true
+            },
+            {
+              "name": "code",
+              "sql_type": "TEXT",
+              "desc": "Promo code.",
+              "is_optional": true
+            },
+            {
+              "name": "is_active",
+              "sql_type": "BOOLEAN",
+              "desc": "Active flag.",
+              "is_optional": true
+            },
+            {
+              "name": "valid_from",
+              "sql_type": "TEXT",
+              "desc": "Valid from date.",
+              "is_optional": true
+            },
+            {
+              "name": "valid_to",
+              "sql_type": "TEXT",
+              "desc": "Valid to date.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE promotions SET name = :name, code = :code, is_active = :is_active, valid_from = :valid_from, valid_to = :valid_to WHERE id = :id",
+          "returns": {
+            "schema_ref": "promotions"
+          }
+        }
+      ]
+    }
+  }
+}

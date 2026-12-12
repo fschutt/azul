@@ -1,0 +1,507 @@
+{
+  "queries": {
+    "modules": {
+      "ap": [
+        {
+          "name": "ap_list_supplier_invoices_paginated",
+          "desc": "Lists supplier invoices with support for complex filtering, sorting, and pagination. This is a core query for the AP module.",
+          "type": "select",
+          "table": "supplier_invoices",
+          "penalty": 65,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Free-text search on invoice_number and supplier name.",
+              "is_optional": true
+            },
+            {
+              "name": "status_in",
+              "sql_type": "TEXT",
+              "desc": "A JSON array of statuses, for example [\"APPROVED\",\"PAID\"].",
+              "is_optional": true
+            },
+            {
+              "name": "payment_run_id",
+              "sql_type": "TEXT",
+              "desc": "Filter by a specific payment run ID.",
+              "is_optional": true
+            },
+            {
+              "name": "due_date_before",
+              "sql_type": "TEXT",
+              "desc": "Find invoices due on or before this date.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Number of records for pagination.",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Offset for pagination.",
+              "default": 0
+            },
+            {
+              "name": "sort_by",
+              "sql_type": "TEXT",
+              "desc": "Column to sort by (e.g., 'due_date').",
+              "is_optional": true
+            },
+            {
+              "name": "sort_order",
+              "sql_type": "TEXT",
+              "desc": "'ASC' or 'DESC'.",
+              "is_optional": true
+            }
+          ],
+          "joins": [
+            {
+              "table": "suppliers",
+              "on": "supplier_invoices.supplier_id = suppliers.id"
+            }
+          ],
+          "sql": "SELECT si.id, si.invoice_number, si.issue_date, si.due_date, si.total_amount, si.status, s.name as supplier_name FROM supplier_invoices si JOIN suppliers s ON si.supplier_id = s.id WHERE 1=1 AND (:status_in IS NULL OR si.status IN (SELECT value FROM json_each(:status_in))) AND (:payment_run_id IS NULL OR si.id IN (SELECT supplier_invoice_id FROM payment_run_invoices WHERE payment_run_id = :payment_run_id)) ORDER BY si.due_date DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "supplier_invoices",
+            "is_array": true,
+            "with": [
+              "supplier"
+            ]
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "si.invoice_number",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "s.name",
+              "op": "like"
+            },
+            {
+              "param": "due_date_before",
+              "column": "si.due_date",
+              "op": "le"
+            }
+          ],
+          "order_by": [
+            "si.due_date",
+            "si.invoice_number",
+            "si.total_amount",
+            "si.status",
+            "s.name"
+          ]
+        },
+        {
+          "name": "ap_create_supplier_invoice",
+          "desc": "Inserts a new supplier invoice record, typically in 'DRAFT' status.",
+          "type": "insert",
+          "table": "supplier_invoices",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The new invoice's UUID."
+            },
+            {
+              "name": "invoice_number",
+              "sql_type": "TEXT",
+              "desc": "The supplier's invoice number."
+            },
+            {
+              "name": "supplier_id",
+              "sql_type": "TEXT",
+              "desc": "The supplier's ID."
+            },
+            {
+              "name": "issue_date",
+              "sql_type": "TEXT",
+              "desc": "Date of issue."
+            },
+            {
+              "name": "due_date",
+              "sql_type": "TEXT",
+              "desc": "Date payment is due."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Initial status, e.g., 'DRAFT'."
+            },
+            {
+              "name": "subtotal",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "total_tax",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "total_amount",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "amount_paid",
+              "sql_type": "NUMERIC",
+              "default": 0
+            }
+          ],
+          "sql": "INSERT INTO supplier_invoices (id, invoice_number, supplier_id, issue_date, due_date, status, subtotal, total_tax, total_amount, amount_paid) VALUES (:id, :invoice_number, :supplier_id, :issue_date, :due_date, :status, :subtotal, :total_tax, :total_amount, :amount_paid)",
+          "returns": {
+            "schema_ref": "supplier_invoices"
+          }
+        },
+        {
+          "name": "ap_get_supplier_invoice_by_id",
+          "desc": "Retrieves the full details of a single supplier invoice, including line items and payment status.",
+          "type": "select_one",
+          "table": "supplier_invoices",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the supplier invoice."
+            }
+          ],
+          "joins": [
+            {
+              "table": "suppliers",
+              "on": "supplier_invoices.supplier_id = suppliers.id"
+            }
+          ],
+          "sql": "SELECT si.*, s.name as supplier_name FROM supplier_invoices si JOIN suppliers s ON si.supplier_id = s.id WHERE si.id = :id",
+          "returns": {
+            "schema_ref": "supplier_invoices",
+            "with": [
+              "supplier",
+              "lines",
+              "payments"
+            ]
+          }
+        },
+        {
+          "name": "ap_update_supplier_invoice_status",
+          "desc": "Updates the status of a supplier invoice (e.g., to 'APPROVED').",
+          "type": "update",
+          "table": "supplier_invoices",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the invoice to update."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "The new status."
+            }
+          ],
+          "sql": "UPDATE supplier_invoices SET status = :status WHERE id = :id"
+        },
+        {
+          "name": "ap_create_payment_made",
+          "desc": "Inserts a new record for a payment made to a supplier.",
+          "type": "insert",
+          "table": "payments_made",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "supplier_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "payment_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "amount",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "currency",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "payment_method",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "bank_account_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "reference",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO payments_made (id, supplier_id, payment_date, amount, currency, payment_method, bank_account_id, reference, status) VALUES (:id, :supplier_id, :payment_date, :amount, :currency, :payment_method, :bank_account_id, :reference, :status)",
+          "returns": {
+            "schema_ref": "payments_made"
+          }
+        },
+        {
+          "name": "ap_create_payment_allocation",
+          "desc": "Creates a record in the junction table to allocate a payment to a supplier invoice.",
+          "type": "insert",
+          "table": "supplier_invoice_payment_allocations",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "payment_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "supplier_invoice_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "allocated_amount",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "allocation_date",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO supplier_invoice_payment_allocations (payment_id, supplier_invoice_id, allocated_amount, allocation_date) VALUES (:payment_id, :supplier_invoice_id, :allocated_amount, :allocation_date)"
+        },
+        {
+          "name": "ap_update_supplier_invoice_paid_amount",
+          "desc": "Increments the 'amount_paid' on a supplier invoice after a payment is allocated.",
+          "type": "update",
+          "table": "supplier_invoices",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "paid_amount_increment",
+              "sql_type": "MONEY"
+            }
+          ],
+          "sql": "UPDATE supplier_invoices SET amount_paid = amount_paid + :paid_amount_increment WHERE id = :id"
+        },
+        {
+          "name": "ap_list_payment_runs_paginated",
+          "desc": "Lists historical payment runs.",
+          "type": "select",
+          "table": "payment_runs",
+          "penalty": 30,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "default": 0
+            }
+          ],
+          "joins": [
+            {
+              "table": "users",
+              "on": "payment_runs.generated_by_user_id = users.id"
+            },
+            {
+              "table": "bank_accounts",
+              "on": "payment_runs.bank_account_id = bank_accounts.id"
+            }
+          ],
+          "sql": "SELECT pr.*, u.full_name as user_name, ba.name as bank_account_name FROM payment_runs pr JOIN users u ON pr.generated_by_user_id = u.id JOIN bank_accounts ba ON pr.bank_account_id = ba.id ORDER BY run_date DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "payment_runs",
+            "is_array": true,
+            "with": [
+              "generated_by_user",
+              "bank_account"
+            ]
+          }
+        },
+        {
+          "name": "ap_create_payment_run",
+          "desc": "Inserts the header record for a new payment run.",
+          "type": "insert",
+          "table": "payment_runs",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "run_number",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "run_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "payment_method",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "bank_account_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "total_amount",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "invoice_count",
+              "sql_type": "INTEGER"
+            },
+            {
+              "name": "generated_by_user_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO payment_runs (id, run_number, run_date, payment_method, bank_account_id, status, total_amount, invoice_count, generated_by_user_id) VALUES (:id, :run_number, :run_date, :payment_method, :bank_account_id, :status, :total_amount, :invoice_count, :generated_by_user_id)",
+          "returns": {
+            "schema_ref": "payment_runs"
+          }
+        },
+        {
+          "name": "ap_link_invoice_to_payment_run",
+          "desc": "Inserts a record linking a supplier invoice to a payment run.",
+          "type": "insert",
+          "table": "payment_run_invoices",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "payment_run_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "supplier_invoice_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "amount_to_pay",
+              "sql_type": "NUMERIC"
+            }
+          ],
+          "sql": "INSERT INTO payment_run_invoices (payment_run_id, supplier_invoice_id, amount_to_pay) VALUES (:payment_run_id, :supplier_invoice_id, :amount_to_pay)"
+        },
+        {
+          "name": "ap_get_payment_run_details",
+          "desc": "Retrieves the header details for a specific payment run.",
+          "type": "select_one",
+          "table": "payment_runs",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT * FROM payment_runs WHERE id = :id",
+          "returns": {
+            "schema_ref": "payment_runs"
+          }
+        },
+        {
+          "name": "ap_get_invoices_for_payment_run",
+          "desc": "Retrieves all supplier invoices associated with a specific payment run.",
+          "type": "select",
+          "table": "payment_run_invoices",
+          "penalty": 25,
+          "params": [
+            {
+              "name": "payment_run_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "joins": [
+            {
+              "table": "supplier_invoices",
+              "on": "payment_run_invoices.supplier_invoice_id = supplier_invoices.id"
+            },
+            {
+              "table": "suppliers",
+              "on": "supplier_invoices.supplier_id = suppliers.id"
+            }
+          ],
+          "sql": "SELECT si.*, s.name as supplier_name, pri.amount_to_pay FROM payment_run_invoices pri JOIN supplier_invoices si ON pri.supplier_invoice_id = si.id JOIN suppliers s ON si.supplier_id = s.id WHERE pri.payment_run_id = :payment_run_id",
+          "returns": {
+            "schema_ref": "supplier_invoices",
+            "is_array": true,
+            "with": [
+              "supplier"
+            ]
+          }
+        },
+        {
+          "name": "ap_get_aging_report_data",
+          "desc": "Retrieves a single aging_report by ID.",
+          "type": "select_one",
+          "table": "aging_reports",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record."
+            }
+          ],
+          "sql": "SELECT * FROM aging_reports WHERE id = :id",
+          "returns": {
+            "schema_ref": "aging_reports"
+          }
+        },
+        {
+          "name": "ap_list_payments_paginated",
+          "desc": "Lists payments made, optionally filtered by supplier invoice.",
+          "type": "select",
+          "table": "payments_made",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT pm.*, s.name as supplier_name FROM payments_made pm LEFT JOIN suppliers s ON pm.supplier_id = s.id ORDER BY pm.payment_date DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "payments_made",
+            "with": [
+              "supplier"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

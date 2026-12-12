@@ -1,0 +1,217 @@
+{
+  "queries": {
+    "modules": {
+      "dashboard": [
+        {
+          "name": "dashboard_kpi_revenue_mtd",
+          "desc": "Calculates month-to-date revenue from posted invoices for dashboard KPI.",
+          "type": "select_one",
+          "table": "invoices",
+          "penalty": 30,
+          "params": [],
+          "sql": "SELECT COALESCE(SUM(total_amount), 0) as revenue_mtd FROM invoices WHERE is_posted = true AND strftime('%Y-%m', posted_at) = strftime('%Y-%m', 'now')",
+          "returns": {
+            "type": "object",
+            "properties": {
+              "revenue_mtd": {
+                "type": "number",
+                "desc": "Total revenue for the current month."
+              }
+            }
+          }
+        },
+        {
+          "name": "dashboard_kpi_overdue_invoices",
+          "desc": "Counts overdue invoices and total overdue amount for dashboard KPI.",
+          "type": "select_one",
+          "table": "invoices",
+          "penalty": 20,
+          "params": [],
+          "sql": "SELECT COUNT(*) as overdue_count, COALESCE(SUM(amount_due), 0) as overdue_total FROM invoices WHERE status = 'OVERDUE'",
+          "returns": {
+            "type": "object",
+            "properties": {
+              "overdue_count": {
+                "type": "integer",
+                "desc": "Number of overdue invoices."
+              },
+              "overdue_total": {
+                "type": "number",
+                "desc": "Total amount overdue."
+              }
+            }
+          }
+        },
+        {
+          "name": "dashboard_kpi_new_leads",
+          "desc": "Counts new opportunities created in the current month for dashboard KPI.",
+          "type": "select_one",
+          "table": "opportunities",
+          "penalty": 15,
+          "params": [],
+          "sql": "SELECT COUNT(*) as new_leads FROM opportunities WHERE strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now')",
+          "returns": {
+            "type": "object",
+            "properties": {
+              "new_leads": {
+                "type": "integer",
+                "desc": "Number of new leads this month."
+              }
+            }
+          }
+        },
+        {
+          "name": "dashboard_chart_monthly_sales",
+          "desc": "Returns monthly revenue totals for the last 12 months for a sales chart.",
+          "type": "select",
+          "table": "invoices",
+          "penalty": 50,
+          "params": [],
+          "sql": "SELECT strftime('%Y-%m', posted_at) as month, COALESCE(SUM(total_amount), 0) as total FROM invoices WHERE is_posted = true AND posted_at >= date('now', '-12 months') GROUP BY strftime('%Y-%m', posted_at) ORDER BY month ASC",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "month": {
+                  "type": "string",
+                  "desc": "Month in YYYY-MM format."
+                },
+                "total": {
+                  "type": "number",
+                  "desc": "Total revenue for the month."
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "dashboard_overview_combined",
+          "desc": "Returns combined KPIs for the dashboard overview.",
+          "type": "select",
+          "table": "sales_orders",
+          "penalty": 60,
+          "params": [],
+          "sql": "SELECT (SELECT COUNT(*) FROM sales_orders WHERE status IN ('CONFIRMED','PROCESSING')) as open_orders_count, (SELECT COALESCE(SUM(total_amount), 0) FROM sales_orders WHERE status IN ('CONFIRMED','PROCESSING')) as open_orders_value, (SELECT COUNT(*) FROM invoices WHERE status = 'OVERDUE') as overdue_invoices_count, (SELECT COUNT(*) FROM purchase_requisitions WHERE status = 'PENDING') as pending_approvals_count",
+          "returns": {
+            "type": "object",
+            "properties": {
+              "open_orders_count": {
+                "type": "integer"
+              },
+              "open_orders_value": {
+                "type": "number"
+              },
+              "overdue_invoices_count": {
+                "type": "integer"
+              },
+              "pending_approvals_count": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "name": "dashboard_kpi_open_orders",
+          "desc": "Returns open sales orders count and total value.",
+          "type": "select",
+          "table": "sales_orders",
+          "penalty": 20,
+          "params": [],
+          "sql": "SELECT COUNT(*) as count, COALESCE(SUM(total_amount), 0) as total_value FROM sales_orders WHERE status IN ('CONFIRMED', 'PROCESSING')",
+          "returns": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "integer"
+              },
+              "total_value": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "name": "dashboard_kpi_inventory_alerts",
+          "desc": "Returns count of products with stock below minimum level.",
+          "type": "select",
+          "table": "stock_levels",
+          "penalty": 25,
+          "params": [],
+          "sql": "SELECT COUNT(*) as low_stock_count FROM stock_levels sl JOIN products p ON sl.product_id = p.id WHERE sl.quantity_on_hand < sl.minimum_stock_level AND sl.minimum_stock_level > 0",
+          "returns": {
+            "type": "object",
+            "properties": {
+              "low_stock_count": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "name": "dashboard_kpi_pending_approvals",
+          "desc": "Returns count of items awaiting approval across modules.",
+          "type": "select",
+          "table": "purchase_requisitions",
+          "penalty": 30,
+          "params": [],
+          "sql": "SELECT (SELECT COUNT(*) FROM purchase_requisitions WHERE status = 'PENDING') + (SELECT COUNT(*) FROM absences WHERE status = 'PENDING') as pending_count",
+          "returns": {
+            "type": "object",
+            "properties": {
+              "pending_count": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "name": "dashboard_chart_cashflow",
+          "desc": "Returns monthly cashflow data for the last 12 months.",
+          "type": "select",
+          "table": "payments_received",
+          "penalty": 40,
+          "params": [],
+          "sql": "SELECT strftime('%Y-%m', pr.payment_date) as month, COALESCE(SUM(pr.amount), 0) as inflow FROM payments_received pr WHERE pr.payment_date >= date('now', '-12 months') GROUP BY strftime('%Y-%m', pr.payment_date) ORDER BY month",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "month": {
+                  "type": "string"
+                },
+                "inflow": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "dashboard_chart_top_customers",
+          "desc": "Returns top 10 customers by revenue.",
+          "type": "select",
+          "table": "invoices",
+          "penalty": 35,
+          "params": [],
+          "sql": "SELECT c.name as company_name, COALESCE(SUM(i.total_amount), 0) as total_revenue FROM invoices i JOIN companies c ON i.company_id = c.id WHERE i.status IN ('SENT', 'PAID', 'PARTIALLY_PAID') GROUP BY c.id, c.name ORDER BY total_revenue DESC LIMIT 10",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "company_name": {
+                  "type": "string"
+                },
+                "total_revenue": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

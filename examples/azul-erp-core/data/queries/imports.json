@@ -1,0 +1,245 @@
+{
+  "queries": {
+    "modules": {
+      "imports": [
+        {
+          "name": "imports_create_job",
+          "desc": "Inserts a new record into the import_jobs table to track a new import process.",
+          "type": "insert",
+          "table": "import_jobs",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key UUID for the new job."
+            },
+            {
+              "name": "entity_type",
+              "sql_type": "TEXT",
+              "desc": "The type of entity being imported, e.g., 'product', 'company'."
+            },
+            {
+              "name": "uploaded_file_document_id",
+              "sql_type": "TEXT",
+              "desc": "The foreign key to the uploaded source file in the 'documents' table."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "The initial status of the job, e.g., 'UPLOADED'."
+            },
+            {
+              "name": "started_by_user_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the user who initiated the import."
+            }
+          ],
+          "sql": "INSERT INTO import_jobs (id, entity_type, uploaded_file_document_id, status, started_by_user_id, started_at) VALUES (:id, :entity_type, :uploaded_file_document_id, :status, :started_by_user_id, CURRENT_TIMESTAMP)",
+          "returns": {
+            "schema_ref": "import_jobs"
+          }
+        },
+        {
+          "name": "imports_get_job_status_by_id",
+          "desc": "Retrieves the detailed status and progress of a specific import job. Used for polling the job's state.",
+          "type": "select_one",
+          "table": "import_jobs",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the import job."
+            }
+          ],
+          "sql": "SELECT * FROM import_jobs WHERE id = :id",
+          "returns": {
+            "schema_ref": "import_jobs"
+          }
+        },
+        {
+          "name": "imports_update_job_status",
+          "desc": "Updates the status of an import job as it progresses through the workflow.",
+          "type": "update",
+          "table": "import_jobs",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the import job."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "The new status, e.g., 'VALIDATING', 'READY_TO_IMPORT', 'FAILED'."
+            }
+          ],
+          "sql": "UPDATE import_jobs SET status = :status WHERE id = :id"
+        },
+        {
+          "name": "imports_update_job_after_validation",
+          "desc": "Updates an import job after the validation step, setting counts and the results file.",
+          "type": "update",
+          "table": "import_jobs",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the import job."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "The new status, e.g., 'VALIDATION_FAILED' or 'READY_TO_IMPORT'."
+            },
+            {
+              "name": "total_rows",
+              "sql_type": "INTEGER",
+              "desc": "The total number of rows found in the source file."
+            },
+            {
+              "name": "failed_rows",
+              "sql_type": "INTEGER",
+              "desc": "The number of rows that failed validation."
+            },
+            {
+              "name": "results_file_document_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the document containing validation errors.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE import_jobs SET status = :status, total_rows = :total_rows, failed_rows = :failed_rows, results_file_document_id = :results_file_document_id WHERE id = :id"
+        },
+        {
+          "name": "imports_update_job_progress",
+          "desc": "Atomically increments the count of successful or failed rows during the execution phase.",
+          "type": "update",
+          "table": "import_jobs",
+          "penalty": 2,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the import job."
+            },
+            {
+              "name": "successful_increment",
+              "sql_type": "INTEGER",
+              "desc": "The number to add to successful_rows (usually 1 or 0)."
+            },
+            {
+              "name": "failed_increment",
+              "sql_type": "INTEGER",
+              "desc": "The number to add to failed_rows (usually 1 or 0)."
+            }
+          ],
+          "sql": "UPDATE import_jobs SET successful_rows = successful_rows + :successful_increment, failed_rows = failed_rows + :failed_increment WHERE id = :id"
+        },
+        {
+          "name": "imports_finalize_job",
+          "desc": "Marks an import job as completed or failed and records the completion timestamp.",
+          "type": "update",
+          "table": "import_jobs",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the import job."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "The final status, either 'COMPLETED' or 'FAILED'."
+            },
+            {
+              "name": "results_file_document_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the document containing the final import results.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE import_jobs SET status = :status, results_file_document_id = :results_file_document_id, completed_at = CURRENT_TIMESTAMP WHERE id = :id"
+        },
+        {
+          "name": "imports_list_jobs_paginated",
+          "desc": "Retrieves a paginated list of all import jobs for the history view.",
+          "type": "select",
+          "table": "import_jobs",
+          "penalty": 40,
+          "params": [
+            {
+              "name": "entity_type",
+              "sql_type": "TEXT",
+              "desc": "Filter by the type of entity imported.",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Filter by the current job status.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Number of records to return for pagination.",
+              "default": 100
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Offset for pagination.",
+              "default": 0
+            }
+          ],
+          "joins": [
+            {
+              "table": "users",
+              "on": "import_jobs.started_by_user_id = users.id"
+            }
+          ],
+          "sql": "SELECT j.id, j.entity_type, j.status, j.started_at, j.total_rows, j.successful_rows, j.failed_rows, u.full_name as started_by_user_name FROM import_jobs j JOIN users u ON j.started_by_user_id = u.id WHERE 1=1 ORDER BY j.started_at DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "import_jobs",
+            "is_array": true
+          },
+          "filters": [
+            {
+              "param": "entity_type",
+              "column": "j.entity_type",
+              "op": "eq"
+            },
+            {
+              "param": "status",
+              "column": "j.status",
+              "op": "eq"
+            }
+          ]
+        },
+        {
+          "name": "imports_list_job_errors_paginated",
+          "desc": "Lists errors for a specific import job.",
+          "type": "select",
+          "table": "import_jobs",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "job_id",
+              "sql_type": "TEXT",
+              "desc": "The import job ID."
+            }
+          ],
+          "sql": "SELECT id, entity_type, status, total_rows, successful_rows, failed_rows FROM import_jobs WHERE id = :job_id AND failed_rows > 0",
+          "returns": {
+            "schema_ref": "import_jobs"
+          }
+        }
+      ]
+    }
+  }
+}

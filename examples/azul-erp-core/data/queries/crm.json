@@ -1,0 +1,432 @@
+{
+  "queries": {
+    "modules": {
+      "crm": [
+        {
+          "name": "crm_list_opportunities_for_pipeline",
+          "desc": "Fetches all open opportunities to populate the Kanban pipeline view. Excludes closed stages to keep the payload manageable. No pagination is used as Kanban views typically display all active items.",
+          "type": "select",
+          "table": "opportunities",
+          "penalty": 40,
+          "params": [],
+          "joins": [
+            {
+              "table": "companies",
+              "on": "opportunities.company_id = companies.id"
+            }
+          ],
+          "sql": "SELECT o.id, o.name, o.stage, o.expected_value, o.probability, c.name as company_name FROM opportunities o JOIN companies c ON o.company_id = c.id WHERE o.stage NOT IN ('CLOSED_WON', 'CLOSED_LOST')",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "opportunities",
+            "subset": [
+              "id",
+              "name",
+              "stage",
+              "expected_value",
+              "probability"
+            ],
+            "with": [
+              "company"
+            ]
+          }
+        },
+        {
+          "name": "crm_create_opportunity",
+          "desc": "Inserts a new sales opportunity record into the database.",
+          "type": "insert",
+          "table": "opportunities",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The new opportunity's UUID."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "The name of the opportunity."
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the associated company."
+            },
+            {
+              "name": "stage",
+              "sql_type": "TEXT",
+              "desc": "Initial sales stage."
+            },
+            {
+              "name": "expected_value",
+              "sql_type": "NUMERIC",
+              "desc": "The estimated deal value."
+            },
+            {
+              "name": "probability",
+              "sql_type": "INTEGER",
+              "desc": "Closing probability percentage."
+            },
+            {
+              "name": "expected_close_date",
+              "sql_type": "TEXT",
+              "desc": "Estimated closing date."
+            },
+            {
+              "name": "assigned_user_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the user responsible for the opportunity."
+            }
+          ],
+          "sql": "INSERT INTO opportunities (id, name, company_id, stage, expected_value, probability, expected_close_date, assigned_user_id) VALUES (:id, :name, :company_id, :stage, :expected_value, :probability, :expected_close_date, :assigned_user_id)",
+          "returns": {
+            "schema_ref": "opportunities"
+          }
+        },
+        {
+          "name": "crm_get_opportunity_by_id",
+          "desc": "Retrieves a single opportunity's full details by its primary key.",
+          "type": "select_one",
+          "table": "opportunities",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the opportunity."
+            }
+          ],
+          "sql": "SELECT * FROM opportunities WHERE id = :id",
+          "returns": {
+            "schema_ref": "opportunities"
+          }
+        },
+        {
+          "name": "crm_update_opportunity",
+          "desc": "Updates an existing opportunity's details.",
+          "type": "update",
+          "table": "opportunities",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the opportunity to update."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "The name of the opportunity.",
+              "is_optional": true
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the associated company.",
+              "is_optional": true
+            },
+            {
+              "name": "stage",
+              "sql_type": "TEXT",
+              "desc": "Current sales stage.",
+              "is_optional": true
+            },
+            {
+              "name": "expected_value",
+              "sql_type": "NUMERIC",
+              "desc": "The estimated deal value.",
+              "is_optional": true
+            },
+            {
+              "name": "probability",
+              "sql_type": "INTEGER",
+              "desc": "Closing probability percentage.",
+              "is_optional": true
+            },
+            {
+              "name": "expected_close_date",
+              "sql_type": "TEXT",
+              "desc": "Estimated closing date.",
+              "is_optional": true
+            },
+            {
+              "name": "assigned_user_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the responsible user.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE opportunities SET name = :name, company_id = :company_id, stage = :stage, expected_value = :expected_value, probability = :probability, expected_close_date = :expected_close_date, assigned_user_id = :assigned_user_id, updated_at = CURRENT_TIMESTAMP WHERE id = :id",
+          "returns": {
+            "schema_ref": "opportunities"
+          }
+        },
+        {
+          "name": "crm_update_opportunity_stage",
+          "desc": "A specialized, efficient query to update only the stage of an opportunity, used for Kanban drag-and-drop.",
+          "type": "update",
+          "table": "opportunities",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the opportunity."
+            },
+            {
+              "name": "stage",
+              "sql_type": "TEXT",
+              "desc": "The new stage for the opportunity."
+            }
+          ],
+          "sql": "UPDATE opportunities SET stage = :stage, updated_at = CURRENT_TIMESTAMP WHERE id = :id"
+        },
+        {
+          "name": "crm_list_activities_paginated",
+          "desc": "Retrieves a paginated list of CRM activities with extensive filtering capabilities. This table is expected to grow very large.",
+          "type": "select",
+          "table": "activities",
+          "penalty": 75,
+          "params": [
+            {
+              "name": "assigned_user_id",
+              "sql_type": "TEXT",
+              "desc": "Filter by the assigned user's ID.",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Filter by activity status (e.g., 'PENDING').",
+              "is_optional": true
+            },
+            {
+              "name": "types",
+              "sql_type": "TEXT",
+              "desc": "A JSON array of activity types.",
+              "is_optional": true
+            },
+            {
+              "name": "due_date_start",
+              "sql_type": "TEXT",
+              "desc": "Start of the due date range filter.",
+              "is_optional": true
+            },
+            {
+              "name": "due_date_end",
+              "sql_type": "TEXT",
+              "desc": "End of the due date range filter.",
+              "is_optional": true
+            },
+            {
+              "name": "related_to_id",
+              "sql_type": "TEXT",
+              "desc": "Filter by the related entity's ID.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Number of records for pagination.",
+              "default": 100
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Offset for pagination.",
+              "default": 0
+            }
+          ],
+          "joins": [
+            {
+              "table": "users",
+              "on": "activities.assigned_user_id = users.id"
+            },
+            {
+              "table": "companies",
+              "on": "activities.related_to_id = companies.id AND activities.related_to_type = 'company'",
+              "type": "LEFT"
+            },
+            {
+              "table": "opportunities",
+              "on": "activities.related_to_id = opportunities.id AND activities.related_to_type = 'opportunity'",
+              "type": "LEFT"
+            }
+          ],
+          "sql": "SELECT a.*, u.full_name as assigned_user_name, COALESCE(c.name, o.name) as related_to_name FROM activities a JOIN users u ON a.assigned_user_id = u.id LEFT JOIN companies c ON a.related_to_id = c.id AND a.related_to_type = 'company' LEFT JOIN opportunities o ON a.related_to_id = o.id AND a.related_to_type = 'opportunity' WHERE 1=1 AND (:types IS NULL OR a.type IN (SELECT value FROM json_each(:types))) ORDER BY a.due_date DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "activities",
+            "with": [
+              "assigned_user",
+              "related_to"
+            ]
+          },
+          "filters": [
+            {
+              "param": "assigned_user_id",
+              "column": "a.assigned_user_id",
+              "op": "eq"
+            },
+            {
+              "param": "status",
+              "column": "a.status",
+              "op": "eq"
+            },
+            {
+              "param": "due_date_start",
+              "column": "a.due_date",
+              "op": "ge"
+            },
+            {
+              "param": "due_date_end",
+              "column": "a.due_date",
+              "op": "le"
+            },
+            {
+              "param": "related_to_id",
+              "column": "a.related_to_id",
+              "op": "eq"
+            }
+          ]
+        },
+        {
+          "name": "crm_create_activity",
+          "desc": "Inserts a new CRM activity record.",
+          "type": "insert",
+          "table": "activities",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "type",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "subject",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "related_to_type",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "related_to_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "assigned_user_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "due_date",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "default": "'PENDING'"
+            },
+            {
+              "name": "priority",
+              "sql_type": "TEXT",
+              "default": "'NORMAL'"
+            }
+          ],
+          "sql": "INSERT INTO activities (id, type, subject, description, related_to_type, related_to_id, assigned_user_id, due_date, status, priority) VALUES (:id, :type, :subject, :description, :related_to_type, :related_to_id, :assigned_user_id, :due_date, :status, :priority)",
+          "returns": {
+            "schema_ref": "activities"
+          }
+        },
+        {
+          "name": "crm_get_activity_by_id",
+          "desc": "Retrieves a single activity's full details by its primary key.",
+          "type": "select_one",
+          "table": "activities",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the activity."
+            }
+          ],
+          "sql": "SELECT * FROM activities WHERE id = :id",
+          "returns": {
+            "schema_ref": "activities"
+          }
+        },
+        {
+          "name": "crm_update_activity",
+          "desc": "Updates an existing activity's details.",
+          "type": "update",
+          "table": "activities",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the activity."
+            },
+            {
+              "name": "type",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "subject",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "due_date",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "priority",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE activities SET type = :type, subject = :subject, description = :description, due_date = :due_date, priority = :priority WHERE id = :id",
+          "returns": {
+            "schema_ref": "activities"
+          }
+        },
+        {
+          "name": "crm_complete_activity",
+          "desc": "A specialized, efficient query to mark an activity as complete.",
+          "type": "update",
+          "table": "activities",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the activity."
+            }
+          ],
+          "sql": "UPDATE activities SET status = 'COMPLETED', completed_at = CURRENT_TIMESTAMP WHERE id = :id"
+        }
+      ]
+    }
+  }
+}

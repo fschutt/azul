@@ -1,0 +1,767 @@
+{
+  "queries": {
+    "modules": {
+      "logistics": [
+        {
+          "name": "logistics_create_carrier",
+          "desc": "Inserts a new shipping carrier into the database.",
+          "type": "insert",
+          "table": "carriers",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The UUID for the new carrier."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "The unique name of the carrier."
+            },
+            {
+              "name": "tracking_url_template",
+              "sql_type": "TEXT",
+              "desc": "URL template for tracking shipments.",
+              "is_optional": true
+            },
+            {
+              "name": "account_number",
+              "sql_type": "TEXT",
+              "desc": "The company's account number with the carrier.",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO carriers (id, name, tracking_url_template, account_number) VALUES (:id, :name, :tracking_url_template, :account_number)",
+          "returns": {
+            "schema_ref": "carriers"
+          }
+        },
+        {
+          "name": "logistics_list_carriers",
+          "desc": "Retrieves a list of all configured shipping carriers.",
+          "type": "select",
+          "table": "carriers",
+          "penalty": 10,
+          "params": [],
+          "sql": "SELECT id, name, tracking_url_template, account_number FROM carriers ORDER BY name ASC",
+          "returns": {
+            "schema_ref": "carriers",
+            "is_array": true
+          }
+        },
+        {
+          "name": "logistics_update_carrier",
+          "desc": "Updates the details of an existing shipping carrier.",
+          "type": "update",
+          "table": "carriers",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the carrier to update."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "The unique name of the carrier."
+            },
+            {
+              "name": "tracking_url_template",
+              "sql_type": "TEXT",
+              "desc": "URL template for tracking shipments.",
+              "is_optional": true
+            },
+            {
+              "name": "account_number",
+              "sql_type": "TEXT",
+              "desc": "The company's account number with the carrier.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE carriers SET name = :name, tracking_url_template = :tracking_url_template, account_number = :account_number WHERE id = :id",
+          "returns": {
+            "schema_ref": "carriers"
+          }
+        },
+        {
+          "name": "logistics_create_shipment",
+          "desc": "Creates the header record for a new shipment, linking it to a delivery note.",
+          "type": "insert",
+          "table": "shipments",
+          "penalty": 8,
+          "generated": "insert"
+        },
+        {
+          "name": "logistics_list_shipments_by_delivery_note",
+          "desc": "Lists all shipments associated with a specific delivery note.",
+          "type": "select",
+          "table": "shipments",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "delivery_note_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the delivery note."
+            }
+          ],
+          "joins": [
+            {
+              "table": "carriers",
+              "on": "shipments.carrier_id = carriers.id"
+            }
+          ],
+          "sql": "SELECT s.*, s.carrier as carrier_name FROM shipments s WHERE s.delivery_note_id = :delivery_note_id ORDER BY s.shipped_on DESC",
+          "returns": {
+            "schema_ref": "shipments",
+            "is_array": true,
+            "with": [
+              "carrier"
+            ]
+          }
+        },
+        {
+          "name": "logistics_get_shipment_details_by_id",
+          "desc": "Retrieves the full details of a single shipment, including its carrier information.",
+          "type": "select_one",
+          "table": "shipments",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the shipment."
+            }
+          ],
+          "joins": [
+            {
+              "table": "carriers",
+              "on": "shipments.carrier_id = carriers.id"
+            }
+          ],
+          "sql": "SELECT s.*, s.carrier as carrier_name FROM shipments s WHERE s.id = :id",
+          "returns": {
+            "schema_ref": "shipments",
+            "with": [
+              "carrier"
+            ]
+          }
+        },
+        {
+          "name": "logistics_insert_shipment_tracking_event",
+          "desc": "Inserts a new tracking event (e.g., 'In Transit', 'Delivered') for a shipment.",
+          "type": "insert",
+          "table": "shipment_tracking_events",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "UUID for the new event."
+            },
+            {
+              "name": "shipment_id",
+              "sql_type": "TEXT",
+              "desc": "The shipment this event belongs to."
+            },
+            {
+              "name": "timestamp",
+              "sql_type": "TEXT",
+              "desc": "The timestamp of the event from the carrier."
+            },
+            {
+              "name": "location",
+              "sql_type": "TEXT",
+              "desc": "The location where the event occurred.",
+              "is_optional": true
+            },
+            {
+              "name": "status_description",
+              "sql_type": "TEXT",
+              "desc": "The status description from the carrier."
+            }
+          ],
+          "sql": "INSERT INTO shipment_tracking_events (id, shipment_id, timestamp, location, status_description) VALUES (:id, :shipment_id, :timestamp, :location, :status_description)",
+          "returns": {
+            "schema_ref": "shipment_tracking_events"
+          }
+        },
+        {
+          "name": "logistics_get_tracking_events_for_shipment",
+          "desc": "Retrieves all tracking events for a single shipment, ordered chronologically.",
+          "type": "select",
+          "table": "shipment_tracking_events",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "shipment_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the shipment."
+            }
+          ],
+          "sql": "SELECT * FROM shipment_tracking_events WHERE shipment_id = :shipment_id ORDER BY timestamp DESC",
+          "returns": {
+            "schema_ref": "shipment_tracking_events",
+            "is_array": true
+          }
+        },
+        {
+          "name": "logistics_create_service_appointment",
+          "desc": "Inserts a new field service appointment into the database.",
+          "type": "insert",
+          "table": "service_appointments",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "appointment_number",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "project_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "scheduled_start_datetime",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "scheduled_end_datetime",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "assigned_technician_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "service_address_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "work_description",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO service_appointments (id, appointment_number, company_id, project_id, scheduled_start_datetime, scheduled_end_datetime, status, assigned_technician_id, service_address_id, work_description) VALUES (:id, :appointment_number, :company_id, :project_id, :scheduled_start_datetime, :scheduled_end_datetime, :status, :assigned_technician_id, :service_address_id, :work_description)",
+          "returns": {
+            "schema_ref": "service_appointments"
+          }
+        },
+        {
+          "name": "logistics_list_service_appointments_paginated",
+          "desc": "Retrieves a paginated list of service appointments with support for filtering. A non-paginated version is omitted as this can become a large table.",
+          "type": "select",
+          "table": "service_appointments",
+          "penalty": 70,
+          "params": [
+            {
+              "name": "technician_id",
+              "sql_type": "TEXT",
+              "desc": "Filter by assigned technician.",
+              "is_optional": true
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT",
+              "desc": "Filter by customer company.",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Filter by appointment status.",
+              "is_optional": true
+            },
+            {
+              "name": "start_date",
+              "sql_type": "TEXT",
+              "desc": "Filter for appointments starting on or after this date.",
+              "is_optional": true
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT",
+              "desc": "Filter for appointments starting on or before this date.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "joins": [
+            {
+              "table": "companies",
+              "on": "service_appointments.company_id = companies.id"
+            },
+            {
+              "table": "employees",
+              "on": "service_appointments.assigned_technician_id = employees.id",
+              "type": "LEFT"
+            }
+          ],
+          "sql": "SELECT sa.*, c.name as company_name, e.first_name || ' ' || e.last_name as technician_name FROM service_appointments sa JOIN companies c ON sa.company_id = c.id LEFT JOIN employees e ON sa.assigned_technician_id = e.id WHERE 1=1 ORDER BY sa.scheduled_start_datetime DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "service_appointments",
+            "is_array": true,
+            "with": [
+              "company",
+              "employee"
+            ]
+          },
+          "filters": [
+            {
+              "param": "technician_id",
+              "column": "sa.assigned_technician_id",
+              "op": "eq"
+            },
+            {
+              "param": "company_id",
+              "column": "sa.company_id",
+              "op": "eq"
+            },
+            {
+              "param": "status",
+              "column": "sa.status",
+              "op": "eq"
+            },
+            {
+              "param": "start_date",
+              "column": "sa.scheduled_start_datetime",
+              "op": "ge"
+            },
+            {
+              "param": "end_date",
+              "column": "sa.scheduled_start_datetime",
+              "op": "le"
+            }
+          ]
+        },
+        {
+          "name": "logistics_create_service_report",
+          "desc": "Creates a new service report detailing work performed during an appointment.",
+          "type": "insert",
+          "table": "service_reports",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "appointment_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "work_summary",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "hours_worked",
+              "sql_type": "NUMERIC",
+              "is_optional": true
+            },
+            {
+              "name": "materials_used",
+              "sql_type": "TEXT",
+              "desc": "JSON array of products used.",
+              "is_optional": true
+            },
+            {
+              "name": "customer_signature_doc_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "completed_at",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO service_reports (id, appointment_id, work_summary, hours_worked, materials_used, customer_signature_doc_id, completed_at) VALUES (:id, :appointment_id, :work_summary, :hours_worked, :materials_used, :customer_signature_doc_id, :completed_at)",
+          "returns": {
+            "schema_ref": "service_reports"
+          }
+        },
+        {
+          "name": "logistics_create_fleet_vehicle",
+          "desc": "Inserts a new vehicle into the company's fleet.",
+          "type": "insert",
+          "table": "fleet_vehicles",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "license_plate",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "vin",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "make",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "model",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "year",
+              "sql_type": "INTEGER",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO fleet_vehicles (id, license_plate, vin, make, model, year, status) VALUES (:id, :license_plate, :vin, :make, :model, :year, :status)",
+          "returns": {
+            "schema_ref": "fleet_vehicles"
+          }
+        },
+        {
+          "name": "logistics_list_fleet_vehicles_paginated",
+          "desc": "Retrieves a paginated list of all vehicles in the fleet.",
+          "type": "select",
+          "table": "fleet_vehicles",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT * FROM fleet_vehicles WHERE (:status IS NULL OR status = :status) ORDER BY license_plate ASC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "fleet_vehicles",
+            "is_array": true
+          }
+        },
+        {
+          "name": "logistics_create_driver",
+          "desc": "Creates a driver record and links it to an employee.",
+          "type": "insert",
+          "table": "fleet_drivers",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "employee_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "license_number",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO fleet_drivers (id, employee_id, license_number) VALUES (:id, :employee_id, :license_number)",
+          "returns": {
+            "schema_ref": "fleet_drivers"
+          }
+        },
+        {
+          "name": "logistics_list_drivers",
+          "desc": "Retrieves a list of all drivers, including their employee names.",
+          "type": "select",
+          "table": "fleet_drivers",
+          "penalty": 15,
+          "params": [],
+          "joins": [
+            {
+              "table": "employees",
+              "on": "fleet_drivers.employee_id = employees.id"
+            }
+          ],
+          "sql": "SELECT fd.*, e.first_name || ' ' || e.last_name as employee_name FROM fleet_drivers fd JOIN employees e ON fd.employee_id = e.id ORDER BY employee_name ASC",
+          "returns": {
+            "schema_ref": "fleet_drivers",
+            "is_array": true,
+            "with": [
+              "employee"
+            ]
+          }
+        },
+        {
+          "name": "logistics_create_shipment_leg",
+          "desc": "Inserts a new leg or stage for a shipment, assigning a vehicle and driver.",
+          "type": "insert",
+          "table": "shipment_legs",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "shipment_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "leg_number",
+              "sql_type": "INTEGER"
+            },
+            {
+              "name": "vehicle_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "driver_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "estimated_departure",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "estimated_arrival",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO shipment_legs (id, shipment_id, leg_number, vehicle_id, driver_id, estimated_departure, estimated_arrival) VALUES (:id, :shipment_id, :leg_number, :vehicle_id, :driver_id, :estimated_departure, :estimated_arrival)",
+          "returns": {
+            "schema_ref": "shipment_legs"
+          }
+        },
+        {
+          "name": "logistics_list_legs_for_shipment",
+          "desc": "Retrieves all legs for a single shipment, ordered by leg number.",
+          "type": "select",
+          "table": "shipment_legs",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "shipment_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "joins": [
+            {
+              "table": "fleet_vehicles",
+              "on": "shipment_legs.vehicle_id = fleet_vehicles.id",
+              "type": "LEFT"
+            },
+            {
+              "table": "fleet_drivers",
+              "on": "shipment_legs.driver_id = fleet_drivers.id",
+              "type": "LEFT"
+            }
+          ],
+          "sql": "SELECT sl.*, fv.license_plate, e.first_name || ' ' || e.last_name as driver_name FROM shipment_legs sl LEFT JOIN fleet_vehicles fv ON sl.vehicle_id = fv.id LEFT JOIN fleet_drivers fd ON sl.driver_id = fd.id LEFT JOIN employees e ON fd.employee_id = e.id WHERE sl.shipment_id = :shipment_id ORDER BY sl.leg_number ASC",
+          "returns": {
+            "schema_ref": "shipment_legs",
+            "is_array": true,
+            "with": [
+              "vehicle",
+              "driver"
+            ]
+          }
+        },
+        {
+          "name": "logistics_get_service_appointment_details",
+          "desc": "Retrieves a single service_appointment by ID.",
+          "type": "select_one",
+          "table": "service_appointments",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record."
+            }
+          ],
+          "sql": "SELECT * FROM service_appointments WHERE id = :id",
+          "returns": {
+            "schema_ref": "service_appointments"
+          }
+        },
+        {
+          "name": "logistics_update_service_appointment",
+          "desc": "Updates an existing service_appointment record.",
+          "type": "update",
+          "table": "service_appointments",
+          "penalty": 10,
+          "generated": "update"
+        },
+        {
+          "name": "logistics_update_fleet_vehicle",
+          "desc": "Updates an existing fleet_vehicle record.",
+          "type": "update",
+          "table": "fleet_vehicles",
+          "penalty": 10,
+          "generated": "update"
+        },
+        {
+          "name": "logistics_get_fleet_vehicle_by_id",
+          "type": "select_one",
+          "table": "fleet_vehicles",
+          "desc": "Retrieves a single fleet vehicle by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the fleet vehicle."
+            }
+          ],
+          "sql": "SELECT * FROM fleet_vehicles WHERE id = :id",
+          "returns": {
+            "schema_ref": "fleet_vehicles"
+          }
+        },
+        {
+          "name": "logistics_get_carrier_by_id",
+          "type": "select_one",
+          "table": "carriers",
+          "desc": "Retrieves a single carrier by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the carrier."
+            }
+          ],
+          "sql": "SELECT * FROM carriers WHERE id = :id",
+          "returns": {
+            "schema_ref": "carriers"
+          }
+        },
+        {
+          "name": "logistics_create_shipment_record",
+          "desc": "Inserts a new shipment record.",
+          "type": "insert",
+          "table": "shipments",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "shipment_number",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "delivery_note_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "carrier",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "tracking_number",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "default": "PENDING"
+            }
+          ],
+          "sql": "INSERT INTO shipments (id, shipment_number, delivery_note_id, carrier, tracking_number, status) VALUES (:id, :shipment_number, :delivery_note_id, :carrier, :tracking_number, :status)",
+          "returns": {
+            "schema_ref": "shipments"
+          }
+        },
+        {
+          "name": "logistics_complete_service_appointment",
+          "desc": "Marks a service appointment as completed and creates a service report.",
+          "type": "transaction",
+          "table": "service_appointments",
+          "penalty": 50,
+          "params": [
+            {
+              "name": "appointment_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "report_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "work_summary",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "hours_worked",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "materials_used",
+              "sql_type": "TEXT",
+              "is_optional": true,
+              "desc": "JSON array of materials consumed."
+            }
+          ],
+          "steps": [
+            {
+              "type": "update",
+              "table": "service_appointments",
+              "sql": "UPDATE service_appointments SET status = 'COMPLETED', updated_at = CURRENT_TIMESTAMP WHERE id = :appointment_id"
+            },
+            {
+              "type": "insert",
+              "table": "service_reports",
+              "sql": "INSERT INTO service_reports (id, appointment_id, work_summary, hours_worked, materials_used, completed_at) VALUES (:report_id, :appointment_id, :work_summary, :hours_worked, :materials_used, CURRENT_TIMESTAMP)"
+            }
+          ],
+          "returns": {
+            "schema_ref": "service_reports"
+          }
+        }
+      ]
+    }
+  }
+}

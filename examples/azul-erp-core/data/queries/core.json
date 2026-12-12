@@ -1,0 +1,833 @@
+{
+  "queries": {
+    "modules": {
+      "core": [
+        {
+          "name": "core_list_documents_paginated",
+          "desc": "Lists documents with filtering and pagination. This is the main query for the document list view. Can join through document_links to filter by a linked entity.",
+          "type": "select",
+          "table": "documents",
+          "penalty": 85,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Free-text search on file_name and description.",
+              "is_optional": true
+            },
+            {
+              "name": "mime_type",
+              "sql_type": "TEXT",
+              "desc": "Filter by a specific MIME type.",
+              "is_optional": true
+            },
+            {
+              "name": "created_at_start",
+              "sql_type": "TEXT",
+              "desc": "Start of date range for upload date.",
+              "is_optional": true
+            },
+            {
+              "name": "created_at_end",
+              "sql_type": "TEXT",
+              "desc": "End of date range for upload date.",
+              "is_optional": true
+            },
+            {
+              "name": "entity_id",
+              "sql_type": "TEXT",
+              "desc": "Filter by documents linked to this specific entity ID.",
+              "is_optional": true
+            },
+            {
+              "name": "entity_type",
+              "sql_type": "TEXT",
+              "desc": "Used with entity_id to specify the entity type.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Number of records for pagination.",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Offset for pagination.",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT d.id, d.file_name, d.description, d.mime_type, d.file_size_bytes, d.updated_at, u.full_name as uploaded_by_user FROM documents d JOIN document_versions dv ON d.latest_version_id = dv.id JOIN users u ON dv.uploaded_by_user_id = u.id WHERE 1=1 AND (:entity_id IS NULL OR d.id IN (SELECT document_id FROM document_links WHERE entity_id = :entity_id AND (:entity_type IS NULL OR entity_type = :entity_type))) ORDER BY d.updated_at DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "documents",
+            "is_array": true
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "d.file_name",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "d.description",
+              "op": "like"
+            },
+            {
+              "param": "mime_type",
+              "column": "d.mime_type",
+              "op": "eq"
+            },
+            {
+              "param": "created_at_start",
+              "column": "d.created_at",
+              "op": "ge"
+            },
+            {
+              "param": "created_at_end",
+              "column": "d.created_at",
+              "op": "le"
+            }
+          ]
+        },
+        {
+          "name": "core_create_document_header",
+          "desc": "Creates the master record for a new document. The 'latest_version_id' is initially null and must be updated after the version is created.",
+          "type": "insert",
+          "table": "documents",
+          "penalty": 10,
+          "generated": "insert"
+        },
+        {
+          "name": "core_create_document_version",
+          "desc": "Creates the first version record for a new document or a new version for an existing one.",
+          "type": "insert",
+          "table": "document_versions",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The UUID for this specific version."
+            },
+            {
+              "name": "document_id",
+              "sql_type": "TEXT",
+              "desc": "The stable ID of the master document."
+            },
+            {
+              "name": "version_number",
+              "sql_type": "INTEGER",
+              "desc": "The sequential version number (e.g., 1)."
+            },
+            {
+              "name": "file_name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "mime_type",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "file_size_bytes",
+              "sql_type": "INTEGER"
+            },
+            {
+              "name": "storage_path",
+              "sql_type": "TEXT",
+              "desc": "The key/path in the object storage."
+            },
+            {
+              "name": "content_hash",
+              "sql_type": "TEXT",
+              "desc": "SHA-256 hash of the file content."
+            },
+            {
+              "name": "uploaded_by_user_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO document_versions (id, document_id, version_number, file_name, mime_type, file_size_bytes, storage_path, content_hash, uploaded_by_user_id) VALUES (:id, :document_id, :version_number, :file_name, :mime_type, :file_size_bytes, :storage_path, :content_hash, :uploaded_by_user_id)",
+          "returns": {
+            "schema_ref": "document_versions"
+          }
+        },
+        {
+          "name": "core_update_document_latest_version",
+          "desc": "Updates the master document record to point to the newly created version as its latest.",
+          "type": "update",
+          "table": "documents",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the master document to update."
+            },
+            {
+              "name": "latest_version_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the new document_versions record."
+            },
+            {
+              "name": "file_name",
+              "sql_type": "TEXT",
+              "desc": "The file name of the new version."
+            },
+            {
+              "name": "mime_type",
+              "sql_type": "TEXT",
+              "desc": "The MIME type of the new version."
+            },
+            {
+              "name": "file_size_bytes",
+              "sql_type": "INTEGER",
+              "desc": "The file size of the new version."
+            }
+          ],
+          "sql": "UPDATE documents SET latest_version_id = :latest_version_id, file_name = :file_name, mime_type = :mime_type, file_size_bytes = :file_size_bytes, updated_at = CURRENT_TIMESTAMP WHERE id = :id"
+        },
+        {
+          "name": "core_get_document_for_download",
+          "desc": "Retrieves the storage path and MIME type for a specific document version to stream it.",
+          "type": "select_one",
+          "table": "document_versions",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "version_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the specific version to download."
+            }
+          ],
+          "sql": "SELECT storage_path, mime_type, file_name FROM document_versions WHERE id = :version_id",
+          "returns": {
+            "schema_ref": "document_versions",
+            "subset": [
+              "storage_path",
+              "mime_type",
+              "file_name"
+            ]
+          }
+        },
+        {
+          "name": "core_create_document_link",
+          "desc": "Creates a link between a document and another entity.",
+          "type": "insert",
+          "table": "document_links",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "document_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "entity_type",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "entity_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "linked_by_user_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO document_links (document_id, entity_type, entity_id, linked_by_user_id) VALUES (:document_id, :entity_type, :entity_id, :linked_by_user_id)"
+        },
+        {
+          "name": "core_delete_document_link",
+          "desc": "Deletes a link between a document and an entity using their composite key.",
+          "type": "delete",
+          "table": "document_links",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "document_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "entity_type",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "entity_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "DELETE FROM document_links WHERE document_id = :document_id AND entity_type = :entity_type AND entity_id = :entity_id"
+        },
+        {
+          "name": "core_search_companies",
+          "desc": "Performs a LIKE search on company fields for the global search. Intended to be run in parallel with other search queries.",
+          "type": "select",
+          "table": "companies",
+          "penalty": 60,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "The search query."
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Max number of results to return for this entity type."
+            }
+          ],
+          "sql": "SELECT id, name, customer_number FROM companies WHERE name LIKE '%' || COALESCE(:q, '') || '%' OR customer_number LIKE '%' || COALESCE(:q, '') || '%' LIMIT :limit",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "companies",
+            "subset": [
+              "id",
+              "name",
+              "customer_number"
+            ]
+          }
+        },
+        {
+          "name": "core_search_invoices",
+          "desc": "Performs a LIKE search on invoice fields for the global search.",
+          "type": "select",
+          "table": "invoices",
+          "penalty": 70,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "The search query."
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Max number of results."
+            }
+          ],
+          "sql": "SELECT i.id, i.invoice_number, c.name as company_name FROM invoices i JOIN companies c ON i.company_id = c.id WHERE i.invoice_number LIKE '%' || COALESCE(:q, '') || '%' OR c.name LIKE '%' || COALESCE(:q, '') || '%' LIMIT :limit",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "invoices",
+            "subset": [
+              "id",
+              "invoice_number"
+            ],
+            "with": [
+              "company"
+            ]
+          }
+        },
+        {
+          "name": "core_search_products",
+          "desc": "Performs a LIKE search on product fields for the global search.",
+          "type": "select",
+          "table": "products",
+          "penalty": 60,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "The search query."
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Max number of results."
+            }
+          ],
+          "sql": "SELECT id, name, sku FROM products WHERE name LIKE '%' || COALESCE(:q, '') || '%' OR sku LIKE '%' || COALESCE(:q, '') || '%' OR description LIKE '%' || COALESCE(:q, '') || '%' LIMIT :limit",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "products",
+            "subset": [
+              "id",
+              "name",
+              "sku"
+            ]
+          }
+        },
+        {
+          "name": "core_list_notifications_paginated",
+          "desc": "Retrieves notifications for a specific user, with pagination.",
+          "type": "select",
+          "table": "notifications",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "user_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the user to fetch notifications for."
+            },
+            {
+              "name": "is_read",
+              "sql_type": "BOOLEAN",
+              "desc": "Filter by read status.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "default": 20
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT * FROM notifications WHERE user_id = :user_id AND is_read = :is_read ORDER BY created_at DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "notifications",
+            "is_array": true
+          }
+        },
+        {
+          "name": "core_get_unread_notification_count",
+          "desc": "Efficiently counts the number of unread notifications for a user.",
+          "type": "select_one",
+          "table": "notifications",
+          "penalty": 3,
+          "params": [
+            {
+              "name": "user_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the user."
+            }
+          ],
+          "sql": "SELECT COUNT(*) as unread_count FROM notifications WHERE user_id = :user_id AND is_read = 0",
+          "returns": {
+            "type": "object",
+            "properties": {
+              "unread_count": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "name": "core_mark_notification_as_read",
+          "desc": "Updates a single notification's status to 'read'.",
+          "type": "update",
+          "table": "notifications",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the notification."
+            },
+            {
+              "name": "user_id",
+              "sql_type": "TEXT",
+              "desc": "The owner of the notification, for security."
+            }
+          ],
+          "sql": "UPDATE notifications SET is_read = 1 WHERE id = :id AND user_id = :user_id"
+        },
+        {
+          "name": "core_mark_all_notifications_as_read",
+          "desc": "Updates all of a user's notifications to 'read'.",
+          "type": "update",
+          "table": "notifications",
+          "penalty": 25,
+          "params": [
+            {
+              "name": "user_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the user."
+            }
+          ],
+          "sql": "UPDATE notifications SET is_read = 1 WHERE user_id = :user_id AND is_read = 0"
+        },
+        {
+          "name": "core_list_webhooks",
+          "desc": "Retrieves all configured webhook subscriptions.",
+          "type": "select",
+          "table": "webhooks",
+          "penalty": 2,
+          "params": [],
+          "sql": "SELECT * FROM webhooks",
+          "returns": {
+            "schema_ref": "webhooks",
+            "is_array": true
+          }
+        },
+        {
+          "name": "core_list_webhook_deliveries_paginated",
+          "desc": "Retrieves the delivery log for a specific webhook, with pagination.",
+          "type": "select",
+          "table": "webhook_deliveries",
+          "penalty": 30,
+          "params": [
+            {
+              "name": "webhook_id",
+              "sql_type": "TEXT",
+              "desc": "The webhook to get deliveries for."
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT * FROM webhook_deliveries WHERE webhook_id = :webhook_id ORDER BY attempted_at DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "webhook_deliveries",
+            "is_array": true
+          }
+        },
+        {
+          "name": "core_list_document_templates",
+          "desc": "Retrieves document templates, optionally filtered by entity type.",
+          "type": "select",
+          "table": "document_templates",
+          "penalty": 3,
+          "params": [
+            {
+              "name": "entity_type",
+              "sql_type": "TEXT",
+              "desc": "e.g., 'invoice', 'quote'",
+              "is_optional": true
+            }
+          ],
+          "sql": "SELECT * FROM document_templates WHERE entity_type = :entity_type",
+          "returns": {
+            "schema_ref": "document_templates",
+            "is_array": true
+          }
+        },
+        {
+          "name": "core_get_ui_profile_id_for_user",
+          "desc": "Determines the correct UI Profile ID for a user, prioritizing a profile set on their department over the one set on their role.",
+          "type": "select_one",
+          "table": "users",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "user_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "joins": [
+            {
+              "table": "roles",
+              "on": "users.role_id = roles.id"
+            },
+            {
+              "table": "employees",
+              "on": "users.employee_id = employees.id",
+              "type": "LEFT"
+            },
+            {
+              "table": "departments",
+              "on": "employees.department_id = departments.id",
+              "type": "LEFT"
+            }
+          ],
+          "sql": "SELECT COALESCE(d.ui_profile_id, r.ui_profile_id) as profile_id FROM users u JOIN roles r ON u.role_id = r.id LEFT JOIN employees e ON u.employee_id = e.id LEFT JOIN employee_contracts ec ON ec.employee_id = e.id AND ec.is_active = 1 LEFT JOIN positions po ON ec.position_id = po.id LEFT JOIN departments d ON po.department_id = d.id WHERE u.id = :user_id",
+          "returns": {
+            "type": "object",
+            "properties": {
+              "profile_id": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "core_get_ui_profile_elements",
+          "desc": "Retrieves all visibility rules for a specific UI Profile.",
+          "type": "select",
+          "table": "ui_profile_elements",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "ui_profile_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT element_id, visibility FROM ui_profile_elements WHERE ui_profile_id = :ui_profile_id",
+          "returns": {
+            "schema_ref": "ui_profile_elements",
+            "is_array": true
+          }
+        },
+        {
+          "name": "core_get_tenant_branding",
+          "desc": "Retrieves a single tenant_branding by ID.",
+          "type": "select_one",
+          "table": "tenant_branding",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record."
+            }
+          ],
+          "sql": "SELECT * FROM tenant_branding WHERE id = :id",
+          "returns": {
+            "schema_ref": "tenant_branding"
+          }
+        },
+        {
+          "name": "core_get_tenant_settings",
+          "desc": "Retrieves a single tenant_setting by ID. The id is the key of the setting.",
+          "type": "select_one",
+          "table": "tenant_settings",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record."
+            }
+          ],
+          "sql": "SELECT * FROM tenant_settings WHERE key = :id",
+          "returns": {
+            "schema_ref": "tenant_settings"
+          }
+        },
+        {
+          "name": "core_update_tenant_branding",
+          "desc": "Updates an existing tenant_branding record.",
+          "type": "update",
+          "table": "tenant_branding",
+          "penalty": 10,
+          "generated": "update"
+        },
+        {
+          "name": "core_update_tenant_settings",
+          "desc": "Updates an existing tenant_setting record.",
+          "type": "update",
+          "table": "tenant_settings",
+          "penalty": 10,
+          "generated": "update"
+        },
+        {
+          "name": "core_list_ui_profiles",
+          "desc": "Lists ui_profiles with pagination support.",
+          "type": "select",
+          "table": "ui_profiles",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM ui_profiles ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "ui_profiles"
+          }
+        },
+        {
+          "name": "core_get_ui_profile_with_elements",
+          "desc": "Retrieves a single ui_profile by ID.",
+          "type": "select_one",
+          "table": "ui_profiles",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record."
+            }
+          ],
+          "sql": "SELECT * FROM ui_profiles WHERE id = :id",
+          "returns": {
+            "schema_ref": "ui_profiles"
+          }
+        },
+        {
+          "name": "core_create_document_template",
+          "desc": "Inserts a new document_template record.",
+          "type": "insert",
+          "table": "document_templates",
+          "penalty": 10,
+          "generated": "insert"
+        },
+        {
+          "name": "core_update_document_template",
+          "desc": "Updates an existing document_template record.",
+          "type": "update",
+          "table": "document_templates",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record to update."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "The name value."
+            }
+          ],
+          "sql": "UPDATE document_templates SET name = :name WHERE id = :id",
+          "returns": {
+            "schema_ref": "document_templates"
+          }
+        },
+        {
+          "name": "core_create_webhook",
+          "desc": "Inserts a new webhook record.",
+          "type": "insert",
+          "table": "webhooks",
+          "penalty": 10,
+          "generated": "insert"
+        },
+        {
+          "name": "core_update_webhook",
+          "desc": "Updates an existing webhook record.",
+          "type": "update",
+          "table": "webhooks",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record to update."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "The name value."
+            }
+          ],
+          "sql": "UPDATE webhooks SET name = :name WHERE id = :id",
+          "returns": {
+            "schema_ref": "webhooks"
+          }
+        },
+        {
+          "name": "core_get_document_with_versions",
+          "desc": "Retrieves a single document by ID.",
+          "type": "select_one",
+          "table": "documents",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record."
+            }
+          ],
+          "sql": "SELECT * FROM documents WHERE id = :id",
+          "returns": {
+            "schema_ref": "documents"
+          }
+        },
+        {
+          "name": "core_hard_delete_document_link_by_id",
+          "desc": "Permanently deletes a document_link record.",
+          "type": "delete",
+          "table": "document_links",
+          "penalty": 5,
+          "generated": "delete"
+        },
+        {
+          "name": "core_hard_delete_webhook_by_id",
+          "desc": "Permanently deletes a webhook record.",
+          "type": "delete",
+          "table": "webhooks",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the webhook to delete."
+            }
+          ],
+          "sql": "DELETE FROM webhooks WHERE id = :id"
+        },
+        {
+          "name": "core_hard_delete_document_template_by_id",
+          "desc": "Permanently deletes a document template record.",
+          "type": "delete",
+          "table": "document_templates",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the document template to delete."
+            }
+          ],
+          "sql": "DELETE FROM document_templates WHERE id = :id"
+        },
+        {
+          "name": "core_get_document_template_by_id",
+          "type": "select_one",
+          "table": "document_templates",
+          "desc": "Retrieves a single document template by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the document template."
+            }
+          ],
+          "sql": "SELECT * FROM document_templates WHERE id = :id",
+          "returns": {
+            "schema_ref": "document_templates"
+          }
+        },
+        {
+          "name": "core_get_webhook_by_id",
+          "type": "select_one",
+          "table": "webhooks",
+          "desc": "Retrieves a single webhook by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the webhook."
+            }
+          ],
+          "sql": "SELECT * FROM webhooks WHERE id = :id",
+          "returns": {
+            "schema_ref": "webhooks"
+          }
+        },
+        {
+          "name": "core_list_email_templates",
+          "desc": "Lists email templates, optionally filtered by type.",
+          "type": "select",
+          "table": "email_templates",
+          "penalty": 10,
+          "params": [],
+          "sql": "SELECT id, name, template_type, subject_template, is_system_template FROM email_templates ORDER BY name ASC",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "email_templates",
+            "subset": [
+              "id",
+              "name",
+              "template_type",
+              "subject_template",
+              "is_system_template"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

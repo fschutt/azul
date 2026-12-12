@@ -1,0 +1,374 @@
+{
+  "queries": {
+    "modules": {
+      "banking": [
+        {
+          "name": "banking_list_accounts",
+          "desc": "Retrieves a list of all company bank accounts. This list is typically short, so pagination is not required.",
+          "type": "select",
+          "table": "bank_accounts",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "is_active",
+              "sql_type": "BOOLEAN",
+              "desc": "Optionally filter by active status.",
+              "is_optional": true
+            }
+          ],
+          "sql": "SELECT ba.*, coa.name as ledger_account_name FROM bank_accounts ba JOIN chart_of_accounts coa ON ba.ledger_account_id = coa.id WHERE ba.is_active = :is_active",
+          "returns": {
+            "schema_ref": "bank_accounts",
+            "is_array": true,
+            "with": [
+              {
+                "name": "ledger_account",
+                "schema_ref": "chart_of_accounts"
+              }
+            ]
+          }
+        },
+        {
+          "name": "banking_get_account_by_id",
+          "desc": "Retrieves a single bank account by its primary key.",
+          "type": "select_one",
+          "table": "bank_accounts",
+          "penalty": 2,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the bank account."
+            }
+          ],
+          "sql": "SELECT * FROM bank_accounts WHERE id = :id",
+          "returns": {
+            "schema_ref": "bank_accounts"
+          }
+        },
+        {
+          "name": "banking_create_account",
+          "desc": "Inserts a new bank account record into the database.",
+          "type": "insert",
+          "table": "bank_accounts",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The UUID for the new account."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "Nickname for the account."
+            },
+            {
+              "name": "bank_name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "iban",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "bic",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "currency",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "ledger_account_id",
+              "sql_type": "TEXT",
+              "desc": "The corresponding asset account in the GL."
+            }
+          ],
+          "sql": "INSERT INTO bank_accounts (id, name, bank_name, iban, bic, currency, ledger_account_id) VALUES (:id, :name, :bank_name, :iban, :bic, :currency, :ledger_account_id)",
+          "returns": {
+            "schema_ref": "bank_accounts"
+          }
+        },
+        {
+          "name": "banking_update_account",
+          "desc": "Updates the details of an existing bank account.",
+          "type": "update",
+          "table": "bank_accounts",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the account to update."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "bank_name",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "is_active",
+              "sql_type": "BOOLEAN",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE bank_accounts SET name = :name, bank_name = :bank_name, is_active = :is_active WHERE id = :id",
+          "returns": {
+            "schema_ref": "bank_accounts"
+          }
+        },
+        {
+          "name": "banking_get_transaction_by_id",
+          "desc": "Retrieves a single bank transaction by its ID with full details.",
+          "type": "select_one",
+          "table": "bank_transactions",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The bank transaction ID."
+            }
+          ],
+          "sql": "SELECT bt.*, ba.name as bank_account_name FROM bank_transactions bt JOIN bank_accounts ba ON bt.bank_account_id = ba.id WHERE bt.id = :id",
+          "returns": {
+            "schema_ref": "bank_transactions"
+          }
+        },
+        {
+          "name": "banking_get_reconciliation_suggestions",
+          "desc": "Finds potential matches for a bank transaction by looking for invoices or supplier invoices with similar amounts and dates.",
+          "type": "select",
+          "table": "bank_transactions",
+          "penalty": 40,
+          "params": [
+            {
+              "name": "transaction_id",
+              "sql_type": "TEXT",
+              "desc": "The bank transaction ID to find suggestions for."
+            }
+          ],
+          "sql": "SELECT 'INVOICE' as match_type, i.id as entity_id, i.invoice_number as reference, i.total_amount as amount, c.name as counterparty FROM invoices i JOIN companies c ON i.company_id = c.id WHERE i.status = 'POSTED' AND i.total_amount = (SELECT ABS(amount) FROM bank_transactions WHERE id = :transaction_id) UNION ALL SELECT 'SUPPLIER_INVOICE' as match_type, si.id as entity_id, si.invoice_number as reference, si.total_amount as amount, s.name as counterparty FROM supplier_invoices si JOIN suppliers s ON si.supplier_id = s.id WHERE si.status = 'APPROVED' AND si.total_amount = (SELECT ABS(amount) FROM bank_transactions WHERE id = :transaction_id)",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "match_type": {
+                  "type": "string"
+                },
+                "entity_id": {
+                  "type": "string"
+                },
+                "reference": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "counterparty": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "banking_list_transactions_paginated",
+          "desc": "Lists bank transactions for a specific account. This table can grow very large, so pagination is required. Proper indexing on bank_account_id and transaction_date is critical.",
+          "type": "select",
+          "table": "bank_transactions",
+          "penalty": 60,
+          "params": [
+            {
+              "name": "bank_account_id",
+              "sql_type": "TEXT",
+              "desc": "The account to fetch transactions for."
+            },
+            {
+              "name": "is_reconciled",
+              "sql_type": "BOOLEAN",
+              "desc": "Filter by reconciliation status.",
+              "is_optional": true
+            },
+            {
+              "name": "start_date",
+              "sql_type": "TEXT",
+              "desc": "Start of the date range filter for transaction_date.",
+              "is_optional": true
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT",
+              "desc": "End of the date range filter for transaction_date.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Number of records for pagination.",
+              "default": 100
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Offset for pagination.",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT * FROM bank_transactions WHERE bank_account_id = :bank_account_id AND (:is_reconciled IS NULL OR is_reconciled = :is_reconciled) AND (transaction_date BETWEEN :start_date AND :end_date) ORDER BY transaction_date DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "bank_transactions",
+            "is_array": true
+          }
+        },
+        {
+          "name": "banking_create_transaction",
+          "desc": "Inserts a single bank transaction, typically from a bank statement import. This query would be called in a loop within a database transaction.",
+          "type": "insert",
+          "table": "bank_transactions",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "UUID for the new transaction."
+            },
+            {
+              "name": "bank_account_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "transaction_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "amount",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "currency",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "counterparty_name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "counterparty_iban",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "reference",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO bank_transactions (id, bank_account_id, transaction_date, amount, currency, description, counterparty_name, counterparty_iban, reference) VALUES (:id, :bank_account_id, :transaction_date, :amount, :currency, :description, :counterparty_name, :counterparty_iban, :reference)",
+          "returns": {
+            "schema_ref": "bank_transactions"
+          }
+        },
+        {
+          "name": "banking_mark_transaction_as_reconciled",
+          "desc": "Updates a bank transaction to mark it as reconciled, linking it to the corresponding journal entry.",
+          "type": "update",
+          "table": "bank_transactions",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the transaction to update."
+            },
+            {
+              "name": "journal_entry_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the journal entry it was matched against."
+            },
+            {
+              "name": "reconciled_by_user_id",
+              "sql_type": "TEXT",
+              "desc": "The user who performed the reconciliation."
+            }
+          ],
+          "sql": "UPDATE bank_transactions SET is_reconciled = 1, reconciled_at = CURRENT_TIMESTAMP, journal_entry_id = :journal_entry_id, reconciled_by_user_id = :reconciled_by_user_id WHERE id = :id",
+          "returns": {
+            "type": "integer",
+            "desc": "Number of rows affected, expected to be 1."
+          }
+        },
+        {
+          "name": "banking_mark_transaction_as_unreconciled",
+          "desc": "Reverts a bank transaction to an unreconciled state.",
+          "type": "update",
+          "table": "bank_transactions",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the transaction to unmatch."
+            }
+          ],
+          "sql": "UPDATE bank_transactions SET is_reconciled = 0, reconciled_at = NULL, journal_entry_id = NULL, reconciled_by_user_id = NULL WHERE id = :id",
+          "returns": {
+            "type": "integer",
+            "desc": "Number of rows affected, expected to be 1."
+          }
+        },
+        {
+          "name": "banking_list_transactions_for_period",
+          "desc": "Lists bank_transactions with pagination support.",
+          "type": "select",
+          "table": "bank_transactions",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM bank_transactions ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "bank_transactions"
+          }
+        },
+        {
+          "name": "accounting_get_account_balance_for_period",
+          "desc": "Retrieves a single chart_of_account by ID.",
+          "type": "select_one",
+          "table": "chart_of_accounts",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record."
+            }
+          ],
+          "sql": "SELECT * FROM chart_of_accounts WHERE id = :id",
+          "returns": {
+            "schema_ref": "chart_of_accounts"
+          }
+        }
+      ]
+    }
+  }
+}

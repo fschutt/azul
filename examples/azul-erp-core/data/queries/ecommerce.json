@@ -1,0 +1,168 @@
+{
+  "queries": {
+    "modules": {
+      "ecommerce": [
+        {
+          "name": "ecommerce_get_products_for_sync",
+          "desc": "Retrieves all products marked for e-commerce sync, including their channel-specific listing details.",
+          "type": "select",
+          "table": "products",
+          "penalty": 50,
+          "params": [
+            {
+              "name": "sales_channel_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT p.*, pcl.channel_specific_price, pcl.listing_status, pcl.channel_product_id FROM products p JOIN product_channel_listings pcl ON p.id = pcl.product_id WHERE p.is_ecommerce_enabled = 1 AND pcl.sales_channel_id = :sales_channel_id",
+          "returns": {
+            "schema_ref": "products",
+            "is_array": true,
+            "with": [
+              "channel_listing"
+            ]
+          }
+        },
+        {
+          "name": "ecommerce_get_stock_levels_for_sync",
+          "desc": "Retrieves the aggregated available stock for a list of products from all fulfillment-enabled warehouses.",
+          "type": "select",
+          "table": "stock_levels",
+          "penalty": 60,
+          "params": [
+            {
+              "name": "product_ids",
+              "sql_type": "TEXT",
+              "desc": "A JSON array of ids."
+            }
+          ],
+          "sql": "SELECT sl.product_id, SUM(sl.quantity_on_hand - sl.quantity_committed) as available_stock FROM stock_levels sl JOIN warehouses w ON sl.warehouse_id = w.id WHERE w.is_fulfillment_center = 1 AND sl.product_id IN (SELECT value FROM json_each(:product_ids)) GROUP BY sl.product_id",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "name": "ecommerce_get_last_sync_log",
+          "desc": "Finds the timestamp of the last successful sync for a specific operation, used to fetch only new data (e.g., new orders).",
+          "type": "select_one",
+          "table": "ecommerce_sync_log",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "sync_type",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT MAX(timestamp) as last_sync_at FROM ecommerce_sync_log WHERE sync_type = :sync_type AND status = 'SUCCESS'",
+          "returns": {
+            "type": "object",
+            "properties": {
+              "last_sync_at": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "ecommerce_create_sync_log",
+          "desc": "Inserts a new log entry for an e-commerce synchronization event.",
+          "type": "insert",
+          "table": "ecommerce_sync_log",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "sync_type",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "log_message",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO ecommerce_sync_log (id, sync_type, status, log_message, timestamp) VALUES (:id, :sync_type, :status, :log_message, CURRENT_TIMESTAMP)"
+        },
+        {
+          "name": "ecommerce_list_channels",
+          "desc": "Lists all sales channels with pagination.",
+          "type": "select",
+          "table": "sales_channels",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT * FROM sales_channels ORDER BY name LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "sales_channels",
+            "is_array": true
+          }
+        },
+        {
+          "name": "ecommerce_get_channel_by_id",
+          "desc": "Gets a single sales channel by ID.",
+          "type": "select",
+          "table": "sales_channels",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT * FROM sales_channels WHERE id = :id",
+          "returns": {
+            "schema_ref": "sales_channels"
+          }
+        },
+        {
+          "name": "ecommerce_list_sync_logs",
+          "desc": "Lists sync log entries with optional type filter.",
+          "type": "select",
+          "table": "ecommerce_sync_log",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "sync_type",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT * FROM ecommerce_sync_log WHERE (:sync_type IS NULL OR sync_type = :sync_type) ORDER BY timestamp DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "ecommerce_sync_log",
+            "is_array": true
+          }
+        }
+      ]
+    }
+  }
+}

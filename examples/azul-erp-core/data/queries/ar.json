@@ -1,0 +1,457 @@
+{
+  "queries": {
+    "modules": {
+      "ar": [
+        {
+          "name": "ar_list_dunning_runs_paginated",
+          "desc": "Lists historical dunning runs with pagination to populate the main dunning run list view.",
+          "type": "select",
+          "table": "dunning_runs",
+          "penalty": 25,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Number of records for pagination.",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Offset for pagination.",
+              "default": 0
+            }
+          ],
+          "joins": [
+            {
+              "table": "users",
+              "on": "dunning_runs.run_by_user_id = users.id"
+            }
+          ],
+          "sql": "SELECT dr.id, dr.run_date, dr.status, dr.dunned_invoices_count, u.full_name as run_by_user_name FROM dunning_runs dr JOIN users u ON dr.run_by_user_id = u.id ORDER BY dr.run_date DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "dunning_runs",
+            "is_array": true,
+            "with": [
+              "run_by_user"
+            ]
+          }
+        },
+        {
+          "name": "ar_get_dunning_run_details",
+          "desc": "Retrieves the details for a single dunning run, including the user who ran it.",
+          "type": "select_one",
+          "table": "dunning_runs",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the dunning run."
+            }
+          ],
+          "joins": [
+            {
+              "table": "users",
+              "on": "dunning_runs.run_by_user_id = users.id"
+            }
+          ],
+          "sql": "SELECT dr.*, u.full_name as run_by_user_name FROM dunning_runs dr JOIN users u ON dr.run_by_user_id = u.id WHERE dr.id = :id",
+          "returns": {
+            "schema_ref": "dunning_runs",
+            "with": [
+              "run_by_user"
+            ]
+          }
+        },
+        {
+          "name": "ar_get_invoices_for_dunning_run_preview",
+          "desc": "Finds all invoices that are overdue and eligible for the next dunning level. This is a potentially heavy query used for the preview step of the dunning wizard.",
+          "type": "select",
+          "table": "invoices",
+          "penalty": 70,
+          "params": [
+            {
+              "name": "run_date",
+              "sql_type": "TEXT",
+              "desc": "The date of the proposed dunning run, in 'YYYY-MM-DD' format."
+            }
+          ],
+          "joins": [
+            {
+              "table": "dunning_levels",
+              "on": "invoices.dunning_level_id = dunning_levels.id",
+              "type": "LEFT"
+            },
+            {
+              "table": "companies",
+              "on": "invoices.company_id = companies.id"
+            }
+          ],
+          "sql": "SELECT i.id, i.invoice_number, i.due_date, i.amount_due, c.name as company_name, current_dl.level as current_dunning_level, next_dl.level as next_dunning_level, next_dl.fee as next_dunning_fee FROM invoices i JOIN companies c ON i.company_id = c.id LEFT JOIN dunning_levels current_dl ON i.dunning_level_id = current_dl.id JOIN dunning_levels next_dl ON (current_dl.level + 1 = next_dl.level OR (current_dl.id IS NULL AND next_dl.level = 1)) WHERE i.status IN ('POSTED', 'OVERDUE') AND i.amount_due > 0 AND date(i.due_date, '+' || COALESCE(current_dl.grace_days, 0) || ' days') < :run_date ",
+          "returns": {
+            "schema_ref": "invoices",
+            "is_array": true,
+            "subset": [
+              "id",
+              "invoice_number",
+              "due_date",
+              "amount_due"
+            ],
+            "with": [
+              "company",
+              "dunning_level"
+            ]
+          }
+        },
+        {
+          "name": "ar_create_dunning_run",
+          "desc": "Inserts the header record for a new dunning run.",
+          "type": "insert",
+          "table": "dunning_runs",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "UUID for the new run."
+            },
+            {
+              "name": "run_date",
+              "sql_type": "TEXT",
+              "desc": "Timestamp of the run."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Initial status, e.g., 'STARTED'."
+            },
+            {
+              "name": "run_by_user_id",
+              "sql_type": "TEXT",
+              "desc": "ID of the user executing the run."
+            }
+          ],
+          "sql": "INSERT INTO dunning_runs (id, run_date, status, run_by_user_id) VALUES (:id, :run_date, :status, :run_by_user_id)"
+        },
+        {
+          "name": "ar_link_invoice_to_dunning_run",
+          "desc": "Creates a record in the junction table to associate a dunned invoice with a dunning run.",
+          "type": "insert",
+          "table": "dunning_run_invoices",
+          "penalty": 3,
+          "params": [
+            {
+              "name": "dunning_run_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the dunning run."
+            },
+            {
+              "name": "invoice_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the invoice being dunned."
+            },
+            {
+              "name": "dunning_level_id",
+              "sql_type": "TEXT",
+              "desc": "The new dunning level applied to the invoice."
+            },
+            {
+              "name": "fee_applied",
+              "sql_type": "NUMERIC",
+              "desc": "The fee amount that was added."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Status of this specific dunning action, e.g., 'SENT'."
+            }
+          ],
+          "sql": "INSERT INTO dunning_run_invoices (dunning_run_id, invoice_id, dunning_level_id, fee_applied, status) VALUES (:dunning_run_id, :invoice_id, :dunning_level_id, :fee_applied, :status)"
+        },
+        {
+          "name": "ar_update_invoice_dunning_status",
+          "desc": "Updates an invoice to set its new dunning level and last dunned date after a successful dunning run.",
+          "type": "update",
+          "table": "invoices",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the invoice to update."
+            },
+            {
+              "name": "dunning_level_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the new dunning level."
+            },
+            {
+              "name": "last_dunned_at",
+              "sql_type": "TEXT",
+              "desc": "The timestamp of the dunning action."
+            }
+          ],
+          "sql": "UPDATE invoices SET dunning_level_id = :dunning_level_id, last_dunned_at = :last_dunned_at WHERE id = :id"
+        },
+        {
+          "name": "ar_update_dunning_run_summary",
+          "desc": "Updates the summary counts and status on the dunning run header after processing is complete.",
+          "type": "update",
+          "table": "dunning_runs",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the dunning run to update."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "The final status, e.g., 'COMPLETED'."
+            },
+            {
+              "name": "processed_invoices_count",
+              "sql_type": "INTEGER",
+              "desc": "Total invoices considered."
+            },
+            {
+              "name": "dunned_invoices_count",
+              "sql_type": "INTEGER",
+              "desc": "Invoices that were actually dunned."
+            }
+          ],
+          "sql": "UPDATE dunning_runs SET status = :status, processed_invoices_count = :processed_invoices_count, dunned_invoices_count = :dunned_invoices_count WHERE id = :id"
+        },
+        {
+          "name": "ar_create_payment_received",
+          "desc": "Inserts a record for a new payment received from a customer.",
+          "type": "insert",
+          "table": "payments_received",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "UUID for the new payment."
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT",
+              "desc": "The customer who paid."
+            },
+            {
+              "name": "payment_date",
+              "sql_type": "TEXT",
+              "desc": "Date the payment was received."
+            },
+            {
+              "name": "amount",
+              "sql_type": "NUMERIC",
+              "desc": "Total amount of the payment."
+            },
+            {
+              "name": "currency",
+              "sql_type": "TEXT",
+              "desc": "Currency of the payment."
+            },
+            {
+              "name": "payment_method",
+              "sql_type": "TEXT",
+              "desc": "e.g., 'BANK_TRANSFER'."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Initial status, e.g., 'UNALLOCATED' or 'ALLOCATED'."
+            }
+          ],
+          "sql": "INSERT INTO payments_received (id, company_id, payment_date, amount, currency, payment_method, status) VALUES (:id, :company_id, :payment_date, :amount, :currency, :payment_method, :status)",
+          "returns": {
+            "schema_ref": "payments_received"
+          }
+        },
+        {
+          "name": "ar_create_invoice_payment_allocation",
+          "desc": "Allocates a portion of a customer payment to a specific invoice.",
+          "type": "insert",
+          "table": "invoice_payment_allocations",
+          "penalty": 3,
+          "params": [
+            {
+              "name": "payment_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the payments_received record."
+            },
+            {
+              "name": "invoice_id",
+              "sql_type": "TEXT",
+              "desc": "FK to the invoice being paid."
+            },
+            {
+              "name": "allocated_amount",
+              "sql_type": "NUMERIC",
+              "desc": "The amount being applied to this invoice."
+            },
+            {
+              "name": "allocation_date",
+              "sql_type": "TEXT",
+              "desc": "The date of the allocation."
+            }
+          ],
+          "sql": "INSERT INTO invoice_payment_allocations (payment_id, invoice_id, allocated_amount, allocation_date) VALUES (:payment_id, :invoice_id, :allocated_amount, :allocation_date)"
+        },
+        {
+          "name": "ar_update_invoice_payment_status",
+          "desc": "Updates the amount_paid, amount_due, and status on an invoice after a payment allocation.",
+          "type": "update",
+          "table": "invoices",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the invoice to update."
+            },
+            {
+              "name": "new_paid_amount",
+              "sql_type": "MONEY",
+              "desc": "The new total paid amount for the invoice."
+            }
+          ],
+          "sql": "UPDATE invoices SET amount_paid = :new_paid_amount, amount_due = total_amount - :new_paid_amount, status = CASE WHEN total_amount - :new_paid_amount <= 0 THEN 'PAID' ELSE 'PARTIALLY_PAID' END WHERE id = :id"
+        },
+        {
+          "name": "ar_get_aging_report_data",
+          "desc": "Generates the Accounts Receivable Aging report data. This is a heavy analytical query.",
+          "type": "select",
+          "table": "invoices",
+          "penalty": 90,
+          "params": [
+            {
+              "name": "as_of_date",
+              "sql_type": "TEXT",
+              "desc": "The date for which to calculate the aging buckets."
+            }
+          ],
+          "sql": "SELECT c.id as company_id, c.name as company_name, SUM(CASE WHEN i.due_date >= :as_of_date THEN i.amount_due ELSE 0 END) as current, SUM(CASE WHEN date(i.due_date) BETWEEN date(:as_of_date, '-30 days') AND date(:as_of_date, '-1 day') THEN i.amount_due ELSE 0 END) as '1-30_days', SUM(CASE WHEN date(i.due_date) BETWEEN date(:as_of_date, '-60 days') AND date(:as_of_date, '-31 days') THEN i.amount_due ELSE 0 END) as '31-60_days', SUM(CASE WHEN date(i.due_date) < date(:as_of_date, '-60 days') THEN i.amount_due ELSE 0 END) as '60+_days', SUM(i.amount_due) as total_due FROM invoices i JOIN companies c ON i.company_id = c.id WHERE i.status IN ('POSTED', 'OVERDUE', 'PARTIALLY_PAID') AND i.issue_date <= :as_of_date GROUP BY c.id, c.name ORDER BY total_due DESC",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "name": "ar_list_credit_notes_paginated",
+          "desc": "Lists credit_notes with pagination support.",
+          "type": "select",
+          "table": "credit_notes",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM credit_notes ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "credit_notes"
+          }
+        },
+        {
+          "name": "ar_get_credit_note_by_id",
+          "desc": "Retrieves a single credit_note by ID.",
+          "type": "select_one",
+          "table": "credit_notes",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record."
+            }
+          ],
+          "sql": "SELECT * FROM credit_notes WHERE id = :id",
+          "returns": {
+            "schema_ref": "credit_notes"
+          }
+        },
+        {
+          "name": "ar_list_customer_payments_paginated",
+          "desc": "Lists payments_received with pagination support.",
+          "type": "select",
+          "table": "payments_received",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM payments_received ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "payments_received"
+          }
+        },
+        {
+          "name": "ar_get_customer_payment_by_id",
+          "desc": "Retrieves a single customer_payment by ID.",
+          "type": "select_one",
+          "table": "payments_received",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record."
+            }
+          ],
+          "sql": "SELECT * FROM payments_received WHERE id = :id",
+          "returns": {
+            "schema_ref": "payments_received"
+          }
+        },
+        {
+          "name": "ar_update_dunning_run",
+          "desc": "Updates a dunning run's status or summary.",
+          "type": "update",
+          "table": "dunning_runs",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The dunning run ID."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "New status.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE dunning_runs SET status = :status WHERE id = :id",
+          "returns": {
+            "schema_ref": "dunning_runs"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,336 @@
+{
+  "queries": {
+    "modules": {
+      "data": [
+        {
+          "name": "data_list_countries",
+          "desc": "Retrieves a list of all countries with their names and ISO codes. Assumes a static 'countries' table exists.",
+          "type": "select",
+          "table": "countries",
+          "penalty": 5,
+          "params": [],
+          "sql": "SELECT code, name FROM countries ORDER BY name ASC",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "desc": "ISO 3166-1 alpha-2 code."
+                },
+                "name": {
+                  "type": "string",
+                  "desc": "Country's common name."
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "data_list_currencies",
+          "desc": "Retrieves a list of all supported currencies from the 'currencies' table.",
+          "type": "select",
+          "table": "currencies",
+          "penalty": 5,
+          "params": [],
+          "sql": "SELECT code, name, symbol FROM currencies ORDER BY name ASC",
+          "returns": {
+            "schema_ref": "currencies",
+            "is_array": true,
+            "subset": [
+              "code",
+              "name",
+              "symbol"
+            ]
+          }
+        },
+        {
+          "name": "data_list_payment_terms",
+          "desc": "Retrieves the list of all configured payment terms.",
+          "type": "select",
+          "table": "payment_terms",
+          "penalty": 5,
+          "params": [],
+          "sql": "SELECT id, name FROM payment_terms ORDER BY due_days ASC",
+          "returns": {
+            "schema_ref": "payment_terms",
+            "is_array": true,
+            "subset": [
+              "id",
+              "name"
+            ]
+          }
+        },
+        {
+          "name": "data_list_mime_types",
+          "desc": "Retrieves a distinct list of MIME types from all uploaded documents for filtering.",
+          "type": "select",
+          "table": "documents",
+          "penalty": 70,
+          "note": "This query can be slow on very large 'documents' tables. An index on the 'mime_type' column is highly recommended.",
+          "params": [],
+          "sql": "SELECT DISTINCT mime_type FROM documents WHERE mime_type IS NOT NULL ORDER BY mime_type ASC",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "name": "data_list_entity_types",
+          "desc": "Provides a list of entities that support features like custom fields or document linking.",
+          "type": "static_list",
+          "table": null,
+          "penalty": 0,
+          "note": "This query is conceptual and should be generated from application constants, not a direct SQL query.",
+          "params": [],
+          "sql": "-- Static list, generated from code.",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "desc": "The entity's programmatic name (e.g., 'company')."
+                },
+                "label_key": {
+                  "type": "string",
+                  "desc": "The translation key for the UI (e.g., 'entities.company')."
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "data_list_custom_field_types",
+          "desc": "Provides a list of available data types for custom fields.",
+          "type": "static_list",
+          "table": null,
+          "penalty": 0,
+          "note": "This query is conceptual and should be generated from application constants.",
+          "params": [],
+          "sql": "-- Static list, generated from code.",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "desc": "e.g., 'TEXT', 'INTEGER', 'DATE'."
+                },
+                "label_key": {
+                  "type": "string",
+                  "desc": "e.g., 'custom_field_types.text'."
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "data_list_months",
+          "desc": "Retrieves a list of months for date-based selections.",
+          "type": "static_list",
+          "table": null,
+          "penalty": 0,
+          "note": "This query is conceptual and should be generated from application code.",
+          "params": [],
+          "sql": "-- Static list, generated from code.",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "integer",
+                  "desc": "Month number (1-12)."
+                },
+                "label_key": {
+                  "type": "string",
+                  "desc": "Translation key (e.g., 'months.january')."
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "data_list_all_statuses",
+          "desc": "Provides a conceptual map of all status enums used throughout the application. This single query can source multiple endpoints like /data/quote_statuses, /data/po_statuses, etc.",
+          "type": "static_list",
+          "table": null,
+          "penalty": 0,
+          "note": "This is a meta-query. The backend logic will return a specific subset based on the requested status type.",
+          "params": [
+            {
+              "name": "status_type",
+              "sql_type": "TEXT",
+              "desc": "The category of statuses to retrieve, e.g., 'QUOTE', 'PURCHASE_ORDER', 'PROJECT'."
+            }
+          ],
+          "sql": "-- Static list, generated from code constants map.",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "desc": "The status value (e.g., 'PENDING_APPROVAL')."
+                },
+                "label_key": {
+                  "type": "string",
+                  "desc": "The translation key for the UI (e.g., 'status.pending_approval')."
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "data_list_importable_entities",
+          "desc": "Provides a static list of entity types that can be imported via the import wizard.",
+          "type": "static_list",
+          "table": null,
+          "penalty": 0,
+          "note": "This query is conceptual and should be generated from application constants.",
+          "params": [],
+          "sql": "-- Static list, generated from code.",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "desc": "The entity's programmatic name (e.g., 'company', 'product')."
+                },
+                "label_key": {
+                  "type": "string",
+                  "desc": "The translation key for the UI (e.g., 'entities.company')."
+                },
+                "template_url": {
+                  "type": "string",
+                  "desc": "URL to download the CSV template for this entity."
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "data_get_payment_term_by_id",
+          "desc": "Retrieves a single payment term by ID.",
+          "type": "select_one",
+          "table": "payment_terms",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The payment term ID."
+            }
+          ],
+          "sql": "SELECT * FROM payment_terms WHERE id = :id",
+          "returns": {
+            "schema_ref": "payment_terms"
+          }
+        },
+        {
+          "name": "data_create_payment_term",
+          "desc": "Creates a new payment term.",
+          "type": "insert",
+          "table": "payment_terms",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "New UUID."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "Payment term name."
+            },
+            {
+              "name": "due_days",
+              "sql_type": "INTEGER",
+              "desc": "Days until due."
+            },
+            {
+              "name": "discount_1_days",
+              "sql_type": "INTEGER",
+              "desc": "Early payment discount days.",
+              "is_optional": true
+            },
+            {
+              "name": "discount_1_percent",
+              "sql_type": "NUMERIC",
+              "desc": "Early payment discount percent.",
+              "is_optional": true
+            },
+            {
+              "name": "is_default",
+              "sql_type": "BOOLEAN",
+              "desc": "Default flag.",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO payment_terms (id, name, due_days, discount_1_days, discount_1_percent, is_default) VALUES (:id, :name, :due_days, :discount_1_days, :discount_1_percent, :is_default)",
+          "returns": {
+            "schema_ref": "payment_terms"
+          }
+        },
+        {
+          "name": "data_update_payment_term",
+          "desc": "Updates an existing payment term.",
+          "type": "update",
+          "table": "payment_terms",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The payment term ID."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "Name.",
+              "is_optional": true
+            },
+            {
+              "name": "due_days",
+              "sql_type": "INTEGER",
+              "desc": "Days until due.",
+              "is_optional": true
+            },
+            {
+              "name": "discount_1_days",
+              "sql_type": "INTEGER",
+              "desc": "Discount days.",
+              "is_optional": true
+            },
+            {
+              "name": "discount_1_percent",
+              "sql_type": "NUMERIC",
+              "desc": "Discount percent.",
+              "is_optional": true
+            },
+            {
+              "name": "is_default",
+              "sql_type": "BOOLEAN",
+              "desc": "Default flag.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE payment_terms SET name = :name, due_days = :due_days, discount_1_days = :discount_1_days, discount_1_percent = :discount_1_percent, is_default = :is_default WHERE id = :id",
+          "returns": {
+            "schema_ref": "payment_terms"
+          }
+        }
+      ]
+    }
+  }
+}

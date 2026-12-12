@@ -1,0 +1,1253 @@
+{
+  "queries": {
+    "modules": {
+      "hr": [
+        {
+          "name": "hr_list_employees_paginated",
+          "desc": "Retrieves a paginated list of employees with their current position and department for the main employee list view. Supports filtering by status and a general text search.",
+          "type": "select",
+          "table": "employees",
+          "penalty": 60,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Free-text search query for employee's first name, last name, or employee number.",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Filter by employment status (e.g., 'ACTIVE', 'INACTIVE').",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Number of records for pagination."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Offset for pagination."
+            },
+            {
+              "name": "sort_by",
+              "sql_type": "TEXT",
+              "desc": "Column to sort by, e.g., 'full_name', 'employee_number'.",
+              "is_optional": true
+            },
+            {
+              "name": "sort_order",
+              "sql_type": "TEXT",
+              "desc": "'ASC' or 'DESC'.",
+              "is_optional": true
+            }
+          ],
+          "sql": "SELECT e.id, e.employee_number, e.first_name, e.last_name, e.status, p.title as position_title, d.name as department_name FROM employees e LEFT JOIN employee_contracts ec ON e.id = ec.employee_id AND ec.is_active = 1 LEFT JOIN positions p ON ec.position_id = p.id LEFT JOIN departments d ON p.department_id = d.id WHERE 1=1 ORDER BY e.last_name ASC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "employee_number": {
+                  "type": "string"
+                },
+                "full_name": {
+                  "type": "string",
+                  "desc": "Constructed from first_name and last_name in logic."
+                },
+                "status": {
+                  "type": "string"
+                },
+                "position_title": {
+                  "type": "string"
+                },
+                "department_name": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "e.first_name",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "e.last_name",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "e.employee_number",
+              "op": "like"
+            },
+            {
+              "param": "status",
+              "column": "e.status",
+              "op": "eq"
+            }
+          ],
+          "order_by": [
+            "e.last_name",
+            "e.first_name",
+            "e.employee_number",
+            "e.status"
+          ]
+        },
+        {
+          "name": "hr_list_employees_brief",
+          "desc": "Retrieves a lightweight list of active employees (ID and full name) for populating UI select dropdowns, such as the 'Manager' field.",
+          "type": "select",
+          "table": "employees",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Optional search query to filter by name.",
+              "is_optional": true
+            }
+          ],
+          "sql": "SELECT id, first_name || ' ' || last_name as full_name FROM employees WHERE status = 'ACTIVE' AND (first_name LIKE '%' || COALESCE(:q, '') || '%' OR last_name LIKE '%' || COALESCE(:q, '') || '%') ORDER BY full_name ASC LIMIT 50",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "full_name": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "hr_create_employee",
+          "desc": "Inserts a new record into the employees table.",
+          "type": "insert",
+          "table": "employees",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "employee_number",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "first_name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "last_name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "personal_email",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "date_of_birth",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "start_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "tax_class",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "social_security_number",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "health_insurance_provider",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "iban",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "bic",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO employees (id, employee_number, first_name, last_name, personal_email, date_of_birth, start_date, end_date, status, tax_class, social_security_number, health_insurance_provider, iban, bic) VALUES (:id, :employee_number, :first_name, :last_name, :personal_email, :date_of_birth, :start_date, :end_date, :status, :tax_class, :social_security_number, :health_insurance_provider, :iban, :bic)",
+          "returns": {
+            "schema_ref": "employees"
+          }
+        },
+        {
+          "name": "hr_update_employee",
+          "desc": "Updates an existing employee's record by their ID.",
+          "type": "update",
+          "table": "employees",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the employee to update."
+            },
+            {
+              "name": "first_name",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "last_name",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "personal_email",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "date_of_birth",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "start_date",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE employees SET first_name = :first_name, last_name = :last_name, personal_email = :personal_email, date_of_birth = :date_of_birth, start_date = :start_date, end_date = :end_date, status = :status WHERE id = :id",
+          "returns": {
+            "schema_ref": "employees"
+          }
+        },
+        {
+          "name": "hr_list_departments",
+          "desc": "Retrieves all departments, including manager name and parent ID, to build a tree view.",
+          "type": "select",
+          "table": "departments",
+          "penalty": 35,
+          "params": [],
+          "sql": "SELECT d.*, e.first_name || ' ' || e.last_name as manager_full_name FROM departments d LEFT JOIN employees e ON d.manager_employee_id = e.id",
+          "returns": {
+            "schema_ref": "departments",
+            "is_array": true,
+            "with": [
+              {
+                "name": "manager_full_name",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        {
+          "name": "hr_list_positions_paginated",
+          "desc": "Retrieves a paginated list of job positions with their associated department name.",
+          "type": "select",
+          "table": "positions",
+          "penalty": 25,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER"
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER"
+            }
+          ],
+          "sql": "SELECT p.id, p.title, d.name as department_name FROM positions p JOIN departments d ON p.department_id = d.id ORDER BY p.title ASC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "department_name": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "hr_list_absences_paginated",
+          "desc": "Retrieves a paginated list of absences, joining employee data. Supports filtering by employee.",
+          "type": "select",
+          "table": "absences",
+          "penalty": 40,
+          "params": [
+            {
+              "name": "employee_id",
+              "sql_type": "TEXT",
+              "desc": "Filter for a specific employee.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER"
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER"
+            }
+          ],
+          "sql": "SELECT a.*, e.first_name || ' ' || e.last_name as employee_full_name FROM absences a JOIN employees e ON a.employee_id = e.id WHERE (:employee_id IS NULL OR a.employee_id = :employee_id) ORDER BY a.start_datetime DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "absences",
+            "is_array": true,
+            "with": [
+              {
+                "name": "employee_full_name",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        {
+          "name": "hr_create_absence",
+          "desc": "Inserts a new absence request into the database.",
+          "type": "insert",
+          "table": "absences",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "employee_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "type",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "start_datetime",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "end_datetime",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "notes",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO absences (id, employee_id, type, start_datetime, end_datetime, status, notes) VALUES (:id, :employee_id, :type, :start_datetime, :end_datetime, :status, :notes)",
+          "returns": {
+            "schema_ref": "absences"
+          }
+        },
+        {
+          "name": "hr_update_absence_status",
+          "desc": "Updates the status of an absence request (e.g., to 'APPROVED' or 'REJECTED') and records the approver.",
+          "type": "update",
+          "table": "absences",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The PK of the absence record."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "The new status."
+            },
+            {
+              "name": "approved_by_user_id",
+              "sql_type": "TEXT",
+              "desc": "The user who approved/rejected the request."
+            }
+          ],
+          "sql": "UPDATE absences SET status = :status, approved_by_user_id = :approved_by_user_id WHERE id = :id AND status = 'REQUESTED'",
+          "returns": {
+            "schema_ref": "absences"
+          }
+        },
+        {
+          "name": "hr_list_contracts_for_employee",
+          "desc": "Retrieves all employment contracts for a specific employee, ordered by most recent start date.",
+          "type": "select",
+          "table": "employee_contracts",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "employee_id",
+              "sql_type": "TEXT",
+              "desc": "The employee whose contracts are being fetched."
+            }
+          ],
+          "sql": "SELECT ec.*, p.title as position_title FROM employee_contracts ec LEFT JOIN positions p ON ec.position_id = p.id WHERE ec.employee_id = :employee_id ORDER BY ec.start_date DESC",
+          "returns": {
+            "schema_ref": "employee_contracts",
+            "is_array": true,
+            "with": [
+              {
+                "name": "position_title",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        {
+          "name": "hr_create_job_requisition",
+          "desc": "Inserts a new job requisition to track a hiring need.",
+          "type": "insert",
+          "table": "job_requisitions",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "requisition_number",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "position_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "department_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "hiring_manager_employee_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "reason",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "justification",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO job_requisitions (id, requisition_number, position_id, department_id, hiring_manager_employee_id, status, reason, justification, open_date) VALUES (:id, :requisition_number, :position_id, :department_id, :hiring_manager_employee_id, :status, :reason, :justification, CURRENT_DATE)",
+          "returns": {
+            "schema_ref": "job_requisitions"
+          }
+        },
+        {
+          "name": "hr_list_job_requisitions_paginated",
+          "desc": "Retrieves a paginated list of job requisitions with details about the position and department.",
+          "type": "select",
+          "table": "job_requisitions",
+          "penalty": 35,
+          "params": [
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "department_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "default": 0
+            }
+          ],
+          "joins": [
+            {
+              "table": "positions",
+              "on": "job_requisitions.position_id = positions.id"
+            },
+            {
+              "table": "departments",
+              "on": "job_requisitions.department_id = departments.id"
+            }
+          ],
+          "sql": "SELECT jr.*, p.title as position_title, d.name as department_name FROM job_requisitions jr JOIN positions p ON jr.position_id = p.id JOIN departments d ON jr.department_id = d.id WHERE (:status IS NULL OR jr.status = :status) AND (:department_id IS NULL OR jr.department_id = :department_id) ORDER BY jr.open_date DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "job_requisitions",
+            "is_array": true,
+            "with": [
+              "position",
+              "department"
+            ]
+          }
+        },
+        {
+          "name": "hr_create_candidate",
+          "desc": "Inserts a new candidate record into the database.",
+          "type": "insert",
+          "table": "candidates",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "first_name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "last_name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "email",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "phone",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "cv_document_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO candidates (id, first_name, last_name, email, phone, cv_document_id) VALUES (:id, :first_name, :last_name, :email, :phone, :cv_document_id)",
+          "returns": {
+            "schema_ref": "candidates"
+          }
+        },
+        {
+          "name": "hr_create_job_application",
+          "desc": "Links a candidate to a job requisition by creating an application record.",
+          "type": "insert",
+          "table": "job_applications",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "job_requisition_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "candidate_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "application_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "source",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO job_applications (id, job_requisition_id, candidate_id, application_date, source, status) VALUES (:id, :job_requisition_id, :candidate_id, :application_date, :source, :status)",
+          "returns": {
+            "schema_ref": "job_applications"
+          }
+        },
+        {
+          "name": "hr_list_applications_for_requisition_paginated",
+          "desc": "Retrieves all applications for a specific job requisition, including candidate details, for the recruitment pipeline view.",
+          "type": "select",
+          "table": "job_applications",
+          "penalty": 30,
+          "params": [
+            {
+              "name": "job_requisition_id",
+              "sql_type": "TEXT",
+              "desc": "The job requisition to fetch applications for."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Optional filter by application status.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "default": 0
+            }
+          ],
+          "joins": [
+            {
+              "table": "candidates",
+              "on": "job_applications.candidate_id = candidates.id"
+            }
+          ],
+          "sql": "SELECT ja.*, c.first_name, c.last_name, c.email FROM job_applications ja JOIN candidates c ON ja.candidate_id = c.id WHERE ja.job_requisition_id = :job_requisition_id AND (:status IS NULL OR ja.status = :status) ORDER BY ja.application_date DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "job_applications",
+            "is_array": true,
+            "with": [
+              "candidate"
+            ]
+          }
+        },
+        {
+          "name": "hr_update_application_status",
+          "desc": "Updates the status of a single job application as it moves through the hiring pipeline.",
+          "type": "update",
+          "table": "job_applications",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the application to update."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "The new status of the application."
+            }
+          ],
+          "sql": "UPDATE job_applications SET status = :status WHERE id = :id",
+          "returns": {
+            "schema_ref": "job_applications"
+          }
+        },
+        {
+          "name": "hr_get_staffing_analysis_report",
+          "desc": "Aggregates employee counts per department and compares it against the budgeted headcount. This is a heavy analytical query for a report.",
+          "type": "select",
+          "table": "departments",
+          "penalty": 60,
+          "params": [],
+          "sql": "SELECT d.id, d.name, d.budgeted_headcount, COUNT(DISTINCT e.id) as actual_headcount, (d.budgeted_headcount - COUNT(DISTINCT e.id)) as variance FROM departments d LEFT JOIN positions po ON po.department_id = d.id LEFT JOIN employee_contracts ec ON ec.position_id = po.id AND ec.is_active = 1 LEFT JOIN employees e ON e.id = ec.employee_id AND e.status = 'ACTIVE' GROUP BY d.id, d.name, d.budgeted_headcount ORDER BY d.name",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "budgeted_headcount": {
+                  "type": "integer"
+                },
+                "actual_headcount": {
+                  "type": "integer"
+                },
+                "variance": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "hr_create_employee_review",
+          "desc": "Inserts a new performance review record, typically in a 'DRAFT' state.",
+          "type": "insert",
+          "table": "employee_reviews",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "employee_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "review_period",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "reviewer_employee_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO employee_reviews (id, employee_id, review_period, reviewer_employee_id, status) VALUES (:id, :employee_id, :review_period, :reviewer_employee_id, :status)",
+          "returns": {
+            "schema_ref": "employee_reviews"
+          }
+        },
+        {
+          "name": "hr_list_reviews_for_employee",
+          "desc": "Retrieves the performance review history for a specific employee.",
+          "type": "select",
+          "table": "employee_reviews",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "employee_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT * FROM employee_reviews WHERE employee_id = :employee_id ORDER BY review_period DESC",
+          "returns": {
+            "schema_ref": "employee_reviews",
+            "is_array": true
+          }
+        },
+        {
+          "name": "hr_get_talent_matrix_data",
+          "desc": "Fetches the most recent performance and potential ratings for all active employees to populate the 9-box talent matrix report.",
+          "type": "select",
+          "table": "employee_reviews",
+          "penalty": 70,
+          "params": [],
+          "sql": "SELECT employees.id, employees.first_name || ' ' || employees.last_name as full_name, er.overall_performance_rating, er.potential_rating FROM employees JOIN employee_reviews er ON employees.id = er.employee_id WHERE employees.status = 'ACTIVE' AND er.id = (SELECT id FROM employee_reviews WHERE employee_id = employees.id ORDER BY review_period DESC LIMIT 1)",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "full_name": {
+                  "type": "string"
+                },
+                "overall_performance_rating": {
+                  "type": "integer"
+                },
+                "potential_rating": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "hr_create_performance_improvement_plan",
+          "desc": "Inserts a new Performance Improvement Plan (PIP) header record.",
+          "type": "insert",
+          "table": "performance_improvement_plans",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "employee_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "manager_employee_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "start_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "reason",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO performance_improvement_plans (id, employee_id, manager_employee_id, start_date, end_date, reason, status) VALUES (:id, :employee_id, :manager_employee_id, :start_date, :end_date, :reason, :status)",
+          "returns": {
+            "schema_ref": "performance_improvement_plans"
+          }
+        },
+        {
+          "name": "hr_list_certifications",
+          "desc": "Lists all available professional certifications defined in the system.",
+          "type": "select",
+          "table": "certifications",
+          "penalty": 5,
+          "params": [],
+          "sql": "SELECT * FROM certifications ORDER BY name ASC",
+          "returns": {
+            "schema_ref": "certifications",
+            "is_array": true
+          }
+        },
+        {
+          "name": "hr_link_certification_to_employee",
+          "desc": "Creates a record in the junction table to assign a certification to an employee, including the issue and expiry dates.",
+          "type": "insert",
+          "table": "employee_certifications",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "employee_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "certification_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "issue_date",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "expiry_date",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO employee_certifications (employee_id, certification_id, issue_date, expiry_date) VALUES (:employee_id, :certification_id, :issue_date, :expiry_date)",
+          "returns": {
+            "schema_ref": "employee_certifications"
+          }
+        },
+        {
+          "name": "hr_create_department",
+          "desc": "Inserts a new department record.",
+          "type": "insert",
+          "table": "departments",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The id value."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "The name value."
+            }
+          ],
+          "sql": "INSERT INTO departments (id, name) VALUES (:id, :name)",
+          "returns": {
+            "schema_ref": "departments"
+          }
+        },
+        {
+          "name": "hr_update_department",
+          "desc": "Updates an existing department record.",
+          "type": "update",
+          "table": "departments",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record to update."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "The name value."
+            }
+          ],
+          "sql": "UPDATE departments SET name = :name WHERE id = :id",
+          "returns": {
+            "schema_ref": "departments"
+          }
+        },
+        {
+          "name": "hr_create_position",
+          "desc": "Inserts a new position record.",
+          "type": "insert",
+          "table": "positions",
+          "penalty": 10,
+          "generated": "insert"
+        },
+        {
+          "name": "hr_update_position",
+          "desc": "Updates an existing position record.",
+          "type": "update",
+          "table": "positions",
+          "penalty": 10,
+          "generated": "update"
+        },
+        {
+          "name": "hr_update_contract",
+          "desc": "Updates an existing contract record.",
+          "type": "update",
+          "table": "employee_contracts",
+          "penalty": 10,
+          "generated": "update"
+        },
+        {
+          "name": "hr_update_employee_review",
+          "desc": "Updates an existing performance_review record.",
+          "type": "update",
+          "table": "employee_reviews",
+          "penalty": 10,
+          "generated": "update"
+        },
+        {
+          "name": "hr_update_pip",
+          "desc": "Updates an existing performance_improvement_plan record.",
+          "type": "update",
+          "table": "performance_improvement_plans",
+          "penalty": 10,
+          "generated": "update"
+        },
+        {
+          "name": "hr_list_payslips_for_employee",
+          "desc": "Lists payslips with pagination support.",
+          "type": "select",
+          "table": "payslips",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM payslips ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "payslips"
+          }
+        },
+        {
+          "name": "hr_get_employee_review_by_id",
+          "type": "select_one",
+          "table": "employee_reviews",
+          "desc": "Retrieves a single performance review by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the employee review."
+            }
+          ],
+          "sql": "SELECT * FROM employee_reviews WHERE id = :id",
+          "returns": {
+            "schema_ref": "employee_reviews"
+          }
+        },
+        {
+          "name": "hr_get_pip_by_id",
+          "type": "select_one",
+          "table": "performance_improvement_plans",
+          "desc": "Retrieves a single Performance Improvement Plan (PIP) by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the PIP."
+            }
+          ],
+          "sql": "SELECT * FROM performance_improvement_plans WHERE id = :id",
+          "returns": {
+            "schema_ref": "performance_improvement_plans"
+          }
+        },
+        {
+          "name": "hr_get_position_by_id",
+          "type": "select_one",
+          "table": "positions",
+          "desc": "Retrieves a single job position by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the position."
+            }
+          ],
+          "sql": "SELECT * FROM positions WHERE id = :id",
+          "returns": {
+            "schema_ref": "positions"
+          }
+        },
+        {
+          "name": "hr_get_department_by_id",
+          "type": "select_one",
+          "table": "departments",
+          "desc": "Retrieves a single department by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the department."
+            }
+          ],
+          "sql": "SELECT * FROM departments WHERE id = :id",
+          "returns": {
+            "schema_ref": "departments"
+          }
+        },
+        {
+          "name": "hr_get_contract_by_id",
+          "type": "select_one",
+          "table": "employee_contracts",
+          "desc": "Retrieves a single employee contract by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the contract."
+            }
+          ],
+          "sql": "SELECT * FROM employee_contracts WHERE id = :id",
+          "returns": {
+            "schema_ref": "employee_contracts"
+          }
+        },
+        {
+          "name": "hr_get_employee_by_id",
+          "type": "select_one",
+          "table": "employees",
+          "desc": "Retrieves a single employee by their ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the employee."
+            }
+          ],
+          "sql": "SELECT * FROM employees WHERE id = :id",
+          "returns": {
+            "schema_ref": "employees"
+          }
+        },
+        {
+          "name": "hr_request_absence",
+          "desc": "Creates a new absence request record.",
+          "type": "insert",
+          "table": "absences",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "employee_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "type",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "start_datetime",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "end_datetime",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "default": "PENDING"
+            },
+            {
+              "name": "notes",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO absences (id, employee_id, type, start_datetime, end_datetime, status, notes) VALUES (:id, :employee_id, :type, :start_datetime, :end_datetime, :status, :notes)",
+          "returns": {
+            "schema_ref": "absences"
+          }
+        },
+        {
+          "name": "hr_create_contract",
+          "desc": "Creates a new employee contract record.",
+          "type": "insert",
+          "table": "employee_contracts",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "employee_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "position_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "start_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "contract_type",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "salary_per_year",
+              "sql_type": "NUMERIC",
+              "is_optional": true
+            },
+            {
+              "name": "hourly_rate",
+              "sql_type": "NUMERIC",
+              "is_optional": true
+            },
+            {
+              "name": "hours_per_week",
+              "sql_type": "NUMERIC",
+              "is_optional": true
+            },
+            {
+              "name": "vacation_days_per_year",
+              "sql_type": "INTEGER",
+              "is_optional": true
+            },
+            {
+              "name": "is_active",
+              "sql_type": "INTEGER",
+              "default": 1
+            }
+          ],
+          "sql": "INSERT INTO employee_contracts (id, employee_id, position_id, start_date, end_date, contract_type, salary_per_year, hourly_rate, hours_per_week, vacation_days_per_year, is_active) VALUES (:id, :employee_id, :position_id, :start_date, :end_date, :contract_type, :salary_per_year, :hourly_rate, :hours_per_week, :vacation_days_per_year, :is_active)",
+          "returns": {
+            "schema_ref": "employee_contracts"
+          }
+        },
+        {
+          "name": "hr_initiate_review_cycle",
+          "desc": "Creates draft employee review records for all active employees for a given period.",
+          "type": "insert",
+          "table": "employee_reviews",
+          "penalty": 50,
+          "params": [
+            {
+              "name": "review_period",
+              "sql_type": "TEXT",
+              "desc": "The period being reviewed, e.g. '2025-Q4'."
+            },
+            {
+              "name": "initiating_user_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO employee_reviews (id, employee_id, review_period, reviewer_employee_id, status) SELECT lower(hex(randomblob(16))), e.id, :review_period, e.id, 'DRAFT' FROM employees e WHERE e.status = 'ACTIVE'",
+          "returns": {
+            "schema_ref": "employee_reviews",
+            "is_array": true
+          }
+        },
+        {
+          "name": "hr_get_employee_performance_summary",
+          "desc": "Aggregates performance data for an employee including reviews and certifications.",
+          "type": "select",
+          "table": "employee_reviews",
+          "penalty": 40,
+          "params": [
+            {
+              "name": "employee_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT er.*, (e.first_name || ' ' || e.last_name) as reviewer_name FROM employee_reviews er LEFT JOIN employees e ON er.reviewer_employee_id = e.id WHERE er.employee_id = :employee_id ORDER BY er.review_period DESC",
+          "returns": {
+            "schema_ref": "employee_reviews",
+            "is_array": true
+          }
+        }
+      ]
+    }
+  }
+}

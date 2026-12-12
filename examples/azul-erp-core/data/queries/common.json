@@ -1,0 +1,403 @@
+{
+  "queries": {
+    "modules": {
+      "common": [
+        {
+          "name": "common",
+          "auth": [
+            {
+              "name": "auth_get_user_by_email",
+              "desc": "Retrieves a user's full record, including password hash and role, for login verification. This is a high-frequency, critical path query.",
+              "type": "select_one",
+              "table": "users",
+              "penalty": 5,
+              "params": [
+                {
+                  "name": "email",
+                  "sql_type": "TEXT",
+                  "desc": "The user's unique email address. Must be indexed."
+                }
+              ],
+              "sql": "SELECT u.*, r.name as role_name, r.is_system_role FROM users u JOIN roles r ON u.role_id = r.id WHERE u.email = :email",
+              "returns": {
+                "schema_ref": "users",
+                "with": [
+                  "role"
+                ]
+              }
+            },
+            {
+              "name": "auth_get_api_key_by_hashed_key",
+              "desc": "Retrieves an active API key's details and associated role by its hashed value for stateless authentication.",
+              "type": "select_one",
+              "table": "api_keys",
+              "penalty": 5,
+              "params": [
+                {
+                  "name": "hashed_key",
+                  "sql_type": "TEXT",
+                  "desc": "The SHA-256 hash of the API key. Must be indexed and unique."
+                }
+              ],
+              "sql": "SELECT a.*, r.name as role_name FROM api_keys a JOIN roles r ON a.role_id = r.id WHERE a.hashed_key = :hashed_key AND a.is_active = 1",
+              "returns": {
+                "schema_ref": "api_keys",
+                "with": [
+                  "role"
+                ]
+              }
+            },
+            {
+              "name": "auth_get_permissions_for_role",
+              "desc": "Fetches all permission keys for a given role ID to build the user's access control context.",
+              "type": "select",
+              "table": "role_permissions",
+              "penalty": 2,
+              "params": [
+                {
+                  "name": "role_id",
+                  "sql_type": "TEXT",
+                  "desc": "The ID of the role. The primary key of this table should be (role_id, permission_key)."
+                }
+              ],
+              "sql": "SELECT permission_key FROM role_permissions WHERE role_id = :role_id",
+              "returns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "name": "auth_update_user_after_login",
+              "desc": "Updates the last_login_at timestamp and resets failed login attempts for a user after a successful login.",
+              "type": "update",
+              "table": "users",
+              "penalty": 5,
+              "params": [
+                {
+                  "name": "user_id",
+                  "sql_type": "TEXT",
+                  "desc": "The user's primary key ID."
+                }
+              ],
+              "sql": "UPDATE users SET last_login_at = CURRENT_TIMESTAMP, failed_login_attempts = 0 WHERE id = :user_id"
+            }
+          ],
+          "generic": [
+            {
+              "name": "generic_get_by_id",
+              "desc": "A generic query to retrieve a single record from any table by its primary key 'id'. The table name is a parameter for the code generator.",
+              "type": "select_one",
+              "table": "${tableName}",
+              "penalty": 2,
+              "params": [
+                {
+                  "name": "id",
+                  "sql_type": "TEXT",
+                  "desc": "The primary key of the record."
+                }
+              ],
+              "sql": "SELECT * FROM ${tableName} WHERE id = ?",
+              "returns": {
+                "schema_ref": "${tableName}"
+              },
+              "template": true
+            },
+            {
+              "name": "generic_check_existence_by_id",
+              "desc": "A highly efficient query to check if a record exists in a given table by its ID without retrieving any data.",
+              "type": "select_one",
+              "table": "${tableName}",
+              "penalty": 1,
+              "params": [
+                {
+                  "name": "id",
+                  "sql_type": "TEXT",
+                  "desc": "The primary key of the record."
+                }
+              ],
+              "sql": "SELECT 1 FROM ${tableName} WHERE id = ?",
+              "returns": {
+                "type": "boolean"
+              },
+              "template": true
+            },
+            {
+              "name": "generic_soft_delete_by_id",
+              "desc": "A generic query to soft-delete a record by setting its `is_active` flag to 0. Assumes the table has an `is_active` column.",
+              "type": "update",
+              "table": "${tableName}",
+              "penalty": 5,
+              "params": [
+                {
+                  "name": "id",
+                  "sql_type": "TEXT",
+                  "desc": "The primary key of the record."
+                }
+              ],
+              "sql": "UPDATE ${tableName} SET is_active = 0 WHERE id = ?",
+              "returns": {
+                "type": "integer",
+                "desc": "Number of rows affected, expected to be 1."
+              },
+              "template": true
+            },
+            {
+              "name": "generic_hard_delete_by_id",
+              "desc": "A generic query to permanently delete a record by its ID. To be used on tables without audit requirements (e.g., sessions, cache).",
+              "type": "delete",
+              "table": "${tableName}",
+              "penalty": 5,
+              "params": [
+                {
+                  "name": "id",
+                  "sql_type": "TEXT",
+                  "desc": "The primary key of the record."
+                }
+              ],
+              "sql": "DELETE FROM ${tableName} WHERE id = ?",
+              "returns": {
+                "type": "integer",
+                "desc": "Number of rows affected, expected to be 1."
+              },
+              "template": true
+            }
+          ],
+          "ui_helpers": [
+            {
+              "name": "ui_helper_get_list_for_select",
+              "desc": "A generic, lightweight query to fetch a list of items for a UI select/dropdown component, returning only ID and a display name.",
+              "type": "select",
+              "table": "${tableName}",
+              "penalty": 15,
+              "params": [
+                {
+                  "name": "q",
+                  "sql_type": "TEXT",
+                  "desc": "An optional search query to filter the results.",
+                  "is_optional": true
+                },
+                {
+                  "name": "limit",
+                  "sql_type": "INTEGER",
+                  "desc": "Limit the number of results, e.g., for async search.",
+                  "default": 50
+                }
+              ],
+              "sql": "SELECT id, ${nameField} as name FROM ${tableName} WHERE ${nameField} LIKE ? AND is_active = 1 LIMIT ?",
+              "returns": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "template": true
+            }
+          ],
+          "system": [
+            {
+              "name": "system_get_next_number_in_sequence",
+              "desc": "Atomically retrieves the current number for a given sequence and locks the row to prevent race conditions. This is the first step of a two-step process.",
+              "type": "select_one",
+              "table": "number_sequences",
+              "penalty": 10,
+              "params": [
+                {
+                  "name": "entity_type",
+                  "sql_type": "TEXT",
+                  "desc": "The type of entity needing a number (e.g., 'invoice', 'sales_order')."
+                }
+              ],
+              "sql": "SELECT next_number, prefix, padding, suffix FROM number_sequences WHERE entity_type = :entity_type",
+              "returns": {
+                "schema_ref": "number_sequences",
+                "subset": [
+                  "next_number",
+                  "prefix",
+                  "padding",
+                  "suffix"
+                ]
+              }
+            },
+            {
+              "name": "system_increment_number_sequence",
+              "desc": "Increments the number for a sequence. This is the second step of the atomic process, executed after the number is used.",
+              "type": "update",
+              "table": "number_sequences",
+              "penalty": 5,
+              "params": [
+                {
+                  "name": "entity_type",
+                  "sql_type": "TEXT",
+                  "desc": "The type of entity whose sequence needs incrementing."
+                }
+              ],
+              "sql": "UPDATE number_sequences SET next_number = next_number + 1 WHERE entity_type = :entity_type"
+            },
+            {
+              "name": "system_log_audit_event",
+              "desc": "Inserts a new record into the immutable audit log. This is a high-frequency write operation.",
+              "type": "insert",
+              "table": "audit_logs",
+              "penalty": 15,
+              "params": [
+                {
+                  "name": "id",
+                  "sql_type": "TEXT"
+                },
+                {
+                  "name": "user_id",
+                  "sql_type": "TEXT",
+                  "is_optional": true
+                },
+                {
+                  "name": "action",
+                  "sql_type": "TEXT"
+                },
+                {
+                  "name": "table_name",
+                  "sql_type": "TEXT",
+                  "is_optional": true
+                },
+                {
+                  "name": "record_id",
+                  "sql_type": "TEXT",
+                  "is_optional": true
+                },
+                {
+                  "name": "old_values",
+                  "sql_type": "TEXT",
+                  "is_optional": true
+                },
+                {
+                  "name": "new_values",
+                  "sql_type": "TEXT",
+                  "is_optional": true
+                },
+                {
+                  "name": "ip_address",
+                  "sql_type": "TEXT",
+                  "is_optional": true
+                }
+              ],
+              "sql": "INSERT INTO audit_logs (id, user_id, action, table_name, record_id, old_values, new_values, ip_address) VALUES (:id, :user_id, :action, :table_name, :record_id, :old_values, :new_values, :ip_address)",
+              "returns": {
+                "type": "integer",
+                "desc": "The auto-incrementing ID of the new log entry."
+              }
+            },
+            {
+              "name": "system_list_audit_log_paginated",
+              "desc": "Retrieves audit log entries with filtering and pagination. A non-paginated version is omitted as this table can grow to millions of rows.",
+              "type": "select",
+              "table": "audit_logs",
+              "penalty": 80,
+              "params": [
+                {
+                  "name": "user_id",
+                  "sql_type": "TEXT",
+                  "desc": "Filter by user ID.",
+                  "is_optional": true
+                },
+                {
+                  "name": "start_date",
+                  "sql_type": "TEXT",
+                  "desc": "Timestamp filter start.",
+                  "is_optional": true
+                },
+                {
+                  "name": "end_date",
+                  "sql_type": "TEXT",
+                  "desc": "Timestamp filter end.",
+                  "is_optional": true
+                },
+                {
+                  "name": "action",
+                  "sql_type": "TEXT",
+                  "desc": "Filter by action type.",
+                  "is_optional": true
+                },
+                {
+                  "name": "table_name",
+                  "sql_type": "TEXT",
+                  "desc": "Filter by entity/table name.",
+                  "is_optional": true
+                },
+                {
+                  "name": "sort_by",
+                  "sql_type": "TEXT",
+                  "is_optional": true,
+                  "desc": "Column to sort by: 'timestamp', 'action' or 'table_name'."
+                },
+                {
+                  "name": "sort_order",
+                  "sql_type": "TEXT",
+                  "is_optional": true,
+                  "desc": "'ASC' or 'DESC'."
+                },
+                {
+                  "name": "limit",
+                  "sql_type": "INTEGER",
+                  "desc": "Number of records to return.",
+                  "default": 100
+                },
+                {
+                  "name": "offset",
+                  "sql_type": "INTEGER",
+                  "desc": "Offset for pagination.",
+                  "default": 0
+                }
+              ],
+              "sql": "SELECT a.id, a.timestamp, a.action, a.table_name, a.record_id, a.user_id, u.full_name as user_name FROM audit_logs a LEFT JOIN users u ON a.user_id = u.id WHERE 1=1 ORDER BY a.timestamp DESC LIMIT :limit OFFSET :offset",
+              "returns": {
+                "schema_ref": "audit_log",
+                "is_array": true
+              },
+              "filters": [
+                {
+                  "param": "user_id",
+                  "column": "a.user_id",
+                  "op": "eq"
+                },
+                {
+                  "param": "start_date",
+                  "column": "a.timestamp",
+                  "op": "ge"
+                },
+                {
+                  "param": "end_date",
+                  "column": "a.timestamp",
+                  "op": "le"
+                },
+                {
+                  "param": "action",
+                  "column": "a.action",
+                  "op": "eq"
+                },
+                {
+                  "param": "table_name",
+                  "column": "a.table_name",
+                  "op": "eq"
+                }
+              ],
+              "order_by": [
+                "a.timestamp",
+                "a.action",
+                "a.table_name"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

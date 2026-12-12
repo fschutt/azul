@@ -1,0 +1,64 @@
+{
+  "queries": {
+    "modules": {
+      "system": [
+        {
+          "name": "system_check_db_connectivity",
+          "desc": "A minimal, non-locking query to verify that a connection to the database can be established and a simple command can be executed. Used for the '/health/detailed' endpoint.",
+          "type": "select_one",
+          "table": null,
+          "penalty": 1,
+          "params": [],
+          "sql": "SELECT 1",
+          "returns": {
+            "type": "integer",
+            "desc": "Returns the integer 1 on a successful connection and query execution."
+          }
+        },
+        {
+          "name": "system_get_metadata_value",
+          "desc": "Retrieves the value of a single key from the system metadata table. Used to check configuration flags like 'system_initialized' for the '/setup/status' endpoint.",
+          "type": "select_one",
+          "table": "system_metadata",
+          "penalty": 2,
+          "params": [
+            {
+              "name": "key",
+              "sql_type": "TEXT",
+              "desc": "The unique key for the metadata entry, e.g., 'system_initialized'."
+            }
+          ],
+          "sql": "SELECT value FROM system_metadata WHERE key = :key",
+          "returns": {
+            "type": "string",
+            "desc": "The value of the requested metadata key, which may be NULL if the key does not exist."
+          }
+        },
+        {
+          "name": "system_set_metadata_value",
+          "desc": "Inserts or updates a key-value pair in the system metadata table. Used by the '/setup/initialize' process to mark initialization as complete by setting the 'system_initialized' key to 'true'.",
+          "type": "insert_or_update",
+          "table": "system_metadata",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "key",
+              "sql_type": "TEXT",
+              "desc": "The key to set, e.g., 'system_initialized'."
+            },
+            {
+              "name": "value",
+              "sql_type": "TEXT",
+              "desc": "The value to associate with the key, e.g., 'true'."
+            }
+          ],
+          "sql": "INSERT INTO system_metadata (key, value, updated_at) VALUES (:key, :value, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
+          "returns": {
+            "type": "integer",
+            "desc": "Number of rows affected by the operation."
+          }
+        }
+      ]
+    }
+  }
+}

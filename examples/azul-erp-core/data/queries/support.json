@@ -1,0 +1,462 @@
+{
+  "queries": {
+    "modules": {
+      "support": [
+        {
+          "name": "support_list_tickets_paginated",
+          "desc": "Lists support tickets with joins for readable names, supporting filtering, sorting, and pagination. Expected to handle a large number of rows.",
+          "type": "select",
+          "table": "tickets",
+          "penalty": 65,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "An optional free-text search query on ticket subject and number.",
+              "is_optional": true
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT",
+              "desc": "Filter by the company that raised the ticket.",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Filter by ticket status (e.g., 'OPEN', 'CLOSED').",
+              "is_optional": true
+            },
+            {
+              "name": "assigned_user_id",
+              "sql_type": "TEXT",
+              "desc": "Filter by the assigned user.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Number of records to return for pagination.",
+              "default": 50
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Offset for pagination.",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT t.id, t.ticket_number, t.subject, t.status, t.priority, t.created_at, c.name as company_name, u.full_name as assigned_user_name FROM tickets t LEFT JOIN companies c ON t.company_id = c.id LEFT JOIN users u ON t.assigned_user_id = u.id WHERE 1=1 ORDER BY t.created_at DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "type": "array",
+            "items": {
+              "schema_ref": "tickets",
+              "subset": [
+                "id",
+                "ticket_number",
+                "subject",
+                "status",
+                "priority",
+                "created_at"
+              ],
+              "with": [
+                "company",
+                "assigned_user"
+              ]
+            }
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "t.ticket_number",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "t.subject",
+              "op": "like"
+            },
+            {
+              "param": "company_id",
+              "column": "t.company_id",
+              "op": "eq"
+            },
+            {
+              "param": "status",
+              "column": "t.status",
+              "op": "eq"
+            },
+            {
+              "param": "assigned_user_id",
+              "column": "t.assigned_user_id",
+              "op": "eq"
+            }
+          ]
+        },
+        {
+          "name": "support_create_ticket",
+          "desc": "Inserts a new support ticket record into the database.",
+          "type": "insert",
+          "table": "tickets",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The new ticket's UUID."
+            },
+            {
+              "name": "ticket_number",
+              "sql_type": "TEXT",
+              "desc": "The generated ticket number from a sequence."
+            },
+            {
+              "name": "subject",
+              "sql_type": "TEXT",
+              "desc": "The ticket subject line."
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT",
+              "desc": "The full description of the issue."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Initial status, e.g., 'OPEN'."
+            },
+            {
+              "name": "priority",
+              "sql_type": "TEXT",
+              "desc": "Initial priority, e.g., 'NORMAL'."
+            },
+            {
+              "name": "requester_contact_id",
+              "sql_type": "TEXT",
+              "desc": "The contact who reported the issue."
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT",
+              "desc": "The company associated with the ticket."
+            },
+            {
+              "name": "assigned_user_id",
+              "sql_type": "TEXT",
+              "desc": "The user initially assigned to the ticket.",
+              "is_optional": true
+            }
+          ],
+          "sql": "INSERT INTO tickets (id, ticket_number, subject, description, status, priority, requester_contact_id, company_id, assigned_user_id) VALUES (:id, :ticket_number, :subject, :description, :status, :priority, :requester_contact_id, :company_id, :assigned_user_id)",
+          "returns": {
+            "schema_ref": "tickets"
+          }
+        },
+        {
+          "name": "support_get_ticket_by_id",
+          "desc": "Retrieves a single support ticket by its ID, joining related tables for full context.",
+          "type": "select_one",
+          "table": "tickets",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the ticket."
+            }
+          ],
+          "sql": "SELECT t.*, c.name as company_name, u.full_name as assigned_user_name, con.first_name || ' ' || con.last_name as requester_contact_name FROM tickets t LEFT JOIN companies c ON t.company_id = c.id LEFT JOIN users u ON t.assigned_user_id = u.id LEFT JOIN contacts con ON t.requester_contact_id = con.id WHERE t.id = :id",
+          "returns": {
+            "schema_ref": "tickets",
+            "with": [
+              "company",
+              "assigned_user",
+              "requester_contact"
+            ]
+          }
+        },
+        {
+          "name": "support_update_ticket",
+          "desc": "Updates the mutable fields of a support ticket, such as status, priority, or assignee.",
+          "type": "update",
+          "table": "tickets",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the ticket to update."
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "The new status.",
+              "is_optional": true
+            },
+            {
+              "name": "priority",
+              "sql_type": "TEXT",
+              "desc": "The new priority.",
+              "is_optional": true
+            },
+            {
+              "name": "assigned_user_id",
+              "sql_type": "TEXT",
+              "desc": "The new assignee's user ID.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE tickets SET status = :status, priority = :priority, assigned_user_id = :assigned_user_id WHERE id = :id",
+          "returns": {
+            "schema_ref": "tickets"
+          }
+        },
+        {
+          "name": "support_list_comments_for_ticket_paginated",
+          "desc": "Retrieves comments for a specific ticket, ordered chronologically with author details. Paginated as a ticket can have many comments.",
+          "type": "select",
+          "table": "ticket_comments",
+          "penalty": 30,
+          "params": [
+            {
+              "name": "ticket_id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the ticket to fetch comments for."
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit.",
+              "default": 100
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset.",
+              "default": 0
+            }
+          ],
+          "sql": "SELECT tc.*, u.full_name as author_user_name, c.first_name || ' ' || c.last_name as author_contact_name FROM ticket_comments tc LEFT JOIN users u ON tc.author_user_id = u.id LEFT JOIN contacts c ON tc.author_contact_id = c.id WHERE tc.ticket_id = :ticket_id ORDER BY tc.created_at ASC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "type": "array",
+            "items": {
+              "schema_ref": "ticket_comments",
+              "with": [
+                "author_user",
+                "author_contact"
+              ]
+            }
+          }
+        },
+        {
+          "name": "support_create_comment",
+          "desc": "Adds a new comment to a support ticket.",
+          "type": "insert",
+          "table": "ticket_comments",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "UUID for the new comment."
+            },
+            {
+              "name": "ticket_id",
+              "sql_type": "TEXT",
+              "desc": "The ticket this comment belongs to."
+            },
+            {
+              "name": "author_user_id",
+              "sql_type": "TEXT",
+              "desc": "The internal user writing the comment (if applicable).",
+              "is_optional": true
+            },
+            {
+              "name": "author_contact_id",
+              "sql_type": "TEXT",
+              "desc": "The customer contact writing the comment (if applicable).",
+              "is_optional": true
+            },
+            {
+              "name": "body",
+              "sql_type": "TEXT",
+              "desc": "The content of the comment."
+            },
+            {
+              "name": "is_internal_note",
+              "sql_type": "INTEGER",
+              "desc": "Flag if the comment is for internal staff only."
+            }
+          ],
+          "sql": "INSERT INTO ticket_comments (id, ticket_id, author_user_id, author_contact_id, body, is_internal_note) VALUES (:id, :ticket_id, :author_user_id, :author_contact_id, :body, :is_internal_note)",
+          "returns": {
+            "schema_ref": "ticket_comments"
+          }
+        },
+        {
+          "name": "support_list_sla_policies",
+          "desc": "Lists sla_policies with pagination support.",
+          "type": "select",
+          "table": "sla_policies",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM sla_policies ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "sla_policies"
+          }
+        },
+        {
+          "name": "support_create_sla_policy",
+          "desc": "Creates a new SLA policy record.",
+          "type": "insert",
+          "table": "sla_policies",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "is_active",
+              "sql_type": "INTEGER",
+              "default": 1
+            },
+            {
+              "name": "rules",
+              "sql_type": "TEXT",
+              "desc": "JSON string of priority-based SLA rules."
+            }
+          ],
+          "sql": "INSERT INTO sla_policies (id, name, description, is_active, rules) VALUES (:id, :name, :description, :is_active, :rules)",
+          "returns": {
+            "schema_ref": "sla_policies"
+          }
+        },
+        {
+          "name": "support_close_ticket",
+          "desc": "Closes a support ticket by setting status to CLOSED and recording a resolution note.",
+          "type": "update",
+          "table": "tickets",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "ticket_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "closing_user_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "resolution_note",
+              "sql_type": "TEXT",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE tickets SET status = 'CLOSED', assigned_user_id = :closing_user_id, description = COALESCE(description || '\n\nResolution: ' || :resolution_note, description), updated_at = CURRENT_TIMESTAMP WHERE id = :ticket_id"
+        },
+        {
+          "name": "support_apply_sla_to_ticket",
+          "desc": "Looks up the SLA policy for a ticket's company and updates the ticket's response_due_at timestamp.",
+          "type": "update",
+          "table": "tickets",
+          "penalty": 25,
+          "params": [
+            {
+              "name": "ticket_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "UPDATE tickets SET response_due_at = datetime('now', '+' || COALESCE((SELECT json_extract(sp.rules, '$.default_response_hours') FROM sla_policies sp WHERE sp.is_active = 1 LIMIT 1), '24') || ' hours'), updated_at = CURRENT_TIMESTAMP WHERE id = :ticket_id",
+          "returns": {
+            "schema_ref": "tickets"
+          }
+        },
+        {
+          "name": "support_check_sla_breaches",
+          "desc": "Finds all open tickets past their response_due_at time and marks them as SLA breached.",
+          "type": "update",
+          "table": "tickets",
+          "penalty": 60,
+          "params": [],
+          "sql": "UPDATE tickets SET sla_breached = 1, updated_at = CURRENT_TIMESTAMP WHERE status NOT IN ('CLOSED', 'RESOLVED') AND response_due_at IS NOT NULL AND response_due_at < CURRENT_TIMESTAMP AND (sla_breached IS NULL OR sla_breached = 0)"
+        },
+        {
+          "name": "support_create_asset_warranty",
+          "desc": "Creates a warranty record for a serialized asset.",
+          "type": "insert",
+          "table": "asset_warranties",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "serial_number_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "company_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "warranty_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "purchase_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "expiry_date",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO asset_warranties (id, serial_number_id, company_id, warranty_id, purchase_date, expiry_date) VALUES (:id, :serial_number_id, :company_id, :warranty_id, :purchase_date, :expiry_date)",
+          "returns": {
+            "schema_ref": "asset_warranties"
+          }
+        },
+        {
+          "name": "support_get_warranty_status_for_serial_number",
+          "desc": "Checks if a serial number is currently under warranty.",
+          "type": "select",
+          "table": "asset_warranties",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "serial_number",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT aw.* FROM asset_warranties aw JOIN inventory_serial_numbers isn ON aw.serial_number_id = isn.id WHERE isn.serial_number = :serial_number AND aw.expiry_date >= date('now') LIMIT 1",
+          "returns": {
+            "schema_ref": "asset_warranties"
+          }
+        }
+      ]
+    }
+  }
+}

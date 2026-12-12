@@ -1,0 +1,744 @@
+{
+  "queries": {
+    "modules": {
+      "accounting": [
+        {
+          "name": "accounting_list_chart_of_accounts",
+          "desc": "Fetches a list of accounts from the Chart of Accounts, allowing for a lightweight 'brief' mode for UI dropdowns. Supports filtering by active status.",
+          "type": "select",
+          "table": "chart_of_accounts",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "is_active",
+              "sql_type": "BOOLEAN",
+              "desc": "Filter by whether the account can be posted to.",
+              "is_optional": true
+            }
+          ],
+          "sql": "SELECT id, account_number, name, type, category, parent_account_id, is_active, is_system_account, currency, description, tax_relevant, report_mapping FROM chart_of_accounts WHERE (:is_active IS NULL OR is_active = :is_active) ORDER BY account_number ASC",
+          "returns": {
+            "schema_ref": "chart_of_accounts",
+            "is_array": true
+          }
+        },
+        {
+          "name": "accounting_list_journal_entries_paginated",
+          "desc": "Lists journal entry headers with support for filtering and pagination. This is a core view and can grow very large.",
+          "type": "select",
+          "table": "journal_entries",
+          "penalty": 65,
+          "params": [
+            {
+              "name": "q",
+              "sql_type": "TEXT",
+              "desc": "Free-text search on entry_number, description, and reference.",
+              "is_optional": true
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT",
+              "desc": "Filter by status (e.g., 'DRAFT', 'POSTED').",
+              "is_optional": true
+            },
+            {
+              "name": "start_date",
+              "sql_type": "TEXT",
+              "desc": "Filter by entry_date range start.",
+              "is_optional": true
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT",
+              "desc": "Filter by entry_date range end.",
+              "is_optional": true
+            },
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT je.id, je.entry_date, je.entry_number, je.description, je.status, SUM(jl.debit) as total_debit, SUM(jl.credit) as total_credit FROM journal_entries je JOIN journal_lines jl ON je.id = jl.journal_entry_id WHERE 1=1 GROUP BY je.id ORDER BY je.entry_date DESC, je.entry_number DESC LIMIT :limit OFFSET :offset",
+          "returns": {
+            "schema_ref": "journal_entries",
+            "is_array": true,
+            "with": [
+              "total_debit",
+              "total_credit"
+            ]
+          },
+          "filters": [
+            {
+              "param": "q",
+              "column": "je.entry_number",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "je.description",
+              "op": "like"
+            },
+            {
+              "param": "q",
+              "column": "je.reference",
+              "op": "like"
+            },
+            {
+              "param": "status",
+              "column": "je.status",
+              "op": "eq"
+            },
+            {
+              "param": "start_date",
+              "column": "je.entry_date",
+              "op": "ge"
+            },
+            {
+              "param": "end_date",
+              "column": "je.entry_date",
+              "op": "le"
+            }
+          ]
+        },
+        {
+          "name": "accounting_get_journal_entry_with_lines",
+          "desc": "Retrieves a single journal entry header along with all its associated lines.",
+          "type": "select_one_with_many",
+          "table": "journal_entries",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The primary key of the journal entry."
+            }
+          ],
+          "sql": {
+            "parent": "SELECT * FROM journal_entries WHERE id = :id",
+            "children": "SELECT * FROM journal_lines WHERE journal_entry_id = :id ORDER BY line_number ASC"
+          },
+          "returns": {
+            "schema_ref": "journal_entries",
+            "with": [
+              "journal_lines"
+            ]
+          }
+        },
+        {
+          "name": "accounting_create_journal_entry_header",
+          "desc": "Inserts the header record for a new journal entry.",
+          "type": "insert",
+          "table": "journal_entries",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "entry_number",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "entry_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "posting_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "period",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "fiscal_year_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "source_document_type",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "source_document_id",
+              "sql_type": "TEXT",
+              "is_optional": true
+            },
+            {
+              "name": "created_by_user_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO journal_entries (id, entry_number, entry_date, posting_date, period, fiscal_year_id, description, status, source_document_type, source_document_id, created_by_user_id) VALUES (:id, :entry_number, :entry_date, :posting_date, :period, :fiscal_year_id, :description, :status, :source_document_type, :source_document_id, :created_by_user_id)"
+        },
+        {
+          "name": "accounting_create_journal_lines_batch",
+          "desc": "Inserts multiple journal lines in a single, efficient batch operation.",
+          "type": "insert_batch",
+          "table": "journal_lines",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "lines",
+              "sql_type": "TEXT",
+              "desc": "A JSON array of objects, one per row, keyed by column name."
+            }
+          ],
+          "sql": "INSERT INTO journal_lines (id, journal_entry_id, line_number, account_id, debit, credit, description, amount_base_currency) SELECT json_extract(value, '$.id'), json_extract(value, '$.journal_entry_id'), json_extract(value, '$.line_number'), json_extract(value, '$.account_id'), COALESCE(json_extract(value, '$.debit'), 0), COALESCE(json_extract(value, '$.credit'), 0), json_extract(value, '$.description'), json_extract(value, '$.amount_base_currency') FROM json_each(:lines)"
+        },
+        {
+          "name": "accounting_update_journal_entry_header_draft",
+          "desc": "Updates the header of a journal entry that is still in 'DRAFT' status.",
+          "type": "update",
+          "table": "journal_entries",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the journal entry to update."
+            },
+            {
+              "name": "entry_date",
+              "sql_type": "TEXT",
+              "desc": "Updated entry date."
+            },
+            {
+              "name": "description",
+              "sql_type": "TEXT",
+              "desc": "Updated description."
+            }
+          ],
+          "sql": "UPDATE journal_entries SET entry_date = :entry_date, description = :description, updated_at = CURRENT_TIMESTAMP WHERE id = :id AND status = 'DRAFT'"
+        },
+        {
+          "name": "accounting_delete_journal_lines_by_entry_id",
+          "desc": "Deletes all line items for a given journal entry, used when updating a draft entry.",
+          "type": "delete",
+          "table": "journal_lines",
+          "penalty": 15,
+          "params": [
+            {
+              "name": "journal_entry_id",
+              "sql_type": "TEXT",
+              "desc": "The FK of the parent journal entry."
+            }
+          ],
+          "sql": "DELETE FROM journal_lines WHERE journal_entry_id = :journal_entry_id"
+        },
+        {
+          "name": "accounting_post_journal_entry",
+          "desc": "Updates a journal entry's status to 'POSTED', making it immutable. This is a critical GoBD compliance action.",
+          "type": "update",
+          "table": "journal_entries",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the journal entry to post."
+            },
+            {
+              "name": "posted_by_user_id",
+              "sql_type": "TEXT",
+              "desc": "The user performing the action."
+            }
+          ],
+          "sql": "UPDATE journal_entries SET status = 'POSTED', posted_at = CURRENT_TIMESTAMP, posted_by_user_id = :posted_by_user_id WHERE id = :id AND status = 'DRAFT'"
+        },
+        {
+          "name": "accounting_list_tax_rates",
+          "desc": "Retrieves all configured tax rates, with an optional filter by type.",
+          "type": "select",
+          "table": "tax_rates",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "type",
+              "sql_type": "TEXT",
+              "desc": "Optional filter, e.g., 'SALES_TAX', 'PURCHASE_TAX'.",
+              "is_optional": true
+            }
+          ],
+          "sql": "SELECT * FROM tax_rates WHERE (:type IS NULL OR type = :type) ORDER BY rate_percent",
+          "returns": {
+            "schema_ref": "tax_rates",
+            "is_array": true
+          }
+        },
+        {
+          "name": "accounting_report_profit_and_loss",
+          "desc": "Aggregates journal line data to generate a Profit and Loss statement for a given period. This is a very heavy, analytical query.",
+          "type": "select",
+          "table": "journal_lines",
+          "penalty": 95,
+          "params": [
+            {
+              "name": "start_date",
+              "sql_type": "TEXT",
+              "desc": "The start date of the reporting period."
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT",
+              "desc": "The end date of the reporting period."
+            },
+            {
+              "name": "cost_center_id",
+              "sql_type": "TEXT",
+              "desc": "Optional filter for a specific cost center.",
+              "is_optional": true
+            }
+          ],
+          "sql": "SELECT ca.report_mapping, SUM(jl.amount_base_currency) as total FROM journal_lines jl JOIN journal_entries je ON jl.journal_entry_id = je.id JOIN chart_of_accounts ca ON jl.account_id = ca.id WHERE je.status = 'POSTED' AND je.posting_date BETWEEN :start_date AND :end_date AND ca.type IN ('REVENUE', 'EXPENSE') AND (:cost_center_id IS NULL OR jl.cost_center_id = :cost_center_id) GROUP BY ca.report_mapping",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "report_mapping": {
+                  "type": "string"
+                },
+                "total": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "accounting_report_balance_sheet",
+          "desc": "Aggregates journal line data to generate a Balance Sheet statement as of a specific date. Another heavy, analytical query.",
+          "type": "select",
+          "table": "journal_lines",
+          "penalty": 90,
+          "params": [
+            {
+              "name": "as_of_date",
+              "sql_type": "TEXT",
+              "desc": "The date for the balance sheet snapshot."
+            }
+          ],
+          "sql": "SELECT ca.report_mapping, SUM(jl.amount_base_currency) as total FROM journal_lines jl JOIN journal_entries je ON jl.journal_entry_id = je.id JOIN chart_of_accounts ca ON jl.account_id = ca.id WHERE je.status = 'POSTED' AND je.posting_date <= :as_of_date AND ca.type IN ('ASSET', 'LIABILITY', 'EQUITY') GROUP BY ca.report_mapping",
+          "returns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "report_mapping": {
+                  "type": "string"
+                },
+                "total": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "accounting_create_revenue_recognition_schedule",
+          "desc": "Creates a new revenue recognition schedule, typically after a subscription invoice covering a future period is paid.",
+          "type": "insert",
+          "table": "revenue_recognition_schedules",
+          "penalty": 10,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "invoice_line_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "subscription_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "total_amount",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "start_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "status",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO revenue_recognition_schedules (id, invoice_line_id, subscription_id, total_amount, start_date, end_date, status) VALUES (:id, :invoice_line_id, :subscription_id, :total_amount, :start_date, :end_date, :status)",
+          "returns": {
+            "schema_ref": "revenue_recognition_schedules"
+          }
+        },
+        {
+          "name": "accounting_list_schedules_for_revrec",
+          "desc": "Finds all active revenue recognition schedules that have amounts to be recognized for the current period.",
+          "type": "select",
+          "table": "revenue_recognition_schedules",
+          "penalty": 30,
+          "params": [
+            {
+              "name": "recognition_date",
+              "sql_type": "TEXT",
+              "desc": "The date for which to run the recognition process."
+            }
+          ],
+          "sql": "SELECT * FROM revenue_recognition_schedules WHERE status = 'IN_PROGRESS' AND start_date <= :recognition_date",
+          "returns": {
+            "schema_ref": "revenue_recognition_schedules",
+            "is_array": true
+          }
+        },
+        {
+          "name": "accounting_create_revenue_recognition_entry",
+          "desc": "Inserts an immutable log entry for a single recognized revenue amount for a specific period.",
+          "type": "insert",
+          "table": "revenue_recognition_entries",
+          "penalty": 8,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "schedule_id",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "recognition_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "amount",
+              "sql_type": "NUMERIC"
+            },
+            {
+              "name": "journal_entry_id",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "INSERT INTO revenue_recognition_entries (id, schedule_id, recognition_date, amount, journal_entry_id) VALUES (:id, :schedule_id, :recognition_date, :amount, :journal_entry_id)",
+          "returns": {
+            "schema_ref": "revenue_recognition_entries"
+          }
+        },
+        {
+          "name": "accounting_get_consolidated_pl_data",
+          "desc": "Fetches P&L data for a list of subsidiary companies for financial consolidation. This query is conceptual and assumes a mechanism to query across different company contexts.",
+          "type": "select",
+          "table": "journal_lines",
+          "penalty": 95,
+          "params": [
+            {
+              "name": "company_ids",
+              "sql_type": "TEXT",
+              "desc": "A JSON array of ids."
+            },
+            {
+              "name": "start_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT c.id as company_id, ca.report_mapping, SUM(jl.amount_base_currency) as total FROM journal_lines jl JOIN journal_entries je ON jl.journal_entry_id = je.id JOIN chart_of_accounts ca ON jl.account_id = ca.id JOIN companies c ON je.company_id = c.id WHERE je.company_id IN (SELECT value FROM json_each(:company_ids)) AND je.status = 'POSTED' AND je.posting_date BETWEEN :start_date AND :end_date AND ca.type IN ('REVENUE', 'EXPENSE') GROUP BY c.id, ca.report_mapping",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "name": "accounting_get_intercompany_eliminations",
+          "desc": "Identifies matching inter-company transactions (e.g., an AR entry in one company and an AP entry in another) that need to be eliminated during consolidation.",
+          "type": "select",
+          "table": "journal_lines",
+          "penalty": 70,
+          "params": [
+            {
+              "name": "company_ids",
+              "sql_type": "TEXT",
+              "desc": "A JSON array of ids."
+            },
+            {
+              "name": "start_date",
+              "sql_type": "TEXT"
+            },
+            {
+              "name": "end_date",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT jl.intercompany_entity_id, SUM(jl.amount_base_currency) as amount FROM journal_lines jl JOIN journal_entries je ON jl.journal_entry_id = je.id WHERE je.company_id IN (SELECT value FROM json_each(:company_ids)) AND jl.intercompany_entity_id IS NOT NULL AND je.posting_date BETWEEN :start_date AND :end_date GROUP BY jl.intercompany_entity_id",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "name": "accounting_get_cash_flow_forecast_data",
+          "desc": "A heavy query that combines future receivables from open customer invoices and future payables from open supplier invoices to forecast cash flow.",
+          "type": "select",
+          "table": "invoices",
+          "penalty": 85,
+          "params": [
+            {
+              "name": "forecast_end_date",
+              "sql_type": "TEXT"
+            }
+          ],
+          "sql": "SELECT due_date as date, amount_due as amount, 'inflow' as type FROM invoices WHERE status IN ('POSTED', 'OVERDUE', 'PARTIALLY_PAID') AND due_date <= :forecast_end_date UNION ALL SELECT due_date as date, (total_amount - amount_paid) * -1 as amount, 'outflow' as type FROM supplier_invoices WHERE status IN ('APPROVED', 'PARTIALLY_PAID') AND due_date <= :forecast_end_date",
+          "returns": {
+            "is_array": true,
+            "items": {
+              "type": "object",
+              "properties": {
+                "date": {
+                  "type": "string"
+                },
+                "amount": {
+                  "type": "number"
+                },
+                "type": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "accounting_list_budgets_paginated",
+          "desc": "Lists budget_plans with pagination support.",
+          "type": "select",
+          "table": "budget_plans",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM budget_plans ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "budget_plans"
+          }
+        },
+        {
+          "name": "accounting_get_budget_with_items",
+          "desc": "Retrieves a single budget_plan by ID.",
+          "type": "select_one",
+          "table": "budget_plans",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record."
+            }
+          ],
+          "sql": "SELECT * FROM budget_plans WHERE id = :id",
+          "returns": {
+            "schema_ref": "budget_plans"
+          }
+        },
+        {
+          "name": "accounting_list_cost_centers",
+          "desc": "Lists cost_centers with pagination support.",
+          "type": "select",
+          "table": "cost_centers",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM cost_centers ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "cost_centers"
+          }
+        },
+        {
+          "name": "accounting_list_tax_reports_paginated",
+          "desc": "Lists tax_reports with pagination support.",
+          "type": "select",
+          "table": "tax_reports",
+          "penalty": 20,
+          "params": [
+            {
+              "name": "limit",
+              "sql_type": "INTEGER",
+              "desc": "Pagination limit."
+            },
+            {
+              "name": "offset",
+              "sql_type": "INTEGER",
+              "desc": "Pagination offset."
+            }
+          ],
+          "sql": "SELECT * FROM tax_reports ORDER BY id LIMIT :limit OFFSET :offset",
+          "returns": {
+            "is_array": true,
+            "schema_ref": "tax_reports"
+          }
+        },
+        {
+          "name": "accounting_get_tax_report_by_id",
+          "desc": "Retrieves a single tax_report by ID.",
+          "type": "select_one",
+          "table": "tax_reports",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the record."
+            }
+          ],
+          "sql": "SELECT * FROM tax_reports WHERE id = :id",
+          "returns": {
+            "schema_ref": "tax_reports"
+          }
+        },
+        {
+          "name": "accounting_get_consolidated_financial_report_by_id",
+          "type": "select_one",
+          "table": "consolidated_financial_reports",
+          "desc": "Retrieves a single consolidated financial report by its ID.",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The ID of the report."
+            }
+          ],
+          "sql": "SELECT * FROM consolidated_financial_reports WHERE id = :id",
+          "returns": {
+            "schema_ref": "consolidated_financial_reports"
+          }
+        },
+        {
+          "name": "accounting_get_tax_rate_by_id",
+          "desc": "Retrieves a single tax rate by its ID.",
+          "type": "select_one",
+          "table": "tax_rates",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The tax rate ID."
+            }
+          ],
+          "sql": "SELECT * FROM tax_rates WHERE id = :id",
+          "returns": {
+            "schema_ref": "tax_rates"
+          }
+        },
+        {
+          "name": "accounting_create_tax_rate",
+          "desc": "Creates a new tax rate.",
+          "type": "insert",
+          "table": "tax_rates",
+          "penalty": 10,
+          "generated": "insert"
+        },
+        {
+          "name": "accounting_update_tax_rate",
+          "desc": "Updates an existing tax rate.",
+          "type": "update",
+          "table": "tax_rates",
+          "penalty": 5,
+          "params": [
+            {
+              "name": "id",
+              "sql_type": "TEXT",
+              "desc": "The tax rate ID."
+            },
+            {
+              "name": "name",
+              "sql_type": "TEXT",
+              "desc": "Tax rate name.",
+              "is_optional": true
+            },
+            {
+              "name": "rate_percent",
+              "sql_type": "NUMERIC",
+              "desc": "Tax rate percentage.",
+              "is_optional": true
+            },
+            {
+              "name": "type",
+              "sql_type": "TEXT",
+              "desc": "Tax type.",
+              "is_optional": true
+            },
+            {
+              "name": "tax_authority_code",
+              "sql_type": "TEXT",
+              "desc": "Tax authority code.",
+              "is_optional": true
+            },
+            {
+              "name": "jurisdiction",
+              "sql_type": "TEXT",
+              "desc": "Jurisdiction.",
+              "is_optional": true
+            },
+            {
+              "name": "is_default",
+              "sql_type": "BOOLEAN",
+              "desc": "Default flag.",
+              "is_optional": true
+            }
+          ],
+          "sql": "UPDATE tax_rates SET name = :name, rate_percent = :rate_percent, type = :type, tax_authority_code = :tax_authority_code, jurisdiction = :jurisdiction, is_default = :is_default WHERE id = :id",
+          "returns": {
+            "schema_ref": "tax_rates"
+          }
+        }
+      ]
+    }
+  }
+}
