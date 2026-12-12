@@ -613,11 +613,38 @@ fn main_button_html(app: &App, web: &str) -> String {
     format!("<p class=\"app-actions\">{button}{web}</p>\n")
 }
 
+/// The address of the releases page of an app, with the slash at its start: `/apps/<slug>/releases`.
+pub fn releases_href(slug: &str) -> String {
+    format!("/apps/{slug}/releases")
+}
+
+/// The name and the address of the releases page (the downloads) of a public app, by its package, for the
+/// pages that point to it. The name is the one of the app on its own pages (`Builder`). An app that is not
+/// linked has no public page to point to.
+///
+/// # Errors
+/// The demo list has no such package, or the app is a hidden demo or not linked.
+pub fn releases_link(package: &str) -> Result<(String, String), String> {
+    let map = site_map();
+    let manifest = Manifest::embedded();
+    let app = manifest
+        .app(package)
+        .ok_or_else(|| format!("the demo list has no app `{package}`"))?;
+    if !is_linked(&map, app) {
+        return Err(format!("`{package}` is not linked: its pages are not public"));
+    }
+    Ok((
+        name_of(&map, app).to_string(),
+        releases_href(&slug(&map, app)),
+    ))
+}
+
 /// The links to the releases and the documentation of an app, under its main button.
 fn app_links_html(slug: &str) -> String {
     format!(
-        "<p class=\"app-links\"><a href=\"/apps/{slug}/releases\">Releases</a> \
-         <a href=\"/apps/{slug}/docs\">Documentation</a></p>\n"
+        "<p class=\"app-links\"><a href=\"{}\">Releases</a> \
+         <a href=\"/apps/{slug}/docs\">Documentation</a></p>\n",
+        releases_href(slug)
     )
 }
 
@@ -915,7 +942,7 @@ pub fn pages(
             ),
         ));
         out.push((
-            format!("apps/{slug}/releases"),
+            releases_href(&slug).trim_start_matches('/').to_string(),
             releases_html(&map, app, version, copy.get(&app.package), date),
         ));
         out.push((

@@ -62,7 +62,13 @@
 }
 
 /* ---- The text column ---- */
-.pd-content { max-width: 820px; }
+.pd-content { max-width: 820px; min-width: 0; }
+/* A block of code is as wide as the column and scrolls inside it; its long line never widens the page. The wrapper that
+   puts the Copy button in the corner (`.docs-pre`, added by the footer script) holds to the column as well. */
+.pd-content pre,
+.pd-content .docs-pre { max-width: 100%; min-width: 0; }
+.pd-content pre { overflow-x: auto; }
+.pd-content pre code { white-space: pre; overflow-wrap: normal; }
 .pd-section:first-child h2 { margin-top: 0; }
 
 /* A row of facts: the first column is the name of the thing, so it stays on one line. */
@@ -94,4 +100,12 @@
     /* a table is as wide as its words: it scrolls in its own box, not the page */
     .pd-content table { display: block; overflow-x: auto; }
     .pd-content table td:first-child { white-space: normal; }
+    /* a block of code scrolls sideways in its own box on a phone; it keeps the room of the Copy button on the right */
+    .pd-content pre,
+    .pd-content pre[class*="language-"] {
+        padding: 14px 76px 14px 14px;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+    .pd-content pre code { font-size: 13px; }
 }

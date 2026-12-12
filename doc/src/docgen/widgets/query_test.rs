@@ -42,7 +42,7 @@ fn languages() -> Vec<Language> {
 }
 
 fn the_page() -> String {
-    page(&[], &[], &[], &languages(), &|class| format!("/ui/api/0.2.0#st.{class}"))
+    page(&[], &[], &[], &languages(), &|class| format!("/ui/api/0.2.0#st.{class}"), None)
 }
 
 /// What the script validates against, read from the page the way the script reads it: the ids of

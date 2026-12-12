@@ -3,9 +3,11 @@
 
 use regex::Regex;
 
+use indexmap::IndexMap;
+
 use super::{
     events,
-    page::{page, Card},
+    page::{page, BuilderLink, Card},
     related,
     snippets::Language,
 };
@@ -13,7 +15,7 @@ use crate::{
     api::ApiData,
     docgen::{
         apidocs::{class_hrefs, generate_api_site},
-        UI_PATH,
+        apps, UI_PATH,
     },
 };
 
@@ -58,7 +60,7 @@ fn events_part(api: &ApiData, version: &str) -> (Vec<events::Section>, String) {
             .cloned()
             .unwrap_or_else(|| panic!("no address for {class}"))
     };
-    let html = page(&Vec::<Card>::new(), &[], &sections, &languages(), &class_href);
+    let html = page(&Vec::<Card>::new(), &[], &sections, &languages(), &class_href, None);
     (sections, html)
 }
 
@@ -148,4 +150,66 @@ fn the_pages_come_from_the_class_map_of_the_api_pages() {
     }
     let method = format!("{prefix}{}#CallbackInfo.get_pen_pressure\"", slug_of("CallbackInfo"));
     assert!(html.contains(&method), "no link {method}");
+}
+
+const PAGE_SOURCES: [(&str, &str); 2] = [
+    ("page.rs", include_str!("page.rs")),
+    ("mod.rs", include_str!("mod.rs")),
+];
+
+#[test]
+fn the_note_at_the_top_says_what_the_builder_does_and_links_its_releases_page() {
+    let (name, href) = apps::releases_link("AzBuilder").unwrap_or_else(|e| panic!("{e}"));
+    let builder = BuilderLink { name, href: href.clone() };
+    let html = page(
+        &Vec::<Card>::new(),
+        &[],
+        &[],
+        &languages(),
+        &|class| format!("/ui/api/0.2.0#st.{class}"),
+        Some(&builder),
+    );
+    // one note, in the main part, above the sidebar and the sections: the first thing under the title
+    assert_eq!(html.matches("id=\"wg-builder-note\"").count(), 1);
+    let note_at = html.find("id=\"wg-builder-note\"").unwrap();
+    assert!(html.find("<h1>Widgets</h1>").unwrap() < note_at);
+    assert!(note_at < html.find("class=\"wg-layout\"").unwrap());
+    assert!(note_at < html.find("<aside class=\"wg-side\"").unwrap());
+    let note = &html[html[..note_at].rfind("<p").unwrap()..note_at + html[note_at..].find("</p>").unwrap() + 4];
+    assert!(note.starts_with("<p class=\"wg-note wg-top-note\""), "the style of the other notes: {note}");
+    // two short sentences in plain words, and the link
+    let text = note.split('<').filter_map(|part| part.split_once('>').map(|(_, t)| t)).collect::<String>();
+    assert_eq!(text.matches(". ").count() + usize::from(text.ends_with('.')), 2, "{text}");
+    assert!(text.split_whitespace().count() <= 30, "{text}");
+    assert!(text.starts_with("The Azlin Builder shows an interface as a live preview"), "{text}");
+    assert_eq!(note.matches("<a href=").count(), 1);
+    assert!(note.contains(&format!("<a href=\"{href}\">Download the Azlin Builder</a>")), "{note}");
+    // the note claims what the Builder does today, and nothing of a step that does not exist yet
+    for word in ["paste", "copy", "clipboard", "drag", "from this page", "these widgets"] {
+        assert!(!text.to_lowercase().contains(word), "`{word}` is a claim of a feature that is not built: {text}");
+    }
+    // the address is the one of a page of the site: the releases page of the Builder is written
+    let files = apps::pages("0.2.0", "", std::path::Path::new("."), std::path::Path::new("/nonexistent"), &IndexMap::new());
+    let path = href.trim_start_matches('/');
+    let (_, releases) = files
+        .iter()
+        .find(|(p, _)| p == path)
+        .unwrap_or_else(|| panic!("the site has no page {path}"));
+    assert!(releases.contains("Builder"), "{path} is the page of the Builder");
+    // and it is public: the site map links the app, so the page is in the navigation and the sitemap
+    let map = apps::site_map();
+    assert!(map.page("app-builder").is_some_and(|p| p.href == href.trim_end_matches("/releases")));
+    // the address is built from the site map, not typed in the page or in the build
+    for (file, source) in PAGE_SOURCES {
+        assert!(!source.contains("/apps/builder"), "{file} types the address of the Builder");
+    }
+    // a page built without the link has no note
+    let bare = page(&Vec::<Card>::new(), &[], &[], &languages(), &|class| format!("/ui/api/0.2.0#st.{class}"), None);
+    assert!(!bare.contains("wg-builder-note"));
+}
+
+#[test]
+fn a_package_that_is_no_public_app_has_no_releases_link() {
+    assert!(apps::releases_link("AzNothing").unwrap_err().contains("no app"));
+    assert_eq!(apps::releases_href("builder"), "/apps/builder/releases");
 }

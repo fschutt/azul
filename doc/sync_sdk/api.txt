@@ -1,6 +1,6 @@
 # The API of the Sync SDK, in one place.
 #
-# Every example on the Sync SDK page is printed from this file and from use_cases.txt. The tables
+# Every example on the Sync SDK page is printed from this file and from use_cases.txt. The code blocks
 # of the docs page are printed from it too. A new function, a renamed type or a changed argument
 # is one edit here. The build fails when a use case calls something that is not listed.
 #

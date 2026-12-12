@@ -62,6 +62,7 @@ fn the_page(events: &[Section]) -> String {
         events,
         &languages(),
         &|class| format!("/ui/api/0.2.0#st.{class}"),
+        None,
     )
 }
 
@@ -440,6 +441,7 @@ fn every_filter_name_is_a_link_to_its_variant_in_the_api_pages() {
         &[section("Click", vec![filter("HoverEventFilter", "Click", "A click.")])],
         &languages(),
         &|class| format!("/elsewhere/{class}/#st.{class}"),
+        None,
     );
     assert!(moved.contains("<a href=\"/elsewhere/HoverEventFilter/#v.HoverEventFilter.Click\">"), "{moved}");
 }
@@ -479,4 +481,15 @@ fn the_lists_of_methods_wrap_on_a_phone_and_look_like_the_rest_of_the_events() {
     assert!(rule_of(css, ".wg-event-intro").contains("font-size: 15px"));
     assert!(rule_of(css, ".wg-events a code {").contains("color: inherit"));
     assert!(!css.contains("white-space: nowrap"), "nothing of the events is kept on one line");
+}
+
+#[test]
+fn the_note_at_the_top_has_the_style_of_the_notes_and_room_before_the_page() {
+    let css = WIDGETS_CSS;
+    assert!(rule_of(css, ".wg-note {").contains("font-size: 14px"));
+    assert!(rule_of(css, ".wg-top-note {").contains("margin: 0 0 24px"));
+    // the note is no card and no table, and the script adds nothing to it: no button, no clipboard
+    assert!(!rule_of(css, ".wg-top-note {").contains("background"));
+    let page_html = the_page(&[]);
+    assert!(!main_of(&page_html).contains("wg-builder-note"), "a page built without a Builder link has no note");
 }
