@@ -36,6 +36,7 @@ pub mod status;
 pub mod store;
 pub mod strict;
 pub mod sync;
+pub mod tls;
 pub mod unit;
 
 #[cfg(test)]

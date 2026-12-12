@@ -1,0 +1,406 @@
+//! HTTPS: the one file of azproxy that names `rustls` and the TLS provider (the srcgate row of the call sites is
+//! this file).
+//!
+//! What is here, from the bottom:
+//!
+//! * [`load`] reads a certificate chain and a private key from PEM text, within the caps of [`Limits`], and refuses
+//!   what would not serve: a chain with no certificate or too many, a key of another kind than the provider
+//!   holds, a key that is not the key of the certificate (proved by a signature, because the provider can only
+//!   compare the keys of one kind), a certificate that has run out or is not valid yet, a certificate that names no
+//!   host.
+//! * [`Certificates`] is the certificate that is in use now. [`Certificates::set`] replaces it; a connection that
+//!   is open keeps the one it began with, the next handshake takes the new one, so a rotation drops nothing.
+//! * [`server_config`] is a TLS 1.3 server over that slot. TLS 1.2 is not offered. The key exchange is the
+//!   hybrid post-quantum group (X25519 with ML-KEM-768, then P-384 with ML-KEM-1024) first, with the classical groups
+//!   after it ([`Policy::Hybrid`]), or the hybrid groups alone ([`Policy::PostQuantumOnly`]), where a client that
+//!   knows none of them gets no answer. The number of handshakes of each kind is counted and shown by
+//!   `azproxy status`.
+//! * [`TlsStream`] is one connection: the handshake and every read are bounded by a deadline that the caller gives,
+//!   so a client that sends one byte at a time cannot hold a connection longer than the deadline.
+//!
+//! The provider is `rustls-rustcrypto-azul`, the same one that `azdrive` and the mail core use. Its README says that
+//! it is not audited and that its ML-KEM crate is not audited either. ring, the other provider of the tree, has
+//! classical groups only, and is not part of this program. Whoever needs a promise that stronger than "not audited"
+//! should put a TLS front of an audited provider in front of azproxy and let azproxy listen on the loopback.
+//!
+//! What is not checked here: that the chain leads to a root that browsers trust. A chain from a CDN's origin
+//! authority leads to a root that only that CDN knows, and a chain of a public authority is checked by the visitor.
+
+use std::{
+    io::{self, Read, Write},
+    net::{Shutdown, TcpStream},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, RwLock,
+    },
+    time::{Duration, Instant},
+};
+
+use azdrive_cli::tools::exit::{self, Failure};
+use azul_crypto::{compat::sha256, tls::is_post_quantum};
+use rustls::{
+    crypto::CryptoProvider,
+    pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, SignatureVerificationAlgorithm},
+    server::{ClientHello, ResolvesServerCert},
+    sign::CertifiedKey,
+    ServerConfig, ServerConnection, SignatureScheme,
+};
+
+use crate::{
+    der::{self, Facts},
+    limits::Limits,
+};
+
+/// How far in the future the start of a certificate may be before it is refused: a clock that is a day wrong is
+/// not a reason to refuse a certificate that was just issued.
+pub const START_SLACK_SECONDS: u64 = 86_400;
+
+/// The application protocol the server offers. Nothing else is spoken.
+static ALPN: &[u8] = b"http/1.1";
+
+/// What the key proves itself with: the signatures the certificate kinds of the provider make.
+static SCHEMES: [SignatureScheme; 7] = [
+    SignatureScheme::ED25519,
+    SignatureScheme::ECDSA_NISTP256_SHA256,
+    SignatureScheme::ECDSA_NISTP384_SHA384,
+    SignatureScheme::ECDSA_NISTP521_SHA512,
+    SignatureScheme::RSA_PSS_SHA256,
+    SignatureScheme::RSA_PSS_SHA384,
+    SignatureScheme::RSA_PSS_SHA512,
+];
+
+/// The text the key signs once, to prove that it is the key of the certificate.
+static PROOF: &[u8] = b"azproxy certificate key proof 1";
+
+/// What the key exchange may be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Policy {
+    /// The hybrid groups first, the classical groups after them: every client is served, and a client that knows a
+    /// hybrid group gets it.
+    Hybrid,
+    /// The hybrid groups only: a client that knows none of them is refused.
+    PostQuantumOnly,
+}
+
+impl Policy {
+    /// The word of the config file and of the status.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Policy::Hybrid => "hybrid",
+            Policy::PostQuantumOnly => "post-quantum-only",
+        }
+    }
+
+    /// The policy of a word.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Policy> {
+        [Policy::Hybrid, Policy::PostQuantumOnly].into_iter().find(|policy| policy.word() == word)
+    }
+
+    fn provider(self) -> CryptoProvider {
+        match self {
+            Policy::Hybrid => rustls_rustcrypto::provider_hybrid(),
+            Policy::PostQuantumOnly => rustls_rustcrypto::provider_post_quantum_only(),
+        }
+    }
+}
+
+fn refused(code: &str, message: String) -> Failure {
+    Failure::new(exit::INTEGRITY, code, message)
+}
+
+/// A certificate chain with its key, read and checked.
+#[derive(Debug)]
+pub struct Loaded {
+    /// What the TLS layer serves.
+    pub key: Arc<CertifiedKey>,
+    /// What the leaf says about itself.
+    pub facts: Facts,
+    /// The certificates of the chain.
+    pub chain: usize,
+    /// The SHA-256 of the leaf certificate: what tells one certificate from another in a status line.
+    pub leaf_sha256: [u8; 32],
+}
+
+impl Loaded {
+    /// Whole days from `now` until the leaf runs out; 0 when it has.
+    #[must_use]
+    pub fn days_left(&self, now: u64) -> u64 {
+        self.facts.not_after.saturating_sub(now) / 86_400
+    }
+
+    /// Whether a host name is one the certificate is for (an exact name, or `*.` and one label).
+    #[must_use]
+    pub fn names_host(&self, host: &str) -> bool {
+        names_host(&self.facts.names, host)
+    }
+}
+
+/// Whether `host` (lower case, without a port) is among `names`.
+#[must_use]
+pub fn names_host(names: &[String], host: &str) -> bool {
+    names.iter().any(|name| match name.strip_prefix("*.") {
+        Some(rest) => host.split_once('.').is_some_and(|(label, tail)| !label.is_empty() && tail == rest),
+        None => name == host,
+    })
+}
+
+/// Reads and checks a chain and a key.
+///
+/// # Errors
+///
+/// An integrity failure (65) with a sentence for each way the pair is not usable; its code is
+/// `certificate-bad`, `certificate-too-big`, `certificate-expired` or `certificate-key`.
+pub fn load(chain_pem: &[u8], key_pem: &[u8], limits: &Limits, policy: Policy, now: u64) -> Result<Loaded, Failure> {
+    if chain_pem.len() > limits.chain_bytes {
+        return Err(refused("certificate-too-big", format!("the certificate chain is {} bytes; the most is {} (setting chain-bytes)", chain_pem.len(), limits.chain_bytes)));
+    }
+    if key_pem.len() > limits.key_bytes {
+        return Err(refused("certificate-too-big", format!("the private key file is {} bytes; the most is {} (setting key-bytes)", key_pem.len(), limits.key_bytes)));
+    }
+    let mut chain: Vec<CertificateDer<'static>> = Vec::new();
+    for item in CertificateDer::pem_slice_iter(chain_pem) {
+        let der = item.map_err(|error| refused("certificate-bad", format!("the certificate file is not PEM text of certificates: {error}")))?;
+        if chain.len() >= limits.chain_certs {
+            return Err(refused("certificate-too-big", format!("the chain has more than {} certificates (setting chain-certs)", limits.chain_certs)));
+        }
+        chain.push(der);
+    }
+    let Some(leaf) = chain.first() else {
+        return Err(refused("certificate-bad", "the certificate file holds no certificate (a block that begins with -----BEGIN CERTIFICATE-----)".to_string()));
+    };
+    let facts = der::facts(leaf).ok_or_else(|| refused("certificate-bad", "the first certificate of the file cannot be read: it is not an X.509 certificate this program understands".to_string()))?;
+    if facts.not_after <= now {
+        return Err(refused("certificate-expired", format!("the certificate ran out on {}", crate::http::http_date(facts.not_after))));
+    }
+    if facts.not_before > now.saturating_add(START_SLACK_SECONDS) {
+        return Err(refused("certificate-expired", format!("the certificate is not valid before {}", crate::http::http_date(facts.not_before))));
+    }
+    if facts.names.is_empty() {
+        return Err(refused("certificate-bad", "the certificate names no host (it has no subjectAltName with DNS names)".to_string()));
+    }
+    let private = PrivateKeyDer::from_pem_slice(key_pem).map_err(|error| refused("certificate-bad", format!("the key file holds no private key (PEM text of a PKCS#8, PKCS#1 or SEC1 key): {error}")))?;
+    let provider = policy.provider();
+    let leaf_sha256 = sha256(leaf);
+    let certified = CertifiedKey::from_der(chain.clone(), private, &provider).map_err(|error| match error {
+        rustls::Error::InconsistentKeys(_) => refused("certificate-key", "the private key is not the key of the certificate".to_string()),
+        other => refused("certificate-bad", format!("the private key or the certificate is not one this program can serve with: {other}")),
+    })?;
+    proves_key(&provider, &certified, &facts)?;
+    Ok(Loaded { key: Arc::new(certified), facts, chain: chain.len(), leaf_sha256 })
+}
+
+/// The key signs a text and the public key of the certificate checks it. The provider compares the keys of Ed25519
+/// only; this is the check for every kind.
+fn proves_key(provider: &CryptoProvider, certified: &CertifiedKey, facts: &Facts) -> Result<(), Failure> {
+    let wrong = || refused("certificate-key", "the private key is not the key of the certificate".to_string());
+    let signer = certified.key.choose_scheme(&SCHEMES).ok_or_else(|| refused("certificate-bad", "the private key is of a kind this program does not sign with".to_string()))?;
+    let signature = signer.sign(PROOF).map_err(|error| refused("certificate-bad", format!("the private key cannot sign: {error}")))?;
+    let scheme = signer.scheme();
+    let (_, algorithms) = provider.signature_verification_algorithms.mapping.iter().find(|(known, _)| *known == scheme).ok_or_else(wrong)?;
+    if algorithms.iter().any(|algorithm| algorithm.verify_signature(&facts.public_key, PROOF, &signature).is_ok()) {
+        Ok(())
+    } else {
+        Err(wrong())
+    }
+}
+
+/// The certificate in use, and the count of the handshakes by the kind of their key exchange. It is shared by the
+/// listener (which reads it at each handshake) and by the thread that renews it (which sets it).
+#[derive(Debug, Default)]
+pub struct Certificates {
+    current: RwLock<Option<Arc<Loaded>>>,
+    hybrid: AtomicU64,
+    classical: AtomicU64,
+}
+
+impl Certificates {
+    #[must_use]
+    pub fn new() -> Certificates {
+        Certificates::default()
+    }
+
+    /// The certificate that is served now.
+    #[must_use]
+    pub fn get(&self) -> Option<Arc<Loaded>> {
+        self.current.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Serves `loaded` from the next handshake on. Connections that are open keep the certificate they began with.
+    pub fn set(&self, loaded: Loaded) {
+        *self.current.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(loaded));
+    }
+
+    /// The handshakes that ended with a hybrid group and with a classical group, since the start.
+    #[must_use]
+    pub fn handshakes(&self) -> (u64, u64) {
+        (self.hybrid.load(Ordering::Relaxed), self.classical.load(Ordering::Relaxed))
+    }
+
+    fn count(&self, group: Option<u16>) {
+        let counter = if group.is_some_and(is_post_quantum) { &self.hybrid } else { &self.classical };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl ResolvesServerCert for Certificates {
+    fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        self.get().map(|loaded| Arc::clone(&loaded.key))
+    }
+}
+
+/// A TLS 1.3 server over `certificates`, offering HTTP/1.1 only.
+///
+/// # Errors
+///
+/// A failure (1) if the provider does not take the setup, which a test of every build would have shown.
+pub fn server_config(certificates: Arc<Certificates>, policy: Policy) -> Result<Arc<ServerConfig>, Failure> {
+    let builder = ServerConfig::builder_with_provider(Arc::new(policy.provider())).with_protocol_versions(&[&rustls::version::TLS13]).map_err(|error| Failure::new(exit::FAILED, "tls-setup", format!("the TLS provider does not take TLS 1.3: {error}")))?;
+    let mut config = builder.with_no_client_auth().with_cert_resolver(certificates);
+    config.alpn_protocols = vec![ALPN.to_vec()];
+    Ok(Arc::new(config))
+}
+
+/// One TLS connection. The handshake is done when this exists.
+pub struct TlsStream {
+    conn: ServerConnection,
+    sock: TcpStream,
+    group: Option<u16>,
+}
+
+fn timed_out() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "the deadline passed")
+}
+
+/// A socket error, with the two ways a timeout shows (the kind differs between systems) made one.
+fn socket(error: io::Error) -> io::Error {
+    if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
+        timed_out()
+    } else {
+        error
+    }
+}
+
+fn left(deadline: Instant) -> io::Result<Duration> {
+    deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(timed_out)
+}
+
+impl TlsStream {
+    /// Runs the handshake on `sock`, which is done by `deadline` or the connection is given up. A handshake that
+    /// ends is counted in `certificates` by its key exchange.
+    ///
+    /// # Errors
+    ///
+    /// The IO error of the socket, a timeout, or the error of the TLS layer (an alert is sent first).
+    pub fn accept(config: Arc<ServerConfig>, certificates: &Certificates, mut sock: TcpStream, deadline: Instant) -> io::Result<TlsStream> {
+        let mut conn = ServerConnection::new(config).map_err(io::Error::other)?;
+        loop {
+            while conn.wants_write() {
+                sock.set_write_timeout(Some(left(deadline)?))?;
+                conn.write_tls(&mut sock).map_err(socket)?;
+            }
+            if !conn.is_handshaking() {
+                break;
+            }
+            sock.set_read_timeout(Some(left(deadline)?))?;
+            match conn.read_tls(&mut sock) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(socket(error)),
+            }
+            if let Err(error) = conn.process_new_packets() {
+                // The alert that says why goes out before the connection is given up.
+                let _ = sock.set_write_timeout(Some(Duration::from_secs(1)));
+                while conn.wants_write() {
+                    if conn.write_tls(&mut sock).is_err() {
+                        break;
+                    }
+                }
+                return Err(io::Error::new(io::ErrorKind::InvalidData, error));
+            }
+        }
+        let group = conn.negotiated_key_exchange_group().map(|group| u16::from(group.name()));
+        certificates.count(group);
+        Ok(TlsStream { conn, sock, group })
+    }
+
+    /// The code point of the key exchange group of this connection.
+    #[must_use]
+    pub fn group(&self) -> Option<u16> {
+        self.group
+    }
+
+    /// The socket, for timeouts and the peer's address.
+    #[must_use]
+    pub fn socket(&self) -> &TcpStream {
+        &self.sock
+    }
+
+    /// Reads at least one byte of the plain text, or returns 0 at the end; nothing waits past `deadline`.
+    ///
+    /// # Errors
+    ///
+    /// The IO error of the socket, a timeout, or the TLS layer's.
+    pub fn read_by(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
+        loop {
+            match self.conn.reader().read(buf) {
+                Ok(count) => return Ok(count),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                // The client closed the socket without the closing message: the end of what it said.
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(0),
+                Err(error) => return Err(error),
+            }
+            self.sock.set_read_timeout(Some(left(deadline)?))?;
+            match self.conn.read_tls(&mut self.sock) {
+                Ok(0) => return Ok(0),
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(socket(error)),
+            }
+            self.conn.process_new_packets().map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+            // A key update or a ticket may want to be written.
+            self.flush_tls()?;
+        }
+    }
+
+    fn flush_tls(&mut self) -> io::Result<()> {
+        while self.conn.wants_write() {
+            self.conn.write_tls(&mut self.sock).map_err(socket)?;
+        }
+        Ok(())
+    }
+
+    /// Says goodbye (the closing message) and closes the sending side.
+    pub fn finish(&mut self) {
+        self.conn.send_close_notify();
+        let _ = self.flush_tls();
+        let _ = self.sock.shutdown(Shutdown::Write);
+    }
+}
+
+impl Write for TlsStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            let count = self.conn.writer().write(buf)?;
+            self.flush_tls()?;
+            if count > 0 {
+                return Ok(count);
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.conn.writer().flush()?;
+        self.flush_tls()?;
+        self.sock.flush()
+    }
+}
+
+#[cfg(test)]
+#[path = "tls_test.rs"]
+mod tests;
