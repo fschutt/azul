@@ -767,7 +767,7 @@ fn want_of(key: &Value) -> Want<'_> {
         module: text("module"),
         engine: text("engine"),
         patch_set: text("patch_set"),
-        compiler: text("compiler"),
+        compiler: Compiler::Exactly(text("compiler")),
         settings: text("settings"),
     }
 }
@@ -817,7 +817,7 @@ fn machine(target: &'static str, words: &str) -> Machine {
     Machine::new(target, &flags(words)).unwrap()
 }
 
-const V3: &str = "cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave";
+const V3: &str = "sse2 pni ssse3 sse4_1 sse4_2 popcnt avx avx2 bmi1 bmi2 fma abm";
 const V2: &str = "cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3";
 
 fn files_in(folder: &Path) -> Vec<String> {
@@ -837,8 +837,8 @@ fn a_node_takes_the_artifact_of_its_own_target_and_cpu_and_no_other() {
         &[
             (X86, "x86-64-v3", 11, Encoding::Zstd),
             (X86, "x86-64", 12, Encoding::Azc1),
-            (ARM, "armv8.2-a", 13, Encoding::Identity),
-            (ARM, "armv8-a", 14, Encoding::Zstd),
+            (ARM, "armv8-neon", 13, Encoding::Identity),
+            (ARM, "armv8.2-a", 14, Encoding::Zstd),
         ],
     );
     let setup = own_setup(&folder, &master);
@@ -851,10 +851,9 @@ fn a_node_takes_the_artifact_of_its_own_target_and_cpu_and_no_other() {
     // each machine gets its own bytes, plain whatever the store keeps, and no file of another
     let cases = [
         ("x86-v3", machine(X86, V3), "x86-64-v3", 0),
-        ("x86-v2", machine(X86, V2), "x86-64", 1),
-        ("x86-unknown", machine(X86, ""), "x86-64", 1),
-        ("arm-v82", machine(ARM, "asimd crc32 atomics asimdrdm"), "armv8.2-a", 2),
-        ("arm-old", machine(ARM, "asimd"), "armv8-a", 3),
+        ("arm-v82", machine(ARM, "asimd crc32 atomics asimdrdm"), "armv8-neon", 2),
+        ("arm-old", machine(ARM, "asimd"), "armv8-neon", 2),
+        ("arm-silent", machine(ARM, ""), "armv8-neon", 2),
     ];
     for (name, machine, cpu, which) in cases {
         let (to, found) = bring(name, &machine);
@@ -862,6 +861,12 @@ fn a_node_takes_the_artifact_of_its_own_target_and_cpu_and_no_other() {
         assert_eq!(found.cpu, cpu, "{name}");
         assert_eq!(fs::read(&found.file).unwrap(), plains[which], "{name}");
         assert_eq!(files_in(&to).len(), 1, "{name}: {:?}", files_in(&to));
+    }
+    // an x86 machine that is not a v3 one, or that does not say, takes none: the store has a row of x86-64 and nobody takes it
+    for (name, machine) in [("x86-v2", machine(X86, V2)), ("x86-unknown", machine(X86, ""))] {
+        let (to, found) = bring(name, &machine);
+        assert!(found.is_none(), "{name}");
+        assert!(files_in(&to).is_empty(), "{name}");
     }
     // Apple silicon: the store has nothing for its target, so nothing is laid out
     let (to, found) = bring("mac", &machine("aarch64-apple-darwin", ""));
@@ -925,7 +930,7 @@ fn the_cache_takes_only_the_artifact_that_is_taken() {
     let (master, _) = store_of(&folder, &three());
     let plains = add_artifacts(
         &master,
-        &[(X86, "x86-64-v3", 31, Encoding::Zstd), (ARM, "armv8.2-a", 32, Encoding::Azc1)],
+        &[(X86, "x86-64-v3", 31, Encoding::Zstd), (ARM, "armv8-neon", 32, Encoding::Azc1)],
     );
     let setup = Setup {
         own: None,
@@ -951,7 +956,7 @@ fn the_cache_takes_only_the_artifact_that_is_taken() {
     assert_eq!(fs::read(&found.file).unwrap(), plains[0]);
     // an arm node that asks the same cache has nothing there and no master to ask
     let arm = folder.join("arm");
-    let none = bring_artifact(&offline, &Programs, &want_of(&key), &machine(ARM, "asimd crc32 atomics asimdrdm"), &arm, &mut |_| {});
+    let none = bring_artifact(&offline, &Programs, &want_of(&key), &machine(ARM, "asimd"), &arm, &mut |_| {});
     assert!(none.unwrap().is_none());
     assert!(files_in(&arm).is_empty());
 }

@@ -22,7 +22,7 @@ use azul_crypto::hash::{HashAlg, HashRole, Hasher};
 use serde_json::{json, Map, Value};
 
 use crate::{
-    artifact::{self, Machine, Want},
+    artifact::{self, Compiler, Machine, Want},
     encoding::{self, Encoding, Tee},
     location::{self, Folder, Location},
     tools::{self, Database, Tool},
@@ -1359,17 +1359,18 @@ pub fn artifact_command(args: &[String]) -> Result<(), String> {
         module: &module,
         engine: &engine,
         patch_set: &patch_set,
-        compiler: &compiler,
+        compiler: Compiler::Exactly(&compiler),
         settings: &settings,
     };
     let setup = Setup::from_env()?;
     let found = bring_artifact(&setup, &Programs, &want, &machine, &to, &mut |line| crate::say(&line))?
         .ok_or_else(|| {
-            format!(
-                "the tool store has no artifact of this module for {} ({})",
-                machine.target,
+            let baselines = if machine.baselines.is_empty() {
+                "this CPU has no baseline of the artifacts".to_string()
+            } else {
                 machine.baselines.join(", ")
-            )
+            };
+            format!("the tool store has no artifact of this module for {} ({baselines})", machine.target)
         })?;
     crate::say(&format!(
         "artifact {} {} ({}, {}): {}",
