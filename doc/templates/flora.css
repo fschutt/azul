@@ -196,6 +196,21 @@
     --fl-touch-h: 32px;  --fl-touch-side: 16px;  --fl-touch-gap: 8px;
     /* the shafts on the sunken tab, at rest and under the pointer. They stay faint, so the label keeps its contrast. */
     --fl-tab-ray: 0.2;  --fl-tab-ray-hover: 0.28;
+    /* the shafts of a sunken stone, written once: three hard-edged bands raked 114deg, each one dimmer than the last as the
+       light spreads. Percentage stops, so the set scales with the box. The sunken tab and THE STONE RIG paint them. */
+    --fl-rays: linear-gradient(114deg,
+        rgba(255, 253, 244, 0)    4%,
+        rgba(255, 253, 244, 0.50) 9%,
+        rgba(255, 253, 244, 0.50) 17%,
+        rgba(255, 253, 244, 0)    22%,
+        rgba(255, 253, 244, 0)    33%,
+        rgba(255, 253, 244, 0.30) 37%,
+        rgba(255, 253, 244, 0.30) 42%,
+        rgba(255, 253, 244, 0)    47%,
+        rgba(255, 253, 244, 0)    57%,
+        rgba(255, 253, 244, 0.18) 60%,
+        rgba(255, 253, 244, 0.18) 63%,
+        rgba(255, 253, 244, 0)    67%);
     /* the tabs of the other products rest as paper with a hint of their color: a tint of the face and a thin
        edge under the label, in percent of the color of the product. Under the pointer and while the flyover is open the hint
        grows. The label stays the ink of the page. */
@@ -978,19 +993,7 @@ body.nav-open .fl-orb .fl-orb-well-shadow { opacity: 1.35; }
     inset: -12% -8%;
     z-index: -1;
     pointer-events: none;
-    background: linear-gradient(114deg,
-        rgba(255, 253, 244, 0)    4%,
-        rgba(255, 253, 244, 0.50) 9%,
-        rgba(255, 253, 244, 0.50) 17%,
-        rgba(255, 253, 244, 0)    22%,
-        rgba(255, 253, 244, 0)    33%,
-        rgba(255, 253, 244, 0.30) 37%,
-        rgba(255, 253, 244, 0.30) 42%,
-        rgba(255, 253, 244, 0)    47%,
-        rgba(255, 253, 244, 0)    57%,
-        rgba(255, 253, 244, 0.18) 60%,
-        rgba(255, 253, 244, 0.18) 63%,
-        rgba(255, 253, 244, 0)    67%);
+    background: var(--fl-rays);
     clip-path: polygon(0% 0%, 48% 0%, 100% 100%, 0% 100%);
     -webkit-mask-image: linear-gradient(146deg, #000 0%, rgba(0, 0, 0, 0.45) 42%, transparent 86%);
             mask-image: linear-gradient(146deg, #000 0%, rgba(0, 0, 0, 0.45) 42%, transparent 86%);
@@ -3470,19 +3473,7 @@ pre[class*="language-"] code {
     /* Three shafts, not a hatch: percentage stops so the set scales with
        the box instead of tiling across it, each one dimmer than the last as
        the light spreads. */
-    background: linear-gradient(114deg,
-        rgba(255, 253, 244, 0)    4%,
-        rgba(255, 253, 244, 0.50) 9%,
-        rgba(255, 253, 244, 0.50) 17%,
-        rgba(255, 253, 244, 0)    22%,
-        rgba(255, 253, 244, 0)    33%,
-        rgba(255, 253, 244, 0.30) 37%,
-        rgba(255, 253, 244, 0.30) 42%,
-        rgba(255, 253, 244, 0)    47%,
-        rgba(255, 253, 244, 0)    57%,
-        rgba(255, 253, 244, 0.18) 60%,
-        rgba(255, 253, 244, 0.18) 63%,
-        rgba(255, 253, 244, 0)    67%);
+    background: var(--fl-rays);
     clip-path: polygon(0% 0%, 48% 0%, 100% 100%, 0% 100%);
     -webkit-mask-image: linear-gradient(146deg, #000 0%, rgba(0, 0, 0, 0.45) 42%, transparent 86%);
             mask-image: linear-gradient(146deg, #000 0%, rgba(0, 0, 0, 0.45) 42%, transparent 86%);
