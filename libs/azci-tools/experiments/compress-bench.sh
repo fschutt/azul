@@ -48,6 +48,19 @@ for f in $(find "$WASMER_DIR/cache" -type f -name '*.bin' | sort); do
 done
 echo "=================== the objects"
 for f in "$O"/*; do printf '%-34s %12d bytes\n' "$(basename "$f")" "$(stat -L -c %s "$f")"; done
+echo "=================== azlin-compress (the AZC1 container, libs/compress) on the same objects: examples/bench.rs, idle preset, 4 threads, one file per line"
+REPO="$(cd "$HERE/../../.." && pwd)"
+if [ -d "$REPO/libs/compress" ]; then
+  (cd "$REPO" && cargo build --release -p azlin-compress --example bench > "$T/bench-build.log" 2>&1; echo "bench build: cargo exit $?"; grep -a -m3 '^error' "$T/bench-build.log" | cut -c1-200)
+  AB="$(find "${CARGO_TARGET_DIR:-$REPO/target}" -path '*release/examples/bench' -type f -perm -u+x 2>/dev/null | head -n 1)"
+  if [ -x "${AB:-}" ]; then
+    echo "| label | files | MB | AZL1 today | AZC1 saving | p10 / median / p90 | encode MB/s | decode MB/s | transformed |"
+    for f in "$O"/*; do
+      n="$(basename "$f")"
+      /usr/bin/time -f "RESULT | azc1 | $n | peak %M KB, %e s wall" timeout 1800 "$AB" idle 4 "$n" "$(readlink -f "$f")" 2>&1 | grep -a -E '^\||RESULT' | cut -c1-240
+    done
+  else echo "RESULT | azc1 | no bench binary"; fi
+else echo "RESULT | azc1 | libs/compress is not in this checkout"; fi
 echo "=================== compression (the small files first)"
 export BENCH_TMP="$T/tmp"
 args=()
