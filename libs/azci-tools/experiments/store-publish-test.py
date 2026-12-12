@@ -11,7 +11,7 @@ What it proves:
   5. the workflow .github/workflows/tools-store.yml (read as text): the secrets are named in one step, the last step of the job `write`; the job `ingest`
      has no environment and no secret; `write` has the environment, needs `ingest` and does not run for dry-run; the actions are pinned to a commit
   6. store-join.py: the artifact lists of two runs are one list; an entry with the same key as an earlier one is not listed twice; an entry that a rule of the
-     exclusions file matches goes to excluded.json with the reason and is printed by `--show`; the exclusions file of the repository names the Arm LLVM artifacts
+     exclusions file matches goes to excluded.json with the reason and is printed by `--show`; the exclusions file of the repository holds no rule now (the Arm LLVM artifacts are in the upload)
 Run: python3 -I libs/azci-tools/experiments/store-publish-test.py <work folder>
 """
 import json
@@ -218,8 +218,8 @@ def main():
     code, out = runpy(join, ["--exclusions", str(work / "join" / "no-such-file.json"), str(jd)])
     check("store-join: without rules nothing is excluded", code == 0 and len(json.loads((jd / "artifacts.json").read_text())["artifacts"]) == 5, out)
     real = json.loads((HERE.parent / "store-exclusions.json").read_text())["exclude"]
-    check("store-exclusions.json: one rule that names the Arm LLVM artifacts and gives a reason",
-          len(real) == 1 and real[0]["match"] == {"cpu": "armv8-neon", "compiler": "llvm-"} and len(real[0]["reason"]) > 40, str(real))
+    check("store-exclusions.json: no rule now (the Arm LLVM artifacts are in), and every rule that is added has a match and a reason",
+          isinstance(real, list) and all(r.get("match") and len(r.get("reason", "")) > 40 for r in real) and real == [], str(real))
 
     # 5. the workflow
     wf = HERE.parent.parent.parent / ".github" / "workflows" / "tools-store.yml"

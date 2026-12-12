@@ -92,6 +92,7 @@
       "build": ["cargo build --release --manifest-path lib/cli/Cargo.toml --features cranelift,singlepass,wasm-c-api$([ \"$(uname -sm)\" = \"Linux aarch64\" ] || echo ,napi-v8) --bin wasmer --locked"],
       "binary": "release/wasmer",
       "cache_subdir": "compiled/cranelift-opts-rkyv-v25",
+      "node_requires": "A node that loads LLVM artifacts needs libgcc 13 or newer (Ubuntu 24.04, Debian 13). On libgcc 12 the first load of the rustc artifact takes 38 s (measured: run 49027030598 on ubuntu-22.04-arm; 0.26 s on libgcc 14, run 49028234346; 99.36 percent of the samples in _Unwind_Find_FDE, run 49027549737). The libgcc mechanism is our reading of the source. x86 on libgcc 12 is not measured.",
       "smoke": { "script": "wasmer-bugs/smoke.sh", "expect": "wasmer smoke: ok" }
     },
     {
