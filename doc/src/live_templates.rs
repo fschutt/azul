@@ -48,11 +48,23 @@ pub fn is_live() -> bool {
 /// in live mode is reported once per call and falls back to `compiled`, so a
 /// renamed or missing file degrades to the compiled behaviour instead of
 /// aborting the deploy.
+///
+/// A stylesheet that writes a list of declarations once and uses it twice
+/// (see [`crate::css_palette`]) is returned with the list written out.
 pub fn get(name: &str, compiled: &'static str) -> Cow<'static, str> {
-    if is_live() {
-        return read_from(Path::new(TEMPLATE_DIR), name, compiled);
+    let text = if is_live() {
+        read_from(Path::new(TEMPLATE_DIR), name, compiled)
+    } else {
+        Cow::Borrowed(compiled)
+    };
+    if !name.ends_with(".css") {
+        return text;
     }
-    Cow::Borrowed(compiled)
+    match crate::css_palette::expand(&text) {
+        Ok(Some(written_out)) => Cow::Owned(written_out),
+        Ok(None) => text,
+        Err(e) => panic!("{name} has a wrong palette marker, {e}"),
+    }
 }
 
 /// A data file of the site, `rel` being its path under `doc/` (for example

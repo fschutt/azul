@@ -13,6 +13,7 @@ pub mod autofix;
 pub mod autotest;
 pub mod bundle;
 pub mod codegen;
+pub mod css_palette;
 pub mod dllgen;
 pub mod doc_coverage;
 pub mod docgen;

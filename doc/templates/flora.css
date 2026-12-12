@@ -399,69 +399,12 @@
    preference (unless the reader has explicitly asked for light), one for the
    explicit toggle. Keep them in sync.
    -------------------------------------------------------------------------- */
+/* palette dark: note The dark colours are written once, in the block of the toggle below, between its begin and end markers. */
+/* palette dark: note The block of the system preference gets the same list when the stylesheet is written out (doc/src/css_palette.rs). */
+/* palette dark: note The five declarations after the list stand in both blocks. Their indents differ, and the shipped bytes keep that. */
 @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
-        color-scheme: dark;
-
-        --fl-pg: #1A1A1A;  --fl-sur: #232323;  --fl-desk: #121212;
-        --fl-strip: #1F1F1F; --fl-track: #151515;
-
-        --fl-bd: #3F3F3F;  --fl-bd2: #4A4A4A; --fl-bd3: #616161;
-        --fl-bd4: #343434; --fl-bd5: #101010;
-        --fl-sep: #383838; --fl-sep2: #2E2E2E;
-
-        --fl-ink: #E7E7E7;   --fl-ink2: #DCDCDC; --fl-intro: #BCBCBC;
-        --fl-soft1: #A8A8A8; --fl-soft2: #8C8C8C; --fl-soft3: #9A9A9A;
-        --fl-icon: #BEBEBE;
-
-        --fl-rT: #333333;  --fl-rB: #292929;
-        --fl-hT: #3F3F3F;  --fl-hB: #333333;
-        --fl-pT: #1F1F1F;  --fl-pB: #262626;
-        --fl-fld: #1D1D1D; --fl-fld2: #242424;
-        --fl-hov: rgba(58, 58, 58, 0.7);
-        --fl-disBg: #242424; --fl-disTx: #666666;
-
-        /* Brass survives as INK - a link has to read as a link - but the
-           ground it sits on stays neutral. */
-        --fl-qt: #C4B58E;  --fl-qt2: #DED3B4;
-
-        /* the strip's buttons at night */
-        --fl-gold-t:  #CDB26C; --fl-gold-r:  #A88F50; --fl-gold-b:  #85703A; --fl-gold-l:  #A88F50;
-        --fl-gold-ht: #DCC27C; --fl-gold-hr: #B79D5C; --fl-gold-hb: #927B42; --fl-gold-hl: #B79D5C;
-        --fl-lf-t:  rgba(51, 51, 51, 0.86); --fl-lf-b:  rgba(41, 41, 41, 0.86);
-        --fl-lf-ht: rgba(58, 58, 58, 0.90); --fl-lf-hb: rgba(47, 47, 47, 0.90);
-        --fl-lf-pt: rgba(30, 30, 30, 0.90); --fl-lf-pb: rgba(38, 38, 38, 0.90);
-        /* the band of each site accent at night */
-        --site-accent-blue-band: #24395F 0%, #141F35 46%, #101827 100%;
-        --site-accent-green-band: #2B4A38 0%, #14241B 46%, #101914 100%;
-        --site-accent-pink-band: #703350 0%, #462032 46%, #3A1D2A 100%;
-        --site-accent-red-band: #582229 0%, #2C1115 46%, #200E10 100%;
-        --site-accent-violet-band: #41305A 0%, #241A32 46%, #1D1627 100%;
-        --site-accent-black-band: #232326 0%, #131315 46%, #0E0E10 100%;
-
-        --fl-sbA: #3F3F3F; --fl-sbB: #333333;
-        --fl-sbC: #4A4A4A; --fl-sbD: #3F3F3F;
-
-        --fl-ct: #383838;  --fl-cb: #262626;
-
-        --fl-code-bg: #141414; --fl-code-fg: #E2E2E2;
-        --fl-code-bd: #363636; --fl-code-dim: #858585;
-
-        /* The accent keeps its stone; only the focus ring lifts to the
-           stone's own highlight so it survives on a dark ground. */
-        --focus-color: var(--fl-glow);
-
-        --color-gold: #C4B58E; --color-gold-dark: #DED3B4;
-
-        --fl-grain:
-            repeating-linear-gradient(0deg,  rgba(0, 0, 0, 0.20) 0 1px, transparent 1px 3px),
-            repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.14) 0 1px, transparent 1px 3px);
-        --fl-fibre: repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.16) 0 1px, transparent 1px 3px);
-
-        --fl-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.55);
-        --fl-shadow-2: 0 2px 5px rgba(0, 0, 0, 0.5), 0 10px 26px rgba(0, 0, 0, 0.45);
-        --fl-shadow-3: 0 6px 14px rgba(0, 0, 0, 0.55), 0 22px 48px rgba(0, 0, 0, 0.5);
-        --fl-lip:  inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 -2px 3px rgba(0, 0, 0, 0.4);
+        /* palette dark: use */
     --fl-recess: rgba(0, 0, 0, 0.75);
     --fl-band: linear-gradient(180deg, var(--site-accent-blue-band));
     --fl-band-fig: rgba(198, 178, 121, 0.055);
@@ -471,6 +414,7 @@
 }
 
 :root[data-theme="dark"] {
+    /* palette dark: begin */
     color-scheme: dark;
 
     --fl-pg: #1A1A1A;  --fl-sur: #232323;  --fl-desk: #121212;
@@ -532,6 +476,7 @@
     --fl-shadow-2: 0 2px 5px rgba(0, 0, 0, 0.5), 0 10px 26px rgba(0, 0, 0, 0.45);
     --fl-shadow-3: 0 6px 14px rgba(0, 0, 0, 0.55), 0 22px 48px rgba(0, 0, 0, 0.5);
     --fl-lip:  inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 -2px 3px rgba(0, 0, 0, 0.4);
+    /* palette dark: end */
     --fl-recess: rgba(0, 0, 0, 0.75);
     --fl-band: linear-gradient(180deg, var(--site-accent-blue-band));
     --fl-band-fig: rgba(198, 178, 121, 0.055);

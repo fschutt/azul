@@ -1632,40 +1632,119 @@ mod stylesheet_contract {
 
     #[test]
     fn stylesheets_keep_their_sections() {
-        check("flora.css", FLORA, FLORA_REQUIRED);
+        check("flora.css", &crate::css_palette::expanded(FLORA), FLORA_REQUIRED);
         check("azul-docs.css", DOCS, DOCS_REQUIRED);
         check("docs-guide.css", GUIDE, GUIDE_REQUIRED);
         check("ui-landing.css", LANDING, LANDING_REQUIRED);
-        check("azul-search.css", SEARCH, SEARCH_REQUIRED);
+        check("azul-search.css", &crate::css_palette::expanded(SEARCH), SEARCH_REQUIRED);
     }
 
-    /// The dark palette is written twice - once for the system preference,
-    /// once for the explicit toggle - and they have to agree, or choosing a
-    /// theme silently gives you a different one.
+    /// The dark palette is needed twice - once for the system preference, once for the explicit
+    /// toggle - and the two have to agree, or choosing a theme silently gives you a different
+    /// one. The stylesheets write the list once and the build writes it out twice
+    /// (`css_palette`), so this reads the stylesheet as a visitor gets it. A name or a value that
+    /// differs between the two blocks fails the test.
     #[test]
     fn dark_blocks_agree() {
-        fn tokens(block: &str) -> Vec<&str> {
-            block
-                .lines()
-                .filter_map(|l| l.trim().strip_prefix("--fl-"))
-                .filter_map(|l| l.split(':').next())
-                .collect()
+        let flora = crate::css_palette::expanded(FLORA);
+        if let Some(drift) = dark_drift(
+            &flora,
+            "@media (prefers-color-scheme: dark) {\n    :root:not([data-theme=\"light\"]) {",
+            "\n    }\n}",
+            ":root[data-theme=\"dark\"] {",
+            "\n}",
+        ) {
+            panic!("flora.css: {drift}");
         }
-        let media = FLORA
-            .split("@media (prefers-color-scheme: dark) {\n    :root:not([data-theme=\"light\"]) {")
-            .nth(1)
-            .expect("media dark block");
-        let attr = FLORA
-            .split(":root[data-theme=\"dark\"] {\n    color-scheme: dark;")
-            .nth(1)
-            .expect("attribute dark block");
-        let a = tokens(media.split("\n    }\n}").next().unwrap());
-        let b = tokens(attr.split("\n}").next().unwrap());
-        assert_eq!(
-            a, b,
-            "the two dark blocks define different tokens - an explicit theme choice would not \
-             match the system one"
+        let search = crate::css_palette::expanded(SEARCH);
+        if let Some(drift) = dark_drift(
+            &search,
+            "@media (prefers-color-scheme: dark) {\n  :root:not([data-theme=\"light\"]) .azul-search {",
+            "\n  }\n}",
+            ":root[data-theme=\"dark\"] .azul-search {",
+            "\n}",
+        ) {
+            panic!("azul-search.css: {drift}");
+        }
+    }
+
+    /// A value that differs in one of the two blocks is seen, and so is a name that is missing.
+    #[test]
+    fn a_dark_block_that_drifts_from_the_other_is_reported() {
+        const MEDIA: &str = "@media (prefers-color-scheme: dark) {\n    :root:not([data-theme=\"light\"]) {";
+        const MEDIA_END: &str = "\n    }\n}";
+        const ATTR: &str = ":root[data-theme=\"dark\"] {";
+        let flora = crate::css_palette::expanded(FLORA);
+        let drift = |from: &str, to: &str| {
+            let (media, attr) = flora.split_once(ATTR).expect("the toggle block");
+            let attr = attr.replacen(from, to, 1);
+            dark_drift(&format!("{media}{ATTR}{attr}"), MEDIA, MEDIA_END, ATTR, "\n}")
+        };
+        assert_eq!(drift("--fl-ink: #E7E7E7;", "--fl-ink: #E7E7E7;"), None);
+        let value = drift("--fl-ink: #E7E7E7;", "--fl-ink: #E7E7E8;").expect("a changed value");
+        assert!(value.contains("--fl-ink"), "{value}");
+        let name = drift("--fl-ink2: #DCDCDC;", "--fl-ink3: #DCDCDC;").expect("a changed name");
+        assert!(name.contains("--fl-ink2") || name.contains("--fl-ink3"), "{name}");
+        let gone = drift("--fl-fld2: #242424;", "").expect("a missing declaration");
+        assert!(gone.contains("--fl-fld2"), "{gone}");
+    }
+
+    /// The declarations of a block, in order, as (name, value): the comments are cut, and the
+    /// white space of a value is one blank.
+    fn declarations(block: &str) -> Vec<(String, String)> {
+        let mut plain = String::new();
+        let mut rest = block;
+        while let Some(at) = rest.find("/*") {
+            plain.push_str(&rest[..at]);
+            rest = &rest[at..];
+            let close = rest.find("*/").expect("a comment that never ends");
+            rest = &rest[close + 2..];
+        }
+        plain.push_str(rest);
+        plain
+            .split(';')
+            .filter_map(|d| d.split_once(':'))
+            .map(|(name, value)| {
+                (
+                    name.trim().to_string(),
+                    value.split_whitespace().collect::<Vec<_>>().join(" "),
+                )
+            })
+            .collect()
+    }
+
+    /// `None` when the block of the system preference and the block of the toggle declare the same
+    /// names with the same values in the same order. Else what differs first.
+    fn dark_drift(
+        css: &str,
+        media_open: &str,
+        media_close: &str,
+        attr_open: &str,
+        attr_close: &str,
+    ) -> Option<String> {
+        let media = declarations(
+            css.split(media_open).nth(1).expect("the block of the system preference").split(media_close).next().unwrap(),
         );
+        let attr = declarations(
+            css.split(attr_open).nth(1).expect("the block of the toggle").split(attr_close).next().unwrap(),
+        );
+        for (m, a) in media.iter().zip(&attr) {
+            if m != a {
+                return Some(format!(
+                    "the two dark blocks differ: the system preference has `{}: {}` where the toggle has `{}: {}`",
+                    m.0, m.1, a.0, a.1
+                ));
+            }
+        }
+        if media.len() != attr.len() {
+            let (more, which) = if media.len() > attr.len() { (&media, "system preference") } else { (&attr, "toggle") };
+            let shorter = media.len().min(attr.len());
+            return Some(format!(
+                "the two dark blocks differ: only the {which} has `{}` and what follows it",
+                more[shorter].0
+            ));
+        }
+        None
     }
 }
 

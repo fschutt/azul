@@ -751,16 +751,23 @@ struct Themes {
     dark_chosen: std::collections::BTreeMap<String, String>,
 }
 
+/// flora.css as a visitor gets it: the list of the dark colours is written once in the source and
+/// once under each of the two selectors in the file that goes out.
+fn shipped_flora() -> String {
+    crate::css_palette::expanded(FLORA)
+}
+
 fn themes() -> Themes {
+    let flora = shipped_flora();
     Themes {
-        light: tokens_of(between(FLORA, ":root {\n    color-scheme: light;", "\n}\n")),
+        light: tokens_of(between(&flora, ":root {\n    color-scheme: light;", "\n}\n")),
         dark_system: tokens_of(between(
-            FLORA,
+            &flora,
             "@media (prefers-color-scheme: dark) {\n    :root:not([data-theme=\"light\"]) {",
             "\n    }\n}",
         )),
         dark_chosen: tokens_of(between(
-            FLORA,
+            &flora,
             ":root[data-theme=\"dark\"] {\n    color-scheme: dark;",
             "\n}\n",
         )),
@@ -942,12 +949,13 @@ fn mix(a: [f64; 3], b: [f64; 3], share: f64) -> [f64; 3] {
 /// The three blocks that decide a color: the light theme, and the dark theme as the system and as
 /// the reader chose it. The hint of a product is its color by day and its light edge at night.
 fn tab_grounds() -> Vec<(&'static str, String, bool)> {
+    let flora = shipped_flora();
     vec![
-        ("light", between(FLORA, ":root {\n    color-scheme: light;", "\n}\n").to_string(), false),
+        ("light", between(&flora, ":root {\n    color-scheme: light;", "\n}\n").to_string(), false),
         (
             "dark (system)",
             between(
-                FLORA,
+                &flora,
                 "@media (prefers-color-scheme: dark) {\n    :root:not([data-theme=\"light\"]) {",
                 "\n    }\n}",
             )
@@ -956,7 +964,7 @@ fn tab_grounds() -> Vec<(&'static str, String, bool)> {
         ),
         (
             "dark (chosen)",
-            between(FLORA, ":root[data-theme=\"dark\"] {\n    color-scheme: dark;", "\n}\n").to_string(),
+            between(&flora, ":root[data-theme=\"dark\"] {\n    color-scheme: dark;", "\n}\n").to_string(),
             true,
         ),
     ]

@@ -69,3 +69,10 @@ fn a_compiled_in_data_file_is_loaded_through_the_parser_and_a_wrong_one_stops_wi
     let message = caught.downcast_ref::<String>().cloned().unwrap_or_default();
     assert_eq!(message, "doc/n.toml is not valid:\n  -4 is negative");
 }
+
+#[test]
+fn a_stylesheet_that_uses_a_list_twice_comes_out_with_the_list_written_out() {
+    let css = "/* palette p: begin */\nx: 1;\n/* palette p: end */\na {\n  /* palette p: use */\n}\n";
+    assert_eq!(get("a.css", css), "x: 1;\na {\n  x: 1;\n}\n");
+    assert_eq!(get("a.js", css), css, "only a stylesheet is read for markers");
+}
