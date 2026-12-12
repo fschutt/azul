@@ -4499,6 +4499,13 @@ html[data-tile="horns"] { --fl-tile: url("/ui/patterns/horns.svg"); }
 html[data-tile="flame"] { --fl-tile: url("/ui/patterns/flame.svg"); }
 html[data-tile="wreath"] { --fl-tile: url("/ui/patterns/wreath.svg"); }
 html[data-tile="vine"] { --fl-tile: url("/ui/patterns/vine.svg"); }
+/* The front page: the symbol of the owner in a zipper (make_cross.py). The products Storage Server, Sync SDK and WASM CI: a damask, a
+   rosette and a lattice (make_damask.py, make_rosette.py, make_lattice.py). A tile is shown at its own size in px, so the stamp
+   keeps its width. */
+html[data-tile="front-cross"] { --fl-tile: url("/ui/patterns/front-cross.svg"); --fl-tile-size: 44px 53px; }
+html[data-tile="damask"] { --fl-tile: url("/ui/patterns/damask.svg"); --fl-tile-size: 76px 128px; }
+html[data-tile="rosette"] { --fl-tile: url("/ui/patterns/rosette.svg"); --fl-tile-size: 42px 69px; }
+html[data-tile="lattice"] { --fl-tile: url("/ui/patterns/lattice.svg"); --fl-tile-size: 36px 62px; }
 html[data-tile="rauten"] { --fl-tile: url("/ui/patterns/rauten.svg"); --fl-tile-size: 16px 52px; }
 html[data-tile="app-builder"] { --fl-tile: url("/ui/patterns/app-builder.svg"); }
 html[data-tile="app-calculator"] { --fl-tile: url("/ui/patterns/app-calculator.svg"); }

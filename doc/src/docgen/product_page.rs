@@ -805,16 +805,17 @@ pub const APP_TILES: &[&str] = &[
 
 /// The pattern of the band at the top of a page (`data-tile` of the page, one rule per name in
 /// `flora.css`). Every product has its own ornament, and every app of the suite has a medallion of its
-/// own. The pages of the suite that no app owns (the overview, the questions) have the horns.
+/// own. The pages of the suite that no app owns (the overview, the questions) have the horns. The front page has the cross
+/// (`front-cross`, named in its template), and /ui and Pages keep their own.
 pub fn tile_for(page_id: &str) -> Option<String> {
     if let Some(slug) = page_id.strip_prefix("app-") {
         return Some(if APP_TILES.contains(&slug) { format!("app-{slug}") } else { "horns".to_string() });
     }
     let tile = match page_id {
         "workspace" | "workspace-apps" | "workspace-faq" => "horns",
-        "storage" | "storage-releases" | "storage-docs" | "storage-ctl" => "flame",
-        "sdk" | "sdk-docs" => "wreath",
-        "ci" | "ci-ctl" => "vine",
+        "storage" | "storage-releases" | "storage-docs" | "storage-ctl" => "damask",
+        "sdk" | "sdk-docs" => "rosette",
+        "ci" | "ci-ctl" => "lattice",
         "pages" | "pages-proxy" => "rauten",
         _ => return None,
     };

@@ -1215,10 +1215,10 @@ fn the_mesh_is_drawn_once_in_the_band_and_the_sections_below_it_have_none() {
 
 #[test]
 fn every_product_has_a_tile_of_its_own_and_every_app_a_medallion() {
-    assert_eq!(tile_for("storage").as_deref(), Some("flame"));
-    assert_eq!(tile_for("storage-docs").as_deref(), Some("flame"));
-    assert_eq!(tile_for("sdk").as_deref(), Some("wreath"));
-    assert_eq!(tile_for("ci").as_deref(), Some("vine"));
+    assert_eq!(tile_for("storage").as_deref(), Some("damask"));
+    assert_eq!(tile_for("storage-docs").as_deref(), Some("damask"));
+    assert_eq!(tile_for("sdk").as_deref(), Some("rosette"));
+    assert_eq!(tile_for("ci").as_deref(), Some("lattice"));
     assert_eq!(tile_for("pages").as_deref(), Some("rauten"));
     assert_eq!(tile_for("workspace-apps").as_deref(), Some("horns"));
     assert_eq!(tile_for("app-mail").as_deref(), Some("app-mail"));
@@ -1246,7 +1246,11 @@ fn a_page_names_its_tile_in_the_html_element() {
 fn every_tile_has_its_file_and_its_rule_in_the_stylesheet() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
     let css = std::fs::read_to_string(dir.join("flora.css")).unwrap();
-    let mut names: Vec<String> = ["horns", "flame", "wreath", "vine", "rauten"].iter().map(|s| s.to_string()).collect();
+    // flame, wreath and vine are no band of a page any more (the products have a damask, a rosette and a lattice); their files and rules stay
+    let mut names: Vec<String> = ["horns", "flame", "wreath", "vine", "rauten", "front-cross", "damask", "rosette", "lattice"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     names.extend(APP_TILES.iter().map(|a| format!("app-{a}")));
     for name in &names {
         assert!(dir.join("patterns").join(format!("{name}.svg")).exists(), "missing tile {name}");

@@ -1723,3 +1723,8 @@ mod calmet_italic_test;
 #[cfg(test)]
 #[path = "heading_scale_test.rs"]
 mod heading_scale_test;
+
+/// The tiles of the bands: the cross of the front page, and the damask, rosette and lattice of three products.
+#[cfg(test)]
+#[path = "band_tiles_test.rs"]
+mod band_tiles_test;
