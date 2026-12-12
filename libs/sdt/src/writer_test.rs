@@ -1,0 +1,287 @@
+use std::cell::Cell;
+
+use super::*;
+use crate::{error::Kind, fixtures::*, source::Content};
+
+fn placements(files: &[(&str, Vec<u8>)], block_log2: u8) -> (Vec<(String, u64, u64, u64)>, Vec<Vec<u8>>) {
+    let list = inputs(files);
+    let mut order: Vec<usize> = (0..list.len()).collect();
+    order.sort_by(|a, b| list[*a].path.cmp(&list[*b].path));
+    let mut blocks: Vec<Vec<u8>> = Vec::new();
+    let placed = pack(&list, &order, Suite::V1, block_log2, &Limits::default(), &mut |index, plain| {
+        assert_eq!(index as usize, blocks.len(), "the blocks come in order");
+        blocks.push(plain.to_vec());
+        Ok(())
+    })
+    .unwrap();
+    let rows = placed.iter().map(|place| (list[place.input].path.clone(), place.block, place.offset, place.length)).collect();
+    (rows, blocks)
+}
+
+#[test]
+fn small_bodies_of_one_folder_share_a_block_in_path_order() {
+    let (rows, blocks) = placements(&[("/b/1", vec![2; 300]), ("/a/2", vec![1; 200]), ("/a/1", vec![9; 100])], 18);
+    assert_eq!(rows, vec![("/a/1".to_string(), 0, 0, 100), ("/a/2".to_string(), 0, 100, 200), ("/b/1".to_string(), 1, 0, 300)]);
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(&blocks[0][..100], &[9u8; 100][..]);
+    assert_eq!(&blocks[0][100..300], &[1u8; 200][..]);
+    assert!(blocks[0][300..].iter().all(|byte| *byte == 0), "the rest of a shared block is zeros");
+    assert!(blocks.iter().all(|block| block.len() == 1 << 18));
+}
+
+#[test]
+fn a_small_body_that_does_not_fit_starts_the_next_block() {
+    let files: Vec<(String, Vec<u8>)> = (1..=5).map(|index| (format!("/a/{index}"), vec![index as u8; 60_000])).collect();
+    let borrowed: Vec<(&str, Vec<u8>)> = files.iter().map(|(path, bytes)| (path.as_str(), bytes.clone())).collect();
+    let (rows, blocks) = placements(&borrowed, 18);
+    let places: Vec<(u64, u64)> = rows.iter().map(|row| (row.1, row.2)).collect();
+    assert_eq!(places, vec![(0, 0), (0, 60_000), (0, 120_000), (0, 180_000), (1, 0)]);
+    assert_eq!(blocks.len(), 2);
+}
+
+#[test]
+fn a_body_of_a_quarter_block_is_small_and_one_byte_more_is_large() {
+    let quarter = (1usize << 18) / 4;
+    let (rows, blocks) = placements(&[("/a/quarter", vec![1; quarter]), ("/b/more", vec![2; quarter + 1]), ("/c/after", vec![3; 10])], 18);
+    assert_eq!(rows[0], ("/a/quarter".to_string(), 0, 0, quarter as u64));
+    assert_eq!(rows[1], ("/b/more".to_string(), 1, 0, quarter as u64 + 1), "a large body starts at a block boundary");
+    assert_eq!(rows[2], ("/c/after".to_string(), 2, 0, 10), "a small body after a large one starts a new shared block");
+    assert_eq!(blocks.len(), 3);
+    assert!(blocks[1][quarter + 1..].iter().all(|byte| *byte == 0), "the last block of a large body is padded with zeros");
+}
+
+#[test]
+fn a_large_body_fills_whole_blocks_and_the_last_is_padded() {
+    let (rows, blocks) = placements(&[("/a/big", pseudo(600_000, 1)), ("/a/small", vec![7; 10])], 18);
+    assert_eq!(rows[0], ("/a/big".to_string(), 0, 0, 600_000));
+    assert_eq!(rows[1], ("/a/small".to_string(), 3, 0, 10), "600,000 bytes take 3 blocks of 262,144");
+    assert_eq!(blocks.len(), 4);
+    let whole: Vec<u8> = blocks[..3].concat();
+    assert_eq!(&whole[..600_000], &pseudo(600_000, 1)[..]);
+    assert!(whole[600_000..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn an_empty_file_takes_no_block_and_is_at_block_0_offset_0() {
+    let (rows, blocks) = placements(&[("/empty", Vec::new())], 18);
+    assert_eq!(rows, vec![("/empty".to_string(), 0, 0, 0)]);
+    assert!(blocks.is_empty());
+}
+
+#[test]
+fn the_same_files_in_any_order_make_the_same_container() {
+    let keys = keyset();
+    let files = vec![("/index.html", b"<p>i</p>".to_vec()), ("/a/b.css", b"b{}".to_vec()), ("/a/a.css", b"a{}".to_vec()), ("/z.bin", pseudo(300_000, 4))];
+    let mut reversed = files.clone();
+    reversed.reverse();
+    assert_eq!(quick(&keys, &files), quick(&keys, &reversed));
+}
+
+#[test]
+fn the_summary_is_what_the_file_says() {
+    let keys = keyset();
+    let build = build(&keys);
+    let files = [("/index.html", b"<p>i</p>".to_vec()), ("/x.bin", pseudo(300_000, 4))];
+    let (bytes, written) = make(&build, &keys, &inputs(&files), true, &Limits::default()).unwrap();
+    assert_eq!(written.size_total, bytes.len() as u64);
+    assert_eq!((written.block_count, written.files, written.version), (2, 2, 1));
+    assert_eq!((written.site_id, written.container_id), (SITE_ID, CONTAINER_ID));
+    assert_eq!(written.signer, Some(keys.owner.signer_public()));
+    let container = open_bridge(bytes, &keys).unwrap();
+    assert_eq!(container.root(), written.root);
+    assert_eq!(container.footer().meta_hash, written.meta_hash);
+    let (_, unsigned) = make(&build, &keys, &inputs(&files), false, &Limits::default()).unwrap();
+    assert_eq!(unsigned.signer, None);
+}
+
+#[test]
+fn the_front_page_and_the_404_page_are_found_by_name_or_named() {
+    let keys = keyset();
+    let with = open_bridge(quick(&keys, &[("/index.html", b"i".to_vec()), ("/404.html", b"n".to_vec())]), &keys).unwrap();
+    assert_eq!((with.manifest().entry.as_deref(), with.manifest().not_found.as_deref()), (Some("/index.html"), Some("/404.html")));
+    let without = open_bridge(quick(&keys, &[("/other.html", b"i".to_vec())]), &keys).unwrap();
+    assert_eq!((without.manifest().entry.as_deref(), without.manifest().not_found.as_deref()), (None, None));
+    let mut named = build(&keys);
+    named.entry = Some("/other.html".to_string());
+    let (bytes, _) = make(&named, &keys, &inputs(&[("/other.html", b"i".to_vec())]), true, &Limits::default()).unwrap();
+    assert_eq!(open_bridge(bytes, &keys).unwrap().manifest().entry.as_deref(), Some("/other.html"));
+    named.entry = Some("/missing.html".to_string());
+    let error = make(&named, &keys, &inputs(&[("/other.html", b"i".to_vec())]), true, &Limits::default()).unwrap_err();
+    assert_eq!((error.rule, error.code), (17, "sdt-reject-closure"));
+}
+
+#[test]
+fn a_name_and_a_path_that_are_not_ascii_or_hold_quotes_round_trip() {
+    let keys = keyset();
+    let mut named = build(&keys);
+    named.name = "Größe \"des\" Hauses \\ 家".to_string();
+    named.lang = Some("de".to_string());
+    let (bytes, _) = make(&named, &keys, &inputs(&[("/größe/ü ö.html", b"x".to_vec()), ("/家.txt", b"y".to_vec())]), true, &Limits::default()).unwrap();
+    let container = open_bridge(bytes, &keys).unwrap();
+    assert_eq!(container.manifest().name, named.name);
+    assert_eq!(container.manifest().lang.as_deref(), Some("de"));
+    assert_eq!(container.read_body(container.find("/größe/ü ö.html").unwrap().identity().unwrap()).unwrap(), b"x");
+    assert!(container.find("/家.txt").is_some());
+}
+
+#[test]
+fn a_name_that_looks_like_a_secret_is_refused_unless_the_owner_names_it() {
+    let keys = keyset();
+    for path in ["/.env", "/app/.env", "/key.pem", "/ssh/id_rsa", "/.git/config", "/a/.git/HEAD"] {
+        let error = make(&build(&keys), &keys, &inputs(&[(path, b"secret".to_vec())]), true, &Limits::default()).unwrap_err();
+        assert_eq!((error.kind, error.code), (Kind::SecretName, "sdt-secret-name"), "{path}");
+        assert!(error.detail.contains(path), "{error}");
+        let mut named = build(&keys);
+        named.allow = vec![path.to_string()];
+        assert!(make(&named, &keys, &inputs(&[(path, b"secret".to_vec())]), true, &Limits::default()).is_ok(), "{path} named by the owner");
+    }
+    for path in ["/environment.txt", "/envelope/pem.html", "/identity.html", "/gitignore"] {
+        assert!(make(&build(&keys), &keys, &inputs(&[(path, b"fine".to_vec())]), true, &Limits::default()).is_ok(), "{path}");
+    }
+}
+
+#[test]
+fn the_caps_are_refused_with_the_setting_that_raises_them() {
+    let keys = keyset();
+    let one = inputs(&[("/index.html", b"hello".to_vec())]);
+    let two = inputs(&[("/a.html", b"hello".to_vec()), ("/b.html", b"hello".to_vec())]);
+    let go = |files: &[Input], limits: &Limits| make(&build(&keys), &keys, files, true, limits).unwrap_err();
+
+    let error = go(&two, &Limits { entries: 1, ..Limits::default() });
+    assert_eq!((error.kind, error.code), (Kind::TooLarge, "sdt-too-large"));
+    assert!(error.detail.contains("the setting entries"), "{error}");
+
+    let error = go(&one, &Limits { entry_bytes: 4, ..Limits::default() });
+    assert!(error.detail.contains("the setting entry-bytes") && error.detail.contains("/index.html"), "{error}");
+
+    let error = go(&two, &Limits { container_bytes: 9, ..Limits::default() });
+    assert!(error.detail.contains("the files together") && error.detail.contains("the setting container-bytes"), "{error}");
+
+    let error = go(&one, &Limits { container_bytes: 5000, ..Limits::default() });
+    assert!(error.detail.contains("the container is") && error.detail.contains("the setting container-bytes"), "{error}");
+
+    let error = go(&one, &Limits { manifest_bytes: 100, ..Limits::default() });
+    assert!(error.detail.contains("the setting manifest-bytes"), "{error}");
+
+    let error = go(&one, &Limits { path_bytes: 5, ..Limits::default() });
+    assert_eq!(error.code, "sdt-reject-path-length");
+}
+
+#[test]
+fn a_manifest_over_the_most_one_page_holds_is_not_in_the_cut_and_says_so() {
+    let keys = keyset();
+    let files: Vec<(String, Vec<u8>)> = (0..6000).map(|index| (format!("/f{index:05}.txt"), vec![b'x'])).collect();
+    let error = make(&build(&keys), &keys, &owned_inputs(files), true, &Limits::default()).unwrap_err();
+    assert_eq!((error.kind, error.code), (Kind::NotInCut, "sdt-not-in-cut"));
+    assert!(error.detail.contains("6000 files") && error.detail.contains("several sealed pages"), "{error}");
+}
+
+#[test]
+fn a_build_that_cannot_be_made_is_refused_with_a_code() {
+    let keys = keyset();
+    let files = inputs(&[("/index.html", b"x".to_vec())]);
+    let go = |change: &dyn Fn(&mut Build)| {
+        let mut build = build(&keys);
+        change(&mut build);
+        make(&build, &keys, &files, true, &Limits::default()).unwrap_err().code
+    };
+    assert_eq!(go(&|b| b.recipients.clear()), "sdt-input-recipients");
+    assert_eq!(go(&|b| b.recipients = vec![b.recipients[0].clone(); 17]), "sdt-input-recipients");
+    assert_eq!(go(&|b| b.block_log2 = 17), "sdt-input-block-log2");
+    assert_eq!(go(&|b| b.block_log2 = 23), "sdt-input-block-log2");
+    assert_eq!(go(&|b| b.name.clear()), "sdt-input-name");
+}
+
+#[test]
+fn bad_paths_and_twin_paths_are_refused_before_a_file_is_read() {
+    let keys = keyset();
+    let go = |paths: &[&str]| {
+        let list: Vec<(&str, Vec<u8>)> = paths.iter().map(|path| (*path, b"x".to_vec())).collect();
+        make(&build(&keys), &keys, &inputs(&list), true, &Limits::default()).unwrap_err().code
+    };
+    assert_eq!(go(&["/a/../b"]), "sdt-reject-path-segment");
+    assert_eq!(go(&["a.html"]), "sdt-reject-path-form");
+    assert_eq!(go(&["/a\\b"]), "sdt-reject-path-char");
+    assert_eq!(go(&["/a//b"]), "sdt-reject-path-segment");
+    assert_eq!(go(&["/a.html", "/a.html"]), "sdt-reject-path-duplicate");
+    assert_eq!(go(&["/a.html", "/A.HTML"]), "sdt-reject-path-case");
+}
+
+/// A file that reads one way the first time and another the second.
+struct Shifty {
+    calls: Cell<u32>,
+}
+
+impl Content for Shifty {
+    fn len(&self) -> Result<u64> {
+        Ok(5)
+    }
+
+    fn read(&self) -> Result<Vec<u8>> {
+        self.calls.set(self.calls.get() + 1);
+        Ok(if self.calls.get() == 1 { b"aaaaa".to_vec() } else { b"bbbbb".to_vec() })
+    }
+}
+
+#[test]
+fn a_file_that_changes_between_the_two_passes_is_refused() {
+    let keys = keyset();
+    let files = vec![Input { path: "/index.html".to_string(), content: Box::new(Shifty { calls: Cell::new(0) }) }];
+    let error = make(&build(&keys), &keys, &files, true, &Limits::default()).unwrap_err();
+    assert_eq!((error.kind, error.code), (Kind::Input, "sdt-input-changed"));
+}
+
+/// A file that is larger than it said.
+struct Liar;
+
+impl Content for Liar {
+    fn len(&self) -> Result<u64> {
+        Ok(3)
+    }
+
+    fn read(&self) -> Result<Vec<u8>> {
+        Ok(vec![0; 10])
+    }
+}
+
+#[test]
+fn a_file_larger_than_its_size_is_held_to_the_cap_when_it_is_read() {
+    let keys = keyset();
+    let files = vec![Input { path: "/index.html".to_string(), content: Box::new(Liar) }];
+    let limits = Limits { entry_bytes: 5, ..Limits::default() };
+    let error = make(&build(&keys), &keys, &files, true, &limits).unwrap_err();
+    assert_eq!(error.kind, Kind::TooLarge);
+}
+
+#[test]
+fn the_files_are_read_one_at_a_time_and_a_failed_read_is_an_error() {
+    struct Broken;
+    impl Content for Broken {
+        fn len(&self) -> Result<u64> {
+            Ok(4)
+        }
+        fn read(&self) -> Result<Vec<u8>> {
+            Err(SdtError::io("the disk went away"))
+        }
+    }
+    let keys = keyset();
+    let files = vec![Input { path: "/index.html".to_string(), content: Box::new(Broken) }];
+    let error = make(&build(&keys), &keys, &files, true, &Limits::default()).unwrap_err();
+    assert_eq!((error.kind, error.code), (Kind::Io, "sdt-io"));
+}
+
+#[test]
+fn a_container_is_written_in_the_default_order_head_meta_tree_data_footer() {
+    let keys = keyset();
+    let bytes = quick(&keys, &[("/a.bin", pseudo(300_000, 1)), ("/b.bin", pseudo(300_000, 2))]);
+    let (prelude, slots) = crate::prelude::decode_head(&bytes).unwrap();
+    assert_eq!(slots.len(), 2);
+    assert_eq!(prelude.meta_off, 4096);
+    assert_eq!(prelude.tree_off, prelude.meta_off + u64::from(prelude.meta_len));
+    assert_eq!(prelude.tree_len, 3 * 32);
+    assert!(prelude.data_off >= prelude.tree_off + u64::from(prelude.tree_len) && prelude.data_off % 4096 == 0);
+    assert!(prelude.data_off - (prelude.tree_off + u64::from(prelude.tree_len)) < 4096);
+    assert_eq!(prelude.footer_off, prelude.data_off + 2 * (1 << 20) + 2 * 16);
+    assert_eq!(prelude.size_total, bytes.len() as u64);
+    assert!(bytes[(prelude.tree_off + u64::from(prelude.tree_len)) as usize..prelude.data_off as usize].iter().all(|byte| *byte == 0));
+}

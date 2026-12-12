@@ -1,0 +1,103 @@
+# The cut of the `.sdt` container in `azlin-sdt` (version 1 of the format)
+
+The format is version 1 of the specification (`planning/pages-sdt.md`, sections 2.1 to 2.15). This crate writes and
+reads a part of it. What it does not write or read, it refuses with the code `sdt-not-in-cut` and one sentence. It never
+guesses and never skips a thing it does not understand, with one exception that the specification itself makes: an
+unknown member that is not named in `crit` is ignored (section 2.14, last line).
+
+Section numbers below are the specification's.
+
+## In
+
+- The prelude and the 4096 byte head with up to 16 key slots (2.4, 2.5). Slot types `empty` and `hpke`. The reader
+  skips a slot of type `sym` (a browser's key) and never opens it. A slot of any other type is refused (rule 2).
+- Suite 1 (2.2): SHA-256, HKDF-SHA-256, AES-256-GCM, X25519 with HPKE (RFC 9180, base mode, DHKEM(X25519, HKDF-SHA256),
+  HKDF-SHA256, AES-256-GCM), Ed25519. Every primitive is reached through `azlin-crypto` in `src/suite.rs`, under the number
+  of the suite that the prelude carries. No other file names a primitive. The HPKE steps are checked against the
+  known-answer vector of RFC 9180, appendix A.1.1.
+- Two kinds of recipient for the file key: a slot for the bridge (flag bit 0) and a slot for the owner. Both are `hpke`.
+  The writer takes 1 to 16 recipients.
+- The key hierarchy of 2.5: `FK = HKDF(SK, "sdt1 file", site_id || epoch)`, `BK = HKDF(FK, "sdt1 block" || SHA-256(plain
+  block))`, `MK = HKDF(FK, "sdt1 meta" || container_id)`. One epoch per container; the writer writes the epoch it is
+  given (default 0).
+- Blocks without compression (2.6): the placement rule (bodies of up to B/4 share a block with the bodies of their folder
+  in path order; larger bodies start at a block boundary; the last block of a large body is padded with zeros), blocks of
+  `2^block_log2` bytes with 18 to 22, default 20, sealed under their own key with a zero nonce.
+- The manifest (2.8) with the members this cut needs: `name`, `lang`, `start_url`, `scope`, `icons` (a list of `src`), and
+  in `sdt`: `format`, `site_id`, `container_id`, `version`, `built_at`, `generator`, `base`, `entry`, `not_found`,
+  `trailing_slash` (only `keep`), `index`, `block_log2`, `keys.epoch`, `counts`, `crit`, and `files` as an inline list of
+  rows of kind `file` with one `identity` body each, the content type, the ETag, and the flags `hot` and `immutable`
+  (read and kept; the hot set and the tier hints are not acted on).
+- The hash tree, the footer and the Ed25519 signature (2.9). The reader always checks the whole tree against the root in
+  the footer, and the leaf of every block it reads. A reader that is given a publisher key refuses a container that is
+  not signed by exactly that key.
+- The strict JSON of the manifest (2.8, rule 15): depth up to 12, no duplicate key, no `__proto__`, `constructor` or
+  `prototype`, integers from 0 to 2^53 - 1 only, no lone surrogate, no control character, strings up to 4096 bytes, member
+  names up to 64 bytes.
+- The rules of 2.14 that are about what this cut reads: 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 13, 15, 16, 17 and 20.
+- The builder refuses the names `.env`, `*.pem`, `id_*` and `.git/` (as a whole path segment) unless the owner names the
+  path (2.6, rule 3 of the brief).
+- Range reads by arithmetic (2.13): `read_range` reads only the stored blocks the range lies in.
+
+## Out (refused with `sdt-not-in-cut`)
+
+- Compression and variants (`gzip`, `br`) (2.6). A row with any body other than `identity`.
+- The hot set and the tier hints as actions (section 3 of the specification). The flags `hot` and `immutable` are kept and ignored.
+- A manifest in several sealed pages, and `files` in pages (2.8, "Where it lives"). The manifest is page 0 only, at most
+  1 MiB minus 64 bytes. With the rows of this cut that is about 4,000 files. A build over it is refused with a sentence
+  that says so.
+- Rows of kind `alias`, `redirect`, `gone`; a status other than 200; per-row `headers`; `to` (2.8). The members `routes`,
+  `urls`, `runtimes`, `app`, `requires`, `serviceworker`, `headers`, `redirects`, `negotiate`, `pages` of `sdt`. A
+  `trailing_slash` other than `keep`.
+- Slots of type `sym` (the browser's key from a link fragment): skipped by the reader, not written.
+- `--stream` order of META and TREE after DATA (2.3). The writer writes HEAD, META, TREE, DATA, FOOTER. The reader follows
+  the offsets of the prelude and accepts the regions in any order if they do not overlap and lie before the footer.
+- Rule 8 (a meta page that inflates), rule 12 (rule chains), rule 14 (a symbolic link in an unpack; the proxy writes bodies
+  under names it makes itself), rules 18 and 19 (route patterns, derived entries). Nothing in this cut can break them.
+- Test vectors 4, 5, 6, 12, 13, 18, 19 and 21. Vector 12 (a 5 GB virtual site) needs the streaming writer; 13 needs the Sync
+  SDK's grid mode.
+
+## What the specification leaves open, and what this crate fixes
+
+These are written down because a second implementation needs them to read our files. They are also in the owner questions
+(`briefs/azci_open_questions_2026-12-12.md`, question 2).
+
+1. **META is a versioned envelope**, one frame for each sealed page:
+   `[envelope version = 1][kind][suite][flags = 0][page number: u32 LE][n: u32 LE][12 byte nonce][ciphertext][16 byte tag]`,
+   with `n` the length of what follows the 12 header bytes (nonce, ciphertext and tag). `kind` 0 is the manifest (page 0),
+   kind 1 is a page of the block table (pages 1, 2, ...), 2000 hashes at most each, a `u32 LE` count first and then the
+   SHA-256 of each PLAIN block. The associated data of a page is `container_id || kind || page number (u32 LE)`. A reader
+   refuses an envelope version, a kind, a suite, or a flag it does not know. It never skips a page. A flag set (bit 0 would
+   be "deflated") is `sdt-not-in-cut`. The manifest page is capped (`manifest-bytes`) before it is opened.
+2. **The prelude rows** of 2.4 that name an offset and a length: `meta_off` at byte 56 (u64) and `meta_len` at 64 (u32);
+   `tree_off` 72 and `tree_len` 80; `data_off` 88; `block_count` 96 (u32); `size_total` 104 (u64); `footer_off` 112. The
+   rest, from byte 120, is zero. `tree_len` is `32 x` the number of hashes the tree stores (all levels). The empty tree
+   (no blocks) has the length 0 and the root SHA-256 of nothing (RFC 9162).
+3. **The footer** is 256 bytes: `"SDTFOOT1"`, `root` at 8, `meta_hash` at 40 (SHA-256 of the whole META region), `version`
+   at 72 (u64), `container_id` at 80, `site_id` at 96, the signature type at 112 (0 none, 1 Ed25519), the signer's public key
+   at 120, the signature at 152, the rest zero. A reader refuses a byte that must be zero and is not.
+4. **HKDF** always has an empty salt; `info` is the label followed by the context bytes, with no separator.
+5. **A slot's HPKE `info`** is `"sdt1 slot" || site_id || epoch (u32 LE)`, the associated data of the seal is empty. The
+   slot's `epoch` is the epoch of the wrapped `FK`. The wrap is `enc (32) || sealed FK (48)` = 80 bytes.
+6. **Block keys**: the plain block is the full `B` bytes (padded). The associated data is empty and the nonce is zero. The
+   block table holds the SHA-256 of the plain block, which is the context of `BK`. The reader also checks that the
+   decrypted block hashes to its table entry (rule 5).
+7. **Placement order** is the byte order of the paths. A shared block is closed when the folder changes, when the next small
+   body does not fit, or when a large body comes. The folder of `/a/b/c.html` is `/a/b`; the folder of `/c.html` is the empty
+   text.
+8. **`built_at`** is a number the caller passes (seconds since 1970). The writer reads no clock. `version` is a number the
+   caller passes; a later build of one site has a higher one.
+9. **The ETag** of a row is the base64url (no padding) of the first 16 bytes of the SHA-256 of the identity body.
+10. **The size of one body** in a row is capped by `entry-bytes` before the file is read, the number of rows by `entries`,
+    the size of the container by `container-bytes`, the length of a path by `path-bytes`, the manifest by `manifest-bytes`.
+    The defaults and the hard limits are in `src/limits.rs`; `Limits::describe` prints them for a help text.
+11. **The root is not the identity of a build** when only the container id changed: two builds with the same blocks have the
+    same tree and so the same root. The footer's `container_id` and `meta_hash` tell them apart. (Vector 9 lists TREE among
+    the parts that differ; with identical blocks it does not.)
+
+## Tests
+
+`cargo test -p azlin-sdt` runs the unit tests of every module and the vectors of 2.15 that apply (`src/vectors_test.rs`,
+named `vector_NN_...`). The full size vector 3 (2,000 files, over 50 MiB) is `#[ignore]` and runs on a runner in release mode:
+`cargo test --release -p azlin-sdt -- --ignored`. Vector 8 pins the SHA-256 of a whole file and its root; the value was taken
+from the first run on `ubuntu-22.04` (x86_64) and checked on `macos-15` (aarch64).

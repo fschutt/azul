@@ -1,0 +1,27 @@
+[package]
+name = "azlin-sdt"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The `.sdt` container of Azlin Pages, version 1: one writer and one reader for AzDrive (to package a
+    folder as a page), azpageproxy and azproxy (to read it), and later the browser loader and the
+    command line. The cut of the format this first version writes and reads is in CUT.md; what is
+    outside the cut is refused with a clear message, never guessed.
+"""
+publish = false
+
+[dependencies]
+# Every primitive of the format (hash, key derivation, AES-256-GCM, X25519, Ed25519) is reached through
+# azlin-crypto, in one file (src/suite.rs), under the numbered suite of the prelude. No primitive crate is
+# named anywhere else.
+azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
+# The NFC check of a path (section 2.14, rule 9): already in the tree through azlin-storage's name policy.
+unicode-normalization = "0.1"
+# Keys are wiped when they are dropped.
+zeroize = { version = "1.8", features = ["alloc"] }
+
+[lib]
+name = "azlin_sdt"
+path = "src/lib.rs"
