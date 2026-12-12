@@ -20,8 +20,11 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 . "$HERE/store-common.sh"
 store_setup artifactllvm
-LIM="${LLVM_LIMIT:-1700}"        # seconds for one LLVM compile
-BUDGET="${LLVM_BUDGET:-9000}"    # seconds for all LLVM compiles together; after that: not measured
+# The job of remote.yml stops after 120 minutes. The compiles end by LLVM_TOTAL_MIN minus a reserve for step 4 (the node tests); a compile gets what is left, at most
+# LLVM_LIMIT seconds. rustc comes first, then cargo, then the others from the smallest. A module that finds no time left is "not measured (budget)".
+START=$SECONDS
+LIM="${LLVM_LIMIT:-7200}"
+COMPILE_END=$(( START + ${LLVM_TOTAL_MIN:-115} * 60 - ${LLVM_RESERVE_S:-1500} ))
 echo "RESULT | machine | $(uname -m) | $(nproc) cpus | $(free -g | awk '/Mem/{print $2" GB"}') | $(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2; exit}') | $(df -h / | awk 'NR==2{print $4 " disk free"}')"
 case "$(uname -m)" in
   aarch64) TRIPLE=aarch64-unknown-linux-gnu; OTHER=x86_64-unknown-linux-gnu; CPU=armv8-neon; FEATS=(-m neon); OFEATS=(-m sse2 -m sse3 -m ssse3 -m sse4.1 -m sse4.2 -m popcnt -m avx -m avx2 -m bmi -m bmi2 -m fma -m lzcnt) ;;
@@ -93,14 +96,15 @@ done < "$T/webc.list"
 python3 -I - "$MODS" <<'PYX'
 import os, sys
 rows = [l.split(" ", 1) for l in open(sys.argv[1]).read().splitlines()]
-rows = sorted(((os.path.getsize(p.strip()), n, p.strip()) for n, p in rows))
+rows = sorted(((0 if n == "rustc" else 1 if n == "cargo" else 2, os.path.getsize(p.strip()), n, p.strip()) for n, p in rows))
+rows = [(size, n, p) for _, size, n, p in rows]
 open(sys.argv[1], "w").write("".join("%s %s\n" % (n, p) for _, n, p in rows))
 for size, n, p in rows:
     print("module %-28s %12d bytes" % (n, size))
 PYX
 
 echo "=================== 3. compile time: Cranelift and LLVM, target $TRIPLE, baseline $CPU"
-compile_one() { # <backend flag> <wasm> <out> <name of the logs> <limit s>; sets CT (s), CM (MB), CX (exit)
+compile_one() { # <backend flag> <wasm> <out> <name of the logs> <limit s>; sets CT (s), CM (MB), CX (exit; 124 = the limit ended it)
   local t="$T/log/$4.time"
   /usr/bin/time -f "%e %M %x" -o "$t" timeout "$5" "$WL" compile "$2" -o "$3" "$1" --target "$TRIPLE" "${FEATS[@]}" < /dev/null > "$T/log/$4.log" 2>&1
   read -r CT CM CX < <(tail -n 1 "$t"); CM=$((CM / 1024))
@@ -113,8 +117,9 @@ while read -r name wasm; do
   DIG[$name]="sha384:$(sha384sum "$wasm" | cut -d' ' -f1)"
   compile_one --cranelift "$wasm" "$T/art/$safe.cl.wasmu" "cl-$safe" "$LIM"
   cl_t="$CT"; cl_m="$CM"; cl_x="$CX"; cl_s="$(stat -c %s "$T/art/$safe.cl.wasmu" 2>/dev/null || echo 0)"; cl_id="$(grep -a -m1 'Compiler:' "$T/log/cl-$safe.log" | sed 's/.*Compiler: *//')"
-  if [ "$llvm_total" -lt "$BUDGET" ]; then
-    compile_one --llvm "$wasm" "$T/art/$safe.llvm.wasmu" "llvm-$safe" "$LIM"
+  left=$(( COMPILE_END - SECONDS )); [ "$left" -gt "$LIM" ] && left="$LIM"
+  if [ "$left" -ge 120 ]; then
+    compile_one --llvm "$wasm" "$T/art/$safe.llvm.wasmu" "llvm-$safe" "$left"
     ll_t="$CT"; ll_m="$CM"; ll_x="$CX"; ll_s="$(stat -c %s "$T/art/$safe.llvm.wasmu" 2>/dev/null || echo 0)"; ll_id="$(grep -a -m1 'Compiler:' "$T/log/llvm-$safe.log" | sed 's/.*Compiler: *//')"
     llvm_total=$(python3 -I -c "print(int($llvm_total + float($ll_t)))")
   else
