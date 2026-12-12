@@ -11,7 +11,7 @@
 # takes. `lights` names another page of the site map to light, when the tool belongs to a page of the suite.
 # `source` says where the files are: `none` (no file: every box says "Not yet available"),
 # `server-tools` (the release `server-tools-<version>` of this repository, listed in
-# examples/azlin-deliver/server-binaries.json), `storage` (the release of the Storage Server,
+# libs/deliver/server-binaries.json), `storage` (the release of the Storage Server,
 # doc/storage_pages/storage_server.toml, the download `Download Azlin Control`) or `release` (a release the tool names
 # in `release`: the repository, the tag and the file of the SHA-256 sums; `files` are the names it publishes, and a link is
 # `https://github.com/<repo>/releases/download/<tag>/<file>`, the one address builder of the site).

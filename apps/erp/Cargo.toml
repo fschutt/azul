@@ -1,0 +1,58 @@
+[package]
+name = "azlin-erp"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    AzERP - the ERP on azul, its first section asset management: fixed
+    assets, categories, locations, depreciation schedules (straight-line and
+    declining balance, monthly pro rata, money in integer minor units), the
+    maintenance log, check-out / check-in, CSV import / export and reports.
+    The screens come from the ERP's view JSON (table / form / detail /
+    wizard views) through the app's interpreter, in azul's widget family
+    (AppFrame: sidebar, tab ribbon, the DataTable, the Preview, the Chart
+    widget), one window for a desktop and a phone. Records are files: one
+    JSON per record under erp/ in the data tree, through azlin-storage's Drive.
+"""
+publish = false
+
+[dependencies]
+azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
+# The Azlin app skeleton: the common switches, the data root, the settings page (Appearance,
+# Data, Shortcuts, About), the --shot timer, the file jobs on an azul Thread.
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+azlin-storage = { path = "../../libs/storage" }
+# The write-behind queue every Azlin app's durable writes go through (one batch in flight).
+azlin-pim = { path = "../../libs/pim" }
+# The data layer, the business functions and the one crypto crate (passwords: Argon2id, suite 3).
+# Plain Rust, no libazul: the app sees the database only through the `ErpDb` trait.
+azlin-erp-core = { path = "../../libs/erp-core" }
+azlin-erp-glue = { path = "../../libs/erp-glue" }
+# The move of the old asset files into the database, and the sample register's way in (plain Rust).
+azlin-erp-sync = { path = "../../libs/erp-sync" }
+azlin-crypto = { path = "../../libs/crypto" }
+# The view JSON and the record files.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The same features azul-layout, AzCalendar and AzTasks build chrono with (dates).
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# CSV import / export: the crate AzSheets already has (Cargo.lock 1.4.0), no new crate.
+csv = "1.4"
+
+# The Android entry (src/lib.rs): the library's constructor starts the app, as in the other phone apps.
+[target.'cfg(target_os = "android")'.dependencies]
+ctor = "1.0"
+
+[dev-dependencies]
+# The shared temporary folder for tests (azul_pim::testing::TempDir).
+azlin-pim = { path = "../../libs/pim", features = ["test-util"] }
+
+[lib]
+name = "azerp"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "AzERP"
+path = "src/main.rs"

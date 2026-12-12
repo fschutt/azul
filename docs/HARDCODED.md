@@ -71,7 +71,7 @@ Status: **FIXED** `<commit>` on this branch - **OPEN** not fixed, the key it sho
 given - **DESIGN** fixed on purpose - **USER** needs a decision - **AZMEET15** / **AZMAIL15** owned
 by those agents (listed, not edited here) - **AZCLOUD15** being done in the endpoints work.
 
-## 1. The shared config and the data root (examples/azul-appkit)
+## 1. The shared config and the data root (libs/appkit)
 
 | file:line | value | what it is | risk | config key | status |
 |---|---|---|---|---|---|
@@ -80,7 +80,7 @@ by those agents (listed, not edited here) - **AZCLOUD15** being done in the endp
 | azul-appkit-config/src/data.rs:17-37 | `<user data dir>/Azlin` (`./Azlin` without one) | data root of every kit app | low (AzCalendar, AzTasks, AzMail, AzDrive keep other folders: section 9) | `--data-dir`, `AZLIN_DATA` | DESIGN |
 | azul-appkit/src/ui.rs:205 | `LocalDrive::new(&data_root)` | the data tree is a local folder; no S3-backed data root yet | low: the :9000 balancer cannot hold the data tree yet | `endpoints.s3` + a bucket | OPEN (the S3 drive is AzDrive's / AZCLOUD15's) |
 
-## 2. AzMeet (examples/azul-meet) - AZMEET15
+## 2. AzMeet (apps/meet) - AZMEET15
 
 | file:line | value | what it is | risk | config key | status |
 |---|---|---|---|---|---|
@@ -93,7 +93,7 @@ by those agents (listed, not edited here) - **AZCLOUD15** being done in the endp
 | azul-meet/src/lib.rs:4645-4672 | `<tmp>/azmeet-<pid>` | data root of a headless run without `--data-dir` / `AZLIN_DATA` | low (the kit still reads `~/.azlin/config.json`) | `AZLIN_CONFIG=off` in headless runs | AZMEET15 |
 | azul-meet/scripts/meet-e2e.mjs:37-42, 160-163; two-clients.mjs:76; three-clients.mjs:76 | `../azul-apps/cf-workers/meet`; each script starts its own dev server on 8787 / 8797 / 8773 | e2e harness | low: cannot use the stack's running Worker on 8790 | `--worker <url>` to reuse it | OPEN for the node scripts; scripts/azmeet_e2e.py takes `--worker-url` (with `--sqld-url` / `--sqld-token-file` for its database) and `--relay-url` (1d78b7576) |
 
-## 3. AzCalendar (examples/azul-calendar)
+## 3. AzCalendar (apps/calendar)
 
 | file:line | value | what it is | risk | config key | status |
 |---|---|---|---|---|---|
@@ -105,11 +105,11 @@ by those agents (listed, not edited here) - **AZCLOUD15** being done in the endp
 | azul-calendar/src/lib.rs:134-137, 1080, 1298-1302 | sync every 30 s (`AZCAL_SYNC_SECONDS`), retry forever without backoff; reminder tick 20 s | cadence | low: a reminder e2e waits 20 s | `AZCAL_REMINDER_TICK_MS` | OPEN |
 | azul-calendar/scripts/mint-and-join.mjs:49, 339; offline_links.py:181, 217 | their own dev servers | e2e harness | low | `--worker <url>` | OPEN |
 
-## 4. AzMail (examples/azul-mail) - AZMAIL15
+## 4. AzMail (apps/mail) - AZMAIL15
 
 | file:line | value | what it is | risk | config key | status |
 |---|---|---|---|---|---|
-| azul-mail/src/lib.rs:1412-1429; account.rs:39, 304-322 | `<user data dir>/AzMail` renamed into `<root>/mail` whenever `AZMAIL_DATA` is unset - also when the root came from `--data-dir` / `AZLIN_DATA` | one-time legacy move | **high: a run with only `AZLIN_DATA` set moves the user's real mail into the test folder (and a cleanup deletes it)** | migrate only for the default root, as azul-appkit's migrate.rs:58 does; the local profile sets `AZMAIL_DATA` | AZMAIL15 |
+| azul-mail/src/lib.rs:1412-1429; account.rs:39, 304-322 | `<user data dir>/AzMail` renamed into `<root>/mail` whenever `AZMAIL_DATA` is unset - also when the root came from `--data-dir` / `AZLIN_DATA` | one-time legacy move | **high: a run with only `AZLIN_DATA` set moves the user's real mail into the test folder (and a cleanup deletes it)** | migrate only for the default root, as azlin-appkit's migrate.rs:58 does; the local profile sets `AZMAIL_DATA` | AZMAIL15 |
 | azul-mail-core/src/send.rs:91-95, 266-272 | `SendRoute::Direct`, port 25 | default send route: straight to each recipient's mail server | high: a test account without `sending.json` delivers to real mail servers | `endpoints.smtp` (a local sink, 127.0.0.1:2525) / `mail.route` | AZMAIL15 |
 | azul-mail-core/src/send.rs:520-531 | `gmail-smtp-in.l.google.com:25`, `outlook-com.olc.protection.outlook.com:25`; 6 s; every 3600 s | the port-25 probe | med: a local test connects to Google and Microsoft | `sending.json` `port25_probe` (exists) / `mail.port25_probe` | AZMAIL15 |
 | azul-mail-core/src/dkim.rs:369 (microdns resolvers 1.1.1.1 / 8.8.8.8 / 8.8.4.4) | DNS for DKIM / DMARC / SPF and the MX lookups | the resolvers | med: the local stack cannot serve its own records | `mail.dns_resolver` / `AZMAIL_DNS` | AZMAIL15 |
@@ -119,7 +119,7 @@ by those agents (listed, not edited here) - **AZCLOUD15** being done in the endp
 | azul-mail/src/imap_client.rs:25-27; submit.rs:72; pictures.rs:15; ui_main.rs:1889-1893; send.rs:238; sync.rs:151-152 | IMAP 20 s / 120 s, submission 60 s, pictures 20 s, give up after 5 days, batches of 25 / 8 MiB | timeouts and batches | low | `mail.timeouts.*` | AZMAIL15 |
 | azul-mail/scripts/sync_e2e.py:394-399 | only `AZMAIL_DATA` is set | e2e environment | med: the kit's `mail/settings.json`, the To-Do store and `~/.azlin/config.json` are the user's | add `AZLIN_DATA` and `AZLIN_CONFIG` | AZMAIL15 |
 
-## 5. AzDrive and azul-storage (examples/azul-drive, examples/azul-storage)
+## 5. AzDrive and azlin-storage (apps/drive, libs/storage)
 
 | file:line | value | what it is | risk | config key | status |
 |---|---|---|---|---|---|

@@ -20092,7 +20092,7 @@ fn serve_debug_event(
                     new_state.flags.display_preset = wanted;
                     if let Some(on) = under_bars {
                         // The flags of a phone's shell for an app that draws under the bars
-                        // (`shell::phone_flags` in azul-appkit).
+                        // (`shell::phone_flags` in azlin-appkit).
                         new_state.flags.extend_into_safe_area = *on;
                         new_state.flags.system_bars.status = if *on {
                             azul_core::display_features::SystemBarMode::HiddenTransient

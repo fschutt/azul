@@ -75,7 +75,7 @@ goldens() {
 
 source_gates() {
   section "SRCGATE"
-  cargo test -p azul-srcgate 2>&1 | grep -E "^test result|FAILED|failed|panicked" | sort | uniq -c
+  cargo test -p azlin-srcgate 2>&1 | grep -E "^test result|FAILED|failed|panicked" | sort | uniq -c
   section "IGNORED TESTS ARE CONDITIONAL"
   (cd layout && CARGO_MANIFEST_DIR="$PWD" rustc --edition 2021 --test tests/ignored_tests_are_conditional_and_say_why.rs -o /tmp/ignored_test 2>&1 | tail -3)
   (cd layout && CARGO_MANIFEST_DIR="$PWD" /tmp/ignored_test 2>&1 | tail -4)

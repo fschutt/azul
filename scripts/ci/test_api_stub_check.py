@@ -338,7 +338,7 @@ class WorkspaceTests(unittest.TestCase):
 
 class PlanTests(unittest.TestCase):
     def test_appkit_means_its_azul_feature_and_a_feature_can_be_named(self):
-        self.assertEqual(tool.parse_packages(['azul-appkit', 'AzNotes', 'x:a,b']), [('azul-appkit', 'azul'), ('AzNotes', ''), ('x', 'a,b')])
+        self.assertEqual(tool.parse_packages(['azlin-appkit', 'AzNotes', 'x:a,b']), [('azlin-appkit', 'azul'), ('AzNotes', ''), ('x', 'a,b')])
         self.assertEqual(tool.parse_packages(['azul-appkit:look']), [('azul-appkit', 'look')])
 
     def test_the_commands_are_the_gates_own(self):
@@ -495,18 +495,18 @@ class RepositoryTests(unittest.TestCase):
         root = HERE.parents[1]
         if not (root / 'api.json').is_file():
             self.skipTest('no api.json')
-        names = [n for n in ('azul-appkit', 'AzNotes', 'AzContacts', 'AzTasks') if n in tool.packages_by_name(tool.all_manifests(root))]
-        self.assertIn('azul-appkit', names)
+        names = [n for n in ('azlin-appkit', 'azlin-notes', 'azlin-contacts', 'azlin-tasks') if n in tool.packages_by_name(tool.all_manifests(root))]
+        self.assertIn('azlin-appkit', names)
         text, stats, manifest, scanned = tool.stub_for(root, names)
         self.assertGreater(stats['classes'], 100)
         self.assertGreater(stats['full'], 50)
         self.assertIn('pub mod widgets {', text)
         self.assertIn('pub mod prelude {', text)
-        if 'AzTasks' in names:
+        if 'azlin-tasks' in names:
             self.assertIn('pub fn draggable(payload: bool) -> AzAttributeType {', text)
         self.assertEqual(text.count('{'), text.count('}'), 'braces balance')
         self.assertIn('"link-dynamic" = []', manifest)
-        self.assertTrue(any(p.name == 'azul-appkit' for p in scanned))
+        self.assertTrue(any(p.name == 'appkit' for p in scanned))
 
 
 if __name__ == '__main__':
