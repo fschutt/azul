@@ -4475,17 +4475,6 @@ a.docs-card:hover {
     overflow-wrap: anywhere;
     margin: 0;
 }
-/* The second line of a tile that has one (the files of the Storage Server): a few words under the name of the file, in the
-   text of the page. The rule is as strong as the one of the file so that the prose rules of a docs page leave it alone. */
-.docs-card .docs-card-about {
-    font-family: var(--font-ui);
-    font-size: 14px;
-    line-height: 1.5;
-    color: var(--color-text-light);
-    text-align: left;
-    hyphens: manual;
-    margin: 6px 0 0;
-}
 
 
 /* ==========================================================================
