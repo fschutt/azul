@@ -153,6 +153,38 @@ only such drive is encrypted (a proxy reads plain files). A bucket without the e
 The record belongs to a proxy, not to a site: the last `connect` for a proxy wins. When several proxies are installed,
 `/deploy NAME` names one.
 
+## Signed records (the first part of the control plane)
+
+After the install the owner changes a proxy with signed records, not with ssh. This part reads, checks and applies a
+bundle of them. It does not fetch anything yet.
+
+A record is one line of strict JSON, signed with the owner's control key (suite 3: Ed25519 and ML-DSA-87 together, through
+the signature role of `azlin-crypto`). A bundle is the file `azproxy-records 1`, then each record followed by its line
+`sig HEX`. The signature covers the bytes of the line, and a line that is not written in the one way a record is written
+is refused. Every record names the proxy it is for (the fingerprint of the key of the proxy), a counter `seq` and the
+time it was issued.
+
+* `azproxy trust KEYFILE` (on the server) sets the one owner key a proxy takes records from. Another key is refused unless
+  `--replace` is given.
+* `azproxy apply FILE` (on the server) checks each record: the signature, the proxy, the counter and the date (at most a
+  day ahead). A record that fails a check changes nothing, takes no counter, and the others go on. Exit status 0 when
+  every record was applied, 2 when one was refused.
+* A `page` record with state `removed` moves the folder of the site to `sites/.removed/HOST-TIME`. Nothing is deleted.
+  The proxy stops serving the site within a second. A site that is not there is taken away already.
+* A `proxy` record writes the settings of `limits.txt`. They are read when the proxy starts again: over the built-in
+  settings and the settings file, under the `--limit` flags of the person at the server. Each setting is checked the way a
+  flag is, and a record with one bad setting is refused whole. The next `proxy` record replaces the settings, it does not
+  add to them.
+
+The counters are kept in `control/seen.txt`. There is one for the proxy and one for each site, so a bundle with a record
+for each of two sites is taken whole (the design said one counter for each kind; that would refuse the second site).
+A damaged counter file stops every record. A new empty file would take old records again, so the program never makes one.
+
+Not built yet: the owner's side (making and signing records: `site remove`, `set`; the control key in the keyring), the
+pull of a control link, the key exchange at install (today `trust` sets the key by hand), sealing a record to the key of
+the proxy, the record kind `keys`, the page states `live` and `paused`, and a restart of the proxy after new settings
+(today the person restarts it).
+
 ## What is not here yet
 
 * The control plane (records of what is installed, limits as settings from the owner's side, uninstall), the exchange of

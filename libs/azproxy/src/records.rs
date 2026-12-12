@@ -1,0 +1,407 @@
+//! Signed records: how the owner changes a running proxy after the install.
+//!
+//! A record is one line of strict JSON (the parser of `azlin-sdt`). It is signed with the owner's control key
+//! (the signature role of `azlin-crypto`, suite 3: Ed25519 and ML-DSA-87 together). A bundle of records is a text
+//! file, one record and one signature after each other:
+//!
+//! ```text
+//! azproxy-records 1
+//! {"v":1,"kind":"page","proxy":"<32 hex digits>","seq":7,"issued":1800000000,"host":"pages.example.org","state":"removed"}
+//! sig <hex digits of the signature set>
+//! ```
+//!
+//! The signature is over the bytes of the record line as they stand, so there is no second way to write the same
+//! record. Every record names the proxy it is for ([`fingerprint`] of the public key of the proxy), a counter that only
+//! rises (`seq`) and the time it was issued, so a record cannot be played again, played to another proxy, or kept for
+//! a year and played then.
+//!
+//! This module only reads, writes and checks the text. What a proxy does with a record is in [`crate::control`].
+//!
+//! What is not here yet: sealing a record to the key of the proxy (a public link would show ciphertext only), the
+//! kind `keys` (a new owner key signed by the old one), and the page states `live` and `paused`.
+
+use std::fmt;
+
+use azlin_sdt::{
+    json::{self, Json},
+    text::hex,
+};
+use azul_crypto::{
+    registry::SUITE_STRONG_1024,
+    sig::{self, SigSet, SigningKeys, VerifyKeys},
+    Policy, Rng,
+};
+use zeroize::Zeroizing;
+
+/// The first line of a bundle.
+pub const BUNDLE_HEADER: &str = "azproxy-records 1";
+/// The first line of the file that holds the public key of the owner's control key.
+pub const PUBLIC_HEADER: &str = "azproxy-control-public 1";
+/// The first line of the file that holds the control key of the owner (kept in the keyring of the owner's computer).
+pub const SECRET_HEADER: &str = "azproxy-control-key 1";
+/// The domain of the signatures: a signature of a record is no signature of anything else.
+pub const DOMAIN: &str = "azproxy-record-1";
+/// The version of the record line.
+pub const RECORD_VERSION: u64 = 1;
+/// The most bytes of a bundle (an estimate of what 64 records need, not a measurement).
+pub const MAX_BUNDLE_BYTES: usize = 256 * 1024;
+/// The most records of a bundle.
+pub const MAX_RECORDS: usize = 64;
+/// The most bytes of one record line.
+pub const MAX_RECORD_BYTES: usize = 8 * 1024;
+/// The most hexadecimal digits of one signature.
+pub const MAX_SIGNATURE_HEX: usize = 32 * 1024;
+/// How far ahead of the clock of the proxy a record may be dated (the same slack as a certificate).
+pub const MAX_SKEW_SECONDS: u64 = 86_400;
+/// The most settings a `proxy` record carries.
+pub const MAX_SETTINGS: usize = 64;
+/// The digits of the fingerprint of a proxy.
+pub const FINGERPRINT_DIGITS: usize = 32;
+
+/// What is wrong with a record or a bundle, with a short code for the logs and the status.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: &'static str,
+    pub text: String,
+}
+
+impl Refusal {
+    pub(crate) fn new(code: &'static str, text: impl Into<String>) -> Refusal {
+        Refusal { code, text: text.into() }
+    }
+
+    fn malformed(text: impl Into<String>) -> Refusal {
+        Refusal::new("record-malformed", text)
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.text, self.code)
+    }
+}
+
+/// The fingerprint of a proxy: the first 16 bytes of the hash of its public key, in hexadecimal. A record carries it, so
+/// it is made for one proxy.
+#[must_use]
+pub fn fingerprint(proxy_public: &[u8; 32]) -> String {
+    hex(&azul_crypto::hash::blake3_256(proxy_public)[..16])
+}
+
+/// What a `page` record says about the site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageState {
+    Live,
+    Paused,
+    Removed,
+}
+
+impl PageState {
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            PageState::Live => "live",
+            PageState::Paused => "paused",
+            PageState::Removed => "removed",
+        }
+    }
+}
+
+/// What a record says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Body {
+    /// The state of one site.
+    Page { host: String, state: PageState },
+    /// Settings of the proxy: names of [`crate::limits::SETTINGS`] (or of the container) and their values.
+    Proxy { limits: Vec<(String, u64)> },
+}
+
+/// One record, as the owner issues it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Record {
+    /// The fingerprint of the proxy it is for.
+    pub proxy: String,
+    /// A counter that only rises, for each kind (and each host, for a `page` record).
+    pub seq: u64,
+    /// Seconds since 1970 when it was made.
+    pub issued: u64,
+    pub body: Body,
+}
+
+impl Record {
+    /// The name of the kind.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self.body {
+            Body::Page { .. } => "page",
+            Body::Proxy { .. } => "proxy",
+        }
+    }
+
+    /// What the counter of this record counts by: `proxy`, or `page:HOST`. Two sites have two counters, so a bundle that
+    /// has a record for each of them is taken whole.
+    #[must_use]
+    pub fn counter(&self) -> String {
+        match &self.body {
+            Body::Page { host, .. } => format!("page:{host}"),
+            Body::Proxy { .. } => "proxy".to_string(),
+        }
+    }
+
+    /// The line of the record, the way it is signed.
+    #[must_use]
+    pub fn to_line(&self) -> String {
+        let mut members = vec![
+            ("v".to_string(), Json::Int(RECORD_VERSION)),
+            ("kind".to_string(), Json::Str(self.kind().to_string())),
+            ("proxy".to_string(), Json::Str(self.proxy.clone())),
+            ("seq".to_string(), Json::Int(self.seq)),
+            ("issued".to_string(), Json::Int(self.issued)),
+        ];
+        match &self.body {
+            Body::Page { host, state } => {
+                members.push(("host".to_string(), Json::Str(host.clone())));
+                members.push(("state".to_string(), Json::Str(state.word().to_string())));
+            }
+            Body::Proxy { limits } => {
+                members.push(("limits".to_string(), Json::Obj(limits.iter().map(|(name, value)| (name.clone(), Json::Int(*value))).collect())));
+            }
+        }
+        json::to_text(&Json::Obj(members))
+    }
+
+    /// Reads a record line.
+    ///
+    /// # Errors
+    ///
+    /// `record-malformed` for text that is no record: it is no strict JSON, a member is missing or one is not known, a
+    /// value is of the wrong kind, a host is no host name, a setting has a bad name. `record-unsupported` for another
+    /// version.
+    pub fn from_line(line: &str) -> Result<Record, Refusal> {
+        if line.len() > MAX_RECORD_BYTES {
+            return Err(Refusal::new("record-too-large", format!("a record is at most {MAX_RECORD_BYTES} bytes")));
+        }
+        let value = json::parse(line.as_bytes(), MAX_RECORD_BYTES).map_err(|error| Refusal::malformed(format!("the record is no strict JSON: {}", error.detail)))?;
+        let members = value.as_obj().ok_or_else(|| Refusal::malformed("a record is an object"))?;
+        let int = |name: &str| value.get(name).and_then(Json::as_int).ok_or_else(|| Refusal::malformed(format!("the record has no whole number {name:?}")));
+        let text = |name: &str| value.get(name).and_then(Json::as_str).ok_or_else(|| Refusal::malformed(format!("the record has no text {name:?}")));
+        let version = int("v")?;
+        if version != RECORD_VERSION {
+            return Err(Refusal::new("record-unsupported", format!("a record of version {version}: this program reads version {RECORD_VERSION}")));
+        }
+        let kind = text("kind")?;
+        let proxy = text("proxy")?.to_string();
+        if proxy.len() != FINGERPRINT_DIGITS || !proxy.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(Refusal::malformed(format!("the proxy of a record is {FINGERPRINT_DIGITS} hexadecimal digits")));
+        }
+        let (seq, issued) = (int("seq")?, int("issued")?);
+        let body = match kind {
+            "page" => {
+                let host = text("host")?.to_string();
+                if !crate::store::valid_site_name(&host) {
+                    return Err(Refusal::malformed(format!("{host:?} is no host name: lower case letters, digits, - and .")));
+                }
+                let state = match text("state")? {
+                    "live" => PageState::Live,
+                    "paused" => PageState::Paused,
+                    "removed" => PageState::Removed,
+                    other => return Err(Refusal::malformed(format!("the state {other:?} of a page is live, paused or removed"))),
+                };
+                Body::Page { host, state }
+            }
+            "proxy" => {
+                let object = value.get("limits").and_then(Json::as_obj).ok_or_else(|| Refusal::malformed("a proxy record has an object \"limits\""))?;
+                if object.len() > MAX_SETTINGS {
+                    return Err(Refusal::malformed(format!("a proxy record has at most {MAX_SETTINGS} settings")));
+                }
+                let mut limits: Vec<(String, u64)> = Vec::with_capacity(object.len());
+                for (name, setting) in object {
+                    let number = setting.as_int().ok_or_else(|| Refusal::malformed(format!("the setting {name:?} is a whole number")))?;
+                    if limits.iter().any(|(seen, _)| seen == name) {
+                        return Err(Refusal::malformed(format!("the setting {name:?} is there twice")));
+                    }
+                    limits.push((name.clone(), number));
+                }
+                Body::Proxy { limits }
+            }
+            other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page and proxy"))),
+        };
+        let known: &[&str] = match body {
+            Body::Page { .. } => &["v", "kind", "proxy", "seq", "issued", "host", "state"],
+            Body::Proxy { .. } => &["v", "kind", "proxy", "seq", "issued", "limits"],
+        };
+        if let Some((name, _)) = members.iter().find(|(name, _)| !known.contains(&name.as_str())) {
+            return Err(Refusal::malformed(format!("the record has a member {name:?} that its kind does not have")));
+        }
+        let record = Record { proxy, seq, issued, body };
+        if record.to_line() != line {
+            return Err(Refusal::malformed("the record is not written the one way a record is written (members in order, no space)"));
+        }
+        Ok(record)
+    }
+}
+
+/// A record line and the signature after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub line: String,
+    pub signature: String,
+}
+
+/// The text of a bundle.
+#[must_use]
+pub fn bundle_text(entries: &[Entry]) -> String {
+    let mut out = format!("{BUNDLE_HEADER}\n");
+    for entry in entries {
+        out.push_str(&entry.line);
+        out.push('\n');
+        out.push_str("sig ");
+        out.push_str(&entry.signature);
+        out.push('\n');
+    }
+    out
+}
+
+/// Reads the text of a bundle into its entries. Nothing is checked of the signatures yet.
+///
+/// # Errors
+///
+/// `record-too-large` over a cap, `record-malformed` for a header that is none, a record with no signature, a signature
+/// with no record, or a line that is neither.
+pub fn parse_bundle(text: &str) -> Result<Vec<Entry>, Refusal> {
+    if text.len() > MAX_BUNDLE_BYTES {
+        return Err(Refusal::new("record-too-large", format!("a bundle is at most {MAX_BUNDLE_BYTES} bytes")));
+    }
+    let mut lines = text.lines();
+    if lines.next() != Some(BUNDLE_HEADER) {
+        return Err(Refusal::malformed(format!("a bundle starts with the line {BUNDLE_HEADER:?}")));
+    }
+    let mut entries = Vec::new();
+    while let Some(line) = lines.next() {
+        if entries.len() == MAX_RECORDS {
+            return Err(Refusal::new("record-too-large", format!("a bundle has at most {MAX_RECORDS} records")));
+        }
+        if line.len() > MAX_RECORD_BYTES {
+            return Err(Refusal::new("record-too-large", format!("a record is at most {MAX_RECORD_BYTES} bytes")));
+        }
+        if line.starts_with("sig ") || line.is_empty() {
+            return Err(Refusal::malformed("a record line is expected here"));
+        }
+        let signature = lines.next().and_then(|next| next.strip_prefix("sig ")).ok_or_else(|| Refusal::malformed("every record is followed by one line \"sig HEX\""))?;
+        if signature.len() > MAX_SIGNATURE_HEX {
+            return Err(Refusal::new("record-too-large", format!("a signature is at most {MAX_SIGNATURE_HEX} hexadecimal digits")));
+        }
+        entries.push(Entry { line: line.to_string(), signature: signature.to_string() });
+    }
+    Ok(entries)
+}
+
+/// The bytes of hexadecimal text.
+fn unhex_all(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0 || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len() / 2).map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).ok()).collect()
+}
+
+/// Signs a record with the control key.
+///
+/// # Errors
+///
+/// `record-signature` when the signature role refuses (the random source, the policy).
+pub fn sign(keys: &SigningKeys, record: &Record, now: u64, rng: &mut dyn Rng) -> Result<Entry, Refusal> {
+    let line = record.to_line();
+    let set = sig::sign(&Policy::strongest().at(now), keys, DOMAIN, line.as_bytes(), rng).map_err(|error| Refusal::new("record-signature", format!("the record could not be signed: {error:?}")))?;
+    Ok(Entry { line, signature: hex(&set.to_bytes()) })
+}
+
+/// Checks the signature of an entry against the owner's public key and reads the record.
+///
+/// # Errors
+///
+/// `record-signature` for a signature that is no signature set, is of a suite the policy does not take, or does not
+/// verify; then the errors of [`Record::from_line`].
+pub fn open(owner: &VerifyKeys, now: u64, entry: &Entry) -> Result<Record, Refusal> {
+    let policy = Policy::strongest().at(now);
+    let bytes = unhex_all(&entry.signature).ok_or_else(|| Refusal::new("record-signature", "the signature is not hexadecimal text"))?;
+    let set = SigSet::from_bytes(&bytes, &policy.limits).map_err(|_| Refusal::new("record-signature", "the signature is not a signature set"))?;
+    if set.suite != owner.suite || !sig::verify(&policy, owner, DOMAIN, entry.line.as_bytes(), &set).is_verified() {
+        return Err(Refusal::new("record-signature", "the signature does not verify against the owner key this proxy trusts"));
+    }
+    Record::from_line(&entry.line)
+}
+
+/// A new control key: its public half and its secret half. Suite 3 (Ed25519 and ML-DSA-87).
+///
+/// # Errors
+///
+/// `record-signature` when the random source fails.
+pub fn generate_control_key(rng: &mut dyn Rng) -> Result<(VerifyKeys, SigningKeys), Refusal> {
+    sig::sig_keygen(SUITE_STRONG_1024, rng).map_err(|error| Refusal::new("record-signature", format!("the control key could not be made: {error:?}")))
+}
+
+/// The text of the public key of the control key (what a proxy trusts).
+#[must_use]
+pub fn public_text(keys: &VerifyKeys) -> String {
+    format!("{PUBLIC_HEADER}\nsuite {}\nkey {}\n", keys.suite.0, hex(&keys.to_bytes()))
+}
+
+/// Reads [`public_text`].
+///
+/// # Errors
+///
+/// `record-malformed` for a text that is none, `record-unsupported` for a suite the policy does not write.
+pub fn public_from_text(text: &str) -> Result<VerifyKeys, Refusal> {
+    let (suite, key) = two_lines(text, PUBLIC_HEADER, "suite", "key")?;
+    let suite = suite_of(suite)?;
+    let bytes = unhex_all(key).ok_or_else(|| Refusal::malformed("the key is not hexadecimal text"))?;
+    VerifyKeys::from_bytes(suite, &bytes).map_err(|_| Refusal::malformed("the key has not the size of a key of its suite"))
+}
+
+/// The text of the control key (secret). Zeroed when dropped.
+#[must_use]
+pub fn secret_text(keys: &SigningKeys) -> Zeroizing<String> {
+    Zeroizing::new(format!("{SECRET_HEADER}\nsuite {}\nseed {}\n", keys.suite().0, hex(&keys.to_bytes())))
+}
+
+/// Reads [`secret_text`].
+///
+/// # Errors
+///
+/// As [`public_from_text`].
+pub fn secret_from_text(text: &str) -> Result<SigningKeys, Refusal> {
+    let (suite, seed) = two_lines(text, SECRET_HEADER, "suite", "seed")?;
+    let suite = suite_of(suite)?;
+    let bytes = Zeroizing::new(unhex_all(seed).ok_or_else(|| Refusal::malformed("the seed is not hexadecimal text"))?);
+    SigningKeys::from_bytes(suite, &bytes).map_err(|_| Refusal::malformed("the seed has not the size of a key of its suite"))
+}
+
+fn suite_of(digits: &str) -> Result<azul_crypto::SuiteId, Refusal> {
+    let number: u16 = digits.parse().map_err(|_| Refusal::malformed("the suite is a number"))?;
+    let suite = azul_crypto::SuiteId(number);
+    if suite != SUITE_STRONG_1024 {
+        return Err(Refusal::new("record-unsupported", format!("the suite {number}: this program takes suite 3 for the control key")));
+    }
+    Ok(suite)
+}
+
+/// The two named lines after a header, and nothing else.
+fn two_lines<'a>(text: &'a str, header: &str, first: &str, second: &str) -> Result<(&'a str, &'a str), Refusal> {
+    let mut lines = text.lines();
+    if lines.next() != Some(header) {
+        return Err(Refusal::malformed(format!("the file starts with the line {header:?}")));
+    }
+    let mut value = |name: &str| -> Result<&'a str, Refusal> {
+        lines.next().and_then(|line| line.strip_prefix(name)).and_then(|rest| rest.strip_prefix(' ')).ok_or_else(|| Refusal::malformed(format!("the next line is \"{name} VALUE\"")))
+    };
+    let one = value(first)?;
+    let two = value(second)?;
+    if lines.next().is_some() {
+        return Err(Refusal::malformed("the file has more lines than it should"));
+    }
+    Ok((one, two))
+}
+
+#[cfg(test)]
+#[path = "records_test.rs"]
+mod tests;

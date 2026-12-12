@@ -491,3 +491,50 @@ mod cert {
         assert!(err.contains("ran out"), "{err}");
     }
 }
+
+#[test]
+fn trust_and_apply_take_a_signed_removal_once_and_the_settings_reach_the_next_start() {
+    use crate::records::{bundle_text, fingerprint, generate_control_key, public_text, sign, Body, PageState, Record};
+
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let root = dir.path().join("lib");
+    let root_flag = format!("--root {}", root.display());
+    assert_eq!(go(&env, &format!("keygen {root_flag}")).0, 0);
+    let store = Store::new(root.clone());
+    let proxy = fingerprint(&store.bridge_key().unwrap().slot_public());
+    let (public, secret) = generate_control_key(&mut OsRng).unwrap();
+    let key_file = dir.path().join("owner-control.pub");
+    std::fs::write(&key_file, public_text(&public)).unwrap();
+    for line in ["trust", "apply", "trust a b"] {
+        assert_eq!(go(&env, line).0, 64, "{line}");
+    }
+    let (code, out, _) = go(&env, &format!("trust {} {root_flag}", key_file.display()));
+    assert_eq!((code, out.contains("from now on")), (0, true), "{out}");
+    assert!(go(&env, &format!("trust {} {root_flag}", key_file.display())).1.contains("nothing changed"));
+    let (other, _) = generate_control_key(&mut OsRng).unwrap();
+    let other_file = dir.path().join("other.pub");
+    std::fs::write(&other_file, public_text(&other)).unwrap();
+    assert_eq!(go(&env, &format!("trust {} {root_flag}", other_file.display())).0, 2, "another owner key is refused without --replace");
+
+    store.ensure_site("a.example.org").unwrap();
+    let record = |seq: u64, body: Body| Record { proxy: proxy.clone(), seq, issued: env.now, body };
+    let removal = record(1, Body::Page { host: "a.example.org".to_string(), state: PageState::Removed });
+    let settings = record(1, Body::Proxy { limits: vec![("poll-seconds".to_string(), 30)] });
+    let entries: Vec<_> = [&removal, &settings].iter().map(|record| sign(&secret, record, env.now, &mut OsRng).unwrap()).collect();
+    let file = dir.path().join("records.txt");
+    std::fs::write(&file, bundle_text(&entries)).unwrap();
+    let (code, out, _) = go(&env, &format!("apply {} {root_flag}", file.display()));
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("applied page seq 1: site a.example.org taken away") && out.contains("2 applied, 0 refused") && out.contains("systemctl restart azproxy"), "{out}");
+    assert!(store.site_names().is_empty());
+    let (code, out, _) = go(&env, &format!("apply {} {root_flag}", file.display()));
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("record-replayed") && out.contains("0 applied, 2 refused"), "{out}");
+    // The settings of the record are the ones a run takes, and a flag of the person at the server wins over them.
+    let parsed = args::parse(help::find("serve").unwrap(), &words(&root_flag)).unwrap();
+    let (config, _) = resolve(&parsed).unwrap();
+    assert_eq!(limits_of(&parsed, &config).unwrap().poll_seconds, 30);
+    let flagged = args::parse(help::find("serve").unwrap(), &words(&format!("{root_flag} --limit poll-seconds=90"))).unwrap();
+    assert_eq!(limits_of(&flagged, &config).unwrap().poll_seconds, 90);
+}

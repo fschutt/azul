@@ -57,6 +57,14 @@ static PUSH_FLAGS: [Flag; 4] = [
 
 static ACCEPT_FLAGS: [Flag; 4] = [CONFIG_FLAG, ROOT_FLAG, SITE_FLAG, LIMIT_FLAG];
 
+static TRUST_FLAGS: [Flag; 3] = [
+    CONFIG_FLAG,
+    ROOT_FLAG,
+    Flag { name: "replace", value: None, help: "replace the owner key this proxy takes records from (without it a proxy that has one refuses another)" },
+];
+
+static APPLY_FLAGS: [Flag; 2] = [CONFIG_FLAG, ROOT_FLAG];
+
 static PACKAGE_FLAGS: [Flag; 7] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy the file is for (made by install); the file is sealed to its key (required)" },
     Flag { name: "site", value: Some("HOST"), help: "the site of the proxy the page is for, when the proxy has more than one; each site has its own id" },
@@ -91,7 +99,7 @@ static PROBE_FLAGS: [Flag; 3] = [
 
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 17] = [
+pub static COMMANDS: [Command; 19] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -127,6 +135,24 @@ pub static COMMANDS: [Command; 17] = [
         flags: &ACCEPT_FLAGS,
         positionals: 1,
         examples: &["sudo -u azproxy azproxy accept /tmp/site.sdt"],
+    },
+    Command {
+        name: "trust",
+        summary: "set the owner key a proxy takes signed records from (run on the server)",
+        usage: "trust KEYFILE [--config FILE] [--root DIR] [--replace]",
+        details: "KEYFILE is the public control key of the owner (a text file that starts with azproxy-control-public 1). The proxy keeps it in control/owner.pub and takes records signed by it, and by nothing else. A proxy that has a key refuses another one unless you give --replace: changing the owner is done on purpose, at the server.",
+        flags: &TRUST_FLAGS,
+        positionals: 1,
+        examples: &["sudo -u azproxy azproxy trust /tmp/owner-control.pub"],
+    },
+    Command {
+        name: "apply",
+        summary: "apply a bundle of signed records from the owner (run on the server)",
+        usage: "apply FILE [--config FILE] [--root DIR]",
+        details: "FILE is a bundle of records (azproxy-records 1), each with the signature of the owner's control key. Every record is checked: the signature, that it is made for this proxy, that its counter is above the last one applied, and that its date is not more than a day ahead. A record that fails a check changes nothing and the others go on. A page record with state removed moves the folder of the site to sites/.removed/ (nothing is deleted). A proxy record writes the settings that are read when the proxy starts again, over the settings file and under --limit. Exit status: 0 when every record was applied, 2 when one was refused.",
+        flags: &APPLY_FLAGS,
+        positionals: 1,
+        examples: &["sudo -u azproxy azproxy apply /tmp/records.txt"],
     },
     Command {
         name: "connect",

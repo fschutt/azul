@@ -19,6 +19,7 @@ use crate::{
     certs, clock, commands,
     config::{valid_bind, Config},
     connect::{self, connect_local, prepare},
+    control,
     help,
     home::Home,
     keychain::Keychain,
@@ -91,6 +92,8 @@ fn resolve(parsed: &Parsed) -> Result<(Config, Store), Failure> {
 
 fn limits_of(parsed: &Parsed, config: &Config) -> Result<Limits, Failure> {
     let mut limits = Limits { poll_seconds: config.poll_seconds, ..Limits::default() };
+    // The settings of the owner's last record come over the settings file and under the flags of the person at the server.
+    control::load_limits(&Store::new(config.root.clone()), &mut limits)?;
     limits.set_all(&parsed.values("limit"))?;
     Ok(limits)
 }
@@ -396,6 +399,34 @@ fn accept_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
     Ok(exit::OK)
 }
 
+fn trust_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
+    let file = parsed.positionals.first().ok_or_else(|| Failure::usage("trust: the file with the public control key is needed. Try: azproxy help trust"))?;
+    let (_, store) = resolve(parsed)?;
+    let text = Store::read_text(Path::new(file))?;
+    let said = match control::trust(&store, &text, parsed.has("replace"))? {
+        control::Trusted::Set => "this proxy takes records signed by that owner key from now on",
+        control::Trusted::Unchanged => "this proxy takes records from that owner key already: nothing changed",
+        control::Trusted::Replaced => "the owner key is replaced: this proxy takes records signed by the new key only",
+    };
+    say(out, &format!("{said}\n"))?;
+    Ok(exit::OK)
+}
+
+fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+    let file = parsed.positionals.first().ok_or_else(|| Failure::usage("apply: the file of records is needed. Try: azproxy help apply"))?;
+    let (_, store) = resolve(parsed)?;
+    let bundle = control::read_bundle(Path::new(file))?;
+    let report = control::apply(&store, &bundle, env.now)?;
+    for line in &report.lines {
+        say(out, &format!("{line}\n"))?;
+    }
+    say(out, &format!("{} applied, {} refused\n", report.applied, report.refused))?;
+    if report.restart {
+        say(out, "the settings are read when the proxy starts again: sudo systemctl restart azproxy\n")?;
+    }
+    Ok(if report.refused == 0 { exit::OK } else { exit::REFUSED })
+}
+
 fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     if let Some(name) = parsed.value("proxy") {
         return status_proxy(name, parsed.value("site"), env, out);
@@ -467,6 +498,8 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "follow" => follow_command(&parsed, env, out, err),
         "push" => push_command(&parsed, env, out, err),
         "accept" => accept_command(&parsed, env, out),
+        "trust" => trust_command(&parsed, out),
+        "apply" => apply_command(&parsed, env, out),
         "package" => package_command(&parsed, env, out, err),
         "cert" => cert_command(&parsed, env, out, err),
         "cert-check" => cert_check_command(&parsed, env, out),
