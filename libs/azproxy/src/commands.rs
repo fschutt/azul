@@ -135,16 +135,16 @@ pub fn status(store: &Store, config: &Config, now: u64, out: &mut dyn Write) -> 
     certificate_lines(store, config, now, out)?;
     match store.place() {
         Ok(place) => {
-            let kind = match place.source {
-                Source::Link(_) => "a drive link",
-                Source::Folder(_) => "a folder",
-            };
-            say(out, &format!("connected to  {} on {kind}", place.object))?;
+            match &place.source {
+                Source::Url(link) => say(out, &format!("follows       {} (a public link, asked every {} seconds)", link.endpoint(), config.poll_seconds))?,
+                Source::Link(_) => say(out, &format!("connected to  {} on a drive link", place.object))?,
+                Source::Folder(_) => say(out, &format!("connected to  {} on a folder", place.object))?,
+            }
             if let Some(publisher) = place.publisher {
                 say(out, &format!("publisher     {} (from the place file)", hex(&publisher)))?;
             }
         }
-        Err(failure) if failure.code == "not-connected" => say(out, "connected to  nothing yet: run azproxy connect")?,
+        Err(failure) if failure.code == "not-connected" => say(out, "connected to  nothing yet: run azproxy follow LINK")?,
         Err(failure) => say(out, &format!("connected to  the place file is damaged: {}", failure.message))?,
     }
     if let Some(publisher) = crate::status::load_publisher(store)? {

@@ -19,6 +19,11 @@ pub struct Limits {
     pub write_seconds: u64,
     /// The seconds between two looks at the place.
     pub poll_seconds: u64,
+    /// The most seconds between two looks while the place cannot be reached: the wait doubles with each failure
+    /// up to this.
+    pub backoff_seconds: u64,
+    /// Refuse a file whose version is older than the live one (and one with the live version and other content).
+    pub refuse_older: bool,
     /// The decoded versions kept on disk, the live one included.
     pub versions_kept: usize,
     /// The bytes of a certificate chain file (PEM text).
@@ -35,7 +40,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { header_bytes: 8 * 1024, connections: 64, read_seconds: 10, write_seconds: 30, poll_seconds: 30, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 30, sdt: SdtLimits::default() }
+        Limits { header_bytes: 8 * 1024, connections: 64, read_seconds: 10, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 30, sdt: SdtLimits::default() }
     }
 }
 
@@ -48,12 +53,14 @@ pub struct Setting {
 }
 
 /// The settings of azproxy itself, in the order the help prints them.
-pub static SETTINGS: [Setting; 10] = [
+pub static SETTINGS: [Setting; 12] = [
     Setting { name: "header-bytes", what: "the size of a request head", least: 1024, most: 65_536 },
     Setting { name: "connections", what: "requests answered at the same moment", least: 1, most: 4096 },
     Setting { name: "read-seconds", what: "time a client has to send its request", least: 1, most: 300 },
     Setting { name: "write-seconds", what: "time a client has to take the next piece of a response", least: 1, most: 3600 },
     Setting { name: "poll-seconds", what: "time between two looks at the place", least: 5, most: 86_400 },
+    Setting { name: "backoff-seconds", what: "longest wait between two looks while the place cannot be reached", least: 5, most: 86_400 },
+    Setting { name: "refuse-older", what: "1 refuses a file older than the live version, 0 serves what the place gives", least: 0, most: 1 },
     Setting { name: "versions-kept", what: "decoded versions kept on disk", least: 1, most: 100 },
     Setting { name: "chain-bytes", what: "the size of a certificate chain file", least: 1024, most: 1_048_576 },
     Setting { name: "chain-certs", what: "certificates in a chain", least: 1, most: 32 },
@@ -85,6 +92,8 @@ impl Limits {
             "read-seconds" => self.read_seconds = number,
             "write-seconds" => self.write_seconds = number,
             "poll-seconds" => self.poll_seconds = number,
+            "backoff-seconds" => self.backoff_seconds = number,
+            "refuse-older" => self.refuse_older = number == 1,
             "versions-kept" => self.versions_kept = wide,
             "chain-bytes" => self.chain_bytes = wide,
             "chain-certs" => self.chain_certs = wide,
@@ -107,10 +116,29 @@ impl Limits {
         Ok(())
     }
 
+    /// The value of every setting, in the order of [`SETTINGS`].
+    #[must_use]
+    pub fn values(&self) -> [u64; 12] {
+        [
+            self.header_bytes as u64,
+            self.connections as u64,
+            self.read_seconds,
+            self.write_seconds,
+            self.poll_seconds,
+            self.backoff_seconds,
+            u64::from(self.refuse_older),
+            self.versions_kept as u64,
+            self.chain_bytes as u64,
+            self.chain_certs as u64,
+            self.key_bytes as u64,
+            self.renew_days,
+        ]
+    }
+
     /// The caps as lines for the help text: the name, the value now, the range, what it caps.
     #[must_use]
     pub fn describe(&self) -> String {
-        let now = [self.header_bytes as u64, self.connections as u64, self.read_seconds, self.write_seconds, self.poll_seconds, self.versions_kept as u64, self.chain_bytes as u64, self.chain_certs as u64, self.key_bytes as u64, self.renew_days];
+        let now = self.values();
         let mut out = String::new();
         for (setting, now) in SETTINGS.iter().zip(now) {
             out.push_str(&format!("  {:<17}{now:>14}   from {:>4} to {:>6}   {}\n", setting.name, setting.least, setting.most, setting.what));

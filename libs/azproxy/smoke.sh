@@ -55,7 +55,7 @@ echo "== install: four steps, and the proxy answers 503 until it has a page"
 for step in '[1/4]' '[2/4]' '[3/4]' '[4/4]'; do has "$step" "$base/install.log"; done
 has '(changed)' "$base/install.log"
 has 'HTTP 503: no page yet' "$base/install.log"
-test "$(tail -n 1 "$base/install.log")" = "Next: azproxy connect PLACE-FILE --proxy here"
+test "$(tail -n 1 "$base/install.log")" = "Next: azproxy follow LINK --proxy here"
 expect_code / 503
 "$azproxy" list | tee "$base/list.log"
 has 'not connected' "$base/list.log"

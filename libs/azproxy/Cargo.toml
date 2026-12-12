@@ -18,6 +18,8 @@ default = ["install"]
 # `install` and `connect`: the commands that reach a server over ssh (the SSH layer of AzWorkspace). The program
 # that runs ON the server (`--no-default-features`) has `serve`, `sync`, `status`, `keygen`, `print-unit`, `probe`.
 install = ["dep:azlin-workspace-core"]
+# The simulator of the public-link endpoint (`link_sim.rs`): always in the tests, and for the smoke on a runner.
+link-sim = []
 
 [dependencies]
 # The format: writer and reader of the .sdt container, the key files, the limits. Every primitive is behind it.

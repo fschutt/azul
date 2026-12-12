@@ -403,7 +403,7 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
         let _ = writeln!(out, "it follows {object}");
         let _ = writeln!(out, "Next: azproxy status --proxy {name}");
     } else {
-        let _ = writeln!(out, "Next: azproxy connect PLACE-FILE --proxy {name}");
+        let _ = writeln!(out, "Next: azproxy follow LINK --proxy {name}");
     }
     Ok(())
 }

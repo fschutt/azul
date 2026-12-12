@@ -1,0 +1,204 @@
+//! `azproxy push FILE.sdt` and `azproxy accept FILE`: put one file in front of a proxy by hand, without a link.
+//!
+//! `accept` is the part that runs on the server, as the user the proxy runs as. It takes a file through the same
+//! checks as a file that came from a link (`adopt.rs`): the key of the proxy opens it, the publisher's key signed it,
+//! it is the same site, it is not older than the live version (`refuse-older`), every block is right. If all of that
+//! holds, the version is decoded, `state/current` names it, and the running proxy switches within a second. A file
+//! that does not hold is refused with the sentence that says why, and the live version keeps answering.
+//!
+//! `push` is the part on the owner's computer: it copies the file over ssh into a private folder, hands it to
+//! `accept` as the user the proxy runs as, and prints what `accept` said. The same checks are made by the same code;
+//! nothing in this file decides what is allowed.
+//!
+//! A pushed file does not change what the follower of a link has seen: its next look at the link is as before. If the
+//! proxy follows a link too, the next look at the link sees a file that is older than the pushed one, and refuses it
+//! by `refuse-older`. A proxy that is pushed to is for a page that has no link, or for the hour in which the link is
+//! down.
+
+use std::{io::Write, path::Path};
+
+use azdrive_cli::tools::exit::{self, Failure};
+
+use crate::{
+    adopt::Adopter,
+    limits::Limits,
+    site::Site,
+    status::{Seen, State, Status},
+    store::Store,
+    sync::Outcome,
+};
+
+/// What `accept` decided.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Accepted {
+    /// A new version is live: its number and the files in it.
+    Live { version: u64, files: usize },
+    /// The file is the live version again.
+    Same { version: u64 },
+}
+
+/// Takes the file at `file` into the proxy of `store`.
+///
+/// # Errors
+///
+/// A failure (2) with the sentence that says why the file is refused, a config failure (78) for a key or a place
+/// file that is damaged, and (74) for a disk that fails.
+pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path) -> Result<Accepted, Failure> {
+    store.ensure()?;
+    let bridge = store.bridge_key()?;
+    // A proxy that follows nothing has no place file; the publisher is then pinned by its first version.
+    let publisher = match store.place() {
+        Ok(place) => place.publisher,
+        Err(failure) if failure.code == "not-connected" => None,
+        Err(failure) => return Err(failure),
+    };
+    let current = match store.current()? {
+        Some(dir) => Some(Site::load(&dir)?),
+        None => None,
+    };
+    let size = std::fs::metadata(file).map_err(|error| Failure::io(&file.display().to_string(), &error))?.len();
+    let adopter = Adopter { store, bridge: &bridge, limits, publisher, what: "the pushed file", remember: false };
+    match adopter.adopt(file, &Seen { size, etag: None, modified: None }, current.as_ref())? {
+        Outcome::Switched(site) => {
+            let status = Status { checked: now, state: State::Serving, version: site.version, root: Some(site.root), note: format!("version {} is live (put in place by push)", site.version) };
+            let _ = status.save(store);
+            Ok(Accepted::Live { version: site.version, files: site.files().len() })
+        }
+        Outcome::Unchanged => Ok(Accepted::Same { version: current.map_or(0, |site| site.version) }),
+        Outcome::Refused(why) => Err(Failure::new(exit::REFUSED, "refused", why)),
+        Outcome::Missing | Outcome::Busy | Outcome::Gone(_) => Err(Failure::new(exit::FAILED, "accept", "the file could not be read as a whole")),
+    }
+}
+
+/// The sentence for what `accept` decided.
+#[must_use]
+pub fn describe(accepted: &Accepted) -> String {
+    match accepted {
+        Accepted::Live { version, files } => format!("accepted: version {version} is live ({files} files)"),
+        Accepted::Same { version } => format!("accepted: version {version} is the live version already"),
+    }
+}
+
+/// The command `accept` as the person types it on the server.
+///
+/// # Errors
+///
+/// As [`accept`], and (74) when the output cannot be written.
+pub fn accept_report(store: &Store, limits: &Limits, now: u64, file: &Path, out: &mut dyn Write) -> Result<(), Failure> {
+    let accepted = accept(store, limits, now, file)?;
+    writeln!(out, "{}", describe(&accepted)).map_err(|error| Failure::io("the output", &error))
+}
+
+#[cfg(feature = "install")]
+pub use remote_push::push_remote;
+
+#[cfg(feature = "install")]
+pub(crate) mod remote_push {
+    use std::{io::Write, path::Path};
+
+    use azdrive_cli::tools::exit::{self, Failure};
+    use azul_crypto::Rng;
+    use azworkspace_core::{
+        ssh::{SshTransport, Target},
+        stalwart_plan::sh_quote,
+    };
+
+    use crate::{
+        home::{split_login, Home},
+        random::hex_token,
+        remote::{pick, trust_host, Remote, SCRIPT_SECONDS},
+        unit::{BINARY_PATH, USER},
+    };
+
+    /// The script that makes the private folder the file is copied to.
+    #[must_use]
+    pub fn stage_script(stage: &str) -> String {
+        format!("set -eu\numask 077\nmkdir -m 0700 {}\necho 'STAGE=ok'\n", sh_quote(stage))
+    }
+
+    /// The script that hands the copied file to `accept` as the user the proxy runs as. `limits` are the `--limit`
+    /// arguments, already checked by the caller.
+    #[must_use]
+    pub fn accept_script(stage: &str, root: &str, limits: &[String]) -> String {
+        let flags: String = limits.iter().map(|limit| format!(" --limit {}", sh_quote(limit))).collect();
+        format!(
+            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; AS='runuser -u {USER} --'; else SUDO='sudo -n'; AS='sudo -n -u {USER}'; fi\n\
+             STAGE={stage}\nROOT={root}\nBIN={BINARY_PATH}\n\
+             trap '$SUDO rm -rf \"$STAGE\"' EXIT\n\
+             if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
+             $SUDO install -d -m 0700 -o {USER} -g {USER} \"$ROOT/incoming\"\n\
+             $SUDO install -m 0600 -o {USER} -g {USER} \"$STAGE/push.sdt\" \"$ROOT/incoming/push.sdt\"\n\
+             RC=0\n\
+             OUT=$($AS \"$BIN\" accept \"$ROOT/incoming/push.sdt\" --root \"$ROOT\"{flags} 2>&1) || RC=$?\n\
+             $SUDO rm -f \"$ROOT/incoming/push.sdt\"\n\
+             echo \"AZ-RC=$RC\"\n\
+             echo \"AZ-NOTE=$(printf '%s' \"$OUT\" | tail -n 1)\"\n\
+             echo 'AZ-STATE=changed'\n",
+            stage = sh_quote(stage),
+            root = sh_quote(&crate::connect::server_root().display().to_string()),
+        )
+    }
+
+    /// The size of the file to push, checked against the cap before anything is sent.
+    ///
+    /// # Errors
+    ///
+    /// A failure (2) for a file that is not a plain file or is over `cap`, with the setting that raises the cap.
+    pub fn checked_size(file: &Path, cap: u64) -> Result<u64, Failure> {
+        let meta = std::fs::symlink_metadata(file).map_err(|error| Failure::io(&file.display().to_string(), &error))?;
+        if !meta.is_file() {
+            return Err(Failure::new(exit::REFUSED, "push-not-a-file", format!("{} is not a plain file (a link or a folder is not followed)", file.display())));
+        }
+        if meta.len() > cap {
+            return Err(Failure::new(exit::REFUSED, "push-too-big", format!("{} is {} bytes and the limit is {cap}: raise it with --limit container-bytes=VALUE", file.display(), meta.len())));
+        }
+        Ok(meta.len())
+    }
+
+    /// Pushes `file` to the proxy `name` of this computer. `limits` are the `--limit` arguments the person gave; they
+    /// are checked by the caller and handed on to `accept`, and `cap` is the size they allow.
+    ///
+    /// # Errors
+    ///
+    /// A failure for an unknown proxy (2), a file over the cap (2), a connection that does not work, a host key that is
+    /// not the one that was confirmed (77), a proxy that is not installed, and (2) a file the proxy refused, with its
+    /// sentence.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_remote(ssh: &dyn SshTransport, home: &Home, name: &str, file: &Path, limits: &[String], cap: u64, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+        let record = home.record(name)?;
+        let (user, host) = split_login(&record.login)?;
+        let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
+        let remote = Remote::new(ssh, target);
+        remote.validate()?;
+        let say = |err: &mut dyn Write, line: String| {
+            let _ = writeln!(err, "{line}");
+        };
+        let size = checked_size(file, cap)?;
+        say(err, format!("[1/3] checking the host key of {host}"));
+        let mut never = |_: &azworkspace_core::ssh::HostKey| false;
+        trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
+        let stage = format!("/tmp/azlin-stage.azproxy-{}", hex_token(rng, 8)?);
+        remote.run_ok(&stage_script(&stage), SCRIPT_SECONDS, "making a private folder on the server")?;
+        say(err, format!("[2/3] copying {} ({size} bytes) to {name}", file.display()));
+        remote.copy(file, &format!("{stage}/push.sdt"))?;
+        say(err, "[3/3] the proxy checks the file and switches to it".to_string());
+        let script = accept_script(&stage, &crate::connect::server_root().display().to_string(), limits);
+        let output = remote.run_ok(&script, SCRIPT_SECONDS, "push")?;
+        let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(1);
+        let note = pick(&output, "AZ-NOTE").unwrap_or_default();
+        let note = note.strip_prefix("azproxy: ").unwrap_or(&note).to_string();
+        match code {
+            0 => {
+                let _ = writeln!(out, "{name}: {note}");
+                let _ = writeln!(out, "Next: azproxy status --proxy {name}");
+                Ok(())
+            }
+            2 => Err(Failure::new(exit::REFUSED, "refused", format!("the proxy refused the file: {note}"))),
+            other => Err(Failure::new(exit::FAILED, "push", format!("the proxy could not take the file (status {other}): {note}"))),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "push_test.rs"]
+mod tests;

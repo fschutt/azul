@@ -2,6 +2,10 @@
 //! place file, the key and the drive link are read again on every look, so `azproxy connect` takes effect
 //! without a restart. Whatever goes wrong becomes a line in `state/status.txt`; the live version keeps
 //! answering.
+//!
+//! A look at a place that cannot be reached is followed by a longer wait: `poll-seconds`, then twice that, doubling
+//! up to `backoff-seconds`, and `poll-seconds` again after the first look that works. A file that `azproxy push`
+//! (or `accept`) put in place is taken at once: the loop notices that `state/current` names another version.
 
 use std::{
     sync::{
@@ -13,12 +17,16 @@ use std::{
 };
 
 use azdrive_cli::upload::Opener;
+use azul_storage::Transport;
 
 use crate::{
     certs::Keeper,
     drive,
+    follow::LinkSyncer,
     limits::Limits,
+    place::Source,
     server::{Clock, Shared},
+    site::Site,
     status::{State, Status},
     store::Store,
     sync::{Pass, Syncer},
@@ -29,6 +37,8 @@ pub struct Runner<'a> {
     pub store: &'a Store,
     pub limits: &'a Limits,
     pub opener: &'a dyn Opener,
+    /// How a public link is asked.
+    pub transport: &'a dyn Transport,
     pub shared: &'a Shared,
     /// The certificate to look at again with each look at the place; `None` when HTTPS is not set up.
     pub keeper: Option<&'a Keeper>,
@@ -42,33 +52,67 @@ impl Runner<'_> {
         Pass { status, switched: None }
     }
 
+    /// Takes the version `state/current` names when it is not the live one: a file that `azproxy accept` put in place.
+    fn take_current(&self, now: u64) {
+        let Ok(Some(dir)) = self.store.current() else { return };
+        let live = self.shared.get();
+        if live.as_ref().is_some_and(|site| site.dir().file_name() == dir.file_name()) {
+            return;
+        }
+        if let Ok(site) = Site::load(&dir) {
+            let status = Status { checked: now, state: State::Serving, version: site.version, root: Some(site.root), note: format!("version {} is live (put in place by push)", site.version) };
+            let _ = status.save(self.store);
+            self.shared.set(site);
+        }
+    }
+
     /// One look. A version that went live is handed to the listener.
     #[must_use]
     pub fn step(&self, now: u64) -> Pass {
+        self.take_current(now);
         let current = self.shared.get();
         let place = match self.store.place() {
             Ok(place) => place,
+            Err(failure) if failure.code == "not-connected" && current.is_some() => return self.idle(now, State::Serving, "no place is followed; the version that was pushed answers".to_string()),
             Err(failure) => return self.idle(now, State::Waiting, failure.message),
         };
         let bridge = match self.store.bridge_key() {
             Ok(bridge) => bridge,
             Err(failure) => return self.idle(now, State::Down, failure.message),
         };
-        let opened = match drive::open(&place, self.store, now, self.opener) {
-            Ok(opened) => opened,
-            Err(failure) => return self.idle(now, State::Down, failure.message),
+        let pass = if let Source::Url(_) = place.source {
+            LinkSyncer { store: self.store, place: &place, transport: self.transport, bridge: &bridge, limits: self.limits }.pass(now, current.as_deref())
+        } else {
+            let opened = match drive::open(&place, self.store, now, self.opener) {
+                Ok(opened) => opened,
+                Err(failure) => return self.idle(now, State::Down, failure.message),
+            };
+            Syncer { store: self.store, place: &place, drive: opened.drive(), bridge: &bridge, limits: self.limits }.pass(now, current.as_deref())
         };
-        let syncer = Syncer { store: self.store, place: &place, drive: opened.drive(), bridge: &bridge, limits: self.limits };
-        let pass = syncer.pass(now, current.as_deref());
         if let Some(site) = pass.switched.clone() {
             self.shared.set(site);
         }
         pass
     }
 
+    /// The seconds to wait after `failures` looks in a row that could not reach the place.
+    #[must_use]
+    pub fn wait_seconds(&self, failures: u32) -> u64 {
+        if failures == 0 {
+            return self.limits.poll_seconds;
+        }
+        let longest = self.limits.backoff_seconds.max(self.limits.poll_seconds);
+        self.limits.poll_seconds.saturating_mul(1u64 << (failures - 1).min(20)).min(longest)
+    }
+
+    fn current_name(&self) -> Option<std::ffi::OsString> {
+        self.store.current().ok().flatten().and_then(|dir| dir.file_name().map(std::ffi::OsString::from))
+    }
+
     /// Looks until `stop` is set, `poll-seconds` apart, and says on `log` when what a look found changes.
     pub fn run(&self, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) {
         let mut last: Option<(State, u64, String)> = None;
+        let mut failures = 0u32;
         while !stop.load(Ordering::SeqCst) {
             let pass = self.step(clock());
             if let Some(keeper) = self.keeper {
@@ -81,11 +125,17 @@ impl Runner<'_> {
                 log(&format!("{}: version {}: {}", pass.status.state.word(), pass.status.version, pass.status.note));
                 last = Some(now);
             }
-            for _ in 0..self.limits.poll_seconds.saturating_mul(10) {
+            failures = if pass.status.state == State::Down { failures.saturating_add(1) } else { 0 };
+            let named = self.current_name();
+            for tick in 0..self.wait_seconds(failures).saturating_mul(10) {
                 if stop.load(Ordering::SeqCst) {
                     return;
                 }
                 thread::sleep(Duration::from_millis(100));
+                // Once a second: a file that was pushed is taken at once.
+                if tick % 10 == 9 && self.current_name() != named {
+                    break;
+                }
             }
         }
     }

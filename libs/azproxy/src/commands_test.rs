@@ -89,7 +89,7 @@ fn status_prints_what_is_known_and_no_secret() {
     let mut out = Vec::new();
     status(&store, &config, 1000, &mut out).unwrap();
     let text = lines(out).join("\n");
-    assert!(text.contains("listens on    127.0.0.1:8080") && text.contains("nothing yet: run azproxy connect") && text.contains("no look yet"), "{text}");
+    assert!(text.contains("listens on    127.0.0.1:8080") && text.contains("nothing yet: run azproxy follow LINK") && text.contains("no look yet"), "{text}");
     std::fs::write(store.place_file(), "azproxy-place 1\nlink /home/me/drive.json\nobject site.sdt\nfollow latest\n").unwrap();
     Status { checked: 940, state: State::Serving, version: 3, root: Some([5; 32]), note: "version 3 is live (4 files)".to_string() }.save(&store).unwrap();
     crate::status::save_publisher(&store, &[8; 32]).unwrap();

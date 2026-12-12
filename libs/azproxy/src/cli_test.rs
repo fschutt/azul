@@ -59,7 +59,7 @@ fn keygen_print_unit_and_status_work_on_a_state_folder() {
     assert!(unit.contains(&format!("ReadWritePaths={}\n", root.display())), "{unit}");
     let (code, status, _) = go(&env, &format!("status --root {}", root.display()));
     assert_eq!(code, 0);
-    assert!(status.contains("nothing yet: run azproxy connect") && status.contains("no look yet"), "{status}");
+    assert!(status.contains("nothing yet: run azproxy follow LINK") && status.contains("no look yet"), "{status}");
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn package_makes_the_file_for_a_proxy_and_the_proxy_takes_it() {
     let (code, out, err) = go(&env, &format!("package {} --proxy web --out {} --version 7", site.display(), file.display()));
     assert_eq!(code, 0, "{err}");
     assert!(out.starts_with("packaged ") && out.contains("1 files") && out.contains("version 7"), "{out}");
-    assert_eq!(out.lines().last().unwrap(), "Next: azproxy connect PLACE-FILE --proxy web");
+    assert_eq!(out.lines().last().unwrap(), "Next: azproxy push FILE --proxy web");
     let (code, _, err) = go(&env, &format!("connect {} --root {} --pin-owner", place.display(), root.display()));
     assert_eq!(code, 0, "{err}");
     let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
@@ -149,6 +149,104 @@ fn a_publisher_that_is_not_a_key_and_an_owner_key_that_is_not_there_are_refused_
     assert!(err.contains("no owner key"), "{err}");
     assert!(!root.exists());
     assert_eq!(go(&env, &format!("connect {} --root {} --pin-owner --publisher {}", place.display(), root.display(), "ab".repeat(32))).0, 64);
+}
+
+#[test]
+fn follow_ties_a_proxy_to_a_link_and_sync_takes_the_file_the_link_serves() {
+    use crate::link_sim::{HttpSim, LinkSim};
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let root = dir.path().join("lib");
+    go(&env, &format!("keygen --root {}", root.display()));
+    let sim = LinkSim::new();
+    let server = HttpSim::start(&sim);
+    let bridge = Store::new(&root).bridge_key().unwrap();
+    let keys = Keyset { owner: OwnerKeys::generate(Suite::V1, &mut OsRng).unwrap(), bridge };
+    let link = format!("{}#pk={}", server.link("abcdefghijkl"), azlin_sdt::text::hex(&keys.owner.signer_public()));
+    let (code, out, err) = go(&env, &format!("follow {link} --root {}", root.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("connected") && out.contains("(a public link), publisher ") && out.lines().last().unwrap().starts_with("Next: azproxy serve --root "), "{out}");
+    let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
+    assert_eq!(code, 0);
+    assert!(out.starts_with("waiting: version 0: the link answered 404"), "{out}");
+    let (bytes, _) = container(&keys, SITE, 1, &small_site());
+    sim.put("abcdefghijkl", &bytes);
+    let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
+    assert_eq!((code, out.as_str()), (0, "serving: version 1: version 1 is live (4 files)\n"));
+    let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
+    assert_eq!((code, out.starts_with("serving: version 1: ")), (0, true), "{out}");
+    assert_eq!(sim.seen().last().unwrap().status, 304, "the second look is one small request");
+    let (_, status, _) = go(&env, &format!("status --root {}", root.display()));
+    assert!(status.contains("state         serving, version 1"), "{status}");
+}
+
+#[test]
+fn follow_needs_the_whole_link_and_one_way_to_say_which_proxy() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let key = "ab".repeat(32);
+    let root = dir.path().join("lib");
+    for line in [
+        "follow".to_string(),
+        "follow https://drive.azlin.io/l/abcdefghijkl --root x".to_string(),
+        format!("follow https://drive.azlin.io/l/abcdefghijkl#pk={key}"),
+        format!("follow https://drive.azlin.io/l/abcdefghijkl#pk={key} --proxy a --root b"),
+        format!("follow http://example.org/l/abcdefghijkl#pk={key} --root {}", root.display()),
+        format!("follow https://drive.azlin.io/l/abcdefghijkl#pk=abc --root {}", root.display()),
+    ] {
+        let (code, out, err) = go(&env, &line);
+        assert_eq!(code, 64, "{line}: {err}");
+        assert!(out.is_empty() && err.starts_with("azproxy: ") && err.lines().count() == 1, "{line}: {out:?} {err:?}");
+    }
+    assert!(!root.exists(), "nothing was written for a link that was refused");
+}
+
+#[test]
+fn push_and_accept_put_a_file_in_front_of_a_proxy_and_a_refused_file_is_exit_2() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let root = dir.path().join("lib");
+    go(&env, &format!("keygen --root {}", root.display()));
+    let bridge = Store::new(&root).bridge_key().unwrap();
+    let home = Home::new(env.home.clone().unwrap());
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, publisher: None };
+    home.save_record(&record).unwrap();
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), b"<h1>hello</h1>").unwrap();
+    let file = dir.path().join("site.sdt");
+    let (code, out, err) = go(&env, &format!("package {} --proxy web --out {} --version 7", site.display(), file.display()));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.lines().last().unwrap(), format!("Next: azproxy push {} --proxy web", file.display()));
+    let (code, out, err) = go(&env, &format!("push {} --root {}", file.display(), root.display()));
+    assert_eq!((code, out.as_str()), (0, "accepted: version 7 is live (1 files)\n"), "{err}");
+    let (code, out, _) = go(&env, &format!("accept {} --root {}", file.display(), root.display()));
+    assert_eq!((code, out.as_str()), (0, "accepted: version 7 is the live version already\n"));
+    let (_, status, _) = go(&env, &format!("status --root {}", root.display()));
+    assert!(status.contains("state         serving, version 7") && status.contains("put in place by push"), "{status}");
+
+    let older = dir.path().join("older.sdt");
+    go(&env, &format!("package {} --proxy web --out {} --version 3", site.display(), older.display()));
+    let (code, out, err) = go(&env, &format!("push {} --root {}", older.display(), root.display()));
+    assert_eq!(code, 2, "{out}");
+    assert!(out.is_empty() && err.contains("older") && err.contains("refuse-older"), "{err}");
+    let (code, out, _) = go(&env, &format!("push {} --root {} --limit refuse-older=0", older.display(), root.display()));
+    assert_eq!((code, out.as_str()), (0, "accepted: version 3 is live (1 files)\n"));
+
+    for line in ["push", "push x", "push x --proxy a --root b", "accept", "accept x --limit nonsense"] {
+        assert_eq!(go(&env, line).0, 64, "{line}");
+    }
+}
+
+#[test]
+fn the_help_of_the_new_commands_is_there() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    assert!(go(&env, "help follow").1.starts_with("azproxy follow LINK (--proxy NAME | --root DIR)"));
+    assert!(go(&env, "help push").1.starts_with("azproxy push FILE.sdt"));
+    assert!(go(&env, "accept --help").1.starts_with("azproxy accept FILE"));
+    let overview = go(&env, "help").1;
+    assert!(overview.contains("azproxy follow LINK --proxy NAME"), "{overview}");
 }
 
 #[test]
@@ -198,7 +296,7 @@ fn install_needs_its_two_flags_and_status_of_an_unknown_proxy_says_what_to_run()
 fn a_build_without_the_ssh_part_says_so_for_every_command_that_needs_it() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
-    for line in ["install --ssh root@example.org --key k", "connect place.txt --proxy web", "status --proxy web"] {
+    for line in ["install --ssh root@example.org --key k", "connect place.txt --proxy web", "follow http://127.0.0.1:1/l/abcdefghijkl#pk=0000000000000000000000000000000000000000000000000000000000000000 --proxy web", "push site.sdt --proxy web", "status --proxy web"] {
         let (code, _, err) = go(&env, line);
         assert_eq!(code, 2, "{line}");
         assert!(err.contains("no ssh part"), "{err}");
