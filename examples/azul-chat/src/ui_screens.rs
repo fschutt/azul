@@ -36,6 +36,9 @@ const HEADING: &str = "font-size: 1.125rem; font-weight: 600; margin-bottom: 8px
 
 /// The main view of the window now.
 pub(crate) fn body(s: &ChatApp, app: &RefAny, _facts: &Facts) -> Dom {
+    if s.locked() {
+        return ui_messages::locked(app);
+    }
     match &s.reading {
         Reading::Conversation => ui_messages::conversation(s, app),
         Reading::New(form) => new_screen(s, app, form),

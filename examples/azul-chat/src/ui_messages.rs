@@ -102,6 +102,17 @@ pub(crate) fn conversation(s: &ChatApp, app: &RefAny) -> Dom {
 }
 
 /// What the pane says while there is no conversation.
+/// The body of the window while the device's key waits for the person: the keyring has not been asked yet.
+pub(crate) fn locked(app: &RefAny) -> Dom {
+    let empty = ShellEmptyState::create(label("azchat-locked"))
+        .with_icon("lock")
+        .with_detail(label("azchat-locked-detail"))
+        .with_action_label(label("azchat-unlock"))
+        .with_on_action(actions::action_ref(app, Action::Unlock), actions::on_action as ButtonOnClickCallbackType)
+        .dom();
+    column("flex-grow: 1; min-height: 0px; justify-content: center;", vec![empty]).with_id(ids::LOCKED)
+}
+
 fn no_conversation(app: &RefAny) -> Dom {
     let empty = ShellEmptyState::create(label("azchat-none-open"))
         .with_icon("forum")

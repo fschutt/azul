@@ -37,6 +37,8 @@ names! {
     SEARCH = "search";
     SEARCH_RESULTS = "search-results";
     EMPTY = "empty";
+    /// The view of a window whose device key is not read yet (the Unlock button is in it).
+    LOCKED = "locked";
     /// The end of the message list: the list is scrolled to it when a conversation opens or a message is sent.
     MESSAGES_END = "messages-end";
     LOAD_EARLIER = "load-earlier";

@@ -230,6 +230,8 @@ pub struct ChatApp {
     pub(crate) preview_size: f32,
     pub(crate) ribbon_tab: usize,
     pub(crate) keyring_step: Option<crate::identity::KeyringStep>,
+    /// The gate in front of the keyring: closed at the start, opened by the person's Unlock. Until then the keyring is not asked.
+    pub(crate) gate: azul_storage::keyring::KeyringGate,
     /// The newest top-level messages the open conversation lists.
     pub visible: usize,
     /// Where the list is scrolled to after the next rebuild.
@@ -348,9 +350,16 @@ impl ChatApp {
             preview_size: 0.0,
             ribbon_tab: 1,
             keyring_step: None,
+            gate: azul_storage::keyring::KeyringGate::closed(),
             visible: PAGE_ROWS,
             scroll: None,
         }
+    }
+
+    /// The device's key waits for the person's Unlock: the keyring is not asked at the start, so the store is closed until then.
+    /// A window that holds conversations already (the scenes' sample) has nothing to unlock.
+    pub(crate) fn locked(&self) -> bool {
+        self.identity.is_none() && self.keyring_step.is_none() && !self.sample && self.index.spaces.is_empty()
     }
 
     pub(crate) fn now_ms(&self) -> u64 {

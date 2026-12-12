@@ -37,11 +37,20 @@ const HISTORY_PURPOSE: &str = "azchat/history-file/v1";
 /// The purpose label of the key the store is sealed under.
 pub(crate) const STORE_PURPOSE: &str = "azchat/store/v1";
 
-/// This device's identity: from the identity file at once, else the keyring is asked (its answer is the window's `KeyringResult`
-/// event: [`on_keyring_result`]).
+/// This device's identity at the start: from the identity file at once. The keyring is NOT asked here (the start does no keyring
+/// operation): the key waits for the person's Unlock ([`unlock`]).
 pub(crate) fn load_identity(data: &mut RefAny, info: &mut CallbackInfo) {
     let Some(mut guard) = data.downcast_mut::<ChatApp>() else { return };
-    let s = &mut *guard;
+    load_identity_in(&mut *guard, info, false);
+}
+
+/// The person pressed Unlock: the gate in front of the keyring opens and the keyring is asked (its answer is the window's
+/// `KeyringResult` event: [`on_keyring_result`]).
+pub(crate) fn unlock(s: &mut ChatApp, info: &mut CallbackInfo) {
+    load_identity_in(s, info, true);
+}
+
+fn load_identity_in(s: &mut ChatApp, info: &mut CallbackInfo, asked: bool) {
     if s.identity.is_some() || s.keyring_step.is_some() {
         return;
     }
@@ -56,10 +65,14 @@ pub(crate) fn load_identity(data: &mut RefAny, info: &mut CallbackInfo) {
                 session(s, t_args("azchat-identity-file-unused", &[("why", Arg::from(why))]));
             }
         },
-        None => {
-            info.keyring_get(KEYRING_KEY);
-            s.keyring_step = Some(KeyringStep::Get);
+        None if asked => {
+            s.gate.open("unlock the messages");
+            if s.gate.admit("get").is_ok() {
+                info.keyring_get(KEYRING_KEY);
+                s.keyring_step = Some(KeyringStep::Get);
+            }
         }
+        None => eprintln!("[azchat] the keyring is asked when the person unlocks the messages"),
     }
 }
 
@@ -147,8 +160,10 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
         (Some(KeyringStep::Get), KeyringResult::NotFound) => match Identity::generate() {
             Ok(me) => {
                 let json = me.to_secret_json();
-                info.keyring_store(KEYRING_KEY, json.as_str());
-                s.keyring_step = Some(KeyringStep::Store);
+                if s.gate.admit("store").is_ok() {
+                    info.keyring_store(KEYRING_KEY, json.as_str());
+                    s.keyring_step = Some(KeyringStep::Store);
+                }
                 ready(s, me, Source::Keyring);
             }
             Err(e) => s.notice = t_args("azchat-no-device-key", &[("why", Arg::from(e.to_string()))]),
@@ -189,7 +204,7 @@ pub(crate) fn start_backup(s: &mut ChatApp, info: &mut CallbackInfo) {
             }
             Err(e) => s.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]),
         },
-        (Some(Source::Keyring), _) if s.keyring_step.is_none() => {
+        (Some(Source::Keyring), _) if s.keyring_step.is_none() && s.gate.admit("get").is_ok() => {
             info.keyring_get(HISTORY_ENTRY);
             s.keyring_step = Some(KeyringStep::HistoryGet);
         }

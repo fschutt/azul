@@ -37,6 +37,8 @@ const ROOT: DomId = DomId { inner: 0 };
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     NewConversation,
+    /// The device's key is read from the keyring: the store opens (the start asked nothing).
+    Unlock,
     SetNewKind(SpaceKind),
     CreateConversation,
     JoinByLink,
@@ -201,6 +203,7 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, _app: &RefAny, ac
             s.reading = Reading::New(NewForm { kind: SpaceKind::Channel, name: String::new(), picked: Default::default(), query: String::new() });
             s.close_drawer();
         }
+        Action::Unlock => crate::identity::unlock(s, info),
         Action::SetNewKind(kind) => {
             if let Reading::New(form) = &mut s.reading {
                 form.kind = kind;
@@ -795,7 +798,10 @@ fn backup_use_key(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny) {
 
 /// `key` is this device's history key from now on: it stays in the keyring (a device without one keeps it for this run).
 fn keep_history_key(s: &mut ChatApp, info: &mut CallbackInfo, key: HistoryKey) {
-    if s.keyring_step.is_none() && matches!(s.identity_source, Some(azul_room_core::identity::Source::Keyring)) {
+    if s.keyring_step.is_none()
+        && matches!(s.identity_source, Some(azul_room_core::identity::Source::Keyring))
+        && s.gate.admit("store").is_ok()
+    {
         info.keyring_store(HISTORY_ENTRY, key.text().as_str());
         s.keyring_step = Some(KeyringStep::HistoryStore);
     }
