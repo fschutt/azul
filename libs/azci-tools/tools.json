@@ -72,6 +72,12 @@
           "sha384": "a748f49d262216badba3a275b3a1e2fe6267b959742bcab90554a52d951b7496b8861b0dc3ff3578fd60b978ba57ec23",
           "upstream": null,
           "why": "A thread still waiting when its process ended was never stopped. A cargo that starts many rustc grew by the memory of every one of them (8.6 GB for 45 crates, now 1.7 GB). It includes the vfork fix: a vfork child that still runs on the memory of its parent leaves the waits of the parent alone when it ends."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/exec-cache.patch",
+          "sha384": "eec3829765fe1684d9123ddb224e7b64fa40e4bb22e02e930a4f3aa9f3e89945b4ce77d6bb97f898f11193fda6f2f19f",
+          "upstream": null,
+          "why": "Every start of an executable read the whole file and hashed it again, 160 ms for a module of 116 MB. The start now remembers the hash by the path and the identity of the file (device, inode, size, modification time, change time) and asks the module cache with it while the file is the same."
         }
       ],
       "wasixcc": true,

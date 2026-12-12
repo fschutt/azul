@@ -162,6 +162,16 @@
       "warning": "azci runs programs that list large folders on its own patched build of Wasmer."
     },
     {
+      "id": "wasmer-exec-cache",
+      "applies_to": "Wasmer 7.6.0 (the same code is on main), any program that starts the same large executable many times (cargo starting rustc)",
+      "change": {
+        "engine_patch": "wasmer-bugs/exec-cache.patch",
+        "repro": "wasmer-bugs/exec-cache.c with exec-cache-child.c, the children padded with wasmer-bugs/pad-wasm.py (must print: exec-cache: all steps ran the bytes on disk, and a spawn median under 30 ms for a 60 MB child)"
+      },
+      "why": "Each spawn of an executable reads the whole file and hashes it with sha256 to ask the module cache for the module: 162 ms for a module of 116 MB, 95 percent of a spawn. The patch remembers the hash by the path and the identity of the file (device, inode, size, modification time, change time) and skips both while the file is the same. A file changed less than two seconds ago is not remembered.",
+      "warning": "azci runs programs that start the same large executable many times on its own patched build of Wasmer."
+    },
+    {
       "id": "cargo-wasm-environment",
       "applies_to": "the WebAssembly cargo (homescoop wasi-cargo 0.99.0)",
       "change": {
