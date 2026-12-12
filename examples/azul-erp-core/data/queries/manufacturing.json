@@ -471,7 +471,7 @@
               "on": "fixed_assets.id = maintenance_plans.asset_id"
             }
           ],
-          "sql": "SELECT fixed_assets.* FROM fixed_assets JOIN maintenance_plans mp ON fixed_assets.id = mp.asset_id WHERE fixed_assets.status = 'ACTIVE' AND (SELECT date(MAX(ml.maintenance_date), '+' || mp.interval_days || ' days') FROM maintenance_logs ml WHERE ml.asset_id = fixed_assets.id) <= :as_of_date",
+          "sql": "SELECT fixed_assets.* FROM fixed_assets JOIN maintenance_plans mp ON fixed_assets.id = mp.asset_id WHERE fixed_assets.status <> 'DISPOSED' AND (SELECT date(MAX(ml.maintenance_date), '+' || mp.interval_days || ' days') FROM maintenance_logs ml WHERE ml.asset_id = fixed_assets.id) <= :as_of_date",
           "returns": {
             "schema_ref": "fixed_assets",
             "is_array": true

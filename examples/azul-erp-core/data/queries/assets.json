@@ -103,7 +103,7 @@
           "table": "fixed_assets",
           "penalty": 50,
           "params": [],
-          "sql": "SELECT id, acquisition_cost, book_value, useful_life_years, depreciation_method, acquisition_date, residual_value FROM fixed_assets WHERE status = 'ACTIVE'",
+          "sql": "SELECT id, acquisition_cost, book_value, useful_life_years, depreciation_method, acquisition_date, residual_value FROM fixed_assets WHERE status <> 'DISPOSED' AND book_value > residual_value",
           "returns": {
             "is_array": true,
             "items": {
@@ -177,21 +177,6 @@
             }
           ],
           "sql": "UPDATE fixed_assets SET book_value = book_value - :depreciation_amount, accumulated_depreciation = accumulated_depreciation + :depreciation_amount WHERE id = :id"
-        },
-        {
-          "name": "assets_mark_asset_fully_depreciated",
-          "desc": "Updates an asset's status to 'FULLY_DEPRECIATED' when its book value reaches its residual value.",
-          "type": "update",
-          "table": "fixed_assets",
-          "penalty": 5,
-          "params": [
-            {
-              "name": "id",
-              "sql_type": "TEXT",
-              "desc": "The ID of the fully depreciated asset."
-            }
-          ],
-          "sql": "UPDATE fixed_assets SET status = 'FULLY_DEPRECIATED' WHERE id = :id"
         },
         {
           "name": "assets_get_fixed_asset_by_id",

@@ -294,7 +294,7 @@
             },
             {
               "name": "paid_amount_increment",
-              "sql_type": "NUMERIC"
+              "sql_type": "MONEY"
             }
           ],
           "sql": "UPDATE supplier_invoices SET amount_paid = amount_paid + :paid_amount_increment WHERE id = :id"

@@ -206,6 +206,7 @@ fn params_of(
             "TEXT" => ColType::Text,
             "INTEGER" | "BOOLEAN" => ColType::Integer,
             "NUMERIC" | "DECIMAL(15,2)" => numeric_type(pname, table, tables),
+            "MONEY" => ColType::Money,
             other if other.starts_with("ARRAY") || other.ends_with("[]") => ColType::Text,
             other => return Err(invalid(file, format!("{name}: the parameter {pname} has the type {other}, which is not known"))),
         };

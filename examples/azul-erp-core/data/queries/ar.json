@@ -316,7 +316,7 @@
             },
             {
               "name": "new_paid_amount",
-              "sql_type": "NUMERIC",
+              "sql_type": "MONEY",
               "desc": "The new total paid amount for the invoice."
             }
           ],

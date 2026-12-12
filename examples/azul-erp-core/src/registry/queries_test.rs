@@ -131,3 +131,17 @@ fn a_template_is_known_by_its_old_name() {
     assert_eq!(template_suffix("ui_helper_get_list_for_select"), Some("list"));
     assert_eq!(template_suffix("no_such_thing"), None);
 }
+
+#[test]
+fn a_parameter_of_the_type_money_is_an_amount_in_minor_units() {
+    let query = serde_json::json!({
+        "params": [
+            {"name": "paid", "sql_type": "MONEY"},
+            {"name": "hours", "sql_type": "NUMERIC"},
+            {"name": "count", "sql_type": "INTEGER"}
+        ]
+    });
+    let params = params_of("test.json", "q", &query, None, &BTreeMap::new()).expect("fits");
+    let types: Vec<ColType> = params.iter().map(|p| p.ty).collect();
+    assert_eq!(types, [ColType::Money, ColType::Real, ColType::Integer]);
+}
