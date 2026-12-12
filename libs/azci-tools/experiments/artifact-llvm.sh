@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # artifact-llvm.sh: precompiled artifacts of the store modules with the LLVM backend, and what a node does with them.
 #   scripts/remote.sh run <branch> ubuntu-24.04 'WASMER_RUN=48986187200 bash libs/azci-tools/experiments/artifact-llvm.sh' --lineage azci-exp \
-#     --artifacts 'azci-out/artifacts/*'
+#     --artifacts $'azci-out/artifacts.json\nazci-out/artifacts/*'
 #   (ubuntu-22.04-arm for the aarch64 baseline; the script reads the machine type)
 # Steps, each with RESULT lines:
 #   1. Wasmer 7.6.0 with the patches of tools.json (the ones whose file exists) and the LLVM backend (LLVM 23 from apt.llvm.org). This binary only compiles.
