@@ -132,9 +132,12 @@ fn a_page_names_erp_and_present_once_in_the_flyover_and_once_in_the_drawer_and_n
 fn the_blog_has_the_wheel_in_both_orbs_and_every_other_page_keeps_its_color() {
     let html = azlin_nav("blog");
     assert_eq!(html.matches("<svg class=\"nav-brand-logo\"").count(), 2);
-    assert_eq!(html.matches("<g opacity=\"0.5\" transform=\"rotate(-2.5 13.229 13.229)\">").count(), 2, "the wheel in each orb");
+    assert_eq!(html.matches("opacity=\"0.5\" transform=\"rotate(2 13.229 13.229)\"/>").count(), 2, "the wheel in each orb");
+    assert_eq!(html.matches("<use href=\"#orb-h-wheel\"").count(), 30);
+    assert_eq!(html.matches("<use href=\"#orb-m-wheel\"").count(), 30);
+    assert!(html.contains("fill=\"#dcc17c\""), "gold wedges");
     for prefix in ["orb-h-", "orb-m-"] {
-        for id in ["b", "c", "blue"] {
+        for id in ["b", "c", "blue", "wheel"] {
             assert_eq!(html.matches(&format!("id=\"{prefix}{id}\"")).count(), 1, "{prefix}{id}");
         }
         assert!(!html.contains(&format!("id=\"{prefix}a\"")), "the blue disc of the logo is gone");
@@ -155,8 +158,8 @@ fn the_blog_has_the_wheel_in_both_orbs_and_every_other_page_keeps_its_color() {
     let map = apps::site_map();
     for product in map.public_products() {
         let page = azlin_nav(&product.home().unwrap().id);
-        assert!(!page.contains("<g opacity=") && !page.contains("#6600b3") && page.contains("id=\"orb-h-a\""), "{}", product.id);
+        assert!(!page.contains("wheel") && !page.contains("#6600b3") && page.contains("id=\"orb-h-a\""), "{}", product.id);
     }
     let elsewhere = azlin_nav("nowhere");
-    assert!(!elsewhere.contains("<g opacity=") && elsewhere.contains("id=\"orb-h-a\""));
+    assert!(!elsewhere.contains("wheel") && elsewhere.contains("id=\"orb-h-a\""));
 }

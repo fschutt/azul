@@ -1272,7 +1272,7 @@ pub fn azlin_nav(active: &str) -> String {
     let drawer = site_nav::drawer_html(&map, active);
     let theme_toggle = azlin_theme_toggle();
     // On the pages of a product the glass disc of the orb takes its color. The blog belongs to no product: its
-    // disc is the liturgical wheel.
+    // disc is blue with the liturgical wheel at its edge.
     let orb = if active == favicon::BLOG_ID {
         azlin_blog_orb()
     } else {
@@ -1321,8 +1321,8 @@ pub fn azlin_orb(accent: Option<&str>) -> String {
     orb_socket(&orb::orb_mark(accent, "orb-h-"), &orb::orb_mark(accent, "orb-m-"))
 }
 
-/// The socket of the blog: the same layers around the mark of the blog ([`orb::blog_mark`]), whose disc is the
-/// liturgical wheel, spun a little, with the blue of the logo over its middle and the white arrow on top.
+/// The socket of the blog: the same layers around the mark of the blog ([`orb::blog_mark`]), whose disc is the blue
+/// of the logo with the liturgical wheel, spun and blurred, at its edge and the white arrow on top.
 pub fn azlin_blog_orb() -> String {
     orb_socket(&orb::blog_mark("orb-h-"), &orb::blog_mark("orb-m-"))
 }

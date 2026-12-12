@@ -371,10 +371,10 @@ fn the_wheel_has_the_arcs_of_the_drawing_and_closes() {
         at = to;
     }
     assert_eq!(at, 360.0, "the wheel closes");
-    // the drawing: Advent violet, Christmas white, Ordinary Time green, Lent purple, the Triduum black,
-    // Easter white, Pentecost red, Ordinary Time green
+    // the drawing: Advent violet, Christmas gold, Ordinary Time green, Lent purple, the Triduum black,
+    // Easter gold, Pentecost red, Ordinary Time green
     let colors: Vec<&str> = CYCLE.iter().map(|(_, _, c)| *c).collect();
-    assert_eq!(colors, ["#6600b3", "#ffffff", "#006000", "#800080", "#000000", "#ffffff", "#cc0000", "#006000"]);
+    assert_eq!(colors, ["#6600b3", GOLD, "#006000", "#800080", "#000000", GOLD, "#cc0000", "#006000"]);
     let arcs: Vec<(f64, f64)> = CYCLE.iter().map(|(from, to, _)| (*from, *to)).collect();
     assert_eq!(
         arcs,
@@ -382,88 +382,186 @@ fn the_wheel_has_the_arcs_of_the_drawing_and_closes() {
     );
 }
 
+/// The gold of the white seasons: the light gold of the buttons of the site (`--fl-gold-t` in `flora.css`).
+const GOLD: &str = "#dcc17c";
+
 #[test]
-fn the_spin_blur_is_the_sharp_wheel_and_six_copies_in_equal_steps() {
+fn the_white_seasons_are_gold_and_no_wedge_is_white() {
+    let colors: Vec<&str> = CYCLE.iter().map(|(_, _, c)| *c).collect();
+    assert_eq!(colors.iter().filter(|c| **c == GOLD).count(), 2, "Christmas and Easter: {colors:?}");
+    assert!(!colors.iter().any(|c| c.eq_ignore_ascii_case("#ffffff") || c.eq_ignore_ascii_case("#fff")), "{colors:?}");
+    // the gold is the one of the site, in the family of the gold edge: warm, bright, and no more than the edge's own brightest
+    assert!(include_str!("../../templates/flora.css").to_lowercase().contains(&format!("--fl-gold-t:  {GOLD}")));
+    let [r, g, b] = hex(GOLD);
+    assert!(r > g && g > b && r > 200.0 && b < 140.0, "{r} {g} {b}");
+    // the three other colors of the cycle are those of the drawing: Advent, Lent, Pentecost, Ordinary Time, the Triduum
+    for color in ["#6600b3", "#006000", "#800080", "#000000", "#cc0000"] {
+        assert!(colors.contains(&color), "no wedge in {color}");
+    }
+}
+
+#[test]
+fn the_spin_blur_is_the_sharp_wheel_and_copies_that_trail_clockwise() {
     let turns = spin_offsets();
     assert_eq!(turns.len(), SPIN_COPIES);
-    assert_eq!(turns, [0.0, -2.5, 2.5, -5.0, 5.0, -7.5, 7.5]);
     assert_eq!(turns[0], 0.0, "the sharp wheel is the first and has no turn");
-    assert!(turns.iter().sum::<f64>().abs() < 1e-9, "the copies lie as far to the left as to the right");
-    // a few degrees only: the whole blur is narrower than the Triduum and Pentecost together
-    let widest = turns.iter().fold(0.0_f64, |m, t| m.max(t.abs()));
-    assert!((5.0..=10.0).contains(&widest), "{widest}");
-    assert_eq!(num3(1.0 / 3.0), "0.333");
-    assert_eq!(num3(0.5), "0.5");
-    assert_eq!(num3(1.0 / 7.0), "0.143");
+    // no copy is turned the other way: each one is further clockwise than the one before
+    assert!(turns.iter().all(|t| *t >= 0.0), "{turns:?}");
+    assert!(turns.windows(2).all(|w| w[1] > w[0]), "{turns:?}");
+    let steps: Vec<f64> = turns.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(steps.iter().all(|s| (*s - SPIN_STEP).abs() < 1e-9), "{steps:?}");
+    // heavily: the copies reach more than 50 degrees, and a step is small enough to read as a ramp
+    let widest = turns[turns.len() - 1];
+    assert!((50.0..=70.0).contains(&widest), "{widest}");
+    assert!(SPIN_STEP <= 3.0 && SPIN_COPIES >= 24);
+    assert_eq!(num4(1.0 / 3.0), "0.3333");
+    assert_eq!(num4(0.5), "0.5");
+    assert_eq!(num4(1.0 / 30.0), "0.0333");
 }
 
 #[test]
-fn the_wheel_is_the_color_of_its_wedge_in_the_middle_of_it_and_blue_in_the_middle_of_the_disc() {
-    let cycle = Cycle::new();
-    let close = |a: Rgb, b: Rgb| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-6);
-    // a wedge wider than the blur keeps its color in its middle
-    for (angle, color) in [(70.0, "#006000"), (120.0, "#800080"), (170.0, "#ffffff"), (300.0, "#006000"), (12.0, "#6600b3"), (34.0, "#ffffff")] {
-        assert!(close(cycle.wedge_color(angle), hex(color)), "{angle}: {:?}", cycle.wedge_color(angle));
+fn the_weight_of_the_blue_is_one_up_to_72_percent_and_gone_between_84_and_97_percent() {
+    // the table of the brief: radius 0.5, 0.72, 0.84, 0.9, 0.97, as a fraction of the radius of the disc
+    let table: Vec<(f64, f64)> = [0.5, 0.6, 0.72, 0.84, 0.9, 0.95, 0.97].iter().map(|r| (*r, blue_weight(*r))).collect();
+    assert_eq!(table[0].1, 1.0);
+    assert_eq!(table[1].1, 1.0);
+    assert_eq!(table[2].1, 1.0);
+    assert!(table[3].1 > 0.3 && table[3].1 < 0.7, "{table:?}");
+    assert!(table[4].1 > 0.0 && table[4].1 < 0.2, "{table:?}");
+    assert_eq!(table[6].1, 0.0, "{table:?}");
+    // pure blue up to 0.72, at every step of a hundredth
+    for i in 0..=72 {
+        assert_eq!(blue_weight(f64::from(i) / 100.0), 1.0, "radius {}", f64::from(i) / 100.0);
     }
-    // the blue is the blue of the logo, in the middle only
+    // it falls and never rises, and it is gone at a radius between 0.84 and 0.97
+    assert!((0.84..=0.97).contains(&BLUE_REACH), "{BLUE_REACH}");
+    assert_eq!(BLUE_CORE, 0.72);
+    let weights: Vec<f64> = (0..=120).map(|i| blue_weight(f64::from(i) / 100.0)).collect();
+    assert!(weights.windows(2).all(|w| w[1] <= w[0] + 1e-12), "the weight rises");
+    assert!((0..=120).all(|i| (f64::from(i) / 100.0 >= BLUE_REACH) == (weights[i as usize] == 0.0)), "gone exactly from the reach on");
+    // the gold edge lies over the end of the weight: the edge starts at the inner end of its stroke
+    assert!(INNER / RADIUS > BLUE_REACH - 0.01, "the edge starts at {}", INNER / RADIUS);
+}
+
+#[test]
+fn the_blue_covers_the_wheel_so_that_the_colors_of_the_year_are_only_at_the_edge() {
+    let cycle = Cycle::new();
     let blue = hex(&orb::accent_tones("blue").hi);
-    assert!(close(cycle.color(33.0, 0.0), blue), "{:?}", cycle.color(33.0, 0.0));
-    assert!(close(cycle.color(33.0, BLUE_CORE), blue), "the blue is full up to the core");
-    assert!(close(cycle.color(33.0, BLUE_REACH), cycle.wedge_color(33.0)));
-    assert!(close(cycle.color(250.0, 1.0), cycle.wedge_color(250.0)));
-    let halfway = cycle.color(250.0, (BLUE_CORE + BLUE_REACH) / 2.0);
-    assert!(close(halfway, mix(cycle.wedge_color(250.0), blue, 0.5)), "{halfway:?}");
-    // the blue reaches past the arrow, which lies on the middle (its corners are at 0.8 of the radius), and leaves the rim to the wheel
-    assert!(BLUE_REACH > 0.8 && BLUE_REACH < 1.0 && BLUE_CORE < BLUE_REACH);
+    let close = |a: Rgb, b: Rgb, tolerance: f64| (0..3).all(|i| (a[i] - b[i]).abs() <= tolerance);
+    // at 0.6 of the radius every color is the blue, within 2 percent, all around the wheel, at every degree
+    for i in 0..360 {
+        let color = cycle.color(f64::from(i), 0.6);
+        assert!(close(color, blue, 0.02 * 255.0), "{i} degrees: {color:?} against {blue:?}");
+    }
+    for radius in [0.0, 0.25, 0.5, 0.72] {
+        for i in 0..360 {
+            assert!(close(cycle.color(f64::from(i), radius), blue, 1e-9), "radius {radius}, {i} degrees");
+        }
+    }
+    // from the reach on the color is the wheel, spun, and nothing else
+    for i in 0..360 {
+        let angle = f64::from(i);
+        assert_eq!(cycle.color(angle, BLUE_REACH), cycle.wedge_color(angle));
+        assert_eq!(cycle.color(angle, 1.0), cycle.wedge_color(angle));
+    }
+    // between, the color goes from the blue to the wheel at the weight
+    let halfway = cycle.color(250.0, 0.84);
+    assert!(close(halfway, mix(cycle.wedge_color(250.0), blue, blue_weight(0.84)), 1e-9), "{halfway:?}");
+    // the wheel shows in the ring: at 0.9 it is more of the wheel than of the blue, at every degree, and there are colors in it
+    let ring: Vec<Rgb> = (0..360).map(|i| cycle.color(f64::from(i), 0.9)).collect();
+    let far = |c: &Rgb| (0..3).map(|i| (c[i] - blue[i]).powi(2)).sum::<f64>().sqrt();
+    assert!(ring.iter().filter(|c| far(*c) > 40.0).count() > 300, "the ring is not the wheel");
+}
+
+/// The distance of two colors in the cube of red, green and blue.
+fn gap(a: Rgb, b: Rgb) -> f64 {
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+}
+
+/// The largest step of the color of the wheel between two points one degree apart, on a circle of `radius`.
+fn largest_step(cycle: &Cycle, radius: f64) -> f64 {
+    (0..360)
+        .map(|i| gap(cycle.color(f64::from(i), radius), cycle.color(f64::from((i + 1) % 360), radius)))
+        .fold(0.0, f64::max)
 }
 
 #[test]
-fn the_spin_blur_makes_the_border_of_two_wedges_a_stair_and_softens_the_narrow_wedges() {
+fn the_blur_leaves_no_edge_between_two_wedges_the_largest_step_of_a_degree_is_a_fraction_of_before() {
     let cycle = Cycle::new();
-    let gap = |a: Rgb, b: Rgb| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
-    // half a degree at a time, around the whole wheel: a step is one copy of seven, so it is at most a seventh of the
-    // distance of black and white (441.7)
-    let one_copy = 441.7 / SPIN_COPIES as f64;
-    for i in 0..720 {
-        let angle = f64::from(i) * 0.5;
-        let step = gap(cycle.wedge_color(angle), cycle.wedge_color((angle + 0.5).rem_euclid(360.0)));
-        assert!(step <= one_copy + 0.1, "at {angle} degrees the step is {step}");
+    // before: seven copies turned both ways by 2.5 degrees (a2589cc69c) had a step of 63.1 at the border of the Easter
+    // wedge and the wedge before it. A hard edge of the wheel would be 318 (the Triduum and the gold).
+    let before = 63.1;
+    let wheel = largest_step(&cycle, 1.0);
+    let ring = largest_step(&cycle, 0.88);
+    assert!(wheel <= before / 4.0, "the wheel steps by {wheel}");
+    assert!(ring <= before / 4.0, "the ring at 0.88 steps by {ring}");
+    // the sharp wheel itself has its hard edges: it steps by the whole jump
+    let sharp = (0..360)
+        .map(|i| gap(cycle.sharp_color(f64::from(i) + 0.5), cycle.sharp_color(f64::from(i) + 1.5)))
+        .fold(0.0, f64::max);
+    assert!(sharp > 300.0, "{sharp}");
+}
+
+#[test]
+fn every_border_of_two_wedges_is_a_ramp_at_least_30_degrees_wide_and_it_trails_clockwise() {
+    // a wheel of two colors, black and white, and the border at 180 degrees and at the seam, 0 degrees
+    let two = Cycle { wedges: vec![(0.0, 180.0, [0.0; 3]), (180.0, 360.0, [255.0; 3])], blue: [0.0; 3] };
+    let red = |angle: f64| two.wedge_color(angle)[0];
+    // the ramp from 10 to 90 percent, measured every half degree after the border
+    let width = |border: f64| {
+        let at = |level: f64| (0..400).map(|i| border + f64::from(i) * 0.5).find(|a| (red(*a) - red(border - 1.0)).abs() >= level * 255.0);
+        at(0.9).unwrap() - at(0.1).unwrap()
+    };
+    assert!(width(180.0) >= 30.0, "{}", width(180.0));
+    assert!(width(0.0) >= 30.0, "{}", width(0.0));
+    // clockwise only: the colors before the border do not move at all, and the ramp ends where the copies end
+    for i in 1..=30 {
+        assert_eq!(red(180.0 - f64::from(i)), 0.0, "{i} degrees before the border");
     }
-    // the sharp wheel has hard edges: black and white next to each other are 441 apart
-    assert!(gap(cycle.sharp_color(143.9), cycle.sharp_color(144.1)) > 400.0);
-    // across the top, where the green of Ordinary Time meets the violet of Advent
-    assert!(gap(cycle.wedge_color(359.9), cycle.wedge_color(0.1)) <= 0.1 + gap(hex("#006000"), hex("#6600b3")) / 7.0);
-    // the border of green and Lent purple at 97 degrees: three copies still show green, four show purple
-    let border = cycle.wedge_color(97.0);
-    assert!(gap(border, mix(hex("#006000"), hex("#800080"), 4.0 / 7.0)) < 1e-6, "{border:?}");
-    // the blur is a stair: seven different colors over the width of the copies
-    let mut seen: Vec<[i64; 3]> = (0..60)
-        .map(|i| cycle.wedge_color(86.0 + f64::from(i) * 0.5))
-        .map(|c| [(c[0] * 1000.0).round() as i64, (c[1] * 1000.0).round() as i64, (c[2] * 1000.0).round() as i64])
-        .collect();
-    seen.dedup();
-    assert_eq!(seen.len(), SPIN_COPIES + 1, "{} colors over the border", seen.len());
-    // the narrow wedges stay in the picture as a tint: Pentecost is red in front of the rest, the Triduum is dark in front of Easter
-    let red = cycle.wedge_color(197.5);
-    assert!(red[0] > red[1] + 40.0 && red[0] > red[2] + 40.0, "{red:?}");
-    let black = cycle.wedge_color(140.0);
-    assert!(luma_of(black) < 0.5 * luma_of(cycle.wedge_color(170.0)), "the Triduum is dark in front of Easter: {black:?}");
-    // but a blur and no calendar: the narrow wedges are no longer the colors of their arcs
-    assert!(gap(black, hex("#000000")) > 100.0 && gap(red, hex("#cc0000")) > 100.0);
+    let widest = *spin_offsets().last().unwrap();
+    assert_eq!(red(180.0 + widest), 255.0);
+    assert!(red(180.0 + widest - 1.0) < 255.0);
+    // the same on the real wheel: at each border, in the window where the blur of it lies, no ten degrees change the color by
+    // more than a third of the jump between the two wedges
+    let cycle = Cycle::new();
+    for (from, _, _) in CYCLE {
+        let jump = gap(cycle.sharp_color(from - 0.5), cycle.sharp_color(from + 0.5));
+        assert!(jump > 150.0, "border at {from}: {jump}");
+        let steepest = (0..=((widest + 20.0) / 0.5) as i32)
+            .map(|i| from - 10.0 + f64::from(i) * 0.5)
+            .map(|a| gap(cycle.wedge_color(a), cycle.wedge_color(a + 10.0)))
+            .fold(0.0, f64::max);
+        assert!(steepest <= jump / 3.0, "border at {from}: {steepest} in ten degrees of {jump}");
+    }
 }
 
-fn luma_of(c: Rgb) -> f64 {
-    0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
+#[test]
+fn the_narrow_wedges_are_a_tint_and_few_degrees_of_the_wheel_keep_the_color_of_a_wedge() {
+    let cycle = Cycle::new();
+    // the Triduum (8 degrees) and Pentecost (7 degrees) are a trace in the wheel: where they are strongest they are
+    // 4 of the 30 copies, never more than 15 percent
+    let share = |color: Rgb, from: i32, to: i32| {
+        (from..to)
+            .map(|a| spin_offsets().iter().filter(|t| cycle.sharp_color(f64::from(a) - **t) == color).count() as f64 / SPIN_COPIES as f64)
+            .fold(0.0, f64::max)
+    };
+    let (black, red) = (share(hex("#000000"), 130, 220), share(hex("#cc0000"), 190, 270));
+    assert!(black > 0.1 && black <= 0.15, "{black}");
+    assert!(red > 0.1 && red <= 0.15, "{red}");
+    // and only the long stretch of Ordinary Time keeps its own color: the other wedges are no more than 54 degrees wide
+    let near = |angle: f64| CYCLE.iter().map(|(_, _, c)| gap(cycle.wedge_color(angle), hex(c))).fold(f64::MAX, f64::min);
+    let on_a_wedge = (0..360).filter(|i| near(f64::from(*i)) < 5.0).count();
+    assert!(on_a_wedge < 110, "{on_a_wedge} degrees are the color of a wedge");
 }
 
-/// The tags of the shapes of an SVG in the order they stand, as (name, text) for `circle`, `path` and `g`.
+/// The tags of the shapes of an SVG in the order they stand, as (name, text) for `circle`, `path`, `use` and `g`.
 fn shapes(svg: &str) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     let bytes = svg.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'<' {
-            for name in ["circle", "path", "g"] {
+            for name in ["circle", "path", "use", "g"] {
                 let open = format!("<{name} ");
                 if svg[i..].starts_with(&open) {
                     let end = svg[i..].find('>').unwrap() + i + 1;
@@ -476,29 +574,48 @@ fn shapes(svg: &str) -> Vec<(&'static str, String)> {
     out
 }
 
+/// The `<use>` of the wheel, as the file writes the copy `k`: the sharp wheel has no turn and no opacity.
+fn wheel_use(k: usize) -> String {
+    if k == 0 {
+        return "<use href=\"#wheel\"/>".to_string();
+    }
+    format!(
+        "<use href=\"#wheel\" opacity=\"{}\" transform=\"rotate({} 13.229 13.229)\"/>",
+        num4(1.0 / (k as f64 + 1.0)),
+        num(k as f64 * SPIN_STEP)
+    )
+}
+
 #[test]
 fn the_blog_svg_has_its_layers_in_the_order_wheel_blur_steps_blue_dome_rim_gloss_gold_edge_arrow() {
     let svg = blog_svg();
     assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 26.458 26.458\">"), "{svg}");
     assert_glossy_and_clean(&svg, "blog");
-    for layer in ["id=\"blue\"", "id=\"dome\"", "fill=\"url(#blue)\"", "fill=\"url(#dome)\""] {
+    for layer in ["id=\"blue\"", "id=\"dome\"", "id=\"wheel\"", "fill=\"url(#blue)\"", "fill=\"url(#dome)\""] {
         assert!(svg.contains(layer), "no `{layer}`");
     }
     let at = |needle: &str| svg.find(needle).unwrap_or_else(|| panic!("no {needle} in {svg}"));
-    let sharp = at("<circle cx=\"13.229\" cy=\"13.229\" r=\"13\" fill=\"#6600b3\"/>");
-    // the blur steps: the copies in groups, with the opacity 1/2, 1/3, ... and the turns of `spin_offsets`
-    let mut previous = sharp;
-    for (k, turn) in spin_offsets().iter().enumerate().skip(1) {
-        let group = format!("<g opacity=\"{}\" transform=\"rotate({} 13.229 13.229)\">", num3(1.0 / (k as f64 + 1.0)), num(*turn));
-        assert_eq!(svg.matches(&group).count(), 1, "{group}");
-        assert!(at(&group) > previous, "{group} is not after the one before");
-        previous = at(&group);
+    // the wheel is defined once, in the defs, in gold and the colors of the year
+    let defs = &svg[..at("</defs>")];
+    assert!(defs.contains("<g id=\"wheel\"><circle cx=\"13.229\" cy=\"13.229\" r=\"13\" fill=\"#6600b3\"/>"), "{defs}");
+    assert!(defs.contains(&format!("fill=\"{GOLD}\"")) && !defs.contains("#ffffff"), "{defs}");
+    // the copies: the sharp wheel first, then 29 turned clockwise, each one a step further, with the opacity 1/(k+1)
+    let mut previous = at(&wheel_use(0));
+    for k in 1..SPIN_COPIES {
+        let copy = wheel_use(k);
+        assert_eq!(svg.matches(&copy).count(), 1, "{copy}");
+        assert!(at(&copy) > previous, "{copy} is not after the one before");
+        previous = at(&copy);
     }
-    assert_eq!(svg.matches("<g opacity=").count(), SPIN_COPIES - 1);
-    let blue = at("<circle cx=\"13.229\" cy=\"13.229\" r=\"11.19\" fill=\"url(#blue)\"/>");
+    assert_eq!(svg.matches("<use ").count(), SPIN_COPIES);
+    let uses: Vec<String> = shapes(&svg).into_iter().filter(|s| s.0 == "use").map(|s| s.1).collect();
+    assert_eq!(uses.len(), SPIN_COPIES);
+    assert!(uses.iter().all(|u| !u.contains("rotate(-")), "a copy is turned the other way");
     let order = [
+        at("<g transform=\"matrix(0.9"),
+        at(&wheel_use(0)),
         previous,
-        blue,
+        at("<circle cx=\"13.229\" cy=\"13.229\" r=\"11.81\" fill=\"url(#blue)\"/>"),
         at("fill=\"url(#dome)\""),
         at("fill=\"url(#rim)\""),
         at("fill=\"url(#gloss)\""),
@@ -507,8 +624,6 @@ fn the_blog_svg_has_its_layers_in_the_order_wheel_blur_steps_blue_dome_rim_gloss
         at("fill=\"#fff\""),
     ];
     assert!(order.windows(2).all(|w| w[0] < w[1]), "the layers are not in the order of the brief: {order:?}");
-    // the last copy of the wheel is over the sharp one, and the blue over every copy: the last wedge path of the last group comes before the blue
-    assert!(svg.rfind("fill=\"#006000\"/>").unwrap() < blue);
     // the arrow is the last shape of the file, and the drop of the arrow the one before
     let all = shapes(&svg);
     let paths: Vec<&(&str, String)> = all.iter().filter(|s| s.0 == "path").collect();
@@ -517,48 +632,55 @@ fn the_blog_svg_has_its_layers_in_the_order_wheel_blur_steps_blue_dome_rim_gloss
     assert!(last.1.contains(ARROW_PATH) && last.1.contains("fill=\"#fff\""), "{last:?}");
     assert!(before.1.contains(ARROW_PATH) && before.1.contains("fill=\"#000\"") && before.1.contains("fill-opacity=\"0.28\""), "{before:?}");
     assert_eq!(svg.matches(ARROW_PATH).count(), 2, "the arrow and its drop");
-    assert!(svg[at("fill=\"#fff\"")..].find("<path").is_none() && svg[at("fill=\"#fff\"")..].find("<circle").is_none(), "a shape after the arrow");
-    // the gold edge is over the ends of the wheel
-    assert!(at("stroke=\"url(#b)\"") > previous);
+    // the arrow is the only white shape: the wedges have none, so the white of the arrow is no wedge
+    assert_eq!(svg.matches("#fff\"").count() - svg.matches("stop-color=\"#fff\"").count(), 1, "one white shape, the arrow");
 }
 
 #[test]
-fn the_blog_svg_counts_its_shapes_and_has_the_colors_of_the_wheel() {
+fn the_blog_svg_counts_its_shapes_and_the_gradient_of_the_blue_is_flat_in_the_middle() {
     let svg = blog_svg();
-    // circles: the shadow, the disc of each copy, the blue, the dome, the rim and the gold edge
-    assert_eq!(svg.matches("<circle").count(), 1 + SPIN_COPIES + 4);
-    // paths: seven wedges in each copy, the cap of light, the drop of the arrow and the arrow
-    assert_eq!(svg.matches("<path").count(), 7 * SPIN_COPIES + 3);
-    for color in ["#6600b3", "#006000", "#800080", "#ffffff", "#000000", "#cc0000"] {
-        assert!(svg.matches(&format!("fill=\"{color}\"")).count() >= SPIN_COPIES, "no wedge in {color} in every copy");
+    // circles: the shadow, the disc of the wheel in the defs, the blue, the dome, the rim and the gold edge
+    assert_eq!(svg.matches("<circle").count(), 6);
+    // paths: seven wedges in the wheel, the cap of light, the drop of the arrow and the arrow
+    assert_eq!(svg.matches("<path").count(), 7 + 3);
+    for color in ["#6600b3", GOLD, "#006000", "#800080", "#000000", "#cc0000"] {
+        assert!(svg.contains(&format!("fill=\"{color}\"")), "no wedge in {color}");
     }
-    // each copy is the same twelve numbers: the group of a copy holds what the sharp wheel holds
-    let sharp_end = svg.find("<g opacity=").unwrap();
-    let sharp = &svg[svg.find("<circle cx=\"13.229\" cy=\"13.229\" r=\"13\"").unwrap()..sharp_end];
-    assert!(sharp.contains("fill=\"#6600b3\"") && sharp.matches("<path").count() == 7, "{sharp}");
-    assert_eq!(svg.matches(sharp.trim_end()).count(), SPIN_COPIES, "every copy holds the shapes of the sharp wheel");
-    // the gradient of the blue middle: nine stops, full at the center, none at the end
+    assert_eq!(svg.matches("<g id=\"wheel\">").count(), 1, "the wheel is drawn once");
+    // the gradient of the blue: the blue at full opacity in the middle up to 0.72 of the radius, then down to nothing
     let gradient = &svg[svg.find("<radialGradient id=\"blue\">").unwrap()..];
     let gradient = &gradient[..gradient.find("</radialGradient>").unwrap()];
-    assert_eq!(gradient.matches("<stop").count(), 9, "{gradient}");
-    let tones = orb::accent_tones("blue");
-    let blue = hex_text(hex(&tones.hi));
-    assert!(gradient.contains(&format!("<stop offset=\"0\" stop-color=\"{blue}\" stop-opacity=\"1\"/>")), "{gradient}");
-    assert!(gradient.contains(&format!("<stop offset=\"1\" stop-color=\"{blue}\" stop-opacity=\"0\"/>")), "{gradient}");
+    let blue = hex_text(hex(&orb::accent_tones("blue").hi));
+    let stops: Vec<(f64, f64)> = gradient
+        .split("<stop ")
+        .skip(1)
+        .map(|s| {
+            let value = |key: &str| s[s.find(key).unwrap() + key.len()..].split('"').next().unwrap().parse::<f64>().unwrap();
+            assert!(s.contains(&format!("stop-color=\"{blue}\"")), "{s}");
+            (value("offset=\""), value("stop-opacity=\""))
+        })
+        .collect();
+    assert_eq!(stops.len(), 10, "{gradient}");
+    assert_eq!(stops[0], (0.0, 1.0));
+    assert_eq!(stops[stops.len() - 1], (1.0, 0.0));
+    assert!(stops.windows(2).all(|w| w[1].0 > w[0].0 && w[1].1 <= w[0].1), "{stops:?}");
+    // the opacity is 1 at every stop up to 0.72 of the radius of the disc, which is `BLUE_CORE / BLUE_REACH` of the gradient
+    let flat = stops.iter().take_while(|s| s.1 == 1.0).count();
+    assert!(flat >= 2 && stops[flat - 1].0 * BLUE_REACH >= BLUE_CORE - 0.01, "{stops:?}");
     // the middle is the blue of the logo; none of the dark blue of its edge
-    assert!(!svg.contains(&hex_text(hex(&tones.lo))));
-    // the sizes
-    assert!(svg.len() > 5000 && svg.len() < 10_000, "{} bytes", svg.len());
+    assert!(!svg.contains(&hex_text(hex(&orb::accent_tones("blue").lo))));
+    // the size: the wheel is written once, and a copy is a line
+    assert!(svg.len() > 3_000 && svg.len() < 12_000, "{} bytes", svg.len());
 }
 
 #[test]
-fn the_blog_svg_has_no_address_no_use_and_only_ids_of_its_own() {
+fn the_blog_svg_has_no_address_no_image_and_only_ids_of_its_own() {
     let svg = blog_svg();
     assert_eq!(svg.matches("http").count(), 1, "only the namespace");
-    for absent in ["href", "<use", "<image", "<a ", "<style", "<foreignObject", "@import", "data:"] {
+    for absent in ["<image", "<a ", "<style", "<foreignObject", "<script", "@import", "data:", "xlink"] {
         assert!(!svg.contains(absent), "{absent}");
     }
-    let mut defined: Vec<&str> = svg.split("id=\"").skip(1).map(|s| &s[..s.find('"').unwrap()]).collect();
+    let mut defined: Vec<&str> = svg.split(" id=\"").skip(1).map(|s| &s[..s.find('"').unwrap()]).collect();
     defined.sort_unstable();
     let count = defined.len();
     defined.dedup();
@@ -568,37 +690,41 @@ fn the_blog_svg_has_no_address_no_use_and_only_ids_of_its_own() {
         let id = &id[..id.find(')').unwrap()];
         assert!(defined.contains(&id), "`{id}` is not defined in {defined:?}");
     }
+    // the only `href` is the one of a `<use>` of the wheel in this file, as a fragment
+    let hrefs: Vec<&str> = svg.split("href=\"").skip(1).map(|s| &s[..s.find('"').unwrap()]).collect();
+    assert_eq!(hrefs.len(), SPIN_COPIES);
+    assert!(hrefs.iter().all(|h| *h == "#wheel"), "{hrefs:?}");
+    assert!(defined.contains(&"wheel"));
     assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 26.458 26.458\">"));
     assert!(svg.trim_end().ends_with("</svg>"));
 }
 
 #[test]
-fn the_blog_png_shows_the_wheel_blurred_with_blue_around_the_white_arrow() {
+fn the_blog_png_is_blue_with_the_arrow_and_the_wheel_only_in_the_ring() {
     let size = 180;
     let buf = decode(&blog_png(size).unwrap(), size);
     // the middle of the disc lies in the arrow
     let middle = at(&buf, size, 0.0, 0.0);
     assert!(middle[3] == 255 && middle[..3].iter().all(|v| *v >= 250), "the arrow is white: {middle:?}");
-    // the notch of the arrow and the sides of it show the blue middle
-    for (angle, fraction) in [(180.0, 0.2), (300.0, 0.4), (60.0, 0.4)] {
+    // the notch of the arrow, its sides and the whole disc up to 0.6 of the edge show the blue
+    for (angle, fraction) in [(180.0, 0.2), (300.0, 0.4), (60.0, 0.4), (100.0, 0.6), (250.0, 0.6)] {
         let blue = at(&buf, size, angle, fraction);
-        assert!(blue[2] > blue[0] + 60 && blue[2] > blue[1] + 20, "{angle} {fraction}: {blue:?}");
+        assert!(blue[2] > blue[0] + 80 && blue[2] > blue[1] + 30, "{angle} {fraction}: {blue:?}");
     }
-    // 70 degrees is Ordinary Time, green, near the rim
-    let green = at(&buf, size, 70.0, 0.7);
-    assert!(green[1] > green[0] + 40 && green[1] > green[2] + 30, "{green:?}");
-    // 140 degrees is the Triduum, black: much darker than Easter, which is 170 degrees
-    let triduum = at(&buf, size, 140.0, 0.7);
-    let easter = at(&buf, size, 170.0, 0.7);
-    assert!(luma(triduum) < 0.6 * luma(easter), "the Triduum {triduum:?}, Easter {easter:?}");
-    // two points 4 degrees apart on both sides of the border of green and purple at 97 degrees lie closer
-    // than two points one wedge apart: the border is blended, the wedges are not the same
-    let (before, after) = (at(&buf, size, 95.0, 0.7), at(&buf, size, 99.0, 0.7));
-    let (ordinary, lent) = (at(&buf, size, 70.0, 0.7), at(&buf, size, 120.0, 0.7));
-    assert!(distance(ordinary, lent) > 90.0, "{ordinary:?} against {lent:?}");
-    assert!(distance(before, after) < 0.4 * distance(ordinary, lent), "{before:?} {after:?} against {ordinary:?} {lent:?}");
-    assert!(distance(before, after) > 5.0, "the border is not one flat color: {before:?} {after:?}");
-    // the orb is lit from the top left as the orb of a product is: in one wedge (Ordinary Time), at the same distance from the middle
+    // the ring has the colors of the year: green of Ordinary Time, the purple of Lent and a warm gold-brown
+    let green = at(&buf, size, 330.0, 0.88);
+    assert!(green[1] > green[0] + 40 && green[1] > green[2] + 40, "{green:?}");
+    let purple = at(&buf, size, 150.0, 0.88);
+    assert!(purple[0] > purple[1] + 20 && purple[2] > purple[1] + 20, "{purple:?}");
+    let gold = at(&buf, size, 210.0, 0.88);
+    assert!(gold[0] > gold[2] + 25 && gold[1] > gold[2] + 15, "{gold:?}");
+    // and the ring has no edge: from 3 degrees to 3 degrees, all around, no step of more than 20
+    let ring: Vec<[u8; 4]> = (0..120).map(|i| at(&buf, size, f64::from(i) * 3.0, 0.88)).collect();
+    for i in 0..ring.len() {
+        let step = distance(ring[i], ring[(i + 1) % ring.len()]);
+        assert!(step <= 20.0, "{} degrees: a step of {step}", i * 3);
+    }
+    // the orb is lit from the top left as the orb of a product is: in the blue, at the same distance from the middle
     let (light, dark) = (luma(at(&buf, size, 335.0, 0.75)), luma(at(&buf, size, 215.0, 0.75)));
     assert!(light > dark + 60.0, "top left {light}, bottom left {dark}");
     // the shadow and the clear corners
@@ -613,13 +739,12 @@ fn the_blog_png_at_the_size_of_a_tab_has_the_same_look() {
     let buf = decode(&blog_png(size).unwrap(), size);
     let middle = at(&buf, size, 0.0, 0.0);
     assert!(middle[3] == 255 && middle[..3].iter().all(|v| *v >= 250), "{middle:?}");
-    for (angle, fraction) in [(180.0, 0.2), (300.0, 0.4), (60.0, 0.4)] {
+    for (angle, fraction) in [(180.0, 0.2), (300.0, 0.4), (60.0, 0.4), (100.0, 0.6), (250.0, 0.6)] {
         let blue = at(&buf, size, angle, fraction);
-        assert!(blue[2] > blue[0] + 50 && blue[2] > blue[1] + 10, "{angle} {fraction}: {blue:?}");
+        assert!(blue[2] > blue[0] + 80 && blue[2] > blue[1] + 30, "{angle} {fraction}: {blue:?}");
     }
-    let green = at(&buf, size, 70.0, 0.7);
-    assert!(green[1] > green[0] + 40 && green[1] > green[2] + 30, "{green:?}");
-    assert!(luma(at(&buf, size, 140.0, 0.7)) < 0.6 * luma(at(&buf, size, 170.0, 0.7)));
+    let green = at(&buf, size, 330.0, 0.88);
+    assert!(green[1] > green[0] + 40 && green[1] > green[2] + 40, "{green:?}");
     let (light, dark) = (luma(at(&buf, size, 335.0, 0.75)), luma(at(&buf, size, 215.0, 0.75)));
     assert!(light > dark + 60.0, "top left {light}, bottom left {dark}");
     assert_shadow_and_corners(&buf, size, "blog");

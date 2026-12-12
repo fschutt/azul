@@ -161,29 +161,35 @@ fn place(svg: &str, needle: &str) -> usize {
 }
 
 #[test]
-fn the_logo_of_the_blog_has_the_wheel_for_its_disc_and_the_arrow_last() {
+fn the_logo_of_the_blog_has_the_wheel_at_the_edge_of_a_blue_disc_and_the_arrow_last() {
     let svg = blog_logo(LOGO).unwrap();
     // the blue disc of the logo is gone, its stops with it
     assert!(!svg.contains("id=\"a\"") && !svg.contains("url(#a)") && !svg.contains(DISC_LO), "{svg}");
+    // the wheel is defined once in the defs, in gold and the colors of the year
+    let defs = &svg[..place(&svg, "</defs>")];
+    assert!(defs.contains("<g id=\"wheel\"><circle cx=\"13.229\" cy=\"13.229\" r=\"13\" fill=\"#6600b3\"/>"), "{defs}");
+    assert!(defs.contains("fill=\"#dcc17c\"") && !svg.contains("#ffffff"), "gold, no white wedge");
     // the wheel, then its blur steps, then the blue middle, then the gold edge, then the arrow with its shadow
-    let sharp = place(&svg, "<circle cx=\"13.229\" cy=\"13.229\" r=\"13\" fill=\"#6600b3\"/>");
-    let first = place(&svg, "<g opacity=\"0.5\" transform=\"rotate(-2.5 13.229 13.229)\">");
-    let last = place(&svg, "<g opacity=\"0.143\" transform=\"rotate(7.5 13.229 13.229)\">");
-    let blue = place(&svg, "fill=\"url(#blue)\"");
-    let edge = place(&svg, "<circle cx=\"13.229\" cy=\"13.229\" r=\"12.729\" fill=\"none\" stroke=\"url(#b)\" stroke-width=\"0.591\"/>");
+    let sharp = place(&svg, "<use href=\"#wheel\"/>");
+    let first = place(&svg, "<use href=\"#wheel\" opacity=\"0.5\" transform=\"rotate(2 13.229 13.229)\"/>");
+    let last = place(&svg, "<use href=\"#wheel\" opacity=\"0.0333\" transform=\"rotate(58 13.229 13.229)\"/>");
+    let blue = place(&svg, "<circle cx=\"13.229\" cy=\"13.229\" r=\"11.81\" fill=\"url(#blue)\"/>");
+    let edge = place(&svg, "<circle cx=\"13.229\" cy=\"13.229\" r=\"12.73\" fill=\"none\" stroke=\"url(#b)\" stroke-width=\"0.59\"/>");
     let shadow = place(&svg, "filter=\"url(#c)\"");
     let arrow = place(&svg, "fill=\"#fff\"");
     let order = [sharp, first, last, blue, edge, shadow, arrow];
     assert!(order.windows(2).all(|w| w[0] < w[1]), "wheel, blur steps, blue middle, gold edge, shadow, arrow: {order:?}");
+    // 30 copies, all turned clockwise
+    assert_eq!(svg.matches("<use ").count(), 30);
+    assert!(!svg.contains("rotate(-"), "a copy is turned the other way");
     // the arrow is the last shape of the file
     let tail = &svg[svg.rfind("<path").unwrap()..];
     assert!(tail.contains("fill=\"#fff\"") && tail.matches("<path").count() == 1 && !tail.contains("<circle"), "{tail}");
-    assert_eq!(svg.matches("<g opacity=").count(), 6, "six copies lie over the sharp wheel");
-    // seven wheels of a disc and seven wedges each, the blue middle and the gold edge; the two arrows
-    assert_eq!(svg.matches("<circle").count(), 7 + 2);
-    assert_eq!(svg.matches("<path").count(), 7 * 7 + 2);
+    // one disc and seven wedges of the wheel, the blue middle and the gold edge; the two arrows
+    assert_eq!(svg.matches("<circle").count(), 3);
+    assert_eq!(svg.matches("<path").count(), 7 + 2);
     // the gold edge is the outer half of the stroke the logo had, so it is as thick as on the other pages
-    assert!(svg.contains("stroke-width=\"0.591\"") && !svg.contains("stroke-width=\"1.1815\""));
+    assert!(svg.contains("stroke-width=\"0.59\"") && !svg.contains("stroke-width=\"1.1815\""));
     // the wheel is the one of the favicon, byte for byte
     assert!(svg.contains(&favicon::wheel_disc()));
     assert!(svg.contains(&favicon::wheel_defs()));
@@ -193,9 +199,13 @@ fn the_logo_of_the_blog_has_the_wheel_for_its_disc_and_the_arrow_last() {
 fn the_logo_of_the_blog_has_no_address_but_its_namespace_and_keeps_what_the_logo_has() {
     let svg = blog_logo(LOGO).unwrap();
     assert_eq!(svg.matches("http").count(), 1, "only the namespace");
-    for absent in ["href", "<use", "<image", "<script", "@import", "data:"] {
+    for absent in ["<image", "<script", "@import", "data:", "xlink"] {
         assert!(!svg.contains(absent), "{absent}");
     }
+    // the only links are those of the copies to the wheel in the file
+    let hrefs: Vec<&str> = svg.split("href=\"").skip(1).map(|s| &s[..s.find('"').unwrap()]).collect();
+    assert_eq!(hrefs.len(), 30);
+    assert!(hrefs.iter().all(|h| *h == "#wheel"), "{hrefs:?}");
     // the gold gradient and the blurred shadow of the arrow are the ones of the logo
     for kept in ["<linearGradient id=\"b\"", "<filter id=\"c\"", "<feGaussianBlur stdDeviation=\"1.0502595\"/>", "filter=\"url(#c)\""] {
         assert!(svg.contains(kept), "{kept}");
@@ -224,17 +234,20 @@ fn the_inline_mark_of_the_blog_has_its_own_ids_and_every_reference_finds_one() {
         assert!(!svg.contains("xmlns"), "no namespace in an inline svg");
         for id in BLOG_IDS {
             assert_eq!(svg.matches(&format!("id=\"{prefix}{id}\"")).count(), 1, "{prefix}{id}");
-            assert!(svg.contains(&format!("url(#{prefix}{id})")), "{prefix}{id}");
+            assert!(svg.contains(&format!("url(#{prefix}{id})")) || svg.contains(&format!("href=\"#{prefix}{id}\"")), "{prefix}{id}");
             assert!(!svg.contains(&format!("id=\"{id}\"")), "the plain id {id} is left");
-            assert!(!svg.contains(&format!("url(#{id})")), "the plain reference {id} is left");
+            assert!(!svg.contains(&format!("url(#{id})")) && !svg.contains(&format!("href=\"#{id}\"")), "the plain reference {id} is left");
         }
-        let defined: Vec<&str> = svg.split("id=\"").skip(1).map(|s| &s[..s.find('"').unwrap()]).collect();
+        let defined: Vec<&str> = svg.split(" id=\"").skip(1).map(|s| &s[..s.find('"').unwrap()]).collect();
         assert_eq!(defined.len(), BLOG_IDS.len(), "{defined:?}");
-        for reference in svg.split("url(").skip(1) {
+        let references = svg.split("url(").skip(1).chain(svg.split("href=\"").skip(1));
+        for reference in references {
             let id = reference.strip_prefix('#').expect("a reference to an id");
-            let id = &id[..id.find(')').unwrap()];
+            let id = &id[..id.find(|c| c == ')' || c == '"').unwrap()];
             assert!(defined.contains(&id), "`{id}` is not defined in {defined:?}");
         }
+        // thirty copies of the wheel, each linked to the wheel of this mark
+        assert_eq!(svg.matches(&format!("<use href=\"#{prefix}wheel\"")).count(), 30, "{prefix}");
     }
 }
 
@@ -248,7 +261,7 @@ fn two_marks_of_the_blog_share_no_id_and_a_product_mark_has_none_of_the_wheel() 
     // the mark of a product is the logo with its two stops swapped, as before
     for accent in ACCENTS {
         let mark = orb_mark(Some(accent), "orb-h-");
-        assert!(!mark.contains("<g opacity=") && !mark.contains("#6600b3") && !mark.contains("url(#orb-h-blue)"), "{accent}");
+        assert!(!mark.contains("wheel") && !mark.contains("#6600b3") && !mark.contains("#dcc17c") && !mark.contains("url(#orb-h-blue)"), "{accent}");
         assert_eq!(mark.matches("<circle").count(), 1, "{accent}");
         assert!(mark.contains("id=\"orb-h-a\""), "{accent}");
     }

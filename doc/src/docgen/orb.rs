@@ -8,9 +8,9 @@
 //! buttons of the strip ([`tones`]). [`orb_mark`] gives the result inline, with its own ids, so
 //! that a page can hold several orbs and needs no request for the mark.
 //!
-//! The blog belongs to no product. Its orb has the liturgical wheel for its disc, spun a little, with the blue
-//! of the logo over its middle ([`blog_mark`]). The wheel, its blur steps, the blue middle and the gold
-//! edge take the place of the blue disc of the logo. The shadow and the white arrow of the logo stay, last.
+//! The blog belongs to no product. Its disc is the blue of the logo, with the liturgical wheel, spun and blurred, only
+//! at its edge ([`blog_mark`]). The wheel, its blur steps, the blue middle and the gold edge take the place of the
+//! blue disc of the logo. The shadow and the white arrow of the logo stay, last.
 
 use super::favicon;
 #[cfg(test)]
@@ -135,7 +135,8 @@ pub fn inline_svg(svg: &str, prefix: &str) -> Result<String, String> {
     inline_with(svg, prefix, &IDS)
 }
 
-/// [`inline_svg`] for a drawing whose gradients have the ids `ids`. Each must be defined once and used.
+/// [`inline_svg`] for a drawing whose gradients and groups have the ids `ids`. Each must be defined once and used, in a
+/// `url(#id)` or in the `href="#id"` of a `<use>`.
 fn inline_with(svg: &str, prefix: &str, ids: &[&str]) -> Result<String, String> {
     let open_end = svg
         .find('>')
@@ -150,13 +151,14 @@ fn inline_with(svg: &str, prefix: &str, ids: &[&str]) -> Result<String, String> 
     let mut body = svg[open_end..].trim_end().to_string();
     for id in ids {
         let def = format!("id=\"{id}\"");
-        let uses = format!("url(#{id})");
-        if body.matches(&def).count() != 1 || !body.contains(&uses) {
+        let (uses, links) = (format!("url(#{id})"), format!("href=\"#{id}\""));
+        if body.matches(&def).count() != 1 || !(body.contains(&uses) || body.contains(&links)) {
             return Err(format!("the logo does not define and use the id `{id}` once"));
         }
         body = body
             .replace(&def, &format!("id=\"{prefix}{id}\""))
-            .replace(&uses, &format!("url(#{prefix}{id})"));
+            .replace(&uses, &format!("url(#{prefix}{id})"))
+            .replace(&links, &format!("href=\"#{prefix}{id}\""));
     }
     Ok(format!(
         "<svg class=\"nav-brand-logo\" viewBox=\"{view_box}\" role=\"img\" aria-label=\"Azul\" focusable=\"false\">{body}"
@@ -185,9 +187,9 @@ pub fn orb_mark(accent: Option<&str>, prefix: &str) -> String {
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// The ids of the gradients and of the filter in the logo of the blog: the gold edge, the filter of the shadow of the
-/// arrow, and the blue middle. The blue disc of the logo (`a`) is gone.
-static BLOG_IDS: [&str; 3] = ["b", "c", "blue"];
+/// The ids in the logo of the blog: the gold edge, the filter of the shadow of the arrow, the blue middle and the wheel.
+/// The blue disc of the logo (`a`) is gone.
+static BLOG_IDS: [&str; 4] = ["b", "c", "blue", "wheel"];
 
 /// The text of an element of `svg`, from `<tag ` up to the end of its tag, when `svg` holds exactly one of them.
 fn only_element<'a>(svg: &'a str, tag: &str) -> Result<&'a str, String> {
@@ -200,8 +202,9 @@ fn only_element<'a>(svg: &'a str, tag: &str) -> Result<&'a str, String> {
     Ok(&svg[start..end])
 }
 
-/// The logo with the liturgical wheel for its disc. The blue disc of the logo (its one `<circle>`, and the gradient it
-/// is filled with) is replaced by [`favicon::wheel_disc`], and the gradient of the blue middle joins the definitions.
+/// The logo with the liturgical wheel at the edge of its disc. The blue disc of the logo (its one `<circle>`, and the
+/// gradient it is filled with) is replaced by [`favicon::wheel_disc`], and the gradient of the blue middle and the wheel
+/// join the definitions ([`favicon::wheel_defs`]).
 /// The gold gradient, the shadow of the arrow and the arrow stay where they are, after the disc. It is an error when
 /// the logo is not the one this expects.
 pub fn blog_logo(logo: &str) -> Result<String, String> {

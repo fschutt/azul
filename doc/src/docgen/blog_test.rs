@@ -424,3 +424,22 @@ fn the_preview_pages_show_what_the_screenshots_are_for() {
         }
     }
 }
+
+#[test]
+fn the_pages_of_the_blog_carry_the_orb_with_the_wheel_in_both_sockets_and_no_other_page_does() {
+    let post = page("# T\n\nText.\n");
+    let index = generate_blog_index();
+    for (what, html) in [("post", &post), ("index", &index)] {
+        for prefix in ["orb-h-", "orb-m-"] {
+            for id in ["b", "c", "blue", "wheel"] {
+                assert_eq!(count(html, &format!("id=\"{prefix}{id}\"")), 1, "{what}: {prefix}{id}");
+            }
+            assert_eq!(count(html, &format!("<use href=\"#{prefix}wheel\"")), 30, "{what}: the copies of the wheel in {prefix}");
+        }
+        assert!(html.contains("fill=\"#dcc17c\""), "{what}: the wheel is gold where it was white");
+        assert!(!html.contains("id=\"orb-h-a\""), "{what}: the blue disc of the logo is not in the blog orb");
+    }
+    // the orb of a product page has its own color and no wheel
+    let product = crate::docgen::azlin_nav("workspace");
+    assert!(!product.contains("wheel") && product.contains("id=\"orb-h-a\""));
+}
