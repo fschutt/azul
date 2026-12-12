@@ -1,10 +1,19 @@
 // https://tools.azlin.io, the tool store of AzCI.
 //
-//   GET /v1/index.json           every tool in the store
-//   GET /v1/blobs/sha384-<hex>   the bytes of one tool, up to 1 MiB for each Range request
+//   GET /v1/index.json           every tool and every artifact in the store (ETag)
+//   GET /v1/blobs/sha384-<hex>   the stored bytes of one object, up to 1 MiB for each Range request
 //
 // These are the paths of a tool store in a folder. The database behind them can be
 // swapped for something else without a new AzCI.
+//
+// A blob is named by the sha384 of its PLAIN bytes (a tool or an artifact). What the
+// Worker sends is the stored form: the row says "identity" (the bytes as they are), "zstd"
+// (one zstd frame) or "azc1" (the AZC1 container of libs/compress), and Content-Range counts
+// the stored bytes. The client decodes and checks the plain digest. The chunk rows of an
+// identity blob are keyed by the digest, the chunk rows of a packed blob by "<encoding>:<digest>",
+// so that repacking a row is one UPDATE of the row after the new chunks are in.
+// Run `upload.py --migrate` on the store before this Worker reads it: it needs the columns
+// encoding and stored_size and the table artifacts.
 
 import { Buffer } from "node:buffer";
 
@@ -33,16 +42,33 @@ export default {
 
 async function index(request, env, ctx) {
   const key = new Request(new URL("/v1/index.json", request.url));
-  const cached = await caches.default.match(key);
-  if (cached) return cached;
-  const rows = await query(env, "SELECT * FROM tools ORDER BY name, version, target");
-  const tools = rows.map(publicRow);
-  const response = Response.json(
-    { format: 1, tools, tables: {} },
-    { headers: { "cache-control": "public, max-age=60" } },
-  );
-  ctx.waitUntil(caches.default.put(key, response.clone()));
+  let response = await caches.default.match(key);
+  if (!response) {
+    const rows = await query(env, "SELECT * FROM tools ORDER BY name, version, target");
+    const artifacts = await query(
+      env,
+      "SELECT * FROM artifacts ORDER BY module, engine, patch_set, compiler, settings, target, cpu",
+    );
+    const body = JSON.stringify({ format: 1, tools: rows.map(publicRow), tables: { artifacts } });
+    response = new Response(body, {
+      headers: {
+        "content-type": "application/json",
+        etag: `"${await sha256(body)}"`,
+        "cache-control": "public, max-age=60",
+      },
+    });
+    ctx.waitUntil(caches.default.put(key, response.clone()));
+  }
+  const etag = response.headers.get("etag");
+  if (etag && request.headers.get("if-none-match")?.split(",").some((t) => t.trim() === etag)) {
+    return new Response(null, { status: 304, headers: { etag, "cache-control": "public, max-age=60" } });
+  }
   return response;
+}
+
+async function sha256(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Buffer.from(digest).toString("hex");
 }
 
 // What anyone may read about a tool. The reasons for a patch, the smoke test and how the
@@ -50,6 +76,7 @@ async function index(request, env, ctx) {
 // links are all here, so a tool can be checked against its sources.
 function publicRow(row) {
   const { source, smoke, ...shown } = row;
+  shown.stored_size ??= shown.size;
   try {
     const provenance = JSON.parse(shown.provenance);
     for (const patch of provenance.patches ?? []) delete patch.why;
@@ -60,8 +87,8 @@ function publicRow(row) {
   return shown;
 }
 
-// Some bytes of one tool. A digest always names the same bytes, so they are cached for
-// good and the database is asked once.
+// Some stored bytes of one object. A digest always names the same bytes, so they are cached
+// for good and the database is asked once.
 async function part(request, env, ctx, digest) {
   const range = /^bytes=(\d{1,15})-(\d{1,15})$/.exec(request.headers.get("range") ?? "");
   if (!range) return plain(400, "Ask for a part of the file with Range: bytes=<first>-<last>");
@@ -73,19 +100,24 @@ async function part(request, env, ctx, digest) {
   const key = new Request(url);
   let found = await caches.default.match(key);
   if (!found) {
-    // The rows that hold these bytes. All chunks of a file but the last one are as long
-    // as the first one.
+    // The rows that hold these bytes: the row of the tool or artifact says how they are stored
+    // (size is the stored size) and so under which key the chunks are. All chunks of a blob but
+    // the last one are as long as the first one.
     const rows = await query(
       env,
-      `SELECT t.size AS size, f.chunk AS chunk, c.seq AS seq, c.data AS data
-       FROM (SELECT size FROM tools WHERE digest = ?1 LIMIT 1) AS t
-       JOIN (SELECT length(data) AS chunk FROM chunks WHERE digest = ?1 AND seq = 0) AS f
+      `WITH r AS (
+         SELECT encoding, COALESCE(stored_size, size) AS size FROM tools WHERE digest = ?1
+         UNION ALL SELECT encoding, stored_size FROM artifacts WHERE digest = ?1
+         LIMIT 1),
+       k AS (SELECT size, CASE encoding WHEN 'identity' THEN ?1 ELSE encoding || ':' || ?1 END AS key FROM r)
+       SELECT k.size AS size, length(f.data) AS chunk, c.seq AS seq, c.data AS data
+       FROM k JOIN chunks AS f ON f.digest = k.key AND f.seq = 0
        LEFT JOIN chunks AS c
-         ON c.digest = ?1 AND c.seq BETWEEN ?2 / f.chunk AND ?3 / f.chunk
+         ON c.digest = k.key AND c.seq BETWEEN ?2 / length(f.data) AND ?3 / length(f.data)
        ORDER BY c.seq`,
       [digest, first, last],
     );
-    if (rows.length === 0) return plain(404, "There is no such tool.");
+    if (rows.length === 0) return plain(404, "There is no such object.");
     const { size, chunk, seq } = rows[0];
     if (first >= size) return plain(416, "The file ends before that.");
     const end = Math.min(last, size - 1);
