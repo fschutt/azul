@@ -1,0 +1,237 @@
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index 0b99c49..2fc524f 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -444,6 +444,26 @@ impl VirtualFile for File {
+         self.metadata().len()
+     }
+ 
++    fn host_identity(&self) -> Option<[u64; 5]> {
++        #[cfg(unix)]
++        {
++            use std::os::unix::fs::MetadataExt;
++            let m = self.inner_std.metadata().ok()?;
++            let ns = |secs: i64, nanos: i64| (secs as u64).wrapping_mul(1_000_000_000).wrapping_add(nanos as u64);
++            Some([
++                m.dev(),
++                m.ino(),
++                m.len(),
++                ns(m.mtime(), m.mtime_nsec()),
++                ns(m.ctime(), m.ctime_nsec()),
++            ])
++        }
++        #[cfg(not(unix))]
++        {
++            None
++        }
++    }
++
+     fn set_len(&mut self, new_size: u64) -> crate::Result<()> {
+         fs::File::set_len(&self.inner_std, new_size).map_err(Into::into)
+     }
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index 4207c9c..2175758 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -367,6 +367,12 @@ pub trait VirtualFile:
+     /// the size of the file in bytes
+     fn size(&self) -> u64;
+ 
++    /// What names the file on the host, if it is a host file: device, inode, size, time of the last modification and time of
++    /// the last change of the inode, both in nanoseconds. A file that is not a host file answers `None`.
++    fn host_identity(&self) -> Option<[u64; 5]> {
++        None
++    }
++
+     /// Change the size of the file, if the `new_size` is greater than the current size
+     /// the extra bytes will be allocated and zeroed
+     fn set_len(&mut self, new_size: u64) -> Result<()>;
+diff --git a/lib/wasix/src/bin_factory/mod.rs b/lib/wasix/src/bin_factory/mod.rs
+index 05adb29..75d2936 100644
+--- a/lib/wasix/src/bin_factory/mod.rs
++++ b/lib/wasix/src/bin_factory/mod.rs
+@@ -31,7 +31,7 @@ use crate::{
+         command::{Commands, VirtualCommand},
+         task::TaskJoinHandle,
+     },
+-    runtime::module_cache::HashedModuleData,
++    runtime::module_cache::{HashedModuleData, ModuleCache},
+ };
+ 
+ #[derive(Debug, Clone)]
+@@ -39,6 +39,8 @@ pub struct BinFactory {
+     pub(crate) commands: Commands,
+     runtime: Arc<dyn Runtime + Send + Sync + 'static>,
+     pub(crate) local: Arc<RwLock<HashMap<String, Option<CommandBinaryPackage>>>>,
++    /// The path of an executable, the identity of the file at the last spawn and the hash of its bytes.
++    exec_hashes: Arc<RwLock<HashMap<String, ([u64; 5], wasmer_types::ModuleHash)>>>,
+ }
+ 
+ impl BinFactory {
+@@ -47,6 +49,7 @@ impl BinFactory {
+             commands: Commands::new_with_builtins(runtime.clone()),
+             runtime,
+             local: Arc::new(RwLock::new(HashMap::new())),
++            exec_hashes: Arc::new(RwLock::new(HashMap::new())),
+         }
+     }
+ 
+@@ -102,7 +105,7 @@ impl BinFactory {
+         self.get_executable(name, fs)
+             .await
+             .and_then(|executable| match executable {
+-                Executable::Wasm(_) | Executable::Script(_) => None,
++                Executable::Wasm(_) | Executable::KnownWasm(_) | Executable::Script(_) => None,
+                 Executable::BinaryPackage(pkg) => Some(pkg),
+             })
+     }
+@@ -141,7 +144,7 @@ impl BinFactory {
+             // is a filesystem lookup: see this method's docs for why a builtin
+             // interpreter is out of reach.
+             for _ in 0..MAX_SHEBANG_DEPTH {
+-                let (resolved_name, executable) = self
++                let (resolved_name, executable, identity) = self
+                     .get_executable_for_spawn(name.as_str(), &env)
+                     .await?
+                     .ok_or_else(|| SpawnError::BinaryNotFound {
+@@ -152,9 +155,38 @@ impl BinFactory {
+                 match executable {
+                     Executable::Wasm(bytes) => {
+                         let data = HashedModuleData::new(bytes.clone());
++                        if let Some(identity) = identity {
++                            // A file that was changed only a moment ago can be changed again within the same tick of the
++                            // clock of the file system, with the same times. Such a file is not remembered; the spawns that
++                            // come later than that find it unchanged or read it again.
++                            let now = std::time::SystemTime::now()
++                                .duration_since(std::time::UNIX_EPOCH)
++                                .map_or(0, |d| d.as_nanos() as u64);
++                            if now.saturating_sub(identity[3].max(identity[4])) > 2_000_000_000 {
++                                self.exec_hashes
++                                    .write()
++                                    .unwrap()
++                                    .insert(name.clone(), (identity, *data.hash()));
++                            }
++                        }
+                         commit_script_args(&env, rewritten_args);
+                         return spawn_exec_wasm(data, name.as_str(), env, &self.runtime).await;
+                     }
++                    Executable::KnownWasm(hash) => {
++                        // The file is the one that was hashed before: the module cache is asked with that hash. If it
++                        // does not hold the module, forget the file and take the way of a file not seen before.
++                        let engine = self.runtime.engine();
++                        match self.runtime.module_cache().load(hash, &engine).await {
++                            Ok(module) => {
++                                commit_script_args(&env, rewritten_args);
++                                return spawn_exec_module(module, env, &self.runtime);
++                            }
++                            Err(_) => {
++                                self.exec_hashes.write().unwrap().remove(name.as_str());
++                                continue;
++                            }
++                        }
++                    }
+                     Executable::BinaryPackage(pkg) => {
+                         {
+                             // Resolve the command first: a package without this
+@@ -259,7 +291,7 @@ impl BinFactory {
+         &self,
+         name: &str,
+         env: &WasiEnv,
+-    ) -> Result<Option<(String, Executable)>, SpawnError> {
++    ) -> Result<Option<(String, Executable, Option<[u64; 5]>)>, SpawnError> {
+         if name.contains('/') {
+             let name = if name.starts_with('/') {
+                 name.to_string()
+@@ -267,7 +299,7 @@ impl BinFactory {
+                 env.state.fs.relative_path_to_absolute(name.to_string())
+             };
+             let executable = self.get_executable_from_wasi_fs(&name, env).await?;
+-            return Ok(executable.map(|executable| (name, executable)));
++            return Ok(executable.map(|(executable, identity)| (name, executable, identity)));
+         }
+ 
+         for directory in executable_search_path(env) {
+@@ -281,8 +313,8 @@ impl BinFactory {
+             } else {
+                 env.state.fs.relative_path_to_absolute(path)
+             };
+-            if let Some(executable) = self.get_executable_from_wasi_fs(&path, env).await? {
+-                return Ok(Some((path, executable)));
++            if let Some((executable, identity)) = self.get_executable_from_wasi_fs(&path, env).await? {
++                return Ok(Some((path, executable, identity)));
+             }
+         }
+ 
+@@ -293,9 +325,19 @@ impl BinFactory {
+         &self,
+         path: &str,
+         env: &WasiEnv,
+-    ) -> Result<Option<Executable>, SpawnError> {
++    ) -> Result<Option<(Executable, Option<[u64; 5]>)>, SpawnError> {
+         if let Some(binary) = self.local.read().unwrap().get(path).cloned().flatten() {
+-            return Ok(Some(Executable::BinaryPackage(binary)));
++            return Ok(Some((Executable::BinaryPackage(binary), None)));
++        }
++        // The identity of the file is taken before its bytes are read, never after.
++        let identity = executable_identity(env, path);
++        if let Some(identity) = identity {
++            let known = self.exec_hashes.read().unwrap().get(path).copied();
++            if let Some((remembered, hash)) = known {
++                if remembered == identity {
++                    return Ok(Some((Executable::KnownWasm(hash), Some(identity))));
++                }
++            }
+         }
+ 
+         match load_executable_from_wasi_fs(env, Path::new(path), self.runtime()).await {
+@@ -306,7 +348,7 @@ impl BinFactory {
+                         .unwrap()
+                         .insert(path.to_string(), Some(package.clone()));
+                 }
+-                Ok(Some(executable))
++                Ok(Some((executable, identity)))
+             }
+             // A script whose shebang cannot be used is not a missing file, and
+             // continuing the PATH walk would report the wrong error.
+@@ -343,6 +385,8 @@ fn executable_search_path(env: &WasiEnv) -> Vec<String> {
+ 
+ pub enum Executable {
+     Wasm(OwnedBuffer),
++    /// A file whose bytes were hashed at an earlier spawn and have not changed since: only the hash.
++    KnownWasm(wasmer_types::ModuleHash),
+     BinaryPackage(CommandBinaryPackage),
+     Script(Shebang),
+ }
+@@ -462,6 +506,32 @@ async fn load_executable_from_filesystem(
+     }
+ }
+ 
++/// What names the file behind `path` on the host: device, inode, size, modification time and change time (see `VirtualFile::host_identity`).
++/// The file is opened the way `load_executable_from_wasi_fs` finds it. `None` when it is not a host file or cannot be opened.
++fn executable_identity(env: &WasiEnv, path: &str) -> Option<[u64; 5]> {
++    let backing = match env
++        .state
++        .fs
++        .get_inode_at_path(&env.state.inodes, VIRTUAL_ROOT_FD, path, true)
++    {
++        Ok(inode) => {
++            let kind = inode.read();
++            match &*kind {
++                Kind::File { path, .. } => path.clone(),
++                _ => return None,
++            }
++        }
++        Err(_) => std::path::PathBuf::from(path),
++    };
++    let file = env
++        .fs_root()
++        .new_open_options()
++        .read(true)
++        .open(&backing)
++        .ok()?;
++    file.host_identity()
++}
++
+ async fn load_executable_from_wasi_fs(
+     env: &WasiEnv,
+     path: &Path,
