@@ -232,7 +232,7 @@ def main(argv):
     else:
         lines, problems = check_assets(args.directory)
         if not lines:
-            lines = [f"no release asset of the manifest in {args.directory}"]
+            problems = [f"no release asset of the manifest in {args.directory}: nothing was checked"]
     for line in lines + problems:
         print(line)
     return 1 if problems else 0

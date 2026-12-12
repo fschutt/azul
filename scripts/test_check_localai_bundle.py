@@ -439,11 +439,12 @@ class PublishTest(unittest.TestCase):
             self.assertIn("AzMail-linux.tar.gz: has no libazul_localai_candle.so", text)
             self.assertIn("AzWidgets does not offer on-device AI", text)
 
-    def test_an_empty_folder_has_nothing_to_check_and_nothing_wrong(self):
+    def test_a_folder_without_any_asset_fails_because_nothing_was_checked(self):
         with tempfile.TemporaryDirectory() as d:
             with contextlib.redirect_stdout(io.StringIO()) as printed:
-                self.assertEqual(clb.main(["assets", d]), 0)
+                self.assertEqual(clb.main(["assets", d]), 1)
             self.assertIn("no release asset of the manifest", printed.getvalue())
+            self.assertIn("nothing was checked", printed.getvalue())
 
 
 class PhoneBuildTest(unittest.TestCase):

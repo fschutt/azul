@@ -159,7 +159,8 @@ fn code_of(e: &AiError) -> i32 {
         AiError::NoModel => AZL_NO_MODEL,
         AiError::Cancelled => AZL_CANCELLED,
         AiError::TooLarge(_) => AZL_TOO_LARGE,
-        AiError::Backend(_) => AZL_BACKEND,
+        // the library cannot produce it (the app says it when it finds no library), a code is needed all the same
+        AiError::Backend(_) | AiError::RuntimeMissing { .. } => AZL_BACKEND,
     }
 }
 
