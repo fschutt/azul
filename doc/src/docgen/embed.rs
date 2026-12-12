@@ -20,6 +20,8 @@
 //! markup is here, the rules are in `templates/embed.css`. A Vimeo video keeps its frame.
 
 use std::collections::VecDeque;
+
+use super::html_scan::attribute;
 use crate::docgen::example_block::esc;
 
 /// The longest start time that is taken: 100 hours.
@@ -347,13 +349,6 @@ fn unescape(s: &str) -> String {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&")
-}
-
-fn attribute<'a>(attributes: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    attributes
-        .iter()
-        .find(|(n, _)| n == name)
-        .map(|(_, v)| v.as_str())
 }
 
 /// The position of the ASCII `needle` in `haystack`, ignoring case.

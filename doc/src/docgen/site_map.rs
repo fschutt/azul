@@ -684,11 +684,8 @@ pub fn ui_pages_in(ui_dir: &Path) -> Vec<String> {
 /// The site paths of the pages under `dir`, which the site serves as `prefix`.
 pub fn pages_in(dir: &Path, prefix: &str) -> Vec<String> {
     let mut pages = BTreeSet::new();
-    for entry in walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        let Ok(rel) = entry.path().strip_prefix(dir) else {
+    for path in super::site_pictures::html_pages(dir) {
+        let Ok(rel) = path.strip_prefix(dir) else {
             continue;
         };
         let rel = rel.to_string_lossy().replace('\\', "/");

@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use super::SITE_ROOT;
+use super::{site_pictures, SITE_ROOT};
 
 /// The path of an address on this site, so that a link on a page does not leave the site it is
 /// on. `https://azul.rs/ui/guide` becomes `/ui/guide`. Other addresses are returned as they are.
@@ -141,15 +141,8 @@ pub fn lint_page(html: &str) -> Vec<String> {
 pub fn lint(root: &Path) -> Vec<String> {
     let linter = Linter::new();
     let mut out = Vec::new();
-    for entry in walkdir::WalkDir::new(root)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("html") {
-            continue;
-        }
-        let Ok(html) = std::fs::read_to_string(path) else {
+    for path in site_pictures::html_pages(root) {
+        let Ok(html) = std::fs::read_to_string(&path) else {
             continue;
         };
         let found = linter.page(&html);
@@ -158,7 +151,7 @@ pub fn lint(root: &Path) -> Vec<String> {
         }
         let rel = path
             .strip_prefix(root)
-            .unwrap_or(path)
+            .unwrap_or(&path)
             .display()
             .to_string();
         let shown: Vec<&str> = found.iter().take(PER_PAGE).map(String::as_str).collect();

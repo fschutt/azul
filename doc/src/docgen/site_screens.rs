@@ -24,12 +24,14 @@
 //! passes that in: this module reads no environment.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
 
 use serde_derive::Deserialize;
+
+use super::site_pictures;
 
 /// The `schema` of `screens.json` and of the scene data.
 pub const SCHEMA: u32 = 1;
@@ -428,17 +430,12 @@ pub fn load(root: &Path) -> Result<Vec<AppScreens>, Vec<String>> {
 /// The screens of the project's input folder. `Ok(None)` when it does not exist.
 /// It is an error when the build requires the folder (`required`).
 pub fn load_input(project_root: &Path, required: bool) -> Result<Option<Vec<AppScreens>>, Vec<String>> {
-    let root = input_dir(project_root);
-    if !root.is_dir() {
-        if required {
-            return Err(vec![format!(
-                "{} is missing and the build requires the screenshots: the website job unpacks the site-app-shots artifact there",
-                root.display()
-            )]);
-        }
-        return Ok(None);
-    }
-    load(&root).map(Some)
+    site_pictures::load_folder(
+        &input_dir(project_root),
+        required,
+        "the screenshots: the website job unpacks the site-app-shots artifact there",
+        load,
+    )
 }
 
 /// Copies the images of the checked folders of the input into `<site_root>/apps/<slug>/`.
@@ -469,17 +466,6 @@ pub fn publish(project_root: &Path, site_root: &Path, required: bool) -> anyhow:
 
 /// The pages that may show a screenshot: the HTML files at the root of the site and under `apps/`.
 fn pages_of(site_root: &Path) -> Vec<PathBuf> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(rd) = fs::read_dir(dir) else { return };
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, out);
-            } else if path.extension().is_some_and(|e| e == "html") {
-                out.push(path);
-            }
-        }
-    }
     let mut pages = Vec::new();
     if let Ok(rd) = fs::read_dir(site_root) {
         for entry in rd.flatten() {
@@ -489,7 +475,7 @@ fn pages_of(site_root: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    walk(&site_root.join("apps"), &mut pages);
+    pages.extend(site_pictures::html_pages(&site_root.join("apps")));
     pages.sort();
     pages
 }
@@ -515,30 +501,7 @@ pub fn verify_tree(site_root: &Path) -> Vec<String> {
         }
     }
     on_disk.sort();
-    let mut shown: BTreeSet<String> = BTreeSet::new();
-    let mut problems = Vec::new();
-    for page in pages_of(site_root) {
-        let Ok(text) = fs::read_to_string(&page) else { continue };
-        let mut rest = text.as_str();
-        while let Some(at) = rest.find("/apps/") {
-            rest = &rest[at..];
-            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || "/-_.".contains(c))).unwrap_or(rest.len());
-            let url = &rest[..end];
-            rest = &rest[end..];
-            if url.ends_with(".webp") {
-                if !on_disk.iter().any(|u| u == url) {
-                    problems.push(format!("{} shows {url}, which is not in the site", page.strip_prefix(site_root).unwrap_or(&page).display()));
-                }
-                shown.insert(url.to_string());
-            }
-        }
-    }
-    for url in &on_disk {
-        if !shown.contains(url) {
-            problems.push(format!("{url} is in the site but no page shows it"));
-        }
-    }
-    problems
+    site_pictures::scan_pages(site_root, "/apps/", &on_disk, &pages_of(site_root))
 }
 
 #[cfg(test)]
