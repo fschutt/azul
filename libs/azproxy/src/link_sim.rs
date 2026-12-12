@@ -269,12 +269,6 @@ impl Transport for LinkSim {
     }
 }
 
-impl Transport for Arc<LinkSim> {
-    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
-        LinkSim::send(self, call)
-    }
-}
-
 /// The endpoint on a loopback socket.
 pub struct HttpSim {
     pub addr: SocketAddr,

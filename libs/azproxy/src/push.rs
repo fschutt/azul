@@ -135,7 +135,7 @@ pub(crate) mod remote_push {
              echo \"AZ-NOTE=$(printf '%s' \"$OUT\" | tail -n 1)\"\n\
              echo 'AZ-STATE=changed'\n",
             stage = sh_quote(stage),
-            root = sh_quote(&crate::connect::server_root().display().to_string()),
+            root = sh_quote(root),
         )
     }
 

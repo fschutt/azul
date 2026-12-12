@@ -1,10 +1,42 @@
 # azproxy
 
-The mini PageProxy. One program that installs itself on a server over ssh, follows one place of a drive (a `.sdt` file),
-and serves the newest verified version of that file as static pages, over HTTPS.
+The mini PageProxy. One program that installs itself on a server over ssh, follows a public link (a `.sdt` file), and
+serves the newest verified version of that file as static pages, over HTTPS. A file can also be put on it by hand.
 
 Run `azproxy help` for the commands and `azproxy help limits` for every cap and how to change it. The format it reads is
 in `libs/sdt` (`CUT.md` says which part of the specification this version has).
+
+## A public link
+
+```text
+azproxy follow 'https://drive.azlin.io/l/abcdefghijkl#pk=<64 hexadecimal digits>' --proxy NAME
+```
+
+The part after the `#` is the public key of the publisher. `azproxy package` prints it. The proxy keeps it and takes only
+files that this key signed. The part after the `#` is never sent to the server.
+
+What the proxy asks, and what it never does:
+
+* `GET /l/<id>` (a 12-character id or a slug), every `poll-seconds` (60 by default), with `If-None-Match` and the
+  `ETag` it saw last. `304 Not Modified` means nothing changed: one small request, no body.
+* A new file is read in pieces with `Range: bytes=A-B` (4 MiB each, `If-Match` after the first piece, so a file that
+  changes in the middle of a read is dropped and read again). The size is checked against `container-bytes` before it is
+  read, and every rule of the container is checked before the file is taken.
+* `404` and `410` mean the page is gone or the link is paused: the live version keeps answering. A link that does not
+  answer, or answers `429` or `503`, is a longer wait: the wait doubles up to `backoff-seconds` (900 by default).
+* A redirect is never followed. An answer with no `ETag`, a weak `ETag`, or a `Range` that is not honoured is refused
+  with the reason. Only https links are followed (`http` for this computer only, for tests).
+* An older version is refused (`refuse-older`, on by default). Roll back by publishing the old files again with a higher
+  version. The same version with other content is refused too.
+
+`azproxy push FILE.sdt --proxy NAME` puts a file on the proxy by hand, over ssh, through the same checks, and the proxy
+switches to it within a second. The next look at the link then sees an older file and refuses it, so push is for a page
+that has no link, or for the hour in which the link is down. `azproxy accept FILE` is the part that runs on the server.
+
+`link_sim.rs` is a simulator of the endpoint, written from RFC 9110 (conditional requests, `ETag`, `Range`, `206`, `304`,
+`412`, `416`) and from the storage design (`/l/<id or slug>`). Its seven known deviations from the real server are at the
+top of the file: for example no TLS, the answer for a paused link is a guess, and the real `ETag` may be a version id.
+The tests and the smoke test run against the simulator, not against `drive.azlin.io`, which does not exist yet.
 
 ## HTTPS
 
@@ -41,6 +73,8 @@ a browser.
 
 ## What is not here yet
 
+* More than one site on a proxy (host based). Planned as the next change: one follower, one set of versions and one
+  certificate for each host.
 * Certificates from a certificate authority over ACME (a certificate is a file you give it).
 * The certificate and key in the secrets store (`libs/azlin-secrets`); today they are a 0600 file in the state folder.
 * The key of the owner in the keyring, the pinned publisher and the exchange of keys at install: the owner key is a file
@@ -50,4 +84,5 @@ a browser.
 ## Tests
 
 `cargo test -p azlin-azproxy` (and `--no-default-features` for the program that runs on a server). `smoke.sh` runs the
-whole flow against the sshd of a CI runner: install, package, connect, serve, update, HTTPS with a rotation. Runners only.
+whole flow against the sshd of a CI runner: install, package, connect, serve, update, HTTPS with a rotation, a public
+link through the simulator, a push. Runners only.

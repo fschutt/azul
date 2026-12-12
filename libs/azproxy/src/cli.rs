@@ -148,7 +148,7 @@ fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i3
         Some(object) => format!("Next: put {target} at {object} in the place of {proxy}"),
         None => format!("Next: azproxy push {target} --proxy {proxy}"),
     };
-    say(out, &format!("packaged {folder}: {} files, {} bytes, version {}, root {}\n{next}\n", made.files, made.bytes, made.version, azlin_sdt::text::hex(&made.root)[..16].to_string()))?;
+    say(out, &format!("packaged {folder}: {} files, {} bytes, version {}, root {}\na link to this page ends with #pk={}\n{next}\n", made.files, made.bytes, made.version, azlin_sdt::text::hex(&made.root)[..16].to_string(), azlin_sdt::text::hex(&made.publisher)))?;
     Ok(exit::OK)
 }
 

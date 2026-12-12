@@ -50,6 +50,11 @@ azlin-storage = { path = "../storage", features = ["testing"] }
 name = "azproxy"
 path = "src/lib.rs"
 
+[[example]]
+name = "link_sim"
+path = "examples/link_sim.rs"
+required-features = ["link-sim"]
+
 [[bin]]
 name = "azproxy"
 path = "src/main.rs"

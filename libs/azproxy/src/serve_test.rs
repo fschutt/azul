@@ -55,7 +55,7 @@ fn a_proxy_answers_503_until_the_first_look_and_then_serves_the_site_without_a_r
     assert!(get(started.addr, "/").starts_with("HTTP/1.1 503 "));
 
     let sim = LinkSim::new();
-    let runner = Runner { store: &store, limits: &limits, opener: &NoOpener, transport: &sim, shared: &started.shared, keeper: None };
+    let runner = Runner { store: &store, limits: &limits, opener: &NoOpener, transport: &*sim, shared: &started.shared, keeper: None };
     assert_eq!(runner.step(1).status.state, State::Waiting);
     let (bytes, _) = container(&keys, SITE, 1, &small_site());
     put(&drive, "site.sdt", &bytes, 1_700_000_050);
