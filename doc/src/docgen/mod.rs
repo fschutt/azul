@@ -1011,6 +1011,14 @@ pub fn get_landing_head_tags(inline_css: bool) -> String {
             .to_string()
     };
 
+    let common = head_common(base_url, &favicon::links_or("overview", &default_favicon(base_url)), &css_tag);
+    format!("{common}\n      {}\n    ", review_tags(base_url))
+}
+
+/// The tags of the head that the landing page and the docs pages share: the meta tags, the theme
+/// script, the font to preload, the icon, the stylesheets of the code and of the search, and the
+/// styles of the page. The text ends with `css_tag`, and the caller adds its own tags after it.
+fn head_common(base_url: &str, favicon: &str, css_tag: &str) -> String {
     format!(
         "
       <meta charset='utf-8'/>
@@ -1027,22 +1035,31 @@ pub fn get_landing_head_tags(inline_css: bool) -> String {
       {favicon}
       <link rel='stylesheet' href='{base_url}/prism/prism.min.css'>
       <link rel='stylesheet' href='{base_url}/azul-search.css'>
-      {css_tag}
-      <!-- TEMPORARY doc-review tool (remove this line + azul-review.js in a later release) -->
-      <script defer src='{base_url}/azul-review.js'></script>
-    ",
-        base_url = base_url,
-        css_tag = css_tag,
-        favicon = favicon::links_or("overview", &default_favicon(base_url)),
+      {css_tag}",
         theme_boot = get_theme_boot_script()
+    )
+}
+
+/// The script of the doc-review tool, with the comment that says when it goes.
+fn review_tags(base_url: &str) -> String {
+    format!(
+        "<!-- TEMPORARY doc-review tool (remove this line + azul-review.js in a later release) -->
+      <script defer src='{base_url}/azul-review.js'></script>"
     )
 }
 
 /// The icon of a page that belongs to no product: the one `favicon.ico` of the site.
 fn default_favicon(base_url: &str) -> String {
+    default_icon_links(base_url, '\'', "      ")
+}
+
+/// The pair of links to the one `favicon.ico` below `base_url`. `quote` is the quote of the
+/// attributes, and `joint` is what the second link starts with after the line break.
+pub fn default_icon_links(base_url: &str, quote: char, joint: &str) -> String {
+    let q = quote;
     format!(
-        "<link rel='icon' type='image/x-icon' href='{base_url}/favicon.ico'>\n      \
-         <link rel='shortcut icon' type='image/x-icon' href='{base_url}/favicon.ico'>"
+        "<link rel={q}icon{q} type={q}image/x-icon{q} href={q}{base_url}/favicon.ico{q}>\n{joint}\
+         <link rel={q}shortcut icon{q} type={q}image/x-icon{q} href={q}{base_url}/favicon.ico{q}>"
     )
 }
 
@@ -1232,33 +1249,11 @@ pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>, page_id: &st
         css_tag.push_str(&format!("\n      <style>\n{}\n</style>", family));
     }
 
+    let common = head_common(base_url, &favicon::links_or(page_id, &default_favicon(base_url)), &css_tag);
     format!(
-        "
-      <meta charset='utf-8'/>
-      <meta name='viewport' content='width=device-width, initial-scale=1'>
-      <meta http-equiv='Content-Type' content='text/html; charset=utf-8'/>
-      <meta name='description' content='Azul is a standalone GUI library working on six platforms \
-         (desktop, mobile, web), seventeen programming languages, two rendering modes (CPU / GPU) \
-         and zero external dependencies.'>
-      <meta name='keywords' content='gui, rust, user interface'>
-
-      {theme_boot}
-      <link rel='preload' as='font' href='{base_url}/fonts/CalmetUI-Regular.ttf' \
-         type='font/ttf' crossorigin='anonymous'>
-      {favicon}
-      <link rel='stylesheet' href='{base_url}/prism/prism.min.css'>
-      <link rel='stylesheet' href='{base_url}/azul-search.css'>
-      {css_tag}
-      {anchor_link}
-      <!-- TEMPORARY doc-review tool (remove this line + azul-review.js in a later release) -->
-      <script defer src='{base_url}/azul-review.js'></script>
-      <script defer src='{base_url}/docs-justify.js'></script>
-    ",
-        base_url = base_url,
-        css_tag = css_tag,
-        favicon = favicon::links_or(page_id, &default_favicon(base_url)),
+        "{common}\n      {anchor_link}\n      {review}\n      <script defer src='{base_url}/docs-justify.js'></script>\n    ",
         anchor_link = get_anchor_link_script(),
-        theme_boot = get_theme_boot_script()
+        review = review_tags(base_url),
     )
 }
 
@@ -1741,6 +1736,11 @@ mod heading_scale_test;
 /// What the tests of several modules share: `api.json`, the catalog of the widgets, a deep stack.
 #[cfg(test)]
 mod test_support;
+
+/// The head, the theme script and the footer that every page of the site gets.
+#[cfg(test)]
+#[path = "page_shell_test.rs"]
+mod page_shell_test;
 
 /// What the tests of the hero pictures and of the screenshots share: a WebP file with a header, a site folder.
 #[cfg(test)]
