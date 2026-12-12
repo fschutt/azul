@@ -235,6 +235,11 @@ to = "/blog"
 # the apps in each group in order. `package` is the app in scripts/demo_apps.toml, `name` the name the
 # menu shows. An app of the demo list that is in none of these groups is a hidden demo: its pages are
 # written and carry `noindex`, and no menu, list, card or sitemap names it.
+#
+# `linked = false` on an app is the one switch that takes it off the links. Its name stays in the menu, the
+# drawer and the list of apps as plain text. No page links its address, and it is not in the sitemap or the
+# search. Its pages are still written, with `noindex` and without links of their own, so an address typed by
+# hand keeps working. Delete the line to link the app again.
 
 [[app_group]]
 title = "Workspace"

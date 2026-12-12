@@ -7,6 +7,10 @@
 //! navigation, the sitemap and the search. [`SiteMap::verify_tree`] runs on the finished build
 //! and fails when the file of a public page is missing or when a planned page already exists.
 //! That keeps the flag honest: whoever adds a page removes the flag in the same commit.
+//!
+//! The entry of an app in a group can say `linked = false`. The menus still name the app, as plain text.
+//! The sitemap, the search and the lists of public paths leave it out, and [`SiteMap::verify_tree`] does not
+//! ask for its file. The pages of the app are written by `apps.rs`.
 
 use std::{
     collections::BTreeSet,
@@ -58,11 +62,22 @@ pub struct AppGroup {
 }
 
 /// An app in a group: its package in the demo list and the name the menu shows.
+///
+/// `linked = false` is the one switch that takes an app off the links of the site. Its name stays in the
+/// menu, the drawer and the list of apps as plain text. No page links its address, and it is not in the
+/// sitemap or the search. Its pages are still written, with `noindex` and without links of their own, so
+/// an address typed by hand keeps working. Delete the line to link the app again.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroupApp {
     pub package: String,
     pub name: String,
+    #[serde(default = "yes")]
+    pub linked: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// An app with a card on the front page: its name there, its package in the demo list and the
@@ -141,6 +156,10 @@ pub struct Page {
     /// beta banner and no icon of a product, and its initial keeps the red. The blog is one.
     #[serde(default)]
     pub standalone: bool,
+    /// False for the entry of an app whose group entry says `linked = false`: the menus show the title as
+    /// plain text, and no list of pages names the address. The file does not set it. `with_apps` does.
+    #[serde(skip_deserializing, default = "yes")]
+    pub linked: bool,
 }
 
 impl Page {
@@ -404,6 +423,16 @@ impl SiteMap {
         }
     }
 
+    /// True unless the group entry of the app says `linked = false`. An app that is in no group is linked
+    /// as far as this goes: it has no entry to unlink.
+    pub fn is_app_linked(&self, package: &str) -> bool {
+        self.app_groups
+            .iter()
+            .flat_map(|g| g.apps.iter())
+            .find(|a| a.package == package)
+            .is_none_or(|a| a.linked)
+    }
+
     /// The app of the suite: the front app with `suite = true`.
     pub fn suite_app(&self) -> Option<&FrontApp> {
         self.front_apps.iter().find(|f| f.suite)
@@ -414,11 +443,12 @@ impl SiteMap {
         self.products.iter().find(|p| p.id == id)
     }
 
-    /// The paths of the public internal pages, without fragments, each once.
+    /// The paths of the public internal pages, without fragments, each once. The page of an unlinked app is
+    /// not one of them: nothing names its address.
     pub fn public_paths(&self) -> BTreeSet<String> {
         let mut paths = BTreeSet::new();
         for product in &self.products {
-            for page in product.pages().filter(|p| p.is_public() && !p.external) {
+            for page in product.pages().filter(|p| p.is_public() && p.linked && !p.external) {
                 paths.insert(page.path().to_string());
             }
         }
@@ -474,7 +504,7 @@ impl SiteMap {
         let mut entries = Vec::new();
         for product in &self.products {
             let home = product.home().map(|h| h.id.as_str());
-            for page in product.pages().filter(|p| p.is_public()) {
+            for page in product.pages().filter(|p| p.is_public() && p.linked) {
                 let is_home = Some(page.id.as_str()) == home;
                 entries.push(Entry {
                     k: "g",
@@ -499,12 +529,13 @@ impl SiteMap {
     /// Checks the finished build in `root` against the map. Returns one line per problem.
     ///
     /// A public page needs its file, and the `#fragment` of its href needs an element with that
-    /// id. A planned page must not have a file yet: its flag is stale.
+    /// id. A planned page must not have a file yet: its flag is stale. The page of an unlinked app is
+    /// left out: nothing links it, so a missing file leaves no dead link.
     pub fn verify_tree(&self, root: &Path) -> Vec<String> {
         let mut problems = Vec::new();
         let mut entries: Vec<TreeEntry<'_>> = Vec::new();
         for product in &self.products {
-            for page in product.pages().filter(|p| !p.external) {
+            for page in product.pages().filter(|p| !p.external && p.linked) {
                 entries.push(TreeEntry {
                     id: &page.id,
                     path: page.path(),

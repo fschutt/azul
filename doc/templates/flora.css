@@ -1210,6 +1210,32 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
     color: var(--tab-hint, var(--fl-acc));
     text-decoration-color: var(--tab-hint, var(--fl-acc));
 }
+/* The name of an app that has no page to open (`linked = false` in the site map) is plain text. It
+   has the size and the place of an entry, in the soft grey of the group names. It has no line under
+   it, no hover, no focus and no pointer of a link: nothing in it reacts. */
+.fl-plain {
+    color: var(--fl-soft1);
+    cursor: default;
+}
+.fl-fly .fl-plain {
+    display: block;
+    padding: 4px 10px;
+    font-family: var(--font-ui);
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1.35;
+}
+.mobile-menu li .fl-plain {
+    display: flex;
+    align-items: center;
+    min-height: 42px;
+    padding: 4px 16px 4px 40px;
+    font-family: var(--font-ui);
+    font-size: 17px;
+    font-weight: 600;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
 @media (prefers-reduced-motion: reduce) {
     .fl-fly { transition: none; }
 }

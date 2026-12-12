@@ -3,8 +3,9 @@
 //!
 //! The list of the apps is data in `scripts/demo_apps.toml`. The groups of the menu, their order
 //! and the names of the apps in it are data in `doc/site_map.toml`. An app in no group is a hidden
-//! demo: its pages are written and carry `noindex`, and nothing links them. The builds are the
-//! ones the Demos section of the release page links. Nothing on these pages is written by hand
+//! demo: its pages are written and carry `noindex`, and nothing links them. An app whose entry in a group
+//! says `linked = false` is written the same way, and its name stays in the menus as plain text. The builds
+//! are the ones the Demos section of the release page links. Nothing on these pages is written by hand
 //! except the names of the sections.
 
 use std::path::{Path, PathBuf};
@@ -80,6 +81,14 @@ pub fn is_listed(map: &SiteMap, app: &App) -> bool {
             .any(|g| g.apps.iter().any(|a| a.package == app.package))
 }
 
+/// True when pages may link the app: it is the app of the suite, or it is in a group and the entry of the
+/// group does not say `linked = false`. An app in no group is a hidden demo, and nothing links it either.
+/// An app that is not linked keeps its name in the menus as plain text, and its pages are written like those
+/// of a hidden demo.
+pub fn is_linked(map: &SiteMap, app: &App) -> bool {
+    suite_of(map, app).is_some() || (is_listed(map, app) && map.is_app_linked(&app.package))
+}
+
 /// The apps of a group with the name the menu shows, as the demo list has them. A package that
 /// the demo list does not have is left out here and caught by a test.
 fn group_apps<'a>(group: &'a AppGroup, manifest: &'a Manifest) -> Vec<(&'a App, &'a GroupApp)> {
@@ -90,14 +99,14 @@ fn group_apps<'a>(group: &'a AppGroup, manifest: &'a Manifest) -> Vec<(&'a App, 
         .collect()
 }
 
-/// The addresses of the hidden demos, `/apps/<slug>`: the pages of an address below one of them
-/// are not in the sitemap.
+/// The addresses of the hidden demos and of the apps that are not linked, `/apps/<slug>`: the pages of an
+/// address below one of them are not in the sitemap.
 pub fn hidden_paths() -> Vec<String> {
     let map = site_map();
     Manifest::embedded()
         .apps
         .iter()
-        .filter(|a| !is_listed(&map, a))
+        .filter(|a| !is_linked(&map, a))
         .map(|a| format!("/apps/{}", slug(&map, a)))
         .collect()
 }
@@ -114,10 +123,10 @@ pub fn is_hidden_path(hidden: &[String], path: &str) -> bool {
 static APP_CSS: &str = include_str!("../../templates/apps.css");
 
 /// The shell of a page of an app. A hidden demo carries `noindex` and lights the Apps entry of the
-/// menu, as it has no entry of its own.
+/// menu, as it has no entry of its own. So does an app that is not linked: its entry is plain text.
 fn app_shell(map: &SiteMap, app: &App, title: &str, main: &str) -> String {
     let css = crate::live_templates::get("apps.css", APP_CSS);
-    let (page_id, noindex) = if is_listed(map, app) {
+    let (page_id, noindex) = if is_linked(map, app) {
         (format!("app-{}", slug(map, app)), "")
     } else {
         ("workspace-apps".to_string(), NOINDEX)
@@ -157,6 +166,7 @@ pub fn with_apps(mut map: SiteMap, manifest: &Manifest) -> SiteMap {
                         planned: false,
                         noindex: false,
                         standalone: false,
+                        linked: listed.linked,
                     }
                 })
                 .collect(),
@@ -410,9 +420,13 @@ pub fn front_cards_html(
     let marker = if beta { " <span class=\"pill\">Beta</span>" } else { "" };
     let mut out = String::new();
     for front in map.front_apps.iter().filter(|f| !f.suite) {
+        // The card of an app that is not linked has no buttons: they would be its only links.
+        let linked = map.is_app_linked(&front.package);
         let web_link = web(&front.package)
+            .filter(|_| linked)
             .map(|href| app_copy::web_link_html(&front.name, &href))
             .unwrap_or_default();
+        let buttons = if linked { app_buttons_html(&front.slug, &web_link) } else { String::new() };
         out.push_str(&format!(
             "<div class=\"app-entry\">\n<article class=\"feature-card app-card\" aria-label=\"{name}\">\n\
              <h3>{name}{marker}</h3>\n{}{}{}</article>\n</div>\n",
@@ -422,7 +436,7 @@ pub fn front_cards_html(
                 &front.slug,
                 &screens_or_placeholders(screens, &front.slug)
             ),
-            app_buttons_html(&front.slug, &web_link),
+            buttons,
             name = esc(&front.name),
         ));
     }
@@ -623,8 +637,9 @@ pub(super) fn section(inner: &str) -> String {
     )
 }
 
-/// `/apps`: every app of the demo list under its group. The list names the apps and links their pages.
-/// It has no `Web` link: that belongs to the page of an app and to the front page.
+/// `/apps`: every app of the demo list under its group. The list names the apps and links their pages. An app
+/// that is not linked is named in plain text. It has no `Web` link: that belongs to the page of an app and to
+/// the front page.
 pub fn index_html(map: &SiteMap, manifest: &Manifest) -> String {
     let mut body = String::new();
     if let Some(suite) = map.suite_app().filter(|s| manifest.app(&s.package).is_some()) {
@@ -641,11 +656,15 @@ pub fn index_html(map: &SiteMap, manifest: &Manifest) -> String {
         }
         body.push_str(&format!("<h2>{}</h2>\n<ul class=\"app-list\">\n", esc(&group.title)));
         for (app, listed) in apps {
-            body.push_str(&format!(
-                "<li><a href=\"/apps/{}\">{}</a></li>\n",
-                slug(map, app),
-                esc(&listed.name),
-            ));
+            if listed.linked {
+                body.push_str(&format!(
+                    "<li><a href=\"/apps/{}\">{}</a></li>\n",
+                    slug(map, app),
+                    esc(&listed.name),
+                ));
+            } else {
+                body.push_str(&format!("<li><span class=\"fl-plain\">{}</span></li>\n", esc(&listed.name)));
+            }
         }
         body.push_str("</ul>\n");
     }
@@ -666,6 +685,8 @@ pub fn app_html(
 ) -> String {
     let slug = slug(map, app);
     let name = name_of(map, app);
+    // An app that is not linked has no links to its other pages and no link to its web version.
+    let linked = is_linked(map, app);
     // The sections show the pictures of the app. An app without sections shows its strip and its
     // points.
     let sections = app_copy::sections_html(copy, &slug, screens);
@@ -676,13 +697,14 @@ pub fn app_html(
     };
     let body = format!(
         "{}{}{features}",
-        app_links_html(&slug),
+        if linked { app_links_html(&slug) } else { String::new() },
         downloads_section_html(version, app),
     );
+    let web = if linked { web_of(name, copy) } else { String::new() };
     let top = top_html_with_media(
         name,
         app_copy::intro_text(copy).as_deref(),
-        &main_button_html(app, &web_of(name, copy)),
+        &main_button_html(app, &web),
         "",
         &app_hero_html(name, &slug, screens),
     );
@@ -705,10 +727,11 @@ pub fn releases_html(
     } else {
         format!("<h2>Downloads</h2>\n{downloads}")
     };
+    let name = esc(name_of(map, app));
+    let back = if is_linked(map, app) { format!("<a href=\"/apps/{slug}\">{name}</a>") } else { name };
     let body = format!(
-        "{downloads}{}<p><a href=\"/apps/{slug}\">{}</a></p>\n",
+        "{downloads}{}<p>{back}</p>\n",
         app_copy::changelog_html(copy, version, date),
-        esc(name_of(map, app))
     );
     let main = format!(
         "{}{}",
@@ -847,7 +870,7 @@ pub fn docs_html(
          {body_section}</div>\n</section>\n{script}",
         name = esc(name),
     );
-    let (page_id, extra_head) = if is_listed(map, app) {
+    let (page_id, extra_head) = if is_linked(map, app) {
         (format!("app-{slug}"), "")
     } else {
         ("workspace-apps".to_string(), NOINDEX)

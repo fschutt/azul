@@ -2469,7 +2469,8 @@ fn main() -> anyhow::Result<()> {
             let site_map = docgen::apps::site_map();
             let mut listed = docgen::site_map::ui_pages_in(&output_dir);
             listed.extend(docgen::site_map::pages_in(&root_dir.join("apps"), "/apps"));
-            // The pages of the hidden demos and of the tools are written, and are not in the sitemap.
+            // The pages of the hidden demos, of the apps that are not linked (`linked = false` in the site map) and of the
+            // tools are written, and are not in the sitemap.
             let mut hidden = docgen::apps::hidden_paths();
             hidden.extend(docgen::tool_pages::paths());
             // The old addresses of the blog below /ui are stubs that forward to /blog.
