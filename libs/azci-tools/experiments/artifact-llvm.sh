@@ -170,9 +170,14 @@ else
 fi
 
 echo "=================== 5. azci-out/artifacts"
-python3 -I - "$T/compile.tsv" "$ART" "$T/art" "$PATCH_SET" "$TRIPLE" "$CPU" <<'PYX'
+# The compiler string names the LLVM that built the artifact. The settings string names what the 7.6.0 command line can vary for the LLVM backend:
+# the optimisation level is not an option (LLVM::new() sets Aggressive, that is -O3 for speed), so the string records the defaults that are in force:
+# non-volatile memory operations on (--disable-non-volatile-memops off), the pointer to the first memory passed as a hidden argument (--disable-m0-pass-param-opt off),
+# NaN canonicalisation off (--enable-nan-canonicalization off).
+LLVM_VER="$("$LC" --version 2>&1 | head -n 1)"
+python3 -I - "$T/compile.tsv" "$ART" "$T/art" "$PATCH_SET" "$TRIPLE" "$CPU" "llvm-$LLVM_VER" <<'PYX'
 import json, os, shutil, sys
-tsv, art, src, patch_set, triple, cpu = sys.argv[1:7]
+tsv, art, src, patch_set, triple, cpu, compiler = sys.argv[1:8]
 out, total = [], 0
 for line in open(tsv).read().splitlines():
     name, safe, size, digest, ll_x, ll_s, cl_s = line.split("\t")
@@ -185,10 +190,10 @@ for line in open(tsv).read().splitlines():
     total += int(ll_s)
     dst = "%s.%s.llvm.wasmu" % (safe, cpu)
     shutil.copy(f, os.path.join(art, dst))
-    out.append({"module": digest, "engine": "7.6.0", "patch_set": patch_set, "compiler": "llvm-23.1",
-                "settings": "opt=aggressive", "target": triple, "cpu": cpu, "file": "artifacts/" + dst, "name": name})
+    out.append({"module": digest, "engine": "7.6.0", "patch_set": patch_set, "compiler": compiler,
+                "settings": "opt=aggressive,nonvolatile-memops=on,m0-param=on,nan-canon=off", "target": triple, "cpu": cpu, "file": "artifacts/" + dst, "name": name})
 json.dump({"artifacts": out}, open(os.path.join(os.path.dirname(art), "artifacts.json"), "w"), indent=1)
-print("kept %d LLVM artifacts, %d bytes; artifacts.json lists them (the settings string is a placeholder until the knobs above are read)" % (len(out), total))
+print("kept %d LLVM artifacts, %d bytes; compiler %s; settings opt=aggressive,nonvolatile-memops=on,m0-param=on,nan-canon=off; artifacts.json lists them" % (len(out), total, compiler))
 PYX
 ls -l "$ART" | awk 'NR>1{print "  " $5 " " $NF}' | head -n 40
 echo "=================== done"
