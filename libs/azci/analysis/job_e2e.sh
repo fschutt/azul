@@ -8,7 +8,7 @@
 #      blocker of its own, and says so).
 #   T  the jobs that stopped on a program the guest lacks, again, with tools of the master store (not up: every job stops at once)
 #   O  the same jobs with a store built in this run: coreutils, tar and awk made by the scripts of the tools branch, in a database file
-#      that AZCI_TOOLS names, the tools kept as they are. The master is not asked.
+#      that AZCI_TOOLS names, the tools kept packed (azc1). The master is not asked.
 #   bash libs/azci/analysis/job_e2e.sh <AzCI> [native|guest|tools|own|all]
 # One line starting with JOB for each job, and the report of each job after it. CI runners only.
 set -u
@@ -82,7 +82,8 @@ fi
 #    checkout and never written back.
 if [ "$PART" = own ]; then
   echo "J part O: guest, with a store built in this run"
-  if [ ! -f libs/azci-tools/ingest.sh ]; then
+  # the upload of the checkout must know the encodings (AZCI_POLICY); if it does not, the scripts of the tools branch are taken
+  if [ ! -f libs/azci-tools/ingest.sh ] || ! grep -q AZCI_POLICY libs/azci-tools/upload.py; then
     git fetch -q --depth=1 origin ci-wip/azci-tools 2>&1 | head -n 3
     git checkout -q FETCH_HEAD -- libs/azci-tools 2>&1 | head -n 3
   fi
@@ -94,9 +95,18 @@ if [ "$PART" = own ]; then
   echo "J ingest took $(( $(date +%s) - start )) s"
   ls -l "$INGEST/files" 2>/dev/null | awk 'NR > 1 {print "J ingested: " $5 " " $9}'
   STORE="$PWD/target/own-store.db"
-  # the tools are kept as they are (identity), whatever the policy file of the tools branch says
-  printf '{"default":"identity","kinds":{}}\n' > "$W/policy-identity.json"
-  AZCI_POLICY="$W/policy-identity.json" AZCI_SQLITE="$STORE" python3 -I libs/azci-tools/upload.py "$INGEST" 2>&1 | tail -n 20 | cut -c1-200 | sed 's/^/J upload: /'
+  # the tools are kept packed (azc1), as the master would: the guest jobs read them through the decoder
+  printf '{"default":"azc1","kinds":{}}\n' > "$W/policy-azc1.json"
+  AZCI_POLICY="$W/policy-azc1.json" AZCI_PACK="$AZCI" AZCI_SQLITE="$STORE" python3 -I libs/azci-tools/upload.py "$INGEST" 2>&1 | tail -n 20 | cut -c1-200 | sed 's/^/J upload: /'
+  # the store must keep the tools packed, else the guests do not read through the decoder
+  python3 -I - "$STORE" <<'EOF' || { echo "J upload: the store does not keep its tools as azc1"; exit 1; }
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+rows = db.execute("SELECT name, encoding, size, stored_size FROM tools ORDER BY name").fetchall()
+for name, encoding, size, stored in rows:
+    print(f"J store: {name} {encoding} {size} bytes plain, {stored} bytes stored")
+sys.exit(0 if rows and all(r[1] == "azc1" for r in rows) else 1)
+EOF
   if [ -x "$INGEST/wasmer/bin/wasmer" ]; then export AZCI_WASMER="$INGEST/wasmer/bin/wasmer"; fi
   export AZCI_TOOLS="$STORE"
   "$AZCI" tool ls 2>&1 | head -n 20 | cut -c1-200 | sed 's/^/J tool ls: /'
