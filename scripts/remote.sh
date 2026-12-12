@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # remote.sh: run a command on a GitHub-hosted runner (.github/workflows/remote.yml) instead of on this machine.
 #
-#   scripts/remote.sh run <ref> <runner> '<command>' [--codegen] [--artifacts '<globs>']   dispatch; prints the run id and URL
+#   scripts/remote.sh run <ref> <runner> '<command>' [--codegen] [--artifacts '<globs>'] [--lineage <name>]   dispatch; prints the run id and URL
 #       --codegen generates the bindings first (cargo run -r -p azul-doc codegen all): ANY command that builds azul-dll
 #       (cargo test -p azul-dll ..., cargo check -p azul-dll ...) needs it
+#       --lineage keeps the build cache of this run under its own name: only runs of the same name restore it, and the cache of others
+#       does not replace it. For a build that goes on over several runs. REMOTE_WORKFLOW_REF=<branch> reads the workflow file from a branch
+#       (default master) while the input is not on master yet.
 #   scripts/remote.sh status <id>                                               queued | in_progress | success | failure
 #   scripts/remote.sh wait <id>                                                 poll until the command is done and its files are uploaded; exit 0 when it succeeded
 #   scripts/remote.sh log <id> [lines]                                          the end of the log (default 150 lines), also while it runs
@@ -45,10 +48,12 @@ case "$cmd" in
     ref="$1"; os="$2"; command="$3"; shift 3
     artifacts=""
     codegen="false"
+    lineage=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --artifacts) shift; artifacts="${1:-}";;
         --codegen) codegen="true";;
+        --lineage) shift; lineage="${1:-}";;
         *) echo "unknown option $1" >&2; exit 2;;
       esac
       shift
@@ -59,10 +64,11 @@ case "$cmd" in
       dispatch_ref="$ref"
       args=(-f os="$os" -f command="$command" -f tag="$tag")
     else
-      dispatch_ref="master"
+      dispatch_ref="${REMOTE_WORKFLOW_REF:-master}"
       args=(-f ref="$ref" -f os="$os" -f command="$command" -f tag="$tag" -f codegen="$codegen")
     fi
     [ -n "$artifacts" ] && args+=(-f artifacts="$artifacts")
+    [ -n "$lineage" ] && args+=(-f lineage="$lineage")
     gh workflow run remote.yml --repo "$REPO" --ref "$dispatch_ref" "${args[@]}"
     id=""
     for _ in $(seq 1 30); do
