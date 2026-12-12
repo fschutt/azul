@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# `install --ssh`, `package`, `connect` and `serve` against the sshd of a CI runner: it edits ~/.ssh, adds a user and a
-# service, and opens a port. Runners only.
+# `install --ssh`, `package`, `connect`, `follow`, `push`, `cert` and `serve` against the sshd of a CI runner: it edits
+# ~/.ssh, adds a user and a service, and opens a port. Runners only. The proxy serves the site smoke.test; a second
+# site, two.test, joins at the end.
 #   bash libs/azproxy/smoke.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features)> <link_sim example>
 set -euo pipefail
 test -n "${CI:-}" || { echo "for CI runners only"; exit 1; }
@@ -11,6 +12,7 @@ base="$PWD/target/azproxy-smoke-$$"
 export AZPROXY_HOME="$base/home"
 port=18080
 url="http://127.0.0.1:$port"
+site=smoke.test
 drive=/srv/azproxy-smoke/drive
 mkdir -p "$base/site/docs" ~/.ssh
 ssh-keygen -q -t ed25519 -N '' -f "$base/key"
@@ -56,7 +58,7 @@ echo "== install: four steps, and the proxy answers 503 until it has a page"
 for step in '[1/4]' '[2/4]' '[3/4]' '[4/4]'; do has "$step" "$base/install.log"; done
 has '(changed)' "$base/install.log"
 has 'HTTP 503: no page yet' "$base/install.log"
-test "$(tail -n 1 "$base/install.log")" = "Next: azproxy follow LINK --proxy here"
+test "$(tail -n 1 "$base/install.log")" = "Next: azproxy follow LINK --proxy here --site HOST"
 expect_code / 503
 "$azproxy" list | tee "$base/list.log"
 has 'not connected' "$base/list.log"
@@ -69,10 +71,15 @@ printf '<h1>one</h1>' > "$base/site/index.html"
 printf 'in a folder' > "$base/site/docs/a.txt"
 printf 'docs page' > "$base/site/docs/index.html"
 printf 'azproxy-place 1\nfolder %s\nobject pages/site.sdt\nfollow latest\n' "$drive" > "$base/place.txt"
-"$azproxy" package "$base/site" --proxy here --out "$drive/pages/site.sdt" --version 1 | tee "$base/package.log"
+"$azproxy" package "$base/site" --proxy here --site "$site" --out "$drive/pages/site.sdt" --version 1 | tee "$base/package.log"
 has 'packaged' "$base/package.log"
-"$azproxy" connect "$base/place.txt" --proxy here --pin-owner 2>&1 | tee "$base/connect.log"
+"$azproxy" connect "$base/place.txt" --proxy here --site "$site" --pin-owner 2>&1 | tee "$base/connect.log"
 has 'status: serving' "$base/connect.log"
+has "(site $site)" "$base/connect.log"
+test "$(tail -n 1 "$base/connect.log")" = "Next: open http://$site:$port/"
+sudo test -f "/var/lib/azproxy/sites/$site/place.txt" || { echo "FAIL: the place is not in the folder of the site"; exit 1; }
+sudo test -f /var/lib/azproxy/bridge.key || { echo "FAIL: the key of the proxy is not at the root of the state folder"; exit 1; }
+if sudo test -e /var/lib/azproxy/place.txt; then echo "FAIL: a place file lies outside the folder of the site"; exit 1; fi
 for _ in $(seq 1 30); do curl -s -o /dev/null "$url/" && break; sleep 1; done
 wait_for '<h1>one</h1>' 120
 expect_body /docs/a.txt "in a folder"
@@ -98,7 +105,7 @@ expect_body / '<h1>one</h1>'
 
 echo "== a second version replaces the first one after the next look"
 printf '<h1>two</h1>' > "$base/site/index.html"
-"$azproxy" package "$base/site" --proxy here --out "$drive/pages/site.sdt" --version 2 | tee "$base/package.log"
+"$azproxy" package "$base/site" --proxy here --site "$site" --out "$drive/pages/site.sdt" --version 2 | tee "$base/package.log"
 touch -d '+2 minutes' "$drive/pages/site.sdt"
 wait_for '<h1>two</h1>' 120
 "$azproxy" status --proxy here | tee "$base/status.log"
@@ -124,7 +131,7 @@ https_port=18443
 redirect_port=18081
 "$azproxy" install "${install_args[@]}" --binary "$base/azproxy-newer" --https-bind 127.0.0.1 --https-port "$https_port" --redirect-port "$redirect_port" 2>&1 | tee "$base/install4.log"
 has 'HTTPS is on, and there is no certificate yet' "$base/install4.log"
-test "$(tail -n 1 "$base/install4.log")" = "Next: azproxy cert --proxy here --cert FILE --key FILE"
+test "$(tail -n 1 "$base/install4.log")" = "Next: azproxy cert --proxy here --site HOST --cert FILE --key FILE"
 wait_for '<h1>two</h1>' 60
 got="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: smoke.test' "http://127.0.0.1:$redirect_port/")"
 [ "$got" = 503 ] || { echo "FAIL: the redirect answered $got before there was a certificate, expected 503"; exit 1; }
@@ -136,7 +143,7 @@ mkcert one
 mkcert two
 served() { openssl s_client -connect "127.0.0.1:$https_port" -servername smoke.test </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256; }
 printed() { openssl x509 -in "$base/$1.pem" -noout -fingerprint -sha256; }
-"$azproxy" cert --proxy here --cert "$base/one.pem" --key "$base/one.key" 2>&1 | tee "$base/cert1.log"
+"$azproxy" cert --proxy here --site "$site" --cert "$base/one.pem" --key "$base/one.key" 2>&1 | tee "$base/cert1.log"
 has 'here serves it now' "$base/cert1.log"
 test "$(tail -n 1 "$base/cert1.log")" = "Next: open https://smoke.test/"
 [ "$(served)" = "$(printed one)" ] || { echo "FAIL: the certificate served is not the first one"; exit 1; }
@@ -152,10 +159,10 @@ has 'certificate   serving' "$base/status.log"
 has 'handshakes' "$base/status.log"
 
 echo "== rotation: a second certificate is served from the next handshake; a pair that does not match is refused and the second keeps serving"
-"$azproxy" cert --proxy here --cert "$base/two.pem" --key "$base/two.key" 2>&1 | tee "$base/cert2.log"
+"$azproxy" cert --proxy here --site "$site" --cert "$base/two.pem" --key "$base/two.key" 2>&1 | tee "$base/cert2.log"
 has 'here serves it now' "$base/cert2.log"
 [ "$(served)" = "$(printed two)" ] || { echo "FAIL: the certificate served is not the second one"; exit 1; }
-if "$azproxy" cert --proxy here --cert "$base/one.pem" --key "$base/two.key" > "$base/cert3.log" 2>&1; then echo "FAIL: a certificate with the wrong key was taken"; exit 1; fi
+if "$azproxy" cert --proxy here --site "$site" --cert "$base/one.pem" --key "$base/two.key" > "$base/cert3.log" 2>&1; then echo "FAIL: a certificate with the wrong key was taken"; exit 1; fi
 has 'not the key of the certificate' "$base/cert3.log"
 [ "$(served)" = "$(printed two)" ] || { echo "FAIL: the second certificate stopped serving after a refused pair"; exit 1; }
 wait_for '<h1>two</h1>' 30
@@ -163,14 +170,14 @@ echo "== follow a public link: the proxy takes the newer file, asks again with i
 link_port=18090
 mkdir -p "$base/link"
 printf '<h1>three</h1>' > "$base/site/index.html"
-"$azproxy" package "$base/site" --proxy here --out "$base/link/site.sdt" --version 3 | tee "$base/package3.log"
+"$azproxy" package "$base/site" --proxy here --site "$site" --out "$base/link/site.sdt" --version 3 | tee "$base/package3.log"
 pk="$(sed -n 's/^a link to this page ends with \(#pk=[0-9a-f]*\)$/\1/p' "$base/package3.log")"
 test -n "$pk" || { echo "FAIL: package printed no key for the link"; exit 1; }
 "$link_sim" --file "$base/link/site.sdt" --id abcdefghijkl --port "$link_port" > "$base/link-sim.log" 2>&1 &
 sim_pid=$!
 trap 'kill "$sim_pid" 2>/dev/null || true' EXIT
 for _ in $(seq 1 40); do curl -s -o /dev/null "http://127.0.0.1:$link_port/l/abcdefghijkl" && break; sleep 0.5; done
-"$azproxy" follow "http://127.0.0.1:$link_port/l/abcdefghijkl$pk" --proxy here 2>&1 | tee "$base/follow.log"
+"$azproxy" follow "http://127.0.0.1:$link_port/l/abcdefghijkl$pk" --proxy here --site "$site" 2>&1 | tee "$base/follow.log"
 has 'status: serving' "$base/follow.log"
 wait_for '<h1>three</h1>' 120
 "$azproxy" list | tee "$base/list.log"
@@ -183,16 +190,46 @@ has 'serving, version 3' "$base/status.log"
 
 echo "== push: a file by hand goes live at once; an older one is refused with the reason"
 printf '<h1>four</h1>' > "$base/site/index.html"
-"$azproxy" package "$base/site" --proxy here --out "$base/push4.sdt" --version 4 | tee "$base/package4.log"
-"$azproxy" push "$base/push4.sdt" --proxy here 2>&1 | tee "$base/push.log"
+"$azproxy" package "$base/site" --proxy here --site "$site" --out "$base/push4.sdt" --version 4 | tee "$base/package4.log"
+"$azproxy" push "$base/push4.sdt" --proxy here --site "$site" 2>&1 | tee "$base/push.log"
 has 'accepted: version 4 is live' "$base/push.log"
-test "$(tail -n 1 "$base/push.log")" = "Next: azproxy status --proxy here"
+test "$(tail -n 1 "$base/push.log")" = "Next: azproxy status --proxy here --site $site"
 wait_for '<h1>four</h1>' 30
 printf '<h1>one</h1>' > "$base/site/index.html"
-"$azproxy" package "$base/site" --proxy here --out "$base/push1.sdt" --version 2 | tee "$base/package5.log"
-if "$azproxy" push "$base/push1.sdt" --proxy here > "$base/push2.log" 2>&1; then echo "FAIL: an older file was taken"; exit 1; fi
+"$azproxy" package "$base/site" --proxy here --site "$site" --out "$base/push1.sdt" --version 2 | tee "$base/package5.log"
+if "$azproxy" push "$base/push1.sdt" --proxy here --site "$site" > "$base/push2.log" 2>&1; then echo "FAIL: an older file was taken"; exit 1; fi
 has 'an older version is refused' "$base/push2.log"
 expect_body / '<h1>four</h1>'
 "$azproxy" status --proxy here | tee "$base/status.log"
 has 'version 4' "$base/status.log"
-echo "ok: azproxy installed, connected, served two versions, updated itself, served https with a rotation, followed a public link and took a pushed file on $(id -un)@127.0.0.1"
+
+echo "== a second site: its own page, a certificate only for the host it names, and a 421 for every other host"
+printf '<h1>second</h1>' > "$base/site/index.html"
+"$azproxy" package "$base/site" --proxy here --site two.test --out "$base/second.sdt" --version 1 | tee "$base/package6.log"
+# a certificate that names another host is refused, and no folder is made for the site
+if "$azproxy" cert --proxy here --site two.test --cert "$base/two.pem" --key "$base/two.key" > "$base/cert4.log" 2>&1; then echo "FAIL: a certificate for smoke.test was taken for two.test"; exit 1; fi
+has 'the certificate is for smoke.test and not for two.test' "$base/cert4.log"
+sudo test ! -e /var/lib/azproxy/sites/two.test || { echo "FAIL: the refused certificate made a folder"; exit 1; }
+"$azproxy" push "$base/second.sdt" --proxy here --site two.test 2>&1 | tee "$base/push3.log"
+has 'accepted: version 1 is live' "$base/push3.log"
+test "$(tail -n 1 "$base/push3.log")" = "Next: azproxy status --proxy here --site two.test"
+for _ in $(seq 1 30); do
+  [ "$(curl -s -H 'Host: two.test' "$url/")" = '<h1>second</h1>' ] && break
+  sleep 1
+done
+[ "$(curl -s -H 'Host: two.test' "$url/")" = '<h1>second</h1>' ] || { echo "FAIL: two.test does not answer its own page"; exit 1; }
+[ "$(curl -s -H "Host: $site" "$url/")" = '<h1>four</h1>' ] || { echo "FAIL: $site lost its page when the second site came"; exit 1; }
+got="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: nobody.test' "$url/")"
+[ "$got" = 421 ] || { echo "FAIL: a host that is no site answered $got, expected 421"; exit 1; }
+# https: the certificate of one site never carries a request for the other
+[ "$(served)" = "$(printed two)" ] || { echo "FAIL: the certificate of $site changed"; exit 1; }
+over="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$base/two.pem" --resolve "smoke.test:$https_port:127.0.0.1" -H 'Host: two.test' "https://smoke.test:$https_port/")"
+[ "$over" = 421 ] || { echo "FAIL: a request for two.test over the certificate of smoke.test answered $over, expected 421"; exit 1; }
+if curl -s -o /dev/null --cacert "$base/two.pem" --resolve "two.test:$https_port:127.0.0.1" "https://two.test:$https_port/"; then echo "FAIL: https answered for a site that has no certificate"; exit 1; fi
+"$azproxy" status --proxy here | tee "$base/status.log"
+has 'sites         2' "$base/status.log"
+has 'site          two.test' "$base/status.log"
+has "site          $site" "$base/status.log"
+"$azproxy" status --proxy here --site two.test | tee "$base/status2.log"
+has 'serving, version 1' "$base/status2.log"
+echo "ok: azproxy installed, connected, served two versions, updated itself, served https with a rotation, followed a public link, took a pushed file and served a second site on $(id -un)@127.0.0.1"

@@ -50,8 +50,10 @@ const ALLOWED: &[Allow] = &[
          and `provider` (the classical groups only). The proxy reads the first message of a browser and takes the \
          first for a browser that lists a hybrid group, the second for one that does not (unless the setting \
          `tls-require-post-quantum` is on). The third is the classical provider for the proof that a key is the key of \
-         its certificate. This is the only file of azproxy that names the provider; `azproxy status` counts the \
-         handshakes of each kind",
+         its certificate. The certificate of a connection comes from a table with one certificate for each site, \
+         chosen by the name the browser sends (SNI), and a certificate is only served for a host it names; the table \
+         builds no provider, so the count stays three. This is the only file of azproxy that names the provider; \
+         `azproxy status` counts the handshakes of each kind, for each site",
     ),
     Allow::exactly(
         "apps/drive-cli/src/transport.rs",
