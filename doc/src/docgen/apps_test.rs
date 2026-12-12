@@ -1636,6 +1636,119 @@ fn lists_of<'a>(menu: &'a str, title: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// Every page of the apps, with the web version of the Reader in its copy.
+fn pages_with_the_web_version_of_the_reader() -> Vec<(String, String)> {
+    let mut reader = copy();
+    reader.web = Some("https://reader.azlin.io".to_string());
+    let mut all = IndexMap::new();
+    all.insert("AzReader".to_string(), reader);
+    pages("0.2.0", "2026-12-12", Path::new("."), Path::new("/nonexistent"), &all)
+}
+
+#[test]
+fn the_switch_is_off_for_the_reader_and_on_for_every_other_app() {
+    let map = site_map();
+    let m = manifest();
+    assert!(!map.is_app_linked("AzReader"));
+    for package in ["AzMaps", "AzNews", "AzPlayer", "AzDrive", "AzReview"] {
+        assert!(map.is_app_linked(package), "{package}");
+        assert!(is_linked(&map, app(&m, package)), "{package}");
+    }
+    assert!(!is_linked(&map, app(&m, "AzReader")));
+    assert!(map.is_app_linked("AzPaint"), "an app in no group has no entry to unlink");
+    assert!(!is_linked(&map, app(&m, "AzPaint")), "a hidden demo is not linked either");
+    // the entry stays in the group under its name
+    let personal = map.product("workspace").unwrap().groups.iter().find(|g| g.title == "Personal").unwrap();
+    let entries: Vec<(&str, bool)> = personal.pages.iter().map(|p| (p.title.as_str(), p.linked)).collect();
+    assert_eq!(entries, [("Maps", true), ("News", true), ("Player", true), ("Reader", false)]);
+}
+
+#[test]
+fn with_the_switch_off_no_page_of_the_apps_has_a_link_to_the_reader_and_the_pages_are_still_written() {
+    let all = pages_with_the_web_version_of_the_reader();
+    for (path, html) in &all {
+        assert!(!html.contains("href=\"/apps/reader"), "{path} links the Reader");
+        assert!(!html.contains("reader.azlin.io"), "{path} links the web version of the Reader");
+    }
+    // The pages of the Reader are written as the pages of a hidden demo are: an address typed by hand works.
+    let get = |name: &str| {
+        all.iter()
+            .find(|(p, _)| p == name)
+            .map(|(_, h)| h.as_str())
+            .unwrap_or_else(|| panic!("{name} is not written"))
+    };
+    for name in ["apps/reader", "apps/reader/releases", "apps/reader/docs"] {
+        let html = get(name);
+        assert!(html.contains(NOINDEX), "{name} has no noindex");
+        assert!(html.contains("<h1"), "{name} is a real page");
+    }
+    // The downloads stay on them, and the page names no other page of the app.
+    assert!(get("apps/reader").contains("<h2 id=\"downloads\">Downloads</h2>"));
+    assert!(get("apps/reader/releases").contains("<h2>Downloads</h2>"));
+    assert!(!get("apps/reader").contains("class=\"app-links\""));
+    assert!(!get("apps/reader").contains("class=\"app-web\""));
+    // The other apps of the group stay as they are.
+    assert!(get("apps/player").contains("<p class=\"app-links\"><a href=\"/apps/player/releases\">Releases</a>"));
+    assert!(!get("apps/player").contains(NOINDEX));
+}
+
+#[test]
+fn the_name_of_the_reader_stays_in_the_personal_group_as_plain_text_and_the_others_keep_their_links() {
+    let menu = crate::docgen::azlin_nav("workspace");
+    let lists = lists_of(&menu, "Personal");
+    assert_eq!(lists.len(), 2, "the flyover and the drawer");
+    for list in lists {
+        assert!(list.contains("<li><span class=\"fl-plain\">Reader</span></li>"), "{list}");
+        assert!(!list.contains("Reader</a>") && !list.contains("/apps/reader"), "{list}");
+        let mut at = 0;
+        for (slug, name) in [("maps", "Maps"), ("news", "News"), ("player", "Player")] {
+            let entry = format!("<li><a href=\"/apps/{slug}\">{name}</a></li>");
+            let found = list.find(&entry).unwrap_or_else(|| panic!("{entry} is not in {list}"));
+            assert!(found >= at, "the order of the group: {list}");
+            at = found;
+        }
+        assert!(list.find("Reader").unwrap() > at, "the Reader stays last: {list}");
+    }
+    // the list of the apps names it as plain text too, and links the others
+    let index = index_html(&site_map(), &manifest());
+    let personal = &index[index.find("<h2>Personal</h2>").expect("the group is in the list")..];
+    let personal = &personal[..personal.find("</ul>").unwrap()];
+    assert!(personal.contains("<li><span class=\"fl-plain\">Reader</span></li>"), "{personal}");
+    assert!(personal.contains("<li><a href=\"/apps/player\">Player</a></li>"), "{personal}");
+    assert!(!index.contains("/apps/reader"), "{index}");
+}
+
+#[test]
+fn the_menu_of_a_page_of_the_reader_lights_the_apps_entry_as_for_a_hidden_demo() {
+    let all = pages_with_the_web_version_of_the_reader();
+    let (_, html) = all.iter().find(|(p, _)| p == "apps/reader/docs").unwrap();
+    assert!(html.contains("<li><a href=\"/apps\" aria-current=\"page\">Apps</a></li>"), "{html}");
+    assert!(html.contains("<li><span class=\"fl-plain\">Reader</span></li>"), "{html}");
+}
+
+#[test]
+fn the_sitemap_and_the_search_leave_the_reader_out_and_keep_the_others() {
+    let map = site_map();
+    let xml = map.sitemap_xml(&[]);
+    assert!(!xml.contains("/apps/reader"), "{xml}");
+    assert!(xml.contains("/apps/player</loc>") && xml.contains("/apps</loc>"), "{xml}");
+    let json = map.search_json();
+    assert!(!json.contains("/apps/reader") && !json.contains("\"n\":\"Reader\""), "{json}");
+    assert!(json.contains("\"n\":\"Player\"") && json.contains("\"a\":\"/apps/player\""), "{json}");
+    assert!(!map.public_paths().contains("/apps/reader") && map.public_paths().contains("/apps/player"));
+    // The build adds the pages it finds below /apps, minus the hidden addresses. The pages of the Reader are
+    // written, and they are hidden.
+    let hidden = hidden_paths();
+    assert!(hidden.contains(&"/apps/reader".to_string()), "{hidden:?}");
+    let mut found: Vec<String> = ["/apps", "/apps/player", "/apps/reader", "/apps/reader/releases", "/apps/reader/docs"]
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+    found.retain(|path| !is_hidden_path(&hidden, path));
+    assert_eq!(found, ["/apps", "/apps/player"]);
+    assert!(!map.sitemap_xml(&found).contains("/apps/reader"));
+}
+
 #[test]
 fn a_page_that_is_not_linked_needs_no_file_in_the_finished_site() {
     let dir = tempfile::tempdir().unwrap();

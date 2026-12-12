@@ -338,6 +338,9 @@ name = "Player"
 [[app_group.app]]
 package = "AzReader"
 name = "Reader"
+# The mobile layout of the Reader does not work yet. Its name stays here as plain text and nothing links it.
+# Delete this line when the layout is fixed.
+linked = false
 
 # ---------------------------------------------------------------------------------------------
 # The apps with a card on the front page. `name` is the name on the card, `package` the app in
