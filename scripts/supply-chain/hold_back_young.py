@@ -18,6 +18,9 @@ the owner approved in scripts/supply-chain/cooldown-approved.toml (those are nev
     python3 scripts/supply-chain/hold_back_young.py            # against origin/master
     python3 scripts/supply-chain/hold_back_young.py --dry-run  # only list the young versions
 
+A crate with a lock of its own is held back the same way: `--manifest-path examples/azul-localai-candle/Cargo.toml`
+(after `cargo update --manifest-path ...`, or `cargo generate-lockfile` for a lock that is new).
+
 A version that is young and has no older release in its line (a yank replacement, for example) is
 reported and left alone: it needs a dated exception in supply-chain.yml with its reason, or a
 different parent version. The script never edits a manifest.
@@ -70,10 +73,11 @@ def exempt_names(today: str) -> set[str]:
     return names
 
 
-def young_versions(min_age: int, base_ref: str, exempt: set[str], cache: lg.Cache) -> list[tuple[str, str, str]]:
-    lock = lg.parse_lock(ROOT / "Cargo.lock")
+def young_versions(min_age: int, base_ref: str, exempt: set[str], cache: lg.Cache,
+                   lock_path: Path = Path("Cargo.lock")) -> list[tuple[str, str, str]]:
+    lock = lg.parse_lock(ROOT / lock_path)
     registry = [p for p in lock if p["source"] == lg.CRATES_IO]
-    changed = lg.changed_versions(base_ref, Path("Cargo.lock"))
+    changed = lg.changed_versions(base_ref, lock_path)
     scope = registry if changed is None else [p for p in registry if (p["name"], p["version"]) in changed]
     scope = [p for p in scope if p["name"] not in exempt]
     # A version the owner approved (cooldown-approved.toml) keeps its place: the lane never lowers it.
@@ -89,14 +93,14 @@ def young_versions(min_age: int, base_ref: str, exempt: set[str], cache: lg.Cach
     out = []
     for p in scope:
         iso = pub.get((p["name"], p["version"]))
-        if iso and (now - datetime.fromisoformat(iso.replace("Z", "+00:00"))).days < min_age:
+        if iso and (now - lg.parse_published(iso)).days < min_age:
             out.append((p["name"], p["version"], iso))
     return out
 
 
-def base_versions(base_ref: str) -> set[tuple[str, str]]:
-    """The (name, version) pairs of the registry packages in the base ref's Cargo.lock."""
-    r = subprocess.run(["git", "show", f"{base_ref}:Cargo.lock"], cwd=ROOT, capture_output=True, text=True)
+def base_versions(base_ref: str, lock_path: Path = Path("Cargo.lock")) -> set[tuple[str, str]]:
+    """The (name, version) pairs of the registry packages in the base ref's Cargo.lock (a lock the base ref does not have: none)."""
+    r = subprocess.run(["git", "show", f"{base_ref}:{lock_path}"], cwd=ROOT, capture_output=True, text=True)
     out: set[tuple[str, str]] = set()
     if r.returncode != 0:
         return out
@@ -134,7 +138,7 @@ def pick_target(name: str, candidates: list[str], in_base: set[tuple[str, str]],
         d = lg.fetch_published([{"name": name, "version": cand}], cache).get((name, cand))
         if not d:
             raise SystemExit(f"error: crates.io gave no publish date for {name} {cand}. Run it again later.")
-        if (datetime.now(timezone.utc) - datetime.fromisoformat(d.replace("Z", "+00:00"))).days >= min_age:
+        if (datetime.now(timezone.utc) - lg.parse_published(d)).days >= min_age:
             return cand
     return None
 
@@ -142,6 +146,8 @@ def pick_target(name: str, candidates: list[str], in_base: set[tuple[str, str]],
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base-ref", default="origin/master")
+    ap.add_argument("--manifest-path", type=Path, default=Path("Cargo.toml"),
+                    help="the manifest whose Cargo.lock is held back (from the repository root)")
     ap.add_argument("--min-age-days", type=int, default=14)
     ap.add_argument("--cache", type=Path, default=ROOT / "target" / "hold-back-cache.json")
     ap.add_argument("--dry-run", action="store_true")
@@ -150,12 +156,13 @@ def main() -> int:
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     exempt = exempt_names(today)
     cache = lg.Cache(args.cache)
-    in_base = base_versions(args.base_ref)
+    lock_path = args.manifest_path.parent / "Cargo.lock"
+    in_base = base_versions(args.base_ref, lock_path)
     held: dict[tuple[str, str], tuple[str, str]] = {}
     stuck: dict[tuple[str, str], str] = {}
 
     for rnd in range(1, 15):
-        young = young_versions(args.min_age_days, args.base_ref, exempt, cache)
+        young = young_versions(args.min_age_days, args.base_ref, exempt, cache, lock_path)
         cache.flush()
         young = [y for y in young if (y[0], y[1]) not in stuck]
         print(f"round {rnd}: {len(young)} version(s) younger than {args.min_age_days} days")
@@ -171,8 +178,8 @@ def main() -> int:
                 stuck[(name, version)] = iso
                 print(f"  {name} {version}: no older release of its line is old enough; leave it, add a dated exception or lower its parent")
                 continue
-            r = subprocess.run(["cargo", "update", "-p", f"{name}@{version}", "--precise", target],
-                               cwd=ROOT, capture_output=True, text=True)
+            r = subprocess.run(["cargo", "update", "--manifest-path", str(args.manifest_path), "-p", f"{name}@{version}",
+                                "--precise", target], cwd=ROOT, capture_output=True, text=True)
             if r.returncode != 0:
                 # A younger parent still needs this version: it goes down in a later round.
                 print(f"  {name} {version} -> {target}: cargo refused (a parent needs it; tried again next round)")
@@ -186,7 +193,7 @@ def main() -> int:
     if held or stuck:
         print("\nheld back (crate, held version, newest version, published, allowed from):")
         for (name, version), (target, iso) in sorted(held.items()):
-            allowed = (datetime.fromisoformat(iso.replace("Z", "+00:00")) + timedelta(days=args.min_age_days)).strftime("%Y-%m-%d")
+            allowed = (lg.parse_published(iso) + timedelta(days=args.min_age_days)).strftime("%Y-%m-%d")
             print(f"  {name}  {target}  {version}  {iso[:10]}  {allowed}")
         for (name, version), iso in sorted(stuck.items()):
             print(f"  {name}  (none)  {version}  {iso[:10]}  needs an exception")

@@ -50,9 +50,17 @@ if [ "$kind" = "android" ]; then
   export "CC_${lower}=$ndkbin/${target}24-clang" "CXX_${lower}=$ndkbin/${target}24-clang++" "AR_${lower}=$ndkbin/llvm-ar"
 fi
 
+# The library that ships is built from the lock in git and from nothing else: every supply-chain gate (the 14-day floor, cargo-vet, the
+# justifications) reads that lock. A missing or stale lock stops the build here, it never resolves against crates.io on the day.
+lock="examples/azul-localai-candle/Cargo.lock"
+[ -f "$lock" ] || { echo "::error::$lock is missing: the runtime library is built from a tracked lock (cargo build --locked)"; exit 1; }
+if [ -e .git ] && ! git ls-files --error-unmatch "$lock" >/dev/null 2>&1; then
+  echo "::error::$lock is not tracked by git: a lock that is not committed is no lock (see the exception in .gitignore)"; exit 1
+fi
+
 # its own workspace and its own target folder: the cargo config of the folder and of the repository above it both apply (the 16 KiB
 # page alignment of the Android targets, the AVX2 build of x86-64)
-(cd examples/azul-localai-candle && cargo build --release --lib --target "$target")
+(cd examples/azul-localai-candle && cargo build --release --lib --locked --target "$target")
 built="examples/azul-localai-candle/target/$target/release/$file"
 [ -f "$built" ] || { echo "::error::cargo built no $built"; exit 1; }
 
