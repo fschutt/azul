@@ -16,6 +16,7 @@ echo "machine: $(uname -m), $(nproc) cpus, $(free -g | awk '/Mem/{print $2" GB"}
 WS="$T/wasmer"
 git clone -q --depth 1 --branch v7.6.0 https://github.com/wasmerio/wasmer.git "$WS" 2>&1 | tail -n 2
 cd "$WS" || exit 1
+git submodule update --init --depth 1 lib/napi 2>&1 | tail -n 1   # the workspace needs lib/napi, and two patches of tools.json change its files
 python3 -I - "$REPO" "$HERE/../tools.json" <<'PYX'
 import json, subprocess, sys
 repo, spec = sys.argv[1:3]
@@ -30,7 +31,7 @@ PYX
 git add -A >/dev/null 2>&1
 git -c user.name=azci -c user.email=azci@localhost commit -q -m "7.6.0 with the eight patches" 2>&1 | tail -n 1
 python3 -I "$HERE/exec-cache-make.py" "$WS" || { echo "RESULT | exec-cache | the edits did not apply"; exit 0; }
-git diff > "$T/exec-cache.patch"
+git diff --ignore-submodules=all > "$T/exec-cache.patch"   # only the files of this repository; the napi patches changed the files of the submodule
 echo "=================== the patch: $(wc -l < "$T/exec-cache.patch") lines, sha384 $(sha384sum "$T/exec-cache.patch" | cut -d' ' -f1)"
 echo "=====PATCH BEGIN====="
 cat "$T/exec-cache.patch"
