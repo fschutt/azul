@@ -8,10 +8,10 @@
 //! erp/maintenance/<uuid>.json   an entry of an asset's maintenance log
 //! erp/checkouts/<uuid>.json     a check-out (open until checked in)
 //! erp/exports/<name>.csv        the CSV exports (they go INTO the tree)
-//! erp/settings.json             azul-appkit's settings file
+//! erp/settings.json             azlin-appkit's settings file
 //! ```
 //!
-//! The app reads the files at start (one azul-appkit `GetAll` of `erp/` on a Thread), moves the
+//! The app reads the files at start (one azlin-appkit `GetAll` of `erp/` on a Thread), moves the
 //! records of an older AzERP into the database once (`crate::asset_db`) and keeps the records in a
 //! [`Book`] read from the database; a change goes to the database first and then puts the one file
 //! it changed ([`write_of`]) through the write queue, so that the files stay in step until the
@@ -22,7 +22,7 @@ use crate::{
     model::{self, Asset, Category, Checkout, Location, MaintenanceEntry, Record},
 };
 
-/// The app's folder in the data tree (azul-appkit's `app_folder`).
+/// The app's folder in the data tree (azlin-appkit's `app_folder`).
 pub const APP_FOLDER: &str = "erp";
 
 /// The exports' folder under [`APP_FOLDER`].

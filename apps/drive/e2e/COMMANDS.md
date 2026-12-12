@@ -14,7 +14,7 @@ user's own drives: every path they create lies in the run's sandbox.
 
 ```sh
 # every scenario in e2e/sync (each file runs in a process of its own), or one file or folder
-examples/azul-drive/scripts/e2e_sync.sh [examples/azul-drive/e2e/sync/<id>.json] [path/to/AzDrive]
+apps/drive/scripts/e2e_sync.sh [apps/drive/e2e/sync/<id>.json] [path/to/AzDrive]
 ```
 
 The script runs AzDrive headless with `AZ_E2E` and points everything it reads and writes at one
@@ -295,7 +295,7 @@ such a device that unlocked with the recovery code at once. The remote's recover
 one `drive_create` made (the recovery sheet), the new one after a rotation; a step writes it as
 `{recovery:<remote>}`, the one before the last rotation as `{recovery_old:<remote>}`.
 
-`drive_recover` is "Unlock with the recovery code" (azul-storage `device::recover`, through the
+`drive_recover` is "Unlock with the recovery code" (azlin-storage `device::recover`, through the
 device's fault layer): the device enrols itself and keeps the key. `drive_join` is "Add a
 device": the approver seals the drive key to a one-time invite in the bucket, the device opens it
 and enrols. With `pause_at: "approve"` the approval waits until `drive_cont` of the joining
@@ -316,7 +316,7 @@ again" for the files the problem list keeps after the drive deleted them elsewhe
 | `drive_open_link` | `link` (its name, URL or path) | `available`, `why`, `files` (`{name: {size, readable, error}}`), `unreadable` |
 | `drive_share_expire` | `remote` | `expired` |
 
-A link is azul-storage's share of an encrypted drive (`sharing::share`): a manifest in the bucket
+A link is azlin-storage's share of an encrypted drive (`sharing::share`): a manifest in the bucket
 sealed with a share key only the link carries (`https://share.e2e.invalid/s/<id>#k=<key>`: the
 key in the fragment, the host never the app's), the shared files' keys wrapped by it, the drive
 key never. A share is a snapshot: a file added to a shared folder later is not in it.
@@ -334,7 +334,7 @@ folder keys in the drive index, and the scenarios that need them are pending wit
 
 ### The runner and the scenario files
 
-`examples/azul-drive/scripts/e2e_sync.sh` and every `AZ_E2E=<folder>` run take the folder's
+`apps/drive/scripts/e2e_sync.sh` and every `AZ_E2E=<folder>` run take the folder's
 subfolders too (`e2e/sync/catalogue/`). A test marked `"pending": "<what it waits for>"` runs no
 step and reports PENDING with that text; `"not_applicable": "<why>"` reports SKIP; neither fails
 the run. `"expect": "fail"` is a known failure (XFAIL), and a pass of it fails the run (XPASS).
@@ -371,7 +371,7 @@ the run. `"expect": "fail"` is a known failure (XFAIL), and a pass of it fails t
 }
 ```
 
-Scenarios live in `examples/azul-drive/e2e/sync/`, one file per sync-chaos scenario or catalogue
+Scenarios live in `apps/drive/e2e/sync/`, one file per sync-chaos scenario or catalogue
 entry, named after it (`res-crash-points.json`), with the scenario's id and sources in its
 `description`.
 
@@ -502,7 +502,7 @@ computer around AzDrive (`src/e2e/a_*.rs`).
 | `drive_on_demand` | `device`, `on` (bool) | `auto_download` |
 
 A **backup** pairing (`mode: backup`, `camera-upload`, or `remote_deletes: keep`) syncs one
-way, from the folder to the drive (azcloud-kit's `sync::oneway`): a file deleted here stays on
+way, from the folder to the drive (azlin-cloud-kit's `sync::oneway`): a file deleted here stays on
 the drive and shows as cloud only here; a file the drive deleted or changed is sent again from
 here; a file new on the drive stays there (cloud only); nothing here is ever trashed,
 overwritten or renamed by its passes. `links` other than `skip` fails: the sync keeps no links
@@ -585,7 +585,7 @@ keyring and has no passphrase of its own (a wrong recovery code is `drive_recove
 | `drive_sync` | as above, plus `verify` (bool): the read-back first, then the pass | as above |
 | `drive_bitrot` | `device`, `path`, `offset`, `hex` or `byte` (or content as `drive_write`) | `changed` (bytes) |
 
-`drive_verify` runs AzDrive's read-back of the pairing (azcloud-kit's `sync::verify`): every
+`drive_verify` runs AzDrive's read-back of the pairing (azlin-cloud-kit's `sync::verify`): every
 file the drive's index names is read back and checked against its BLAKE3 - a copy read whole
 that is not the listed version while the drive still names it is a mismatch, sent again from
 here when this device holds that version (`healed`, a write conditional on the version listed);
@@ -606,7 +606,7 @@ moves - only a raw write to the disk keeps that).
 | `drive_restore_deleted` | `device`, `key` | `restored` |
 
 An encrypted drive keeps every version of a file in its metadata repository
-(azcloud-kit's `restore::file_versions`): one entry per change of the file's content object (a
+(azlin-cloud-kit's `restore::file_versions`): one entry per change of the file's content object (a
 commit that left it as it was adds none; a re-upload of the same bytes as a new object does).
 `drive_restore_version` and `drive_restore_deleted` put a version back as the drive's, as one
 commit "Restore <key>" (`restore::restore_file_version`); the devices bring it down with their
@@ -669,7 +669,7 @@ and folder.
 `drive_write_at` writes into a file without cutting it (Explorer's out-of-order chunks), and
 `drive_truncate` sets its size (a hole of zeros when it grows). `drive_copy` copies through the
 system; a cloud-only file is brought down first, as reading it through the system does, so a
-stand-in is never copied. `drive_move_in` is AzDrive's move into a synced folder (azcloud-kit's
+stand-in is never copied. `drive_move_in` is AzDrive's move into a synced folder (azlin-cloud-kit's
 `sync::movein`): the files are copied at once and a pass starts; each source is removed only
 once a pass committed its copy with the source's content, a changed source never, a folder
 once it is empty (an empty folder moved in has nothing for the drive to hold and stays).
@@ -687,7 +687,7 @@ waiting outside the device's folder), until `drive_racer_stop` (or `drive_cleanu
 | `drive_quit` | - | `quit` |
 | `drive_status` | as above | as above, plus `unsynced_for_s` |
 
-AzDrive watches every synced folder (azcloud-kit's `sync::watcher`, looked at every second): a
+AzDrive watches every synced folder (azlin-cloud-kit's `sync::watcher`, looked at every second): a
 change heard asks for a pass at once, so a save travels in seconds instead of at the next poll.
 An E2E device's folder is watched only after `drive_watch` (a scenario's passes are its own).
 `drive_wait_auto` waits for a pass the device started by itself to end. `drive_quit` is what a

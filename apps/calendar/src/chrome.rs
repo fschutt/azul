@@ -41,7 +41,7 @@ use crate::{
 
 // ==== Ribbon ====
 
-// Each button has its own callback on the app: azul-appkit's one ribbon builder,
+// Each button has its own callback on the app: azlin-appkit's one ribbon builder,
 // `callback_button`.
 fn large(app: &RefAny, icon: &str, label: &str, cb: ButtonOnClickCallbackType) -> RibbonItem {
     RibbonItem::LargeButton(callback_button(icon, label, app.clone(), cb))

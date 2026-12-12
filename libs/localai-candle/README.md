@@ -1,4 +1,4 @@
-# azul-localai-candle
+# azlin-localai-candle
 
 The runtime of the on-device AI layer, in pure Rust on candle.
 
@@ -12,7 +12,7 @@ The runtime of the on-device AI layer, in pure Rust on candle.
 
 Heavy builds run on a runner, not on a laptop:
 
-    scripts/remote.sh run <ref> ubuntu-22.04 'bash examples/azul-localai/bench/run.sh candle-parity'
+    scripts/remote.sh run <ref> ubuntu-22.04 'bash libs/localai/bench/run.sh candle-parity'
 
 The x86-64 build needs AVX2 (`.cargo/config.toml` sets `target-cpu=x86-64-v3`). `azl_cpu_ok()` tells whether a CPU can run it.
 
@@ -27,15 +27,15 @@ The library that ships is built from `Cargo.lock` and from nothing else: `script
 
 To change the lock, work on a runner (`scripts/remote.sh`), in this order:
 
-    cargo update --manifest-path examples/azul-localai-candle/Cargo.toml
-    python3 scripts/supply-chain/hold_back_young.py --manifest-path examples/azul-localai-candle/Cargo.toml
-    (cd examples/azul-localai-candle && cargo vet regenerate exemptions && cargo vet regenerate imports)
+    cargo update --manifest-path libs/localai-candle/Cargo.toml
+    python3 scripts/supply-chain/hold_back_young.py --manifest-path libs/localai-candle/Cargo.toml
+    (cd libs/localai-candle && cargo vet regenerate exemptions && cargo vet regenerate imports)
 
 Then add the new crate names to `scripts/dependency-justifications.toml` and re-pin the build scripts that changed (`scan_build_scripts.py --update`, after reading the diff).
 
 ## Kev files
 
-`examples/azul-localai/bench/py/kev_convert.py` merges the published adapter into Qwen3-0.6B-Base and writes a GGUF file with the pointer head. `parity_gen kev-pack` makes the 8-bit and 4-bit files. The files are made and tested in one runner job. They are not uploaded.
+`libs/localai/bench/py/kev_convert.py` merges the published adapter into Qwen3-0.6B-Base and writes a GGUF file with the pointer head. `parity_gen kev-pack` makes the 8-bit and 4-bit files. The files are made and tested in one runner job. They are not uploaded.
 
 ## How the apps find it
 

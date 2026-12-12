@@ -107,7 +107,7 @@ impl std::error::Error for KeyError {}
 const PEM_BEGIN: &str = "-----BEGIN PRIVATE KEY-----";
 const PEM_END: &str = "-----END PRIVATE KEY-----";
 
-/// The words of the operator for a refusal of `azul-crypto`.
+/// The words of the operator for a refusal of `azlin-crypto`.
 fn key_error(error: &CryptoError) -> KeyError {
     match error {
         CryptoError::CostOutOfRange { value, .. } => {
@@ -124,7 +124,7 @@ fn key_error(error: &CryptoError) -> KeyError {
     }
 }
 
-/// A private key. The bytes are zeroed when it drops (`azul-crypto` does that). It never prints.
+/// A private key. The bytes are zeroed when it drops (`azlin-crypto` does that). It never prints.
 pub struct PrivateKey {
     inner: Rs256Key,
     public: PublicKey,

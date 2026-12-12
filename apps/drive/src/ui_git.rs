@@ -6,7 +6,7 @@
 //! is from its upstream. A cloud folder never gets a chip. The chip is looked at again when the
 //! folder changes, after F5, after a command of the command bar, and when the repository's
 //! files change (a one-second watch: HEAD, the index and the refs by their stamps; the work
-//! tree's edits through azcloud-kit's watcher on macOS, where FSEvents watches a tree in one
+//! tree's edits through azlin-cloud-kit's watcher on macOS, where FSEvents watches a tree in one
 //! stream, and elsewhere by looking again every ten seconds while a look is quick - inotify
 //! would need a watch per folder, an ignored `node_modules` included).
 //!
@@ -452,7 +452,7 @@ extern "C" fn on_watch_tick(mut data: RefAny, info: TimerCallbackInfo) -> TimerC
         .stamp
         .as_ref()
         .is_some_and(|before| *before != git_repo::stamp(&found.watched_files()));
-    // Only FSEvents watches a whole tree cheaply (one stream, started at once): azcloud-kit's
+    // Only FSEvents watches a whole tree cheaply (one stream, started at once): azlin-cloud-kit's
     // inotify watcher walks the tree here, on the UI thread, with a watch per folder, and its
     // fallback reads the whole tree every two seconds.
     let watch_root = match (&found.work_dir, &found.changes) {

@@ -1040,14 +1040,14 @@ fn an_escape_in_the_owner_of_an_open_modal_does_not_close_it_as_a_menu() {
     );
 }
 
-/// What [`about_page_layout`] shows: azul-appkit's settings page with its
+/// What [`about_page_layout`] shows: azlin-appkit's settings page with its
 /// About box, a `Modal` the app keeps open while `open` says so.
 struct AboutPage {
     open: bool,
     closes: usize,
 }
 
-/// The Modal's `on_close`: the app drops its flag (azul-appkit's
+/// The Modal's `on_close`: the app drops its flag (azlin-appkit's
 /// `on_about_close` prints `<APP>_ABOUT closed` here).
 extern "C" fn about_closed(
     mut data: RefAny,

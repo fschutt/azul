@@ -11,8 +11,8 @@ description = "Azlin seams: the engine's vocabulary adapter (hashes, stamps, siz
 publish = false
 
 [dependencies]
-azlin-keys = { path = "../azlin-keys", default-features = false }
-azul-crypto = { path = "../azul-crypto", default-features = false }
+azlin-keys = { path = "../keys", default-features = false }
+azlin-crypto = { path = "../crypto", default-features = false }
 zeroize = "1.8"
 thiserror = "2"
 

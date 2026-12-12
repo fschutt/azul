@@ -1,5 +1,5 @@
 //! AzCode's command line: the switches every Azlin app understands
-//! (azul-appkit's `--screen`, `--size`, `--theme`, `--mode`, `--shot`,
+//! (azlin-appkit's `--screen`, `--size`, `--theme`, `--mode`, `--shot`,
 //! `--sample`, `--data-dir`, a bare folder or file to open), plus AzCode's
 //! own:
 //!
@@ -48,7 +48,7 @@ pub fn shell_of(value: &str) -> Option<(String, Vec<String>)> {
 
 impl Args {
     /// Parses `argv` without the program name: AzCode's switches here, the
-    /// rest by azul-appkit. `Err` carries the usage (`-h`) or what was
+    /// rest by azlin-appkit. `Err` carries the usage (`-h`) or what was
     /// wrong.
     pub fn parse<I, S>(argv: I) -> Result<Args, String>
     where

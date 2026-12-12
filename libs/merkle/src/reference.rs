@@ -3,7 +3,7 @@
 //! calls and none of the optimized tree's code (planning/architecture.md 2.20).
 //!
 //! The model is widened to the tree algorithm: [`Model`] holds the algorithm and hashes with the general
-//! `hash_parts` call of `azul-crypto`, never with the `sha256_parts` and `sha384_parts` that the crate
+//! `hash_parts` call of `azlin-crypto`, never with the `sha256_parts` and `sha384_parts` that the crate
 //! under test uses. The free functions below are the model of algorithm 1 under the names of before.
 //!
 //! It is the authority of every check: the tree's roots and proofs must equal what it computes, hash for
@@ -69,7 +69,7 @@ pub fn shape(m: usize, n: usize) -> Vec<Side> {
 }
 
 impl Model {
-    /// The hash of the concatenation of `parts`, through the general call of `azul-crypto`.
+    /// The hash of the concatenation of `parts`, through the general call of `azlin-crypto`.
     fn hash(&self, parts: &[&[u8]]) -> Hash {
         let alg = match self.0 {
             TreeAlg::Sha256 => HashAlg::Sha256,

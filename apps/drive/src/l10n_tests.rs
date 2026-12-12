@@ -1,5 +1,5 @@
 //! AzDrive's words in azul's localization: every key its source names is in resources/en.ftl
-//! and resources/de.ftl and both parse; the engine gets them with appkit's and azcloud-kit's
+//! and resources/de.ftl and both parse; the engine gets them with appkit's and azlin-cloud-kit's
 //! error table; a language switch changes a label; a storage error is the table's message
 //! with its error ID. No window.
 
@@ -106,7 +106,7 @@ fn a_users_own_error_is_said_in_the_windows_language() {
     assert_eq!(t_text(&drive_error_text(&missing)), "\"a.txt\" does not exist.");
 }
 
-/// The reasons azul-storage and AzDrive give for a name that cannot be (`DriveError::InvalidKey`).
+/// The reasons azlin-storage and AzDrive give for a name that cannot be (`DriveError::InvalidKey`).
 const REASONS: &[&str] = &[
     "something has this name already",
     "a folder is copied object by object",

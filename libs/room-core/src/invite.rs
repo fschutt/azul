@@ -3,7 +3,7 @@
 //! includes this file (`#[path]`, as it includes `rooms.rs`): it mints a room id and an invite
 //! secret for an event, registers the room with the invite key, and keeps the link with the
 //! secret as its fragment, so the meeting is end-to-end encrypted like one AzMeet made.
-//! `crypto::Invite` derives its signing key here, so the two never differ. Pure: `azul-crypto`, no
+//! `crypto::Invite` derives its signing key here, so the two never differ. Pure: `azlin-crypto`, no
 //! azul types.
 //!
 //! The invite key is an Ed25519 key that everyone with the link derives. The service checks the

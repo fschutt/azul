@@ -103,7 +103,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "azul-crypto"
+name = "azlin-crypto"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
@@ -132,19 +132,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "azul-localai"
+name = "azlin-localai"
 version = "0.1.0"
 dependencies = [
- "azul-storage",
+ "azlin-storage",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "azul-localai-candle"
+name = "azlin-localai-candle"
 version = "0.1.0"
 dependencies = [
- "azul-localai",
+ "azlin-localai",
  "candle-core",
  "candle-nn",
  "serde",
@@ -152,11 +152,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "azul-storage"
+name = "azlin-storage"
 version = "0.1.0"
 dependencies = [
  "azlin-contract",
- "azul-crypto",
+ "azlin-crypto",
  "base64 0.22.1",
  "hmac 0.12.1",
  "libc",

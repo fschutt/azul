@@ -1,5 +1,5 @@
 [package]
-name = "AzPdf"
+name = "azlin-pdf"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -20,8 +20,8 @@ publish = false
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # The Azlin app skeleton: the switches, the data root, settings, About, file jobs on a Thread,
 # the one find matcher.
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
-# recent.json (already in the tree through azul-appkit and azul-storage).
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+# recent.json (already in the tree through azlin-appkit and azlin-storage).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

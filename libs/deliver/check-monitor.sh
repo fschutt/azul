@@ -2,7 +2,7 @@
 # Runs `azdrive monitor` of a built program on this machine, the way the AzWorkspace app relies on it: the history of a server that is
 # kept while the app is closed.
 #
-#   examples/azlin-deliver/check-monitor.sh <azdrive> [--systemd]
+#   libs/deliver/check-monitor.sh <azdrive> [--systemd]
 #
 # Without a flag it runs the verbs as the current user on a folder of its own: check on an empty folder says none (exit 2), sample writes
 # the ring file and prints how many numbers it took, check says ok, dump prints them back, the two unit texts are printed, a wrong verb is

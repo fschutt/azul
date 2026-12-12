@@ -1,4 +1,4 @@
-//! Opens the runtime at run time: `libazul_localai_candle` (a cdylib, built from `examples/azul-localai-candle`, which carries candle and
+//! Opens the runtime at run time: `libazul_localai_candle` (a cdylib, built from `libs/localai-candle`, which carries candle and
 //! is not part of this workspace) is loaded after the person turned the on-device AI on, and its C surface is wrapped as the two
 //! traits of [`crate::ask`]. Feature `loader`; no new dependency: the calls of the system loader are declared here.
 //!

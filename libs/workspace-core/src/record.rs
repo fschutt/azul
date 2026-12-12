@@ -31,7 +31,7 @@ pub use azul_crypto::header::{Kind, HEADER_BYTES, MAGIC, NO_KEY_HEX as NO_KEY};
 /// A record that this crate does not seal: a file with no secret, or a text of the key store.
 pub const SUITE_PLAIN: u16 = azul_crypto::header::SUITE_PLAIN.0;
 
-/// The words of the app for a refusal of `azul-crypto`. `magic` is what the record said.
+/// The words of the app for a refusal of `azlin-crypto`. `magic` is what the record said.
 fn words_of(error: &HeaderError, magic: &str) -> Words {
     match error {
         HeaderError::Short => Words::new("azworkspace-record-short"),
@@ -68,7 +68,7 @@ impl Header {
         Header { magic, fmt_ver, suite, key_id }
     }
 
-    /// The same header as `azul-crypto` reads it.
+    /// The same header as `azlin-crypto` reads it.
     fn crypto(&self) -> Outcome<CryptoHeader> {
         CryptoHeader::from_json_parts(&self.magic, self.fmt_ver, self.suite, &self.key_id).map_err(|e| words_of(&e, &self.magic))
     }

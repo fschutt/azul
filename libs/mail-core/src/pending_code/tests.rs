@@ -1,6 +1,6 @@
 //! The tests of [`super`]: the marker, and the order of "Create a new drive" - the marker goes down before
 //! the setup publishes anything (X-DELTA-KEYS2-4). A file of its own: the drive-classification test of
-//! azul-storage (`tests/drive_coverage.rs`) reads every non-test file of the tree for a drive that wraps
+//! azlin-storage (`tests/drive_coverage.rs`) reads every non-test file of the tree for a drive that wraps
 //! another, and the bucket this one watches is a test's.
 
 use azul_storage::testing::TempDir;

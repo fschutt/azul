@@ -1267,7 +1267,7 @@ fn a_planted_rotation_journal_does_not_skip_the_lockdown() {
     );
 }
 
-/// `git clone azlin::drive://d_1` (azul-storage's `git-remote-azlin` hands the URL to
+/// `git clone azlin::drive://d_1` (azlin-storage's `git-remote-azlin` hands the URL to
 /// `azcloud git-remote`): plain git reads the drive index in the account's bucket, over the
 /// account's signed S3 requests, with the drive key this device keeps.
 #[test]

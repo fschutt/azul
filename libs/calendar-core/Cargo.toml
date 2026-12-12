@@ -1,5 +1,5 @@
 [package]
-name = "azul-calendar-core"
+name = "azlin-calendar-core"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -19,13 +19,13 @@ serde_json = "1"
 # The same features azul-layout builds chrono with (dates, and the local date for "today").
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # The PIM logic the Azlin apps share: dates, repeat rules, .ics content lines, addresses.
-azul-pim = { path = "../azul-pim" }
+azlin-pim = { path = "../pim" }
 # The drive the files are read through, and the ids every Azlin app mints file names from.
-azul-storage = { path = "../azul-storage" }
+azlin-storage = { path = "../storage" }
 
 [dev-dependencies]
 # The shared temporary folder for tests (azul_pim::testing::TempDir).
-azul-pim = { path = "../azul-pim", features = ["test-util"] }
+azlin-pim = { path = "../pim", features = ["test-util"] }
 
 [lib]
 name = "azcal_core"

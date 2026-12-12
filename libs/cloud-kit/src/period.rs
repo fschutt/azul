@@ -2033,7 +2033,7 @@ fn issue_for(
 
 // ==== RFC 9474 / RFC 8017 pieces ====
 
-/// SHA-384 of the parts, one after the other (the hash role of azul-crypto).
+/// SHA-384 of the parts, one after the other (the hash role of azlin-crypto).
 fn sha384_parts(parts: &[&[u8]]) -> [u8; HASH_BYTES] {
     let digest = hash_parts(HashAlg::Sha384, parts).bytes;
     let mut hash = [0_u8; HASH_BYTES];

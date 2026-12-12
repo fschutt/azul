@@ -72,7 +72,7 @@
 //! fetch), `AZMAIL_DRAFT_UPLOADED <window id> <key>` / `AZMAIL_DRAFT_UPLOAD_FAILED <window id>
 //! <why>`. The secret is never printed.
 
-// The mail logic without azul types lives in azul-mail-core, so a headless process (the Azlin
+// The mail logic without azul types lives in azlin-mail-core, so a headless process (the Azlin
 // Bridge) runs the same code; it keeps its module names here (`azmail::send`, `crate::folders`).
 pub use azmail_core::{
     account, args, auth, azlin, categories, dkim, emlheader, folders, jmap, jmap_submit, mail_drive, managesieve,
@@ -157,7 +157,7 @@ mod ui_tick;
 mod ui_watch;
 mod writes;
 
-// The tests' helpers (a temporary folder, the SMTP sink) are azul-mail-core's `testing` ones.
+// The tests' helpers (a temporary folder, the SMTP sink) are azlin-mail-core's `testing` ones.
 #[cfg(test)]
 use azmail_core::testutil;
 
@@ -208,10 +208,10 @@ pub(crate) struct MailApp {
     /// The AzMail folder (`AZMAIL_DATA`, else `mail` in the data root): a folder of the data
     /// tree's one drive, which every file of AzMail is written through.
     pub(crate) root: DriveFolder,
-    /// The app kit (azul-appkit): settings.json, the data root, the settings page, the shortcut
+    /// The app kit (azlin-appkit): settings.json, the data root, the settings page, the shortcut
     /// table.
     pub(crate) kit: RefAny,
-    /// The On-device AI page's state (azul-appkit `ai_page`): the models, their downloads, the two settings.
+    /// The On-device AI page's state (azlin-appkit `ai_page`): the models, their downloads, the two settings.
     pub(crate) ai: RefAny,
     /// The screen `--screen` asked for.
     pub(crate) screen: Screen,
@@ -3523,7 +3523,7 @@ pub fn start() {
     // run), and the kit's icons (Haiku's under flora only with `azul-appkit/haiku-icons`); the
     // window: NoTitle (the app draws the title row), --size, a minimum size.
     let mut config = kit::app_config(&kit_ref);
-    // AzMail's words and azcloud-kit's error table, in English and German (the engine's
+    // AzMail's words and azlin-cloud-kit's error table, in English and German (the engine's
     // locale decides).
     let _words = l10n::register(&mut config);
     // The phone's layout asked for on a desktop (`AZMAIL_FORM=phone`: the scenarios and the pictures)

@@ -31,17 +31,17 @@
 //! `azlin_keyring()` wrote (and read) the owner's real login keychain (X-TESTFIX-AZUL2-4: two
 //! AzDrive tests left their drives' keys there, and a rebuilt test binary then blocked on the
 //! keychain's access prompt). The feature is named in the `[dev-dependencies]` of a crate whose
-//! tests reach the keyring and nowhere else (`examples/azul-srcgate/tests/memory_keyring_gate.rs`
+//! tests reach the keyring and nowhere else (`libs/srcgate/tests/memory_keyring_gate.rs`
 //! reads every manifest for it): a build that ships would lose every drive key at exit.
 //!
 //! The manifests are the first line of defence and the artifact is the second. With resolver 2 a plain
 //! `cargo build --release` leaves a dev-dependency's features out, but `cargo build --release
-//! --all-targets` (or `--workspace --all-targets`, or `--bins --tests`) builds azul-storage once for every
+//! --all-targets` (or `--workspace --all-targets`, or `--bins --tests`) builds azlin-storage once for every
 //! target of the invocation, with the feature on, and the AzMail or bridge binary that ships links that
 //! one (X-DELTA-STRUCT3-5). So a build with the feature holds `MEMORY_KEYRING_MARKER` in its binary - a
 //! `#[used]` static that [`azlin_keyring`] and every op of the map read, so the linker keeps it - and
 //! `scripts/check_no_test_hooks.py` and `scripts/sign-release.sh release` refuse any binary that holds an
-//! `AZLIN-BUILD-MARKER:` string, as they refuse azul-appkit's `test-hooks` build.
+//! `AZLIN-BUILD-MARKER:` string, as they refuse azlin-appkit's `test-hooks` build.
 //!
 //! One map for the process, the entries of every namespace apart in it, as the system keeps them.
 //! Nothing in memory needs the user, so a quiet keyring ([`Asking::Never`]) answers what a user's
@@ -121,7 +121,7 @@ impl AzulKeyring {
 /// --all-targets` can turn the feature on for a binary that ships (X-DELTA-STRUCT3-5). A `#[used]`
 /// static that [`azlin_keyring`] and every op of the map read holds them. The prefix is the one
 /// `scripts/sign-release.sh release` and `scripts/check_no_test_hooks.py` refuse, as they refuse
-/// azul-appkit's `anchors::TEST_HOOKS_MARKER`. A build without the feature has no such constant and
+/// azlin-appkit's `anchors::TEST_HOOKS_MARKER`. A build without the feature has no such constant and
 /// no such static, so its binary does not hold the bytes.
 #[cfg(feature = "memory-keyring")]
 pub const MEMORY_KEYRING_MARKER: &str =

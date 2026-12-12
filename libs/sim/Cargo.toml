@@ -12,7 +12,7 @@ description = "Azlin sim: the seeded simulation harness that runs the engine's c
 publish = false
 
 [dependencies]
-azlin-keys = { path = "../azlin-keys", default-features = false, features = ["test-support"] }
-azlin-seams = { path = "../azlin-seams" }
-azlin-chain = { path = "../azlin-chain" }
-azlin-policy = { path = "../azlin-policy" }
+azlin-keys = { path = "../keys", default-features = false, features = ["test-support"] }
+azlin-seams = { path = "../seams" }
+azlin-chain = { path = "../chain" }
+azlin-policy = { path = "../policy" }

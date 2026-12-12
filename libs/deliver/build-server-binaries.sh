@@ -2,7 +2,7 @@
 # Builds azdrive (the one program of the mail server: `azdrive deliver` and `azdrive sync`) as a static musl binary for both server CPUs and writes the list
 # of them (server-binaries.json) that the AzWorkspace app pins.
 #
-#   examples/azlin-deliver/build-server-binaries.sh <out-dir> [<base-url>]
+#   libs/deliver/build-server-binaries.sh <out-dir> [<base-url>]
 #
 # Needs: the rustup targets x86_64-unknown-linux-musl and aarch64-unknown-linux-musl, musl-tools, and
 # for aarch64 the cross linker gcc-aarch64-linux-gnu (a Linux runner: apt-get install musl-tools
@@ -27,7 +27,7 @@ export CARGO_PROFILE_RELEASE_STRIP=symbols
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER:-aarch64-linux-gnu-gcc}"
 
 for target in "${targets[@]}"; do
-  cargo build --release --target "$target" -p azdrive-cli
+  cargo build --release --target "$target" -p azlin-drive-cli
   for program in "${programs[@]}"; do
     cp "target/$target/release/$program" "$out/$program-$target"
   done
@@ -49,7 +49,7 @@ import hashlib, json, os, sys, re
 out, base, commit = sys.argv[1], sys.argv[2], sys.argv[3]
 def crate_version(path):
     return re.search(r'^version = "([^"]+)"', open(path).read(), re.M).group(1)
-version = crate_version("examples/azdrive-cli/Cargo.toml")
+version = crate_version("apps/drive-cli/Cargo.toml")
 entries = []
 for target in ("x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"):
     for name in ("azdrive",):

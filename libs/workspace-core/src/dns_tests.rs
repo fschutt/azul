@@ -1,6 +1,6 @@
 //! The DNS adapter: names, the stand-in resolver, and the mapping of what microdns answers to the
 //! values and words of the seam. The packet reader is microdns 0.2's own now; its answers over a
-//! real socket are tested in `azul-workspace-testbeds` against the test DNS server.
+//! real socket are tested in `azlin-workspace-testbeds` against the test DNS server.
 
 use microdns::{Error, RecordType};
 

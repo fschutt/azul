@@ -2,7 +2,7 @@
 
 Status: built. The owner answered question Q4 of `crypto_audit_2026-12-09.md` with yes on
 2026-12-10: the escrow seed exists in one attested key agent, for the length of one recovery. The
-crate in this directory is the build. Everything cryptographic goes through `azul-crypto`. The
+crate in this directory is the build. Everything cryptographic goes through `azlin-crypto`. The
 manifest names no primitive crate.
 
 The owner's decisions of 2026-12-10 that this crate carries:
@@ -42,7 +42,7 @@ recover k officers open their share locally, check the agent's attestation, rele
 Steps:
 
 1. The escrow key is a suite 4 KEM key pair. Suite 4 is P-384 + ML-KEM-1024 + FrodoKEM-1344.
-   The secret is derived from one 64-byte master seed: the KDF of `azul-crypto` turns the seed
+   The secret is derived from one 64-byte master seed: the KDF of `azlin-crypto` turns the seed
    into 32 bytes under the context `azlin-escrow/v1 kem seed`, and `kem_keygen_from_seed` makes
    the pair from that. The seed is the only secret to split.
 2. The seed is split with `azul_crypto::shamir`, the GF(256) code. The share count n is at most 255
@@ -123,7 +123,7 @@ answer is its VM: the memory is encrypted and goes away with the VM.
 
 ## 5. Formats
 
-All blobs carry the 24-byte AZX header of `azul-crypto`, except the plain log entry form of the
+All blobs carry the 24-byte AZX header of `azlin-crypto`, except the plain log entry form of the
 audit record. The suite id in the header is the algorithm id. Nothing here names a primitive.
 
 | Blob | Kind | Suite | Context or domain |
@@ -155,7 +155,7 @@ How the parts are built:
 
 The escrow public bundle is large because of FrodoKEM (21,520 bytes). It is stored once, not per
 member. The wraps carry the ciphertexts (about 23 KB each). A company with 1,000 managed members
-holds about 23 MB of wraps. That is below any limit that matters. The input caps of `azul-crypto`
+holds about 23 MB of wraps. That is below any limit that matters. The input caps of `azlin-crypto`
 (`max_key_bundle` 64 KiB) already allow the bundle.
 
 A new escrow key id is a new suite 4 bundle id. A wrap names the key id it was made for. Nothing
@@ -194,7 +194,7 @@ never a sentence.
 | a suite below 3 for a share seal, a signature or a new key | refused for new writes | `SuiteTooWeak` |
 | an unknown suite | named, never skipped or defaulted | `Crypto(UnknownSuite)` |
 | a wrap of another suite than 4 | refused | `SuiteTooWeak` |
-| key bundles, envelopes, contexts, signatures | the caps of `azul-crypto` | `Crypto(TooLarge)` |
+| key bundles, envelopes, contexts, signatures | the caps of `azlin-crypto` | `Crypto(TooLarge)` |
 | a wrap | 16 KiB of key plus 24 KiB | `Crypto(TooLarge)` |
 | the member id | 1 to 128 bytes | `Malformed`, `TooLarge` |
 | the ticket | 1 to 200 bytes, printable ASCII | `Malformed`, `TooLarge` |
@@ -212,7 +212,7 @@ No fixed-size key fields. Sizes come from the suite table.
 They sit in flat `_test.rs` files next to the code. The six of the first design:
 
 1. Split and join: every k-subset of n joins; every (k-1)-subset gives another seed that fails the
-   check (`shares_test.rs`, `azul-crypto` `shamir_test.rs`).
+   check (`shares_test.rs`, `azlin-crypto` `shamir_test.rs`).
 2. A wrap sealed under suite 4 opens only with the rebuilt secret. Damage at header and body
    offsets fails (`wrap_test.rs`).
 3. The agent loop on the double: attestation accepted and refused, a share from a wrong key, a
@@ -233,11 +233,11 @@ refusal of a bundle weaker than suite 3 (`shares_test.rs`), the limits (`limits_
 | Item | Owner | Trigger |
 |---|---|---|
 | Owner answers Q4 (accept the trade) | the owner | done: yes, 2026-12-10 |
-| FrodoKEM-1344 in suite 4 of `azul-crypto` | crypto-core | done: suite 4 seals and signs |
-| Remove `curve25519-dalek =4.1.3`, `chacha20poly1305` and `blake3` from this crate's manifest | crypto lane | done (CRYPTO-36, the manifest names `azul-crypto` only) |
+| FrodoKEM-1344 in suite 4 of `azlin-crypto` | crypto-core | done: suite 4 seals and signs |
+| Remove `curve25519-dalek =4.1.3`, `chacha20poly1305` and `blake3` from this crate's manifest | crypto lane | done (CRYPTO-36, the manifest names `azlin-crypto` only) |
 | The build of the crate: key, shares, wrap, agent double, audit, reshare, rotation | crypto-core | done (CRYPTO-36) |
 | `azul_crypto::shamir` | crypto-core | done |
-| Move the two older Shamir copies (`azlin-keys` `recovery/shamir.rs`, `azul-storage` `crypto/shamir.rs`) onto `azul_crypto::shamir` | the crypto coordinator | next free slot after the release run |
+| Move the two older Shamir copies (`azlin-keys` `recovery/shamir.rs`, `azlin-storage` `crypto/shamir.rs`) onto `azul_crypto::shamir` | the crypto coordinator | next free slot after the release run |
 | Agent image and attestation policy (the real image, the vendor chain of SEV-SNP or TDX) | release lane | after the agent exists |
 | Officer client (share release UI) | AzWorkspace | after the agent exists |
 | Review of the design and the code by an outside cryptographer | the owner | before the business launch (plan section 12) |

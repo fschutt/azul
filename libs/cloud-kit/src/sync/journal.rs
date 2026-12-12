@@ -274,7 +274,7 @@ fn put_into(tree: &Root, key: &str) -> Option<(Dir, String)> {
     super::names::walk_admitted(tree, &policy, key).ok()
 }
 
-/// Whether `name` is a temp file azul-storage's local writes leave beside `target_name`.
+/// Whether `name` is a temp file azlin-storage's local writes leave beside `target_name`.
 #[must_use]
 pub fn is_download_temp(name: &str, target_name: &str) -> bool {
     name.starts_with(&format!(".{target_name}.azul-storage-")) && name.ends_with(".tmp")

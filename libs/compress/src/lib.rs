@@ -14,7 +14,7 @@
 //!    wins), or zstd with a shipped dictionary (small text files). Dense kinds (video, HEIC,
 //!    archives) are stored without a trial.
 //!
-//! [`container`] writes all of it into one self-describing AZC1 container; AZL1 (azul-storage's
+//! [`container`] writes all of it into one self-describing AZC1 container; AZL1 (azlin-storage's
 //! encrypted object) uses the segment layer and the transform directly, with its own framing.
 //! [`plan`] says up front what will happen (whether the caller must hold the whole file in
 //! memory for a transform), and [`estimate`] guesses the saving cheaply for the UI.

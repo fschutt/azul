@@ -38,7 +38,7 @@
       {
         "op": "simulate_open",
         "files": [
-          "examples/azul-writer/e2e_files/marlow_review.docx"
+          "apps/writer/e2e_files/marlow_review.docx"
         ]
       },
       {

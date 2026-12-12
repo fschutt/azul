@@ -1,4 +1,4 @@
-//! The hashes of a published board: SHA-256 (the hash role of `azul-crypto`), written as `sha256:` and 64 lower-case hex digits.
+//! The hashes of a published board: SHA-256 (the hash role of `azlin-crypto`), written as `sha256:` and 64 lower-case hex digits.
 //! One is the hash of the lines a code reference covers - what a viewer, or a later snapshot, compares with the lines at
 //! the same place of the file at the reference's revision to tell whether the code is what was circled; another is a
 //! snapshot's own hash, which makes a published history checkable (it is the hash of the snapshot's text without the

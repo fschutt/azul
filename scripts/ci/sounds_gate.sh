@@ -68,7 +68,7 @@ run ios_cross_check bash scripts/ci/ios_cross_check.sh
 # libazul.so (dll/build_link.rs, "Refusing to build azul-dll for 'link-dynamic'"). The runner's cache can hold one in
 # target/debug (run 46100618383: the first step of the run, a restored cache, the refusal), so the apps build into a
 # target directory of their own.
-run apps_check env CARGO_TARGET_DIR=target/apps cargo check -p azul-appkit -p AzWidgets --lib --profile test --features azul-appkit/azul --message-format short
+run apps_check env CARGO_TARGET_DIR=target/apps cargo check -p azlin-appkit -p azlin-widgets --lib --profile test --features azlin-appkit/azul --message-format short
 
 # 4b. every test of the dll compiles (the lib's tests and the integration tests): a check of the test targets, which the
 #     CI's `cd dll && cargo test` runs; the lib's own check above is reused, so this is the test builds only
@@ -129,7 +129,7 @@ dll_default_tests() {
 }
 run dll_default_tests dll_default_tests
 srcgate() {
-  cargo test -p azul-srcgate --no-fail-fast 2>&1 | tee azul-srcgate-tests.txt
+  cargo test -p azlin-srcgate --no-fail-fast 2>&1 | tee azul-srcgate-tests.txt
   local code=${PIPESTATUS[0]}
   ./scripts/zero_test_guard.sh --strict azul-srcgate-tests.txt || code=1
   return "$code"

@@ -8,7 +8,7 @@
 //! ([`CompressPolicy`]) and writes the codec into the blob, where the associated data authenticates
 //! it.
 //!
-//! The codec byte table is azul-storage's `crypto/codec.rs`: 0 stored as it is, 1 zstd, 2 brotli,
+//! The codec byte table is azlin-storage's `crypto/codec.rs`: 0 stored as it is, 1 zstd, 2 brotli,
 //! 4 zstd with a shipped dictionary (its id first in the stored bytes); 3 (JPEG XL) is reserved
 //! and every other byte is refused, by name.
 //!

@@ -12,10 +12,10 @@ description = "Azlin credentials: credential v2, certificates, member assertions
 publish = false
 
 [dependencies]
-azlin-regbase = { path = "../azlin-regbase" }
-azlin-keys = { path = "../azlin-keys", default-features = false }
-azlin-seams = { path = "../azlin-seams" }
-azlin-cbor = { path = "../azlin-cbor" }
+azlin-regbase = { path = "../regbase" }
+azlin-keys = { path = "../keys", default-features = false }
+azlin-seams = { path = "../seams" }
+azlin-cbor = { path = "../cbor" }
 subtle = "2"
 thiserror = "2"
 zeroize = "1.8"

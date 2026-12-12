@@ -36,10 +36,10 @@ node layout, AzDrive's stdout markers and the files on disk:
         and at night (17-<theme>-<mode>-<view>.png);
     18 to 25. (not in this file: they described the old chrome and were taken out when AzDrive moved to the sidebar family;
         the file's earlier version, in git, has them. Where their flows are covered now: the location's parents and its pen are
-        examples/azul-drive/e2e/redesign.json (azdrive_a_folder_row_of_the_sidebar_navigates_and_a_parent_of_the_location_goes_back,
+        apps/drive/e2e/redesign.json (azdrive_a_folder_row_of_the_sidebar_navigates_and_a_parent_of_the_location_goes_back,
         azdrive_the_pen_edits_the_location_and_the_list_narrows); the search view is redesign.json
         (azdrive_a_search_typed_in_the_command_line_opens_the_search_view), redesign_quick.json (the rail's Search button) and
-        redesign_sizes.json (the grouped results at the text size 2.0); the folder sync's engine is examples/azul-drive/e2e/sync
+        redesign_sizes.json (the grouped results at the text size 2.0); the folder sync's engine is apps/drive/e2e/sync
         (scripts/e2e_sync.sh). No scenario covers the dots menu (a native popover: ui_more_test), a folder of 3,000 files (the
         tests of listing.rs), the index, saved searches (find_tests.rs), location tabs (the tests of location_tabs.rs), Quick Look
         and the palette, a cloud drive's index and the sync's own windows (the pairing sheet, the popover).)

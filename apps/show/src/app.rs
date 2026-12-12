@@ -441,7 +441,7 @@ pub struct AppState {
     /// `data_root` today, an `S3Drive` later with no other change
     /// (DEDUP_OFFICE D21: a root path per job was an S3 blocker).
     pub drive: Arc<dyn Drive>,
-    /// azul-appkit's kit (settings, data root, shortcuts, About); `None` in
+    /// azlin-appkit's kit (settings, data root, shortcuts, About); `None` in
     /// the unit tests.
     pub kit: Option<RefAny>,
     /// The status bar's last message ("Saved", an error).

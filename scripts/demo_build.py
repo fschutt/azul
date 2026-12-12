@@ -307,7 +307,7 @@ def desktop(args, job):
         if wrong:
             job.result(app, leg, args.target, "failed", wrong, first_error=wrong, variant=variant)
             continue
-        cmd = ["cargo", "build", "--release", "-p", pkg, "--bin", pkg, "--message-format=json-render-diagnostics"]
+        cmd = ["cargo", "build", "--release", "-p", app["cargo_package"], "--bin", pkg, "--message-format=json-render-diagnostics"]
         if args.target:
             cmd += ["--target", args.target]
         for f in app["features"]:
@@ -324,7 +324,7 @@ def desktop(args, job):
             job.result(app, leg, args.target, "failed", "cargo build failed", seconds=time.time() - started,
                        gate=gate, first_error=err, variant=variant)
             continue
-        exe = executable_of(jpath, pkg)
+        exe = executable_of(jpath, app["cargo_package"])
         if not exe or not pathlib.Path(exe).is_file():
             job.keep_failure_log(tag, jpath, epath)
             job.result(app, leg, args.target, "failed", "cargo named no executable it produced",
@@ -483,7 +483,7 @@ def phone(args, job, kind):
             env.update(documents_env(app, work / "documents"))
             if runtime:
                 env["AZ_ANDROID_LOCALAI_RUNTIME"] = str(runtime)
-            cmd = ["bash", "scripts/build-android.sh", args.target, pkg, app["bundle_id"], pkg]
+            cmd = ["bash", "scripts/build-android.sh", args.target, pkg, app["bundle_id"], app["cargo_package"]]
         else:
             env.update(AZ_IOS_DRYRUN="1", AZ_IOS_LINK_LIB=str(lib), AZ_IOS_BUILD_JSON=str(json_log), APP_NAME=pkg,
                        AZ_IOS_SYMBOL_JSON=str(job.results / f"{pkg}.{column}{'-e2e' if variant else ''}.symbols.json"),
@@ -496,7 +496,7 @@ def phone(args, job, kind):
                 env["AZ_IOS_STRINGS_DIR"] = str(sd)
             if runtime:
                 env["AZ_IOS_LOCALAI_RUNTIME"] = str(runtime)
-            cmd = ["bash", "scripts/build-ios.sh", args.target, pkg]
+            cmd = ["bash", "scripts/build-ios.sh", args.target, app["cargo_package"]]
         with open(err_log, "wb") as ef:
             code = subprocess.run(cmd, cwd=ROOT, env=env, stdout=ef, stderr=subprocess.STDOUT).returncode
         gate = None

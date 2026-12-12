@@ -90,7 +90,7 @@ fn the_session_round_trips_through_the_keyring_and_reads_as_plain_credentials() 
     assert_eq!(session.expires_at, Some(EXPIRES));
     let secret = session.to_keyring_secret();
     assert_eq!(AzlinSession::from_keyring_secret(&secret).unwrap(), session);
-    // An app without the kit (azul-storage alone) opens the bucket with what the session holds.
+    // An app without the kit (azlin-storage alone) opens the bucket with what the session holds.
     assert_eq!(
         Credentials::from_keyring_secret(&secret).unwrap(),
         Credentials::new("AKID1", "secret-of-AKID1").with_session_token("session-of-AKID1")

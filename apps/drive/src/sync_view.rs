@@ -1,5 +1,5 @@
 //! AzDrive's folder sync as the window shows it (§13.7 of the client plan; the work is
-//! azcloud-kit's `sync::session`, run by [`crate::sync_jobs`]):
+//! azlin-cloud-kit's `sync::session`, run by [`crate::sync_jobs`]):
 //!
 //! - A drive is paired with a folder on this computer ("Sync with a folder...", from the
 //!   drive's menu in the source list or Share > Sync): by default `AzDrive/<drive name>` in
@@ -21,13 +21,13 @@
 //! - Options > Drives > Sync: per synced drive the auto-download, the local copies (an
 //!   encrypted drive), the size cap, Sync now, Pause, Stop syncing.
 //!
-//! - An indexed drive's files carry §13.7's overlays from its search index (azul-search-index's
+//! - An indexed drive's files carry §13.7's overlays from its search index (azlin-search-index's
 //!   `indexed_files`, read at each listing): a magnifier (`manage_search`) on a file the index
 //!   read as it is now, a slashed one (`search_off`) on a file it never reads.
 //!
 //! SEAM for the kit's guards that stop a pass by themselves (the mass-delete guard today, the
-//! burst / ransomware guard of CLIENT17 round 6, not in azcloud-kit yet): a guard's pause should
-//! travel in the pass's `SyncStates` (written by azcloud-kit's `session::record` /
+//! burst / ransomware guard of CLIENT17 round 6, not in azlin-cloud-kit yet): a guard's pause should
+//! travel in the pass's `SyncStates` (written by azlin-cloud-kit's `session::record` /
 //! `after_failure`, as `read_only` and `last_error` are), show in [`status_text`] and
 //! [`sidebar_state`] next to "Read-only" ("Paused: <why>"), and ask with a [`SyncDialog`] next
 //! to `Conflict` - "Resume" (the guard allowed once: a `Consent` for the files the question named,
@@ -126,7 +126,7 @@ pub(crate) struct SyncView {
     /// This computer as last read (its power, battery and network: the client health's parts,
     /// [`crate::health`]); `None` before. Kept here only, never sent anywhere.
     pub device: Option<Device>,
-    /// A watcher of each synced folder (azcloud-kit's `sync::watcher`): a change heard there
+    /// A watcher of each synced folder (azlin-cloud-kit's `sync::watcher`): a change heard there
     /// asks for a pass at once, so a save travels in seconds instead of at the next poll.
     pub watchers: HashMap<String, azcloud_kit::sync::watcher::Watcher>,
     /// The watch timer runs.
@@ -1724,7 +1724,7 @@ pub(crate) fn kept_listed(state_dir: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-/// The pairing's problem list as its last pass left it (azcloud-kit's `sync::problems`): every
+/// The pairing's problem list as its last pass left it (azlin-cloud-kit's `sync::problems`): every
 /// file it skipped, refused, held, froze or failed, by what kind of problem it is and its name
 /// (escaped: a reversed extension shows as `<U+202E>`). `None` when there is none.
 pub(crate) fn problems_block(s: &DriveState, setup: &SyncSetup) -> Option<Dom> {

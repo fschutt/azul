@@ -33,27 +33,27 @@ const MAX_DEFAULT: &str = "max-default";
 
 const ROOTS: &[Root] = &[
     Root {
-        dir: "examples/azul-storage/src",
+        dir: "libs/storage/src",
         min_files: 80,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
+        dir: "libs/storage-azul/src",
         min_files: 5,
     },
     Root {
-        dir: "examples/azcloud-kit/src",
+        dir: "libs/cloud-kit/src",
         min_files: 72,
     },
     Root {
-        dir: "examples/azul-drive/src",
+        dir: "apps/drive/src",
         min_files: 88,
     },
     Root {
-        dir: "examples/azul-appkit/src",
+        dir: "libs/appkit/src",
         min_files: 20,
     },
     Root {
-        dir: "examples/azul-appkit-config/src",
+        dir: "libs/appkit-config/src",
         min_files: 7,
     },
 ];
@@ -254,14 +254,14 @@ fn rules() -> Vec<Rule> {
 /// Where each stands today. TO SHRINK, never to grow: the reason says who converts it.
 const ALLOWED: &[Allow] = &[
     Allow::exactly(
-        "examples/azul-storage/src/key.rs",
+        "libs/storage/src/key.rs",
         CFG_WINDOWS,
         1,
         "`System::here()`: the one place that asks which system this is",
     ),
     // ---- the other half: cfg!(unix) as a value (X-DELTA-AZDRIVE-FILES-35) ----
     Allow::exactly(
-        "examples/azul-storage/src/local.rs",
+        "libs/storage/src/local.rs",
         CFG_UNIX,
         1,
         "a rename across disks is refused with EXDEV on Unix: whether the error code means \
@@ -269,54 +269,54 @@ const ALLOWED: &[Allow] = &[
          half (B30-KIT)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/merge.rs",
+        "libs/cloud-kit/src/sync/merge.rs",
         CFG_UNIX,
         1,
         "`TRACKS_EXEC`: whether the execute bit is part of a file's content - a const of the build; \
          the volume's probe (`Volume::no_exec_bits`) is what should answer (B30-KIT)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/root.rs",
+        "libs/cloud-kit/src/sync/root.rs",
         CFG_UNIX,
         2,
         "`no_exec_bits: !cfg!(unix)`: the volume of a folder that keeps no execute bit, taken from \
          the build instead of from the disk (B30-KIT)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/mod.rs",
+        "libs/cloud-kit/src/sync/mod.rs",
         CFG_UNIX,
         2,
         "links are made on Unix only: the refusal and its sentence ask the build (S8; B30-KIT)",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/command_line.rs",
+        "apps/drive/src/command_line.rs",
         CFG_WINDOWS,
         1,
         "`Platform::this()`, the command line's own two-valued platform, a `const fn` (and \
          `System::here()` is not): the shell a line runs in (Z30-C2)",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/ui_command_bar.rs",
+        "apps/drive/src/ui_command_bar.rs",
         CFG_WINDOWS,
         1,
         "COMSPEC or SHELL: the variable that names the shell the command bar runs (B30-GUI)",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/actions.rs",
+        "apps/drive/src/actions.rs",
         CFG_WINDOWS,
         3,
         "the file name of a sibling app (`.exe`), the terminal opened in a folder, and Print: which \
          program to spawn on which system (Z30-A1B, B30-GUI)",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/e2e/",
+        "apps/drive/src/e2e/",
         CFG_WINDOWS,
         1,
         "the E2E commands play a user on the machine they run on; what they do per system is the \
          harness' business; counted, so a new one is seen",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/transport.rs",
+        "libs/storage/src/transport.rs",
         MAX_DEFAULT,
         1,
         "a range with no end asks for the rest of the object: the most the answer may have is then \

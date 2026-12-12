@@ -1,4 +1,4 @@
-//! The command line: azul-appkit's switches, the one parser every Azlin app
+//! The command line: azlin-appkit's switches, the one parser every Azlin app
 //! shares (DEDUP_OFFICE D2) - `--screen`, `--size`, `--theme`, `--mode`
 //! (`system` too), `--shot`, `--sample`, `--data-dir` and a bare `.xlsx` to
 //! open - read into what AzSheets starts on.

@@ -285,7 +285,7 @@ fn a_field_may_be_an_enum_or_a_list_but_an_example_cannot_print_it() {
 
 /// The folder of the facade crate, the one list of names that api.txt follows.
 fn facade_src() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/azul-storage-sdk/src")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../libs/storage-sdk/src")
 }
 
 /// The body of `pub <kind> <name> {` in `src`.

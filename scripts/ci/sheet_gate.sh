@@ -14,7 +14,7 @@
 #   doc_check  azul-doc check (the double-drop invariant, the guide links) and azul-doc check layout
 #   manifest_tests  the widget manifest and its lints (every widget module registered or exempted, contrast groups, warning-free DOMs)
 #   workspace  the CI's workspace line (azul-css, azul-core, azul-layout, webrender: --lib --tests), the zero-test guard
-#   srcgate    the repository's source rules alone (cargo test -p azul-srcgate): no libazul, no codegen
+#   srcgate    the repository's source rules alone (cargo test -p azlin-srcgate): no libazul, no codegen
 #   dll_check  codegen of the bindings from the api.json as it stands, cargo check of azul-dll, the srcgate tests
 #   apps       the two apps over the bindings: cargo check --lib --tests and the apps' own unit tests (no engine crate builds in them)
 #   appkit_tests  the shared kit's (azul-appkit) tests against the library of the `apps` step (the same job)
@@ -165,7 +165,7 @@ dll_check() {
   local code=0
   cargo run -r -p azul-doc -- codegen all || return 1
   cargo check -p azul-dll || code=1
-  cargo test -p azul-srcgate --no-fail-fast || code=1
+  cargo test -p azlin-srcgate --no-fail-fast || code=1
   return "$code"
 }
 run dll_check dll_check
@@ -192,7 +192,7 @@ run workspace workspace
 
 # the source rules of the repository (no global state, aggregates as statics, tests in adjacent files, ...) over the tree as it is
 srcgate() {
-  cargo test -p azul-srcgate --no-fail-fast 2>&1 | tee srcgate.txt
+  cargo test -p azlin-srcgate --no-fail-fast 2>&1 | tee srcgate.txt
   return "${PIPESTATUS[0]}"
 }
 run srcgate srcgate
@@ -206,11 +206,11 @@ apps() {
   cabi="$(mktemp -d)"
   cp target/debug/libazul.so "$cabi/"
   export AZ_LINK_PATH="$cabi"
-  cargo check -p AzMaps -p AzCode --lib --tests || code=1
-  cargo test -p AzMaps --lib --no-fail-fast 2>&1 | tee azmaps-tests.txt
+  cargo check -p azlin-maps -p azlin-code --lib --tests || code=1
+  cargo test -p azlin-maps --lib --no-fail-fast 2>&1 | tee azmaps-tests.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   ./scripts/zero_test_guard.sh --strict azmaps-tests.txt || code=1
-  cargo test -p AzCode --lib --no-fail-fast 2>&1 | tee azcode-tests.txt
+  cargo test -p azlin-code --lib --no-fail-fast 2>&1 | tee azcode-tests.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   ./scripts/zero_test_guard.sh --strict azcode-tests.txt || code=1
   return "$code"
@@ -221,7 +221,7 @@ appkit_tests() {
   # the apps' shared kit (the settings dialog's narrow form, the insets): its own tests, as the CI's azul-appkit step runs them; it links the
   # library the `apps` step built, so it runs in the same job (AZ_LINK_PATH)
   [ -n "${AZ_LINK_PATH:-}" ] || { echo "appkit_tests needs the apps step in the same job (AZ_LINK_PATH)"; return 1; }
-  cargo test -p azul-appkit --features azul --no-fail-fast 2>&1 | tee appkit-tests.txt
+  cargo test -p azlin-appkit --features azul --no-fail-fast 2>&1 | tee appkit-tests.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
   ./scripts/zero_test_guard.sh --strict appkit-tests.txt
 }

@@ -1,4 +1,4 @@
-//! azul-erp-sync: the change log of AzERP, plain Rust, tested without a window.
+//! azlin-erp-sync: the change log of AzERP, plain Rust, tested without a window.
 //!
 //! Each device keeps its own database. Every committed transaction is written as one change file of
 //! row images into the synced folder, and every device replays the files of the others (design
@@ -16,7 +16,7 @@
 //! error until then, and its doc comment says which lane (`lane L4`).
 //!
 //! Who edits what (design section 14.7): lane L4 owns every file of this crate. It does not edit
-//! `db.rs` of `azul-erp-core`; `Touched` and the row images come from there. A signature the design
+//! `db.rs` of `azlin-erp-core`; `Touched` and the row images come from there. A signature the design
 //! names does not change on a lane's own say: `api_pin_test.rs` fails when it does.
 
 #![forbid(unsafe_code)]

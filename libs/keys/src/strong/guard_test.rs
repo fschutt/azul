@@ -48,7 +48,7 @@ fn examples_dir() -> PathBuf {
 fn no_crate_outside_this_one_names_the_classic_envelope() {
     let own = Path::new(env!("CARGO_MANIFEST_DIR")).canonicalize().unwrap();
     let mut crates = 0usize;
-    for entry in fs::read_dir(examples_dir()).unwrap().flatten() {
+    for entry in ["apps", "libs", "examples"].iter().flat_map(|top| fs::read_dir(examples_dir().join("..").join(top)).into_iter().flatten()).flatten() {
         let root = entry.path();
         if !root.join("Cargo.toml").is_file() || root.canonicalize().unwrap() == own {
             continue;

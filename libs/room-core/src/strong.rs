@@ -1,5 +1,5 @@
 //! The version 2 keys and records of AzMeet (CRYPTO.md section 12): what a device derives from its
-//! one seed for suite 3 of `azul-crypto` (P-384 with ML-KEM-1024 to receive, Ed25519 with
+//! one seed for suite 3 of `azlin-crypto` (P-384 with ML-KEM-1024 to receive, Ed25519 with
 //! ML-DSA-87 to sign), the texts a signature covers, the sealed copy of a room key, and the
 //! 256-bit safety code.
 //!
@@ -49,14 +49,14 @@ pub const SAFETY_CHARS: usize = 52;
 pub const SAFETY_GROUP: usize = 4;
 
 /// The bytes of a sealed copy of a room key: the key and an invite secret of the new length in
-/// an envelope of suite 3 (1,817 today). The number is read from `azul-crypto`.
+/// an envelope of suite 3 (1,817 today). The number is read from `azlin-crypto`.
 #[must_use]
 pub fn sealed_copy_len() -> usize {
     azul_crypto::seal::sealed_len(SUITE, KEY_LEN + crate::invite::SECRET_LEN).unwrap_or(2048)
 }
 
 /// The bytes of a KEM public bundle of suite 3 (P-384 point 97 + ML-KEM-1024 key 1,568 = 1,665).
-/// The number is read from `azul-crypto`, never written down here.
+/// The number is read from `azlin-crypto`, never written down here.
 #[must_use]
 pub fn kem_bundle_len() -> usize {
     kem_public_len(SUITE).unwrap_or(0)
@@ -140,7 +140,7 @@ fn domain_of(text: &str) -> &str {
     text.split('\n').next().unwrap_or("")
 }
 
-/// An error of `azul-crypto` as this crate's error. Nothing in it holds a secret.
+/// An error of `azlin-crypto` as this crate's error. Nothing in it holds a secret.
 fn map(error: azul_crypto::CryptoError) -> CryptoError {
     match error {
         azul_crypto::CryptoError::Rng => CryptoError::Random,
@@ -303,7 +303,7 @@ pub(crate) fn seal_for(kem: &str, context: &str, data: &[u8]) -> Result<String, 
     Ok(encode_base64(&envelope))
 }
 
-/// Whether `bytes` start an envelope of `azul-crypto` (its AZX magic): a copy of version 2.
+/// Whether `bytes` start an envelope of `azlin-crypto` (its AZX magic): a copy of version 2.
 #[must_use]
 pub fn is_envelope(bytes: &[u8]) -> bool {
     azul_crypto::seal::peek(bytes).is_ok()

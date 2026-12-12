@@ -1,6 +1,6 @@
 //! The write-behind queue every PIM app's durable writes go through (AzTasks wrote it; AzCalendar
 //! takes it too): callbacks queue a write of a key, a file thread runs the queue as a batch
-//! against an `azul-storage` [`Drive`] (a `LocalDrive` today, the user's `S3Drive` later).
+//! against an `azlin-storage` [`Drive`] (a `LocalDrive` today, the user's `S3Drive` later).
 //!
 //! The queue keeps one write per key (a newer write of a key replaces the older one) and hands
 //! out one batch at a time: the batch in flight finishes before the next starts, so two writes

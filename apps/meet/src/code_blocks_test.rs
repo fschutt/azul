@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// A code of version 2 as `azul-room-core` shows it: 13 groups of four.
+/// A code of version 2 as `azlin-room-core` shows it: 13 groups of four.
 const CODE_V2: &str = "000g 40r4 0m30 e209 185g r38e 1w81 24gk 2gah c5rr 34d1 p70x 3rfg";
 /// A code of version 1: four groups of five digits.
 const CODE_V1: &str = "05881 39114 50072 66310";

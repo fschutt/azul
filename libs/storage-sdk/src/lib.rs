@@ -2,7 +2,7 @@
 //!
 //! It is what libazul's storage module is made of: six handles (`SyncClient`, `StorageDrive`,
 //! `StorageSpace`, `SyncFolder`, `StorageCancel`, `StorageLog`) and plain data around them, all
-//! `repr(C)`. The engine (azul-storage, azcloud-kit) stays Rust behind the handles. This crate
+//! `repr(C)`. The engine (azlin-storage, azlin-cloud-kit) stays Rust behind the handles. This crate
 //! converts at the edge: an engine type goes in, a type of `types` comes out.
 //!
 //! Rules the crate keeps:

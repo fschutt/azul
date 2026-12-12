@@ -23,7 +23,7 @@ import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(HERE, "..", "examples", "azul-drive", "scripts"))
+sys.path.insert(0, os.path.join(HERE, "..", "apps", "drive", "scripts"))
 
 import azchaos  # noqa: E402
 import azlin_client  # noqa: E402

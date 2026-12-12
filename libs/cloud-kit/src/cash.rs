@@ -52,7 +52,7 @@ pub const KEYED_CLAIM_CODE_PREFIX: &str = "AZK2-";
 pub const STRONG_CLAIM_CODE_PREFIX: &str = "AZQ1-";
 /// What the claim code of a suite 3 claim key that names its drive key's id starts with.
 pub const STRONG_KEYED_CLAIM_CODE_PREFIX: &str = "AZQ2-";
-/// The bytes of the drive key id an AZK2 claim code names (azul-storage's `crypto::KEY_ID_LEN`).
+/// The bytes of the drive key id an AZK2 claim code names (azlin-storage's `crypto::KEY_ID_LEN`).
 pub const KEY_ID_LEN: usize = 16;
 #[cfg(feature = "encryption")]
 const _: () = assert!(KEY_ID_LEN == azul_storage::crypto::KEY_ID_LEN);

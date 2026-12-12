@@ -1,6 +1,6 @@
 //! This computer's CLIENT HEALTH and what AzDrive does with it.
 //!
-//! The number is azul-appkit's `client_health` (0 to 100: 100 a desktop on mains power and a
+//! The number is azlin-appkit's `client_health` (0 to 100: 100 a desktop on mains power and a
 //! free network, lower on battery, in Low Power Mode, hot, on a metered network or a phone's
 //! hotspot, 0 offline), made here from azul's device readings (`azul::sensor`). AzDrive scales
 //! its background work by it:

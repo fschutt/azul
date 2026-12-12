@@ -6,8 +6,8 @@
 # mutant: auto_encrypted_put_if_calls_put
 # guard: the condition of a conditional write reaches the drive under the gate (`AutoEncrypted::put_if` -> `drive.put_if(key, bytes, condition)`): over an admitted gate (setup_new_drive into a MemBucket, the key in a MemoryKeyring, one index shared by two devices) the second put_if(Absent) over a file another device saved and a stale Matches are Conflict, and the answer of a free name is the new version's tag.
 #   The census row of `AutoEncrypted` (tests/drive_coverage.rs, CONDITION_TESTS) names that test; the refusal of a NEW drive is its second row and proves another thing (nothing reaches the bucket), not this guard.
---- a/examples/azul-storage/src/encrypted.rs
-+++ b/examples/azul-storage/src/encrypted.rs
+--- a/libs/storage/src/encrypted.rs
++++ b/libs/storage/src/encrypted.rs
 @@ -1274,8 +1274,9 @@
          bytes: &[u8],
          condition: &Precondition,

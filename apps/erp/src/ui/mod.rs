@@ -8,7 +8,7 @@
 //!   with tabs and named panels, the reports / run / import pages their panels, a `form` view the
 //!   body itself, a `form_modal` view a modal; [`states`] are the designed empty states);
 //! - every change of the state queues its files ([`crate::app::State`]); [`pump`] hands the queue
-//!   to azul-appkit's file thread one batch at a time, [`on_files`] hears the answers (and the
+//!   to azlin-appkit's file thread one batch at a time, [`on_files`] hears the answers (and the
 //!   load, and an import file);
 //! - a CloseGuard holds a window close while a form has unsaved edits.
 //!
@@ -88,7 +88,7 @@ pub const COLUMN: &str = "display: flex; flex-direction: column; flex-grow: 1; m
 
 /// The app: the kit, the state, what the window keeps between frames.
 pub struct Erp {
-    /// azul-appkit's kit (settings, data root, the settings page).
+    /// azlin-appkit's kit (settings, data root, the settings page).
     pub kit: RefAny,
     pub state: State,
     /// The page table's view (sort, filter, scroll, selection); reset with the page.
@@ -264,7 +264,7 @@ impl Erp {
     }
 }
 
-/// A new record id: a version 4 UUID from azul-storage's one seed source.
+/// A new record id: a version 4 UUID from azlin-storage's one seed source.
 #[must_use]
 pub fn mint() -> String {
     azul_storage::ids::new_uuid()

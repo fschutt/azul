@@ -4,7 +4,7 @@
 //! know nothing else about where mail lives.
 //!
 //! [`DriveMailStore`] is the Azlin drive's mailbox exactly as AzMail keeps it (`AZLIN_MAIL.md`,
-//! through azul-mail-core's `azlin` module): `mail/<Folder>/<stamp>-<hash>.eml`, the markers
+//! through azlin-mail-core's `azlin` module): `mail/<Folder>/<stamp>-<hash>.eml`, the markers
 //! `mail/.state/<id>/seen|flagged|answered`, the folders and their roles by AzMail's folder
 //! rules (a missing well-known folder is listed all the same and made by its first message).
 //! An encrypted store (AZL1 objects and an encrypted index) is another implementation of the
@@ -284,7 +284,7 @@ pub const INCOMING_EVERY: Duration = Duration::from_secs(2);
 /// [`drops_incoming`]); how many messages it filed.
 pub type Incoming = Arc<dyn Fn() -> Result<u64, StoreError> + Send + Sync>;
 
-/// The incoming mail of an encrypted drive opened with azul-mail-core's
+/// The incoming mail of an encrypted drive opened with azlin-mail-core's
 /// `mail_drive::wrap_auto` - AzMail's own path: the AZD1 drops the mail Worker leaves in the
 /// bucket, filed into the same open drive's folders (`mail_drive::receive_drops_into`). Nothing
 /// for a plain drive or one whose key this computer does not keep.
@@ -896,7 +896,7 @@ mod tests {
         assert!(check_mailbox_path(&"x".repeat(300)).is_err());
     }
 
-    /// An encrypted drive, opened as AzMail opens it (azul-mail-core's mail_drive): its incoming
+    /// An encrypted drive, opened as AzMail opens it (azlin-mail-core's mail_drive): its incoming
     /// mail - AZD1 drops the mail Worker put into the bucket - is in the folder as soon as a mail
     /// program lists it, and the bucket never holds a message in the clear.
     #[cfg(feature = "encryption")]

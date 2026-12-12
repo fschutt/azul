@@ -9,7 +9,7 @@ use std::{fs, path::Path};
 const LITERAL_REDS: [&str; 3] = ["#7e4a42", "#b3261e", "#c42b1c"];
 
 /// AzMusic and AzPlayer keep their own look; AzMaps and AzMeet are not swept yet.
-const LEFT_OUT: [&str; 4] = ["azul-music", "azul-player", "azul-maps", "azul-meet"];
+const LEFT_OUT: [&str; 4] = ["music", "player", "maps", "meet"];
 
 fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -32,9 +32,9 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 fn no_app_paints_a_problem_with_a_literal_red() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut found = Vec::new();
-    for app in fs::read_dir(&examples).expect("the examples folder").flatten() {
+    for app in ["apps", "libs", "examples"].iter().flat_map(|top| fs::read_dir(examples.join("..").join(top)).into_iter().flatten()).flatten() {
         let name = app.file_name().to_string_lossy().into_owned();
-        if !name.starts_with("azul-") || LEFT_OUT.contains(&name.as_str()) {
+        if LEFT_OUT.contains(&name.as_str()) {
             continue;
         }
         let mut files = Vec::new();

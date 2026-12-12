@@ -29,7 +29,7 @@
 //! GF(256) ([`shamir`]), the shares sealed to each contact's X25519 key ([`contacts`]).
 //!
 //! No primitive is named here. Every cipher, hash, key derivation and key exchange is a role of
-//! `azul-crypto`: the aead role (XChaCha20-Poly1305), BLAKE3's keyed hash and key derivation, the
+//! `azlin-crypto`: the aead role (XChaCha20-Poly1305), BLAKE3's keyed hash and key derivation, the
 //! compare in constant time, the password-hash role (Argon2id) of the recovery wrap. The OS random
 //! source comes from `getrandom`. Every key derived from
 //! another one goes through a key derivation with a context string of its own (the `*_CONTEXT`
@@ -248,7 +248,7 @@ pub fn random_bytes(buf: &mut [u8]) -> Result<(), CryptoError> {
     getrandom::getrandom(buf).map_err(|_| CryptoError::Random)
 }
 
-/// Whether two secrets are equal, in constant time: the compare of `azul-crypto` never stops at
+/// Whether two secrets are equal, in constant time: the compare of `azlin-crypto` never stops at
 /// the first differing byte.
 fn same_secret(a: &[u8; KEY_LEN], b: &[u8; KEY_LEN]) -> bool {
     ct_eq(a, b)

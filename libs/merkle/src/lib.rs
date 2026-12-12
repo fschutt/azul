@@ -34,7 +34,7 @@
 //!   [`Tree::inclusion_proof`] and [`Tree::consistency_proof`].
 //! - [`verify_inclusion`] and [`verify_consistency`]: pure functions, used by nodes, AzCtl, AzWorkspace,
 //!   the apps' updater and (as wasm) the `drive.azlin.io` service worker; hence the hash role of
-//!   `azul-crypto` is the only dependency, and the crate itself is `no_std` with `alloc`.
+//!   `azlin-crypto` is the only dependency, and the crate itself is `no_std` with `alloc`.
 //! - Limits ([`MAX_PROOF_HASHES`], [`MAX_LEAVES`], [`MAX_HASH_LEN`]) are checked before any work, and every
 //!   failure is a typed error ([`StoreError`], [`TreeError`], [`ProofError`], [`HashLengthError`]).
 //!

@@ -73,7 +73,7 @@ fn a_test_build_reaches_a_stack_on_this_computer_through_any_transport() {
     }
 }
 
-/// The build under test is a test build (azul-storage's `testing` is a dev-dependency): a fake
+/// The build under test is a test build (azlin-storage's `testing` is a dev-dependency): a fake
 /// transport that says nothing - foreign - still makes a server, and the class it reports is
 /// the default.
 #[test]

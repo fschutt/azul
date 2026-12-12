@@ -1,4 +1,4 @@
-//! AzContacts' words in azul's localization: every key its source (and azul-contacts-core's)
+//! AzContacts' words in azul's localization: every key its source (and azlin-contacts-core's)
 //! names is in resources/en.ftl and resources/de.ftl and both parse; the engine gets them with
 //! appkit's; a language switch changes a label. (The Language row is appkit's settings page's.)
 //! No window.
@@ -15,7 +15,7 @@ use crate::l10n::{sources, DE, EN};
 #[test]
 fn every_key_of_azcontacts_source_is_in_english_and_german_and_both_parse() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let problems: Vec<String> = [manifest.join("src"), manifest.join("../azul-contacts-core/src")]
+    let problems: Vec<String> = [manifest.join("src"), manifest.join("../../libs/contacts-core/src")]
         .iter()
         .flat_map(|dir| check(dir, &["azcontacts"], EN, DE))
         .collect();

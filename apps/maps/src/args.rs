@@ -1,4 +1,4 @@
-//! AzMaps' command line: azul-appkit's switches (`--theme`, `--mode`, `--size`, `--shot`,
+//! AzMaps' command line: azlin-appkit's switches (`--theme`, `--mode`, `--size`, `--shot`,
 //! `--sample`, `--data-dir`) plus AzMaps' own `--stats`, `--tiles` and `--routing`; `-h` / `--help`. Pure:
 //! no azul types, tested without a window.
 
@@ -44,7 +44,7 @@ pub struct Args {
     pub navigate: bool,
     /// `-h` / `--help`.
     pub help: bool,
-    /// The Azlin switches (azul-appkit).
+    /// The Azlin switches (azlin-appkit).
     pub kit: AppArgs,
 }
 

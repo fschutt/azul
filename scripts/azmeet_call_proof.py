@@ -10,7 +10,7 @@ real one with `--worker-url`), and AzMeet processes headless under their debug s
 test pattern (`--test-pattern`), a tone of its own pitch (`--tone-hz`) that sounds for 200 ms at
 the start of every second of the computer's clock (`--tone-pulse`), and its own data folder and
 device key. What a process saw of the others is asked of the app itself (the op
-`azmeet_call_report`, examples/azul-meet/src/call_proof.rs): which peers, over which path, how many
+`azmeet_call_report`, apps/meet/src/call_proof.rs): which peers, over which path, how many
 pictures of what size with which timestamps, which pitch and how loud the audio of each origin was
 when the playout took it, who is muted or has the camera off, how many bytes the link carried.
 

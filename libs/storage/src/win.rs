@@ -16,7 +16,7 @@
 //!   errors say "another program has it".
 //! - **The calls** are `cfg(windows)` and thin: each fills an [`Info`] (or answers one number) and
 //!   hands it to the model. Nothing here runs without a Windows machine; the CI job
-//!   `windows_storage_check` builds it, and `cargo test -p azul-storage --features encryption win`
+//!   `windows_storage_check` builds it, and `cargo test -p azlin-storage --features encryption win`
 //!   on a Windows machine runs its tests (`windows_` in their names).
 //!
 //! A policy that differs by system takes a [`crate::key::System`] as a value - `System::here()` is the

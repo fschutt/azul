@@ -17,7 +17,7 @@ pub const MAX_BODY: u64 = 5 * 1024 * 1024 * 1024;
 /// of one drive are a handful.
 pub const TLS_MEMORY_HOSTS: usize = 64;
 
-/// azul-storage's [`Transport`] over ureq.
+/// azlin-storage's [`Transport`] over ureq.
 #[derive(Debug, Clone)]
 pub struct UreqTransport {
     agent: ureq::Agent,

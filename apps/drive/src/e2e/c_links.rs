@@ -1,4 +1,4 @@
-//! Share links of an encrypted remote: azul-storage's shares (`sharing::share`), made on a
+//! Share links of an encrypted remote: azlin-storage's shares (`sharing::share`), made on a
 //! device with its key and opened the way a visitor without an account opens them.
 //!
 //! A link names one share: a manifest in the bucket (`.azlin/shares/<id>.azs`) sealed with

@@ -1,6 +1,6 @@
 //! What the commands do, and the answers of the worker threads.
 //!
-//! Every file is read and written on a `Thread` ([`crate::jobs`], azul-appkit's file jobs for
+//! Every file is read and written on a `Thread` ([`crate::jobs`], azlin-appkit's file jobs for
 //! `state.json`); every chapter is laid out on one ([`crate::paginate`]). A callback only
 //! changes the state and asks.
 //!

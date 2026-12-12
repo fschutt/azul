@@ -566,7 +566,7 @@ fn the_math_symbols_of_a_calculators_keys_wait_for_the_system_until_an_app_face_
     // for the system's fonts. The app registers a small face of them (`AzCalc Math`) and its stacks name it right
     // after Garamond.
     use azul_layout::text3::ui_fonts::eb_garamond_ranges;
-    const MATH: &[u8] = include_bytes!("../../examples/azul-calculator/fonts/CalcMath-Regular.ttf");
+    const MATH: &[u8] = include_bytes!("../../apps/calculator/fonts/CalcMath-Regular.ttf");
     let (pattern, _) = rust_fontconfig::FcParseFontBytes(MATH, "AzCalc Math")
         .expect("the face parses")
         .into_iter()

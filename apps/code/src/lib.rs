@@ -21,11 +21,11 @@
 //! - [`buffer`]: the text of an open file, a piece table (plain Rust).
 //! - [`highlight`]: syntect, incremental by line, checkpoints, a background
 //!   walk for far jumps (plain Rust).
-//! - [`search`]: find / replace (azul-appkit's matcher), go to line, the
+//! - [`search`]: find / replace (azlin-appkit's matcher), go to line, the
 //!   matches of a file for the search over the folder.
 //! - [`workspace`]: the explorer's tree, the tabs, the recent folders,
 //!   quick open's ranking; [`git`]: the branch (plain Rust).
-//! - [`storage`]: the workspace's files through azul-storage's Drive on
+//! - [`storage`]: the workspace's files through azlin-storage's Drive on
 //!   azul Threads (list, read, write, index, search); [`sample`]: the sample
 //!   workspace (`--sample`).
 //! - [`app`], [`commands`], [`actions`]: the state, what the user asks, the

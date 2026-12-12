@@ -7,7 +7,7 @@
 //!
 //! A [`StrongEnvelope`] is three parts:
 //!
-//! * the sealed body, an `AZX` envelope of azul-crypto (`seal::seal_to`) under suite 3 (P-384 and
+//! * the sealed body, an `AZX` envelope of azlin-crypto (`seal::seal_to`) under suite 3 (P-384 and
 //!   ML-KEM-1024, XChaCha20-Poly1305). The context of the key is bound into it;
 //! * the signer, a device id;
 //! * a signature set of suite 3 (Ed25519 and ML-DSA-87) over `signer || context || sealed body`,
@@ -87,7 +87,7 @@ const FMT_VER: u8 = 1;
 /// Caller: every function of this module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StrongError {
-    /// azul-crypto refused: an unknown suite, a policy that does not allow the suite, a key that
+    /// azlin-crypto refused: an unknown suite, a policy that does not allow the suite, a key that
     /// is not valid, a cap, a bad tag.
     Crypto(CryptoError),
     /// The entropy seam failed. Nothing is produced without entropy.
@@ -152,7 +152,7 @@ impl From<CryptoError> for StrongError {
     }
 }
 
-/// The randomness seam of azul-crypto over the entropy seam of this crate. It keeps the error of
+/// The randomness seam of azlin-crypto over the entropy seam of this crate. It keeps the error of
 /// the seam, so the caller sees `Entropy(Os)` and not a bare "random source failed".
 struct EntropyRng<'a> {
     ent: &'a mut dyn Entropy,

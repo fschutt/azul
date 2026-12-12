@@ -74,7 +74,7 @@ pub struct Manifest {
     /// When the tiles were built, RFC 3339.
     pub built_at: String,
     /// The Valhalla version the graph comes from (`3.9.1`); empty for tiles
-    /// azul-routing's own generator wrote.
+    /// azlin-routing's own generator wrote.
     pub valhalla: String,
     /// The Valhalla image (or wheel) that built it, so a build can be redone.
     pub valhalla_image: String,

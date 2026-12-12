@@ -1,5 +1,5 @@
 [package]
-name = "AzMeet"
+name = "azlin-meet"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -23,32 +23,32 @@ publish = false
 [dependencies]
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # Plain Rust (no azul): the avatars' initials (azul_pim::initials, DEDUP_EDITORS B24).
-azul-pim = { path = "../azul-pim" }
+azlin-pim = { path = "../../libs/pim" }
 # The Azlin skeleton with its UI (`azul`): the switches, the data root, the settings file and the
 # settings page every Azlin app shares (the gear opens it), the file jobs. Its `azul` dependency
 # is the link-dynamic one above, which every target has already (AzMaps and AzPaint build for
 # android / ios the same way). And the drive they run on.
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
-azul-storage = { path = "../azul-storage" }
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+azlin-storage = { path = "../../libs/storage" }
 # The notes of a meeting and the lines of its transcript, written on this device (notes.rs, transcript.rs). No azul types, no network.
-azul-localai = { path = "../azul-localai", features = ["loader"] }
-# chat.jsonl and meeting.json (already in the tree through azul-appkit).
+azlin-localai = { path = "../../libs/localai", features = ["loader"] }
+# chat.jsonl and meeting.json (already in the tree through azlin-appkit).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# A meeting's times in this computer's time zone (the features azul-pim and AzCalendar build it with).
+# A meeting's times in this computer's time zone (the features azlin-pim and AzCalendar build it with).
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # The sealed rooms (CRYPTO.md): the device identity, the invite, the room keys, the room state machine and the
-# records the peers exchange. Shared with AzChat. It does its cryptography through azul-crypto (suite 3).
-azul-room-core = { path = "../azul-room-core" }
+# records the peers exchange. Shared with AzChat. It does its cryptography through azlin-crypto (suite 3).
+azlin-room-core = { path = "../../libs/room-core" }
 
-# The tests that need the on-device AI runtime and the writer files named in the environment (`examples/azul-localai/bench/run.sh
-# apps-proof` sets them): `cargo test -p AzMeet --features bench-inputs`. Without it they are ignored, and say why.
+# The tests that need the on-device AI runtime and the writer files named in the environment (`libs/localai/bench/run.sh
+# apps-proof` sets them): `cargo test -p azlin-meet --features bench-inputs`. Without it they are ignored, and say why.
 [features]
 bench-inputs = []
 
 # The tests' keyring (a map): the notes' provider key is read from a keyring that is handed in.
 [dev-dependencies]
-azul-storage = { path = "../azul-storage", features = ["testing"] }
+azlin-storage = { path = "../../libs/storage", features = ["testing"] }
 
 [lib]
 name = "azmeet"

@@ -10,7 +10,7 @@
 //! - **find** (Add feed): [`crate::fetch::find_feeds`] ([`FindEvent`]);
 //! - **page**: an article's web page, for its full text ([`PageEvent`]).
 //!
-//! Requests go through azul-storage's `AzulTransport` (azul's `HttpRequestConfig`); the
+//! Requests go through azlin-storage's `AzulTransport` (azul's `HttpRequestConfig`); the
 //! User-Agent is [`crate::fetch::USER_AGENT`] (no personal data). A thread stops between two
 //! requests when the window asks it to (`ThreadSendMsg::TerminateThread`).
 

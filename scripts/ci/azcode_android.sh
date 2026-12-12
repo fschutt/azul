@@ -4,7 +4,7 @@
 # 16 KiB page check of every library, the engine gate), then runs on the emulator
 #   1. the phone-fit audit of the QA build (scripts/ci/qa_android_audit.sh: portrait and landscape, boxes over the edges, touch targets under 48 dp,
 #      the engine's frame and the device's frame, the system dark mode, the German texts) and
-#   2. the scenario files named in WP_E2_SCENARIOS (space separated repo paths: examples/azul-code/e2e/*.json) through scripts/ci/android_qa.sh's
+#   2. the scenario files named in WP_E2_SCENARIOS (space separated repo paths: apps/code/e2e/*.json) through scripts/ci/android_qa.sh's
 #      `e2e` session (the debug server of the QA build driven from the runner, the engine's frames kept: AZ_E2E_SHOT_DIR).
 #
 #   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/azcode_android.sh' --codegen --artifacts 'demo-out/wp-e2-android/**

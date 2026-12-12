@@ -1,6 +1,6 @@
 # Network, loopback and local stack
 
-The same simulators can be reached in two ways. Both go through the `Transport` trait of `azul-storage`, which is the seam of every HTTP call of the app.
+The same simulators can be reached in two ways. Both go through the `Transport` trait of `azlin-storage`, which is the seam of every HTTP call of the app.
 
 ## The virtual network (`src/net.rs`)
 

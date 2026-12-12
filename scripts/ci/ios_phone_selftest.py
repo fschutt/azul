@@ -37,7 +37,7 @@ from pathlib import Path
 REPORT = re.compile(r"AZ_SELFTEST_REPORT (\{.*\})")
 
 # The rows a real iPhone must PASS (the Simulator has none of these: it can only say UNAVAILABLE). ids are the stable
-# `group.name` of examples/azul-selftest. A row of this list that says UNAVAILABLE on a phone is a finding.
+# `group.name` of apps/selftest. A row of this list that says UNAVAILABLE on a phone is a finding.
 PHONE_MUST_PASS = (
     "sensors.accelerometer",
     "sensors.gyroscope",

@@ -9,7 +9,7 @@
 //! `Thread` would (its destructor waits for the worker to acknowledge).
 //!
 //! With routing tiles (`--routing`, see [`routing_source`]) the worker works the road route out
-//! on them with azul-routing: the corridor's tiles are fetched in parallel (and cached in memory
+//! on them with azlin-routing: the corridor's tiles are fetched in parallel (and cached in memory
 //! and in the data folder), A* runs over them, the corridor widens when there is no way, and
 //! every tile that arrives is reported to the panel. Without tiles the worker asks a Valhalla
 //! server (`--routing-online`, FOSSGIS's public one by default; see [`route_source`]) for the
@@ -73,7 +73,7 @@ pub fn online_source_cached(url: &str, cache: Arc<azul_routing::cache::ResponseC
 /// Where a route comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteSource {
-    /// azul-routing's A* on the routing tiles.
+    /// azlin-routing's A* on the routing tiles.
     Tiles,
     /// The routing server.
     Online,
@@ -183,7 +183,7 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
 /// The tile source a `--routing` value names: the tiles' manifest URL (or a bare URL template
 /// with `{z}`, `{x}`, `{y}`) to download from, or a folder (or its `manifest.json`) as
-/// azul-routing's `routing-tiles` writes it. Either way behind a cache in memory and in
+/// azlin-routing's `routing-tiles` writes it. Either way behind a cache in memory and in
 /// `cache_root` (a folder per source, so another source's tiles never answer), keeping each
 /// zoom as long as the tile set suggests.
 #[must_use]

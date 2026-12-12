@@ -22,10 +22,11 @@ use std::path::{Path, PathBuf};
 
 use azul_srcgate::{idents, Allow, Budget, Gate, Orphans, Root, Rule};
 
-const ROOTS: &[Root] = &[Root {
-    dir: "examples",
-    min_files: 500,
-}];
+const ROOTS: &[Root] = &[
+    Root { dir: "apps", min_files: 150 },
+    Root { dir: "libs", min_files: 250 },
+    Root { dir: "examples", min_files: 2 },
+];
 
 /// The rule's name.
 const CHOSE: &str = "chose-named";
@@ -52,7 +53,7 @@ fn rules() -> Vec<Rule> {
 
 /// The modules that may name a `Chose`, and why. TO GROW ONLY WITH A JOB: each row names the job.
 const ALLOWED: &[Allow] = &[Allow::file(
-    "examples/azul-storage/src/erase.rs",
+    "libs/storage/src/erase.rs",
     "the definition of `Chose` and of `Why`, which carries it",
 )];
 

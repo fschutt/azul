@@ -3,7 +3,7 @@
 //! drives, kept OUT of every folder it syncs (the `.azlin` folder syncs, so a
 //! secret there would reach the bucket and every other device).
 //!
-//! - `drives.json`: the drives, in azul-storage's format without secrets (the
+//! - `drives.json`: the drives, in azlin-storage's format without secrets (the
 //!   file AzDrive reads; `AZUL_DRIVES=<state>/drives.json` points it here).
 //! - `azlin.json`: each drive's Azlin side ([`crate::account::DriveRecord`]):
 //!   the token server it came from, the node list, when the credentials expire.
@@ -36,7 +36,7 @@ use crate::{
     secrets::FileSecrets,
 };
 
-/// The drives, in azul-storage's format.
+/// The drives, in azlin-storage's format.
 pub const DRIVES_FILE: &str = "drives.json";
 /// The drives' Azlin side.
 pub const ACCOUNT_FILE: &str = "azlin.json";

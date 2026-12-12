@@ -24,11 +24,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 # (app binary name, the example folder, the files, extra arguments of the app)
 SETS = [
-    ("AzWidgets", "azul-widgets", ["sidebar_pictures.json", "sidebar_tools_pictures.json", "sidebar.json", "sidebar_text_size.json", "tab_touch_phone.json", "phone_sections.json", "tab_ribbon_band.json", "tab_content_toggle.json", "tab_overflow_pictures.json"], []),
-    ("AzDrive", "azul-drive", ["redesign.json", "redesign_phone.json", "redesign_phone_sizes.json", "redesign_sizes.json", "redesign_quick.json", "../../../scripts/ci/probes/icons_centred_phone.json"], ["--screen", "home", "--sample"]),
-    ("AzWriter", "azul-writer", ["writer_rail.json", "writer_first_look.json", "writer_tabs.json", "writer_text_sizes.json"], ["--sample"]),
-    ("AzSheets", "azul-sheets", ["sheets_first_look.json", "sheets_rail.json", "sheets_tabs.json", "sheets_chart_pane.json"], ["--sample"]),
-    ("AzShow", "azul-show", ["show_first_look.json", "show_rail.json", "show_notes_pane.json"], ["--sample"]),
+    ("AzWidgets", "examples/azul-widgets", ["sidebar_pictures.json", "sidebar_tools_pictures.json", "sidebar.json", "sidebar_text_size.json", "tab_touch_phone.json", "phone_sections.json", "tab_ribbon_band.json", "tab_content_toggle.json", "tab_overflow_pictures.json"], []),
+    ("AzDrive", "apps/drive", ["redesign.json", "redesign_phone.json", "redesign_phone_sizes.json", "redesign_sizes.json", "redesign_quick.json", "../../../scripts/ci/probes/icons_centred_phone.json"], ["--screen", "home", "--sample"]),
+    ("AzWriter", "apps/writer", ["writer_rail.json", "writer_first_look.json", "writer_tabs.json", "writer_text_sizes.json"], ["--sample"]),
+    ("AzSheets", "apps/sheets", ["sheets_first_look.json", "sheets_rail.json", "sheets_tabs.json", "sheets_chart_pane.json"], ["--sample"]),
+    ("AzShow", "apps/show", ["show_first_look.json", "show_rail.json", "show_notes_pane.json"], ["--sample"]),
 ]
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -53,7 +53,7 @@ def run_one(binary, app, folder, name, extra, dpi, out_dir, scratch):
     label = "%s@%dx" % (stem, scale)
     shots = out_dir / app / label
     shots.mkdir(parents=True, exist_ok=True)
-    scenario = with_scale(ROOT / "examples" / folder / "e2e" / name, dpi, scratch / (label + ".json"))
+    scenario = with_scale(ROOT / folder / "e2e" / name, dpi, scratch / (label + ".json"))
     home = scratch / (label + "-home")
     for sub in ("data", "home", "downloads", "cache", "systemp"):
         (home / sub).mkdir(parents=True, exist_ok=True)

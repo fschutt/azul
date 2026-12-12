@@ -112,7 +112,7 @@ Now:
 
 ### 4. Measure
 
-`examples/azul-meet/scripts/cpu_sample.py` (stdlib; `--pid NAME=PID ... --seconds 15 --json`)
+`apps/meet/scripts/cpu_sample.py` (stdlib; `--pid NAME=PID ... --seconds 15 --json`)
 and `two-clients.mjs --cpu [--cpu-seconds 15] [--windowed] [--camera]`: once both sides decode
 each other's video it samples both clients' `ps -o %cpu=` once a second and prints mean and max
 per client, then the run goes on. `--windowed` drops `AZ_BACKEND=headless` (real windows),
@@ -212,7 +212,7 @@ config keeps the old bytes. `VideoDecoder` still defaults to RGBA8.
 5. `dll/src/desktop/wr_translate2.rs`: the split of `build_webrender_transaction` into
    `set_display_lists` + `build_webrender_transaction_tail`, and `upload_overlay_images`'
    destructuring of `LayoutWindow`.
-6. `examples/azul-meet/src/lib.rs`: depends on the regenerated bindings (the NV12 variants,
+6. `apps/meet/src/lib.rs`: depends on the regenerated bindings (the NV12 variants,
    `VideoFrame { .., format }`, `CameraConfig { output_format, ..CameraConfig::default() }`,
    `VideoDecoder::set_output_format(&self, ..)` / `set_output_size`).
 7. `layout/src/image.rs`: `nv12_as_rgba` is `#[allow(dead_code)]` when no encoder feature is on.
@@ -245,13 +245,13 @@ cargo test --release -p azul-dll --lib --features build-dll loadbalancer
 cargo test --release -p azul-dll --lib --features build-dll                           # full suite (headless damage tests)
 
 # AzMeet (after the api.json changes + a rebuilt libazul in target/azul-lib)
-AZ_LINK_PATH=$PWD/target/azul-lib cargo test --release -p AzMeet --lib
+AZ_LINK_PATH=$PWD/target/azul-lib cargo test --release -p azlin-meet --lib
 
 # CPU, before and after (build AzMeet + libazul with the debug server first)
-node examples/azul-meet/scripts/two-clients.mjs --cpu                        # headless, test pattern
-node examples/azul-meet/scripts/two-clients.mjs --cpu --windowed             # real windows, test pattern
-node examples/azul-meet/scripts/two-clients.mjs --cpu --windowed --camera    # the real call
-python3 examples/azul-meet/scripts/cpu_sample.py --pid Ada=<pid> --pid Ben=<pid> --seconds 15
+node apps/meet/scripts/two-clients.mjs --cpu                        # headless, test pattern
+node apps/meet/scripts/two-clients.mjs --cpu --windowed             # real windows, test pattern
+node apps/meet/scripts/two-clients.mjs --cpu --windowed --camera    # the real call
+python3 apps/meet/scripts/cpu_sample.py --pid Ada=<pid> --pid Ben=<pid> --seconds 15
 ```
 
 The headless tests to watch: `a_video_frame_on_a_tile_runs_no_layout_and_rebuilds_no_display_list`,

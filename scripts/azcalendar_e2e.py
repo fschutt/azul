@@ -6,7 +6,7 @@ FILE backstage, the ribbon's Month / Schedule View buttons found by their text, 
 `#shell-ribbon`, the To-Do bar) and has NOT been moved to the new window, so none of its stages is
 claimed to pass on it. The window is azul's app frame now: the views, the sheets, File's pages
 (dialogs, opened by the op `azcal_page`), the Preview, the phone layout and the editor are covered by
-the scenario files examples/azul-calendar/e2e/*.json (run by scripts/ci/wp_a_frame.sh and, on a
+the scenario files apps/calendar/e2e/*.json (run by scripts/ci/wp_a_frame.sh and, on a
 phone, by scripts/ci/e2e_job.sh). What this script still has to offer is the data path (the
 `import`, `editor`, `close`, `repeat`, `occurrence`, `print` stages: .ics in, event files out, PDF
 saved); they need their entry points rewritten (ops `azcal_view`, `azcal_page` instead of clicks on
@@ -15,7 +15,7 @@ FILE and the ribbon) before they run again.
 Starts AzCalendar (AZ_BACKEND=headless, AZ_DEBUG=<port>) with an empty data folder (AZCAL_DATA) on
 the Week view, and walks its main flows. Every op is addressed to its window by `window_id`: the
 main window is `azcalendar`, the event editor `azcalendar-editor`. The app's DOM ids carry its
-prefix `__azcal_` (examples/azul-calendar/src/ids.rs): `#view-week` below is
+prefix `__azcal_` (apps/calendar/src/ids.rs): `#view-week` below is
 `#__azcal_view-week` (`wi.sel("view-week")`); an older build's bare names are detected at the
 start. The shell's own ids (`#shell-backstage`, `#shell-ribbon`) have no app prefix.
 
@@ -80,7 +80,7 @@ import urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, ".."))
-sys.path.insert(0, os.path.join(REPO, "examples", "azul-calendar", "scripts"))
+sys.path.insert(0, os.path.join(REPO, "apps", "calendar", "scripts"))
 sys.dont_write_bytecode = True
 import week_interactions as wi  # noqa: E402  (the same debug-server client and week helpers)
 import azlin_e2e  # noqa: E402  (contrast_findings)

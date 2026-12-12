@@ -3,7 +3,7 @@
 
 No Rust cluster, no cloud, no pip: Python's standard library only.
 
-- S3: AzDrive's stdlib test server (examples/azul-drive/scripts/s3_server.py): SigV4 checked, path
+- S3: AzDrive's stdlib test server (apps/drive/scripts/s3_server.py): SigV4 checked, path
   style, ListObjectsV2 / Get (Range) / Put / Copy / Delete / Head, one access key. HeadBucket
   answers as an Azlin node (SRV17): x-azlin-used-bytes (the bucket's stored bytes) and
   x-azlin-quota-bytes (the quota of the drive's tier); a write that would pass that quota (the
@@ -278,7 +278,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..'))
-sys.path.insert(0, os.path.join(REPO, 'examples', 'azul-drive', 'scripts'))
+sys.path.insert(0, os.path.join(REPO, 'apps', 'drive', 'scripts'))
 sys.path.insert(0, HERE)
 
 import azlin_cash  # noqa: E402

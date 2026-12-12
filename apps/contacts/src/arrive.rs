@@ -5,7 +5,7 @@
 //! import preview (`ui::open_import_file`).
 //!
 //! The questions every app asks of an arriving file - the extension, whether it is there and is a
-//! file, how large it is - and the words for a refusal are azul-appkit's (`azul_appkit::arrive`);
+//! file, how large it is - and the words for a refusal are azlin-appkit's (`azul_appkit::arrive`);
 //! this module holds AzContacts' own part: which files are meant ([`is_contacts_file`],
 //! [`CONTACT_EXTENSIONS`]) and how large one may be ([`MAX_FILE_BYTES`]). It names no azul type, so
 //! its tests run anywhere.

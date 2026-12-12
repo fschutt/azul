@@ -118,7 +118,7 @@ fn run(drive: &dyn Drive, job: Job) -> Outcome {
 }
 
 /// `file:///...` of a local path. The twin of AzDrive's `browse::file_url` (named in the
-/// report: it belongs in azul-storage, next to `uri_encode`).
+/// report: it belongs in azlin-storage, next to `uri_encode`).
 fn file_url(path: &Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/");
     let bytes = text.as_bytes();

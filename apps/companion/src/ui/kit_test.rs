@@ -11,10 +11,10 @@ fn a_short_text_is_left_alone() {
 
 #[test]
 fn a_long_path_loses_its_middle_and_keeps_its_start_and_its_file_name() {
-    let path = "examples/azul-review/src/solver3/layout_tree_builder.rs";
+    let path = "apps/review/src/solver3/layout_tree_builder.rs";
     let short = shorten_middle(path, 32);
     assert_eq!(short.chars().count(), 32, "{short}");
-    assert!(short.starts_with("examples/"), "{short}");
+    assert!(short.starts_with("apps/"), "{short}");
     assert!(short.ends_with("builder.rs"), "{short}");
     assert!(short.contains('…'));
 }

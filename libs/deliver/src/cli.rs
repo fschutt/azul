@@ -1,5 +1,5 @@
 //! The commands of `azdrive deliver` and what they print. The program (`azdrive`, crate
-//! `azdrive-cli`) hands the arguments after `deliver` to [`parse`], then calls [`execute`] or
+//! `azlin-drive-cli`) hands the arguments after `deliver` to [`parse`], then calls [`execute`] or
 //! [`run_forever`], so tests run the same code with a stand-in for Stalwart.
 //!
 //! Output is `KEY=value` lines on stdout. A word for a person is never printed: the Workspace app

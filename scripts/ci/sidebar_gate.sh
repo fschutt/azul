@@ -356,7 +356,7 @@ dll_check() {
   local code=0
   cargo run -r -p azul-doc -- codegen all || return 1
   cargo check -p azul-dll || code=1
-  cargo test -p azul-srcgate --no-fail-fast || code=1
+  cargo test -p azlin-srcgate --no-fail-fast || code=1
   return "$code"
 }
 run dll_check dll_check
@@ -369,9 +369,9 @@ widgets_check() {
   local link
   link=$(mktemp -d)
   : > "$link/libazul.so"
-  AZ_LINK_PATH="$link" cargo check -p AzWidgets --lib --tests || code=1
+  AZ_LINK_PATH="$link" cargo check -p azlin-widgets --lib --tests || code=1
   # the apps' shared frame (the example the app work packages copy from) over the same bindings
-  AZ_LINK_PATH="$link" cargo check -p azul-appkit --features azul --lib || code=1
+  AZ_LINK_PATH="$link" cargo check -p azlin-appkit --features azul --lib || code=1
   return "$code"
 }
 run widgets_check widgets_check

@@ -1,4 +1,4 @@
-//! AzMeet's keyboard: the table the settings list (azul-appkit's `Shortcut`) and the one rule
+//! AzMeet's keyboard: the table the settings list (azlin-appkit's `Shortcut`) and the one rule
 //! the window's key handler asks, so the list and the keys cannot drift apart. The window's keys
 //! (Mod+, opens the settings, F1 the shortcuts, Escape closes them) are the kit's
 //! (`azul_appkit::ui::handle_key`, asked first). Pure: no azul types, unit-tested here.

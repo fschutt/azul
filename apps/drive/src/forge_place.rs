@@ -1,7 +1,7 @@
 //! The repository's page: what the forge knows of the repository the open folder was cloned from (its files,
 //! commits, issues, pull requests and Actions runs on GitHub or GitLab), in the place of the folder's rows.
 //!
-//! The views and what a click does to them are azul-forge-ui's [`Place`]. This file is what the window adds to
+//! The views and what a click does to them are azlin-forge-ui's [`Place`]. This file is what the window adds to
 //! them: the address of the folder's remote (read once by the git look of [`crate::ui_git`], never on the UI
 //! thread), the account index and the keys, a [`Thread`] for each [`Job`] (a job blocks on the network), the
 //! clipboard, the browser, and the page in the window.

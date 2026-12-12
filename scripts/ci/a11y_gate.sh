@@ -167,14 +167,14 @@ dll_check() {
   # that grew (WindowFlags) must be the same size on both sides
   cargo run -r -p azul-doc -- codegen all || return 1
   cargo check -p azul-dll || code=1
-  cargo test -p azul-srcgate --no-fail-fast || code=1
+  cargo test -p azlin-srcgate --no-fail-fast || code=1
   return "$code"
 }
 run dll_check dll_check
 
 # the gates of the sources alone: they read the tree, so nothing has to be generated first
 srcgate() {
-  cargo test -p azul-srcgate --no-fail-fast 2>&1 | tee srcgate.txt
+  cargo test -p azlin-srcgate --no-fail-fast 2>&1 | tee srcgate.txt
   return "${PIPESTATUS[0]}"
 }
 run srcgate srcgate
@@ -225,25 +225,25 @@ run dll_tests dll_tests
 # AzWidgets over the C ABI: the page of this work type-checks against the bindings of the api.json as it stands
 widgets_check() {
   cargo run -r -p azul-doc -- codegen all || return 1
-  cargo check -p AzWidgets --lib --tests
+  cargo check -p azlin-widgets --lib --tests
 }
 run widgets_check widgets_check
 
 # the CI's tests of the example apps that this work touches: libazul.so (the C ABI the link-dynamic example lib tests run against), then
-# `cargo test -p AzWidgets --lib` against it, and azul-appkit's two runs (the shipped branch and `test-hooks`): the appkit holds the
+# `cargo test -p azlin-widgets --lib` against it, and azlin-appkit's two runs (the shipped branch and `test-hooks`): the appkit holds the
 # source sweeps over every example (danger_ink_tests: no literal red) that a demo of this work can break
 apps_tests() {
   local code=0
   cargo run -r -p azul-doc -- codegen all || return 1
   cargo build -p azul-dll --features build-dll || return 1
   mkdir -p "$PWD/target/azul-cabi" && cp target/debug/libazul.so "$PWD/target/azul-cabi/" || return 1
-  AZ_LINK_PATH="$PWD/target/azul-cabi" cargo test -p AzWidgets --lib --no-fail-fast 2>&1 | tee azul-widgets-tests.txt
+  AZ_LINK_PATH="$PWD/target/azul-cabi" cargo test -p azlin-widgets --lib --no-fail-fast 2>&1 | tee azul-widgets-tests.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   ./scripts/zero_test_guard.sh --strict azul-widgets-tests.txt || code=1
-  cargo test -p azul-appkit --no-fail-fast 2>&1 | tee azul-appkit-tests.txt
+  cargo test -p azlin-appkit --no-fail-fast 2>&1 | tee azul-appkit-tests.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   ./scripts/zero_test_guard.sh --strict azul-appkit-tests.txt || code=1
-  cargo test -p azul-appkit --features test-hooks --no-fail-fast 2>&1 | tee azul-appkit-test-hooks-tests.txt
+  cargo test -p azlin-appkit --features test-hooks --no-fail-fast 2>&1 | tee azul-appkit-test-hooks-tests.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   ./scripts/zero_test_guard.sh --strict azul-appkit-test-hooks-tests.txt || code=1
   return "$code"

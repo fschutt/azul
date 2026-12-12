@@ -1,5 +1,5 @@
 [package]
-name = "azul-codeindex"
+name = "azlin-codeindex"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]

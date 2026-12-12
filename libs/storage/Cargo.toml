@@ -1,5 +1,5 @@
 [package]
-name = "azul-storage"
+name = "azlin-storage"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -25,26 +25,26 @@ roxmltree = { version = "0.21.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # A batch delete's Content-MD5 (S3's DeleteObjects, which R2 and MinIO also refuse without it):
-# RustCrypto's MD5 and base64, the versions azul-bridge and azcloud-kit use (Cargo.lock has
+# RustCrypto's MD5 and base64, the versions azul-bridge and azlin-cloud-kit use (Cargo.lock has
 # md-5 0.11.0 and base64 0.22.1; both in scripts/dependency-justifications.toml).
 md-5 = "0.11"
 base64 = "0.22"
 # The name policy compares names in NFC, as macOS stores them decomposed and other systems
-# composed (src/names.rs; no new crate: azcloud-kit and azul-layout have it in Cargo.lock).
+# composed (src/names.rs; no new crate: azlin-cloud-kit and azul-layout have it in Cargo.lock).
 unicode-normalization = "0.1"
 # The Azlin nodes' error codes (`x-azlin-error`), one enum the apps and the services share.
-azlin-contract = { path = "../azlin-contract" }
+azlin-contract = { path = "../contract" }
 # The one crypto crate: the member wrap of the drive key is sealed to a member's suite 3 key with it
 # (`seal_to`, `open`), and the version 1 files of before are read through its `compat` reader. Plain Rust,
 # no libazul; already in the tree through azlin-drop.
-azul-crypto = { path = "../azul-crypto" }
+azlin-crypto = { path = "../crypto" }
 # The hybrid drop of the drive's own mail server (src/crypto/hybrid_drop.rs): the sealed envelope, the drop key
 # pair and its key file. The one crate that names the primitives for it; plain Rust, no libazul.
-azlin-drop = { path = "../azlin-drop", optional = true }
+azlin-drop = { path = "../drop", optional = true }
 
 # ---- feature `opendal`: data sources through Apache OpenDAL (OpendalDrive) ----
 # No default features: no reqwest, no HTTP transport of OpenDAL's own - its HTTP
-# goes through azul-storage's `Transport` (azul's HTTP client in the apps), no
+# goes through azlin-storage's `Transport` (azul's HTTP client in the apps), no
 # services registered before main. The services: the ones that build on macOS,
 # Windows and Linux from Rust alone (see src/catalog.rs for the ones left out).
 opendal = { version = "0.59.3", default-features = false, optional = true, features = [
@@ -95,14 +95,14 @@ sqlx = { version = "0.8.6", default-features = false, optional = true, features 
 # The one runtime of both (src/runtime.rs).
 tokio = { version = "1.52", default-features = false, optional = true, features = ["rt", "rt-multi-thread"] }
 # ---- feature `encryption`: client-side encryption (src/crypto/, src/encrypted.rs) ----
-# Every crate here is in Cargo.lock already (AzPasswordManager, AzMeet, azcloud-kit, zip), but for
-# azlin-compress's lepton_jpeg (examples/azlin-compress).
-# Every cipher call goes through `azul-crypto`, the recovery wrap and the key chain too.
+# Every crate here is in Cargo.lock already (AzPasswordManager, AzMeet, azlin-cloud-kit, zip), but for
+# azlin-compress's lepton_jpeg (libs/compress).
+# Every cipher call goes through `azlin-crypto`, the recovery wrap and the key chain too.
 # The compression before encryption: file kinds, the whole-file transforms (Lepton for JPEG,
 # rebuilt deflate streams for PDF, Office, ZIP, PNG, gzip), zstd / brotli / dictionaries per
 # segment, pack member records. zstd and brotli come through it.
-azlin-compress = { path = "../azlin-compress", optional = true }
-# The key of a recovery code is the password-hash role of `azul-crypto` (Argon2id).
+azlin-compress = { path = "../compress", optional = true }
+# The key of a recovery code is the password-hash role of `azlin-crypto` (Argon2id).
 # The OS random source: file keys, nonces, object ids, salts.
 getrandom = { version = "0.2", optional = true }
 # Wiping keys and plaintext buffers.
@@ -145,13 +145,13 @@ crc32fast = "1"
 # The census of the drives (src/tests/drive_coverage.rs) reads the shipped code's items with the source-gate kit's lexer: an `impl`
 # or a `struct` inside a module is found like one at the start of a line, and a test module's is none. A workspace member with no
 # dependencies of its own (X-DELTA-DRIVEE-7).
-azul-srcgate = { path = "../azul-srcgate" }
+azlin-srcgate = { path = "../srcgate" }
 
 [features]
 default = []
 # The release gate of the Azlin TLS pins (`trust::release_the_azlin_authorities_are_pinned`, ENT27-M16): a test that is red
 # until the operator has named the issuing authorities, so it is ignored unless this is on. The release procedure runs
-# `cargo test -p azul-storage --lib --features release-gate -- release_`. In no workflow's test line.
+# `cargo test -p azlin-storage --lib --features release-gate -- release_`. In no workflow's test line.
 release-gate = []
 # `testing::TempDir` for the apps' tests (a dev-dependency turns it on).
 testing = []

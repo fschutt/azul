@@ -444,7 +444,7 @@ fn check_step(s: &MailApp, editor: &AccountEditor, step: usize) -> Result<(), St
     }
 }
 
-/// What is wrong with the form, in the window's language (azul-mail-core's `FormError`).
+/// What is wrong with the form, in the window's language (azlin-mail-core's `FormError`).
 fn form_error(e: &account::FormError) -> String {
     match e {
         account::FormError::BadEmail => t("azmail-form-bad-email"),
@@ -786,7 +786,7 @@ fn account_fields(editor: &AccountEditor, app: &RefAny) -> Dom {
             "azmail-acct-app-password-note"
         }));
     if !editor.drawn.note.is_empty() {
-        // The provider's note in the window's language (azul-mail-core's English without it).
+        // The provider's note in the window's language (azlin-mail-core's English without it).
         let shown = match account::provider_for(&f.email) {
             Some(provider) => l10n::app_word(
                 "AzMail",

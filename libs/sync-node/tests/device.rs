@@ -10,7 +10,7 @@ mod common;
 use azlin_chain::{verify_record, StrictTrust, VerifiedRestore};
 use azlin_seams::sim::Rng;
 use azlin_seams::{Hash32, SpaceId};
-use azlin_sync::{
+use azlin_sync_node::{
     baseline, judge, validate_subscription, HeadRegister, Level, Seen, Served, SpaceAccess,
     Standing, WatchRefusal, MAX_SPACES,
 };
@@ -428,9 +428,9 @@ fn a_restore_of_the_register_is_healed_by_the_device_and_the_lost_timeline_is_re
             value(&format!("lost {n}")),
             device(2),
             at(100 + n),
-            azlin_sync::LockTerm::Unlocked,
+            azlin_sync_node::LockTerm::Unlocked,
         );
-        assert!(matches!(outcome, azlin_sync::CasOutcome::Ok { .. }));
+        assert!(matches!(outcome, azlin_sync_node::CasOutcome::Ok { .. }));
     }
     let old9 = Served::of(lost.get().expect("head"));
     assert_eq!(old9.version, version(9));
@@ -444,9 +444,9 @@ fn a_restore_of_the_register_is_healed_by_the_device_and_the_lost_timeline_is_re
         value("after restore"),
         device(2),
         at(60),
-        azlin_sync::LockTerm::Unlocked,
+        azlin_sync_node::LockTerm::Unlocked,
     );
-    let azlin_sync::CasOutcome::Ok { record } = next else {
+    let azlin_sync_node::CasOutcome::Ok { record } = next else {
         panic!("{next:?}");
     };
     let head5 = Served::of(&record);

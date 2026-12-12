@@ -43,11 +43,11 @@ An empty register is not a blank page: it says what is missing and offers the wa
 ## Run
 
 ```sh
-cargo run -p AzERP --release
-cargo run -p AzERP --release -- --sample                 # the sample register
-cargo run -p AzERP --release -- --data-dir /some/folder  # records, settings and exports live there
-cargo run -p AzERP --release -- --screen reports --language de
-cargo run -p AzERP --release -- assets.csv                # opens the import with a CSV file
+cargo run -p azlin-erp --release
+cargo run -p azlin-erp --release -- --sample                 # the sample register
+cargo run -p azlin-erp --release -- --data-dir /some/folder  # records, settings and exports live there
+cargo run -p azlin-erp --release -- --screen reports --language de
+cargo run -p azlin-erp --release -- assets.csv                # opens the import with a CSV file
 ```
 
 `AZERP_TODAY=2026-10-03` fixes the day book values are for (scripts and pictures need the same numbers every run).
@@ -60,7 +60,7 @@ import page with its preview, as the file the import dialog read does; a file ov
 ## Tests
 
 ```sh
-cargo test -p AzERP --lib          # the unit tests: money, depreciation, CSV, the views, the window's arithmetic
+cargo test -p azlin-erp --lib          # the unit tests: money, depreciation, CSV, the views, the window's arithmetic
 ```
 
 The window is tested without a display: the family around the interpreted views is plain functions
@@ -72,7 +72,7 @@ sizes). They run in the engine's e2e runner against the real window, in the desk
 (`scripts/ci/desktop_e2e_build.sh linux AzERP`, which links the engine's e2e executor):
 
 ```sh
-AZ_E2E=examples/azul-erp/e2e/erp_first_launch_desktop.json AZ_BACKEND=headless \
+AZ_E2E=apps/erp/e2e/erp_first_launch_desktop.json AZ_BACKEND=headless \
   AzERP-e2e-linux --data-dir "$(mktemp -d)" --language en
 ```
 

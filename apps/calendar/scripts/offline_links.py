@@ -18,7 +18,7 @@ The dev server has to take the app's own room id (`POST /rooms {"room": ...}`):
 scripts/cal2/meet-000*.patch in the azul repository, applied to azul-apps.
 
 Usage (from the azul repository, after building AzCalendar and a libazul with the debug server):
-  python3 examples/azul-calendar/scripts/offline_links.py
+  python3 apps/calendar/scripts/offline_links.py
       [--bin target/release/AzCalendar] [--worker-dir ../azul-apps/cf-workers/meet]
       [--port 8773] [--timeout 30] [--keep-logs]
 

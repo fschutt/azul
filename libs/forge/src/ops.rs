@@ -435,7 +435,7 @@ impl From<EncodeError> for OpsError {
     }
 }
 
-/// The hash seam. This crate computes no hash: the app gives it one (`azul-crypto`, later), and a
+/// The hash seam. This crate computes no hash: the app gives it one (`azlin-crypto`, later), and a
 /// test gives it a double. `None` means this build does not implement `alg`.
 pub trait PackHasher {
     fn digest(&self, alg: AlgId, bytes: &[u8]) -> Option<Vec<u8>>;

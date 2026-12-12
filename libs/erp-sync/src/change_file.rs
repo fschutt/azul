@@ -11,7 +11,7 @@
 //! A change file is written once and never changed. Replay does not run SQL: it puts the row images
 //! in, so `CURRENT_TIMESTAMP` and the numbers are the same on every device.
 //!
-//! The envelope is the one of the scenes (`azul-appkit`'s `app_state`): `kind`, `version`, `state`,
+//! The envelope is the one of the scenes (`azlin-appkit`'s `app_state`): `kind`, `version`, `state`,
 //! `deny_unknown_fields`, a text over the cap refused before it is parsed. The cap here is 1 MiB
 //! ([`MAX_CHANGE_FILE_BYTES`]). A value of a row is the JSON of [`Val::to_json`].
 //!

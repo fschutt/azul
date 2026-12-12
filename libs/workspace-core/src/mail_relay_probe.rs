@@ -16,7 +16,7 @@
 //! what it means.
 //!
 //! The TLS path was read from `openssl s_client` of OpenSSL 3.0.2 (ubuntu-22.04) against the relay
-//! simulator with TLS (`azul-workspace-testbeds`, `smtp_relay_tls_test`). What the first version
+//! simulator with TLS (`azlin-workspace-testbeds`, `smtp_relay_tls_test`). What the first version
 //! got wrong, and what the script does now:
 //!
 //! - `s_client -starttls smtp` prints nothing of the greeting and of the list in the clear. The

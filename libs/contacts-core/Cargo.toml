@@ -1,5 +1,5 @@
 [package]
-name = "azul-contacts-core"
+name = "azlin-contacts-core"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -18,11 +18,11 @@ publish = false
 [dependencies]
 # The PIM logic the Azlin apps share: vCard / iCalendar content lines, addresses, search folding,
 # initials, dates.
-azul-pim = { path = "../azul-pim" }
+azlin-pim = { path = "../pim" }
 # The apps' one CSV reader and the data root's helpers (uuids); plain Rust without `azul`.
-azul-appkit = { path = "../azul-appkit" }
+azlin-appkit = { path = "../appkit" }
 # The ids every Azlin app mints file names from.
-azul-storage = { path = "../azul-storage" }
+azlin-storage = { path = "../storage" }
 
 [lib]
 name = "azcontacts_core"

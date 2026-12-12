@@ -1,5 +1,5 @@
 [package]
-name = "azdrive-cli"
+name = "azlin-drive-cli"
 version = "0.4.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -8,7 +8,7 @@ description = """
     azdrive: the one program that runs on the user's own mail server, with two sides that run as two
     units under two users. `azdrive deliver` (the azlin-deliver library) reads new mail from
     Stalwart, seals it and hands it over through a spool folder. `azdrive sync` watches the spool
-    folder, uploads each sealed file to the team drive under .azlin/drop/<name> with azul-storage
+    folder, uploads each sealed file to the team drive under .azlin/drop/<name> with azlin-storage
     (resumable, multipart for big files), reads the object back and compares it with its own file,
     and only then writes the ack that lets the deliver side delete the mail. Plain Rust without
     libazul; the library part is shared with the desktop app.
@@ -16,11 +16,11 @@ description = """
 publish = false
 
 [dependencies]
-azlin-deliver = { path = "../azlin-deliver" }
-azlin-drop = { path = "../azlin-drop" }
+azlin-deliver = { path = "../../libs/deliver" }
+azlin-drop = { path = "../../libs/drop" }
 # sealed-stream: the sealed streams of `azdrive put` and `azdrive backup` (src/tools).
-azlin-metrics = { path = "../azlin-metrics" }
-azul-storage = { path = "../azul-storage", features = ["sealed-stream"] }
+azlin-metrics = { path = "../../libs/metrics" }
+azlin-storage = { path = "../../libs/storage", features = ["sealed-stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The password of a database is held in memory that is wiped when it is dropped.

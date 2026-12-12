@@ -1,10 +1,10 @@
 //! `azcloud`: the Azlin cloud client on the command line - the end-to-end test of
-//! azcloud-kit when it runs against a local stack, and the tool that shows where
+//! azlin-cloud-kit when it runs against a local stack, and the tool that shows where
 //! every endpoint came from (`azcloud config`). See [`USAGE`]. With `--json` every
 //! command prints one JSON object (`"ok": false` and the error when it failed);
 //! exit code 0 ok, 1 failed, 2 usage.
 //!
-//! Everything but the transports is azcloud-kit's: the account, the state folder,
+//! Everything but the transports is azlin-cloud-kit's: the account, the state folder,
 //! the settings, the bucket, the sync, the links. This binary brings reqwest for
 //! HTTPS and, with the `iroh` feature, the dialer of "S3 over iroh"; their futures
 //! run on one tokio runtime while the kit's blocking calls wait on the main thread.
@@ -41,7 +41,7 @@ use azul_storage::{footprint::Allow, Transport};
 use serde_json::{json, Value};
 
 const USAGE: &str = "\
-azcloud - the Azlin cloud client (azul examples/azcloud-api)
+azcloud - the Azlin cloud client (azul apps/cloud-api)
 
 usage: azcloud [flags] <command> [arguments]
 
@@ -1215,7 +1215,7 @@ fn cmd_recover(settings: &Settings, net: &Net, args: &Args) -> Result<Output> {
 }
 
 /// git's remote helper for this account's drive: `git clone azlin::drive://<drive id>` runs
-/// azul-storage's `git-remote-azlin`, which hands the URL here as `azcloud --drive <id>
+/// azlin-storage's `git-remote-azlin`, which hands the URL here as `azcloud --drive <id>
 /// git-remote <remote> <url>`. The drive index in the drive's bucket is served over this
 /// run's signed S3 requests, with the key this device keeps. stdin and stdout belong to git's
 /// protocol, so the command prints nothing else (errors go to stderr).

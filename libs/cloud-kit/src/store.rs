@@ -2,7 +2,7 @@
 //! compare-and-swap), PUT / GET / HEAD of blobs, a listing (the garbage collection).
 //!
 //! [`RemoteStore`] is the seam between them and the network. The built-in one is
-//! [`crate::bucket::Bucket`]: S3 over HTTPS through azul-storage (its SigV4, the app's
+//! [`crate::bucket::Bucket`]: S3 over HTTPS through azlin-storage (its SigV4, the app's
 //! `Transport`), with the drive's endpoint failover - iroh to the nodes first when a build can
 //! dial it ([`crate::transport::IrohLane`], what [`crate::transport::CloudDrive`] sets up); any
 //! other store (a bucket in memory, a cache) implements the trait itself.

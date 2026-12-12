@@ -1,6 +1,6 @@
 //! The sealing half of `azlin-drop` for a Cloudflare Worker.
 //!
-//! The Email Worker (`examples/azlin-mail-worker`) seals each incoming message to the drive's drop
+//! The Email Worker (`apps/mail-worker`) seals each incoming message to the drive's drop
 //! key. For the hybrid key (suite 5: X25519 and ML-KEM-1024) the browser's Web Crypto has no
 //! algorithm, so the Worker runs this module, built for `wasm32-unknown-unknown`, and calls
 //! [`seal_into`] through the C functions of [`abi`].

@@ -121,7 +121,7 @@ impl std::fmt::Debug for AzulIrohTransport {
 
 /// A transport to the node `id` (its endpoint id, the node's Ed25519 key) at `addrs` (`ip:port`),
 /// through the process's endpoint of the relay setting `relay` (`off` or `None`, `default`, an
-/// address - which is the node's home relay too): what an app's iroh dialer hands azcloud-kit's
+/// address - which is the node's home relay too): what an app's iroh dialer hands azlin-cloud-kit's
 /// lane. Connects on the first request.
 ///
 /// # Errors

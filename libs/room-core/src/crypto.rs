@@ -6,7 +6,7 @@
 //! (`cf-workers/meet/test/chatrooms.test.mjs`), so a signature made here verifies there.
 //!
 //! There are two versions of the keys and records. Version 2 (`strong.rs`) is what every program
-//! writes: suite 3 of `azul-crypto` (P-384 with ML-KEM-1024, Ed25519 with ML-DSA-87) from the same
+//! writes: suite 3 of `azlin-crypto` (P-384 with ML-KEM-1024, Ed25519 with ML-DSA-87) from the same
 //! seed. Version 1 (X25519, Ed25519, HKDF-SHA256, XChaCha20-Poly1305) is read, so old rooms stay
 //! readable, and it is written only by the tests: `Identity::from_seed` makes a version 1
 //! identity, and the source gate `azmeet_v1_gate` fails the build when a program outside the tests
@@ -427,7 +427,7 @@ impl Identity {
 
     /// The identity of version 2 of `seed`: the keys of version 1 (so the device id and the old
     /// records stay valid) and the keys of suite 3 (KEM, ML-DSA-87) that the seed derives through
-    /// the KDF of `azul-crypto`.
+    /// the KDF of `azlin-crypto`.
     ///
     /// # Errors
     ///
@@ -821,7 +821,7 @@ pub fn open_key(
 ) -> Result<(RoomKey, Zeroizing<String>), CryptoError> {
     let bytes = decode_base64(sealed).ok_or(CryptoError::Malformed("base64"))?;
     if let (Some(strong_keys), true) = (me.strong.as_ref(), strong::is_envelope(&bytes)) {
-        // A copy of version 2 (the envelope of `azul-crypto`).
+        // A copy of version 2 (the envelope of `azlin-crypto`).
         let context = strong::seal_context(room, key_id, epoch, sender, &me.device);
         let plain = strong_keys.open(&context, sealed)?;
         return key_and_secret(&plain, key_id);
@@ -871,7 +871,7 @@ fn key_and_secret(plain: &[u8], key_id: &str) -> Result<(RoomKey, Zeroizing<Stri
 }
 
 /// `key` and the room's invite secret sealed to `recipient` (version 2): an envelope of suite 3 of
-/// `azul-crypto` (P-384 with ML-KEM-1024, then XChaCha20-Poly1305) for the KEM bundle
+/// `azlin-crypto` (P-384 with ML-KEM-1024, then XChaCha20-Poly1305) for the KEM bundle
 /// `recipient_kem` (base64), in base64. The context binds the room, the key, its epoch, the
 /// sender and the recipient. One envelope per member.
 pub fn seal_key_v2(

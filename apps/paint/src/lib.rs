@@ -33,7 +33,7 @@ use azul_appkit::{
 /// The screens `--screen` opens; the first is the default.
 const SCREENS: [&str; 3] = ["paint", "settings", "about"];
 
-/// What azul-appkit's parser and usage text know about AzPaint.
+/// What azlin-appkit's parser and usage text know about AzPaint.
 const SPEC: AppSpec = AppSpec {
     name: "AzPaint",
     binary: "AzPaint",
@@ -157,7 +157,7 @@ struct PenHud {
 
 struct PaintState {
     strokes: Vec<Stroke>,
-    /// The strokes before each edit (a stroke, a Clear): azul-appkit's undo
+    /// The strokes before each edit (a stroke, a Clear): azlin-appkit's undo
     /// stack, shared by every Azlin app.
     history: UndoHistory<Vec<Stroke>>,
     current: Option<Stroke>,
@@ -168,7 +168,7 @@ struct PaintState {
     background: Option<RawImage>,
     rev: u64,
     last_pressure: f32,
-    /// azul-appkit's kit: settings (theme and mode remembered), the
+    /// azlin-appkit's kit: settings (theme and mode remembered), the
     /// settings page, the data root.
     kit: RefAny,
     about_open: bool,
@@ -1305,7 +1305,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .unwrap_or((RefAny::new(()), false, false, false));
     let mut column = Dom::create_div().with_css(COLUMN).with_child(title_row(flora));
     if kit::settings_open(&kit_ref) {
-        // azul-appkit's settings page: Appearance (remembered), Data,
+        // azlin-appkit's settings page: Appearance (remembered), Data,
         // Shortcuts, About.
         column.add_child(kit::settings_page(&kit_ref, Vec::new()));
     } else {
@@ -2060,7 +2060,7 @@ extern "C" fn on_files_done(mut data: RefAny, mut msg: RefAny, mut info: Callbac
     Update::DoNothing
 }
 
-/// Starts AzPaint (`--help` for the switches): azul-appkit's kit (the data
+/// Starts AzPaint (`--help` for the switches): azlin-appkit's kit (the data
 /// root, the remembered theme and mode, `--size`, `--shot`), `--sample`, an
 /// image to paint over.
 pub fn start() {

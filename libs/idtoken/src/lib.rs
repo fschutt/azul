@@ -12,6 +12,6 @@
 //!   it, so these checks are class D, and the reason is this one.
 //! * The checks come from `azul_crypto::compat`. This crate names no primitive crate, and the source
 //!   gate enforces it.
-//! * What we sign after a good token is ours and uses the signature sets of `azul-crypto`.
+//! * What we sign after a good token is ours and uses the signature sets of `azlin-crypto`.
 
 #![forbid(unsafe_code)]

@@ -1,14 +1,14 @@
 //! AzNews' files in the data tree - the layout of the user's S3 bucket later:
 //!
 //! ```text
-//! news/settings.json                 the kit's settings (azul-appkit)
+//! news/settings.json                 the kit's settings (azlin-appkit)
 //! news/subscriptions.opml            the subscription list, folders, AzNews' feed ids (azId)
 //! news/feeds/<id>/feed.json          the feed's meta: its title, the HTTP validators, the last error
 //! news/feeds/<id>/items.json         its articles (newest first)
 //! news/feeds/<id>/state.json         what was read, starred, kept for later
 //! ```
 //!
-//! Every read and write is a [`FileJob`] run on an azul Thread through azul-storage's drive
+//! Every read and write is a [`FileJob`] run on an azul Thread through azlin-storage's drive
 //! (`azul_appkit::ui::spawn_file_jobs`); this module only says which keys and turns the files
 //! into a [`Library`] and back.
 

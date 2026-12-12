@@ -359,7 +359,7 @@ static AZCTL_COMMANDS: &[&str] = &[
     "canary", "offsite", "backup", "verify", "trial", "voucher", "jwt",
 ];
 
-/// The subcommands of `azdrive` that exist in `examples/azdrive-cli` (its `help` lists them).
+/// The subcommands of `azdrive` that exist in `apps/drive-cli` (its `help` lists them).
 static AZDRIVE_COMMANDS: &[&str] = &[
     "put", "get", "ls", "rm", "backup", "restore", "hook", "login", "logout", "whoami", "keygen", "completions", "man", "help",
 ];

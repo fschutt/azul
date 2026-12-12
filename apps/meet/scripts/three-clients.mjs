@@ -42,7 +42,7 @@
 //   6. Cleo leaves: Ada and Ben are back in the full mesh and Ada still gets Ben's video.
 //
 // Usage (from the azul repository, after building AzMeet and libazul with the debug server):
-//   node examples/azul-meet/scripts/three-clients.mjs
+//   node apps/meet/scripts/three-clients.mjs
 //     [--bin target/release/AzMeet] [--worker-dir ../azul-apps/cf-workers/meet]
 //     [--port 8787] [--debug-a 8765] [--debug-b 8766] [--debug-c 8767] [--timeout 120]
 //     [--require-h264] [--keep-logs]

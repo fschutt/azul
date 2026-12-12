@@ -140,7 +140,7 @@ pub enum Command {
     QuickLook,
 }
 
-/// The keyboard shortcuts as the Options' "Keyboard shortcuts" section lists them (azul-appkit's
+/// The keyboard shortcuts as the Options' "Keyboard shortcuts" section lists them (azlin-appkit's
 /// table, `Mod` = Cmd on macOS, Ctrl elsewhere; the groups and actions are keys of the
 /// resources). A test checks that every one of them runs a command in [`command_for`], so the
 /// list cannot drift from the keys (DEDUP_OFFICE D13).

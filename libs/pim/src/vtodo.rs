@@ -1,5 +1,5 @@
 //! To-dos as an iCalendar file (RFC 5545 VTODO) and back - what Outlook, Apple Reminders,
-//! Thunderbird and Nextcloud Tasks exchange to-dos as. The lines are azul-pim's content lines
+//! Thunderbird and Nextcloud Tasks exchange to-dos as. The lines are azlin-pim's content lines
 //! (folding, escaping, parameters), the repeat its RRULE.
 //!
 //! Written per task: `UID` (the task id), `DTSTAMP`, `SUMMARY`, `DESCRIPTION` (the notes),

@@ -1,4 +1,4 @@
-//! The files, through `azul-storage`'s [`Drive`]: loading everything at start, and the
+//! The files, through `azlin-storage`'s [`Drive`]: loading everything at start, and the
 //! write-behind queue every change goes through.
 //!
 //! Every call here blocks; the app makes them on an azul `Thread`, never in a callback, so

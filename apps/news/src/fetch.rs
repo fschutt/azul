@@ -1,4 +1,4 @@
-//! Asking for feeds over HTTP - through azul-storage's one seam ([`Transport`]: the app sends
+//! Asking for feeds over HTTP - through azlin-storage's one seam ([`Transport`]: the app sends
 //! with `AzulTransport`, azul's `HttpRequestConfig`, from an azul Thread; the tests with a fake).
 //!
 //! - A refresh is a CONDITIONAL GET: the `ETag` and `Last-Modified` of the last answer go back as

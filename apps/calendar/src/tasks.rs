@@ -10,7 +10,7 @@
 //! folder, rewritten where they are ([`load`]). New tasks go to the store's default list
 //! (AzTasks' setting, else its first list, else the list `default`).
 //!
-//! The files are written through azul-storage's `LocalDrive`, synchronously in the callback as
+//! The files are written through azlin-storage's `LocalDrive`, synchronously in the callback as
 //! the calendar's event files still are (DEDUP_EDITORS B2: the calendar moves onto a Thread
 //! with its events).
 

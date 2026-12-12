@@ -15,8 +15,8 @@
 //! message's path is known before its body is fetched. Every key is a `/`-separated relative path,
 //! the same string an S3 bucket would use under the account's prefix.
 //!
-//! [`MailStore`] is the one writer, and it writes through the shared azul-storage `Drive`
-//! (`examples/azul-storage`): ONE `LocalDrive` at the data root, the account's folder as its
+//! [`MailStore`] is the one writer, and it writes through the shared azlin-storage `Drive`
+//! (`libs/storage`): ONE `LocalDrive` at the data root, the account's folder as its
 //! scoped prefix ([`DriveFolder`]), so every file lands in the data tree's one `.azlin/cache`
 //! manifest and the later S3 sync swaps the drive, nothing else. The drive writes a file whole or
 //! not at all (a temporary file, then a rename). An account synced to a folder outside the data

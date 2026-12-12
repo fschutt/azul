@@ -13,12 +13,12 @@
 //!   `["ab", "c"]` and `["a", "bc"]` are two different inputs, and so are `[]` and `[""]`. Two
 //!   domains give two unrelated functions. The byte layout is pinned by
 //!   `hash32_is_domain_separated_and_displays_lowercase_hex`, which re-derives it with
-//!   `blake3_derive_key`. The key derivation role of `azul-crypto` makes the hash; this crate names
+//!   `blake3_derive_key`. The key derivation role of `azlin-crypto` makes the hash; this crate names
 //!   no primitive crate.
 //! - A digest that anyone can compute and that others compare or name (the state hash of a space,
 //!   an id) has a VERSION. [`HashVersion`] fixes the hash and the length: version 1 is `hash32`
 //!   (BLAKE3, 32 bytes), version 2 is SHA-384 (48 bytes) through the hash role `Id` of
-//!   `azul-crypto`. [`Digest`] holds the version and the bytes. A digest of version 1 is read as
+//!   `azlin-crypto`. [`Digest`] holds the version and the bytes. A digest of version 1 is read as
 //!   before and converts to a `Hash32`. New digests are of [`HashVersion::CURRENT`].
 //!
 //! The byte-exact canonical encoding of a team-log or space-chain entry and the preimage of its
@@ -165,7 +165,7 @@ pub enum HashVersion {
     /// BLAKE3 in `derive_key` mode, 32 bytes: [`hash32`]. Read as before. The digests that exist
     /// today have this version.
     V1,
-    /// SHA-384, 48 bytes, through the hash role `Id` of `azul-crypto`: 192 bits of collision
+    /// SHA-384, 48 bytes, through the hash role `Id` of `azlin-crypto`: 192 bits of collision
     /// resistance for a digest that anyone can compute and that others compare.
     V2,
 }

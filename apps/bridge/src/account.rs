@@ -1,13 +1,13 @@
 //! The bridge's drive: the user's Azlin drive through a device account of the bridge's own.
 //!
-//! The bridge is a device like any other (azcloud-kit's [`Account`] in its state folder): it
+//! The bridge is a device like any other (azlin-cloud-kit's [`Account`] in its state folder): it
 //! signs up (a development server) or joins a drive with a code from `azcloud invite` / AzDrive,
 //! and so holds its OWN token family - sharing AzMail's or AzDrive's drive token would make each
 //! refresh spend the other's token, and the token server revokes a family when a spent token
 //! comes back. The credentials are renewed under the state folder's lock six hours before they
 //! run out ([`Account::ensure_fresh`]), and once more when the bucket refuses them.
 //!
-//! Every request goes through azcloud-kit's failover, as an app's Azlin drive does: iroh to the
+//! Every request goes through azlin-cloud-kit's failover, as an app's Azlin drive does: iroh to the
 //! nodes first when the bridge is built with libazul (`os-keyring`, `tray`: azul's iroh
 //! endpoint, [`AccountDrive::with_iroh`]), then the block endpoint, the nodes the last refresh
 //! listed and its failover URLs, each reached at its addresses when its name does not resolve.

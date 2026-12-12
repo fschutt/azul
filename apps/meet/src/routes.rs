@@ -1,5 +1,5 @@
 //! The routing rules of AzMeet for rooms of three and more, free of azul types so
-//! `cargo test -p AzMeet` checks them without a network: who sends whose media to whom, which
+//! `cargo test -p azlin-meet` checks them without a network: who sends whose media to whom, which
 //! renditions a sender encodes and which one each viewer gets, the capacity report every
 //! participant sends (a `ConnectionSync`), the envelope a forwarded packet travels in, the uplink
 //! estimate, and the lines of the network panel.

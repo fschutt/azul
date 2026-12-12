@@ -1,4 +1,4 @@
-//! AzReader's words through azul's localization (azul-appkit's `l10n` has the calls):
+//! AzReader's words through azul's localization (azlin-appkit's `l10n` has the calls):
 //! `resources/en.ftl` and `resources/de.ftl` - every key the source names is in both
 //! (`l10n_tests.rs`) - given to the engine at the start ([`register`]) after appkit's. The
 //! engine's locale picks the language: the system's, or Settings > General > Language

@@ -146,7 +146,7 @@ fn push_string(out: &mut Vec<u8>, bytes: &[u8]) {
 /// `azworkspace-ssh-random-failed` when the system has no random numbers.
 pub fn generate(comment: &str) -> Outcome<KeyPair> {
     let random = || Words::new("azworkspace-ssh-random-failed");
-    // the key pair itself is fixed by the SSH protocol (Ed25519); azul-crypto makes it
+    // the key pair itself is fixed by the SSH protocol (Ed25519); azlin-crypto makes it
     let mut rng = OsRng;
     let pair = ed25519_generate(&mut rng).map_err(|_| random())?;
     let seed = pair.seed();

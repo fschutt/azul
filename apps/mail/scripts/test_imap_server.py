@@ -3,7 +3,7 @@
 
 Run from anywhere:
 
-    python3 examples/azul-mail/scripts/test_imap_server.py -v
+    python3 apps/mail/scripts/test_imap_server.py -v
 
 The client side is Python's own imaplib, so the server is checked against an independent IMAP
 implementation, not against itself.

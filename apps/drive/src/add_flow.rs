@@ -2,12 +2,12 @@
 //! test and its saving (the drives file without secrets, the keyring with them), Buy storage's
 //! tier list, a test drive of a development token server, a checkout paid in the browser and
 //! the wait for its drive - and the claims of the checkouts no dialog waits for any more: after
-//! "Stop waiting" in the background, at every start (azcloud-kit's `pending`: the checkouts and
+//! "Stop waiting" in the background, at every start (azlin-cloud-kit's `pending`: the checkouts and
 //! their claim keys outlive AzDrive in the keyring). The dialog's data is `add_drive`, its view
 //! `ui_add_drive`.
 //!
 //! Buy storage pays through the token server's payment options when it has them: a pill per
-//! method, the consent, and azul-pay's checkout machine ([`pay`]) - its effects run here: the
+//! method, the consent, and azlin-pay's checkout machine ([`pay`]) - its effects run here: the
 //! checkout (with the claim key, onto the keyring's list), the popover with the provider's page
 //! in its web view, `prevent_default` for every navigation the policy cancels, the fields
 //! page's commands, the system browser, the next surface of the same checkout, the abandon of
@@ -878,7 +878,7 @@ fn load_options(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     spawn(info, app, s, job);
 }
 
-/// The payment options' answer: the offer, narrowed by azul-pay's registry (what it dropped
+/// The payment options' answer: the offer, narrowed by azlin-pay's registry (what it dropped
 /// goes to the log), the token server's refusal of this buyer (its own sentence, shown as it
 /// is: a country it does not serve), or the v1 checkout (an older token server, a failure).
 pub(crate) fn options_answered(
@@ -902,14 +902,14 @@ pub(crate) fn options_answered(
 
 /// What an options call came to.
 pub(crate) enum OptionsAnswer {
-    /// The offer, narrowed by azul-pay's registry.
+    /// The offer, narrowed by azlin-pay's registry.
     Offer(Offer),
     /// No offer: the state the dialog's offer is in.
     State(OfferState),
 }
 
 /// What the options call's answer `result` from the token server at `token_url` makes of the
-/// dialog's offer: the offer narrowed by azul-pay's registry (what it dropped goes to the log),
+/// dialog's offer: the offer narrowed by azlin-pay's registry (what it dropped goes to the log),
 /// the token server's refusal of this buyer (its own sentence, shown as it is: a country it does
 /// not serve), the v1 checkout (an older token server ON THIS COMPUTER that has no such route),
 /// or a failure to ask again. A production token server whose route is missing is a failure, not
@@ -1048,7 +1048,7 @@ fn create_test_drive(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) 
     );
 }
 
-/// "Buy": with the token server's payment options, the chosen pill's checkout through azul-pay's
+/// "Buy": with the token server's payment options, the chosen pill's checkout through azlin-pay's
 /// machine (the consent first); without them the v1 checkout, its payment page in the browser.
 fn buy(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     if dialog(s).is_some_and(|d| d.refused().is_some()) {
@@ -1098,7 +1098,7 @@ fn buy(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     );
 }
 
-/// "Pay with cash by post": the cash checkout through azul-pay's machine, made of the registry's
+/// "Pay with cash by post": the cash checkout through azlin-pay's machine, made of the registry's
 /// cash provider (the token server says it takes cash in its tier list). Without payment options
 /// the order is the button itself, as Buy on the v1 page is; with them the box is ticked first.
 fn pay_cash(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
@@ -1206,7 +1206,7 @@ fn buy_on_the_payment_page(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveS
     );
 }
 
-// ==== The checkout machine (azul-pay) ====
+// ==== The checkout machine (azlin-pay) ====
 
 /// Feeds `event` to the dialog's checkout machine and runs its effects; whether the web view's
 /// navigation `event` asked about is to be cancelled (`prevent_default` - also when no dialog

@@ -910,7 +910,7 @@ fn network(kind: NetworkKind, metered: bool, constrained: bool) -> NetworkState 
     }
 }
 
-/// A computer on battery at `percent`, on `network` (azul-appkit's client health parts).
+/// A computer on battery at `percent`, on `network` (azlin-appkit's client health parts).
 fn computer(percent: u8, network: &NetworkState) -> azul_appkit::client_health::Device {
     azul_appkit::client_health::Device {
         on_mains: false,

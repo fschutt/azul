@@ -1,4 +1,4 @@
-//! AzDrive's E2E commands (`examples/azul-drive/e2e/COMMANDS.md` is their contract): the ops a
+//! AzDrive's E2E commands (`apps/drive/e2e/COMMANDS.md` is their contract): the ops a
 //! scenario uses to drive AzDrive's real folder sync - the pairing, the passes, the problem list
 //! and the conflict answers of the window - against remotes that are folders in a sandbox, with
 //! faults between each device and its remote.
@@ -38,7 +38,7 @@ mod b_files;
 mod b_tamper;
 mod b_checks;
 
-// The stand-in remote under azcloud-kit's real folder sync.
+// The stand-in remote under azlin-cloud-kit's real folder sync.
 #[cfg(test)]
 mod remote_tests;
 // The hostile server's and network's faults on the stand-in remote's requests.
@@ -181,7 +181,7 @@ fn op_def(op: &OpDoc) -> Json {
     let def = serde_json::json!({
         "name": op.name,
         "summary": op.summary,
-        "description": "See examples/azul-drive/e2e/COMMANDS.md.",
+        "description": "See apps/drive/e2e/COMMANDS.md.",
         "args": args,
         "examples": [],
     });

@@ -7,7 +7,7 @@ One plain Rust program (no libazul, static musl on Linux) runs on the user's own
 
 The separation that matters is the privilege, and it is made by the two units and their users, not by two files. One file costs one download, one checksum and one install step, and the two sides of the hand-over cannot be of different versions.
 
-Crates: `examples/azlin-drop` (the sealed file), `examples/azlin-deliver` (a library: the deliver side), `examples/azdrive-cli` (the library of the sync side and the one `[[bin]]`, `azdrive`). There is no other entry and no alias: `azdrive` is the only name of the program.
+Crates: `libs/drop` (the sealed file), `libs/deliver` (a library: the deliver side), `apps/drive-cli` (the library of the sync side and the one `[[bin]]`, `azdrive`). There is no other entry and no alias: `azdrive` is the only name of the program.
 Written 2026-12-09, changed the same day to one program. Everything here is agreed with the backend lane before code (`Deliver`, `Drive`, `SyncRule` steps of brief section 9.8).
 
 ## 1. What the install step puts on the server
@@ -28,7 +28,7 @@ The text of each unit is `azdrive deliver print-unit` and `azdrive sync print-un
 `azlin-deliver.service` starts only when `/etc/azlin/drop.json` is there, `azlin-sync.service` only when `/etc/azlin/drive.json` is there. The `Drive` step writes both files together, so a server without storage never starts either unit. Without storage the program and the units are installed and nothing runs.
 Every flag below has a default that is the path in this table; tests pass their own.
 
-The sandbox of the two units (the units say it; a test in `azdrive-cli` pins the words):
+The sandbox of the two units (the units say it; a test in `azlin-drive-cli` pins the words):
 
 | | `azlin-deliver.service` | `azlin-sync.service` |
 |---|---|---|
@@ -156,9 +156,9 @@ The deliver side writes, the sync side uploads, the deliver side deletes. Files 
 
 ## 7. The device side: opening the drops
 
-The program on the server never opens a drop. A device of the drive does (AzMail, the bridge), with code in `azul-storage` (`crypto::hybrid_drop`) and `azul-mail-core` (`mail_drive::file_drops`).
+The program on the server never opens a drop. A device of the drive does (AzMail, the bridge), with code in `azlin-storage` (`crypto::hybrid_drop`) and `azlin-mail-core` (`mail_drive::file_drops`).
 
-- The key pair is made by `Account::enable_server_mail_drop` (azcloud-kit). It returns the `drop` record for `drive.json`. The secret half stays in the bucket as `.azlin/keys/_drop-hybrid.key`, sealed under a key derived from the drive key. `Account::server_mail_drop_record` reads the record again.
+- The key pair is made by `Account::enable_server_mail_drop` (azlin-cloud-kit). It returns the `drop` record for `drive.json`. The secret half stays in the bucket as `.azlin/keys/_drop-hybrid.key`, sealed under a key derived from the drive key. `Account::server_mail_drop_record` reads the record again.
 - A drive-key change ("I was hacked: new keys") makes a NEW pair. The old pair is kept, sealed under the new drive key, as `_drop-hybrid-previous.key` (up to 8 pairs). The `Drive` step must write the new `drop` record into `drive.json` after such a change. Until it does, new mail is sealed to the old public half, and the device still opens it through the previous keys.
 - A key file sealed under another drive key than the device holds is never written over (`KeyRefused`). The mail waits in the bucket and nothing is deleted.
 - `file_drops` opens every `AZX` drop in `.azlin/drop/`, files the message as `mail/<Inbox|Spam>/<received>-<hash>.eml`, writes the flags `$seen`, `$flagged` and `$answered` as the state markers `mail/.state/<id>/<flag>`, and deletes the drop. Filing twice gives the same name, so a stop in between loses and duplicates nothing.
@@ -167,22 +167,22 @@ The program on the server never opens a drop. A device of the drive does (AzMail
 
 ## 8. What the loopback tests and the end-to-end prove
 
-`azlin-drop`, `azlin-deliver` and `azdrive-cli` (the three crates of the program) have unit tests and a loopback test (a JMAP stand-in on a TCP port, an S3 stand-in on a TCP port, the real HTTP clients, the real engine). The real server run (steps 3 to 16 twice, hashes equal) is WS-20.
+`azlin-drop`, `azlin-deliver` and `azlin-drive-cli` (the three crates of the program) have unit tests and a loopback test (a JMAP stand-in on a TCP port, an S3 stand-in on a TCP port, the real HTTP clients, the real engine). The real server run (steps 3 to 16 twice, hashes equal) is WS-20.
 
 ## 9. Where the program comes from
 
 `build-server-binaries.sh <out-dir> [<base-url>]` builds `azdrive` as a static musl binary, once for `x86_64-unknown-linux-musl` and once for `aarch64-unknown-linux-musl`. The files have no debug information and no symbols. It writes `server-binaries.json` next to them. There are two files, one per CPU; `azlin-deliver` is no file of its own any more.
 
-`binaries` in that file is a list in the shape of `ServerBinary` in `azul-workspace-core`: `name` (always `azdrive`), `version`, `target`, `url`, `sha256`, `size`, and for the local path mode `local_path`. The checksum is the one of the file, so the list belongs to exactly these files. The script publishes nothing.
+`binaries` in that file is a list in the shape of `ServerBinary` in `azlin-workspace-core`: `name` (always `azdrive`), `version`, `target`, `url`, `sha256`, `size`, and for the local path mode `local_path`. The checksum is the one of the file, so the list belongs to exactly these files. The script publishes nothing.
 
 ### 9.1 The published files
 
-- The workflow `.github/workflows/server-tools.yml` builds and tests the program on a runner and uploads the files to the PRERELEASE `server-tools-<version>` of `fschutt/azul`. The version is the one of the `azdrive-cli` crate. The release is its own: it is not an Azul release, it is not the latest release, and it changes no Azul version. A new version of the program is a new tag. The release `server-tools-0.1.0` (two programs) stays on GitHub for the record; nothing reads it.
+- The workflow `.github/workflows/server-tools.yml` builds and tests the program on a runner and uploads the files to the PRERELEASE `server-tools-<version>` of `fschutt/azul`. The version is the one of the `azlin-drive-cli` crate. The release is its own: it is not an Azul release, it is not the latest release, and it changes no Azul version. A new version of the program is a new tag. The release `server-tools-0.1.0` (two programs) stays on GitHub for the record; nothing reads it.
 - The `url` of an entry is `https://github.com/fschutt/azul/releases/download/server-tools-<version>/azdrive-<target>`. The checked-in `server-binaries.json` is the list of the run that uploaded the files. The run downloads every file again from its address and compares the hash before it ends.
 - A file that is on the release is never replaced by a file of another hash, unless the run is told to (`replace`). The apps that pinned the old hash would refuse the new file.
 - A second build need not give the same bytes. So the files of one run and the list of the same run belong together.
 - The run also writes the two unit files with `azdrive deliver print-unit` and `azdrive sync print-unit` on the runner, checks them with `systemd-analyze verify`, and puts `systemd-analyze security` of both into its summary.
-- The run also puts the timer of `azdrive monitor` on the runner (`examples/azlin-deliver/check-monitor.sh`, with the steps of the app's button "Install the history timer"). The unit runs once under the user `azlin-monitor`, the history it wrote is read back as that user, and the timer must make a second look by itself. A file without the `monitor` verb does not pass.
+- The run also puts the timer of `azdrive monitor` on the runner (`libs/deliver/check-monitor.sh`, with the steps of the app's button "Install the history timer"). The unit runs once under the user `azlin-monitor`, the history it wrote is read back as that user, and the timer must make a second look by itself. A file without the `monitor` verb does not pass.
 
 ### 9.2 The local path mode (no publication)
 

@@ -1,5 +1,5 @@
 [package]
-name = "azul-bridge"
+name = "azlin-bridge"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -11,8 +11,8 @@ description = """
     Explorer and the Linux file managers through WebDAV - all on 127.0.0.1
     only. The servers of Azlin speak S3 and the token API; every other
     protocol is a translation here. Mail is the drive's mailbox as AzMail
-    keeps it (AZLIN_MAIL.md, through azul-mail-core); files are the drive
-    itself (an azul-storage Drive). Headless and blocking (one thread per
+    keeps it (AZLIN_MAIL.md, through azlin-mail-core); files are the drive
+    itself (an azlin-storage Drive). Headless and blocking (one thread per
     connection); no libazul.
 """
 publish = false
@@ -20,19 +20,19 @@ publish = false
 [dependencies]
 # AzMail's mail logic without azul types: the drive's mailbox layout (names, state markers,
 # the folders and their roles), modified UTF-7, and the sending path (outbox, DKIM, route).
-azul-mail-core = { path = "../azul-mail-core", default-features = false }
+azlin-mail-core = { path = "../../libs/mail-core", default-features = false }
 # The `Drive` trait WebDAV serves and the mailbox is kept in, the S3 drive, the key checks.
-azul-storage = { path = "../azul-storage" }
+azlin-storage = { path = "../../libs/storage" }
 # The system keyring through azul (feature `os-keyring`).
-azul-storage-azul = { path = "../azul-storage-azul", optional = true }
+azlin-storage-azul = { path = "../../libs/storage-azul", optional = true }
 # The bridge's own device account: its state folder, its token family (signup / join), the
 # credentials refreshed before they run out, the secrets file.
-azcloud-kit = { path = "../azcloud-kit" }
+azlin-cloud-kit = { path = "../../libs/cloud-kit" }
 # The shared Azlin config's endpoint flags (`--token-url`, `--s3-url`); plain Rust.
-azul-appkit = { path = "../azul-appkit", features = ["trust"] }
+azlin-appkit = { path = "../../libs/appkit", features = ["trust"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# PROPFIND / PROPPATCH / LOCK bodies: the read-only XML parser azul-storage already reads S3's
+# PROPFIND / PROPPATCH / LOCK bodies: the read-only XML parser azlin-storage already reads S3's
 # answers with (no DTD: a body with one is refused before parsing).
 roxmltree = { version = "0.21.1", default-features = false }
 # The HTTP client under the drive and the token server calls without libazul: exactly the
@@ -47,19 +47,19 @@ getrandom = "0.2"
 md-5 = "0.11"
 # CalDAV: AzCalendar's events without azul types (the event and calendar files, iCalendar
 # import and export), so the bridge reads and writes them with AzCalendar's own code.
-azul-calendar-core = { path = "../azul-calendar-core" }
-# CalDAV's to-do lists: the one task store of the Azlin apps (azul-pim's task model, AzTasks'
+azlin-calendar-core = { path = "../../libs/calendar-core" }
+# CalDAV's to-do lists: the one task store of the Azlin apps (azlin-pim's task model, AzTasks'
 # VTODO import and export).
-azul-pim = { path = "../azul-pim" }
+azlin-pim = { path = "../../libs/pim" }
 # CardDAV: AzContacts' address book without azul types (the file rules, the vCard 3.0 / 4.0
 # forms of a contact), so a 4.0 file reaches a 3.0 program written by AzContacts' own model.
-azul-contacts-core = { path = "../azul-contacts-core" }
+azlin-contacts-core = { path = "../../libs/contacts-core" }
 # The dates of the events, this computer's zone for an imported time: the features
-# azul-calendar-core builds chrono with.
+# azlin-calendar-core builds chrono with.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # AUTH PLAIN / LOGIN and HTTP Basic credentials.
 base64 = "0.22"
-# The OS folders azcloud-kit's settings start from (the same `dirs` the azcloud CLI uses).
+# The OS folders azlin-cloud-kit's settings start from (the same `dirs` the azcloud CLI uses).
 dirs = "6"
 # The tray item (feature `tray`: the azul-bridge-tray binary) - azul's TrayIconData, linked as
 # the apps link libazul (AZ_LINK_PATH). Not in the default build.
@@ -67,33 +67,33 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 
 [features]
 default = ["encryption"]
-# An encrypted account's drive, as AzMail opens it (azul-mail-core's mail_drive: AutoEncrypted,
+# An encrypted account's drive, as AzMail opens it (azlin-mail-core's mail_drive: AutoEncrypted,
 # the drive index, the AZD1 drops filed into the mail folders) and the join code's key seal
-# (azcloud-kit). On by default: a bridge without it would show an encrypted drive's raw objects.
-encryption = ["azul-mail-core/encryption", "azcloud-kit/encryption", "azul-storage/encryption"]
+# (azlin-cloud-kit). On by default: a bridge without it would show an encrypted drive's raw objects.
+encryption = ["azlin-mail-core/encryption", "azlin-cloud-kit/encryption", "azlin-storage/encryption"]
 # The OS keyring (Keychain, Credential Manager, the Secret Service) through azul's blocking keyring
-# calls: azul-storage's AzulKeyring, which links libazul (AZ_LINK_PATH) - the build the apps
+# calls: azlin-storage's AzulKeyring, which links libazul (AZ_LINK_PATH) - the build the apps
 # ship. Without it the secrets are the state folder's 0600 file.
-os-keyring = ["dep:azul-storage-azul"]
+os-keyring = ["dep:azlin-storage-azul"]
 # azul-bridge-tray (src/tray_main.rs): `serve` with a menu-bar / tray item, with the OS keyring and the
-# kit's secret clipboard (the password it copies is concealed and taken off again: azul-appkit's
+# kit's secret clipboard (the password it copies is concealed and taken off again: azlin-appkit's
 # `azul` feature links libazul the same way).
-tray = ["dep:azul", "os-keyring", "azul-appkit/azul"]
+tray = ["dep:azul", "os-keyring", "azlin-appkit/azul"]
 # A TEST build (the E2E scripts against a local stack): `--token-url`, `--s3-url` and
 # `AZLIN_TOKEN_URL` and the shared config's `endpoints` choose where the drive token goes. A shipped
 # bridge talks to the live token server and ignores all of them (azul_appkit::anchors).
-test-hooks = ["azcloud-kit/test-hooks"]
+test-hooks = ["azlin-cloud-kit/test-hooks"]
 
 [dev-dependencies]
 # A temporary folder for the tests (azul_storage::testing::TempDir), and - in a build with `os-keyring`
 # - the keyring a test reaches (`azlin_keyring()`): a map of the process, never the owner's system
-# keychain (X-TESTFIX-AZUL2-4). The feature does nothing without azul-storage-azul's `azul` feature,
+# keychain (X-TESTFIX-AZUL2-4). The feature does nothing without azlin-storage-azul's `azul` feature,
 # which `os-keyring` turns on (the default features of the normal dependency).
-# Dev only: azul-srcgate's memory_keyring_gate refuses the name in any other table.
-azul-storage = { path = "../azul-storage", features = ["testing"] }
-azul-storage-azul = { path = "../azul-storage-azul", default-features = false, features = ["memory-keyring"] }
+# Dev only: azlin-srcgate's memory_keyring_gate refuses the name in any other table.
+azlin-storage = { path = "../../libs/storage", features = ["testing"] }
+azlin-storage-azul = { path = "../../libs/storage-azul", default-features = false, features = ["memory-keyring"] }
 # The one-connection SMTP sink the sending tests deliver to (azmail_core::testutil).
-azul-mail-core = { path = "../azul-mail-core", default-features = false, features = ["testing"] }
+azlin-mail-core = { path = "../../libs/mail-core", default-features = false, features = ["testing"] }
 # Throwaway roots and a loopback TLS server (azul-core's tls_testing) for the trust tests.
 azul-core = { path = "../../core", default-features = false, features = ["std", "tls-testing"] }
 

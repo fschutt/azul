@@ -18,7 +18,7 @@ cargo build --release -p azul-dll --features build-dll 2>&1 | tail -30
 mkdir -p "$RUNNER_TEMP/azul-cabi" out
 cp target/release/libazul.so "$RUNNER_TEMP/azul-cabi/" && cp target/release/libazul.so out/
 echo "=== AzWidgets (release, linked dynamically)"
-AZ_LINK_PATH="$RUNNER_TEMP/azul-cabi" cargo build --release -p AzWidgets 2>&1 | tail -30
+AZ_LINK_PATH="$RUNNER_TEMP/azul-cabi" cargo build --release -p azlin-widgets 2>&1 | tail -30
 cp target/release/AzWidgets out/
 ls -la out
 Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &

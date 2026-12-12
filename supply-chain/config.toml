@@ -478,7 +478,7 @@ criteria = "safe-to-deploy"
 [[exemptions.calamine]]
 version = "0.38.0"
 criteria = "safe-to-deploy"
-notes = "Reads old .xls, .xlsb and OpenDocument .ods spreadsheets for AzSheets (through azul-office-core, `open_workbook_auto_from_rs` on bytes, default features off). Not read in full (2026-12-07): 21,600 lines; no unsafe, no build script; the filesystem use is its path-taking open (`open_workbook_auto`, `File::open`), which azul never calls; no network, process or env use. Measured instead on 46 xlsb, 481 xls and 28 ods files from public test collections (ledger_wp_c, office file I/O): about a dozen of them make it panic, hang or allocate gigabytes, all hostile cases from its own test suite. Its changelog lists fixes for those in 0.39.0 and 0.40.0; the bump waits for the 14-day cooldown and a new run over the files."
+notes = "Reads old .xls, .xlsb and OpenDocument .ods spreadsheets for AzSheets (through azlin-office-core, `open_workbook_auto_from_rs` on bytes, default features off). Not read in full (2026-12-07): 21,600 lines; no unsafe, no build script; the filesystem use is its path-taking open (`open_workbook_auto`, `File::open`), which azul never calls; no network, process or env use. Measured instead on 46 xlsb, 481 xls and 28 ods files from public test collections (ledger_wp_c, office file I/O): about a dozen of them make it panic, hang or allocate gigabytes, all hostile cases from its own test suite. Its changelog lists fixes for those in 0.39.0 and 0.40.0; the bump waits for the 14-day cooldown and a new run over the files."
 
 [[exemptions.calendrical_calculations]]
 version = "0.2.4"
@@ -769,7 +769,7 @@ criteria = "safe-to-deploy"
 [[exemptions.crypto-bigint]]
 version = "0.7.12"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
 
 [[exemptions.crypto-common]]
 version = "0.1.7"
@@ -810,7 +810,7 @@ criteria = "safe-to-deploy"
 [[exemptions.ctutils]]
 version = "0.4.9"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
 
 [[exemptions.cursor-icon]]
 version = "1.2.0"
@@ -823,7 +823,7 @@ criteria = "safe-to-deploy"
 [[exemptions.curve25519-dalek]]
 version = "5.1.0"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
 
 [[exemptions.curve25519-dalek-derive]]
 version = "0.1.1"
@@ -920,7 +920,7 @@ notes = "a proc-macro crate of russh; not read"
 [[exemptions.der]]
 version = "0.8.3"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
 
 [[exemptions.deranged]]
 version = "0.5.9"
@@ -1206,7 +1206,7 @@ criteria = "safe-to-deploy"
 [[exemptions.frodo-kem]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
 
 [[exemptions.fs4]]
 version = "0.13.1"
@@ -1970,12 +1970,12 @@ criteria = "safe-to-deploy"
 [[exemptions.ironcalc]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
-notes = "IronCalc's xlsx import and export, AzSheets' file format (examples/azul-sheets); on zip 9 with deflate only. Not read in full (2026-10-28): 3,000 changed lines from 0.8.3, the xml readers move from roxmltree to quick-xml, merged cells and links are read and written; no unsafe, build.rs unchanged (read, build-script-policy.toml), the only filesystem use is the path-taking load and save it already had (AzSheets uses the bytes and writer ones), no network, process or env use."
+notes = "IronCalc's xlsx import and export, AzSheets' file format (apps/sheets); on zip 9 with deflate only. Not read in full (2026-10-28): 3,000 changed lines from 0.8.3, the xml readers move from roxmltree to quick-xml, merged cells and links are read and written; no unsafe, build.rs unchanged (read, build-script-policy.toml), the only filesystem use is the path-taking load and save it already had (AzSheets uses the bytes and writer ones), no network, process or env use."
 
 [[exemptions.ironcalc_base]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
-notes = "IronCalc's spreadsheet engine, AzSheets' engine (examples/azul-sheets). Not read in full (2026-10-28): 12,300 changed lines from 0.8.3, mostly merged cells, links, new functions and a chunked sheet store; no unsafe, build.rs unchanged (read, build-script-policy.toml), the one env read (IRONCALC_MAX_DEPTH) is under cfg(test), no filesystem, network or process use."
+notes = "IronCalc's spreadsheet engine, AzSheets' engine (apps/sheets). Not read in full (2026-10-28): 12,300 changed lines from 0.8.3, mostly merged cells, links, new functions and a chunked sheet store; no unsafe, build.rs unchanged (read, build-script-policy.toml), the one env read (IRONCALC_MAX_DEPTH) is under cfg(test), no filesystem, network or process use."
 
 [[exemptions.is_terminal_polyfill]]
 version = "1.70.2"
@@ -2072,7 +2072,7 @@ criteria = "safe-to-deploy"
 [[exemptions.keccak]]
 version = "0.2.2"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
 
 [[exemptions.kem]]
 version = "0.3.0"
@@ -2103,12 +2103,12 @@ notes = "endian helpers of the exr crate; in the build only with azul-layout's e
 [[exemptions.lepton_jpeg]]
 version = "0.5.8"
 criteria = "safe-to-deploy"
-notes = "Microsoft's Lepton (Apache-2.0), azlin-compress's JPEG transform; #![forbid(unsafe_code)]; pinned exactly because the stored format depends on it (examples/azlin-compress/FORMAT.md); not read beyond its API and header writer."
+notes = "Microsoft's Lepton (Apache-2.0), azlin-compress's JPEG transform; #![forbid(unsafe_code)]; pinned exactly because the stored format depends on it (libs/compress/FORMAT.md); not read beyond its API and header writer."
 
 [[exemptions.lettre]]
 version = "0.11.26"
 criteria = "safe-to-deploy"
-notes = "0.11.26 (published 2026-12-09, approved by the owner in cooldown-approved.toml) fixes RUSTSEC-2026-0665 to 0669, among them SMTP command injection; it also holds the fixes of RUSTSEC-2026-0560 to 0565 from 0.11.24; used by AzMail and azul-mail-core only; the diff from 0.11.24 was not read."
+notes = "0.11.26 (published 2026-12-09, approved by the owner in cooldown-approved.toml) fixes RUSTSEC-2026-0665 to 0669, among them SMTP command injection; it also holds the fixes of RUSTSEC-2026-0560 to 0565 from 0.11.24; used by AzMail and azlin-mail-core only; the diff from 0.11.24 was not read."
 
 [[exemptions.levenshtein_automata]]
 version = "0.2.1"
@@ -2339,12 +2339,12 @@ criteria = "safe-to-deploy"
 [[exemptions.ml-dsa]]
 version = "0.1.3"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane). Published 2026-12-09, approved by the owner in cooldown-approved.toml. Not read."
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane). Published 2026-12-09, approved by the owner in cooldown-approved.toml. Not read."
 
 [[exemptions.ml-kem]]
 version = "0.3.7"
 criteria = "safe-to-deploy"
-notes = "ML-KEM of azul-crypto, of the TLS fork and of russh. Published 2026-12-09, approved by the owner in cooldown-approved.toml. Not read."
+notes = "ML-KEM of azlin-crypto, of the TLS fork and of russh. Published 2026-12-09, approved by the owner in cooldown-approved.toml. Not read."
 
 [[exemptions.mmapio]]
 version = "0.9.1"
@@ -2353,7 +2353,7 @@ criteria = "safe-to-deploy"
 [[exemptions.module-lattice]]
 version = "0.2.6"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane). Published 2026-12-09, approved by the owner in cooldown-approved.toml. Not read."
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane). Published 2026-12-09, approved by the owner in cooldown-approved.toml. Not read."
 
 [[exemptions.moxcms]]
 version = "0.8.1"
@@ -2684,12 +2684,12 @@ criteria = "safe-to-deploy"
 [[exemptions.office-crypto]]
 version = "0.4.0"
 criteria = "safe-to-deploy"
-notes = "Decrypts Office files that have a password (Agile and Standard encryption, the RC4 of old .doc and .ppt) for AzWriter, AzSheets and AzShow, through azul-office-core on bytes (`decrypt_from_bytes`). Not read in full (2026-12-07): 2,500 lines; 5 unsafe lines, all `align_to` of the password's UTF-16 bytes; no build script; the filesystem use is its path-taking `from_file`, which azul never calls; no network, process or env use. Measured on 59 hostile compound files from the POI test collection: one makes its OLE directory reader panic (range end index out of bounds in `OleDirentry`); azul reads the compound file with office_oxide first, and a panic of a shipped build is an abort, so this one is to be fixed upstream."
+notes = "Decrypts Office files that have a password (Agile and Standard encryption, the RC4 of old .doc and .ppt) for AzWriter, AzSheets and AzShow, through azlin-office-core on bytes (`decrypt_from_bytes`). Not read in full (2026-12-07): 2,500 lines; 5 unsafe lines, all `align_to` of the password's UTF-16 bytes; no build script; the filesystem use is its path-taking `from_file`, which azul never calls; no network, process or env use. Measured on 59 hostile compound files from the POI test collection: one makes its OLE directory reader panic (range end index out of bounds in `OleDirentry`); azul reads the compound file with office_oxide first, and a panic of a shipped build is an abort, so this one is to be fixed upstream."
 
 [[exemptions.office_oxide]]
 version = "0.1.17"
 criteria = "safe-to-deploy"
-notes = "Word reader of AzWriter (through azul-office-core, `from_reader_with` on bytes, no features turned on). Not read in full (2026-12-05): 120,000 lines; no build script; 128 of the 132 unsafe lines are its C interface (ffi.rs), which azul never calls; the filesystem use is in its path-taking open and save, which azul never calls; no network or process use. Measured instead on 335 real and 59 hostile files (ledger_wp_c section 38.2): no panic, 135 MB for the largest file."
+notes = "Word reader of AzWriter (through azlin-office-core, `from_reader_with` on bytes, no features turned on). Not read in full (2026-12-05): 120,000 lines; no build script; 128 of the 132 unsafe lines are its C interface (ffi.rs), which azul never calls; the filesystem use is in its path-taking open and save, which azul never calls; no network or process use. Measured instead on 335 real and 59 hostile files (ledger_wp_c section 38.2): no panic, 135 MB for the largest file."
 
 [[exemptions.once_cell]]
 version = "1.21.4"
@@ -3009,7 +3009,7 @@ criteria = "safe-to-deploy"
 [[exemptions.pkcs1]]
 version = "0.8.0"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
 
 [[exemptions.pkcs5]]
 version = "0.7.1"
@@ -3437,7 +3437,7 @@ criteria = "safe-to-deploy"
 [[exemptions.rsa]]
 version = "0.10.0"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
 
 [[exemptions.rstar]]
 version = "0.8.4"
@@ -3470,7 +3470,7 @@ criteria = "safe-to-run"
 [[exemptions.russh]]
 version = "0.66.1"
 criteria = "safe-to-deploy"
-notes = "pure-Rust SSH client for the phones (azul-workspace-core, feature russh, off by default). Not read. Published 2026-12-05, so the publish-age cooldown refuses it until 2026-12-19 on a branch that adds it."
+notes = "pure-Rust SSH client for the phones (azlin-workspace-core, feature russh, off by default). Not read. Published 2026-12-05, so the publish-age cooldown refuses it until 2026-12-19 on a branch that adds it."
 
 [[exemptions.russh-cryptovec]]
 version = "0.66.0"
@@ -3679,7 +3679,7 @@ criteria = "safe-to-deploy"
 [[exemptions.sha3]]
 version = "0.11.0"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
 
 [[exemptions.sha3]]
 version = "0.12.0"
@@ -3689,7 +3689,7 @@ notes = "RustCrypto crate under ml-kem 0.3.4 and russh kex-mlkem; not read"
 [[exemptions.shake]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
 
 [[exemptions.shuttle]]
 version = "0.8.1"
@@ -3742,7 +3742,7 @@ criteria = "safe-to-deploy"
 [[exemptions.slh-dsa]]
 version = "0.2.0"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
 
 [[exemptions.slotmap]]
 version = "1.1.1"
@@ -3789,7 +3789,7 @@ criteria = "safe-to-deploy"
 [[exemptions.spki]]
 version = "0.8.1"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
 
 [[exemptions.spmc]]
 version = "0.3.0"
@@ -3798,7 +3798,7 @@ criteria = "safe-to-deploy"
 [[exemptions.sponge-cursor]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
-notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
 
 [[exemptions.sqlx]]
 version = "0.8.6"
@@ -4834,7 +4834,7 @@ criteria = "safe-to-deploy"
 [[exemptions.zip]]
 version = "9.8.2"
 criteria = "safe-to-deploy"
-notes = "The package container of azul-doc, IronCalc and azul-office-core (deflate only); the zip 9 line drops zstd 0.13 (RUSTSEC-2026-0391). Not read in full (2026-12-05, version 9.1.3): 22,000 lines, mostly extraction and stream-reader work; no build script; the filesystem use is in extraction and the path-taking writers, which azul never calls (it reads and writes bytes)."
+notes = "The package container of azul-doc, IronCalc and azlin-office-core (deflate only); the zip 9 line drops zstd 0.13 (RUSTSEC-2026-0391). Not read in full (2026-12-05, version 9.1.3): 22,000 lines, mostly extraction and stream-reader work; no build script; the filesystem use is in extraction and the path-taking writers, which azul never calls (it reads and writes bytes)."
 
 [[exemptions.zlib-rs]]
 version = "0.6.9"

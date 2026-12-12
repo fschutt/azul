@@ -5,7 +5,7 @@
 //! cue words, and the footer says so. With a model, a failure of the model (it is too large, it stops) gives the key sentences too,
 //! and [`Written::model_error`] says why. A cancel gives nothing.
 //!
-//! The words are the shared Azlin words (`ai-summary-*` in azul-appkit's resources), spoken in the language of the thread that calls.
+//! The words are the shared Azlin words (`ai-summary-*` in azlin-appkit's resources), spoken in the language of the thread that calls.
 
 use azul_appkit::{
     ai_remote,

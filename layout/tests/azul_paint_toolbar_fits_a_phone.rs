@@ -6,7 +6,7 @@
 //!
 //! The app is an example crate this one cannot link, so this reads its SOURCE, the way
 //! `azul_widgets_video_card_fits_a_phone.rs` does: the row's style is taken from
-//! `examples/azul-paint/src/lib.rs`, the keys are the engine's own Buttons.
+//! `apps/paint/src/lib.rs`, the keys are the engine's own Buttons.
 
 use std::sync::Arc;
 
@@ -23,8 +23,8 @@ use azul_layout::{
 };
 use rust_fontconfig::FcFontCache;
 
-/// `examples/azul-paint/src/lib.rs`, verbatim, at compile time.
-const PAINT: &str = include_str!("../../examples/azul-paint/src/lib.rs");
+/// `apps/paint/src/lib.rs`, verbatim, at compile time.
+const PAINT: &str = include_str!("../../apps/paint/src/lib.rs");
 
 /// The value of `const <name>: &str = "...";` as the compiler reads it.
 fn const_css(name: &str) -> String {

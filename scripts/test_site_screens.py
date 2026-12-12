@@ -1114,7 +1114,7 @@ class LintAppOps(unittest.TestCase):
             self.assertIn(name, quoted)
 
     def test_an_app_may_keep_its_ops_in_a_file_that_is_not_called_e2e_ops(self):
-        # AzWorkspace: examples/azul-workspace/src/ws_e2e.rs
+        # AzWorkspace: apps/workspace/src/ws_e2e.rs
         ops, quoted = ss.op_schema()
         self.assertIn("azworkspace_scene", quoted)
 

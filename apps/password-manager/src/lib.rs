@@ -2,7 +2,7 @@
 //! azul-apps/planning/core/password-manager.md).
 //!
 //! The model is plain Rust, tested without a window:
-//! - the vault file is `azpasswordcore` (the crate `azul-password-core`, no libazul): ONE file that
+//! - the vault file is `azpasswordcore` (the crate `azlin-password-core`, no libazul): ONE file that
 //!   holds ONE SQLite database, encrypted at rest; Argon2id and, per device, a key in the system
 //!   keychain each wrap the data key; [`crypto`] re-exports its keys;
 //! - [`vault`]: the items (logins, cards, notes, identities, SSH keys), search, scopes, sections;
@@ -18,7 +18,7 @@
 //! - [`session`]: an unlocked vault in the window (selection, edit form, reading pane).
 //!
 //! The window ([`app`]: facts, settings, state; `jobs`: the vault thread, the timer, the
-//! keyring; `ui`: the screens) is azul's S4 PimShell with azul-appkit's skeleton.
+//! keyring; `ui`: the screens) is azul's S4 PimShell with azlin-appkit's skeleton.
 
 pub mod app;
 pub mod audit;

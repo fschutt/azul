@@ -9,11 +9,11 @@ import sys
 
 def main():
     app, platform = sys.argv[1], sys.argv[2]
-    folder = "azul-" + app[2:].lower() if app.startswith("Az") else app.lower()
+    folder = app[2:].lower() if app.startswith("Az") else app.lower()
     here = os.path.dirname(os.path.abspath(__file__))
     root = os.path.abspath(os.path.join(here, "..", ".."))
     out = []
-    for path in sorted(glob.glob(os.path.join(root, "examples", folder, "e2e", "*.json"))):
+    for path in sorted(glob.glob(os.path.join(root, "apps", folder, "e2e", "*.json"))):
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)

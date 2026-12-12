@@ -73,7 +73,7 @@ pub enum AddOutcome {
 /// A pack that is being filled: the blobs added so far, back to back after a reserved header, and the
 /// lines of the trailer. Consumed by [`PackBuilder::finish`].
 ///
-/// Caller: INT-S14-1 (azul-storage's upload pipeline and azcloud-kit's sync engine pack the sealed
+/// Caller: INT-S14-1 (azlin-storage's upload pipeline and azlin-cloud-kit's sync engine pack the sealed
 /// chunks of a batch), `repack` (S14e2's prune).
 pub struct PackBuilder {
     space: SpaceId,

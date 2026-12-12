@@ -36,7 +36,7 @@ use crate::secret::Secret;
 use crate::sign::VerifyAt;
 
 /// The size of a code, the symbols and the groups of its text: the constants of the codec in
-/// `azul_crypto::recovery_code`, which the drive key of azul-storage reads too.
+/// `azul_crypto::recovery_code`, which the drive key of azlin-storage reads too.
 ///
 /// Caller: `StrongCode`, `split`, the tests.
 pub use azul_crypto::recovery_code::{CODE_BYTES, CODE_SYMBOLS, GROUP_SYMBOLS};

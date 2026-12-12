@@ -1,6 +1,6 @@
 # Epik as a registrar
 
-The buying side of the Epik simulator: the same module as the DNS side (`src/provider_sims.rs`), the client is `registrar_epik.rs` in `azul-workspace-core`. The user's own Epik account and key pay. Azlin takes no payment. Only the simulator's ledger ever "spends": no test calls a real registrar.
+The buying side of the Epik simulator: the same module as the DNS side (`src/provider_sims.rs`), the client is `registrar_epik.rs` in `azlin-workspace-core`. The user's own Epik account and key pay. Azlin takes no payment. Only the simulator's ledger ever "spends": no test calls a real registrar.
 
 ## Sources
 

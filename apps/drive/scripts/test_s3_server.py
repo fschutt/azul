@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests of s3_server.py, the local S3 for AzDrive's tests (stdlib only).
 
-    python3 -m unittest discover -s examples/azul-drive/scripts -p 'test_*.py'
-    python3 examples/azul-drive/scripts/test_s3_server.py
+    python3 -m unittest discover -s apps/drive/scripts -p 'test_*.py'
+    python3 apps/drive/scripts/test_s3_server.py
 """
 
 import base64

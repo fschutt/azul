@@ -94,7 +94,7 @@ fn crate_hygiene() {
         "azlin-chain",
         "azlin-policy",
         "azlin-keys",
-        "azul-crypto",
+        "azlin-crypto",
         "subtle",
         "thiserror",
     ]

@@ -18,7 +18,7 @@ echo "=== dev profile: libazul (build-dll) and AzWidgets, opt-level 0"
 cargo build -p azul-dll --features build-dll 2>&1 | tail -20
 mkdir -p "$RUNNER_TEMP/cabi-dev"
 cp target/debug/libazul.so "$RUNNER_TEMP/cabi-dev/"
-AZ_LINK_PATH="$RUNNER_TEMP/cabi-dev" cargo build -p AzWidgets 2>&1 | tail -20
+AZ_LINK_PATH="$RUNNER_TEMP/cabi-dev" cargo build -p azlin-widgets 2>&1 | tail -20
 mkdir -p out/dev
 cp target/debug/AzWidgets out/dev/ && cp target/debug/libazul.so out/dev/
 echo "=== dev profile, opt-level 0: 5 starts"
@@ -27,7 +27,7 @@ echo "=== dev profile with the dependencies at opt-level 2: libazul (build-dll) 
 cargo build -p azul-dll --features build-dll --config 'profile.dev.package."*".opt-level=2' 2>&1 | tail -20
 mkdir -p "$RUNNER_TEMP/cabi-dev2" out/dev2
 cp target/debug/libazul.so "$RUNNER_TEMP/cabi-dev2/"
-AZ_LINK_PATH="$RUNNER_TEMP/cabi-dev2" cargo build -p AzWidgets --config 'profile.dev.package."*".opt-level=2' 2>&1 | tail -20
+AZ_LINK_PATH="$RUNNER_TEMP/cabi-dev2" cargo build -p azlin-widgets --config 'profile.dev.package."*".opt-level=2' 2>&1 | tail -20
 cp target/debug/AzWidgets out/dev2/ && cp target/debug/libazul.so out/dev2/
 echo "=== dev profile, dependencies at opt-level 2: 5 starts"
 LD_LIBRARY_PATH="$PWD/out/dev2" python3 scripts/ci/startup_measure.py --exe "$PWD/out/dev2/AzWidgets" --runs 5 --label "AzWidgets linux DEV profile, dependencies at opt-level 2, Xvfb, CPU renderer" --json out/startup-linux-dev2.json --timeout 120

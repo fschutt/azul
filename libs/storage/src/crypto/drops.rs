@@ -1,5 +1,5 @@
 //! Incoming mail for an encrypted drive: the customer's Cloudflare Email Worker
-//! (examples/azlin-mail-worker) seals each message to the drive's DROP KEY and puts it into the
+//! (apps/mail-worker) seals each message to the drive's DROP KEY and puts it into the
 //! bucket; a device of the drive opens it, files it into the encrypted mail folders and deletes
 //! the drop. The bucket - and the Worker's own storage - never holds a message in the clear.
 //!
@@ -36,7 +36,7 @@
 //!   the encrypted drive under its stable name, so a drop ingested twice lands on the same
 //!   name) and deletes it. A drop sealed to another drop key (an old one, from before a key
 //!   rotation) or damaged stays and is reported.
-//! - The test vector (examples/azlin-mail-worker/test/azd1-vector.json) is checked here, by the
+//! - The test vector (apps/mail-worker/test/azd1-vector.json) is checked here, by the
 //!   Worker's tests and by scripts/azlin_drop.py.
 
 use std::fmt;

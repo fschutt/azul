@@ -36,7 +36,7 @@
       {
         "op": "simulate_open",
         "files": [
-          "examples/azul-show/e2e_files/deck.odp"
+          "apps/show/e2e_files/deck.odp"
         ]
       },
       {

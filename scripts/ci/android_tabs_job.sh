@@ -43,7 +43,7 @@ apk="demo-out/apps/AzWidgets-e2e-$col.apk"
 
 # AzMail (the user's ask: how does it look on a phone): AZ_TABS_AZMAIL_RUN=<run id of `android_build_smoke.sh AzMail`> takes its APK from that run's
 # artifact (demo-out/apps/AzMail-android-x86_64.apk) and puts the app on the same phone, portrait and landscape; the sample mailbox (the files the
-# kit's `--sample` writes, which a phone cannot be given) is generated from examples/azul-mail/scripts/sample_mail by azmail_sample_data.py
+# kit's `--sample` writes, which a phone cannot be given) is generated from apps/mail/scripts/sample_mail by azmail_sample_data.py
 if [ -n "${AZ_TABS_AZMAIL_RUN:-}" ]; then
   mkdir -p azmail-apk
   if gh run download "$AZ_TABS_AZMAIL_RUN" -R "$GITHUB_REPOSITORY" -n remote-Linux -D azmail-apk; then

@@ -3,7 +3,7 @@
 //! serves every way in: a text file becomes a page of the shown notebook (`jobs::open_text_files`).
 //!
 //! The questions every app asks of an arriving file - the extension, whether it is there, how
-//! large, whether its bytes are text, and the words for a refusal - are azul-appkit's
+//! large, whether its bytes are text, and the words for a refusal - are azlin-appkit's
 //! (`azul_appkit::arrive`); this module holds AzNotes' own part: which files are meant
 //! ([`is_text_file`], [`TEXT_EXTENSIONS`]), the numbers ([`MAX_FILE_BYTES`], [`MAX_FILES`]) and what
 //! a text file makes of a page ([`read_page`], [`lines_as_paragraphs`]). It names no azul type, so

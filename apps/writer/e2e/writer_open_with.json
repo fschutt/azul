@@ -38,7 +38,7 @@
       {
         "op": "simulate_open",
         "files": [
-          "examples/azul-writer/e2e_files/open_me.md"
+          "apps/writer/e2e_files/open_me.md"
         ]
       },
       {

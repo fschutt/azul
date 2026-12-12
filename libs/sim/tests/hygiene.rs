@@ -140,7 +140,7 @@ fn x10_every_src_file_is_declared_and_the_manifest_lists_the_stage_dependencies(
     let stage1 = ["azlin-keys", "azlin-seams", "azlin-chain", "azlin-policy"];
     let later = [
         "azlin-teamlog",
-        "azlin-sync",
+        "azlin-sync-node",
         "azlin-enroll",
         "azlin-links",
         "azlin-regbase",

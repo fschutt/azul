@@ -6,7 +6,7 @@
 #   bash scripts/ci/desktop_e2e_build.sh [linux | macos-arm64] [<App> ...]        default: linux, every app the plan names for it
 #
 # Why a library of its own: an app's `azul = link-dynamic` leaves the Az* symbols to the library, and a feature that compiles the engine
-# into the app (azul/e2e-scripting) neither links nor passes the engine gate (scripts/demo_gate.py): `cargo build -p AzWidgets --features
+# into the app (azul/e2e-scripting) neither links nor passes the engine gate (scripts/demo_gate.py): `cargo build -p azlin-widgets --features
 # e2e` is not a recipe that works. The library carries the marker AZLIN-BUILD-MARKER:test-hooks and scripts/demo_lib.sh checks it both
 # ways (the shipped desktop library must not hold it, this one must). Nothing built here is ever published.
 #

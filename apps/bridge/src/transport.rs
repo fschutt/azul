@@ -128,7 +128,7 @@ fn error_text(e: &ureq::Error) -> String {
     }
 }
 
-/// azul-storage's [`Transport`] over ureq.
+/// azlin-storage's [`Transport`] over ureq.
 #[derive(Debug, Clone)]
 pub struct UreqTransport {
     agent: ureq::Agent,

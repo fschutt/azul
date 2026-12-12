@@ -11,10 +11,10 @@ description = "Azlin spaces: space chains, grants and authorized key epochs"
 publish = false
 
 [dependencies]
-azlin-seams = { path = "../azlin-seams" }
-azlin-chain = { path = "../azlin-chain" }
-azlin-policy = { path = "../azlin-policy" }
-azlin-keys = { path = "../azlin-keys", default-features = false }
-azul-crypto = { path = "../azul-crypto", default-features = false }
+azlin-seams = { path = "../seams" }
+azlin-chain = { path = "../chain" }
+azlin-policy = { path = "../policy" }
+azlin-keys = { path = "../keys", default-features = false }
+azlin-crypto = { path = "../crypto", default-features = false }
 subtle = "2"
 thiserror = "2"

@@ -1,7 +1,7 @@
 # Plugging the phone companion into AzReview
 
-For the AzReview agent. Everything AzReview needs is in the crate `azul-review-link`; this document says where each piece goes and in
-what order. The runnable version of it is `examples/host_wiring.rs` (`cargo run -p azul-review-link --example host_wiring`): it
+For the AzReview agent. Everything AzReview needs is in the crate `azlin-review-link`; this document says where each piece goes and in
+what order. The runnable version of it is `examples/host_wiring.rs` (`cargo run -p azlin-review-link --example host_wiring`): it
 pairs a phone, drags a page, presses a button and lets an agent finish, with a toy `Review` standing where AzReview stands. When
 this text and that file disagree, the file is right (it fails when the API changes).
 
@@ -25,7 +25,7 @@ cap, ordering and loss of gestures, pings and timeouts, how often the pen state 
 ## 2. Dependency and construction
 
 ```toml
-azul-review-link = { path = "../azul-review-link", features = ["azul"] }   # the feature brings the iroh link
+azlin-review-link = { path = ".", features = ["azul"] }   # the feature brings the iroh link
 ```
 
 The link mode of `azul-dll` (link-dynamic or link-static) is AzReview's own choice, as for every other app.
@@ -162,7 +162,7 @@ phone); the row flips it.
 1. "Pair a phone": `let offer = host.begin_pairing(now)` (`None` until the endpoint knows its address, and when the system gives no
    random bytes: `host.entropy_failed()` tells which). Show `offer.to_text()` as a QR
    code AND as text the user can copy: the phone takes the text from the clipboard ("Paste pairing code" on its pairing screen); its
-   QR scanner is not built yet. A "Copy pairing code" button is therefore the path that works today. (azul-appkit's QR encoder holds
+   QR scanner is not built yet. A "Copy pairing code" button is therefore the path that works today. (azlin-appkit's QR encoder holds
    at most 213 bytes: an offer whose ticket carries many addresses can be longer than that; then show the text only.)
    The offer holds a one-time secret and is good for five minutes (`host.pairing_open(now)`); `host.cancel_pairing()` closes the window.
 2. The phone dials the ticket in the offer and proves the secret. `PairingRequested` arrives (section 4): the dialog with the code.

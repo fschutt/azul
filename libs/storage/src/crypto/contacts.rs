@@ -27,7 +27,7 @@
 //! carries it, and the code two shares give must have it (a mistyped share, or shares of two
 //! splits, are refused rather than giving a wrong code).
 //!
-//! A sealed box is an envelope of `azul-crypto` (`seal_to`, suite 3): the AZX header with the
+//! A sealed box is an envelope of `azlin-crypto` (`seal_to`, suite 3): the AZX header with the
 //! recipient key's id, the encapsulated keys, the nonce, and the sealed JSON
 //! `{"v":1,"share":"<42 hex>","label":"..."}`. The associated data is a label and the box's kind
 //! (a share for a contact, or a reply), so a share does not open as a reply and a reply does not
@@ -35,7 +35,7 @@
 //! label, 3,618 hex digits in its text.
 //!
 //! The boxes of the version before (AZC1: X25519 and XChaCha20-Poly1305, 93 bytes of header)
-//! are read, through the named reader of `azul-crypto::compat`, with the X25519 part of a key the
+//! are read, through the named reader of `azlin-crypto::compat`, with the X25519 part of a key the
 //! keyring made then. They are never written again:
 //!
 //! ```text
@@ -350,7 +350,7 @@ impl fmt::Debug for ContactPublic {
     }
 }
 
-/// An `azul-crypto` error as this module's error. A wrong key stays a wrong key. A suite this
+/// An `azlin-crypto` error as this module's error. A wrong key stays a wrong key. A suite this
 /// build does not know, or its policy refuses, stays visible as `Unsupported`. Bytes that are not
 /// what their format says are `Damaged`.
 fn suite_error(e: SuiteError) -> CryptoError {

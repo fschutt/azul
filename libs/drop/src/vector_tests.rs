@@ -1,5 +1,5 @@
 //! The known-answer vector of suite 5 (`vectors/suite5.kat`): fixed inputs and the whole sealed file.
-//! A second implementation checks itself against the same file; `azul-crypto` does.
+//! A second implementation checks itself against the same file; `azlin-crypto` does.
 
 use crate::{
     entropy::{Entropy, EntropyError, Seeded},

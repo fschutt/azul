@@ -21,7 +21,7 @@
 //!
 //! Durable data are files in the layout of the user's S3 bucket (the azlin cloud storage
 //! split): `tasks/<list>/<task>.json`, `tasks/<list>/list.json`, attachments next to their
-//! task, `tasks/settings.json` (`model.rs`), written through `azul-storage`'s `LocalDrive`
+//! task, `tasks/settings.json` (`model.rs`), written through `azlin-storage`'s `LocalDrive`
 //! from an azul `Thread` (`store.rs`, `jobs.rs`), never from a callback. A completed
 //! repeating task leaves its next occurrence behind (`recur.rs`). Reminders (`reminders.rs`)
 //! show as a banner in the window and as an OS notification while the app runs.
@@ -72,7 +72,7 @@ pub mod ui_sheet;
 pub mod ui_sidebar;
 pub mod ui_status;
 pub mod views;
-// To-dos as iCalendar: azul-pim's, shared with the Azlin Bridge's CalDAV task lists.
+// To-dos as iCalendar: azlin-pim's, shared with the Azlin Bridge's CalDAV task lists.
 pub use azul_pim::vtodo;
 
 use std::{path::PathBuf, sync::Arc};

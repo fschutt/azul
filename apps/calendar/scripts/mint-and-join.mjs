@@ -29,7 +29,7 @@
 //
 // Usage (from the azul repository, after building AzCalendar, AzMeet and libazul with the debug
 // server, AZ_DEBUG / e2e-server):
-//   node examples/azul-calendar/scripts/mint-and-join.mjs
+//   node apps/calendar/scripts/mint-and-join.mjs
 //     [--bin target/release/AzCalendar] [--meet-bin target/release/AzMeet]
 //     [--worker-dir ../azul-apps/cf-workers/meet] [--port 8797]
 //     [--debug-cal 8767] [--debug-meet 8768] [--timeout 90] [--keep-logs]
@@ -253,7 +253,7 @@ async function exists(debugPort, selector) {
   return answer?.status !== 'error';
 }
 
-/** AzCalendar's DOM ids carry the app's prefix `__azcal_` (examples/azul-calendar/src/ids.rs):
+/** AzCalendar's DOM ids carry the app's prefix `__azcal_` (apps/calendar/src/ids.rs):
  * `cal('week-scroll')` is `#__azcal_week-scroll`. A build from before the prefix ruling used the
  * bare names; `detectNaming` notes which one is running. */
 let calPrefix = '__azcal_';

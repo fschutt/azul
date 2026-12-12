@@ -28,7 +28,7 @@ else
     *) cp target/$dir/libazul.so "$link/" ;;
   esac
   export AZ_LINK_PATH="$link"
-  cargo build "${profile[@]}" -p AzMeet 2>&1 | grep -E "^(error|warning: unused)|-->|Finished" | head -40
+  cargo build "${profile[@]}" -p azlin-meet 2>&1 | grep -E "^(error|warning: unused)|-->|Finished" | head -40
   export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   export DYLD_LIBRARY_PATH="$link${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
   bin="$PWD/target/$dir/AzMeet"

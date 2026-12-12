@@ -1,6 +1,6 @@
 //! AzPasswordManager's facts (the switches, About, shortcuts), its settings and the window's state.
 //!
-//! The settings are values of azul-appkit's settings file (`keys/settings.json`): the idle
+//! The settings are values of azlin-appkit's settings file (`keys/settings.json`): the idle
 //! minutes before the vault locks, the seconds before a copied secret is cleared, and per vault
 //! how THIS device unlocks it without the password (`device_unlock.<vault-id>`: `biometric` - the
 //! device key is in the OS keyring behind the OS biometric prompt; `prompt` - in the keyring, read
@@ -321,7 +321,7 @@ pub enum KeyringOp {
 
 /// AzPasswordManager's window state.
 pub struct KeysApp {
-    /// azul-appkit's kit: the settings file, the data root, the settings page.
+    /// azlin-appkit's kit: the settings file, the data root, the settings page.
     pub kit: RefAny,
     pub data_root: PathBuf,
     pub args: AppArgs,

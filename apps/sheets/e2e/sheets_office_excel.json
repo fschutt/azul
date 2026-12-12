@@ -38,7 +38,7 @@
       {
         "op": "simulate_open",
         "files": [
-          "examples/azul-sheets/e2e_files/marlow_budget.xlsx"
+          "apps/sheets/e2e_files/marlow_budget.xlsx"
         ]
       },
       {

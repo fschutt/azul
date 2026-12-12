@@ -4,7 +4,7 @@
 //! (the title, the zoom, the sheet and cell the user was on). IronCalc keeps
 //! column widths, row heights and frozen panes in the `.xlsx` itself.
 //!
-//! Every call goes through azul-storage's [`Drive`] (a `LocalDrive` rooted at
+//! Every call goes through azlin-storage's [`Drive`] (a `LocalDrive` rooted at
 //! the user's data folder today, an `S3Drive` later), and blocks: the app
 //! calls these from an azul `Thread`, never from a callback.
 

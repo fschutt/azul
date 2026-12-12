@@ -30,7 +30,7 @@ parts to graft onto it.
 
 ### A1. The three copies, line by line (all read in full; file:line)
 
-| Aspect | AzNotes (`examples/azul-notes/src/doc.rs` 1399 l, `editor.rs` 1078 l, `markdown.rs` 1190 l) | AzWriter (`examples/azul-writer/src/ir.rs` 1390 l, `lib.rs` 446-760, `ribbon_ui.rs` 20-100) | AzMail (`examples/azul-mail/src/editor.rs` 719 l, `compose.rs` 245-460 + 660-735, `ui_compose.rs` 760-870) |
+| Aspect | AzNotes (`apps/notes/src/doc.rs` 1399 l, `editor.rs` 1078 l, `markdown.rs` 1190 l) | AzWriter (`apps/writer/src/ir.rs` 1390 l, `lib.rs` 446-760, `ribbon_ui.rs` 20-100) | AzMail (`apps/mail/src/editor.rs` 719 l, `compose.rs` 245-460 + 660-735, `ui_compose.rs` 760-870) |
 |---|---|---|---|
 | Run type | `doc::Run {text,bold,italic,underline,strike,code,link}` doc.rs:17 | `ir::IrRun` - the SAME 7 fields, same order, ir.rs:48 | `compose::Run {text,bold,italic,underline,link}` compose.rs:247 (no strike, no code) |
 | Block model | FLAT `Vec<Block{kind,runs}>`; `BlockKind` = Paragraph, Heading(1-6), Bullet(indent), Numbered(indent), Check{indent,checked}, Quote, Code{lang}, Rule, Image{src,alt} (doc.rs:155) | TREE-ish `Vec<IrBlock>`: Paragraph{style Body/Heading/Quote/CodeBlock, align}, List{ordered, items} (ONE level, no nesting, no check items), Table (plain-string cells), Rule, PageBreak (ir.rs:12-100) | the live `Dom` IS the model (Path 2, `apply_to_dom`); `MailDoc {blocks: Vec<Block{quote: u8, kind: Paragraph/Bullet/Numbered, runs}>}` only for load/save (compose.rs:267-306) |
@@ -52,8 +52,8 @@ shortcuts, the correct left-run rule, a canonical Markdown writer, 20+ model tes
 alignment / page breaks / DOCX import and the only app-side undo; AzMail adds quote depth and the HTML + text/plain
 writers.
 
-Confirmation: read all three files; `diff <(sed -n 316,345p examples/azul-notes/src/doc.rs) <(sed -n 143,155p
-examples/azul-writer/src/ir.rs)` style comparisons of push_run / normalize_runs / floor_char_boundary (identical
+Confirmation: read all three files; `diff <(sed -n 316,345p apps/notes/src/doc.rs) <(sed -n 143,155p
+apps/writer/src/ir.rs)` style comparisons of push_run / normalize_runs / floor_char_boundary (identical
 bodies), `text_diff` vs Writer's inline prefix/suffix (Notes adds `new.is_char_boundary` guards - redundant but
 harmless), template choice (diverged as above).
 
@@ -94,7 +94,7 @@ harmless), template choice (diverged as above).
 
 ### A3. Editor bugs found while comparing (each verified by reading the engine side too)
 
-1. **AzMail typing flattens a paragraph's formatting in the model (NEW, high).** `examples/azul-mail/src/editor.rs:367-399`
+1. **AzMail typing flattens a paragraph's formatting in the model (NEW, high).** `apps/mail/src/editor.rs:367-399`
    `sync_text` treats `DocumentTextEdit.node` as a text node and, when it is an element, replaces the element's
    children with ONE plain text node (`node.children = vec![text].into()`, :386). But the engine keys every text edit
    to the caret's BLOCK ELEMENT (`layout/src/text_block.rs:495-522 edit_element`, overlay keyed by IFC root
@@ -149,7 +149,7 @@ harmless), template choice (diverged as above).
    the bytes are cached (re-sanitize per finished download).
 9. **Known item, ALREADY FIXED in the tree (close the ledger line after the AzMail suite runs):** "locally sent
    mails moved to stale/ on the first IMAP sync of Sent". `sync::plan_folder` adopts a `uidvalidity == 0` folder
-   without moving it aside (`examples/azul-mail/src/sync.rs:184-188`, commit a9e67753b), and a real renumbering
+   without moving it aside (`apps/mail/src/sync.rs:184-188`, commit a9e67753b), and a real renumbering
    carries `uid >= send::LOCAL_UID_FLOOR` entries across (:318-343, 6420d63ab); tests
    `mail_sent_from_here_stays_in_sent_when_the_first_sync_adopts_the_folder` (:815) and
    `mail_sent_from_here_survives_the_server_renumbering_the_folder` (:833). Not run tonight (no compile). Remaining
@@ -159,11 +159,11 @@ harmless), template choice (diverged as above).
 ## B. Duplication (helpers, storage glue, dates, ids) - each confirmed by reading both sides
 
 B1. **Random record ids: three copies, and AzNotes uses the WRONG mint (data-loss bug).**
-- `examples/azul-calendar-core/src/event.rs:698-724` (`new_event_id` + `random_seed`) and `examples/azul-tasks/src/state.rs:170-194`
+- `libs/calendar-core/src/event.rs:698-724` (`new_event_id` + `random_seed`) and `apps/tasks/src/state.rs:170-194`
   (`new_id` + `random_seed`): IDENTICAL bodies (diffed by eye line for line: RandomState + counter + nanos + pid ->
-  `Uuid::from_seed`). Third copy, different mixing: `examples/azul-appkit/src/data.rs:76-110` (`new_uuid` +
+  `Uuid::from_seed`). Third copy, different mixing: `libs/appkit/src/data.rs:76-110` (`new_uuid` +
   `uuid_from_words`), used by AzContacts. `is_uuid` (appkit data.rs:114) vs AzCalendar `is_event_id` (event.rs) same check.
-- **BUG**: `examples/azul-notes/src/jobs.rs:296` mints a NOTE FILE id with `azul::uuid::Uuid::v4()`, which is a
+- **BUG**: `apps/notes/src/jobs.rs:296` mints a NOTE FILE id with `azul::uuid::Uuid::v4()`, which is a
   deterministic per-process marker sequence (`layout/src/uuid.rs:1-50`, "the first Uuid::v4 in every process is
   00000000-0000-4000-..."; AzCalendar's test event.rs:1000-1012 documents the overwrite it caused there). The first
   note made in each run can therefore get the id of the first note made in the previous run -> same
@@ -174,27 +174,27 @@ B1. **Random record ids: three copies, and AzNotes uses the WRONG mint (data-los
   three app copies; switch AzNotes (S, urgent) and the other three apps. Effort S. Risk low. Benefits: Notes, Tasks,
   Calendar, Contacts, Photo, Show, VideoCut, Sheets (uses the `uuid` crate instead, storage.rs:25).
 
-B2. **Atomic file write: six copies.** `examples/azul-calendar-core/src/event.rs:627-639`, `calendars.rs:269-280`,
+B2. **Atomic file write: six copies.** `libs/calendar-core/src/event.rs:627-639`, `calendars.rs:269-280`,
 `tasks.rs:88-99`, `settings.rs:58-70` (four copies INSIDE one app: write `.x.tmp`, rename, remove on failure) +
-`examples/azul-mail-core/src/store.rs:75-100 write_atomic` (adds fsync/`durable`) + `examples/azul-storage/src/local.rs:58
+`libs/mail-core/src/store.rs:75-100 write_atomic` (adds fsync/`durable`) + `libs/storage/src/local.rs:58
 write_atomically` (the library one, used by LocalDrive). Calendar also does these writes synchronously inside
 callbacks. Proposal: AzCalendar moves onto `azul_storage::LocalDrive` + `azul_appkit::files` jobs on a Thread (as
 AzNotes / AzTasks / AzContacts do) - its own report lists this as next step. M. Benefits: Calendar, Mail.
 
-B3. **AzMail's `store::LocalFolder` is a second LocalDrive.** `examples/azul-mail-core/src/store.rs:38-190`
-(`is_valid_key`, `put/get/delete/size_of/move_prefix/folders`, `write_atomic`) vs `examples/azul-storage/src/local.rs`
+B3. **AzMail's `store::LocalFolder` is a second LocalDrive.** `libs/mail-core/src/store.rs:38-190`
+(`is_valid_key`, `put/get/delete/size_of/move_prefix/folders`, `write_atomic`) vs `libs/storage/src/local.rs`
 (`put/get/delete/head/rename/list/delete_folder`, key checks in `key.rs`). Same semantics (keys, atomic put, prefix
 move); LocalFolder lacks listing pages and S3. MAIL2 report sec. 4 names the swap as MAIL1's next step. M. Benefit:
 Mail gets S3 for free (the Azlin cloud-storage split).
 
-B4. **UTC ISO-8601 formatter twice.** `examples/azul-mail-core/src/message.rs:9-13 rfc3339_utc(i64)` (chrono) vs
-`examples/azul-storage/src/time.rs:102-111 iso8601(u64)` (civil arithmetic); same output `YYYY-MM-DDTHH:MM:SSZ`;
-diverged only at the edges (Mail returns "" out of range, storage takes u64). Proposal: Mail depends on azul-storage
+B4. **UTC ISO-8601 formatter twice.** `libs/mail-core/src/message.rs:9-13 rfc3339_utc(i64)` (chrono) vs
+`libs/storage/src/time.rs:102-111 iso8601(u64)` (civil arithmetic); same output `YYYY-MM-DDTHH:MM:SSZ`;
+diverged only at the edges (Mail returns "" out of range, storage takes u64). Proposal: Mail depends on azlin-storage
 (it will for B3) and drops its copy. S.
 
-B5. **days_in_month x5, add_months x2.** `examples/azul-calendar/src/rrule.rs:169-178` and
-`examples/azul-tasks/src/recur.rs:287-296` are IDENTICAL (chrono `pred_opt` trick; only `== 12` vs `>= 12`);
-`examples/azul-storage/src/time.rs:48`, `layout/src/widgets/date_picker.rs:422` (const fn, u32), azul-calculator
+B5. **days_in_month x5, add_months x2.** `apps/calendar/src/rrule.rs:169-178` and
+`apps/tasks/src/recur.rs:287-296` are IDENTICAL (chrono `pred_opt` trick; only `== 12` vs `>= 12`);
+`libs/storage/src/time.rs:48`, `layout/src/widgets/date_picker.rs:422` (const fn, u32), azul-calculator
 `datecalc.rs:32` are table versions. `add_months`: rrule.rs:181 returns `(year, month)`, recur.rs:309 clamps the day -
 diverged on purpose (RRULE skips a missing day, a task clamps it), both correct for their domain. Weekday/month names:
 `rrule.rs:746 weekday_name` / `:758 month_name` / `:780 ordinal`, `recur.rs:318 weekday_name` (file codes) / `:332
@@ -210,11 +210,11 @@ CalDAV VTODO as left); AzCalendar cannot repeat "after completion". Proposal: on
 repeat segments editor_ui.rs, Tasks' RecurrenceEditor in detail.rs) then become one `RecurrenceEditor` widget
 (layout/src/widgets/recurrence_editor.rs: `create(Recurrence)`, `with_on_change(RefAny, cb(Recurrence))`). L.
 
-B7. **Relative-date labels: four schemes for one concept.** `examples/azul-mail/src/listing.rs:82-131`
+B7. **Relative-date labels: four schemes for one concept.** `apps/mail/src/listing.rs:82-131`
 (`date_group`: Today / Yesterday / weekday / Last Week / Two/Three Weeks Ago / Last Month / Older; `list_date`
-"21:12" / "Wed 21:12" / "2026-09-28"), `examples/azul-notes/src/model.rs:721-773` (`date_bucket`: Today / Yesterday /
+"21:12" / "Wed 21:12" / "2026-09-28"), `apps/notes/src/model.rs:721-773` (`date_bucket`: Today / Yesterday /
 Previous 7 days / Previous 30 days / "September 2026"; `short_date` "09:14" / Yesterday / "Tue" / "Sep 30" /
-"2025-09-30"; `long_date`), `examples/azul-tasks/src/model.rs:1066-1087` (`day_label` / `day_heading`: Today /
+"2025-09-30"; `long_date`), `apps/tasks/src/model.rs:1066-1087` (`day_label` / `day_heading`: Today /
 Tomorrow / Yesterday / "Sat 3 Oct" / "Saturday 3 October"), AzCalendar view titles (views.rs). All hard-code English
 chrono formats; `CallbackInfo::format_date` / `format_datetime` (ICU, already in api.json) is used by NO app. Each
 list widget (`MessageList` rows, `ToDoBar`) takes a pre-formatted `String`. Proposal: `RelativeDate` helper in the
@@ -224,19 +224,19 @@ gains `MessageList::with_date_groups(bool)` using it for its section headers. M.
 Calendar, Drive.
 
 B8. **TextArea text extraction re-implemented 5x because `TextAreaState::get_text` is not exported.**
-`examples/azul-tasks/src/detail.rs:622-628 area_text`, `examples/azul-calendar/src/editor_ui.rs:664-669`,
-`examples/azul-contacts/src/ui.rs:1798`, azul-show views.rs:46, azul-widgets lib.rs:1266 all do
+`apps/tasks/src/detail.rs:622-628 area_text`, `apps/calendar/src/editor_ui.rs:664-669`,
+`apps/contacts/src/ui.rs:1798`, azul-show views.rs:46, azul-widgets lib.rs:1266 all do
 `text.as_slice().iter().filter_map(char::from_u32).collect()` - the body of `TextAreaState::get_text`
 (`layout/src/widgets/text_area.rs:364-372`), which exists but is missing from api.json (TextInputState::get_text IS
 exported). API item: export `TextAreaState.get_text` (module widgets). S.
 
 B9. **`box_str` x3 and `reborrow_info` x3 (both unnecessary).**
-- `box_str(&BoxOrStaticString) -> &str` unsafe deref: `examples/azul-mail/src/editor.rs:57-66`,
-  `examples/azul-notes/src/editor.rs:416-425`, `examples/azul-writer/src/document.rs:36-43` - identical. Cause:
+- `box_str(&BoxOrStaticString) -> &str` unsafe deref: `apps/mail/src/editor.rs:57-66`,
+  `apps/notes/src/editor.rs:416-425`, `apps/writer/src/document.rs:36-43` - identical. Cause:
   `BoxOrStaticString` has no functions in api.json. API item: `BoxOrStaticString.as_str()` (module css) or, better,
   `NodeType::text() -> OptionString` / `Dom::text_content() -> String` (module dom). S.
-- `reborrow_info(&CallbackInfo) -> CallbackInfo` field-by-field copy: `examples/azul-notes/src/ui.rs:1237-1245`,
-  `examples/azul-writer/src/lib.rs:630-638`, azul-sheets lib.rs:2546. `CallbackInfo` derives Copy in api.json
+- `reborrow_info(&CallbackInfo) -> CallbackInfo` field-by-field copy: `apps/notes/src/ui.rs:1237-1245`,
+  `apps/writer/src/lib.rs:630-638`, azul-sheets lib.rs:2546. `CallbackInfo` derives Copy in api.json
   (`derive: [Debug, Copy, Clone]`, layout/src/callbacks.rs:1371) and AzShow already passes `*info`
   (azul-show commands.rs:342). Delete all three, use `*info`. S. Also: `Pdf::from_dom_in_callback` takes
   `callback_info: CallbackInfo` BY VALUE in api.json while the Rust fn takes `&CallbackInfo`
@@ -244,9 +244,9 @@ B9. **`box_str` x3 and `reborrow_info` x3 (both unnecessary).**
 
 B10. **Command-line skeleton copied per app although `azul_appkit::args` exists.** The same loop (`split_once('=')`,
 `let mut value = |what| ..`, `--size WxH` via `split_once('x')`, help-as-Err, unknown flag refused) in
-`examples/azul-mail-core/src/args.rs:80-160`, `azul-notes/src/args.rs:68-140`, `azul-writer/src/args.rs:54-140`,
+`libs/mail-core/src/args.rs:80-160`, `azul-notes/src/args.rs:68-140`, `azul-writer/src/args.rs:54-140`,
 `azul-tasks/src/args.rs:77-155`, `azul-calendar/src/args.rs:141-210` (and sheets/show/photo/videocut/drive/meet
-outside this area). `examples/azul-appkit/src/args.rs:114-300` (`AppSpec`, `AppArgs::parse`, Theme/ModePref enums)
+outside this area). `libs/appkit/src/args.rs:114-300` (`AppSpec`, `AppArgs::parse`, Theme/ModePref enums)
 does exactly this and only AzContacts uses it. Theme/Mode enums are re-declared in Mail (args.rs:24-46), Tasks
 (:35), Calendar (:90); Notes keeps them as Strings. Proposal: move the five apps onto `AppArgs` + `AppSpec { extra
 flags }` (appkit needs an "extra switches" hook for --note / --view / --date / --open). M. Risk: E2E scripts pass
@@ -262,7 +262,7 @@ per-user S3 folder) wants ONE root (`Azlin/<app>/...`). Proposal: all apps use `
 `app_key(app, name)` + `AppSettings`; migrate old folders once on start. M. Risk: existing user data paths (dev only
 tonight).
 
-B12. **Two incompatible task stores claim the same layout.** `examples/azul-calendar/src/tasks.rs:1-6` says "the
+B12. **Two incompatible task stores claim the same layout.** `apps/calendar/src/tasks.rs:1-6` says "the
 layout tasks/<list>/<task-uuid>.json the tasks of every azul app share" but writes `format: "azcalendar.task"` under
 `<data>/AzCalendar/tasks/default/` and refuses anything else (`from_json` :70-75); AzTasks writes `format:
 "aztasks.task"` under `<data>/Azlin/tasks/<list>/` (`model.rs:15-60`) and AzMail's To-Do bar keeps tasks in memory for
@@ -271,36 +271,36 @@ shared PIM crate; AzCalendar and AzMail read/write the same files through it (an
 Benefits: Tasks, Calendar, Mail (the Outlook To-Do bar finally shows real tasks).
 
 B13. **Debug-server clients per E2E script** (NOTES/DIALOGS/SMALLAPPS reports): `scripts/aznotes_e2e.py`,
-`scripts/aztasks_e2e.py`, `scripts/azmail_e2e.py`, `scripts/azcalendar_e2e.py`, `examples/azul-mail/scripts/sync_e2e.py`
+`scripts/aztasks_e2e.py`, `scripts/azmail_e2e.py`, `scripts/azcalendar_e2e.py`, `apps/mail/scripts/sync_e2e.py`
 each carry a client while `scripts/azlin_e2e.py` (SMALLAPPS) is the shared driver. Not re-diffed here (outside Rust
 scope, reported by three agents). S per script.
 
 B14. **E-mail address checks: three rules, one concept (diverged -> visible inconsistencies).**
-- `examples/azul-mail-core/src/account.rs:209-222 is_email`: exactly one `@`, NO dot required (accepts `x@localhost`, needed for
+- `libs/mail-core/src/account.rs:209-222 is_email`: exactly one `@`, NO dot required (accepts `x@localhost`, needed for
   test servers), rejects `..`, controls.
-- `examples/azul-calendar-core/src/event.rs:241-257 is_email`: dot REQUIRED in the domain, rejects `< > , ; "`.
-- `examples/azul-contacts/src/contact.rs:326-331` (inline in the form check): dot required, but `split_once('@')` lets
+- `libs/calendar-core/src/event.rs:241-257 is_email`: dot REQUIRED in the domain, rejects `< > , ; "`.
+- `apps/contacts/src/contact.rs:326-331` (inline in the form check): dot required, but `split_once('@')` lets
   `a@b@c.de` through (second `@` lands in the domain).
-- Address LINE splitting: `examples/azul-mail/src/compose.rs:89-134 split_addresses` (quote- and angle-aware) +
-  `bare_address` :137 + `same_address` :147 vs `examples/azul-calendar/src/editor.rs:558-579 parse_attendees`
+- Address LINE splitting: `apps/mail/src/compose.rs:89-134 split_addresses` (quote- and angle-aware) +
+  `bare_address` :137 + `same_address` :147 vs `apps/calendar/src/editor.rs:558-579 parse_attendees`
   (naive `split(',' ';' '\n')`): **BUG** - an attendee typed or pasted as `"Lovelace, Ada" <ada@example.org>` (what
   AzMail's own To line and Outlook produce) is split at the comma and refused as "not an e-mail address".
 - Proposal: one `mail_address` module in the shared PIM crate: `split_address_line`, `parse_mailbox(entry) ->
   {name, address}`, `is_email(strict: bool)`, `same_mailbox`; AzCalendar's attendee field and AzMail's To/Cc/Bcc become
   the same `TokenInput` (C3). S for the module, the Calendar bug S.
 
-B15. **vCard (RFC 6350) and iCalendar (RFC 5545) content-line code twice.** `examples/azul-contacts/src/vcard.rs:181-365`
+B15. **vCard (RFC 6350) and iCalendar (RFC 5545) content-line code twice.** `apps/contacts/src/vcard.rs:181-365`
 (`unfold`, `fold`, `escape_text`, `unescape`, `split_unescaped`, `parse_line`, `quote_param`, `split_param_values`) vs
-`examples/azul-calendar-core/src/ics.rs:46-192` (`ContentLine`, `unfold`, `fold`, `escape_text`, `unescape_text`,
+`libs/calendar-core/src/ics.rs:46-192` (`ContentLine`, `unfold`, `fold`, `escape_text`, `unescape_text`,
 `parse_line`, `param`). `fold` is the same algorithm with renamed variables (diffed: 75 octets, CRLF+space, never inside
 a char); `unfold` diverged (vCard keeps inner empty lines, ICS drops them); `escape_text` identical modulo arm order.
 ~150 lines twice. Proposal: `content_line.rs` (fold/unfold/escape/params/`ContentLine`) in the shared PIM crate; AzMail
 needs it next (meeting invites = `text/calendar` parts, contact cards = `.vcf` attachments). S-M.
 
-B16. **"Every word, ignoring case" search, four copies, one with diacritic folding.** `examples/azul-mail/src/
-listing.rs:204-209 matches_search` (from/to/subject), `examples/azul-notes/src/model.rs:516-528` (+ `#tag` prefix
-match, cached lower-cased haystack :161-172), `examples/azul-tasks/src/views.rs:232-247 search_matches` (strips `#`,
-empty query matches NOTHING - opposite of Mail/Notes where empty matches everything), `examples/azul-contacts/src/
+B16. **"Every word, ignoring case" search, four copies, one with diacritic folding.** `apps/mail/src/
+listing.rs:204-209 matches_search` (from/to/subject), `apps/notes/src/model.rs:516-528` (+ `#tag` prefix
+match, cached lower-cased haystack :161-172), `apps/tasks/src/views.rs:232-247 search_matches` (strips `#`,
+empty query matches NOTHING - opposite of Mail/Notes where empty matches everything), `apps/contacts/src/
 book.rs:46-80 fold` + `:137 matches` (diacritics folded: "Kruger" finds "Krüger"; none of the other three does).
 Proposal: `SearchQuery::parse(text)` -> words + `#tags`, `matches(haystack_folded)`, `fold()` in the shared crate;
 consistent empty-query semantics. S. Benefits: Mail, Notes, Tasks, Contacts, Drive, Calendar (has none - its List
@@ -308,7 +308,7 @@ view cannot be searched).
 
 B17. **Multi-selection model re-implemented.** `layout/src/widgets/message_list.rs:418-495 MessageListSelection`
 (exported: `create/apply(index, shift, ctrl)/contains/len/is_empty`, fields `rows`, `anchor`; used by AzMail
-lib.rs:119) vs `examples/azul-tasks/src/state.rs:367-398 select(id, shift, ctrl)` (same plain/Ctrl/Shift-range-from-
+lib.rs:119) vs `apps/tasks/src/state.rs:367-398 select(id, shift, ctrl)` (same plain/Ctrl/Shift-range-from-
 anchor logic, keyed by ID over the visible order - survives re-sorting, which the index model does not) vs AzContacts
 single selection (`ui.rs:262-280`). `cell_grid.rs:1557-1600` has the 2-D variant. Proposal: generalize to an exported
 `ListSelection` (widgets, `list_selection.rs`): ids as `StringVec` + anchor, `apply(id, order: &StringVec, shift,
@@ -316,7 +316,7 @@ ctrl)`, `select_all`, `retain(existing)`; `MessageListSelection` becomes a thin 
 it. S-M. Benefits: Mail, Tasks, Contacts (multi-delete/export), Notes (bulk move), Drive.
 
 B18. **Shortcut tables: written twice per app (display text vs key handler), four spellings.** Notes
-`examples/azul-notes/src/ui.rs:57-75 SHORTCUTS` ("Ctrl/Cmd+N") is separate from the handlers (editor.rs:882-1030,
+`apps/notes/src/ui.rs:57-75 SHORTCUTS` ("Ctrl/Cmd+N") is separate from the handlers (editor.rs:882-1030,
 ui.rs key handler); AzMail About text `ui_main.rs:294-297` ("Ctrl+N") separate from its key match; AzTasks
 `chrome.rs:5-190` has ONE `Command` table driving ribbon, palette, shortcuts page and keys ("Cmd+N"); appkit
 `shortcuts.rs:10-80` (`Shortcut`, "Mod+N", `display_keys(mac)`, `matches`). api.json already has `GlobalHotkey::parse`
@@ -325,13 +325,13 @@ test a key event against a parsed combo. Proposal (API): `GlobalHotkey::matches(
 window-local `KeyBinding` type sharing its parser) so every app keeps AzTasks' one-table design; display via
 `to_display_string` (Cmd on macOS, Ctrl elsewhere). S (API) + S per app.
 
-B19. **WAV writer x3.** `examples/azul-review/src/session.rs:100-125 wav(samples, rate)`, `examples/azul-drive/src/
-args.rs:~165-190` (sample tone), `examples/azul-drive/src/preview.rs:288-306` (test helper; the same file also parses
+B19. **WAV writer x3.** `apps/review/src/session.rs:100-125 wav(samples, rate)`, `apps/drive/src/
+args.rs:~165-190` (sample tone), `apps/drive/src/preview.rs:288-306` (test helper; the same file also parses
 WAV for previews). Same 44-byte header code. Proposal (API): `AudioSink`/audio module `encode_wav(samples, rate,
 channels) -> U8Vec` + `decode_wav(bytes)`. S. (AzReview is in this area; Drive is not.)
 
 B20. **AzMail's HTML sanitizer carries its own lenient HTML tokenizer, now duplicated by core (LENIENT).**
-`examples/azul-mail/src/html.rs` (1428 l): its own tokenizer / attribute parser (`run` :259-326, `parse_attributes`
+`apps/mail/src/html.rs` (1428 l): its own tokenizer / attribute parser (`run` :259-326, `parse_attributes`
 :515-566), implied-end-tag repair (`implied_ends` / `close_item` / `pop_through` :442-486), character references with a
 ~120-name partial table + Windows-1252 repair (`decode_references` / `reference` / `numeric_char` / `named_char`
 :923-1080), then it re-serializes XHTML and parses it with the STRICT `Xml::from_str` (`ui_main.rs:1183`). Since
@@ -344,31 +344,31 @@ Second sanitizer with an overlapping policy: `layout/src/paste_html.rs` (`DROPPE
 Proposal: one exported `HtmlSanitizePolicy` + `Xml::sanitize(policy)` (core/src/xml_html.rs) used by AzMail's
 reading pane, the engine's paste and the shared editor's `from_html` (A2).
 
-B21. **"Safe link" rule x3**: `examples/azul-mail/src/compose.rs:685-690 safe_link`, `examples/azul-mail/src/html.rs:583`
+B21. **"Safe link" rule x3**: `apps/mail/src/compose.rs:685-690 safe_link`, `apps/mail/src/html.rs:583`
 (inline), `layout/src/paste_html.rs:330-335 safe_href` - identical scheme lists (http, https, mailto). Folds into B20.
 
-B22. **MIME type by extension x3 (+ core's, private to the XML loader).** `examples/azul-mail/src/compose.rs:546-584
-mime_type_for` (documents + media, 35 types), `examples/azul-storage/src/s3.rs:239-255 content_type_for` (14, with
+B22. **MIME type by extension x3 (+ core's, private to the XML loader).** `apps/mail/src/compose.rs:546-584
+mime_type_for` (documents + media, 35 types), `libs/storage/src/s3.rs:239-255 content_type_for` (14, with
 charset), `core/src/xml.rs:233-265 MimeTypeHint::from_extension` (web assets only, no pdf/docx/txt; `MimeTypeHint` is
 in api.json with NO functions). Proposal (API): extend `MimeTypeHint::from_extension` with the document types and
 export `MimeTypeHint.from_extension(ext)` / `from_file_name(name)` (module xml, or move the type to `file`); Mail and
-azul-storage call it. S.
+azlin-storage call it. S.
 
-B23. **Byte-size formatting x4.** `examples/azul-mail/src/ui_main.rs:1142-1148 human_size` (KB rounded UP, MB one
-decimal), `examples/azul-mail/src/ui_compose.rs:581` (inline `(size + 1023) / 1024` KB), `examples/azul-drive/src/
+B23. **Byte-size formatting x4.** `apps/mail/src/ui_main.rs:1142-1148 human_size` (KB rounded UP, MB one
+decimal), `apps/mail/src/ui_compose.rs:581` (inline `(size + 1023) / 1024` KB), `apps/drive/src/
 browse.rs:263 format_size` (one decimal always), `layout/src/widgets/tile.rs:145-162 format_bytes` (pub, used by
 wizard_pages; one decimal below ten). Three different outputs for the same size (1536 B: "2 KB" / "1.5 KB" / "1.5
 KB"). Proposal (API): export `format_bytes` (e.g. as `FileMetadata::format_size(u64) -> String`, module file); Mail
 and Drive call it. S. (DRIVE2 report also lists the Drive/tile pair.)
 
-B24. **Avatar initials x3.** `examples/azul-contacts/src/book.rs:108-127 initials` (given/family aware, CJK, "?"),
-`examples/azul-meet/src/ui.rs:440-452 initials`, `examples/azul-mail/src/ui_main.rs:1106-1111` (inline, same as Meet's).
+B24. **Avatar initials x3.** `apps/contacts/src/book.rs:108-127 initials` (given/family aware, CJK, "?"),
+`apps/meet/src/ui.rs:440-452 initials`, `apps/mail/src/ui_main.rs:1106-1111` (inline, same as Meet's).
 `Avatar::create(initials)` (layout/src/widgets/avatar.rs:224) takes ready-made initials and `ReadingPane::with_people`
 takes initials strings. Proposal (API): `Avatar::create_from_name(name: String)` computing initials (Contacts' rule,
 first+last word) in avatar.rs; `ReadingPane::with_people` takes names. S.
 
 B25. **DatePicker's date grid is hard-wired Sunday-first** (`layout/src/widgets/date_picker.rs:1342-1352`, private
-`enum WeekStart` :1473) while AzCalendar's weeks are Monday-first (`examples/azul-calendar/src/week.rs:42`) and AzTasks
+`enum WeekStart` :1473) while AzCalendar's weeks are Monday-first (`apps/calendar/src/week.rs:42`) and AzTasks
 has a week-start setting Mon/Sun/Sat (`model.rs:491`, `backstage.rs:373`) it cannot pass on. **Visible bug**: AzCalendar's
 date navigator (`chrome.rs:223-243`, `DatePicker::create(..).with_range(first, last)` in Date mode) lights a Mon-Sun week
 that the Sunday-first grid splits over two rows. API item: `DatePicker::with_week_start(Weekday-like enum)` (export
@@ -376,20 +376,20 @@ that the Sunday-first grid splits over two rows. API item: `DatePicker::with_wee
 (CAL3 report: the To-Do bar's calendar cannot light the range). S.
 
 B26. **Thread/job glue x3 + `file_url` x2.** The same "take-once init, run on a Drive, write back an outcome"
-skeleton: `examples/azul-notes/src/jobs.rs:28-75` (`JobInit {drive, job}`, `job_thread`, `Done {outcome}`, `spawn`),
-`examples/azul-tasks/src/jobs.rs:59-160` (same names, same shape, + a write queue), `examples/azul-appkit/src/ui.rs:
+skeleton: `apps/notes/src/jobs.rs:28-75` (`JobInit {drive, job}`, `job_thread`, `Done {outcome}`, `spawn`),
+`apps/tasks/src/jobs.rs:59-160` (same names, same shape, + a write queue), `libs/appkit/src/ui.rs:
 276-342` (`FileThreadInit`, `file_thread`, `spawn_file_jobs`, `FileReply`). `file_url(path)`:
-`examples/azul-tasks/src/jobs.rs:101-118` vs `examples/azul-drive/src/browse.rs:477-500` (diverged: Drive swaps `\` only
+`apps/tasks/src/jobs.rs:101-118` vs `apps/drive/src/browse.rs:477-500` (diverged: Drive swaps `\` only
 on Windows, Tasks always - Drive's is right). Proposal: appkit gets a generic `spawn_job::<J, O>(info, drive, job,
 run, on_done)`; `file_url` moves to `azul_storage` next to `sigv4::uri_encode` (TASKS report says the same). S each.
 
-B27. **Tag normalisation + tag editor UI twice (three with Contacts' groups).** `examples/azul-notes/src/markdown.rs:189
-clean_tag` == `examples/azul-tasks/src/model.rs:306 normalize_tag` (identical body); `add_tag`/`remove_tag`/`has_tag`
+B27. **Tag normalisation + tag editor UI twice (three with Contacts' groups).** `apps/notes/src/markdown.rs:189
+clean_tag` == `apps/tasks/src/model.rs:306 normalize_tag` (identical body); `add_tag`/`remove_tag`/`has_tag`
 twins (notes model.rs:208-230, tasks model.rs:250-270). UI: chips + "Add tag" TextInput with Enter/comma handling in
-`examples/azul-notes/src/ui.rs:1031-1060` and `examples/azul-tasks/src/detail.rs:520-541` (near line-for-line), groups in
-`examples/azul-contacts/src/ui.rs:880-905`. -> the `TokenInput` widget (C3). S+M.
+`apps/notes/src/ui.rs:1031-1060` and `apps/tasks/src/detail.rs:520-541` (near line-for-line), groups in
+`apps/contacts/src/ui.rs:880-905`. -> the `TokenInput` widget (C3). S+M.
 
-B28. **base64 x2 in this area (x5 in the tree).** `examples/azul-contacts/src/ui.rs:1967-1990 base64` (photo `data:`
+B28. **base64 x2 in this area (x5 in the tree).** `apps/contacts/src/ui.rs:1967-1990 base64` (photo `data:`
 URIs) vs `layout/src/callbacks.rs:7842 base64_encode` (pub, not exported), `layout/src/telemetry/crash_mail.rs:306`,
 two decoders in e2e (project.rs:972, full.rs:21722). Contacts also cannot SHOW a photo (SMALLAPPS: "decode the data:
 URI into an ImageRef ... initials today"). API item: `ImageRef::from_data_url(String) -> OptionImageRef` (decode +
@@ -410,7 +410,7 @@ Move the finders there. S. (MAILWIDGETS report noted it.)
 
 ## C. Reuse candidates (app code that should be shared)
 
-C1. **`examples/azul-pim` - a plain-Rust shared crate for the PIM apps** (the way azul-storage / azul-appkit are shared;
+C1. **`libs/pim` - a plain-Rust shared crate for the PIM apps** (the way azlin-storage / azlin-appkit are shared;
 domain logic does not belong in api.json). Modules, each from the copy named: `dates` (B5: days_in_month, ymd_clamped,
 add_months, names, ordinal; B7: `RelativeDay` + labels), `recurrence` (B6: AzCalendar's rrule.rs + AzTasks' completion
 mode), `content_line` (B15), `mail_address` (B14), `search` (B16: words, `#tags`, diacritic `fold` from Contacts'
@@ -429,7 +429,7 @@ for tags (chips + a line now)"), AzContacts groups. M.
 
 C4. **`Toolbar` widget with toggle buttons** (layout/src/widgets/toolbar.rs): `ToolbarItem::{Button{icon, label, toggled,
 on_click}, Separator, Group}`; `aria-pressed`, roving focus (the `roving` module). Notes builds one from `Button`s with
-`ButtonType::Primary` as "pressed" (`examples/azul-notes/src/ui.rs:849-893`, and it never shows B/I/U pressed);
+`ButtonType::Primary` as "pressed" (`apps/notes/src/ui.rs:849-893`, and it never shows B/I/U pressed);
 `RibbonButton.toggled` (ribbon.rs:2702) already does this inside the Ribbon; `Button` has no pressed state (DIALOGS also
 asked for `Button::disabled`). The shared editor's toolbar (A2) is the first user. S-M.
 
@@ -438,7 +438,7 @@ labels) and AzTasks' preset + "Custom..." editor (`detail.rs:72-120` presets, `:
 
 C6. **AzMail's child-window pattern for AzCalendar**: CAL3 says "one editor at a time (the layout callback cannot tell two
 editor windows apart)", but AzMail already solves exactly that with `window_state.layout_callback.ctx =
-RefAny(ComposeKey(id))` + `LayoutCallbackInfo::get_ctx()` (`examples/azul-mail/src/ui_compose.rs:246-254, 299-305`).
+RefAny(ComposeKey(id))` + `LayoutCallbackInfo::get_ctx()` (`apps/mail/src/ui_compose.rs:246-254, 299-305`).
 AzCalendar's `open_form` (`editor_ui.rs:117-144`) can lift its one-editor limit the same way. S. (Report claim corrected.)
 
 C7. **`TaskRow`** stays app-local (TASKS D4) but `ToDoBar` (widget) should take a richer task (due, flag, priority) once C1's
@@ -526,13 +526,13 @@ again (the engine's `TextFormat` has no Code variant). Add `TextFormat::Code` wi
 
 ## B (continued)
 
-B31. **Test `TempDir` x7.** `examples/azul-calendar/src/test_dir.rs` (whole file), `examples/azul-mail-core/src/testutil.rs:9`,
-`examples/azul-tasks/src/store.rs:314`, `examples/azul-drive/src/fileops.rs:825`, `examples/azul-storage/src/tests/mod.rs:21`,
-`examples/azul-appkit/src/files.rs:140 TestDir`, plus inline temp folders in azul-notes store.rs:459 and azul-writer
-document.rs:862 (fixed name `azwriter_round_trip` - two parallel test runs collide). Proposal: azul-storage exports a
+B31. **Test `TempDir` x7.** `apps/calendar/src/test_dir.rs` (whole file), `libs/mail-core/src/testutil.rs:9`,
+`apps/tasks/src/store.rs:314`, `apps/drive/src/fileops.rs:825`, `libs/storage/src/tests/mod.rs:21`,
+`libs/appkit/src/files.rs:140 TestDir`, plus inline temp folders in azul-notes store.rs:459 and azul-writer
+document.rs:862 (fixed name `azwriter_round_trip` - two parallel test runs collide). Proposal: azlin-storage exports a
 `testing::TempDir` behind a `test-util` feature; apps use it as a dev-dependency. S.
 
-B32. **TLS / MIME twins around AzMail (SEND report, verified).** `examples/azul-mail/src/imap_client.rs:161-188 tls_stream`
+B32. **TLS / MIME twins around AzMail (SEND report, verified).** `apps/mail/src/imap_client.rs:161-188 tls_stream`
 builds the same rustls config (RustCrypto provider + webpki roots + an extra CA) as `micromail::tls::client_config_with_roots`
 (micromail-0.2.0 tls.rs:37, now from crates.io) - diverged: IMAP reads only the FIRST certificate of the extra-CA PEM,
 micromail all of them. `layout/src/telemetry/crash_mail.rs:279 build_mime_body` + `:306 base64_encode` are twins of
@@ -592,13 +592,13 @@ saved. Proposal: `RibbonGroup::create_look(theme, mode, on_change)` (widgets/rib
    `Xml::create_from_html`; (c) the widget (host render, sync, structural edits, keys, toolbar C4); (d) AzNotes adopts;
    (e) AzMail compose adopts (quote_depth; reopened drafts keep formatting, F3); (f) AzWriter adopts (keeps pagination,
    one undo stack, A3.6); (g) Tasks / Calendar / Contacts notes fields.
-10. **[M] `examples/azul-pim` shared crate** (C1): dates, recurrence, content_line, mail_address, search+fold, tags, task
+10. **[M] `libs/pim` shared crate** (C1): dates, recurrence, content_line, mail_address, search+fold, tags, task
     model; then **[M] one task store** for AzTasks / AzCalendar / AzMail To-Do bars (B12).
-11. **[M] One data root + settings + args via azul-appkit** (B10, B11, B33): Mail, Notes, Tasks, Calendar onto
+11. **[M] One data root + settings + args via azlin-appkit** (B10, B11, B33): Mail, Notes, Tasks, Calendar onto
     `data_root`/`app_key`/`AppSettings`/`AppArgs`; persist theme/mode everywhere.
 12. **[M] AzMail sanitizer on `Xml::create_from_html`** (B20) + shared sanitize policy with `paste_html.rs` (D13, B21).
 13. **[M] AzMail `LocalFolder` -> `azul_storage::LocalDrive`** (B3) + drop `rfc3339_utc` (B4); **[M] AzCalendar onto Drive
-    + jobs** (B2); generic appkit `spawn_job` + `file_url` into azul-storage (B26).
+    + jobs** (B2); generic appkit `spawn_job` + `file_url` into azlin-storage (B26).
 14. **[S] AzCalendar: several editor windows via `LayoutCallback.ctx`** (C6) and a close guard; AzWriter close guard (B29,
     F4) - both with the existing `MessageBox` widget.
 15. **[M] Widgets**: `TokenInput` (C3: Mail To/Cc/Bcc, Calendar attendees, Notes/Tasks tags, Contacts groups),
@@ -608,7 +608,7 @@ saved. Proposal: `RibbonGroup::create_look(theme, mode, on_change)` (widgets/rib
     token (D17); `sending.rs` rename (E2/E3); `TempDir` test util (B31); widget test finders into `roving::test_support`
     (B30); WAV codec (B19); base64 (B28); IMAP TLS via micromail + crash-mail on micromail 0.2 (B32); AzTasks search
     semantics (F5).
-17. **Ledger**: close "locally sent mails moved to stale/" once `cargo test -p AzMail --lib sync::` is green (A3.9).
+17. **Ledger**: close "locally sent mails moved to stale/" once `cargo test -p azlin-mail --lib sync::` is green (A3.9).
 
 ## Seen but NOT verified
 
@@ -620,7 +620,7 @@ saved. Proposal: `RibbonGroup::create_look(theme, mode, on_change)` (widgets/rib
   its own stack (A3.6 interplay) - not traced.
 - AzMail Sent duplicates for relays that file sent mail server-side (F6).
 - That `Xml::create_from_html` + a tree walk reproduces AzMail's sanitizer test expectations (B20) - the 40+ tests not run.
-- Two tilt-aware pen-ink rasterizers: `examples/azul-review/src/ink.rs:7-150` vs `examples/azul-paint/src/lib.rs:215-420`
+- Two tilt-aware pen-ink rasterizers: `apps/review/src/ink.rs:7-150` vs `apps/paint/src/lib.rs:215-420`
   (dab/ellipse splats with tilt elongation) - a possible shared `InkCanvas`/brush module; not diffed.
 - Whether `MessageBox` (standard_dialogs.rs) can be shown inside a child window (AzMail compose, AzCalendar editor) - not
   checked.

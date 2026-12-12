@@ -6,7 +6,7 @@
 //! device to the OS keyring changes where the strings live, not what they are:
 //!
 //! - `azul-storage/s3/<drive>`: the current 12-hour credentials, as
-//!   azul-storage's keyring JSON (`access_key_id`, `secret_access_key`,
+//!   azlin-storage's keyring JSON (`access_key_id`, `secret_access_key`,
 //!   `session_token`) - what AzDrive's S3 drive opens with.
 //! - `azul-storage/azlin/<drive>`: the drive token, the refresh token of this
 //!   device's token family. It rotates on every refresh, and the old one, once
@@ -47,7 +47,7 @@ pub(crate) fn entry_lock(key: &str) -> String {
     format!("entry {key}")
 }
 
-/// The keyring entry of a drive's credentials (azul-storage's name).
+/// The keyring entry of a drive's credentials (azlin-storage's name).
 #[must_use]
 pub fn credentials_entry(drive_id: &str) -> String {
     azul_storage::config::keyring_key(drive_id)
@@ -188,7 +188,7 @@ impl FileSecrets {
     }
 }
 
-/// The secrets file as azul-storage's keyring: the command line keeps an encrypted drive's
+/// The secrets file as azlin-storage's keyring: the command line keeps an encrypted drive's
 /// keys here (the drive key, this device's member key), under the names the apps use in the OS
 /// keyring. The errors name the file, never a secret.
 impl KeyringStore for FileSecrets {

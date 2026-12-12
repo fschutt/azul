@@ -294,7 +294,7 @@ ffmpeg); ffmpeg is looked for on the search path and then in `/opt/homebrew/bin`
 (a program started from the Finder has none of the package manager's folders on its path), and when there is none the
 row says so and how to install it.
 
-The same from the command line (`cargo run -p AzReview --example recorder_export -- SESSION [--out FILE] [--ffmpeg
+The same from the command line (`cargo run -p azlin-review --example recorder_export -- SESSION [--out FILE] [--ffmpeg
 PATH]`, where `SESSION` is the recording's folder): one line each on stdout, `EXPORT_PROGRESS <percent>`, `EXPORT_NOTE
 <what did not work as asked>`, and last `EXPORT_DONE <file> <bytes>` (exit 0), `EXPORT_FAILED <why>` (1) or
 `EXPORT_CANCELLED` (130); a wrong command line is said on stderr with the usage (2). The agent's cut list (v3) is a
@@ -504,7 +504,7 @@ is kept out of the screen's own recording (`WindowFlags::exclude_from_capture`),
 widgets while the host asks for them and hands each frame to it, with a timer of 100 ms (the recorder's tick and,
 three times a second while it records, `DesktopState::query()`) and the pause key (a global hotkey, `Cmd+Shift+P`
 on a Mac, `Ctrl+Alt+P` elsewhere, that says when another program has it). Closing the window finishes a recording
-that is going. `cargo run -p AzReview --example recorder_demo` is that window on its own (recordings go to
+that is going. `cargo run -p azlin-review --example recorder_demo` is that window on its own (recordings go to
 `review/recordings` of the data folder; a cut-off one is put right at the start). `--record screen,camera,mic`
 says which of the three it takes, and `--auto SECONDS` makes it record without anyone pressing the button: the
 window starts a recording with the call the Start button makes, a timer stops it after SECONDS (2 to 600; a
@@ -636,7 +636,7 @@ the export writes AAC.
   three times. An `encode` that takes the capture slot's pixel buffer straight, inside the dll, removes them.
 * A readback of the GL window's framebuffer for the `own` source on a window that is on the GPU.
 * **The check that the camera preview is not in a display capture** (built, NOT run: it needs a real capture of
-  the display, which the person has to allow). `cargo run -p AzReview --example recorder_probe -- --exclude on`
+  the display, which the person has to allow). `cargo run -p azlin-review --example recorder_probe -- --exclude on`
   (and `--exclude off`): a window whose whole face is magenta floats over the others with the flag as asked, a
   display capture of the display it is on runs for ten seconds with the app's own windows in the picture (so that
   what is tested is the flag and not the capture's own-window filter), every frame is looked at in memory for

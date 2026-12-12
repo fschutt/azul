@@ -31,7 +31,7 @@ Two backends:
 
 Usage::
 
-    python3 examples/azul-drive/scripts/s3_server.py --root /tmp/s3 --bucket azdrive
+    python3 apps/drive/scripts/s3_server.py --root /tmp/s3 --bucket azdrive
         [--host 127.0.0.1] [--port 9000] [--access-key azdrive-test]
         [--secret-key azdrive-test-secret] [--region us-east-1]
         [--backend stdlib|moto|auto] [--log requests.jsonl]

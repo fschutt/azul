@@ -1,4 +1,4 @@
-//! The entry points the fuzz targets of `examples/azul-storage/fuzz` call (ARCH28 RF50 / AR5b-5),
+//! The entry points the fuzz targets of `libs/storage/fuzz` call (ARCH28 RF50 / AR5b-5),
 //! run here on inputs that need no fuzzer: empty and short ones, a few thousand of a fixed
 //! pseudo-random sequence, and valid samples with single bits flipped. A panic is a failed test
 //! here and an abort in the shipped profile; the fuzzer looks further than this does, and finds

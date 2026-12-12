@@ -36,7 +36,7 @@
 //! The frame is a layout: every part is a `Dom` or a widget the app builds, the frame owns no
 //! state and no callback of its own besides the one that closes a pushed-aside view.
 //!
-//! # Wiring an app (the example is `azul_appkit::frame::example`, examples/azul-appkit)
+//! # Wiring an app (the example is `azul_appkit::frame::example`, libs/appkit)
 //!
 //! 1. The app keeps ONE model (the sidebar's state, the chosen row, the Preview's size and
 //!    whether it shows, what the location's field holds) and builds the whole frame from it in

@@ -1,10 +1,10 @@
-//! Times the operations of every suite of azul-crypto and prints one JSON line per measurement.
+//! Times the operations of every suite of azlin-crypto and prints one JSON line per measurement.
 //!
 //! Run it in release mode, on the device whose numbers are wanted:
 //!
 //! ```text
-//! cargo run --release -p azul-crypto --example bench             # the full run
-//! cargo run --release -p azul-crypto --example bench -- --quick  # a few iterations each
+//! cargo run --release -p azlin-crypto --example bench             # the full run
+//! cargo run --release -p azlin-crypto --example bench -- --quick  # a few iterations each
 //! ```
 //!
 //! Each line has the operation, the suite, the iteration count, the median, the smallest and the

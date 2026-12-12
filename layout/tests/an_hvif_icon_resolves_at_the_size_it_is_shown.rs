@@ -25,7 +25,7 @@ use azul_layout::{
 
 fn haiku(name: &str) -> Vec<u8> {
     let path = format!(
-        "{}/../examples/azul-icons-haiku/icons/{name}.hvif",
+        "{}/../libs/icons-haiku/icons/{name}.hvif",
         env!("CARGO_MANIFEST_DIR")
     );
     std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"))

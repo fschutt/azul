@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use azlin_seams::{DeviceId, SigAlg, SignatureVerifier, SpaceId, VerifyError, VerifyKey};
-use azlin_sync::{AccountLogQuota, AppendLog, AppendRefusal, SpaceAccess};
+use azlin_sync_node::{AccountLogQuota, AppendLog, AppendRefusal, SpaceAccess};
 use common::*;
 
 /// A verifier that records what it was asked and answers as told.

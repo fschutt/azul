@@ -12,8 +12,8 @@ description = "Azlin linkkit: the client side of links: URLs, keys and 'Only thi
 publish = false
 
 [dependencies]
-azlin-seams = { path = "../azlin-seams" }
-azlin-links = { path = "../azlin-links" }
+azlin-seams = { path = "../seams" }
+azlin-links = { path = "../links" }
 base64 = "0.22"
 zeroize = "1.8"
 thiserror = "2"

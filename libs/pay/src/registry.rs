@@ -37,7 +37,7 @@ pub const FIELDS_PREFIX: &str = "/fields/";
 const PAY_PAGES: Origin = Origin::Exact(Cow::Borrowed(PAY_HOST));
 
 /// How a payer pays: the pill. The wire names are the payment methods registry's (azul-apps
-/// `azul-pay-methods`), so the token server and the app name a method the same way. The app knows
+/// `azlin-pay-methods`), so the token server and the app name a method the same way. The app knows
 /// the methods its providers can carry; a method it does not know is never shown (adding one is an
 /// app update, like adding a provider).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

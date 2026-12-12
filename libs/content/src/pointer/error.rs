@@ -7,7 +7,7 @@
 //! not verify, a sealer that refuses and an object that is not the one the pointer names are errors
 //! that stop the operation, never a default and never "valid". A pointer of a NEWER format is not an
 //! error at all: `PointerV2::from_cbor` answers `Decoded::Newer(version)` (the idea of
-//! `azul-storage`'s `meta/pointer.rs::newer_format`: a newer pointer is never damage).
+//! `azlin-storage`'s `meta/pointer.rs::newer_format`: a newer pointer is never damage).
 
 use core::fmt;
 
@@ -122,7 +122,7 @@ impl Limit {
 }
 
 /// Why a sealer refused to seal or to open a chunk-list object: the seam `ObjectSealer`
-/// (INT-S14-1 adapts azul-storage's `meta::Sealer`, whose own error is a sentence).
+/// (INT-S14-1 adapts azlin-storage's `meta::Sealer`, whose own error is a sentence).
 ///
 /// Caller: `ObjectSealer` implementations (INT-S14-1, the test doubles), `PointerError::Seal`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -40,7 +40,7 @@ fn switching_the_language_changes_a_label_of_azmeet() {
     let _language = set_locale("en-US");
 }
 
-/// rooms.rs is compiled into azul-calendar-core too, which has neither the kit nor AzMeet's
+/// rooms.rs is compiled into azlin-calendar-core too, which has neither the kit nor AzMeet's
 /// modules (no libazul): AzMeet says a meeting's times elsewhere.
 #[test]
 fn the_rooms_file_names_neither_the_kit_nor_azmeets_words_so_the_calendar_core_compiles_it() {

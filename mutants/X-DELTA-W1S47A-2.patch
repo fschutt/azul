@@ -4,8 +4,8 @@
 # replay: cg python3 scripts/mutants.py --patch mutants/X-DELTA-W1S47A-2.patch   (from inside the azul checkout; apply: git apply from the repository root; undo: git apply -R)
 # mutant: move_loosening_check_dropped
 # guard: a group_move that loosens refuses a group admin (PolicyForbids(Loosens), even with an admin's cosignature) and asks an owner or an admin for the quorum of a policy change: the killer builds eng > hr > sub with hr restricted by an admin (no external sharing, one-hour credentials), has the group admin of eng move sub out from under hr to eng and to a loose sibling, and demands PolicyForbids(Loosens) naming credential_ttl and external_sharing with the values (3600 s against 43200 s).
---- a/examples/azlin-teamlog/src/admit.rs
-+++ b/examples/azlin-teamlog/src/admit.rs
+--- a/libs/teamlog/src/admit.rs
++++ b/libs/teamlog/src/admit.rs
 @@ -1324,7 +1324,7 @@
      }
      // A move that would loosen the effective policy of a group of the subtree is for an owner or an admin

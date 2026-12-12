@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests of the meetings service stand-in (scripts/meet_standin.py) for records of version 2
-(examples/azul-meet/CRYPTO.md, section 12): the KEM and signature key bundles in a member record, the
+(apps/meet/CRYPTO.md, section 12): the KEM and signature key bundles in a member record, the
 composite signature of which only the Ed25519 part is checked (as the Worker does), the numbers the room view
 lists, the member cap and the body limits. The KEM bundle, the rest of the signature key bundle and the set are
 random bytes of the right size: throw-away values that stand for nothing. The signatures need the `cryptography`

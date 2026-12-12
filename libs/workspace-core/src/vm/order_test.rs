@@ -1,7 +1,7 @@
 //! The order engine against a scripted provider that counts every call: the confirmation, the
 //! caps, the journal, the one create call that is never repeated, the crash and the resume, the
 //! waiting, the reverse name and the delete. The providers' own JSON is tested in their files and
-//! against their simulators in `azul-workspace-testbeds`.
+//! against their simulators in `azlin-workspace-testbeds`.
 
 use std::{collections::VecDeque, net::Ipv4Addr, sync::Mutex};
 

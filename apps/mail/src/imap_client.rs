@@ -309,7 +309,7 @@ pub(crate) fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, SyncError>
 }
 
 /// The TLS stream to `host` over `tcp`, verified against `roots` (the Mozilla roots for
-/// `None`) and `extra_ca`: azul-mail-core's configuration, the one its SMTP clients use too.
+/// `None`) and `extra_ca`: azlin-mail-core's configuration, the one its SMTP clients use too.
 pub(crate) fn tls_stream(
     host: &str,
     tcp: TcpStream,

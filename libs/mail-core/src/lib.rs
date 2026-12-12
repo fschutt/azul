@@ -1,13 +1,13 @@
-//! azul-mail-core: AzMail's mail logic without azul types.
+//! azlin-mail-core: AzMail's mail logic without azul types.
 //!
-//! AzMail (examples/azul-mail) links libazul for its windows; everything here runs without it,
-//! so a headless process - the Azlin Bridge (examples/azul-bridge), the command-line tools - uses
+//! AzMail (apps/mail) links libazul for its windows; everything here runs without it,
+//! so a headless process - the Azlin Bridge (apps/bridge), the command-line tools - uses
 //! the same code instead of a copy. AzMail re-exports every module under the name it always had
 //! (`azmail::send`, `crate::folders` in its own modules), so nothing there changed but where the
 //! files are.
 //!
 //! - [`account`]: an account's files (`account.json`), the data folder, the keyring's entry names.
-//! - [`args`]: AzMail's command line and its facts for azul-appkit.
+//! - [`args`]: AzMail's command line and its facts for azlin-appkit.
 //! - [`auth`]: which sign-in method an account's kind of secret and a server's offer give.
 //! - [`autoconfig`]: the servers of an address (autoconfig files, SRV records, the providers known, Mozilla's database).
 //! - [`azlin`]: the Azlin drive's mailbox (`AZLIN_MAIL.md`): names, state markers, the session,

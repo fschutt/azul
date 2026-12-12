@@ -1,5 +1,5 @@
 //! The repository's page: why there is no place, what a scenario reads of the page, where the account index is.
-//! The views themselves are azul-forge-ui's (their tests are there); no window here.
+//! The views themselves are azlin-forge-ui's (their tests are there); no window here.
 
 use std::path::Path;
 

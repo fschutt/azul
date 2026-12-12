@@ -7,7 +7,7 @@
 #    (scripts/ci/android_gpu_check.sh, which runs scripts/ci/android_check.sh per target)
 # 2. clippy of azul-core, azul-css and azul-layout with the feature set the tests compile and -D warnings (the CI step)
 # 3. the WHOLE `cargo test -p azul-dll --lib` (a subset hides what a new struct or a renamed function breaks elsewhere)
-# 4. `cargo test -p azul-srcgate --no-fail-fast` (the source gates of the tree)
+# 4. `cargo test -p azlin-srcgate --no-fail-fast` (the source gates of the tree)
 # 5. the OpenGL ES host tests (scripts/ci/gles_host.sh: WebRender over Mesa's OpenGL ES 3 against the CPU renderer, the lifecycle
 #    executor with real EGL, the pure tests), one process per GL test; they are off in step 3 (AZ_GLES_HOST_TESTS)
 # 6. the guide: `azul-doc check` and `azul-doc check layout`
@@ -65,8 +65,8 @@ echo "gate: azul-dll lib tests exit $status"
 record "azul-dll lib tests (the whole)" "$status"
 
 if ! skip srcgate; then
-  echo "=== 4. cargo test -p azul-srcgate --no-fail-fast ==="
-  cargo test -p azul-srcgate --no-fail-fast >target/gate-srcgate.log 2>&1
+  echo "=== 4. cargo test -p azlin-srcgate --no-fail-fast ==="
+  cargo test -p azlin-srcgate --no-fail-fast >target/gate-srcgate.log 2>&1
   status=$?
   grep -E "^test result|^error(\[E[0-9]+\])?:|could not compile|^test .* FAILED" target/gate-srcgate.log | tail -n 40
   echo "gate: srcgate exit $status"

@@ -59,7 +59,7 @@ impl Retention {
 
     /// The oldest `committer.time` (seconds since 1970) a commit may carry for what it replaced or deleted
     /// to still be offered by a restore at `now`: [`Retention::versions`] before it. THE derivation of the
-    /// restore window (X-DELTA-SYNC4-8): the restore dialog (azcloud-kit `restore::file_versions`) and the
+    /// restore window (X-DELTA-SYNC4-8): the restore dialog (azlin-cloud-kit `restore::file_versions`) and the
     /// reclaimer's check of its own window (`meta::reclaim::restorable`) both ask it, where each used to
     /// write the subtraction and the comparison its own way; a pair test runs both over one repository
     /// with a merge, a skewed commit and a restore.

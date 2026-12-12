@@ -1,5 +1,5 @@
 //! The error codes of the Azlin services: a node's `x-azlin-error` header, the token server's
-//! `{"error": ...}` body. The client's texts for them are azcloud-kit's `user_errors`, one row
+//! `{"error": ...}` body. The client's texts for them are azlin-cloud-kit's `user_errors`, one row
 //! per code.
 
 use serde::{Deserialize, Serialize};

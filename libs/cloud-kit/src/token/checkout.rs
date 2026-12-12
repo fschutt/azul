@@ -471,7 +471,7 @@ impl<'a> TokenServer<'a> {
     }
 
     /// The payment options for `query` (`GET /v1/checkout/options`): the offer's JSON text, for
-    /// azul-pay to read and narrow; `None` from a token server without them (a 404: an older one,
+    /// azlin-pay to read and narrow; `None` from a token server without them (a 404: an older one,
     /// whose checkout is claim contract v1's - a payment page in the browser).
     pub fn checkout_options(&self, query: &OptionsQuery<'_>) -> Result<Option<String>, TokenError> {
         let path = format!(
@@ -494,7 +494,7 @@ impl<'a> TokenServer<'a> {
     /// A checkout of `tier` for `months` months paid through `via` (claim contract v1,
     /// extended): its sign-up sealed to `claim` (the public half is sent), and the whole answer -
     /// its `surface` (a fields page with a client secret, a hosted page, a page for the browser)
-    /// and `return` pages, for azul-pay to check. The answer holds a client secret: never print
+    /// and `return` pages, for azlin-pay to check. The answer holds a client secret: never print
     /// or `Debug` it.
     ///
     /// # Errors
@@ -540,7 +540,7 @@ impl<'a> TokenServer<'a> {
     /// A cash checkout of `tier` for `months` months (cash contract v1): `POST /v1/checkout
     /// {"method": "cash"}` with the VAT country and the order's consent, its sign-up sealed to
     /// `claim` - no provider, no surface: the token server answers the activation code, the
-    /// address to post the cash to and the checkout's end, all in the answer for azul-pay to
+    /// address to post the cash to and the checkout's end, all in the answer for azlin-pay to
     /// read. 400 `cash_unavailable` from a server that takes no cash.
     ///
     /// # Errors
@@ -596,7 +596,7 @@ impl<'a> TokenServer<'a> {
     }
 
     /// The checkout `checkout_id` on another surface (`POST /v1/checkout/{id}/surface`, the
-    /// fallback chain: the hosted page, the browser): the answer, its `surface` for azul-pay to
+    /// fallback chain: the hosted page, the browser): the answer, its `surface` for azlin-pay to
     /// check. It holds a client secret: never print it.
     pub fn checkout_surface(&self, checkout_id: &str, kind: &str) -> Result<Value, TokenError> {
         let path = format!("/v1/checkout/{}/surface", check_id(checkout_id.trim())?);

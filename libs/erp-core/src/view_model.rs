@@ -1,12 +1,12 @@
 //! The view model: what a list screen asks of the database and what it gets back.
 //!
 //! Design section 14.4 puts `GenericRecord`, `ListQuery` and `list` in `azul-erp/src/views/generic.rs`.
-//! The two data types are here, because `azul-erp-core` has no libazul and the tests of the other
+//! The two data types are here, because `azlin-erp-core` has no libazul and the tests of the other
 //! lanes need them without the app. The rest stays in the app, because it names the app's own
 //! types (`View`, `ViewRecord`):
 //!
 //! ```ignore
-//! // examples/azul-erp/src/views/generic.rs, lane L2
+//! // apps/erp/src/views/generic.rs, lane L2
 //! pub use azul_erp_core::view_model::{GenericRecord, ListQuery};
 //! impl ViewRecord for GenericRecord { /* value(field) and set(field, text), dotted names, money formatting */ }
 //! pub fn list(db: &dyn ErpDb, view: &View, q: &ListQuery) -> Result<Vec<GenericRecord>, DbError>;

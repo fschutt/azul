@@ -1,4 +1,4 @@
-//! The reader's own section of the settings page ("Reading", first on azul-appkit's page):
+//! The reader's own section of the settings page ("Reading", first on azlin-appkit's page):
 //! the text size, the line spacing, the margins, the font, the paper, the pages side by side
 //! and the alignment, then the two file jobs of the open book - the same commands the toolbar
 //! and the keys run.

@@ -21,7 +21,7 @@
 //!
 //! What it reads:
 //!
-//! - the values of every `examples/*/resources/de.ftl`: not the keys, not the comments, not the
+//! - the values of every `{apps,libs,examples}/*/resources/de.ftl`: not the keys, not the comments, not the
 //!   `{ ... }` placeables (so `{ $dir }` is none and a selector header is none);
 //! - the German string literals of the Rust tables named in [`RUST_TABLES`], in the shipped code
 //!   (test items are not read): the value of a `de:` field, and any string with an umlaut or a
@@ -53,8 +53,8 @@ const ALLOW: &str = include_str!("german_formal_allow.txt");
 
 /// The Rust files whose shipped German string literals are read, relative to the workspace.
 static RUST_TABLES: &[&str] = &[
-    "examples/azcloud-kit/src/user_errors.rs",
-    "examples/azcloud-kit/src/token/refresh.rs",
+    "libs/cloud-kit/src/user_errors.rs",
+    "libs/cloud-kit/src/token/refresh.rs",
 ];
 
 /// The du forms: the pronoun and its possessives, the plural euch / euer. Compared in lower case.
@@ -381,15 +381,14 @@ fn judge(hits: &[Hit], allow: &[Allowed]) -> Vec<String> {
 /// The `resources/de.ftl` of every app, relative to `base`, in a stable order.
 fn german_resources(base: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    let examples = base.join("examples");
-    let dirs = fs::read_dir(&examples).unwrap_or_else(|e| panic!("{}: {e}", examples.display()));
-    for d in dirs.flatten() {
-        let rel = format!(
-            "examples/{}/resources/de.ftl",
-            d.file_name().to_string_lossy()
-        );
-        if base.join(&rel).is_file() {
-            out.push(rel);
+    for root in ["apps", "libs", "examples"] {
+        let dir = base.join(root);
+        let dirs = fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        for d in dirs.flatten() {
+            let rel = format!("{root}/{}/resources/de.ftl", d.file_name().to_string_lossy());
+            if base.join(&rel).is_file() {
+                out.push(rel);
+            }
         }
     }
     out.sort();

@@ -1,6 +1,6 @@
-//! azul-contacts-core: AzContacts' address book without azul types.
+//! azlin-contacts-core: AzContacts' address book without azul types.
 //!
-//! AzContacts (examples/azul-contacts) links libazul for its window; these modules run without
+//! AzContacts (apps/contacts) links libazul for its window; these modules run without
 //! it, so a headless process - the Azlin Bridge's CardDAV - reads and writes the same files with
 //! the same code (and serves a vCard 4.0 file to a program that wants 3.0). AzContacts
 //! re-exports them under the names it always had (`crate::contact`).

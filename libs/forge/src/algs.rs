@@ -1,10 +1,10 @@
 //! The algorithm ids and the content id of everything the forge hashes.
 //!
 //! ONE NUMBER SPACE. The ids are the ones of the crypto audit (briefs/crypto_audit_2026-12-09.md,
-//! section 0.3) and they are `azul-crypto`'s ([`azul_crypto::ids`]): signatures 1 to 4, hashes 32
+//! section 0.3) and they are `azlin-crypto`'s ([`azul_crypto::ids`]): signatures 1 to 4, hashes 32
 //! to 36. This file re-exports the ones the forge's formats name and keeps what is the forge's
 //! own: the content id [`HashId`]. The algorithms, the suites and the signature sets are
-//! `azul-crypto`'s: a signature is made and checked with [`azul_crypto::sig`], a hash with
+//! `azlin-crypto`'s: a signature is made and checked with [`azul_crypto::sig`], a hash with
 //! [`azul_crypto::hash`] (the seam to this crate's packs is [`crate::hasher::CryptoHasher`]).
 //!
 //! RULE: no algorithm is hard-coded in a stored or wire format. A hash carries its algorithm id,

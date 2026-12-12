@@ -2,7 +2,7 @@
 //! colour variant, fonts, slide size), Open (the decks under `show/`, the
 //! sample deck, a `.show` file from anywhere), Save, Export (PDF, a `.show`
 //! copy, the slide as a picture, into `show/exports/`), Close, Options
-//! (azul-appkit's settings page over the whole window: the app theme and
+//! (azlin-appkit's settings page over the whole window: the app theme and
 //! the mode, remembered; the data folder; the shortcuts table) and About
 //! (the standard About box). The `...` of the File tab's location opens
 //! Info; the sidebar's "New or open" row and the location's "Presentations"
@@ -289,7 +289,7 @@ fn export_page(app: &RefAny, st: &AppState) -> Dom {
     ])
 }
 
-/// Options without a kit (with one, File > Options opens azul-appkit's settings page over the
+/// Options without a kit (with one, File > Options opens azlin-appkit's settings page over the
 /// whole window instead: commands.rs, `OpenBackstage(Options)`).
 fn options_page() -> Dom {
     pane(vec![heading("azshow-backstage-options"), line("azshow-no-settings")])

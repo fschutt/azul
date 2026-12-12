@@ -1,5 +1,5 @@
 [package]
-name = "AzSelfTest"
+name = "azlin-selftest"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"

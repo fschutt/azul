@@ -1,5 +1,5 @@
 [package]
-name = "AzShow"
+name = "azlin-show"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -14,7 +14,7 @@ description = """
     AzWriter's rich text model, a notes pane that comes on demand, slide
     sorter, outline and notes page views, the slide show full screen with a
     presenter window (current, next, notes, timer). Decks are files:
-    show/<uuid>/deck.json and show/<uuid>/media/ through azul-storage's
+    show/<uuid>/deck.json and show/<uuid>/media/ through azlin-storage's
     LocalDrive, and `.show` files that open as decks; PDF export through
     azul's PDF path.
 """
@@ -22,18 +22,18 @@ publish = false
 
 [dependencies]
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
-azul-storage = { path = "../azul-storage" }
-azul-storage-azul = { path = "../azul-storage-azul" }
+azlin-storage = { path = "../../libs/storage" }
+azlin-storage-azul = { path = "../../libs/storage-azul" }
 # The app skeleton: switches, the data root, the settings file and page, the
 # shortcuts table, the undo / redo stack (`azul_appkit::UndoHistory`).
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 # The text boxes' rich text model (src/ir.rs, AzWriter's former IR) reads Markdown.
 pulldown-cmark = { version = "0.9", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # PowerPoint files in and out (package limits, the deck model and its writer): no libazul in it.
-azul-office-core = { path = "../azul-office-core", features = ["pptx", "crypto", "odf"] }
-# A `.show` file carries the deck's pictures inside it as base64 (the crate and the version azul-storage uses).
+azlin-office-core = { path = "../../libs/office-core", features = ["pptx", "crypto", "odf"] }
+# A `.show` file carries the deck's pictures inside it as base64 (the crate and the version azlin-storage uses).
 base64 = "0.22"
 
 [target.'cfg(target_os = "android")'.dependencies]

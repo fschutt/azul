@@ -1,5 +1,5 @@
 [package]
-name = "AzSheets"
+name = "azlin-sheets"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -11,16 +11,16 @@ description = """
     IronCalc behind the `SheetEngine` trait, on its own thread with a 256 MB
     stack (IronCalc evaluates recursively); the UI talks to it by messages and
     never blocks. Workbooks are files: `sheets/<uuid>.xlsx` plus a small JSON
-    sidecar, written through azul-storage's `Drive` (a LocalDrive today).
+    sidecar, written through azlin-storage's `Drive` (a LocalDrive today).
 """
 publish = false
 
 [dependencies]
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
-azul-storage = { path = "../azul-storage" }
+azlin-storage = { path = "../../libs/storage" }
 # The app skeleton: switches, the data root, the settings file, the
 # shortcuts table, the settings page.
-azul-appkit = { path = "../azul-appkit", features = ["azul"] }
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 # The spreadsheet engine, pinned. It reads and writes xlsx through zip 9 with deflate only (no zstd
 # in its tree), and it owns the merged cells of a sheet (src/ironcalc_engine.rs).
 ironcalc = "=0.9.1"
@@ -29,7 +29,7 @@ serde_json = "1"
 # IronCalc's own CSV reader parses `paste_csv_string`; the same crate writes it.
 csv = "1.4"
 # Package limits and the list of what an Excel file has that the app does not keep: no libazul in it.
-azul-office-core = { path = "../azul-office-core", features = ["crypto", "calamine"] }
+azlin-office-core = { path = "../../libs/office-core", features = ["crypto", "calamine"] }
 
 # The Android entry: the library starts the app when the activity loads it (the same ctor AzWriter uses).
 [target.'cfg(target_os = "android")'.dependencies]

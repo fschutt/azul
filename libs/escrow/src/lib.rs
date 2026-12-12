@@ -15,7 +15,7 @@
 //! | reshare, rotation | the same seed split again; a new seed and key with every wrap moved | [`rotate`] |
 //! | the agent | the trait [`agent::KeyAgent`] and the software double [`agent::SoftAgent`] | [`agent`] |
 //!
-//! Everything cryptographic goes through `azul-crypto`: key pairs by `kem_keygen_from_seed`, seals by
+//! Everything cryptographic goes through `azlin-crypto`: key pairs by `kem_keygen_from_seed`, seals by
 //! `seal_to` and `open`, signatures by `sign` and `verify`, the split by `azul_crypto::shamir`. No
 //! primitive crate is named here. No I/O, no clock, no global state. Every input is capped and a bad
 //! input is an error ([`error::EscrowError`]), never a panic.

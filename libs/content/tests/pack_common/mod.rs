@@ -1,7 +1,7 @@
 //! Helpers the pack tests share: a seeded generator (SplitMix64, no `rand`), hex, the one-object-per-
 //! line vector files (written only under `UPDATE_VECTORS=1`, never when `CI` is set), the scale of the
 //! heavy tests, the entropy doubles, a way to make real chunk blobs, and the REFERENCES: an independent
-//! implementation of the AZP2 layout that calls only the roles of azul-crypto and hand-written CBOR
+//! implementation of the AZP2 layout that calls only the roles of azlin-crypto and hand-written CBOR
 //! (not the crate's pack functions), so that the golden vectors and the builder are held to the plan's
 //! text and not to themselves, plus an incomplete-gamma routine for the chi-square tail of C12.
 //!

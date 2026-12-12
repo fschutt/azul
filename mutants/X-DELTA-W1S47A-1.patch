@@ -5,8 +5,8 @@
 # mutant: typed_fields_comparison_dropped
 # guard: an entry whose typed fields differ from the decode of its preimage is BadSignature (class Signature): the killer takes a validly admitted helpdesk entry E, lets the owner take the role away again, changes ONLY seq and prev of E to those of the next entry (preimage, hash and every signature untouched: the copy is intact) and demands BadSignature from the metadata group and from a device's replay, while an entry the owner really signs at that position is admitted.
 #   The same decision has hand mutants per field (account, seq, prev, at, epoch, signer, op), for the domain prefix and for an undecodable preimage, killed in the one-hold round of the commit (tests every_typed_field_of_an_entry_is_bound_to_its_signed_bytes and a_preimage_of_another_domain_or_of_no_entry_is_no_signed_entry; they are no killers of this patch: one killer is enough).
---- a/examples/azlin-teamlog/src/verify.rs
-+++ b/examples/azlin-teamlog/src/verify.rs
+--- a/libs/teamlog/src/verify.rs
++++ b/libs/teamlog/src/verify.rs
 @@ -73,13 +73,7 @@
      let Ok(signed) = decoder.decode(canonical) else {
          return Err(Refusal::BadSignature);

@@ -1,8 +1,8 @@
 use crate::{sorter::Why, words::keys};
 
 /// The two files of the apps, read where they live in the repository.
-static EN: &str = include_str!("../../azul-appkit/resources/en.ftl");
-static DE: &str = include_str!("../../azul-appkit/resources/de.ftl");
+static EN: &str = include_str!("../../appkit/resources/en.ftl");
+static DE: &str = include_str!("../../appkit/resources/de.ftl");
 
 /// The sources that name keys.
 static SOURCES: [(&str, &str); 11] = [

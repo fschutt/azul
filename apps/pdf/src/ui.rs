@@ -88,7 +88,7 @@ pub extern "C" fn layout(data: RefAny, info: LayoutCallbackInfo) -> Dom {
         return Dom::create_body();
     };
     let content = if kit::settings_open(&s.kit) {
-        // azul-appkit's settings page: Appearance, Data, Shortcuts, About.
+        // azlin-appkit's settings page: Appearance, Data, Shortcuts, About.
         Dom::create_div()
             .with_css(COLUMN)
             .with_child(kit::title_row(crate::SPEC.name))

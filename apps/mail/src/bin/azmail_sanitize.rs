@@ -6,7 +6,7 @@
 //! comparison sees exactly the markup AzMail's reading pane shows.
 //!
 //! ```text
-//! AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p AzMail --bin azmail-sanitize
+//! AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p azlin-mail --bin azmail-sanitize
 //! target/release/azmail-sanitize < mail.html > mail.xhtml
 //! ```
 //!

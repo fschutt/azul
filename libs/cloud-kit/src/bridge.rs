@@ -1,7 +1,7 @@
 //! The Azlin Bridge as the apps show it ("Use with other programs"): where it keeps its settings,
 //! what a mail, file, calendar or contacts program is to be told, where its password is.
 //!
-//! The bridge (examples/azul-bridge) writes `bridge.json` into its state folder -
+//! The bridge (apps/bridge) writes `bridge.json` into its state folder -
 //! `$AZUL_BRIDGE_HOME`, else `azul-bridge` in the OS config folder - and keeps its password under
 //! the keyring entry [`PASSWORD_ENTRY`]: in the OS keyring (a bridge set up with `--keyring os`)
 //! or in the state folder's 0600 secrets file (`--keyring file`). This module only reads them.

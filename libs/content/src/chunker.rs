@@ -140,7 +140,7 @@ impl Scan {
 
 /// The chunker: a gear table and the plan's sizes. Cheap to clone (the table is shared).
 ///
-/// Caller: INT-S14-1 (azul-storage's upload pipeline), INT-S14-2 (azcloud-kit's sync engine).
+/// Caller: INT-S14-1 (azlin-storage's upload pipeline), INT-S14-2 (azlin-cloud-kit's sync engine).
 #[derive(Clone, Debug)]
 pub struct Chunker {
     table: Arc<GearTable>,

@@ -3,7 +3,7 @@
 //! The reclaimer's switch to deleting was gated for the reclaimer's own round only: the pack upkeep
 //! (`collect_retired`, `recover_packs`) deleted in the mode the provider was CONFIGURED with, with none
 //! of the clean rounds, days, devices or footing the switch promises. Now there is one function,
-//! `ask_retired_delete` (azul-storage `meta/reclaim.rs`), and a deleter takes its answer: the two
+//! `ask_retired_delete` (azlin-storage `meta/reclaim.rs`), and a deleter takes its answer: the two
 //! functions that delete a data object on a proof (`delete_reclaimable`, `remove_reclaimable`) take a
 //! `&Gate` - `Result<DeleteLicence, Hold>`, a licence only that function (and the two documented others:
 //! an index with no history, a purge the user confirmed) makes. The type keeps a caller from deleting
@@ -36,49 +36,49 @@
 
 use azul_srcgate::{calls, method_calls, Allow, Budget, Gate, Located, Orphans, Root, Rule, Tok};
 
-/// Every crate that depends on azul-storage and could delete a drive's objects (X-DELTA-SYNC4-6): the
+/// Every crate that depends on azlin-storage and could delete a drive's objects (X-DELTA-SYNC4-6): the
 /// gate read three of the six, so a deleter written in the bridge, the mail crates, the appkit or the
 /// command line was not looked at. The floors are below today's counts of compiled files (38, 27, 18, 36
 /// and 2): a root that holds fewer was read in the wrong place.
 const ROOTS: &[Root] = &[
     Root {
-        dir: "examples/azul-storage/src",
+        dir: "libs/storage/src",
         min_files: 80,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
+        dir: "libs/storage-azul/src",
         min_files: 5,
     },
     Root {
-        dir: "examples/azcloud-kit/src",
+        dir: "libs/cloud-kit/src",
         min_files: 72,
     },
     Root {
-        dir: "examples/azul-drive/src",
+        dir: "apps/drive/src",
         min_files: 88,
     },
     Root {
-        dir: "examples/azul-bridge/src",
+        dir: "apps/bridge/src",
         min_files: 30,
     },
     Root {
-        dir: "examples/azul-mail/src",
+        dir: "apps/mail/src",
         min_files: 20,
     },
     Root {
-        dir: "examples/azul-mail-core/src",
+        dir: "libs/mail-core/src",
         min_files: 12,
     },
     Root {
-        dir: "examples/azul-appkit/src",
+        dir: "libs/appkit/src",
         min_files: 24,
     },
     Root {
-        dir: "examples/azul-appkit-config/src",
+        dir: "libs/appkit-config/src",
         min_files: 7,
     },
     Root {
-        dir: "examples/azcloud-api/src",
+        dir: "apps/cloud-api/src",
         min_files: 2,
     },
 ];
@@ -576,55 +576,55 @@ fn go_rules() -> Vec<Rule> {
 /// Where each of the rules may be, and how often.
 const ALLOWED: &[Allow] = &[
     Allow::exactly(
-        "examples/azul-storage/src/meta/reclaim.rs",
+        "libs/storage/src/meta/reclaim.rs",
         RAW,
         4,
         "the four deleters of a data object: drop_new_object (the compensation of a change that was refused, on a Refusal), delete_reclaimable and remove_reclaimable (on a proof AND the answer of ask_retired_delete), delete_released (the objects an index that keeps no history released)",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/e2e/b_tamper.rs",
+        "apps/drive/src/e2e/b_tamper.rs",
         RAW,
         2,
         "the E2E step `drive_tamper` of an encrypted remote (`drop_blob`, `purge`): a stand-in for a server that loses an object, registered only when a scenario or the debug server drives the run (e2e/COMMANDS.md); it deletes the object of the key the scenario names and no flow of the app calls it. The rule that reads a delete of a local bound from a key's maker (X-DELTA-SYNC4-6) shows `drop_blob`, the one that follows a `for` over a set of such keys (X-DELTA-SYNC9-10) shows `purge`: the count was 1 while the rule read one shape",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/meta/reclaim.rs",
+        "libs/storage/src/meta/reclaim.rs",
         CALLER,
         1,
         "delete_under: the reclaimer's own delete run, in the batches of its fence",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/packing.rs",
+        "libs/storage/src/packing.rs",
         CALLER,
         3,
         "the pack upkeep: reencrypt_packs (an index without history only), collect_retired and recover_packs",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/meta/reclaim.rs",
+        "libs/storage/src/meta/reclaim.rs",
         MADE,
         3,
         "ask_retired_delete (from the evidence), of_an_index_without_history and confirmed (a purge the user confirmed)",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/meta/index.rs",
+        "libs/storage/src/meta/index.rs",
         ASKED,
         1,
         "gate_of_round: the reclaimer's own round asks it with the standing it has just made and the kill switch read now - the licence it hands the run, and the reason a round that stopped before it judged anything says, both through this one function (X-DELTA-SYNC9-8; there were two calls)",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/encrypted.rs",
+        "libs/storage/src/encrypted.rs",
         ASKED,
         1,
         "EncryptedDrive::retired_delete_gate: the pack upkeep of a drive that keeps history asks with the standing its provider holds",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/packing.rs",
+        "libs/storage/src/packing.rs",
         ASKED,
         1,
         "live_objects: the upkeep of a drive whose index keeps no history (History::None)",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/meta/index.rs",
+        "libs/storage/src/meta/index.rs",
         CONFIRMED,
         1,
         "MetaIndexProvider::purge: the user confirmed the erasure of the old versions",
@@ -633,14 +633,14 @@ const ALLOWED: &[Allow] = &[
 
 /// The table of the evidence is asked in one place of the storage crate.
 const GO_ALLOWED: &[Allow] = &[Allow::exactly(
-    "examples/azul-storage/src/meta/reclaim.rs",
+    "libs/storage/src/meta/reclaim.rs",
     GO,
     1,
     "ask_retired_delete: the one place the table of the evidence is asked",
 )];
 
 const STORAGE_ONLY: &[Root] = &[Root {
-    dir: "examples/azul-storage/src",
+    dir: "libs/storage/src",
     min_files: 80,
 }];
 
@@ -720,9 +720,9 @@ fn a_deleter_in_a_crate_the_gate_used_to_leave_out_is_found() {
         std::env::temp_dir().join(format!("azul-srcgate-retired-roots-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     for (file, text) in [
-        ("examples/azul-bridge/src/lib.rs", "mod sweep;\n"),
+        ("apps/bridge/src/lib.rs", "mod sweep;\n"),
         (
-            "examples/azul-bridge/src/sweep.rs",
+            "apps/bridge/src/sweep.rs",
             "fn sweep(bucket: &dyn Drive, pack: &PackRef) {\n    bucket.delete(&pack.id.bucket_key()).ok();\n}\n",
         ),
     ] {
@@ -731,7 +731,7 @@ fn a_deleter_in_a_crate_the_gate_used_to_leave_out_is_found() {
         std::fs::write(full, text).unwrap();
     }
     const BRIDGE: &[Root] = &[Root {
-        dir: "examples/azul-bridge/src",
+        dir: "apps/bridge/src",
         min_files: 2,
     }];
     let gate = Gate {
@@ -745,16 +745,16 @@ fn a_deleter_in_a_crate_the_gate_used_to_leave_out_is_found() {
     assert!(
         found
             .iter()
-            .any(|f| f.starts_with("examples/azul-bridge/src/sweep.rs:1:") && f.contains(RAW)),
+            .any(|f| f.starts_with("apps/bridge/src/sweep.rs:1:") && f.contains(RAW)),
         "the planted deleter is a finding: {found:#?}"
     );
     // The roots the gate reads include the crates that were left out.
     for dir in [
-        "examples/azul-bridge/src",
-        "examples/azul-mail/src",
-        "examples/azul-mail-core/src",
-        "examples/azul-appkit/src",
-        "examples/azcloud-api/src",
+        "apps/bridge/src",
+        "apps/mail/src",
+        "libs/mail-core/src",
+        "libs/appkit/src",
+        "apps/cloud-api/src",
     ] {
         assert!(ROOTS.iter().any(|root| root.dir == dir), "{dir} is read");
     }

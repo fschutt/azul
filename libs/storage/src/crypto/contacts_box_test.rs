@@ -1,4 +1,4 @@
-//! The AZC1 box through the named reader of `azul-crypto`: a box made by hand with the framing
+//! The AZC1 box through the named reader of `azlin-crypto`: a box made by hand with the framing
 //! the format fixes, a golden box, what the key of an old keyring entry opens, and how big a new
 //! box is.
 

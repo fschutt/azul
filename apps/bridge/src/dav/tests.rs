@@ -688,7 +688,7 @@ fn a_chunked_put_over_the_limit_is_refused_while_it_streams_and_nothing_is_kept(
 }
 
 /// WebDAV over an encrypted drive opened as the bridge opens an encrypted account's
-/// (azul-mail-core's mail_drive): folders, files, ranges, moves and deletes work, and the bucket
+/// (azlin-mail-core's mail_drive): folders, files, ranges, moves and deletes work, and the bucket
 /// holds no name and no byte of them in the clear.
 #[cfg(feature = "encryption")]
 #[test]

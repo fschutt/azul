@@ -1,4 +1,4 @@
-//! Command line, on azul-appkit's switches (`--screen`, `--size`, `--theme`,
+//! Command line, on azlin-appkit's switches (`--screen`, `--size`, `--theme`,
 //! `--mode`, `--shot`, `--sample`, `--data-dir`) - `AzPhoto [OPTIONS]
 //! [IMAGE]`. AzPhoto adds only what the switches MEAN for it: the screen to
 //! open and the image to open (a bare argument).

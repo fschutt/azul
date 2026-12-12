@@ -1,5 +1,5 @@
 //! AzMail's words in azul's localization: every key its source names is in resources/en.ftl
-//! and resources/de.ftl and both parse; the engine gets them with appkit's and azcloud-kit's error table; a
+//! and resources/de.ftl and both parse; the engine gets them with appkit's and azlin-cloud-kit's error table; a
 //! language switch changes a label. No window.
 
 use std::path::Path;
@@ -21,9 +21,9 @@ const NOT_KEYS: [&str; 3] = [
 
 #[test]
 fn every_key_of_azmails_source_is_in_english_and_german_and_both_parse() {
-    // AzMail's source, and azul-mail-core's (its shortcut table names AzMail's keys).
+    // AzMail's source, and azlin-mail-core's (its shortcut table names AzMail's keys).
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let problems: Vec<String> = [manifest.join("src"), manifest.join("../azul-mail-core/src")]
+    let problems: Vec<String> = [manifest.join("src"), manifest.join("../../libs/mail-core/src")]
         .iter()
         .flat_map(|dir| check(dir, &["azmail"], EN, DE))
         .filter(|problem| !NOT_KEYS.iter().any(|id| problem.starts_with(&format!("{id}: "))))

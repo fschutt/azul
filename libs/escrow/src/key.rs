@@ -1,7 +1,7 @@
 //! The escrow key: one 64-byte master seed and the suite 4 KEM key pair derived from it.
 //!
 //! The seed is the only secret that is split (see [`crate::shares`]). The key pair is made from it
-//! in two steps: the KDF of `azul-crypto` turns the 64 bytes into a 32-byte seed under the context
+//! in two steps: the KDF of `azlin-crypto` turns the 64 bytes into a 32-byte seed under the context
 //! [`KEM_SEED_CONTEXT`], and `kem_keygen_from_seed` makes the suite 4 pair from that. The same
 //! master seed gives the same pair on every machine.
 //!

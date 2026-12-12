@@ -89,7 +89,7 @@ fn gallery(names: &[&str], visible: usize) -> RibbonItem {
     RibbonItem::Gallery(RibbonGallery::new(cells.into()).with_visible(visible))
 }
 
-/// Explorer's View tab, as AzDrive builds it (`examples/azul-drive/src/ui_ribbon.rs`).
+/// Explorer's View tab, as AzDrive builds it (`apps/drive/src/ui_ribbon.rs`).
 fn explorer_view() -> RibbonTab {
     RibbonTab::new(s("View"))
         .with_group(
@@ -130,7 +130,7 @@ fn explorer_view() -> RibbonTab {
         .with_group(RibbonGroup::new(s("Options")).with_item(large("tune", "Options")))
 }
 
-/// AzWriter's Home tab (`examples/azul-writer/src/ribbon.rs`).
+/// AzWriter's Home tab (`apps/writer/src/ribbon.rs`).
 fn writer_home() -> RibbonTab {
     let styles: Vec<RibbonGalleryCell> = [
         "Normal",

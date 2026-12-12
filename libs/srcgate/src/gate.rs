@@ -18,7 +18,7 @@ use crate::{
     read::{files, Code, Orphans, Root},
 };
 
-/// The workspace's root (azul-srcgate is `examples/azul-srcgate`).
+/// The workspace's root (azlin-srcgate is `libs/srcgate`).
 ///
 /// # Panics
 ///

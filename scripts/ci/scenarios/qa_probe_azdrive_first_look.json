@@ -1,7 +1,7 @@
 [
   {
     "name": "qa_probe_azdrive_first_look_on_a_desktop_window",
-    "description": "QA's probe (2 Dec 2026) for M2's BEFORE pictures of the OLD AzDrive: the window at 1280 x 800 and the engine's CPU render of its first look. No assertion, the picture is the result. AzDrive is a desktop app (scripts/demo_apps.toml: linux, macos, windows; no phone library, no `e2e = true`), so it has no entry in the phone sessions or in desktop_e2e_build.sh: run it the way examples/azul-drive/e2e/COMMANDS.md says, headless with a libazul that has the debug server, e2e scripting and test hooks: AZ_E2E=scripts/ci/scenarios/qa_probe_azdrive_first_look.json <AzDrive binary> (the sandbox variables of examples/azul-drive/scripts/e2e_sync.sh keep it off the user's drives).",
+    "description": "QA's probe (2 Dec 2026) for M2's BEFORE pictures of the OLD AzDrive: the window at 1280 x 800 and the engine's CPU render of its first look. No assertion, the picture is the result. AzDrive is a desktop app (scripts/demo_apps.toml: linux, macos, windows; no phone library, no `e2e = true`), so it has no entry in the phone sessions or in desktop_e2e_build.sh: run it the way apps/drive/e2e/COMMANDS.md says, headless with a libazul that has the debug server, e2e scripting and test hooks: AZ_E2E=scripts/ci/scenarios/qa_probe_azdrive_first_look.json <AzDrive binary> (the sandbox variables of apps/drive/scripts/e2e_sync.sh keep it off the user's drives).",
     "config": {
       "continue_on_failure": true
     },

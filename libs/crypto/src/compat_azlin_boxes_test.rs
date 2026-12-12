@@ -5,7 +5,7 @@ use super::*;
 use crate::compat::x25519_public_of;
 use crate::vectors::{decode_hex, encode_hex};
 
-/// `examples/azlin-mail-worker/test/azd1-vector.json`: fixed keys and nonce (never fixed for real mail).
+/// `apps/mail-worker/test/azd1-vector.json`: fixed keys and nonce (never fixed for real mail).
 const DROP_SECRET: &str = "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f";
 const DROP_PUBLIC: &str = "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a";
 const DROP_KEY_ID: &str = "1800bf02a5fe11e0c6ae34f454d57640";

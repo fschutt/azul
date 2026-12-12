@@ -461,7 +461,7 @@ pub struct SyncStates {
     /// The drive refused a write (unpaid, locked down): it is read-only.
     #[serde(default)]
     pub read_only: bool,
-    /// The burst guard paused this device's uploads (azcloud-kit's `guard`: a burst of changes,
+    /// The burst guard paused this device's uploads (azlin-cloud-kit's `guard`: a burst of changes,
     /// files turned random-looking) until the user answers; downloads go on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burst: Option<guard::Pause>,

@@ -13,7 +13,7 @@
 //! phone from one model (a window under 600 dp is a phone's: the rail, the pushed drawer, icon
 //! tabs, the bottom pane). The slide show runs full screen in the main window with the presenter
 //! view in a second one. Decks are files (`show/<id>/deck.json`, `show/<id>/media/`) written
-//! through azul-storage from a `Thread`; a `.show` file from anywhere opens as a deck of its own.
+//! through azlin-storage from a `Thread`; a `.show` file from anywhere opens as a deck of its own.
 //!
 //! On stdout, for scripts (`scripts/azshow_e2e.py`): `AZSHOW_READY`,
 //! `AZSHOW_DECK <id>` (a deck is open), `AZSHOW_SWITCHED <id>` (another open deck is shown),
@@ -748,7 +748,7 @@ fn blank_deck(st: &AppState) -> model::Deck {
     model::Deck::new(&commands::new_deck_id(), &t("azshow-presentation"), theme, st.new_size)
 }
 
-/// Starts AzShow on azul-appkit: the kit reads the settings file (the app
+/// Starts AzShow on azlin-appkit: the kit reads the settings file (the app
 /// theme and the mode the user picked last time), the data root and the
 /// switches; the window is the kit's (`NoTitle`, `--size`, a minimum).
 pub fn start(args: Args) {

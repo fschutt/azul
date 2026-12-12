@@ -1,5 +1,5 @@
 [package]
-name = "azul-appkit"
+name = "azlin-appkit"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
@@ -13,24 +13,24 @@ description = """
     `azul` feature also the shared UI: the settings page in the shape of
     Outlook 2010's Options dialog (General, Data, Shortcuts, About), the window's
     title row, the `--shot` screenshot timer and file jobs that run on an
-    azul Thread through azul-storage's Drive (a LocalDrive today, an S3Drive
+    azul Thread through azlin-storage's Drive (a LocalDrive today, an S3Drive
     later). AzCalculator is its first user, AzContacts the second.
 """
 publish = false
 
 [dependencies]
-# serde / serde_json and azul-storage are already in the tree (azul-storage,
+# serde / serde_json and azlin-storage are already in the tree (azlin-storage,
 # AzCalendar, AzDrive); no new crates.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-azul-storage = { path = "../azul-storage" }
-# The azul side of azul-storage (feature `azul`): the HTTP client the AI page sends through.
-azul-storage-azul = { path = "../azul-storage-azul", optional = true }
+azlin-storage = { path = "../storage" }
+# The azul side of azlin-storage (feature `azul`): the HTTP client the AI page sends through.
+azlin-storage-azul = { path = "../storage-azul", optional = true }
 # The shared config (anchors, azlin_config, data, phrase, args), re-exported here under the old paths.
-azul-appkit-config = { path = "../azul-appkit-config" }
+azlin-appkit-config = { path = "../appkit-config" }
 # The one table of a currency's decimals (`l10n::money` writes an amount in them): serde only,
-# in the tree already (azcloud-kit, azul-pay).
-azlin-contract = { path = "../azlin-contract" }
+# in the tree already (azlin-cloud-kit, azlin-pay).
+azlin-contract = { path = "../contract" }
 # In Cargo.lock (AzSheets, AzPasswordManager, AzERP): the one CSV reader (`csv` module).
 csv = { version = "1.4", optional = true }
 # No link mode here: the `azul` feature below adds link-dynamic; `look` alone leaves it to the
@@ -38,14 +38,14 @@ csv = { version = "1.4", optional = true }
 azul = { path = "../../dll", package = "azul-dll", default-features = false, optional = true }
 # Haiku's icons: an optional pack for the flora theme. Only the `haiku-icons` feature builds it in.
 # Then `ui::app_config` registers it and the About rows credit it.
-azul-icons-haiku = { path = "../azul-icons-haiku", optional = true }
+azlin-icons-haiku = { path = "../icons-haiku", optional = true }
 # The facts about an Office file that comes in (a refusal, what the app does not keep); `office` says them in words.
-azul-office-core = { path = "../azul-office-core", optional = true }
-# What azul-pim knows to say (a repeat rule's words, `l10n::t_said`): in the tree, as chrono
-# (the version and features azul-pim builds it with). No new crates.
-azul-pim = { path = "../azul-pim", optional = true }
+azlin-office-core = { path = "../office-core", optional = true }
+# What azlin-pim knows to say (a repeat rule's words, `l10n::t_said`): in the tree, as chrono
+# (the version and features azlin-pim builds it with). No new crates.
+azlin-pim = { path = "../pim", optional = true }
 # The On-device AI page (ai_page.rs, feature `azul`): the model store and its page model. Plain Rust, no azul types.
-azul-localai = { path = "../azul-localai", optional = true }
+azlin-localai = { path = "../localai", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"], optional = true }
 # The localization checks every app's test runs (`l10n_check`: the resources parse). No new
 # crate: azul-layout's Fluent parser, 0.12.0 in Cargo.lock (no build.rs, no proc-macro).
@@ -60,36 +60,36 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"], o
 # `app` is the app skeleton: the file jobs, the CSV reader, the localization checks and the words of
 # the Office and calendar files, with the crates they need. A program that wants only the shared config
 # (`azlin_config`, `anchors`, `data`, `phrase`, `args`) turns it off with `default-features = false`.
-# azcloud-kit and the command line `azdrive` do, and so link none of those crates.
+# azlin-cloud-kit and the command line `azdrive` do, and so link none of those crates.
 default = ["app"]
-app = ["dep:azul-office-core", "dep:azul-pim", "dep:csv", "dep:chrono", "dep:fluent-syntax"]
+app = ["dep:azlin-office-core", "dep:azlin-pim", "dep:csv", "dep:chrono", "dep:fluent-syntax"]
 # The settings page's look (Outlook's Options dialog in pieces) and the small
 # DOM pieces, on azul without a link mode: for an app that draws its settings
 # itself and links azul its own way (AzMeet).
 look = ["app", "dep:azul"]
 # The shared UI (settings page, title row, --shot, file jobs on a Thread).
 # The apps turn it on; the unit tests of the plain modules need no libazul.
-azul = ["look", "azul/link-dynamic", "azul-icons-haiku?/azul", "dep:azul-localai", "dep:azul-storage-azul", "dep:sysinfo"]
+azul = ["look", "azul/link-dynamic", "azlin-icons-haiku?/azul", "dep:azlin-localai", "dep:azlin-storage-azul", "dep:sysinfo"]
 # Haiku's icons under the flora theme, before the Material ones. This builds in the 83 files, their
 # registration (`ui::add_kit_icons`) and their About credit. Off by default: every theme draws
 # Material icons.
-haiku-icons = ["dep:azul-icons-haiku"]
+haiku-icons = ["dep:azlin-icons-haiku"]
 # `TrustPems::certificates_pem`: the trust section's roots for a TLS client of a process that
 # links no libazul (an app with libazul asks azul's `TrustRoots` itself).
-trust = ["azul-appkit-config/trust"]
+trust = ["azlin-appkit-config/trust"]
 # The anchors of a TEST build (`anchors`): a shipped build believes the keys and addresses compiled
 # into it and nothing else; with this feature the update root key, the allow-unsigned choice and
 # the endpoints may also come from the shared config, the environment and the switches, as before.
 # The E2E builds and the unit tests of the apps that need a local stack turn it on
-# (`--features azul-appkit/test-hooks`); a build for users never does.
-test-hooks = ["azul-appkit-config/test-hooks"]
+# (`--features azlin-appkit/test-hooks`); a build for users never does.
+test-hooks = ["azlin-appkit-config/test-hooks"]
 
 [dev-dependencies]
 # The Material icon names azul registers (azul-layout's `icons` feature). The icon sweep checks
 # every app against them. In the tree already.
 material-icons = "0.3"
 # The one temporary folder for tests (azul_storage::testing::TempDir).
-azul-storage = { path = "../azul-storage", features = ["testing"] }
+azlin-storage = { path = "../storage", features = ["testing"] }
 
 [lib]
 name = "azul_appkit"

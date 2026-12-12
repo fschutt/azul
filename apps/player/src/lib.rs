@@ -50,7 +50,7 @@
 //! sound and picture runs on the player's and the widget's own threads.
 //!
 //! The data (the S3 split): `player/history.json` (recent files, positions) and
-//! `player/library.json` (what the last scans found) in the data tree, through the azul-storage
+//! `player/library.json` (what the last scans found) in the data tree, through the azlin-storage
 //! Drive on a Thread; the settings in appkit's `player/settings.json` (`player.*`, each
 //! library's folders); the media are read where they are - each file once, photo-library
 //! packages and AppleDouble sidecars left out (`library::find_files`).

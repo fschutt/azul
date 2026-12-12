@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wp_e2_scenarios.sh: the scenario files of AzMaps and AzCode (examples/azul-maps/e2e, examples/azul-code/e2e) on the desktop, in ONE job on ONE
+# wp_e2_scenarios.sh: the scenario files of AzMaps and AzCode (apps/maps/e2e, apps/code/e2e) on the desktop, in ONE job on ONE
 # Linux runner: the desktop QA build of the apps (the shipped library with the debug server and the e2e executor, scripts/ci/desktop_e2e_build.sh),
 # then each file once through scripts/ci/e2e_matrix.py desktop (the app mounts its window headless, runs the file, prints the report and exits),
 # its pictures (the take_screenshot steps, numbered) kept in demo-out/wp-e2/scenarios/<file stem>/ and the verdicts in <file stem>-result/.
@@ -31,8 +31,8 @@ for f in "$bins"/*-e2e-linux; do [ -f "$f" ] && chmod +x "$f"; done
 # the apps' own e2e folders: App name -> folder
 folder_of() {
   case "$1" in
-    AzMaps) echo examples/azul-maps/e2e ;;
-    AzCode) echo examples/azul-code/e2e ;;
+    AzMaps) echo apps/maps/e2e ;;
+    AzCode) echo apps/code/e2e ;;
     *) echo "" ;;
   esac
 }
@@ -100,7 +100,7 @@ if [ -n "${WP_E2_LEGACY:-}" ]; then
     fi
     if [ "$WP_E2_LEGACY" = "text" ]; then
       :
-    elif cargo build --release -p azul-routing --bin routing-tiles > "$ldir/routing-tiles-build.log" 2>&1; then
+    elif cargo build --release -p azlin-routing --bin routing-tiles > "$ldir/routing-tiles-build.log" 2>&1; then
       legacy azmaps_routing_e2e 900 python3 scripts/azmaps_routing_e2e.py --bin "$bin" --routing-tiles-bin target/release/routing-tiles --download
     else
       echo "routing-tiles did not build:"

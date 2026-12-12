@@ -1,5 +1,5 @@
 // The stable name of a message in a plain (not encrypted) Azlin drive, as AzMail writes and reads
-// it (examples/azul-mail/AZLIN_MAIL.md, section 2):
+// it (apps/mail/AZLIN_MAIL.md, section 2):
 //
 //   mail/<Folder>/<stamp>-<hash>.eml     20261010T080000Z-3f2a9c1e5b7d4a60.eml
 //

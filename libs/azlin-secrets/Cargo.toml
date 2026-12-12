@@ -13,8 +13,8 @@ description = """
 publish = false
 
 [dependencies]
-# All encryption goes through azul-crypto.
-azul-crypto = { path = "../../examples/azul-crypto", default-features = false, features = ["os-rng"] }
+# All encryption goes through azlin-crypto.
+azlin-crypto = { path = "../../libs/crypto", default-features = false, features = ["os-rng"] }
 # The list of stores and the answers of the servers.
 serde_json = "1"
 # Secret values are wiped when dropped.

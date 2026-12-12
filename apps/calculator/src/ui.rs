@@ -44,7 +44,7 @@
 //!
 //! The history lives in `calculator/history.jsonl` in the user's data
 //! folder, read when the window opens and written after every calculation,
-//! always on an azul Thread through azul-storage (appkit::ui::spawn_file_jobs).
+//! always on an azul Thread through azlin-storage (appkit::ui::spawn_file_jobs).
 //!
 //! On stdout, for scripts/azcalculator_e2e.py: `AZCALC_MODE <micro |
 //! programmer | graph | date | convert>` when the view changes,

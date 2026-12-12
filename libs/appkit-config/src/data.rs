@@ -3,7 +3,7 @@
 //! Durable data are FILES, laid out as the user's S3 bucket will be: the
 //! data root holds one folder per app, `calculator/history.jsonl`,
 //! `contacts/<uuid>.vcf`, `notes/<notebook>/<note-uuid>.md`. Today the root
-//! is a folder on this computer (an azul-storage `LocalDrive`); later an
+//! is a folder on this computer (an azlin-storage `LocalDrive`); later an
 //! `S3Drive` over the user's bucket replaces it with no other change, so
 //! every path here is a drive KEY: `/`-separated, relative, no `..`.
 //!

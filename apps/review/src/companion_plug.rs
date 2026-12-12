@@ -1,4 +1,4 @@
-//! The phone companion in the review window: the host a phone talks to (`azul-review-link`), when it listens, what is kept of it, and
+//! The phone companion in the review window: the host a phone talks to (`azlin-review-link`), when it listens, what is kept of it, and
 //! its page of the settings.
 //!
 //! OFF BY DEFAULT. Nothing listens, nothing is announced on the network and no key is made until the user turns the companion on

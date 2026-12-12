@@ -13,7 +13,7 @@
 //! |                                       | / declined / expired; a cash checkout             |
 //! |                                       | awaiting_cash / rejected (with its reason)        |
 //! | `GET /v1/checkout/options`            | the providers' offer for a tier, period, country  |
-//! |                                       | (azul-pay narrows it to the app's registry)       |
+//! |                                       | (azlin-pay narrows it to the app's registry)       |
 //! | `POST /v1/checkout` + provider        | a checkout through a provider: its surface (the   |
 //! |                                       | fields page, a hosted page, the browser); `payer` |
 //! |                                       | only for a method that asks the app for it        |
@@ -52,7 +52,7 @@
 //! | `POST .../archive/proof`              | the owner's signature over it (a recovery key or  |
 //! |                                       | a device key); paid too, the drive comes back     |
 //!
-//! Blocking, through azul-storage's [`Transport`]: call it from an azul `Thread`.
+//! Blocking, through azlin-storage's [`Transport`]: call it from an azul `Thread`.
 
 use std::{fmt, sync::Arc, time::Duration};
 

@@ -1,4 +1,4 @@
-//! The people AzChat shows: the company directory (azul-directory, the read-only trait), and the mentions in a text.
+//! The people AzChat shows: the company directory (azlin-directory, the read-only trait), and the mentions in a text.
 
 use azul_directory::Directory;
 

@@ -44,7 +44,7 @@ from azlin_e2e import Failure
 
 TAG = "azcalc"
 TIMES = "×"
-# The app's DOM names carry its prefix (examples/azul-calculator/src/ids.rs).
+# The app's DOM names carry its prefix (apps/calculator/src/ids.rs).
 P = "__azcalc_"
 
 # The sizes of the three calculators (the breakpoints: 640 wide, 900 x 700).

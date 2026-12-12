@@ -2,7 +2,7 @@
 //! (`ui_sidebar`), the ribbon whose first tab, File, names the conversation and whose Home tab holds the band (`ui_ribbon`,
 //! `ui_band`), the message pane with the composer (`ui_messages`, `ui_composer`), the thread in the Preview (`ui_thread`), the
 //! footer (`ui_status`). The screens that REPLACE the message pane while they are open (a new conversation, join by link, the
-//! people, a report, the storage) are `ui_screens`. What the plain model decides is `nav.rs` and azul-chat-core; what a command does
+//! people, a report, the storage) are `ui_screens`. What the plain model decides is `nav.rs` and azlin-chat-core; what a command does
 //! is `actions.rs`.
 //!
 //! This file keeps the state, the start, the layout, the settings page, the keys and the callbacks of the window.

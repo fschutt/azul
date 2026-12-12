@@ -79,7 +79,7 @@
 //! <pages>` when FILE > Print's preview was made, `AZCAL_PRINTED <style> <bytes>` when a
 //! printout was saved.
 
-// The events without azul types live in azul-calendar-core, so a headless process (the Azlin
+// The events without azul types live in azlin-calendar-core, so a headless process (the Azlin
 // Bridge's CalDAV) runs the same code; they keep their module names here (`crate::event`).
 pub use azcal_core::{calendars, event, ics, meet_rooms};
 
@@ -121,7 +121,7 @@ mod l10n_tests;
 
 /// AzMeet's invite secrets (`invite.rs`, CRYPTO.md section 4): a link made here carries one, and
 /// its room is registered with the invite key, so the meeting is end-to-end encrypted.
-#[path = "../../azul-room-core/src/invite.rs"]
+#[path = "../../../libs/room-core/src/invite.rs"]
 pub mod meet_invite;
 
 use std::{
@@ -1424,7 +1424,7 @@ fn user_data_dir() -> Option<PathBuf> {
         .map(|dir| PathBuf::from(dir.inner.as_str()))
 }
 
-/// The meeting server the shared Azlin config names, as AzMeet resolves it (azul-appkit's
+/// The meeting server the shared Azlin config names, as AzMeet resolves it (azlin-appkit's
 /// `azlin_config`): `endpoints.meet` of `~/.azlin/config.json` (or of the file `AZLIN_CONFIG`
 /// names), else - when none is built in (`meeting::BUILT_IN_WORKER`) - its profile's address
 /// (`local`, the default: the local stack's; `AZLIN_PROFILE` picks another). `AZMEET_WORKER` is

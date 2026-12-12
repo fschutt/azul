@@ -1,7 +1,7 @@
 //! Process environment reader for `azul-dll` implementing [`azul_css::env::EnvSource`].
 //!
 //! Construct [`ProcessEnv::new`] once at startup (e.g., `App::create`) and pass it down to
-//! settings `from_lookup` builders. `examples/azul-srcgate/tests/env_gate.rs` enforces that
+//! settings `from_lookup` builders. `libs/srcgate/tests/env_gate.rs` enforces that
 //! no other file in `azul-dll` calls `std::env::var` or `var_os`.
 //!
 //! On Android, [`ProcessEnv::new`] also reads `debug.az.*` system properties once via bionic:

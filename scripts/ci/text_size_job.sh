@@ -8,7 +8,7 @@
 #   demo-out/results/*'
 # Sizes (3rd argument of the shell, default): Android "1.0 1.3 2.0", iOS "large accessibility-extra-extra-extra-large". Result: demo-out/qa-textsize/ (Android:
 # swiftshader_indirect/matrix-text-<size>/, iOS: text-<size>/ with e2e-<platform>.json, e2e-matrix.md and the engine's frames in shots/).
-# AzMail's text_size.json (examples/azul-mail/e2e/) asserts that nothing of the frame leaves the phone's window at any size and takes three pictures per size. Since WP-A11Y (master 733264a967)
+# AzMail's text_size.json (apps/mail/e2e/) asserts that nothing of the frame leaves the phone's window at any size and takes three pictures per size. Since WP-A11Y (master 733264a967)
 # the engine follows the system text size, so the frames of a size must DIFFER from the base size's (the checks of scripts/ci/mobile_qa.py are REQUIRED by default; AZ_QA_TEXT_SIZE_HARD=0 turns them off for
 # an older SHA): m4p-bin/azul-session-2026-11-21/tools/qa/process_textsize_run.py measures how many pixels of each frame change per size.
 set -uxo pipefail

@@ -1,5 +1,5 @@
 //! Stand-ins for the tests of this crate and of the crates above it: a scripted HTTP transport
-//! (azul-storage's `Transport`), a scripted [`ApiTransport`] and a scripted [`Spawner`]. Each
+//! (azlin-storage's `Transport`), a scripted [`ApiTransport`] and a scripted [`Spawner`]. Each
 //! answers from a queue and records what it was asked. No network, no process.
 
 use std::{
@@ -54,7 +54,7 @@ pub fn api_reply(status: u16, headers: &[(&str, &str)], body: &str) -> ApiReply 
     }
 }
 
-/// azul-storage's `Transport`, answering from a queue.
+/// azlin-storage's `Transport`, answering from a queue.
 #[derive(Default)]
 pub struct ScriptedHttp {
     replies: Mutex<VecDeque<Result<HttpReply, String>>>,
@@ -184,7 +184,7 @@ impl Spawner for ScriptedSpawner {
 
 /// A stand-in for the hash seam of the ops format ([`PackHasher`]): deterministic and of the right
 /// length for each registered algorithm, and NOT a hash. Two different inputs give two different
-/// digests for any test's purpose, and nothing here is safe to keep a secret. `azul-crypto` brings
+/// digests for any test's purpose, and nothing here is safe to keep a secret. `azlin-crypto` brings
 /// the real ones.
 #[derive(Debug, Clone)]
 pub struct FakeHasher {

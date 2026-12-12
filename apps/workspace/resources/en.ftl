@@ -215,7 +215,7 @@ azworkspace-storage-drive-placeholder = Optional
 azworkspace-storage-server-invalid = The storage server is a web address, such as storage.example.com.
 azworkspace-storage-drive-invalid = A team drive ID has letters, digits, hyphens and underscores, at most 64.
 
-## Problems of the administration core (examples/azul-workspace-core): looking up names
+## Problems of the administration core (libs/workspace-core): looking up names
 azworkspace-dns-name-invalid = "{ $name }" is not a valid name. A name has letters, digits and hyphens, in parts separated by dots.
 azworkspace-dns-unreachable = No answer from the name server { $server }.
 azworkspace-dns-server-error = The name server answered with the error code { $code }.

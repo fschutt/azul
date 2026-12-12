@@ -26,7 +26,7 @@
 //! address.
 //!
 //! The kit links no iroh: "S3 over iroh" sends the same signed HTTP requests over a QUIC
-//! stream, so an app that links iroh plugs in an [`IrohDialer`] that makes an azul-storage
+//! stream, so an app that links iroh plugs in an [`IrohDialer`] that makes an azlin-storage
 //! [`azul_storage::Transport`] to a node, and the kit does the rest.
 
 use std::{

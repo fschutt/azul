@@ -6,7 +6,7 @@ parent to run (commands below).
 
 ## What was built
 
-### 1. `examples/azul-storage` (lib `azul_storage`, workspace member, `publish = false`)
+### 1. `libs/storage` (lib `azul_storage`, workspace member, `publish = false`)
 
 The storage layer AzDrive and AzMail share. Durable data is files; one bucket (or folder) per
 user; the DB never holds content (user ruling, `azlin_cloud_storage_split`).
@@ -49,7 +49,7 @@ user; the DB never holds content (user ruling, `azlin_cloud_storage_split`).
 - `transfer`: `download_to_file` (ONE object: one GET, or 8 MiB ranged GETs for a big one, into a
   temporary file renamed at the end), `download_path` (a free name, `0001 (1).eml`), `upload_file`.
 
-### 2. AzDrive, `examples/azul-drive` (package `AzDrive`, lib `azdrive`, bin `AzDrive`, link-dynamic)
+### 2. AzDrive, `apps/drive` (package `AzDrive`, lib `azdrive`, bin `AzDrive`, link-dynamic)
 
 - Sidebar: **Home** (a `LocalDrive` on the home folder, `AZDRIVE_HOME`), the added drives from
   drives.json, **Add drive...**, **Remove drive** (drops the entry and the keyring item).
@@ -83,7 +83,7 @@ user; the DB never holds content (user ruling, `azlin_cloud_storage_split`).
 
 ### 3. Python
 
-- `examples/azul-drive/scripts/s3_server.py`: stdlib-only S3 subset (default backend): objects in
+- `apps/drive/scripts/s3_server.py`: stdlib-only S3 subset (default backend): objects in
   `<root>/<bucket>/<key>`; ListObjectsV2 (prefix, delimiter, max-keys, continuation tokens that skip
   an already listed folder, start-after, encoding-type=url), GetObject with one Range (206 / 416),
   PutObject (payload hash checked), DeleteObject (204; empty folders pruned), HeadObject, plus
@@ -183,7 +183,7 @@ No new crate. `sha2 0.10.9` and `hmac 0.12.1` are already in Cargo.lock through
 `scripts/dependency-justifications.toml` (whose CI gate only covers css/core/layout/dll anyway) and
 covered by `supply-chain/` (imports / exemptions). Both new crates are `publish = false`
 workspace members. Cargo.lock got the two new package entries by hand (`AzDrive`,
-`azul-storage`); cargo will re-sort them if needed.
+`azlin-storage`); cargo will re-sort them if needed.
 
 ## Least sure to compile
 
@@ -208,23 +208,23 @@ workspace members. Cargo.lock got the two new package entries by hand (`AzDrive`
 ```sh
 # The storage crate: SigV4 vectors, keys, LocalDrive, S3Drive over a fake, XML, config, scope,
 # transfer. No libazul needed (feature `azul` off).
-cargo test --release -p azul-storage
+cargo test --release -p azlin-storage
 
 # The Python S3 server (stdlib only).
-python3 examples/azul-drive/scripts/test_s3_server.py
+python3 apps/drive/scripts/test_s3_server.py
 
 # AzDrive: build (link-dynamic) and its view-model tests (browse.rs).
-AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p AzDrive
+AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p azlin-drive
 AZ_LINK_PATH=$PWD/target/azul-lib DYLD_LIBRARY_PATH=$PWD/target/azul-lib \
-  cargo test --release -p AzDrive --lib
+  cargo test --release -p azlin-drive --lib
 
 # The e2e (libazul with the debug server, as for the AzCalendar / AzMeet scripts).
-python3 examples/azul-drive/scripts/browse.py --bin target/release/AzDrive [--keep-logs]
+python3 apps/drive/scripts/browse.py --bin target/release/AzDrive [--keep-logs]
 #   default: the form as an in-window sheet (AZDRIVE_DIALOGS=inline)
 #   --window-dialogs: the modal Dialog window, addressed through list_doms / dom_id
 
 # Manual: a local S3 and the app.
-python3 examples/azul-drive/scripts/s3_server.py --root /tmp/s3 --bucket azdrive --port 9000
+python3 apps/drive/scripts/s3_server.py --root /tmp/s3 --bucket azdrive --port 9000
 #   Add drive: endpoint http://127.0.0.1:9000, region us-east-1, bucket azdrive,
 #   access key azdrive-test, secret key azdrive-test-secret, path style on.
 ```

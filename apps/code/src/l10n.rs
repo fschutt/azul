@@ -1,5 +1,5 @@
 //! AzCode's words through azul's localization (doc/guide/en/architecture/localization.md;
-//! azul-appkit's `l10n` has the calls): `resources/en.ftl` and `resources/de.ftl` - every key
+//! azlin-appkit's `l10n` has the calls): `resources/en.ftl` and `resources/de.ftl` - every key
 //! the source names is in both (`l10n_tests.rs`) - given to the engine at the start
 //! ([`register`]) after appkit's. The engine's locale picks the language: the system's, or
 //! Settings > General > Language (`--language`).
@@ -12,7 +12,7 @@ pub(crate) const EN: &str = include_str!("../resources/en.ftl");
 /// AzCode's words in German.
 pub(crate) const DE: &str = include_str!("../resources/de.ftl");
 
-/// AzCode's resources per language, then the forge views' (the Repository page's words are azul-forge-ui's own; the engine
+/// AzCode's resources per language, then the forge views' (the Repository page's words are azlin-forge-ui's own; the engine
 /// joins the resources of one language).
 static RESOURCES: [(&str, &str); 4] = [("en", EN), ("de", DE), ("en", azul_forge_ui::EN), ("de", azul_forge_ui::DE)];
 

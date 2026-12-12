@@ -1,4 +1,4 @@
-//! AzChat's words in azul's localization: every key its source (and azul-chat-core's) names is in resources/en.ftl and
+//! AzChat's words in azul's localization: every key its source (and azlin-chat-core's) names is in resources/en.ftl and
 //! resources/de.ftl and both parse; the reasons of a report, which the source names with a number, are there too; the engine gets the
 //! words with appkit's; a language switch changes a label. No window.
 
@@ -17,7 +17,7 @@ use crate::{
 #[test]
 fn every_key_of_azchat_source_is_in_english_and_german_and_both_parse() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let problems: Vec<String> = [manifest.join("src"), manifest.join("../azul-chat-core/src")]
+    let problems: Vec<String> = [manifest.join("src"), manifest.join("../../libs/chat-core/src")]
         .iter()
         .flat_map(|dir| check(dir, &["azchat"], EN, DE))
         .collect();

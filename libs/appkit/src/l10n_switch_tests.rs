@@ -278,7 +278,7 @@ fn voice_in(locale: &str) -> Voice {
     voice
 }
 
-/// What a repeat rule does (azul-pim's description) in the window's language.
+/// What a repeat rule does (azlin-pim's description) in the window's language.
 #[test]
 fn a_repeat_rule_is_said_in_english_and_german() {
     use azul_pim::rrule::Rule;
@@ -351,7 +351,7 @@ fn a_list_is_joined_as_the_language_joins_it() {
     let _language = set_locale("en-US");
 }
 
-/// A to-do's repeat (azul-pim's Repeat::description) and a task's priority, colour and sort,
+/// A to-do's repeat (azlin-pim's Repeat::description) and a task's priority, colour and sort,
 /// in the window's language.
 #[test]
 fn a_tasks_repeat_and_its_words_are_said_in_english_and_german() {

@@ -3,7 +3,7 @@
 //! sorts by the column, a second click turns it round; the sorted column is tinted and carries
 //! its arrow), and a card per article: the unread dot over the star, the title (bold while
 //! unread), the source and the date, the article's opening lines; the selected card in the
-//! selection colour. Sorted by date, the cards sit under Outlook's date groups (azul-pim's
+//! selection colour. Sorted by date, the cards sit under Outlook's date groups (azlin-pim's
 //! `DateGroup`: Today, Yesterday, Monday, Last Week ...).
 //!
 //! The rows are a VirtualView ([`table_view`]): only the rows in view (and a screen either

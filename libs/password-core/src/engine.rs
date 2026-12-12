@@ -13,7 +13,7 @@
 //! the tag failing. The container (`container.rs`) seals the whole image with one tag.
 //!
 //! turso's futures complete without a reactor on this IO: they are driven by a busy-polling
-//! `block_on`, as the dll's `Db` and the query cache of azul-storage do.
+//! `block_on`, as the dll's `Db` and the query cache of azlin-storage do.
 
 use std::fmt;
 use std::future::Future;

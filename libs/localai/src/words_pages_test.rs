@@ -2,7 +2,7 @@
 
 use crate::words::keys;
 
-static PAGES: [(&str, &str); 1] = [("azul-appkit ai_page.rs", include_str!("../../azul-appkit/src/ai_page.rs"))];
+static PAGES: [(&str, &str); 1] = [("azul-appkit ai_page.rs", include_str!("../../appkit/src/ai_page.rs"))];
 
 #[test]
 fn every_key_a_page_names_is_a_key_of_the_crate() {

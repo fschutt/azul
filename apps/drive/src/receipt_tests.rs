@@ -191,7 +191,7 @@ fn ent27_b06_the_files_name_holds_only_the_orders_letters_and_digits() {
 /// X-DELTA-AZDRIVE-MONEY-2: when the sale could not be recorded the user is told - the reason in
 /// one sentence, as a phrase of the window's language - and when it was recorded, or was bought on
 /// another computer, nothing is said. (The paid drive is delivered either way: the poll's tests
-/// in azcloud-kit hold that.)
+/// in azlin-cloud-kit hold that.)
 #[test]
 fn x_delta_azdrive_money_2_the_user_is_told_when_the_receipt_was_not_kept_and_only_then() {
     use azcloud_kit::pending::Recorded;

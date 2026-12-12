@@ -64,7 +64,7 @@ administrator, the roles and the seed data.
   invariants. `tests/rules_db.rs` loads them into the database and dumps them back, and tries the
   posted-entry lock and the period lock there.
 - `scripts/azerp_scenarios.py` cuts scenes out of them: `scripts/site_screens/states/erp-*.json`
-  and the `setup.app_state` of the e2e scenarios `examples/azul-erp/e2e/erp_*.json`.
+  and the `setup.app_state` of the e2e scenarios `apps/erp/e2e/erp_*.json`.
   `tests/rules_scenes.rs` checks that every scene decodes and holds rows of these files only.
 - The rules of the ledger and of the documents (design section 10.1) run on `mustermann.json` and
   on the overlays in `azul-erp-glue/tests/rules_*.rs`, as the lanes build the functions.

@@ -277,7 +277,7 @@ pub trait ErpDb: Send + Sync {
 /// The folder of this device's own state for the app `app`: the database file lives here. It is
 /// never inside the synced data root.
 ///
-/// The base folder is settled with `azul-appkit` (open item OI-8 of the design). Until then it is a
+/// The base folder is settled with `azlin-appkit` (open item OI-8 of the design). Until then it is a
 /// folder of the working directory, so that nothing is written anywhere surprising. The app name is
 /// cut to letters, digits, `-`, `_` and `.`, and a name without any of them becomes `app`.
 ///

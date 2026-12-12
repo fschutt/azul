@@ -1,4 +1,4 @@
-//! The editor's window: azul's `AppFrame`, the one every heavy app shares, laid out by azul-appkit's
+//! The editor's window: azul's `AppFrame`, the one every heavy app shares, laid out by azlin-appkit's
 //! `shell` (the phone rule, the pads, the tab strip's room).
 //!
 //! ```text

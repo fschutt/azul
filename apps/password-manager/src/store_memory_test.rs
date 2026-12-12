@@ -1,6 +1,6 @@
 //! A device that is short of memory is told what the vault needs, and the file is as it was. The cost
 //! of a new master-password slot follows what the person chose and what the device has free, and the
-//! person is told when it is lowered. The file is the golden file of `azul-password-core` (the
+//! person is told when it is lowered. The file is the golden file of `azlin-password-core` (the
 //! container of the earlier build, the sample vault, the password "master", the device "Laptop").
 
 use azul_appkit::l10n::{set_locale, t_args, Arg};
@@ -18,7 +18,7 @@ use azpasswordcore::{
 use crate::app::{cost_mib, COST_CHOICES};
 use crate::store::{backup_key, file_key, run_with, Budget, Done, Skipped, Work};
 
-const SAMPLE_V1: &[u8] = include_bytes!("../../azul-password-core/golden/sample_v1.azvault");
+const SAMPLE_V1: &[u8] = include_bytes!("../../../libs/password-core/golden/sample_v1.azvault");
 const ID: &str = "5d0f8d4e-6b8e-4c1e-9a43-1f4c2b7e9a10";
 const DEVICE_KEY: &str = "e865e385cb014cae5a0a347cf588583fcd8d23ff13c4f052c67e6a46a45d6728";
 const DEVICE_SLOT: &str = "0518414bcbe575ea";

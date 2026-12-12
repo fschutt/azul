@@ -1,4 +1,4 @@
-//! Find / replace in an open file and "go to line": azul-appkit's one
+//! Find / replace in an open file and "go to line": azlin-appkit's one
 //! matcher (`find::matches`: match case, whole word) run line by line over
 //! the piece table, so a million-line file is searched without ever being
 //! one string.

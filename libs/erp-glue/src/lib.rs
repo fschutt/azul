@@ -1,4 +1,4 @@
-//! azul-erp-glue: AzERP's business functions, plain Rust, tested without a window.
+//! azlin-erp-glue: AzERP's business functions, plain Rust, tested without a window.
 //!
 //! - [`ctx`]: the context a tool runs in (the database, the clock, the id source, the session, the
 //!   outbox, the PDF output), the registry of tools by name, and the error of a tool (design

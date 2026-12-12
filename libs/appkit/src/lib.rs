@@ -1,4 +1,4 @@
-//! azul-appkit: the skeleton the Azlin apps share (build ledger F2, F6, F7).
+//! azlin-appkit: the skeleton the Azlin apps share (build ledger F2, F6, F7).
 //!
 //! - [`args`]: the switches every app understands (`--screen`, `--size`,
 //!   `--theme`, `--mode`, `--shot`, `--sample`, `--data-dir`).
@@ -38,7 +38,7 @@
 //! - [`client_health`]: this device's client health, 0 to 100, for how much background work
 //!   it takes on - computed locally from azul's device-state readings (power, battery,
 //!   network); only the number may ever travel, never its parts.
-//! - [`files`]: file jobs (put / get / get-all / delete) on an azul-storage drive.
+//! - [`files`]: file jobs (put / get / get-all / delete) on an azlin-storage drive.
 //! - [`history`]: undo / redo of whole-state snapshots ([`UndoHistory`]).
 //! - [`job`]: background jobs of the document apps (open, calculate, save, export, import): a token with progress, a cancel flag and a
 //!   time budget, the board of running jobs, and the one line that says "Opening ..."; `job_ui` (feature `azul`) runs them on an azul
@@ -111,11 +111,11 @@
 //!   About; a header line, banded sections, OK / Cancel), the
 //!   window's title row, the window options (`NoTitle`, `--size`), the app
 //!   config (`--theme` / `--mode` over the settings file; with the `haiku-icons`
-//!   feature also Haiku's icons for the flora theme, from azul-icons-haiku), the
+//!   feature also Haiku's icons for the flora theme, from azlin-icons-haiku), the
 //!   `--shot` screenshot timer, and [`files`] jobs on an azul `Thread`.
 //!
 //! Everything but `pieces` and `ui` is plain Rust and tested without a window:
-//! `cargo test -p azul-appkit`.
+//! `cargo test -p azlin-appkit`.
 
 pub mod about;
 pub mod app_state;
@@ -124,7 +124,7 @@ pub mod app_state_ref_any;
 #[cfg(test)]
 mod app_state_test;
 // The shared config, in a crate of its own so that libazul can contain the storage engine
-// (see azul-appkit-config's description). The modules keep their paths here.
+// (see azlin-appkit-config's description). The modules keep their paths here.
 pub use azul_appkit_config::{anchors, args, azlin_config, data, phrase};
 pub mod arrive;
 pub mod client_health;

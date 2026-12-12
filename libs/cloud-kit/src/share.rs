@@ -1,6 +1,6 @@
 //! Sharing and the emergency calls.
 //!
-//! - A public link is a presigned GET (SigV4 query signing, azul-storage's
+//! - A public link is a presigned GET (SigV4 query signing, azlin-storage's
 //!   [`S3Drive::presigned_get_url`]) of one object: anyone with the URL reads
 //!   that object until it expires, no account needed. It is signed with this
 //!   device's temporary credentials, so it ends with them (12 hours at most) -

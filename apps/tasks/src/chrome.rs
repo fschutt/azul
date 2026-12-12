@@ -522,7 +522,7 @@ pub(crate) extern "C" fn on_command(mut data: RefAny, mut info: CallbackInfo) ->
     crate::with_tasks(&mut app, &mut info, |info, app, s| run(info, app, s, command))
 }
 
-/// Every ribbon button runs a [`Command`] through `on_command` (azul-appkit's ribbon builder).
+/// Every ribbon button runs a [`Command`] through `on_command` (azlin-appkit's ribbon builder).
 impl RibbonCommand for Command {
     fn click_data(self, app: &RefAny) -> RefAny {
         RefAny::new(CommandRef {

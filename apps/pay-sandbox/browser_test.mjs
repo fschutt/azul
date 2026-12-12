@@ -112,7 +112,7 @@ await new Promise((r) => receiver.listen(0, '127.0.0.1', r));
 const APP = `http://127.0.0.1:${receiver.address().port}`;
 
 // ---- the sandbox ----
-if (dashes < 0 && !existsSync(SANDBOX[0])) throw new Error(`no sandbox at ${SANDBOX[0]} (cargo build -p azul-pay-sandbox, or -- COMMAND...)`);
+if (dashes < 0 && !existsSync(SANDBOX[0])) throw new Error(`no sandbox at ${SANDBOX[0]} (cargo build -p azlin-pay-sandbox, or -- COMMAND...)`);
 const sandbox = spawn(SANDBOX[0], [...SANDBOX.slice(1), '--port', '0', '--webhook-url', `${APP}/hooks/{provider}`], { stdio: ['ignore', 'pipe', 'inherit'] });
 children.push(sandbox);
 sandbox.on('error', (e) => { throw new Error(`the sandbox did not start: ${e.message}`); });

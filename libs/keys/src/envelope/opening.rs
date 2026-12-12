@@ -125,7 +125,7 @@ pub fn open_with_key(
 /// errors), and last the key exchange and the AEAD ([`OpenError::NonContributory`],
 /// [`OpenError::Auth`]).
 ///
-/// Caller: INT-S15-1 (azul-storage unwraps), S15c1 (member, group, space and chain opens), S15d
+/// Caller: INT-S15-1 (azlin-storage unwraps), S15c1 (member, group, space and chain opens), S15d
 /// (a share's inner envelope).
 pub fn open(
     env: &Envelope,

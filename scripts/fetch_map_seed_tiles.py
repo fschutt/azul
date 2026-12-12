@@ -12,7 +12,7 @@ The tiles come from the URL template of the map widget's default layer
 the seed always matches the planet version the widget asks for. Run it again
 when that version changes.
 
-    python3 scripts/fetch_map_seed_tiles.py            # writes examples/azul-maps/assets/seed/
+    python3 scripts/fetch_map_seed_tiles.py            # writes apps/maps/assets/seed/
     python3 scripts/fetch_map_seed_tiles.py --check    # only checks what is there
 
 The data is OpenStreetMap's (ODbL) in the OpenMapTiles schema (CC BY 4.0),
@@ -32,9 +32,9 @@ USER_AGENT = "azul-supply-chain-gate (+https://github.com/fschutt/azul)"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WIDGET = os.path.join(ROOT, "layout", "src", "widgets", "map.rs")
-OUT = os.path.join(ROOT, "examples", "azul-maps", "assets", "seed")
+OUT = os.path.join(ROOT, "apps", "maps", "assets", "seed")
 
-# The tiles AzMaps embeds, as (z, x, y); examples/azul-maps/src/lib.rs names
+# The tiles AzMaps embeds, as (z, x, y); apps/maps/src/lib.rs names
 # the same five files.
 TILES = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 0, 1), (1, 1, 1)]
 

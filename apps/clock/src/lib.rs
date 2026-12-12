@@ -15,7 +15,7 @@
 //! - [`fmt`]: how durations and times read;
 //! - [`tone`]: the alarm sounds, synthesised into PCM for azul's AudioSink.
 //!
-//! [`ui`] is the window on top of it (azul + azul-appkit).
+//! [`ui`] is the window on top of it (azul + azlin-appkit).
 
 pub mod alarm;
 /// The ops of the scenario files and the debug server (the sample, a ring).

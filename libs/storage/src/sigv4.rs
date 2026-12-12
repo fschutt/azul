@@ -88,7 +88,7 @@ pub fn sha256_hex_of<R: std::io::Read>(mut reader: R) -> std::io::Result<String>
 }
 
 /// Lowercase hex of the SHA-384 of `data`. For new pins and keys of caches (the policy of the crypto audit of 2026-12-09:
-/// 384 bits where collision resistance matters); `azul-crypto` takes this role over when it lands.
+/// 384 bits where collision resistance matters); `azlin-crypto` takes this role over when it lands.
 #[must_use]
 pub fn sha384_hex(data: &[u8]) -> String {
     hex(&Sha384::digest(data))

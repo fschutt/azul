@@ -54,6 +54,8 @@ impl Target {
             project_root.join(spec),
             PathBuf::from(spec).join("Cargo.toml"),
             project_root.join(spec).join("Cargo.toml"),
+            project_root.join("apps").join(spec).join("Cargo.toml"),
+            project_root.join("libs").join(spec).join("Cargo.toml"),
             project_root.join("examples").join(spec).join("Cargo.toml"),
         ]
         .into_iter()

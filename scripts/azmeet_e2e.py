@@ -801,7 +801,7 @@ def direct_phase(args, binary, worker, logs, out, capped, skip, procs):
     # The invite link is behind the Preview's (?) in a call since the app frame (it was a column
     # beside the tiles): the link line - the link gives way, "Copy link" stays on one line (LOOK
     # 2026-10-03) - is the room view's now, in the Preview's body, and the scenario files
-    # (examples/azul-meet/e2e) look at it there.
+    # (apps/meet/e2e) look at it there.
 
     # The meeting's files in each side's data tree.
     check_files(ada, data[0], "Ben", deadline, procs)

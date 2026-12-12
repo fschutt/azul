@@ -127,7 +127,7 @@ pub enum Command {
     // The Text tool
     TextCommit,
     TextCancel,
-    /// azul-appkit's settings page (Appearance, Data, Shortcuts, About).
+    /// azlin-appkit's settings page (Appearance, Data, Shortcuts, About).
     Settings,
 }
 

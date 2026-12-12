@@ -27,9 +27,9 @@
 //! The search field and the destination's field are one text: the search is a search for the
 //! destination.
 //!
-//! Pins are kept in the data tree (`maps/pins.json`, through azul-appkit's
+//! Pins are kept in the data tree (`maps/pins.json`, through azlin-appkit's
 //! file jobs on a Thread); the last viewport, the panel's fold and the map style in settings.json.
-//! azul-appkit gives the switches (`--theme`, `--mode`, `--size`, `--shot`,
+//! azlin-appkit gives the switches (`--theme`, `--mode`, `--size`, `--shot`,
 //! `--data-dir`) and the settings page (the gear, Mod+,). Arrows pan, `+` /
 //! `-` zoom (not while a travel field is being typed in). The tiles come from
 //! `--tiles <url template>`, else `AZMAPS_TILES`, else the shared Azlin
@@ -70,7 +70,7 @@
 //!
 //! Nothing here blocks the UI thread: the tiles are fetched, decoded AND drawn
 //! on the map's workers, the pins file and settings.json go through
-//! azul-appkit's file thread, a route is worked out on the route worker
+//! azlin-appkit's file thread, a route is worked out on the route worker
 //! (`route.rs`), a place name is looked up on the geocoder worker
 //! (`geocode.rs`). A keystroke in a travel field is the field's own edit: the
 //! window is rebuilt only for the suggestions that come back. A pan or a zoom
@@ -161,7 +161,7 @@ use crate::{
     route::{route_source, Online, RouteKind, RouteProgress, RouteReply, RouteRequest, RouteSource, Tiles},
 };
 
-/// What azul-appkit's switches know about AzMaps.
+/// What azlin-appkit's switches know about AzMaps.
 pub static SPEC: AppSpec = AppSpec {
     name: "AzMaps",
     binary: "AzMaps",
@@ -472,7 +472,7 @@ struct MapState {
     /// The viewport changed and is not kept yet; ticks since the change.
     view_dirty: bool,
     view_idle_ticks: u32,
-    /// azul-appkit's kit and the data root its file jobs run against.
+    /// azlin-appkit's kit and the data root its file jobs run against.
     kit: RefAny,
     data_root: PathBuf,
     /// The pins file's key in the data tree (`maps/pins.json`).
@@ -1708,7 +1708,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let frame = ui::Frame { size, insets: raw.inside_root(), title: kit::title_insets(&info), text_scale, wide, narrow };
     s.frame.set(Some(frame));
     let content = if kit::settings_open(&s.kit) {
-        // azul-appkit's settings page: Appearance, Data, Shortcuts, About.
+        // azlin-appkit's settings page: Appearance, Data, Shortcuts, About.
         Dom::create_div()
             .with_css(COLUMN)
             .with_child(kit::title_row(SPEC.name))
@@ -2300,7 +2300,7 @@ extern "C" fn on_credits_tap(mut data: RefAny, _info: CallbackInfo) -> Update {
     Update::RefreshDom
 }
 
-/// The gear: azul-appkit's settings page.
+/// The gear: azlin-appkit's settings page.
 extern "C" fn on_settings_open(mut data: RefAny, _info: CallbackInfo) -> Update {
     if let Some(kit_ref) = kit_of(&mut data) {
         kit::open_settings(&kit_ref, None);

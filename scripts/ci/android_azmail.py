@@ -23,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mobile_qa as q  # noqa: E402
 
-# the sample messages' subjects (examples/azul-mail/scripts/sample_mail/INBOX), most telling first
+# the sample messages' subjects (apps/mail/scripts/sample_mail/INBOX), most telling first
 SUBJECTS = ("Garden Weekly", "Re: Garden plan", "Seed invoice", "Grüße aus München")
 NEW_MAIL = ("New Email", "New Message")
 # The inbox's own command, by its exact label: the compose window has a status line "New message" that a substring match takes for it.

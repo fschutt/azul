@@ -48,7 +48,7 @@ pub enum LostCas {
 /// Implements planning/architecture.md section 2.5 (the client first reads whether the write landed)
 /// and section 6.10 A7.
 ///
-/// Caller: SYNC-CLIENT (azcloud-kit's sync engine, after a lost connection or a timeout on
+/// Caller: SYNC-CLIENT (azlin-cloud-kit's sync engine, after a lost connection or a timeout on
 /// `head_cas`); S47c's restore stories.
 pub fn resolve_lost_cas(
     expected: Option<Version>,

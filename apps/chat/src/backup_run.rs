@@ -1,6 +1,6 @@
 //! The backup of the conversations into the team drive, and the restore from it, on threads (a drive can be slow: never on the
 //! window's thread). The team drive is the folder on this computer that AzDrive keeps in sync (`drive_dir`); the segments are sealed
-//! under the history key before they are written (azul-chat-core's `backup`), so the drive and whoever reads it see no text.
+//! under the history key before they are written (azlin-chat-core's `backup`), so the drive and whoever reads it see no text.
 //!
 //! A copy runs once a minute while the backup is on, and when the person asks. A restore reads every device's folders of the drive and
 //! folds the records the device lacks into its logs and its store.

@@ -89,7 +89,7 @@ fn c10_crate_hygiene() {
     let dependencies: BTreeSet<String> = section_keys(&manifest, "[dependencies]")
         .into_iter()
         .collect();
-    let expected: BTreeSet<String> = ["azlin-keys", "azul-crypto", "zeroize", "thiserror"]
+    let expected: BTreeSet<String> = ["azlin-keys", "azlin-crypto", "zeroize", "thiserror"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -119,7 +119,7 @@ fn c10_crate_hygiene() {
     let keys = section_value(&manifest, "[dependencies]", "azlin-keys").expect("azlin-keys line");
     assert!(keys.contains("default-features = false"), "{keys}");
     let crypto =
-        section_value(&manifest, "[dependencies]", "azul-crypto").expect("azul-crypto line");
+        section_value(&manifest, "[dependencies]", "azlin-crypto").expect("azlin-crypto line");
     assert!(crypto.contains("default-features = false"), "{crypto}");
 
     // The features: `os-rng` forwards to azlin-keys, `mutants` is declared by this crate alone

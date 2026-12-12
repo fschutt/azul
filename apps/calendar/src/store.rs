@@ -1,5 +1,5 @@
 //! Every durable write of AzCalendar - events, calendars, the settings, the To-Do bar's tasks,
-//! exports - goes through the azul-storage `Drive` (a `LocalDrive` on the data folder today,
+//! exports - goes through the azlin-storage `Drive` (a `LocalDrive` on the data folder today,
 //! the user's `S3Drive` later), on an azul `Thread`, never from a callback (DEDUP_EDITORS B2).
 //!
 //! A callback queues the write in one of two write-behind queues (`azul_pim::write_queue`,

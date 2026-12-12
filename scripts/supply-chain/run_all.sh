@@ -13,7 +13,7 @@
 # The vendor tree is ~1.1 GB and is removed on exit unless --keep-vendor.
 #
 # Every Cargo.lock that git tracks is gated, not only the root one (`lockfile_guard.py --list-locks`): the runtime library of the on-device
-# AI (examples/azul-localai-candle) has a workspace, a lock and a cargo-vet store of its own. Its crates are vendored into the same tree.
+# AI (libs/localai-candle) has a workspace, a lock and a cargo-vet store of its own. Its crates are vendored into the same tree.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

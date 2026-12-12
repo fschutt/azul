@@ -547,7 +547,7 @@ impl<'a> Routed<'a> {
 
 /// Where an [`S3Drive`]'s requests go and how often they are tried: the seam of a drive whose
 /// bucket answers at several endpoints (an Azlin drive's block endpoint and nodes,
-/// azcloud-kit's failover). [`Router::send`] sends one request - [`Routed::signed_for`] each
+/// azlin-cloud-kit's failover). [`Router::send`] sends one request - [`Routed::signed_for`] each
 /// endpoint it tries, through `transport` - and returns the answer the drive reads (any
 /// status), or why no endpoint answered. Without a router every request goes once to the
 /// drive's endpoint.

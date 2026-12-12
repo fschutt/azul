@@ -305,7 +305,7 @@ fn hang(remote: &Remote, device: &str, wait: Duration) {
 /// encrypted metadata, its keys): a read-only drive refuses new content only, so the owner's
 /// deletes still commit.
 fn is_content(key: &str) -> bool {
-    // `data/` is where an encrypted drive keeps its AZL1 objects (azul-storage's DATA_PREFIX).
+    // `data/` is where an encrypted drive keeps its AZL1 objects (azlin-storage's DATA_PREFIX).
     if key.starts_with("data/") || key.contains(".azlin/blobs/") {
         return true;
     }

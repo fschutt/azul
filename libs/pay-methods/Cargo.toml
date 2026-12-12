@@ -1,5 +1,5 @@
 [package]
-name = "azul-pay-methods"
+name = "azlin-pay-methods"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
@@ -8,9 +8,12 @@ description = "The payment methods registry: what people pay with in each countr
 
 # Only crates azul's lockfile already has; the toml range also takes the 1.x of the services that
 # build it from here (its `from_str` is the same).
+
+[lib]
+name = "azul_pay_methods"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 toml = ">=0.8.23, <2"
 # The one table of a currency's decimals (`azlin_contract::minor_digits`): serde only, and the
 # services that build this crate from here have it already.
-azlin-contract = { path = "../azlin-contract" }
+azlin-contract = { path = "../contract" }

@@ -9,7 +9,7 @@
 //!
 //! The app is an example crate this one cannot link, so this reads its SOURCE, the way
 //! `azul_maps_floating_layout_fits_a_phone.rs` does: the styles are the constants of
-//! `examples/azul-maps/src/drive_ui.rs` and `lib.rs`, the keys are the engine's own buttons in the Android
+//! `apps/maps/src/drive_ui.rs` and `lib.rs`, the keys are the engine's own buttons in the Android
 //! style, the root is the map's own root inside the bars of the emulator.
 
 use std::sync::Arc;
@@ -31,10 +31,10 @@ use azul_layout::{
 };
 use rust_fontconfig::FcFontCache;
 
-/// `examples/azul-maps/src/drive_ui.rs`, `lib.rs` and `flow.rs`, verbatim, at compile time.
-const DRIVE: &str = include_str!("../../examples/azul-maps/src/drive_ui.rs");
-const MAPS: &str = include_str!("../../examples/azul-maps/src/lib.rs");
-const FLOW: &str = include_str!("../../examples/azul-maps/src/flow.rs");
+/// `apps/maps/src/drive_ui.rs`, `lib.rs` and `flow.rs`, verbatim, at compile time.
+const DRIVE: &str = include_str!("../../apps/maps/src/drive_ui.rs");
+const MAPS: &str = include_str!("../../apps/maps/src/lib.rs");
+const FLOW: &str = include_str!("../../apps/maps/src/flow.rs");
 
 /// The value of `const <name>: &str = "...";` in `source` as the compiler reads it: a `\` at the end of a line
 /// continues the literal on the next one without its indentation.

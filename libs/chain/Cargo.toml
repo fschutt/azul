@@ -11,7 +11,7 @@ description = "Azlin chain: signed hash chains (team log, space chains): entries
 publish = false
 
 [dependencies]
-azlin-keys = { path = "../azlin-keys", default-features = false }
-azlin-seams = { path = "../azlin-seams" }
+azlin-keys = { path = "../keys", default-features = false }
+azlin-seams = { path = "../seams" }
 zeroize = "1.8"
 thiserror = "2"

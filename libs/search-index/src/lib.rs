@@ -1,12 +1,12 @@
-//! azul-search-index: the full-text index of a drive, for the Azlin apps' search.
+//! azlin-search-index: the full-text index of a drive, for the Azlin apps' search.
 //!
-//! AzDrive's search box finds names by walking the drive (azul-search) and contents by reading
+//! AzDrive's search box finds names by walking the drive (azlin-search) and contents by reading
 //! every file - fast for a folder, slow for a home folder, and blind to the text of an office
 //! document, a mail or a PDF. A drive's index answers the contents part at once: one tantivy
 //! index per drive (`DriveIndex`, in a folder of the app's cache), the text of every file in
 //! it ([`extract`]: plain files, Word / Excel / PowerPoint / OpenDocument / EPUB documents,
 //! mail, PDFs through the app's reader), kept up to date by [`DriveIndex::update`]: the same
-//! walk as the search box's (azul-search's `list_files`, its filters), and only the files whose
+//! walk as the search box's (azlin-search's `list_files`, its filters), and only the files whose
 //! size or date changed are read again (the list of what the index read sits beside it). A query
 //! ([`DriveIndex::query`]) is words and word beginnings - the last word may be half typed
 //! ("quarterly rep" finds "quarterly report") -, below a folder of the drive, best first; what

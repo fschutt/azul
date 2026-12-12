@@ -5,7 +5,7 @@
 //!
 //! With no page open the block names the section the sidebar shows (a notebook, a tag, All notes).
 //!
-//! The Home tab shows the band (azul-appkit's `HomeBand`), the same rows as in the other document apps:
+//! The Home tab shows the band (azlin-appkit's `HomeBand`), the same rows as in the other document apps:
 //!
 //! - the title of the page, or the name of the shown section, big (two lines on a phone, the second ending in an ellipsis);
 //! - the bar, which searches the pages and takes `/commands` (`ui_bar.rs`).

@@ -765,7 +765,7 @@ fn field_widget(app: &RefAny, id: u64, field: ComposeField, value: &str) -> Text
         )
 }
 
-/// What is still typed goes with the line on Send (azul-pim's, shared with AzCalendar's
+/// What is still typed goes with the line on Send (azlin-pim's, shared with AzCalendar's
 /// attendees).
 pub(crate) use azul_pim::mail_address::line_with;
 

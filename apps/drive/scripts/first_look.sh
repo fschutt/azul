@@ -1,8 +1,8 @@
 #!/bin/sh
 # AzDrive's first look: the window as it opens at 1280 x 800 over the sample files, ONE picture, for the pair of the redesign's BEFORE and
-# AFTER (examples/azul-drive/e2e/first_look.json: the five steps of QA's qa_probe_azdrive_first_look.json and a caption).
+# AFTER (apps/drive/e2e/first_look.json: the five steps of QA's qa_probe_azdrive_first_look.json and a caption).
 #
-#   examples/azul-drive/scripts/first_look.sh <AzDrive binary> <picture folder> [app argument ...]
+#   apps/drive/scripts/first_look.sh <AzDrive binary> <picture folder> [app argument ...]
 #
 # The arguments after the folder are the app's own: the old AzDrive (before the sidebar family) takes `--screen home --sample`, the new one
 # `--screen home --sample --form desktop`. Home, the drives file, the caches and the keyring lie in a folder of their own, so the run stays

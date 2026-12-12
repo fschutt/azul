@@ -38,7 +38,7 @@
       {
         "op": "simulate_open",
         "files": [
-          "examples/azul-show/e2e_files/big_2000.pptx"
+          "apps/show/e2e_files/big_2000.pptx"
         ]
       },
       {
@@ -130,7 +130,7 @@
       {
         "op": "simulate_open",
         "files": [
-          "examples/azul-show/e2e_files/marlow_pitch.pptx"
+          "apps/show/e2e_files/marlow_pitch.pptx"
         ]
       },
       {

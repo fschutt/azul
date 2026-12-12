@@ -832,7 +832,7 @@ pub(crate) const CRATE_DIRS: &[(&str, &str)] = &[
     ("azul_layout", "layout/src"),
     ("azul_dll", "dll/src"),
     // The facade of the Sync SDK: a workspace member under `examples/`, read like the others.
-    ("azul_storage_sdk", "examples/azul-storage-sdk/src"),
+    ("azul_storage_sdk", "libs/storage-sdk/src"),
 ];
 
 /// A public free function, as `autofix add <Class>.<name> --fn <path>`

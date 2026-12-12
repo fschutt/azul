@@ -4,7 +4,7 @@
 //! | module | what it holds |
 //! |---|---|
 //! | [`header`] | the 24 bytes every sealed file starts with: magic and kind, format version, suite id, key id |
-//! | [`suite`] | the suite table and the ONE file that calls `azul-crypto` (no primitive crate is named in this crate) |
+//! | [`suite`] | the suite table and the ONE file that calls `azlin-crypto` (no primitive crate is named in this crate) |
 //! | [`keys`] | the drop key pair, and the public half a server is given |
 //! | [`keyfile`] | the secret half sealed under a key the caller names, as the drive keeps it |
 //! | [`seal`] | [`seal::seal`] and [`seal::open`]: the two calls of the role `drop.seal` |
@@ -17,7 +17,7 @@
 //! The format follows the crypto audit of 2026-12-09, section 0.4: magic `AZX` and a kind byte, a
 //! format version, a suite id, a key id, a flags byte. An opener takes a LIST of suites it accepts. A
 //! suite it does not know is [`DropError::UnknownSuite`], never skipped and never taken for
-//! another. A caller names the role, never an algorithm. The sealing is `azul-crypto`'s `seal_to` and
+//! another. A caller names the role, never an algorithm. The sealing is `azlin-crypto`'s `seal_to` and
 //! `open`, with the bytes this crate wrote first (`vectors/suite5.kat` pins them).
 //!
 //! No libazul, no files, no clock, no threads, no global state.

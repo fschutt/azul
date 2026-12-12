@@ -512,7 +512,7 @@ fn wipe_entries(entries: Vec<(u64, Value)>) {
 /// The chunk hashes inside are key material: no `Clone` (a copy is [`PointerV2::duplicate`]), a
 /// redacted `Debug`.
 ///
-/// Caller: INT-S14-1 (azul-storage writes and reads pointers), INT-S14-2 (azcloud-kit's sync engine),
+/// Caller: INT-S14-1 (azlin-storage writes and reads pointers), INT-S14-2 (azlin-cloud-kit's sync engine),
 /// INT-S16 (log records carry signed pointers).
 #[derive(PartialEq, Eq)]
 pub struct PointerV2 {
@@ -634,7 +634,7 @@ impl fmt::Debug for PointerV2 {
 
 /// What reading a pointer's bytes gives: a pointer of this build's format, or the word that a newer
 /// format wrote it. A newer pointer is NEVER damage: the caller shows "update the app to open it" and
-/// changes nothing (the idea of `azul-storage`'s `meta/pointer.rs::newer_format`).
+/// changes nothing (the idea of `azlin-storage`'s `meta/pointer.rs::newer_format`).
 ///
 /// The pointer is boxed (DRIFT X-DELTA-W1S14D-8: a pointer is about 400 bytes and the other variant
 /// one): `Decoded::Current(p)` gives a `Box<PointerV2>`, which dereferences to the pointer (`*p` moves

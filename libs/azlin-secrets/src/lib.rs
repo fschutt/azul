@@ -17,7 +17,7 @@
 //! present before a value is shown, and who may see what are the app's. A [`SecretsError`]
 //! says what happened; the app puts it into words.
 //!
-//! Encryption goes through azul-crypto. A store of kind `azlin` or `libsql` has a 256 bit
+//! Encryption goes through azlin-crypto. A store of kind `azlin` or `libsql` has a 256 bit
 //! root key in the keyring (suite 4). Each version of a secret has a data key of its own
 //! and is encrypted with it (suite 3); the data key is wrapped with the root key. Both are
 //! bound to the secret's scope, name and version. A Vault server encrypts its values

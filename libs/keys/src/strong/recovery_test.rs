@@ -119,7 +119,7 @@ fn a_code_draws_32_bytes_and_a_failing_source_makes_none() {
 
 #[test]
 fn the_check_value_is_the_first_four_bytes_of_its_derivation() {
-    // The primitive has its own known-answer tests in azul-crypto, so the role is the reference here.
+    // The primitive has its own known-answer tests in azlin-crypto, so the role is the reference here.
     let bytes = [7u8; CODE_BYTES];
     let derived = blake3_derive_key("azlin 2026-12 strong recovery code check v1", &bytes);
     let c = StrongCode::from_secret(Secret::from_bytes(bytes));

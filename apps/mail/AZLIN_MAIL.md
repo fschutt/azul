@@ -241,7 +241,7 @@ or relays mail.
 
 ## 9. The seam for incoming mail
 
-The customer's Cloudflare Email Worker (`examples/azlin-mail-worker`) files each message with the
+The customer's Cloudflare Email Worker (`apps/mail-worker`) files each message with the
 customer's bucket credentials. An Azlin drive is always encrypted: the Worker seals the message to
 the drive's drop key (AZD1) and puts it at `.azlin/drop/<random>`, and a device of the drive opens
 it and files it into the encrypted `mail/` folders. A Worker without the drop key **fails
@@ -256,7 +256,7 @@ index to update (the listing is the index) and no state to write (unread is no m
 
 - `scripts/azlin_mock_stack.py`: a Python token server (the `/v1/drives` routes AzMail uses,
   rotation and reuse detection included) in front of AzDrive's stdlib S3 test server
-  (`examples/azul-drive/scripts/s3_server.py`), on free ports or `--token-port 8081 --s3-port
+  (`apps/drive/scripts/s3_server.py`), on free ports or `--token-port 8081 --s3-port
   9000`.
 - `scripts/azlin_token_conformance.py --mock` / `--token-url <URL>`: the same HTTP checks
   against the mock and against the real token server (`azctl dev up --processes`), so the two
@@ -273,14 +273,14 @@ index to update (the listing is the index) and no state to write (unread is no m
 - `scripts/azlin_client.py`: the scripts' one client of the token server and of a drive's
   bucket.
 - The Rust side's tests: `azlin.rs` (names, markers, the session, the token server client over
-  a fake transport, the endpoints; now in examples/azul-mail-core) and `azlin_sync.rs`
+  a fake transport, the endpoints; now in libs/mail-core) and `azlin_sync.rs`
   (Send/Receive and every action, with a folder on disk as the drive).
 
 ## 11. Other mail programs: the Azlin Bridge
 
 Apple Mail, Outlook and Thunderbird reach the same mailbox through the Azlin Bridge
-(examples/azul-bridge): IMAP and SMTP submission on 127.0.0.1 of the user's own computer. It
-reads and writes exactly this layout (through azul-mail-core's `azlin` module):
+(apps/bridge): IMAP and SMTP submission on 127.0.0.1 of the user's own computer. It
+reads and writes exactly this layout (through azlin-mail-core's `azlin` module):
 
 - Mailboxes are the folders under `mail/` with the roles of section 1 (`INBOX`, and `\Sent`,
   `\Drafts`, `\Archive`, `\Junk`, `\Trash` on the well-known ones), names in modified UTF-7.

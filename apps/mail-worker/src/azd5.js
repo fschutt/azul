@@ -1,6 +1,6 @@
 // A drop sealed to the drive's HYBRID drop key: the file azlin-drop writes for suite 5 (X25519 and
 // ML-KEM-1024 together, then XChaCha20-Poly1305). Web Crypto has no ML-KEM, so the sealing is
-// the Rust code of examples/azlin-drop, built as a WebAssembly module (examples/azlin-drop-wasm,
+// the Rust code of libs/drop, built as a WebAssembly module (libs/drop-wasm,
 // `sh build-wasm.sh`). This file loads that module and calls it.
 //
 //   bytes    0  24  header: "AZX", kind 1, format 1, suite 5 (two bytes), the key id (16), flags 0

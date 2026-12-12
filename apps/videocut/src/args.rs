@@ -1,4 +1,4 @@
-//! The command line, on azul-appkit's switches (`--screen`, `--size`,
+//! The command line, on azlin-appkit's switches (`--screen`, `--size`,
 //! `--theme`, `--mode`, `--shot`, `--sample`, `--data-dir`) plus a bare
 //! project id: `AzVideoCut [OPTIONS] [PROJECT]`.
 

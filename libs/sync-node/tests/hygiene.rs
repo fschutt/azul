@@ -123,7 +123,7 @@ fn crate_hygiene() {
     // Package facts.
     assert_eq!(
         section_value(&manifest, "[package]", "name").as_deref(),
-        Some("\"azlin-sync\"")
+        Some("\"azlin-sync-node\"")
     );
     assert_eq!(
         section_value(&manifest, "[package]", "edition").as_deref(),
@@ -499,7 +499,7 @@ fn every_cited_plan_section_exists_in_the_plan() {
 
 /// Each guard of the crate (`mutant!("id")`) with the test that must fail when it is turned off: the
 /// mutation standard (QUALITY rule 12) kept as one table. The mutant hold runs every id with
-/// `AZLIN_MUTANT=<id> cargo test -p azlin-sync --features azlin-seams/mutants` and expects the red test.
+/// `AZLIN_MUTANT=<id> cargo test -p azlin-sync-node --features azlin-seams/mutants` and expects the red test.
 const MUTANTS: &[(&str, &str)] = &[
     // the register
     (

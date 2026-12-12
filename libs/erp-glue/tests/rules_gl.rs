@@ -1,7 +1,7 @@
 //! General ledger (`accounting`): posting, reversing, the period lock, numbering and the audit rows.
 //!
 //! Lane L3a fills these in with `post_journal_entry`, `reverse_journal_entry`, `trial_balance` and
-//! `check_invariants` of `azul-erp-glue::ledger`. The three tests that the fixture answers without the
+//! `check_invariants` of `azlin-erp-glue::ledger`. The three tests that the fixture answers without the
 //! ledger (`gl_posted_entries_balance`, `gl_trial_balance_is_zero`, `gl_balance_sheet_equation`) are
 //! written in `azul-erp-core/tests/rules_fixtures.rs`, and `gl_posted_entry_raw_update_aborts` is in
 //! `azul-erp-core/tests/rules_db.rs` (ignored until lane L1's database is built).

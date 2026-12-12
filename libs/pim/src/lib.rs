@@ -1,10 +1,10 @@
-//! azul-pim: the personal-information logic the Azlin apps share.
+//! azlin-pim: the personal-information logic the Azlin apps share.
 //!
 //! AzCalendar, AzTasks, AzContacts and AzMail each grew their own copy of the
 //! same small pieces (scripts/DEDUP_EDITORS_2026_10_02.md, C1): month math,
 //! repeat rules, the content lines of `.ics` and `.vcf` files, address lines,
 //! search, initials, and two task files that claimed one layout. They live
-//! here once, as plain Rust (no azul dependency, like `azul-storage`), with
+//! here once, as plain Rust (no azul dependency, like `azlin-storage`), with
 //! the tests of every copy they replace.
 //!
 //! - [`dates`]: days in a month, month steps (strict for RRULE, clamped for a
@@ -20,7 +20,7 @@
 //! - [`search`]: "every word, any case, diacritics folded" matching.
 //! - [`initials`]: an avatar's initials from a name.
 //! - [`task`] and [`task_store`]: the one task store - `tasks/<list>/<task
-//!   uuid>.json` - every app reads and writes, through `azul-storage`'s
+//!   uuid>.json` - every app reads and writes, through `azlin-storage`'s
 //!   `Drive`, with the migration of AzCalendar's old To-Do bar files.
 //! - [`vtodo`]: to-dos as iCalendar (VTODO) and back - AzTasks' import and
 //!   export, the Azlin Bridge's CalDAV task lists.

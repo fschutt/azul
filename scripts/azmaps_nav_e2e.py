@@ -47,7 +47,7 @@ TAG = "azmaps-nav"
 WIDTH, HEIGHT = 1100, 760
 MAP = "__azmaps_map"
 HERE = os.path.dirname(os.path.abspath(__file__))
-FIXTURES = os.path.join(HERE, "..", "examples", "azul-maps", "tests", "fixtures")
+FIXTURES = os.path.join(HERE, "..", "apps", "maps", "tests", "fixtures")
 TAKEOUT = os.path.join(FIXTURES, "takeout")
 NMEA = os.path.join(FIXTURES, "drive-berlin.nmea")
 # Berlin Hbf (Europaplatz) to Alexanderplatz: the replay fixture's drive.

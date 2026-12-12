@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Mutation check of the link crate: a change to the source that no test notices is a test that is missing.
 
-    python3 -I examples/azul-review-link/scripts/mutate.py <table> [--only N[,N...]] [--timeout SECONDS]
+    python3 -I libs/review-link/scripts/mutate.py <table> [--only N[,N...]] [--timeout SECONDS]
 
 <table> is `client` (the phone client, the store and the discovery list: tests need no engine) or `iroh` (the transport adapter: its
-tests run over the real iroh engine, so libazul and the generated bindings must be there, see gate_mac.sh in examples/azul-companion).
+tests run over the real iroh engine, so libazul and the generated bindings must be there, see gate_mac.sh in apps/companion).
 
 For each row of the table (mutations_<table>.py: file, old text, new text, what it does) the old text is replaced once, the table's
 tests run, and the file is put back (also when the run is interrupted). The unmutated tests run first: if they fail, nothing is

@@ -1,5 +1,5 @@
-//! The ids of the crypto audit (the number space is `azul-crypto`'s) and the content id. The
-//! signature registry, the suites and the verifiers moved to `azul-crypto`; its tests hold them.
+//! The ids of the crypto audit (the number space is `azlin-crypto`'s) and the content id. The
+//! signature registry, the suites and the verifiers moved to `azlin-crypto`; its tests hold them.
 
 use super::*;
 

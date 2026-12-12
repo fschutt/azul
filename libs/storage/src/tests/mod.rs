@@ -146,7 +146,7 @@ mod azl1;
 /// azlin-compress's own test inputs (deflated ZIPs, PNGs, PDFs, gzip files from seeds), shared
 /// so the transformed objects here are made the way the crate's tests make them.
 #[cfg(feature = "encryption")]
-#[path = "../../../azlin-compress/tests/common/mod.rs"]
+#[path = "../../../compress/tests/common/mod.rs"]
 pub(crate) mod compress_inputs;
 /// AZL1 version 2: transformed files (JPEG, Office, PNG, PDF) sealed, read back every way,
 /// refused when changed; compression on by default.

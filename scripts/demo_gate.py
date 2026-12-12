@@ -33,7 +33,7 @@ def package_name(package_id):
          azul-core 0.0.21 (path+file:///x/core)          legacy
          path+file:///x/core#azul-core@0.0.21            named
          registry+https://...index#azul-core@0.0.21      named, from a registry
-         path+file:///x/examples/azul-writer#0.1.0       no name: the directory is named after it
+         path+file:///x/apps/writer#0.1.0       no name: the directory is named after it
     """
     if " " in package_id and not package_id.startswith(("path+", "registry+", "git+", "sparse+")):
         return package_id.split(" ", 1)[0]

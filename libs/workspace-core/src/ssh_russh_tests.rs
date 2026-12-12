@@ -1,7 +1,7 @@
 //! The SSH client of the phones, the parts that need no server: the key it takes, the exchanges it
 //! offers, and the refusals that come before any connection. The connection itself (the key exchange,
 //! the host key, the sign-in, a command, a copied file) is tested against a real server on the
-//! loopback in `azul-workspace-testbeds`.
+//! loopback in `azlin-workspace-testbeds`.
 
 use std::{
     path::PathBuf,

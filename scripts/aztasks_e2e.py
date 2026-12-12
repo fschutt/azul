@@ -56,7 +56,7 @@ def log(line):
     print("[aztasks-e2e] %s" % line, flush=True)
 
 
-# AzTasks' DOM ids carry the app's prefix `__aztasks_` (examples/azul-tasks/src/ids.rs, the
+# AzTasks' DOM ids carry the app's prefix `__aztasks_` (apps/tasks/src/ids.rs, the
 # wave-6 prefix ruling): the `#name`s in the steps above are `#__aztasks_name` (`app.sel`);
 # an older build's bare names are detected (`app.detect_naming`).
 PREFIX = "__aztasks_"

@@ -51,7 +51,7 @@ PICTURE = "__azpdf_picture-1"
 STEPS = 12
 STEP_PX = 24
 # How long the view has to keep its size before the pages are laid out at it
-# (`RESIZE_SETTLE_MS` in examples/azul-pdf/src/model.rs), less a margin for
+# (`RESIZE_SETTLE_MS` in apps/pdf/src/model.rs), less a margin for
 # the two clocks: a step at least this slow may settle the drag once.
 SETTLE_MS = 150 - 20
 WORDS = ("the quick brown fox jumps over a lazy dog while seven wizards box "

@@ -1,7 +1,7 @@
 //! The catalog: the 30 view files together, the groups and pages of the sidebar, and what each
 //! endpoint needs to be seen (design sections 4.3, 5 and 6.7).
 //!
-//! The files are normalised by `scripts/azerp_views_normalise.py` and packed by `azul-erp-core`
+//! The files are normalised by `scripts/azerp_views_normalise.py` and packed by `azlin-erp-core`
 //! (`data_ui::files()`); this module reads them. Each file has a `menu` block (the pages of the
 //! sidebar: key, path, group, view, order); `menu.json` holds the groups in order and the
 //! top-level views that are no page, each with its reason; `api_index.json` says which permissions
@@ -158,7 +158,7 @@ impl Catalog {
         Ok((catalog, views))
     }
 
-    /// The catalog and the views of the packed files of `azul-erp-core`. A file that does not read
+    /// The catalog and the views of the packed files of `azlin-erp-core`. A file that does not read
     /// is said on stderr and the window shows what it has (nothing).
     #[must_use]
     pub fn embedded() -> (Catalog, ViewFile) {

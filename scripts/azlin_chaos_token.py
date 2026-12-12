@@ -38,7 +38,7 @@ the unit of the logical refactoring that makes it pass:
 
 Every request to the token server says its hello (`x-azlin-client: azlin-chaos/1.0.0;
 contract=<n>`) and, where the call spends or grants something, `x-azlin-idempotency` (the same
-on a retry) - both as the contract crate (examples/azlin-contract) defines them. Drive tokens, claim secrets and issue
+on a retry) - both as the contract crate (libs/contract) defines them. Drive tokens, claim secrets and issue
 keys are secret: none is printed. Exit code: the number of failed scenarios.
 """
 import argparse

@@ -76,7 +76,7 @@ def main() -> int:
             #   1. "azul-writer 0.2.0 (path+file:///...)"      -- legacy
             #   2. "path+file:///...#azul-writer@0.2.0"        -- newer, renamed dir
             #   3. "path+file:///...#azul-writer"              -- newer, no version
-            #   4. "path+file:///examples/azul-writer#0.1.0"   -- newer, and cargo
+            #   4. "path+file:///apps/writer#0.1.0"   -- newer, and cargo
             #      OMITS the name entirely when the directory is already named
             #      after the package. This is the one that bit us: the resolver
             #      returned "no bin artifact" for azul-writer while

@@ -1,7 +1,7 @@
 // The suite 5 sealing of the Worker: azd5.js and the WebAssembly module built from
-// examples/azlin-drop-wasm. The module must be built first (`sh build-wasm.sh`); a missing one
+// libs/drop-wasm. The module must be built first (`sh build-wasm.sh`); a missing one
 // fails these tests, it does not skip them. The known-answer vector is the Rust crate's own
-// (examples/azlin-drop/vectors/suite5.kat): the module has to give its bytes.
+// (libs/drop/vectors/suite5.kat): the module has to give its bytes.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -13,7 +13,7 @@ import { deliver, handler } from "../src/worker.js";
 
 const encoder = new TextEncoder();
 const WASM_PATH = process.env.AZLIN_DROP_WASM ?? new URL("../src/azlin_drop.wasm", import.meta.url);
-const KAT_PATH = new URL("../../azlin-drop/vectors/suite5.kat", import.meta.url);
+const KAT_PATH = new URL("../../../libs/drop/vectors/suite5.kat", import.meta.url);
 
 function loadModule() {
   let bytes;

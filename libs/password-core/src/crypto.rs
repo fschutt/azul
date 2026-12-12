@@ -260,7 +260,7 @@ impl KdfParams {
     /// default is 512. It is held to 64 up to 1024.
     ///
     /// A choice at or over the floor of a new slot is lowered to what the device has free.
-    /// `password_cost_for` of azul-crypto does that, and `DeviceCost::lowered` says it. The floor is
+    /// `password_cost_for` of azlin-crypto does that, and `DeviceCost::lowered` says it. The floor is
     /// `min_new_kdf_memory_kib`, 512 MiB. A device with less than the floor free cannot make the
     /// slot. The error names the need.
     ///
@@ -350,7 +350,7 @@ impl KdfParams {
     }
 
     /// The password key of `password`: the Argon2id output under this cost and salt, taken by the
-    /// password role of `azul-crypto`. The cost is checked against the caps of the policy before
+    /// password role of `azlin-crypto`. The cost is checked against the caps of the policy before
     /// any memory is taken, and a device that cannot give the memory gets an error.
     pub fn derive(&self, password: &str) -> Result<SecretKey, VaultError> {
         let salt = self.checked_salt()?;

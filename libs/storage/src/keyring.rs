@@ -1,12 +1,12 @@
 //! The OS keyring as the storage layer sees it: one secret text per entry name ([`config::
 //! keyring_key`](crate::config::keyring_key) for a drive), read and written BLOCKING, from any
-//! thread. The apps' keyring is azul's (`AzulKeyring` of azul-storage-azul: the same entries
+//! thread. The apps' keyring is azul's (`AzulKeyring` of azlin-storage-azul: the same entries
 //! `CallbackInfo::keyring_*` reads and writes on the UI thread), the tests' a map
 //! ([`MemoryKeyring`], feature `testing`).
 //!
 //! What a worker thread needs it for: an Azlin drive's session is re-read before its drive token
 //! is spent (another process may have spent it already) and written before anything else uses
-//! the new one; azcloud-kit does both under a lock every process shares. Nothing here logs a
+//! the new one; azlin-cloud-kit does both under a lock every process shares. Nothing here logs a
 //! secret or puts one in `Debug` output.
 
 use std::{

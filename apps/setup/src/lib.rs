@@ -68,7 +68,7 @@ use azul_appkit::l10n::{t_args, t_label, Arg};
 
 use crate::model::{Copier, Frame, Logged, Screen, Step, COMPONENTS, MB, SCREENS, STEPS};
 
-/// What azul-appkit's switches know about AzSetup (`--screen` names a
+/// What azlin-appkit's switches know about AzSetup (`--screen` names a
 /// wizard step, the settings or the About box).
 pub const SPEC: AppSpec = AppSpec {
     name: "AzSetup",
@@ -114,7 +114,7 @@ struct Setup {
     confirm_cancel: bool,
     about_open: bool,
     settings: ShellSettingsDialog,
-    /// azul-appkit's kit: the switches, the data root, settings.json.
+    /// azlin-appkit's kit: the switches, the data root, settings.json.
     kit: RefAny,
 }
 
@@ -1125,7 +1125,7 @@ extern "C" fn on_settings(
 // ==== Entry ====
 
 /// The wizard's window: the classic wizard's size plus the title row
-/// (azul-appkit's window: `NoTitle`, `--size`, a minimum size, `--shot`).
+/// (azlin-appkit's window: `NoTitle`, `--size`, a minimum size, `--shot`).
 fn setup_window(kit_ref: &RefAny) -> WindowCreateOptions {
     // A wizard: its pages are laid out for the classic size, never maximized.
     kit::keep_default_size(kit_ref);
@@ -1161,7 +1161,7 @@ fn first_settings_window(kit_ref: &RefAny) -> WindowCreateOptions {
     window
 }
 
-/// The first window exists: azul-appkit's `--shot` timer.
+/// The first window exists: azlin-appkit's `--shot` timer.
 extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(kit_ref) = data.downcast_ref::<Setup>().map(|st| st.kit.clone()) else {
         return Update::DoNothing;
@@ -1171,7 +1171,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
 }
 
 pub fn start() {
-    // AzSetup's own switches first (--frame, --step), then azul-appkit's.
+    // AzSetup's own switches first (--frame, --step), then azlin-appkit's.
     let (own, rest) = match model::split_switches(std::env::args().skip(1)) {
         Ok(split) => split,
         Err(why) => {

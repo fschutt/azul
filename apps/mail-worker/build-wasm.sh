@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the suite 5 module of the Worker: examples/azlin-drop-wasm for wasm32-unknown-unknown,
+# Builds the suite 5 module of the Worker: libs/drop-wasm for wasm32-unknown-unknown,
 # copied to src/azlin_drop.wasm (src/entry.js imports it). Needs Rust and the wasm32 target:
 #
 #     rustup target add wasm32-unknown-unknown

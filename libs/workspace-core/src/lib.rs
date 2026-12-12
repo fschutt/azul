@@ -73,7 +73,7 @@
 //! | [`metrics`] | monitoring: the sources, the dashboards, the alerts, what the workspace file keeps of them |
 //!
 //! No global state: every owner is a struct. No network and no server in the unit tests: each
-//! seam ([`dns::DnsLookup`], [`ssh::SshTransport`], the HTTP transport of `azul-storage`) has a
+//! seam ([`dns::DnsLookup`], [`ssh::SshTransport`], the HTTP transport of `azlin-storage`) has a
 //! stand-in there. Secrets (private keys, passwords) are never in a log line, a problem or the
 //! saved data.
 

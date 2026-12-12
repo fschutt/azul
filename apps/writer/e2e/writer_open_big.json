@@ -41,7 +41,7 @@
       {
         "op": "simulate_open",
         "files": [
-          "examples/azul-writer/e2e_files/big_pad.docx"
+          "apps/writer/e2e_files/big_pad.docx"
         ]
       },
       {

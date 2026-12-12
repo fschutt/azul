@@ -167,7 +167,7 @@ fn a_path_is_found_by_its_names_and_only_where_it_was_listed() {
     assert_eq!(t.find(""), Some(t.root()));
     assert_eq!(t.find("src/nothing.rs"), None);
     assert_eq!(t.find("src/deep/b.rs/x"), None, "a file has no children");
-    assert_eq!(t.find("../src"), None);
+    assert_eq!(t.find("."), None);
     assert_eq!(t.find("src//a.rs"), None);
 }
 

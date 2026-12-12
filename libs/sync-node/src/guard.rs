@@ -47,7 +47,7 @@
 //! // only by `azlin_chain::verify_record`) and nothing else.
 //! use azlin_chain::RestoreRecord;
 //! use azlin_seams::SpaceId;
-//! use azlin_sync::{judge, Seen, Served};
+//! use azlin_sync_node::{judge, Seen, Served};
 //! fn misuse(record: &RestoreRecord, seen: &Seen, served: &Served, space: SpaceId) {
 //!     let _ = judge(seen, served, None, Some(record), space);
 //! }
@@ -206,7 +206,7 @@ impl Seen {
 /// Implements planning/architecture.md section 5.13 (a head never goes backwards), section 6.10 S15,
 /// V3 and F3 (a replayed old head is refused; an announced restore is healed from), and section 12 E4.
 ///
-/// Caller: SYNC-CLIENT (azcloud-kit's sync engine, in place of `azul_storage::restore::judge` for
+/// Caller: SYNC-CLIENT (azlin-cloud-kit's sync engine, in place of `azul_storage::restore::judge` for
 /// native spaces); S47c's E4 stories.
 pub fn judge(
     seen: &Seen,

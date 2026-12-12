@@ -20,13 +20,13 @@ const WORKFLOW: &str = ".github/workflows/rust.yml";
 
 /// The crates whose clippy deny the CI makes bite.
 const CLIPPY_CRATES: &[&str] = &[
-    "azul-storage",
+    "azlin-storage",
     "azlin-compress",
     "azlin-preflate",
-    "azcloud-kit",
-    "azul-erp-core",
-    "azul-erp-glue",
-    "azul-erp-sync",
+    "azlin-cloud-kit",
+    "azlin-erp-core",
+    "azlin-erp-glue",
+    "azlin-erp-sync",
 ];
 
 fn workflow() -> String {
@@ -72,7 +72,7 @@ fn a_step_of_the_preflight_checks_the_panic_surface_against_its_list() {
 
 #[test]
 fn a_step_runs_clippy_over_the_crates_that_deny_the_panic_family() {
-    let step = step_running(&workflow(), "cargo clippy -p azul-storage")
+    let step = step_running(&workflow(), "cargo clippy -p azlin-storage")
         .unwrap_or_else(|why| panic!("{why}"));
     for name in CLIPPY_CRATES {
         assert!(
@@ -93,13 +93,12 @@ fn a_step_runs_clippy_over_the_crates_that_deny_the_panic_family() {
 /// The folders (`examples/<crate>`) that hold a cargo-fuzz project.
 fn fuzz_crates() -> Vec<String> {
     let mut found = Vec::new();
-    let examples = workspace().join("examples");
-    for entry in std::fs::read_dir(&examples)
-        .unwrap_or_else(|e| panic!("{}: {e}", examples.display()))
-        .flatten()
-    {
+    for (top, entry) in ["apps", "libs", "examples"].into_iter().flat_map(|top| {
+        let dir = workspace().join(top);
+        std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())).flatten().map(move |entry| (top, entry))
+    }) {
         if entry.path().join("fuzz").join("Cargo.toml").is_file() {
-            found.push(format!("examples/{}", entry.file_name().to_string_lossy()));
+            found.push(format!("{top}/{}", entry.file_name().to_string_lossy()));
         }
     }
     found.sort();
@@ -111,7 +110,7 @@ fn every_cargo_fuzz_project_is_built_by_a_ci_step() {
     let crates = fuzz_crates();
     assert!(
         crates.len() >= 2,
-        "the fuzz projects of azul-storage and azcloud-kit are found: {crates:?}"
+        "the fuzz projects of azlin-storage and azlin-cloud-kit are found: {crates:?}"
     );
     let workflow = workflow();
     let step = step_running(&workflow, "fuzz build").unwrap_or_else(|why| panic!("{why}"));

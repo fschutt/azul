@@ -1,5 +1,5 @@
 //! `azlin-deliver`: the deliver side of `azdrive`, the program that runs on the user's own mail
-//! server. The program is the crate `azdrive-cli`; this is its library, and `azdrive deliver` runs it.
+//! server. The program is the crate `azlin-drive-cli`; this is its library, and `azdrive deliver` runs it.
 //!
 //! It reads new mail through Stalwart's JMAP (loopback only), seals each message to the team
 //! drive's PUBLIC drop key ([`azlin_drop`]), writes the sealed file to the spool folder for the

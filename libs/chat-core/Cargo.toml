@@ -1,11 +1,11 @@
 [package]
-name = "azul-chat-core"
+name = "azlin-chat-core"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
-    azul-chat-core: AzChat's model without azul types. The records of a conversation folded into what the window shows
+    azlin-chat-core: AzChat's model without azul types. The records of a conversation folded into what the window shows
     (threads, reactions, edits and deletes, mentions, unread, search), the limits, the store that keeps a conversation
     sealed on this device, the backup of it into a team drive and the restore, the people of the company directory.
     Plain Rust, tested without a window.
@@ -14,18 +14,18 @@ publish = false
 
 [dependencies]
 # The record a sealed room carries (kinds, limits) and the room's own rules.
-azul-room-core = { path = "../azul-room-core" }
+azlin-room-core = { path = "../room-core" }
 # The one crypto crate: the store seals each segment through its roles (aead, kdf).
-azul-crypto = { path = "../azul-crypto" }
+azlin-crypto = { path = "../crypto" }
 # The Drive trait the backup writes through (a folder on disk, a bucket).
-azul-storage = { path = "../azul-storage" }
+azlin-storage = { path = "../storage" }
 # The company directory the people come from.
-azul-directory = { path = "../azul-directory" }
+azlin-directory = { path = "../directory" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
-azul-storage = { path = "../azul-storage", features = ["testing"] }
+azlin-storage = { path = "../storage", features = ["testing"] }
 
 [lib]
 name = "azul_chat_core"

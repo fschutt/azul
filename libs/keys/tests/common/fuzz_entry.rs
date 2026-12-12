@@ -1,5 +1,5 @@
 //! The entry function of the fuzz target of this crate's text parsers
-//! (`examples/azlin-keys/fuzz/fuzz_targets/id_text.rs`), which `tests/fuzz_inputs.rs` also runs on a
+//! (`libs/keys/fuzz/fuzz_targets/id_text.rs`), which `tests/fuzz_inputs.rs` also runs on a
 //! few thousand fixed inputs: a panic is a failed test here and an abort in the shipped profile.
 //! The file is self-contained (it names only `azlin_keys` and std) because the fuzz target
 //! includes it by `#[path]`.

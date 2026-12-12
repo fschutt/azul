@@ -167,7 +167,7 @@ fn the_credential_file_is_read_by_azdrive_with_its_expiry_and_a_late_clock_is_re
 
 #[test]
 fn the_server_binaries_the_program_lists_are_read_by_the_app_and_installable_once_published() {
-    let text = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../azlin-deliver/server-binaries.json")).unwrap();
+    let text = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../deliver/server-binaries.json")).unwrap();
     let file: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(file["version"], 1);
     let binaries: Vec<ServerBinary> = serde_json::from_value(file["binaries"].clone()).unwrap();

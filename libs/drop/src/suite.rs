@@ -1,12 +1,12 @@
 //! The suite table, and the ONE file of this crate that calls the crypto crate. No primitive crate
-//! is named anywhere in `azlin-drop`: `azul-crypto` does the sealing, the hashes and the random
+//! is named anywhere in `azlin-drop`: `azlin-crypto` does the sealing, the hashes and the random
 //! source. Every other file and every caller names a role (`seal`, `open`) and a suite id.
 //!
 //! Suite 5, `hybrid-x25519-mlkem1024` (`azul_crypto::registry::SUITE_DROP`): X25519 and ML-KEM-1024
 //! together, a key from HKDF-SHA-512 over both shared secrets and every public value they were
 //! made over, XChaCha20-Poly1305. A break of one half does not give the key. A suite is never
 //! changed once it was written: a new suite is a new id. The bytes of a sealed file are the ones
-//! this crate wrote before it moved to `azul-crypto`: `vectors/suite5.kat` pins them.
+//! this crate wrote before it moved to `azlin-crypto`: `vectors/suite5.kat` pins them.
 //!
 //! ```text
 //! bundle    = X25519 public key (32) || ML-KEM-1024 encapsulation key (1568)           1600 bytes
@@ -101,7 +101,7 @@ pub const TAG_LEN: usize = 16;
 /// Bytes between the header and the ciphertext: epk, kem_ct, nonce, the length.
 pub const PAYLOAD_FIXED: usize = X25519_LEN + MLKEM_CT_LEN + NONCE_LEN + 4;
 
-/// The random source of this crate as the one of `azul-crypto`.
+/// The random source of this crate as the one of `azlin-crypto`.
 struct EntropyRng<'a>(&'a mut dyn Entropy);
 
 impl Rng for EntropyRng<'_> {

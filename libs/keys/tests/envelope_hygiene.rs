@@ -687,7 +687,7 @@ fn c16_every_source_file_cites_the_plan_by_section() {
 }
 
 /// The contexts used here are entries of the registry of `derive.rs`, are pinned, and differ from
-/// every context of today's azul-storage keys (which stay as they are until INT-S15-1).
+/// every context of today's azlin-storage keys (which stay as they are until INT-S15-1).
 #[test]
 fn c16_the_contexts_are_the_registered_ones_and_none_is_an_old_string() {
     let registered: Vec<&str> = CONTEXTS.iter().map(|c| c.as_str()).collect();
@@ -702,7 +702,7 @@ fn c16_the_contexts_are_the_registered_ones_and_none_is_an_old_string() {
         "azlin 2026-11 envelope v2 alg2 key v1"
     );
     assert_ne!(ENVELOPE_ALG1_KEY.as_str(), ENVELOPE_ALG2_KEY.as_str());
-    // The strings of examples/azul-storage/src/crypto (keys.rs, contacts.rs, mod.rs, drops.rs,
+    // The strings of libs/storage/src/crypto (keys.rs, contacts.rs, mod.rs, drops.rs,
     // share.rs, azl1.rs): the member wrap among them.
     let old = [
         "Azlin 2026-10-08 member wrap: X25519 to drive key wrapping",

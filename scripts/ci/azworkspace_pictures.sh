@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # azworkspace_pictures.sh: the QA of AzWorkspace in one job: the desktop QA build (the shipped library plus the debug server and the
 # e2e executor, scripts/ci/desktop_e2e_build.sh), the unit tests of the app linked against that library, and every scenario file of
-# examples/azul-workspace/e2e (desktop and phone, fake data only) with its pictures: take_screenshot is a CPU render of the window at
+# apps/workspace/e2e (desktop and phone, fake data only) with its pictures: take_screenshot is a CPU render of the window at
 # rest, numbered in capture order from 1, one folder for each scenario file.
 #
 #   scripts/remote.sh run <ref> ubuntu-22.04 'bash scripts/ci/azworkspace_pictures.sh' --codegen --artifacts 'demo-out/azworkspace-shots/**
@@ -36,12 +36,12 @@ mkdir -p demo-out
 step dll cargo build -p azul-dll --features build-dll
 cabi_dir="$(mktemp -d)"
 cp target/debug/libazul.so "$cabi_dir/" 2>/dev/null
-step tests bash -c "AZ_LINK_PATH='$cabi_dir' LD_LIBRARY_PATH='$cabi_dir' cargo test -p AzWorkspace --lib --no-fail-fast 2>&1 | tee demo-out/azworkspace-tests.txt; exit \${PIPESTATUS[0]}"
+step tests bash -c "AZ_LINK_PATH='$cabi_dir' LD_LIBRARY_PATH='$cabi_dir' cargo test -p azlin-workspace --lib --no-fail-fast 2>&1 | tee demo-out/azworkspace-tests.txt; exit \${PIPESTATUS[0]}"
 
 # 3. the scenarios, headless (AZ_BACKEND=headless is the matrix's own), every take_screenshot copied to AZ_E2E_SHOT_DIR
 matrix="python3 scripts/ci/e2e_matrix.py desktop --repo . --bin AzWorkspace=demo-out/apps/AzWorkspace-e2e-linux"
 mkdir -p demo-out/azworkspace-shots demo-out/e2e-azworkspace
-for file in examples/azul-workspace/e2e/*.json; do
+for file in apps/workspace/e2e/*.json; do
   stem="$(basename "$file" .json)"
   mkdir -p "demo-out/azworkspace-shots/$stem"
   step "scenario_$stem" env AZ_E2E_SHOT_DIR="$PWD/demo-out/azworkspace-shots/$stem" $matrix --only "$stem" --out "demo-out/e2e-azworkspace/$stem"
@@ -49,7 +49,7 @@ done
 step verdicts python3 scripts/ci/tabs_verdicts.py demo-out/e2e-azworkspace
 
 # 4. the source gates (the transport class of the app's one network client, the strings, the global state)
-step srcgate cargo test -p azul-srcgate --no-fail-fast
+step srcgate cargo test -p azlin-srcgate --no-fail-fast
 
 echo
 bad=0

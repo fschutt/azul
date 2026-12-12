@@ -13,7 +13,7 @@ use crate::{
     OVERHEAD,
 };
 
-const KAT: &str = include_str!("../../azlin-drop/vectors/suite5.kat");
+const KAT: &str = include_str!("../../drop/vectors/suite5.kat");
 
 fn field(name: &str) -> String {
     let prefix = format!("{name}=");

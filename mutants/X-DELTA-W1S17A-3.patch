@@ -4,8 +4,8 @@
 # replay: cg python3 scripts/mutants.py --patch mutants/X-DELTA-W1S17A-3.patch   (from inside the azul checkout; apply: git apply from the repository root; undo: git apply -R)
 # mutant: epoch_floor_off
 # guard: after a restore the pin's FLOOR is the record's epoch and `offer` refuses (`PinVerdict::Refused(HeadRefusal::BelowRestoreEpoch)`, class Alarm) any head of a lower epoch BEFORE it looks at the position; the committed guard is `chain_pin_epoch_floor_off`. The killer re-anchors a pin to the survivor 6 under the epoch 1 and offers heads of the epoch 0 at the positions 0, 3, 6, 7, 10, 11 and 500: each must be refused and the pin must not move.
---- a/examples/azlin-chain/src/pin.rs
-+++ b/examples/azlin-chain/src/pin.rs
+--- a/libs/chain/src/pin.rs
++++ b/libs/chain/src/pin.rs
 @@ -197,7 +197,7 @@
          }
          // The lost timeline: a head signed before the restore this device accepted. It may be

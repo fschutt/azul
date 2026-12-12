@@ -7,7 +7,7 @@ mod common;
 
 use azlin_seams::sim::Rng;
 use azlin_seams::{ByteCount, FakeScheme, Span};
-use azlin_sync::{
+use azlin_sync_node::{
     validate_subscription, AccountLogQuota, AppendLog, AppendRefusal, CasOutcome, HeadLimits,
     HeadRegister, HeadValue, Level, LockTerm, ReadPage, Version, WatchRefusal, HEAD_MAX,
     HEAD_RECORD_OVERHEAD, HISTORY_PAGE_BYTES, HISTORY_PAGE_MAX, MAX_HISTORY_BYTES, MAX_SPACES,
@@ -189,7 +189,7 @@ fn memory_is_bounded_by_the_caps() {
 
     // --- A subscription of more than 20,000 spaces is refused; an accepted one never has more. ---
     struct Everyone;
-    impl azlin_sync::SpaceAccess for Everyone {
+    impl azlin_sync_node::SpaceAccess for Everyone {
         fn may_head_get(&self, _: azlin_seams::DeviceId, _: azlin_seams::SpaceId) -> bool {
             true
         }
@@ -225,7 +225,7 @@ fn the_stated_limits_are_the_plans() {
     // planning/architecture.md section 2.5: the `log_append` record is 64 KiB, the uncompacted
     // append-log bytes per account 1 GiB, the spaces in one `watch` subscription 20,000.
     assert_eq!(RECORD_MAX, ByteCount::kib(64));
-    assert_eq!(azlin_sync::LOG_CAP, ByteCount::gib(1));
+    assert_eq!(azlin_sync_node::LOG_CAP, ByteCount::gib(1));
     assert_eq!(MAX_SPACES, 20_000);
     // The head value: 4 KiB (DRIFT X-DELTA-W1S16A-4).
     assert_eq!(HEAD_MAX, ByteCount::kib(4));

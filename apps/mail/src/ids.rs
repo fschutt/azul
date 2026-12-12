@@ -1,6 +1,6 @@
 //! Every DOM id and class AzMail names, defined ONCE, each with the app's prefix `__azmail_`
 //! (the widgets' own names carry `__azul`). The scripts find the nodes by these names
-//! (scripts/azmail_e2e.py, examples/azul-mail/scripts/sync_e2e.py); a mail's own classes are
+//! (scripts/azmail_e2e.py, apps/mail/scripts/sync_e2e.py); a mail's own classes are
 //! renamed by the sanitizer to a per-message prefix that never starts with `__azmail_`
 //! (`html.rs`), so a mail's style sheet cannot reach these.
 //!

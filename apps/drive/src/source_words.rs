@@ -1,4 +1,4 @@
-//! The Add drive dialog's sources in the window's language: azul-storage's catalog (no azul
+//! The Add drive dialog's sources in the window's language: azlin-storage's catalog (no azul
 //! types; English for its tests and the command line) names its groups, sources, fields, form
 //! problems and drive kinds in English. AzDrive's resources hold those words by their English
 //! (`l10n::named`: `azdrive-field-server-address`), so a source the catalog adds or rewords
@@ -113,7 +113,7 @@ pub(crate) fn problem(problem: FormProblem) -> String {
 }
 
 /// A row of a drive's own metadata (`Drive::metadata`, `browse::metadata_rows`) in the window's
-/// language: azul-storage's names (`Location`, `Read-only`: `Yes`) by their English, an HTTP
+/// language: azlin-storage's names (`Location`, `Read-only`: `Yes`) by their English, an HTTP
 /// header's and a user's own name as they are.
 #[must_use]
 pub(crate) fn meta_row(name: &str, value: &str) -> (String, String) {

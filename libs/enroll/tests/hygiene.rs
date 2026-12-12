@@ -139,11 +139,11 @@ fn crate_hygiene() {
             "{section} is empty"
         );
     }
-    // The one dev-dependency is the oracle of tests/phrase.rs: the key-derivation role of azul-crypto.
+    // The one dev-dependency is the oracle of tests/phrase.rs: the key-derivation role of azlin-crypto.
     let dev: BTreeSet<String> = section_keys(&manifest, "[dev-dependencies]")
         .into_iter()
         .collect();
-    let expected_dev: BTreeSet<String> = ["azul-crypto".to_string()].into_iter().collect();
+    let expected_dev: BTreeSet<String> = ["azlin-crypto".to_string()].into_iter().collect();
     assert_eq!(dev, expected_dev, "the dev-dependencies of the crate");
     assert!(!root().join("build.rs").exists());
 

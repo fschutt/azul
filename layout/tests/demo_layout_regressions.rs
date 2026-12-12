@@ -121,7 +121,7 @@ fn class(name: &str) -> azul_core::dom::IdOrClassVec {
     vec![IdOrClass::Class(name.into())].into()
 }
 
-// Verbatim from examples/azul-maps/src/lib.rs (ROOT / HEADER / BTN /
+// Verbatim from apps/maps/src/lib.rs (ROOT / HEADER / BTN /
 // MAP_CONTAINER consts).
 const MAPS_CSS: &str = r#"
     .root { display: flex; flex-direction: column; height: 100%; }
@@ -168,7 +168,7 @@ fn maps_demo_dom() -> Dom {
         ))
         .with_child(button_row);
 
-    // The REAL widget, like examples/azul-maps does it (an empty-div
+    // The REAL widget, like apps/maps does it (an empty-div
     // stand-in does not reproduce the collapse).
     let map = MapWidget::create(MapTileLayer::default())
         .with_viewport(MapViewport::default())
@@ -692,7 +692,7 @@ fn paint_canvas_with_menubar_wrapper_must_stretch_full_width() {
     // Mirror dll inject_software_menubar: Html root, menubar first.
     let dom = Dom::create_html().with_children(vec![menubar, body].into());
 
-    // Verbatim from examples/azul-paint/src/lib.rs (ROOT / HEADER / CANVAS).
+    // Verbatim from apps/paint/src/lib.rs (ROOT / HEADER / CANVAS).
     let css = r#"
         .root { display: flex; flex-direction: column; height: 100%; }
         .header { display: flex; background: #2b2b2b; color: white; padding: 12px 20px;

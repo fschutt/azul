@@ -39,27 +39,27 @@ const COPY_PIECE: &str = "copy-piece";
 
 const ROOTS: &[Root] = &[
     Root {
-        dir: "examples/azul-storage/src",
+        dir: "libs/storage/src",
         min_files: 80,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
+        dir: "libs/storage-azul/src",
         min_files: 5,
     },
     Root {
-        dir: "examples/azcloud-kit/src",
+        dir: "libs/cloud-kit/src",
         min_files: 72,
     },
     Root {
-        dir: "examples/azul-drive/src",
+        dir: "apps/drive/src",
         min_files: 88,
     },
     Root {
-        dir: "examples/azul-appkit/src",
+        dir: "libs/appkit/src",
         min_files: 20,
     },
     Root {
-        dir: "examples/azul-appkit-config/src",
+        dir: "libs/appkit-config/src",
         min_files: 7,
     },
 ];
@@ -161,21 +161,21 @@ fn temp_dir_rule() -> Rule {
 /// Where the temp folder is read today. TO SHRINK, never to grow: the text says who removes it.
 const ALLOWED: &[Allow] = &[
     Allow::exactly(
-        "examples/azul-storage/src/scratch.rs",
+        "libs/storage/src/scratch.rs",
         TEMP,
         1,
         "the one place: the root of a program that has no cache folder is `<temp>/azul-scratch-<uid>`, \
          made 0700 and checked on every use",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/testing.rs",
+        "libs/storage/src/testing.rs",
         TEMP,
         1,
         "TempDir: the folder of this crate's tests and (the `testing` feature) the apps' tests; \
          a test's own, named after its process and a counter, removed on drop",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/shared.rs",
+        "libs/cloud-kit/src/shared.rs",
         TEMP,
         1,
         "lock_folder_for: the keyring's lock folder when the system knows no configuration folder \
@@ -183,7 +183,7 @@ const ALLOWED: &[Allow] = &[
          scratch; Z30-B (a private per-user folder)",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/scratch.rs",
+        "libs/storage/src/scratch.rs",
         COPY_PIECE,
         4,
         "the one place: `Scratch::open_copy` calls `keep`, `mark_downloaded`, `make_read_only` and \
@@ -191,7 +191,7 @@ const ALLOWED: &[Allow] = &[
          its mark, its mode and its record",
     ),
     Allow::exactly(
-        "examples/azul-storage/src/transfer.rs",
+        "libs/storage/src/transfer.rs",
         COPY_PIECE,
         1,
         "copy_object_when: the destination of a drive-to-disk transfer (a Download, a Paste, the \
@@ -200,7 +200,7 @@ const ALLOWED: &[Allow] = &[
          is Scratch::open_copy)",
     ),
     Allow::exactly(
-        "examples/azcloud-kit/src/sync/mod.rs",
+        "libs/cloud-kit/src/sync/mod.rs",
         COPY_PIECE,
         1,
         "fetch_one: a file the sync writes into the synced folder from another person's device \
@@ -209,7 +209,7 @@ const ALLOWED: &[Allow] = &[
          Scratch::open_copy)",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/picker.rs",
+        "apps/drive/src/picker.rs",
         COPY_PIECE,
         1,
         "copy_root: the picker's STAGING folder of one drive (`picked`, one kept folder a drive): \
@@ -218,7 +218,7 @@ const ALLOWED: &[Allow] = &[
          before the app is given anything; nothing is handed out from it (X-DELTA-SYNC2-4)",
     ),
     Allow::exactly(
-        "examples/azul-drive/src/e2e/",
+        "apps/drive/src/e2e/",
         TEMP,
         2,
         "the E2E commands (registered only when AZ_E2E or AZ_DEBUG is set) make their working \
@@ -274,12 +274,12 @@ fn base_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 const SMALL: &[Root] = &[Root {
-    dir: "examples/azul-drive/src",
+    dir: "apps/drive/src",
     min_files: 1,
 }];
 
 const LISTED: &[Allow] = &[Allow::exactly(
-    "examples/azul-drive/src/opening.rs",
+    "apps/drive/src/opening.rs",
     "temp-dir",
     2,
     "the planted reads",
@@ -304,8 +304,8 @@ fn a_planted_temp_dir_read_in_an_unlisted_file_is_caught_and_a_listed_one_is_cou
     let base = base_with(
         "planted",
         &[
-            ("examples/azul-drive/src/lib.rs", "mod opening;\n"),
-            ("examples/azul-drive/src/opening.rs", planted.as_str()),
+            ("apps/drive/src/lib.rs", "mod opening;\n"),
+            ("apps/drive/src/opening.rs", planted.as_str()),
         ],
     );
     // nobody may read it: both the call and the function value are findings, with their lines.
@@ -314,20 +314,20 @@ fn a_planted_temp_dir_read_in_an_unlisted_file_is_caught_and_a_listed_one_is_cou
     assert!(
         wrong
             .iter()
-            .any(|w| w.starts_with("examples/azul-drive/src/opening.rs:2")),
+            .any(|w| w.starts_with("apps/drive/src/opening.rs:2")),
         "{wrong:?}"
     );
     assert!(
         wrong
             .iter()
-            .any(|w| w.starts_with("examples/azul-drive/src/opening.rs:5")),
+            .any(|w| w.starts_with("apps/drive/src/opening.rs:5")),
         "{wrong:?}"
     );
     // the list takes them, by count.
     assert_eq!(check(&base, LISTED), Ok(2));
     // a third read in the listed file is a new site: the count says so.
     std::fs::write(
-        base.join("examples/azul-drive/src/opening.rs"),
+        base.join("apps/drive/src/opening.rs"),
         format!("{planted}pub fn more() {{\n    let _ = std::env::temp_dir();\n}}\n"),
     )
     .unwrap();
@@ -346,7 +346,7 @@ fn a_planted_temp_dir_read_in_an_unlisted_file_is_caught_and_a_listed_one_is_cou
         "",
     ]
     .join("\n");
-    std::fs::write(base.join("examples/azul-drive/src/opening.rs"), converted).unwrap();
+    std::fs::write(base.join("apps/drive/src/opening.rs"), converted).unwrap();
     let wrong = check(&base, LISTED).expect_err("fewer reads than the list says");
     assert!(
         wrong
@@ -377,14 +377,14 @@ fn a_local_named_temp_dir_a_comment_a_message_and_a_test_are_no_read() {
     .join("\n");
     let base = base_with(
         "quiet",
-        &[("examples/azul-drive/src/lib.rs", quiet.as_str())],
+        &[("apps/drive/src/lib.rs", quiet.as_str())],
     );
     assert_eq!(check(&base, &[]), Ok(0));
     let _ = std::fs::remove_dir_all(base);
 }
 
 const LISTED_PIECES: &[Allow] = &[Allow::exactly(
-    "examples/azul-drive/src/opening.rs",
+    "apps/drive/src/opening.rs",
     COPY_PIECE,
     3,
     "the planted pieces",
@@ -410,8 +410,8 @@ fn a_planted_open_copy_composed_by_hand_is_caught_and_a_listed_one_is_counted() 
     let base = base_with(
         "pieces",
         &[
-            ("examples/azul-drive/src/lib.rs", "mod opening;\n"),
-            ("examples/azul-drive/src/opening.rs", planted.as_str()),
+            ("apps/drive/src/lib.rs", "mod opening;\n"),
+            ("apps/drive/src/opening.rs", planted.as_str()),
         ],
     );
     let wrong = check(&base, &[]).expect_err("an unlisted procedure is a finding");
@@ -420,14 +420,14 @@ fn a_planted_open_copy_composed_by_hand_is_caught_and_a_listed_one_is_counted() 
         assert!(
             wrong
                 .iter()
-                .any(|w| w.starts_with(&format!("examples/azul-drive/src/opening.rs:{line}"))),
+                .any(|w| w.starts_with(&format!("apps/drive/src/opening.rs:{line}"))),
             "line {line} in {wrong:?}"
         );
     }
     assert_eq!(check(&base, LISTED_PIECES), Ok(3));
     // a fourth piece in the listed file is a new site: the count says so.
     std::fs::write(
-        base.join("examples/azul-drive/src/opening.rs"),
+        base.join("apps/drive/src/opening.rs"),
         format!("{planted}pub fn more(c: &Scratch) {{\n    let _ = c.keep(\"other\");\n}}\n"),
     )
     .unwrap();
@@ -447,7 +447,7 @@ fn a_planted_open_copy_composed_by_hand_is_caught_and_a_listed_one_is_counted() 
         "",
     ]
     .join("\n");
-    std::fs::write(base.join("examples/azul-drive/src/opening.rs"), converted).unwrap();
+    std::fs::write(base.join("apps/drive/src/opening.rs"), converted).unwrap();
     let wrong = check(&base, LISTED_PIECES).expect_err("fewer pieces than the list says");
     assert!(
         wrong
@@ -459,7 +459,7 @@ fn a_planted_open_copy_composed_by_hand_is_caught_and_a_listed_one_is_counted() 
 }
 
 const LISTED_MARKS: &[Allow] = &[Allow::exactly(
-    "examples/azul-drive/src/opening.rs",
+    "apps/drive/src/opening.rs",
     COPY_PIECE,
     2,
     "the planted marks",
@@ -483,8 +483,8 @@ fn a_planted_mark_downloaded_outside_scratch_rs_is_caught_and_a_listed_one_is_co
     let base = base_with(
         "marks",
         &[
-            ("examples/azul-drive/src/lib.rs", "mod opening;\n"),
-            ("examples/azul-drive/src/opening.rs", planted.as_str()),
+            ("apps/drive/src/lib.rs", "mod opening;\n"),
+            ("apps/drive/src/opening.rs", planted.as_str()),
         ],
     );
     let wrong = check(&base, &[]).expect_err("an unlisted mark is a finding");
@@ -493,7 +493,7 @@ fn a_planted_mark_downloaded_outside_scratch_rs_is_caught_and_a_listed_one_is_co
         assert!(
             wrong
                 .iter()
-                .any(|w| w.starts_with(&format!("examples/azul-drive/src/opening.rs:{line}"))),
+                .any(|w| w.starts_with(&format!("apps/drive/src/opening.rs:{line}"))),
             "line {line} in {wrong:?}"
         );
     }
@@ -501,13 +501,13 @@ fn a_planted_mark_downloaded_outside_scratch_rs_is_caught_and_a_listed_one_is_co
     assert!(
         !wrong
             .iter()
-            .any(|w| w.starts_with("examples/azul-drive/src/opening.rs:1:")),
+            .any(|w| w.starts_with("apps/drive/src/opening.rs:1:")),
         "{wrong:?}"
     );
     assert_eq!(check(&base, LISTED_MARKS), Ok(2));
     // a third mark in the listed file is a new site: the count says so.
     std::fs::write(
-        base.join("examples/azul-drive/src/opening.rs"),
+        base.join("apps/drive/src/opening.rs"),
         format!("{planted}pub fn more(p: &std::path::Path) {{\n    mark_downloaded(p);\n}}\n"),
     )
     .unwrap();
@@ -527,7 +527,7 @@ fn a_planted_mark_downloaded_outside_scratch_rs_is_caught_and_a_listed_one_is_co
         "",
     ]
     .join("\n");
-    std::fs::write(base.join("examples/azul-drive/src/opening.rs"), converted).unwrap();
+    std::fs::write(base.join("apps/drive/src/opening.rs"), converted).unwrap();
     let wrong = check(&base, LISTED_MARKS).expect_err("fewer marks than the list says");
     assert!(
         wrong
@@ -568,7 +568,7 @@ fn another_types_keep_a_definition_a_comment_and_a_test_are_no_piece_of_the_proc
     .join("\n");
     let base = base_with(
         "pieces-quiet",
-        &[("examples/azul-drive/src/lib.rs", quiet.as_str())],
+        &[("apps/drive/src/lib.rs", quiet.as_str())],
     );
     assert_eq!(check(&base, &[]), Ok(0));
     let _ = std::fs::remove_dir_all(base);

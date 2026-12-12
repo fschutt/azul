@@ -1,7 +1,7 @@
 //! The Repository page: the forge's views of the repository the workspace's folder is in (its files, commits, issues,
 //! pull requests and Actions runs on GitHub or GitLab), in the editor's place, under a tab of the strip.
 //!
-//! The views and what a click does to them are azul-forge-ui's [`Place`]. This file is what a window has to
+//! The views and what a click does to them are azlin-forge-ui's [`Place`]. This file is what a window has to
 //! add to it: the repository (the address of the folder's remote, read from git's own files), the keys of the
 //! account index and the doors, a [`Thread`] for each [`Job`] (a job blocks on the network), the clipboard, the
 //! browser, and the page in the window.

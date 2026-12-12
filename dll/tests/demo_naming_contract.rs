@@ -21,6 +21,8 @@ struct DemoApp {
     package: String,
     /// The crate's directory, relative to the repository root.
     dir: String,
+    /// The cargo package when it is not the app's identity (`cargo_package` of the manifest).
+    cargo_package: Option<String>,
     /// The manifest lists a build of the app as a known failure (`known_failing`): the app is not
     /// held to a binary it does not have yet.
     pending: bool,
@@ -37,7 +39,7 @@ fn string_value(line: &str, key: &str) -> Option<String> {
 /// whether it has a `known_failing` table (or key). Sub-tables (`[app.android]`, `[app.ios.usage]`)
 /// belong to the app above them; any other table ends it.
 fn parse_apps(text: &str) -> Vec<DemoApp> {
-    let mut apps: Vec<(Option<String>, Option<String>, bool)> = Vec::new();
+    let mut apps: Vec<(Option<String>, Option<String>, bool, Option<String>)> = Vec::new();
     // true while the lines are the keys of an [[app]] table itself (not of a table below or beside it)
     let mut in_app_table = false;
     for raw in text.lines() {
@@ -49,7 +51,7 @@ fn parse_apps(text: &str) -> Vec<DemoApp> {
             let header = line.split('#').next().unwrap_or(line).trim();
             in_app_table = header == "[[app]]";
             if in_app_table {
-                apps.push((None, None, false));
+                apps.push((None, None, false, None));
             } else if header == "[app.known_failing]" {
                 apps.last_mut().expect("[app.known_failing] follows an [[app]]").2 = true;
             }
@@ -61,6 +63,8 @@ fn parse_apps(text: &str) -> Vec<DemoApp> {
         let app = apps.last_mut().expect("in an app table");
         if let Some(v) = string_value(line, "package") {
             app.0 = Some(v);
+        } else if let Some(v) = string_value(line, "cargo_package") {
+            app.3 = Some(v);
         } else if let Some(v) = string_value(line, "dir") {
             app.1 = Some(v);
         } else if line.starts_with("known_failing") {
@@ -69,9 +73,10 @@ fn parse_apps(text: &str) -> Vec<DemoApp> {
         }
     }
     apps.into_iter()
-        .map(|(package, dir, pending)| DemoApp {
+        .map(|(package, dir, pending, cargo_package)| DemoApp {
             package: package.expect("every [[app]] has a package"),
             dir: dir.expect("every [[app]] has a dir"),
+            cargo_package,
             pending,
         })
         .collect()
@@ -153,9 +158,9 @@ dir = "elsewhere"
     assert_eq!(
         parse_apps(text),
         [
-            DemoApp { package: "AzOne".into(), dir: "examples/azul-one".into(), pending: false },
-            DemoApp { package: "AzTwo".into(), dir: "examples/azul-two".into(), pending: true },
-            DemoApp { package: "AzThree".into(), dir: "examples/azul-three".into(), pending: true },
+            DemoApp { package: "AzOne".into(), dir: "examples/azul-one".into(), cargo_package: None, pending: false },
+            DemoApp { package: "AzTwo".into(), dir: "examples/azul-two".into(), cargo_package: None, pending: true },
+            DemoApp { package: "AzThree".into(), dir: "examples/azul-three".into(), cargo_package: None, pending: true },
         ]
     );
     assert_eq!(string_value("name = \"x\" # y", "name"), Some("x".to_string()));
@@ -178,7 +183,7 @@ fn every_demo_of_the_manifest_exists() {
         let (package, _) = cargo_names(&root, app);
         assert_eq!(
             package.as_deref(),
-            Some(app.package.as_str()),
+            Some(app.cargo_package.as_deref().unwrap_or(app.package.as_str())),
             "{}/Cargo.toml declares another package than the manifest's `{}`",
             app.dir,
             app.package

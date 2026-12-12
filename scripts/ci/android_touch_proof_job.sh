@@ -50,7 +50,7 @@ export AZ_QA_FRESH_APP=1
 
 if want calendar; then
   if [ -e "$calendar_apk" ]; then
-    AZ_QA_SCENARIOS="examples/azul-calendar/e2e/calendar_phone.json" timeout 2400 \
+    AZ_QA_SCENARIOS="apps/calendar/e2e/calendar_phone.json" timeout 2400 \
       bash scripts/ci/android_qa.sh demo-out/qa-touch/calendar "$calendar_apk" swiftshader_indirect "AzCalendar touch" e2e
     echo "SESSION calendar: exit $?"
   else

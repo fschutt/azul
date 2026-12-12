@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests of the pure parts of scripts/ci/android_files_proof.py and scripts/ci/ios_files_proof.py (python3 -I scripts/ci/test_files_proofs.py):
 the bytes the self-test's rows write are the SAME bytes the proofs compute (the constants are the ones the Rust test pins:
-examples/azul-selftest/src/probes/files_test.rs), and the lines the apps log are read the way they are written."""
+apps/selftest/src/probes/files_test.rs), and the lines the apps log are read the way they are written."""
 import json
 import plistlib
 import sys

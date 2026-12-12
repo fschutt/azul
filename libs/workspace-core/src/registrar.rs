@@ -5,7 +5,7 @@
 //! `domain-check` (up to 20 names, prices as strings), `registrations` (`201` when it finished in
 //! the wait window, `202` when it did not, or at once with `Prefer: respond-async`), and the status
 //! poll with the states `in_progress`, `succeeded`, `failed`, `action_required` and `blocked`. The
-//! test server in `azul-workspace-testbeds` follows the same text and says where it guesses.
+//! test server in `azlin-workspace-testbeds` follows the same text and says where it guesses.
 //!
 //! **The rules (they are tests, not wishes):**
 //!

@@ -1,4 +1,4 @@
-//! The entry functions of the fuzz targets (`examples/azlin-cbor/fuzz/fuzz_targets`), which
+//! The entry functions of the fuzz targets (`libs/cbor/fuzz/fuzz_targets`), which
 //! `tests/fuzz_inputs.rs` also runs on a few thousand fixed inputs: a panic is a failed test here
 //! and an abort in the shipped profile. The file is self-contained (it names only `azlin_cbor`)
 //! because the fuzz targets include it by `#[path]`.

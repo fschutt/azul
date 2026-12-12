@@ -4,7 +4,7 @@
 //! This is the MECHANICS only (comments, rules, at-rules, blocks, declarations, the values
 //! that name something to fetch or run); what to keep is the caller's: AzReader keeps a
 //! book's layout and drops its colours and fonts, a mail reader keeps a mail's look but
-//! scopes it to the paper. Plain Rust, no libazul: `cargo test -p azul-appkit`.
+//! scopes it to the paper. Plain Rust, no libazul: `cargo test -p azlin-appkit`.
 
 /// One item of a style sheet, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]

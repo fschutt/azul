@@ -177,7 +177,7 @@ def check_document(doc, board_name, author, repo, pictures_from):
         if s.get("language") != "rust":
             raise Failure("the language of a Rust file is %r" % s.get("language"))
         if repo:
-            if s["path"] != "examples/azul-review/src/whiteboard_demo.rs" or s.get("rev") != repo["rev"]:
+            if s["path"] != "apps/review/src/whiteboard_demo.rs" or s.get("rev") != repo["rev"]:
                 raise Failure("a cutout names %r at %r" % (s["path"], s.get("rev")))
             if repo["web"]:
                 lines = "L%d" % s["line_start"] if s["line_start"] == s["line_end"] else "L%d-L%d" % (s["line_start"], s["line_end"])
@@ -292,7 +292,7 @@ def find_binary(args):
             path = os.path.join(root, "target", sub, "examples", "whiteboard_demo")
             if os.path.isfile(path):
                 return path
-    raise Failure("no whiteboard_demo binary; pass --bin (cargo build -p AzReview --example whiteboard_demo)")
+    raise Failure("no whiteboard_demo binary; pass --bin (cargo build -p azlin-review --example whiteboard_demo)")
 
 
 def wait_for(app, key, pattern, what):
@@ -358,7 +358,7 @@ def code_moves(args, logs, out, binary, root):
         return
     work = os.path.join(logs, "moves")
     os.makedirs(work, exist_ok=True)
-    shutil.copy(os.path.join(root, "examples", "azul-review", "src", "whiteboard_demo.rs"), os.path.join(work, "whiteboard_demo.rs"))
+    shutil.copy(os.path.join(root, "apps", "review", "src", "whiteboard_demo.rs"), os.path.join(work, "whiteboard_demo.rs"))
 
     def g(*a):
         subprocess.run(["git", "-C", work, "-c", "user.name=E2E", "-c", "user.email=e2e@example.org", "-c", "commit.gpgsign=false"] + list(a), check=True, capture_output=True)
@@ -518,7 +518,7 @@ def body(args, logs, out):
     argv = ["--data-dir", data_dir, "--size", "%dx%d" % (WIDTH, HEIGHT), "--language", "en"]
     # The demo's page is its own source: its folder is where the repository is looked at (the checkout this script is in).
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    folder = os.path.join(root, "examples", "azul-review", "src")
+    folder = os.path.join(root, "apps", "review", "src")
     rev = git(root, "rev-parse", "HEAD")
     repo = {"rev": rev, "web": web_of(git(root, "remote", "get-url", "origin"))} if rev and os.path.isdir(folder) else None
     env = {"WBDEMO_WORKSPACE": folder, "WBDEMO_AUTHOR": "E2E Author"}

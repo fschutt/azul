@@ -3,7 +3,7 @@
 //! tab's gallery, not a section of the sidebar. Plain planning over the document, no widgets: the
 //! tags of the rows, what a tag stands for, how deep a heading stands. `ui_sidebar` turns it into the sidebar's rows and runs what it reports.
 //!
-//! The open documents' rows and their tags are azul-appkit's (`azul_appkit::docs`); everything
+//! The open documents' rows and their tags are azlin-appkit's (`azul_appkit::docs`); everything
 //! here starts at its `APP_TAG_BASE`, in ranges of their own that do not meet.
 
 use azul::widgets::{RichBlockKind, RichTextDoc};

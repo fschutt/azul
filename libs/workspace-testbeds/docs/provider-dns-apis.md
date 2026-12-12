@@ -1,6 +1,6 @@
 # DNS APIs of eight providers
 
-The DNS APIs of Porkbun, Gandi, Hetzner, GoDaddy, Epik, Hostinger, OVHcloud and IONOS on the virtual network or on a port of `127.0.0.1`. The module is `src/provider_sims.rs`. One simulator per provider, each in the provider's own dialect, each with its own store of records. The clients that talk to them are the `provider_*` modules of `azul-workspace-core`.
+The DNS APIs of Porkbun, Gandi, Hetzner, GoDaddy, Epik, Hostinger, OVHcloud and IONOS on the virtual network or on a port of `127.0.0.1`. The module is `src/provider_sims.rs`. One simulator per provider, each in the provider's own dialect, each with its own store of records. The clients that talk to them are the `provider_*` modules of `azlin-workspace-core`.
 
 A record is kept the way the provider spells it. A client that forgets a quote, a final dot or a field name is refused the way the real service would refuse it.
 

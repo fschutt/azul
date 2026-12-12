@@ -6,7 +6,7 @@ use super::*;
 use crate::walk::*;
 use std::path::PathBuf;
 
-/// The root of the repository: the manifest folder of this crate is `examples/azul-codeindex`.
+/// The root of the repository: the manifest folder of this crate is `libs/codeindex`.
 fn repo_root() -> PathBuf {
     if let Ok(m) = std::env::var("CARGO_MANIFEST_DIR") {
         let p = PathBuf::from(m);
@@ -75,7 +75,7 @@ fn check_file(path: &str, src: &[u8], f: &FileScan) {
 
 #[test]
 fn real_files_have_consistent_items_and_no_unclosed_groups() {
-    let files = rust_files(&["css/src", "core/src", "examples/azul-codeindex/src"]);
+    let files = rust_files(&["css/src", "core/src", "libs/codeindex/src"]);
     assert!(files.len() > 100, "found {} files", files.len());
     let mut sc = RustScanner::new();
     let mut items = 0usize;

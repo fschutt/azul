@@ -1,5 +1,5 @@
 //! AzTasks' words through azul's localization (doc/guide/en/architecture/localization.md;
-//! azul-appkit's `l10n` has the calls): `resources/en.ftl` and `resources/de.ftl` - every key
+//! azlin-appkit's `l10n` has the calls): `resources/en.ftl` and `resources/de.ftl` - every key
 //! the source names is in both (`l10n_tests.rs`) - given to the engine at the start
 //! ([`register`]) after appkit's. The engine's locale picks the language: the system's, or
 //! Options > Appearance > Language (`--language` for a run).

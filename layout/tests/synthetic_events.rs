@@ -209,7 +209,7 @@ fn synthetic_touch_routes_to_filter() {
 /// platform backend (or `debug_server`, for synthetic injection) populates
 /// `PenState` through the gesture manager; apps react to ordinary pointer
 /// events and read the pen detail via `CallbackInfo::get_pen_state` - exactly
-/// what `examples/azul-paint` does to draw pressure-modulated strokes. Here we
+/// what `apps/paint` does to draw pressure-modulated strokes. Here we
 /// drive that path synthetically.
 #[test]
 fn synthetic_pen_input_populates_penstate() {

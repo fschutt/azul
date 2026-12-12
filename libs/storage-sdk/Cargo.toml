@@ -1,12 +1,12 @@
 [package]
-name = "azul-storage-sdk"
+name = "azlin-storage-sdk"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
     The facade of the Sync SDK: the repr(C) types and the handles the C API of the storage module
-    is made of, and the conversions from the engine (azul-storage, azcloud-kit). It is the
+    is made of, and the conversions from the engine (azlin-storage, azlin-cloud-kit). It is the
     development home of what moves into libazul as source (dll/src/unified/storage*): one handle
     per kind of thing (client, drive, space, synced folder, cancel flag), plain data around them,
     one error with a kind and a message, no generics, no traits, no global state. Its layout
@@ -16,14 +16,14 @@ publish = false
 
 [dependencies]
 # The plain data the C API shares: AzString, the Vec and Option wrappers, and RefAny. No windowing:
-# the same two crates azul-appkit takes with their default features off.
+# the same two crates azlin-appkit takes with their default features off.
 azul-css = { path = "../../css", default-features = false }
 azul-core = { path = "../../core", default-features = false, features = ["std"] }
 # The engine behind the handles (feature `engine`).
-azul-storage = { path = "../azul-storage", features = ["encryption"], optional = true }
-azcloud-kit = { path = "../azcloud-kit", features = ["encryption"], optional = true }
+azlin-storage = { path = "../storage", features = ["encryption"], optional = true }
+azlin-cloud-kit = { path = "../cloud-kit", features = ["encryption"], optional = true }
 # Where the Azlin apps keep their data (`AZLIN_DATA`, the OS data folder): the default state root.
-azul-appkit-config = { path = "../azul-appkit-config", optional = true }
+azlin-appkit-config = { path = "../appkit-config", optional = true }
 
 [features]
 # On by default. Without it the types and handles are the same and every method answers
@@ -33,7 +33,7 @@ default = ["std", "engine"]
 # crate they expand in: with it a panic in a host callback is caught at the boundary. Always on in
 # libazul.
 std = []
-engine = ["dep:azul-storage", "dep:azcloud-kit", "dep:azul-appkit-config"]
+engine = ["dep:azlin-storage", "dep:azlin-cloud-kit", "dep:azlin-appkit-config"]
 
 [lib]
 name = "azul_storage_sdk"
@@ -41,4 +41,4 @@ path = "src/lib.rs"
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).
-azul-storage = { path = "../azul-storage", features = ["encryption", "testing"] }
+azlin-storage = { path = "../storage", features = ["encryption", "testing"] }

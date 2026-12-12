@@ -295,7 +295,7 @@ pub fn share_out(s: &AppState, info: &mut CallbackInfo, key: &str) -> String {
 }
 
 /// The file name of an export of `title` with `ext`: the title with what a
-/// file system refuses replaced (azul-storage's one sanitizer).
+/// file system refuses replaced (azlin-storage's one sanitizer).
 fn export_name(title: &str, ext: &str) -> String {
     azul_storage::key::safe_file_name(&format!("{}.{ext}", title.replace('/', "-")))
         .unwrap_or_else(|| format!("presentation.{ext}"))
@@ -738,7 +738,7 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
 
     // Commands that need no deck.
     match &cmd {
-        // File > Options: azul-appkit's settings page (Outlook's Options dialog) covers the
+        // File > Options: azlin-appkit's settings page (Outlook's Options dialog) covers the
         // window; its OK / Cancel return to where the user was.
         C::OpenBackstage(BackstagePage::Options) if s.kit.is_some() => {
             sync_editing(s, info);

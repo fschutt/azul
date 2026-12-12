@@ -1,4 +1,4 @@
-//! azul-directory: the company directory the Azlin apps read (AzChat, AzDrive, AzMail, AzMeet).
+//! azlin-directory: the company directory the Azlin apps read (AzChat, AzDrive, AzMail, AzMeet).
 //!
 //! One read-only trait, [`Directory`]. It answers who the people are, which groups there are, who
 //! is in a group (with the subgroups), and what changed since a number the caller kept. The

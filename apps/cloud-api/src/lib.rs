@@ -1,8 +1,8 @@
-//! azcloud-api: the `azcloud` command line and the two transports it plugs into azcloud-kit,
+//! azlin-cloud-api: the `azcloud` command line and the two transports it plugs into azlin-cloud-kit,
 //! which holds everything else (the account, the state folder, the settings, the bucket, the
 //! sync, the links):
 //!
-//! - [`https::HttpsTransport`]: azul-storage's `Transport` over reqwest (the apps send through
+//! - [`https::HttpsTransport`]: azlin-storage's `Transport` over reqwest (the apps send through
 //!   azul's HTTP client instead; the command line links no libazul).
 //! - [`iroh_lane::IrohLane`] (feature `iroh`): the kit's `IrohDialer` - "S3 over iroh", the
 //!   same signed requests on a QUIC stream to a node, through azlin-client's iroh transport;
@@ -76,7 +76,7 @@ pub mod https {
         client: Option<reqwest::Client>,
     }
 
-    /// reqwest's client on the command line's runtime, as azul-storage's blocking `Transport`.
+    /// reqwest's client on the command line's runtime, as azlin-storage's blocking `Transport`.
     #[derive(Clone)]
     pub struct HttpsTransport {
         client: reqwest::Client,

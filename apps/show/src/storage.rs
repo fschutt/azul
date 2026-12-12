@@ -1,6 +1,6 @@
 //! Decks are files, in the per-user layout the S3 bucket will have:
 //! `show/<deck id>/deck.json` and the pictures under `show/<deck id>/media/`,
-//! written through azul-storage's [`Drive`] (a [`LocalDrive`] rooted at the
+//! written through azlin-storage's [`Drive`] (a [`LocalDrive`] rooted at the
 //! user's data folder today, an `S3Drive` later with no other change). The
 //! blocking calls run on an azul `Thread` (see `lib.rs`), never in a
 //! callback: [`run_job`] is the whole thread body, and it is tested here on

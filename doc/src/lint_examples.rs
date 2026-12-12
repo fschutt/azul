@@ -164,7 +164,7 @@ const APP_SIDE: &[&str] = &[
     // `ComponentDataModel::get_default_string` a Rust `render_fn` reads.
     "check_translations",
     "get_default_string",
-    // The dashboard tutorial walks through examples/azul-dashboard, whose
+    // The dashboard tutorial walks through apps/dashboard, whose
     // `Charts` answers the bar the user picked.
     "picked_category",
 ];

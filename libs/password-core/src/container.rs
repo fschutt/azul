@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! offset  bytes   what
-//! 0       24      the AZX header of azul-crypto: magic "AZX", kind 5 (vault), layout version 2,
+//! 0       24      the AZX header of azlin-crypto: magic "AZX", kind 5 (vault), layout version 2,
 //!                 suite 3 (strong-1024: XChaCha20-Poly1305, HKDF-SHA-512, Argon2id), key id (16
 //!                 bytes: SHA-384 over the suite and the vault id), flags 0
 //! 24      4       header length H, little endian (at most `Limits::max_header`)
@@ -20,7 +20,7 @@
 //! another key:
 //! - the `password` slot: Argon2id of the master password, with the cost and the salt stored in
 //!   the slot (a lowered cost or a swapped salt does not open). The cost of a new slot comes from
-//!   the cost registry of `azul-crypto` (512 MiB, 3 passes, 4 lanes);
+//!   the cost registry of `azlin-crypto` (512 MiB, 3 passes, 4 lanes);
 //! - a `device` slot per device that unlocks without the password: the key is a random DEVICE KEY
 //!   that only the system keychain of that device holds (Keychain, Android Keystore, Credential
 //!   Manager, Secret Service), behind Touch ID, Face ID, Windows Hello or the system's unlock where
@@ -346,7 +346,7 @@ impl Header {
     }
 
     /// Whether the master password's Argon2id cost is below the floor of the cost registry for a
-    /// new slot (`azul-crypto`: 512 MiB, 3 passes). A file made with less opens as before. A file
+    /// new slot (`azlin-crypto`: 512 MiB, 3 passes). A file made with less opens as before. A file
     /// of an earlier build always has such a cost; its first unlock makes the slot anew at the
     /// default cost (see [`Container::upgraded_by_password`]).
     #[must_use]

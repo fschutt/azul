@@ -2,7 +2,7 @@
 //!
 //! A [`Remote`] is a provider (a preset or an address the person typed), a model name and a protocol: OpenAI-compatible chat
 //! completions (OpenAI, OpenRouter, Mistral, Groq, Ollama, LM Studio, any server that speaks it), Anthropic's Messages API or
-//! Google's Gemini. A [`RemoteEngine`] sends one request per question or per generation through azul-storage's [`Transport`] and is a
+//! Google's Gemini. A [`RemoteEngine`] sends one request per question or per generation through azlin-storage's [`Transport`] and is a
 //! [`Classifier`] and a [`Generator`]: the mail sorter and the meeting notes do not know which engine they use.
 //!
 //! What this keeps:

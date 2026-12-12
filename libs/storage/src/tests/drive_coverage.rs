@@ -505,12 +505,12 @@ fn c6e_a_macro_made_wrapper_sends_its_requests_through_send_and_passes_the_rest_
 /// kept equal to the trait by the first test of this file) through the wrapper's `DriveDelegate`,
 /// which writes only what differs: nothing here needs an `// inherits:` comment.
 const DELEGATING: &[(&str, &str)] = &[
-    ("RetryingDrive", "azcloud-kit/src/sync/retry.rs"),
-    ("ObjectCache", "azcloud-kit/src/sync/objects.rs"),
-    ("AzlinDrive", "azcloud-kit/src/drive.rs"),
-    ("Stops", "azul-drive/src/archive.rs"),
+    ("RetryingDrive", "libs/cloud-kit/src/sync/retry.rs"),
+    ("ObjectCache", "libs/cloud-kit/src/sync/objects.rs"),
+    ("AzlinDrive", "libs/cloud-kit/src/drive.rs"),
+    ("Stops", "apps/drive/src/archive.rs"),
     // A download's drive, over a `&dyn Drive` (a wrapper with a lifetime: `delegate_drive!(Stoppable<'_>)`).
-    ("Stoppable", "azcloud-kit/src/sync/drive_store.rs"),
+    ("Stoppable", "libs/cloud-kit/src/sync/drive_store.rs"),
 ];
 
 /// The drives that sit on top of another drive and write every method themselves, on purpose (a
@@ -520,22 +520,22 @@ const DELEGATING: &[(&str, &str)] = &[
 const WRAPPERS: &[(&str, &str, &str)] = &[
     (
         "AutoEncrypted",
-        "azul-storage/src/encrypted.rs",
+        "libs/storage/src/encrypted.rs",
         "impl Drive for AutoEncrypted {",
     ),
     (
         "EncryptedDrive",
-        "azul-storage/src/encrypted.rs",
+        "libs/storage/src/encrypted.rs",
         "impl<D: Drive> Drive for EncryptedDrive<D> {",
     ),
     (
         "ScopedDrive",
-        "azul-storage/src/scoped.rs",
+        "libs/storage/src/scoped.rs",
         "impl<D: Drive> Drive for ScopedDrive<D> {",
     ),
     (
         "AccountDrive",
-        "azul-bridge/src/account.rs",
+        "apps/bridge/src/account.rs",
         "impl Drive for AccountDrive {",
     ),
 ];
@@ -637,7 +637,8 @@ fn impl_block<'a>(source: &'a str, header: &str) -> &'a str {
 fn examples_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("the examples folder")
+        .and_then(|libs| libs.parent())
+        .expect("the repository folder")
         .to_path_buf()
 }
 
@@ -1084,9 +1085,7 @@ fn shipped_impls() -> Vec<(String, std::path::PathBuf)> {
         }
     }
     let mut found = Vec::new();
-    let Ok(crates) = std::fs::read_dir(examples_dir()) else {
-        panic!("the examples folder cannot be read");
-    };
+    let crates = ["apps", "libs", "examples"].iter().flat_map(|top| std::fs::read_dir(examples_dir().join(top)).into_iter().flatten());
     for krate in crates.flatten() {
         walk(&krate.path().join("src"), &mut found);
     }
@@ -1165,42 +1164,42 @@ fn row_problem(wrapper: &str, source: &str, test: &str, words: &[&str]) -> Optio
 const BODY_TESTS: &[(&str, &str, &str)] = &[
     (
         "Box, Arc and & of a drive",
-        "azul-storage/src/tests/drive_coverage.rs",
+        "libs/storage/src/tests/drive_coverage.rs",
         "x_delta_struct3_8_the_pointer_impls_send_a_pinned_read_down_with_its_condition",
     ),
     (
         "ScopedDrive",
-        "azul-storage/src/tests/drive_coverage.rs",
+        "libs/storage/src/tests/drive_coverage.rs",
         "x_delta_struct3_8_a_scoped_drive_sends_a_pinned_read_with_its_condition_under_the_scope",
     ),
     (
         "AutoEncrypted",
-        "azul-storage/src/tests/drive_coverage.rs",
+        "libs/storage/src/tests/drive_coverage.rs",
         "x_delta_struct3_8_the_encryption_gate_sends_a_pinned_read_down_with_its_condition",
     ),
     (
         "EncryptedDrive",
-        "azul-storage/src/tests/encrypted.rs",
+        "libs/storage/src/tests/encrypted.rs",
         "x_delta_sync2_3_a_pinned_range_is_of_the_object_head_showed_and_of_no_other",
     ),
     (
         "AccountDrive",
-        "azul-bridge/src/account.rs",
+        "apps/bridge/src/account.rs",
         "x_delta_struct3_8_the_bridges_account_drive_sends_a_pinned_read_with_its_if_match",
     ),
     (
         "Stops",
-        "azul-drive/src/stop_jobs_tests.rs",
+        "apps/drive/src/stop_jobs_tests.rs",
         "x_delta_struct3_8_stops_sends_a_pinned_read_down_with_its_condition_and_refuses_it_once_the_flag_is_up",
     ),
     (
         "Stoppable",
-        "azcloud-kit/src/tests/sync_hostile.rs",
+        "libs/cloud-kit/src/tests/sync_hostile.rs",
         "x_delta_struct3_8_the_downloads_drive_pins_a_read_and_refuses_every_request_once_its_pass_is_gone",
     ),
     (
         "NoDriveBelow",
-        "azcloud-kit/src/tests/drive.rs",
+        "libs/cloud-kit/src/tests/drive.rs",
         "x_delta_struct3_8_the_drive_below_the_bytes_refuses_every_request_and_answers_every_question_with_no",
     ),
 ];
@@ -1469,77 +1468,77 @@ fn condition_words(lib: &str) -> Vec<String> {
 const CONDITION_TESTS: &[(&str, &str, &str)] = &[
     (
         "Box, Arc and & of a drive",
-        "azul-storage/src/tests/drive_coverage.rs",
+        "libs/storage/src/tests/drive_coverage.rs",
         "x_delta_struct4_4_the_pointer_impls_send_every_conditional_write_down_with_its_condition",
     ),
     (
         "ScopedDrive",
-        "azul-storage/src/tests/drive_coverage.rs",
+        "libs/storage/src/tests/drive_coverage.rs",
         "x_delta_struct4_4_a_scoped_drive_sends_every_conditional_write_with_its_condition_under_the_scope",
     ),
     (
         "AutoEncrypted",
-        "azul-storage/src/tests/encrypted.rs",
+        "libs/storage/src/tests/encrypted.rs",
         "x_delta_drivee_6_an_admitted_gate_writes_a_file_only_while_it_is_unchanged",
     ),
     (
         "AutoEncrypted",
-        "azul-storage/src/tests/encrypted.rs",
+        "libs/storage/src/tests/encrypted.rs",
         "x_delta_drivee_6_an_admitted_gate_writes_a_streamed_body_and_a_file_only_while_the_name_is_unchanged",
     ),
     (
         "AutoEncrypted",
-        "azul-storage/src/tests/encrypted.rs",
+        "libs/storage/src/tests/encrypted.rs",
         "x_delta_drivee_6_an_admitted_gate_holds_the_condition_and_the_version_of_every_item_of_a_batch",
     ),
     (
         "AutoEncrypted",
-        "azul-storage/src/tests/encrypted.rs",
+        "libs/storage/src/tests/encrypted.rs",
         "x_delta_drivee_6_an_admitted_gate_sends_a_checked_upload_with_its_check",
     ),
     (
         "AutoEncrypted",
-        "azul-storage/src/tests/drive_coverage.rs",
+        "libs/storage/src/tests/drive_coverage.rs",
         "x_delta_struct4_4_the_encryption_gate_lets_no_write_through_without_its_condition",
     ),
     (
         "EncryptedDrive",
-        "azul-storage/src/tests/encrypted.rs",
+        "libs/storage/src/tests/encrypted.rs",
         "a_conditional_write_holds_only_while_the_file_is_unchanged",
     ),
     (
         "AccountDrive",
-        "azul-bridge/src/account.rs",
+        "apps/bridge/src/account.rs",
         "x_delta_struct4_4_the_bridges_account_drive_sends_every_conditional_write_with_its_if_match",
     ),
     (
         "Stops",
-        "azul-drive/src/stop_jobs_tests.rs",
+        "apps/drive/src/stop_jobs_tests.rs",
         "x_delta_struct4_4_stops_sends_every_conditional_write_down_with_its_condition_and_refuses_them_once_the_flag_is_up",
     ),
     (
         "Stoppable",
-        "azcloud-kit/src/tests/sync_hostile.rs",
+        "libs/cloud-kit/src/tests/sync_hostile.rs",
         "x_delta_struct4_4_the_downloads_drive_sends_every_conditional_write_down_with_its_condition",
     ),
     (
         "RetryingDrive",
-        "azcloud-kit/src/tests/sync_retry.rs",
+        "libs/cloud-kit/src/tests/sync_retry.rs",
         "x_delta_struct4_4_a_retrying_drive_sends_every_conditional_write_with_its_condition_and_asks_the_same_condition_on_every_try",
     ),
     (
         "ObjectCache",
-        "azcloud-kit/src/tests/sync_retry.rs",
+        "libs/cloud-kit/src/tests/sync_retry.rs",
         "x_delta_struct4_4_the_object_cache_sends_every_conditional_write_down_with_its_condition",
     ),
     (
         "AzlinDrive",
-        "azcloud-kit/src/tests/drive.rs",
+        "libs/cloud-kit/src/tests/drive.rs",
         "x_delta_struct4_4_an_azlin_drive_sends_its_conditional_writes_to_the_bucket_with_their_condition",
     ),
     (
         "NoDriveBelow",
-        "azcloud-kit/src/tests/drive.rs",
+        "libs/cloud-kit/src/tests/drive.rs",
         "x_delta_struct3_8_the_drive_below_the_bytes_refuses_every_request_and_answers_every_question_with_no",
     ),
 ];

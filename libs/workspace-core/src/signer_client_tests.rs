@@ -1,6 +1,6 @@
 //! The client of the signing service against a stand-in transport: the request it sends, what it
 //! makes of each answer, and the caps on what it reads. The real service answering this client is
-//! in `azul-workspace-testbeds`.
+//! in `azlin-workspace-testbeds`.
 
 use std::sync::{Arc, Mutex};
 

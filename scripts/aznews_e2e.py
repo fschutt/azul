@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """AzNews end to end, headless, over the debug server, against a local web of feeds.
 
-    1. starts examples/azul-news/scripts/feed_server.py on a free port (RSS with ETag /
+    1. starts apps/news/scripts/feed_server.py on a free port (RSS with ETag /
        Last-Modified and 304s, Atom, JSON Feed, a malformed feed, a web page with feed links, a
        picture) and AzNews (AZ_BACKEND=headless, AZ_DEBUG=--debug-port) on a fresh data folder
        with the server's OPML list as its file argument;
@@ -29,7 +29,7 @@
        (AZNEWS_SAVED news/subscriptions.opml) and the window closes by itself; AzNews starts
        again on the same folder and shows the new name.
 
-AzNews' DOM ids carry its prefix `__aznews_` (examples/azul-news/src/ids.rs): `app.sel(stem)`.
+AzNews' DOM ids carry its prefix `__aznews_` (apps/news/src/ids.rs): `app.sel(stem)`.
 
 Usage (after building libazul with the debug server and AzNews, one app at a time):
 
@@ -49,7 +49,7 @@ import urllib.request
 import azlin_e2e as e2e
 from azlin_e2e import Failure
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "examples", "azul-news", "scripts"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "apps", "news", "scripts"))
 import feed_server  # noqa: E402
 
 TAG = "aznews"

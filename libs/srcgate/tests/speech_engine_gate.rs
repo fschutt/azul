@@ -27,7 +27,7 @@ const HOME: &[&str] = &[
     "dll/tests/speech_builtin_engine.rs",
     "scripts/fetch_whistle.sh",
     "scripts/check_speech.sh",
-    "examples/azul-srcgate/tests/speech_engine_gate.rs",
+    "libs/srcgate/tests/speech_engine_gate.rs",
 ];
 
 /// What the check script of the speech work (`scripts/check_speech.sh`, run by hand or on a runner) may do with
@@ -187,7 +187,7 @@ fn a_workflow_or_a_script_or_another_manifest_that_names_it_fails() {
     let step = "      - run: cargo build -p azul-dll --features build-dll,speech-engine-static\n";
     assert_eq!(violations(".github/workflows/rust.yml", step).len(), 1);
     assert_eq!(violations("scripts/build_dist.sh", "cargo build --features speech-engine-static\n").len(), 1);
-    assert_eq!(violations("examples/azul-review/Cargo.toml", "azul = { features = [\"speech-engine-static\"] }\n").len(), 1);
+    assert_eq!(violations("apps/review/Cargo.toml", "azul = { features = [\"speech-engine-static\"] }\n").len(), 1);
     assert_eq!(violations("Dockerfile", "RUN cargo build --features speech-engine-static\n").len(), 1);
 }
 

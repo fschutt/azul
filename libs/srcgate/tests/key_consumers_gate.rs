@@ -41,49 +41,49 @@ use azul_srcgate::{
 
 const ROOTS: &[Root] = &[
     Root {
-        dir: "examples/azul-storage/src",
+        dir: "libs/storage/src",
         min_files: 55,
     },
     Root {
-        dir: "examples/azul-storage-azul/src",
+        dir: "libs/storage-azul/src",
         min_files: 5,
     },
     Root {
-        dir: "examples/azcloud-kit/src",
+        dir: "libs/cloud-kit/src",
         min_files: 55,
     },
     Root {
-        dir: "examples/azul-drive/src",
+        dir: "apps/drive/src",
         min_files: 65,
     },
     Root {
-        dir: "examples/azul-appkit/src",
+        dir: "libs/appkit/src",
         min_files: 14,
     },
     Root {
-        dir: "examples/azul-appkit-config/src",
+        dir: "libs/appkit-config/src",
         min_files: 7,
     },
     Root {
-        dir: "examples/azul-bridge/src",
+        dir: "apps/bridge/src",
         min_files: 15,
     },
     Root {
-        dir: "examples/azcloud-api/src",
+        dir: "apps/cloud-api/src",
         min_files: 1,
     },
     Root {
-        dir: "examples/azul-mail-core/src",
+        dir: "libs/mail-core/src",
         min_files: 8,
     },
     Root {
-        dir: "examples/azul-mail/src",
+        dir: "apps/mail/src",
         min_files: 10,
     },
 ];
 
 /// The registry's file: where the consumers' `functions` are read from.
-const REGISTRY: &str = "examples/azul-storage/src/crypto/keystate.rs";
+const REGISTRY: &str = "libs/storage/src/crypto/keystate.rs";
 
 const RULE: &str = "drive-key-use";
 
@@ -93,22 +93,22 @@ const RULE: &str = "drive-key-use";
 /// were written with, which the key chain opens (CHAIN) - so they are no consumer of a key change; they
 /// are listed here so that a new one is a decision, not an accident.
 const DATA_PATH: &[&str] = &[
-    "examples/azul-storage/src/crypto/mod.rs#wrap_file_key",
-    "examples/azul-storage/src/crypto/mod.rs#unwrap_file_key",
-    "examples/azul-storage/src/crypto/azl1.rs#start",
-    "examples/azul-storage/src/crypto/azl1.rs#open_with_drive_key",
-    "examples/azul-storage/src/encrypted.rs#get",
-    "examples/azul-storage/src/encrypted.rs#open_reader",
-    "examples/azul-storage/src/encrypted.rs#opened",
-    "examples/azul-storage/src/encrypted.rs#unwrap_file_key",
-    "examples/azul-storage/src/packing.rs#read_packed",
-    "examples/azul-storage/src/packing.rs#repack_selected",
-    "examples/azul-storage/src/packing.rs#seal_pack",
+    "libs/storage/src/crypto/mod.rs#wrap_file_key",
+    "libs/storage/src/crypto/mod.rs#unwrap_file_key",
+    "libs/storage/src/crypto/azl1.rs#start",
+    "libs/storage/src/crypto/azl1.rs#open_with_drive_key",
+    "libs/storage/src/encrypted.rs#get",
+    "libs/storage/src/encrypted.rs#open_reader",
+    "libs/storage/src/encrypted.rs#opened",
+    "libs/storage/src/encrypted.rs#unwrap_file_key",
+    "libs/storage/src/packing.rs#read_packed",
+    "libs/storage/src/packing.rs#repack_selected",
+    "libs/storage/src/packing.rs#seal_pack",
 ];
 
 /// Files and folders whose functions are no consumer, with the reason. TO SHRINK.
 const EXCEPTIONS: &[(&str, &str)] = &[(
-    "examples/azul-drive/src/e2e/",
+    "apps/drive/src/e2e/",
     "the E2E harness forges wraps and reads keys to prove that the client refuses what a hostile \
      bucket hands it (b_tamper.rs): an attack, not a flow of the drive",
 )];
@@ -401,7 +401,7 @@ fn registered(base: &Path) -> Result<BTreeSet<String>, String> {
     Ok(lex(&src)
         .into_iter()
         .filter_map(|tok| match tok {
-            Tok::Str(text) if text.starts_with("examples/") && text.contains(".rs#") => Some(text),
+            Tok::Str(text) if ["examples/", "apps/", "libs/"].iter().any(|top| text.starts_with(top)) && text.contains(".rs#") => Some(text),
             _ => None,
         })
         .collect())
@@ -607,7 +607,7 @@ fn base_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 const SMALL: &[Root] = &[Root {
-    dir: "examples/azul-storage/src",
+    dir: "libs/storage/src",
     min_files: 1,
 }];
 
@@ -633,13 +633,13 @@ mod tests {\n\
     }\n\
 }\n";
     let registry = "pub const A: &[&str] = &[\n\
-    \"examples/azul-storage/src/lib.rs#registered_one\",\n\
-    \"examples/azul-storage/src/lib.rs#gone\",\n\
+    \"libs/storage/src/lib.rs#registered_one\",\n\
+    \"libs/storage/src/lib.rs#gone\",\n\
 ];\n";
     let base = base_with(
         "planted",
         &[
-            ("examples/azul-storage/src/lib.rs", lib),
+            ("libs/storage/src/lib.rs", lib),
             (REGISTRY, registry),
         ],
     );
@@ -697,7 +697,7 @@ pub fn creates_another_file(bucket: &dyn Drive) {\n\
 }\n";
     let base = base_with(
         "drop-key-file",
-        &[("examples/azul-storage/src/lib.rs", lib), (REGISTRY, "")],
+        &[("libs/storage/src/lib.rs", lib), (REGISTRY, "")],
     );
     let wrong = check(&base, SMALL).expect_err("four writers that are in no consumer");
     let _ = std::fs::remove_dir_all(&base);
@@ -740,7 +740,7 @@ pub fn looks_at_it(bucket: &dyn Drive) {\n\
 }\n";
     let base = base_with(
         "hybrid-drop-key-file",
-        &[("examples/azul-storage/src/lib.rs", lib), (REGISTRY, "")],
+        &[("libs/storage/src/lib.rs", lib), (REGISTRY, "")],
     );
     let wrong = check(&base, SMALL).expect_err("three writers that are in no consumer");
     let _ = std::fs::remove_dir_all(&base);
@@ -788,7 +788,7 @@ pub fn innocent(n: u64) -> u8 {
 ";
     let base = base_with(
         "spellings",
-        &[("examples/azul-storage/src/lib.rs", lib), (REGISTRY, "")],
+        &[("libs/storage/src/lib.rs", lib), (REGISTRY, "")],
     );
     let wrong = check(&base, SMALL).expect_err("five spellings that are in no consumer");
     let _ = std::fs::remove_dir_all(&base);
@@ -842,7 +842,7 @@ fn a_consumer_that_is_also_a_function_of_the_data_path_is_a_finding() {
 #[test]
 fn the_e2e_harness_is_no_consumer_and_no_finding() {
     let hit = Hit {
-        rel: String::from("examples/azul-drive/src/e2e/b_tamper.rs"),
+        rel: String::from("apps/drive/src/e2e/b_tamper.rs"),
         line: 631,
         rule: String::from(RULE),
         text: String::from("fn replace_drive_key("),

@@ -43,6 +43,12 @@ PLATFORM_LABELS = {"desktop": "desktop (the app, headless backend)", "runner": "
 
 # the name of the package in an app's Cargo.toml: the host of the scenario files in the app's own examples/<folder>/e2e/
 PACKAGE_NAME = re.compile(r'\[package\][^\[]*?^name\s*=\s*"([^"]+)"', re.M | re.S)
+BIN_NAME = re.compile(r'\[\[bin\]\][^\[]*?^name\s*=\s*"(Az[A-Z][^"]*)"', re.M | re.S)
+
+
+def _identity_of(text):
+    found = BIN_NAME.search(text) or PACKAGE_NAME.search(text)
+    return found
 # files that assert an app's own DOM and are not in examples/azul-widgets: stem -> the phone app that hosts them (the rest has none)
 PHONE_HOST_BY_STEM = {"azwriter_boot": "AzWriter"}
 NO_PHONE_HOST_REASON = "asserts the DOM of a desktop C example (tests/e2e/*.sh, the language board), which is not a phone app"
@@ -62,7 +68,7 @@ def load_tests(path):
 def discover(repo):
     """-> [{file, rel, tests: [{name, only_on, pending, not_applicable, expect, steps}], self_mounted, host}] sorted by path."""
     repo = Path(repo)
-    files = sorted(set(repo.glob("tests/e2e/*.json")) | set(repo.glob("examples/*/e2e/*.json")))
+    files = sorted(set(repo.glob("tests/e2e/*.json")) | set(f for top in ("examples", "apps", "libs") for f in repo.glob(f"{top}/*/e2e/*.json")))
     found = []
     for f in files:
         try:
@@ -81,16 +87,16 @@ def host_for(rel, self_mounted, repo=None):
     """The phone app that hosts a file, or None when it has none. `repo`: the checkout, to read the package of an app's own folder."""
     if rel.startswith("examples/azul-widgets/"):
         return "AzWidgets"
-    if rel.startswith("examples/azul-mail/"):
+    if rel.startswith("apps/mail/"):
         return "AzMail"
     stem = Path(rel).stem
     if stem in PHONE_HOST_BY_STEM:
         return PHONE_HOST_BY_STEM[stem]
     parts = Path(rel).parts
-    if repo is not None and len(parts) > 3 and parts[0] == "examples" and parts[2] == "e2e":
+    if repo is not None and len(parts) > 3 and parts[0] in ("examples", "apps", "libs") and parts[2] == "e2e":
         # examples/<app folder>/e2e/*.json asserts the DOM of the app of that folder: the package its Cargo.toml names (AzClock, ...)
         try:
-            named = PACKAGE_NAME.search((Path(repo) / "examples" / parts[1] / "Cargo.toml").read_text(encoding="utf-8"))
+            named = _identity_of((Path(repo) / parts[0] / parts[1] / "Cargo.toml").read_text(encoding="utf-8"))
         except OSError:
             named = None
         if named:
@@ -153,7 +159,7 @@ def not_applicable(scn, platform, reason):
 
 # ---- the platform runs -----------------------------------------------------------------------------------------------------------------
 
-# The variable that names the data root of every Azlin app (examples/azul-appkit-config/src/data.rs `DATA_VAR`): an app of the kit keeps its library, its
+# The variable that names the data root of every Azlin app (libs/appkit-config/src/data.rs `DATA_VAR`): an app of the kit keeps its library, its
 # settings and its pinned view under it, and without it under the user's own data folder, where the next file of the same app finds them.
 DATA_VAR = "AZLIN_DATA"
 

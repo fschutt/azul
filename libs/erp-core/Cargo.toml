@@ -1,11 +1,11 @@
 [package]
-name = "azul-erp-core"
+name = "azlin-erp-core"
 version = "0.1.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
-    azul-erp-core: AzERP's data layer without azul types. The registry (tables, columns, named
+    azlin-erp-core: AzERP's data layer without azul types. The registry (tables, columns, named
     statements), the database trait every screen and every tool calls (registered statements only),
     the local database on turso, the in-memory database of the tests, the input limits, the scene
     (the whole ERP state as one versioned JSON text) and the load and dump of its tables. Plain
@@ -15,15 +15,15 @@ publish = false
 
 [dependencies]
 # The envelope of a scene: `SceneState`, the 16 MiB cap, `check_state_type`. Without its default
-# features, so no window code comes with it. Its other dependencies (azul-storage, azul-appkit-config,
+# features, so no window code comes with it. Its other dependencies (azlin-storage, azlin-appkit-config,
 # azlin-contract, serde) are in the tree already.
-azul-appkit = { path = "../azul-appkit", default-features = false }
+azlin-appkit = { path = "../appkit", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # The SQLite AzERP runs on: turso, pure Rust, the published fork `turso-azul` 0.7.4 with default
-# features off (no mimalloc, no FTS, no io_uring), the same lines azul-storage and
-# azul-password-core have. Both crates are in Cargo.lock already. aegis with `pure-rust` keeps its
+# features off (no mimalloc, no FTS, no io_uring), the same lines azlin-storage and
+# azlin-password-core have. Both crates are in Cargo.lock already. aegis with `pure-rust` keeps its
 # build script from compiling C. Like the dll's database, this crate does not build for 32-bit
 # Linux (turso's sync engine does not compile there).
 turso = { package = "turso-azul", version = "0.7.4", default-features = false }

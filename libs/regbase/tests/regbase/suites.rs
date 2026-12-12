@@ -1,5 +1,5 @@
 //! CRYPTO-37 and CRYPTO-40, the limits that follow the suites: a bounded blob holds what the largest
-//! suite makes, and the number is tied to the sizes `azul-crypto` gives. A suite that grows breaks
+//! suite makes, and the number is tied to the sizes `azlin-crypto` gives. A suite that grows breaks
 //! a test here and not a stored row.
 
 use azlin_regbase::{SealedBlob, SignedBytes, SEALED_BLOB_MAX, SIGNED_BYTES_MAX};

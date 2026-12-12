@@ -5,8 +5,8 @@
 //! - [`AzlinSession`]: what the keyring keeps for an Azlin account - the drive token and the
 //!   current S3 credentials with where the drive is - and the S3 drive they open.
 //! - [`CloudAccount`]: what AzMail needs from the Azlin account service (a new drive, fresh
-//!   credentials), as sessions: azcloud-kit's [`TokenServer`] - the token server's HTTP API
-//!   over any azul-storage `Transport` (azul's HTTP client in the app, a fake in the tests) -
+//!   credentials), as sessions: azlin-cloud-kit's [`TokenServer`] - the token server's HTTP API
+//!   over any azlin-storage `Transport` (azul's HTTP client in the app, a fake in the tests) -
 //!   answers drive bundles, [`session_of`] makes them sessions.
 //! - [`refresh_shared`]: a refresh every AzMail of this user takes turns at - under the
 //!   account's keyring lock, the keyring re-read first, the new session written before the lock
@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::folders::{self, LocalMailbox, Role, ServerMailbox};
 
-// The token server's API and its address checks are azcloud-kit's.
+// The token server's API and its address checks are azlin-cloud-kit's.
 pub use azcloud_kit::token::{check_token_url, url_host, TokenError, TokenServer};
 // The margins of a session's credentials are the kit's: refreshed before a Send/Receive when
 // less than an hour is left, used by an action while more than a minute is.
@@ -539,7 +539,7 @@ struct PlainBucketUses;
 
 // ==== The account service: the token server ====
 
-/// What AzMail needs from the Azlin account service, as sessions. azcloud-kit's
+/// What AzMail needs from the Azlin account service, as sessions. azlin-cloud-kit's
 /// [`TokenServer`] is it: blocking, call it from an azul `Thread`.
 pub trait CloudAccount {
     /// A new drive named `name` and its first credentials (a development token server only:
@@ -915,7 +915,7 @@ impl Endpoints {
     }
 }
 
-/// The `endpoints` section of the shared Azlin config's text, read as azul-appkit reads it for
+/// The `endpoints` section of the shared Azlin config's text, read as azlin-appkit reads it for
 /// every app (the addresses checked); nothing for a file that is not a config or has no such
 /// section.
 pub fn endpoints_from_config(json: &str) -> Endpoints {
@@ -1465,7 +1465,7 @@ mod tests {
             Endpoints::default()
         );
         assert_eq!(endpoints_from_config("not json"), Endpoints::default());
-        // The section is read as azul-appkit reads it for every app: its keys, the addresses
+        // The section is read as azlin-appkit reads it for every app: its keys, the addresses
         // checked (no trailing slash; a value that is no address is not used).
         let read = endpoints_from_config(
             r#"{"endpoints": {"token": "https://t.example/", "s3": "not an address"}}"#,

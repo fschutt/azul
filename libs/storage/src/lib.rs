@@ -1,4 +1,4 @@
-//! azul-storage: the storage layer the azul apps share.
+//! azlin-storage: the storage layer the azul apps share.
 //!
 //! AzDrive browses with it and AzMail exports with it. Durable data is FILES,
 //! one bucket (or folder) per user: mail under `mail/`, later `docs/`,
@@ -21,11 +21,11 @@
 //!   every write, so the later S3 / database sync only diffs ([`manifest::diff`]).
 //! - [`S3Drive`]: an S3-compatible bucket (AWS S3, Cloudflare R2, MinIO), path-style or
 //!   virtual-host style, every request signed with AWS SigV4 ([`sigv4`]). It builds its requests
-//!   itself and sends them through a [`Transport`]; the apps use `AzulTransport` (azul-storage-azul),
+//!   itself and sends them through a [`Transport`]; the apps use `AzulTransport` (azlin-storage-azul),
 //!   which goes through azul's `HttpRequestConfig`, the tests a fake.
 //! - [`saf::SafDrive`]: a folder the system granted to the app (Android's storage access framework, a folder an iOS app was
 //!   granted): a tree of documents with no path, walked by their listings. [`saf::DocumentTree`] is what it needs of the platform;
-//!   `AzulDocuments` (azul-storage-azul) is that over azul's `Documents`.
+//!   `AzulDocuments` (azlin-storage-azul) is that over azul's `Documents`.
 //! - [`ScopedDrive`]: any drive seen through a grant (a key prefix, read-only or writable). This is
 //!   the seam for RBAC and the access links the database hands out.
 //! - `OpendalDrive` (feature `opendal`): a data source Apache OpenDAL reaches - WebDAV, FTP,
@@ -45,7 +45,7 @@
 //! drive's credentials, an Azlin drive's session, a data source's passwords and
 //! tokens) live in the OS keyring under [`config::keyring_key`]; [`keyring`] is
 //! the seam a worker thread reads and writes them through (azul's keyring in the
-//! apps, azul-storage-azul). The Add drive dialog's sources and their forms are
+//! apps, azlin-storage-azul). The Add drive dialog's sources and their forms are
 //! [`catalog`]. Nothing here logs a secret or puts one in `Debug` output.
 
 pub mod base32;
@@ -134,7 +134,7 @@ pub mod http1;
 pub(crate) mod xml;
 
 // The azul adapters (`AzulTransport`, `AzulKeyring`, `IrohTransport`, `AzulDocuments`) are in the crate
-// azul-storage-azul: this crate links no libazul, so libazul can contain it.
+// azlin-storage-azul: this crate links no libazul, so libazul can contain it.
 
 /// The one tokio runtime the async back-ends (OpenDAL, the database drivers) run on.
 #[cfg(any(feature = "opendal", feature = "sql"))]
@@ -518,7 +518,7 @@ pub struct ServiceError {
     /// `PermanentRedirect`: the endpoint to use instead.
     pub endpoint: Option<String>,
     /// An Azlin node's own code (`x-azlin-error`: `unavailable`, `quota_exceeded`, ...;
-    /// [`AzlinError::Unknown`] for one this build does not know), which azcloud-kit's
+    /// [`AzlinError::Unknown`] for one this build does not know), which azlin-cloud-kit's
     /// `user_errors` turns into what the user sees.
     pub azlin_error: Option<AzlinError>,
     /// `Retry-After` in seconds, when the service sent a number.

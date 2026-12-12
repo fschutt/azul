@@ -5,7 +5,7 @@
   /v1/drives/<id>/credentials with the Bearer drive token), each answering `(status, json)`.
 - `Bucket(bundle, endpoint=None)`: the drive's bucket with the bundle's S3 credentials (SigV4,
   path style, the session token signed in), through AzDrive's test client
-  (examples/azul-drive/scripts/s3_server.Client): `list(prefix)`, `keys(prefix)`, `get`, `put`,
+  (apps/drive/scripts/s3_server.Client): `list(prefix)`, `keys(prefix)`, `get`, `put`,
   `delete`, `head`.
 - `token_url_from(...)`: where the token server is - `--token-url`, else `$AZLIN_TOKEN_URL`, else
   the shared Azlin config's `endpoints` (`$AZLIN_CONFIG`, else ~/.azlin/config.json), else the
@@ -27,7 +27,7 @@ from xml.etree import ElementTree
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..'))
-sys.path.insert(0, os.path.join(REPO, 'examples', 'azul-drive', 'scripts'))
+sys.path.insert(0, os.path.join(REPO, 'apps', 'drive', 'scripts'))
 
 import s3_server  # noqa: E402
 
@@ -188,7 +188,7 @@ class Bucket:
         return self.client.fetch(url)
 
 
-# ---- the mailbox's names (examples/azul-mail/AZLIN_MAIL.md, azlin.rs) ----
+# ---- the mailbox's names (apps/mail/AZLIN_MAIL.md, azlin.rs) ----
 
 STAMP = re.compile(r'^\d{8}T\d{6}Z-[0-9a-f]{16}$')
 

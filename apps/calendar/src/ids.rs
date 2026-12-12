@@ -3,7 +3,7 @@
 //! another app's names, and no string literal repeated. A fixed name is a `const AzString`
 //! (`AzString::from_const_str` borrows the static bytes); a name made at run time (a row, a
 //! day, an occurrence) is the prefix and its stem, made by the one function here that knows the
-//! stem. The E2E scripts (`scripts/azcalendar_e2e.py`, `examples/azul-calendar/scripts/`) put
+//! stem. The E2E scripts (`scripts/azcalendar_e2e.py`, `apps/calendar/scripts/`) put
 //! the same prefix in front of the same stems.
 
 use azul::str::String as AzString;

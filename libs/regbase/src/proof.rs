@@ -18,7 +18,7 @@
 //! [`crate::columns`]) proves with a signature SET instead: [`StrongKeyProof`], made by
 //! [`sign_strong_key_proof`] and checked by [`verify_strong_key_proof`]. Every component of the
 //! suite signs (Ed25519 and ML-DSA-87 for suite 3) and every one must verify. The set signs the
-//! same body under the same domain text, and `azul-crypto` builds the preimage of a set from its
+//! same body under the same domain text, and `azlin-crypto` builds the preimage of a set from its
 //! format number, suite, domain, components and message, so a set is never a proof of the 64-byte
 //! kind and the other way round. The 64-byte proof stays for the rows written before the strong
 //! lane.

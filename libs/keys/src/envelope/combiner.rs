@@ -20,7 +20,7 @@
 //! ([`alg1_key`]), as today's member wrap (`crypto/keys.rs`) does.
 //!
 //! The contexts are entries of the registry in `derive.rs` (`ENVELOPE_ALG1_KEY`,
-//! `ENVELOPE_ALG2_KEY`), which differ from every string of the old azul-storage keys.
+//! `ENVELOPE_ALG2_KEY`), which differ from every string of the old azlin-storage keys.
 //!
 //! The BLAKE3 hasher that sees the shared secrets, and the hash that is the key, are wiped when
 //! they drop (`azul_crypto::kdf::Blake3Derive`; `kdf` is the one place the secrets are hashed).
@@ -94,7 +94,7 @@ pub fn alg1_key(input: &Alg1Input<'_>) -> Secret<32> {
 }
 
 /// BLAKE3 `derive_key` over the concatenation of `parts` under `context`, through the KDF role of
-/// azul-crypto. The hasher (it has seen the shared secrets) and the hash are wiped when they drop;
+/// azlin-crypto. The hasher (it has seen the shared secrets) and the hash are wiped when they drop;
 /// the key lives on only in the `Secret` returned.
 fn kdf(context: &Context, parts: &[&[u8]]) -> Secret<32> {
     let mut hasher = Blake3Derive::new(context.as_str());
