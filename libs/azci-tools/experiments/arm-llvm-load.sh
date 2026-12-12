@@ -12,6 +12,7 @@ T="${RUNNER_TEMP:-$HOME}/azci-arm-load"
 mkdir -p "$T/engine" "$T/arts"
 : "${WASMER_RUN:?WASMER_RUN}" "${ARTIFACT_RUN:?ARTIFACT_RUN}"
 echo "RESULT | machine | $(uname -m) | $(nproc) cpus | $(free -g | awk '/Mem/{print $2" GB"}') | $(grep -m1 'CPU part' /proc/cpuinfo | tr -d '\t') | kernel $(uname -r)"
+echo "RESULT | libgcc | $(dpkg-query -W -f='${Package} ${Version}' libgcc-s1 2>/dev/null || echo unknown) | $(. /etc/os-release; echo "$PRETTY_NAME")"
 gh run download "$WASMER_RUN" --repo fschutt/azul -n remote-Linux -D "$T/engine" > /dev/null 2>&1 || { echo "no files of run $WASMER_RUN"; exit 1; }
 gh run download "$ARTIFACT_RUN" --repo fschutt/azul -n remote-Linux -D "$T/arts" > /dev/null 2>&1 || { echo "no files of run $ARTIFACT_RUN"; exit 1; }
 W="$(find "$T/engine" -type f -name 'wasmer-*aarch64*' | head -n 1)"
