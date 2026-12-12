@@ -1105,9 +1105,27 @@ fn claims_done_fn(t: &[Located]) -> Vec<usize> {
         .collect()
 }
 
-/// The `fn start_claims` items: the one place a run begins.
+/// The `fn start_claims` items: the person's way into a run. It opens the keyring's gate, then
+/// hands on to `run_claims`.
 fn claims_start_fn(t: &[Located]) -> Vec<usize> {
     fn_bodies(t, "start_claims")
+        .into_iter()
+        .map(|(name, _)| t[name].line)
+        .collect()
+}
+
+/// The `fn run_claims` items: the one place a run begins.
+fn claims_run_fn(t: &[Located]) -> Vec<usize> {
+    fn_bodies(t, "run_claims")
+        .into_iter()
+        .map(|(name, _)| t[name].line)
+        .collect()
+}
+
+/// The `fn run_claims_in_background` items: the timer's way into a run. It never opens the
+/// keyring's gate.
+fn claims_background_fn(t: &[Located]) -> Vec<usize> {
+    fn_bodies(t, "run_claims_in_background")
         .into_iter()
         .map(|(name, _)| t[name].line)
         .collect()
@@ -1182,11 +1200,11 @@ fn months_stopped_call(t: &[Located]) -> Vec<usize> {
         .collect()
 }
 
-/// A `start_claims` that does not begin the run through the clock's `.start(` before it spawns the
+/// A `run_claims` that does not begin the run through the clock's `.start(` before it spawns the
 /// job: the clock would not know a run goes, and the word of the last run would not be spent (the
 /// third mutant).
 fn claims_start_skips_the_clock(t: &[Located]) -> Vec<usize> {
-    fn_bodies(t, "start_claims")
+    fn_bodies(t, "run_claims")
         .into_iter()
         .filter(|&(_, open)| {
             let close = block_end(t, open);
@@ -1200,16 +1218,31 @@ fn claims_start_skips_the_clock(t: &[Located]) -> Vec<usize> {
 }
 
 /// A `claims_if_due` that does not ask the clock (`.due(`) or does not start the claims
-/// (`start_claims(`) when it says so.
+/// (`run_claims_in_background(`) when it says so. The tick starts them through the timer's way in:
+/// `start_claims(` would open the keyring's gate from a timer.
 fn claims_due_skips_the_clock(t: &[Located]) -> Vec<usize> {
     fn_bodies(t, "claims_if_due")
         .into_iter()
         .filter(|&(_, open)| {
             let close = block_end(t, open);
             let asks = method_call_in(t, open, close, "due", None);
-            let starts =
-                (open..close).any(|k| ident_at(t, k, "start_claims") && punct_at(t, k + 1, '('));
+            let starts = (open..close)
+                .any(|k| ident_at(t, k, "run_claims_in_background") && punct_at(t, k + 1, '('));
             !(asks && starts)
+        })
+        .map(|(name, _)| t[name].line)
+        .collect()
+}
+
+/// A `start_claims` or a `run_claims_in_background` that does not hand on to `run_claims(`: a run
+/// that began in either would skip the clock `run_claims` asks.
+fn claims_entries_skip_the_run(t: &[Located]) -> Vec<usize> {
+    fn_bodies(t, "start_claims")
+        .into_iter()
+        .chain(fn_bodies(t, "run_claims_in_background"))
+        .filter(|&(_, open)| {
+            let close = block_end(t, open);
+            !(open..close).any(|k| ident_at(t, k, "run_claims") && punct_at(t, k + 1, '('))
         })
         .map(|(name, _)| t[name].line)
         .collect()
@@ -1218,12 +1251,15 @@ fn claims_due_skips_the_clock(t: &[Located]) -> Vec<usize> {
 pub const CLAIMS_TICK: &str = "claims-timer-ticks";
 pub const CLAIMS_DONE_FN: &str = "claims-done-function";
 pub const CLAIMS_START_FN: &str = "claims-start-function";
+pub const CLAIMS_RUN_FN: &str = "claims-run-function";
+pub const CLAIMS_BACKGROUND_FN: &str = "claims-background-function";
 pub const CLAIMS_DUE_FN: &str = "claims-if-due-function";
 pub const CLAIMS_DONE_WORD: &str = "claims-done-hands-on-the-word";
 pub const CLAIMS_DONE_ARM: &str = "claims-done-arm-hands-on-the-word";
 pub const MONTHS_STOPPED_CALL: &str = "claims-dispatch-says-the-months-stopped";
 pub const CLAIMS_START_CLOCK: &str = "claims-start-goes-through-the-clock";
 pub const CLAIMS_DUE_CLOCK: &str = "claims-tick-asks-the-clock";
+pub const CLAIMS_ENTRIES_RUN: &str = "claims-entries-hand-on-to-run-claims";
 
 #[must_use]
 pub fn claims_timer_rules() -> Vec<Rule> {
@@ -1249,6 +1285,18 @@ pub fn claims_timer_rules() -> Vec<Rule> {
             claims_start_fn,
             &["fn start_claims() {}"],
             &["fn start_claims_now() {}", "let start_claims = 1;"],
+        ),
+        Rule::new(
+            CLAIMS_RUN_FN,
+            claims_run_fn,
+            &["fn run_claims() {}"],
+            &["fn run_claims_now() {}", "let run_claims = 1;"],
+        ),
+        Rule::new(
+            CLAIMS_BACKGROUND_FN,
+            claims_background_fn,
+            &["fn run_claims_in_background() {}"],
+            &["fn run_claims_in_backgrounds() {}", "let run_claims_in_background = 1;"],
         ),
         Rule::new(
             CLAIMS_DUE_FN,
@@ -1307,14 +1355,31 @@ pub fn claims_timer_rules() -> Vec<Rule> {
             CLAIMS_START_CLOCK,
             claims_start_skips_the_clock,
             &[
-                "fn start_claims(info: &mut CallbackInfo) { spawn(info, app, s, Job::Claims {}); }",
+                "fn run_claims(info: &mut CallbackInfo) { spawn(info, app, s, Job::Claims {}); }",
                 // the clock asked after the job was spawned
-                "fn start_claims(info: &mut CallbackInfo) { spawn(info, app, s, Job::Claims {}); \
+                "fn run_claims(info: &mut CallbackInfo) { spawn(info, app, s, Job::Claims {}); \
                  s.claims.start(); }",
             ],
             &[
-                "fn start_claims(info: &mut CallbackInfo) { if !s.claims.start() { return; } \
+                "fn run_claims(info: &mut CallbackInfo) { if !s.claims.start() { return; } \
                  spawn(info, app, s, Job::Claims {}); }",
+                "fn run_claims_elsewhere() { spawn(info, app, s, Job::Claims {}); }",
+            ],
+        ),
+        Rule::new(
+            CLAIMS_ENTRIES_RUN,
+            claims_entries_skip_the_run,
+            &[
+                // a way in that spawns the job itself, past the clock
+                "fn start_claims(info: &mut CallbackInfo) { spawn(info, app, s, Job::Claims {}); }",
+                // a way in that starts nothing
+                "fn run_claims_in_background(info: &mut CallbackInfo) { if s.keyrings.gate().is_open() { } }",
+            ],
+            &[
+                "fn start_claims(info: &mut CallbackInfo) { s.open_keyring(\"claim checkouts\"); \
+                 run_claims(info, app, s); }",
+                "fn run_claims_in_background(info: &mut CallbackInfo) { \
+                 if s.keyrings.gate().is_open() { run_claims(info, app, s); } }",
                 "fn start_claims_elsewhere() { spawn(info, app, s, Job::Claims {}); }",
             ],
         ),
@@ -1322,13 +1387,16 @@ pub fn claims_timer_rules() -> Vec<Rule> {
             CLAIMS_DUE_CLOCK,
             claims_due_skips_the_clock,
             &[
-                "fn claims_if_due(info: &mut CallbackInfo) { start_claims(info, app, s); }",
+                "fn claims_if_due(info: &mut CallbackInfo) { run_claims_in_background(info, app, s); }",
                 "fn claims_if_due(info: &mut CallbackInfo) { if s.claims.due(now_secs(), mono_secs()) { } }",
+                // the tick opens the keyring's gate: only the person's way in does
+                "fn claims_if_due(info: &mut CallbackInfo) { if s.claims.due(now_secs(), mono_secs()) { \
+                 start_claims(info, app, s); } }",
             ],
             &[
                 "fn claims_if_due(info: &mut CallbackInfo) { if s.claims.due(now_secs(), mono_secs()) { \
-                 start_claims(info, app, s); } }",
-                "fn claims_if_dues(info: &mut CallbackInfo) { start_claims(info, app, s); }",
+                 run_claims_in_background(info, app, s); } }",
+                "fn claims_if_dues(info: &mut CallbackInfo) { run_claims_in_background(info, app, s); }",
             ],
         ),
     ]
@@ -1558,7 +1626,19 @@ pub const ALLOWED_CLAIMS_TIMER: &[Allow] = &[
         "examples/azul-drive/src/add_flow.rs",
         CLAIMS_START_FN,
         1,
-        "start_claims: the one place a run begins",
+        "start_claims: the person's way into a run, which opens the keyring's gate first",
+    ),
+    Allow::exactly(
+        "examples/azul-drive/src/add_flow.rs",
+        CLAIMS_RUN_FN,
+        1,
+        "run_claims: the one place a run begins, through the clock",
+    ),
+    Allow::exactly(
+        "examples/azul-drive/src/add_flow.rs",
+        CLAIMS_BACKGROUND_FN,
+        1,
+        "run_claims_in_background: the timer's way into a run, which never opens the keyring's gate",
     ),
     Allow::exactly(
         "examples/azul-drive/src/add_flow.rs",
