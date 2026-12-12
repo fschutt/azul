@@ -112,7 +112,7 @@ fn the_page_has_one_theme_dropdown_and_one_language_picker_and_both_are_in_the_s
     let sections = html.find("class=\"wg-sections\"").expect("the sections");
     assert!(
         side < theme && theme < picker && picker < nav && nav < sections,
-        "the sidebar holds the theme, then the language, then the groups"
+        "the sidebar holds the theme, then the language, then the widgets"
     );
     // No card repeats a selector.
     let cards_end = html
@@ -276,4 +276,90 @@ fn a_group_without_events_has_no_heading_and_no_group_means_no_wiring_up_section
     let html = main_of(&page_html);
     assert!(!html.contains("Wiring up"), "no events, no section");
     assert!(!html.contains("<ul class=\"wg-events\">"));
+}
+
+/// The sidebar of a page, from its opening tag to its closing tag.
+fn side_of(html: &str) -> &str {
+    let start = html.find("<aside class=\"wg-side\"").expect("the sidebar");
+    let end = start + html[start..].find("</aside>").expect("the sidebar ends");
+    &html[start..end]
+}
+
+fn two_sections() -> [Section; 2] {
+    [
+        section(
+            "Where it fires",
+            vec![filter("EventFilter", "Hover", "Fires while the `mouse` is over the element.")],
+        ),
+        section("Media", vec![filter("ExternalEventFilter", "Play", "Media playback started.")]),
+    ]
+}
+
+#[test]
+fn the_sidebar_has_widgets_and_events_as_two_sections_after_the_theme_and_the_language() {
+    let page_html = the_page(&two_sections());
+    let html = main_of(&page_html);
+    let side = side_of(html);
+    let at = |needle: &str| side.find(needle).unwrap_or_else(|| panic!("`{needle}` is not in the sidebar:\n{side}"));
+    // the order of the sidebar: Theme, Language, Widgets, Events
+    assert!(at(">Theme<") < at(">Language<") && at(">Language<") < at(">Widgets<") && at(">Widgets<") < at(">Events<"), "{side}");
+    // each of the two is a label like the first two, with its own list under it, in its own navigation
+    assert_eq!(side.matches("<nav class=\"wg-nav\"").count(), 2, "two lists");
+    for (id, label) in [("wg-side-widgets", "Widgets"), ("wg-side-events", "Events")] {
+        assert!(side.contains(&format!("<p class=\"wg-side-label\" id=\"{id}\">{label}</p>")), "{id}");
+        assert!(side.contains(&format!("<nav class=\"wg-nav\" aria-labelledby=\"{id}\">")), "{id}");
+    }
+    // the widgets list holds the groups of the widgets, the events list the groups of the events
+    let events_at = at(">Events<");
+    let (widgets, events) = (&side[at(">Widgets<")..events_at], &side[events_at..]);
+    assert!(widgets.contains("href=\"#g-basic-controls\">Basic controls</a>"));
+    assert!(!widgets.contains("g-wiring-up"), "no event in the list of the widgets: {widgets}");
+    assert!(events.contains("href=\"#g-wiring-up-where-it-fires\">Where it fires</a>"));
+    assert!(events.contains("href=\"#g-wiring-up-media\">Media</a>"));
+    assert!(!events.contains("g-basic-controls"), "no widget group in the list of the events: {events}");
+    // flat: no list inside a list, no tree, and no entry that holds a list
+    assert_eq!(side.matches("<ul>").count(), 2, "one list for each section, none inside another: {side}");
+    assert!(!side.contains("</li>\n            <ul>") && !side.contains("<li><a href=\"#g-wiring-up\">"), "{side}");
+    // every link of the sidebar goes to a heading of the page
+    for part in side.split("href=\"#").skip(1) {
+        let id = &part[..part.find('"').unwrap()];
+        assert!(html.contains(&format!("id=\"{id}\"")), "the link #{id} has no target");
+    }
+}
+
+#[test]
+fn a_page_without_events_has_no_events_section_in_the_sidebar() {
+    let page_html = the_page(&[]);
+    let side = side_of(main_of(&page_html));
+    assert!(side.contains(">Widgets<") && !side.contains(">Events<"), "{side}");
+    assert_eq!(side.matches("<nav class=\"wg-nav\"").count(), 1);
+}
+
+#[test]
+fn the_sidebar_lists_are_flat_and_keep_the_hover_and_the_keyboard_focus_of_their_links() {
+    let css = WIDGETS_CSS;
+    assert!(!css.contains(".wg-nav ul ul"), "no rule for a list inside a list");
+    assert!(rule_of(css, ".wg-nav a:hover {").contains("border-left-color: var(--fl-acc)"));
+    assert!(rule_of(css, ".wg-nav a:focus-visible {").contains("outline: 2px solid var(--fl-acc)"));
+    // the links are links: the keyboard reaches them with Tab and follows them with Enter, and the script handles no key of the sidebar
+    assert!(!WIDGETS_JS.contains("keydown") || !WIDGETS_JS.contains("wg-nav"), "the script leaves the keys of the sidebar to the browser");
+}
+
+#[test]
+fn the_cards_of_every_group_are_a_masonry_with_no_height_of_their_own() {
+    let page_html = the_page(&[]);
+    let html = main_of(&page_html);
+    assert_eq!(html.matches("<div class=\"wg-grid masonry masonry-wide\">").count(), 1, "the grid of the group is a masonry of up to three columns");
+    assert!(!html.contains("class=\"wg-grid\""));
+    let css = WIDGETS_CSS;
+    for selector in [".wg-grid {", ".wg-card {", ".wg-stage {", ".wg-pane", ".wg-code"] {
+        let Some(at) = css.find(selector) else { continue };
+        let rule = &css[at..at + css[at..].find('}').unwrap()];
+        for forbidden in ["grid-template", "grid-auto-rows", "align-items: stretch", "min-height", "\n    height:", " height:", "grid-row"] {
+            assert!(!rule.contains(forbidden), "{selector} has `{forbidden}`: {rule}");
+        }
+    }
+    assert!(!css.contains("display: grid") || css.find("display: grid").unwrap() > css.find(".wg-layout {").unwrap(), "the group grid is no CSS grid");
+    // the card may scroll its code (max-height of the code only), never stretch to a row
+    assert!(rule_of(css, ".wg-card .wg-pre {").contains("max-height: 340px"));
 }

@@ -211,16 +211,17 @@ fn bullet_html(bullet: &Bullet, class_href: &dyn Fn(&str) -> String) -> String {
     format!("              <li>{}{doc}</li>\n", names.join(", "))
 }
 
-/// The "Wiring up" section: its entry in the list of groups, and its HTML. Every bullet is the
-/// event filters that share a description, then the first sentence of their docs. A group
-/// without a bullet has no heading; with no group at all there is no section.
+/// The "Wiring up" section: its entries for the "Events" list of the sidebar (one flat list, one entry
+/// for each group of events), and its HTML. Every bullet is the event filters that share a
+/// description, then the first sentence of their docs. A group without a bullet has no heading;
+/// with no group at all there is no section.
 fn events_html(sections: &[Section], class_href: &dyn Fn(&str) -> String) -> (String, String) {
     let sections: Vec<&Section> = sections.iter().filter(|s| !s.bullets.is_empty()).collect();
     if sections.is_empty() {
         return (String::new(), String::new());
     }
     let id = anchor("Wiring up");
-    let mut nav = format!("          <li><a href=\"#{id}\">Wiring up</a>\n            <ul>\n");
+    let mut nav = String::new();
     let mut body = format!(
         "          <section class=\"wg-group\" aria-labelledby=\"{id}\">\n            <h2 class=\"wg-group-title\" id=\"{id}\">Wiring up</h2>\n"
     );
@@ -228,7 +229,7 @@ fn events_html(sections: &[Section], class_href: &dyn Fn(&str) -> String) -> (St
         let sub = anchor(&format!("Wiring up {}", s.title));
         let _ = writeln!(
             nav,
-            "              <li><a href=\"#{sub}\">{}</a></li>",
+            "          <li><a href=\"#{sub}\">{}</a></li>",
             esc(&s.title)
         );
         let _ = writeln!(
@@ -241,7 +242,6 @@ fn events_html(sections: &[Section], class_href: &dyn Fn(&str) -> String) -> (St
         }
         body.push_str("            </ul>\n");
     }
-    nav.push_str("            </ul>\n          </li>\n");
     body.push_str("          </section>\n");
     (nav, body)
 }
@@ -279,6 +279,14 @@ fn theme_html() -> &'static str {
           </div>"#
 }
 
+/// One list of the sidebar: its label (a paragraph like "Theme" and "Language") and the flat list of links
+/// under it, in a `nav` that the label names.
+fn side_list_html(id: &str, label: &str, items: &str) -> String {
+    format!(
+        "          <p class=\"wg-side-label\" id=\"{id}\">{label}</p>\n          <nav class=\"wg-nav\" aria-labelledby=\"{id}\">\n            <ul>\n{items}            </ul>\n          </nav>\n"
+    )
+}
+
 /// The whole page.
 #[must_use]
 pub fn page(
@@ -299,7 +307,7 @@ pub fn page(
         );
         let _ = writeln!(
             body,
-            "          <section class=\"wg-group\" aria-labelledby=\"{id}\">\n            <h2 class=\"wg-group-title\" id=\"{id}\">{}</h2>\n            <div class=\"wg-grid\">",
+            "          <section class=\"wg-group\" aria-labelledby=\"{id}\">\n            <h2 class=\"wg-group-title\" id=\"{id}\">{}</h2>\n            <div class=\"wg-grid masonry masonry-wide\">",
             esc(&g.title)
         );
         for class in &g.widgets {
@@ -309,9 +317,14 @@ pub fn page(
         }
         body.push_str("            </div>\n          </section>\n");
     }
-    let wiring = events_html(events, class_href);
-    nav.push_str(&wiring.0);
-    body.push_str(&wiring.1);
+    let (events_nav, events_body) = events_html(events, class_href);
+    body.push_str(&events_body);
+    // The sidebar has two lists, each with a label like "Theme" and "Language": the groups of widgets,
+    // and the groups of events. Each is flat. A page without events has no second list.
+    let mut lists = side_list_html("wg-side-widgets", "Widgets", &nav);
+    if !events_nav.is_empty() {
+        lists.push_str(&side_list_html("wg-side-events", "Events", &events_nav));
+    }
     let css = crate::live_templates::get(
         "docs-widgets.css",
         include_str!("../../../templates/docs-widgets.css"),
@@ -322,22 +335,18 @@ pub fn page(
     );
     let main_html = format!(
         r##"    <section class="docs-hero">
-      <div class="container">
+      <div class="container wg-container">
         <h1>Widgets</h1>
       </div>
     </section>
     <section class="docs-body">
-      <div class="container">
+      <div class="container wg-container">
         <div class="wg-layout">
-          <aside class="wg-side" aria-label="Theme, language and widget groups">
+          <aside class="wg-side" aria-label="Theme, language, widgets and events">
           {theme}
           <p class="wg-side-label">Language</p>
           {picker}
-          <nav class="wg-nav" aria-label="Widget groups">
-            <ul>
-{nav}            </ul>
-          </nav>
-          </aside>
+{lists}          </aside>
           <div class="wg-sections" id="wg" data-style="flora" data-snippets="{UI_PATH}/{SNIPPET_DIR}">
 {body}          </div>
         </div>

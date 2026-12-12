@@ -95,8 +95,8 @@ pub fn check_languages(installation: &Installation) -> Result<(), String> {
     }
 }
 
-/// The use cases in one grid, two examples beside each other on a desktop and one per row on a
-/// narrow screen. The code column is the same component as on `/ui`: its language buttons and the
+/// The use cases in one masonry (the shared `.masonry` of flora.css): two columns from 650px and one on a
+/// phone, each use case as high as its own text and code. The code column is the same component as on `/ui`: its language buttons and the
 /// id of its panel are what the shared language picker updates. A block without a real example has
 /// no code box.
 pub fn sdk_use_cases_html(snippets: &Snippets, examples: &[Example], tabs: &str) -> String {
@@ -123,7 +123,7 @@ pub fn sdk_use_cases_html(snippets: &Snippets, examples: &[Example], tabs: &str)
     }
     format!(
         "<section class=\"pf-section sdk-use-cases\" aria-label=\"Use cases\">\n\
-         <div class=\"container\">\n<div class=\"sdk-use-case-grid\">\n{cells}</div>\n\
+         <div class=\"container\">\n<div class=\"sdk-use-case-grid masonry\">\n{cells}</div>\n\
          </div>\n</section>\n"
     )
 }

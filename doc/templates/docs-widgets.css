@@ -11,12 +11,13 @@
     outline-offset: 2px;
 }
 
-/* ---- the cards ---- */
+/* ---- the cards ----
+   The cards of a group are a masonry (flora.css, `.masonry`, the class is on the grid in the page): a card is as high as its
+   own content, with no row and no height of its own. A wide page has room for three columns. */
+.wg-container { max-width: 1480px; }
 .wg-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 540px), 1fr));
-    gap: 24px;
-    align-items: start;
+    --fl-masonry-col-gap: 24px;
+    --fl-masonry-row-gap: 24px;
 }
 .wg-card {
     min-width: 0;
@@ -27,7 +28,6 @@
     background: var(--fl-sur);
     border: 1px solid var(--fl-bd);
     border-radius: var(--fl-r);
-    scroll-margin-top: calc(var(--fl-nav-h, 64px) + 24px);
 }
 .wg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
 .wg-head h3 { margin: 0; font-size: 14.3px; line-height: 1.2; }
@@ -106,11 +106,11 @@
 
 
 @media (max-width: 640px) {
-    .wg-grid { grid-template-columns: minmax(0, 1fr); }
     .wg-card { padding: 14px 12px; }
 }
 
-/* ---- the sidebar: the theme dropdown, the language picker, the list of the groups ---- */
+/* ---- the sidebar: the theme dropdown, the language picker, then two lists, each under a label like the first two:
+   "Widgets" (the groups of the widgets) and "Events" (the groups of the events). Each list is flat. ---- */
 .wg-layout {
     display: grid;
     grid-template-columns: 240px minmax(0, 1fr);
@@ -119,8 +119,8 @@
 }
 .wg-side {
     position: sticky;
-    top: calc(var(--fl-nav-h, 64px) + 16px);
-    max-height: calc(100vh - var(--fl-nav-h, 64px) - 32px);
+    top: calc(var(--fl-header-h) + var(--fl-anchor-gap));
+    max-height: calc(100vh - var(--fl-header-h) - 2 * var(--fl-anchor-gap));
     overflow-y: auto;
     min-width: 0;
     padding: 2px 4px 2px 2px;
@@ -133,7 +133,7 @@
 }
 /* the dropdown takes the width of the sidebar; its look is the one of the shared picker */
 .wg-theme select { flex: 1 1 100%; width: 100%; }
-.wg-nav { margin-top: 18px; }
+.wg-nav { margin: 0 0 18px; }
 .wg-nav ul { list-style: none; margin: 0; padding: 0; }
 .wg-nav a {
     display: block;
@@ -144,8 +144,7 @@
 }
 .wg-nav a:hover { border-left-color: var(--fl-acc); }
 .wg-nav a:focus-visible { outline: 2px solid var(--fl-acc); outline-offset: 2px; }
-.wg-group { margin: 0 0 40px; scroll-margin-top: calc(var(--fl-nav-h, 64px) + 24px); }
-.wg-group-title { margin: 0 0 16px; font-size: 26px; line-height: 1.2; }
+.wg-group { margin: 0 0 40px; }
 @media (max-width: 900px) {
     .wg-layout { grid-template-columns: minmax(0, 1fr); }
     .wg-side { position: static; max-height: none; overflow-y: visible; }
@@ -154,12 +153,6 @@
 }
 
 /* ---- the events: a bullet list, so it reads on a phone. The names are code spans and wrap. ---- */
-.wg-event-group {
-    margin: 28px 0 10px;
-    font-size: 18px;
-    line-height: 1.3;
-    scroll-margin-top: calc(var(--fl-nav-h, 64px) + 24px);
-}
 .wg-events {
     list-style: disc;
     margin: 0;
@@ -173,8 +166,5 @@
     overflow-wrap: anywhere;
 }
 .wg-events code {
-    font-size: 14px;
     overflow-wrap: anywhere;
 }
-.wg-nav ul ul { margin: 0 0 6px 10px; }
-.wg-nav ul ul a { font-size: 13px; padding: 3px 10px; }

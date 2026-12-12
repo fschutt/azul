@@ -127,13 +127,12 @@
     color: var(--fl-soft1);
 }
 
-/* Two complete use cases per row. Each article keeps its title and description above the shared
-   language tabs and code panel; the grid rows follow the source order of the use cases. */
+/* The use cases are a masonry of two columns (flora.css, `.masonry`, the class is on the grid in the page). Each article keeps its
+   title and description above the shared language tabs and code panel. A use case is as high as its own title, text and code,
+   and a switch of the language changes the height of that use case only. No use case and no code box has a height of its own. */
 .sdk-use-case-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 40px 48px;
-    align-items: start;
+    --fl-masonry-col-gap: 48px;
+    --fl-masonry-row-gap: 40px;
 }
 
 .sdk-use-case {
@@ -161,13 +160,6 @@
 
 .sdk-use-case .description p {
     margin-bottom: 0;
-}
-
-@media (max-width: 900px) {
-    .sdk-use-case-grid {
-        grid-template-columns: minmax(0, 1fr);
-        gap: 40px;
-    }
 }
 
 @media (max-width: 980px) and (min-width: 769px) {

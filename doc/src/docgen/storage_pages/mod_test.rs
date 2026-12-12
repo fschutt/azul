@@ -141,19 +141,21 @@ fn the_first_block_of_the_page_is_the_use_case_with_the_real_example_and_shows_i
 }
 
 #[test]
-fn every_use_case_is_the_words_and_a_code_box_in_one_cell_of_the_two_column_grid() {
-    // Two complete examples share a desktop row; the title and sentence stay above their own code.
+fn every_use_case_is_the_words_and_a_code_box_in_one_card_of_the_two_column_masonry() {
+    // Two columns of complete examples from 650 px (flora.css, `.masonry`); the title and sentence stay above their own code.
     let snippets = sync_sdk::embedded().unwrap();
     let map = SiteMap::embedded();
     let html = sdk_page(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[]).unwrap();
     let part = use_cases_part(&html);
     let real = sdk::real_examples();
     assert_eq!(real.len(), snippets.cases.len(), "a program for every use case");
-    assert_eq!(part.matches("class=\"sdk-use-case-grid\"").count(), 1, "one grid, not one section per example");
+    assert_eq!(part.matches("class=\"sdk-use-case-grid masonry\"").count(), 1, "one grid, not one section per example");
     assert_eq!(part.matches("<article class=\"sdk-use-case\"").count(), snippets.cases.len());
-    assert!(CSS.contains("grid-template-columns: repeat(2, minmax(0, 1fr));"), "two examples per desktop row");
-    let narrow = CSS.split("@media (max-width: 900px)").nth(1).expect("the narrow-screen rule");
-    assert!(narrow.contains("grid-template-columns: minmax(0, 1fr);"), "one example per narrow row");
+    // the columns, their number and the break rule are the masonry of flora.css; this sheet only sets the two gaps
+    let at = CSS.find(".sdk-use-case-grid {").expect("the rule of the grid");
+    let rule = &CSS[at..at + CSS[at..].find('}').unwrap()];
+    assert!(!rule.contains("grid-template") && !rule.contains("grid-auto") && !rule.contains("display"), "no grid of rows: a card is as tall as its words and its code: {rule}");
+    assert!(rule.contains("--fl-masonry-col-gap: 48px;") && rule.contains("--fl-masonry-row-gap: 40px;"), "the gaps of the cards: {rule}");
     let mut previous = 0;
     for case in &snippets.cases {
         let start = part[previous..]
