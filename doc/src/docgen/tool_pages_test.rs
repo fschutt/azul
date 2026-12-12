@@ -276,25 +276,53 @@ fn the_pages_of_azlin_ci_and_page_proxy_show_the_file_of_each_system_with_the_li
 }
 
 #[test]
-fn page_proxy_shows_the_diagram_of_the_pages_page_small_and_only_it() {
+fn page_proxy_shows_the_diagram_of_the_pages_page_in_its_band_and_only_there() {
     let html = written("/pages/proxy");
     let svg = product_page::sharedot_hero_svg();
     assert_eq!(html.matches(svg.as_str()).count(), 1, "the one drawing of the product page, byte for byte");
     assert_eq!(html.matches("class=\"pages-hero-svg\"").count(), 1);
-    assert!(html.contains("<section class=\"pf-hero-media pf-tool-preview\">"));
-    // it stands between the title and the downloads
-    let top_end = html.find("</section>").unwrap();
-    assert!(top_end < html.find("pf-tool-preview").unwrap() && html.find("pf-tool-preview").unwrap() < html.find("<h2 id=\"downloads\">").unwrap());
+    assert_eq!(html.matches("class=\"pf-media-diagram\"").count(), 1, "one diagram on the page");
+    // it is in the band: between the start of the band and the end of its section, in the container of the title
+    let band_start = html.find("<section class=\"hero\"").expect("the band");
+    let band_end = band_start + html[band_start..].find("</section>").unwrap();
+    let band = &html[band_start..band_end];
+    assert!(band.contains("<div class=\"pf-media-diagram\">") && band.contains(svg.as_str()), "the diagram is in the band: {band}");
+    assert!(band.find("hero-content").unwrap() < band.find("pf-media-diagram").unwrap(), "the title block first, the drawing in the right column");
+    assert!(band.contains("class=\"btn btn-primary app-main\" href=\"#downloads\">Download</a>"), "the button stays");
+    // the diagram is the markup of the band of /pages, and the body of the page holds no second copy
+    let pages = product_page::hero_diagram_html(Some("sharedot_mesh"));
+    assert!(band.contains(pages.as_str()), "the same markup as the band of /pages");
+    let body = &html[band_end..];
+    for gone in ["pf-media-diagram", "pages-hero-svg", "pf-tool-preview", "pf-hero-media", "<svg class=\"pages-hero-svg\""] {
+        assert!(!body.contains(gone), "the body of the page has no `{gone}`");
+    }
     // no other tool page has a diagram, and the page says nothing about a screenshot to come
     for path in ["/ci/ctl", "/storage/ctl", "/apps/drive/server"] {
         assert!(!written(path).contains("pages-hero-svg"), "{path}");
     }
     assert!(!main_of(&html).to_lowercase().contains("screenshot"), "no words about a picture to come");
-    // the stylesheet scales it down
+    // the page links the landing sheet, which has the rule of the band picture, and the common sheet has no rule of a second block
+    assert!(html.contains("href=\"/ui-landing.css\""));
+    let landing = include_str!("../../templates/ui-landing.css");
+    assert!(landing.contains(".hero .pf-media-diagram {"), "the rule of the picture in the band");
     let css = include_str!("../../templates/flora.css");
-    let at = css.find(".pf-tool-preview .pf-media-diagram {").expect("a rule for the small drawing");
-    let rule = &css[at..at + css[at..].find('}').unwrap()];
-    assert!(rule.contains("max-width: 320px"), "{rule}");
+    assert!(!css.contains(".pf-tool-preview"), "the rule of the small drawing under the band is gone");
+}
+
+#[test]
+fn every_page_with_a_picture_in_its_band_has_it_in_the_container_of_the_band() {
+    // The picture is the right column of `.hero .container`; one shared rule places it. A page that held it in a block under
+    // the band is the page that floated it in the middle of the page.
+    for tool in embedded() {
+        if tool.preview.is_none() {
+            continue;
+        }
+        let html = written(&tool.path);
+        let band_start = html.find("<section class=\"hero\"").expect("the band");
+        let band_end = band_start + html[band_start..].find("</section>").unwrap();
+        assert!(html[band_start..band_end].contains("pf-media-diagram"), "{}", tool.path);
+        assert!(!html[band_end..].contains("pf-media-diagram"), "{}", tool.path);
+    }
 }
 
 #[test]

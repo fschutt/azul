@@ -386,7 +386,7 @@ fn app_hero_html(name: &str, slug: &str, screens: &[Screen]) -> String {
     format!("<figure class=\"hero-devices hero-devices-pair\">\n{images}</figure>\n")
 }
 
-/// The buttons of an app under its card: `Download` to its page, and the `Web` link to the web
+/// The buttons of an app at the end of its card: `Download` to its page, and the `Web` link to the web
 /// version of the app, or none. An app has one web link, the external one: the Docker commands of
 /// the release page are no button.
 fn app_buttons_html(slug: &str, web_link: &str) -> String {
@@ -394,8 +394,11 @@ fn app_buttons_html(slug: &str, web_link: &str) -> String {
 }
 
 /// The entries of the front page: for each app of `front_app` in the site map one card, with its
-/// text (`text` gives it for a package), its strip of pictures, and below the card the buttons
-/// `Download` and the `Web` link to the address `web` gives for a package. A product in beta marks its cards with `Beta`.
+/// text (`text` gives it for a package), its strip of pictures, and at the end of the card, in the
+/// same box as its name, the buttons `Download` and the `Web` link to the address `web` gives for a
+/// package. The buttons are inside the card so that they stand on the left edge of its name and its
+/// text, whatever the padding of the card is, and under the strip with no gap of the card between them.
+/// A product in beta marks its cards with `Beta`.
 pub fn front_cards_html(
     map: &SiteMap,
     screens: &Path,
@@ -412,7 +415,7 @@ pub fn front_cards_html(
             .unwrap_or_default();
         out.push_str(&format!(
             "<div class=\"app-entry\">\n<article class=\"feature-card app-card\" aria-label=\"{name}\">\n\
-             <h3>{name}{marker}</h3>\n{}{}</article>\n{}</div>\n",
+             <h3>{name}{marker}</h3>\n{}{}{}</article>\n</div>\n",
             text(&front.package),
             strip_html(
                 &front.name,

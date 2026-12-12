@@ -27,7 +27,7 @@ use serde_derive::Deserialize;
 use super::{
     app_copy,
     apps::{section, tile_html, unavailable_box_html, NOINDEX, OS_FIRST},
-    product_page::{self, shell_with_head, top_html},
+    product_page::{self, shell_with_head, top_html_with_media},
     site_map::SiteMap,
     storage_pages::{downloads, server},
 };
@@ -443,14 +443,15 @@ fn markdown(text: &str) -> String {
     app_copy::markdown_html(&lines)
 }
 
-/// The diagram of a product page, small, in a quiet block under the title of a tool page: the drawing of the product page itself
-/// (`product_page::hero_diagram_html`), which a rule of the stylesheet scales down.
+/// The diagram of a product page, in the band of a tool page: the right column of the band, the drawing of the product page itself
+/// (`product_page::hero_diagram_html`), with the same markup and the same rule of the stylesheet (`.hero .pf-media-diagram`)
+/// as the band of the product page. It is not a second block under the band.
 fn preview_html(kind: &str) -> Result<String, String> {
     let diagram = product_page::hero_diagram_html(Some(kind));
     if diagram.is_empty() {
         return Err(format!("the preview `{kind}` is no diagram of a product page"));
     }
-    Ok(format!("<section class=\"pf-hero-media pf-tool-preview\">\n<div class=\"container\">\n{diagram}</div>\n</section>\n"))
+    Ok(diagram)
 }
 
 /// The page of one tool.
@@ -468,11 +469,11 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
             .ok_or_else(|| format!("the product `{}` has no public page", product.id))?,
     };
     let button = "<p class=\"app-actions\"><a class=\"btn btn-primary app-main\" href=\"#downloads\">Download</a></p>\n";
-    let top = top_html(&tool.name, Some(&tool.summary), button, "");
     let preview = match &tool.preview {
         Some(kind) => preview_html(kind)?,
         None => String::new(),
     };
+    let top = top_html_with_media(&tool.name, Some(&tool.summary), button, "", &preview);
     let body = format!(
         "<h2 id=\"downloads\">Downloads</h2>\n{}{}<div class=\"app-copy\">\n<h2>Install</h2>\n{}<h2>Use</h2>\n{}<h2>Where it fits</h2>\n{}</div>\n",
         boxes_html(tool, release)?,
@@ -485,7 +486,7 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
         &format!("{} - Azlin", tool.name),
         &product.accent,
         &lights,
-        &format!("{top}{preview}{}", section(&body)),
+        &format!("{top}{}", section(&body)),
         NOINDEX,
     ))
 }

@@ -457,7 +457,7 @@ fn heading(name: &str) -> String {
 }
 
 #[test]
-fn an_entry_of_the_front_page_is_one_card_and_its_buttons_below_it() {
+fn an_entry_of_the_front_page_is_one_card_with_its_buttons_at_the_end_of_it() {
     let html = cards(&|_| String::new());
     for (name, slug) in [
         ("Azlin Docs", "docs"),
@@ -472,14 +472,38 @@ fn an_entry_of_the_front_page_is_one_card_and_its_buttons_below_it() {
         let card_end = entry.find("</article>").unwrap();
         let (card, below) = entry.split_at(card_end);
         assert!(card.contains("class=\"shots\""), "the strip is in the card: {name}");
+        // The row stands in the box of the name, under the strip: the same left edge as the name and the text, by construction.
         assert!(
-            below.contains(&format!(
+            card.contains(&format!(
                 "<a class=\"btn btn-primary\" href=\"/apps/{slug}\">Download</a>"
             )),
-            "{name}: {below}"
+            "{name}: the buttons are in the card: {card}"
         );
-        assert!(!card.contains("Download"), "the buttons are below the card: {name}");
+        assert!(
+            card.find("<h3>").unwrap() < card.find("class=\"shots\"").unwrap()
+                && card.find("class=\"shots\"").unwrap() < card.find("class=\"app-actions\"").unwrap(),
+            "{name}: the name, the strip, then the buttons"
+        );
+        assert!(!below.contains("Download") && !below.contains("app-actions"), "{name}: nothing of the buttons is outside the card: {below}");
     }
+}
+
+#[test]
+fn the_row_of_buttons_of_a_card_has_no_left_edge_of_its_own() {
+    // A row that has a margin or a padding at its left stands off the name above it. The one rule of the row may not set one, and
+    // no rule of a card does.
+    let css = include_str!("../../templates/flora.css");
+    for selector in [".app-actions {", ".app-card .app-actions {", ".app-card .shots {"] {
+        let at = css.find(selector).unwrap_or_else(|| panic!("a rule {selector}"));
+        let rule = &css[at..at + css[at..].find('}').unwrap()];
+        for forbidden in ["margin-left", "padding-left", "padding:", "left:", "transform"] {
+            assert!(!rule.contains(forbidden), "{selector} sets `{forbidden}`: {rule}");
+        }
+        assert!(!rule.contains("margin: 14px 0 0 ") && !rule.contains("margin: 0 0 0 "), "{rule}");
+    }
+    // The card pads its content once, with one padding that the name, the text, the strip and the row all share.
+    let at = css.find(".feature-card {").unwrap();
+    assert!(css[at..at + css[at..].find('}').unwrap()].contains("padding: 32px"));
 }
 
 #[test]
