@@ -62,7 +62,12 @@ case "$kind" in
   desktop)
     case "$column" in
       linux) strip --strip-unneeded "$out/$staged" ;;
-      macos-*) strip -x "$out/$staged"; codesign --force --sign - "$out/$staged"; lipo -archs "$out/$staged" ;;
+      macos-*)
+        strip -x "$out/$staged"
+        # cargo leaves the path of the build folder as the install name; the library is found by the path the app gives, so it gets a plain one
+        install_name_tool -id "@rpath/$file" "$out/$staged"
+        codesign --force --sign - "$out/$staged"
+        lipo -archs "$out/$staged" ;;
     esac ;;
   android)
     "$ndkbin/llvm-strip" --strip-unneeded "$out/$staged"
@@ -70,6 +75,7 @@ case "$kind" in
     python3 scripts/android_elf_check.py "$out/$staged" ;;
   ios)
     strip -x "$out/$staged"
+    install_name_tool -id "@rpath/$file" "$out/$staged"
     codesign --force --sign - --timestamp=none "$out/$staged"
     # the symbol gate of the apps: nothing newer than the oldest iOS they claim (scripts/ci/ios_symbol_gate.py)
     sdk_name=iphoneos; [ "$column" = "ios-sim" ] && sdk_name=iphonesimulator
@@ -78,6 +84,11 @@ case "$kind" in
 esac
 
 python3 "$check" runtime "$out/$staged" --column "$column"
+case "$kind-$column" in
+  desktop-macos-*|ios-*)
+    # the install name must not be the path of the build folder
+    otool -D "$out/$staged" | tail -n 1 | grep -q "^@rpath/$file\$" || { echo "::error::$staged has a wrong install name: $(otool -D "$out/$staged" | tail -n 1)"; exit 1; } ;;
+esac
 
 python3 - "$out/localai-runtime-$column.info.json" "$column" "$target" "$(git rev-parse HEAD)" "$(( $(date +%s) - started ))" "$out/$staged" <<'PY'
 import hashlib, json, os, sys

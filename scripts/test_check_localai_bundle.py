@@ -363,6 +363,14 @@ class BuildScriptTest(unittest.TestCase):
         self.assertIn('python3 "$check" runtime "$out/$staged" --column "$column"', text)
         self.assertTrue(os.access(ROOT / "scripts" / "ci" / "localai_runtime.sh", os.X_OK))
 
+    def test_the_runtime_script_gives_an_apple_library_a_plain_install_name_before_it_signs_it(self):
+        text = (ROOT / "scripts" / "ci" / "localai_runtime.sh").read_text(encoding="utf-8")
+        self.assertEqual(text.count('install_name_tool -id "@rpath/$file" "$out/$staged"'), 2)
+        name = 'install_name_tool -id "@rpath/$file"'
+        self.assertLess(text.index(name), text.index('codesign --force --sign - "$out/$staged"'))
+        self.assertLess(text.rindex(name), text.index('codesign --force --sign - --timestamp=none "$out/$staged"'))
+        self.assertIn("has a wrong install name", text)
+
 
 class PublishTest(unittest.TestCase):
     """The archives of the desktop apps: the runtime library next to the program for the apps that offer on-device AI, in none other."""
