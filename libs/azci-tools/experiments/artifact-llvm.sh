@@ -74,6 +74,7 @@ WL="$(find "$WS" -maxdepth 4 -path '*release/wasmer' -type f -perm -u+x | head -
 echo "--- wasmer compile --help (the knobs):"
 "$WL" compile --help 2>&1 | grep -i -E 'llvm|opt|nan|thread|target|-m,|cpu|enable|disable|debug' | cut -c1-200
 
+echo "RESULT | step time | LLVM, patches and Wasmer build end | $((SECONDS - START)) s since the start of the script"
 echo "=================== 2. the modules"
 python3 -I - "$HERE/../tools.json" "$T/dl" <<'PYX' > "$T/webc.list"
 import json, sys
@@ -103,6 +104,7 @@ for size, n, p in rows:
     print("module %-28s %12d bytes" % (n, size))
 PYX
 
+echo "RESULT | step time | modules unpacked | $((SECONDS - START)) s since the start of the script"
 echo "=================== 3. compile time: Cranelift and LLVM, target $TRIPLE, baseline $CPU"
 compile_one() { # <backend flag> <wasm> <out> <name of the logs> <limit s>; sets CT (s), CM (MB), CX (exit; 124 = the limit ended it)
   local t="$T/log/$4.time"
@@ -131,50 +133,8 @@ while read -r name wasm; do
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$safe" "$size" "${DIG[$name]}" "$ll_x" "$ll_s" "$cl_s" >> "$T/compile.tsv"
 done < "$MODS"
 echo "LLVM compile time of all modules: $llvm_total s"
-echo "--- two LLVM compiles of the smallest module: the same bytes?"
-small="$(head -n 1 "$MODS" | cut -d' ' -f2)"
-for i in 1 2; do "$WL" compile "$small" -o "$T/art/det$i.wasmu" --llvm --target "$TRIPLE" "${FEATS[@]}" > /dev/null 2>&1; done
-echo "RESULT | determinism | llvm, $(basename "$small") | $(sha384sum "$T/art/det1.wasmu" | cut -c1-24) / $(sha384sum "$T/art/det2.wasmu" | cut -c1-24) | $(cmp -s "$T/art/det1.wasmu" "$T/art/det2.wasmu" && echo identical || echo DIFFERENT)"
-for i in 1 2; do "$WL" compile "$small" -o "$T/art/detc$i.wasmu" --cranelift --target "$TRIPLE" "${FEATS[@]}" > /dev/null 2>&1; done
-echo "RESULT | determinism | cranelift, $(basename "$small") | $(cmp -s "$T/art/detc1.wasmu" "$T/art/detc2.wasmu" && echo identical || echo DIFFERENT)"
-
-echo "=================== 4. a node ($("$W" --version)) with the LLVM artifact of rustc.wasm"
-store_commands
-RW="$R/bin/rustc.wasm"
-CMD=("$W" run --cranelift --stack-size 33554432 --volume "$R:/rust" --env RUSTC_SYSROOT=/rust)
-CLBIN="$(find "$T/home/cache" -type f -name '*.bin' -printf '%s %p\n' | sort -rn | head -n 1 | cut -d' ' -f2-)"
-echo "the Cranelift artifact the node wrote: ${CLBIN#$T/home/} ($(stat -c %s "$CLBIN" 2>/dev/null) bytes)"
-echo "first bytes: cache file $(head -c 24 "$CLBIN" | od -An -c | tr -s ' ' | head -n 1) | compile output $(head -c 24 "$T/art/rustc.cl.wasmu" | od -An -c | tr -s ' ' | head -n 1)"
-LLART="$T/art/rustc.llvm.wasmu"
-if [ -s "$LLART" ]; then
-  echo "--- a. wasmer run <artifact>"
-  /usr/bin/time -f "RESULT | node | run of the artifact file | %e s wall, %M KB peak, exit %x" "${CMD[@]}" "$LLART" -- --version 2>&1 | tail -n 3 | cut -c1-240
-  echo "--- b. the artifact in the cache folder, under the name of the Cranelift one (fresh WASMER_DIR)"
-  rel="${CLBIN#$T/home/}"; mkdir -p "$T/h-llvm/$(dirname "$rel")"; cp "$LLART" "$T/h-llvm/$rel"
-  before="$(sha256sum "$T/h-llvm/$rel" | cut -c1-16)"
-  for i in 1 2 3; do
-    WASMER_DIR="$T/h-llvm" /usr/bin/time -f "RESULT | node | cache folder, LLVM artifact, run $i | %e s wall, %M KB peak, exit %x" "${CMD[@]}" "$RW" -- --version 2>&1 | tail -n 2 | cut -c1-240
-  done
-  echo "the file in the cache folder after the runs: $([ "$before" = "$(sha256sum "$T/h-llvm/$rel" | cut -c1-16)" ] && echo unchanged || echo REWRITTEN); other .bin files: $(find "$T/h-llvm" -name '*.bin' | wc -l)"
-  echo "--- the same start on the Cranelift artifact"
-  for i in 1 2 3; do
-    /usr/bin/time -f "RESULT | node | cache folder, Cranelift artifact, run $i | %e s wall, %M KB peak, exit %x" "${CMD[@]}" "$RW" -- --version 2>&1 | tail -n 2 | cut -c1-240
-  done
-  echo "--- c. an artifact for another target ($OTHER) of a small module, run on this node"
-  osmall="$(head -n 1 "$MODS" | cut -d' ' -f2)"
-  "$WL" compile "$osmall" -o "$T/art/other.wasmu" --llvm --target "$OTHER" "${OFEATS[@]}" > "$T/log/other.log" 2>&1; echo "compile for $OTHER exit $?"; tail -n 1 "$T/log/other.log" | cut -c1-200
-  "$W" run --cranelift "$T/art/other.wasmu" > "$T/log/other-run.log" 2>&1; echo "RESULT | node | artifact of another target | exit $? | $(head -n 3 "$T/log/other-run.log" | tr '\n' ' ' | cut -c1-240)"
-  echo "--- e. the code: regex-automata, codegen-units 1, on the Cranelift artifact and on the LLVM artifact"
-  KV=(wasmer="$W" rust="$R" work="$S" tmp="$T/tmp" here="$HERE")
-  EXTRA_CU="-C codegen-units=1"
-  WASMER_DIR="$T/home" python3 -I "$HERE/engine-run.py" wasmer "$T/cmd-wasm.json" 3 "node, Cranelift artifact, regex-automata cgu=1" "${KV[@]}" extra="$EXTRA_CU"
-  WASMER_DIR="$T/h-llvm" python3 -I "$HERE/engine-run.py" wasmer "$T/cmd-wasm.json" 3 "node, LLVM artifact, regex-automata cgu=1" "${KV[@]}" extra="$EXTRA_CU"
-  echo "other .bin files in the LLVM cache folder after the build (modules the node had to compile itself): $(find "$T/h-llvm" -name '*.bin' | wc -l)"
-else
-  echo "RESULT | node | no LLVM artifact of rustc.wasm"
-fi
-
-echo "=================== 5. azci-out/artifacts"
+echo "RESULT | step time | compile of the modules ends | $((SECONDS - START)) s since the start of the script"
+echo "=================== 4. azci-out/artifacts (written before the tests of a node, so a job that is stopped later keeps them)"
 # The compiler string names the LLVM that built the artifact. The settings string names what the 7.6.0 command line can vary for the LLVM backend:
 # the optimisation level is not an option (LLVM::new() sets Aggressive, that is -O3 for speed), so the string records the defaults that are in force:
 # non-volatile memory operations on (--disable-non-volatile-memops off), the pointer to the first memory passed as a hidden argument (--disable-m0-pass-param-opt off),
@@ -201,4 +161,49 @@ json.dump({"artifacts": out}, open(os.path.join(os.path.dirname(art), "artifacts
 print("kept %d LLVM artifacts, %d bytes; compiler %s; settings opt=aggressive,nonvolatile-memops=on,m0-param=on,nan-canon=off; artifacts.json lists them" % (len(out), total, compiler))
 PYX
 ls -l "$ART" | awk 'NR>1{print "  " $5 " " $NF}' | head -n 40
+echo "=================== 5. determinism of the compiler, then a node with the LLVM artifact"
+echo "--- two LLVM compiles of the smallest module: the same bytes?"
+small="$(while read -r n p; do echo "$(stat -c %s "$p") $p"; done < "$MODS" | sort -n | head -n 1 | cut -d' ' -f2)"
+echo "smallest module: $small ($(stat -c %s "$small") bytes)"
+for i in 1 2; do "$WL" compile "$small" -o "$T/art/det$i.wasmu" --llvm --target "$TRIPLE" "${FEATS[@]}" > /dev/null 2>&1; done
+echo "RESULT | determinism | llvm, $(basename "$small") | $(sha384sum "$T/art/det1.wasmu" | cut -c1-24) / $(sha384sum "$T/art/det2.wasmu" | cut -c1-24) | $(cmp -s "$T/art/det1.wasmu" "$T/art/det2.wasmu" && echo identical || echo DIFFERENT)"
+for i in 1 2; do "$WL" compile "$small" -o "$T/art/detc$i.wasmu" --cranelift --target "$TRIPLE" "${FEATS[@]}" > /dev/null 2>&1; done
+echo "RESULT | determinism | cranelift, $(basename "$small") | $(cmp -s "$T/art/detc1.wasmu" "$T/art/detc2.wasmu" && echo identical || echo DIFFERENT)"
+
+echo "=================== 6. a node ($("$W" --version)) with the LLVM artifact of rustc.wasm"
+store_commands
+RW="$R/bin/rustc.wasm"
+CMD=("$W" run --cranelift --stack-size 33554432 --volume "$R:/rust" --env RUSTC_SYSROOT=/rust)
+CLBIN="$(find "$T/home/cache" -type f -name '*.bin' -printf '%s %p\n' | sort -rn | head -n 1 | cut -d' ' -f2-)"
+echo "the Cranelift artifact the node wrote: ${CLBIN#$T/home/} ($(stat -c %s "$CLBIN" 2>/dev/null) bytes)"
+echo "first bytes: cache file $(head -c 24 "$CLBIN" | od -An -c | tr -s ' ' | head -n 1) | compile output $(head -c 24 "$T/art/rustc.cl.wasmu" | od -An -c | tr -s ' ' | head -n 1)"
+LLART="$T/art/rustc.llvm.wasmu"
+if [ -s "$LLART" ]; then
+  echo "--- a. wasmer run <artifact>"
+  /usr/bin/time -f "RESULT | node | run of the artifact file | %e s wall, %M KB peak, exit %x" "${CMD[@]}" "$LLART" -- --version 2>&1 | tail -n 3 | cut -c1-240
+  echo "--- b. the artifact in the cache folder, under the name of the Cranelift one (fresh WASMER_DIR)"
+  rel="${CLBIN#$T/home/}"; mkdir -p "$T/h-llvm/$(dirname "$rel")"; cp "$LLART" "$T/h-llvm/$rel"
+  before="$(sha256sum "$T/h-llvm/$rel" | cut -c1-16)"
+  for i in 1 2 3; do
+    WASMER_DIR="$T/h-llvm" /usr/bin/time -f "RESULT | node | cache folder, LLVM artifact, run $i | %e s wall, %M KB peak, exit %x" "${CMD[@]}" "$RW" -- --version 2>&1 | tail -n 2 | cut -c1-240
+  done
+  echo "the file in the cache folder after the runs: $([ "$before" = "$(sha256sum "$T/h-llvm/$rel" | cut -c1-16)" ] && echo unchanged || echo REWRITTEN); other .bin files: $(find "$T/h-llvm" -name '*.bin' | wc -l)"
+  echo "--- the same start on the Cranelift artifact"
+  for i in 1 2 3; do
+    /usr/bin/time -f "RESULT | node | cache folder, Cranelift artifact, run $i | %e s wall, %M KB peak, exit %x" "${CMD[@]}" "$RW" -- --version 2>&1 | tail -n 2 | cut -c1-240
+  done
+  echo "--- c. an artifact for another target ($OTHER) of a small module, run on this node"
+  osmall="$small"
+  "$WL" compile "$osmall" -o "$T/art/other.wasmu" --llvm --target "$OTHER" "${OFEATS[@]}" > "$T/log/other.log" 2>&1; echo "compile for $OTHER exit $?"; tail -n 1 "$T/log/other.log" | cut -c1-200
+  "$W" run --cranelift "$T/art/other.wasmu" > "$T/log/other-run.log" 2>&1; echo "RESULT | node | artifact of another target | exit $? | $(head -n 3 "$T/log/other-run.log" | tr '\n' ' ' | cut -c1-240)"
+  echo "--- e. the code: regex-automata, codegen-units 1, on the Cranelift artifact and on the LLVM artifact"
+  KV=(wasmer="$W" rust="$R" work="$S" tmp="$T/tmp" here="$HERE")
+  EXTRA_CU="-C codegen-units=1"
+  WASMER_DIR="$T/home" python3 -I "$HERE/engine-run.py" wasmer "$T/cmd-wasm.json" 3 "node, Cranelift artifact, regex-automata cgu=1" "${KV[@]}" extra="$EXTRA_CU"
+  WASMER_DIR="$T/h-llvm" python3 -I "$HERE/engine-run.py" wasmer "$T/cmd-wasm.json" 3 "node, LLVM artifact, regex-automata cgu=1" "${KV[@]}" extra="$EXTRA_CU"
+  echo "other .bin files in the LLVM cache folder after the build (modules the node had to compile itself): $(find "$T/h-llvm" -name '*.bin' | wc -l)"
+else
+  echo "RESULT | node | no LLVM artifact of rustc.wasm"
+fi
+echo "RESULT | step time | the script ends | $((SECONDS - START)) s since the start of the script"
 echo "=================== done"
