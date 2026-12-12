@@ -2765,14 +2765,18 @@ azdrive-page-made = { $files ->
         [one] „{ $name }“ ist eine Seite aus einer Datei ({ $size }), Version { $version }, für den Proxy { $proxy }.
        *[other] „{ $name }“ ist eine Seite aus { $files } Dateien ({ $size }), Version { $version }, für den Proxy { $proxy }.
     }
-azdrive-page-next-place = Die Seite ist die Datei { $file }. Der Proxy { $proxy } folgt „{ $object }“ und holt sie dort ab. Er antwortet unter { $address }.
+azdrive-page-next-place = Die Seite ist die Datei { $file } im Laufwerk „{ $drive }“. Der Proxy { $proxy } folgt „{ $object }“ in diesem Laufwerk und holt die Seite dort ab. Er antwortet unter { $address }.
 azdrive-page-next-link = Die Seite ist die Datei { $file }. Veröffentlichen Sie sie unter { $link }, dort folgt ihr der Proxy { $proxy }.
-azdrive-page-next-file = Die Seite ist die Datei { $file }. Mit /deploy legen Sie sie dorthin, wo der Proxy { $proxy } folgt.
+azdrive-page-next-upload = Die Seite wurde als { $file } gemacht und im Laufwerk „{ $drive }“ unter „{ $object }“ hochgeladen. Der Proxy { $proxy } folgt ihr dort und holt sie ab. Er antwortet unter { $address }.
+azdrive-page-next-file = Die Seite ist die Datei { $file }. Mit /deploy legen Sie sie dorthin, wo der Proxy { $proxy } folgt, oder Sie schieben sie mit: azproxy push "{ $file }" --proxy { $proxy }
 azdrive-page-no-proxy = Von diesem Computer ist kein Proxy installiert. Installieren Sie einen mit: azproxy install --ssh USER@HOST --key DATEI --name NAME
 azdrive-page-unknown-proxy = Es gibt hier keinen Proxy namens { $name }. Installiert: { $names }.
 azdrive-page-many-proxies = Es sind mehrere Proxys installiert ({ $names }). Geben Sie /deploy und den Namen eines davon ein.
 azdrive-page-record-bad = Der Eintrag des Proxys { $name } lässt sich nicht lesen: { $why }
 azdrive-page-not-connected = Der Proxy { $name } folgt noch nichts. Verbinden Sie ihn zuerst mit: azproxy connect ORTSDATEI --proxy { $name }
+azdrive-page-drive-unrecorded = Der Proxy { $proxy } folgt „{ $object }“, aber sein Eintrag sagt nicht, in welchem Laufwerk. Es wurde nichts abgelegt. Verbinden Sie ihn erneut mit: azproxy connect ORTSDATEI --proxy { $proxy }
+azdrive-page-drive-unknown = Der Proxy { $proxy } folgt „{ $object }“ im Laufwerk „{ $drive }“. AzDrive hat auf diesem Computer kein solches Laufwerk. Es wurde nichts abgelegt. Verpacken Sie die Seite und schieben Sie sie dann mit: azproxy push DATEI --proxy { $proxy }
+azdrive-page-drive-encrypted = Der Proxy { $proxy } folgt „{ $object }“ im Laufwerk „{ $drive }“. Dieses Laufwerk ist verschlüsselt, und ein Proxy liest nur unverschlüsselte Dateien. Es wurde nichts dort abgelegt.
 azdrive-page-inside = Die Seite würde in den Ordner geschrieben, den sie verpackt ({ $file }). Wählen Sie einen anderen Ordner.
 azdrive-page-no-home = Der Ordner von azproxy auf diesem Computer ist nicht bekannt: Es ist kein Home-Ordner gesetzt.
 azdrive-page-args-long = Der Text nach /deploy ist länger als { $max } Zeichen.
@@ -2789,4 +2793,5 @@ azdrive-page-err-secret = Der Ordner enthält eine Datei, die wie ein Geheimnis 
 azdrive-page-err-link = Der Ordner enthält einen Link, den eine Seite nicht aufnehmen kann: { $detail }
 azdrive-page-err-name = Ein Name im Ordner kann nicht in einer Seite stehen: { $detail }
 azdrive-page-err-io = Der Ordner ließ sich nicht lesen oder die Datei nicht schreiben: { $detail }
+azdrive-page-err-upload = Die Seite ließ sich nicht im Laufwerk „{ $drive }“ unter „{ $object }“ ablegen: { $detail }
 azdrive-page-err-other = Die Seite konnte nicht gemacht werden: { $detail }

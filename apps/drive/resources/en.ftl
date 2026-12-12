@@ -2767,14 +2767,18 @@ azdrive-page-made = { $files ->
         [one] "{ $name }" is a page of one file ({ $size }), version { $version }, for proxy { $proxy }.
        *[other] "{ $name }" is a page of { $files } files ({ $size }), version { $version }, for proxy { $proxy }.
     }
-azdrive-page-next-place = The page is the file { $file }. Proxy { $proxy } follows "{ $object }" and takes it from there. It answers on { $address }.
+azdrive-page-next-place = The page is the file { $file }, in the drive "{ $drive }". Proxy { $proxy } follows "{ $object }" in that drive and takes the page from there. It answers on { $address }.
 azdrive-page-next-link = The page is the file { $file }. Publish it at { $link }, where proxy { $proxy } follows it.
-azdrive-page-next-file = The page is the file { $file }. Type /deploy to put it where proxy { $proxy } follows.
+azdrive-page-next-upload = The page was made as { $file } and uploaded to "{ $object }" in the drive "{ $drive }". Proxy { $proxy } follows it there and takes the page from there. It answers on { $address }.
+azdrive-page-next-file = The page is the file { $file }. Type /deploy to put it where proxy { $proxy } follows, or push it with: azproxy push "{ $file }" --proxy { $proxy }
 azdrive-page-no-proxy = No proxy is installed from this computer. Install one with: azproxy install --ssh USER@HOST --key FILE --name NAME
 azdrive-page-unknown-proxy = There is no proxy called { $name } here. Installed: { $names }.
 azdrive-page-many-proxies = Several proxies are installed ({ $names }). Type /deploy and the name of one.
 azdrive-page-record-bad = The record of proxy { $name } cannot be read: { $why }
 azdrive-page-not-connected = Proxy { $name } follows nothing yet. Connect it first with: azproxy connect PLACE-FILE --proxy { $name }
+azdrive-page-drive-unrecorded = Proxy { $proxy } follows "{ $object }", but its record does not say in which drive. Nothing was put anywhere. Connect it again with: azproxy connect PLACE-FILE --proxy { $proxy }
+azdrive-page-drive-unknown = Proxy { $proxy } follows "{ $object }" in the drive "{ $drive }". AzDrive has no such drive on this computer. Nothing was put anywhere. Package the page, then push it with: azproxy push FILE --proxy { $proxy }
+azdrive-page-drive-encrypted = Proxy { $proxy } follows "{ $object }" in the drive "{ $drive }". That drive is encrypted, and a proxy reads plain files only. Nothing was put there.
 azdrive-page-inside = The page would be written inside the folder it packages ({ $file }). Choose another folder.
 azdrive-page-no-home = The folder of azproxy on this computer is not known: no home folder is set.
 azdrive-page-args-long = The text after /deploy is longer than { $max } characters.
@@ -2791,4 +2795,5 @@ azdrive-page-err-secret = The folder holds a file that looks like a secret. Take
 azdrive-page-err-link = The folder holds a link, which a page cannot hold: { $detail }
 azdrive-page-err-name = A name in the folder cannot be in a page: { $detail }
 azdrive-page-err-io = The folder could not be read or the file could not be written: { $detail }
+azdrive-page-err-upload = The page could not be put into the drive "{ $drive }" at "{ $object }": { $detail }
 azdrive-page-err-other = The page could not be made: { $detail }

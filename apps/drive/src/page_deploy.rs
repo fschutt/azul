@@ -13,7 +13,14 @@
 //! (`owner.key`) is there: that file holds the key the earlier pages were signed with, and the command line moves it
 //! into the keyring.
 //!
-//! No network call is made. The proxy is reached later, by its own follower, through the place.
+//! A proxy follows an object of one drive, and the record says which ([`azlin_sdt::proxy::bucket_drive`],
+//! [`azlin_sdt::proxy::folder_drive`]). `/deploy` puts the file only into a drive of AzDrive that has that identity: a
+//! folder of this computer, or a bucket without the encryption. A drive that only has the same name, an encrypted drive
+//! (a proxy reads plain files) and a record that names no drive get words and no file. Every message that says where
+//! the file went names the drive by its name.
+//!
+//! No network call is made except the one upload of `/deploy` into a bucket the proxy follows. The proxy is reached
+//! later, by its own follower, through the place.
 
 use std::{
     any::Any,
@@ -31,6 +38,8 @@ use azlin_sdt::{
 use azul_appkit::l10n::{Phrase, Text};
 use azlin_sdt::rng::{OsRng, Rng};
 use azul_storage::{
+    config::DriveLocation,
+    ctl::Quiet,
     keyring::{KeyringError, KeyringStore},
     Drive, DriveError, Precondition,
 };
@@ -41,6 +50,36 @@ use crate::page_templates::{self, Refused};
 const LEGACY_KEY_FILE: &str = "owner.key";
 /// The most proxies a message names.
 const NAMED_PROXIES: usize = 8;
+/// The most drives a plan looks at.
+pub(crate) const DRIVES_MAX: usize = 256;
+/// The most characters of the name of a drive in a message.
+const DRIVE_NAME_MAX: usize = 96;
+
+/// A drive of AzDrive as far as a plan needs to know it. Nothing is opened to make one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DriveFact {
+    /// Its place in the list of drives.
+    pub(crate) index: usize,
+    /// What the person called it.
+    pub(crate) name: String,
+    /// Which drive it is, as a record of a proxy spells it; `None` for a drive a proxy cannot follow.
+    pub(crate) identity: Option<String>,
+    /// The folder of a drive that is a folder of this computer.
+    pub(crate) root: Option<PathBuf>,
+    /// An Azlin drive: every file in it is encrypted, so a proxy cannot read a file that is put in it.
+    pub(crate) encrypted: bool,
+}
+
+/// What a plan needs to know of drive `index`.
+pub(crate) fn fact(index: usize, name: &str, location: &DriveLocation, encrypted: bool) -> DriveFact {
+    let name = name.chars().take(DRIVE_NAME_MAX).collect();
+    let (identity, root) = match location {
+        DriveLocation::Local { root } => (Some(proxy::folder_drive(proxy::THIS_COMPUTER, root)), Some(PathBuf::from(root))),
+        DriveLocation::S3 { endpoint, bucket, .. } => (Some(proxy::bucket_drive(endpoint, bucket)), None),
+        DriveLocation::Opendal { .. } | DriveLocation::Database { .. } => (None, None),
+    };
+    DriveFact { index, name, identity, root, encrypted }
+}
 
 /// What the person asked.
 #[derive(Clone, Debug)]
@@ -49,8 +88,10 @@ pub(crate) struct Ask {
     pub(crate) home: PathBuf,
     /// The folder to package, on this computer.
     pub(crate) folder: PathBuf,
-    /// The root folder of the drive that holds it (the place a proxy's object is below).
+    /// The root folder of the drive that holds it (where the file lands when it is not put in a drive).
     pub(crate) drive_root: PathBuf,
+    /// The drives of AzDrive, as far as a plan needs to know them.
+    pub(crate) drives: Vec<DriveFact>,
     /// `/deploy`: the file goes where the proxy follows. Else it stays next to the folder.
     pub(crate) deploy: bool,
     /// The proxy, when the person named one. `None`: the only one.
@@ -64,8 +105,11 @@ pub(crate) struct Ask {
 pub(crate) enum Delivery {
     /// Next to the folder: the person carries it from there.
     NextToFolder,
-    /// Into the place of the proxy, at this object.
-    Place { object: String },
+    /// Into the drive of this computer the proxy follows: a folder, `root`, at this object. `drive` is its name.
+    Place { object: String, drive: String, root: PathBuf },
+    /// Into the bucket the proxy follows, at this object, by the upload of the drive with this place in the list. `drive` is
+    /// its name. The file is made next to the folder first.
+    Upload { object: String, drive: String, index: usize },
     /// The proxy follows a public link: the file is made next to the folder and published at the link.
     Link { link: String },
 }
@@ -135,6 +179,32 @@ fn named(names: &[String]) -> String {
     }
 }
 
+/// The drive of this computer the proxy follows, for `/deploy`: the drive of AzDrive that has the identity the record names.
+/// A folder of this computer comes first, then a bucket without the encryption.
+///
+/// # Errors
+///
+/// A phrase that names the proxy, the object and the drive: the record names no drive (it was written before records
+/// did), AzDrive has no drive like it, or only an encrypted one.
+fn place_of(target: &Target, object: String, drives: &[DriveFact]) -> Result<Delivery, Phrase> {
+    let proxy = target.name.as_str();
+    let Some(identity) = target.drive.as_deref() else {
+        return Err(Phrase::new("azdrive-page-drive-unrecorded").arg("proxy", proxy).arg("object", object));
+    };
+    let found: Vec<&DriveFact> = drives.iter().filter(|fact| fact.identity.as_deref() == Some(identity)).collect();
+    if let Some(fact) = found.iter().find(|fact| fact.root.is_some()) {
+        let root = fact.root.clone().unwrap_or_default();
+        return Ok(Delivery::Place { object, drive: fact.name.clone(), root });
+    }
+    if let Some(fact) = found.iter().find(|fact| !fact.encrypted) {
+        return Ok(Delivery::Upload { object, drive: fact.name.clone(), index: fact.index });
+    }
+    if let Some(fact) = found.first() {
+        return Err(Phrase::new("azdrive-page-drive-encrypted").arg("proxy", proxy).arg("object", object).arg("drive", fact.name.as_str()));
+    }
+    Err(Phrase::new("azdrive-page-drive-unknown").arg("proxy", proxy).arg("object", object).arg("drive", identity))
+}
+
 /// The proxy, the file and the delivery for a request, or the words that say what to do first.
 ///
 /// # Errors
@@ -157,13 +227,13 @@ pub(crate) fn plan(ask: &Ask) -> Result<Plan, Phrase> {
     } else {
         match target.object.clone() {
             None => return Err(Phrase::new("azdrive-page-not-connected").arg("name", name.as_str())),
-            Some(_) if target.follows_a_link() => Delivery::Link { link: target.object.clone().unwrap_or_default() },
-            Some(object) => Delivery::Place { object },
+            Some(link) if target.follows_a_link() => Delivery::Link { link },
+            Some(object) => place_of(&target, object, &ask.drives)?,
         }
     };
     let out = match &delivery {
-        Delivery::Place { object } => ask.drive_root.join(object),
-        Delivery::NextToFolder | Delivery::Link { .. } => {
+        Delivery::Place { object, root, .. } => root.join(object),
+        Delivery::NextToFolder | Delivery::Link { .. } | Delivery::Upload { .. } => {
             let stem = ask.folder.file_name().map_or_else(|| name.clone(), |stem| stem.to_string_lossy().to_string());
             ask.folder.parent().unwrap_or(&ask.drive_root).join(format!("{stem}.sdt"))
         }
@@ -187,7 +257,8 @@ impl Made {
         let file = self.plan.out.display().to_string();
         let proxy = self.plan.target.name.as_str();
         match &self.plan.delivery {
-            Delivery::Place { object } => Phrase::new("azdrive-page-next-place").arg("proxy", proxy).arg("object", object.as_str()).arg("file", file).arg("address", self.plan.target.address()),
+            Delivery::Place { object, drive, .. } => Phrase::new("azdrive-page-next-place").arg("proxy", proxy).arg("object", object.as_str()).arg("drive", drive.as_str()).arg("file", file).arg("address", self.plan.target.address()),
+            Delivery::Upload { object, drive, .. } => Phrase::new("azdrive-page-next-upload").arg("proxy", proxy).arg("object", object.as_str()).arg("drive", drive.as_str()).arg("file", file).arg("address", self.plan.target.address()),
             Delivery::Link { link } => Phrase::new("azdrive-page-next-link").arg("file", file).arg("link", link.as_str()).arg("proxy", proxy),
             Delivery::NextToFolder => Phrase::new("azdrive-page-next-file").arg("file", file).arg("proxy", proxy),
         }
@@ -291,6 +362,20 @@ pub(crate) fn package(plan: &Plan, owner: &dyn KeyringStore, now: u64, rng: &mut
     Ok(Made { packaged, plan: plan.clone() })
 }
 
+/// Puts the file of an [`Delivery::Upload`] into its bucket, at its object. Any other delivery has nothing to send.
+///
+/// # Errors
+///
+/// The words for an upload that did not go through, with the name of the drive.
+pub(crate) fn send(made: &Made, drive: Option<&dyn Drive>) -> Result<(), Text> {
+    let Delivery::Upload { object, drive: name, .. } = &made.plan.delivery else {
+        return Ok(());
+    };
+    let words = |detail: String| Text::from(Phrase::new("azdrive-page-err-upload").arg("drive", name.as_str()).arg("object", object.as_str()).arg("detail", detail));
+    let drive = drive.ok_or_else(|| words(String::from("the drive is not open")))?;
+    drive.put_file(object, &made.plan.out, &Quiet).map(|_bytes| ()).map_err(|error| words(error.to_string()))
+}
+
 /// The files a template makes: its folder (`key` ends in `/`) and each file in it, by the drive's own calls, so a
 /// cloud drive gets them as well as a folder of this computer. Nothing that is there is overwritten.
 ///
@@ -327,8 +412,8 @@ pub(crate) enum PageDone {
 pub(crate) enum PageJob {
     /// The files of template `index` in the new folder `key`.
     Template { drive: Arc<dyn Drive>, index: usize, key: String },
-    /// A page of what was asked, at the time `now`: the plan is made on the thread (it reads the records of azproxy).
-    Package { ask: Box<Ask>, now: u64 },
+    /// A page by a plan, at the time `now`. `upload` is the drive of a plan that puts the file into a bucket.
+    Package { plan: Box<Plan>, upload: Option<Arc<dyn Drive>>, now: u64 },
 }
 
 impl PageJob {
@@ -346,8 +431,8 @@ impl PageJob {
     pub(crate) fn run(self, owner: &dyn KeyringStore) -> PageDone {
         match self {
             PageJob::Template { drive, index, key } => PageDone::Template(make_template(&*drive, index, &key)),
-            PageJob::Package { ask, now } => {
-                let made = plan(&ask).map_err(Text::from).and_then(|plan| package(&plan, owner, now, &mut OsRng));
+            PageJob::Package { plan, upload, now } => {
+                let made = package(&plan, owner, now, &mut OsRng).and_then(|made| send(&made, upload.as_deref()).map(|()| made));
                 PageDone::Page(Box::new(made))
             }
         }

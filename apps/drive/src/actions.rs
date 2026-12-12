@@ -3359,10 +3359,32 @@ fn package_as_page(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, de
         s.error(Text::key("azdrive-page-no-home"));
         return;
     };
+    let drives: Vec<page_deploy::DriveFact> = s
+        .slots
+        .iter()
+        .enumerate()
+        .take(page_deploy::DRIVES_MAX)
+        .map(|(index, slot)| page_deploy::fact(index, &slot.entry.name, &slot.entry.location, slot.entry.azlin().is_some()))
+        .collect();
     let name = folder.file_name().map_or_else(String::new, |name| name.to_string_lossy().to_string());
+    let ask = page_deploy::Ask { home, folder, drive_root, drives, deploy, proxy, site };
+    // The plan reads the few small record files of azproxy; it is made here because the drive an upload goes into is opened here.
+    let plan = match page_deploy::plan(&ask) {
+        Ok(plan) => plan,
+        Err(phrase) => {
+            s.error(phrase);
+            return;
+        }
+    };
+    let upload = match plan.delivery {
+        page_deploy::Delivery::Upload { index, .. } => match open_slot(s, index) {
+            Some(drive) => Some(drive),
+            None => return,
+        },
+        _ => None,
+    };
     s.info(Phrase::new("azdrive-page-packaging").arg("name", name));
-    let ask = page_deploy::Ask { home, folder, drive_root, deploy, proxy, site };
-    spawn(info, app, s, Job::Page(PageJob::Package { ask: Box::new(ask), now: now_secs() }));
+    spawn(info, app, s, Job::Page(PageJob::Package { plan: Box::new(plan), upload, now: now_secs() }));
 }
 
 /// Pin to Quick access (the selected folder, else the open one); a pinned
