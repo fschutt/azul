@@ -339,7 +339,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
         Some("ls") if args.len() == 1 => show(),
         Some("replicate") => replicate::command(&args[1..]),
         Some("fetch") => replicate::fetch(&args[1..]),
-        _ => Err("usage: azci tool ls | azci tool replicate … | azci tool fetch <name>...".to_string()),
+        Some("pack") => crate::pack::command(&args[1..]),
+        _ => Err("usage: azci tool ls | azci tool replicate … | azci tool fetch <name>... | azci tool pack <file> …"
+            .to_string()),
     }
 }
 

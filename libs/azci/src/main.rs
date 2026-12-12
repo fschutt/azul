@@ -35,6 +35,7 @@ mod metrics_report;
 mod metrics_db;
 mod native;
 mod node;
+mod pack;
 #[cfg(feature = "gui")]
 mod password_vault;
 mod profile;
@@ -275,6 +276,10 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      read from), `local` or `master`. A tool kept packed
                                      (encoding azc1 or zstd) is checked after it is
                                      unpacked and is copied as it is kept.
+  azci tool pack <file> --encoding azc1|zstd|identity --out <file> [--level N] [--window-log N]
+                                     the packed form of a tool, as a store keeps it. One
+                                     line: the sha384 of the plain file, the stored size,
+                                     the encoding
   With a store of your own (AZCI_TOOLS=<one of these>) azci uses that one and no other.
 
   azci bench machine [--engine E]    what this machine is (processor, cores, memory, kernel, Wasmer,
