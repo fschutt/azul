@@ -14,9 +14,10 @@
 // is decoupled from any DOM. Tests/embedders can use it directly.
 //
 // Anchor convention matches what `apidocs.rs` emits: `#m.<module>`,
-// `#st.<Class>`, `#<Class>.<member>`. When we run *on* the api page we
-// emit relative `#anchor` hrefs; everywhere else we resolve against the
-// configured `apiPageUrl`.
+// `#st.<Class>`, `#<Class>.<member>`. The reference has one page per module
+// (a long module has several), so a result links to
+// `<apiPageUrl>/<page>#<anchor>`. The page comes from the pages map that the
+// index names in `pg` (`/api/<v>.pages.json`: class -> page).
 
 (function () {
   'use strict';
@@ -185,18 +186,28 @@
             return r.json();
           })
           .then(function (index) {
-            return {
-              type: 'api-index',
-              version: index.v,
-              apiPageUrl: AZS_BASE + '/api/' + index.v,
-              // Expose the raw index so default-key resolution can do
-              // direct name lookups without re-running the search ranker.
-              _index: index,
-              search: function (q, opts) {
-                return Promise.resolve(search(index, q, opts));
-              },
-              count: (index.e || []).length,
-            };
+            // The api index names the map of classes to pages; the guide
+            // and site indexes carry absolute links and name none.
+            var pagesLoaded = index.pg
+              ? fetch(index.pg, { credentials: 'omit' })
+                  .then(function (r) { return r.ok ? r.json() : null; })
+                  .catch(function () { return null; })
+              : Promise.resolve(null);
+            return pagesLoaded.then(function (pages) {
+              return {
+                type: 'api-index',
+                version: index.v,
+                apiPageUrl: AZS_BASE + '/api/' + index.v,
+                pages: pages,
+                // Expose the raw index so default-key resolution can do
+                // direct name lookups without re-running the search ranker.
+                _index: index,
+                search: function (q, opts) {
+                  return Promise.resolve(search(index, q, opts));
+                },
+                count: (index.e || []).length,
+              };
+            });
           });
       }
     };
@@ -324,7 +335,7 @@
   // out to all of them, then merge by descending score. Used on guide
   // pages where the panel should surface BOTH api symbols and guide-
   // content matches. The first inner adapter that exposes `_index` (the
-  // api index) wins for default-key resolution and api-page prefetch.
+  // api index) wins for default-key resolution.
   function compositeAdapter(sources) {
     var inners = sources.map(makeAdapter);
     return {
@@ -344,16 +355,19 @@
         })).then(function (loaded) {
           var index = null;
           var apiPageUrl = null;
+          var pages = null;
           var totalCount = 0;
           for (var i = 0; i < loaded.length; i++) {
             if (!index && loaded[i]._index) index = loaded[i]._index;
             if (!apiPageUrl && loaded[i].apiPageUrl) apiPageUrl = loaded[i].apiPageUrl;
+            if (!pages && loaded[i].pages) pages = loaded[i].pages;
             totalCount += (loaded[i].count || 0);
           }
           return {
             type: 'composite',
             _index: index,
             apiPageUrl: apiPageUrl,
+            pages: pages,
             count: totalCount,
             search: function (q, opts) {
               if (!q) return Promise.resolve([]);
@@ -423,15 +437,27 @@
     return window.matchMedia('(max-width: 1099px)').matches;
   }
 
-  // Resolve an entry's anchor to a fully qualified href. On the api page
-  // we want bare fragments so the browser does the in-page jump.
+  // The page of the api reference that holds an entry, below the version:
+  // `dom/`, `widgets/2/`. A module is the first page of its own name; a class
+  // and everything inside it is on the page the pages map names. Without the
+  // map the first page of the module is the best guess.
+  function apiPage(entry, ctx) {
+    if (entry.k === 'm') return entry.n + '/';
+    var pages = ctx.pages;
+    var cls = entry.p || entry.n;
+    if (pages && pages.c && pages.c[cls] !== undefined) return pages.p[pages.c[cls]];
+    return (entry.m || '') + '/';
+  }
+
+  // Resolve an entry's anchor to a fully qualified href. A result on the
+  // page the reader is on is the same address plus a fragment, so the
+  // browser does the in-page jump.
   function resolveHref(entry, ctx) {
     if (!entry || !entry.a) return '#';
     if (entry.a.indexOf('http') === 0 || entry.a.indexOf('/') === 0) {
       return entry.a; // Pagefind passes absolute URLs through
     }
-    if (ctx.onApiPage) return '#' + entry.a;
-    return ctx.apiPageUrl + '#' + entry.a;
+    return ctx.apiPageUrl + '/' + apiPage(entry, ctx) + '#' + entry.a;
   }
 
   // Compact one-liner shown for a result by default. Functions/methods
@@ -586,6 +612,7 @@
 
     var ctx = {
       apiPageUrl: opts.apiPageUrl || '',
+      pages: null,
       onApiPage: !!opts.onApiPage,
       // '_self' (default) | '_blank'. Guide pages set _blank so a click
       // doesn't yank the reader off the tutorial.
@@ -609,6 +636,7 @@
         // Adapter may know the canonical api page URL (auto-discovery
         // path); use it if the caller didn't override.
         if (l.apiPageUrl && !opts.apiPageUrl) ctx.apiPageUrl = l.apiPageUrl;
+        ctx.pages = l.pages || null;
         metaEl.textContent = (l.count ? l.count + ' entries' : 'Ready');
         return l;
       }).catch(function (err) {
@@ -670,32 +698,9 @@
       }
       ensureLoaded().then(function (l) {
         if (!input.value) showState();
-        prefetchTarget();
       }, function () { /* ignore */ });
     }
 
-    // Prefetch the page that results will navigate to. The api page is
-    // ~1.4 MB so a cold click feels slow; queueing a background fetch as
-    // soon as the user opens the panel masks the latency entirely. Only
-    // fires once and only when the adapter knows the target.
-    var prefetched = false;
-    function prefetchTarget() {
-      if (prefetched) return;
-      var target = ctx.apiPageUrl;
-      if (!target) return;
-      prefetched = true;
-      // Skip if we're already on that page.
-      try {
-        var here = window.location.pathname;
-        var t = target.split('#')[0];
-        if (here === t || here.endsWith(t)) return;
-      } catch (e) { /* ignore */ }
-      var link = document.createElement('link');
-      link.rel = 'prefetch';
-      link.href = target;
-      link.as = 'document';
-      document.head.appendChild(link);
-    }
     function close() {
       root.dataset.state = 'closed';
       input.blur();

@@ -90,7 +90,8 @@ pub fn generate_llms_txt(api_data: &ApiData) -> String {
 
     out.push_str("## API reference\n\n");
     out.push_str(&format!(
-        "- [API reference (HTML)]({}/api.html): full rendered reference for the latest version\n",
+        "- [API reference (HTML)]({}/api.html): the versions; each version has an index and one page for \
+         each module\n",
         HTML_ROOT
     ));
     out.push_str(&format!(
@@ -99,7 +100,13 @@ pub fn generate_llms_txt(api_data: &ApiData) -> String {
         HTML_ROOT, latest
     ));
     out.push_str(&format!(
-        "- [Per-version reference]({}/api/{}.html)\n",
+        "- [Per-version reference]({}/api/{}): the index of the modules; `{}/api/{}/<module>/` is the page of \
+         one module\n",
+        HTML_ROOT, latest, HTML_ROOT, latest
+    ));
+    out.push_str(&format!(
+        "- [Class to page map]({}/api/{}.pages.json): JSON `{{ \"p\": [pages], \"c\": {{ class: index of \
+         its page }} }}`\n",
         HTML_ROOT, latest
     ));
     out.push_str(&format!(
@@ -246,8 +253,11 @@ pub fn generate_skill_md(api_data: &ApiData) -> String {
          against `k in (s, e, fp)`.\n",
     );
     s.push_str(&format!(
-        "3. For prose + full rendering, fetch `{HTML_ROOT}/api/<version>.html` and deep-link \
-         using the entry `a` anchor (`#<a>`).\n\n"
+        "3. For prose + full rendering, fetch the page of the entry and deep-link using its `a` \
+         anchor (`#<a>`). The page is `{HTML_ROOT}/api/<version>/<module>/`, with `<module>` the \
+         `m` of the entry (or the `n` of a module entry). A long module has more pages \
+         (`.../<module>/2/`); `{HTML_ROOT}/api/<version>.pages.json` maps each class to its \
+         page (`{{ \"p\": [pages], \"c\": {{ class: index in p }} }}`).\n\n"
     ));
 
     // --- E2E + headless ------------------------------------------------------
