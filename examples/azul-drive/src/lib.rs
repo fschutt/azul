@@ -406,6 +406,11 @@ mod ui_bar_host;
 mod ui_git;
 /// The command bar at the foot of the folder view.
 mod ui_command_bar;
+/// The whole state as JSON (fake drives, rows, view, tabs, search, output, one dialog): what the e2e runner sets and the
+/// site's pictures are made from.
+mod scene;
+#[cfg(test)]
+mod scene_tests;
 /// The folder sync as the window shows it: states, the status line, the dialogs, the Options.
 mod sync_view;
 /// This computer's client health (power, battery, network) and the background work it scales.
@@ -4270,6 +4275,21 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
     })
 }
 
+/// The period vault in `dir`: sealed under a random key the keyring holds (AZ-K13), plain only in
+/// a build without the encryption (tests of the plain paths, never shipped). Start and scenes
+/// both make it here.
+pub(crate) fn period_token_store(dir: PathBuf, keyrings: &keyrings::Keyrings) -> azcloud_kit::PeriodTokenStore {
+    #[cfg(feature = "encryption")]
+    {
+        azcloud_kit::PeriodTokenStore::sealed(dir, keyrings.user().clone())
+    }
+    #[cfg(not(feature = "encryption"))]
+    {
+        let _ = keyrings;
+        azcloud_kit::PeriodTokenStore::new(dir)
+    }
+}
+
 /// The folder of the paid checkouts' period tokens (one 0600 file per drive): beside the drives
 /// file (`<config dir>/azul-storage/period-tokens`), else a private folder of scratch - never
 /// the shared temp folder under a name every user can guess, where another user could have made
@@ -4296,6 +4316,191 @@ fn data_slot(data_root: &Path) -> Slot {
     });
     slot.drive = Some(Arc::new(LocalDrive::new(data_root.to_path_buf())));
     slot
+}
+
+/// What a [`DriveState`] is made of that is not the same for every start: the drives, the place, the settings, the paths
+/// and the keyring's gate. The window's start reads them from the command line, the folders and the environment; a state made
+/// from a scene ([`scene`]) makes them from fixtures. The rest of the state starts empty, the same way for both.
+pub(crate) struct StateParts {
+    pub slots: Vec<Slot>,
+    pub place: Place,
+    pub settings: Settings,
+    pub settings_base: Settings,
+    pub form: azul::widgets::FormFactor,
+    pub phone: bool,
+    pub backstage: Option<usize>,
+    pub bridge: ui_bridge::BridgeView,
+    pub message: Option<Message>,
+    pub picker: Option<picker::Picker>,
+    pub drives_file: Option<PathBuf>,
+    pub settings_drive: Option<LocalDrive>,
+    pub downloads: PathBuf,
+    pub cache_dir: Option<PathBuf>,
+    pub inline_dialogs: bool,
+    pub kit: RefAny,
+    pub token: azcloud_kit::TokenEndpoint,
+    pub keyrings: keyrings::Keyrings,
+    pub period_tokens: azcloud_kit::PeriodTokenStore,
+    pub sign_in_settings: sign_in::SignInSettings,
+}
+
+impl DriveState {
+    /// A state with `parts` and everything else at its start.
+    pub(crate) fn new(parts: StateParts) -> DriveState {
+        let StateParts {
+            slots,
+            place,
+            settings,
+            settings_base,
+            form,
+            phone,
+            backstage,
+            bridge,
+            message,
+            picker,
+            drives_file,
+            settings_drive,
+            downloads,
+            cache_dir,
+            inline_dialogs,
+            kit,
+            token,
+            keyrings,
+            period_tokens,
+            sign_in_settings,
+        } = parts;
+        // The first location tab, on the place the window opens at.
+        let first_tab = location_tabs::TabState::at(place.clone(), settings.layout);
+        DriveState {
+            slots,
+            place,
+            history: History::default(),
+            recent: Vec::new(),
+            entries: Vec::new(),
+            loading: false,
+            listing_done: false,
+            listing_failed: false,
+            list_serial: 0,
+            list_cancel: Arc::new(AtomicBool::new(false)),
+            refreshing: None,
+            stats_asked: HashSet::new(),
+            counts: HashMap::new(),
+            counts_asked: HashSet::new(),
+            view_scroll: (0.0, 0.0),
+            scroll_work_at: None,
+            view_width: 0.0,
+            selection: Selection::default(),
+            selected_drive: None,
+            selected_pin: None,
+            type_ahead: TypeAhead::default(),
+            settings,
+            settings_base,
+            inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            trash_looked: 0,
+            settings_saving: false,
+            settings_dirty: false,
+            search: String::new(),
+            find: None,
+            find_serial: 0,
+            refines: find::Refines::default(),
+            indexes: HashMap::new(),
+            select_when_listed: None,
+            scroll_when_listed: None,
+            tabs: location_tabs::LocationTabs::new(first_tab),
+            tab_overview: false,
+            tab_overview_highlight: usize::MAX,
+            search_open: false,
+            search_popover: false,
+            search_cleared_now: false,
+            quick_look: false,
+            editing_path: false,
+            location_text: String::new(),
+            form,
+            phone,
+            controls: (0.0, 0.0),
+            sheet: None,
+            can_share: false,
+            follow: follow::Follow::default(),
+            text_scale: 1.0,
+            renaming: None,
+            column_drag: None,
+            dragging: None,
+            tree: TreeState {
+                favorites_open: true,
+                locations_open: true,
+                cloud_open: true,
+                ..TreeState::default()
+            },
+            // Read with the volumes' sizes, below (`refresh_disks`).
+            standard_folders: Vec::new(),
+            groups_closed: HashSet::new(),
+            grid_view: IconGridView::create(),
+            backstage,
+            ribbon_tab: ui_ribbon::RibbonTabKind::default(),
+            settings_found: None,
+            bridge,
+            clipboard: None,
+            closing: false,
+            queue: TransferQueue::default(),
+            transfers: HashMap::new(),
+            actions: transfer_actions::TransferActions::default(),
+            undo: Vec::new(),
+            preview: None,
+            metadata: HashMap::new(),
+            root_counts: HashMap::new(),
+            disk: HashMap::new(),
+            usage: HashMap::new(),
+            message,
+            toasts: Notices::default(),
+            picker,
+            popup: popup_slot::PopupSlot::default(),
+            popups_opened: 0,
+            keyring_waiting: None,
+            keyring_queue: VecDeque::new(),
+            drives_file,
+            settings_drive,
+            downloads,
+            sync: Arc::new(sync_lookup::NoSync),
+            cache_dir,
+            inline_dialogs,
+            running: 0,
+            trash_serial: 0,
+            window_width: 1200.0,
+            window_height: 760.0,
+            thumbnails: HashMap::new(),
+            thumbnails_pending: HashSet::new(),
+            audio: None,
+            kit,
+            token,
+            rotated: RotatedSessions::default(),
+            key_records: KeyRecords::default(),
+            keyrings,
+            lifecycle: lifecycle::Lifecycle::default(),
+            unlocks: unlock::Unlocks::default(),
+            presence: None,
+            claims: claims_clock::ClaimsClock::default(),
+            in_flight: Vec::new(),
+            period_tokens,
+            redemptions: periods::Schedule::default(),
+            problems: problems::Problems::default(),
+            pending_lockdowns: HashMap::new(),
+            devices: HashMap::new(),
+            renewals: HashMap::new(),
+            tier_news: None,
+            sync_view: sync_view::SyncView::default(),
+            sign_in_settings,
+            cash_waits: Vec::new(),
+            cash_looks: periods::Schedule::default(),
+            bans: HashMap::new(),
+            access: access::Seen::new(),
+            git: ui_git::GitView::default(),
+            forge: forge_place::ForgeView::default(),
+            command_bar: ui_command_bar::CommandBar::default(),
+            archives: HashMap::new(),
+            rescues: HashMap::new(),
+            rescue_stops: HashMap::new(),
+        }
+    }
 }
 
 pub fn start() {
@@ -4546,14 +4751,7 @@ pub fn start() {
     // The period vault holds the issue keys of paid checkouts (bearers for months) and the
     // period tokens: sealed under a random key the keyring holds (AZ-K13), plain only in a build
     // without the encryption (tests of the plain paths, never shipped).
-    #[cfg(feature = "encryption")]
-    let period_tokens = azcloud_kit::PeriodTokenStore::sealed(
-        period_tokens_dir(drives_file.as_deref()),
-        keyrings.user().clone(),
-    );
-    #[cfg(not(feature = "encryption"))]
-    let period_tokens =
-        azcloud_kit::PeriodTokenStore::new(period_tokens_dir(drives_file.as_deref()));
+    let period_tokens = period_token_store(period_tokens_dir(drives_file.as_deref()), &keyrings);
     // Print's copies of a page (an emergency kit, cash by post's two) live there; a run before's
     // go first.
     paper::set_print_root(cache_dir.clone());
@@ -4566,145 +4764,36 @@ pub fn start() {
     if let Some(dir) = &cache_dir {
         set_nodes_root(dir.join("nodes"));
     }
-    // The first location tab, on the place the window opens at.
-    let first_tab = location_tabs::TabState::at(place.clone(), settings.layout);
-    let mut state = DriveState {
+    let mut state = DriveState::new(StateParts {
         slots,
         place,
-        history: History::default(),
-        recent: Vec::new(),
-        entries: Vec::new(),
-        loading: false,
-        listing_done: false,
-        listing_failed: false,
-        list_serial: 0,
-        list_cancel: Arc::new(AtomicBool::new(false)),
-        refreshing: None,
-        stats_asked: HashSet::new(),
-        counts: HashMap::new(),
-        counts_asked: HashSet::new(),
-        view_scroll: (0.0, 0.0),
-        scroll_work_at: None,
-        view_width: 0.0,
-        selection: Selection::default(),
-        selected_drive: None,
-        selected_pin: None,
-        type_ahead: TypeAhead::default(),
         settings,
         settings_base,
-        inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        trash_looked: 0,
-        settings_saving: false,
-        settings_dirty: false,
-        search: String::new(),
-        find: None,
-        find_serial: 0,
-        refines: find::Refines::default(),
-        indexes: HashMap::new(),
-        select_when_listed: None,
-        scroll_when_listed: None,
-        tabs: location_tabs::LocationTabs::new(first_tab),
-        tab_overview: false,
-        tab_overview_highlight: usize::MAX,
-        search_open: false,
-        search_popover: false,
-        search_cleared_now: false,
-        quick_look: false,
-        editing_path: false,
-        location_text: String::new(),
         form: match args.form.unwrap_or_default() {
             args::FormArg::Auto => azul::widgets::FormFactor::Auto,
             args::FormArg::Desktop => azul::widgets::FormFactor::Desktop,
             args::FormArg::Phone => azul::widgets::FormFactor::Phone,
         },
         phone: args.form == Some(args::FormArg::Phone),
-        controls: (0.0, 0.0),
-        sheet: None,
-        can_share: false,
-        follow: follow::Follow::default(),
-        text_scale: 1.0,
-        renaming: None,
-        column_drag: None,
-        dragging: None,
-        tree: TreeState {
-            favorites_open: true,
-            locations_open: true,
-            cloud_open: true,
-            ..TreeState::default()
-        },
-        // Read with the volumes' sizes, below (`refresh_disks`).
-        standard_folders: Vec::new(),
-        groups_closed: HashSet::new(),
-        grid_view: IconGridView::create(),
         backstage: (args.screen == args::Screen::Settings).then_some(0),
-        ribbon_tab: ui_ribbon::RibbonTabKind::default(),
-        settings_found: None,
         bridge: if args.screen == args::Screen::Settings {
             ui_bridge::BridgeView::load()
         } else {
             ui_bridge::BridgeView::default()
         },
-        clipboard: None,
-        closing: false,
-        queue: TransferQueue::default(),
-        transfers: HashMap::new(),
-        actions: transfer_actions::TransferActions::default(),
-        undo: Vec::new(),
-        preview: None,
-        metadata: HashMap::new(),
-        root_counts: HashMap::new(),
-        disk: HashMap::new(),
-        usage: HashMap::new(),
         message,
-        toasts: Notices::default(),
         picker,
-        popup: popup_slot::PopupSlot::default(),
-        popups_opened: 0,
-        keyring_waiting: None,
-        keyring_queue: VecDeque::new(),
         drives_file,
         settings_drive,
         downloads,
-        sync: Arc::new(sync_lookup::NoSync),
         cache_dir,
         inline_dialogs,
-        running: 0,
-        trash_serial: 0,
-        window_width: 1200.0,
-        window_height: 760.0,
-        thumbnails: HashMap::new(),
-        thumbnails_pending: HashSet::new(),
-        audio: None,
         kit,
         token,
-        rotated: RotatedSessions::default(),
-        key_records: KeyRecords::default(),
         keyrings,
-        lifecycle: lifecycle::Lifecycle::default(),
-        unlocks: unlock::Unlocks::default(),
-        presence: None,
-        claims: claims_clock::ClaimsClock::default(),
-        in_flight: Vec::new(),
         period_tokens,
-        redemptions: periods::Schedule::default(),
-        problems: problems::Problems::default(),
-        pending_lockdowns: HashMap::new(),
-        devices: HashMap::new(),
-        renewals: HashMap::new(),
-        tier_news: None,
-        sync_view: sync_view::SyncView::default(),
         sign_in_settings,
-        cash_waits: Vec::new(),
-        cash_looks: periods::Schedule::default(),
-        bans: HashMap::new(),
-        access: access::Seen::new(),
-        git: ui_git::GitView::default(),
-        forge: forge_place::ForgeView::default(),
-        command_bar: ui_command_bar::CommandBar::default(),
-        archives: HashMap::new(),
-        rescues: HashMap::new(),
-        rescue_stops: HashMap::new(),
-    };
+    });
     if args.screen == args::Screen::Settings {
         state.settings_found = Some(state.settings.clone());
     }
@@ -4766,7 +4855,8 @@ pub fn start() {
     // battery hold big files back).
     let _ = azul::sensor::NetworkState::query();
     let _ = azul::sensor::BatteryState::query();
-    let app = App::create(RefAny::new(state), config);
+    // The root carries the state's JSON hooks: a scenario of the e2e runner sets a whole state (`setup.app_state`).
+    let app = App::create(azul_appkit::app_state_ref_any::state_ref_any(state), config);
     app.run(window);
 }
 

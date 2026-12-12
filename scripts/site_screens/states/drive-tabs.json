@@ -1,0 +1,64 @@
+{
+ "kind": "azdrive",
+ "version": 1,
+ "state": {
+  "form": "desktop",
+  "window": {
+   "width": 1280,
+   "height": 800
+  },
+  "volumes": [
+   {
+    "drive": "home",
+    "total": 494384795648,
+    "free": 212070686720
+   },
+   {
+    "drive": "azlin",
+    "total": 494384795648,
+    "free": 212070686720
+   }
+  ],
+  "place": {
+   "kind": "folder",
+   "drive": "home",
+   "prefix": "Garden/"
+  },
+  "entries": [
+   {
+    "name": "garden-plan.png",
+    "size": 1568,
+    "modified": 1796753100
+   },
+   {
+    "name": "seed-order.txt",
+    "size": 83,
+    "modified": 1796210400
+   }
+  ],
+  "tabs": [
+   {
+    "place": {
+     "kind": "folder",
+     "drive": "home",
+     "prefix": ""
+    }
+   },
+   {
+    "place": {
+     "kind": "folder",
+     "drive": "home",
+     "prefix": "Garden/"
+    }
+   }
+  ],
+  "tab": 1,
+  "command_bar": {
+   "run": {
+    "line": "cat seed-order.txt",
+    "exit": 0,
+    "output": "Seed order for the garden\n\n- Peas, 2 packets\n- Spinach, 1 packet\n- Basil, 1 packet"
+   }
+  }
+ }
+}

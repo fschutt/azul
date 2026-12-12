@@ -144,6 +144,16 @@ pub(crate) fn standard_folders(home: &Path) -> Vec<Favorite> {
         .collect()
 }
 
+/// The standard folder named `name` as FAVORITES lists it; none for a name that is not one of Finder's.
+#[must_use]
+pub(crate) fn favorite_named(name: &str) -> Option<Favorite> {
+    STANDARD.iter().find(|(standard, _)| *standard == name).map(|&(name, icon)| Favorite {
+        name: name.to_string(),
+        prefix: format!("{name}/"),
+        icon,
+    })
+}
+
 /// What a row of the source list is.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RowKind {
