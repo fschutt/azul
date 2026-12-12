@@ -8009,6 +8009,12 @@ jobs:
           gen azul-core   -p azul-core
           gen azul-layout -p azul-layout
           gen azul-dll    -p azul-dll --features build-dll
+          # a crate with a workspace and a lock of its own (the runtime library of the on-device AI, which ships in the demo apps): every
+          # tracked Cargo.lock but the root one, for all targets (the lock holds the crates of the phones and of Windows too)
+          for lock in $(python3 scripts/supply-chain/lockfile_guard.py --list-locks); do
+            dir="$(dirname "$lock")"
+            [ "$dir" = "." ] || gen "$(basename "$dir")" --manifest-path "$dir/Cargo.toml" --target all
+          done
       - name: Upload dependency trees
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

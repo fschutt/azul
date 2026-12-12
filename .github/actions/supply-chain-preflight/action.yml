@@ -9,15 +9,15 @@ description: >-
 runs:
   using: composite
   steps:
-    # Vendored sources are a pure function of the lockfile. Keying solely on
-    # Cargo.lock ensures accurate cache hits and misses.
+    # Vendored sources are a pure function of the lockfiles. Keying solely on
+    # the Cargo.lock files ensures accurate cache hits and misses.
     - name: Cache the crate registry
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
-        key: supply-chain-registry-v1-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+        key: supply-chain-registry-v1-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
         restore-keys: |
           supply-chain-registry-v1-${{ runner.os }}-
 
@@ -30,18 +30,35 @@ runs:
 
     # `cargo vendor` resolves and downloads sources without compiling or running
     # build scripts, making it safe for preflight. `--locked` ensures we audit
-    # the exact committed lockfile.
+    # the exact committed lockfiles. Every tracked Cargo.lock is gated, not only
+    # the root one: a crate with a workspace and a lock of its own (the runtime
+    # library of the on-device AI, which ships in the demo apps) is vendored
+    # into the same tree with `--sync`, and `--locked` fails when its lock does
+    # not match its manifest.
     - name: Vendor the dependency tree (downloads sources, executes nothing)
       shell: bash
       run: |
         set -euo pipefail
-        cargo vendor --locked --versioned-dirs vendor > /dev/null
+        sync=()
+        for lock in $(python3 scripts/supply-chain/lockfile_guard.py --list-locks); do
+          [ "$lock" = "Cargo.lock" ] || sync+=(--sync "${lock%Cargo.lock}Cargo.toml")
+        done
+        cargo vendor --locked --versioned-dirs ${sync[@]+"${sync[@]}"} vendor > /dev/null
         echo "vendored $(ls vendor | wc -l) crates"
 
     - name: cargo metadata (for the build-dependency closure)
       shell: bash
-      run: cargo metadata --format-version=1 --locked --all-features > sc-metadata.json
+      run: |
+        set -euo pipefail
+        n=0
+        for lock in $(python3 scripts/supply-chain/lockfile_guard.py --list-locks); do
+          cargo metadata --format-version=1 --locked --all-features --manifest-path "${lock%Cargo.lock}Cargo.toml" \
+            > "sc-metadata-$n.json"
+          n=$((n + 1))
+        done
+        ls sc-metadata-*.json
 
+    # Reads every tracked Cargo.lock.
     - name: Lockfile integrity (registry checksums, yanked versions)
       shell: bash
       run: |
@@ -56,15 +73,17 @@ runs:
     - name: Environment access from build-time code
       shell: bash
       run: |
+        meta=(); for f in sc-metadata-*.json; do meta+=(--metadata "$f"); done
         python3 scripts/supply-chain/env_guard.py \
-          --vendor vendor --metadata sc-metadata.json \
+          --vendor vendor "${meta[@]}" \
           --json sc-reports/env.json
 
     - name: Build-time code execution policy (build.rs / proc-macro)
       shell: bash
       run: |
+        meta=(); for f in sc-metadata-*.json; do meta+=(--metadata "$f"); done
         python3 scripts/supply-chain/scan_build_scripts.py \
-          --vendor vendor --metadata sc-metadata.json \
+          --vendor vendor "${meta[@]}" \
           --json sc-reports/build-scripts.json
 
     - name: Upload supply-chain reports

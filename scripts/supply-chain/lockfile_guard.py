@@ -385,7 +385,7 @@ def main() -> int:
 
     locks = args.lock or sc.tracked_locks()
     if args.list_locks:
-        print("\n".join(str(p) for p in locks))
+        print("\n".join(p.as_posix() for p in locks))
         return 0
 
     checks = set(args.check) or {"vendor", "yanked", "cksum"}

@@ -5,7 +5,7 @@ The runtime of the on-device AI layer, in pure Rust on candle.
 - `CandleGenerator` writes text with a Qwen3 GGUF file. It implements `azul_localai::ask::Generator`.
 - `CandleKev` answers yes or no questions with Kev, a decision model on Qwen3. It implements `azul_localai::ask::Classifier`.
 - The token embedding stays quantized. A row is read and dequantized per token.
-- The crate is its own workspace. candle and its crates stay out of the lockfile of the repository.
+- The crate is its own workspace. candle and its crates stay out of the lockfile of the repository. Its own `Cargo.lock` is tracked (see "The lock").
 - It builds as a cdylib. An app loads it after the person turned the on-device AI on. The C surface is in `src/ffi.rs`. The safe loader is `azul_localai::loader` (feature `loader`).
 
 ## Build
@@ -15,6 +15,23 @@ Heavy builds run on a runner, not on a laptop:
     scripts/remote.sh run <ref> ubuntu-22.04 'bash examples/azul-localai/bench/run.sh candle-parity'
 
 The x86-64 build needs AVX2 (`.cargo/config.toml` sets `target-cpu=x86-64-v3`). `azl_cpu_ok()` tells whether a CPU can run it.
+
+## The lock
+
+The library that ships is built from `Cargo.lock` and from nothing else: `scripts/ci/localai_runtime.sh` runs `cargo build --locked` and stops when the lock is missing or not tracked by git. The same lock is read by every supply-chain gate:
+
+- the 14-day floor of `scripts/supply-chain/lockfile_guard.py` (it reads every tracked `Cargo.lock`),
+- `cargo vet --locked` with the store in `supply-chain/` (exemptions, as in the root store),
+- the build-script policy and the environment guard (the crates are vendored with `cargo vendor --sync`),
+- the justifications of `scripts/dependency-justifications.toml` (the `Dependency tree` job).
+
+To change the lock, work on a runner (`scripts/remote.sh`), in this order:
+
+    cargo update --manifest-path examples/azul-localai-candle/Cargo.toml
+    python3 scripts/supply-chain/hold_back_young.py --manifest-path examples/azul-localai-candle/Cargo.toml
+    (cd examples/azul-localai-candle && cargo vet regenerate exemptions && cargo vet regenerate imports)
+
+Then add the new crate names to `scripts/dependency-justifications.toml` and re-pin the build scripts that changed (`scan_build_scripts.py --update`, after reading the diff).
 
 ## Kev files
 

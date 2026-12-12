@@ -11,7 +11,10 @@ import io
 import os
 import pathlib
 import re
+import shutil
+import stat
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -359,7 +362,7 @@ class BuildScriptTest(unittest.TestCase):
 
     def test_the_runtime_script_builds_the_crate_for_the_target_of_the_column_and_runs_the_check_on_it(self):
         text = (ROOT / "scripts" / "ci" / "localai_runtime.sh").read_text(encoding="utf-8")
-        self.assertIn("cd examples/azul-localai-candle && cargo build --release --lib --target", text)
+        self.assertIn("cd examples/azul-localai-candle && cargo build --release --lib --locked --target", text)
         self.assertIn('python3 "$check" runtime "$out/$staged" --column "$column"', text)
         self.assertTrue(os.access(ROOT / "scripts" / "ci" / "localai_runtime.sh", os.X_OK))
 
@@ -370,6 +373,88 @@ class BuildScriptTest(unittest.TestCase):
         self.assertLess(text.index(name), text.index('codesign --force --sign - "$out/$staged"'))
         self.assertLess(text.rindex(name), text.index('codesign --force --sign - --timestamp=none "$out/$staged"'))
         self.assertIn("has a wrong install name", text)
+
+
+class RuntimeLockTest(unittest.TestCase):
+    """The library that ships is built from a lock in git (`cargo build --locked`), never from what crates.io offers that day.
+    The script runs here in a copy of the tree with stand-ins for rustup and cargo: no lock, an untracked lock and a tracked lock."""
+
+    LOCK = pathlib.Path("examples") / "azul-localai-candle" / "Cargo.lock"
+    TARGET = "x86_64-unknown-linux-gnu"
+
+    def tree(self, d, lock, tracked=None):
+        """A copy of the files the script needs in `d`/repo, the stand-ins in `d`/bin; returns (repo, environment, the file the cargo stand-in logs to)."""
+        repo = pathlib.Path(d) / "repo"
+        (repo / "scripts" / "ci").mkdir(parents=True)
+        for rel in ("scripts/ci/localai_runtime.sh", "scripts/ci/check_localai_bundle.py"):
+            shutil.copy(ROOT / rel, repo / rel)
+        (repo / self.LOCK.parent).mkdir(parents=True)
+        if lock:
+            (repo / self.LOCK).write_text("version = 4\n", encoding="utf-8")
+        bin_dir = pathlib.Path(d) / "bin"
+        bin_dir.mkdir()
+        log = pathlib.Path(d) / "cargo.log"
+        for name, body in (("cargo", f'echo "$PWD: $@" >> "{log}"\n'), ("rustup", "")):
+            path = bin_dir / name
+            path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+            path.chmod(path.stat().st_mode | stat.S_IEXEC)
+        if tracked is not None:
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "add", *tracked], cwd=repo, check=True)
+        return repo, {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}, log
+
+    def run_script(self, repo, env):
+        return subprocess.run(["bash", "scripts/ci/localai_runtime.sh", "linux", str(repo / "out")], cwd=repo, env=env,
+                              capture_output=True, text=True)
+
+    def test_a_missing_lock_stops_the_build_before_cargo_runs(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, env, log = self.tree(d, lock=False)
+            ran = self.run_script(repo, env)
+            self.assertNotEqual(ran.returncode, 0)
+            self.assertIn(f"{self.LOCK} is missing", ran.stdout + ran.stderr)
+            self.assertFalse(log.exists(), "cargo ran without a lock")
+
+    def test_a_lock_that_git_does_not_track_stops_the_build_before_cargo_runs(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, env, log = self.tree(d, lock=True, tracked=["scripts"])
+            ran = self.run_script(repo, env)
+            self.assertNotEqual(ran.returncode, 0)
+            self.assertIn("is not tracked by git", ran.stdout + ran.stderr)
+            self.assertFalse(log.exists(), "cargo ran with a lock that is not committed")
+
+    def test_a_tracked_lock_is_built_with_locked_for_the_target_of_the_column(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo, env, log = self.tree(d, lock=True, tracked=["scripts", str(self.LOCK)])
+            self.run_script(repo, env)  # it fails after cargo: the stand-in builds no library
+            calls = [line for line in log.read_text(encoding="utf-8").splitlines() if " build " in line]
+            self.assertEqual(len(calls), 1, calls)
+            self.assertTrue(calls[0].startswith(f"{repo.resolve()}/examples/azul-localai-candle: "), calls[0])
+            self.assertIn(f"build --release --lib --locked --target {self.TARGET}", calls[0])
+
+    def test_every_cargo_build_of_the_script_is_locked_and_comes_after_the_check_of_the_lock(self):
+        text = (ROOT / "scripts" / "ci" / "localai_runtime.sh").read_text(encoding="utf-8")
+        builds = [line for line in text.splitlines() if re.search(r"\bcargo (build|rustc|check|test)\b", line) and not line.lstrip().startswith("#")]
+        self.assertTrue(builds)
+        for line in builds:
+            self.assertIn("--locked", line)
+        self.assertLess(text.index('[ -f "$lock" ]'), text.index("cargo build --release"))
+        self.assertLess(text.index("git ls-files --error-unmatch"), text.index("cargo build --release"))
+
+    def test_the_lock_is_in_git_and_not_ignored(self):
+        if not (ROOT / ".git").exists():
+            self.skipTest("not a git checkout")
+        tracked = subprocess.run(["git", "ls-files", "--error-unmatch", str(self.LOCK)], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(tracked.returncode, 0, f"{self.LOCK} is not tracked: {tracked.stderr.strip()}")
+        ignored = subprocess.run(["git", "check-ignore", "-q", str(self.LOCK)], cwd=ROOT)
+        self.assertEqual(ignored.returncode, 1, f"{self.LOCK} is ignored by .gitignore")
+
+    def test_the_jobs_that_build_the_library_do_it_with_the_script_and_with_nothing_else(self):
+        # no job of a workflow builds the crate by itself: it would skip the lock check and `--locked`
+        for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+            for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if "azul-localai-candle" in line and re.search(r"\bcargo (build|rustc|install)\b", line):
+                    self.assertIn("--locked", line, f"{path.name}:{n}")
 
 
 class PublishTest(unittest.TestCase):
