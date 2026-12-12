@@ -238,7 +238,7 @@ fn the_blog_has_the_red_initial_and_the_donate_page_the_blue_one() {
     let donate = crate::docgen::donate::generate_donation_page(include_str!("../../../.github/FUNDING.yml")).unwrap();
     assert_eq!(initials(&donate), 1);
     assert!(first_initial(&donate).contains("data-accent=\"blue\""), "the donate page is a page of the UI Framework in the site map");
-    assert!(donate.contains("<span class=\"dropcap\">C</span>hoose one of the options"), "{donate}");
+    assert!(donate.contains("<span class=\"dropcap\">T</span>hank you for considering a donation."), "{donate}");
 }
 
 #[test]
@@ -426,4 +426,226 @@ fn every_letter_is_a_family_of_its_own_with_one_face_and_one_rule() {
     }
     assert_eq!(FLORA.matches("font-family: 'Kanzlei Initialen ").count(), 26);
     assert!(!FLORA.contains("font-family: 'Kanzlei Initialen';"), "the family of 26 faces that all cover the space is gone");
+}
+
+// ---- the lines next to the initial -----------------------------------------------------------------------
+
+use crate::docgen::heading_scale_test::{el, rules_of, value, Rule, PHONE};
+
+fn read_u16(d: &[u8], at: usize) -> u16 {
+    u16::from_be_bytes([d[at], d[at + 1]])
+}
+
+/// The advance widths of a font file, in em of the font: the `cmap` of the platform 3 (format 4) and the `hmtx`.
+struct Advances {
+    data: Vec<u8>,
+    upm: f64,
+    cmap: usize,
+    hmtx: usize,
+    metrics: usize,
+}
+
+impl Advances {
+    fn read(path: &std::path::Path) -> Advances {
+        let data = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let (head, hhea) = (table(&data, b"head"), table(&data, b"hhea"));
+        Advances {
+            upm: f64::from(read_u16(&data, head + 18)),
+            metrics: usize::from(read_u16(&data, hhea + 34)),
+            cmap: table(&data, b"cmap"),
+            hmtx: table(&data, b"hmtx"),
+            data,
+        }
+    }
+
+    fn glyph(&self, c: char) -> usize {
+        let d = &self.data;
+        let c = c as usize;
+        assert!(c < 0x1_0000, "{c:x} is not in the basic plane");
+        let sub = (0..usize::from(read_u16(d, self.cmap + 2)))
+            .find_map(|i| {
+                let record = self.cmap + 4 + 8 * i;
+                let offset = u32::from_be_bytes([d[record + 4], d[record + 5], d[record + 6], d[record + 7]]) as usize;
+                (read_u16(d, record) == 3 && read_u16(d, record + 2) == 1).then_some(self.cmap + offset)
+            })
+            .expect("a cmap for the platform 3");
+        assert_eq!(read_u16(d, sub), 4, "the cmap is of the format 4");
+        let segments = usize::from(read_u16(d, sub + 6)) / 2;
+        let (ends, starts) = (sub + 14, sub + 16 + 2 * segments);
+        let (deltas, ranges) = (starts + 2 * segments, starts + 4 * segments);
+        for k in 0..segments {
+            if c <= usize::from(read_u16(d, ends + 2 * k)) {
+                let start = usize::from(read_u16(d, starts + 2 * k));
+                if c < start {
+                    return 0;
+                }
+                let delta = usize::from(read_u16(d, deltas + 2 * k));
+                let offset = usize::from(read_u16(d, ranges + 2 * k));
+                if offset == 0 {
+                    return (c + delta) & 0xffff;
+                }
+                let glyph = usize::from(read_u16(d, ranges + 2 * k + offset + 2 * (c - start)));
+                return if glyph == 0 { 0 } else { (glyph + delta) & 0xffff };
+            }
+        }
+        0
+    }
+
+    fn advance(&self, c: char) -> f64 {
+        let metric = self.glyph(c).min(self.metrics - 1);
+        f64::from(read_u16(&self.data, self.hmtx + 4 * metric)) / self.upm
+    }
+
+    fn width(&self, text: &str) -> f64 {
+        text.chars().map(|c| self.advance(c)).sum()
+    }
+}
+
+/// The letter of the initial of a page and the words that follow it in its paragraph, as the page shows them: no tags, one
+/// space between the words.
+fn initial_paragraph(html: &str) -> (char, Vec<String>) {
+    let body = body_of(html);
+    let at = body.find("<p class=\"dropcap-kanzlei ").expect("an initial");
+    let inner = &body[at + body[at..].find('>').unwrap() + 1..at + body[at..].find("</p>").unwrap()];
+    let span = "<span class=\"dropcap\">";
+    assert!(inner.starts_with(span), "the paragraph opens with the initial: {inner}");
+    let letter = inner[span.len()..].chars().next().unwrap();
+    let after = &inner[span.len() + letter.len_utf8() + "</span>".len()..];
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in after.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    assert!(!text.contains('&'), "an entity is not measured: {text}");
+    (letter, text.split_whitespace().map(str::to_string).collect())
+}
+
+/// A product of numbers and lengths such as `calc(var(--fl-text) * 1.04)`, in px.
+fn px_of(rules: &[Rule], expr: &str, width: u32) -> f64 {
+    let expr = expr.trim();
+    let inner = expr.strip_prefix("calc(").and_then(|e| e.strip_suffix(')')).unwrap_or(expr);
+    inner
+        .split('*')
+        .map(|factor| {
+            let factor = factor.trim();
+            if let Some(name) = factor.strip_prefix("var(").and_then(|f| f.strip_suffix(')')) {
+                let root = value(rules, &[el("html", &[], "")], name.trim(), width).unwrap_or_else(|| panic!("{name} has no value"));
+                px_of(rules, &root, width)
+            } else {
+                factor.trim_end_matches("px").trim().parse().unwrap_or_else(|_| panic!("{factor} in {expr}"))
+            }
+        })
+        .product()
+}
+
+/// The column of a docs page at a width, read from the two sheets the way the browser reads them: the font size of a paragraph
+/// in px, the lines of its initial, and the width of its lines in em of the paragraph.
+fn column(width: u32) -> (f64, u32, f64) {
+    let mut rules = rules_of(FLORA);
+    rules.extend(rules_of(DOCS));
+    let mut chain = vec![
+        el("html", &[], ""),
+        el("body", &["docs"], ""),
+        el("main", &[], "main-content"),
+        el("section", &["docs-body"], ""),
+        el("div", &["container"], ""),
+    ];
+    let side = value(&rules, &chain, "padding", width).expect("the padding of the container");
+    let side = side.split_whitespace().nth(1).unwrap_or_else(|| side.split_whitespace().next().unwrap()).to_string();
+    let container = px_of(&rules, &value(&rules, &chain, "max-width", width).expect("the width of the container"), width);
+    chain.push(el("div", &["docs-content"], ""));
+    let content = px_of(&rules, &value(&rules, &chain, "max-width", width).expect("the width of the text column"), width);
+    chain.push(el("p", &["dropcap-kanzlei"], ""));
+    let font = px_of(&rules, &value(&rules, &chain, "font-size", width).expect("the size of a paragraph"), width);
+    let lines: u32 = value(&rules, &chain, "--dc-lines", width).expect("the lines of the initial").parse().unwrap();
+    let measure = rules
+        .iter()
+        .find(|r| r.selector.starts_with(".docs-content > :is("))
+        .and_then(|r| r.body.split(';').find_map(|d| d.trim().strip_prefix("max-width:").map(str::to_string)))
+        .expect("the measure of the text");
+    let line = (f64::from(width).min(container) - 2.0 * px_of(&rules, &side, width)).min(content).min(px_of(&rules, &measure, width));
+    (font, lines, line / font)
+}
+
+/// The lines the paragraph of the initial of a page takes at a width, and the lines of the initial beside it.
+fn predicted_lines(html: &str, width: u32) -> (u32, u32) {
+    let (_, beside, full) = column(width);
+    let (letter, words) = initial_paragraph(html);
+    let body = Advances::read(&fonts().join("CalmetUI-Regular.ttf"));
+    let initial = Advances::read(&fonts().join(format!("kanzlei/Kanzlei-Initialen-{letter}.ttf")));
+    let float = geometry::float_width(initial.advance(letter), beside, LINE_HEIGHT, CAP, INK);
+    let widths: Vec<f64> = words.iter().map(|word| body.width(word)).collect();
+    (geometry::lines_beside(&widths, body.advance(' '), full, full - float, beside), beside)
+}
+
+#[test]
+fn the_breaker_of_the_model_puts_a_word_on_a_line_while_it_fits_and_narrows_the_lines_beside_the_initial() {
+    // words of 3, a space of 1: two words need 7
+    let words = [3.0; 10];
+    assert_eq!(geometry::lines_beside(&words, 1.0, 10.0, 10.0, 0), 5, "two words a line, as 3 + 1 + 3 + 1 + 3 is 11");
+    assert_eq!(geometry::lines_beside(&words, 1.0, 11.0, 6.0, 2), 5, "one word on each of the two narrow lines, three on the others");
+    assert_eq!(geometry::lines_beside(&[], 1.0, 10.0, 6.0, 4), 1, "an empty paragraph has its one line");
+    assert_eq!(geometry::lines_beside(&[20.0, 2.0], 1.0, 10.0, 10.0, 0), 2, "a word wider than the line stands alone");
+    assert_eq!(geometry::lines_beside(&[2.0, 2.0, 2.0], 1.0, 10.0, 10.0, 0), 1);
+}
+
+#[test]
+fn the_margins_of_the_initial_in_the_model_are_the_margins_of_the_stylesheet() {
+    assert!(DOCS.contains("margin: 0 0.06em 0 -0.02em;"), "the margin of the initial");
+    assert_eq!(geometry::MARGIN_LEFT, -0.02);
+    assert!(DOCS.contains("margin-right: calc(0.3lh / var(--dc-lines));"), "the margin on the right of the initial");
+    assert_eq!(geometry::MARGIN_RIGHT_LINES, 0.3);
+    // the float of a capital T is a few em wide: wide enough to be seen, narrow enough to leave the lines their words
+    let t = Advances::read(&fonts().join("kanzlei/Kanzlei-Initialen-T.ttf")).advance('T');
+    assert!(t > 0.3 && t < 1.2, "the capital T is {t} em wide");
+    let float = geometry::float_width(t, LINES_WIDE, LINE_HEIGHT, CAP, INK);
+    assert!(float > 2.0 && float < 8.0, "the float of a T is {float} em wide");
+}
+
+#[test]
+fn the_column_of_a_docs_page_is_the_measure_on_a_laptop_and_the_screen_less_the_padding_on_a_phone() {
+    let (font, lines, laptop) = column(1280);
+    assert!((font - 20.8).abs() < 1e-9 && (laptop - 31.0).abs() < 1e-9 && lines == LINES_WIDE, "20 px times 1.04 for the text, 31 em for the measure: {font} {laptop}");
+    let (font, lines, phone) = column(PHONE);
+    assert!((font - 20.8).abs() < 1e-9 && lines == LINES_PHONE, "{font} {lines}");
+    assert!((phone * font - f64::from(PHONE - 48)).abs() < 1e-9, "the container has 24 px on each side: {phone} em");
+    assert_eq!(column(649).1, LINES_PHONE);
+    assert_eq!(column(650).1, LINES_WIDE);
+}
+
+#[test]
+fn the_donate_paragraph_takes_the_lines_the_model_predicts_next_to_its_initial() {
+    let html = crate::docgen::donate::generate_donation_page(include_str!("../../../.github/FUNDING.yml")).unwrap();
+    // the paragraph is one: the words of the owner, the link to the issues, and no other paragraph of text on the page
+    let (letter, words) = initial_paragraph(&html);
+    assert_eq!(letter, 'T');
+    assert_eq!(
+        words.join(" "),
+        "hank you for considering a donation. You can use the options below - every contribution helps fund ongoing development. If you have questions about donations, open an issue on GitHub."
+    );
+    let content = &html[html.find("<div class=\"docs-content\">").expect("the text column")..];
+    let content = &content[..content.find("</section>").unwrap()];
+    assert_eq!(content.matches("<p").count(), 1, "one paragraph of text: {content}");
+    assert!(content.find("<p").unwrap() < content.find("docs-card-grid").unwrap(), "the paragraph stands above the cards");
+    assert!(content.contains("<a href=\"https://github.com/fschutt/azul/issues\">GitHub</a>.</p>"), "{content}");
+    // the lines at the widths of the site: the model has no kerning and no hyphenation, a browser needs no more lines
+    let mut seen = Vec::new();
+    for width in [360, PHONE, 600, 650, 768, 1280] {
+        let (lines, beside) = predicted_lines(&html, width);
+        println!("donate paragraph at {width} px: {lines} lines, the initial is {beside} lines tall");
+        assert!((3..=6).contains(&lines), "{width} px: {lines} lines");
+        seen.push((width, lines, beside));
+    }
+    // the phone: the text runs on under the initial of two lines
+    let phone = seen.iter().find(|s| s.0 == PHONE).unwrap();
+    assert_eq!((phone.1, phone.2), (5, LINES_PHONE));
+    // the laptop: the words fill three of the four lines of the initial, and `min-height` keeps the fourth
+    let laptop = seen.iter().find(|s| s.0 == 1280).unwrap();
+    assert_eq!((laptop.1, laptop.2), (3, LINES_WIDE));
+    assert!(DOCS.contains("min-height: calc(var(--dc-lines) * 1lh);"));
 }

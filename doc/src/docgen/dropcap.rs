@@ -386,6 +386,42 @@ pub mod geometry {
     pub fn cap_top(line_height: f64, body: Face) -> f64 {
         baseline(1, line_height, body) - body.cap / line_height
     }
+
+    /// The left margin of the initial, in em of the initial: `margin: 0 0.06em 0 -0.02em`.
+    pub const MARGIN_LEFT: f64 = -0.02;
+
+    /// The right margin of the initial, in lines of the paragraph: `margin-right: calc(0.3lh / var(--dc-lines))`, and
+    /// `lh` in a margin is the line height of the float, which is `--dc-lines` lines tall.
+    pub const MARGIN_RIGHT_LINES: f64 = 0.3;
+
+    /// The width of the float that holds the initial, in em of the paragraph. `advance` is the width of the capital
+    /// in em of its own font. The glyph has the size `size_factor`, and the margins stand left and right of it.
+    pub fn float_width(advance: f64, lines: u32, line_height: f64, cap: f64, ink: f64) -> f64 {
+        (advance + MARGIN_LEFT) * size_factor(lines, line_height, cap, ink) + MARGIN_RIGHT_LINES * line_height
+    }
+
+    /// The number of lines a paragraph takes when its first `beside` lines stand next to the initial. The breaker is
+    /// the plain one: a word goes on the line while it fits, and a word wider than a line stands alone on one. A
+    /// browser that hyphenates, or breaks a paragraph for the best look, never needs more lines than this.
+    ///
+    /// All the widths have one unit, em of the paragraph: `words` are the words, `space` is the gap between two of
+    /// them, `narrow` is the width of the lines next to the initial and `full` the width of the others.
+    pub fn lines_beside(words: &[f64], space: f64, full: f64, narrow: f64, beside: u32) -> u32 {
+        let mut lines = 1;
+        let mut used: Option<f64> = None;
+        for &word in words {
+            let width = if lines <= beside { narrow } else { full };
+            used = match used {
+                None => Some(word),
+                Some(so_far) if so_far + space + word <= width => Some(so_far + space + word),
+                Some(_) => {
+                    lines += 1;
+                    Some(word)
+                }
+            };
+        }
+        lines
+    }
 }
 
 #[cfg(test)]
