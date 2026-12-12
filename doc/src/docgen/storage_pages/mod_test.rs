@@ -306,7 +306,7 @@ fn the_sdk_page_shows_the_plans_of_storage_azlin_io_in_the_hero_two_big_sizes_an
         );
         assert!(price_box.contains(&cell), "the plan {size}: {price_box}");
     }
-    assert!(price_box.contains("EUR per month"), "{price_box}");
+    assert!(price_box.contains("<span class=\"sdk-price-meta\">€ / mo</span>"), "{price_box}");
     assert!(!price_box.contains("/ yr") && !price_box.contains("by the year"), "no yearly prices: {price_box}");
     // The two big sizes are greyed out with an asterisk and say "on request" where the others show a price.
     assert_eq!(price_box.matches("sdk-price-off").count(), 2, "{price_box}");
@@ -322,7 +322,7 @@ fn the_sdk_page_shows_the_plans_of_storage_azlin_io_in_the_hero_two_big_sizes_an
         price_box.contains("<p class=\"sdk-price-note\">* uses 80% tape storage, on request only</p>"),
         "the asterisk has its note: {price_box}"
     );
-    assert!(!price_box.contains("EUR 1"), "the currency is named once, in the head: {price_box}");
+    assert!(!price_box.contains("EUR") && price_box.matches('€').count() == 1, "the currency is named once, in the head, as the sign: {price_box}");
     // Tape is named in the note of the big sizes and nowhere else; the rest of the storage is no business of the customer.
     let lower = price_box.to_lowercase();
     assert_eq!(lower.matches("tape").count(), 1, "{price_box}");

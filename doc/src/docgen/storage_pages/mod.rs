@@ -183,7 +183,7 @@ pub fn sdk_pricing_box_html() -> String {
         "<aside class=\"sdk-price-box\" aria-label=\"storage.azlin.io plans and prices\">\n\
          <div class=\"sdk-price-head\">\
          <span class=\"sdk-price-host\">storage.azlin.io</span>\
-         <span class=\"sdk-price-meta\">EUR per month</span>\
+         <span class=\"sdk-price-meta\">€ / mo</span>\
          </div>\n\
          <div class=\"sdk-price-section\">\
          <div class=\"sdk-price-grid\">\n{cells}</div>\n\
