@@ -156,9 +156,9 @@ for line in open(tsv).read().splitlines():
     dst = "%s.%s.llvm.wasmu" % (safe, cpu)
     shutil.copy(f, os.path.join(art, dst))
     out.append({"module": digest, "engine": "7.6.0", "patch_set": patch_set, "compiler": compiler,
-                "settings": "opt=aggressive,nonvolatile-memops=on,m0-param=on,nan-canon=off", "target": triple, "cpu": cpu, "file": "artifacts/" + dst, "name": name})
+                "settings": "m0-param=on;nan-canon=off;nonvolatile-memops=on;opt=aggressive", "target": triple, "cpu": cpu, "file": "artifacts/" + dst, "name": name})
 json.dump({"artifacts": out}, open(os.path.join(os.path.dirname(art), "artifacts.json"), "w"), indent=1)
-print("kept %d LLVM artifacts, %d bytes; compiler %s; settings opt=aggressive,nonvolatile-memops=on,m0-param=on,nan-canon=off; artifacts.json lists them" % (len(out), total, compiler))
+print("kept %d LLVM artifacts, %d bytes; compiler %s; settings m0-param=on;nan-canon=off;nonvolatile-memops=on;opt=aggressive; artifacts.json lists them" % (len(out), total, compiler))
 PYX
 ls -l "$ART" | awk 'NR>1{print "  " $5 " " $NF}' | head -n 40
 echo "=================== 5. determinism of the compiler, then a node with the LLVM artifact"

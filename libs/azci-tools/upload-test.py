@@ -50,7 +50,7 @@ tools = [
 ]
 (OUT / "ingest.json").write_text(json.dumps({"tools": tools}))
 key = {"module": "sha384:" + "ab" * 48, "engine": "7.6.0", "patch_set": "sha384:" + "cd" * 48, "compiler": "llvm-23.1",
-       "settings": "opt=aggressive", "target": "x86_64-unknown-linux-gnu", "cpu": "x86-64-v3", "file": "files/rustc.wasmu"}
+       "settings": "opt=aggressive,nonvolatile-memops=on,m0-param=on,nan-canon=off", "target": "x86_64-unknown-linux-gnu", "cpu": "x86-64-v3", "file": "files/rustc.wasmu"}
 (OUT / "artifacts.json").write_text(json.dumps({"artifacts": [key]}))
 identity = WORK / "policy-identity.json"
 identity.write_text(json.dumps({"default": "identity", "kinds": {}}))
@@ -93,6 +93,8 @@ check(t["grep"][4] == "zstd" and t["grep"][3] < t["grep"][2] // 10, "grep.webc i
 check(t["sed"][4] == "identity" and t["sed"][3] == t["sed"][2], "random bytes stay identity")
 a = rows(store, "SELECT digest, size, stored_size, encoding, chunks FROM artifacts")[0]
 check(a[3] == "zstd" and a[2] < a[1] // 10, "the artifact is packed with zstd")
+check(rows(store, "SELECT settings FROM artifacts") == [["m0-param=on;nan-canon=off;nonvolatile-memops=on;opt=aggressive"]],
+      "the settings of an artifact are stored as key=value;key=value with the keys sorted, whatever the writer used")
 keys = {r[0] for r in rows(store, "SELECT DISTINCT digest FROM chunks")}
 check(t["grep"][1] not in keys and "zstd:" + t["grep"][1] in keys, "the chunks of a packed row sit under <encoding>:<digest>, the old ones are gone")
 check(t["sed"][1] in keys, "the chunks of an identity row sit under the digest")

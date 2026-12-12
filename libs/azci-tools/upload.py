@@ -97,6 +97,15 @@ SCHEMA = (
 ARTIFACT_KEY = ("module", "engine", "patch_set", "compiler", "settings", "target", "cpu")
 
 
+def canonical_settings(text):
+    """The settings of an artifact as the store keeps them: "key=value;key=value", the keys sorted. A list with commas is accepted."""
+    pairs = [p.strip() for p in text.replace(",", ";").split(";") if p.strip()]
+    for p in pairs:
+        if "=" not in p:
+            sys.exit(f"artifacts.json: the settings {text!r} hold {p!r}, which is not key=value")
+    return ";".join(sorted(pairs))
+
+
 class Local:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
@@ -327,6 +336,7 @@ def planned(out):
             missing = [k for k in ARTIFACT_KEY if not a.get(k)]
             if missing:
                 sys.exit(f"artifacts.json: an artifact lacks {missing}")
+            a["settings"] = canonical_settings(a["settings"])
             label = f"artifact {a['module'][7:19]} {a['compiler']} {a['target']} {a['cpu']}"
             items.append(("artifacts", label, a, None, "artifact", spec["kinds"].get("artifact", spec["default"])))
     return items
