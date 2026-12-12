@@ -40,12 +40,13 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "libs/azproxy/src/tls.rs",
         BUILT,
-        2,
-        "Policy::provider: the HTTPS listener of azproxy. `provider_hybrid` (the hybrid post-quantum groups first, the \
-         classical groups after them, so every client is served) is the default; `provider_post_quantum_only` is the \
-         setting `groups post-quantum-only`, for an owner who prefers that a client without a hybrid group gets no \
-         answer. This is the only file of azproxy that names the provider; `azproxy status` counts the handshakes of \
-         each kind",
+        3,
+        "the HTTPS listener of azproxy has two server configs: `provider_post_quantum_only` (the hybrid groups only) \
+         and `provider` (the classical groups only). The proxy reads the first message of a browser and takes the \
+         first for a browser that lists a hybrid group, the second for one that does not (unless the setting \
+         `tls-require-post-quantum` is on). The third is the classical provider for the proof that a key is the key of \
+         its certificate. This is the only file of azproxy that names the provider; `azproxy status` counts the \
+         handshakes of each kind",
     ),
     Allow::exactly(
         "apps/drive-cli/src/transport.rs",
@@ -59,6 +60,12 @@ const ALLOWED: &[Allow] = &[
         BUILT,
         1,
         "the same client for the reachability check of the drive",
+    ),
+    Allow::exactly(
+        "apps/bridge/src/transport.rs",
+        BUILT,
+        1,
+        "the HTTPS client of the bridge app, the same as the drive's: hybrid groups first, classical after",
     ),
     Allow::exactly(
         "libs/mail-core/src/submit.rs",
