@@ -19,9 +19,11 @@
 //!   it is the system's, a plain file (which takes no drive key unless the user allowed it) or
 //!   memory. The default of the trait is `Memory` for a test's stand-in; a store that keeps entries
 //!   on a disk must not be left with it by a copy of another store's impl (no allowance);
-//! - `AzulKeyring::new(` and `::quiet(` are called in `azlin_keyring` only - the one place the
-//!   Azlin apps' keyring is built, where its locks and its policy are applied (no other
-//!   allowance: AzMail's five went over to it);
+//! - `AzulKeyring::new(` and `::quiet(` are called in the factory (`azlin_keyring_of`, which
+//!   `azlin_keyring` goes through) only - the one place the Azlin apps' keyring is built, where
+//!   its locks and its policy are applied, and which hands it out behind a `KeyringGate`
+//!   (`keyring_lazy_gate.rs` says where an app may call the factory; no other allowance: AzMail's
+//!   five went over to it);
 //! - the witnesses of a removal are implemented in two places and made into evidence in the same two
 //!   (two rules, X-DELTA-INTEGRITY3-1): `impl RecoveryRecord for X` (what the app that keeps the record says of the
 //!   drive's recovery code) and `impl PaidMonths for X` (the drive's vault's answer), and the calls that make
@@ -126,7 +128,8 @@ const ALLOWED: &[Allow] = &[
         "examples/azul-storage-azul/src/azul_keyring.rs",
         BUILT_BY_HAND,
         2,
-        "azlin_keyring: the one place (`new` for a keyring that may ask, `quiet` for one that never does)",
+        "azlin_keyring_of: the one place (`new` for a keyring that may ask, `quiet` for one that never does), \
+         handed out behind a KeyringGate",
     ),
     Allow::exactly(
         "examples/azul-drive/src/recovery_health.rs",
@@ -301,7 +304,7 @@ fn rules() -> Vec<Rule> {
                 "let k = Arc::new(azul_storage::azul_keyring::AzulKeyring::quiet(ns));",
             ],
             &[
-                "let k = azlin_keyring(Asking::User);",
+                "let k = azlin_keyring(&gate, Asking::User);",
                 "let k = AzulKeyringStub::new();",
                 "let k = Keyring::new(ns);",
             ],

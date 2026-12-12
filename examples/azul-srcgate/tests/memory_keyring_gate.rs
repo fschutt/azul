@@ -1,7 +1,7 @@
 //! Gate: the cargo feature `memory-keyring` of azul-storage-azul is named in `[dev-dependencies]` tables
 //! only (X-TESTFIX-AZUL2-4).
 //!
-//! The feature makes `azul_keyring::azlin_keyring()` - the ONE place the Azlin apps' keyring is built -
+//! The feature makes `azul_keyring::azlin_keyring_of()` (which `azlin_keyring()` goes through) - the ONE place the Azlin apps' keyring is built -
 //! answer with a keyring in the process's memory: no system call, no file, one map per process. In a
 //! TEST build that is the point (the libazul the apps' tests link ignores `AZ_KEYRING=memory`, and a
 //! test that reached the system keyring wrote the owner's real login keychain: two AzDrive tests left
