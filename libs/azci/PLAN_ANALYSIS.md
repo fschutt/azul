@@ -936,6 +936,15 @@ curl: (6) Could not resolve host: tools.azlin.io`. That is the right answer: a c
 fallback to nothing. So the question "how far does a guest get with `coreutils`, `tar` and `awk`" has no answer yet. It needs the master up, or
 a store folder on the runner (`AZCI_TOOLS=<folder>`). Blocked here; I stop at this result.
 
+Part T with a store built on the runner (`job_e2e.sh own`, run 49003754964 on commit 463dd69edc, an EPYC 7763). `ingest.sh` makes coreutils 1.0.27, tar 1.35.0
+and awk 20261106 in 23 s, `upload.py` writes them into a database file (identity), `AZCI_TOOLS` names it, and the eight guest jobs run with
+`--tool coreutils --tool tar --tool awk`. The tools are taken from the store ("tools: this run uses coreutils 1.0.27" and the two others). The jobs have 35 blockers
+against 36 without a store (run 48986262039). Those that say "the program X is not in the guest" go from 23 to 18. What the store cured is `tar`
+(5 blockers). What stays: `cargo` 7 and `cc` 1 (a toolchain, no tool in the store), `sudo` 6 (the fonts step; apt is the workaround `apt-from-store`),
+`chmod` 2 (the coreutils package of the store has no `chmod`), `df` 1 and `vm_stat` 1 (a macOS program in a step of a Linux job). The other 17 blockers are
+the artifacts nobody gave (4) and steps that need `target/codegen`, a file of such an artifact or an action that is not run (13). So awk and coreutils (for what they have) are in the guest now,
+and the next blockers are the toolchain, `sudo`, and `chmod`. No job passed in the guest, as before.
+
 Part G of the same run, after the change of 19.2: build_dll_e2e has 8 blockers instead of 9, and its step 3 passes in 0.1 s. The other
 eight guest reports have the same blockers as before (655 tests pass, 0 fail).
 
