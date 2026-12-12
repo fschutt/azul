@@ -51,6 +51,41 @@ fn an_object_is_a_plain_name_in_a_drive_and_a_record_with_another_is_refused() {
 }
 
 #[test]
+fn the_identity_of_a_drive_is_one_text_wherever_it_is_written() {
+    assert_eq!(bucket_drive("https://S3.Example.org/", "pages"), "bucket https://s3.example.org pages");
+    assert_eq!(bucket_drive(" https://s3.example.org ", " pages "), bucket_drive("https://s3.example.org/", "pages"));
+    assert_eq!(folder_drive("127.0.0.1", "/srv/pages/"), "folder localhost /srv/pages");
+    assert_eq!(folder_drive("LOCALHOST", "/srv/pages"), folder_drive("[::1]", "/srv/pages"));
+    assert_eq!(folder_drive("Example.org", "/srv/my pages"), "folder example.org /srv/my pages");
+    assert_eq!(folder_drive("localhost", "/"), "folder localhost /");
+    assert_ne!(folder_drive("example.org", "/srv/pages"), folder_drive("localhost", "/srv/pages"), "the same path on another computer is another drive");
+    assert!(is_this_computer("127.0.0.1") && is_this_computer("::1") && is_this_computer("Localhost") && !is_this_computer("example.org"));
+    for good in ["bucket https://s3.example.org pages", "folder localhost /srv/my pages", "folder example.org /"] {
+        assert!(valid_drive(good), "{good}");
+    }
+    let long = format!("folder h /{}", "x".repeat(DRIVE_MAX));
+    for bad in ["", "bucket https://x", "bucket https://x a b", "folder host", "volume a b", "bucket a\u{7} b", "folder  /x", long.as_str()] {
+        assert!(!valid_drive(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_record_carries_the_drive_between_the_object_and_the_publisher() {
+    let with = |drive: &str| record(Some("pages/site.sdt"), Some(&"06".repeat(32))).replace("object pages/site.sdt\n", &format!("object pages/site.sdt\n{drive}\n"));
+    let read = read_target("web", &with("drive bucket https://s3.example.org pages")).unwrap();
+    assert_eq!(read.drive.as_deref(), Some("bucket https://s3.example.org pages"));
+    assert_eq!((read.object.as_deref(), read.publisher), (Some("pages/site.sdt"), Some([6; 32])));
+    assert_eq!(read_target("web", &record(Some("pages/site.sdt"), None)).unwrap().drive, None, "a record of an earlier azproxy has none");
+    for bad in ["drive nonsense", "drive bucket https://s3.example.org", "drive folder localhost"] {
+        let error = read_target("web", &with(bad)).unwrap_err();
+        assert_eq!(error.code, "sdt-record", "{bad}");
+        assert!(error.detail.contains("bad drive"), "{}", error.detail);
+    }
+    let late = record(Some("pages/site.sdt"), Some(&"06".repeat(32))) + "drive bucket https://s3.example.org pages\n";
+    assert!(read_target("web", &late).is_err(), "the lines keep their order");
+}
+
+#[test]
 fn the_home_is_the_variable_then_the_config_folder_then_the_user_home() {
     assert_eq!(home_dir(Some("/h"), Some("/x"), Some("/u")), Some(PathBuf::from("/h")));
     assert_eq!(home_dir(None, Some("/x"), Some("/u")), Some(PathBuf::from("/x/azproxy")));

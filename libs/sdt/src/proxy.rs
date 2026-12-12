@@ -45,6 +45,52 @@ pub const MAX_PROXIES: usize = 256;
 /// The longest name of an object of a drive.
 pub const OBJECT_MAX: usize = 1024;
 
+/// The longest identity of a drive in a record.
+pub const DRIVE_MAX: usize = 1024;
+
+/// The name a drive that is a folder of the computer of the proxy has in an identity when that computer is the owner's own
+/// (a proxy reached over the loopback address).
+pub const THIS_COMPUTER: &str = "localhost";
+
+/// Whether `host` (the host of a login or of an endpoint) is the computer the program runs on.
+#[must_use]
+pub fn is_this_computer(host: &str) -> bool {
+    matches!(host.trim_matches(['[', ']']).to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "::1")
+}
+
+/// The identity of an S3-compatible bucket as a record keeps it: `bucket ENDPOINT NAME`. The endpoint is written the way
+/// the drive link and a drive of AzDrive both hold it, in lower case and without a closing `/`, so the same bucket has one
+/// identity in both.
+#[must_use]
+pub fn bucket_drive(endpoint: &str, bucket: &str) -> String {
+    format!("bucket {} {}", endpoint.trim().trim_end_matches('/').to_ascii_lowercase(), bucket.trim())
+}
+
+/// The identity of a drive that is a folder: `folder HOST PATH`. `host` is the computer the folder is on; a computer that is
+/// the one the program runs on is [`THIS_COMPUTER`] whatever it is called.
+#[must_use]
+pub fn folder_drive(host: &str, path: &str) -> String {
+    let host = if is_this_computer(host) { THIS_COMPUTER.to_string() } else { host.trim().to_ascii_lowercase() };
+    let path = path.trim();
+    let path = if path.len() > 1 { path.trim_end_matches('/') } else { path };
+    format!("folder {host} {path}")
+}
+
+/// Whether `text` is an identity of a drive as [`bucket_drive`] and [`folder_drive`] write it: one line of at most
+/// [`DRIVE_MAX`] bytes, no control character, the kind and what the kind needs.
+#[must_use]
+pub fn valid_drive(text: &str) -> bool {
+    if text.is_empty() || text.len() > DRIVE_MAX || text.chars().any(char::is_control) {
+        return false;
+    }
+    let words: Vec<&str> = text.splitn(3, ' ').collect();
+    match words.as_slice() {
+        ["bucket", endpoint, bucket] => !endpoint.is_empty() && !bucket.is_empty() && !bucket.contains(' '),
+        ["folder", host, path] => !host.is_empty() && !path.is_empty(),
+        _ => false,
+    }
+}
+
 /// Whether `object` is a plain name of an object of a drive: from 1 to [`OBJECT_MAX`] bytes, names between `/`, no empty
 /// part, no `.` or `..`, no control character, not in the folder the drive keeps for itself (`.azlin/`).
 #[must_use]
@@ -84,6 +130,9 @@ pub struct Target {
     pub bridge_public: [u8; KEY_BYTES],
     /// What the proxy follows once it is connected: an object of a drive, or the address of a public link.
     pub object: Option<String>,
+    /// The drive that object is in ([`bucket_drive`], [`folder_drive`]), when the proxy follows a drive: what a program that puts
+    /// a file there compares with its own drives, so a file never goes to a drive that only has the same name.
+    pub drive: Option<String>,
     /// The public key that must sign what the proxy takes, when the owner pinned it.
     pub publisher: Option<[u8; KEY_BYTES]>,
 }
@@ -191,9 +240,10 @@ pub fn read_target(name: &str, text: &str) -> Result<Target> {
             return Err(bad("object"));
         }
     }
+    let drive = lines.optional("drive")?.map(|text| if valid_drive(text) { Ok(text.to_string()) } else { Err(bad("drive")) }).transpose()?;
     let publisher = lines.optional("publisher")?.map(|text| unhex::<KEY_BYTES>(text).ok_or_else(|| bad("publisher"))).transpose()?;
     lines.end()?;
-    Ok(Target { name: name.to_string(), login, port, bridge_public, object, publisher })
+    Ok(Target { name: name.to_string(), login, port, bridge_public, object, drive, publisher })
 }
 
 /// The text of a file, capped.
