@@ -15,6 +15,21 @@ fn file_path(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("azerp-ddl-{}-{name}.db", std::process::id()))
 }
 
+/// Runs `f` on a thread of `bytes` of stack. The engine parses a trigger and a long statement
+/// recursively: a debug build needs more than the 2 MiB of a test thread, a release build needs less
+/// than 1 MiB (the test at the end of this file).
+fn on_stack<T: Send + 'static>(bytes: usize, f: impl FnOnce() -> T + Send + 'static) -> T {
+    match std::thread::Builder::new().stack_size(bytes).spawn(f) {
+        Ok(handle) => handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        Err(e) => panic!("a thread of {bytes} bytes of stack was not made: {e}"),
+    }
+}
+
+/// The stack of a test: plenty, so that a debug build runs.
+fn big<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    on_stack(64 << 20, f)
+}
+
 fn sql_type(ty: ColType) -> &'static str {
     match ty {
         ColType::Text => "TEXT",
@@ -25,8 +40,8 @@ fn sql_type(ty: ColType) -> &'static str {
 
 /// The number of statements of the shipped registry that are not static lists, and the number of SQL
 /// texts they have (a transaction has several). Every one of them must prepare.
-const STATEMENTS: usize = 0;
-const TEXTS: usize = 0;
+const STATEMENTS: usize = 1910;
+const TEXTS: usize = 1926;
 
 macro_rules! suite {
     ($name:ident, $make:expr) => {
@@ -96,6 +111,7 @@ macro_rules! suite {
 
             #[test]
             fn every_statement_prepares() {
+                big(|| {
                 let db = open("prepare");
                 let reg = registry();
                 let report = db.prepare();
@@ -105,6 +121,7 @@ macro_rules! suite {
                 assert_eq!(report.prepared, report.texts);
                 println!("REGISTRY statements prepared {} of {} ({} texts)", report.statements, expected, report.texts);
                 assert_eq!((report.statements, report.texts), (STATEMENTS, TEXTS));
+                });
             }
 
             #[test]

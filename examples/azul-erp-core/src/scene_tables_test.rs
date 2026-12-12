@@ -212,3 +212,88 @@ fn a_row_that_points_at_nothing_is_refused_by_the_database_and_nothing_stays() {
     assert!(matches!(load_tables(&db, &scene), Err(SceneError::Db(DbError::Constraint(_)))));
     assert!(dump_tables(&db).expect("dumps").is_empty(), "one transaction: the group is not there either");
 }
+
+/// Four tables in two cycles: `users` and `companies` point at each other (both columns may be
+/// empty), `notes` and `invoices` too. A note and an invoice need their company (NOT NULL). `notes`
+/// is the first table by name, so the order of the tables puts it before `companies`.
+fn two_cycles() -> Registry {
+    let notes = table(
+        "notes",
+        vec![
+            column("company_id", ColType::Text, true, None, Some(("companies", "id"))),
+            column("id", ColType::Text, true, None, None),
+            column("invoice_id", ColType::Text, false, None, Some(("invoices", "id"))),
+        ],
+    );
+    let invoices = table(
+        "invoices",
+        vec![
+            column("company_id", ColType::Text, true, None, Some(("companies", "id"))),
+            column("id", ColType::Text, true, None, None),
+            column("note_id", ColType::Text, false, None, Some(("notes", "id"))),
+        ],
+    );
+    let companies = table(
+        "companies",
+        vec![column("id", ColType::Text, true, None, None), column("owner_id", ColType::Text, false, None, Some(("users", "id")))],
+    );
+    let users = table(
+        "users",
+        vec![column("company_id", ColType::Text, false, None, Some(("companies", "id"))), column("id", ColType::Text, true, None, None)],
+    );
+    Registry::from_parts(vec![notes, invoices, companies, users], Vec::new())
+}
+
+#[test]
+fn a_table_that_waits_behind_a_cycle_is_written_after_the_rows_it_needs() {
+    let db = MemDb::new(two_cycles()).expect("opens");
+    let scene = tables(json!({
+        "companies": [{"id": "c-1", "owner_id": "u-1"}],
+        "invoices": [{"id": "i-1", "company_id": "c-1", "note_id": "n-1"}],
+        "notes": [{"id": "n-1", "company_id": "c-1", "invoice_id": "i-1"}],
+        "users": [{"id": "u-1", "company_id": "c-1"}]
+    }));
+    load_tables(&db, &scene).expect("every NOT NULL column keeps its value, the nullable ones are patched");
+    assert_eq!(dump_tables(&db).expect("dumps"), scene);
+    db.integrity_check().expect("no row points at nothing");
+}
+
+#[test]
+fn rows_that_cannot_be_written_in_any_order_are_named() {
+    let a = table("a", vec![column("b_id", ColType::Text, true, None, Some(("b", "id"))), column("id", ColType::Text, true, None, None)]);
+    let b = table("b", vec![column("a_id", ColType::Text, true, None, Some(("a", "id"))), column("id", ColType::Text, true, None, None)]);
+    let db = MemDb::new(Registry::from_parts(vec![a, b], Vec::new())).expect("opens");
+    let scene = tables(json!({"a": [{"id": "a-1", "b_id": "b-1"}], "b": [{"id": "b-1", "a_id": "a-1"}]}));
+    match load_tables(&db, &scene) {
+        Err(SceneError::WrongType { table, row, column, why }) => {
+            assert_eq!((table.as_str(), row), ("a", 0));
+            assert_eq!(column, "b_id");
+            assert!(why.contains("no order"), "{why}");
+        }
+        other => panic!("a scene that cannot be ordered was expected to fail, got {other:?}"),
+    }
+    assert!(dump_tables(&db).expect("dumps").is_empty(), "nothing was written");
+}
+
+#[test]
+fn a_row_that_points_at_itself_is_written_in_one_insert() {
+    let db = db();
+    let scene = tables(json!({"groups": [{"id": "g-1", "name": "Loop", "parent_id": "g-1"}]}));
+    load_tables(&db, &scene).expect("a row is its own parent");
+    assert_eq!(dump_tables(&db).expect("dumps"), scene);
+}
+
+#[test]
+fn a_long_chain_in_the_wrong_order_is_written_in_one_pass() {
+    let db = db();
+    let rows: Vec<serde_json::Value> = (0..400)
+        .rev()
+        .map(|i| {
+            let parent = if i == 0 { serde_json::Value::Null } else { json!(format!("g-{:04}", i - 1)) };
+            json!({"id": format!("g-{i:04}"), "name": "Link", "parent_id": parent})
+        })
+        .collect();
+    let scene = tables(json!({ "groups": rows }));
+    load_tables(&db, &scene).expect("the chain is ordered by the rows, not by the order of the list");
+    assert_eq!(db.run("groups__count", &[]).expect("counts").get(0, "total"), Some(&Val::Int(400)));
+}

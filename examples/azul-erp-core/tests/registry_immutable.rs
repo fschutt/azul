@@ -5,6 +5,21 @@
 
 use azul_erp_core::{DbError, ErpDb, MemDb, Registry, Val};
 
+/// Runs `f` on a thread of `bytes` of stack. The engine parses a trigger and a long statement
+/// recursively: a debug build needs more than the 2 MiB of a test thread, a release build needs less
+/// than 1 MiB (the test at the end of this file).
+fn on_stack<T: Send + 'static>(bytes: usize, f: impl FnOnce() -> T + Send + 'static) -> T {
+    match std::thread::Builder::new().stack_size(bytes).spawn(f) {
+        Ok(handle) => handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+        Err(e) => panic!("a thread of {bytes} bytes of stack was not made: {e}"),
+    }
+}
+
+/// The stack of a test: plenty, so that a debug build runs.
+fn big<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    on_stack(64 << 20, f)
+}
+
 fn db() -> MemDb {
     MemDb::new(Registry::embedded().expect("the shipped data loads")).expect("opens in memory")
 }
@@ -91,6 +106,7 @@ fn refused(result: Result<impl std::fmt::Debug, DbError>, what: &str) -> String 
 
 #[test]
 fn a_draft_entry_and_its_lines_can_be_changed_and_deleted() {
+    big(|| {
     let db = db();
     books(&db);
     run(&db, "journal_entries__update", &[("id", text("je-1")), ("description", text("Sale, corrected"))]);
@@ -100,10 +116,11 @@ fn a_draft_entry_and_its_lines_can_be_changed_and_deleted() {
     let rows = db.run("journal_lines__all", &[]).expect("reads");
     assert_eq!(rows.rows.len(), 2);
     db.integrity_check().expect("whole");
+    });
 }
-
 #[test]
 fn posting_is_allowed_and_a_posted_entry_cannot_be_changed() {
+    big(|| {
     let db = db();
     books(&db);
     run(&db, "journal_entries__update", &[("id", text("je-1")), ("status", text("POSTED")), ("posted_by_user_id", text("u-1"))]);
@@ -118,10 +135,11 @@ fn posting_is_allowed_and_a_posted_entry_cannot_be_changed() {
     let rows = db.run("journal_entries__get", &[("id", text("je-1"))]).expect("reads");
     assert_eq!(rows.get(0, "status"), Some(&text("POSTED")));
     assert_eq!(rows.get(0, "description"), Some(&text("Sale")));
+    });
 }
-
 #[test]
 fn the_lines_of_a_posted_entry_cannot_be_changed_added_or_deleted() {
+    big(|| {
     let db = db();
     books(&db);
     set_status(&db, "POSTED").expect("posts");
@@ -147,10 +165,11 @@ fn the_lines_of_a_posted_entry_cannot_be_changed_added_or_deleted() {
     let rows = db.run("journal_lines__all", &[]).expect("reads");
     assert_eq!(rows.rows.len(), 2, "the two lines are as they were");
     assert_eq!(rows.get(0, "debit"), Some(&Val::Int(10_000)));
+    });
 }
-
 #[test]
 fn a_posted_entry_can_be_reversed_and_a_reversed_entry_is_final() {
+    big(|| {
     let db = db();
     books(&db);
     set_status(&db, "POSTED").expect("posts");
@@ -160,10 +179,11 @@ fn a_posted_entry_can_be_reversed_and_a_reversed_entry_is_final() {
     refused(db.run("journal_entries__update", &[("id", text("je-1")), ("description", text("Other"))]), "edit");
     refused(db.run("journal_entries__delete", &[("id", text("je-1"))]), "delete");
     refused(db.run("journal_lines__delete", &[("id", text("jl-2"))]), "line delete");
+    });
 }
-
 #[test]
 fn a_posting_that_fails_halfway_leaves_the_entry_a_draft() {
+    big(|| {
     let db = db();
     books(&db);
     let result = db.transaction(&mut |tx| {
@@ -179,10 +199,11 @@ fn a_posting_that_fails_halfway_leaves_the_entry_a_draft() {
         })
         .expect("posts on its own");
     assert!(touched.0.iter().any(|(table, key)| table == "journal_entries" && key == &vec![text("je-1")]), "{touched:?}");
+    });
 }
-
 #[test]
 fn the_audit_log_is_append_only() {
+    big(|| {
     let db = db();
     run(&db, "audit_logs__insert", &[("id", text("a-1")), ("action", text("LOGIN"))]);
     run(&db, "audit_logs__insert", &[("id", text("a-2")), ("action", text("EXPORT")), ("table_name", text("invoices"))]);
@@ -192,10 +213,11 @@ fn the_audit_log_is_append_only() {
     let rows = db.run("audit_logs__all", &[]).expect("reads");
     assert_eq!(rows.rows.len(), 2);
     assert_eq!(rows.get(0, "action"), Some(&text("LOGIN")));
+    });
 }
-
 #[test]
 fn the_audit_statement_of_the_query_files_appends() {
+    big(|| {
     let db = db();
     run(&db, "roles__insert", &[("id", text("r-1")), ("name", text("Clerk"))]);
     run(
@@ -212,4 +234,19 @@ fn the_audit_statement_of_the_query_files_appends() {
     run(&db, "system_log_audit_event", &[("id", text("a-1")), ("user_id", text("u-1")), ("action", text("LOGIN"))]);
     let rows = db.run("audit_logs__count", &[]).expect("counts");
     assert_eq!(rows.get(0, "total"), Some(&Val::Int(1)));
+    });
+}
+
+/// A release build parses the same statements on 1 MiB, the smallest stack a thread of a phone has.
+#[cfg(not(debug_assertions))]
+#[test]
+fn a_release_build_needs_less_than_a_mebibyte_of_stack() {
+    on_stack(1 << 20, || {
+        let db = db();
+        let report = db.prepare_all();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        books(&db);
+        set_status(&db, "POSTED").expect("posts");
+        refused(db.run("journal_lines__delete", &[("id", text("jl-1"))]), "line delete");
+    });
 }
