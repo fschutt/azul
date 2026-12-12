@@ -1174,7 +1174,7 @@ def main():
     schema_path = args.schema or str(core / "data" / "schema.json")
     if not os.path.exists(schema_path):
         sys.exit("azerp_fixtures.py: %s does not exist; give --schema" % schema_path)
-    SCHEMA = Schema(schema_path, str(core / "data" / "money_columns.json"))
+    SCHEMA = Schema(schema_path, os.path.join(os.path.dirname(schema_path), "money_columns.json"))
     keys = permission_keys(args.erp_json)
     files = generate(keys)
     out = pathlib.Path(args.out) if args.out else core / "fixtures"
