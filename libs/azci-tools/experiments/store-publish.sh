@@ -68,18 +68,20 @@ case "$MODE" in
     sudo apt-get install -y -qq zstd >/dev/null 2>&1
     env -u AZCI_TURSO_URL -u AZCI_TURSO_TOKEN bash libs/azci-tools/ingest.sh > azci-ingest.log 2>&1
     echo "ingest.sh exit $?"; tail -n 5 azci-ingest.log | cut -c1-200
+    grep -a -B14 '"ok": false' azci-ingest.log | cut -c1-300 | head -n 60   # a tool that failed: the lines before its record say why
     mkdir -p azci-out/from-runs azci-out/artifacts azci-out/files
     # shellcheck disable=SC2086
     for id in $IDS; do
       gh run download "$id" --repo fschutt/azul -n remote-Linux -D "azci-out/from-runs/$id" >/dev/null 2>&1 || { echo "no files of run $id"; continue; }
       list="$(find "azci-out/from-runs/$id" -name artifacts.json | head -n 1)"
       if [ -n "$list" ]; then
-        cp "$(dirname "$list")"/artifacts/* azci-out/artifacts/ 2>/dev/null
+        # `cp -R dir/.` and not dir/*: the glob is off (set -f)
+        cp -R "$(dirname "$list")/artifacts/." azci-out/artifacts/ 2>/dev/null
         echo "artifacts of run $id: $(ls "$(dirname "$list")"/artifacts 2>/dev/null | wc -l) files"
       fi
       ing="$(find "azci-out/from-runs/$id" -name ingest.json | head -n 1)"
       if [ -n "$ing" ]; then
-        cp -n "$(dirname "$ing")"/files/* azci-out/files/ 2>/dev/null
+        cp -R -n "$(dirname "$ing")/files/." azci-out/files/ 2>/dev/null
         echo "ingest of run $id: $(ls "$(dirname "$ing")"/files 2>/dev/null | wc -l) files"
       fi
     done

@@ -154,6 +154,42 @@ def main():
     code, out = run(s, ["write", "upload"], env_extra=dict(secrets, GO=GO), path_front=fake, cwd=tree)
     check("write upload: no folder from the job ingest is an error", code == 1 and "azci-out/ingest.json is missing" in out, "%d %s" % (code, out))
 
+    # 7. prepare, end to end with a fake gh (run view, run download), a fake sudo and a fake ingest.sh: the files of the runs land in azci-out
+    ptree = work / "ptree"
+    pexp = ptree / "libs" / "azci-tools" / "experiments"
+    pexp.mkdir(parents=True)
+    for name in ("store-publish.sh", "store-join.py"):
+        shutil.copy(HERE / name, pexp / name)
+    (ptree / "libs" / "azci-tools" / "store-exclusions.json").write_text(json.dumps({"exclude": []}))
+    (ptree / "libs" / "azci-tools" / "ingest.sh").write_text(
+        'mkdir -p azci-out/files; echo "bytes of a tool" > azci-out/files/own-tool.wasm\n'
+        'echo \'{"tools": [{"name": "own", "version": "1", "target": "wasm32-wasix", "ok": true, "file": "files/own-tool.wasm"}]}\' > azci-out/ingest.json\n'
+        'echo \'== foo 1 (build)\'; echo \'error: a compile error\'; echo \'{"name": "foo", "ok": false}\'; exit 1\n'
+    )
+    pbin = work / "pbin"
+    pbin.mkdir()
+    (pbin / "sudo").write_text("#!/usr/bin/env bash\nexit 0\n")
+    (pbin / "sudo").chmod(0o755)
+    (pbin / "gh").write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$2" = view ]; then echo \'{"conclusion":"success","event":"workflow_dispatch","headSha":"abc","workflowName":"remote"}\'; exit 0; fi\n'
+        'id="$3"; dir=""; while [ $# -gt 0 ]; do [ "$1" = -D ] && dir="$2"; shift; done\n'
+        'mkdir -p "$dir/azci-out/artifacts" "$dir/azci-out/files"\n'
+        'case "$id" in\n'
+        '  111) echo bytes-x86 > "$dir/azci-out/artifacts/rustc.x86-64-v3.llvm.wasmu"\n'
+        '       echo \'{"artifacts": [{"module": "sha384:aa", "engine": "7.6.0", "patch_set": "sha384:ps", "compiler": "llvm-23.1.8", "settings": "a=b", "target": "t", "cpu": "x86-64-v3", "file": "artifacts/rustc.x86-64-v3.llvm.wasmu", "name": "rustc"}]}\' > "$dir/azci-out/artifacts.json" ;;\n'
+        '  222) echo bytes-arm > "$dir/azci-out/files/wasmer-7.6.0-aarch64"\n'
+        '       echo \'{"tools": [{"name": "wasmer", "version": "7.6.0", "target": "aarch64-unknown-linux-gnu", "ok": true, "file": "files/wasmer-7.6.0-aarch64"}]}\' > "$dir/azci-out/ingest.json" ;;\n'
+        "esac\n"
+    )
+    (pbin / "gh").chmod(0o755)
+    code, out = run(ptree / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["prepare"], env_extra={"ARTIFACT_RUN": "111", "INGEST_RUNS": "222"}, path_front=pbin, cwd=ptree)
+    check("prepare: the artifact of the run 111 is copied (a glob is off in the script)", (ptree / "azci-out" / "artifacts" / "rustc.x86-64-v3.llvm.wasmu").read_text().strip() == "bytes-x86" if (ptree / "azci-out" / "artifacts" / "rustc.x86-64-v3.llvm.wasmu").exists() else False, out)
+    check("prepare: the tool file of the run 222 is copied", (ptree / "azci-out" / "files" / "wasmer-7.6.0-aarch64").exists(), out)
+    check("prepare: the tool of the other run is in ingest.json, the own tool stays", sorted(t["name"] for t in json.loads((ptree / "azci-out" / "ingest.json").read_text())["tools"]) == ["own", "wasmer"], out)
+    check("prepare: artifacts.json lists the artifact", [a["name"] for a in json.loads((ptree / "azci-out" / "artifacts.json").read_text())["artifacts"]] == ["rustc"], out)
+    check("prepare: the record of a tool that failed is printed with the lines before it", "error: a compile error" in out and '"ok": false' in out and "ingest.sh exit 1" in out, out)
+
     # 6. store-join.py
     join = HERE / "store-join.py"
     jd = work / "join" / "azci-out"
