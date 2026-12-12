@@ -21,6 +21,27 @@ The column `env` lists the variables a tool takes a secret from, as a JSON list 
 AzCI may fill these, and no others, from the secret store attached to a run. An empty list
 means the tool takes none. NULL means not recorded. The lists come from "env" in tools.json.
 
+The bytes of a row are stored as they are (encoding "identity") or packed ("zstd": one zstd
+frame with a window of at most 2^27; "azc1": the AZC1 container of libs/compress). The digest
+of a row is always the sha384 of the PLAIN bytes, whatever the encoding. The chunks hold the
+stored bytes. The chunk key of an identity row is its digest. The chunk key of a packed row is
+"<encoding>:<digest>". So a row is repacked by writing the new chunks first and then updating
+the row, in one statement: a reader never sees half of each form. store-encoding.json says
+which encoding each kind of object gets (the numbers behind it: the learnings note, 25.8).
+
+An artifact (the output of `wasmer compile`) is a row in `artifacts`. Its key is the module
+(sha384 of the plain wasm), the Wasmer version, the patch set, the compiler, its settings, the
+target and the CPU baseline. A node uses it only when every part matches. OUT_DIR/artifacts.json
+lists the artifacts of a run (see artifact-llvm.sh).
+
+  upload.py [OUT_DIR]          send what ingest.sh proved (and the artifacts of artifacts.json)
+  upload.py --migrate          bring the tables up to date
+  upload.py --recompress       pack the rows that are stored as they are, as store-encoding.json says
+  upload.py --dry-run [OUT_DIR] list what would go into the store and the totals; sends nothing
+
+The encoder is `azci tool pack <file> --encoding azc1|zstd --out <file>` (AZCI_PACK=<path>
+names the binary). For "zstd" the program `zstd` is the fallback when there is no azci.
+
 Environment: AZCI_TURSO_URL (libsql:// or https://), AZCI_TURSO_TOKEN. The token is never
 printed. AZCI_SQLITE=<file> writes to a local database instead (for tests).
 """
@@ -30,18 +51,26 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
 CHUNK = 512 * 1024
 TARGET = "wasm32-wasix"
 REPO = pathlib.Path(__file__).resolve().parents[2]
+HERE = pathlib.Path(__file__).resolve().parent
 PROVENANCE = "provenance TEXT CHECK (provenance IS NULL OR json_valid(provenance))"
 ENV = "env TEXT CHECK (env IS NULL OR json_valid(env))"
+ENCODING = "encoding TEXT NOT NULL DEFAULT 'identity' CHECK (encoding IN ('identity', 'azc1', 'zstd'))"
+STORED_SIZE = "stored_size INTEGER"  # NULL only in a row from before this column; migrate() fills it
+ENCODINGS = ("identity", "azc1", "zstd")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 MOST_VARIABLES = 32  # of one tool
+NOT_UPLOADED = "Nothing is uploaded before the owner's go (open question T2). This is a dry run: no store is contacted."
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS tools (
         name TEXT NOT NULL, version TEXT NOT NULL, target TEXT NOT NULL DEFAULT 'wasm32-wasix',
@@ -49,11 +78,23 @@ SCHEMA = (
         source TEXT NOT NULL, smoke TEXT NOT NULL, uploaded_at TEXT DEFAULT (datetime('now')),
         """ + PROVENANCE + """,
         """ + ENV + """,
+        """ + ENCODING + """,
+        """ + STORED_SIZE + """,
         PRIMARY KEY (name, version, target))""",
     """CREATE TABLE IF NOT EXISTS chunks (
         digest TEXT NOT NULL, seq INTEGER NOT NULL, data BLOB NOT NULL,
         PRIMARY KEY (digest, seq))""",
+    # The output of `wasmer compile`. The first seven columns are the key: a node takes the
+    # row only when all seven are what it runs. digest is the sha384 of the plain artifact.
+    """CREATE TABLE IF NOT EXISTS artifacts (
+        module TEXT NOT NULL, engine TEXT NOT NULL, patch_set TEXT NOT NULL, compiler TEXT NOT NULL,
+        settings TEXT NOT NULL, target TEXT NOT NULL, cpu TEXT NOT NULL,
+        digest TEXT NOT NULL, size INTEGER NOT NULL, stored_size INTEGER NOT NULL,
+        encoding TEXT NOT NULL DEFAULT 'identity' CHECK (encoding IN ('identity', 'azc1', 'zstd')),
+        chunks INTEGER NOT NULL, uploaded_at TEXT DEFAULT (datetime('now')),
+        PRIMARY KEY (module, engine, patch_set, compiler, settings, target, cpu))""",
 )
+ARTIFACT_KEY = ("module", "engine", "patch_set", "compiler", "settings", "target", "cpu")
 
 
 class Local:
@@ -149,17 +190,94 @@ def migrate(db):
     for statement in SCHEMA:
         db.run(statement)
     have = [row[0] for row in db.run("SELECT name FROM pragma_table_info('tools')")]
-    for column, definition in (("provenance", PROVENANCE), ("env", ENV)):
+    for column, definition in (("provenance", PROVENANCE), ("env", ENV), ("encoding", ENCODING), ("stored_size", STORED_SIZE)):
         if column not in have:
             db.run("ALTER TABLE tools ADD COLUMN " + definition)
             rows = db.run("SELECT COUNT(*) FROM tools")[0][0]
             print(f"migrated: added tools.{column}; {rows} rows kept")
+    db.run("UPDATE tools SET stored_size = size WHERE stored_size IS NULL")
     for name, env in db.run("SELECT DISTINCT name, env FROM tools ORDER BY name"):
         wanted = variables(name)
         if wanted is not None and wanted != env:
             db.run("UPDATE tools SET env = ? WHERE name = ?", (wanted, name))
             print(f"env of {name}: {wanted}")
     print("the store is up to date")
+
+
+def policy():
+    """store-encoding.json: the encoding of each kind of object. A kind that is not named gets
+    "identity" (the bytes as they are)."""
+    path = pathlib.Path(os.environ.get("AZCI_POLICY") or HERE / "store-encoding.json")
+    if not path.is_file() and not os.environ.get("AZCI_POLICY"):
+        return {"default": "identity", "kinds": {}}
+    if not path.is_file():
+        sys.exit(f"AZCI_POLICY: {path} is missing")
+    spec = json.loads(path.read_text())
+    for choice in [spec.get("default", "identity"), *spec.get("kinds", {}).values()]:
+        if choice not in ENCODINGS:
+            sys.exit(f"store-encoding.json: {choice!r} is not one of {ENCODINGS}")
+    return spec
+
+
+def kind_of(name, source, file):
+    """The kind of a tool for the policy: 'webc' (a Wasmer package), 'wasm' (a module),
+    'engine' (the Wasmer binary), 'archive' (anything else, e.g. a tar)."""
+    if name == "wasmer":
+        return "engine"
+    f = str(file)
+    for kind, ends in (("webc", (".webc",)), ("wasm", (".wasm",)), ("archive", (".tar", ".tar.gz", ".tgz", ".zip"))):
+        if f.endswith(ends):
+            return kind
+    return "wasm" if source in ("package", "built") else "archive"
+
+
+def chunk_key(encoding, digest):
+    """The key of the chunk rows of a blob: the digest of its plain bytes for identity, else
+    '<encoding>:<digest>'. One digest therefore never has two meanings, and a repack is one UPDATE."""
+    return digest if encoding == "identity" else f"{encoding}:{digest}"
+
+
+def pack(data, encoding, work):
+    """The stored bytes of data. The encoder is `azci tool pack` (AZCI_PACK names the binary);
+    for zstd the program zstd is the fallback. work is a folder for the two files it needs."""
+    if encoding == "identity":
+        return data
+    work.mkdir(parents=True, exist_ok=True)
+    plain, stored = work / "plain.bin", work / "stored.bin"
+    plain.write_bytes(data)
+    stored.unlink(missing_ok=True)
+    pack_cmd = os.environ.get("AZCI_PACK") or shutil.which("azci")
+    if pack_cmd:
+        run = subprocess.run([pack_cmd, "tool", "pack", str(plain), "--encoding", encoding, "--out", str(stored)],
+                             capture_output=True, text=True)
+        if run.returncode != 0:
+            sys.exit(f"azci tool pack failed: {run.stderr.strip()[:300]}")
+        said = run.stdout.strip().split()
+        if "sha384:" + hashlib.sha384(data).hexdigest() not in said:
+            sys.exit("azci tool pack printed another plain sha384 than the one of the bytes sent")
+    elif encoding == "zstd" and shutil.which("zstd"):
+        # one frame, window 2^27 (the client's decoder takes that without a flag)
+        run = subprocess.run(["zstd", "-q", "-19", "-T0", "--long=27", "-f", "-o", str(stored), str(plain)],
+                             capture_output=True, text=True)
+        if run.returncode != 0:
+            sys.exit(f"zstd failed: {run.stderr.strip()[:300]}")
+    else:
+        sys.exit(f"no encoder for {encoding}: set AZCI_PACK to the azci binary (azci tool pack)")
+    out = stored.read_bytes()
+    plain.unlink()
+    stored.unlink()
+    return out
+
+
+def put(db, key, data):
+    """Writes data as chunk rows under key, then checks what the store holds."""
+    parts = [data[i : i + CHUNK] for i in range(0, len(data), CHUNK)]
+    for seq, part in enumerate(parts):
+        db.run("INSERT OR REPLACE INTO chunks (digest, seq, data) VALUES (?, ?, ?)", (key, seq, part))
+    count, size = db.run("SELECT COUNT(*), SUM(LENGTH(data)) FROM chunks WHERE digest = ?", (key,))[0]
+    if (count, size) != (len(parts), len(data)):
+        sys.exit(f"{key[:40]}: the store holds {count} chunks / {size} bytes, sent {len(parts)} / {len(data)}")
+    return len(parts)
 
 
 def provenance(t, label):
@@ -189,58 +307,186 @@ def provenance(t, label):
     return json.dumps(p, sort_keys=True, separators=(",", ":"))
 
 
-def upload(db, out):
-    tools = []
+def planned(out):
+    """Every object of OUT_DIR as (label, row for tools or artifacts, plain bytes loader, kind, encoding).
+    Stops before anything is sent when a tool has no true provenance."""
+    spec = policy()
+    items = []
     for t in json.loads((out / "ingest.json").read_text())["tools"]:
         label = f"{t['name']} {t['version']}"
-        if t["ok"]:
-            # all are checked before one is sent
-            tools.append((t, label, provenance(t, label), variables(t["name"])))
-        else:
+        if not t["ok"]:
             print(f"skip {label}: its smoke test did not pass")
-    migrate(db)
-    for t, label, origin, env in tools:
+            continue
+        kind = kind_of(t["name"], t["source"], t["file"])
+        items.append(("tools", label, t, (provenance(t, label), variables(t["name"])), kind,
+                      spec["kinds"].get(kind, spec["default"])))
+    listing = out / "artifacts.json"
+    if listing.is_file():
+        for a in json.loads(listing.read_text())["artifacts"]:
+            missing = [k for k in ARTIFACT_KEY if not a.get(k)]
+            if missing:
+                sys.exit(f"artifacts.json: an artifact lacks {missing}")
+            label = f"artifact {a['module'][7:19]} {a['compiler']} {a['target']} {a['cpu']}"
+            items.append(("artifacts", label, a, None, "artifact", spec["kinds"].get("artifact", spec["default"])))
+    return items
+
+
+def plain_bytes(kind_table, t, out):
+    if kind_table == "tools":
         data = contents(t, out)
         if hashlib.sha256(data).hexdigest() != t["sha256"]:
-            sys.exit(f"{label}: these are not the bytes that were tested (sha256 differs)")
+            sys.exit(f"{t['name']} {t['version']}: these are not the bytes that were tested (sha256 differs)")
+        return data
+    return (out / t["file"]).read_bytes()
+
+
+def dry_run(out):
+    """What would go into the store: one line per object, the totals, and nothing sent."""
+    print(NOT_UPLOADED)
+    items = planned(out)
+    work = out / "pack-work"
+    total_plain = total_stored = 0
+    sizes = {}
+    print(f"{'table':9} {'name / key':58} {'target':22} {'plain':>12} {'stored':>12} {'encoding':8} digest")
+    for table, label, t, _extra, _kind, encoding in items:
+        data = plain_bytes(table, t, out)
         digest = "sha384:" + hashlib.sha384(data).hexdigest()
-        key = (t["name"], t["version"], t.get("target", TARGET))
-        where = " WHERE name = ? AND version = ? AND target = ?"
-        have = db.run("SELECT provenance FROM tools" + where + " AND digest = ?", (*key, digest))
-        if have:
-            if have[0][0] == origin:
+        if digest in sizes:
+            stored, encoding = sizes[digest]
+        else:
+            stored = len(pack(data, encoding, work))
+            if encoding != "identity" and stored >= len(data) * 0.95:
+                encoding, stored = "identity", len(data)  # does not compress: stored as it is
+            sizes[digest] = (stored, encoding)
+            total_plain += len(data)
+            total_stored += stored
+        target = t.get("target", TARGET) if table == "tools" else t["target"]
+        key = label if table == "tools" else "/".join(t[k][:19] if k in ("module", "patch_set") else t[k] for k in ARTIFACT_KEY)
+        print(f"{table:9} {key[:58]:58} {target:22} {len(data):12d} {stored:12d} {encoding:8} {digest[:26]}")
+    chunks = sum(-(-n // CHUNK) for n, _ in sizes.values())
+    print(f"{len(items)} objects, {len(sizes)} different; plain {total_plain} bytes, stored {total_stored} bytes "
+          f"({100 * total_stored / max(total_plain, 1):.1f} percent), {chunks} chunk rows of {CHUNK // 1024} KiB")
+    print(NOT_UPLOADED)
+
+
+def upload(db, out):
+    items = planned(out)  # all are checked before one is sent
+    migrate(db)
+    work = out / "pack-work"
+    for table, label, t, extra, kind, encoding in items:
+        data = plain_bytes(table, t, out)
+        digest = "sha384:" + hashlib.sha384(data).hexdigest()
+        if table == "artifacts":
+            where = " WHERE " + " AND ".join(f"{k} = ?" for k in ARTIFACT_KEY)
+            key = tuple(t[k] for k in ARTIFACT_KEY)
+            if db.run("SELECT 1 FROM artifacts" + where + " AND digest = ?", (*key, digest)):
                 print(f"have {label}")
+                continue
+        else:
+            origin, env = extra
+            key = (t["name"], t["version"], t.get("target", TARGET))
+            where = " WHERE name = ? AND version = ? AND target = ?"
+            have = db.run("SELECT provenance FROM tools" + where + " AND digest = ?", (*key, digest))
+            if have:
+                if have[0][0] == origin:
+                    print(f"have {label}")
+                else:
+                    db.run("UPDATE tools SET provenance = ?" + where, (origin, *key))
+                    print(f"have {label}: recorded its provenance")
+                continue
+        stored = pack(data, encoding, work)
+        if encoding != "identity" and len(stored) >= len(data) * 0.95:
+            encoding, stored = "identity", data  # less than 5 percent gain: the bytes as they are
+        count = put(db, chunk_key(encoding, digest), stored)
+        if table == "artifacts":
+            db.run(
+                "INSERT OR REPLACE INTO artifacts (module, engine, patch_set, compiler, settings, target, cpu,"
+                " digest, size, stored_size, encoding, chunks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (*key, digest, len(data), len(stored), encoding, count),
+            )
+        else:
+            db.run(
+                "INSERT OR REPLACE INTO tools (name, version, target, digest, size, chunks, file, source, smoke,"
+                " provenance, env, encoding, stored_size) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (*key, digest, len(data), count, pathlib.Path(t["file"]).name, t["source"], t["smoke"], origin, env,
+                 encoding, len(stored)),
+            )
+        print(f"sent {label}: {len(data)} bytes as {len(stored)} ({encoding}) in {count} chunks", flush=True)
+
+
+def stored_bytes(db, digest, encoding, chunks):
+    """The chunks of a row, joined."""
+    rows = db.run("SELECT data FROM chunks WHERE digest = ? ORDER BY seq", (chunk_key(encoding, digest),))
+    if len(rows) != chunks:
+        sys.exit(f"{digest[:26]}: the store has {len(rows)} chunk rows, the row says {chunks}")
+    return b"".join(r[0] for r in rows)
+
+
+def recompress(db, out):
+    """Packs the rows that hold their bytes as they are, as store-encoding.json says. Per row:
+    the new chunks first, then one UPDATE of the row, then the old chunks (when no other row
+    still uses them)."""
+    migrate(db)
+    spec = policy()
+    work = out / "pack-work"
+    for table in ("tools", "artifacts"):
+        if table == "tools":
+            sql = "SELECT name, version, target, digest, size, chunks, file, source FROM tools WHERE encoding = 'identity'"
+        else:
+            sql = "SELECT module, engine, patch_set, compiler, settings, target, cpu, digest, size, chunks FROM artifacts WHERE encoding = 'identity'"
+        for row in db.run(sql):
+            if table == "tools":
+                name, version, target, digest, size, count, file, source = row
+                label, kind = f"{name} {version}", kind_of(name, source, file)
+                where, key = " WHERE name = ? AND version = ? AND target = ?", (name, version, target)
             else:
-                db.run("UPDATE tools SET provenance = ?" + where, (origin, *key))
-                print(f"have {label}: recorded its provenance")
-            continue
-        parts = [data[i : i + CHUNK] for i in range(0, len(data), CHUNK)]
-        for seq, part in enumerate(parts):
-            db.run("INSERT OR REPLACE INTO chunks (digest, seq, data) VALUES (?, ?, ?)", (digest, seq, part))
-        count, size = db.run("SELECT COUNT(*), SUM(LENGTH(data)) FROM chunks WHERE digest = ?", (digest,))[0]
-        if (count, size) != (len(parts), len(data)):
-            sys.exit(f"{label}: the store holds {count} chunks / {size} bytes, sent {len(parts)} / {len(data)}")
-        db.run(
-            "INSERT OR REPLACE INTO tools (name, version, target, digest, size, chunks, file, source, smoke,"
-            " provenance, env) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (*key, digest, len(data), len(parts), pathlib.Path(t["file"]).name, t["source"], t["smoke"], origin, env),
-        )
-        print(f"sent {label}: {len(data)} bytes in {len(parts)} chunks", flush=True)
+                key, (digest, size, count) = tuple(row[:7]), row[7:]
+                label, kind = f"artifact {key[0][7:19]} {key[3]} {key[5]} {key[6]}", "artifact"
+                where = " WHERE " + " AND ".join(f"{k} = ?" for k in ARTIFACT_KEY)
+            encoding = spec["kinds"].get(kind, spec["default"])
+            if encoding == "identity":
+                continue
+            data = stored_bytes(db, digest, "identity", count)
+            if "sha384:" + hashlib.sha384(data).hexdigest() != digest:
+                sys.exit(f"{label}: the chunks do not hold the bytes of its digest")
+            stored = pack(data, encoding, work)
+            if len(stored) >= len(data) * 0.95:
+                print(f"keep {label}: {encoding} saves less than 5 percent")
+                continue
+            new = put(db, chunk_key(encoding, digest), stored)
+            db.run(f"UPDATE {table} SET encoding = ?, stored_size = ?, chunks = ?" + where, (encoding, len(stored), new, *key))
+            used = db.run(
+                "SELECT (SELECT COUNT(*) FROM tools WHERE digest = ?1 AND encoding = 'identity')"
+                " + (SELECT COUNT(*) FROM artifacts WHERE digest = ?1 AND encoding = 'identity')", (digest,))[0][0]
+            if used == 0:
+                db.run("DELETE FROM chunks WHERE digest = ?", (digest,))
+            print(f"packed {label}: {size} bytes as {len(stored)} ({encoding})", flush=True)
+    print("recompressed")
 
 
 def main():
-    only_migrate = sys.argv[1:] == ["--migrate"]
-    out = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 and not only_migrate else REPO / "azci-out"
+    args = sys.argv[1:]
+    mode = args.pop(0) if args and args[0] in ("--migrate", "--recompress", "--dry-run") else "upload"
+    if len(args) > 1:
+        sys.exit(__doc__)
+    out = pathlib.Path(args[0]) if args else REPO / "azci-out"
+    if mode == "--dry-run":
+        if not (out / "ingest.json").is_file():
+            sys.exit(f"{out}/ingest.json is missing: run ingest.sh first")
+        dry_run(out)
+        return
     local = os.environ.get("AZCI_SQLITE")
     url, token = os.environ.get("AZCI_TURSO_URL"), os.environ.get("AZCI_TURSO_TOKEN")
     if not local and not (url and token):
         print("AZCI_TURSO_URL and AZCI_TURSO_TOKEN are not both set: nothing uploaded.")
         return
-    if not only_migrate and not (out / "ingest.json").is_file():
+    if mode == "upload" and not (out / "ingest.json").is_file():
         sys.exit(f"{out}/ingest.json is missing: run ingest.sh first")
     db = Local(local) if local else Turso(url, token)
-    if only_migrate:
+    if mode == "--migrate":
         migrate(db)
+    elif mode == "--recompress":
+        recompress(db, out)
     else:
         upload(db, out)
 
