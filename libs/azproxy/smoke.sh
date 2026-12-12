@@ -66,6 +66,7 @@ sudo chown -R "$(id -un)" /srv/azproxy-smoke
 chmod -R go+rX /srv/azproxy-smoke
 printf '<h1>one</h1>' > "$base/site/index.html"
 printf 'in a folder' > "$base/site/docs/a.txt"
+printf 'docs page' > "$base/site/docs/index.html"
 printf 'azproxy-place 1\nfolder %s\nobject pages/site.sdt\nfollow latest\n' "$drive" > "$base/place.txt"
 "$azproxy" package "$base/site" --proxy here --out "$drive/pages/site.sdt" --version 1 | tee "$base/package.log"
 has 'packaged' "$base/package.log"
@@ -76,6 +77,7 @@ wait_for '<h1>one</h1>' 120
 expect_body /docs/a.txt "in a folder"
 expect_code /nothing-here 404
 expect_code /docs 301
+expect_body /docs/ 'docs page'
 curl -sI "$url/" | tee "$base/head.log"
 grep -i '^x-content-type-options: nosniff' "$base/head.log" || { echo "FAIL: no nosniff header"; exit 1; }
 "$azproxy" status --proxy here | tee "$base/status.log"
