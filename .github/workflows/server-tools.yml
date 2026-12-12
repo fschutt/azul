@@ -91,7 +91,7 @@ jobs:
       # What is published has passed its own tests, on the machine that builds it.
       - name: The tests of the three crates
         shell: bash
-        run: cargo test --no-fail-fast -p azlin-drop -p azlin-deliver -p azlin-drive-cli
+        run: cargo test --no-fail-fast -p azlin-drop -p azlin-deliver -p azlin-drive-cli -p azlin-azproxy
 
       # A dry run lists the files for the local path mode (no address, `local_path` is the file next to the list); a real run lists
       # their addresses on the release.
@@ -108,8 +108,8 @@ jobs:
           file server-tools/* | tee -a "$GITHUB_STEP_SUMMARY"
           ls -l server-tools
           {
-            echo "#### Size of the azdrive program"
-            for f in server-tools/azdrive-*; do
+            echo "#### Size of the programs"
+            for f in server-tools/azdrive-* server-tools/azproxy-*; do
               bytes="$(wc -c < "$f" | tr -d ' ')"
               echo "- $(basename "$f"): $bytes bytes ($((bytes / 1024)) KiB)"
             done
@@ -180,7 +180,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[] | "\(.name) \(.digest // "")"' > published.txt
           cat published.txt
           bad=0
-          for path in server-tools/azdrive-*; do
+          for path in server-tools/azdrive-* server-tools/azproxy-*; do
             name="$(basename "$path")"
             have="$(awk -v n="$name" '$1 == n { print $2 }' published.txt)"
             want="sha256:$(sha256sum "$path" | awk '{ print $1 }')"
