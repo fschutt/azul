@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// A file sent to a node that is larger than this is refused.
-const LARGEST_TOOL: u64 = 4 << 30;
+const LARGEST_TOOL: u64 = crate::encoding::LARGEST_PLAIN;
 
 /// A tool a job uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
