@@ -20,11 +20,49 @@ pub struct Example {
     pub programs: Vec<(String, String)>,
 }
 
+/// A program as the page shows it: no empty line before the first line of code, none after the
+/// last one, and one newline at the end when the program had one. Every code box of the site
+/// gets its text through here, so no box starts or ends with a blank line.
+pub fn tidy(text: &str) -> Cow<'_, str> {
+    let blank = |l: &&str| l.trim().is_empty();
+    let lines: Vec<&str> = text.lines().collect();
+    let first = lines.iter().position(|l| !blank(l));
+    let Some(first) = first else {
+        return Cow::Borrowed("");
+    };
+    let last = lines.iter().rposition(|l| !blank(l)).unwrap_or(first);
+    let mut out = lines[first..=last].join("\n");
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    if out == text {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(out)
+    }
+}
+
+/// What is wrong with the ends of a program text: it starts or ends with an empty line. None when
+/// it is as [`tidy`] leaves it. The tests of the generated pages use it on every code box.
+pub fn blank_edge(text: &str) -> Option<&'static str> {
+    let first = text.split('\n').next().unwrap_or("");
+    if !text.is_empty() && first.trim().is_empty() {
+        return Some("starts with an empty line");
+    }
+    let trimmed = text.strip_suffix('\n').unwrap_or(text);
+    let last = trimmed.rsplit('\n').next().unwrap_or("");
+    if !text.is_empty() && last.trim().is_empty() {
+        return Some("ends with an empty line");
+    }
+    None
+}
+
 /// The right column of a block: the tabs of the languages (`tabs`, from
 /// `docgen::generate_language_tabs_html`), the install lines, and the code. `code_html` is the
 /// program that shows before the script runs, already escaped. `install_style` is the style of
 /// the install lines: empty to show them, `display:none;` to hide them.
 pub fn code_column_html(tabs: &str, id: &str, code_html: &str, install_style: &str) -> String {
+    let code_html = tidy(code_html);
     format!(
         r#"        <div class="tab-bar example-toolbar">
           <div class="lang-grid">
@@ -160,11 +198,11 @@ pub fn script_html(examples_json: &str, installation_json: &str) -> String {
 /// The programs of the examples as the script reads them: `{"<id>": {"code_<language>": "..."}}`.
 /// A closing tag in a program cannot end the script.
 pub fn examples_json(examples: &[Example]) -> String {
-    let mut all: BTreeMap<&str, BTreeMap<String, &str>> = BTreeMap::new();
+    let mut all: BTreeMap<&str, BTreeMap<String, Cow<str>>> = BTreeMap::new();
     for example in examples {
         let entry = all.entry(example.id.as_str()).or_default();
         for (lang, program) in &example.programs {
-            entry.insert(format!("code_{lang}"), program.as_str());
+            entry.insert(format!("code_{lang}"), tidy(program));
         }
     }
     let json = serde_json::to_string(&all).unwrap_or_else(|_| "{}".to_string());

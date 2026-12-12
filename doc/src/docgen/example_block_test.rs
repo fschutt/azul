@@ -130,3 +130,86 @@ fn a_column_of_commands_may_carry_a_sample_output_under_its_rows() {
     assert_eq!(commands_output_column_html(&["azctl disks".to_string()], "  \n"), commands_column_html(&["azctl disks".to_string()]));
     assert!(!commands_column_html(&["azctl disks".to_string()]).contains("command-output"));
 }
+
+#[test]
+fn a_program_loses_its_empty_lines_at_both_ends_and_keeps_its_final_newline() {
+    assert_eq!(tidy("a\nb\n"), "a\nb\n");
+    assert_eq!(tidy("\n\na\nb\n"), "a\nb\n");
+    assert_eq!(tidy("  \n\t\na\n"), "a\n");
+    assert_eq!(tidy("a\nb\n\n\n"), "a\nb\n");
+    assert_eq!(tidy("a\nb"), "a\nb");
+    assert_eq!(tidy("\n\n"), "");
+    assert_eq!(tidy(""), "");
+    // an empty line inside, and the indent of the first line, stay
+    assert_eq!(tidy("\n    a\n\n    b\n"), "    a\n\n    b\n");
+}
+
+#[test]
+fn a_program_that_is_already_tidy_is_not_copied() {
+    assert!(matches!(tidy("a\nb\n"), Cow::Borrowed(_)));
+}
+
+#[test]
+fn the_data_of_the_script_and_the_code_box_have_no_empty_line_at_either_end() {
+    let examples = vec![Example {
+        id: "x".into(),
+        programs: vec![
+            ("python".into(), "\n\nprint(1)\n\n".into()),
+            ("rust".into(), "fn main() {}\n".into()),
+        ],
+    }];
+    let json = examples_json(&examples);
+    assert!(json.contains("\"code_python\":\"print(1)\\n\""), "{json}");
+    assert!(json.contains("\"code_rust\":\"fn main() {}\\n\""), "{json}");
+    let column = code_column_html("TABS", "x", "\n\nprint(1)\n\n", "");
+    assert!(column.contains("<pre>print(1)\n</pre>"), "{column}");
+}
+
+#[test]
+fn the_blank_edge_check_sees_a_first_line_and_a_last_line_without_code() {
+    assert_eq!(blank_edge("a\nb\n"), None);
+    assert_eq!(blank_edge("a\nb"), None);
+    assert_eq!(blank_edge("\na\n"), Some("starts with an empty line"));
+    assert_eq!(blank_edge("  \na\n"), Some("starts with an empty line"));
+    assert_eq!(blank_edge("a\n\n"), Some("ends with an empty line"));
+    assert_eq!(blank_edge("a\n \n"), Some("ends with an empty line"));
+    assert_eq!(blank_edge("\n"), Some("starts with an empty line"));
+    assert_eq!(blank_edge(""), None);
+    assert_eq!(blank_edge("    a\n\n    b\n"), None);
+}
+
+/// The text of the first rule in `css` that starts with `selector`, from the selector to its `}`.
+fn rule_of<'a>(css: &'a str, selector: &str) -> &'a str {
+    let at = css.find(selector).unwrap_or_else(|| panic!("no rule `{selector}`"));
+    &css[at..at + css[at..].find('}').unwrap()]
+}
+
+#[test]
+fn the_code_box_has_no_height_of_its_own() {
+    let landing = include_str!("../../templates/ui-landing.css");
+    let rule = rule_of(landing, ".example-code {");
+    assert!(!rule.contains("min-height"), "a code box follows its own content: {rule}");
+    assert!(!rule.contains(" height:"), "{rule}");
+    let widgets = include_str!("../../templates/docs-widgets.css");
+    let rule = rule_of(widgets, ".wg-card .wg-pre {");
+    assert!(!rule.contains("min-height") && !rule.contains(" height:"), "{rule}");
+    for js in [
+        include_str!("../../templates/example-blocks.js"),
+        include_str!("../../templates/docs-widgets.js"),
+    ] {
+        assert!(!js.contains("style.height") && !js.contains("minHeight"), "the script sets a height");
+    }
+}
+
+#[test]
+fn no_band_of_padding_above_the_first_line_of_a_code_box() {
+    // The Copy button keeps clear of the code on the right. A band at the top looked like an
+    // empty first line.
+    let widgets = include_str!("../../templates/docs-widgets.css");
+    for rule in widgets.split('}').filter(|r| r.contains(".wg-pre")) {
+        assert!(!rule.contains("padding-top"), "a band above the code: {rule}");
+    }
+    let landing = include_str!("../../templates/ui-landing.css");
+    let rule = rule_of(landing, ".example-code {");
+    assert!(rule.contains("padding: 16px;"), "the box has the same padding on every side: {rule}");
+}

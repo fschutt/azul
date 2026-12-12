@@ -219,6 +219,24 @@ fn the_site_has_a_picture_per_widget_and_look_and_a_code_file_per_widget() {
 }
 
 #[test]
+fn no_code_file_of_a_widget_starts_or_ends_with_an_empty_line() {
+    let api = api();
+    let site = super::build(&api, &ToolSettings::default()).unwrap_or_else(|e| panic!("{e}"));
+    let mut bad = Vec::new();
+    for (path, json) in site.docs.iter().filter(|(p, _)| p.ends_with(".json")) {
+        let code: serde_json::Value = serde_json::from_str(json).expect("json");
+        for (lang, text) in code.as_object().expect("an object") {
+            if let Some(text) = text.as_str() {
+                if let Some(problem) = crate::docgen::example_block::blank_edge(text) {
+                    bad.push(format!("{path} {lang}: {problem}"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} code texts\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
 fn a_picture_is_cut_to_what_is_not_ground_and_all_ground_is_blank() {
     let (w, h) = (40u32, 30u32);
     let ground = [240u8, 240, 235, 255];

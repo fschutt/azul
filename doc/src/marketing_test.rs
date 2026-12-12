@@ -339,3 +339,91 @@ fn a_grey_box_the_build_wrote_is_no_link_and_has_the_words_of_the_deploy() {
     }
     println!("{boxes} grey boxes in the pages the build wrote");
 }
+
+
+/// The text of every `<pre>` of a page: the tags are cut and the entities written back.
+fn pre_texts(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(at) = rest.find("<pre") {
+        let after = &rest[at + 4..];
+        let named = after.starts_with('>') || after.starts_with(' ');
+        let Some(open) = after.find('>') else { break };
+        let body = &after[open + 1..];
+        let Some(close) = body.find("</pre>") else { break };
+        if named {
+            let mut text = String::new();
+            let mut in_tag = false;
+            for c in body[..close].chars() {
+                match c {
+                    '<' => in_tag = true,
+                    '>' if in_tag => in_tag = false,
+                    _ if !in_tag => text.push(c),
+                    _ => {}
+                }
+            }
+            let text = text
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&amp;", "&");
+            out.push(text);
+        }
+        rest = &body[close + 6..];
+    }
+    out
+}
+
+/// The programs of the `var examples = {...};` script of a page, as (example, language, text).
+fn script_programs(html: &str) -> Vec<(String, String, String)> {
+    let Some(at) = html.find("var examples = ") else {
+        return Vec::new();
+    };
+    let json = &html[at + "var examples = ".len()..];
+    let value = serde_json::Deserializer::from_str(json)
+        .into_iter::<serde_json::Value>()
+        .next()
+        .expect("the data of the examples")
+        .expect("the data of the examples is json");
+    let mut out = Vec::new();
+    for (id, langs) in value.as_object().expect("an object") {
+        for (lang, text) in langs.as_object().expect("an object") {
+            if let Some(text) = text.as_str() {
+                out.push((id.clone(), lang.clone(), text.to_string()));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn no_code_box_of_the_site_starts_or_ends_with_an_empty_line() {
+    let (_dir, pages) = written_site();
+    let mut bad = Vec::new();
+    let mut boxes = 0;
+    let mut programs = 0;
+    for page in pages.iter().filter(|p| p.extension().is_some_and(|e| e == "html")) {
+        let html = fs::read_to_string(page).unwrap();
+        let name = page.display().to_string();
+        for text in pre_texts(&html) {
+            boxes += 1;
+            if let Some(problem) = docgen::example_block::blank_edge(&text) {
+                bad.push(format!("{name}: a <pre> {problem}: {:?}", text.lines().next().unwrap_or("")));
+            }
+        }
+        for (id, lang, text) in script_programs(&html) {
+            programs += 1;
+            if let Some(problem) = docgen::example_block::blank_edge(&text) {
+                bad.push(format!("{name}: {id}/{lang} {problem}"));
+            }
+        }
+    }
+    assert!(boxes > 20 && programs > 100, "the check saw {boxes} boxes and {programs} programs");
+    assert!(bad.is_empty(), "{} code boxes\n{}", bad.len(), bad.join("\n"));
+}
+
+#[test]
+fn the_pre_check_finds_a_box_and_cuts_its_tags() {
+    let html = "<p>x</p><pre class=\"o\"><code>\nfoo &lt;a&gt;\n</code></pre><pre>b</pre><preview>no</preview>";
+    assert_eq!(pre_texts(html), vec!["\nfoo <a>\n".to_string(), "b".to_string()]);
+}

@@ -146,7 +146,8 @@ fn build_widget(
     for (id, snippet) in snippets::print_all(&module) {
         match snippet {
             snippets::Snippet::Code(text) => {
-                code.insert(id, serde_json::Value::String(text));
+                let shown = crate::docgen::example_block::tidy(&text).into_owned();
+                code.insert(id, serde_json::Value::String(shown));
             }
             snippets::Snippet::Limited(reason) => {
                 code.insert(id, serde_json::json!({ "limit": reason }));
@@ -156,11 +157,15 @@ fn build_widget(
     }
     code.insert(
         "xml".to_string(),
-        serde_json::Value::String(widget.documented_xml()),
+        serde_json::Value::String(
+            crate::docgen::example_block::tidy(&widget.documented_xml()).into_owned(),
+        ),
     );
     code.insert(
         "json".to_string(),
-        serde_json::Value::String(definition::json_of(widget)?),
+        serde_json::Value::String(
+            crate::docgen::example_block::tidy(&definition::json_of(widget)?).into_owned(),
+        ),
     );
     let snippets = serde_json::to_string(&serde_json::Value::Object(code))
         .map_err(|e| format!("snippets: {e}"))?;

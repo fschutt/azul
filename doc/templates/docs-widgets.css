@@ -87,7 +87,9 @@
     padding: 0;
     white-space: pre;
 }
-.wg-code .wg-pre { padding-top: 44px; }
+/* The Copy button sits in the top right corner. The code keeps clear of it on the right, as on the
+   guide pages, and starts at the top of the box like every other code box. */
+.wg-code .wg-pre { padding-right: 76px; }
 .wg-copy {
     position: absolute;
     top: 8px;
