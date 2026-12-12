@@ -21,6 +21,13 @@ fn registry() -> Registry {
 /// the table may have more.
 const GROWN: [&str; 2] = ["fixed_assets", "maintenance_logs"];
 
+/// The columns of `fixed_assets` that the golden file has under an old name (`category` and `location`
+/// are `category_id` and `location_id` now).
+const RENAMED: [&str; 2] = ["category", "location"];
+
+/// The ledger account columns of `fixed_assets`, NOT NULL in the golden file and nullable now.
+const ACCOUNTS: [&str; 3] = ["asset_account_id", "depreciation_account_id", "accumulated_depreciation_account_id"];
+
 /// The tables that are new since the golden file was taken.
 const NEW_TABLES: [&str; 3] = ["asset_categories", "asset_checkouts", "asset_locations"];
 
@@ -113,7 +120,15 @@ fn every_table_equals_the_golden_column_list() {
         if GROWN.iter().any(|g| *g == &table[..]) {
             found.retain(|(name, ..)| expected.iter().any(|(n, ..)| n == name));
         }
-        let mut expected = expected;
+        let mut expected: Vec<(String, ColType, bool, bool)> = expected
+            .into_iter()
+            .filter(|(name, ..)| !(table == "fixed_assets" && RENAMED.contains(&&name[..])))
+            .map(|(name, ty, not_null, pk)| {
+                // The three ledger accounts of an asset are assigned when depreciation posts.
+                let nullable_now = table == "fixed_assets" && ACCOUNTS.contains(&&name[..]);
+                (name, ty, not_null && !nullable_now, pk)
+            })
+            .collect();
         expected.sort_by(|a, b| a.0.cmp(&b.0));
         found.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(found, expected, "the columns of {table}");

@@ -119,6 +119,35 @@ fn a_table_is_created_after_the_table_its_foreign_key_points_at() {
     assert!(ddl[1].contains("FOREIGN KEY (parent_id) REFERENCES zparent(id)"), "{ddl:?}");
 }
 
+fn pointing_at(name: &str, target: &str) -> TableDef {
+    let mut t = table(name);
+    t.columns.push(ColumnDef {
+        name: format!("{target}_id"),
+        ty: ColType::Text,
+        not_null: false,
+        unique: false,
+        default: None,
+        fk: Some((target.to_string(), "id".to_string())),
+        desc: None,
+    });
+    t
+}
+
+#[test]
+fn a_table_that_only_points_at_a_cycle_waits_for_the_cycle() {
+    // users and employees point at each other. "a_checkout" comes first by name and points at
+    // employees: it must not be the table that breaks the cycle.
+    let registry = Registry::from_parts(
+        vec![pointing_at("a_checkout", "employees"), pointing_at("users", "employees"), pointing_at("employees", "users")],
+        Vec::new(),
+    );
+    let order = registry.create_order();
+    let at = |name: &str| order.iter().position(|n| n == name).expect("is in the order");
+    assert!(at("employees") < at("a_checkout"), "{order:?}");
+    assert!(at("users") < at("a_checkout"), "{order:?}");
+    assert_eq!(order.len(), 3);
+}
+
 #[test]
 fn a_data_set_finds_a_file_by_name() {
     let data = DataSet::new(vec![("schema.json".to_string(), "{}".to_string())]);

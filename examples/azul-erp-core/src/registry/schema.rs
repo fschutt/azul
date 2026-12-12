@@ -233,8 +233,42 @@ fn check_foreign_keys(tables: &BTreeMap<String, TableDef>) -> Result<(), Registr
     Ok(())
 }
 
+/// The tables a table points at that are not placed yet (a table that points at itself is no
+/// dependency of its own).
+fn open_targets<'a>(table: &'a TableDef, tables: &BTreeMap<String, TableDef>, placed: &BTreeSet<&str>) -> Vec<&'a str> {
+    let mut out: Vec<&str> = Vec::new();
+    for column in &table.columns {
+        if let Some((target, _)) = &column.fk {
+            let open = *target != table.name && !placed.contains(target.as_str()) && tables.contains_key(target);
+            if open && !out.contains(&target.as_str()) {
+                out.push(target.as_str());
+            }
+        }
+    }
+    out
+}
+
+/// Whether `table` can reach itself through foreign keys to tables that are not placed yet.
+fn on_cycle(table: &TableDef, tables: &BTreeMap<String, TableDef>, placed: &BTreeSet<&str>) -> bool {
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut stack: Vec<&str> = open_targets(table, tables, placed);
+    while let Some(name) = stack.pop() {
+        if name == table.name {
+            return true;
+        }
+        if !seen.insert(name) {
+            continue;
+        }
+        if let Some(next) = tables.get(name) {
+            stack.extend(open_targets(next, tables, placed));
+        }
+    }
+    false
+}
+
 /// The order to create the tables in: a table after the tables its foreign keys point at. A cycle
-/// (employees and users, invoices and credit notes) is broken at the first table by name.
+/// (employees and users, invoices and credit notes) is broken at the first table by name that is on
+/// a cycle: a table that only points at a cycle waits for it.
 pub(super) fn create_order(tables: &BTreeMap<String, TableDef>) -> Vec<String> {
     let mut order: Vec<String> = Vec::new();
     let mut placed: BTreeSet<&str> = BTreeSet::new();
@@ -250,7 +284,12 @@ pub(super) fn create_order(tables: &BTreeMap<String, TableDef>) -> Vec<String> {
                 })
             })
             .collect();
-        let step: Vec<&TableDef> = if ready.is_empty() { remaining.iter().take(1).copied().collect() } else { ready };
+        let step: Vec<&TableDef> = if ready.is_empty() {
+            let cyclic = remaining.iter().copied().find(|t| on_cycle(t, tables, &placed));
+            cyclic.or_else(|| remaining.first().copied()).into_iter().collect()
+        } else {
+            ready
+        };
         for table in &step {
             placed.insert(table.name.as_str());
             order.push(table.name.clone());
