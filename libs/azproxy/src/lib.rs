@@ -22,6 +22,7 @@ pub mod http;
 #[cfg(feature = "install")]
 pub mod install;
 pub mod limits;
+pub mod package;
 pub mod place;
 pub mod random;
 #[cfg(feature = "install")]

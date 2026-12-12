@@ -97,6 +97,46 @@ fn connect_then_sync_takes_the_file_at_the_place_and_says_so_and_a_refused_file_
 }
 
 #[test]
+fn package_makes_the_file_for_a_proxy_and_the_proxy_takes_it() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let root = dir.path().join("lib");
+    go(&env, &format!("keygen --root {}", root.display()));
+    let bridge = Store::new(&root).bridge_key().unwrap();
+    let home = Home::new(env.home.clone().unwrap());
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, publisher: None };
+    home.save_record(&record).unwrap();
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), b"<h1>hello</h1>").unwrap();
+    let drive = dir.path().join("drive");
+    std::fs::create_dir_all(&drive).unwrap();
+    let place = dir.path().join("place.txt");
+    std::fs::write(&place, format!("azproxy-place 1\nfolder {}\nobject site.sdt\nfollow latest\n", drive.display())).unwrap();
+    assert_eq!(go(&env, &format!("connect {} --root {} --pin-owner", place.display(), root.display())).0, 2, "the owner key is made by the first package");
+
+    let file = drive.join("site.sdt");
+    let (code, out, err) = go(&env, &format!("package {} --proxy web --out {} --version 7", site.display(), file.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("packaged ") && out.contains("1 files") && out.contains("version 7"), "{out}");
+    assert_eq!(out.lines().last().unwrap(), "Next: azproxy connect PLACE-FILE --proxy web");
+    let (code, _, err) = go(&env, &format!("connect {} --root {} --pin-owner", place.display(), root.display()));
+    assert_eq!(code, 0, "{err}");
+    let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
+    assert_eq!((code, out.as_str()), (0, "serving: version 7: version 7 is live (1 files)\n"));
+
+    std::fs::write(site.join(".env"), b"X=1").unwrap();
+    let (code, _, err) = go(&env, &format!("package {} --proxy web --out {}", site.display(), file.display()));
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("looks like a secret"), "{err}");
+    let (code, _, _) = go(&env, &format!("package {} --proxy web --out {} --allow .env --version 8", site.display(), file.display()));
+    assert_eq!(code, 0);
+    for line in ["package", "package x", "package x --proxy web", "package x --out y", "package x --proxy web --out y --version many"] {
+        assert_eq!(go(&env, line).0, 64, "{line}");
+    }
+}
+
+#[test]
 fn a_publisher_that_is_not_a_key_and_an_owner_key_that_is_not_there_are_refused_before_anything_is_written() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);

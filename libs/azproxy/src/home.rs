@@ -5,6 +5,7 @@
 //! <home>/proxies/<name>   a record, text, mode 0600
 //! <home>/known_hosts      the host keys that were confirmed (the SSH layer of the Workspace app)
 //! <home>/owner.key        the owner's keys (mode 0600): made when the first page is packaged
+//! <home>/sites/<name>     the id of the site that a proxy serves (the same in every version of it)
 //! ```
 //!
 //! `<home>` is `$AZPROXY_HOME` when it is set, else `$XDG_CONFIG_HOME/azproxy`, else `~/.config/azproxy`.
@@ -24,6 +25,7 @@ use azul_crypto::rng::OsRng;
 use crate::strict::Lines;
 
 pub const RECORD_HEADER: &str = "azproxy-record 1";
+pub const SITE_HEADER: &str = "azproxy-site-id 1";
 /// The longest name of a proxy.
 pub const NAME_MAX: usize = 32;
 
@@ -163,6 +165,37 @@ impl Home {
     #[must_use]
     pub fn owner_key_file(&self) -> PathBuf {
         self.dir.join("owner.key")
+    }
+
+    #[must_use]
+    pub fn sites_dir(&self) -> PathBuf {
+        self.dir.join("sites")
+    }
+
+    /// The id of the site the proxy `name` serves: made at the first page that is packaged for it and kept,
+    /// so that every version is of one site.
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) for a name that cannot be one, (78) for a file that is damaged, (74) for the disk.
+    pub fn site_id(&self, name: &str, rng: &mut dyn azul_crypto::Rng) -> Result<[u8; 16], Failure> {
+        if !valid_name(name) {
+            return Err(Failure::usage(format!("{name:?} cannot name a proxy")));
+        }
+        let path = self.sites_dir().join(name);
+        if path.is_file() {
+            let bytes = perm::read_capped(&path, crate::strict::MAX_BYTES as u64)?;
+            let text = String::from_utf8(bytes).map_err(|_| Failure::config("site-id", format!("{} is not text", path.display())))?;
+            let mut lines = Lines::new("a site id", &text, SITE_HEADER)?;
+            let id = unhex::<16>(lines.line("id")?).ok_or_else(|| Failure::config("site-id", format!("{} has no id of 32 hexadecimal digits", path.display())))?;
+            lines.end()?;
+            return Ok(id);
+        }
+        let mut id = [0u8; 16];
+        rng.fill(&mut id).map_err(|_| Failure::new(exit::FAILED, "entropy", "the random source of this computer did not answer"))?;
+        perm::make_private_dir(&self.sites_dir())?;
+        perm::write_file(&path, format!("{SITE_HEADER}\nid {}\n", hex(&id)).as_bytes(), 0o600, false)?;
+        Ok(id)
     }
 
     /// Writes (or replaces) a record.

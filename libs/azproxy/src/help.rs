@@ -27,6 +27,15 @@ static CONNECT_FLAGS: [Flag; 4] = [
     Flag { name: "publisher", value: Some("HEX"), help: "only take files signed by this public key (64 hexadecimal digits)" },
 ];
 
+static PACKAGE_FLAGS: [Flag; 6] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "the proxy the file is for (made by install); the file is sealed to its key (required)" },
+    Flag { name: "out", value: Some("FILE"), help: "the .sdt file to write; it is replaced when it is there (required)" },
+    Flag { name: "version", value: Some("N"), help: "the version of this build (default: the time now in seconds; every build of a page needs a higher one)" },
+    Flag { name: "name", value: Some("TEXT"), help: "the name of the page (default: the name of the folder)" },
+    Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret (.env, *.pem, id_*, .git/) and goes into the page on purpose, as /PATH; can be given more than once" },
+    LIMIT_FLAG,
+];
+
 static SERVE_FLAGS: [Flag; 5] = [
     CONFIG_FLAG,
     ROOT_FLAG,
@@ -49,7 +58,7 @@ static PROBE_FLAGS: [Flag; 3] = [
 
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 11] = [
+pub static COMMANDS: [Command; 12] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -67,6 +76,15 @@ pub static COMMANDS: [Command; 11] = [
         flags: &CONNECT_FLAGS,
         positionals: 1,
         examples: &["azproxy connect my-place.txt --proxy pages"],
+    },
+    Command {
+        name: "package",
+        summary: "make the .sdt file of a folder for a proxy",
+        usage: "package FOLDER --proxy NAME --out FILE [--version N] [--name TEXT] [--allow PATH] [--limit NAME=VALUE]",
+        details: "Reads every file under FOLDER (links are refused; .DS_Store is left out) and writes one file: sealed to the key of the proxy, so only it reads it, sealed to your own key, so you can read it back, and signed by your key. The first time it makes your key (a file in the folder of azproxy on this computer) and the id of the page; both stay the same for every later build. A file that looks like a secret (.env, *.pem, id_*, .git/) is refused unless it is named with --allow. Put the file where the proxy follows it, in the place you connected: the proxy takes it at its next look when its version is higher than the live one.",
+        flags: &PACKAGE_FLAGS,
+        positionals: 1,
+        examples: &["azproxy package ./site --proxy pages --out ./drive/pages/site.sdt"],
     },
     Command {
         name: "serve",
@@ -119,7 +137,7 @@ pub fn overview() -> String {
     for command in &COMMANDS {
         text.push_str(&format!("  {:<10} {}\n", command.name, command.summary));
     }
-    text.push_str("\nThe first run: azproxy install --ssh USER@HOST --key FILE, then azproxy connect PLACE-FILE --proxy NAME.\n\n");
+    text.push_str("\nThe first run: azproxy install --ssh USER@HOST --key FILE, then azproxy package FOLDER --proxy NAME --out FILE, then azproxy connect PLACE-FILE --proxy NAME.\n\n");
     text.push_str(LEFT_OUT);
     text.push_str("\n\nRun: azproxy help COMMAND   (azproxy help limits for the caps)\n");
     text

@@ -91,3 +91,16 @@ fn the_owner_key_is_made_on_demand_once_and_read_back() {
         assert_eq!(home.owner_keys(false).unwrap_err().code, "file-too-open");
     }
 }
+
+#[test]
+fn the_site_id_is_made_once_and_kept_for_the_proxy() {
+    use azul_crypto::rng::testing::SeqRng;
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path());
+    let first = home.site_id("web", &mut SeqRng::new(1)).unwrap();
+    assert_eq!(home.site_id("web", &mut SeqRng::new(2)).unwrap(), first);
+    assert_ne!(home.site_id("other", &mut SeqRng::new(3)).unwrap(), first);
+    assert_eq!(home.site_id("bad name", &mut SeqRng::new(1)).unwrap_err().exit, 64);
+    std::fs::write(dir.path().join("sites/web"), "azproxy-site-id 1\nid 12\n").unwrap();
+    assert_eq!(home.site_id("web", &mut SeqRng::new(1)).unwrap_err().exit, 78);
+}

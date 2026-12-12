@@ -22,6 +22,7 @@ use crate::{
     help,
     home::Home,
     limits::Limits,
+    package::{self, Request},
     runner::Runner,
     serve,
     server::{Clock, Shared},
@@ -125,6 +126,25 @@ fn serve_command(parsed: &Parsed, err: &mut dyn Write) -> Result<i32, Failure> {
 fn probe_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
     let port: u16 = parsed.value("port").and_then(|port| port.parse().ok()).filter(|port| *port != 0).ok_or_else(|| Failure::usage("probe: --port is needed, from 1 to 65535"))?;
     commands::probe(parsed.value("host").unwrap_or("127.0.0.1"), port, parsed.value("path").unwrap_or("/"), out)?;
+    Ok(exit::OK)
+}
+
+fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+    let folder = parsed.positionals.first().ok_or_else(|| Failure::usage("package: the folder is needed. Try: azproxy help package"))?;
+    let proxy = parsed.value("proxy").ok_or_else(|| Failure::usage("package: say which proxy the file is for: --proxy NAME"))?;
+    let target = parsed.value("out").ok_or_else(|| Failure::usage("package: say where the file goes: --out FILE"))?;
+    let version = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
+    let mut limits = Limits::default();
+    limits.set_all(&parsed.values("limit"))?;
+    let allow: Vec<String> = parsed.values("allow").iter().map(|path| if path.starts_with('/') { (*path).to_string() } else { format!("/{path}") }).collect();
+    let home = home_of(env)?;
+    let request = Request { folder: Path::new(folder), out: Path::new(target), proxy, version, name: parsed.value("name"), allow, now: env.now };
+    let made = package::package(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
+    let next = match home.record(proxy)?.object {
+        Some(object) => format!("Next: put {target} at {object} in the place of {proxy}"),
+        None => format!("Next: azproxy connect PLACE-FILE --proxy {proxy}"),
+    };
+    say(out, &format!("packaged {folder}: {} files, {} bytes, version {}, root {}\n{next}\n", made.files, made.bytes, made.version, azlin_sdt::text::hex(&made.root)[..16].to_string()))?;
     Ok(exit::OK)
 }
 
@@ -279,6 +299,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
     match command.name {
         "install" => install_command(&parsed, env, out, err),
         "connect" => connect_command(&parsed, env, out, err),
+        "package" => package_command(&parsed, env, out),
         "serve" => serve_command(&parsed, err),
         "sync" => sync_command(&parsed, env, out, err),
         "status" => status_command(&parsed, env, out),
