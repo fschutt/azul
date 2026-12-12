@@ -8,6 +8,7 @@
 //!                      cancel   asks the job's supervisor to stop it
 //!                      queued   when the job was made, in milliseconds
 //!                      metrics  the numbers of the job, one numbered line each (the ring of `metrics.rs`)
+//!                      steps    of a workflow job (`azci job`): one line for each step, added when the step ends (`follow.rs`)
 //!                      log      stdout and stderr
 //!                      trace    Wasmer's syscall log, of a speculative step until it is read
 //!                      work/    the checkout, mounted at /work
@@ -352,6 +353,11 @@ impl Job {
 
     pub fn trace_path(&self) -> PathBuf {
         self.dir.join("trace")
+    }
+
+    /// The steps of a workflow job, one line each, as they ended.
+    pub fn steps_path(&self) -> PathBuf {
+        self.dir.join("steps")
     }
 
     /// When the job was made, in milliseconds since 1970.

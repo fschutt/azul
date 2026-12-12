@@ -1,5 +1,7 @@
 //! Reading a process: the files of /proc as text, and a reader that works on a made-up /proc.
 
+use std::time::Instant;
+
 use super::*;
 
 fn folder(name: &str) -> PathBuf {

@@ -139,12 +139,9 @@ impl Table {
         Table::parse(&text, &name)
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
     }
 
     /// The class and note of a package: the exact name first, then the longest prefix.

@@ -1,0 +1,12 @@
+name: open
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      # a program whose lock file has the crate open: it opens a browser or a file
+      - run: cargo build --target wasm32-wasip1
+  fmt:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo fmt --check

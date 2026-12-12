@@ -12,6 +12,7 @@ mod catalogue;
 mod check;
 mod expr;
 mod export;
+mod follow;
 mod github;
 mod inventory;
 mod plan;
@@ -54,8 +55,6 @@ mod stepwise;
 mod tool_use;
 mod trace_cmd;
 mod tools;
-mod run_state;
-mod shadow;
 mod workaround;
 mod workaround_cmd;
 mod workflow;
@@ -92,7 +91,20 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      With --store, a tool also gets the variables it reads
                                      from that store, such as GH_TOKEN for gh
   azci status [job]                  all jobs, or one
-  azci wait <job>                    wait for a job and exit with its exit code
+  azci run --json ...                prints one JSON line at once instead of the number: id, state,
+                                     node, how many jobs run ahead of it, the estimate in minutes
+  azci run --and-wait [--timeout T] ...
+                                     for a short job: starts it, waits (2 minutes unless T says more)
+                                     and prints the answer of `wait`
+  azci wait <job>... [--any|--all] [--timeout T] [--json]
+                                     prints nothing until the answer: one line, and for a failed job
+                                     the failed step, its exit code, the last 20 lines of its log and
+                                     the command for the whole log. Exit 10: still running, call it
+                                     again. Start it as a background command; never loop on `status`
+  azci watch [<job>...] [--json]     one short line for each change (queued, started, step N done,
+                                     failed, finished), the id first. Start it as a background
+                                     command (the Monitor tool of Claude Code); never loop on `status`
+  azci install claude [--to FILE]    the text of the skill that tells an agent how to use these
   azci log <job> [-n N]              a job's output (the last N lines)
   azci cancel <job>                  stop a job
   azci files <job>                   the files of a job's work folder, also while it runs
@@ -239,11 +251,8 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      the workarounds a run used, for each step, and what each
                                      looks for. One line says: ran with 3 workarounds (2 same,
                                      1 approximated). The workflow file is read as it is, never
-                                     changed. A step is pass, fail, pass (approximated) or not run;
-                                     a job with a step that did not run is not green; a publisher
-                                     step (release, deploy, upload, notarize) never runs in best
-                                     effort, only when asked, with the real secrets. --strict makes
-                                     an approximation a failure; --best-effort is the default.
+                                     changed. A publisher step (release, deploy, upload, notarize)
+                                     never runs.
   azci metrics <job> [--since N] [--every K] [--max-bytes B]
                                      the numbered records of a job on this machine (what the
                                      machine that started the run asks a node for)
@@ -361,7 +370,7 @@ fn command(args: &[String]) -> Result<u8, String> {
             let wasmer = runner::announced(&store)?;
             say(&format!("Wasmer {} is at {}", runner::WASMER_VERSION, wasmer.display()));
         }
-        "run" => run(&store, rest)?,
+        "run" => return run(&store, rest),
         "node" => node::command(&store, rest)?,
         "native" => native::command(&store, rest)?,
         "secret" => secrets::command(rest)?,
@@ -432,12 +441,9 @@ fn command(args: &[String]) -> Result<u8, String> {
             let digest = rest.first().ok_or("that is not a Wasmer")?;
             runtime::take(&store, digest, &rest[1..], io::stdin().lock())?;
         }
-        "wait" => {
-            let job = job_named(&store, rest)?;
-            let state = runner::wait(&job);
-            say(&format!("job {}: {}", job.number, state.describe()));
-            return Ok(exit_code(&state));
-        }
+        "wait" => return follow::wait_command(&store, rest),
+        "watch" => return follow::watch_command(&store, rest),
+        "install" => follow::install(rest)?,
         "log" => log(&store, rest)?,
         "cancel" => {
             let job = job_named(&store, rest)?;
@@ -481,16 +487,23 @@ struct Run {
     wanted: secrets::Wanted,
     /// `--secret-bytes N`, of `__receive` only: so much of stdin is the job's secrets.
     secret_bytes: usize,
+    /// `--json`: print the estimate as one JSON line, not the number.
+    json: bool,
+    /// `--and-wait`: wait for the job and print the answer of `wait`.
+    and_wait: bool,
+    /// `--timeout T`, of `--and-wait`.
+    timeout: Option<Duration>,
 }
 
 /// `[--use PKG] [--tool NAME] [--engine E] [SECRETS] -- <command>`
 fn parse_run(args: &[String]) -> Result<Run, String> {
     const USAGE: &str = "usage: azci run [--use PKG] [--tool NAME] [--engine E] \
-                         [--secret NAME]... [--repo R] [--env ENV] [--store NAME] -- '<command>'";
+                         [--secret NAME]... [--repo R] [--env ENV] [--store NAME] [--json] [--and-wait [--timeout T]] -- '<command>'";
     let mut spec = Spec::default();
     let mut tools = Vec::new();
     let mut wanted = secrets::Wanted::default();
     let mut secret_bytes = 0;
+    let (mut json, mut and_wait, mut timeout) = (false, false, None);
     let mut args = args.iter();
     loop {
         match args.next().map(String::as_str) {
@@ -504,6 +517,15 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
                     .ok_or(USAGE)?;
             }
             Some("--outputs") => spec.outputs = true,
+            Some("--json") => json = true,
+            Some("--and-wait") => and_wait = true,
+            Some("--timeout") => {
+                let (time, note) = follow::parse_timeout(args.next().ok_or(USAGE)?)?;
+                timeout = Some(time);
+                if let Some(note) = note {
+                    eprintln!("AzCI: {note}");
+                }
+            }
             Some("--tool") => tools.push(args.next().ok_or(USAGE)?.clone()),
             // of `__receive` only: the sender has put the file here
             Some("--tool-file") => {
@@ -527,7 +549,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     if spec.command.trim().is_empty() {
         return Err(USAGE.to_string());
     }
-    Ok(Run { spec, tools, wanted, secret_bytes })
+    Ok(Run { spec, tools, wanted, secret_bytes, json, and_wait, timeout })
 }
 
 /// The values in these packs of secrets, longest first: what a record of the numbers must not hold.
@@ -547,7 +569,7 @@ fn secrets_of(wanted: &secrets::Wanted, runner: &str) -> Result<Zeroizing<Vec<u8
     Ok(Zeroizing::new(secrets::pack(&secrets::for_job(wanted, runner)?)))
 }
 
-fn run(store: &Store, args: &[String]) -> Result<(), String> {
+fn run(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut run = parse_run(args)?;
     runner::announced(store)?;
     let checkout = runner::checkout_root()?;
@@ -557,8 +579,15 @@ fn run(store: &Store, args: &[String]) -> Result<(), String> {
     let job = runner::start(store, &run.spec, &secrets, |work| {
         runner::copy_checkout(&checkout, work)
     })?;
-    say(&job.number.to_string());
-    Ok(())
+    if run.and_wait {
+        return Ok(follow::and_wait(store, job, run.json, run.timeout));
+    }
+    if run.json {
+        say(&follow::estimate(store, &job, "here", plan::slots_here()).json());
+    } else {
+        say(&job.number.to_string());
+    }
+    Ok(0)
 }
 
 /// Takes every `--node <name>` out of the arguments (not out of the command after `--`).
@@ -582,6 +611,9 @@ fn on_node(store: &Store, node: &node::Node, args: &[String]) -> Result<u8, Stri
     match args.first().map(String::as_str) {
         Some("run") => {
             let mut run = parse_run(&args[1..])?;
+            if run.json || run.and_wait {
+                return Err("--json and --and-wait are for a job on this machine: with --node, `azci run` prints the number, and `azci wait <job> --node NAME` waits".to_string());
+            }
             run.spec.tools.extend(tool_use::fetch(store, &run.tools, &mut run.wanted)?);
             tool_use::give(node, store, &run.spec.tools)?;
             // unsealed here: the node needs no key

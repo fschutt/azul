@@ -491,6 +491,7 @@ impl E2e {
     }
 
     /// The minutes of all jobs, each rounded up to a whole minute as GitHub bills.
+    #[cfg(test)]
     pub fn billed_minutes(&self) -> u64 {
         self.jobs.iter().map(|j| (j.seconds / 60.0).ceil() as u64).sum()
     }

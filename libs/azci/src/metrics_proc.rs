@@ -9,7 +9,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    time::Instant,
 };
 
 use crate::metrics::Sample;
@@ -247,7 +246,6 @@ pub struct Reader {
     proc_root: PathBuf,
     pid: u32,
     work: PathBuf,
-    started: Instant,
     started_ms: u64,
     clk_tck: u64,
     taken: u64,
@@ -280,7 +278,6 @@ impl Reader {
             proc_root: proc_root.to_path_buf(),
             pid,
             work: work.to_path_buf(),
-            started: Instant::now(),
             started_ms: now_ms,
             clk_tck: clk_tck.max(1),
             taken: 0,
@@ -296,11 +293,6 @@ impl Reader {
             #[cfg(target_os = "macos")]
             clock: crate::metrics_mac::Clock::read(),
         }
-    }
-
-    /// How long this reader has existed.
-    pub fn wall_ms(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
     /// The processes of the step: the one that was started and what it started, found by the parent

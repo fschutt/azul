@@ -36,7 +36,7 @@ const LONGEST_ID: usize = 60;
 static BUILT_IN: &str = include_str!("../workarounds/workarounds.toml");
 
 /// The fixtures of the built-in entries: the name in `proof.fixture`, and the workflow.
-static BUILT_IN_FIXTURES: [(&str, &str); 9] = [
+static BUILT_IN_FIXTURES: [(&str, &str); 10] = [
     ("apt-from-store.yml", include_str!("../workarounds/fixtures/apt-from-store.yml")),
     ("rustc-wrapper-cache.yml", include_str!("../workarounds/fixtures/rustc-wrapper-cache.yml")),
     ("rustc-readonly-check.yml", include_str!("../workarounds/fixtures/rustc-readonly-check.yml")),
@@ -45,6 +45,7 @@ static BUILT_IN_FIXTURES: [(&str, &str); 9] = [
     ("codegen-units.yml", include_str!("../workarounds/fixtures/codegen-units.yml")),
     ("path-from-store.yml", include_str!("../workarounds/fixtures/path-from-store.yml")),
     ("cxx-link-line.yml", include_str!("../workarounds/fixtures/cxx-link-line.yml")),
+    ("open-crate-on-wasi.yml", include_str!("../workarounds/fixtures/open-crate-on-wasi.yml")),
     ("none.yml", include_str!("../workarounds/fixtures/none.yml")),
 ];
 
@@ -132,11 +133,26 @@ pub enum Does {
     EngineFlag { flags: Vec<String>, tool: Option<String>, env: Vec<(String, String)> },
     /// Add words to the link line of a command (at its end), and never the words of `never`.
     LinkArgs { args: Vec<String>, never: Vec<String> },
+    /// Edit one file of the source of a crate that the build has fetched, before it is built.
+    EditSource { krate: String, file: String, edits: Vec<SourceEdit> },
     /// Answer the call of a program with a shim of AzCI.
     Shim { name: String },
     /// Nothing changes: the step works as it is. The entry says so, and says why.
     Nothing,
 }
+
+/// One edit of a file of a crate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SourceEdit {
+    /// Every `find` becomes `with`.
+    Replace { find: String, with: String },
+    /// `text` goes in front of the first `before` that comes after the first `after`. `after` names the place (the signature of
+    /// a function), because the same `before` can stand in more than one function.
+    Insert { after: String, before: String, text: String },
+}
+
+/// More edits than this in one entry are refused.
+const MOST_EDITS: usize = 16;
 
 /// How we know the entry is right: a workflow, and which of its steps must match.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -312,9 +328,31 @@ impl Workaround {
                 }
                 Does::LinkArgs { args, never }
             }
+            "edit_source" => {
+                let krate = text(does_table, "crate").ok_or_else(|| format!("{at}: edit_source needs a crate"))?;
+                let file = text(does_table, "file").ok_or_else(|| format!("{at}: edit_source needs a file"))?;
+                if file.starts_with('/') || file.split('/').any(|part| part == "..") {
+                    return Err(format!("{at}: edit_source file {file:?} is not a path inside the crate"));
+                }
+                let list = does_table.get("edit").and_then(|v| v.as_array()).filter(|a| !a.is_empty()).ok_or_else(|| format!("{at}: edit_source has no [[workaround.does.edit]]"))?;
+                if list.len() > MOST_EDITS {
+                    return Err(format!("{at}: edit_source has {} edits, at most {MOST_EDITS}", list.len()));
+                }
+                let mut edits = Vec::new();
+                for (n, item) in list.iter().enumerate() {
+                    let item = item.as_table().ok_or_else(|| format!("{at}: edit {} is not a table", n + 1))?;
+                    let edit = match (text(item, "replace"), text(item, "with"), text(item, "after"), text(item, "before"), text(item, "insert")) {
+                        (Some(find), Some(with), None, None, None) => SourceEdit::Replace { find, with },
+                        (None, None, Some(after), Some(before), Some(insert)) => SourceEdit::Insert { after, before, text: insert },
+                        _ => return Err(format!("{at}: edit {} is `replace` and `with`, or `after`, `before` and `insert`", n + 1)),
+                    };
+                    edits.push(edit);
+                }
+                Does::EditSource { krate, file, edits }
+            }
             "shim" => Does::Shim { name: text(does_table, "name").ok_or_else(|| format!("{at}: shim needs a name"))? },
             "none" => Does::Nothing,
-            other => return Err(format!("{at}: does.kind {other:?} is not rewrite_command, set_env, swap_tool, wrapper, add_flag, engine_flag, link_args, shim or none")),
+            other => return Err(format!("{at}: does.kind {other:?} is not rewrite_command, set_env, swap_tool, wrapper, add_flag, engine_flag, link_args, edit_source, shim or none")),
         };
         if matches!(&does, Does::SetEnv { env } | Does::Wrapper { env } if env.is_empty()) {
             return Err(format!("{at}: {kind} sets no variable"));
@@ -1068,6 +1106,10 @@ pub fn apply(entry: &Workaround, subject: &Subject) -> Applied {
             let rewritten = Subject { args: all, ..subject.clone() };
             let never_text = if never.is_empty() { String::new() } else { format!(" and never {}", never.join(" ")) };
             Applied { summary: format!("add {} to the link line{never_text}", args.join(" ")), command: Some(command_text(&rewritten)), link_args: added, ..Applied::default() }
+        }
+        Does::EditSource { krate, file, edits } => {
+            let count = if edits.len() == 1 { "1 edit".to_string() } else { format!("{} edits", edits.len()) };
+            Applied { summary: format!("edit {file} of the crate {krate}: {count}"), ..Applied::default() }
         }
         Does::Shim { name } => Applied { summary: format!("shim {name}"), ..Applied::default() },
         Does::Nothing => Applied { summary: format!("no change: {}", if entry.note.is_empty() { &entry.title } else { &entry.note }), ..Applied::default() },

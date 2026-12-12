@@ -314,6 +314,7 @@ impl Ring {
     }
 
     /// The number the next record gets.
+    #[cfg(test)]
     pub fn next_number(&self) -> u64 {
         self.next
     }

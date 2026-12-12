@@ -27,6 +27,7 @@ use crate::{
     check,
     export::{self, Unknown},
     expr::Tri,
+    follow::{self, StepLine},
     job::{seconds, Spec, Store},
     ready::{self, Scope},
     lanes::{LaneModel, Reason},
@@ -336,6 +337,8 @@ pub trait Exec {
     fn work(&self) -> PathBuf;
     /// Runs `command` (a shell command line) in the folder, at most `limit_s` seconds.
     fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String>;
+    /// A step has ended (also one that was left out): whoever follows the job may be told.
+    fn progress(&mut self, _report: &StepReport) {}
 }
 
 /// Each step in a guest of its own, on the folder the steps before it left.
@@ -343,6 +346,8 @@ pub struct GuestExec<'a> {
     pub store: &'a Store,
     pub workspace: Workspace,
     pub like: Spec,
+    /// The guest job and the exit code of the step that has just run, for the line of `steps` that `progress` writes.
+    pub last: Option<(u64, Option<i32>)>,
 }
 
 impl Exec for GuestExec<'_> {
@@ -356,7 +361,15 @@ impl Exec for GuestExec<'_> {
 
     fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String> {
         let run = self.workspace.run_step_limited(self.store, command, &self.like, limit_s)?;
-        Ok(Ran { exit: run.exit.or(run.passed.then_some(0)), ms: run.wall_ms, tail: run.tail })
+        let exit = run.exit.or(run.passed.then_some(0));
+        self.last = Some((run.number, exit));
+        Ok(Ran { exit, ms: run.wall_ms, tail: run.tail })
+    }
+
+    fn progress(&mut self, report: &StepReport) {
+        let (job, exit) = self.last.take().map_or((None, None), |(job, exit)| (Some(job), exit));
+        let line = StepLine { number: report.number, state: report.state.word().to_string(), ms: report.ms, exit, job, label: report.label.clone() };
+        let _ = follow::append_step(&self.workspace.job, &line);
     }
 }
 
@@ -870,6 +883,7 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
                 }
             }
         }
+        exec.progress(&report);
         steps.push(report);
     }
     let blockers = blockers_of(&steps, plan, found, job, &lanes);
@@ -1160,7 +1174,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         like.tools = tool_use::fetch(store, &tool_names, &mut secrets::Wanted::default())?;
         runner::warm_up(&wasmer, &like)?;
         let workspace = Workspace::new(store, &root, &like, &format!("job {}", job.id))?;
-        let mut exec = GuestExec { store, workspace, like };
+        let mut exec = GuestExec { store, workspace, like, last: None };
         let report = run(&plan, job, &uploads, &mut exec, &options, &found);
         exec.workspace.finish(!report.failed());
         report

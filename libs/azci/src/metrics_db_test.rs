@@ -3,6 +3,7 @@
 use super::*;
 use crate::metrics::{Ask, Record, Ring, DEFAULT_RING_BYTES};
 use crate::metrics_flow::Recorder;
+use crate::metrics_report::Spread;
 use crate::{metrics, metrics_report};
 
 fn folder(name: &str) -> PathBuf {

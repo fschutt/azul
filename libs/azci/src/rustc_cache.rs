@@ -637,6 +637,7 @@ fn run_real(args: &[String], extra: &[String], capture: bool) -> Result<(u8, Vec
     run_real_added(args, extra, capture, measure, &added)
 }
 
+#[cfg(test)]
 pub(crate) fn run_real_with(args: &[String], extra: &[String], capture: bool, measure: Option<Plan>) -> Result<(u8, Vec<u8>), String> {
     run_real_added(args, extra, capture, measure, &Added::default())
 }

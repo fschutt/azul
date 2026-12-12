@@ -80,10 +80,10 @@ fn the_text_lists_a_number_of_jobs_and_says_how_many_more() {
 }
 
 #[test]
-fn a_publisher_step_is_counted_as_never_running_in_best_effort() {
+fn a_publisher_step_is_counted_as_never_running() {
     let (text, value) = section("name: t\non: push\njobs:\n  p:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: gh release create v1 dist/*\n", 12);
     assert!(value["publisher_steps"].as_u64().unwrap() >= 1, "{value}");
-    assert!(text.contains("publisher steps never run in best effort"), "{text}");
+    assert!(text.contains("publisher steps never run"), "{text}");
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn the_workarounds_of_a_run_are_recorded_with_the_step_and_come_back_in_the_repo
     assert_eq!(step.workarounds_text(), "apt-from-store (approximate), rustc-wrapper-cache (same)");
     let rows = rows_of(&data, &report);
     assert_eq!(rows.len(), 2, "each step and workaround once");
-    assert_eq!(Summary::of(&[], &used_of(&rows)).workaround_line(), "ran with 2 workarounds (1 same, 1 approximated)");
+    assert_eq!(workaround_line(&rows), "ran with 2 workarounds (1 same, 1 approximated)");
     let text = metrics_report::text(&report);
     assert!(text.contains("workarounds: apt-from-store (approximate), rustc-wrapper-cache (same)"), "{text}");
     let json = metrics_report::json(&report);
@@ -176,5 +176,18 @@ fn an_event_of_the_kind_has_a_name_that_reads_back() {
 fn the_folder_of_entries_is_in_the_store() {
     let store = Store { root: PathBuf::from("/nowhere/azci") };
     assert_eq!(folder_of(&store), PathBuf::from("/nowhere/azci/workarounds"));
-    assert_eq!(load(Some(&store)).unwrap().entries.len(), 8, "a folder that is not there adds nothing");
+    assert_eq!(load(Some(&store)).unwrap().entries.len(), 9, "a folder that is not there adds nothing");
+}
+
+fn row(id: &str, keeps: &str, step: usize) -> Row {
+    Row { node: "one".to_string(), step: Some(step), id: id.to_string(), keeps: keeps.to_string(), job: Some(7), program: String::new() }
+}
+
+#[test]
+fn the_line_of_a_run_counts_each_workaround_once() {
+    assert_eq!(workaround_line(&[]), "ran with no workarounds");
+    assert_eq!(workaround_line(&[row("x", "approximate", 1)]), "ran with 1 workaround (approximated)");
+    assert_eq!(workaround_line(&[row("x", "same", 1), row("x", "same", 2)]), "ran with 1 workaround (same)");
+    let rows = [row("b", "approximate", 1), row("a", "same", 1), row("a", "same", 2), row("c", "same", 3), row("d", "unknown", 3)];
+    assert_eq!(workaround_line(&rows), "ran with 3 workarounds (2 same, 1 approximated)", "a row of another kind is not a workaround of the line");
 }
