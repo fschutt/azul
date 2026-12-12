@@ -96,7 +96,7 @@ if [ "$need_cc" != 0 ]; then
 fi
 
 WASMER="${WASMER:-}" OUT="$OUT" HERE="$HERE" REPO="$REPO" python3 - "$@" <<'PY'
-import gzip, hashlib, io, json, os, pathlib, re, shlex, shutil, subprocess, sys, tarfile, urllib.request
+import gzip, hashlib, io, json, os, pathlib, re, shlex, shutil, subprocess, sys, tarfile, tempfile, urllib.request
 
 HERE, REPO, OUT = (pathlib.Path(os.environ[k]) for k in ("HERE", "REPO", "OUT"))
 WASMER = os.environ["WASMER"]
@@ -326,13 +326,20 @@ def smoke_file(t, path):
         flags += ["--volume", f"{REPO}:/src"]
     rest = ["--entrypoint", s["entrypoint"]] if "entrypoint" in s else []
     rest += ["--", *s["args"]]
-    ok, out = run([WASMER, "run", *flags, str(path), *rest]) if "exit" not in s else run_exit(
-        [WASMER, "run", *flags, str(path), *rest], s["exit"])
+    target = path
+    if s.get("run_as"):
+        # Wasmer gives the program the path of the file as its name. git takes its command from that name and drops a leading "git-":
+        # git-2.51.0.wasm became the command "2.51.0.wasm". The smoke test runs a copy that has the name the program expects.
+        folder = pathlib.Path(tempfile.mkdtemp(prefix="runas-", dir=os.environ.get("AZCI_WORK")))
+        target = folder / s["run_as"]
+        shutil.copyfile(path, target)
+    ok, out = run([WASMER, "run", *flags, str(target), *rest]) if "exit" not in s else run_exit(
+        [WASMER, "run", *flags, str(target), *rest], s["exit"])
     ok = ok and s["expect"] in out
     if not ok:
         print(out[-2000:])
     shown = [f.replace(str(REPO), "<source>") for f in flags]
-    return ok, {"smoke": shlex.join(["wasmer", "run", *shown, path.name, *rest])}
+    return ok, {"smoke": shlex.join(["wasmer", "run", *shown, target.name, *rest])}
 
 
 def build(t):
