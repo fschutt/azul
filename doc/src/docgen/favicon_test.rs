@@ -230,7 +230,7 @@ fn the_pages_of_the_ui_the_apps_and_the_tools_have_their_products() {
         let html = &tool.iter().find(|(p, _)| p == path).unwrap().1;
         assert_eq!(icon_hrefs(html), [svg_path(product), png_path(product, 32), png_path(product, 180)], "{path}");
     }
-    let list = apps::index_html(&m, &crate::dllgen::demo_apps::Manifest::embedded(), &Default::default());
+    let list = apps::index_html(&m, &crate::dllgen::demo_apps::Manifest::embedded());
     assert_eq!(icon_hrefs(&list)[0], svg_path("workspace"), "the list of the apps");
 }
 

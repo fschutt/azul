@@ -49,6 +49,13 @@ id = "workspace-faq"
 title = "FAQ"
 href = "/#faq"
 
+# The blog belongs to no product: it is listed here, below the FAQ, and it lights no tab.
+[[product.group.page]]
+id = "blog"
+title = "Blog"
+href = "/blog"
+standalone = true
+
 # ---------------------------------------------------------------------------------------------
 [[product]]
 id = "ui"
@@ -102,11 +109,6 @@ title = "Project"
 id = "releases"
 title = "Releases"
 href = "/ui/releases"
-
-[[product.group.page]]
-id = "blog"
-title = "Blog"
-href = "/ui/blog"
 
 [[product.group.page]]
 id = "donate"
@@ -218,10 +220,15 @@ href = "/pages/proxy"
 noindex = true
 
 # ---------------------------------------------------------------------------------------------
-# Old addresses. Each one stays alive and forwards to its new home.
+# Old addresses. Each one stays alive and forwards to its new home. The posts of the blog forward too: the build
+# writes one stub for each post (`/ui/blog/<post>` to `/blog/<post>`).
 [[redirect]]
 from = "/ws"
 to = "/"
+
+[[redirect]]
+from = "/ui/blog"
+to = "/blog"
 
 # ---------------------------------------------------------------------------------------------
 # The groups of apps in the flyover of the Workspace, the drawer and the list of apps, in order, and

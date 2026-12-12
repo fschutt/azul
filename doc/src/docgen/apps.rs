@@ -138,7 +138,7 @@ pub fn site_map() -> SiteMap {
 }
 
 /// `map` with the apps of `manifest` added: the groups of apps in the Workspace. The suite menu is
-/// the one of the map: Overview, Workspace (the page of the app of the suite), Apps and FAQ.
+/// the one of the map: Overview, Workspace (the page of the app of the suite), Apps, FAQ and Blog.
 pub fn with_apps(mut map: SiteMap, manifest: &Manifest) -> SiteMap {
     let groups: Vec<Group> = map
         .app_groups
@@ -156,6 +156,7 @@ pub fn with_apps(mut map: SiteMap, manifest: &Manifest) -> SiteMap {
                         external: false,
                         planned: false,
                         noindex: false,
+                        standalone: false,
                     }
                 })
                 .collect(),
@@ -449,6 +450,39 @@ pub fn suite_section_html(
     suite_section_with(suite, app, &screens_of(screens, &suite.slug), version, copy)
 }
 
+/// The name of the app of the suite as the head of its section: a link to its page and the Beta marker.
+fn suite_title_html(suite: &FrontApp) -> String {
+    format!(
+        "<h2 class=\"suite-title\"><a href=\"/apps/{slug}\">{name}</a> <span class=\"pill\">Beta</span></h2>\n",
+        name = esc(&suite.name),
+        slug = suite.slug,
+    )
+}
+
+/// The section of the front page for the app of the suite, above the section of the apps: the head of
+/// the page of the app, its description, and its feature sections with their pictures. The words are the
+/// copy of the app in api.json and the pictures are the ones of its page (`screens`, the folder of the
+/// screenshot job), so the section says what `/apps/<slug>` says. It has no download list: the hero holds the
+/// button and the page of the app holds the list. Nothing is drawn when the map has no app of the suite or
+/// the demo list does not have its package.
+pub fn suite_front_html(map: &SiteMap, manifest: &Manifest, screens: &Path, copy: Option<&AppCopy>) -> String {
+    let Some(suite) = map.suite_app() else {
+        return String::new();
+    };
+    if manifest.app(&suite.package).is_none() {
+        return String::new();
+    }
+    let shots = screens_or_placeholders(screens, &suite.slug);
+    format!(
+        "<section class=\"app-section suite-section first-content-section\" aria-label=\"{name}\">\n<div class=\"container\">\n\
+         {}{}{}</div>\n</section>\n",
+        suite_title_html(suite),
+        app_copy::description_html(copy),
+        app_copy::sections_html(copy, &suite.slug, &shots),
+        name = esc(&suite.name),
+    )
+}
+
 /// [`suite_section_html`] for the screens of the app, read already.
 fn suite_section_with(suite: &FrontApp, app: &App, screens: &[Screen], version: &str, copy: Option<&AppCopy>) -> String {
     let web = suite
@@ -458,15 +492,14 @@ fn suite_section_with(suite: &FrontApp, app: &App, screens: &[Screen], version: 
         .unwrap_or_default();
     format!(
         "<section class=\"app-section suite-section\" aria-label=\"{name}\">\n<div class=\"container\">\n\
-         <h2 class=\"suite-title\"><a href=\"/apps/{slug}\">{name}</a> <span class=\"pill\">Beta</span></h2>\n\
-         {}{}{}{}{}</div>\n</section>\n",
+         {}{}{}{}{}{}</div>\n</section>\n",
+        suite_title_html(suite),
         app_copy::description_html(copy),
         main_button_html(app, &web),
         app_links_html(&suite.slug),
         downloads_section_html(version, app),
         app_copy::sections_html(copy, &suite.slug, screens),
         name = esc(&suite.name),
-        slug = suite.slug,
     )
 }
 
@@ -587,12 +620,9 @@ pub(super) fn section(inner: &str) -> String {
     )
 }
 
-/// `/apps`: every app of the demo list under its group.
-pub fn index_html(
-    map: &SiteMap,
-    manifest: &Manifest,
-    copy: &IndexMap<String, AppCopy>,
-) -> String {
+/// `/apps`: every app of the demo list under its group. The list names the apps and links their pages.
+/// It has no `Web` link: that belongs to the page of an app and to the front page.
+pub fn index_html(map: &SiteMap, manifest: &Manifest) -> String {
     let mut body = String::new();
     if let Some(suite) = map.suite_app().filter(|s| manifest.app(&s.package).is_some()) {
         body.push_str(&format!(
@@ -609,10 +639,9 @@ pub fn index_html(
         body.push_str(&format!("<h2>{}</h2>\n<ul class=\"app-list\">\n", esc(&group.title)));
         for (app, listed) in apps {
             body.push_str(&format!(
-                "<li><a href=\"/apps/{}\">{}</a> {}</li>\n",
+                "<li><a href=\"/apps/{}\">{}</a></li>\n",
                 slug(map, app),
                 esc(&listed.name),
-                web_of(&listed.name, copy.get(&app.package))
             ));
         }
         body.push_str("</ul>\n");
@@ -680,10 +709,7 @@ pub fn releases_html(
     );
     let main = format!(
         "{}{}",
-        hero_html(
-            &format!("{} releases", name_of(map, app)),
-            &web_of(name_of(map, app), copy)
-        ),
+        hero_html(&format!("{} releases", name_of(map, app)), ""),
         section(&body)
     );
     app_shell(
@@ -762,13 +788,6 @@ pub fn docs_html(
 ) -> String {
     let slug = slug(map, app);
     let name = name_of(map, app);
-    let web = web_of(name, copy);
-    let web_line = if web.is_empty() {
-        String::new()
-    } else {
-        format!("<p class=\"app-actions\">{web}</p>\n")
-    };
-
     let has_copy_docs = copy.is_some_and(|c| c.docs.iter().any(|l| !l.trim().is_empty()));
     let (body_section, script) = if has_copy_docs {
         let lines = &copy.unwrap().docs;
@@ -820,7 +839,7 @@ pub fn docs_html(
 
     let main = format!(
         "<section class=\"docs-hero\">\n<div class=\"container\">\n\
-         <h1>{name}</h1>\n{web_line}</div>\n</section>\n\
+         <h1>{name}</h1>\n</div>\n</section>\n\
          <section class=\"docs-body\">\n<div class=\"container\">\n\
          {body_section}</div>\n</section>\n{script}",
         name = esc(name),
@@ -851,7 +870,7 @@ pub fn pages(
 ) -> Vec<(String, String)> {
     let map = site_map();
     let manifest = Manifest::embedded();
-    let mut out = vec![("apps".to_string(), index_html(&map, &manifest, copy))];
+    let mut out = vec![("apps".to_string(), index_html(&map, &manifest))];
     for app in &manifest.apps {
         let slug = slug(&map, app);
         let readme: Option<String> = ["README.md", "readme.md"]

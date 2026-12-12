@@ -2350,7 +2350,7 @@ fn generate_visual_html_report(
           <li><a href="https://azul.rs/ui/guide">guide</a></li>
           <li><a href="https://azul.rs/ui/api">api</a></li>
           <li class="active"><a href="https://azul.rs/ui/reftest">reftests</a></li>
-          <li><a href="https://azul.rs/ui/blog">blog</a></li>
+          <li><a href="https://azul.rs/blog">blog</a></li>
           <li><a href="https://azul.rs/ui/donate">donate</a></li>
         </ul>
       </nav>

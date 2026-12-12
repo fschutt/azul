@@ -422,7 +422,7 @@ fn the_three_tools_are_in_the_search_and_in_the_menus_of_their_product_and_not_i
     }
     // the list of the apps
     let manifest = crate::dllgen::demo_apps::Manifest::embedded();
-    let list = apps::index_html(&m, &manifest, &Default::default());
+    let list = apps::index_html(&m, &manifest);
     assert!(!list.contains("/apps/drive/server"));
 }
 

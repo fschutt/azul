@@ -138,7 +138,6 @@ fn the_ui_framework_pages_the_old_navigation_linked_are_all_listed() {
         "/ui/guide",
         "/ui/api",
         "/ui/reftest",
-        "/ui/blog",
         "/ui/donate",
         "https://github.com/fschutt/azul",
     ] {
@@ -163,7 +162,7 @@ fn the_ui_framework_menu_has_start_reference_and_project_with_code_under_referen
         vec![
             ("Start", vec!["Overview", "Guide", "Widgets"]),
             ("Reference", vec!["API", "Reftests", "Code"]),
-            ("Project", vec!["Releases", "Blog", "Donate"]),
+            ("Project", vec!["Releases", "Donate"]),
         ]
     );
     let code = ui.pages().find(|p| p.id == "code").unwrap();
@@ -171,15 +170,25 @@ fn the_ui_framework_menu_has_start_reference_and_project_with_code_under_referen
 }
 
 #[test]
-fn the_suite_of_the_workspace_is_overview_workspace_apps_and_faq_and_the_workspace_entry_is_the_app_page() {
+fn the_suite_of_the_workspace_is_overview_workspace_apps_faq_and_blog_and_the_workspace_entry_is_the_app_page() {
     let map = SiteMap::embedded();
     let suite = &map.product("workspace").unwrap().groups[0];
     assert_eq!(suite.title, "Suite");
     let pages: Vec<(&str, &str)> = suite.pages.iter().map(|p| (p.title.as_str(), p.href.as_str())).collect();
     assert_eq!(
         pages,
-        [("Overview", "/"), ("Workspace", "/apps/workspace"), ("Apps", "/apps"), ("FAQ", "/#faq")]
+        [
+            ("Overview", "/"),
+            ("Workspace", "/apps/workspace"),
+            ("Apps", "/apps"),
+            ("FAQ", "/#faq"),
+            ("Blog", "/blog")
+        ]
     );
+    // the blog is below the FAQ and belongs to no product
+    assert!(suite.pages[4].standalone && !suite.pages[3].standalone);
+    assert!(map.product_of("blog").is_none());
+    assert!(map.page("blog").is_some());
 }
 
 #[test]
@@ -262,7 +271,7 @@ fn the_sitemap_is_sorted_has_each_address_once_and_adds_the_extra_paths() {
     let extra = vec![
         "/ui/guide/dom".to_string(),
         "/alpha/".to_string(),
-        "/ui/blog/x".to_string(),
+        "/blog/x".to_string(),
     ];
     let xml = small().sitemap_xml(&extra);
     let locs: Vec<&str> = xml
@@ -277,7 +286,7 @@ fn the_sitemap_is_sorted_has_each_address_once_and_adds_the_extra_paths() {
         locs,
         [
             "https://azul.rs/alpha/",
-            "https://azul.rs/ui/blog/x",
+            "https://azul.rs/blog/x",
             "https://azul.rs/ui/guide/dom"
         ]
     );
@@ -1060,7 +1069,7 @@ fn the_old_addresses_forward_to_pages_of_the_map() {
         .iter()
         .map(|r| (r.from.as_str(), r.to.as_str()))
         .collect();
-    assert_eq!(forwards, [("/ws", "/")]);
+    assert_eq!(forwards, [("/ws", "/"), ("/ui/blog", "/blog")]);
 }
 
 #[test]

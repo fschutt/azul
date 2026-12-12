@@ -165,6 +165,49 @@ fn a_page_of_no_product_marks_no_tab() {
 }
 
 #[test]
+fn a_standalone_page_is_listed_and_marked_but_it_lights_no_tab_and_has_no_banner() {
+    // `beta-blog` stands in the menu of a product that is in beta, and belongs to no product
+    let text = MAP.replace(
+        "[[product.group.page]]\nid = \"beta-home\"\ntitle = \"Overview\"\nhref = \"/beta\"\n",
+        "[[product.group.page]]\nid = \"beta-home\"\ntitle = \"Overview\"\nhref = \"/beta\"\n\n[[product.group.page]]\nid = \"beta-blog\"\ntitle = \"Blog\"\nhref = \"/blog\"\nstandalone = true\n",
+    );
+    let m = SiteMap::parse(&text).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(m.product_of("beta-blog").is_none(), "a standalone page has no product");
+    assert!(m.product_of("beta-home").is_some());
+    let tabs = tabs_html(&m, "beta-blog");
+    assert!(tabs.contains("<li><a href=\"/blog\" aria-current=\"page\">Blog</a></li>"), "{tabs}");
+    assert_eq!(tabs.matches("aria-current=\"true\"").count(), 0, "no tab is lit: {tabs}");
+    assert!(!tabs.contains("href=\"/beta\" aria-current"), "{tabs}");
+    assert_eq!(banner_html(&m, "beta-blog"), "", "the banner is the one of a product");
+    // the orb opens the default flyover, as it does on any page of no product
+    let marked = tabs.split("<li class=\"nav-item\"").find(|i| i.contains("data-orb"));
+    assert!(marked.is_some_and(|i| i.contains("aria-controls=\"fly-alpha\"")), "{tabs}");
+    // the drawer lists it too, marked
+    assert!(drawer_html(&m, "beta-blog").contains("<li><a href=\"/blog\" aria-current=\"page\">Blog</a></li>"));
+}
+
+#[test]
+fn the_first_page_of_a_product_cannot_be_standalone() {
+    let text = MAP.replace("href = \"/beta\"\n", "href = \"/beta\"\nstandalone = true\n");
+    let problems = SiteMap::parse(&text).unwrap_err();
+    assert!(problems.iter().any(|p| p.contains("not standalone")), "{problems:?}");
+}
+
+#[test]
+fn the_blog_of_the_real_map_is_below_the_faq_and_lights_no_tab() {
+    let real = SiteMap::embedded();
+    let workspace = real.product("workspace").unwrap();
+    let suite: Vec<&str> = workspace.groups[0].pages.iter().map(|p| p.title.as_str()).collect();
+    assert_eq!(suite, ["Overview", "Workspace", "Apps", "FAQ", "Blog"]);
+    let html = tabs_html(&real, "blog");
+    assert!(html.contains("<li><a href=\"/blog\" aria-current=\"page\">Blog</a></li>"), "{html}");
+    assert!(html.find(">FAQ</a>").unwrap() < html.find(">Blog</a>").unwrap());
+    assert_eq!(html.matches("aria-current=\"true\"").count(), 0, "no pill is lit on the blog: {html}");
+    assert!(!html.contains("href=\"/ui/blog"), "{html}");
+    assert_eq!(banner_html(&real, "blog"), "");
+}
+
+#[test]
 fn a_tab_names_the_flyover_it_controls_and_the_flyover_exists() {
     let html = tabs_html(&map(), "alpha-home");
     for id in ["fly-alpha", "fly-beta"] {

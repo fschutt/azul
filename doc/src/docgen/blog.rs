@@ -1,8 +1,15 @@
 use comrak::options::{Extension, Parse, Plugins, Render, RenderPlugins};
 
-use super::{azlin_page, AzlinPage, UI_PATH};
+use super::{azlin_page, AzlinPage};
 
 use super::{blog_header, embed, notify, site_map::SiteMap};
+
+/// The address of the blog. It is a page of the site root and belongs to no product. The posts are
+/// `/blog/<post>`. The old addresses `/ui/blog/...` forward here (see [`legacy_redirects`]).
+pub const BLOG_PATH: &str = "/blog";
+
+/// The address the blog had when it was a page of the UI Framework.
+pub const LEGACY_PATH: &str = "/ui/blog";
 
 /// Blog post information structure
 pub struct BlogPost {
@@ -242,7 +249,7 @@ fn generate_blog_post_with(post: &BlogPost, notify_config: &notify::Config) -> S
 {content}
 {notify_form}
           <hr/>
-          <p><a href="{UI_PATH}/blog">&larr; Back to blog</a></p>
+          <p><a href="{BLOG_PATH}">&larr; Back to blog</a></p>
         </div>
       </div>
     </section>"#
@@ -279,7 +286,7 @@ pub fn generate_blog_index() -> String {
 
     let mut post_items = String::new();
     for post in &posts {
-        let href = format!("{UI_PATH}/blog/{}.html", post.file_name);
+        let href = format!("{BLOG_PATH}/{}", post.file_name);
         let title = escape_html(&post.title);
         let excerpt = post_excerpt(post);
         post_items.push_str(&format!(
@@ -322,6 +329,25 @@ pub fn generate_blog_index() -> String {
         },
         true,
     )
+}
+
+/// Every page of the blog as (path of the file under the root of the site, html): the index at `blog`
+/// and one page for each post at `blog/<post>`. The writer adds the twin `<path>/index.html`.
+pub fn pages() -> Vec<(String, String)> {
+    let mut out = vec![("blog".to_string(), generate_blog_index())];
+    for post in get_blog_list() {
+        out.push((format!("blog/{}", post.file_name), generate_blog_post_html(&post)));
+    }
+    out
+}
+
+/// The old address of each post and where it forwards to: `/ui/blog/<post>` to `/blog/<post>`. The
+/// index (`/ui/blog` to `/blog`) is in `site_map.toml`.
+pub fn legacy_redirects() -> Vec<(String, String)> {
+    get_blog_list()
+        .iter()
+        .map(|post| (format!("{LEGACY_PATH}/{}", post.file_name), format!("{BLOG_PATH}/{}", post.file_name)))
+        .collect()
 }
 
 #[cfg(test)]

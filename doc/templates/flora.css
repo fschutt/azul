@@ -4219,7 +4219,6 @@ body.nav-open .fl-beta { visibility: hidden; }
 .app-web-icon { display: block; flex: none; }
 .app-actions .app-web,
 .cta-buttons .app-web { margin-left: 4px; align-self: center; }
-.app-list .app-web { margin-left: 8px; font-size: 0.9em; }
 
 /* ==========================================================================
    DOWNLOAD TILES

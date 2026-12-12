@@ -139,14 +139,7 @@ pub fn generate_docs(
         search::generate_guide_index(&guide::get_guide_list()),
     );
 
-    // Generate blog posts
-    for post in blog::get_blog_list() {
-        let post_html = blog::generate_blog_post_html(&post);
-        docs.insert(format!("blog/{}.html", post.file_name), post_html);
-    }
-
-    // Generate blog index page
-    docs.insert("blog.html".to_string(), blog::generate_blog_index());
+    // The blog is no page of /ui: it is written at the root of the site (`blog::pages`, by `marketing::write_site`).
 
     // Agentic release bundle: artefacts that let a coding agent write
     // high-quality azul apps. Built from the same guide list + api_data so

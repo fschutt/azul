@@ -46,7 +46,7 @@ fn product_state(product: &Product, active: &str) -> &'static str {
     };
     if home.id == active {
         " aria-current=\"page\""
-    } else if product.pages().any(|p| p.id == active) {
+    } else if product.pages().any(|p| p.id == active && !p.standalone) {
         " aria-current=\"true\""
     } else {
         ""

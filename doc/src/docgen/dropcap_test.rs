@@ -147,9 +147,9 @@ fn mark_main_marks_inside_the_docs_content_and_names_the_product_of_the_page() {
     assert!(guide.contains("<p class=\"dropcap-kanzlei dc-W\" data-accent=\"blue\"><span class=\"dropcap\">W</span>elcome here.</p>"), "{guide}");
     assert_eq!(guide.matches("dropcap-kanzlei").count(), 1);
     assert!(guide.contains("<p>More.</p>"));
-    // a page that belongs to no product has no data-accent: the red of `--fl-dropcap`
-    let none = mark_main(main, "no-such-page");
-    assert!(none.contains("<p class=\"dropcap-kanzlei dc-W\"><span class=\"dropcap\">W</span>elcome"), "{none}");
+    // the blog belongs to no product: no data-accent, the red of `--fl-dropcap`
+    let blog = mark_main(main, "blog");
+    assert!(blog.contains("<p class=\"dropcap-kanzlei dc-W\"><span class=\"dropcap\">W</span>elcome"), "{blog}");
 }
 
 // ---- the color --------------------------------------------------------------------------------------------
@@ -170,6 +170,7 @@ fn every_product_has_the_color_of_its_pill_and_a_page_of_no_product_the_red() {
         assert_eq!(accent_of(page).as_deref(), Some(accent), "{page}");
         assert_eq!(with_apps.product_of(page).map(|p| p.accent.as_str()), Some(accent), "{page}");
     }
+    assert_eq!(accent_of("blog"), None, "the blog is no product");
     assert_eq!(accent_of("no-such-page"), None);
     // the paragraph carries the name, and the token that holds the color of that name is in flora.css:
     // by day the color of the pill, at night its light edge, and P3 comes from the pass over the site
@@ -225,7 +226,15 @@ fn every_guide_chapter_has_one_initial_in_blue_and_no_other_paragraph_has_one() 
 }
 
 #[test]
-fn the_donate_page_has_the_blue_initial() {
+fn the_blog_has_the_red_initial_and_the_donate_page_the_blue_one() {
+    for post in crate::docgen::blog::get_blog_list() {
+        let html = crate::docgen::blog::generate_blog_post_html(&post);
+        assert_eq!(initials(&html), 1, "{}", post.file_name);
+        assert!(!first_initial(&html).contains("data-accent"), "{}: {}", post.file_name, first_initial(&html));
+        assert!(body_of(&html).find("dropcap-kanzlei").unwrap() < html.find("Back to blog").unwrap());
+    }
+    let index = crate::docgen::blog::generate_blog_index();
+    assert_eq!(initials(&index), 0, "the list of the posts has no text paragraph of its own");
     let donate = crate::docgen::donate::generate_donation_page(include_str!("../../../.github/FUNDING.yml")).unwrap();
     assert_eq!(initials(&donate), 1);
     assert!(first_initial(&donate).contains("data-accent=\"blue\""), "the donate page is a page of the UI Framework in the site map");

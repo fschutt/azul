@@ -2472,7 +2472,10 @@ fn main() -> anyhow::Result<()> {
             // The pages of the hidden demos and of the tools are written, and are not in the sitemap.
             let mut hidden = docgen::apps::hidden_paths();
             hidden.extend(docgen::tool_pages::paths());
-            listed.retain(|path| !docgen::apps::is_hidden_path(&hidden, path));
+            // The old addresses of the blog below /ui are stubs that forward to /blog.
+            hidden.push(docgen::blog::LEGACY_PATH.to_string());
+            listed.extend(docgen::site_map::pages_in(&root_dir.join("blog"), docgen::blog::BLOG_PATH));
+            listed.retain(|path| !docgen::apps::is_hidden_path(&hidden, path) && path != "/blog/");
             fs::write(root_dir.join("sitemap.xml"), site_map.sitemap_xml(&listed))?;
             fs::write(
                 root_dir.join("robots.txt"),

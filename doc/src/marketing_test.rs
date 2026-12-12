@@ -55,6 +55,35 @@ fn the_home_page_and_the_pages_of_the_products_are_written() {
 }
 
 #[test]
+fn the_blog_is_written_at_the_root_and_the_old_addresses_forward_to_it() {
+    let (dir, pages) = written_site();
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    for name in ["blog.html", "blog/index.html"] {
+        assert!(pages.contains(&dir.path().join(name)), "{name} is not in the list of the pages written");
+        assert!(read(name).contains("<h1>Blog</h1>"), "{name}");
+    }
+    for post in docgen::blog::get_blog_list() {
+        for name in [format!("blog/{}.html", post.file_name), format!("blog/{}/index.html", post.file_name)] {
+            assert!(pages.contains(&dir.path().join(&name)), "{name} is not in the list of the pages written");
+            assert!(read(&name).contains(&post.title), "{name}");
+        }
+        // the old address of the post forwards
+        for name in [format!("ui/blog/{}.html", post.file_name), format!("ui/blog/{}/index.html", post.file_name)] {
+            let stub = read(&name);
+            assert!(stub.contains(&format!("url=/blog/{}", post.file_name)) && stub.contains("noindex"), "{name}: {stub}");
+        }
+    }
+    // the index of the old address forwards by the site map
+    for name in ["ui/blog.html", "ui/blog/index.html"] {
+        assert!(read(name).contains("url=/blog"), "{name}");
+    }
+    // the front page lists it in the menu below the FAQ
+    let front = read("index.html");
+    assert!(front.find(">FAQ</a>").unwrap() < front.find("href=\"/blog\"").unwrap());
+    assert!(!front.contains("/ui/blog"));
+}
+
+#[test]
 fn the_icons_of_the_products_are_written_and_the_pages_link_them() {
     let (dir, _) = written_site();
     for product in docgen::apps::site_map().products.iter().map(|p| p.id.clone()) {
@@ -129,20 +158,27 @@ fn a_relative_folder_is_relative_to_where_the_command_was_started() {
 }
 
 #[test]
-fn the_home_template_has_the_hero_actions_marker_and_no_inlined_workspace_section() {
+fn the_home_template_has_the_hero_actions_marker_and_the_suite_section_above_the_apps() {
     let template = include_str!("../templates/azlin-index.template.html");
     assert_eq!(template.matches("<!-- HERO_ACTIONS -->").count(), 1);
-    assert!(!template.contains("<!-- WORKSPACE_APP -->"), "the workspace page is not inlined on the front page");
+    assert_eq!(template.matches("<!-- SUITE_SECTION -->").count(), 1);
     assert!(template.find("class=\"hero\"").unwrap() < template.find("<!-- HERO_ACTIONS -->").unwrap());
-    assert!(template.find("<!-- HERO_ACTIONS -->").unwrap() < template.find("id=\"apps\"").unwrap());
+    assert!(template.find("<!-- HERO_ACTIONS -->").unwrap() < template.find("<!-- SUITE_SECTION -->").unwrap());
+    assert!(template.find("<!-- SUITE_SECTION -->").unwrap() < template.find("id=\"apps\"").unwrap());
+    // the section of the apps has the words of the owner, one heading and one label that say the same
+    assert!(template.contains("<h2 id=\"suite-heading\">Discover the<br>Azlin Apps</h2>"));
+    assert!(template.contains("aria-label=\"Discover the Azlin Apps\""));
+    assert!(!template.contains("Inside Azlin Workspace"));
+    // it is no longer the first section after the hero: the section of the suite is
+    let apps_tag = &template[template.find("<section class=\"features-section").unwrap()..];
+    assert!(!apps_tag[..apps_tag.find('>').unwrap()].contains("first-content-section"), "{apps_tag}");
 }
 
 #[test]
-fn the_home_page_links_the_workspace_app_from_the_hero_and_does_not_inline_it() {
+fn the_home_page_links_the_workspace_app_from_the_hero_and_shows_its_section_above_the_apps() {
     let (dir, _) = written_site();
     let html = std::fs::read_to_string(dir.path().join("index.html")).unwrap();
-    assert!(!html.contains("<!-- HEAD -->") && !html.contains("<!-- HERO_ACTIONS -->") && !html.contains("<!-- WORKSPACE_APP -->"), "a marker is left");
-    assert!(!html.contains("suite-section"), "the workspace product page is not inlined on /");
+    assert!(!html.contains("<!-- HEAD -->") && !html.contains("<!-- HERO_ACTIONS -->") && !html.contains("<!-- SUITE_SECTION -->"), "a marker is left");
     let hero_from = html.find("<section class=\"hero\"").unwrap();
     let hero_end = hero_from + html[hero_from..].find("</section>").unwrap();
     let hero = &html[hero_from..hero_end];
@@ -150,7 +186,18 @@ fn the_home_page_links_the_workspace_app_from_the_hero_and_does_not_inline_it() 
         assert!(hero.contains(&format!("href=\"/apps/{}\"", suite.slug)), "{hero}");
         assert!(hero.contains("class=\"app-web\""), "the hero carries the Web link: {hero}");
         assert!(!hero.contains("Get notified"), "hero links the product page instead of Get notified: {hero}");
+        // the section of the app is between the hero and the apps, with the link to its page
+        let at = html.find("suite-section").expect("the section of the suite");
+        assert!(hero_end < at && at < html.find("id=\"apps\"").unwrap(), "{html}");
+        let title = format!("<h2 class=\"suite-title\"><a href=\"/apps/{}\">{}</a> <span class=\"pill\">Beta</span></h2>", suite.slug, suite.name);
+        assert!(html.contains(&title), "{title}");
+        // what it shows is what the page of the app shows
+        let page = std::fs::read_to_string(dir.path().join(format!("apps/{}.html", suite.slug))).unwrap();
+        let block = |h: &str| h.find("<div class=\"app-features\">").map(|i| h[i..].split("</section>").next().unwrap().to_string());
+        assert_eq!(block(&html), block(&page), "the sections of the front page are the ones of /apps/{}", suite.slug);
+        assert!(!html.contains("id=\"downloads\""), "the list of downloads stays on the page of the app");
     }
+    assert!(html.contains("<h2 id=\"suite-heading\">Discover the<br>Azlin Apps</h2>"));
     assert!(dir.path().join("apps/placeholder-mobile.svg").is_file());
     assert!(dir.path().join("apps/placeholder-desktop.svg").is_file());
 }

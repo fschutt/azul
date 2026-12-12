@@ -137,6 +137,10 @@ pub struct Page {
     /// The page carries `noindex`: it is in the menus and the search, and it is not in `sitemap.xml`.
     #[serde(default)]
     pub noindex: bool,
+    /// The page is listed in the menu of this product and belongs to no product. It lights no tab, has no
+    /// beta banner and no icon of a product, and its initial keeps the red. The blog is one.
+    #[serde(default)]
+    pub standalone: bool,
 }
 
 impl Page {
@@ -270,6 +274,9 @@ impl SiteMap {
             if product.pages().next().is_none() {
                 problems.push(format!("{what} has no pages"));
             }
+            if product.home().is_some_and(|home| home.standalone) {
+                problems.push(format!("{what}: its first page is the overview that its tab links to, so it is not standalone"));
+            }
             for page in product.pages() {
                 if !ids.insert(&page.id) {
                     problems.push(format!("page id `{}` is used twice", page.id));
@@ -378,11 +385,16 @@ impl SiteMap {
         self.products.iter().filter(|p| p.is_public()).collect()
     }
 
-    /// The product that owns the page `page_id`.
+    /// The product that owns the page `page_id`. A standalone page has none.
     pub fn product_of(&self, page_id: &str) -> Option<&Product> {
         self.products
             .iter()
-            .find(|p| p.pages().any(|page| page.id == page_id))
+            .find(|p| p.pages().any(|page| page.id == page_id && !page.standalone))
+    }
+
+    /// The page `page_id`, whichever product lists it.
+    pub fn page(&self, page_id: &str) -> Option<&Page> {
+        self.products.iter().flat_map(|p| p.pages()).find(|page| page.id == page_id)
     }
 
     /// Adds groups to the product `id`: the apps of the demo list are not written in the file.
@@ -471,7 +483,7 @@ impl SiteMap {
                     } else {
                         page.title.clone()
                     },
-                    p: product.name.clone(),
+                    p: if page.standalone { "Azlin".to_string() } else { product.name.clone() },
                     a: page.href.clone(),
                     d: "",
                 });

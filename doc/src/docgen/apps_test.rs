@@ -54,7 +54,7 @@ fn the_menu_has_the_groups_and_the_apps_of_the_owner_in_his_order() {
     assert_eq!(
         menu,
         vec![
-            ("Suite", vec!["Overview", "Workspace", "Apps", "FAQ"]),
+            ("Suite", vec!["Overview", "Workspace", "Apps", "FAQ", "Blog"]),
             ("Workspace", vec!["Drive", "Mail", "Meet", "Chat", "Writer", "Sheets", "Show"]),
             ("Collaboration", vec!["Calendar", "Notes", "Tasks", "Contacts", "PasswordManager"]),
             ("Development", vec!["Code", "Review", "ReviewCompanion", "Builder", "Terminal"]),
@@ -64,11 +64,11 @@ fn the_menu_has_the_groups_and_the_apps_of_the_owner_in_his_order() {
 }
 
 #[test]
-fn the_entries_of_the_suite_go_to_the_home_page_the_app_of_the_suite_the_apps_and_the_faq() {
+fn the_entries_of_the_suite_go_to_the_home_page_the_app_of_the_suite_the_apps_the_faq_and_the_blog() {
     let map = site_map();
     let suite = &map.product("workspace").unwrap().groups[0];
     let hrefs: Vec<&str> = suite.pages.iter().map(|p| p.href.as_str()).collect();
-    assert_eq!(hrefs, ["/", "/apps/workspace", "/apps", "/#faq"]);
+    assert_eq!(hrefs, ["/", "/apps/workspace", "/apps", "/#faq", "/blog"]);
     // The entry Workspace is the page of the app of the suite and stands where that page marks itself.
     let own = map.suite_app().expect("the map names the app of the suite");
     let workspace = &suite.pages[1];
@@ -117,7 +117,7 @@ fn an_app_in_no_group_is_a_hidden_demo_and_nothing_names_it() {
         .filter(|p| map.suite_app().is_none_or(|s| s.package != *p))
         .collect();
     assert_eq!(hidden, expected, "the apps that are not in a group");
-    let index = index_html(&map, &m, &IndexMap::new());
+    let index = index_html(&map, &m);
     let menu = crate::docgen::azlin_nav("workspace");
     let paths = hidden_paths();
     assert_eq!(paths.len(), expected.len());
@@ -134,7 +134,7 @@ fn an_app_in_no_group_is_a_hidden_demo_and_nothing_names_it() {
 fn every_listed_app_is_in_the_menu_the_drawer_and_the_list() {
     let map = site_map();
     let m = manifest();
-    let index = index_html(&map, &m, &IndexMap::new());
+    let index = index_html(&map, &m);
     let menu = crate::docgen::azlin_nav("workspace");
     for a in map.app_groups.iter().flat_map(|g| g.apps.iter()) {
         let path = format!("/apps/{}", slug(&map, app(&m, &a.package)));
@@ -206,7 +206,7 @@ fn an_app_that_exists_only_as_a_qa_build_is_on_no_page() {
 fn the_index_lists_the_apps_of_every_group_and_shows_no_label() {
     let map = site_map();
     let m = manifest();
-    let html = index_html(&map, &m, &IndexMap::new());
+    let html = index_html(&map, &m);
     for group in &map.app_groups {
         assert!(html.contains(&format!("<h2>{}</h2>", group.title)), "{}", group.title);
         for listed in &group.apps {
@@ -572,7 +572,7 @@ fn the_web_link_is_external_has_a_name_and_a_tooltip_and_its_arrow_is_an_icon() 
 }
 
 #[test]
-fn the_page_header_the_list_and_the_other_pages_of_an_app_carry_the_web_link() {
+fn the_main_page_of_an_app_carries_the_web_link_and_its_docs_its_releases_and_the_list_do_not() {
     let map = site_map();
     let m = manifest();
     let a = app(&m, "AzReview");
@@ -585,16 +585,19 @@ fn the_page_header_the_list_and_the_other_pages_of_an_app_carry_the_web_link() {
         page.find(link).unwrap() < page.find("<section class=\"app-section\">").unwrap(),
         "the link is in the header, above the page"
     );
-    assert!(releases_html(&map, a, "0.2.0", Some(&c), "").contains(link));
-    assert!(docs_html(&map, a, None, &[], Some(&c)).contains(link));
-    let mut copies = IndexMap::new();
-    copies.insert("AzReview".to_string(), c.clone());
-    let list = index_html(&map, &m, &copies);
-    assert_eq!(list.matches("class=\"app-web\"").count(), 1, "{list}");
-    assert!(list.contains(link));
+    // the docs and the releases have no Web link, whatever the address: the Download button is not there
+    for (name, html) in [
+        ("releases", releases_html(&map, a, "0.2.0", Some(&c), "")),
+        ("docs", docs_html(&map, a, None, &[], Some(&c))),
+    ] {
+        assert!(!html.contains("app-web") && !html.contains("review.azlin.io"), "{name}: {html}");
+    }
+    // the list names the apps and links their pages: it has no Web link, for an app with an address either
+    let list = index_html(&map, &m);
+    assert!(!list.contains("app-web"), "{list}");
+    assert!(list.contains("<li><a href=\"/apps/review\">Review</a></li>"), "{list}");
     // no address, no link
     assert!(!app_html(&map, a, "0.2.0", &[], None).contains("app-web"));
-    assert!(!index_html(&map, &m, &IndexMap::new()).contains("app-web"));
 }
 
 /// The cards are made from the data. The hand-written cards, the Coming soon pill and its style
@@ -1421,11 +1424,38 @@ fn a_map_without_an_app_of_the_suite_draws_no_section_and_no_entry() {
     assert_eq!(suite_section(&map, Some(&suite_copy(true))), "");
     let suite = &map.product("workspace").unwrap().groups[0];
     let titles: Vec<&str> = suite.pages.iter().map(|p| p.title.as_str()).collect();
-    assert_eq!(titles, ["Overview", "Workspace", "Apps", "FAQ"]);
+    assert_eq!(titles, ["Overview", "Workspace", "Apps", "FAQ", "Blog"]);
+    assert_eq!(suite_front_html(&map, &manifest(), Path::new("/nonexistent"), Some(&suite_copy(true))), "");
     // The menu of every page has a group of that name, so the list is what has to leave it out.
-    let list = index_html(&map, &manifest(), &IndexMap::new());
+    let list = index_html(&map, &manifest());
     assert!(!list.contains("<h2>Suite</h2>"), "{list}");
     assert!(!list.contains("Azlin Workspace"), "{list}");
+}
+
+#[test]
+fn the_front_page_section_of_the_suite_has_the_head_the_description_and_the_sections_of_its_page_and_no_list() {
+    let map = suite_map(suite_entry("Azlin Workspace", "workspace", None));
+    let c = suite_copy(true);
+    let m = manifest();
+    let html = suite_front_html(&map, &m, Path::new("/nonexistent"), Some(&c));
+    assert!(html.starts_with("<section class=\"app-section suite-section first-content-section\""), "{html}");
+    assert!(
+        html.contains("<h2 class=\"suite-title\"><a href=\"/apps/workspace\">Azlin Workspace</a> <span class=\"pill\">Beta</span></h2>"),
+        "{html}"
+    );
+    assert!(html.contains("Install and update the Azlin apps") && html.contains("class=\"app-features\""), "{html}");
+    for absent in ["app-main", "app-links", "id=\"downloads\"", "docs-card", "<script>", "app-web"] {
+        assert!(!html.contains(absent), "the front page has no `{absent}`: {html}");
+    }
+    // the same sections, with the same pictures and words, as the page of the app
+    let shots = screens_or_placeholders(Path::new("/nonexistent"), "workspace");
+    let page = app_html(&map, app(&m, "AzWorkspace"), "0.2.0", &shots, Some(&c));
+    let block = |h: &str| h[h.find("<div class=\"app-features\">").unwrap()..].split("</section>").next().unwrap().to_string();
+    assert_eq!(block(&html), block(&page));
+    // an app without a package in the demo list draws nothing
+    let mut other = map.clone();
+    other.front_apps.iter_mut().filter(|f| f.suite).for_each(|f| f.package = "AzNoSuchApp".to_string());
+    assert_eq!(suite_front_html(&other, &m, Path::new("/nonexistent"), Some(&c)), "");
 }
 
 #[test]
@@ -1515,12 +1545,13 @@ fn the_app_of_the_suite_is_the_workspace_entry_of_the_suite_listed_first_and_not
             ("Overview", "/"),
             ("Workspace", "/apps/workspace"),
             ("Apps", "/apps"),
-            ("FAQ", "/#faq")
+            ("FAQ", "/#faq"),
+            ("Blog", "/blog")
         ]
     );
     let m = manifest();
     assert!(is_listed(&map, app(&m, "AzWorkspace")));
-    let index = index_html(&map, &m, &IndexMap::new());
+    let index = index_html(&map, &m);
     let suite_at = index.find("<h2>Suite</h2>").expect("the list has the suite first");
     assert!(suite_at < index.find("<h2>Workspace</h2>").unwrap(), "{index}");
     assert!(index.contains("<a href=\"/apps/workspace\">Azlin Workspace</a>"), "{index}");

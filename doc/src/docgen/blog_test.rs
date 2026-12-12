@@ -158,6 +158,49 @@ fn the_header_is_not_part_of_the_post() {
     assert!(!post.content.contains("show-email"));
 }
 
+// ---- the address -------------------------------------------------------------------------------
+
+#[test]
+fn the_blog_is_a_page_of_the_root_with_its_posts_below_it_and_no_pill_is_lit() {
+    let pages = pages();
+    assert_eq!(pages[0].0, "blog");
+    for post in get_blog_list() {
+        assert!(pages.iter().any(|(path, _)| *path == format!("blog/{}", post.file_name)), "{}", post.file_name);
+    }
+    let index = &pages[0].1;
+    for post in get_blog_list() {
+        assert!(index.contains(&format!("href=\"/blog/{}\"", post.file_name)), "{index}");
+        assert!(!index.contains(&format!("{}.html", post.file_name)), "a link of the blog has no .html: {index}");
+    }
+    for (path, html) in &pages {
+        assert!(!html.contains("/ui/blog"), "{path}: a link into /ui");
+        // listed below the FAQ and lit there, and no tab of a product is lit
+        assert!(html.contains("<li><a href=\"/blog\" aria-current=\"page\">Blog</a></li>"), "{path}");
+        assert!(!html.contains("aria-current=\"true\""), "{path}: a pill is lit");
+        assert!(!html.contains("class=\"fl-beta\""), "{path}: the beta banner is the one of a product");
+        // the neutral header: no color of a product on the page
+        assert!(!html.contains("<html lang=\"en\" data-accent"), "{path}");
+        assert_eq!(html.matches("<p class=\"dropcap-kanzlei ").count(), usize::from(path != "blog"), "{path}");
+    }
+    let post = &pages[1].1;
+    assert!(post.contains("<a href=\"/blog\">&larr; Back to blog</a>"), "{post}");
+}
+
+#[test]
+fn the_old_addresses_of_the_posts_forward_to_the_new_ones() {
+    let redirects = legacy_redirects();
+    assert_eq!(redirects.len(), get_blog_list().len());
+    for (post, (from, to)) in get_blog_list().iter().zip(&redirects) {
+        assert_eq!(from, &format!("/ui/blog/{}", post.file_name));
+        assert_eq!(to, &format!("/blog/{}", post.file_name));
+    }
+    // the index is forwarded by the site map
+    let map = SiteMap::embedded();
+    assert!(map.redirects.iter().any(|r| r.from == "/ui/blog" && r.to == "/blog"));
+    assert_eq!(LEGACY_PATH, "/ui/blog");
+    assert_eq!(BLOG_PATH, "/blog");
+}
+
 // ---- the index --------------------------------------------------------------------------------
 
 #[test]

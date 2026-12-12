@@ -224,8 +224,8 @@ pub fn write_site(
         .unwrap_or_default();
     let apps_map = docgen::apps::site_map();
     let screens = project_root.join("doc").join("target").join("site-screens");
-    // The hero links directly to the Workspace app product page and its web version (no inlined
-    // duplicate of /apps/workspace on the front page).
+    // The hero links to the Workspace app product page and its web version. The section under it shows what
+    // the page says (`suite_front_html`).
     let hero_actions = match apps_map.suite_app() {
         Some(suite) => {
             let web = app_copy
@@ -250,6 +250,15 @@ pub fn write_site(
                 &latest,
                 &|package: &str| docgen::app_copy::card_html(app_copy.get(package)),
                 &|package: &str| app_copy.get(package).and_then(|c| c.web.clone()),
+            ),
+        )
+        .replace(
+            "<!-- SUITE_SECTION -->",
+            &docgen::apps::suite_front_html(
+                &apps_map,
+                &dllgen::demo_apps::Manifest::embedded(),
+                &screens,
+                apps_map.suite_app().and_then(|suite| app_copy.get(&suite.package)),
             ),
         )
         .replace("    <!-- HEAD -->\n", "")
@@ -284,6 +293,19 @@ pub fn write_site(
     // layout of an app page, unlisted, found by the button of their product only.
     for (path, html) in docgen::tool_pages::pages(&docgen::apps::site_map()).map_err(anyhow::Error::msg)? {
         write_page(root_dir, &path, &html, &mut written)?;
+    }
+    // The blog: a page of the root that belongs to no product (`blog` in site_map.toml), and a stub for each
+    // post at the address it had below /ui. The index at /ui/blog is a redirect of the site map.
+    for (path, html) in docgen::blog::pages() {
+        write_page(root_dir, &path, &html, &mut written)?;
+    }
+    for (from, to) in docgen::blog::legacy_redirects() {
+        write_page(
+            root_dir,
+            from.trim_matches('/'),
+            &dllgen::deploy::redirect_stub_html(&to),
+            &mut written,
+        )?;
     }
     docgen::storage_pages::write_assets(project_root, root_dir)?;
     docgen::product_page::write_assets(project_root, root_dir)?;
