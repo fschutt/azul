@@ -1271,8 +1271,13 @@ pub fn azlin_nav(active: &str) -> String {
     let notify_popover = notify::banner_popover(&banner);
     let drawer = site_nav::drawer_html(&map, active);
     let theme_toggle = azlin_theme_toggle();
-    // On the pages of a product the glass disc of the orb takes its color.
-    let orb = azlin_orb(map.product_of(active).map(|p| p.accent.as_str()));
+    // On the pages of a product the glass disc of the orb takes its color. The blog belongs to no product: its
+    // disc is the liturgical wheel.
+    let orb = if active == favicon::BLOG_ID {
+        azlin_blog_orb()
+    } else {
+        azlin_orb(map.product_of(active).map(|p| p.accent.as_str()))
+    };
     format!(
         r##"<a href="#main-content" class="skip-to-content">Skip to main content</a>
   <nav class="navbar" aria-label="Main navigation">
@@ -1313,8 +1318,17 @@ pub fn azlin_nav(active: &str) -> String {
 /// the color of the product. The well, the collar and the gold edge of the mark are the same on
 /// every page.
 pub fn azlin_orb(accent: Option<&str>) -> String {
-    let home = orb::orb_mark(accent, "orb-h-");
-    let menu = orb::orb_mark(accent, "orb-m-");
+    orb_socket(&orb::orb_mark(accent, "orb-h-"), &orb::orb_mark(accent, "orb-m-"))
+}
+
+/// The socket of the blog: the same layers around the mark of the blog ([`orb::blog_mark`]), whose disc is the
+/// liturgical wheel, spun a little, with the blue of the logo over its middle and the white arrow on top.
+pub fn azlin_blog_orb() -> String {
+    orb_socket(&orb::blog_mark("orb-h-"), &orb::blog_mark("orb-m-"))
+}
+
+/// The two sockets around two copies of a mark, `home` for the link and `menu` for the button of a phone.
+fn orb_socket(home: &str, menu: &str) -> String {
     format!(
         r##"<a href="/" class="fl-orb fl-orb-home" aria-label="Go to the homepage">
           <span class="fl-orb-well" aria-hidden="true">

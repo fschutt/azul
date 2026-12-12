@@ -125,3 +125,38 @@ fn a_page_names_erp_and_present_once_in_the_flyover_and_once_in_the_drawer_and_n
     assert!(!html.contains("/apps/reader") && !html.contains(">Reader<"), "the Reader is in no menu");
     assert!(!html.contains(">Show<"), "the app is called Present");
 }
+
+/// The pages of the blog carry the orb with the liturgical wheel in both sockets, with ids that no other mark of the
+/// page uses. The pages of a product, and a page of no product, keep the orb in their color.
+#[test]
+fn the_blog_has_the_wheel_in_both_orbs_and_every_other_page_keeps_its_color() {
+    let html = azlin_nav("blog");
+    assert_eq!(html.matches("<svg class=\"nav-brand-logo\"").count(), 2);
+    assert_eq!(html.matches("<g opacity=\"0.5\" transform=\"rotate(-2.5 13.229 13.229)\">").count(), 2, "the wheel in each orb");
+    for prefix in ["orb-h-", "orb-m-"] {
+        for id in ["b", "c", "blue"] {
+            assert_eq!(html.matches(&format!("id=\"{prefix}{id}\"")).count(), 1, "{prefix}{id}");
+        }
+        assert!(!html.contains(&format!("id=\"{prefix}a\"")), "the blue disc of the logo is gone");
+    }
+    let mut ids: Vec<&str> = html.split("id=\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+    let all = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), all, "an id is used twice in the navigation of the blog");
+    // the sockets around the marks are the ones of every page
+    let socket = |html: &str| {
+        let a = html.find("<span class=\"fl-orb-well\"").unwrap();
+        let b = html.find("<span class=\"fl-orb-stone\">").unwrap();
+        html[a..b].to_string()
+    };
+    assert_eq!(socket(&html), socket(&azlin_nav("workspace")));
+    // the other pages: no wheel
+    let map = apps::site_map();
+    for product in map.public_products() {
+        let page = azlin_nav(&product.home().unwrap().id);
+        assert!(!page.contains("<g opacity=") && !page.contains("#6600b3") && page.contains("id=\"orb-h-a\""), "{}", product.id);
+    }
+    let elsewhere = azlin_nav("nowhere");
+    assert!(!elsewhere.contains("<g opacity=") && elsewhere.contains("id=\"orb-h-a\""));
+}
