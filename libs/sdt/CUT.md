@@ -7,6 +7,10 @@ unknown member that is not named in `crit` is ignored (section 2.14, last line).
 
 Section numbers below are the specification's.
 
+This is a draft of version 1. Where the specification left a byte layout open, this file fixes it (the key-derivation info, the info of a
+key slot, the rows of the prelude, the layout of the footer and the META block), and the test vectors pin the result. The layout may still
+change before the first real page is published; after that, a change is a new format version.
+
 ## In
 
 - The prelude and the 4096 byte head with up to 16 key slots (2.4, 2.5). Slot types `empty` and `hpke`. The reader
