@@ -1,0 +1,22 @@
+id = "tool-clang"
+title = "the smoke test of tools.json for clang 0.160000.1 still gives what it expects"
+guards = ["clang"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["clang"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_CLANG\" --entrypoint clang -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["clang version"]
+
+[stock]
+result = "passes"
+seen = "stock Wasmer 7.6.0, 2026-12-12, run 48985102790 (ubuntu-24.04 runner)"

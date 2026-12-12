@@ -152,3 +152,104 @@ fn two_marks_with_different_prefixes_share_no_id() {
         assert!(a.contains(&format!("id=\"orb-h-{id}\"")) && !b.contains(&format!("id=\"orb-h-{id}\"")));
     }
 }
+
+// ---- the orb of the blog -----------------------------------------------------------------------
+
+/// The position of the first `needle` in `svg`.
+fn place(svg: &str, needle: &str) -> usize {
+    svg.find(needle).unwrap_or_else(|| panic!("no `{needle}` in {svg}"))
+}
+
+#[test]
+fn the_logo_of_the_blog_has_the_wheel_for_its_disc_and_the_arrow_last() {
+    let svg = blog_logo(LOGO).unwrap();
+    // the blue disc of the logo is gone, its stops with it
+    assert!(!svg.contains("id=\"a\"") && !svg.contains("url(#a)") && !svg.contains(DISC_LO), "{svg}");
+    // the wheel, then its blur steps, then the blue middle, then the gold edge, then the arrow with its shadow
+    let sharp = place(&svg, "<circle cx=\"13.229\" cy=\"13.229\" r=\"13\" fill=\"#6600b3\"/>");
+    let first = place(&svg, "<g opacity=\"0.5\" transform=\"rotate(-2.5 13.229 13.229)\">");
+    let last = place(&svg, "<g opacity=\"0.143\" transform=\"rotate(7.5 13.229 13.229)\">");
+    let blue = place(&svg, "fill=\"url(#blue)\"");
+    let edge = place(&svg, "<circle cx=\"13.229\" cy=\"13.229\" r=\"12.729\" fill=\"none\" stroke=\"url(#b)\" stroke-width=\"0.591\"/>");
+    let shadow = place(&svg, "filter=\"url(#c)\"");
+    let arrow = place(&svg, "fill=\"#fff\"");
+    let order = [sharp, first, last, blue, edge, shadow, arrow];
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "wheel, blur steps, blue middle, gold edge, shadow, arrow: {order:?}");
+    // the arrow is the last shape of the file
+    let tail = &svg[svg.rfind("<path").unwrap()..];
+    assert!(tail.contains("fill=\"#fff\"") && tail.matches("<path").count() == 1 && !tail.contains("<circle"), "{tail}");
+    assert_eq!(svg.matches("<g opacity=").count(), 6, "six copies lie over the sharp wheel");
+    // seven wheels of a disc and seven wedges each, the blue middle and the gold edge; the two arrows
+    assert_eq!(svg.matches("<circle").count(), 7 + 2);
+    assert_eq!(svg.matches("<path").count(), 7 * 7 + 2);
+    // the gold edge is the outer half of the stroke the logo had, so it is as thick as on the other pages
+    assert!(svg.contains("stroke-width=\"0.591\"") && !svg.contains("stroke-width=\"1.1815\""));
+    // the wheel is the one of the favicon, byte for byte
+    assert!(svg.contains(&favicon::wheel_disc()));
+    assert!(svg.contains(&favicon::wheel_defs()));
+}
+
+#[test]
+fn the_logo_of_the_blog_has_no_address_but_its_namespace_and_keeps_what_the_logo_has() {
+    let svg = blog_logo(LOGO).unwrap();
+    assert_eq!(svg.matches("http").count(), 1, "only the namespace");
+    for absent in ["href", "<use", "<image", "<script", "@import", "data:"] {
+        assert!(!svg.contains(absent), "{absent}");
+    }
+    // the gold gradient and the blurred shadow of the arrow are the ones of the logo
+    for kept in ["<linearGradient id=\"b\"", "<filter id=\"c\"", "<feGaussianBlur stdDeviation=\"1.0502595\"/>", "filter=\"url(#c)\""] {
+        assert!(svg.contains(kept), "{kept}");
+    }
+    assert!(svg.contains("viewBox=\"0 0 26.458 26.458\""));
+    assert!(svg.len() > 5_000 && svg.len() < 16_000, "{} bytes", svg.len());
+    // the white arrow is still the arrow of the logo
+    assert_eq!(svg.matches("d=\"m-99.242 110.58-4.4863 8.7261 3.1723 0.01379 1.4449-2.7965 1.6185 2.798 3.2565-0.00718z\"").count(), 2);
+}
+
+#[test]
+fn a_logo_that_is_not_the_one_the_blog_orb_expects_is_refused() {
+    assert!(blog_logo("<svg></svg>").is_err());
+    let twice = LOGO.replace("</svg>", "<circle cx=\"1\" cy=\"1\" r=\"1\"/></svg>");
+    assert!(blog_logo(&twice).is_err());
+    let other = LOGO.replace("fill=\"url(#a)\"", "fill=\"#000\"");
+    assert!(blog_logo(&other).is_err());
+}
+
+#[test]
+fn the_inline_mark_of_the_blog_has_its_own_ids_and_every_reference_finds_one() {
+    for prefix in ["orb-h-", "orb-m-"] {
+        let svg = blog_mark(prefix);
+        assert!(svg.starts_with("<svg class=\"nav-brand-logo\" viewBox=\"0 0 26.458 26.458\" role=\"img\" aria-label=\"Azul\""));
+        assert!(svg.trim_end().ends_with("</svg>"));
+        assert!(!svg.contains("xmlns"), "no namespace in an inline svg");
+        for id in BLOG_IDS {
+            assert_eq!(svg.matches(&format!("id=\"{prefix}{id}\"")).count(), 1, "{prefix}{id}");
+            assert!(svg.contains(&format!("url(#{prefix}{id})")), "{prefix}{id}");
+            assert!(!svg.contains(&format!("id=\"{id}\"")), "the plain id {id} is left");
+            assert!(!svg.contains(&format!("url(#{id})")), "the plain reference {id} is left");
+        }
+        let defined: Vec<&str> = svg.split("id=\"").skip(1).map(|s| &s[..s.find('"').unwrap()]).collect();
+        assert_eq!(defined.len(), BLOG_IDS.len(), "{defined:?}");
+        for reference in svg.split("url(").skip(1) {
+            let id = reference.strip_prefix('#').expect("a reference to an id");
+            let id = &id[..id.find(')').unwrap()];
+            assert!(defined.contains(&id), "`{id}` is not defined in {defined:?}");
+        }
+    }
+}
+
+#[test]
+fn two_marks_of_the_blog_share_no_id_and_a_product_mark_has_none_of_the_wheel() {
+    let (a, b) = (blog_mark("orb-h-"), blog_mark("orb-m-"));
+    for id in BLOG_IDS {
+        assert!(a.contains(&format!("id=\"orb-h-{id}\"")) && !b.contains(&format!("id=\"orb-h-{id}\"")), "{id}");
+        assert!(b.contains(&format!("id=\"orb-m-{id}\"")) && !a.contains(&format!("id=\"orb-m-{id}\"")), "{id}");
+    }
+    // the mark of a product is the logo with its two stops swapped, as before
+    for accent in ACCENTS {
+        let mark = orb_mark(Some(accent), "orb-h-");
+        assert!(!mark.contains("<g opacity=") && !mark.contains("#6600b3") && !mark.contains("url(#orb-h-blue)"), "{accent}");
+        assert_eq!(mark.matches("<circle").count(), 1, "{accent}");
+        assert!(mark.contains("id=\"orb-h-a\""), "{accent}");
+    }
+}

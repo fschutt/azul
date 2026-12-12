@@ -31,6 +31,7 @@ on:
         options:
           - ubuntu-22.04
           - ubuntu-24.04
+          - ubuntu-22.04-arm
           - macos-15
           - macos-15-intel
           - windows-2022
@@ -53,6 +54,10 @@ on:
         default: false
       tag:
         description: 'Free text that ends up in the run name (scripts/remote.sh puts a unique one there to find its run)'
+        type: string
+        default: ''
+      lineage:
+        description: 'Name of a private build cache: the cache is kept and restored only by runs of the same name (empty: the shared one)'
         type: string
         default: ''
 
@@ -111,6 +116,9 @@ jobs:
 
       # The dependencies are what costs: the cache keeps the registry and the target directory of the last run of
       # the same command on the same lock file; the workspace crates are built again (their files are new).
+      # A run restores the newest cache of its lock file, and every run saves one of about 5 GB, so the repository's
+      # limit of 10 GB keeps only the last two: a build that goes on over several runs (state in target/) loses it to
+      # the runs of others. The input `lineage` puts such a chain under its own name in the key. Empty: the key is as before.
       - name: Rust build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -118,9 +126,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: remote-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ steps.key.outputs.command }}
+          key: remote-${{ inputs.lineage != '' && format('{0}-', inputs.lineage) || '' }}${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ steps.key.outputs.command }}
           restore-keys: |
-            remote-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
+            remote-${{ inputs.lineage != '' && format('{0}-', inputs.lineage) || '' }}${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
 
       # The cache can hold build outputs that are NEWER than this run's checkout: a run of the same command that started
       # a minute earlier and saved its cache while this one was still installing packages. cargo takes a workspace crate

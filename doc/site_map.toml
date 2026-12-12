@@ -233,16 +233,25 @@ to = "/blog"
 # ---------------------------------------------------------------------------------------------
 # The groups of apps in the flyover of the Workspace, the drawer and the list of apps, in order, and
 # the apps in each group in order. `package` is the app in scripts/demo_apps.toml, `name` the name the
-# menu shows. An app of the demo list that is in none of these groups is a hidden demo: its pages are
+# menu and the pages of the app show (the title, the headings, the releases). The package stays the
+# technical name. An app of the demo list that is in none of these groups is a hidden demo: its pages are
 # written and carry `noindex`, and no menu, list, card or sitemap names it.
 #
 # `linked = false` on an app is the one switch that takes it off the links. Its name stays in the menu, the
 # drawer and the list of apps as plain text. No page links its address, and it is not in the sitemap or the
 # search. Its pages are still written, with `noindex` and without links of their own, so an address typed by
 # hand keeps working. Delete the line to link the app again.
+#
+# `tile` on a group is the motif of the band on the pages of its apps: flame, wreath, vine or horns (the
+# files in doc/templates/patterns). An app in no group, and a group without a `tile`, has the horns.
+# Workspace has the vine: the daily work of mail, documents and tables, the growth of a business.
+# Collaboration has the wreath: people round one table, calendars, notes and tasks shared in a ring.
+# Development has the horns: the tools of the system, hard and angular. Personal has the flame: warm,
+# private things such as maps, news and music.
 
 [[app_group]]
 title = "Workspace"
+tile = "vine"
 
 [[app_group.app]]
 package = "AzDrive"
@@ -270,12 +279,11 @@ name = "Sheets"
 
 [[app_group.app]]
 package = "AzShow"
-name = "Show"
-
-# AzERP (/apps/erp) is not listed on purpose: it is a hidden demo, built and reachable by its address, named in no menu.
+name = "Present"
 
 [[app_group]]
 title = "Collaboration"
+tile = "wreath"
 
 [[app_group.app]]
 package = "AzCalendar"
@@ -299,6 +307,7 @@ name = "PasswordManager"
 
 [[app_group]]
 title = "Development"
+tile = "horns"
 
 [[app_group.app]]
 package = "AzCode"
@@ -310,7 +319,7 @@ name = "Review"
 
 [[app_group.app]]
 package = "AzCompanion"
-name = "ReviewCompanion"
+name = "Review Companion"
 
 [[app_group.app]]
 package = "AzBuilder"
@@ -322,6 +331,7 @@ name = "Terminal"
 
 [[app_group]]
 title = "Personal"
+tile = "flame"
 
 [[app_group.app]]
 package = "AzMaps"
@@ -335,12 +345,12 @@ name = "News"
 package = "AzPlayer"
 name = "Player"
 
+# The Reader is in no group: its mobile layout does not work yet, so it is a hidden demo. Its pages are
+# written with `noindex` and nothing names it. Add an entry here when the layout is fixed.
+
 [[app_group.app]]
-package = "AzReader"
-name = "Reader"
-# The mobile layout of the Reader does not work yet. Its name stays here as plain text and nothing links it.
-# Delete this line when the layout is fixed.
-linked = false
+package = "AzERP"
+name = "ERP"
 
 # ---------------------------------------------------------------------------------------------
 # The apps with a card on the front page. `name` is the name on the card, `package` the app in

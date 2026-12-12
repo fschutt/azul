@@ -828,7 +828,7 @@ fn the_lists_of_a_text_hang_the_same_on_every_page() {
 
 #[test]
 fn the_release_notes_of_an_app_have_a_hierarchy_room_and_a_hanging_indent() {
-    // The page of `/apps/<app>/releases`: the version (h2), its date, the sentence under it, then a month (h3) with its bullets (ul).
+    // The page of `/apps/<app>/releases`: the version and its date (h2), the sentence under it, then a month (h3) with its bullets (ul).
     let all = families();
     let (releases, docs) = (&all[5], &all[0]);
     assert_eq!(releases.name, "the releases of an app");
@@ -841,19 +841,62 @@ fn the_release_notes_of_an_app_have_a_hierarchy_room_and_a_hanging_indent() {
         assert!(above_month >= 24.0 && above_month > below_text, "at {width} px the month has {above_month} px above, the sentence {below_text} px below");
         let above_version = margin_px(&releases.rules, &releases.heading("h2"), "top", width).unwrap();
         assert!(above_version > above_month, "at {width} px the version has {above_version} px above, a month {above_month}");
+        // the date stands on the line of the version, with room before it
         let date = {
             let mut c = releases.body.clone();
-            c.push(el("p", &["app-release-date"], ""));
+            c.push(el("h2", &["app-release-head"], ""));
+            c.push(el("time", &["app-release-date"], ""));
             c
         };
-        let gap = margin_px(&releases.rules, &date, "bottom", width).unwrap();
-        assert!(gap > 0.0, "the date of a release has room under it");
+        let gap = margin_px(&releases.rules, &date, "left", width).unwrap();
+        assert!(gap > 0.0, "the date of a release has room before it");
         // the bullets hang by the indent of the lists of the guide
         let mut ul = releases.body.clone();
         ul.push(el("ul", &[], ""));
         let mut docs_ul = docs.body.clone();
         docs_ul.push(el("ul", &[], ""));
         assert_eq!(value(&releases.rules, &ul, "padding-left", width), value(&docs.rules, &docs_ul, "padding-left", width));
+    }
+}
+
+#[test]
+fn the_notes_of_a_release_are_set_in_by_one_and_a_half_em_at_every_width_and_the_lists_keep_their_markers() {
+    let all = families();
+    let releases = &all[5];
+    assert_eq!(releases.name, "the releases of an app");
+    // one rule, in no media query: the notes are set in the same on a phone and on a laptop
+    let own: Vec<&Rule> = releases.rules.iter().filter(|r| r.selector.contains("app-release-notes")).collect();
+    assert_eq!(own.len(), 1, "one rule sets the notes of a release");
+    assert!(own[0].media.is_empty(), "the indent of the notes is the same at every width: {:?}", own[0].media);
+    for width in WIDTHS {
+        let mut notes = releases.body.clone();
+        notes.push(el("div", &["app-release-notes"], ""));
+        let em = font_px(&releases.rules, &notes, width);
+        let indent = margin_px(&releases.rules, &notes, "left", width).expect("the notes have an indent");
+        assert!((indent - 1.5 * em).abs() < 0.01, "at {width} px the notes are set in by {indent} px, 1.5 em is {}", 1.5 * em);
+        // the line with the version and the date stands at the left edge
+        let mut head = releases.body.clone();
+        head.push(el("h2", &["app-release-head"], ""));
+        assert!(
+            matches!(value(&releases.rules, &head, "margin-left", width).as_deref(), None | Some("0")),
+            "at {width} px the heading line is not set in"
+        );
+        // a list in the notes keeps the padding that holds its markers, and no rule takes the markers away
+        let mut ul = notes.clone();
+        ul.push(el("ul", &[], ""));
+        let pad = value(&releases.rules, &ul, "padding-left", width).expect("a list has a padding");
+        assert!(pad.trim_end_matches("px").parse::<f64>().is_ok_and(|n| n > 0.0), "at {width} px a list has the padding {pad}");
+        for prop in ["list-style", "list-style-type"] {
+            let found = value(&releases.rules, &ul, prop, width);
+            assert!(!matches!(found.as_deref(), Some(v) if v.starts_with("none")), "at {width} px {prop} of a list is {found:?}");
+        }
+        // the date is a word of the heading line, not a block of its own
+        let mut date = head.clone();
+        date.push(el("time", &["app-release-date"], ""));
+        for prop in ["display", "float", "position"] {
+            let found = value(&releases.rules, &date, prop, width);
+            assert!(matches!(found.as_deref(), None | Some("inline")), "at {width} px {prop} of the date is {found:?}");
+        }
     }
 }
 
@@ -1131,15 +1174,14 @@ fn declared(rule: &Rule, prop: &str) -> Option<String> {
 }
 
 #[test]
-fn code_in_a_running_text_is_bold_and_as_tall_in_its_small_letters_as_the_text_around_it() {
+fn code_in_a_running_text_is_regular_and_as_tall_in_its_small_letters_as_the_text_around_it() {
     let calmet = include_bytes!("../../fonts/CalmetUI-Regular.ttf");
     let mono = include_bytes!("../../fonts/RedHatMono-VariableFont_wght.ttf");
     let (text_x, text_upem) = x_height(calmet);
     let (mono_x, mono_upem) = x_height(mono);
-    let bold_x = mono_x + mvar_x_height_delta(mono, 700.0);
     assert_eq!((text_x, text_upem, mono_x, mono_upem), (429.0, 1000.0, 488.0, 1000.0), "the fonts of the site changed: measure again");
-    assert_eq!(bold_x, 516.0, "x-height of Red Hat Mono at 700");
-    let wanted = (text_x / text_upem) / (bold_x / mono_upem);
+    assert_eq!(mvar_x_height_delta(mono, 400.0), 0.0, "the regular weight is the default of the axis: no change of the x-height");
+    let wanted = (text_x / text_upem) / (mono_x / mono_upem);
 
     let rules = rules_of(FLORA);
     let root = [el("html", &[], "")];
@@ -1147,12 +1189,12 @@ fn code_in_a_running_text_is_bold_and_as_tall_in_its_small_letters_as_the_text_a
     let em: f64 = size.strip_suffix("em").expect("a size in em").parse().unwrap();
     assert_eq!(em, (wanted * 100.0).round() / 100.0, "the size is the ratio of the x-heights ({wanted}) in two places");
     // the small letters of the code stand as tall as the small letters of the text: within 3 percent
-    let code_x = em * bold_x / mono_upem;
+    let code_x = em * mono_x / mono_upem;
     assert!((code_x / (text_x / text_upem) - 1.0).abs() <= 0.03, "the code is {code_x} em high in its small letters, the text {} em", text_x / text_upem);
-    assert_eq!(value(&rules, &root, "--fl-code-weight", 1280).as_deref(), Some("700"));
-    assert!((0.82..=0.88).contains(&em), "{em}");
+    assert_eq!(value(&rules, &root, "--fl-code-weight", 1280).as_deref(), Some("400"), "code is never bold");
+    assert!((0.82..=0.9).contains(&em), "{em}");
 
-    // the weight is a real face: the variable font of the page covers 700, so no bold is drawn by the browser
+    // the weight is a real face of the variable font of the page, so the browser draws nothing false
     let flora = strip_comments(FLORA);
     let at = flora.find("font-family: 'Red Hat Mono'").expect("the face of the code");
     let face = &flora[at..at + flora[at..].find('}').unwrap()];
@@ -1170,13 +1212,13 @@ fn code_in_a_running_text_has_one_rule_with_the_two_tokens_and_a_padding_that_sc
     let padding = declared(&rule, "padding").unwrap();
     assert!(padding.split_whitespace().all(|p| p.ends_with("em")), "the padding is in em of the code itself: {padding}");
     assert!(declared(&rule, "background").is_some() && declared(&rule, "border").is_some(), "the chip stays");
-    // a heading that holds code gives the code its own size and weight
+    // a heading that holds code gives the code its size, and the weight of code
     let heading = rules_of(FLORA).into_iter().find(|r| r.selector.contains("h2 code")).expect("the rule of code in a heading");
     for tag in ["h1 code", "h2 code", "h3 code", "h4 code"] {
         assert!(heading.selector.contains(tag), "{tag}");
     }
     assert_eq!(declared(&heading, "font-size").as_deref(), Some("inherit"));
-    assert_eq!(declared(&heading, "font-weight").as_deref(), Some("inherit !important"));
+    assert_eq!(declared(&heading, "font-weight").as_deref(), Some("var(--fl-code-weight) !important"), "a heading is no reason to bold the code in it");
 }
 
 #[test]
@@ -1200,11 +1242,142 @@ fn no_other_rule_sizes_code_in_a_running_text() {
                             );
                         }
                         if k == "font-weight" {
-                            assert!(v.starts_with("var(--fl-code-weight)") || v.starts_with("inherit"), "{name}: {sel} sets the weight {v}");
+                            assert!(v.starts_with("var(--fl-code-weight)"), "{name}: {sel} sets the weight {v}");
                         }
                     }
                 }
             }
         }
     }
+}
+
+// ======================================================================================================================
+// Inline code is never bold
+// ======================================================================================================================
+
+/// The tag a selector styles: the last compound without its classes, ids and pseudo-classes. `th code` gives `code`.
+fn subject_tag(selector: &str) -> &str {
+    let last = selector.split(|c: char| c.is_whitespace() || matches!(c, '>' | '+' | '~')).filter(|t| !t.is_empty()).last().unwrap_or("");
+    last.split(|c: char| matches!(c, '.' | '#' | '[' | ':')).next().unwrap_or("")
+}
+
+/// The numeric weight of a value of `font-weight`, with `var(--fl-code-weight)` read from the root. `None` for a value that
+/// does not say a weight (`inherit` takes the weight of the bold text around the code).
+fn weight_number(rules: &[Rule], v: &str) -> Option<u32> {
+    let v = v.replace("!important", "");
+    let v = v.trim();
+    match v {
+        "normal" | "lighter" => Some(400),
+        "bold" | "bolder" => Some(700),
+        _ => match v.strip_prefix("var(").and_then(|r| r.strip_suffix(')')) {
+            Some(name) => value(rules, &[el("html", &[], "")], name.trim(), 1280).and_then(|t| t.parse().ok()),
+            None => v.parse().ok(),
+        },
+    }
+}
+
+#[test]
+fn no_rule_gives_code_a_weight_above_normal() {
+    let mut seen = 0;
+    for (name, css) in ALL_SHEETS {
+        let rules = rules_of(css);
+        for r in &rules {
+            for decl in r.body.split(';') {
+                let Some((k, v)) = decl.split_once(':') else { continue };
+                if k.trim() == "--fl-code-weight" {
+                    assert!(weight_number(&rules, v).is_some_and(|w| w <= 400), "{name}: the token of the weight of code is {v}");
+                    seen += 1;
+                }
+            }
+            let mut about_code = false;
+            for sel in split_list(&r.selector) {
+                if !matches!(subject_tag(sel), "code" | "kbd" | "samp") {
+                    continue;
+                }
+                for decl in r.body.split(';') {
+                    let Some((k, v)) = decl.split_once(':') else { continue };
+                    if k.trim() == "font-weight" {
+                        let weight = weight_number(&rules, v);
+                        assert!(weight.is_some_and(|w| w <= 400), "{name}: `{sel}` gives code the weight {}: code is never bold", v.trim());
+                        about_code = true;
+                    }
+                }
+            }
+            seen += usize::from(about_code);
+        }
+    }
+    // the token, the rule of the inline code and the rule of the code in a heading
+    assert_eq!(seen, 3, "the rules about the weight of code changed: read this test again");
+}
+
+#[test]
+fn only_the_sheet_rule_and_the_two_rules_of_code_force_a_weight() {
+    // A bold element around code (a strong, a b, a table head, a term, a heading) cannot reach the code: the code declares its own
+    // weight with !important, and the only other forced weight is the 400 of every element.
+    let mut forced: Vec<(String, String, String)> = Vec::new();
+    for (name, css) in ALL_SHEETS {
+        for r in rules_of(css) {
+            for decl in r.body.split(';') {
+                if let Some((k, v)) = decl.split_once(':') {
+                    if k.trim() == "font-weight" && v.contains("!important") {
+                        forced.push((name.to_string(), r.selector.split_whitespace().collect::<Vec<_>>().join(" "), v.trim().to_string()));
+                    }
+                }
+            }
+        }
+    }
+    let rules = rules_of(FLORA);
+    assert_eq!(forced.len(), 3, "{forced:?}");
+    assert_eq!(forced[0], ("flora.css".into(), ":not(pre) > code, :not(pre) > kbd".into(), "var(--fl-code-weight) !important".into()));
+    assert!(forced[1].1.starts_with("h1 code, h2 code") && forced[1].2 == "var(--fl-code-weight) !important", "{:?}", forced[1]);
+    assert_eq!((forced[2].0.as_str(), forced[2].1.as_str(), forced[2].2.as_str()), ("flora.css", "*", "400 !important"));
+    for (_, _, v) in forced.iter().take(2) {
+        assert_eq!(weight_number(&rules, v), Some(400));
+    }
+}
+
+#[test]
+fn bold_markdown_around_code_renders_plain_code_that_the_rule_of_code_reaches() {
+    let html = super::blog::render_markdown(
+        "**`_delete`** and __`last_sync: i64?`__ and ***`x`***\n\n| `Call` | Returns |\n|---|---|\n| **`a`** | `b` |\n\n## The `Dom` type\n\nTerm\n: **`c`**\n",
+    );
+    for expected in [
+        "<strong><code>_delete</code></strong>",
+        // two underscores are an underline in this renderer, not bold
+        "<u><code>last_sync: i64?</code></u>",
+        "<em><strong><code>x</code></strong></em>",
+        "<th><code>Call</code></th>",
+        "<td><strong><code>a</code></strong></td>",
+        "<td><code>b</code></td>",
+        "<code>Dom</code>",
+    ] {
+        assert!(html.contains(expected), "{expected} is not in {html}");
+    }
+    // the renderer writes no weight of its own: no style, no class, no <b> around the code
+    assert!(!html.contains("style=") && !html.contains("<b>") && !html.contains("font-weight"), "{html}");
+    assert!(html.matches("<code").count() >= 7 && html.matches("<code>").count() == html.matches("<code").count(), "{html}");
+    // the one rule of code reaches the code in every parent but a <pre>, and gives it the weight of code
+    let rule = inline_code_rule();
+    assert!(rule.selector.contains(":not(pre) > code"), "{}", rule.selector);
+    let rules = rules_of(FLORA);
+    let weight = declared(&rule, "font-weight").unwrap();
+    assert_eq!(weight_number(&rules, &weight), Some(400));
+}
+
+#[test]
+fn no_generator_wraps_code_in_bold() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("docgen");
+    let bold_code = regex::Regex::new(r"(?s)<(strong|b)(\s[^>]*)?>\s*<code").unwrap();
+    let mut files = 0;
+    for entry in walkdir::WalkDir::new(&root).into_iter().filter_map(Result::ok) {
+        let path = entry.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.ends_with(".rs") || name.ends_with("_test.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(path).unwrap();
+        files += 1;
+        assert!(!bold_code.is_match(&text), "{}: a generator writes <strong><code>: code is never bold, write the plain code", path.display());
+    }
+    assert!(files > 20, "only {files} generators read");
 }

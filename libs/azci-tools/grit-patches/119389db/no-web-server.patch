@@ -1,0 +1,15 @@
+grit-git needs a web server (axum, tokio) only for its instaweb and test-httpd programs.
+Tokio does not build for WASIX, and we need neither program. We build only grit-git.
+Ours, not sent upstream.
+
+--- a/grit-git/Cargo.toml
++++ b/grit-git/Cargo.toml
+@@ -55,8 +55,6 @@
+ shell-words.workspace = true
+ filetime.workspace = true
+ atty = "0.2"
+-axum = "0.8"
+-tokio = { version = "1", features = ["full"] }
+ 
+ [target.'cfg(unix)'.dependencies]
+ nix = { workspace = true }

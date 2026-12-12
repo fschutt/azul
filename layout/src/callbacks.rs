@@ -580,7 +580,7 @@ pub enum CallbackChange {
     /// `ChangeNodeCssProperties`, this does not mutate the node's static
     /// `css_props` - the override layer is read at higher priority by the
     /// property resolution pipeline, so animating a handful of properties
-    /// per frame stays cheap. Passing `CssProperty::Initial` for a property
+    /// per frame stays cheap. Passing a property whose value is `Initial`
     /// removes any prior override for that type on the same node.
     OverrideNodeCssProperties {
         dom_id: DomId,
@@ -3514,7 +3514,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Applies transient CSS property overrides on `(dom_id, node_id)` without re-cascading stylesheets (`CssProperty::Initial` clears a prior override).
+    /// Applies transient CSS property overrides on `(dom_id, node_id)` without re-cascading stylesheets (a property whose value is `Initial` clears a prior override).
     ///
     /// # Arguments
     ///
@@ -3978,7 +3978,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::StartCursorBlinkTimer);
     }
 
-    /// Stop the cursor blink timer
+    /// Stops the caret blink timer that `start_cursor_blink_timer` starts.
     ///
     /// Called automatically when focus leaves a contenteditable element.
     pub fn stop_cursor_blink_timer(&mut self) {
@@ -5227,7 +5227,9 @@ impl CallbackInfo {
         unsafe { (*self.ref_data).current_window_state }
     }
 
-    /// Get current window flags
+    /// Returns the flags of the window as they are now, for example its frame state, visibility and focus.
+    ///
+    /// In a callback raised by a change of a flag, they differ from `get_previous_window_flags`.
     ///
     /// # Returns
     ///
@@ -5237,7 +5239,9 @@ impl CallbackInfo {
         self.get_current_window_state().flags
     }
 
-    /// Get current keyboard state
+    /// Returns the keyboard state as it is now: the held keys, the modifiers and the lock keys.
+    ///
+    /// In a callback raised by a key event, it differs from `get_previous_keyboard_state` by that key.
     ///
     /// # Returns
     ///
@@ -5247,7 +5251,9 @@ impl CallbackInfo {
         self.get_current_window_state().keyboard_state.clone()
     }
 
-    /// Get current mouse state
+    /// Returns the state of the primary pointer as it is now: the cursor position, the held buttons and the cursor type.
+    ///
+    /// In a callback raised by a mouse event, it differs from `get_previous_mouse_state` by that change.
     ///
     /// # Returns
     ///
@@ -5284,7 +5290,9 @@ impl CallbackInfo {
         unsafe { (*self.ref_data).previous_window_state }
     }
 
-    /// Get previous window flags
+    /// Returns the flags the window had before the event that raised this callback, or `None` if the window has no earlier state yet.
+    ///
+    /// Compare it with `get_current_window_flags` to see what changed.
     ///
     /// # Returns
     ///
@@ -5294,7 +5302,9 @@ impl CallbackInfo {
         Some(self.get_previous_window_state().as_ref()?.flags)
     }
 
-    /// Get previous keyboard state
+    /// Returns the keyboard state the window had before the event that raised this callback, or `None` if the window has no earlier state yet.
+    ///
+    /// Compare it with `get_current_keyboard_state` to see which key changed.
     ///
     /// # Returns
     ///
@@ -5309,7 +5319,9 @@ impl CallbackInfo {
         )
     }
 
-    /// Get previous mouse state
+    /// Returns the state of the primary pointer before the event that raised this callback, or `None` if the window has no earlier state yet.
+    ///
+    /// Compare it with `get_current_mouse_state` to see what changed.
     ///
     /// # Returns
     ///
@@ -7688,7 +7700,9 @@ impl CallbackInfo {
             .into()
     }
 
-    /// Get the event ID of the current event
+    /// Returns the event id of the latest raw input sample, or `None` when no input is active.
+    ///
+    /// The ids count up, so a larger id is a later event.
     ///
     /// # Returns
     ///
@@ -8669,7 +8683,7 @@ impl CallbackInfo {
         }
     }
 
-    /// Reads current system clipboard content outside a paste event, or `None` if empty or unsupported (use `get_clipboard_content` inside `On::Paste`).
+    /// Reads current system clipboard content outside a paste event, or `None` if empty or unsupported (use `get_clipboard_content` inside `FocusEventFilter::Paste`).
     ///
     /// # Returns
     ///
@@ -8679,7 +8693,7 @@ impl CallbackInfo {
         self.get_layout_window().app_services.clipboard.read().into()
     }
 
-    /// Sets custom clipboard content written when `On::Copy` or `On::Cut` completes.
+    /// Sets custom clipboard content written when `FocusEventFilter::Copy` or `FocusEventFilter::Cut` completes.
     ///
     /// # Arguments
     ///
@@ -8688,7 +8702,7 @@ impl CallbackInfo {
         self.set_copy_content(self.hit_dom_node, content);
     }
 
-    /// Queues `content` to be written to the system clipboard after the callback returns (pair with `prevent_default` in `On::Copy` to override default selection copying).
+    /// Queues `content` to be written to the system clipboard after the callback returns (pair with `prevent_default` in `FocusEventFilter::Copy` to override default selection copying).
     ///
     /// # Arguments
     ///
@@ -8726,7 +8740,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::Paste { content });
     }
 
-    /// Pastes system clipboard content into the currently focused node after dispatching `On::Paste` callbacks.
+    /// Pastes system clipboard content into the currently focused node after dispatching `FocusEventFilter::Paste` callbacks.
     pub fn paste_from_clipboard(&mut self) {
         self.push_change(CallbackChange::PasteFromClipboard);
     }
@@ -8838,7 +8852,7 @@ impl CallbackInfo {
         !self.get_node_selection_ranges(target).as_ref().is_empty()
     }
 
-    /// Get the length of text in a node
+    /// Returns the length of the text of a node in bytes (UTF-8), or `None` if the node does not exist.
     ///
     /// Useful for bounds checking in custom operations.
     ///
@@ -9455,7 +9469,7 @@ impl From<RenderImageCallback> for azul_core::callbacks::CoreRenderImageCallback
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct RenderImageCallbackInfo {
-    /// The ID of the DOM node that the `ImageCallback` was attached to
+    /// The ID of the DOM node that the `RenderImageCallback` was attached to
     callback_node_id: DomNodeId,
     /// Bounds of the laid-out node
     bounds: HidpiAdjustedBounds,

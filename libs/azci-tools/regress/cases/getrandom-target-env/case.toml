@@ -1,0 +1,24 @@
+id = "getrandom-target-env"
+title = "a crate with getrandom 0.3 builds for wasm32-wasmer-wasi with --cfg target_env=\"p1\" and runs"
+guards = ["getrandom-target-env"]
+kind = "build"
+owner = "tools"
+engine_patch = false
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc", "wasix-toolchain"]
+network = true
+
+[run]
+command = 'bash "{case}/run.sh"'
+timeout = 900
+
+[pass]
+exit = 0
+stdout_has = ["random bytes: 8"]
+
+[stock]
+result = "passes"
+seen = "stock Wasmer 7.6.0, 2026-12-12, run 48985102790 (ubuntu-24.04 runner)"

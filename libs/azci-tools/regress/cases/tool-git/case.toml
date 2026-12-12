@@ -1,0 +1,23 @@
+id = "tool-git"
+title = "the smoke test of tools.json for git 2.51.0 still gives what it expects"
+guards = ["git"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["git"]
+skip = "the C git 2.51.0 does not build with the current wasixcc (run-command.c: 'fork' is undeclared, run 48987693427); git is replaced by grit, so this case stays SKIP on purpose and is not a gap"
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_GIT\" -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["git version"]
+
+[stock]
+result = "unknown"
+note = "the smoke of tools.json lists files of a checkout; this case only runs the program"

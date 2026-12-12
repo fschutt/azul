@@ -327,12 +327,11 @@
 
     /* The size of code in a running text, in em of the text around it. It is the x-height of Calmet (the text, 429 of 1000
        units: OS/2 sxHeight of CalmetUI-Regular.ttf) divided by the x-height of Red Hat Mono at the weight of the code
-       (516 of 1000 units at 700: 488 at 400 plus the 28 units that MVAR `xhgt` adds at the bold end of the axis in
-       RedHatMono-VariableFont_wght.ttf): 429 / 516 = 0.831, so 0.83em. The small letters of the code stand as tall as the
-       small letters of the text, and the capitals follow. The weight is 700, a real instance of the variable font
-       (@font-face above: 300 to 700), so the browser draws no false bold. */
-    --fl-code-size:   0.83em;
-    --fl-code-weight: 700;
+       (488 of 1000 units at 400: RedHatMono-VariableFont_wght.ttf): 429 / 488 = 0.879, so 0.88em. The small letters of the
+       code stand as tall as the small letters of the text, and the capitals follow. The weight is 400 and never more: code
+       is set off by its chip and its gray, not by weight, also inside bold text, in a table head and in a heading. */
+    --fl-code-size:   0.88em;
+    --fl-code-weight: 400;
 
     /* The height of the strip at the top of every page, and the room between it and a heading that a link scrolls to.
        The strip, the beta banner under it, the sticky columns and the jump to an anchor all read these two, so they
@@ -3446,7 +3445,8 @@ code, kbd, samp, pre {
    guide, the docs of a product, the release notes, the page of a tool, the widgets): the size and the weight are the two
    tokens of the root (--fl-code-size, --fl-code-weight, and why they have these values), the padding is in em of the
    code itself, so it grows and shrinks with it, and the line height is 1, so a line that holds code is no taller than a
-   line that does not. The weight needs !important: the rule "Calmet has one weight" below forces 400 on everything. */
+   line that does not. The weight is declared on the code itself with !important, so no bold around it (a strong, a b, a
+   table head, a term) reaches the code, and the rule "Calmet has one weight" below cannot change it. */
 :not(pre) > code,
 :not(pre) > kbd {
     padding: 0.1em 0.38em;
@@ -3459,10 +3459,10 @@ code, kbd, samp, pre {
     border-radius: var(--fl-r);
     box-shadow: var(--fl-well);
 }
-/* A heading that holds code gives the code its own size and weight: the code is a name in the title. */
+/* A heading that holds code gives the code its size: the code is a name in the title. The weight stays the one of code. */
 h1 code, h2 code, h3 code, h4 code, h5 code, h6 code {
     font-size: inherit;
-    font-weight: inherit !important;
+    font-weight: var(--fl-code-weight) !important;
 }
 
 pre[class*="language-"],
@@ -4135,9 +4135,8 @@ body.nav-open .fl-beta { visibility: hidden; }
    It is a list and not a table, so it has no columns to squeeze on a phone: a long term breaks at its own width. */
 .pf-defs { margin: 0 0 10px; }
 .pf-defs dt { margin: 10px 0 0; overflow-wrap: anywhere; }
-.pf-defs dt code { font-size: 0.92em; }
 .pf-defs dd { margin: 0 0 0 1.2em; }
-/* The line under a printed session or screen of a block: it says that the names and the numbers in it are made up. */
+/* The line under a printed session or screen of a block: it says what is real output and what is made up. */
 .pf-caption { margin: 6px 0 0; font-size: 13px; font-style: italic; opacity: 0.8; }
 .pf img { display: block; max-width: 100%; height: auto; margin: 0 0 10px; border-radius: var(--fl-r); }
 .pf pre { margin: 0 0 10px; overflow-x: auto; }
@@ -4308,7 +4307,15 @@ body.nav-open .fl-beta { visibility: hidden; }
 .app-copy p { margin: 0 0 0.65em; }
 .app-card-text { margin: 0 0 14px; }
 .app-card-text p { margin: 0; }
-.app-copy .app-release-date { margin: -4px 0 8px; color: var(--fl-soft1); }
+/* A release: the version and its date are one heading line, and the notes under it are set in by 1.5em at every
+   width, a phone included. The list keeps its markers: its own padding hangs them inside the indent. */
+.app-release-head .app-release-date {
+    margin-left: 0.6em;
+    font-size: var(--fl-t4);
+    white-space: nowrap;
+    color: var(--fl-soft1);
+}
+.app-release-notes { margin-left: 1.5em; }
 /* ---- FEATURE SECTIONS of an app page ----------------------------------------------------
    The features one under the other: a heading and text beside a large picture, the next
    section mirrored. The markup comes from docgen::app_copy::sections_html. The text stands
@@ -4434,6 +4441,14 @@ a.docs-card:hover {
     color: var(--color-text-light);
     margin: 0;
 }
+/* The donate buttons (/ui/donate): the name of the platform is the whole button, so its text has the size and the spacing of the
+   text of the primary buttons (.btn), on a phone as on a desktop. The tile keeps its padding, so the layout is the one of
+   the other tiles. */
+.docs-card-donate h4 {
+    font-size: 19px;
+    letter-spacing: 0.06em;
+    margin: 0;
+}
 
 /* The box of a platform that has no file: it stands in the place of its tile, with the size and the
    shape of a tile, in grey, and says "Not yet available". It is no link: no hover, no pointer. The
@@ -4497,7 +4512,7 @@ h1, h2, h3, h4, h5, h6 {
     font-style: italic;
     word-spacing: 0.12em;
 }
-:is(.description, .app-feature-text, .app-card-text) :is(p, li) {
+:is(.description, .app-feature-text, .app-card-text, .app-description) :is(p, li) {
     line-height: 1.36 !important;
     font-style: italic;
     word-spacing: 0.12em;
@@ -4520,9 +4535,10 @@ h1, h2, h3, h4, h5, h6 {
 
 /* --------------------------------------------------------------------------
    THE BANDS: stamped brocade.
-   Every product has an ornament of its own and every app of the suite a
-   medallion of its own (`tile_for` in docgen/product_page.rs names the tile
-   in the data-tile attribute of the page). The tile is drawn by
+   Every product has an ornament of its own. The apps of the suite wear the
+   four hand-drawn medallions, one for each group of apps (`tile` in the groups of
+   doc/site_map.toml; `tile_for` in docgen/product_page.rs names the tile in the
+   data-tile attribute of the page). The tile is drawn by
    scripts/site_style/make_brocade.py: gold ink with a faint light on the
    lower right rim and a faint shade on the upper left, pressed in very
    slightly, so that the text on the band keeps its contrast. The grain is a
@@ -4541,39 +4557,6 @@ html[data-tile="damask"] { --fl-tile: url("/ui/patterns/damask.svg"); --fl-tile-
 html[data-tile="rosette"] { --fl-tile: url("/ui/patterns/rosette.svg"); --fl-tile-size: 42px 69px; }
 html[data-tile="lattice"] { --fl-tile: url("/ui/patterns/lattice.svg"); --fl-tile-size: 36px 62px; }
 html[data-tile="rauten"] { --fl-tile: url("/ui/patterns/rauten.svg"); --fl-tile-size: 16px 52px; }
-html[data-tile="app-builder"] { --fl-tile: url("/ui/patterns/app-builder.svg"); }
-html[data-tile="app-calculator"] { --fl-tile: url("/ui/patterns/app-calculator.svg"); }
-html[data-tile="app-calendar"] { --fl-tile: url("/ui/patterns/app-calendar.svg"); }
-html[data-tile="app-clock"] { --fl-tile: url("/ui/patterns/app-clock.svg"); }
-html[data-tile="app-code"] { --fl-tile: url("/ui/patterns/app-code.svg"); }
-html[data-tile="app-companion"] { --fl-tile: url("/ui/patterns/app-companion.svg"); }
-html[data-tile="app-contacts"] { --fl-tile: url("/ui/patterns/app-contacts.svg"); }
-html[data-tile="app-dashboard"] { --fl-tile: url("/ui/patterns/app-dashboard.svg"); }
-html[data-tile="app-docs"] { --fl-tile: url("/ui/patterns/app-docs.svg"); }
-html[data-tile="app-drive"] { --fl-tile: url("/ui/patterns/app-drive.svg"); }
-html[data-tile="app-erp"] { --fl-tile: url("/ui/patterns/app-erp.svg"); }
-html[data-tile="app-mail"] { --fl-tile: url("/ui/patterns/app-mail.svg"); }
-html[data-tile="app-maps"] { --fl-tile: url("/ui/patterns/app-maps.svg"); }
-html[data-tile="app-meet"] { --fl-tile: url("/ui/patterns/app-meet.svg"); }
-html[data-tile="app-monitor"] { --fl-tile: url("/ui/patterns/app-monitor.svg"); }
-html[data-tile="app-music"] { --fl-tile: url("/ui/patterns/app-music.svg"); }
-html[data-tile="app-news"] { --fl-tile: url("/ui/patterns/app-news.svg"); }
-html[data-tile="app-notes"] { --fl-tile: url("/ui/patterns/app-notes.svg"); }
-html[data-tile="app-paint"] { --fl-tile: url("/ui/patterns/app-paint.svg"); }
-html[data-tile="app-passwordmanager"] { --fl-tile: url("/ui/patterns/app-passwordmanager.svg"); }
-html[data-tile="app-pdf"] { --fl-tile: url("/ui/patterns/app-pdf.svg"); }
-html[data-tile="app-photo"] { --fl-tile: url("/ui/patterns/app-photo.svg"); }
-html[data-tile="app-player"] { --fl-tile: url("/ui/patterns/app-player.svg"); }
-html[data-tile="app-present"] { --fl-tile: url("/ui/patterns/app-present.svg"); }
-html[data-tile="app-reader"] { --fl-tile: url("/ui/patterns/app-reader.svg"); }
-html[data-tile="app-review"] { --fl-tile: url("/ui/patterns/app-review.svg"); }
-html[data-tile="app-setup"] { --fl-tile: url("/ui/patterns/app-setup.svg"); }
-html[data-tile="app-sheets"] { --fl-tile: url("/ui/patterns/app-sheets.svg"); }
-html[data-tile="app-tasks"] { --fl-tile: url("/ui/patterns/app-tasks.svg"); }
-html[data-tile="app-term"] { --fl-tile: url("/ui/patterns/app-term.svg"); }
-html[data-tile="app-videocut"] { --fl-tile: url("/ui/patterns/app-videocut.svg"); }
-html[data-tile="app-widgets"] { --fl-tile: url("/ui/patterns/app-widgets.svg"); }
-html[data-tile="app-workspace"] { --fl-tile: url("/ui/patterns/app-workspace.svg"); }
 
 html[data-tile] .hero::before,
 html[data-tile] .cta-band::after {

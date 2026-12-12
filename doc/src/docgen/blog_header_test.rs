@@ -76,5 +76,36 @@ fn every_mistake_is_an_error_with_its_line() {
 
 #[test]
 fn the_error_lists_the_keys() {
-    assert!(split_str("---\nx: y\n---\n").unwrap_err().contains("show-email"));
+    let error = split_str("---\nx: y\n---\n").unwrap_err();
+    assert!(error.contains("show-email") && error.contains("author"), "{error}");
+}
+
+#[test]
+fn the_author_is_the_text_after_the_key() {
+    let (header, body) = split_str("---\nauthor: Felix Schütt\nshow-email: true\n---\n# Title\n").unwrap();
+    assert_eq!(header.author.as_deref(), Some("Felix Schütt"));
+    assert_eq!(header.show_email.as_deref(), Some("blog"));
+    assert_eq!(body, "# Title\n");
+    // a colon inside the name stays in it, and the spaces around it go
+    assert_eq!(split_str("---\n  author :   Dr. A: B  \n---\n").unwrap().0.author.as_deref(), Some("Dr. A: B"));
+    // no author is no author
+    assert_eq!(split_str("---\nshow-email: true\n---\n").unwrap().0.author, None);
+    assert_eq!(split_str("# Title\n").unwrap().0.author, None);
+}
+
+#[test]
+fn a_name_that_is_empty_or_not_one_line_is_an_error_with_its_line() {
+    let long = "x".repeat(MAX_AUTHOR_CHARS + 1);
+    let cases = [
+        ("---\nauthor:\n---\n".to_string(), "header line 2: `author` has no name"),
+        ("---\nauthor:   \n---\n".to_string(), "header line 2: `author` has no name"),
+        (format!("---\nauthor: {long}\n---\n"), "header line 2: `author: "),
+        ("---\nshow-email: true\nauthor: A\tB\n---\n".to_string(), "header line 3: `author: A\tB` is not a name"),
+        ("---\nauthor: A\nauthor: B\n---\n".to_string(), "header line 3: `author` is given twice"),
+    ];
+    for (text, expected) in cases {
+        let error = split_str(&text).unwrap_err();
+        assert!(error.contains(expected), "{text:?} gave {error:?}, expected {expected:?}");
+    }
+    assert!(split_str(&format!("---\nauthor: {}\n---\n", "x".repeat(MAX_AUTHOR_CHARS))).is_ok());
 }

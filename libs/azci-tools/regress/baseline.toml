@@ -1,0 +1,4 @@
+# The reference of the cases that compare an output hash and a time. Changed only by
+#   regress/run-case.sh --record <engine> <case>
+# never by hand and never by a run. seconds and tolerance: a run fails when it takes longer than seconds * (1 + tolerance).
+format = 1

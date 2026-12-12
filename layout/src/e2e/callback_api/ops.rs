@@ -483,7 +483,7 @@ pub enum CallbackApiOp {
         node_id: serde_json::Value,
         style: serde_json::Value,
     },
-    /// Applies transient CSS property overrides on `(dom_id, node_id)` without re-cascading stylesheets (`CssProperty::Initial` clears a prior override).
+    /// Applies transient CSS property overrides on `(dom_id, node_id)` without re-cascading stylesheets (a property whose value is `Initial` clears a prior override).
     ///
     /// JSON: `{"op": "override_node_css_properties", "node_id": "<selector>" or <node index>, "properties": "<property>: <value>; ..."}`
     OverrideNodeCssProperties {
@@ -2023,17 +2023,17 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_clipboard_content"}`
     GetClipboardContent,
-    /// Reads current system clipboard content outside a paste event, or `None` if empty or unsupported (use `get_clipboard_content` inside `On::Paste`).
+    /// Reads current system clipboard content outside a paste event, or `None` if empty or unsupported (use `get_clipboard_content` inside `FocusEventFilter::Paste`).
     ///
     /// JSON: `{"op": "get_system_clipboard"}`
     GetSystemClipboard,
-    /// Sets custom clipboard content written when `On::Copy` or `On::Cut` completes.
+    /// Sets custom clipboard content written when `FocusEventFilter::Copy` or `FocusEventFilter::Cut` completes.
     ///
     /// JSON: `{"op": "set_clipboard_content", "content": "<plain text>" or {plain_text, html?, link?, files?}}`
     SetClipboardContent {
         content: serde_json::Value,
     },
-    /// Queues `content` to be written to the system clipboard after the callback returns (pair with `prevent_default` in `On::Copy` to override default selection copying).
+    /// Queues `content` to be written to the system clipboard after the callback returns (pair with `prevent_default` in `FocusEventFilter::Copy` to override default selection copying).
     ///
     /// JSON: `{"op": "set_copy_content", "target": "<selector>" or <node index>, "content": "<plain text>" or {plain_text, html?, link?, files?}}`
     SetCopyContent {
@@ -2054,7 +2054,7 @@ pub enum CallbackApiOp {
         target: serde_json::Value,
         range: serde_json::Value,
     },
-    /// Pastes system clipboard content into the currently focused node after dispatching `On::Paste` callbacks.
+    /// Pastes system clipboard content into the currently focused node after dispatching `FocusEventFilter::Paste` callbacks.
     ///
     /// JSON: `{"op": "paste_from_clipboard"}`
     PasteFromClipboard,

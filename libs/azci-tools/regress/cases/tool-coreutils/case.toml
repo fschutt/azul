@@ -1,0 +1,22 @@
+id = "tool-coreutils"
+title = "the smoke test of tools.json for coreutils 1.0.27 still gives what it expects"
+guards = ["coreutils"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["coreutils"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_COREUTILS\" --entrypoint echo -- ok 42"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["ok 42"]
+
+[stock]
+result = "passes"
+seen = "stock Wasmer 7.6.0, 2026-12-12, run 48985102790 (ubuntu-24.04 runner)"

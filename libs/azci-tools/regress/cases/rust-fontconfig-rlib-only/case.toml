@@ -1,0 +1,23 @@
+id = "rust-fontconfig-rlib-only"
+title = "a crate that depends on rust-fontconfig 5 builds for wasm32-wasmer-wasi when the crate builds only an rlib"
+guards = ["rust-fontconfig-rlib-only"]
+kind = "build"
+owner = "tools"
+engine_patch = false
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc", "wasix-toolchain"]
+network = true
+
+[run]
+command = 'bash "{case}/run.sh"'
+timeout = 900
+
+[pass]
+exit = 0
+stdout_has = ["fontconfig built"]
+
+[stock]
+result = "unknown"

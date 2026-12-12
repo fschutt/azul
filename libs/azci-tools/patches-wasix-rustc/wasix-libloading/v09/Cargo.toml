@@ -1,0 +1,11 @@
+[package]
+name = "libloading"
+version = "0.9.0"
+edition = "2021"
+description = "dlopen and dlsym for the WASIX build of rustc"
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "../lib.rs"
+
+[workspace]

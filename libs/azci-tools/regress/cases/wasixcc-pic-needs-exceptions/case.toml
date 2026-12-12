@@ -1,0 +1,30 @@
+id = "wasixcc-pic-needs-exceptions"
+title = "wasixcc compiles a file with -fPIC -fno-exceptions (the flags that the cc crate gives every wasm32 file of a PIC build)"
+guards = ["learnings:20"]
+kind = "fact"
+owner = "tools"
+engine_patch = false
+known_gap = "wasixcc 0.4.7 refuses: PIC without wasm exceptions is not a valid build configuration; the rebuild of rustc works around it (WASIXCC_SYSROOT); seen 2026-12-12 round 17"
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc"]
+
+[run]
+setup = "cp \"{case}/hello.c\" ."
+command = '''
+wasixcc -fPIC -c hello.c -o pic.o; echo "-fPIC alone: exit $?"
+out="$(wasixcc -fPIC -fno-exceptions -c hello.c -o both.o 2>&1)"; code=$?
+echo "-fPIC -fno-exceptions: exit $code $(echo "$out" | grep -m1 'PIC without' | cut -c1-100)"
+[ $code -eq 0 ] && echo "the pair is accepted"
+'''
+timeout = 120
+
+[pass]
+exit = 0
+stdout_has = ["-fPIC alone: exit 0", "the pair is accepted"]
+
+[stock]
+result = "fails"
+seen = "wasixcc 0.4.7, 2026-12-12, run 48981267866 (ubuntu-24.04 runner)"

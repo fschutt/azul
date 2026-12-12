@@ -2,24 +2,31 @@
 //!
 //! ```text
 //! ---
+//! author: Felix Schütt
 //! show-email: true
 //! ---
 //! # Title of the post
 //! ```
 //!
+//! `author: <name>` is the name under the title of the post, in front of the date. A post without it shows the date alone.
 //! `show-email: true` puts the "Get notified" form for the product `blog` at the end of the post.
 //! `show-email: <product>` uses a product of `doc/site_map.toml`. `false` is the same as no line.
-//! A post without a header has no form.
+//! A post without a header has no form and no author.
 
 use super::notify::is_known_product;
 use super::site_map::SiteMap;
 
 /// The keys a header may hold.
-static KEYS: &[&str] = &["show-email"];
+static KEYS: &[&str] = &["author", "show-email"];
+
+/// The longest name of an author.
+const MAX_AUTHOR_CHARS: usize = 100;
 
 /// What the header of a post says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Header {
+    /// The name of the author, as the post shows it.
+    pub author: Option<String>,
     /// The product of the form at the end of the post, when the post shows one.
     pub show_email: Option<String>,
 }
@@ -59,9 +66,23 @@ pub fn split<'a>(content: &'a str, map: &SiteMap) -> Result<(Header, &'a str), S
             return Err(format!("header line {number}: `{key}` is given twice"));
         }
         seen.push(known);
-        header.show_email = show_email(value, map).map_err(|e| format!("header line {number}: {e}"))?;
+        match *known {
+            "author" => header.author = Some(author(value).map_err(|e| format!("header line {number}: {e}"))?),
+            _ => header.show_email = show_email(value, map).map_err(|e| format!("header line {number}: {e}"))?,
+        }
     }
     Err("the header is not closed by a `---` line".to_string())
+}
+
+/// The name of an author: some text on one line, as it should be written under the title.
+fn author(value: &str) -> Result<String, String> {
+    if value.is_empty() {
+        return Err("`author` has no name".to_string());
+    }
+    if value.chars().count() > MAX_AUTHOR_CHARS || value.chars().any(char::is_control) {
+        return Err(format!("`author: {value}` is not a name: one line of at most {MAX_AUTHOR_CHARS} characters"));
+    }
+    Ok(value.to_string())
 }
 
 fn show_email(value: &str, map: &SiteMap) -> Result<Option<String>, String> {

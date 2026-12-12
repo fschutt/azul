@@ -1,0 +1,25 @@
+id = "napi-worker"
+title = "a Worker of the node package starts and sends a message: it prints worker 42"
+guards = ["wasmer-napi-worker", "node"]
+kind = "engine"
+owner = "tools"
+engine_patch = true
+
+[needs]
+arch = ["x86_64"]
+tools = ["node"]
+network = true
+engine_features = ["napi"]
+
+[run]
+setup = 'cp "{case}/napi-worker.js" .'
+command = '"{wasmer}" run --experimental-napi --net "$AZCI_TOOL_NODE" --entrypoint node --volume "{work}:/w" -- /w/napi-worker.js'
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["worker 42"]
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0 with the napi of its pin, 2026-12-12, run 48982638620 (ubuntu-24.04 runner, patched engine of run 48981639695 with all 8 patches): no answer within 180 s (patches.json: out of bounds memory access in the callback trampoline); patched 4.4 s"

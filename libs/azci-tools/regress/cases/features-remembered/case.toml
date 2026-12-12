@@ -1,0 +1,22 @@
+id = "features-remembered"
+title = "the second start of a 20 MB module takes a fraction of the first start, because its detected features are remembered"
+guards = ["features-remembered"]
+kind = "engine"
+owner = "tools"
+engine_patch = true
+
+[run]
+command = 'python3 -I "{case}/run.py"'
+timeout = 300
+
+[pass]
+exit = 0
+stdout_has = ["second start"]
+
+[[pass.measure]]
+name = "second_over_first_percent"
+max = 20
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0, 2026-12-12, runs 48976707901 (second start 258 ms of 762 ms, 34 percent; patched 77 ms of 784 ms, 10 percent), 48981267866 (29 percent) and 48982638620 (stock 32.7 percent, patched 10 percent)"

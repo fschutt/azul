@@ -1,0 +1,31 @@
+id = "wasixcc-asyncify-libcxxabi"
+title = "wasixcc links a C++ program with -fPIC -fno-exceptions on the sysroot with exceptions, and runs wasm-opt --asyncify over it"
+guards = ["learnings:20"]
+kind = "fact"
+owner = "tools"
+engine_patch = false
+known_gap = "with exceptions off wasixcc runs wasm-opt --asyncify, which stops on the exception code of libc++abi (UNREACHABLE executed at Flatten.cpp:230); WASIXCC_RUN_WASM_OPT=no is the way around; seen 2026-12-12, round 21"
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc"]
+
+[run]
+setup = 'cp "{case}/hello.cpp" .'
+command = '''
+export WASIXCC_SYSROOT="$HOME/.wasixcc/sysroot/sysroot-exnref-ehpic" WASIXCC_LINKER_FLAGS=-lunwind
+out="$(wasix++ -fPIC -fno-exceptions hello.cpp -o asyncify.wasm 2>&1)"; code=$?
+echo "default: exit $code $(echo "$out" | grep -m1 -E 'UNREACHABLE|Flatten' | cut -c1-100)"
+[ $code -eq 0 ] && echo "builds with wasm-opt"
+out="$(WASIXCC_RUN_WASM_OPT=no wasix++ -fPIC -fno-exceptions hello.cpp -o noopt.wasm 2>&1)"; echo "NOTE with WASIXCC_RUN_WASM_OPT=no: exit $?"
+'''
+timeout = 300
+
+[pass]
+exit = 0
+stdout_has = ["builds with wasm-opt"]
+
+[stock]
+result = "fails"
+seen = "wasixcc 0.4.7, 2026-12-12, run 48981267866 (ubuntu-24.04 runner)"

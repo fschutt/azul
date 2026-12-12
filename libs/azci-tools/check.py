@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""check.py: the checks of libs/azci-tools that need no engine and no network. Run it before a landing and after a change of tools.json or patches.json.
+    python3 libs/azci-tools/check.py
+Checks: every .sh passes `bash -n`; every .py parses; tools.json and patches.json are JSON; every .toml parses; each patch file of tools.json exists and its
+sha384 equals the one in tools.json; every file that patches.json names under wasmer-bugs/ or experiments/ exists; the cases of tools match tools.json
+(gen_tool_cases.py --check); every `guards` id of a case is a patch of patches.json, a tool or patch of tools.json or a `learnings:` reference
+(an id that is none of them is only listed: workarounds.toml is another file, kept by the app agent). Exit 1 when a check fails."""
+import ast, hashlib, json, pathlib, re, subprocess, sys, tomllib
+
+here = pathlib.Path(__file__).resolve().parent
+repo = here.parent.parent
+bad = 0
+
+
+def fail(msg):
+    global bad
+    bad += 1
+    print("FAIL", msg)
+
+
+files = [p for p in here.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+for f in (p for p in files if p.suffix == ".sh"):
+    r = subprocess.run(["bash", "-n", str(f)], capture_output=True, text=True)
+    if r.returncode:
+        fail(f"bash -n {f.relative_to(here)}: {r.stderr.strip()[:160]}")
+for f in (p for p in files if p.suffix == ".py"):
+    try:
+        ast.parse(f.read_text())
+    except SyntaxError as e:
+        fail(f"python {f.relative_to(here)}: {e}")
+for f in (p for p in files if p.suffix == ".json"):
+    try:
+        json.loads(f.read_text())
+    except ValueError as e:
+        fail(f"json {f.relative_to(here)}: {e}")
+for f in (p for p in files if p.suffix == ".toml" and p.name != "Cargo.toml"):
+    try:
+        tomllib.loads(f.read_text())
+    except tomllib.TOMLDecodeError as e:
+        fail(f"toml {f.relative_to(here)}: {e}")
+print(f"syntax: {sum(p.suffix == '.sh' for p in files)} shell scripts, {sum(p.suffix == '.py' for p in files)} Python files, "
+      f"{sum(p.suffix == '.json' for p in files)} JSON, {sum(p.suffix == '.toml' and p.name != 'Cargo.toml' for p in files)} TOML")
+
+tools = json.loads((here / "tools.json").read_text())
+patches = json.loads((here / "patches.json").read_text())
+names = {t["name"] for t in tools["tools"]}
+n = 0
+for t in tools["tools"]:
+    for p in t.get("patches", []):
+        f = repo / p["file"]
+        if not f.exists():
+            fail(f"tools.json {t['name']}: patch file {p['file']} is missing")
+            continue
+        n += 1
+        names.add(p.get("name") or f.stem)
+        if p.get("sha384") and hashlib.sha384(f.read_bytes()).hexdigest() != p["sha384"]:
+            fail(f"tools.json {t['name']}: sha384 of {p['file']} differs")
+print(f"tools.json: {n} patch files exist with the sha384 they carry")
+ids = {p["id"] for p in patches["patches"]}
+for p in patches["patches"]:
+    for key in ("engine_patch", "repro"):
+        for v in re.findall(r"(?:wasmer-bugs|experiments)/[\w./-]*\w", p.get("change", {}).get(key, "")):
+            if not (here / v).exists():
+                fail(f"patches.json {p['id']}: {key} {v} is missing")
+print(f"patches.json: {len(ids)} entries")
+
+r = subprocess.run([sys.executable, str(here / "regress" / "gen_tool_cases.py"), "--check"], capture_output=True, text=True)
+if r.returncode:
+    fail("gen_tool_cases.py --check: " + r.stdout.strip().replace("\n", "; "))
+else:
+    print("tool cases: match tools.json")
+unknown = {}
+cases = sorted((here / "regress" / "cases").glob("*/case.toml"))
+for f in cases:
+    c = tomllib.loads(f.read_text())
+    if c.get("id") != f.parent.name:
+        fail(f"case {f.parent.name}: id is {c.get('id')}")
+    for g in c.get("guards", []):
+        if not (g.startswith("learnings:") or g in ids or g in names):
+            unknown.setdefault(g, []).append(c["id"])
+print(f"cases: {len(cases)}; guards that are not in tools.json or patches.json (workarounds.toml?): "
+      + (", ".join(f"{g} ({'/'.join(v)})" for g, v in sorted(unknown.items())) or "none"))
+print("check.py:", "FAILED" if bad else "ok")
+sys.exit(1 if bad else 0)

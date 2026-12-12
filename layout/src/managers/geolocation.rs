@@ -11,7 +11,7 @@
 //! - The **platform backend** (`dll/src/desktop/extra/geolocation/<plat>.rs`) calls
 //!   `set_latest_fix(...)` whenever the native subscription delivers an update. The manager
 //!   debounces and records the most recent value; callbacks read it via
-//!   `CallbackInfo::get_geolocation_fix`.
+//!   `CallbackInfo::get_location_fix`.
 //!
 //! - **Callbacks** read `latest_fix()` synchronously to render the map centre, decide whether to
 //!   show "acquiring signal…", etc.
@@ -277,7 +277,7 @@ impl GeolocationManager {
 impl EventProvider for GeolocationManager {
     /// Yield a window-level `GeolocationFix` event when a fix advanced since
     /// the last drain (target = root; read the value via
-    /// `CallbackInfo::get_geolocation_fix` inside the callback). Mirrors the
+    /// `CallbackInfo::get_location_fix` inside the callback). Mirrors the
     /// sensor / gamepad providers; before MWA-A1 nothing ever produced
     /// `EventType::GeolocationFix`, so fix callbacks could never fire.
     fn get_pending_events(&self, timestamp: Instant) -> Vec<SyntheticEvent> {
@@ -1203,7 +1203,7 @@ mod autotest_generated {
         // Characterisation of the current behaviour: `diff_layout` clears
         // `latest_fix` on Release but not `pending_event`, so the event pass
         // still dispatches a GeolocationFix whose payload is already gone.
-        // Callbacks must therefore tolerate `get_geolocation_fix() == None`
+        // Callbacks must therefore tolerate `get_location_fix() == None`
         // inside a GeolocationFix handler.
         let mut mgr = GeolocationManager::new();
         mgr.diff_layout(|emit| emit(probe_cfg(false, 0.0)));

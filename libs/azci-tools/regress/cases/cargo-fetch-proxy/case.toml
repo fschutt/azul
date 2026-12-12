@@ -1,0 +1,22 @@
+id = "cargo-fetch-proxy"
+title = "the cargo of the store downloads a crate from crates.io through the proxy on the host"
+guards = ["cargo-wasm-crates-io-proxy", "cargo"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+arch = ["x86_64"]
+tools = ["rustc", "cargo"]
+network = true
+
+[run]
+command = 'python3 -I "{case}/run.py"'
+timeout = 400
+
+[pass]
+exit = 0
+stdout_has = ["downloaded: itoa-"]
+
+[stock]
+result = "unknown"

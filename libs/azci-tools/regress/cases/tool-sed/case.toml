@@ -1,0 +1,22 @@
+id = "tool-sed"
+title = "the smoke test of tools.json for sed 4.9.0 still gives what it expects"
+guards = ["sed"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["sed"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_SED\" --entrypoint sed -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["sed"]
+
+[stock]
+result = "passes"
+seen = "stock Wasmer 7.6.0, 2026-12-12, run 48985102790 (ubuntu-24.04 runner)"

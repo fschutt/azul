@@ -16,11 +16,16 @@ fn count(haystack: &str, needle: &str) -> usize {
 
 fn one_video(markdown: &str) -> String {
     let html = page(markdown);
-    assert_eq!(count(&html, "<iframe"), 1, "one frame in {markdown:?}");
-    assert_eq!(count(&html, "<figure class=\"fl-embed\""), 1);
+    // a YouTube video is a facade: the page holds no frame and no address of the player until the visitor clicks
+    assert_eq!(count(&html, "<iframe"), 0, "no frame in {markdown:?}");
+    assert_eq!(count(&html, "<figure class=\"fl-embed fl-embed-facade\""), 1);
+    assert_eq!(count(&html, "<button type=\"button\" class=\"fl-embed-play\">"), 1);
     assert!(!html.contains("AZEMBED"), "a token is left");
     assert!(!html.contains("raw HTML omitted"), "the renderer dropped markup");
-    assert!(html.contains(&format!("src=\"https://www.youtube-nocookie.com/embed/{ID}")), "no frame source");
+    assert!(html.contains(&format!(" data-id=\"{ID}\"")), "no id of the video");
+    assert!(!html.contains("youtube-nocookie.com"), "the host of the frame is in the page before the click");
+    // the script that opens it is in the head, once
+    assert_eq!(count(&html, "<script src=\"/embed.js\" defer></script>"), 1);
     html
 }
 
@@ -35,8 +40,8 @@ fn a_link_on_a_line_of_its_own_becomes_a_frame() {
 #[test]
 fn the_image_form_becomes_a_frame() {
     let html = one_video(&format!("# T\n\n![The demo](https://youtu.be/{ID}?t=1m30s)\n"));
-    assert!(html.contains("title=\"The demo\""));
-    assert!(html.contains("start=90"));
+    assert!(html.contains(" data-title=\"The demo\""));
+    assert!(html.contains(" data-start=\"90\""));
 }
 
 #[test]
@@ -48,10 +53,12 @@ fn the_iframe_of_the_embed_dialog_becomes_a_frame() {
          allowfullscreen></iframe>"
     );
     let html = one_video(&format!("# T\n\n{dialog}\n"));
-    // the attributes of the dialog are not passed on: autoplay, the size and the old frameborder
-    let figure = &html[html.find("<figure class=\"fl-embed\"").unwrap()..html.find("</figure>").unwrap()];
-    assert!(!figure.contains("autoplay") && !figure.contains("width=") && !figure.contains("frameborder"), "{figure}");
-    assert!(figure.contains("title=\"YouTube video player\""));
+    // the attributes of the dialog are not passed on: the permissions it asked for, the size and the old frameborder
+    let figure = &html[html.find("<figure class=\"fl-embed").unwrap()..html.find("</figure>").unwrap()];
+    for passed in ["accelerometer", "clipboard-write", "gyroscope", "web-share", "width=", "height=", "frameborder"] {
+        assert!(!figure.contains(passed), "{passed} in {figure}");
+    }
+    assert!(figure.contains(" data-title=\"YouTube video player\""));
 }
 
 #[test]
@@ -65,7 +72,8 @@ fn a_vimeo_link_becomes_a_frame() {
 fn the_frame_keeps_the_ascii_quotes_next_to_german_text() {
     let html = one_video(&format!("# T\n\nEin \"Wort\".\n\nhttps://youtu.be/{ID}\n"));
     assert!(html.contains("\u{201E}Wort\u{201C}"));
-    assert!(html.contains("loading=\"lazy\" allowfullscreen"));
+    // the markup of the facade keeps its ascii quotes
+    assert!(html.contains("<button type=\"button\" class=\"fl-embed-play\">") && html.contains(" data-provider=\"youtube\""));
 }
 
 #[test]
@@ -77,14 +85,26 @@ fn a_post_with_videos_carries_the_rules_of_the_frame_and_one_without_does_not() 
 }
 
 #[test]
-fn four_videos_make_four_frames_in_order() {
+fn four_videos_make_four_boxes_in_order() {
     let html = page(&format!(
         "# T\n\nhttps://youtu.be/aaaaaaaaaaa\n\n![x](https://youtu.be/bbbbbbbbbbb)\n\n\
          <iframe src=\"https://www.youtube.com/embed/ccccccccccc\"></iframe>\n\nhttps://vimeo.com/123\n"
     ));
-    assert_eq!(count(&html, "<iframe"), 4);
+    assert_eq!(count(&html, "<figure class=\"fl-embed"), 4);
+    // three YouTube facades and the frame of the Vimeo video
+    assert_eq!(count(&html, "<iframe"), 1);
+    assert_eq!(count(&html, "<figure class=\"fl-embed fl-embed-facade\""), 3, "{html}");
+    assert_eq!(count(&html, "<script src=\"/embed.js\" defer></script>"), 1, "one script for three facades");
     let at = |needle: &str| html.find(needle).unwrap_or_else(|| panic!("no {needle}"));
     assert!(at("aaaaaaaaaaa") < at("bbbbbbbbbbb") && at("bbbbbbbbbbb") < at("ccccccccccc") && at("ccccccccccc") < at("vimeo.com/video/123"));
+}
+
+#[test]
+fn a_post_with_only_a_vimeo_video_carries_no_script_of_the_facade() {
+    let html = page("# T\n\nhttps://vimeo.com/76979871\n");
+    assert_eq!(count(&html, "<iframe"), 1);
+    assert!(!html.contains("/embed.js"), "{html}");
+    assert!(page("# T\n\nText only.\n").find("/embed.js").is_none());
 }
 
 #[test]
@@ -140,7 +160,7 @@ fn a_post_without_show_email_has_no_form_and_no_script() {
 #[test]
 fn the_form_and_a_video_together() {
     let html = page(&format!("---\nshow-email: true\n---\n# T\n\nhttps://youtu.be/{ID}\n\nText.\n"));
-    assert_eq!(count(&html, "<iframe"), 1);
+    assert_eq!(count(&html, "<figure class=\"fl-embed fl-embed-facade\""), 1);
     assert_eq!(count(&html, "<form class=\"fl-notify-form\""), 1);
 }
 
@@ -160,17 +180,22 @@ fn the_header_is_not_part_of_the_post() {
 
 // ---- the address -------------------------------------------------------------------------------
 
+/// True when the first ten characters of `text` are a date `YYYY-MM-DD`.
+fn starts_with_a_date(text: &str) -> bool {
+    text.get(..10).is_some_and(is_date)
+}
+
 #[test]
 fn the_blog_is_a_page_of_the_root_with_its_posts_below_it_and_no_pill_is_lit() {
     let pages = pages();
     assert_eq!(pages[0].0, "blog");
     for post in get_blog_list() {
-        assert!(pages.iter().any(|(path, _)| *path == format!("blog/{}", post.file_name)), "{}", post.file_name);
+        assert!(pages.iter().any(|(path, _)| *path == format!("blog/{}", post.slug)), "{}", post.slug);
     }
     let index = &pages[0].1;
     for post in get_blog_list() {
-        assert!(index.contains(&format!("href=\"/blog/{}\"", post.file_name)), "{index}");
-        assert!(!index.contains(&format!("{}.html", post.file_name)), "a link of the blog has no .html: {index}");
+        assert!(index.contains(&format!("href=\"/blog/{}\"", post.slug)), "{index}");
+        assert!(!index.contains(&format!("{}.html", post.slug)), "a link of the blog has no .html: {index}");
     }
     for (path, html) in &pages {
         assert!(!html.contains("/ui/blog"), "{path}: a link into /ui");
@@ -187,18 +212,136 @@ fn the_blog_is_a_page_of_the_root_with_its_posts_below_it_and_no_pill_is_lit() {
 }
 
 #[test]
+fn the_slug_is_the_name_of_the_file_without_its_date() {
+    assert_eq!(slug_of("2025-12-13-hello-world").unwrap(), "hello-world");
+    assert_eq!(slug_of("2026-01-01-test_post-2").unwrap(), "test_post-2");
+    assert_eq!(slug_of("a-post-without-a-date").unwrap(), "a-post-without-a-date");
+    assert_eq!(slug_of("2026-01-01").unwrap(), "2026-01-01", "a name that is only a date is its own address");
+    assert_eq!(slug_of("2026-1-01-x").unwrap(), "2026-1-01-x", "not a date");
+    for bad in ["2026-01-01-", "", "2026-01-01-a b", "2026-01-01-a/b", "2026-01-01-ä", "2026-01-01-a.b"] {
+        assert!(slug_of(bad).is_err(), "{bad:?} makes an address");
+    }
+    assert_eq!(split_file_name("2025-12-13-hello-world"), (Some("2025-12-13"), "hello-world"));
+    assert_eq!(split_file_name("hello"), (None, "hello"));
+}
+
+#[test]
+fn every_blog_address_is_dateless_and_the_hello_world_post_is_at_blog_hello_world() {
+    let posts = get_blog_list();
+    assert!(posts.iter().any(|p| p.slug == "hello-world"));
+    let hello = posts.iter().find(|p| p.file_name == "2025-12-13-hello-world").unwrap();
+    assert_eq!(post_path(hello), "/blog/hello-world");
+    assert_eq!(hello.date, "2025-12-13", "the date still comes from the file name");
+    for post in &posts {
+        assert!(!starts_with_a_date(&post.slug), "{}: the address starts with a date", post.slug);
+        assert!(!post_path(post).contains(&post.date), "{}", post_path(post));
+    }
+    for (path, _) in pages() {
+        let name = path.strip_prefix("blog/").unwrap_or("");
+        assert!(!starts_with_a_date(name), "{path} is a page with a date in its address");
+    }
+    let index = generate_blog_index();
+    for post in &posts {
+        assert!(index.contains(&format!("href=\"/blog/{}\"", post.slug)), "{index}");
+        assert!(!index.contains(&post.file_name), "the index links the old address of {}", post.file_name);
+    }
+}
+
+#[test]
+fn the_pages_of_the_blog_are_written_at_the_dateless_address() {
+    let paths: Vec<String> = pages().into_iter().map(|(path, _)| path).collect();
+    assert_eq!(paths, ["blog", "blog/hello-world"]);
+}
+
+#[test]
+fn two_posts_with_one_slug_stop_the_build() {
+    let a = blog_post_from_md("2025-01-01-news.md", "# A\n");
+    let b = blog_post_from_md("2026-02-02-news.md", "# B\n");
+    let Err(panic) = std::panic::catch_unwind(|| checked(vec![a, b])) else {
+        panic!("two posts with one slug were accepted");
+    };
+    let text = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(text.contains("2025-01-01-news.md") && text.contains("2026-02-02-news.md") && text.contains("/blog/news"), "{text}");
+}
+
+#[test]
 fn the_old_addresses_of_the_posts_forward_to_the_new_ones() {
     let redirects = legacy_redirects();
-    assert_eq!(redirects.len(), get_blog_list().len());
-    for (post, (from, to)) in get_blog_list().iter().zip(&redirects) {
-        assert_eq!(from, &format!("/ui/blog/{}", post.file_name));
-        assert_eq!(to, &format!("/blog/{}", post.file_name));
+    // each post has its address below /ui and its dated address below /blog
+    assert_eq!(redirects.len(), 2 * get_blog_list().len());
+    for post in get_blog_list() {
+        let to = format!("/blog/{}", post.slug);
+        assert!(redirects.contains(&(format!("/ui/blog/{}", post.file_name), to.clone())), "{redirects:?}");
+        assert!(redirects.contains(&(format!("/blog/{}", post.file_name), to)), "{redirects:?}");
+    }
+    assert!(redirects.contains(&("/blog/2025-12-13-hello-world".to_string(), "/blog/hello-world".to_string())));
+    // no address is the target of a redirect and a page at once
+    let pages: Vec<String> = pages().into_iter().map(|(path, _)| format!("/{path}")).collect();
+    for (from, to) in &redirects {
+        assert!(!pages.contains(from), "{from} is a page and a redirect");
+        assert!(pages.contains(to), "{from} forwards to {to}, which is no page");
     }
     // the index is forwarded by the site map
     let map = SiteMap::embedded();
     assert!(map.redirects.iter().any(|r| r.from == "/ui/blog" && r.to == "/blog"));
     assert_eq!(LEGACY_PATH, "/ui/blog");
     assert_eq!(BLOG_PATH, "/blog");
+}
+
+#[test]
+fn a_post_without_a_date_has_no_dated_address_to_forward() {
+    let post = blog_post_from_md("plain-post.md", "# T\n");
+    assert_eq!((post.slug.as_str(), post.date.as_str()), ("plain-post", "Unknown"));
+    assert_eq!(post_path(&post), "/blog/plain-post");
+}
+
+#[test]
+fn the_sitemap_lists_the_posts_at_their_address_and_not_the_pages_that_forward() {
+    let dir = tempfile::tempdir().unwrap();
+    let blog = dir.path().join("blog");
+    // the pages of the blog and the small pages of the dated addresses, each at both of its files
+    let forwarding = legacy_redirects().into_iter().map(|(from, _)| from).filter(|from| from.starts_with("/blog/"));
+    let posts = pages().into_iter().map(|(path, _)| format!("/{path}"));
+    for path in forwarding.chain(posts) {
+        let name = path.trim_start_matches('/');
+        std::fs::create_dir_all(dir.path().join(name)).unwrap();
+        std::fs::write(dir.path().join(name).join("index.html"), "x").unwrap();
+        std::fs::write(dir.path().join(format!("{name}.html")), "x").unwrap();
+    }
+    assert!(blog.join("2025-12-13-hello-world").join("index.html").is_file(), "the dated page is there");
+    assert_eq!(listed_paths(&blog), ["/blog/hello-world"]);
+}
+
+// ---- the line under the title ------------------------------------------------------------------
+
+#[test]
+fn the_hello_world_post_names_its_author_and_its_date_under_the_title() {
+    let post = get_blog_list().into_iter().find(|p| p.slug == "hello-world").unwrap();
+    assert_eq!(post.author.as_deref(), Some("Felix Schütt"));
+    assert_eq!(post.title, "Hello World - First Blog Post");
+    assert!(!post.content.contains("author:"), "the header is not part of the text");
+    let html = generate_blog_post_html(&post);
+    assert!(html.contains("<h1>Hello World - First Blog Post</h1>\n        <p class=\"docs-meta\"><span class=\"docs-author\">Felix Schütt</span> &middot; <time datetime=\"2025-12-13\">2025-12-13</time></p>"), "{html}");
+    assert!(html.contains("<meta name=\"author\" content=\"Felix Schütt\">"));
+    let index = generate_blog_index();
+    assert!(index.contains("<p class=\"docs-meta\"><span class=\"docs-author\">Felix Schütt</span> &middot; <time datetime=\"2025-12-13\">2025-12-13</time></p>"), "{index}");
+}
+
+#[test]
+fn a_post_without_an_author_shows_the_date_alone() {
+    let html = page("# T\n\nText.\n");
+    assert!(html.contains("<p class=\"docs-meta\"><time datetime=\"2026-01-01\">2026-01-01</time></p>"), "{html}");
+    assert!(!html.contains("docs-author") && !html.contains("name=\"author\""));
+    let undated = generate_blog_post_html(&blog_post_from_md("plain-post.md", "# T\n"));
+    assert!(undated.contains("<p class=\"docs-meta\">Unknown</p>"), "{undated}");
+}
+
+#[test]
+fn the_author_cannot_leave_its_place() {
+    let html = page("---\nauthor: A <b>\"B\" & C\n---\n# T\n\nText.\n");
+    assert!(html.contains("<span class=\"docs-author\">A &lt;b&gt;\"B\" &amp; C</span>"), "{html}");
+    assert!(html.contains("<meta name=\"author\" content=\"A &lt;b&gt;&quot;B&quot; &amp; C\">"), "{html}");
+    assert!(!html.contains("<b>\"B\""));
 }
 
 // ---- the index --------------------------------------------------------------------------------
@@ -261,13 +404,13 @@ fn the_preview_pages_show_what_the_screenshots_are_for() {
     let pages = preview_pages(&worker);
     let get = |name: &str| &pages.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no page {name}")).1;
     let both = get("blog_video_and_form.html");
-    assert_eq!(count(both, "<figure class=\"fl-embed\""), 4, "four frames");
+    assert_eq!(count(both, "<figure class=\"fl-embed"), 4, "four boxes");
     assert_eq!(count(both, "<form class=\"fl-notify-form\""), 1, "one form");
     let form = get("blog_form_only.html");
     assert_eq!(count(form, "<form class=\"fl-notify-form\""), 1);
-    assert_eq!(count(form, "<iframe"), 0, "no frame in the post without a video");
+    assert_eq!(count(form, "<figure"), 0, "no box in the post without a video");
     let video = get("blog_video_only.html");
-    assert_eq!(count(video, "<figure class=\"fl-embed\""), 4);
+    assert_eq!(count(video, "<figure class=\"fl-embed"), 4);
     assert_eq!(count(video, "<form class=\"fl-notify-form\""), 0, "no form in the post without show-email");
     assert!(get("notify.html").contains("<form class=\"fl-notify-form\""), "the form page has its form");
     assert!(get("popover.html").contains("id=\"notify-pop\""), "the popover");

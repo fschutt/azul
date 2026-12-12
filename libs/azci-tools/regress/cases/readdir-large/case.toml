@@ -1,0 +1,28 @@
+id = "readdir-large"
+title = "a folder of 20000 files is created and listed once in seconds"
+guards = ["wasmer-readdir-cache"]
+kind = "engine"
+owner = "tools"
+engine_patch = true
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc"]
+
+[run]
+setup = 'wasixcc "{case}/readdir-big.c" -o readdir-big.wasm'
+command = '"{wasmer}" run readdir-big.wasm --volume "{work}:/app"'
+timeout = 120
+
+[pass]
+exit = 0
+stdout_has = ["listed 20000 files, each once"]
+
+[[pass.measure]]
+name = "seconds"
+max = 8
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0, 2026-12-12, runs 48976707901 (16.5 s) and 48981267866 (11.6 s), patched 0.8 s"

@@ -1,0 +1,24 @@
+id = "unstable-map-or-default"
+title = "code that calls Option::map_or_default builds with the WASIX rustc 1.97 through RUSTC_BOOTSTRAP and a crate attribute"
+guards = ["unstable-map-or-default"]
+kind = "build"
+owner = "tools"
+engine_patch = false
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc", "wasix-toolchain"]
+network = true
+
+[run]
+command = 'bash "{case}/run.sh"'
+timeout = 900
+
+[pass]
+exit = 0
+stdout_has = ["map_or_default 0"]
+
+[stock]
+result = "passes"
+seen = "stock Wasmer 7.6.0, 2026-12-12, run 48985102790 (ubuntu-24.04 runner)"

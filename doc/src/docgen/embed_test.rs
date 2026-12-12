@@ -303,33 +303,175 @@ fn a_fence_that_never_closes_hides_the_rest() {
     assert!(extract(&markdown).unwrap().1.is_empty());
 }
 
-// ---- the frame --------------------------------------------------------------------------------
+// ---- the facade of a YouTube video ------------------------------------------------------------
+
+/// The addresses of other sites in the text, with the text before each: the loaded ones (a `src`, a stylesheet) would show here.
+fn addresses(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (at, _) in html.match_indices("http") {
+        if html[at..].starts_with("https://") || html[at..].starts_with("http://") {
+            out.push(String::from_utf8_lossy(&html.as_bytes()[at.saturating_sub(10)..at]).into_owned());
+        }
+    }
+    out
+}
 
 #[test]
-fn the_figure_has_everything_the_owner_asked_for() {
+fn a_youtube_video_is_a_facade_that_asks_nobody_when_the_page_loads() {
     let html = render(&Embed { video: yt(ID), title: "The demo".into() });
+    assert!(!html.contains("<iframe") && !html.contains("<script") && !html.contains("<link") && !html.contains("<img"), "{html}");
+    for attribute in [" src=", "srcset=", "poster=", "data-src=", "data-href=", "url(", "@import"] {
+        assert!(!html.contains(attribute), "{attribute} would load something: {html}");
+    }
+    assert!(!html.contains("nocookie"), "the host of the frame is not in the page before the click: {html}");
+    // the only addresses of YouTube are the two links that load nothing: the one inside <noscript> and the one of the printed page
+    let found = addresses(&html);
+    assert_eq!(found.len(), 2, "{found:?} in {html}");
+    assert!(found.iter().all(|before| before.ends_with("href=\"")), "{found:?}");
+    let noscript = &html[html.find("<noscript>").unwrap()..html.find("</noscript>").unwrap()];
+    assert!(noscript.contains(&format!("<a class=\"fl-embed-link\" href=\"https://www.youtube.com/watch?v={ID}\"")), "{noscript}");
+    assert!(html.contains(&format!("<p class=\"fl-embed-print\"><a href=\"https://www.youtube.com/watch?v={ID}\">The demo</a></p>")));
+}
+
+#[test]
+fn the_facade_has_a_dark_16_to_9_box_with_the_title_and_a_real_play_button() {
+    let html = render(&Embed { video: yt(ID), title: "The demo".into() });
+    for part in [
+        "<figure class=\"fl-embed fl-embed-facade\" data-pagefind-ignore data-provider=\"youtube\"",
+        "<div class=\"fl-embed-frame\"><button type=\"button\" class=\"fl-embed-play\">",
+        "<span class=\"fl-embed-title\">The demo</span>",
+        "<svg class=\"fl-embed-icon\" viewBox=\"0 0 64 64\" aria-hidden=\"true\" focusable=\"false\">",
+        "<span class=\"fl-embed-note\">Plays on YouTube. Nothing is loaded before you click.</span></button>",
+        &format!(" data-id=\"{ID}\""),
+        " data-title=\"The demo\"",
+        " data-allow=\"autoplay; encrypted-media; picture-in-picture\"",
+        " data-sandbox=\"allow-scripts allow-same-origin",
+    ] {
+        assert!(html.contains(part), "missing {part:?} in {html}");
+    }
+    assert_eq!(html.matches("<button").count(), 1);
+    assert!(html.find("<button").unwrap() < html.find("</button>").unwrap() && html.find("</button>").unwrap() < html.find("<noscript>").unwrap());
+    assert!(!html.contains("data-start") && !html.contains("data-list"), "{html}");
+}
+
+#[test]
+fn the_start_time_and_the_list_are_data_of_the_facade() {
+    let html = render(&Embed { video: Video::YouTube { id: ID.into(), list: Some("PLabcdefghijk".into()), start: Some(90) }, title: "T".into() });
+    assert!(html.contains(" data-start=\"90\"") && html.contains(" data-list=\"PLabcdefghijk\"") && html.contains(&format!(" data-id=\"{ID}\"")), "{html}");
+    assert!(html.contains(&format!("href=\"https://www.youtube.com/watch?v={ID}&amp;list=PLabcdefghijk&amp;t=90s\"")), "{html}");
+}
+
+#[test]
+fn a_playlist_is_a_facade_with_a_list_and_no_id() {
+    let html = render(&Embed { video: Video::YouTubeList { list: "PLabcdefghijk".into() }, title: "Playlist".into() });
+    assert!(html.contains("fl-embed-facade") && html.contains(" data-list=\"PLabcdefghijk\"") && !html.contains(" data-id="), "{html}");
+    assert!(!html.contains("<iframe") && !html.contains("nocookie"));
+    assert!(needs_script(&[Embed { video: Video::YouTubeList { list: "PLabcdefghijk".into() }, title: "x".into() }]));
+}
+
+#[test]
+fn a_vimeo_video_keeps_its_frame() {
+    let video = Video::Vimeo { id: "76979871".into(), hash: None, start: None };
+    let html = render(&Embed { video: video.clone(), title: "The demo".into() });
     for part in [
         "<figure class=\"fl-embed\" data-pagefind-ignore>",
         "<div class=\"fl-embed-frame\">",
-        &format!("src=\"https://www.youtube-nocookie.com/embed/{ID}\""),
+        "src=\"https://player.vimeo.com/video/76979871?dnt=1\"",
         "title=\"The demo\"",
         "loading=\"lazy\"",
         " allowfullscreen ",
         "referrerpolicy=\"strict-origin-when-cross-origin\"",
         "allow=\"encrypted-media; picture-in-picture\"",
         "sandbox=\"allow-scripts allow-same-origin",
-        &format!("<p class=\"fl-embed-print\"><a href=\"https://www.youtube.com/watch?v={ID}\">The demo</a></p>"),
+        "<p class=\"fl-embed-print\"><a href=\"https://vimeo.com/76979871\">The demo</a></p>",
     ] {
         assert!(html.contains(part), "missing {part:?} in {html}");
     }
     assert_eq!(html.matches("<iframe").count(), 1);
+    assert!(!needs_script(&[Embed { video, title: "x".into() }]), "a page with a Vimeo frame needs no script");
 }
 
 #[test]
 fn a_title_cannot_leave_its_attribute() {
-    let html = render(&Embed { video: yt(ID), title: "\"><script>alert(1)</script>".into() });
-    assert!(!html.contains("<script"), "{html}");
-    assert!(html.contains("title=\"&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\""));
+    for video in [yt(ID), Video::Vimeo { id: "123".into(), hash: None, start: None }] {
+        let html = render(&Embed { video, title: "\"><script>alert(1)</script>".into() });
+        assert!(!html.contains("<script"), "{html}");
+        assert!(html.contains("title=\"&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\""));
+    }
+}
+
+// ---- the script ---------------------------------------------------------------------------------
+
+const SCRIPT: &str = include_str!("../../templates/embed.js");
+const STYLES: &str = include_str!("../../templates/embed.css");
+
+#[test]
+fn the_script_makes_the_frame_after_the_click_and_only_then() {
+    // the host of the frame is the one of the address a Rust embed would write, and it is the host without cookies
+    let nocookie = yt(ID).frame_url();
+    let origin = nocookie.strip_suffix(ID).unwrap();
+    assert_eq!(origin, "https://www.youtube-nocookie.com/embed/");
+    assert!(SCRIPT.contains(&format!("var ORIGIN = '{origin}';")), "the script has another host");
+    let code = crate::docgen::heading_scale_test::strip_comments(SCRIPT);
+    assert_eq!(
+        code.matches("youtube").count(),
+        code.matches("youtube-nocookie").count() + code.matches("'youtube'").count(),
+        "an address of YouTube that is not the host without cookies"
+    );
+    // the pieces of the address, as `Video::frame_url` writes them
+    for piece in ["'start=' + ", "'list=' + ", "'autoplay=1'", "'videoseries'", "encodeURIComponent"] {
+        assert!(SCRIPT.contains(piece), "{piece}");
+    }
+    // the frame has what the owner asked for
+    for piece in [
+        "iframe.title = box.getAttribute('data-title')",
+        "setAttribute('loading', 'lazy')",
+        "setAttribute('allow', box.getAttribute('data-allow')",
+        "setAttribute('sandbox', box.getAttribute('data-sandbox')",
+        "setAttribute('referrerpolicy', 'strict-origin-when-cross-origin')",
+        "setAttribute('allowfullscreen', '')",
+    ] {
+        assert!(SCRIPT.contains(piece), "{piece}");
+    }
+    // nothing runs when the page loads: one listener, for the click, and no request of its own
+    assert_eq!(SCRIPT.matches("addEventListener").count(), 1);
+    assert!(SCRIPT.contains("addEventListener('click'"));
+    for forbidden in ["DOMContentLoaded", "onload", "IntersectionObserver", "fetch(", "XMLHttpRequest", "sendBeacon", "new Image", "setTimeout", "setInterval"] {
+        assert!(!SCRIPT.contains(forbidden), "{forbidden}");
+    }
+    // the frame is made in `open`, and only the listener calls it
+    assert_eq!(SCRIPT.matches("open(box);").count(), 1);
+    assert!(SCRIPT[SCRIPT.find("addEventListener('click'").unwrap()..].contains("open(box);"));
+    assert!(SCRIPT.contains("createElement('iframe')") && SCRIPT.matches("createElement").count() == 1);
+    assert_eq!(asset_tags(), "<script src=\"/embed.js\" defer></script>");
+}
+
+#[test]
+fn the_rules_of_the_facade_fill_the_box_show_the_focus_and_hide_the_dead_button() {
+    for rule in [".fl-embed-play {", ".fl-embed-play:focus-visible { outline:", "@media (scripting: none) {", ".fl-embed-title {", ".fl-embed-icon {"] {
+        assert!(STYLES.contains(rule), "no rule {rule:?}");
+    }
+    let styles = STYLES.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(styles.contains("@media (scripting: none) { .fl-embed-play { display: none; } }"), "the button does nothing without script");
+    assert!(styles.contains(".fl-embed-frame { position: relative; width: 100%; aspect-ratio: 16 / 9;"), "the box is 16:9 and as wide as the text");
+    assert!(styles.contains(".fl-embed-play { position: absolute; inset: 0; width: 100%; height: 100%;"), "the button is the whole box");
+    // the styles load nothing
+    for forbidden in ["url(", "@import", "@font-face"] {
+        assert!(!STYLES.contains(forbidden), "{forbidden}");
+    }
+}
+
+#[test]
+fn the_markup_is_one_text_every_time_and_a_page_is_no_post_to_read_again() {
+    let embeds = vec![Embed { video: yt(ID), title: "One".into() }, Embed { video: Video::Vimeo { id: "123".into(), hash: None, start: None }, title: "Two".into() }];
+    assert_eq!(render(&embeds[0]), render(&embeds[0].clone()));
+    let page = insert("<p>Intro</p>\n<p>AZEMBED0Z</p>\n<p>AZEMBED1Z</p>", &embeds);
+    assert_eq!(insert(&page, &embeds), page, "a second pass changes nothing");
+    // the facade read as the text of a post holds no video: it is taken for no link and no frame
+    let facade = insert("<p>AZEMBED0Z</p>", &embeds[..1]);
+    let (text, again) = extract(&facade).unwrap();
+    assert!(again.is_empty(), "{again:?}");
+    assert_eq!(text, facade);
 }
 
 #[test]

@@ -1,0 +1,384 @@
+{
+  "wasmer": {
+    "version": "7.6.0",
+    "linux_amd64_url": "https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz",
+    "linux_amd64_sha256": "82f7efcd2af16a79498d2edde4ea1b6588440c88e7ec82560feea92f6fd5c417"
+  },
+  "wasix_build": {
+    "cargo_wasix": "0.1.34",
+    "toolchain": "v2026-09-18.1+rust-1.97"
+  },
+  "wasixcc": {
+    "linux_amd64_url": "https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-x86_64-unknown-linux-gnu.tar.gz",
+    "linux_amd64_sha256": "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f"
+  },
+  "tools": [
+    {
+      "name": "wasmer",
+      "version": "7.6.0",
+      "env": ["WASMER_TOKEN"],
+      "needed_by": "runs every other tool",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/wasmerio/wasmer",
+        "ref": "v7.6.0",
+        "commit": "5684dea91d0d2d70d13ba667b77dcb2ff5ea123c"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/wasmer-bugs/spawn-open-fd.patch",
+          "sha384": "a5692de62f8191fd52d2de4505e2273b0dbcca4ed07cf69cfb2958fb5414c213baa48f7b4ce8124218debcb0ed94c31f",
+          "upstream": "https://github.com/wasmerio/wasmer/pull/7236",
+          "why": "posix_spawn failed when it had to open a file on a descriptor in use, so cargo could not start rustc."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/host-hard-link.patch",
+          "sha384": "26a0fe4ccdda1f96803e96835cf811b2d9b2714b5441debad1bfde2d695432fc073d2dd9cda9fb0f2b102ab874231317",
+          "upstream": "https://github.com/wasmerio/wasmer/pull/7237",
+          "why": "Hard links never reached the disk, so cargo's final binary was missing."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/arm64-far-call.patch",
+          "sha384": "ddd4d9aa77352a5ddd818d053febe4b8650eaa2f13e619aa977adf8f6c406c51a40e24f475496a03de34a01e5b8a0601",
+          "upstream": "https://github.com/wasmerio/wasmer/pull/7238",
+          "why": "On Apple chips, modules with more than 128 MB of code (the wasm rustc) crashed."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/napi-thread-env-ids.patch",
+          "sha384": "283474c08d2e61fc742781a94cee2f2832a8eb9b69b1d515fa0e2b546520656ca6f0a6868692f80a7d260029d5e24121",
+          "upstream": "https://github.com/wasmerio/napi/pull/108",
+          "why": "A Worker in node took over the main thread's N-API state and never started, so pnpm install hung."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/napi-busy-thread.patch",
+          "sha384": "6b5c06e2fe7c1bfb12b05d1afdf149b2f9e7f7fa4413feef27d65b8fca3df9653123ba0742a9ae6abc1c784538aced8c",
+          "upstream": "https://github.com/wasmerio/napi/pull/107",
+          "why": "A busy worker in node stopped every other thread, and terminate() could not end it."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/readdir-cache.patch",
+          "sha384": "f476138ba33f1df793662c5e59fb201a1540b167e1238ce29b56e204477b3b0c23fc6f3bd17a845d6cdb39cd76f7c853",
+          "upstream": null,
+          "why": "Every directory read listed the whole folder again, so a folder of thousands of files took minutes (grit status)."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/features-remembered.patch",
+          "sha384": "dc5725d21c9788db5fc4a3b2a16156b8cb359f4763762e011a05fe3a9c2ad152b024ac261eaac5bdeb20cf7761385f67",
+          "upstream": null,
+          "why": "Every start of a large module validated it twice to find its features, 1.7 s for a module of 111 MB. The features are now remembered by the hash of the module."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/exit-wakes-waiters.patch",
+          "sha384": "a748f49d262216badba3a275b3a1e2fe6267b959742bcab90554a52d951b7496b8861b0dc3ff3578fd60b978ba57ec23",
+          "upstream": null,
+          "why": "A thread still waiting when its process ended was never stopped. A cargo that starts many rustc grew by the memory of every one of them (8.6 GB for 45 crates, now 1.7 GB). It includes the vfork fix: a vfork child that still runs on the memory of its parent leaves the waits of the parent alone when it ends."
+        }
+      ],
+      "wasixcc": true,
+      "build": ["cargo build --release --manifest-path lib/cli/Cargo.toml --features cranelift,singlepass,wasm-c-api$([ \"$(uname -sm)\" = \"Linux aarch64\" ] || echo ,napi-v8) --bin wasmer --locked"],
+      "binary": "release/wasmer",
+      "smoke": { "script": "wasmer-bugs/smoke.sh", "expect": "wasmer smoke: ok" }
+    },
+    {
+      "name": "azul-srcgate",
+      "version": "0.1.0",
+      "needed_by": "cargo test -p azlin-srcgate (the source gates)",
+      "get": "build",
+      "crate": "libs/srcgate",
+      "smoke": { "module": "todo_gate", "args": ["--test-threads=1"], "expect": "test result: ok" }
+    },
+    {
+      "name": "python",
+      "version": "3.13.20",
+      "needed_by": "scripts/*.py",
+      "get": "package",
+      "package": "python/python (pulls wasmer/bash at run time)",
+      "url": "https://cdn.wasmer.io/webcimages/a9fa8202f1bf6a4eca8d31ee5f2b1970c8f45af5c5520cc954d28a133333d8e7.webc",
+      "sha256": "a9fa8202f1bf6a4eca8d31ee5f2b1970c8f45af5c5520cc954d28a133333d8e7",
+      "smoke": { "entrypoint": "python", "args": ["-c", "import hashlib, json; print('ok', 6 * 7)"], "expect": "ok 42" }
+    },
+    {
+      "name": "bash",
+      "version": "1.0.25",
+      "needed_by": "every run: step",
+      "get": "package",
+      "package": "wasmer/bash",
+      "url": "https://cdn.wasmer.io/webcimages/059606d132e2e6bc1afe3b432ee64dcb1b1b059815c8bb213cf3b24798ef21e1.webc",
+      "sha256": "059606d132e2e6bc1afe3b432ee64dcb1b1b059815c8bb213cf3b24798ef21e1",
+      "smoke": { "entrypoint": "bash", "args": ["-c", "echo ok $((6 * 7))"], "expect": "ok 42" }
+    },
+    {
+      "name": "coreutils",
+      "version": "1.0.27",
+      "needed_by": "run: steps (tee, sort, sha256sum, ...)",
+      "get": "package",
+      "package": "wasmer/coreutils",
+      "url": "https://cdn.wasmer.io/webcimages/35028c4e6b9fa8cccdffdcab2007d1df3af31b3f2b22fb890d022d7ae723bbd3.webc",
+      "sha256": "35028c4e6b9fa8cccdffdcab2007d1df3af31b3f2b22fb890d022d7ae723bbd3",
+      "smoke": { "entrypoint": "echo", "args": ["ok", "42"], "expect": "ok 42" }
+    },
+    {
+      "name": "grep",
+      "version": "3.12.0",
+      "needed_by": "scripts/zero_test_guard.sh and run: steps",
+      "get": "package",
+      "package": "wasmer/grep",
+      "url": "https://cdn.wasmer.io/webcimages/42a2dd5452990c94a51036cfb5eb9574899beccb5ce8f83f75995f7ac5e0e1ca.webc",
+      "sha256": "42a2dd5452990c94a51036cfb5eb9574899beccb5ce8f83f75995f7ac5e0e1ca",
+      "smoke": { "entrypoint": "grep", "args": ["--version"], "expect": "grep" }
+    },
+    {
+      "name": "sed",
+      "version": "4.9.0",
+      "needed_by": "run: steps",
+      "get": "package",
+      "package": "wasmer/sed",
+      "url": "https://cdn.wasmer.io/webcimages/3fc12256be87f6b8b7810d68d642359a6220f63b39a2ea6ef7a2bb6d79ec1393.webc",
+      "sha256": "3fc12256be87f6b8b7810d68d642359a6220f63b39a2ea6ef7a2bb6d79ec1393",
+      "smoke": { "entrypoint": "sed", "args": ["--version"], "expect": "sed" }
+    },
+    {
+      "name": "tar",
+      "version": "1.35.0",
+      "needed_by": "packaging steps",
+      "get": "package",
+      "package": "wasmer/tar",
+      "url": "https://cdn.wasmer.io/webcimages/8e53221cd089dfd90e95ed96d2604db01d8d5fba9a9bda1752db27a4b65f5cc7.webc",
+      "sha256": "8e53221cd089dfd90e95ed96d2604db01d8d5fba9a9bda1752db27a4b65f5cc7",
+      "smoke": { "entrypoint": "tar", "args": ["--version"], "expect": "tar" }
+    },
+    {
+      "name": "node",
+      "version": "0.2.5",
+      "needed_by": "the JavaScript tests (actions/setup-node)",
+      "get": "package",
+      "package": "wasmer/edgejs (Node-compatible, not Node; pulls wasmer/bash at run time)",
+      "url": "https://cdn.wasmer.io/webcimages/7f956b2311ed904daa2c404b85469aa86cdc4c86e772f57432820ef905ded351.webc",
+      "sha256": "7f956b2311ed904daa2c404b85469aa86cdc4c86e772f57432820ef905ded351",
+      "smoke": { "flags": ["--experimental-napi"], "entrypoint": "node", "args": ["-e", "console.log('ok', 6 * 7)"], "expect": "ok 42" }
+    },
+    {
+      "name": "node-quickjs",
+      "version": "0.2.5",
+      "needed_by": "node where Wasmer has no N-API (ARM Linux)",
+      "get": "package",
+      "package": "wasmer/edgejs-quickjs (Node-compatible on QuickJS; pulls wasmer/bash at run time)",
+      "url": "https://cdn.wasmer.io/webcimages/812c1d8078e47291e1f024588d818aed4fedeaa3b8db03e411b5ea3a540ab124.webc",
+      "sha256": "812c1d8078e47291e1f024588d818aed4fedeaa3b8db03e411b5ea3a540ab124",
+      "smoke": {
+        "entrypoint": "node",
+        "args": [
+          "-e",
+          "console.log('ok', 6 * 7)"
+        ],
+        "expect": "ok 42"
+      }
+    },
+    {
+      "name": "rustc",
+      "version": "1.98.1",
+      "needed_by": "Rust builds inside Wasm",
+      "get": "build",
+      "archive": {
+        "url": "https://registry.npmjs.org/@ai-ecoverse/wasi-rustc/-/wasi-rustc-1.98.1-10.tgz",
+        "sha512": "04e0ef221202f7f9c87fa3651c5128eda3aa3baa850a9b116b2394ed5129ed45490f22f876fa7d08df25ac3daad0e206eecd5fe2407ca7ed6cabb8f34d591a74"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/rustc\"",
+        "version = \"1.98.1\"",
+        "description = \"rustc as WebAssembly, from the npm package @ai-ecoverse/wasi-rustc\"",
+        "",
+        "[fs]",
+        "\"/rust\" = \"package\"",
+        "",
+        "[[module]]",
+        "name = \"rustc\"",
+        "source = \"package/bin/rustc.wasm\"",
+        "",
+        "[[command]]",
+        "name = \"rustc\"",
+        "module = \"rustc\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "env = [\"RUSTC_SYSROOT=/rust\", \"RUST_MIN_STACK=16777216\"]"
+      ],
+      "smoke": {
+        "flags": [
+          "--stack-size",
+          "33554432"
+        ],
+        "args": [
+          "--version"
+        ],
+        "expect": "rustc 1.9"
+      }
+    },
+    {
+      "name": "cargo",
+      "version": "0.99.0",
+      "env": [
+        "CARGO_REGISTRY_TOKEN"
+      ],
+      "needed_by": "Rust builds inside Wasm",
+      "get": "build",
+      "archive": {
+        "url": "https://registry.npmjs.org/@ai-ecoverse/wasi-cargo/-/wasi-cargo-0.99.0-6.tgz",
+        "sha512": "c32335f130f1648f16b159083d4b17b9094c4fca8acc11d3d4bea6786e9e5cebe392d91327c042115751ff71908ccefd69d181d1d7d5bb69d6cb4d1423c20fed"
+      },
+      "manifest": [
+        "[package]",
+        "name = \"azci/cargo\"",
+        "version = \"0.99.0\"",
+        "description = \"cargo as WebAssembly, from the npm package @ai-ecoverse/wasi-cargo\"",
+        "",
+        "[[module]]",
+        "name = \"cargo\"",
+        "source = \"package/bin/cargo.wasm\"",
+        "",
+        "[[command]]",
+        "name = \"cargo\"",
+        "module = \"cargo\"",
+        "runner = \"wasi\""
+      ],
+      "smoke": {
+        "flags": [
+          "--stack-size",
+          "33554432",
+          "--env",
+          "HOME=/tmp"
+        ],
+        "args": [
+          "--version"
+        ],
+        "expect": "cargo 1."
+      }
+    },
+    {
+      "name": "clang",
+      "version": "0.160000.1",
+      "needed_by": "C bindings tests, build scripts",
+      "get": "package",
+      "package": "clang/clang",
+      "url": "https://cdn.wasmer.io/webcimages/c127b7bfc0041d02c94045f40be7fb4b3eeb98cede25fad96261b7b90a82f405.webc",
+      "sha256": "c127b7bfc0041d02c94045f40be7fb4b3eeb98cede25fad96261b7b90a82f405",
+      "smoke": { "entrypoint": "clang", "args": ["--version"], "expect": "clang version" }
+    },
+    {
+      "name": "find",
+      "version": "0.10.1",
+      "needed_by": "run: steps and scripts (find, 77 calls)",
+      "get": "package",
+      "package": "wasmer/findutils",
+      "url": "https://cdn.wasmer.io/webcimages/4d775bd4d37f26e043a2c54e220c554a67bbe349000930f87c6bc81e4a91c1fb.webc",
+      "sha256": "4d775bd4d37f26e043a2c54e220c554a67bbe349000930f87c6bc81e4a91c1fb",
+      "smoke": {"entrypoint": "find", "args": ["--version"], "expect": "find"}
+    },
+    {
+      "name": "git",
+      "version": "2.51.0",
+      "needed_by": "checkout and scripts (83 calls)",
+      "get": "build",
+      "source": {"url": "https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.51.0.tar.xz", "sha256": "60a7c2251cc2e588d5cd87bae567260617c6de0c22dca9cdbfc4c7d2b8990b62"},
+      "deps": [{"url": "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz", "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"}],
+      "build": ["cd ../zlib-1.3.1 && ./configure --static && make -j4 libz.a", "make -j4 git uname_S=WASI NO_OPENSSL=1 NO_CURL=1 NO_EXPAT=1 NO_PERL=1 NO_PYTHON=1 NO_TCLTK=1 NO_GETTEXT=1 NO_ICONV=1 NO_UNIX_SOCKETS=1 NO_REGEX=NeedsStartEnd CSPRNG_METHOD=getentropy CC=wasixcc AR=wasixar CFLAGS='-O2 -I../zlib-1.3.1' LDFLAGS='-L../zlib-1.3.1'"],
+      "binary": "git",
+      "smoke": {"args": ["-c", "safe.directory=*", "-C", "/src", "ls-files", "libs/azci-tools"], "expect": "tools.json", "mount_source": true}
+    },
+    {
+      "name": "curl",
+      "version": "8.4.0+build.05",
+      "needed_by": "downloads in scripts (43 calls); jobs have no network by default",
+      "get": "package",
+      "package": "curl/curl",
+      "url": "https://cdn.wasmer.io/webcimages/e06f26011fcc52b8ddee87a9fec7b476f30876c8af26e5540ceca79a1d58da55.webc",
+      "sha256": "e06f26011fcc52b8ddee87a9fec7b476f30876c8af26e5540ceca79a1d58da55",
+      "smoke": {"entrypoint": "curl", "args": ["--version"], "expect": "curl 8"}
+    },
+    {
+      "name": "awk",
+      "version": "20261106",
+      "needed_by": "run: steps and scripts (26 calls): the one true awk, POSIX awk with -F, -v and printf",
+      "get": "build",
+      "source": {"url": "https://github.com/onetrueawk/awk/archive/refs/tags/20261106.tar.gz", "sha256": "1b354fe6fa0089a959ef912085e7a064236d15a7d3c9e6ce86456c3b87d3f464"},
+      "build": ["make -j4 CC=wasixcc HOSTCC=cc CFLAGS='-O2 -Wno-implicit-function-declaration' YACC='bison -d'"],
+      "binary": "a.out",
+      "smoke": {"args": ["-F", ":", "-v", "n=2", "BEGIN { printf \"ok %d %s\\n\", 6 * 7, n }"], "expect": "ok 42 2"}
+    },
+    {
+      "name": "jq",
+      "version": "1.8.1",
+      "needed_by": "scripts (18 calls)",
+      "get": "build",
+      "source": {"url": "https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-1.8.1.tar.gz", "sha256": "2be64e7129cecb11d5906290eba10af694fb9e3e7f9fc208a311dc33ca837eb0"},
+      "build": ["./configure --host=wasm32-wasi --with-oniguruma=builtin --disable-docs --disable-shared --enable-static", "make -j4"],
+      "binary": "jq",
+      "smoke": {"args": ["-n", "6 * 7"], "expect": "42"}
+    },
+    {
+      "name": "diff",
+      "version": "0.6.0",
+      "needed_by": "run: steps and scripts (11 calls), also cmp",
+      "get": "build",
+      "base": {"repo": "https://github.com/uutils/diffutils", "ref": "v0.6.0", "commit": "815ed7d8de89a236e5f636749f80a5b061017521"},
+      "cargo": {"args": ["--bin", "diffutils"], "bin": "diffutils"},
+      "manifest": [
+        "[package]",
+        "name = \"azci/diffutils\"",
+        "version = \"0.6.0\"",
+        "description = \"uutils diffutils 0.6.0 for WASIX: the commands diff and cmp\"",
+        "",
+        "[[module]]",
+        "name = \"diffutils\"",
+        "source = \"diffutils.wasm\"",
+        "",
+        "[[command]]",
+        "name = \"diff\"",
+        "module = \"diffutils\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "atom = \"diffutils\"",
+        "exec_name = \"diff\"",
+        "",
+        "[[command]]",
+        "name = \"cmp\"",
+        "module = \"diffutils\"",
+        "runner = \"wasi\"",
+        "",
+        "[command.annotations.wasi]",
+        "atom = \"diffutils\"",
+        "exec_name = \"cmp\""
+      ],
+      "smoke": {"entrypoint": "diff", "args": ["-q", "/src/libs/azci-tools/tools.json", "/src/libs/azci-tools/ingest.sh"], "expect": "differ", "exit": 1, "mount_source": true}
+    },
+    {
+      "name": "gzip",
+      "version": "1.14.0",
+      "needed_by": "packaging steps (2 calls)",
+      "get": "package",
+      "package": "wasmer/gzip",
+      "url": "https://cdn.wasmer.io/webcimages/ebf0160b02f9ef7f586f6c06fc6d36824c9da6467d3e2fa29dbc84df7bbaf5d5.webc",
+      "sha256": "ebf0160b02f9ef7f586f6c06fc6d36824c9da6467d3e2fa29dbc84df7bbaf5d5",
+      "smoke": {"entrypoint": "gzip", "args": ["--version"], "expect": "gzip"}
+    },
+
+    { "name": "miri", "get": "no", "why": "Part of the Rust toolchain." },
+    { "name": "azul-doc", "get": "no", "why": "Our codegen. Not tried yet: it has many dependencies, some with C code." },
+    { "name": "openssl", "get": "no", "why": "No wasmer/openssl package. Not built yet." },
+    { "name": "ninja", "get": "no", "why": "No wasmer/ninja package. Not built yet." },
+    { "name": "openssh-server", "get": "no", "why": "A system service. Needs a real host." },
+    { "name": "patch", "get": "no", "why": "Our CI never calls patch: git apply does the work. GNU patch 2.8 also stops on WASIX: its opendirat clashes with the one in the WASIX headers." },
+    { "name": "make", "get": "no", "why": "The one make call of our CI (scripts/native_optionals_smoke.sh) builds a native object with the host C compiler, so it needs the host and not WASM. GNU make 4.4.1 does not build for WASIX without changes either." },
+    { "name": "gix", "get": "no", "why": "gitoxide (gix) does not build for WASIX and cannot replace git anyway (no checkout, apply, add, commit or push). Three stops: it always enables gix/interrupt, which needs libc::sigaction (the WASIX libc fork has it, stock libc does not); the crossterm crate is unix-only; the open crate refuses wasi. grit is our git." },
+    { "name": "gh", "env": ["GH_TOKEN", "GITHUB_TOKEN"], "get": "no", "why": "Does not build for WASI. Tried gh 2.106.1 with Go 1.26 (GOOS=wasip1) and gh 2.83.0 with the WASIX fork of Go 1.25.5: both stop in dependencies that have no wasip1 code (survey terminal, termenv, clipboard, tcell, logrus, in-toto, and gh's own internal/flock). Use curl and the REST API instead." },
+    { "name": "cross", "get": "no", "why": "Drives Docker. Needs a real host." },
+    { "name": "grcov", "get": "no", "why": "Reads native coverage data. Not tried." },
+    { "name": "chrome", "get": "no", "why": "No browser under WASIX." },
+    { "name": "xvfb", "get": "no", "why": "No X server under WASIX." },
+    { "name": "gdb, lldb", "get": "no", "why": "No native debugging under WASIX." },
+    { "name": "mingw, msvc", "get": "no", "why": "Windows toolchains." },
+    { "name": "java, ocaml, nim, odin, dmd, racket, swift", "get": "no", "why": "Binding tests that load the native libazul." }
+  ]
+}

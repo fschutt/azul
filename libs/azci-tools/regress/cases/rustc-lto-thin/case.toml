@@ -1,0 +1,23 @@
+id = "rustc-lto-thin"
+title = "lto = thin builds with the rustc of the store"
+guards = ["lto-refusal", "learnings:18.1"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+known_gap = "the rustc of the store (LLVM 21) refuses lto = thin and fat: it cannot read the bitcode of its std (LLVM 22); seen 2026-12-12, run 48944423875"
+
+[needs]
+arch = ["x86_64"]
+tools = ["rustc", "cargo"]
+network = true
+
+[run]
+command = 'python3 -I "{case}/run.py"'
+timeout = 600
+
+[pass]
+exit = 0
+stdout_has = ["lto probe 42"]
+
+[stock]
+result = "unknown"

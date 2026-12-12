@@ -1141,16 +1141,19 @@ fn the_mesh_is_drawn_once_in_the_band_and_the_sections_below_it_have_none() {
 }
 
 #[test]
-fn every_product_has_a_tile_of_its_own_and_every_app_a_medallion() {
+fn every_product_has_a_tile_of_its_own_and_every_app_the_motif_of_its_group() {
     assert_eq!(tile_for("storage").as_deref(), Some("damask"));
     assert_eq!(tile_for("storage-docs").as_deref(), Some("damask"));
     assert_eq!(tile_for("sdk").as_deref(), Some("rosette"));
     assert_eq!(tile_for("ci").as_deref(), Some("lattice"));
     assert_eq!(tile_for("pages").as_deref(), Some("rauten"));
     assert_eq!(tile_for("workspace-apps").as_deref(), Some("horns"));
-    assert_eq!(tile_for("app-mail").as_deref(), Some("app-mail"));
-    assert_eq!(tile_for("app-passwordmanager").as_deref(), Some("app-passwordmanager"));
-    // an app without a medallion takes the tile of the suite; a page without a band takes none
+    // the groups of apps of the site map: Workspace, Collaboration, Personal and Development
+    assert_eq!(tile_for("app-mail").as_deref(), Some("vine"));
+    assert_eq!(tile_for("app-passwordmanager").as_deref(), Some("wreath"));
+    assert_eq!(tile_for("app-maps").as_deref(), Some("flame"));
+    assert_eq!(tile_for("app-code").as_deref(), Some("horns"));
+    // an app in no group takes the tile of the suite; a page without a band takes none
     assert_eq!(tile_for("app-nothing-here").as_deref(), Some("horns"));
     assert_eq!(tile_for("overview"), None);
     // the tiles of the products are all different
@@ -1163,7 +1166,7 @@ fn every_product_has_a_tile_of_its_own_and_every_app_a_medallion() {
 #[test]
 fn a_page_names_its_tile_in_the_html_element() {
     let html = shell("T", "green", "app-mail", "<p>x</p>");
-    assert!(html.contains("<html lang=\"en\" data-accent=\"green\" data-tile=\"app-mail\">"), "{html}");
+    assert!(html.contains("<html lang=\"en\" data-accent=\"green\" data-tile=\"vine\">"), "{html}");
     let none = shell("T", "green", "overview", "<p>x</p>");
     assert!(none.contains("<html lang=\"en\" data-accent=\"green\">"), "{none}");
     assert!(!none.contains("data-tile"), "{none}");
@@ -1173,12 +1176,11 @@ fn a_page_names_its_tile_in_the_html_element() {
 fn every_tile_has_its_file_and_its_rule_in_the_stylesheet() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
     let css = std::fs::read_to_string(dir.join("flora.css")).unwrap();
-    // flame, wreath and vine are no band of a page any more (the products have a damask, a rosette and a lattice); their files and rules stay
+    // flame, wreath, vine and horns are the motifs of the app pages (a group of apps names one), the others are the tiles of the products
     let mut names: Vec<String> = ["horns", "flame", "wreath", "vine", "rauten", "front-cross", "damask", "rosette", "lattice"]
         .iter()
         .map(|s| s.to_string())
         .collect();
-    names.extend(APP_TILES.iter().map(|a| format!("app-{a}")));
     for name in &names {
         assert!(dir.join("patterns").join(format!("{name}.svg")).exists(), "missing tile {name}");
         assert!(css.contains(&format!("html[data-tile=\"{name}\"]")), "no rule for {name} in flora.css");

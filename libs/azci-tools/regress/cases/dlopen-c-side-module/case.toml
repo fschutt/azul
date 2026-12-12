@@ -1,0 +1,24 @@
+id = "dlopen-c-side-module"
+title = "a main module built with MODULE_KIND=dynamic-main loads a side module (-shared -fPIC) with dlopen and calls it"
+guards = ["learnings:12.5"]
+kind = "engine"
+owner = "tools"
+engine_patch = false
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc"]
+
+[run]
+setup = 'wasixcc -shared -fPIC "{case}/side.c" -o libside.so && wasixcc -sMODULE_KIND=dynamic-main "{case}/main.c" -o main.wasm'
+command = '"{wasmer}" run main.wasm --volume "{work}:/app" -- /app/libside.so'
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["dlopen ok: side_add(40,2)=42"]
+
+[stock]
+result = "passes"
+seen = "Wasmer 7.6.0, 2026-12-12, runs 48930719059, 48931017148 and 48981267866"

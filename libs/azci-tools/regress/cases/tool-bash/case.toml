@@ -1,0 +1,22 @@
+id = "tool-bash"
+title = "the smoke test of tools.json for bash 1.0.25 still gives what it expects"
+guards = ["bash"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["bash"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_BASH\" --entrypoint bash -- -c 'echo ok $((6 * 7))'"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["ok 42"]
+
+[stock]
+result = "passes"
+seen = "stock Wasmer 7.6.0, 2026-12-12, run 48985102790 (ubuntu-24.04 runner)"

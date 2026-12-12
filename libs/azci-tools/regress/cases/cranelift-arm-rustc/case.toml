@@ -1,0 +1,23 @@
+id = "cranelift-arm-rustc"
+title = "Cranelift on AArch64 compiles the rustc of the store (more than 128 MB of code) and rustc --version answers"
+guards = ["wasmer-arm64-far-call", "rustc", "learnings:17"]
+kind = "engine"
+owner = "tools"
+engine_patch = true
+
+[needs]
+arch = ["aarch64"]
+tools = ["rustc"]
+network = true
+
+[run]
+command = '"{wasmer}" run --cranelift --stack-size 33554432 --volume "$AZCI_TOOL_RUSTC:/rust" --env RUSTC_SYSROOT=/rust "$AZCI_TOOL_RUSTC/bin/rustc.wasm" -- --version'
+timeout = 1200
+
+[pass]
+exit = 0
+stdout_has = ["rustc 1.9"]
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0 on AArch64: SIGSEGV after the cold compile (learnings 17, 2026-12-12)"

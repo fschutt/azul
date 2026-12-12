@@ -1,0 +1,24 @@
+id = "node-hello"
+title = "the node package runs a program when the engine is given --experimental-napi"
+guards = ["node-napi", "node"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+arch = ["x86_64"]
+tools = ["node"]
+network = true
+engine_features = ["napi"]
+
+[run]
+command = '"{wasmer}" run --experimental-napi "$AZCI_TOOL_NODE" --entrypoint node -- -e "console.log(\"ok\", 6 * 7)"'
+timeout = 120
+
+[pass]
+exit = 0
+stdout_has = ["ok 42"]
+
+[stock]
+result = "passes"
+seen = "Wasmer 7.6.0 with napi, 2026-12-12, runs 48919418008 (smoke of ingest.sh) and 48982638620 (4.4 s, patched 4.3 s)"

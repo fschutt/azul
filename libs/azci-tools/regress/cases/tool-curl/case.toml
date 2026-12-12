@@ -1,0 +1,22 @@
+id = "tool-curl"
+title = "the smoke test of tools.json for curl 8.4.0+build.05 still gives what it expects"
+guards = ["curl"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["curl"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_CURL\" --entrypoint curl -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["curl 8"]
+
+[stock]
+result = "passes"
+seen = "stock Wasmer 7.6.0, 2026-12-12, run 48985102790 (ubuntu-24.04 runner)"

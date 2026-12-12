@@ -1,0 +1,22 @@
+id = "tool-find"
+title = "the smoke test of tools.json for find 0.10.1 still gives what it expects"
+guards = ["find"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["find"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_FIND\" --entrypoint find -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["find"]
+
+[stock]
+result = "passes"
+seen = "stock Wasmer 7.6.0, 2026-12-12, run 48985102790 (ubuntu-24.04 runner)"

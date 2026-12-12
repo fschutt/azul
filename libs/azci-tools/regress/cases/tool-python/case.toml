@@ -1,0 +1,22 @@
+id = "tool-python"
+title = "the smoke test of tools.json for python 3.13.20 still gives what it expects"
+guards = ["python"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["python"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_PYTHON\" --entrypoint python -- -c 'import hashlib, json; print('\"'\"'ok'\"'\"', 6 * 7)'"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["ok 42"]
+
+[stock]
+result = "passes"
+seen = "stock Wasmer 7.6.0, 2026-12-12, run 48985102790 (ubuntu-24.04 runner)"

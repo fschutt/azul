@@ -608,6 +608,10 @@ fn entry_date<'a>(
 
 /// The body of the releases page: a section for each release, newest first as the data has them.
 /// `release_version` and `release_date` are those of the `api.json` entry that is being built.
+///
+/// The version and the date of a release are one heading line (`<h2 class="app-release-head">`). The notes
+/// stand under it in a box of their own (`app-release-notes`) that the stylesheet sets in by 1.5em, so the
+/// eye finds the version and the date first and the notes second.
 pub fn changelog_html(
     copy: Option<&AppCopy>,
     release_version: &str,
@@ -618,18 +622,15 @@ pub fn changelog_html(
     };
     let mut out = String::new();
     for entry in &copy.changelog {
+        let date = entry_date(entry, release_version, release_date)
+            .map(|date| format!(" <time class=\"app-release-date\" datetime=\"{0}\">{0}</time>", esc(date)))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "<section class=\"app-copy app-release\">\n<h2>{}</h2>\n",
-            esc(&entry.version)
+            "<section class=\"app-copy app-release\">\n<h2 class=\"app-release-head\">{}{date}</h2>\n\
+             <div class=\"app-release-notes\">\n{}</div>\n</section>\n",
+            esc(&entry.version),
+            markdown_html(&entry.notes),
         ));
-        if let Some(date) = entry_date(entry, release_version, release_date) {
-            out.push_str(&format!(
-                "<p class=\"app-release-date\"><time datetime=\"{0}\">{0}</time></p>\n",
-                esc(date)
-            ));
-        }
-        out.push_str(&markdown_html(&entry.notes));
-        out.push_str("</section>\n");
     }
     out
 }

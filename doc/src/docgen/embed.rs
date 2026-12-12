@@ -1,6 +1,6 @@
 //! Videos in blog posts.
 //!
-//! A post names a video in one of four ways. Each becomes the same embed: a 16:9 frame from
+//! A post names a video in one of four ways. Each becomes the same embed: a 16:9 box for a video of
 //! `youtube-nocookie.com` or `player.vimeo.com`.
 //!
 //! - a link on a line of its own: `https://www.youtube.com/watch?v=ID`
@@ -9,9 +9,15 @@
 //! - a Vimeo link
 //!
 //! The markdown renderer drops raw HTML, so [`extract`] takes the videos out before it runs and
-//! leaves a token line in their place. [`insert`] puts the frames in after it ran. The frame is
+//! leaves a token line in their place. [`insert`] puts the boxes in after it ran. The box is
 //! built here, from an id that was checked. Nothing a post wrote reaches the page as markup.
 //! An `<iframe>` from another host stops the build: it is never passed on.
+//!
+//! A YouTube video makes no request when the page loads. The page holds a dark facade instead: a 16:9 box
+//! with the title, a play button (a real `<button>`) and the id of the video in `data-` attributes, and no
+//! address of YouTube except the plain link inside `<noscript>` and the link of the printed page. The
+//! script `templates/embed.js` makes the frame from the id after the click and puts it in the box. The
+//! markup is here, the rules are in `templates/embed.css`. A Vimeo video keeps its frame.
 
 use std::collections::VecDeque;
 
@@ -41,6 +47,8 @@ static VIMEO_HOSTS: &[&str] = &["vimeo.com", "www.vimeo.com", "player.vimeo.com"
 
 /// What a frame may do. The frame is the page of another site: it gets no more than it needs.
 const FRAME_ALLOW: &str = "encrypted-media; picture-in-picture";
+/// What the frame of a facade may do: the same, and play at once, as the click asked for it.
+const FACADE_ALLOW: &str = "autoplay; encrypted-media; picture-in-picture";
 const FRAME_SANDBOX: &str = "allow-scripts allow-same-origin allow-presentation allow-popups \
                              allow-popups-to-escape-sandbox";
 
@@ -523,8 +531,79 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// The figure for one video: the frame, and a link that only a printed page shows.
+/// The address of the script that makes the frame of a facade, from the root of the site.
+pub const SCRIPT_PATH: &str = "/embed.js";
+
+/// The play button: a disc and a triangle. It is drawn in the page, so it needs no request.
+const PLAY_ICON: &str = "<svg class=\"fl-embed-icon\" viewBox=\"0 0 64 64\" aria-hidden=\"true\" focusable=\"false\">\
+    <circle class=\"fl-embed-icon-disc\" cx=\"32\" cy=\"32\" r=\"30\"/>\
+    <path class=\"fl-embed-icon-tri\" d=\"M26 20v24l20-12z\"/></svg>";
+
+/// The words under the title: what the click does.
+const FACADE_NOTE: &str = "Plays on YouTube. Nothing is loaded before you click.";
+
+/// True when the box of this video is a facade that `embed.js` opens.
+fn is_facade(video: &Video) -> bool {
+    matches!(video, Video::YouTube { .. } | Video::YouTubeList { .. })
+}
+
+/// True when a page that holds these videos needs [`asset_tags`].
+pub fn needs_script(embeds: &[Embed]) -> bool {
+    embeds.iter().any(|e| is_facade(&e.video))
+}
+
+/// The tag of the script that opens the facades, for the head of a page that has one. The script is a file of
+/// the site, so a page that limits its scripts to its own site can load it.
+pub fn asset_tags() -> String {
+    format!("<script src=\"{SCRIPT_PATH}\" defer></script>")
+}
+
+/// The attributes the script reads to make the frame: what the video is, and what the frame may do.
+fn facade_data(video: &Video, title: &str) -> String {
+    let mut out = String::new();
+    let mut put = |name: &str, value: &str| out.push_str(&format!(" data-{name}=\"{}\"", esc(value)));
+    put("provider", "youtube");
+    match video {
+        Video::YouTube { id, list, start } => {
+            put("id", id);
+            if let Some(start) = start {
+                put("start", &start.to_string());
+            }
+            if let Some(list) = list {
+                put("list", list);
+            }
+        }
+        Video::YouTubeList { list } => put("list", list),
+        Video::Vimeo { .. } => {}
+    }
+    put("title", title);
+    put("allow", FACADE_ALLOW);
+    put("sandbox", FRAME_SANDBOX);
+    out
+}
+
+/// The facade of a YouTube video: a dark 16:9 box with the title and the play button. The frame is not here.
+/// A visitor without script gets the link in `<noscript>`.
+fn render_facade(embed: &Embed) -> String {
+    let title = esc(&embed.title);
+    let watch = esc(&embed.video.watch_url());
+    format!(
+        "<figure class=\"fl-embed fl-embed-facade\" data-pagefind-ignore{data}>\n\
+         <div class=\"fl-embed-frame\"><button type=\"button\" class=\"fl-embed-play\">\
+         <span class=\"fl-embed-title\">{title}</span>{PLAY_ICON}<span class=\"fl-embed-note\">{FACADE_NOTE}</span></button>\
+         <noscript><a class=\"fl-embed-link\" href=\"{watch}\" rel=\"noopener\">{title} on YouTube</a></noscript></div>\n\
+         <p class=\"fl-embed-print\"><a href=\"{watch}\">{title}</a></p>\n\
+         </figure>",
+        data = facade_data(&embed.video, &embed.title),
+    )
+}
+
+/// The figure for one video: the facade of a YouTube video, or the frame of another one, and a link that only
+/// a printed page shows.
 pub fn render(embed: &Embed) -> String {
+    if is_facade(&embed.video) {
+        return render_facade(embed);
+    }
     let title = esc(&embed.title);
     format!(
         "<figure class=\"fl-embed\" data-pagefind-ignore>\n\
@@ -535,6 +614,13 @@ pub fn render(embed: &Embed) -> String {
         src = esc(&embed.video.frame_url()),
         watch = esc(&embed.video.watch_url()),
     )
+}
+
+/// Writes `embed.js` into the root of the deployed site.
+pub fn write_site_files(root: &std::path::Path) -> anyhow::Result<()> {
+    let js = crate::live_templates::get("embed.js", include_str!("../../templates/embed.js"));
+    std::fs::write(root.join("embed.js"), js.as_bytes())?;
+    Ok(())
 }
 
 /// Replaces the tokens of the rendered page with the frames.

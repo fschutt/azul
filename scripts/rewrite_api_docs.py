@@ -237,7 +237,7 @@ REWORDINGS: dict[str, list[str]] = {
         "Checks whether hardware video codec support is available and reports the active backend.",
     ],
     "0.2.0|window|PlatformCapability|constructor|global_hotkeys": [
-        "Checks whether system-wide hotkeys (`CallbackInfo::register_global_hotkey`) are supported on this platform.",
+        "Checks whether system-wide hotkeys (registered with `AppConfig::add_global_hotkey`) are supported on this platform.",
         "Individual key combinations can still be rejected at registration if already claimed by another application.",
     ],
     "0.2.0|window|PlatformCapability|constructor|notifications": [
@@ -4534,7 +4534,7 @@ REWORDINGS: dict[str, list[str]] = {
         "Toggles `format` at the active caret in editing `host` (or records typing formatting for the next inserted text).",
     ],
     "0.2.0|callbacks|CallbackInfo|function|set_copy_content": [
-        "Queues `content` to be written to the system clipboard after the callback returns (pair with `prevent_default` in `On::Copy` to override default selection copying).",
+        "Queues `content` to be written to the system clipboard after the callback returns (pair with `prevent_default` in `FocusEventFilter::Copy` to override default selection copying).",
     ],
     "0.2.0|callbacks|CallbackInfo|function|register_font": [
         "Registers font `bytes` under CSS `family` name across all windows, returning `false` if the bytes are not a valid font.",
@@ -5100,7 +5100,7 @@ REWORDINGS: dict[str, list[str]] = {
         "Uses the DOM element with `id` as the live drag ghost following the pointer at `offset` until the drag ends (call from `DragStart`).",
     ],
     "0.2.0|callbacks|CallbackInfo|function|get_system_clipboard": [
-        "Reads current system clipboard content outside a paste event, or `None` if empty or unsupported (use `get_clipboard_content` inside `On::Paste`).",
+        "Reads current system clipboard content outside a paste event, or `None` if empty or unsupported (use `get_clipboard_content` inside `FocusEventFilter::Paste`).",
     ],
     "0.2.0|callbacks|CallbackInfo|function|keyring_store": [
         "Asynchronously stores `secret` under `key` in the OS keyring in the application's namespace (readable while unlocked); outcome arrives via `get_keyring_result`. For biometric/passcode-guarded entries, use `keyring_store_protected`.",
@@ -5139,7 +5139,7 @@ REWORDINGS: dict[str, list[str]] = {
         "Returns the path of a file dropped in the current frame (one-shot), or `None`.",
     ],
     "0.2.0|callbacks|CallbackInfo|function|set_clipboard_content": [
-        "Sets custom clipboard content written when `On::Copy` or `On::Cut` completes.",
+        "Sets custom clipboard content written when `FocusEventFilter::Copy` or `FocusEventFilter::Cut` completes.",
     ],
     "0.2.0|callbacks|CallbackInfo|function|inspect_undo_operation": [
         "Returns the pending `UndoableOperation` that would be undone on `node_id`, or `None`.",
@@ -5166,7 +5166,7 @@ REWORDINGS: dict[str, list[str]] = {
         "Navigates to `pattern` with `params` after the callback returns, updating browser history on web and triggering a DOM refresh.",
     ],
     "0.2.0|callbacks|CallbackInfo|function|override_node_css_properties": [
-        "Applies transient CSS property overrides on `(dom_id, node_id)` without re-cascading stylesheets (`CssProperty::Initial` clears a prior override).",
+        "Applies transient CSS property overrides on `(dom_id, node_id)` without re-cascading stylesheets (a property whose value is `Initial` clears a prior override).",
     ],
     "0.2.0|callbacks|CallbackInfo|function|delete_node": [
         "Removes `(dom_id, node_id)` from the DOM after the callback returns while keeping sibling node IDs stable.",
@@ -5238,7 +5238,7 @@ REWORDINGS: dict[str, list[str]] = {
         "Renders `text` in `style` into an RGBA8 `RawImage` using the current window's font cache, returning `None` if empty or invalid.",
     ],
     "0.2.0|callbacks|CallbackInfo|function|paste_from_clipboard": [
-        "Pastes system clipboard content into the currently focused node after dispatching `On::Paste` callbacks.",
+        "Pastes system clipboard content into the currently focused node after dispatching `FocusEventFilter::Paste` callbacks.",
     ],
     "0.2.0|callbacks|CallbackInfo|function|get_session_change": [
         "Returns the latest OS session state change (screen lock/unlock, sleep/wake), or `None` if none has occurred.",

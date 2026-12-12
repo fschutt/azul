@@ -1,0 +1,26 @@
+id = "hard-link"
+title = "a hard link made in a mounted folder reaches the disk, and the unlink of the first name removes only that name"
+guards = ["wasmer-host-hard-link"]
+kind = "engine"
+owner = "tools"
+engine_patch = true
+
+[run]
+setup = "mkdir -p app && echo content > app/first.txt"
+command = '"{wasmer}" run "{case}/hard-link-unlink.wat" --volume "{work}/app:/app"'
+timeout = 60
+
+[pass]
+exit = 0
+
+[[pass.file]]
+path = "app/second.txt"
+content = "content"
+
+[[pass.file]]
+path = "app/first.txt"
+absent = true
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0, 2026-12-12, run 48981267866 (ubuntu-24.04 runner): the second name is missing after the link call"

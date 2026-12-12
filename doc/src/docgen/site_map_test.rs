@@ -202,12 +202,16 @@ fn the_five_groups_of_apps_of_the_owner_are_in_the_real_map_in_his_order() {
     assert_eq!(
         groups,
         vec![
-            ("Workspace", vec!["Drive", "Mail", "Meet", "Chat", "Writer", "Sheets", "Show"]),
+            ("Workspace", vec!["Drive", "Mail", "Meet", "Chat", "Writer", "Sheets", "Present"]),
             ("Collaboration", vec!["Calendar", "Notes", "Tasks", "Contacts", "PasswordManager"]),
-            ("Development", vec!["Code", "Review", "ReviewCompanion", "Builder", "Terminal"]),
-            ("Personal", vec!["Maps", "News", "Player", "Reader"]),
+            ("Development", vec!["Code", "Review", "Review Companion", "Builder", "Terminal"]),
+            ("Personal", vec!["Maps", "News", "Player", "ERP"]),
         ]
     );
+    // the Reader is in no group, and no entry is switched off: every app of a group is linked
+    assert!(map.app_groups.iter().flat_map(|g| g.apps.iter()).all(|a| a.linked && a.package != "AzReader"));
+    assert!(map.app_groups.iter().flat_map(|g| g.apps.iter()).any(|a| a.package == "AzERP" && a.name == "ERP"));
+    assert!(map.validate().is_empty(), "{:?}", map.validate());
 }
 
 #[test]
@@ -453,6 +457,23 @@ fn two_apps_with_the_same_menu_name_are_refused() {
 fn an_unknown_field_in_a_group_of_apps_is_refused() {
     let odd = ONE_GROUP.replace("name = \"A\"", "name = \"A\"\nsentence = \"words\"");
     assert!(with_app_groups(&odd).iter().any(|p| p.contains("not readable")));
+}
+
+#[test]
+fn a_group_of_apps_names_the_motif_of_its_band_and_an_unknown_one_is_refused() {
+    let with = ONE_GROUP.replace("title = \"One\"", "title = \"One\"\ntile = \"flame\"");
+    let map = SiteMap::parse(&format!("{SMALL}\n{with}")).unwrap_or_else(|p| panic!("{p:?}"));
+    assert_eq!(map.app_tile("a"), "flame");
+    assert_eq!(map.app_tile("nothing"), "horns", "an app in no group has the horns");
+    let plain = SiteMap::parse(&format!("{SMALL}\n{ONE_GROUP}")).unwrap_or_else(|p| panic!("{p:?}"));
+    assert_eq!(plain.app_tile("a"), "horns", "a group without a tile has the horns");
+    for motif in APP_MOTIFS {
+        assert!(with_app_groups(&with.replace("flame", motif)).is_empty(), "{motif}");
+    }
+    for odd in ["fractal", "app-mail", "Flame", "front-cross", ""] {
+        let problems = with_app_groups(&with.replace("flame", odd));
+        assert!(mentions(&problems, "has the tile"), "{odd}: {problems:?}");
+    }
 }
 
 #[test]

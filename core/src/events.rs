@@ -1005,7 +1005,7 @@ pub enum EventType {
 
     // Geolocation events (synthesized by `GeolocationManager`).
     /// A new GPS / network location fix arrived. Read it with
-    /// `CallbackInfo::get_geolocation_fix`.
+    /// `CallbackInfo::get_location_fix`.
     GeolocationFix,
     /// The native geolocation subscription errored, timed out, or was
     /// revoked.
@@ -2871,7 +2871,7 @@ pub enum HoverEventFilter {
     PenHover,
     /// New GPS / network location fix arrived for a `GeolocationProbe`
     /// in this node's subtree. Payload accessor:
-    /// `CallbackInfo::get_geolocation_fix()`.
+    /// `CallbackInfo::get_location_fix()`.
     GeolocationFix,
     /// Native geolocation subscription errored / was revoked /
     /// timed out.
@@ -3331,7 +3331,7 @@ pub enum WindowEventFilter {
     /// Pen hover in the window (in proximity, not in contact). See
     /// `HoverEventFilter::PenHover`.
     PenHover,
-    /// New GPS or network location fix arrived (read via `CallbackInfo::get_geolocation_fix()`).
+    /// New GPS or network location fix arrived (read via `CallbackInfo::get_location_fix()`).
     ///
     /// Dispatched at the window level, with a node-level mirror (`HoverEventFilter::GeolocationFix`)
     /// firing on every `GeolocationProbe` in the tree.
@@ -3379,8 +3379,9 @@ pub enum WindowEventFilter {
     RotateClockwise,
     /// Counter-clockwise rotation gesture anywhere in window
     RotateCounterClockwise,
-    /// Window DPI scale factor changed (for example when moved to a monitor with different scaling);
-    /// read the new factor via `CallbackInfo::get_hidpi_factor()`.
+    /// Window DPI scale factor changed, for example when the window moved to a monitor with different scaling.
+    ///
+    /// Read the new value from `CallbackInfo::get_current_window_state()`: `size.dpi` is 96 at a factor of 1.0.
     DpiChanged,
     /// The window moved to a different monitor. The new monitor is available
     /// via `CallbackInfo::get_current_monitor()`.

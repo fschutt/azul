@@ -2473,9 +2473,10 @@ fn main() -> anyhow::Result<()> {
             // tools are written, and are not in the sitemap.
             let mut hidden = docgen::apps::hidden_paths();
             hidden.extend(docgen::tool_pages::paths());
-            // The old addresses of the blog below /ui are stubs that forward to /blog.
+            // The old addresses of the blog below /ui are stubs that forward to /blog. So are the dated addresses of the
+            // posts below /blog: the sitemap lists each post at its address without the date.
             hidden.push(docgen::blog::LEGACY_PATH.to_string());
-            listed.extend(docgen::site_map::pages_in(&root_dir.join("blog"), docgen::blog::BLOG_PATH));
+            listed.extend(docgen::blog::listed_paths(&root_dir.join("blog")));
             listed.retain(|path| !docgen::apps::is_hidden_path(&hidden, path) && path != "/blog/");
             fs::write(root_dir.join("sitemap.xml"), site_map.sitemap_xml(&listed))?;
             fs::write(

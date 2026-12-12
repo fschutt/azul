@@ -1,0 +1,412 @@
+#!/usr/bin/env bash
+# ingest.sh [name ...]: for each tool of tools.json that is available (all, or the named ones):
+# fetch its WASIX package or build it, run its smoke test under wasmer, record its sha256.
+#
+# Writes $AZCI_OUT (default <repo>/azci-out): files/<tool> and ingest.json (what upload.py reads).
+# Exit 1 when a tool failed.
+#
+# Each result carries its provenance: the base it came from and our patches on top, from
+# tools.json. A build applies the patches in order and stops when one no longer applies.
+# When upstream has released a fix, delete its entry in tools.json and build again.
+#
+# A "build" tool needs cargo. On the development Mac, run this on a runner:
+#   scripts/remote.sh run <branch> ubuntu-24.04 'bash libs/azci-tools/ingest.sh' \
+#       --artifacts $'azci-out/ingest.json\nazci-out/files/*.tar.gz\nazci-out/files/*.wasm'
+# The patched Wasmer is a native program, one build per kind of machine:
+#   scripts/remote.sh run <branch> macos-15 'bash libs/azci-tools/ingest.sh wasmer' \
+#       --artifacts $'azci-out/ingest.json\nazci-out/files/wasmer-*'
+#
+# WASMER=<path> picks the wasmer binary. Without one, Linux x86_64 downloads the pinned release.
+# AZCI_WORK (default /work) is where a build happens. The source tree is mounted there at run time.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+REPO="$(cd "$HERE/../.." && pwd)"
+OUT="${AZCI_OUT:-$REPO/azci-out}"
+mkdir -p "$OUT/files" "$OUT/tmp"
+# cargo-wasix and wasixccenv ask the GitHub API for their toolchains; a token avoids its rate limit.
+if [ -n "${GH_TOKEN:-}" ]; then export GITHUB_TOKEN="${GITHUB_TOKEN:-$GH_TOKEN}"; fi
+
+pin() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1]));
+for k in sys.argv[2].split("."): d=d[k]
+print(d)' "$HERE/tools.json" "$1"; }
+
+# engine [name ...]: does the selection hold a tool that runs under wasmer? (A tool with a
+# "base" is a native program and does not, unless it has "cargo": a Rust program for WASIX.)
+engine() { python3 -c 'import json,sys; n = sys.argv[2:]
+sys.exit(not any(t["get"]!="no" and ("base" not in t or "cargo" in t) and (not n or t["name"] in n) for t in json.load(open(sys.argv[1]))["tools"]))' "$HERE/tools.json" "$@"; }
+
+if [ -z "${WASMER:-}" ] && engine "$@"; then
+  if command -v wasmer >/dev/null; then
+    WASMER="$(command -v wasmer)"
+  elif [ "$(uname -sm)" = "Linux x86_64" ]; then
+    mkdir -p "$OUT/wasmer"
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/wasmer.tar.gz" "$(pin wasmer.linux_amd64_url)"
+    echo "$(pin wasmer.linux_amd64_sha256)  $OUT/wasmer.tar.gz" | sha256sum -c -
+    tar -xzf "$OUT/wasmer.tar.gz" -C "$OUT/wasmer"
+    WASMER="$OUT/wasmer/bin/wasmer"
+    export WASMER_DIR="$OUT/wasmer"
+  else
+    echo "no wasmer: set WASMER=<path>" >&2
+    exit 2
+  fi
+fi
+if [ -n "${WASMER:-}" ]; then
+  "$WASMER" --version
+  PATH="$(dirname "$WASMER"):$PATH" # cargo-wasix looks for wasmer there
+  export PATH
+fi
+
+# needs <key> [name ...]: does the selection hold a tool to build that has this key?
+needs() { python3 -c 'import json,sys; k, n = sys.argv[2], sys.argv[3:]
+sys.exit(not any(t["get"]=="build" and k in t and (not n or t["name"] in n) for t in json.load(open(sys.argv[1]))["tools"]))' "$HERE/tools.json" "$@"; }
+
+if needs crate "$@" || needs source "$@" || needs cargo "$@"; then
+  export AZCI_WORK="${AZCI_WORK:-/work}"
+  [ -w "$AZCI_WORK" ] || { sudo mkdir -p "$AZCI_WORK" && sudo chown "$(id -u)" "$AZCI_WORK"; }
+fi
+
+# A Rust crate needs cargo-wasix and its toolchain. So does a Rust program for WASIX, which
+# also needs a linker for its build scripts.
+if needs crate "$@" || needs cargo "$@"; then
+  needs cargo "$@" && [ "$(uname -s)" = Linux ] && { command -v ld.lld >/dev/null || sudo apt-get install -y -qq lld >/dev/null; }
+  command -v cargo-wasix >/dev/null || cargo install cargo-wasix --version "$(pin wasix_build.cargo_wasix)" --locked
+  cargo wasix download-toolchain "$(pin wasix_build.toolchain)"
+fi
+
+# A C program needs wasixcc, which brings its own clang and sysroot. The patched Wasmer's
+# smoke test compiles a reproduction with it (on x86-64 Linux; no wasixcc is pinned elsewhere).
+if needs source "$@" || needs cargo "$@" || { [ "$(uname -sm)" = "Linux x86_64" ] && needs wasixcc "$@"; }; then
+  mkdir -p "$OUT/wasixcc/dl" "$OUT/wasixcc/bin"
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/wasixcc/wasixcc.tar.gz" "$(pin wasixcc.linux_amd64_url)"
+  echo "$(pin wasixcc.linux_amd64_sha256)  $OUT/wasixcc/wasixcc.tar.gz" | sha256sum -c -
+  tar -xzf "$OUT/wasixcc/wasixcc.tar.gz" -C "$OUT/wasixcc/dl"
+  "$(find "$OUT/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$OUT/wasixcc/bin"
+  PATH="$OUT/wasixcc/bin:$PATH"
+  wasixccenv download-all
+fi
+
+WASMER="${WASMER:-}" OUT="$OUT" HERE="$HERE" REPO="$REPO" python3 - "$@" <<'PY'
+import gzip, hashlib, io, json, os, pathlib, re, shlex, shutil, subprocess, sys, tarfile, urllib.request
+
+HERE, REPO, OUT = (pathlib.Path(os.environ[k]) for k in ("HERE", "REPO", "OUT"))
+WASMER = os.environ["WASMER"]
+spec = json.loads((HERE / "tools.json").read_text())
+wanted = sys.argv[1:]
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def run(args, timeout=900):
+    """(ok, output) of one command; a timeout is a failure."""
+    try:
+        p = subprocess.run(args, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, f"timeout after {timeout} s"
+    return p.returncode == 0, (p.stdout + p.stderr).decode("utf-8", "replace")
+
+
+def run_exit(args, want):
+    """Like run, but ok when the command ends with exit code `want`."""
+    try:
+        p = subprocess.run(args, capture_output=True, timeout=900)
+    except subprocess.TimeoutExpired:
+        return False, "timeout after 900 s"
+    return p.returncode == want, (p.stdout + p.stderr).decode("utf-8", "replace")
+
+
+def download(url, path, digest):
+    """The file at url, if it has the digest of tools.json: a sha256, or a sha512 as npm gives."""
+    kind = "sha512" if len(digest) == 128 else "sha256"
+
+    def got():
+        h = hashlib.new(kind)  # not hashlib.file_digest: Ubuntu 22.04 has Python 3.10
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+        return h.hexdigest()
+
+    if not path.exists() or got() != digest:
+        req = urllib.request.Request(url, headers={"User-Agent": "azci-ingest"})
+        with urllib.request.urlopen(req, timeout=300) as r, open(path, "wb") as f:
+            shutil.copyfileobj(r, f)
+    if got() != digest:
+        raise RuntimeError(f"{url}: {kind} is {got()}, tools.json says {digest}")
+    return path
+
+
+def provenance(t):
+    """Where the tool comes from and what we changed on it. No patches means the original."""
+    if "base" in t:
+        base = t["base"]
+    elif "crate" in t:  # our own crate, built from this checkout
+        git = lambda *a: subprocess.run(["git", *a], cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
+        commit, branch = git("rev-parse", "HEAD"), git("rev-parse", "--abbrev-ref", "HEAD")
+        base = {"repo": "https://github.com/fschutt/azul", "ref": commit if branch == "HEAD" else branch, "commit": commit}
+    else:  # a release archive, or a ready package, as pinned by its sha256
+        base = {"repo": (t.get("source") or t.get("archive") or t)["url"], "ref": t["version"], "commit": None}
+    patches = t.get("patches", [])
+    if patches and not ("base" in t or "source" in t):
+        raise RuntimeError("tools.json gives patches to a tool that is not built from source")
+    return {"base": base, "patches": patches}
+
+
+def apply_patches(t, folder):
+    """Applies the tool's patches in order. One that no longer fits stops the build."""
+    for p in t.get("patches", []):
+        path = REPO / p["file"]
+        got = hashlib.sha384(path.read_bytes()).hexdigest()
+        if got != p["sha384"]:
+            raise RuntimeError(f"{p['file']}: its sha384 is {got}, tools.json records {p['sha384']}")
+        # The ceiling keeps git from taking a plain folder for part of our repository, where
+        # it would skip the patch and report success.
+        env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(folder.resolve().parent))
+        r = subprocess.run(["git", "apply", "--verbose", str(path)], cwd=folder, env=env, capture_output=True, text=True)
+        if r.returncode or "Skipped patch" in r.stderr:
+            hint = (f"If upstream has the fix ({p['upstream']}), delete its entry in tools.json."
+                    if p["upstream"] else "This patch is ours alone: rebase it on the new base.")
+            raise RuntimeError(f"PATCH DOES NOT APPLY: {p['file']} on {t['name']} {t['version']}. {hint}\n{r.stderr}")
+        print(f"  applied {p['file']}", flush=True)
+
+
+def build_native(t):
+    """A program for this machine, from a pinned git commit plus our patches."""
+    base, src = t["base"], OUT / "work" / t["name"]
+    if not src.exists():
+        subprocess.run(["git", "clone", "-q", "--depth", "1", "--recurse-submodules", "--shallow-submodules",
+                        "--branch", base["ref"], base["repo"], str(src)], check=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(src), *a], capture_output=True, text=True, check=True).stdout.strip()
+    git("checkout", "-q", "--force", base["commit"])  # undoes the patches of an earlier run
+    if git("rev-parse", "HEAD") != base["commit"]:
+        raise RuntimeError(f"{src} is not at the pinned commit {base['commit']}")
+    apply_patches(t, src)
+    target = REPO / "target" / f"azci-{t['name']}"
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target))
+    env.pop("GH_TOKEN", None)  # the project's build scripts do not get the token
+    env.pop("GITHUB_TOKEN", None)
+    for line in t["build"]:
+        p = subprocess.run(["bash", "-ec", line], cwd=src, env=env, capture_output=True, timeout=3600)
+        if p.returncode:
+            print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
+            raise RuntimeError(f"build line failed: {line}")
+    rustc = subprocess.run(["rustc", "-vV"], cwd=src, capture_output=True, text=True, check=True).stdout
+    t["target"] = next(l.split()[1] for l in rustc.splitlines() if l.startswith("host:"))
+    path = OUT / "files" / f"{t['name']}-{t['version']}-{t['target']}"
+    shutil.copy(target / t["binary"], path)
+    return path
+
+
+def build_cargo(t):
+    """A Rust program for WASIX: the pinned commit, our patches, then plain cargo with the
+    WASIX rustc. (cargo wasix would swap crates.io for a registry of older crates.)
+    "cargo": {"args": [cargo arguments], "bin": the program}."""
+    # outside our repository, or cargo takes the folder for a member of our workspace
+    base, src = t["base"], pathlib.Path(os.environ["AZCI_WORK"]) / "cargo" / t["name"]
+    if not src.exists():
+        src.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "-q", "--filter=blob:none", base["repo"], str(src)], check=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(src), *a], capture_output=True, text=True, check=True).stdout.strip()
+    git("checkout", "-q", "--force", base["commit"])
+    if git("rev-parse", "HEAD") != base["commit"]:
+        raise RuntimeError(f"{src} is not at the pinned commit {base['commit']}")
+    git("clean", "-q", "-fd")
+    apply_patches(t, src)
+    for pin in ("rust-toolchain.toml", "rust-toolchain"):  # the WASIX rustc, not the project's pin
+        if (src / pin).exists():
+            (src / pin).rename(src / (pin + ".off"))
+    sysroot = subprocess.run(["wasixccenv", "print-sysroot"], capture_output=True, text=True, check=True).stdout.split()[-1]
+    libc = next(pathlib.Path(sysroot).rglob("libc.a"))
+    stubs = OUT / "work" / "stubs"  # a program that links `setjmp` as a library: WASIX has it in libc
+    stubs.mkdir(parents=True, exist_ok=True)
+    if not (stubs / "libsetjmp.a").exists():
+        subprocess.run(["wasixar", "rc", str(stubs / "libsetjmp.a")], check=True)
+    rustc = subprocess.run(["rustup", "which", "--toolchain", "wasix", "rustc"], capture_output=True, text=True, check=True).stdout.strip()
+    env = dict(os.environ, RUSTC=rustc, RUSTC_BOOTSTRAP="1", WASI_SYSROOT=sysroot,
+               CC_wasm32_wasmer_wasi="wasixcc", AR_wasm32_wasmer_wasi="wasixar",
+               CARGO_TARGET_DIR=str(REPO / "target" / f"azci-{t['name']}"),
+               CARGO_TARGET_WASM32_WASMER_WASI_RUSTFLAGS=f'--cfg target_env="p1" -Aexplicit_builtin_cfgs_in_flags -L {libc.parent} -L {stubs}')
+    env.pop("GH_TOKEN", None)  # the project's build scripts do not get the token
+    env.pop("GITHUB_TOKEN", None)
+    p = subprocess.run(["cargo", "build", "--release", "--target", "wasm32-wasmer-wasi", *t["cargo"]["args"]],
+                       cwd=src, env=env, capture_output=True, timeout=3600)
+    if p.returncode:
+        print((p.stdout + p.stderr).decode("utf-8", "replace")[-4000:], flush=True)
+        raise RuntimeError("cargo build failed")
+    out = pathlib.Path(env["CARGO_TARGET_DIR"]) / "wasm32-wasmer-wasi" / "release" / (t["cargo"]["bin"] + ".wasm")
+    path = OUT / "files" / f"{t['name']}-{t['version']}.wasm"
+    shutil.copyfile(out, path)
+    if "manifest" in t:  # a package with one command per name, as a multi-call program needs
+        work = OUT / "work" / (t["name"] + "-package")
+        work.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(out, work / (t["cargo"]["bin"] + ".wasm"))
+        (work / "wasmer.toml").write_text("\n".join(t["manifest"]) + "\n")
+        path = OUT / "files" / f"{t['name']}-{t['version']}.webc"
+        ok, log = run([WASMER, "package", "build", "--out", str(path), str(work)])
+        if not ok:
+            raise RuntimeError(f"wasmer package build failed: {log[-1500:]}")
+    return path
+
+
+def smoke_native(t, path):
+    """The tool's own smoke script, run on the program that was just built."""
+    s = t["smoke"]
+    ok, out = run(["bash", str(HERE / s["script"]), str(path), str(OUT / "tmp" / t["name"])], timeout=1800)
+    print(out[-3000:], flush=True)
+    return ok and s["expect"] in out, {"smoke": f"bash libs/azci-tools/{s['script']} {path.name} <scratch>"}
+
+
+def fetch(t):
+    return download(t["url"], OUT / "files" / f"{t['name']}-{t['version']}.webc", t["sha256"])
+
+
+def build_webc(t):
+    """A package made of a published archive ("archive") and our wasmer.toml ("manifest").
+    Nothing of the archive is run on this machine."""
+    work = OUT / "work" / t["name"]
+    work.mkdir(parents=True, exist_ok=True)
+    a = t["archive"]
+    archive = download(a["url"], work / a["url"].rsplit("/", 1)[1], a["sha512"])
+    with tarfile.open(archive) as tar:
+        tar.extractall(work, filter="data")
+    (work / "wasmer.toml").write_text("\n".join(t["manifest"]) + "\n")
+    path = OUT / "files" / f"{t['name']}-{t['version']}.webc"
+    ok, out = run([WASMER, "package", "build", "--out", str(path), str(work)])
+    if not ok:
+        found = sorted(str(p.relative_to(work)) for p in work.glob("package/*"))
+        raise RuntimeError(f"wasmer package build failed: {out[-1500:]}\nin the archive: {found}")
+    return path
+
+
+def build_c(t):
+    """A C program from its pinned source release, built with wasixcc. The shell lines of
+    "build" run in its source folder; "deps" are unpacked next to it."""
+    work = pathlib.Path(os.environ["AZCI_WORK"]) / "c" / t["name"]
+    work.mkdir(parents=True, exist_ok=True)
+    folders = []
+    for s in [t["source"], *t.get("deps", [])]:
+        archive = download(s["url"], work / s["url"].rsplit("/", 1)[1], s["sha256"])
+        with tarfile.open(archive) as tar:
+            top = next(n for n in tar.getnames() if n.strip("./"))  # the folder the archive unpacks to
+            tar.extractall(work, filter="data")
+        folders.append(work / top.lstrip("./").split("/")[0])
+    apply_patches(t, folders[0])
+    env = dict(os.environ, CC="wasixcc", AR="wasixar", NM="wasixnm", RANLIB="wasixranlib")
+    for line in t["build"]:
+        p = subprocess.run(["bash", "-ec", line], cwd=folders[0], env=env, capture_output=True, timeout=1500)
+        if p.returncode:
+            text = (p.stdout + p.stderr).decode("utf-8", "replace")
+            errors = [l for l in text.splitlines() if re.search(r"error|undefined", l) and "warning" not in l]
+            print("\n".join(errors[:90]) + "\n----\n" + text[-2000:], flush=True)
+            raise RuntimeError(f"build line failed: {line}")
+    path = OUT / "files" / f"{t['name']}-{t['version']}.wasm"
+    shutil.copyfile(folders[0] / t["binary"], path)
+    return path
+
+
+def smoke_file(t, path):
+    """One .webc or .wasm file: it must exit 0 and print what "expect" says."""
+    s = t["smoke"]
+    flags = list(s.get("flags", []))
+    if s.get("mount_source"):
+        flags += ["--volume", f"{REPO}:/src"]
+    rest = ["--entrypoint", s["entrypoint"]] if "entrypoint" in s else []
+    rest += ["--", *s["args"]]
+    ok, out = run([WASMER, "run", *flags, str(path), *rest]) if "exit" not in s else run_exit(
+        [WASMER, "run", *flags, str(path), *rest], s["exit"])
+    ok = ok and s["expect"] in out
+    if not ok:
+        print(out[-2000:])
+    shown = [f.replace(str(REPO), "<source>") for f in flags]
+    return ok, {"smoke": shlex.join(["wasmer", "run", *shown, path.name, *rest])}
+
+
+def build(t):
+    """The crate's test binaries as one .tar.gz of wasm modules."""
+    crate = pathlib.Path(os.environ["AZCI_WORK"]) / t["crate"]
+    shutil.copytree(REPO / t["crate"], crate, dirs_exist_ok=True)
+    with open(crate / "Cargo.toml", "a") as f:  # a copy: its own workspace, outside ours
+        f.write("\n[workspace]\n\n[profile.release]\nstrip = true\ndebug-assertions = true\noverflow-checks = true\n")
+    subprocess.run(["cargo", "wasix", "test", "--release", "--no-run"], cwd=crate, check=True)
+    modules = {}
+    # Where cargo puts a test binary differs between its versions (deps/ or build/<pkg>/<hash>/out/).
+    for p in sorted((crate / "target").rglob("*.wasm")):
+        if not p.name.endswith((".rustc.wasm", ".wasi.wasm")):  # other forms of the same binary
+            modules[re.sub(r"-[0-9a-f]{16}(?=\.)", "", p.name)] = p
+    if not modules:
+        made = [str(p.relative_to(crate)) for p in (crate / "target").rglob("*") if p.is_file()]
+        raise RuntimeError(f"the build made no .wasm file, only {made[-40:]}")
+    path = OUT / "files" / f"{t['name']}-{t['version']}-wasix.tar.gz"
+    with open(path, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as gz:
+        with tarfile.open(fileobj=gz, mode="w") as tar:
+            for name, p in sorted(modules.items()):
+                data = p.read_bytes()
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(data), 0o755
+                tar.addfile(info, io.BytesIO(data))
+    return path
+
+
+def smoke_build(t, path):
+    """Runs every module of the tarball against the source tree. The tool is ok when its
+    smoke module passes; the other results are recorded."""
+    unpacked = OUT / "tmp" / t["name"]
+    with tarfile.open(path) as tar:
+        tar.extractall(unpacked, filter="data")
+    scratch = OUT / "tmp" / "guest-tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    mounts = ["--volume", f"{REPO}:{os.environ['AZCI_WORK']}", "--volume", f"{scratch}:/tmp"]
+    s, passed, failed = t["smoke"], [], []
+    for module in sorted(unpacked.glob("*.wasm")):
+        ok, out = run([WASMER, "run", str(module), *mounts, "--", *s["args"]], timeout=300)
+        ok = ok and s["expect"] in out
+        summary = next((l for l in reversed(out.splitlines()) if l.startswith("test result:")), "no test result")
+        print(f"  {'ok  ' if ok else 'FAIL'} {module.stem}: {summary}", flush=True)
+        if not ok:
+            print(out[-1500:], flush=True)
+        (passed if ok else failed).append(module.stem)
+    cmd = (f"wasmer run {s['module']}.wasm --volume <source>:{os.environ['AZCI_WORK']} "
+           f"--volume <scratch>:/tmp -- {shlex.join(s['args'])}")
+    return s["module"] in passed, {"smoke": cmd, "modules_passed": len(passed), "modules_failed": failed}
+
+
+results = []
+for t in spec["tools"]:
+    if t["get"] == "no" or (wanted and t["name"] not in wanted):
+        continue
+    print(f"== {t['name']} {t['version']} ({t['get']})", flush=True)
+    r = {"name": t["name"], "version": t["version"], "source": t["get"], "ok": False}
+    try:
+        r["provenance"] = provenance(t)
+        if t["get"] == "package":
+            make, smoke = fetch, smoke_file
+        elif "cargo" in t:
+            make, smoke = build_cargo, smoke_file
+        elif "base" in t:
+            make, smoke = build_native, smoke_native
+        elif "manifest" in t:
+            make, smoke = build_webc, smoke_file
+        elif "crate" in t:
+            make, smoke = build, smoke_build
+        else:
+            make, smoke = build_c, smoke_file
+        path = make(t)
+        r.update(file=f"files/{path.name}", sha256=sha256(path), size=path.stat().st_size)
+        if "target" in t:
+            r["target"] = t["target"]
+        r["ok"], extra = smoke(t, path)
+        r.update(extra)
+    except Exception as e:
+        r["error"] = str(e)
+    print(json.dumps(r), flush=True)
+    results.append(r)
+
+(OUT / "ingest.json").write_text(json.dumps({"wasmer": spec["wasmer"]["version"], "tools": results}, indent=2) + "\n")
+failed = [r["name"] for r in results if not r["ok"]]
+print(f"ingest: {len(results) - len(failed)} ok, {len(failed)} failed {failed}")
+sys.exit(1 if failed else 0)
+PY

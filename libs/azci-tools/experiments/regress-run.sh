@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# regress-run.sh: runs cases of libs/azci-tools/regress against the engines, on a runner (until the runner of the app agent exists).
+#   scripts/remote.sh run <branch> ubuntu-24.04 'WASMER_RUN=<run of ingest.sh wasmer> ROLES="patched stock" CASES="hard-link readdir-large" bash libs/azci-tools/experiments/regress-run.sh'
+# patched = the build of run $WASMER_RUN (artifact remote-Linux, file wasmer-7.6.0-*), stock = the 7.6.0 release,
+# candidate = $CANDIDATE_URL (a tar.gz of a Wasmer release), when set. CASES defaults to every folder of regress/cases.
+# Prints one VERDICT line per case and role, then the table. Nothing is kept or uploaded.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REGRESS="$HERE/../regress"
+T="${RUNNER_TEMP:-$HOME}/azci-regress"
+mkdir -p "$T"/{engines,work}
+get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -o "$1" "$2"; }
+KEEP_TOKEN="${GH_TOKEN:-}"
+unset GH_TOKEN GITHUB_TOKEN
+echo "machine: $(uname -m), $(nproc) cpus, $(free -g | awk '/Mem/{print $2" GB"}'), $(python3 --version)"
+case "$(uname -m)" in aarch64 | arm64) ASSET=wasmer-linux-aarch64 ;; *) ASSET=wasmer-linux-amd64 ;; esac
+get "$T/stock.tar.gz" "https://github.com/wasmerio/wasmer/releases/download/v7.6.0/$ASSET.tar.gz"
+mkdir -p "$T/engines/stock" && tar -xzf "$T/stock.tar.gz" -C "$T/engines/stock"
+export AZCI_ENGINE_STOCK="$T/engines/stock/bin/wasmer"
+if [ -n "${WASMER_RUN:-}" ] && GH_TOKEN="$KEEP_TOKEN" gh run download "$WASMER_RUN" --repo fschutt/azul -n remote-Linux -D "$T/engines/patched" >/dev/null 2>&1; then
+  P="$(find "$T/engines/patched" -type f -name 'wasmer-7.6.0-*' | head -n 1)"; chmod +x "$P"
+  export AZCI_ENGINE_PATCHED="$P"
+fi
+if [ -n "${CANDIDATE_URL:-}" ]; then
+  get "$T/candidate.tar.gz" "$CANDIDATE_URL" && mkdir -p "$T/engines/candidate" && tar -xzf "$T/candidate.tar.gz" -C "$T/engines/candidate"
+  export AZCI_ENGINE_CANDIDATE="$T/engines/candidate/bin/wasmer"
+fi
+for e in PATCHED STOCK CANDIDATE; do v="AZCI_ENGINE_$e"; [ -n "${!v:-}" ] && echo "$e: ${!v} $("${!v}" --version)"; done
+export AZCI_WORK="$T/work" AZCI_TOOLS_DIR="$T/tools"
+# BUILD_TOOLS="awk diff jq git": the tools that ingest.sh builds from source are built first, and the cases of them run on the files (AZCI_FILES)
+if [ -n "${BUILD_TOOLS:-}" ]; then
+  echo "=================== ingest.sh $BUILD_TOOLS"
+  (cd "$HERE/../../.." && AZCI_OUT="$T/ingest" WASMER="${AZCI_ENGINE_PATCHED:-$AZCI_ENGINE_STOCK}" GH_TOKEN="$KEEP_TOKEN" bash libs/azci-tools/ingest.sh $BUILD_TOOLS 2>&1 | tail -n 30 | cut -c1-200)
+  export AZCI_FILES="$T/ingest/files"
+  echo "files: $(ls "$AZCI_FILES" 2>/dev/null | tr '\n' ' ')"
+fi
+export GITHUB_TOKEN="$KEEP_TOKEN" # the downloads of wasixcc ask the GitHub API; a case never gets it
+CASES="${CASES:-$(ls "$REGRESS/cases")}"
+ROLES="${ROLES:-patched stock}"
+[ -z "${AZCI_ENGINE_PATCHED:-}" ] && ROLES="${ROLES//patched/}" # no patched build for this machine: its cases are run on stock only
+: > "$T/verdicts.txt"
+for c in $CASES; do
+  for r in $ROLES; do
+    python3 -I "$REGRESS/run_case.py" "$r" "$c" 2>&1 | tee -a "$T/run.log" | grep -a -E '^(VERDICT|INVALID)' >> "$T/verdicts.txt"
+    tail -n 1 "$T/verdicts.txt" | cut -c1-300
+  done
+done
+echo "=================== verdicts"
+cut -c1-300 "$T/verdicts.txt"
+echo "=================== the output of the cases that did not pass"
+grep -a -B1 -A28 -E 'last lines of the output' "$T/run.log" | head -n 400 | cut -c1-240
+# the exit code: 1 when a case is REGRESSION, FAIL or INVALID in any role (known-gap, STILL-NEEDED, SKIP, ok and NEWS are not errors)
+if grep -a -q -E '^(VERDICT \| [^|]+ \| [^|]+ \| (REGRESSION|FAIL)\b|INVALID)' "$T/verdicts.txt"; then
+  echo "RESULT | regress | at least one case is REGRESSION, FAIL or INVALID"; exit 1
+fi
+echo "RESULT | regress | no case is REGRESSION, FAIL or INVALID"
+exit 0

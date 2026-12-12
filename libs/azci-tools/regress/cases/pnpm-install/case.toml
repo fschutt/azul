@@ -1,0 +1,24 @@
+id = "pnpm-install"
+title = "pnpm add of left-pad and express finishes, and node loads both"
+guards = ["wasmer-napi-worker", "wasmer-napi-busy-worker", "node-napi", "node"]
+kind = "tool"
+owner = "tools"
+engine_patch = true
+
+[needs]
+arch = ["x86_64"]
+tools = ["node"]
+network = true
+engine_features = ["napi"]
+
+[run]
+command = 'bash "{case}/run.sh"'
+timeout = 400
+
+[pass]
+exit = 0
+stdout_has = ["ok 007 function"]
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0 with the napi of its pin, 2026-12-12, run 48982638620 (ubuntu-24.04 runner, patched engine of run 48981639695 with all 8 patches): pnpm install does not end within 240 s (patches.json npm-is-pnpm); patched 6.4 s"

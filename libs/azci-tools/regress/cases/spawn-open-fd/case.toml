@@ -1,0 +1,24 @@
+id = "spawn-open-fd"
+title = "posix_spawn with an open action on a descriptor that is already open closes it first (what std::process::Command does for a null stdin)"
+guards = ["wasmer-spawn-open-fd"]
+kind = "engine"
+owner = "tools"
+engine_patch = true
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc"]
+
+[run]
+setup = 'wasixcc "{case}/spawn-open-fd.c" -o spawn-open-fd.wasm'
+command = '"{wasmer}" run spawn-open-fd.wasm --volume "{work}:/app"'
+timeout = 120
+
+[pass]
+exit = 0
+stdout_has = ["posix_spawn: 0", "child ran"]
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0, 2026-12-12, run 48981267866 (ubuntu-24.04 runner): posix_spawn returns 20 (File exists), the child does not run"

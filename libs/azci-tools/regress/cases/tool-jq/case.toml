@@ -1,0 +1,21 @@
+id = "tool-jq"
+title = "the smoke test of tools.json for jq 1.8.1 still gives what it expects"
+guards = ["jq"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["jq"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_JQ\" -- -n '6 * 7'"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["42"]
+
+[stock]
+result = "unknown"

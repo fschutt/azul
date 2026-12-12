@@ -2,11 +2,11 @@
 
 ## Overview
 
-Storage Server turns your servers and disks into an encrypted storage cluster managed from AzCtl. Servers store only unreadable ciphertext.
+Storage Server turns servers and disks into an encrypted storage cluster managed from AzCtl. Servers store only unreadable ciphertext.
 
-- Host files on servers you choose.
+- Host files on chosen servers.
 - Sell fixed-size encrypted drives to customers.
-- Build encrypted storage into your apps.
+- Build encrypted storage into apps.
 
 ## Downloads
 
@@ -147,23 +147,21 @@ azctl prices show
 
 AzCtl runs the same commands in the terminal with the same output as the desktop app.
 
-| Command | What it does |
-|---|---|
-| `status` | Fleet blocks, nodes, health, repair, capacity, and releases. |
-| `check` | Cluster-wide health verdict and findings. No data leaves servers. |
-| `disks` | SMART table for every disk, worst first. |
-| `capacity` | Block usage against thresholds and next order date. |
-| `connections` | Active drives, members, devices, and open connections. |
-| `selftest` | Timed put, read, and delete check on a test object. |
-| `locate object <bucket> <key>` | Exact disks, servers, and datacenters holding an object. |
-| `map show`, `map plan`, `map apply` | View cluster map, preview changes, or apply a signed change. |
-| `server add`, `server list` | Register a server or list servers and disks. |
-| `repair status` | Remaining repair work and time estimate. |
-| `rollout start <version>`, `rollout status`, `rollout halt` | Start, monitor, or halt a server-by-server rollout. |
-| `image list` | Server images, newest first, with approvals. |
-| `prices show` | Active price ladder and signed drafts. |
-| `alerts list` | Open alerts with suggested fixes. |
-| `dev up`, `dev status`, `dev down` | Local test cluster on your computer. |
+- `status`: Fleet blocks, nodes, health, repair, capacity, and releases.
+- `check`: Cluster-wide health verdict and findings. No data leaves servers.
+- `disks`: SMART table for every disk, worst first.
+- `capacity`: Block usage against thresholds and next order date.
+- `connections`: Active drives, members, devices, and open connections.
+- `selftest`: Timed put, read, and delete check on a test object.
+- `locate object <bucket> <key>`: Exact disks, servers, and datacenters holding an object.
+- `map show`, `map plan`, `map apply`: View cluster map, preview changes, or apply a signed change.
+- `server add`, `server list`: Register a server or list servers and disks.
+- `repair status`: Remaining repair work and time estimate.
+- `rollout start <version>`, `rollout status`, `rollout halt`: Start, monitor, or halt a server-by-server rollout.
+- `image list`: Server images, newest first, with approvals.
+- `prices show`: Active price ladder and signed drafts.
+- `alerts list`: Open alerts with suggested fixes.
+- `dev up`, `dev status`, `dev down`: Local test cluster on one computer.
 
 Global options on every command:
 
@@ -177,12 +175,10 @@ Every file splits into 4 data parts and 2 parity parts across six disks (1.5x ra
 
 <!-- insert:figure:protection -->
 
-| Layout | What it survives |
-|---|---|
-| One server with 12 disks | Any 2 dead disks |
-| Three servers, one datacenter | 2 dead disks, or 1 server |
-| Three servers, three datacenters | 1 server, 1 datacenter or 2 disks |
-| Three datacenters with two servers each | 1 datacenter, or any 2 servers |
+- One server with 12 disks: survives any 2 dead disks.
+- Three servers, one datacenter: survives 2 dead disks, or 1 server.
+- Three servers, three datacenters: survives 1 server, 1 datacenter or 2 disks.
+- Three datacenters with two servers each: survives 1 datacenter, or any 2 servers.
 
 There is no two-server layout; the next step after one server is three.
 
@@ -192,7 +188,7 @@ Clusters can keep an encrypted off-site copy for full-server recovery, with aler
 
 ## Security and keys
 
-Azlin apps encrypt files on your device before upload, so servers hold only encrypted data and no keys.
+Azlin apps encrypt files on the device before upload, so servers hold only encrypted data and no keys.
 
 Servers boot only signed images, rolled out one test server first and then one machine at a time.
 
@@ -200,11 +196,11 @@ Servers boot only signed images, rolled out one test server first and then one m
 
 `azdrive` is a standalone server CLI for scripts, cron, CI, and sidecars. It encrypts files and database dumps locally before upload.
 
-**Who can read a backup.** A backup host holds only a public key, so it can write backups without reading them. Restoring requires the private key kept on your own computer; if you lose it, backups cannot be decrypted or recovered.
+**Who can read a backup.** A backup host holds only a public key, so it can write backups without reading them. Restoring requires the private key, which is kept off the backup host. If the key is lost, backups cannot be decrypted or recovered.
 
 A compromised backup host cannot read old backups, though it can still use its storage credentials. Give it write-only credentials, enable bucket versioning, and prune from another machine (test beds do not verify this, because their S3 mock lacks versioning and access policies).
 
-**1. Create keys and save login on the host.** Generate the key pair on your computer, keep `backups.key` off servers, and copy `backups.pub` to each backup host. Store the drive link and mode `0600` credentials on the host:
+**1. Create keys and save login on the host.** Generate the key pair on a local computer, keep `backups.key` off servers, and copy `backups.pub` to each backup host. Store the drive link and mode `0600` credentials on the host:
 
 ```bash
 azdrive keygen backups
@@ -223,7 +219,7 @@ azdrive backup prune postgres-shop --keep-last 1 --dry-run
 
 `backup verify` runs where `backups.key` lives, checking every chunk's SHA-256 and size. `backup prune` removes only `azdrive` backups; `--dry-run` previews deletions.
 
-**3. Restore into a new database.** Restores verify every chunk first and refuse to overwrite an existing database (exit status 73) unless you pass `--overwrite-confirm <name>`.
+**3. Restore into a new database.** Restores verify every chunk first and refuse to overwrite an existing database (exit status 73) unless `--overwrite-confirm <name>` is passed.
 
 ```bash
 azdrive restore db postgres postgres-shop --to shop_sample --secret-file backups.key
@@ -254,13 +250,26 @@ azdrive hook status
 
 Apps and S3 tools use objects, listing, multipart uploads, conditional writes, and presigned downloads. Buckets are created by buying a drive, not via S3 calls.
 
-| | S3 | Storage Server |
-|---|---|---|
-| Interface | Versioning, object lock, bucket policies, ACLs, lifecycle rules. | Put, get, head, delete, copy, list, multipart upload. |
-| Keys | Managed server-side keys by default, optional client encryption. | Azlin apps encrypt locally first; servers hold no keys. |
-| Servers | Amazon's servers across three Availability Zones in a region. | Your own servers, placed across six disks by AzCtl rules. |
-| Bill | Billed for storage, requests, and downloads past free tiers. | Fixed drive sizes and prices; no request or download fees. |
+**Interface.**
+
+- S3: Versioning, object lock, bucket policies, ACLs, lifecycle rules.
+- Storage Server: Put, get, head, delete, copy, list, multipart upload.
+
+**Keys.**
+
+- S3: Managed server-side keys by default, optional client encryption.
+- Storage Server: Azlin apps encrypt locally first; servers hold no keys.
+
+**Servers.**
+
+- S3: Amazon's servers across three Availability Zones in a region.
+- Storage Server: Own servers, placed across six disks by AzCtl rules.
+
+**Bill.**
+
+- S3: Billed for storage, requests, and downloads past free tiers.
+- Storage Server: Fixed drive sizes and prices; no request or download fees.
 
 ## Selling storage
 
-Sell fixed-size drives up to your usable disk capacity. AzCtl tracks drives, signups, and cancellations, reserving full space per tier so sold-out sizes show a waiting list.
+Sell fixed-size drives up to the usable disk capacity. AzCtl tracks drives, signups, and cancellations, reserving full space per tier so sold-out sizes show a waiting list.

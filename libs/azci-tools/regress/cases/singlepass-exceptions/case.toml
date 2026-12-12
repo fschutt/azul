@@ -1,0 +1,28 @@
+id = "singlepass-exceptions"
+title = "Singlepass runs a program that wasixcc built with exception handling (its default)"
+guards = ["learnings:12.8"]
+kind = "engine"
+owner = "tools"
+engine_patch = false
+known_gap = "Singlepass cannot run modules with exception handling, so they are built without it; seen 2026-12-12, learnings 12.8"
+
+[needs]
+arch = ["x86_64"]
+os = ["linux"]
+tools = ["wasixcc"]
+
+[run]
+setup = 'wasix++ "{case}/hello-exceptions.cpp" -o hello-exceptions.wasm'
+command = '''
+out="$("{wasmer}" run --cranelift hello-exceptions.wasm 2>&1)"; echo "cranelift: exit $? $(echo "$out" | tail -n 1 | cut -c1-100)"
+out="$("{wasmer}" run --singlepass hello-exceptions.wasm 2>&1)"; echo "singlepass: exit $? $(echo "$out" | tail -n 1 | cut -c1-100)"
+'''
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["singlepass: exit 0 caught 42"]
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0, 2026-12-12, run 48981267866 (ubuntu-24.04 runner) (learnings 12.8)"

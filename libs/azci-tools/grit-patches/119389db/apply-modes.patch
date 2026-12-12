@@ -1,0 +1,113 @@
+git apply failed on WASIX with "file mode handling is only supported on Unix". The code for
+modes and symlinks in apply.rs is under cfg(unix), and its fallback is an error. WASIX has the
+same calls through our shim (grit-lib wasix_compat), so apply.rs treats wasi like unix.
+Ours, not sent upstream. Goes after wasix-port.patch.
+
+diff --git a/grit-git/src/commands/apply.rs b/grit-git/src/commands/apply.rs
+index 0ab479ce5..0d28216aa 100644
+--- a/grit-git/src/commands/apply.rs
++++ b/grit-git/src/commands/apply.rs
+@@ -3256,12 +3256,12 @@ fn verify_worktree_matches_index_for_patch(fp: &FilePatch, args: &Args) -> Resul
+ fn read_symlink_target_bytes(path: &Path) -> Result<Vec<u8>> {
+     let target = fs::read_link(path)
+         .with_context(|| format!("failed to read symlink target {}", path.display()))?;
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "wasi"))]
+     {
+         use std::os::unix::ffi::OsStrExt;
+         Ok(target.as_os_str().as_bytes().to_vec())
+     }
+-    #[cfg(not(unix))]
++    #[cfg(not(any(unix, target_os = "wasi")))]
+     {
+         Ok(target.to_string_lossy().into_owned().into_bytes())
+     }
+@@ -3349,14 +3349,14 @@ fn write_worktree_path(
+ 
+     if mode == Some("120000") {
+         remove_path_for_replacement(path)?;
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "wasi"))]
+         {
+             use grit_lib::wasix_compat::symlink;
+             symlink(content, path)
+                 .with_context(|| format!("failed to create symlink {}", path.display()))?;
+             return Ok(());
+         }
+-        #[cfg(not(unix))]
++        #[cfg(not(any(unix, target_os = "wasi")))]
+         {
+             fs::write(path, content.as_bytes())
+                 .with_context(|| format!("failed to write {}", path.display()))?;
+@@ -3397,7 +3397,7 @@ fn write_worktree_path(
+     };
+     fs::write(path, &bytes).with_context(|| format!("failed to write {}", path.display()))?;
+ 
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "wasi"))]
+     {
+         if let Some(mode_str) = mode {
+             if mode_str != "120000" {
+@@ -3418,7 +3418,7 @@ fn write_worktree_path(
+     Ok(())
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ fn process_umask_bits() -> u32 {
+     static UMASK_CACHE: OnceLock<u32> = OnceLock::new();
+     *UMASK_CACHE.get_or_init(|| {
+@@ -3441,7 +3441,7 @@ fn process_umask_bits() -> u32 {
+ }
+ 
+ /// Worktree permission bits for a regular file from index mode and current umask (Git checkout).
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ fn worktree_mode_from_index_mode(index_mode: u32) -> u32 {
+     let base = if index_mode == MODE_EXECUTABLE {
+         0o777
+@@ -3451,7 +3451,7 @@ fn worktree_mode_from_index_mode(index_mode: u32) -> u32 {
+     base & !process_umask_bits()
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ fn chmod_worktree_regular(path: &Path, index_mode: u32) -> Result<()> {
+     use grit_lib::wasix_compat::PermissionsExt;
+     let perm_bits = if matches!(index_mode, MODE_REGULAR | MODE_EXECUTABLE) {
+@@ -3890,7 +3890,7 @@ fn apply_to_worktree(
+             fs::write(&path, &new_bytes)
+                 .with_context(|| format!("failed to write {}", path.display()))?;
+ 
+-            #[cfg(unix)]
++            #[cfg(any(unix, target_os = "wasi"))]
+             {
+                 if let Some(mode) = fp.new_mode.as_deref() {
+                     chmod_worktree_regular(&path, parse_mode(mode))?;
+@@ -3989,7 +3989,7 @@ fn apply_to_worktree(
+                 continue;
+             }
+ 
+-            #[cfg(unix)]
++            #[cfg(any(unix, target_os = "wasi"))]
+             if let Some(mode) = fp.new_mode.as_deref() {
+                 chmod_worktree_regular(&path, parse_mode(mode))?;
+             }
+@@ -5023,7 +5023,7 @@ fn prepare_patch_modes_for_apply(patches: &mut [FilePatch], args: &Args) -> Resu
+             continue;
+         }
+ 
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "wasi"))]
+         {
+             use grit_lib::wasix_compat::PermissionsExt;
+             let path = apply_fs_path(&operational, work_tree_ref);
+@@ -5061,7 +5061,7 @@ fn prepare_patch_modes_for_apply(patches: &mut [FilePatch], args: &Args) -> Resu
+                 &adjusted,
+             )?;
+         }
+-        #[cfg(not(unix))]
++        #[cfg(not(any(unix, target_os = "wasi")))]
+         {
+             let _ = (ce_mode, trust_file_mode);
+             bail!("file mode handling is only supported on Unix");

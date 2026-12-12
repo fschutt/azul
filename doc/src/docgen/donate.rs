@@ -3,10 +3,12 @@ use super::{azlin_page, AzlinPage};
 /// One funding-platform tile in the `.docs-card-grid`.
 ///
 /// Name only. A line under "PayPal" explaining that PayPal is a payment
-/// platform is text the reader has to skip to reach the button.
+/// platform is text the reader has to skip to reach the button. The name is the
+/// whole button, so `.docs-card-donate` gives it the size of the text of the
+/// primary buttons (flora.css).
 fn donation_card(href: &str, name: &str, _description: &str) -> String {
     format!(
-        r#"        <a class="docs-card" href="{href}" target="_blank" rel="noopener noreferrer">
+        r#"        <a class="docs-card docs-card-donate" href="{href}" target="_blank" rel="noopener noreferrer">
           <h4>{name}</h4>
         </a>
 "#
@@ -108,3 +110,7 @@ pub fn generate_donation_page(yaml_str: &str) -> anyhow::Result<String> {
         true,
     ))
 }
+
+#[cfg(test)]
+#[path = "donate_test.rs"]
+mod donate_test;

@@ -57,9 +57,16 @@ pub struct SiteMap {
 #[serde(deny_unknown_fields)]
 pub struct AppGroup {
     pub title: String,
+    /// The motif of the band on the pages of the apps of this group: one of [`APP_MOTIFS`]. A group without
+    /// one has the horns, as an app that is in no group has.
+    #[serde(default)]
+    pub tile: Option<String>,
     #[serde(default, rename = "app")]
     pub apps: Vec<GroupApp>,
 }
+
+/// The hand-drawn motifs of the bands of the app pages (`doc/templates/patterns/<name>.svg`).
+pub static APP_MOTIFS: &[&str] = &["flame", "wreath", "vine", "horns"];
 
 /// An app in a group: its package in the demo list and the name the menu shows.
 ///
@@ -316,6 +323,13 @@ impl SiteMap {
         let mut group_packages: BTreeSet<&str> = BTreeSet::new();
         let mut group_names: BTreeSet<&str> = BTreeSet::new();
         for group in &self.app_groups {
+            if let Some(tile) = group.tile.as_deref().filter(|t| !APP_MOTIFS.contains(t)) {
+                problems.push(format!(
+                    "the app group `{}` has the tile `{tile}`; it is one of {}",
+                    group.title,
+                    APP_MOTIFS.join(", ")
+                ));
+            }
             if group.title.trim().is_empty() {
                 problems.push("an app group needs a title".to_string());
             }
@@ -431,6 +445,25 @@ impl SiteMap {
             .flat_map(|g| g.apps.iter())
             .find(|a| a.package == package)
             .is_none_or(|a| a.linked)
+    }
+
+    /// The address of an app under `/apps`: the slug of its front page card, else its package name without
+    /// the `Az`, in lower case (`AzReview` is `/apps/review`).
+    pub fn app_slug(&self, package: &str) -> String {
+        self.front_apps
+            .iter()
+            .find(|f| f.package == package)
+            .map_or_else(|| super::apps::short_name(package).to_lowercase(), |f| f.slug.clone())
+    }
+
+    /// The motif of the band on the pages of the app with this slug: that of its group. An app that is in no
+    /// group, or in a group without a motif, has the horns.
+    pub fn app_tile(&self, slug: &str) -> &str {
+        self.app_groups
+            .iter()
+            .find(|g| g.apps.iter().any(|a| self.app_slug(&a.package) == slug))
+            .and_then(|g| g.tile.as_deref())
+            .unwrap_or("horns")
     }
 
     /// The app of the suite: the front app with `suite = true`.

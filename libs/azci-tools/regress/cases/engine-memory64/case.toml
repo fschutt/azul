@@ -1,0 +1,25 @@
+id = "engine-memory64"
+title = "Cranelift and Singlepass run a module with a 64-bit memory (a wasm32 rustc has a cap of 4 GiB until they do)"
+guards = ["learnings:12.6"]
+kind = "engine"
+owner = "tools"
+engine_patch = false
+known_gap = "Cranelift and Singlepass refuse memory64 (memory64 must be enabled); the LLVM engine is not in the store build; seen 2026-12-12, learnings 12.6"
+
+[run]
+command = '''
+for c in cranelift singlepass; do
+  out="$("{wasmer}" run --$c --disable-cache "{case}/memory64.wat" --invoke go 2>&1)"
+  echo "memory64 $c: exit $? $(echo "$out" | tail -n 1 | cut -c1-120)"
+  [ "$(echo "$out" | tail -n 1)" = 42 ] && echo "memory64 $c works"
+done
+'''
+timeout = 120
+
+[pass]
+exit = 0
+stdout_has = ["memory64 cranelift works", "memory64 singlepass works"]
+
+[stock]
+result = "fails"
+seen = "Wasmer 7.6.0, 2026-12-12, run 48981267866 (ubuntu-24.04 runner) (learnings 12.6)"

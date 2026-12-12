@@ -82,6 +82,53 @@ fn azdrive_has_the_section_live_preview_in_eight_layouts_and_nothing_names_it_th
     assert!(!API_JSON.contains("Eight layouts and live preview"), "the old headline is gone from api.json");
 }
 
+/// Every line of the words of an app that a visitor reads: the card, the description, the sections and the docs.
+fn words_of(copy: &AppCopy) -> Vec<String> {
+    copy.card
+        .iter()
+        .chain(&copy.description)
+        .chain(copy.sections.iter().flat_map(|s| s.text.iter()))
+        .chain(&copy.docs)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn the_copy_of_the_presentation_app_calls_it_present_and_never_by_its_package() {
+    let copy = the_real_copy();
+    let show = &copy["AzShow"];
+    for line in words_of(show) {
+        assert!(!line.contains("AzShow"), "the package is the technical name, the page says Present: {line}");
+    }
+    assert!(show.description[0].starts_with("Azlin Present is a native presentation editor"), "{}", show.description[0]);
+    assert!(show.docs.iter().any(|l| l.starts_with("Azlin Present opens PowerPoint")), "{:?}", show.docs);
+}
+
+#[test]
+fn the_copy_of_the_erp_says_sidebar_sign_in_and_database_and_names_no_part_that_is_not_built() {
+    let copy = the_real_copy();
+    let erp = &copy["AzERP"];
+    let docs = erp.docs.join("\n");
+    assert!(docs.contains("## Sign-in and database"), "{docs}");
+    assert!(docs.contains("sign in with your email address and password"), "{docs}");
+    assert!(docs.contains("database on your device"), "{docs}");
+    assert!(docs.contains("sidebar lists the pages of the ERP in groups"), "{docs}");
+    assert!(docs.contains("Pick a page in the sidebar: Register, Categories"), "the pages are in the sidebar: {docs}");
+    assert!(!docs.contains("Switch tabs"), "the pages are no tabs any more: {docs}");
+    // the asset register is still what the ERP shows first: the sign-in section is the first of the docs
+    assert_eq!(erp.docs[0], "## Sign-in and database");
+    // what is not built yet is named nowhere: the sync of the database through AzDrive, mail, the PDF of a document
+    for line in words_of(erp) {
+        let lower = line.to_lowercase();
+        for word in lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()) {
+            assert!(
+                !["sync", "synced", "azdrive", "drive", "mail", "pdf", "invoice", "invoices"].contains(&word),
+                "`{word}` names a part that is not built: {line}"
+            );
+        }
+    }
+}
+
 #[test]
 fn an_app_that_is_pending_has_no_copy_yet() {
     let copy = the_real_copy();
@@ -340,14 +387,48 @@ fn a_release_without_a_date_shows_the_date_of_its_version() {
         notes: lines(&["- Oldest."]),
     });
     let html = changelog_html(Some(&c), "0.2.0", "2026-12-05");
-    assert!(html.contains("<h2>0.2.0</h2>\n<p class=\"app-release-date\"><time datetime=\"2026-12-05\">"), "{html}");
-    assert!(!html.contains("<h2>0.1.0</h2>\n<p class=\"app-release-date\">"), "{html}");
-    assert!(html.contains("<time datetime=\"2026-01-02\">2026-01-02</time>"), "{html}");
-    let order: Vec<usize> = ["<h2>0.2.0</h2>", "<h2>0.1.0</h2>", "<h2>0.0.9</h2>"]
+    assert!(
+        html.contains("<h2 class=\"app-release-head\">0.2.0 <time class=\"app-release-date\" datetime=\"2026-12-05\">2026-12-05</time></h2>"),
+        "{html}"
+    );
+    assert!(html.contains("<h2 class=\"app-release-head\">0.1.0</h2>"), "a release with no date has the version alone: {html}");
+    assert!(
+        html.contains("<h2 class=\"app-release-head\">0.0.9 <time class=\"app-release-date\" datetime=\"2026-01-02\">2026-01-02</time></h2>"),
+        "{html}"
+    );
+    let order: Vec<usize> = ["<h2 class=\"app-release-head\">0.2.0", "<h2 class=\"app-release-head\">0.1.0", "<h2 class=\"app-release-head\">0.0.9"]
         .iter()
         .map(|h| html.find(h).unwrap())
         .collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]), "the data's order is kept");
+}
+
+#[test]
+fn a_release_is_one_heading_line_and_its_notes_stand_in_a_box_of_their_own_with_their_lists() {
+    let mut c = copy();
+    c.changelog[0].notes = lines(&["The first release.", "", "### December 2026", "", "- Added a thing.", "- Added another."]);
+    c.changelog.push(ChangelogEntry {
+        version: "0.1.0".to_string(),
+        date: Some("2026-01-02".to_string()),
+        notes: lines(&["- Older."]),
+    });
+    let html = changelog_html(Some(&c), "0.2.0", "2026-12-05");
+    // the version and the date are the one heading, the date has no paragraph of its own
+    assert_eq!(html.matches("<h2").count(), 2, "{html}");
+    assert!(!html.contains("<p class=\"app-release-date\""), "{html}");
+    assert!(
+        html.contains("</time></h2>\n<div class=\"app-release-notes\">\n<p>The first release.</p>"),
+        "the notes follow the heading line in their box: {html}"
+    );
+    // the box holds the notes with their month and their list, and it closes before the section does
+    let first = &html[..html.find("</section>").unwrap()];
+    let notes = &first[first.find("<div class=\"app-release-notes\">").unwrap()..];
+    assert!(notes.contains("<h3>December 2026</h3>") && notes.contains("<ul>") && notes.contains("<li>Added a thing.</li>"), "{notes}");
+    assert!(notes.ends_with("</div>\n"), "{notes}");
+    assert!(!first[..first.find("<div class=\"app-release-notes\">").unwrap()].contains("<li>"), "no note stands before its box");
+    // every release has a box of its own
+    assert_eq!(html.matches("<div class=\"app-release-notes\">").count(), 2);
+    assert_eq!(html.matches("</section>").count(), 2);
 }
 
 #[test]
