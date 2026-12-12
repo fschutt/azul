@@ -274,6 +274,10 @@ pub fn spawn(info: &mut CallbackInfo, app: &RefAny, db: Option<Arc<dyn ErpDb>>, 
 
 /// Starts the opening of the database (the window is up).
 pub fn start(s: &mut Erp, info: &mut CallbackInfo, app: &RefAny) {
+    // a scene brings its own database: the file of the device stays shut
+    if s.db.is_some() {
+        return;
+    }
     s.running += 1;
     spawn(info, app, None, BTreeSet::new(), DbJob::Open { path: database_path() });
 }
@@ -444,6 +448,11 @@ extern "C" fn on_reply(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo
 pub fn apply(s: &mut Erp, info: &mut CallbackInfo, app: &RefAny, reply: DbReply) {
     s.running = s.running.saturating_sub(1);
     match reply {
+        DbReply::Opened(Ok(_)) if s.db.is_some() => {
+            // a scene brought its own database, its gate and its company, and the window was up before the scene came: the file of the
+            // device does not replace them (it would also hold what an earlier run of the same device wrote)
+            println!("AZERP_DB_OPEN scene");
+        }
         DbReply::Opened(Ok(ready)) => {
             s.state.attach(Arc::clone(&ready.db), std::mem::take(&mut s.reset_pending));
             s.db = Some(ready.db);
