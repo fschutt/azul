@@ -10,6 +10,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASE="${RUNNER_TEMP:-$HOME}"
 export ROLES="${ROLES:-patched stock}" BUILD_TOOLS="${BUILD_TOOLS:-awk diff jq git}"
 echo "RESULT | machine | $(uname -m) | $(nproc) cpus | $(free -g | awk '/Mem/{print $2" GB"}') | $(lscpu | awk -F: '/Model name/ {gsub(/^ +/,"",$2); print $2; exit}')"
+echo "=================== the two engines (size and hashes of the files that the batches use)"
+for r in "$A_RUN" "$B_RUN"; do
+  ed="$BASE/engine-$r"; mkdir -p "$ed"
+  gh run download "$r" --repo fschutt/azul -n remote-Linux -D "$ed" > /dev/null 2>&1
+  ef="$(find "$ed" -type f -name 'wasmer-7.6.0-*' | head -n 1)"
+  [ -n "$ef" ] && echo "RESULT | engine | run $r | $(stat -c %s "$ef") bytes | sha256 $(sha256sum "$ef" | cut -d' ' -f1) | sha384 $(sha384sum "$ef" | cut -d' ' -f1)" || echo "RESULT | engine | run $r | no file wasmer-7.6.0-* in its artifact"
+done
 echo "=================== batch A: engine of run $A_RUN"
 RUNNER_TEMP="$BASE/batch-a" WASMER_RUN="$A_RUN" bash "$HERE/regress-run.sh" > "$BASE/batch-a.log" 2>&1; echo "batch A exit $?"
 grep -a -E '^VERDICT' "$BASE/batch-a.log" | cut -c1-200
@@ -39,6 +46,8 @@ fi
 echo "=================== batch B: engine of run $B_RUN${B_OPT:+, wasm-opt modules}"
 RUNNER_TEMP="$BASE/batch-b" WASMER_RUN="$B_RUN" bash "$HERE/regress-run.sh" > "$BASE/batch-b.log" 2>&1; echo "batch B exit $?"
 grep -a -E '^VERDICT' "$BASE/batch-b.log" | cut -c1-200
+echo "--- the features file in the cache folder (case features-remembered): the line of the case in each batch"
+for b in a b; do find "$BASE/batch-$b" -name run.log -exec grep -a -h -E 'features file found|no features file' {} + 2>/dev/null | sed "s/^/batch $b: /" | cut -c1-300; done
 echo "=================== the cases whose verdict changed from A to B"
 python3 -I - "$BASE/batch-a.log" "$BASE/batch-b.log" <<'PYX'
 import re, sys
