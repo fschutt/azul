@@ -11,25 +11,6 @@ PAD_MB = int(os.environ.get("AZCI_PAD_MB", "60"))
 bugs = case.parents[2] / "wasmer-bugs"
 
 
-def leb(n):
-    out = bytearray()
-    while True:
-        b = n & 0x7F
-        n >>= 7
-        if n:
-            out.append(b | 0x80)
-        else:
-            out.append(b)
-            return bytes(out)
-
-
-def padded(path):
-    data = pathlib.Path(path).read_bytes()
-    payload = bytes((i * 7) & 0xFF for i in range(4096)) * (PAD_MB * 1024 * 1024 // 4096)
-    body = leb(3) + b"pad" + payload
-    return data + b"\x00" + leb(len(body)) + body
-
-
 def run(cmd):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
@@ -41,7 +22,7 @@ def run(cmd):
 run(["wasixcc", str(bugs / "exec-cache.c"), "-o", str(work / "exec-cache.wasm")])
 for tag in ("A", "B"):
     run(["wasixcc", "-DTAG=\"%s\"" % tag, str(bugs / "exec-cache-child.c"), "-o", str(work / ("child-%s.wasm" % tag.lower()))])
-    (work / ("child-%s.wasm" % tag.lower())).write_bytes(padded(work / ("child-%s.wasm" % tag.lower())))
+    run([sys.executable, "-I", str(bugs / "pad-wasm.py"), str(work / ("child-%s.wasm" % tag.lower())), str(PAD_MB)])
 sizes = {t: (work / ("child-%s.wasm" % t)).stat().st_size for t in ("a", "b")}
 print("NOTE child-a.wasm %d bytes, child-b.wasm %d bytes" % (sizes["a"], sizes["b"]))
 r = subprocess.run([wasmer, "run", str(work / "exec-cache.wasm"), "--volume", f"{work}:/app", "--", "40"], capture_output=True, text=True, timeout=900)

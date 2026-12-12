@@ -47,7 +47,7 @@ index 4207c9c..2175758 100644
      /// the extra bytes will be allocated and zeroed
      fn set_len(&mut self, new_size: u64) -> Result<()>;
 diff --git a/lib/wasix/src/bin_factory/mod.rs b/lib/wasix/src/bin_factory/mod.rs
-index 05adb29..75d2936 100644
+index 05adb29..58e00e3 100644
 --- a/lib/wasix/src/bin_factory/mod.rs
 +++ b/lib/wasix/src/bin_factory/mod.rs
 @@ -31,7 +31,7 @@ use crate::{
@@ -59,16 +59,24 @@ index 05adb29..75d2936 100644
  };
  
  #[derive(Debug, Clone)]
-@@ -39,6 +39,8 @@ pub struct BinFactory {
+@@ -39,6 +39,16 @@ pub struct BinFactory {
      pub(crate) commands: Commands,
      runtime: Arc<dyn Runtime + Send + Sync + 'static>,
      pub(crate) local: Arc<RwLock<HashMap<String, Option<CommandBinaryPackage>>>>,
-+    /// The path of an executable, the identity of the file at the last spawn and the hash of its bytes.
++    /// What a spawn remembers about an executable, by its path: the identity of the file at that spawn (device, inode, size, time of the
++    /// last modification and time of the last change, the times in nanoseconds) and the hash of its bytes.
++    /// A hit means that the path and the identity are the same as at the last spawn, so the file holds the same bytes: the module cache is
++    /// asked with the remembered hash and the file is neither read nor hashed again. A miss does what was done before: read, hash, load.
++    /// Why a hit is safe when a program overwrites an executable (a build that replaces a tool): the identity is taken before the bytes are
++    /// read, so a change in between leaves an old identity with new bytes, which the next spawn does not match. A file that is replaced by a
++    /// rename or by a new file has another inode. A file that is written in place gets a new change time, which a program cannot set, so
++    /// putting the old modification time back does not hide it. A file changed less than two seconds ago is not remembered at all: the clock
++    /// of a file system ticks in steps, and a second change within the same step would leave the same times.
 +    exec_hashes: Arc<RwLock<HashMap<String, ([u64; 5], wasmer_types::ModuleHash)>>>,
  }
  
  impl BinFactory {
-@@ -47,6 +49,7 @@ impl BinFactory {
+@@ -47,6 +57,7 @@ impl BinFactory {
              commands: Commands::new_with_builtins(runtime.clone()),
              runtime,
              local: Arc::new(RwLock::new(HashMap::new())),
@@ -76,7 +84,7 @@ index 05adb29..75d2936 100644
          }
      }
  
-@@ -102,7 +105,7 @@ impl BinFactory {
+@@ -102,7 +113,7 @@ impl BinFactory {
          self.get_executable(name, fs)
              .await
              .and_then(|executable| match executable {
@@ -85,7 +93,7 @@ index 05adb29..75d2936 100644
                  Executable::BinaryPackage(pkg) => Some(pkg),
              })
      }
-@@ -141,7 +144,7 @@ impl BinFactory {
+@@ -141,7 +152,7 @@ impl BinFactory {
              // is a filesystem lookup: see this method's docs for why a builtin
              // interpreter is out of reach.
              for _ in 0..MAX_SHEBANG_DEPTH {
@@ -94,7 +102,7 @@ index 05adb29..75d2936 100644
                      .get_executable_for_spawn(name.as_str(), &env)
                      .await?
                      .ok_or_else(|| SpawnError::BinaryNotFound {
-@@ -152,9 +155,38 @@ impl BinFactory {
+@@ -152,9 +163,38 @@ impl BinFactory {
                  match executable {
                      Executable::Wasm(bytes) => {
                          let data = HashedModuleData::new(bytes.clone());
@@ -133,7 +141,7 @@ index 05adb29..75d2936 100644
                      Executable::BinaryPackage(pkg) => {
                          {
                              // Resolve the command first: a package without this
-@@ -259,7 +291,7 @@ impl BinFactory {
+@@ -259,7 +299,7 @@ impl BinFactory {
          &self,
          name: &str,
          env: &WasiEnv,
@@ -142,7 +150,7 @@ index 05adb29..75d2936 100644
          if name.contains('/') {
              let name = if name.starts_with('/') {
                  name.to_string()
-@@ -267,7 +299,7 @@ impl BinFactory {
+@@ -267,7 +307,7 @@ impl BinFactory {
                  env.state.fs.relative_path_to_absolute(name.to_string())
              };
              let executable = self.get_executable_from_wasi_fs(&name, env).await?;
@@ -151,7 +159,7 @@ index 05adb29..75d2936 100644
          }
  
          for directory in executable_search_path(env) {
-@@ -281,8 +313,8 @@ impl BinFactory {
+@@ -281,8 +321,8 @@ impl BinFactory {
              } else {
                  env.state.fs.relative_path_to_absolute(path)
              };
@@ -162,7 +170,7 @@ index 05adb29..75d2936 100644
              }
          }
  
-@@ -293,9 +325,19 @@ impl BinFactory {
+@@ -293,9 +333,19 @@ impl BinFactory {
          &self,
          path: &str,
          env: &WasiEnv,
@@ -184,7 +192,7 @@ index 05adb29..75d2936 100644
          }
  
          match load_executable_from_wasi_fs(env, Path::new(path), self.runtime()).await {
-@@ -306,7 +348,7 @@ impl BinFactory {
+@@ -306,7 +356,7 @@ impl BinFactory {
                          .unwrap()
                          .insert(path.to_string(), Some(package.clone()));
                  }
@@ -193,7 +201,7 @@ index 05adb29..75d2936 100644
              }
              // A script whose shebang cannot be used is not a missing file, and
              // continuing the PATH walk would report the wrong error.
-@@ -343,6 +385,8 @@ fn executable_search_path(env: &WasiEnv) -> Vec<String> {
+@@ -343,6 +393,8 @@ fn executable_search_path(env: &WasiEnv) -> Vec<String> {
  
  pub enum Executable {
      Wasm(OwnedBuffer),
@@ -202,7 +210,7 @@ index 05adb29..75d2936 100644
      BinaryPackage(CommandBinaryPackage),
      Script(Shebang),
  }
-@@ -462,6 +506,32 @@ async fn load_executable_from_filesystem(
+@@ -462,6 +514,32 @@ async fn load_executable_from_filesystem(
      }
  }
  
