@@ -890,7 +890,16 @@ What the native runs say:
   All three are inside or near the range of GitHub. The step "Build the e2e_json test binary" is 121.6 s of the 121.9 s. The job
   runs as a native step because of memory: no wasm instance holds azul_layout.
 - test_lib_e2e, slice 1: 470.7 s against about 288 s for the slice on GitHub. The step "Run slice 1" is 467.5 s. This is 1.6 times
-  as long, on the same type of runner. The cause is not found. The steps are native with the reason "unknown, needs a look".
+  as long, on the same type of runner. The steps are native with the reason "unknown, needs a look". The cause of the 1.6 times is the
+  runner: it is not the commit, not the number of scenarios and not AzCI. The same tree (commit b8d8bcb3f8, the commit of GitHub run
+  48547370537) gave the same tally here as there (`total=7537 ran=1257 passed=1231 xfailed=26`), so the work is the same. Through
+  `azci job` the slice took 506.0 and 511.6 s and run directly 517.4 and 491.8 s, so AzCI adds 0 to 3 percent. And in that one GitHub run
+  the six slices, which hold the same kinds of scenarios and cost about the same (scenario i of the sorted list goes to slice i % 6 + 1),
+  took 240, 247 and 259 s on three runners and 373, 414 and 438 s on the other three: a spread of 1.8 times between runners of one run,
+  of which slice 1 had the quick end. The 489 to 533 s measured here on an AMD EPYC 7763 are 1.1 to 1.2 times the slowest slice of
+  GitHub. What is shown: the time of this slice depends on the runner by a factor near 2, and AzCI does not add it. What is not shown:
+  which processor or neighbour made the quick runners quick (the log of a GitHub job does not name the processor; `slice_compare.sh` prints it for our own runs,
+  and both runs of it so far were on an EPYC 7763).
 - The artifacts are collected: 246 MB (the test binary) and 367 MB (the azul-doc binary) with `--collect`, and given to the jobs after
   them with `--assume`. Those jobs report "assumed", never "passed".
 
@@ -960,7 +969,8 @@ the format does not name are refused (INVALID, exit 2); `regress baseline --upda
 
 - No job did its work in a guest. The guest lacks coreutils, tar, awk and cargo until a store gives them (19.4). The cargo jobs of rust.yml stay
   native for memory.
-- Slice 1 of test_lib_e2e takes 1.6 times as long natively as on GitHub. The cause is not found.
+- Slice 1 of test_lib_e2e takes 1.6 times as long natively as on GitHub. The cause is the runner (19.1): the six slices of one GitHub run
+  took 240 to 438 s. Which processor made the quick ones quick is not known.
 - The jobs export_code_e2e, build_dll_e2e and e2e_native were not run natively: they need the files of other jobs, and each takes 800 to 2300 s on GitHub.
 - `${{ steps.X.outputs.Y }}` of a step that ran (written to `GITHUB_OUTPUT`) is not read back for the later steps. The cache steps are the only ones answered.
 - A `plan` table with a node name over 14 characters pushed the columns out of line (fixed). A made-up node with `speed = 1.0` was read as
@@ -983,15 +993,17 @@ These are measured on GitHub, from the start and the end of each job of run 4749
 | wall time of the run | 4.89 h (17599 s) |
 | jobs | 142 |
 | job time in all | 28.15 h |
-| of it the 19 macOS and iOS jobs | 7.37 h |
-| of it the other 123 jobs | 20.78 h |
-| last macOS job ends at | 4.19 h |
+| of it the 24 jobs that need a Mac | 8.25 h |
+| of it the other 118 jobs | 19.89 h |
+| last Mac job ends at | 4.81 h |
 | last other job ends at | 4.89 h |
-| most macOS jobs at once | 4 |
+| most Mac jobs at once | 5 |
 | longest job | 87 min (a macOS job) |
 
-The macOS jobs are found by name (`macos`, `ios-`, `icu_macos`). The run ended with jobs that need a macOS build (`Build Binaries
-(macos-15)` ended at 4.07 h; the deploy jobs behind it ran until 4.89 h). So even in the real run the macOS jobs ended before the
+The Mac jobs are found by name: `macos`, `ios-`, `icu_macos`, `darwin` and `(brew)`. These are the 24 jobs that the model leaves out (20.5):
+19 of them have `macos`, `ios-` or `icu_macos` in the name, and five do not (the three cross checks and the cross build for `darwin`,
+and the `brew` check of the documented install, which runs on a Mac). The run ended with jobs that need a macOS build (`Build Binaries
+(macos-15)` ended at 4.07 h; the deploy jobs behind it ran until 4.89 h). So even in the real run the Mac jobs ended before the
 run did, and the jobs behind them decided the end.
 
 ### 20.2 What the model says
@@ -1015,7 +1027,7 @@ over the cap of the wasm lane or needs the native lane runs native. The cache sh
 
 Check against the real run: the model puts the hosted run with macOS at 5.1 h wall and 28.3 h of job time. The real run took 4.89 h
 and 28.15 h (+4 percent and +0.5 percent). With macOS set aside it puts the other 112 jobs at 20.0 h; the real figure for the other
-123 jobs is 20.78 h, and 11 of the 123 are jobs the model does not place or that are left out of its 136.
+118 jobs is 19.89 h (+0.6 percent). The run has 142 jobs and the model 136: six jobs of the run are not among the 136 of the model.
 
 #### run 47498680679
 
@@ -1108,3 +1120,181 @@ Left out of the own-machine cells: 28 of 231 jobs; 32 jobs use the native lane, 
    they are at 3.5 h, against 2.1 h. So macOS is the floor only once the cache has brought the Linux jobs down.
 5. The workflow of master was never run as a whole, so there is no real run for it and no calibration. 32 of its 231 jobs have no
    measured seconds and take the median of the others. Read its cells as a shape, not as hours.
+
+### 20.4 The chain behind the 2.1 h
+
+The cache cells of 20.2 do not move from four own machines on. Something other than the Linux compile decides the end. This is what it is.
+The cell is four own machines, ratio 2.0, cache 0.72. Eight machines at ratio 1.0 end one minute later (2 h 05 min) with the same chain. The plan
+(`bash analysis/nomac.sh 47498680679 detail`, run 48992510839) ends at 2 h 04 min, and the jobs that end it are these nine, each waiting
+for the one before it. Left: the same job in run 47498680679, REAL (from the start and end of each job on GitHub; "ready" is the end of
+the last job it needs). Right: MODEL OUTPUT (the seconds of a job are the measured seconds of that run).
+
+| job | real: ready | real: started | real: ran | real: ended | model: ready | model: waited | model: ran | model: ended |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Supply chain preflight | - | 4 s | 1 min 43 s | 1 min 47 s | 0 s | 0 s | 1 min 19 s | 1 min 45 s |
+| Architecture + release contracts | 1 min 47 s | 11 min 42 s | 57 s | 12 min 39 s | 1 min 45 s | 0 s | 45 s | 2 min 43 s |
+| Generate bindings (Windows), hosted | 12 min 39 s | 20 min 15 s | 16 min 24 s | 36 min 39 s | 2 min 43 s | 52 s | 15 min 29 s | 20 min 03 s |
+| Build Python extension (windows-2022), hosted | 1 h 16 min (a) | 2 h 08 min | 44 min 53 s | 2 h 53 min | 20 min 03 s | 8 min 49 s | 42 min 59 s | 1 h 13 min |
+| Build Binaries (windows-2022), hosted | 3 h 40 min (b) | 3 h 43 min | 1 min 08 s | 3 h 44 min | 1 h 13 min | 16 min 59 s | 4 s | 1 h 32 min |
+| Build Linux Packages | 4 h 04 min (c) | 4 h 14 min | 14 min 01 s | 4 h 28 min | 1 h 32 min | 0 s | 12 min 47 s | 1 h 46 min |
+| Deploy to GitHub Pages | 4 h 28 min | 4 h 28 min | 11 min 23 s | 4 h 40 min | 1 h 46 min | 0 s | 6 min 14 s | 1 h 57 min |
+| Publish to GitHub Pages | 4 h 40 min | 4 h 40 min | 3 min 50 s | 4 h 44 min | 1 h 57 min | 0 s | 3 min 49 s | 2 h 01 min |
+| Verify documented install (apt) | 4 h 44 min | 4 h 48 min | 3 min 38 s | 4 h 52 min | 2 h 01 min | 0 s | 3 min 13 s | 2 h 04 min |
+
+(a) Feature Matrix Check, which waited for the macOS bindings. (b) Build Python extension (macos-15). (c) Build Binaries (macos-15).
+The last job of the real run, Verify documented install (cargo), ended at 4 h 53 min.
+
+What the table says:
+
+1. The chain is the hosted Windows chain, then the packaging and deploy tail. Three of the nine jobs run on hosted Windows runners. They
+   run 58 min 32 s in the model and wait 26 min 40 s for a slot, 1 h 29 min together. The Linux jobs that compile (the bindings, the
+   tests, the feature check) are not on it: with the cache they end before the Windows jobs do.
+2. A Windows job cannot run on an own Linux machine, in either lane. The model gives these jobs the seconds they took on GitHub, on the
+   hosted pool, whatever the ratio and the cache are. So the ratio and the cache do not touch three of the nine jobs, and the tail
+   (Build Linux Packages and after, 26 min of running) has no cargo command in it: it packs, deploys and verifies files. The ratio has nothing to act on.
+3. The waits are not the model's choice. The pool `gh` has 18 slots for the Linux and Windows runners of the account, and the model
+   fills it with the jobs that the other runs of the account held at that time (the spans of `account.toml`). The two long waits are
+   8 min 49 s for Build Python extension (windows-2022) and 16 min 59 s for Build Binaries (windows-2022).
+4. The real run waited longer. Build Python extension (windows-2022) started 51 min after the last job it needs had ended (real; the
+   model: 8 min 49 s), and the real chain ran through macOS: Build Python extension (macos-15) ended at 3 h 40 min and Build Binaries
+   (macos-15) at 4 h 04 min. With macOS set aside the real chain would have been the Windows one, which is what the model shows. The
+   real run has no number for that, because it has never run without macOS.
+5. What the ratio is worth once the cache is on: nothing from four own machines on, at any ratio between 1.0 and 3.4, because the 2 h 04 min
+   are Windows jobs, waits for slots of GitHub and a tail without a compile. Below four machines the machines decide again: one machine
+   takes 6.9 h at ratio 3.4 and 5.3 h at 1.0, two machines 3.7 h and 2.9 h (20.2). Without the cache the Linux compile is the chain at
+   four machines (4 h 54 min at ratio 3.4: Generate bindings (Linux) 39 min 37 s, DLL tests + feature check 1 h 37 min, Azlin + support
+   crate tests 1 h 31 min, then the same tail) and then the ratio is worth 4.9 h against 2.3 h.
+
+6. What the floor is made of, by taking its parts away one at a time (`bash analysis/nomac.sh 47498680679 floor`, run 48997390414, cache 0.72;
+   MODEL OUTPUT; the minutes are the end of the plan). "Spans" are the slots that other runs of the account held at that time. "Own
+   Windows" is one own Windows machine (8 cores, 32 GB, native) that a Windows job takes before a hosted runner.
+
+   | machines, variant | ratio 3.4 | ratio 2.0 | ratio 1.0 |
+   |---|---:|---:|---:|
+   | 4 own, as the account is | 2 h 07 min | 2 h 04 min | 2 h 05 min |
+   | 4 own, without the spans of other runs | 2 h 09 min | 1 h 56 min | 1 h 41 min |
+   | 4 own, one own Windows machine | 2 h 10 min | 1 h 58 min | 1 h 57 min |
+   | 4 own, without spans, one own Windows machine | 2 h 10 min | 1 h 55 min | 1 h 52 min |
+   | 8 own, as the account is | 2 h 07 min | 2 h 04 min | 2 h 05 min |
+   | 8 own, without the spans of other runs | 1 h 48 min | 1 h 41 min | 1 h 38 min |
+   | 8 own, one own Windows machine | 1 h 58 min | 1 h 58 min | 1 h 57 min |
+   | 8 own, without spans, one own Windows machine | 1 h 53 min | 1 h 53 min | 1 h 53 min |
+   | 4 own, without spans, three own Windows machines | 2 h 09 min | 1 h 56 min | 1 h 41 min |
+   | 8 own, without spans, three own Windows machines | 1 h 48 min | 1 h 41 min | 1 h 38 min |
+
+   Three things follow. The waits for the slots of the account are worth 8 to 27 minutes once the Linux machines are fast enough (none at four
+   machines and ratio 3.4): 2 h 04 min becomes 1 h 41 min at eight machines and ratio 2.0, and 1 h 38 min at ratio 1.0. What stays when they are gone is the chain itself, 1 h 38 min at the best, and it is the chain of
+   the table above: the hosted Windows jobs and the tail. One own Windows machine does not make it shorter, it makes it longer (1 h 38 min
+   becomes 1 h 53 min at eight machines). The likely reason is that the Windows jobs of the run then stand in the queue of one machine, where
+   the hosted runners take them side by side. The cells with three own Windows machines (run 49000609219) show it: they end exactly where the cells
+   without any own Windows machine end, 1 h 41 min and 1 h 38 min, so three machines take the Windows jobs of the run side by side and add nothing
+   to the chain, and the one machine was the queue. Eight own machines against four change the end only without the spans (1 h 56 min against 1 h 41 min at ratio 2.0);
+   with the spans of the account the two end together, 2 h 04 min, because the Windows jobs wait for the same slots.
+   For the workflow of master (231 jobs, 28 left out) the same cells give 4 h 00 min to 3 h 50 min on four machines and 2 h 52 min to 2 h 39 min on eight,
+   so there the number of machines still decides, and the best cell is 2 h 21 min (eight machines, no spans, three own Windows machines, ratio 2.0;
+   four machines with three Windows machines and ratio 1.0 end at 2 h 37 min).
+
+### 20.5 The 24 jobs that are left out
+
+The plan leaves out 24 of the 136 jobs of run 47498680679 (28 of 231 for the workflow of master). Every one of them needs a Mac. The
+network of these cells has no macOS node, so no node takes them, and `--skip-unrunnable` lets what needs them go on as if they had
+passed. `bash analysis/nomac.sh 47498680679 detail` lists them (run 48994329449). The plan text used to give the reason of the first
+node it asked, "gh-linux-3: it runs only linux jobs", for a macOS job. That sentence says which node was asked first, not why. When no
+node has the system of a job, the plan now says "no node runs macos jobs".
+
+The jobs, with the seconds they took in run 47498680679 (REAL, from the start and end of each job on GitHub). 24 jobs, 8.25 h.
+
+| group | jobs | real hours |
+|---|---:|---:|
+| Generate bindings (macOS) | 1 | 0.26 |
+| Cross-Compile Check (x86_64-apple-darwin, twice), Cross-Compile Check (aarch64-apple-darwin), Cross-Build (x86_64-apple-darwin) | 4 | 0.83 |
+| The build chain on macos-15: Build lean libazul, Build azuldbg swap-in, Build Python extension, Build Binaries, Build E2E DLL | 5 | 3.76 |
+| Tests and checks on macos-15: FFI Safety Tests, ICU Parity (icu_macos), C FFI Compile, Dependency tree, AZ_E2E c-cpp, rust, scripting-a, scripting-b, scripting-c, scripting-x1, scripting-x2 | 11 | 3.01 |
+| Mobile libazul (ios-arm64, ios-sim-arm64) | 2 | 0.35 |
+| Verify documented install (brew) | 1 | 0.06 |
+
+For master the four more are Demo apps / Generate bindings (macOS), Demo apps / Boot test (iOS Simulator), AzWorkspace testbeds
+(macos-arm64) and azdrive test beds (macos). Master has never run as a whole, so these four have no real seconds.
+
+Nothing else is left out: no job is dropped for a missing tool, for memory, or for a lane (`--assume-runnable` takes every program
+for there, and the native lane takes the jobs over the cap of the wasm lane). So the 24 are the price of the filter and nothing more.
+
+## 21. `azci wait`, `watch` and the estimate: a caller that does not poll
+
+An agent that starts a job must not ask for its state again and again. Every look costs a call and says nothing new. Three commands now
+give it one answer, or one short line for each change. The outputs of every block below are real: `analysis/real_outputs.sh`, run
+48992510839 (a runner, 4 cpus; nothing simulated, no node). The brief `azci_real_outputs_2026-12-12.md` has them in full.
+
+### 21.1 What is built
+
+| command | what it does |
+|---|---|
+| `azci wait <job>... [--any \| --all] [--timeout 90s\|30m\|2h] [--json]` | prints nothing while it waits and one answer at the end. A failed job comes with its failed step, its exit code, the last 20 lines of the log of that step and the command for the whole log. Exit 0 passed, the exit code of the job (1 if it has none) failed, 130 cancelled, 10 still running |
+| `azci watch [<job>...] [--json] [--timeout T]` | one short line for each change of a job: queued, started, step N done, failed, finished. The id comes first. Exit 0, 1 or 10 |
+| `azci run --json` | one line at once: id, state, node, place in line, slots, `over_slots`, the estimate in minutes and what it rests on |
+| `azci run --and-wait` | waits up to 120 s (or `--timeout`) and prints the answer of `wait` |
+| `azci install claude [--to FILE]` | prints the skill text; `--to` writes it to a file that does not exist yet |
+| steps file of `azci job` | each step of a workflow job is written when it ends; `wait` names the failed step and reads the log of the guest that ran it |
+
+A timeout is read as `90s`, `30m`, `2h` or a number of seconds. Less than a second is a second, more than a day is a day, and the answer says
+that it was changed. A wait for more than 64 jobs is refused. JSON lines keep the id first, and the answer of `wait` starts with the state.
+
+Lines of the real run:
+
+```
+$ azci run --json -- echo hello
+{"id":5,"state":"queued","node":"here","position":0,"slots":1,"over_slots":false,"eta_min":0.1,"basis":"the median of 1 earlier passed run of this command"}
+$ azci wait 8 9 --timeout 1s --json
+{"state":"running","jobs":[{"id":9,"state":"passed","exit":0,"ms":58}],"running":[8],"exit":10}
+$ azci watch 13
+13 step 1 done 0.2 s: First step
+13 step 2 failed 0.1 s: Second step
+13 step 3 not run 0.0 s: Third step
+13 failed exit 4 at step 2 "Second step": azci wait 13
+```
+
+### 21.2 The estimate
+
+The estimate is the median of the earlier passed runs of the same command on this machine. A command that never ran has no number, and says
+so. `position` is the number of jobs that run ahead of it now, `slots` the number of jobs this machine runs at once (`plan::slots_here`:
+cores divided by the cores a job asks for), and `over_slots` says that the job is past what the machine takes at once. There is no
+queue: every job starts at once. The fields tell the caller, they do not hold a job back.
+
+### 21.3 What is not built
+
+- A queue (`planning/ci-mesh-cli.md`: at most 2 jobs at once, the third waits).
+- `--json` and `--and-wait` with `--node`: they are refused.
+- Step events for a plain `azci run`: it has one step. Only `azci job` in a guest writes the steps file.
+- `azci watch` follows jobs, not a run of a workflow, and `install git-hook`, `enable`, `repos`, `mcp` and the other targets of `install` do not exist.
+- `azci install claude` does not touch the settings of Claude Code and does not look for `.azlin/ci.toml`.
+
+### 21.4 Tests
+
+`follow_test.rs` has 26 tests, `job_run_test.rs` one more. They cover the timeout words and their limits, the order of answers (`--any`, `--all`, a lost job,
+a cancelled job), the digest of a failed step in text and JSON, the singular "the last line of its log", the order of the JSON keys,
+the events of `watch` and its end, the estimate (median, position, slots, a command that never ran) and the skill text. Counts of run 48992510839
+(headless): 680 passed, 0 failed. After the removal of the two unused modules (section 22) the counts of run 48997390414 are 671 headless and 678 with the default features, 0 failed.
+
+## 22. Code not landed
+
+Two modules were taken out of the crate because no command calls them: `shadow.rs` (the record of a shadow run) and `run_state.rs` (the
+result model of a step with `--strict` and `--best-effort`), each with its test file. Commit 71f258ae70 on master still holds them,
+so they come back when the command that uses them is built. The only part of `run_state.rs` that a command used, the line "ran with 3
+workarounds (2 same, 1 approximated)", is now in `workaround_cmd.rs`.
+
+The shadow run is a later item, and it is the right way to prove parity for rust.yml: GitHub and AzCI run the same commit, and the
+record lists what differs. It needs four things.
+
+1. The facts of the GitHub run for each job: the conclusion, the result and seconds of each step (`gh api` for the jobs of the run), the
+   test counts read from the log of the step, the names of the files of the artifacts, and the footprint (wall seconds, CPU seconds,
+   peak memory, disk).
+2. The same facts from an AzCI run of the same commit: `azci job` for each job of the workflow with `--json-to` and `--collect`, and the
+   metrics of the run.
+3. The record (one format, one number, a reader refuses another) and its diff: exit code, test counts, the files of the artifacts,
+   the footprint. Each difference names the workarounds the step ran with, because a difference is a bug of one of them.
+4. A rule for promotion: a workaround goes from approximated to same only when shadow runs of real workflows agree.
+
+One more thing is built in tests only and is not a command: `Recorder::workaround`, the write side of the events that `azci explain` reads.
+No run calls it, so `azci explain` of a real run says "ran with no workarounds" until the run of a workflow records the workarounds of each
+step it ran with.
+

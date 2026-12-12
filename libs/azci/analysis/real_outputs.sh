@@ -99,3 +99,46 @@ echo "R run of the report: ${RUN:-none}"
 block report "$HERE" report "${RUN:-none}"
 block explain "$HERE" explain "${RUN:-none}"
 ls -1 "$AZLIN_CI_RUNS" 2> /dev/null | sed 's/^/R runs: /'
+
+# following jobs without polling (wait with several jobs, watch, run --json, run --and-wait). A job that never ends is a bash loop with no program.
+block run-json "$REPO" run --json -- 'echo hello'
+block run-and-wait "$REPO" run --and-wait -- 'echo hello'
+block run-and-wait-failed "$REPO" run --and-wait -- 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do echo line $i; done; exit 7'
+A=$(cd "$REPO" && "$AZCI" run -- 'while :; do :; done')
+B=$(cd "$REPO" && "$AZCI" run -- 'echo quick')
+block wait-any "$REPO" wait "$A" "$B" --any
+block wait-timeout "$REPO" wait "$A" --timeout 1s
+block wait-timeout-json "$REPO" wait "$A" "$B" --timeout 1s --json
+block cancel-endless "$REPO" cancel "$A"
+block wait-cancelled "$REPO" wait "$A"
+C=$(cd "$REPO" && "$AZCI" run -- 'echo one; echo two')
+block watch "$REPO" watch "$C"
+D=$(cd "$REPO" && "$AZCI" run -- 'echo before; exit 3')
+block watch-failed-json "$REPO" watch "$D" --json
+block wait-two-failed "$REPO" wait "$D" "$(cd "$REPO" && "$AZCI" run -- 'echo other; exit 9')" --all
+# a workflow job: the steps of its workspace job, as they ended
+mkdir -p "$REPO/.github/workflows"
+cat > "$REPO/.github/workflows/flow.yml" <<'YAML'
+name: flow
+on: push
+jobs:
+  t:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: First step
+        run: echo build ok
+      - name: Second step
+        run: |
+          echo before the failure
+          exit 4
+      - name: Third step
+        run: echo after
+YAML
+(cd "$REPO" && git add -A && git commit -q -m flow)
+(cd "$REPO" && "$AZCI" job .github/workflows/flow.yml t > "$OUT/job-flow-output.txt" 2>&1; echo "R job flow exit $?")
+WS=$("$AZCI" status | awk '$(NF-1)=="job" && $NF=="t" {print $1; exit}')
+echo "R workspace job: ${WS:-none}"
+block job-wait "$REPO" wait "${WS:-0}"
+block job-watch "$REPO" watch "${WS:-0}"
+block install-claude "$HERE" install claude
+block wait-help "$HERE" wait --help
