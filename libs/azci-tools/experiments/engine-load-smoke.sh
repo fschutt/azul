@@ -10,7 +10,8 @@
 # llvm-ar, lld as wasm-ld (a link of that name to the artifact). cargo gets HOME. A module that exits 0 and prints a line started and ran. A module that fails runs once
 # more on the stock Wasmer 7.6.0 with the same arguments: when the exit code and the first line are the same, the module started and ran its own code, and its own error
 # (a node without N-API on Arm: "Spawn failed") is not the engine's. Anything else is a FAIL. The verdict line says pass when no module is a FAIL and the six modules
-# that matter (rustc, cargo, the python atom, clang-16, coreutils and grep) started.
+# that matter (rustc, cargo, the python atom, clang-16, coreutils and grep) started and the engine needs no newer glibc than 2.35 and no newer libstdc++ than GCC 12
+# (engine-glibc.py reads the ELF version table; GLIBC_LIMIT and GLIBCXX_LIMIT change the limits). The check runs on the machine that starts the engine, before the start.
 # The modules are our own output; the only code that runs besides the engine is the version line of each tool. The run needs no token for the modules (they get none).
 set -uo pipefail
 T="${RUNNER_TEMP:-$HOME}/azci-load-smoke"
@@ -27,6 +28,13 @@ case "$(uname -m)" in aarch64 | arm64) PAT='wasmer-7.6.0-aarch64*'; ASSET=wasmer
 W="$(find "$T/engine" -type f -name "$PAT" | head -n 1)"
 [ -n "$W" ] || { echo "RESULT | load-smoke | blocked | no engine file $PAT in run $WASMER_RUN"; find "$T/engine" -type f | head -n 5; exit 1; }
 chmod +x "$W"
+# the system the engine needs, read before it is started: a loader error then has its reason in the log (GLIBC_LIMIT 2.35 = Ubuntu 22.04, GLIBCXX_LIMIT 3.4.30 = GCC 12)
+if [ "${GLIBC_CHECK:-yes}" = no ]; then
+  echo "RESULT | glibc | skipped (GLIBC_CHECK=no)"; glibc_status=0; glibc_word=skipped
+else
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/engine-glibc.py" "$W" "${GLIBC_LIMIT:-2.35}" "${GLIBCXX_LIMIT:-3.4.30}"; glibc_status=$?
+  glibc_word=pass; [ "$glibc_status" = 0 ] || glibc_word=FAIL
+fi
 echo "RESULT | engine | run $WASMER_RUN | $(stat -c %s "$W") bytes | sha256 $(sha256sum "$W" | cut -d' ' -f1) | sha384 $(sha384sum "$W" | cut -d' ' -f1) | $("$W" --version 2>&1 | head -n 1)"
 LIST="$(find "$T/arts" -name artifacts.json | head -n 1)"
 [ -n "$LIST" ] || { echo "RESULT | load-smoke | blocked | no artifacts.json in run $ARTIFACT_RUN"; exit 1; }
@@ -96,5 +104,5 @@ while IFS=$'\t' read -r name file target cpu compiler; do
     fi
   fi
 done < "$T/modules.tsv"
-verdict=FAIL; [ "$bad" = 0 ] && [ "$must_total" -ge 6 ] && [ "$must_started" = "$must_total" ] && verdict=pass
-echo "RESULT | load-smoke | $verdict | $total artifacts: $zero exit 0, $same own error as stock 7.6.0, $bad other | $must_started of the $must_total that matter started ($MUST) | engine run $WASMER_RUN | artifacts of run $ARTIFACT_RUN"
+verdict=FAIL; [ "$bad" = 0 ] && [ "$must_total" -ge 6 ] && [ "$must_started" = "$must_total" ] && [ "$glibc_status" = 0 ] && verdict=pass
+echo "RESULT | load-smoke | $verdict | $total artifacts: $zero exit 0, $same own error as stock 7.6.0, $bad other | $must_started of the $must_total that matter started ($MUST) | glibc check $glibc_word | engine run $WASMER_RUN | artifacts of run $ARTIFACT_RUN"
