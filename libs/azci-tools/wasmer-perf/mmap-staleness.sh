@@ -22,7 +22,7 @@ DIRS=("$T/ext")
 [ -d /dev/shm ] && DIRS+=("/dev/shm/wperf-mm")
 for d in "${DIRS[@]}"; do mkdir -p "$d"; done
 for d in "${DIRS[@]}"; do
-  echo "RESULT | mmap | file system | $d | $({ stat -f -c %T "$d" 2>/dev/null || df "$d" | tail -n 1 | awk '{print $1}'; }) | mount $(findmnt -n -o SOURCE,FSTYPE,OPTIONS -T "$d" 2>/dev/null | cut -c1-160)"
+  echo "RESULT | mmap | file system | $d | $({ stat -f -c '%T type 0x%t' "$d" 2>/dev/null || df "$d" | tail -n 1 | awk '{print $1}'; }) | mount $(findmnt -n -o SOURCE,FSTYPE,OPTIONS -T "$d" 2>/dev/null | cut -c1-160)"
 done
 
 cat > "$T/mmap-a.py" <<'PYA'
@@ -64,7 +64,22 @@ m.flush()
 i4b = ident()
 m[3] = 5
 i5 = step("write to page 0 after msync(MS_SYNC)", i4b, 3, 5)
-m.close(); os.close(fd)
+# the guard: fsync through a second descriptor that was opened for reading only, as the spawn of a program has it
+rfd = os.open(path, os.O_RDONLY)
+m[4] = 6
+i6 = ident()
+t = time.perf_counter()
+os.fsync(rfd)
+fsync_ms = (time.perf_counter() - t) * 1000
+i6b = ident()
+m[5] = 7
+i7 = step("write to page 0 after fsync of a read-only descriptor (the page was dirty before it)", i6b, 5, 7)
+print("RESULT | mmap | A | %s | fsync of the read-only descriptor with a dirty page took %.2f ms, it changed mtime %s ctime %s" % (d, fsync_ms, i6[2] != i6b[2], i6[3] != i6b[3]), flush=True)
+t = time.perf_counter()
+for _ in range(1000):
+    os.fsync(rfd)
+print("RESULT | mmap | A | %s | fsync of the read-only descriptor of a clean file: %.1f us per call over 1000 calls" % (d, (time.perf_counter() - t) * 1000), flush=True)
+m.close(); os.close(fd); os.close(rfd)
 PYA
 
 cat > "$T/mmap-b.py" <<'PYB'
@@ -134,6 +149,18 @@ print("RESULT | mmap | C | rustc.wasm %d bytes | read() into memory ms per round
 print("RESULT | mmap | C | median of rounds 2-7: read %.1f ms, sha256 %.1f ms, together %.1f ms | stat of the file %.2f us median (2000 calls)" % (
     statistics.median(reads[1:]), statistics.median(hashes[1:]), statistics.median(reads[1:]) + statistics.median(hashes[1:]), statistics.median(stats) / 1000))
 PYC
+  python3 -I - "$R" <<'PYF'
+import os, sys, time
+p = sys.argv[1]
+fd = os.open(p, os.O_RDONLY)
+times = []
+for i in range(20):
+    t = time.perf_counter()
+    os.fsync(fd)
+    times.append((time.perf_counter() - t) * 1000)
+print("RESULT | mmap | C | fsync of rustc.wasm through a read-only descriptor, ms per call, first 3 then the median of the rest: %s | %.3f" % (" ".join("%.3f" % x for x in times[:3]), sorted(times[3:])[len(times[3:]) // 2]))
+os.close(fd)
+PYF
   grep -m1 -o -E '\bsha_ni\b|\bsha2\b' /proc/cpuinfo | head -n 1 | sed 's/^/RESULT | mmap | C | cpu has the SHA instructions: /'
 else
   echo "RESULT | mmap | C | rustc.wasm did not unpack"
