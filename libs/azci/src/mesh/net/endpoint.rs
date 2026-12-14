@@ -33,6 +33,9 @@ pub enum Lan {
 pub struct Bound {
     pub endpoint: Endpoint,
     pub mdns: Option<MdnsAddressLookup>,
+    /// Set when the search of the local network was asked for and could not start (a network without multicast, a sandbox): the
+    /// endpoint works, machines are named with their address, and this says why the search is off.
+    pub lan_note: Option<String>,
 }
 
 /// Binds an endpoint with the key of `identity`.
@@ -50,19 +53,24 @@ pub async fn bind(identity: &Identity, relay: Option<&str>, lan: Lan) -> Result<
         builder = builder.user_data_for_address_lookup(tag);
     }
     let endpoint = builder.bind().await.map_err(|e| format!("could not bind the endpoint: {e}"))?;
+    let mut lan_note = None;
     let mdns = if lan == Lan::Off {
         None
     } else {
-        let mdns = MdnsAddressLookup::builder()
-            .service_name(MDNS_SERVICE)
-            .advertise(lan == Lan::Announce)
-            .build(endpoint.id())
-            .map_err(|e| format!("could not start the search of the local network: {e}"))?;
-        let services = endpoint.address_lookup().map_err(s)?;
-        services.add(mdns.clone());
-        Some(mdns)
+        let built = MdnsAddressLookup::builder().service_name(MDNS_SERVICE).advertise(lan == Lan::Announce).build(endpoint.id());
+        match built {
+            Ok(mdns) => {
+                let services = endpoint.address_lookup().map_err(s)?;
+                services.add(mdns.clone());
+                Some(mdns)
+            }
+            Err(why) => {
+                lan_note = Some(format!("the search of the local network did not start ({why}); name a machine with --box ID --at IP:PORT"));
+                None
+            }
+        }
     };
-    Ok(Bound { endpoint, mdns })
+    Ok(Bound { endpoint, mdns, lan_note })
 }
 
 /// The first IPv4 port the endpoint listens on.
