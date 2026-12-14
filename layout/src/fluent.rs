@@ -228,6 +228,24 @@ struct FluentLocaleBundle {
     sources: Vec<String>,
 }
 
+/// The largest integer below which every integer is exact in an `f64`: 2^53.
+const F64_EXACT_INTEGER_LIMIT: u64 = 1 << 53;
+
+/// The Fluent value of an integer argument.
+///
+/// Up to 2^53 the integer is a Fluent number. It prints its own digits and it takes part in plural
+/// selection. Fluent's number is an `f64`, and above 2^53 an `f64` rounds: `i64::MAX` would print as
+/// `9223372036854776000`. Such an integer is a string of its own digits instead. The string prints right.
+/// It is no number to Fluent, so a selector over it takes the default variant and `NUMBER()` does not take it.
+/// The number type of the crate has no way to hold both, and no count of things is that large.
+fn integer_arg(n: i128) -> FluentValue<'static> {
+    if n.unsigned_abs() <= u128::from(F64_EXACT_INTEGER_LIMIT) {
+        FluentValue::from(n as f64)
+    } else {
+        FluentValue::from(n.to_string())
+    }
+}
+
 impl FluentLocaleBundle {
     fn new(locale_str: &str) -> Option<Self> {
         let langid: LanguageIdentifier = locale_str.parse().ok()?;
@@ -275,10 +293,10 @@ impl FluentLocaleBundle {
                         fa.set(arg.key.as_str().to_owned(), FluentValue::from(f64::from(*n)));
                     }
                     FmtValue::Slong(n) => {
-                        fa.set(arg.key.as_str().to_owned(), FluentValue::from(*n as f64));
+                        fa.set(arg.key.as_str().to_owned(), integer_arg(i128::from(*n)));
                     }
                     FmtValue::Ulong(n) => {
-                        fa.set(arg.key.as_str().to_owned(), FluentValue::from(*n as f64));
+                        fa.set(arg.key.as_str().to_owned(), integer_arg(i128::from(*n)));
                     }
                     FmtValue::Float(n) => {
                         // Through the f32's shortest decimal form: `f64::from`
@@ -310,10 +328,10 @@ impl FluentLocaleBundle {
                         fa.set(arg.key.as_str().to_owned(), FluentValue::from(f64::from(*n)));
                     }
                     FmtValue::Isize(n) => {
-                        fa.set(arg.key.as_str().to_owned(), FluentValue::from(*n as f64));
+                        fa.set(arg.key.as_str().to_owned(), integer_arg(*n as i128));
                     }
                     FmtValue::Usize(n) => {
-                        fa.set(arg.key.as_str().to_owned(), FluentValue::from(*n as f64));
+                        fa.set(arg.key.as_str().to_owned(), integer_arg(*n as i128));
                     }
                     FmtValue::StrVec(sv) => {
                         // Convert string vec to comma-separated string
@@ -2223,13 +2241,54 @@ mod autotest_generated {
             Some("(a, b)")
         );
 
-        // PRECISION LOSS (pinned): every integer arg is funnelled through `as f64`,
-        // so values above 2^53 are silently rounded -- i64::MAX does NOT round-trip.
+        // an integer above 2^53 prints its own digits (see `integer_arg`)
         let out = b
             .format("v", &args_of(vec![("v", FmtValue::Slong(i64::MAX))]))
             .expect("some");
-        assert_ne!(out, format!("({})", i64::MAX));
-        assert_eq!(out, "(9223372036854775808)");
+        assert_eq!(out, format!("({})", i64::MAX));
+    }
+
+    #[test]
+    fn integer_args_print_their_own_digits_at_every_size() {
+        let mut b = FluentLocaleBundle::new("en-US").expect("en-US");
+        assert!(b.add_resource("v = ({ $v })\n").is_ok());
+        let two_53: i64 = 1 << 53;
+        let cases: Vec<(FmtValue, String)> = vec![
+            (FmtValue::Slong(0), "0".into()),
+            (FmtValue::Slong(-7), "-7".into()),
+            (FmtValue::Slong(two_53 - 1), "9007199254740991".into()),
+            (FmtValue::Slong(two_53), "9007199254740992".into()),
+            (FmtValue::Slong(two_53 + 1), "9007199254740993".into()),
+            (FmtValue::Slong(-two_53 - 1), "-9007199254740993".into()),
+            (FmtValue::Slong(i64::MAX), "9223372036854775807".into()),
+            (FmtValue::Slong(i64::MIN), "-9223372036854775808".into()),
+            (FmtValue::Ulong(u64::MAX), "18446744073709551615".into()),
+            (FmtValue::Isize(isize::MAX), isize::MAX.to_string()),
+            (FmtValue::Isize(isize::MIN), isize::MIN.to_string()),
+            (FmtValue::Usize(usize::MAX), usize::MAX.to_string()),
+        ];
+        for (value, digits) in cases {
+            let out = b.format("v", &args_of(vec![("v", value.clone())]));
+            assert_eq!(out.as_deref(), Some(format!("({digits})").as_str()), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn plural_selection_over_an_integer_arg_is_exact_up_to_two_to_the_53() {
+        let mut b = FluentLocaleBundle::new("en-US").expect("en-US");
+        assert!(b
+            .add_resource("emails = { $count ->\n    [one] one email\n   *[other] many emails\n}\n")
+            .is_ok());
+        let emails = |value: FmtValue| b.format("emails", &args_of(vec![("count", value)]));
+        assert_eq!(emails(FmtValue::Slong(1)).as_deref(), Some("one email"));
+        assert_eq!(emails(FmtValue::Ulong(1)).as_deref(), Some("one email"));
+        assert_eq!(emails(FmtValue::Isize(1)).as_deref(), Some("one email"));
+        assert_eq!(emails(FmtValue::Usize(1)).as_deref(), Some("one email"));
+        assert_eq!(emails(FmtValue::Slong(2)).as_deref(), Some("many emails"));
+        assert_eq!(emails(FmtValue::Slong(1 << 53)).as_deref(), Some("many emails"));
+        // above 2^53 the arg is a string of digits: the default variant answers, and nothing panics
+        assert_eq!(emails(FmtValue::Slong(i64::MAX)).as_deref(), Some("many emails"));
+        assert_eq!(emails(FmtValue::Ulong(u64::MAX)).as_deref(), Some("many emails"));
     }
 
     #[test]
