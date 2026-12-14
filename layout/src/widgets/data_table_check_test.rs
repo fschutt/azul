@@ -224,6 +224,20 @@ fn a_right_click_on_a_box_asks_for_the_menu_of_its_row() {
 }
 
 #[test]
+fn a_drag_that_began_in_the_column_of_boxes_takes_no_row_out() {
+    let geo = geometry(&boxed());
+    // pressed at 10 px, now 40 px right: it began on a box
+    assert!(drag_began_in_boxes(&geo, 50.0, 40.0));
+    // pressed at 100 px (a cell), now 130 px
+    assert!(!drag_began_in_boxes(&geo, 130.0, 30.0));
+    // pressed on the last px of the column and just on its edge
+    assert!(drag_began_in_boxes(&geo, 60.0 + CHECK_COLUMN_PX - 0.5, 60.0));
+    assert!(!drag_began_in_boxes(&geo, 60.0 + CHECK_COLUMN_PX, 60.0));
+    // a table without boxes has no such place
+    assert!(!drag_began_in_boxes(&geometry(&small()), 10.0, 5.0));
+}
+
+#[test]
 fn a_double_click_on_a_box_opens_and_edits_nothing() {
     assert!(double_click(&boxed(), Hit::Check(2)).is_none());
 }

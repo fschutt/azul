@@ -4695,6 +4695,12 @@ extern "C" fn on_check_click(mut data: RefAny, info: CallbackInfo) -> Update {
     deliver(&mut shared, &t, info, event)
 }
 
+/// Whether a drag now at `x` (px from the table's left edge) that has travelled `dx` sideways since the press began in the column of
+/// boxes: the pointer was pressed where it is now, less the way it went.
+pub(crate) fn drag_began_in_boxes(geo: &Geometry, x: f32, dx: f32) -> bool {
+    geo.check_width > 0.0 && x - dx < geo.check_width
+}
+
 /// A drag out of a row: the selected rows go on the drag
 /// ([`DATA_TABLE_DRAG_MIME`]) and the app hears `DragStart` to add its own
 /// payload. The table's state is the shared data the row carries.
@@ -4708,12 +4714,11 @@ extern "C" fn on_row_drag_start(mut data: RefAny, mut info: CallbackInfo) -> Upd
     let Some((t, geo)) = shared_of(&mut shared) else {
         return Update::DoNothing;
     };
-    // A drag that began on a box takes no row out: the box is a click, not a handle (where the pointer was pressed is where it is
-    // now, less what it has travelled).
+    // A drag that began on a box takes no row out: the box is a click, not a handle.
     if geo.check_width > 0.0 {
         let now = crate::widgets::cell_grid::cursor_in(&info).map(|(x, _)| x);
         let travelled = info.get_drag_delta().into_option().map_or(0.0, |d| d.dx);
-        if now.is_some_and(|x| x - travelled < geo.check_width) {
+        if now.is_some_and(|x| drag_began_in_boxes(&geo, x, travelled)) {
             info.prevent_default();
             return Update::DoNothing;
         }
@@ -4862,6 +4867,11 @@ extern "C" fn on_table_text(mut data: RefAny, mut info: CallbackInfo) -> Update 
             filter_typed(&t, view, text, caret)
         }
         DataTableEditTarget::None => {
+            // A lone space is the key of the boxes (`table_key` took it): in a table with boxes it starts no edit, F2, Enter or a
+            // double-click does.
+            if t.row_checkboxes && typed == " " {
+                return Update::DoNothing;
+            }
             let Some(row) = view.cursor_row().into_option() else {
                 return Update::DoNothing;
             };

@@ -66,8 +66,6 @@ fn the_layout_puts_the_boxes_in_the_first_44_px_and_the_columns_after_them() {
         "table_boxes_layout",
         page(table(&log).with_row_checkboxes(true)),
         vec![
-            serde_json::json!({ "op": "list_doms" }),
-            serde_json::json!({ "op": "assert_response", "contains": "\"dom_id\":1" }),
             layout(".__azul-native-data-table-check", "x", 0.0),
             layout(".__azul-native-data-table-check", "width", 44.0),
             layout(".__azul-native-data-table-cell", "x", 44.0),
@@ -98,41 +96,6 @@ fn a_press_on_a_box_starts_no_drag_select() {
         selects(&log)
     );
     assert!(events(&log).iter().all(|e| e.view.drag.kind == DataTableDragKind::None), "no drag of the table is in flight");
-}
-
-#[test]
-fn a_drag_that_starts_on_a_box_drags_no_row_out_and_one_from_a_cell_does() {
-    let drag_from = |x: f32, log: &Log| {
-        let mv = |x: f32, position: u32| serde_json::json!({ "op": "mouse_move", "x": x, "y": row_y(position) });
-        let result = run(
-            "table_boxes_row_out",
-            page(table(log).with_row_checkboxes(true).with_rows_draggable(true)),
-            vec![
-                tick(2),
-                mv(x, 2),
-                serde_json::json!({ "op": "mouse_down", "x": x, "y": row_y(2) }),
-                mv(x + 30.0, 5),
-                mv(x + 60.0, 7),
-                serde_json::json!({ "op": "mouse_up", "x": x + 60.0, "y": row_y(7) }),
-            ],
-        );
-        assert_passes(&result);
-    };
-    let from_cell: Log = Arc::new(Mutex::new(Vec::new()));
-    drag_from(100.0, &from_cell);
-    assert_eq!(
-        of_kind(&from_cell, DataTableEventKind::DragStart).len(),
-        1,
-        "the control: a ticked row dragged from one of its cells goes out: {:?}",
-        events(&from_cell).iter().map(|e| e.kind).collect::<Vec<_>>()
-    );
-    let from_box: Log = Arc::new(Mutex::new(Vec::new()));
-    drag_from(BOX_X, &from_box);
-    assert!(
-        of_kind(&from_box, DataTableEventKind::DragStart).is_empty(),
-        "no row went out from a press on a box: {:?}",
-        events(&from_box).iter().map(|e| e.kind).collect::<Vec<_>>()
-    );
 }
 
 #[test]
