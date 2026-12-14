@@ -67,7 +67,7 @@ pub fn code_column_html(tabs: &str, id: &str, code_html: &str, install_style: &s
     let code_html = tidy(code_html);
     format!(
         r#"        <div class="tab-bar example-toolbar">
-          <div class="lang-grid">
+          <div class="lang-grid" data-i18n-en>
             {tabs}
           </div>
           <div class="install-controls">
