@@ -2,7 +2,7 @@
 # store-proof.sh: the proof of the store commits, on a runner, on the exact commit that is checked out.
 #   scripts/remote.sh run <commit> ubuntu-24.04 'WORKER_SHA=<commit of ci-wip/tools-worker> bash libs/azci-tools/experiments/store-proof.sh'
 # It prints the sha it checked out, runs check.py, the selftest of the regress suite, `bash -n` of every shell script of libs/azci-tools, upload-test.py (upload.py against a local SQLite
-# store: migrate of a store from before, upload, recompress, dry run), store-publish-test.py (the checks of store-publish.sh without a network), and then the Node test of the Worker of WORKER_SHA (fetched into a second
+# store: migrate of a store from before, upload, recompress, dry run), ingest-publisher-test.py (a package of a third party through ingest.sh with a fake engine), store-publish-test.py (the checks of store-publish.sh without a network), and then the Node test of the Worker of WORKER_SHA (fetched into a second
 # worktree) against a fake Turso over the store that upload-test.py made. Nothing is uploaded; no Turso, no Cloudflare.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || exit 1
@@ -22,6 +22,8 @@ echo "=================== upload-test.py"
 python3 libs/azci-tools/upload-test.py "$D" || fail=1
 echo "=================== ingest-times-test.py (every file and folder of a package gets the time that npm gives)"
 python3 -I libs/azci-tools/ingest-times-test.py "$D/ingest-times-test" || fail=1
+echo "=================== ingest-publisher-test.py (a package of a third party: the publisher block in the provenance, the smoke test without network, upload.py takes or refuses it)"
+python3 -I libs/azci-tools/ingest-publisher-test.py "$D/ingest-publisher-test" || fail=1
 echo "=================== store-publish-test.py (run ids are digits, a run must be a success, the exact go, the secrets only in the step write)"
 python3 -I libs/azci-tools/experiments/store-publish-test.py "$D/store-publish-test" || fail=1
 if [ -n "${WORKER_SHA:-}" ]; then

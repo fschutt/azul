@@ -19,6 +19,9 @@
 # WASMER=<path> picks the wasmer binary. Without one, the machine (uname -sm) picks the pinned release: Linux x86_64, Linux aarch64 and macOS arm64 have one
 # (the keys linux_amd64, linux_aarch64 and darwin_arm64 of tools.json); another machine needs WASMER=<path>. AZCI_PLATFORM=<key> overrides the key.
 # AZCI_WORK (default /work) is where a build happens. The source tree is mounted there at run time.
+# A package of a third party (a row with "publisher" in tools.json) runs its smoke test without network, as root in a new network namespace
+# (`sudo -n unshare -n`, which a runner of GitHub has), with a Wasmer folder of its own. The result says "offline": true. Where that is not possible the
+# smoke test runs with the network and the result says "offline": false, and upload.py refuses it. AZCI_NETLESS=0 turns the namespace off.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
@@ -142,6 +145,23 @@ def run_exit(args, want):
     return p.returncode == want, (p.stdout + p.stderr).decode("utf-8", "replace")
 
 
+_NETLESS = []  # one entry once netless() has looked: a prefix, or None
+
+
+def netless():
+    """The prefix that takes the network from a command: sudo, a new network namespace and a Wasmer folder of its own (the files that root writes must not
+    land in the cache of the user). None where this machine cannot do it, or AZCI_NETLESS=0."""
+    if not _NETLESS:
+        prefix = None
+        if os.environ.get("AZCI_NETLESS") != "0" and shutil.which("unshare") and shutil.which("sudo") \
+                and subprocess.run(["sudo", "-n", "unshare", "-n", "true"], capture_output=True).returncode == 0:
+            home = tempfile.mkdtemp(prefix="azci-netless-")
+            prefix = ["sudo", "-n", "unshare", "-n", "--", "env", f"WASMER_DIR={home}", f"WASMER_CACHE_DIR={home}/cache", f"HOME={home}",
+                      f"PATH={os.environ.get('PATH', '')}"]
+        _NETLESS.append(prefix)
+    return _NETLESS[0]
+
+
 def download(url, path, digest):
     """The file at url, if it has the digest of tools.json: a sha256, or a sha512 as npm gives."""
     kind = "sha512" if len(digest) == 128 else "sha256"
@@ -175,7 +195,10 @@ def provenance(t):
     patches = t.get("patches", [])
     if patches and not ("base" in t or "source" in t):
         raise RuntimeError("tools.json gives patches to a tool that is not built from source")
-    return {"base": base, "patches": patches}
+    record = {"base": base, "patches": patches}
+    if "publisher" in t:  # a package of a third party: who published it, which license, which upstream source
+        record["publisher"] = t["publisher"]
+    return record
 
 
 def apply_patches(t, folder):
@@ -347,13 +370,19 @@ def smoke_file(t, path):
         folder = pathlib.Path(tempfile.mkdtemp(prefix="runas-", dir=os.environ.get("AZCI_WORK")))
         target = folder / s["run_as"]
         shutil.copyfile(path, target)
-    ok, out = run([WASMER, "run", *flags, str(target), *rest]) if "exit" not in s else run_exit(
-        [WASMER, "run", *flags, str(target), *rest], s["exit"])
+    command = [WASMER, "run", *flags, str(target), *rest]
+    prefix = netless() if t.get("publisher") else None  # only a package of a third party is proven without network
+    if prefix:
+        command = [*prefix, *command]
+    ok, out = run(command) if "exit" not in s else run_exit(command, s["exit"])
     ok = ok and s["expect"] in out
     if not ok:
         print(out[-2000:])
     shown = [f.replace(str(REPO), "<source>") for f in flags]
-    return ok, {"smoke": shlex.join(["wasmer", "run", *shown, target.name, *rest])}
+    extra = {"smoke": shlex.join(["wasmer", "run", *shown, target.name, *rest])}
+    if t.get("publisher"):
+        extra["offline"] = prefix is not None
+    return ok, extra
 
 
 def build(t):
