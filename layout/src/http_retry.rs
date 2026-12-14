@@ -11,7 +11,7 @@
 //! failed leaves the state of both as it was) and starts the wait again until the deadline it was
 //! given; at the deadline the answer is the timeout the wait would have given.
 
-use std::{io::ErrorKind, time::Instant};
+use std::{io::ErrorKind, sync::Arc, time::Instant};
 
 use ureq::{
     unversioned::transport::{
@@ -22,7 +22,9 @@ use ureq::{
 };
 
 use crate::http::DEFAULT_TLS_MEMORY_HOSTS;
-use crate::http_tls::{capped_hosts, memory_connector};
+use crate::http_tls::{
+    capped_hosts, is_missing_group, memory_connector, ClassicalHosts, TlsRefused,
+};
 
 /// The most times one wait is started again (a storm of signals is a fault to report, not to wait
 /// out): the last try's answer is the answer.
@@ -88,18 +90,30 @@ impl Transport for Uninterrupted {
 
 /// The connector chain of ureq's default connector (SOCKS and CONNECT proxies, TCP) with the TLS
 /// connector of the engine ([`memory_connector`]) at its end, its transports made [`Uninterrupted`].
+///
+/// A connector of the strict kind offers hybrid key exchange groups only. The TLS handshake runs
+/// inside `connect`, so a host that has no such group fails there, and the error is made a
+/// [`TlsRefused`] that names the host. A connector of the other kind (`only`) is made for an agent
+/// whose rustls provider also offers the classical groups: it connects only to the hosts the
+/// allowance names (a redirect to another host is refused), and logs each connection it makes.
 #[derive(Debug)]
-pub(crate) struct UninterruptedConnector(Box<dyn Connector<(), Out = Box<dyn Transport>>>);
+pub(crate) struct UninterruptedConnector {
+    chain: Box<dyn Connector<(), Out = Box<dyn Transport>>>,
+    only: Option<Arc<ClassicalHosts>>,
+}
 
 impl UninterruptedConnector {
     /// A connector whose TLS layer remembers the key exchange group of `hosts` hosts.
-    fn remembering(hosts: usize) -> Self {
-        Self(Box::new(
-            ().chain(SocksConnector::default())
-                .chain(ConnectProxyConnector::default())
-                .chain(TcpConnector::default())
-                .chain(memory_connector(hosts)),
-        ))
+    fn remembering(hosts: usize, only: Option<Arc<ClassicalHosts>>) -> Self {
+        Self {
+            chain: Box::new(
+                ().chain(SocksConnector::default())
+                    .chain(ConnectProxyConnector::default())
+                    .chain(TcpConnector::default())
+                    .chain(memory_connector(hosts)),
+            ),
+            only,
+        }
     }
 }
 
@@ -111,10 +125,26 @@ impl Connector<()> for UninterruptedConnector {
         details: &ConnectionDetails<'_>,
         chained: Option<()>,
     ) -> Result<Option<Self::Out>, Error> {
-        Ok(self
-            .0
-            .connect(details, chained)?
-            .map(|transport| -> Box<dyn Transport> { Box::new(Uninterrupted(transport)) }))
+        let host = if details.needs_tls() {
+            details.uri.host().map(str::to_owned)
+        } else {
+            None
+        };
+        if let (Some(only), Some(host)) = (&self.only, &host) {
+            if !only.names(host) {
+                return Err(Error::Other(Box::new(TlsRefused::NotNamed {
+                    host: host.clone(),
+                })));
+            }
+            only.announce(host);
+        }
+        let made = self.chain.connect(details, chained).map_err(|error| match &host {
+            Some(host) if is_missing_group(&error) => {
+                Error::Other(Box::new(TlsRefused::NoGroup { host: host.clone() }))
+            }
+            _ => error,
+        })?;
+        Ok(made.map(|transport| -> Box<dyn Transport> { Box::new(Uninterrupted(transport)) }))
     }
 }
 
@@ -127,7 +157,12 @@ pub(crate) fn connector() -> UninterruptedConnector {
 /// The connector of the agent of an `HttpClient`: `hosts` is its `tls_memory_hosts` setting (capped,
 /// see [`capped_hosts`]).
 pub(crate) fn connector_remembering(hosts: u32) -> UninterruptedConnector {
-    UninterruptedConnector::remembering(capped_hosts(hosts))
+    UninterruptedConnector::remembering(capped_hosts(hosts), None)
+}
+
+/// The connector of an agent that also offers the classical groups, to the hosts of `only` alone.
+pub(crate) fn connector_allowing(hosts: u32, only: Arc<ClassicalHosts>) -> UninterruptedConnector {
+    UninterruptedConnector::remembering(capped_hosts(hosts), Some(only))
 }
 
 #[cfg(test)]

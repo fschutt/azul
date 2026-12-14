@@ -291,7 +291,9 @@ pub fn send_attachments(
     let mail_config = if config.tls.allows_plaintext() {
         mail_config.use_tls(false)
     } else {
-        // micromail speaks STARTTLS: it must succeed, or the mail is not sent.
+        // micromail speaks STARTTLS: it must succeed, or the mail is not sent. The configuration
+        // offers the hybrid key exchange groups only: a server without one is refused, and the
+        // deferral says what micromail saw.
         let tls = crate::http::rustls_client_config(&config.trust_roots)
             .map_err(|why| format!("crash mail failed: {why}"))?;
         mail_config.use_tls(true).require_tls(true).tls_config(tls)
