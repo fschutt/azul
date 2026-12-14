@@ -224,3 +224,76 @@ fn a_home_keeps_its_networks_in_files_of_its_own() {
     assert!(dir.path().join("network-sites/main@a.test").is_file());
     assert_eq!(home.network_site_id("main", "A B", &mut SeqRng::counting(1, 16)).unwrap_err().exit, 64);
 }
+
+fn entry() -> crate::servers::ServerEntry {
+    use crate::servers::{KeyRef, ServerEntry};
+    ServerEntry {
+        name: "pages".to_string(),
+        login: "root@pages.example.org".to_string(),
+        ssh_port: 22,
+        host_key: Some("SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8".to_string()),
+        key: Some(KeyRef::File(PathBuf::from("/home/me/.ssh/id_ed25519"))),
+        written_by: Some("AzWorkspace 0.1.0".to_string()),
+    }
+}
+
+#[test]
+fn the_servers_of_the_list_are_saved_listed_read_back_and_taken_out() {
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path());
+    assert!(home.server_names().is_empty());
+    let failure = home.server("pages").unwrap_err();
+    assert_eq!((failure.exit, failure.code.as_str()), (exit::REFUSED, "unknown-server"));
+    assert!(failure.message.contains("azproxy install --ssh USER@HOST") && failure.message.contains("servers"), "{}", failure.message);
+    home.save_server(&entry()).unwrap();
+    assert_eq!(home.servers_dir(), dir.path().join("servers"));
+    assert_eq!(home.server_names(), ["pages"]);
+    assert_eq!(home.server("pages").unwrap(), entry());
+    let mut changed = entry();
+    changed.ssh_port = 2222;
+    home.save_server(&changed).unwrap();
+    assert_eq!(home.server("pages").unwrap().ssh_port, 2222);
+    assert!(!dir.path().join(crate::lock::LOCK_FILE).exists(), "the lock is put back after each write");
+    home.remove_server("pages").unwrap();
+    assert!(home.server_names().is_empty());
+    assert_eq!(home.remove_server("pages").unwrap_err().code, "unknown-server");
+    assert_eq!(home.server("../x").unwrap_err().code, "unknown-server");
+    let mut bad = entry();
+    bad.login = "nobody".to_string();
+    assert_eq!(home.save_server(&bad).unwrap_err().exit, exit::USAGE);
+    assert!(home.server_names().is_empty(), "an entry that would not read back is not written");
+    fs::create_dir_all(home.servers_dir()).unwrap();
+    fs::write(home.servers_dir().join("broken"), "azproxy-server 1\nlogin x\n").unwrap();
+    assert_eq!(home.server("broken").unwrap_err().exit, exit::CONFIG);
+}
+
+#[test]
+fn a_write_to_the_folder_waits_for_the_program_that_holds_the_lock_and_then_says_who_it_is() {
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path()).with_program("azproxy test").with_lock_wait(Duration::from_millis(100));
+    let app = Home::new(dir.path()).with_program("AzWorkspace 0.1.0");
+    home.save_record(&record()).unwrap();
+    let held = app.lock().unwrap();
+    for failure in [home.save_record(&record()).unwrap_err(), home.save_server(&entry()).unwrap_err(), home.retire_record("web", 5).unwrap_err()] {
+        assert_eq!((failure.exit, failure.code.as_str()), (exit::TRY_LATER, "home-in-use"));
+        assert_eq!(failure.message, format!("the folder is in use by AzWorkspace 0.1.0 (process {}); try again", std::process::id()));
+    }
+    assert_eq!(home.names(), ["web"], "the record was not taken out");
+    assert!(home.server_names().is_empty(), "nothing was written");
+    drop(held);
+    home.retire_record("web", 5).unwrap();
+    assert!(home.names().is_empty());
+    assert!(!dir.path().join(crate::lock::LOCK_FILE).exists());
+}
+
+#[test]
+fn a_network_is_written_under_the_lock_too() {
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path()).with_lock_wait(Duration::from_millis(100));
+    let held = home.lock().unwrap();
+    let network = azlin_sdt::network::Network::new("main").unwrap();
+    assert_eq!(home.save_network(&network).unwrap_err().code, "home-in-use");
+    drop(held);
+    home.save_network(&network).unwrap();
+    assert_eq!(home.network_names(), ["main"]);
+}

@@ -657,11 +657,21 @@ impl azworkspace_core::ssh::SshTransport for CliSsh {
 
 #[cfg(feature = "install")]
 fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let missing = |flag: &str| Failure::usage(format!("install: --{flag} is needed. Try: azproxy help install"));
-    let ssh_target = parsed.value("ssh").ok_or_else(|| missing("ssh"))?.to_string();
-    let key = match parsed.value("key") {
-        Some(key) => PathBuf::from(key),
-        None => crate::install::default_key(env.ssh_dir.as_deref())?,
+    let home = home_of(env)?;
+    let server = parsed.value("server").map(|name| home.server(name)).transpose()?;
+    let ssh_target = match (parsed.value("ssh"), &server) {
+        (Some(_), Some(_)) => return Err(Failure::usage("install: give --ssh USER@HOST or --server NAME, not both")),
+        (Some(target), None) => target.to_string(),
+        (None, Some(entry)) => format!("{}:{}", entry.login, entry.ssh_port),
+        (None, None) => return Err(Failure::usage("install: --ssh USER@HOST or --server NAME is needed. Try: azproxy help install")),
+    };
+    let key = match (parsed.value("key"), server.as_ref().and_then(|entry| entry.key.as_ref().map(|key| (entry.name.as_str(), key)))) {
+        (Some(key), _) => PathBuf::from(key),
+        (None, Some((_, crate::servers::KeyRef::File(path)))) => path.clone(),
+        (None, Some((name, crate::servers::KeyRef::Store(store)))) => {
+            return Err(Failure::usage(format!("install: the key of server {name} is {store:?} in the key store of AzWorkspace; this program reads a key from a file: --key FILE. Install from AzWorkspace to use the key store")));
+        }
+        (None, None) => crate::install::default_key(env.ssh_dir.as_deref())?,
     };
     if crate::sshkey::store_name(&key).is_some() {
         return Err(Failure::usage("install: --key store:NAME is a key that AzWorkspace keeps in the key store; this program reads a key from a file: --key FILE. Install from AzWorkspace to use the key store"));
@@ -672,7 +682,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     let mut args = crate::install::InstallArgs {
         ssh: ssh_target,
         key,
-        name: parsed.value("name").map(str::to_string),
+        name: parsed.value("name").map(str::to_string).or_else(|| if parsed.has("instance") { None } else { server.as_ref().map(|entry| entry.name.clone()) }),
         binary: parsed.value("binary").map(PathBuf::from),
         port: parsed.value("port").map(|port| port.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| Failure::usage("--port is from 1 to 65535"))).transpose()?,
         bind: parsed.value("bind").map(str::to_string),
@@ -680,10 +690,9 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         https_port: parsed.value("https-port").map(|port| port.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| Failure::usage("--https-port is from 1 to 65535"))).transpose()?,
         redirect_port: parsed.value("redirect-port").map(|port| port.parse::<u16>().ok().ok_or_else(|| Failure::usage("--redirect-port is from 1 to 65535, or 0 for none"))).transpose()?,
         require_post_quantum: parsed.has("tls-require-post-quantum"),
-        host_key: parsed.value("host-key").map(str::to_string),
+        host_key: parsed.value("host-key").map(str::to_string).or_else(|| server.as_ref().and_then(|entry| entry.host_key.clone())),
         instance: parsed.value("instance").map(str::to_string),
     };
-    let home = home_of(env)?;
     if parsed.has("lan") {
         let located = crate::install::locate_on_lan(&args.ssh, &lan::DiscoverSettings::lan(std::time::Duration::from_secs(2)))?;
         match &located.announced {

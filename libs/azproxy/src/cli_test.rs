@@ -28,7 +28,7 @@ fn no_arguments_help_and_version_print_the_text_and_succeed() {
     assert!(out.starts_with("azproxy ") && out.contains("Commands:") && out.contains("Not in this version"), "{out}");
     assert_eq!(go(&env, "help").1, out);
     assert_eq!(go(&env, "--help").1, out);
-    assert!(go(&env, "help install").1.starts_with("azproxy install --ssh USER@HOST[:PORT] [--key FILE]"));
+    assert!(go(&env, "help install").1.starts_with("azproxy install (--ssh USER@HOST[:PORT] | --server NAME) [--key FILE]"));
     assert_eq!(go(&env, "install --help").1, go(&env, "help install").1);
     assert!(go(&env, "help limits").1.contains("header-bytes"));
     assert_eq!(go(&env, "version").1, format!("azproxy {}\n", env!("CARGO_PKG_VERSION")));
@@ -1186,4 +1186,28 @@ fn a_key_of_the_key_store_is_for_the_app_and_public_is_https_on_every_address() 
     let copy = azworkspace_core::ssh::SshTransport::copy_file(&ssh, &target(crate::sshkey::store_key("k")), Path::new("/nonexistent"), "/tmp/x", std::time::Duration::from_secs(1)).unwrap_err();
     assert_eq!(copy.key, "azproxy-key-in-store");
     assert!(go(&env, "help install").1.contains("--public"));
+}
+
+#[cfg(feature = "install")]
+#[test]
+fn install_from_the_list_of_servers_says_what_is_wrong_before_it_connects() {
+    use crate::servers::{KeyRef, ServerEntry};
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let home = Home::new(env.home.clone().unwrap());
+    let (code, _, err) = go(&env, "install --server pages");
+    assert_eq!(code, 2);
+    assert!(err.contains("no server \"pages\"") && err.contains("azproxy install --ssh USER@HOST"), "{err}");
+    let entry = ServerEntry { name: "pages".to_string(), login: "root@pages.example.org".to_string(), ssh_port: 2222, host_key: None, key: Some(KeyRef::Store("azlin-workspace-ssh-main-3f9a".to_string())), written_by: Some("AzWorkspace 0.1.0".to_string()) };
+    home.save_server(&entry).unwrap();
+    let (code, _, err) = go(&env, "install --server pages --ssh root@example.org");
+    assert_eq!(code, 64);
+    assert!(err.contains("not both"), "{err}");
+    let (code, _, err) = go(&env, "install --server pages");
+    assert_eq!(code, 64);
+    assert!(err.contains("key store of AzWorkspace") && err.contains("--key FILE") && err.contains("server pages"), "{err}");
+    let (code, _, err) = go(&env, "install --server pages --key store:x");
+    assert_eq!(code, 64);
+    assert!(err.contains("key store"), "{err}");
+    assert_eq!(go(&env, "install --ssh root@example.org --key store:x").0, 64);
 }

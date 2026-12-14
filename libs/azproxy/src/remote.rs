@@ -209,6 +209,7 @@ pub fn trust_host(ssh: &dyn SshTransport, home: &Home, host: &str, port: u16, ex
             if !confirmed {
                 return Err(Failure::new(exit::DENIED, "host-key-unconfirmed", format!("the host key of {host} is {} and nobody confirmed it. Compare it with the fingerprint your provider shows, then run the command again with --host-key {}", key.fingerprint, key.fingerprint)));
             }
+            let _lock = home.lock()?;
             ssh::pin(&home.known_hosts(), &key).map_err(|words| failure_of(&words))?;
             Ok(key.fingerprint)
         }
