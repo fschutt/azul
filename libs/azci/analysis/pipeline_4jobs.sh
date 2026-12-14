@@ -76,8 +76,12 @@ echo '{"format":1,"tools":[],"tables":{}}' > "$W/nomaster/index.json"
 export AZCI_HOME="$W/home" AZLIN_CI_RUNS="$W/runs" AZCI_MASTER_URL="$W/nomaster"
 
 # what the cost model of the planner says of the jobs: MODEL OUTPUT, kept for the calibration at the end
-"$AZCI" plan "$FILE" --json > "$OUT/plan.json" 2> "$OUT/plan.err"
+# the plan is made with the seconds GitHub measured for the four jobs (costs_pipeline_2026-12-14.toml), so that the cost is known, and once more with
+# the lane model (--lanes builtin), whose wasm lane scales the steps that compile: that plan is what the guest pass G is compared with
+"$AZCI" plan "$FILE" --json --costs "$HERE/costs_pipeline_2026-12-14.toml" > "$OUT/plan.json" 2> "$OUT/plan.err"
 say "plan.json written: exit $?, $(wc -c < "$OUT/plan.json") bytes (the seconds in it are model output, not measured)"
+"$AZCI" plan "$FILE" --json --costs "$HERE/costs_pipeline_2026-12-14.toml" --lanes builtin > "$OUT/plan-lanes.json" 2> "$OUT/plan-lanes.err"
+say "plan-lanes.json written: exit $?, $(wc -c < "$OUT/plan-lanes.json") bytes (model output)"
 
 count() { local n; n=$(grep -c "	$2	" "$1/events.log" 2>/dev/null); echo "${n:-0}"; }
 
@@ -267,5 +271,5 @@ if ls "$OUT"/G-*.json > /dev/null 2>&1; then
   python3 -I "$HERE/pipeline_report.py" rank "$OUT" "$OUT" | tee "$OUT/rank.md"
 fi
 say "calibration of the plan against these passes (the plan column is MODEL OUTPUT, every other number is measured):"
-python3 -I "$HERE/pipeline_report.py" calibrate "$OUT" "$OUT/plan.json" | tee "$OUT/calibration.md"
+python3 -I "$HERE/pipeline_report.py" calibrate "$OUT" "$OUT/plan.json" "$HERE/pipeline-github_2026-12-14.json" "$OUT/plan-lanes.json" | tee "$OUT/calibration.md"
 say "done after $((SECONDS - START)) s"

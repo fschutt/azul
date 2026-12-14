@@ -1,0 +1,3011 @@
+{
+ "repo": "fschutt/azul",
+ "workflow": "rust.yml",
+ "runs": [
+  48551749849,
+  48549011521,
+  48547370537,
+  48545414253,
+  48543081438,
+  48537802883,
+  47783612300,
+  47498680679,
+  47445935873,
+  47345165272,
+  47303454653,
+  47264209186,
+  47224297116,
+  47031405971,
+  46085880772,
+  45803150843,
+  45738701245,
+  45178260225,
+  44925146388,
+  40765714680
+ ],
+ "listed": 59,
+ "left_out": [
+  "45674888685: gh api repos/fschutt/azul/actions/runs/45674888685/jobs failed: gh: Server Error (HTTP 502)"
+ ],
+ "rows": {
+  "Generate bindings (Linux)": [
+   {
+    "run": 48551749849,
+    "head_sha": "499dfad991bc",
+    "queue": 2,
+    "run_s": 970,
+    "total": 972,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 13
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 536
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 0
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 183
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 190
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 9
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 12
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 4
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 8
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 48549011521,
+    "head_sha": "31951a682d7c",
+    "queue": 2,
+    "run_s": 937,
+    "total": 939,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 2
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 12
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 509
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 1
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 180
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 188
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 9
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 13
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 4
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 4
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 48545414253,
+    "head_sha": "ae2a292decd2",
+    "queue": 3,
+    "run_s": 733,
+    "total": 736,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 13
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 7
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 416
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 1
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 131
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 134
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 8
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 11
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 3
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 3
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 48543081438,
+    "head_sha": "31951a682d7c",
+    "queue": 178,
+    "run_s": 613,
+    "total": 791,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 12
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 6
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 370
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 1
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 96
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 97
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 6
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 8
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 3
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 8
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 48537802883,
+    "head_sha": "0819c6871d9a",
+    "queue": 303,
+    "run_s": 969,
+    "total": 1272,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 14
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 541
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 1
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 180
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 180
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 9
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 13
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 9
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 5
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47783612300,
+    "head_sha": "8f3151f3b71b",
+    "queue": 1010,
+    "run_s": 918,
+    "total": 1928,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 506
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 0
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 177
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 181
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 9
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 12
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 4
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 3
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47498680679,
+    "head_sha": "dfbb57c467d6",
+    "queue": 742,
+    "run_s": 941,
+    "total": 1683,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 8
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 2
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 522
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 1
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 178
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 183
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 8
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 13
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 4
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 5
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47445935873,
+    "head_sha": "458d7d554a45",
+    "queue": 3,
+    "run_s": 983,
+    "total": 986,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 547
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 1
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 191
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 188
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 9
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 13
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 2
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 4
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 1
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47345165272,
+    "head_sha": "e64b7aea38f1",
+    "queue": 3,
+    "run_s": 979,
+    "total": 982,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 5
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 525
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 1
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 199
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 203
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 9
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 13
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 4
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 4
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47303454653,
+    "head_sha": "96a2c0f14576",
+    "queue": 2,
+    "run_s": 972,
+    "total": 974,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 4
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 549
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 1
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 185
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 191
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 8
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 13
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 3
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 4
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47264209186,
+    "head_sha": "7a40558ae5af",
+    "queue": 3,
+    "run_s": 963,
+    "total": 966,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 5
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 541
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 1
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 182
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 190
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 8
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 2
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 13
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 3
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 4
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47224297116,
+    "head_sha": "9ea681c4530a",
+    "queue": 92,
+    "run_s": 759,
+    "total": 851,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 2
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 7
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 428
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 1
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 138
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 140
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 8
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 11
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 4
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 4
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47031405971,
+    "head_sha": "fb1b73bdb85b",
+    "queue": 3,
+    "run_s": 961,
+    "total": 964,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 4
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 8
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 541
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 0
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 183
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 192
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 8
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 12
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 4
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 4
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 46085880772,
+    "head_sha": "872490705813",
+    "queue": 94,
+    "run_s": 539,
+    "total": 633,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 9
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 6
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 322
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 0
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 87
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 88
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 6
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 0
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 8
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 4
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 3
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 45803150843,
+    "head_sha": "fe7e5f72952a",
+    "queue": 74,
+    "run_s": 671,
+    "total": 745,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 10
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 7
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 384
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 0
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 121
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 122
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 7
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 9
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 3
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 2
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 1
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 45738701245,
+    "head_sha": "651a48023927",
+    "queue": 12,
+    "run_s": 855,
+    "total": 867,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 4
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 10
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 492
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 1
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 156
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 158
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 8
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 12
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 4
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 4
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 45178260225,
+    "head_sha": "f0a71c240dd3",
+    "queue": 2,
+    "run_s": 531,
+    "total": 533,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 3
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 7
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 324
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 1
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 85
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 87
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 6
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 0
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 7
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 3
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 3
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 44925146388,
+    "head_sha": "4d9e55d0f225",
+    "queue": 3,
+    "run_s": 647,
+    "total": 650,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 3
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 8
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 373
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 1
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 115
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 118
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 6
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 10
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 4
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 3
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 40765714680,
+    "head_sha": "9dc2eb66142e",
+    "queue": 3,
+    "run_s": 856,
+    "total": 859,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 2
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 9
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 8
+     },
+     {
+      "number": 4,
+      "name": "Cache the azul-doc binary",
+      "seconds": 1
+     },
+     {
+      "number": 5,
+      "name": "Build azul-doc (release)",
+      "seconds": 480
+     },
+     {
+      "number": 6,
+      "name": "Cache codegen output",
+      "seconds": 1
+     },
+     {
+      "number": 7,
+      "name": "Generate DLL API bindings",
+      "seconds": 157
+     },
+     {
+      "number": 8,
+      "name": "Codegen must be deterministic (same inputs -> same bytes)",
+      "seconds": 165
+     },
+     {
+      "number": 9,
+      "name": "Ensure the azul-doc binary exists",
+      "seconds": 0
+     },
+     {
+      "number": 10,
+      "name": "Upload the azul-doc binary",
+      "seconds": 8
+     },
+     {
+      "number": 11,
+      "name": "Pack the generated bindings into one file",
+      "seconds": 1
+     },
+     {
+      "number": 12,
+      "name": "Upload the generated bindings",
+      "seconds": 12
+     },
+     {
+      "number": 22,
+      "name": "Post Cache codegen output",
+      "seconds": 4
+     },
+     {
+      "number": 23,
+      "name": "Post Cache the azul-doc binary",
+      "seconds": 4
+     },
+     {
+      "number": 24,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 25,
+      "name": "Complete job",
+      "seconds": 1
+     }
+    ]
+   }
+  ],
+  "azul-layout feature sets (printpdf)": [
+   {
+    "run": 47783612300,
+    "head_sha": "8f3151f3b71b",
+    "queue": 1165,
+    "run_s": 220,
+    "total": 1385,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Check azul-layout with every consumer's feature set",
+      "seconds": 196
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47498680679,
+    "head_sha": "dfbb57c467d6",
+    "queue": 253,
+    "run_s": 151,
+    "total": 404,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 10
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 7
+     },
+     {
+      "number": 4,
+      "name": "Check azul-layout with every consumer's feature set",
+      "seconds": 131
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47445935873,
+    "head_sha": "458d7d554a45",
+    "queue": 3,
+    "run_s": 196,
+    "total": 199,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Check azul-layout with every consumer's feature set",
+      "seconds": 173
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47345165272,
+    "head_sha": "e64b7aea38f1",
+    "queue": 3,
+    "run_s": 220,
+    "total": 223,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Check azul-layout with every consumer's feature set",
+      "seconds": 196
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47303454653,
+    "head_sha": "96a2c0f14576",
+    "queue": 3,
+    "run_s": 188,
+    "total": 191,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 0
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 8
+     },
+     {
+      "number": 4,
+      "name": "Check azul-layout with every consumer's feature set",
+      "seconds": 166
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47264209186,
+    "head_sha": "7a40558ae5af",
+    "queue": 3,
+    "run_s": 176,
+    "total": 179,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 7
+     },
+     {
+      "number": 4,
+      "name": "Check azul-layout with every consumer's feature set",
+      "seconds": 154
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 1
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47224297116,
+    "head_sha": "9ea681c4530a",
+    "queue": 36,
+    "run_s": 197,
+    "total": 233,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 12
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 8
+     },
+     {
+      "number": 4,
+      "name": "Check azul-layout with every consumer's feature set",
+      "seconds": 172
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47031405971,
+    "head_sha": "fb1b73bdb85b",
+    "queue": 3,
+    "run_s": 177,
+    "total": 180,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 7
+     },
+     {
+      "number": 4,
+      "name": "Check azul-layout with every consumer's feature set",
+      "seconds": 154
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 46085880772,
+    "head_sha": "872490705813",
+    "queue": 2,
+    "run_s": 144,
+    "total": 146,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 9
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 6
+     },
+     {
+      "number": 4,
+      "name": "Check azul-layout with every consumer's feature set",
+      "seconds": 124
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 1
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 45803150843,
+    "head_sha": "fe7e5f72952a",
+    "queue": 4,
+    "run_s": 182,
+    "total": 186,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 8
+     },
+     {
+      "number": 4,
+      "name": "Check azul-layout with every consumer's feature set",
+      "seconds": 159
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 45738701245,
+    "head_sha": "651a48023927",
+    "queue": 3,
+    "run_s": 179,
+    "total": 182,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 8
+     },
+     {
+      "number": 4,
+      "name": "Check azul-layout with every consumer's feature set",
+      "seconds": 156
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 45178260225,
+    "head_sha": "f0a71c240dd3",
+    "queue": 3,
+    "run_s": 154,
+    "total": 157,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 8
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 7
+     },
+     {
+      "number": 4,
+      "name": "Check azul-layout with every consumer's feature set",
+      "seconds": 137
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 44925146388,
+    "head_sha": "4d9e55d0f225",
+    "queue": 2,
+    "run_s": 194,
+    "total": 196,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 8
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 10
+     },
+     {
+      "number": 4,
+      "name": "Check azul-layout with every consumer's feature set",
+      "seconds": 168
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 40765714680,
+    "head_sha": "9dc2eb66142e",
+    "queue": 2,
+    "run_s": 184,
+    "total": 186,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 10
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 10
+     },
+     {
+      "number": 4,
+      "name": "Check azul-layout with every consumer's feature set",
+      "seconds": 160
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 1
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   }
+  ],
+  "no_std check (azul-css, azul-core)": [
+   {
+    "run": 47783612300,
+    "head_sha": "8f3151f3b71b",
+    "queue": 410,
+    "run_s": 54,
+    "total": 464,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 0
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 12
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Check azul-css and azul-core without std",
+      "seconds": 30
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47498680679,
+    "head_sha": "dfbb57c467d6",
+    "queue": 96,
+    "run_s": 49,
+    "total": 145,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 10
+     },
+     {
+      "number": 4,
+      "name": "Check azul-css and azul-core without std",
+      "seconds": 25
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47445935873,
+    "head_sha": "458d7d554a45",
+    "queue": 3,
+    "run_s": 44,
+    "total": 47,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 8
+     },
+     {
+      "number": 4,
+      "name": "Check azul-css and azul-core without std",
+      "seconds": 22
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47345165272,
+    "head_sha": "e64b7aea38f1",
+    "queue": 3,
+    "run_s": 46,
+    "total": 49,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 8
+     },
+     {
+      "number": 4,
+      "name": "Check azul-css and azul-core without std",
+      "seconds": 22
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 1
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47303454653,
+    "head_sha": "96a2c0f14576",
+    "queue": 3,
+    "run_s": 40,
+    "total": 43,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 0
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 10
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 8
+     },
+     {
+      "number": 4,
+      "name": "Check azul-css and azul-core without std",
+      "seconds": 19
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47264209186,
+    "head_sha": "7a40558ae5af",
+    "queue": 3,
+    "run_s": 49,
+    "total": 52,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Check azul-css and azul-core without std",
+      "seconds": 24
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47224297116,
+    "head_sha": "9ea681c4530a",
+    "queue": 101,
+    "run_s": 38,
+    "total": 139,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 0
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 11
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 6
+     },
+     {
+      "number": 4,
+      "name": "Check azul-css and azul-core without std",
+      "seconds": 18
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 47031405971,
+    "head_sha": "fb1b73bdb85b",
+    "queue": 4,
+    "run_s": 47,
+    "total": 51,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 12
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 8
+     },
+     {
+      "number": 4,
+      "name": "Check azul-css and azul-core without std",
+      "seconds": 23
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 46085880772,
+    "head_sha": "872490705813",
+    "queue": 2,
+    "run_s": 34,
+    "total": 36,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 9
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 7
+     },
+     {
+      "number": 4,
+      "name": "Check azul-css and azul-core without std",
+      "seconds": 16
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 45803150843,
+    "head_sha": "fe7e5f72952a",
+    "queue": 71,
+    "run_s": 36,
+    "total": 107,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 8
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 7
+     },
+     {
+      "number": 4,
+      "name": "Check azul-css and azul-core without std",
+      "seconds": 18
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 45738701245,
+    "head_sha": "651a48023927",
+    "queue": 3,
+    "run_s": 40,
+    "total": 43,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 9
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 7
+     },
+     {
+      "number": 4,
+      "name": "Check azul-css and azul-core without std",
+      "seconds": 21
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 45178260225,
+    "head_sha": "f0a71c240dd3",
+    "queue": 3,
+    "run_s": 40,
+    "total": 43,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 0
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 8
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Check azul-css and azul-core without std",
+      "seconds": 19
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 1
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 44925146388,
+    "head_sha": "4d9e55d0f225",
+    "queue": 2,
+    "run_s": 41,
+    "total": 43,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 9
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 8
+     },
+     {
+      "number": 4,
+      "name": "Check azul-css and azul-core without std",
+      "seconds": 20
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   },
+   {
+    "run": 40765714680,
+    "head_sha": "9dc2eb66142e",
+    "queue": 3,
+    "run_s": 58,
+    "total": 61,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 22
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 9
+     },
+     {
+      "number": 4,
+      "name": "Check azul-css and azul-core without std",
+      "seconds": 23
+     },
+     {
+      "number": 8,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 9,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   }
+  ],
+  "Workspace E2E scenarios (build the test binary)": [
+   {
+    "run": 48547370537,
+    "head_sha": "b8d8bcb3f8c6",
+    "queue": 3,
+    "run_s": 180,
+    "total": 183,
+    "labels": [
+     "ubuntu-22.04"
+    ],
+    "steps": [
+     {
+      "number": 1,
+      "name": "Set up job",
+      "seconds": 1
+     },
+     {
+      "number": 2,
+      "name": "Checkout repository",
+      "seconds": 13
+     },
+     {
+      "number": 3,
+      "name": "Install Rust",
+      "seconds": 10
+     },
+     {
+      "number": 4,
+      "name": "Build the e2e_json test binary (dev profile)",
+      "seconds": 149
+     },
+     {
+      "number": 5,
+      "name": "Upload the test binary",
+      "seconds": 4
+     },
+     {
+      "number": 10,
+      "name": "Post Checkout repository",
+      "seconds": 0
+     },
+     {
+      "number": 11,
+      "name": "Complete job",
+      "seconds": 0
+     }
+    ]
+   }
+  ]
+ }
+}

@@ -9,9 +9,12 @@
     python3 -I pipeline_report.py rank <folder with the G-<job>.json files> [<folder with the native passes P and H>]
         the steps of each guest job, the slowest first, with their share of the job and, when the native folder is given, the
         ratio of the guest seconds to the native seconds of the same step (the warm pass H, else the plain pass P)
-    python3 -I pipeline_report.py calibrate <folder of the azci json files> <plan.json> [<pipeline-github.json>]
+    python3 -I pipeline_report.py costs <pipeline-github.json> <out.toml>
+        the cost table of the planner for the four jobs, from the median seconds of GitHub (measured by GitHub, read from its jobs API)
+    python3 -I pipeline_report.py calibrate <folder of the azci json files> <plan.json> [<pipeline-github.json> [<plan-lanes.json>]]
         the seconds that `azci plan --json` gives for each of the four jobs (MODEL OUTPUT) beside the seconds measured in the passes
-        and the median of GitHub: how far the cost model is from the first real runs
+        and the median of GitHub: how far the cost model is from the first real runs. With the plan made with `--lanes builtin`, the
+        seconds of that plan (the wasm lane scales the steps that compile) beside the seconds of the guest pass G
 
 The files are named <pass>-<job>.json (the passes P, W, H, AC, AW and G). Every number is measured on the runner that wrote its file, or by
 GitHub for the column of GitHub, which says which runs it comes from. Nothing here is a model.
@@ -183,13 +186,15 @@ def measured(folder, key, job):
     return data["wall_ms"] / 1000, result
 
 
-def calibrate(folder, plan_path, github):
+def calibrate(folder, plan_path, github, lanes_path=None):
     plan = plan_seconds(plan_path)
+    lanes = plan_seconds(lanes_path) if lanes_path else {}
     _, gh_jobs = github_medians(github) if github else ({}, {})
-    print("| job | plan seconds (MODEL OUTPUT) | cost known | P plain, measured | H wrapper warm, measured | G guest, measured | GitHub median, measured | plan / GitHub | plan / P |")
-    print("|---|---|---|---|---|---|---|---|---|")
+    print("| job | plan seconds (MODEL OUTPUT) | cost known | P plain, measured | H wrapper warm, measured | G guest, measured | GitHub median, measured | plan / GitHub | plan / P | plan with lanes (MODEL OUTPUT) | lanes plan / G |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
     for job in JOBS:
         model, known = plan.get(job, (None, None))
+        model_lanes = lanes.get(job, (None, None))[0]
         samples = {key: measured(folder, key, job) for key in ("P", "H", "G")}
         p, h, g = (None if samples[k] is None else samples[k][0] for k in ("P", "H", "G"))
         gh = gh_jobs.get(job, (None,))[0]
@@ -202,9 +207,30 @@ def calibrate(folder, plan_path, github):
             return "" if not a or not b else f"{a / b:.2f}"
 
         note = f" ({'; '.join(words)})" if words else ""
-        print(f"| {job}{note} | {cell(model)} | {'' if known is None else known} | {cell(p)} | {cell(h)} | {cell(g)} | {cell(gh)} | {ratio(model, gh)} | {ratio(model, p)} |")
+        print(f"| {job}{note} | {cell(model)} | {'' if known is None else known} | {cell(p)} | {cell(h)} | {cell(g)} | {cell(gh)} | {ratio(model, gh)} | {ratio(model, p)} | {cell(model_lanes)} | {ratio(model_lanes, g)} |")
     print("\nThe plan column is a model (the cost table of the planner); every other number is measured on the runner that wrote it, or by GitHub. "
           "The error of the model is the ratio column; one run is one sample, so read it as a first calibration, not as a fit.")
+
+
+def costs(github, out_path):
+    """The cost table of the planner (the format of costs_from_runs.py) for the four jobs: the median seconds GitHub measured."""
+    data = json.loads(Path(github).read_text())
+    _, gh_jobs = github_medians(github)
+    lines = [
+        "# The cost model of the planner for the four jobs of the pipeline run: the median seconds of each in the runs of GitHub Actions that",
+        "# pipeline_github.py read (measured by GitHub). Made by pipeline_report.py costs. The planner reads it with --costs.",
+        "[meta]",
+        f"runs = [{', '.join(str(r) for r in data.get('runs', []))}]",
+        f"jobs = {len(gh_jobs)}",
+        "partial = 0",
+        "",
+        "[seconds]",
+    ]
+    for job in JOBS:
+        if job in gh_jobs:
+            lines.append(f'"{NAMES[job]}" = {round(gh_jobs[job][0])}')
+    Path(out_path).write_text("\n".join(lines) + "\n")
+    print(f"{len(gh_jobs)} jobs written to {out_path}")
 
 
 def rank(guest_folder, native_folder):
@@ -243,8 +269,10 @@ def main(argv):
         table(argv[1], argv[2] if len(argv) > 2 else None)
     elif len(argv) >= 2 and argv[0] == "rank":
         rank(argv[1], argv[2] if len(argv) > 2 else None)
+    elif len(argv) >= 3 and argv[0] == "costs":
+        costs(argv[1], argv[2])
     elif len(argv) >= 3 and argv[0] == "calibrate":
-        calibrate(argv[1], argv[2], argv[3] if len(argv) > 3 else None)
+        calibrate(argv[1], argv[2], argv[3] if len(argv) > 3 else None, argv[4] if len(argv) > 4 else None)
     else:
         raise SystemExit(__doc__)
 

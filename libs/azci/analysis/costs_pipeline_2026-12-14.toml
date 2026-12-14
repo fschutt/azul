@@ -1,0 +1,12 @@
+# The cost model of the planner for the four jobs of the pipeline run: the median seconds of each in the runs of GitHub Actions that
+# pipeline_github.py read (measured by GitHub). Made by pipeline_report.py costs. The planner reads it with --costs.
+[meta]
+runs = [48551749849, 48549011521, 48547370537, 48545414253, 48543081438, 48537802883, 47783612300, 47498680679, 47445935873, 47345165272, 47303454653, 47264209186, 47224297116, 47031405971, 46085880772, 45803150843, 45738701245, 45178260225, 44925146388, 40765714680]
+jobs = 4
+partial = 0
+
+[seconds]
+"Generate bindings (Linux)" = 918
+"azul-layout feature sets (printpdf)" = 183
+"no_std check (azul-css, azul-core)" = 42
+"Workspace E2E scenarios (build the test binary)" = 180
