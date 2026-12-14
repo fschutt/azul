@@ -725,8 +725,8 @@ one of: ready, ready after JOB, needs network, needs secret X, needs context Y. 
   `$GITHUB_*` or `$RUNNER_*` variable that a node does not set (`GITHUB_STEP_SUMMARY`, `GITHUB_REF_NAME`), or a download of an
   artifact that no job of the file makes.
 
-A run is judged as a push. `github.event_name` is `push` and the names under `github.event.inputs` are empty, as they are on GitHub for
-a push. Without that, the line `CACHE_BUST: ${{ github.event.inputs.cache_bust == 'true' && github.run_id || '' }}` in the `env` of
+A run is judged as a push, unless `--event` and `--input` say another run (section 25). `github.event_name` is `push` and the names under
+`github.event.inputs` are empty, as they are on GitHub for a push. Without that, the line `CACHE_BUST: ${{ github.event.inputs.cache_bust == 'true' && github.run_id || '' }}` in the `env` of
 the workflow made every job of rust.yml "need context". A part that the scope can work out asks for nothing: with the input empty the
 expression is `''` and does not read `github.run_id`. `export` fills the same way: `CACHE_BUST` is exported empty, and a variable that
 cannot be worked out is not exported and is told on a line `unresolved: job J, step N: NAME = text` (the script gets a comment).
@@ -1515,11 +1515,63 @@ Not equal, or x64 only (known gaps):
 - Wasmer 7.6.0 has no release for an Intel Mac. Its files are `darwin-arm64`, `linux-amd64`, `linux-aarch64`, `linux-riscv64` and three for Windows (read from
   the release with `gh api`, 12 December). So an Intel Mac has no pin (gap 5), and `runtime.rs` says so ("Wasmer 7.6.0 has no release for an Intel Mac ... set AZCI_WASMER").
   The tool store may carry a build for it later. Until then an Intel Mac needs a Wasmer of its own in `AZCI_WASMER`.
-- `ensure` picks a tool by name and takes every row of that name, whatever the target (gap 6). That is right while every tool is `wasm32-wasix`. A native tool in the
-  store needs a target filter first (`bring_build` has one, `ensure` has not). It stays as it is: nothing in the store is native yet.
-- `step_class.rs` and `check.rs` call a job on a Linux arm64 label "guest possible" (a guest could run its native programs). No x64 job gets that mark (gap 7).
-  This one is deliberate (the guest is an arm64 Linux machine on an Apple silicon Mac) and is not symmetric. It stays as it is.
+- `ensure`, `bring` and `pick` took every row of a tool name, whatever the target (gap 6). They now take the builds that fit the machine: the guest's
+  (`wasm32-wasix`, or a row with no target) and the native one of this system and CPU (`runtime::target`). A tool that the store has only for other
+  machines is an error that lists the targets it has. The copy into the cache takes only those rows (`replicate_rows`); `tool replicate` between stores
+  still copies every row. `bring_build` has always taken the target as an argument.
+- `step_class.rs` and `check.rs` called a job on a Linux arm64 label "guest possible" and no x64 job (gap 7). The rule is now symmetric: a job on a Linux
+  runner of either architecture could use a guest (a Linux machine of the architecture of its node); a Mac or a Windows job could not.
 - The tools agent's `ingest.sh` downloads the pinned Wasmer and wasixcc for Linux x86_64 only (a Linux arm64 machine needs `WASMER=<path>` and has no wasixcc),
   and `fresh_node.sh` takes its Wasmer from there (gap 8). That is the tools agent's file.
 - Not run on arm64: the real `azci run` of a job, the node procedure (`azci node add` on an arm64 machine), `bring_artifact` against a real store, the apt closure
   of a real workflow beyond the fetch above, and the Windows arm64 label. The unit tests of the arch code and the arm64 index fetch are the only arm64 results of this section.
+
+## 25. A run that is not a push: `--event`, `--input` and the flag of each step
+
+`azci check` and `azci plan` take `--event NAME` and `--input name=value` (once for each input; an input alone is the input of a dispatch).
+The reader (`workflow.rs`) is then told the run (`event.rs`): `github.event_name`, and for `workflow_dispatch` the inputs.
+
+- **The inputs of a dispatch.** Each input that the file declares under `on.workflow_dispatch.inputs` has the value that was given, else the
+  default of the file, else empty (false for a boolean), as on GitHub. `github.event.inputs.x` is a text; `inputs.x` has the type of the input
+  (`boolean`, `number`, or text). An input the file does not declare, a value that is not one of the options of a `choice`, a boolean that is not
+  `true` or `false` and a number that is not one are errors that name the file and the input. A required input without a default that was not
+  given counts as empty and is said in the diagnostics. A file that the event does not start (`on:` does not list it) is said too.
+- **Another event** (`push`, `pull_request`, `schedule`): `github.event.inputs.*` and `inputs.*` are null, so a test of an input is false.
+  `--input` with another event than `workflow_dispatch` is an error. Without `--event` and `--input` the reader knows nothing of the run: an `if`
+  that reads the event is not known and the jobs stay, and `--ready` judges the run as a push (`ready.rs`).
+- **What is left out.** A job or a step whose `if` is false for the run is not read. A job that needs a skipped job is skipped, and so on down the
+  chain, unless its own `if` names `always()`, `failure()` or `cancelled()` (GitHub does the same). The report says how many jobs were left out and
+  names the first six; the json has them under `skipped`.
+- **A called workflow** (`uses: ./.github/workflows/x.yml`) sees `github.event_name` and `github.event.inputs.*` of the run. Its own `inputs.*` are what
+  the calling job gives, which is not known here, so they are not known.
+- **The flag of each step.** `check` says for each step of each job that is not skipped whether it can run in WASM: `wasm` (every program has a tool of the
+  store and every action is done by AzCI or has tools), `native` (a node that allows native steps), `no` (no build for WASM, or a machine of its own),
+  `unsure` (made up when the run starts) or `skipped` (its `if` is false). The worst finding of the step decides. `check` prints one line with the
+  counts and has the steps in the json under `steps_wasm`; `plan` prints the same line, `plan --steps` lists every step with what stops it, and the
+  json of the plan has them under `steps` of each job, with `run` and `skipped_jobs`.
+- **Guest.** A job on a Linux runner of either architecture could use a guest (`JobClass.guest_possible`); a Mac or a Windows job could not.
+
+Tests: `event_test.rs`, `workflow_test.rs` (dispatch, refusals, the chain of skips, a called workflow), `check_test.rs` (skipped jobs, the flags, the
+guest rule), `plan_test.rs` (the plan of a file for a run), `expr_test.rs` (`Context::under` and `without`).
+
+**What ran** (run 49376035471, ubuntu-24.04 x86-64, 4 cpus, commit `f65b8f3d75`; `analysis/event_proof.sh`; not run on arm64, macOS or
+Windows). The build and the tests have 0 warnings. Of 809 tests, 808 passed and one failed: an old test of the plan expected that a job that needs a skipped job
+stays in the plan, which is not what GitHub does; the test follows the new rule now and has not run since. The tests of the new code all passed: event 8,
+expr 25, workflow 49, check 39, plan 70 (the failed one apart), replicate 36. The script then reads `.github/workflows/rust.yml` (82 jobs, 150 after the
+matrices) for seven runs, and `analysis/event_case.py` reads the same file as text and works out the `if` of each job itself (it shares no code with azci).
+The sets of skipped jobs are equal in all seven runs:
+
+| run | jobs left out | jobs that run |
+|---|---|---|
+| no event | 1 (`build_rust9x`, `if: false`) | 81 |
+| `--event push` | 20 | 62 |
+| `--event workflow_dispatch`, the defaults (`run_mode=ci`) | 20 | 62 |
+| `--input run_mode=website` | 8 | 74 |
+| `--input run_mode=deploy` | 4 | 78 |
+| `--input run_mode=demos` | 81 | 1 (`demos`, which calls demos.yml: 19 jobs with `--called`) |
+| `--input mail_corpus=true` (`run_mode=ci`) | 19 | 63 |
+
+With `--called` a push leaves out all 19 jobs of demos.yml (their caller is skipped), and `run_mode=demos` reads them. The six refusals are errors with exit 2
+that name the file and the input. The flags of the steps for the default dispatch: 842 wasm, 9 native, 218 no, 40 unsure, 259 skipped (`check`, with the
+sample manifest of 44 tools, counted over the 150 cells). A tool store with builds for several targets was proven by unit tests with real SQLite files only,
+not against a real store.
