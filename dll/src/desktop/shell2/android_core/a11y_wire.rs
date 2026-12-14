@@ -20,6 +20,8 @@ pub const FLAG_SCROLLABLE: i32 = 1 << 7;
 pub const FLAG_SELECTED: i32 = 1 << 8;
 /// Some of what a box covers is checked (set with [`FLAG_CHECKABLE`], never with [`FLAG_CHECKED`]).
 pub const FLAG_CHECKED_MIXED: i32 = 1 << 9;
+/// The element holds protected content, a password: `TalkBack` says so and does not read what is typed into it.
+pub const FLAG_PASSWORD: i32 = 1 << 10;
 
 /// The flags of `element`; `clickable` and `scrollable` say what its actions are (the node's action mask decides them).
 #[must_use]
@@ -46,6 +48,9 @@ pub fn node_flags(element: &A11yElement, clickable: bool, scrollable: bool) -> i
     if element.editable {
         flags |= FLAG_EDITABLE;
     }
+    if element.protected {
+        flags |= FLAG_PASSWORD;
+    }
     if element.selected {
         flags |= FLAG_SELECTED;
     }
@@ -58,7 +63,8 @@ pub fn node_flags(element: &A11yElement, clickable: bool, scrollable: bool) -> i
     flags
 }
 
-/// The word the node says of its state beside the flags, or the empty string: what a mixed box is told by.
+/// The phrase the node says of its states beside the flags, or the empty string: what a mixed box, an expanded row, a read only field,
+/// a sorted column is told by (`A11yElement::state_word`).
 #[must_use]
 pub fn state_description(element: &A11yElement) -> &str {
     element.state_word.as_deref().unwrap_or_default()

@@ -22,6 +22,7 @@ fn a_box(checked: Option<A11yChecked>, state_word: Option<&str>) -> A11yElement 
         focusable: true,
         focused: false,
         editable: false,
+        protected: false,
         checked,
         selected: false,
         state_word: state_word.map(str::to_string),
@@ -94,6 +95,7 @@ fn the_flag_bits_are_the_ones_the_java_bridge_reads() {
         ("FLAG_SCROLLABLE", FLAG_SCROLLABLE),
         ("FLAG_SELECTED", FLAG_SELECTED),
         ("FLAG_CHECKED_MIXED", FLAG_CHECKED_MIXED),
+        ("FLAG_PASSWORD", FLAG_PASSWORD),
     ] {
         let shift = bit.trailing_zeros();
         let declared = java
@@ -111,3 +113,18 @@ fn the_word_of_a_state_is_the_empty_string_for_a_box_that_has_none() {
     assert_eq!(state_description(&a_box(Some(A11yChecked::Checked), None)), "");
     assert_eq!(state_description(&a_box(Some(A11yChecked::Mixed), Some("Partially checked"))), "Partially checked");
 }
+
+#[test]
+fn a_protected_element_has_the_password_flag_and_no_other_has_it() {
+    let mut element = a_box(None, None);
+    assert_eq!(node_flags(&element, false, false) & FLAG_PASSWORD, 0);
+    element.protected = true;
+    assert_eq!(node_flags(&element, false, false) & FLAG_PASSWORD, FLAG_PASSWORD);
+    assert_eq!(FLAG_PASSWORD & FLAG_CHECKED_MIXED, 0, "the two flags are two bits");
+}
+
+#[test]
+fn the_phrase_of_the_states_is_the_description_of_the_node() {
+    assert_eq!(state_description(&a_box(None, Some("Collapsed, Sorted ascending"))), "Collapsed, Sorted ascending");
+}
+

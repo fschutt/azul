@@ -472,13 +472,18 @@ pub fn path_from_c_buffer(buffer: &[u8]) -> Option<String> {
     String::from_utf8(buffer[..end].to_vec()).ok()
 }
 
-/// The value VoiceOver reads for `element` (`accessibilityValue`): what it holds, else the word of its state. UIKit has no
-/// checked flag, only the `Selected` trait ([`selected_trait`]), and no third state at all: a box with some of what it covers
-/// checked says its word (`A11yElement::state_word`) as its value.
+/// The value VoiceOver reads for `element` (`accessibilityValue`): what it holds, then the phrase of its states
+/// (`A11yElement::state_word`). UIKit has no checked flag, only the `Selected` trait ([`selected_trait`]), and no third state at all:
+/// a box with some of what it covers checked, an expanded row, a read only field say their words in the value, after what the
+/// element holds.
 #[cfg(feature = "a11y")]
 #[must_use]
-pub fn element_value(element: &azul_layout::managers::a11y_snapshot::A11yElement) -> Option<&str> {
-    element.value.as_deref().or(element.state_word.as_deref())
+pub fn element_value(element: &azul_layout::managers::a11y_snapshot::A11yElement) -> Option<std::borrow::Cow<'_, str>> {
+    match (element.value.as_deref(), element.state_word.as_deref()) {
+        (Some(held), Some(states)) => Some(std::borrow::Cow::Owned(format!("{held}, {states}"))),
+        (Some(only), None) | (None, Some(only)) => Some(std::borrow::Cow::Borrowed(only)),
+        (None, None) => None,
+    }
 }
 
 /// Whether `element` takes the `Selected` trait: a row, a tab or an option that is selected, and the one trait UIKit has for a checked

@@ -8,7 +8,7 @@
 //!   [`A11yActionQueue`] for the loop thread, avoiding data races with layout.
 //! - Wire format: `nativeDescribeNode` packs one `\u{1}`-separated `String` per node to avoid
 //!   multiple JNI round trips (`label|value|className|left|top|right|bottom|actions|flags|childIds`, and for a node, not the host,
-//!   `|stateDescription` after them: the word a mixed box is told by).
+//!   `|stateDescription` after them: the phrase of the states the flags have no bit for).
 //!   Bounds are view-local physical pixels (Java adds screen offsets). `actions` and `flags` use
 //!   Azul bitmasks translated by Java so Android constant changes cannot silently shift them.
 
@@ -41,7 +41,7 @@ pub const ACT_SCROLL_BACKWARD: i32 = 1 << 4;
 #[cfg(feature = "a11y")]
 pub use crate::desktop::shell2::android_core::a11y_wire::{
     FLAG_CHECKABLE, FLAG_CHECKED, FLAG_CHECKED_MIXED, FLAG_CLICKABLE, FLAG_EDITABLE, FLAG_ENABLED, FLAG_FOCUSABLE,
-    FLAG_FOCUSED, FLAG_SCROLLABLE, FLAG_SELECTED,
+    FLAG_FOCUSED, FLAG_PASSWORD, FLAG_SCROLLABLE, FLAG_SELECTED,
 };
 
 // Verb IDs (Java -> Rust), already translated from Android constants by Java.
