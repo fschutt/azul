@@ -20,14 +20,15 @@ import os
 import re
 import sys
 
-LINE = re.compile(r"^\s*([0-9.]+)%\s+(\S+)\s+\[(.)\]\s+(.*?)\s*$")
+# the shared object may hold spaces: "[JIT] tid 10360" is what perf prints for the generated code of a perf map
+LINE = re.compile(r"^\s*([0-9.]+)%\s+(.+?)\s+\[(.)\]\s+(.*?)\s*$")
 
 
 def layer(dso, mark):
-    d = dso.strip("[]")
+    d = dso.strip().lstrip("[")
     if mark == "k" or "kernel" in d or d.startswith("vmlinux"):
         return "kernel"
-    if "anon" in d or d.endswith(".map") or d.startswith(("JIT", "jit", "memfd", "/memfd", "perf-")) or d.endswith("(deleted)"):
+    if "anon" in d or ".map" in d or d.startswith(("JIT", "jit", "memfd", "/memfd", "perf-", "//anon")) or d.endswith("(deleted)"):
         return "generated code"
     return "host"
 
