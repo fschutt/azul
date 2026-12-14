@@ -63,7 +63,7 @@ pub struct Packaged {
 }
 
 /// The failure for an error of the container crate: what the person can change is a refusal (2), the disk is 74.
-fn failure(error: &SdtError) -> Failure {
+pub(crate) fn failure(error: &SdtError) -> Failure {
     let exit = if error.kind == Kind::Io { exit::IO } else { exit::REFUSED };
     Failure::new(exit, error.code, error.to_string())
 }

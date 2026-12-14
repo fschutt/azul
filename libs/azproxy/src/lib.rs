@@ -11,6 +11,7 @@
 //! `records` and `control` (signed records from the owner, and what a proxy does with them);
 //! `commands` (keygen, print-unit, probe, status); `home` (what the owner's computer keeps), `connect`, `networks` (the
 //! proxies that get the same pages), `machines` (list, remove, update), `lan` (discover and announce on the local network),
+//! `pages` (pack, push, set the mode and roll out, as functions for another program),
 //! and, with the feature `install`, `remote` and `install` (the part that reaches a server over ssh).
 
 #![forbid(unsafe_code)]
@@ -45,6 +46,7 @@ pub mod machines;
 pub mod migrate;
 pub mod networks;
 pub mod package;
+pub mod pages;
 pub mod plan;
 pub mod place;
 pub mod pull;
