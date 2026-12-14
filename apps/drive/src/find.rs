@@ -772,7 +772,8 @@ impl FindState {
             .collect();
         let scores = crate::rank::scores(&docs, &self.query, self.searched);
         let folders: Vec<&str> = rows.iter().map(|row| folder_of(&row.key)).collect();
-        let groups = crate::rank::group_by_folder(&folders, &scores);
+        let keys: Vec<&str> = rows.iter().map(|row| row.key.as_str()).collect();
+        let groups = crate::rank::group_by_folder(&keys, &folders, &scores);
         self.view = groups.iter().flat_map(|g| g.positions.iter().copied()).collect();
         self.groups = groups
             .into_iter()

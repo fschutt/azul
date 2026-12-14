@@ -460,7 +460,7 @@ fn sized(key: &str, size: u64, modified: u64) -> Found {
     found
 }
 
-/// The results show ranked and grouped (equal scores in the order they were found); a click on a
+/// The results show ranked and grouped (equal scores by their paths); a click on a
 /// column's header sorts them (again: the other way), a click on it once more puts them back
 /// in the ranked order - and a batch that lands later takes its place in the sort.
 #[test]
@@ -470,7 +470,11 @@ fn the_results_sort_by_a_column_and_go_back_to_the_ranked_order() {
     let keys = |find: &FindState| -> Vec<String> {
         find.shown().iter().map(|e| e.key.clone()).collect()
     };
-    assert_eq!(keys(&find), vec!["b.txt", "a.txt", "c.txt"], "as found");
+    assert_eq!(
+        keys(&find),
+        vec!["a.txt", "b.txt", "c.txt"],
+        "by path, whatever order they were found in"
+    );
     find.set_sort(Some(Sort {
         column: Column::Size,
         descending: false,
@@ -486,8 +490,8 @@ fn the_results_sort_by_a_column_and_go_back_to_the_ranked_order() {
     find.set_sort(None);
     assert_eq!(
         keys(&find),
-        vec!["b.txt", "a.txt", "c.txt", "d.txt"],
-        "the ranked order again: nothing matches x, so as found"
+        vec!["a.txt", "b.txt", "c.txt", "d.txt"],
+        "the ranked order again: nothing matches x, so by path"
     );
     assert!(find.entry("d.txt").is_some(), "a key still finds its row");
 }

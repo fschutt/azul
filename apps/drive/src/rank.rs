@@ -224,13 +224,20 @@ pub struct Group {
 }
 
 /// The results grouped by their `folders`, ranked by `scores`: the folder of the best match
-/// first, the best match first within a folder; equal scores keep the order they came in.
+/// first, the best match first within a folder; equal scores are ordered by `keys` (the
+/// results' paths), not by the order they came in, which is the order the files were read in
+/// and differs from one disk to the next.
 #[must_use]
-pub fn group_by_folder(folders: &[&str], scores: &[f32]) -> Vec<Group> {
+pub fn group_by_folder(keys: &[&str], folders: &[&str], scores: &[f32]) -> Vec<Group> {
     let score = |i: usize| scores.get(i).copied().unwrap_or(0.0);
+    let key = |i: usize| keys.get(i).copied().unwrap_or("");
     let mut order: Vec<usize> = (0..folders.len()).collect();
-    // A stable sort: equal scores keep the order they came in.
-    order.sort_by(|&a, &b| score(b).partial_cmp(&score(a)).unwrap_or(std::cmp::Ordering::Equal));
+    order.sort_by(|&a, &b| {
+        score(b)
+            .partial_cmp(&score(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| key(a).cmp(key(b)))
+    });
     let mut groups: Vec<Group> = Vec::new();
     let mut index: HashMap<&str, usize> = HashMap::new();
     for i in order {
@@ -392,7 +399,8 @@ mod tests {
     #[test]
     fn the_results_group_by_folder_with_the_folder_of_the_best_match_first() {
         let folders = ["Docs", "Tax", "Docs", "Tax", "Pics"];
-        let groups = group_by_folder(&folders, &[1.0, 3.0, 0.5, 2.0, 0.1]);
+        let keys = ["Docs/a", "Tax/b", "Docs/c", "Tax/d", "Pics/e"];
+        let groups = group_by_folder(&keys, &folders, &[1.0, 3.0, 0.5, 2.0, 0.1]);
         assert_eq!(
             groups,
             vec![
@@ -410,9 +418,42 @@ mod tests {
                 },
             ]
         );
-        let ties = group_by_folder(&["A", "B", "A"], &[0.0, 0.0, 0.0]);
-        assert_eq!(ties[0].positions, vec![0, 2], "equal scores keep the order they came in");
+        let ties = group_by_folder(&["A/1", "B/2", "A/3"], &["A", "B", "A"], &[0.0, 0.0, 0.0]);
+        assert_eq!(ties[0].positions, vec![0, 2], "equal scores are ordered by their paths");
         assert_eq!(ties[1].folder, "B");
+    }
+
+    #[test]
+    fn equal_scores_come_in_the_same_order_whatever_order_the_files_were_read_in() {
+        let keys = ["Home/b.txt", "Home/c.txt", "Docs/a.txt", "Home/a.txt"];
+        let folders = ["Home", "Home", "Docs", "Home"];
+        let scores = [1.0, 1.0, 1.0, 1.0];
+        let wanted: Vec<(String, Vec<&str>)> = vec![
+            (String::from("Docs"), vec!["Docs/a.txt"]),
+            (String::from("Home"), vec!["Home/a.txt", "Home/b.txt", "Home/c.txt"]),
+        ];
+        // every order the four files can arrive in gives the one answer
+        let mut arrival: Vec<usize> = (0..keys.len()).collect();
+        let mut seen = 0;
+        loop {
+            let keys_in: Vec<&str> = arrival.iter().map(|&i| keys[i]).collect();
+            let folders_in: Vec<&str> = arrival.iter().map(|&i| folders[i]).collect();
+            let scores_in: Vec<f32> = arrival.iter().map(|&i| scores[i]).collect();
+            let got: Vec<(String, Vec<&str>)> = group_by_folder(&keys_in, &folders_in, &scores_in)
+                .into_iter()
+                .map(|g| (g.folder, g.positions.iter().map(|&p| keys_in[p]).collect()))
+                .collect();
+            assert_eq!(got, wanted, "arrival order {arrival:?}");
+            seen += 1;
+            // the next permutation, in place
+            let Some(i) = (0..arrival.len() - 1).rev().find(|&i| arrival[i] < arrival[i + 1]) else {
+                break;
+            };
+            let j = (i + 1..arrival.len()).rev().find(|&j| arrival[j] > arrival[i]).unwrap_or(i + 1);
+            arrival.swap(i, j);
+            arrival[i + 1..].reverse();
+        }
+        assert_eq!(seen, 24, "all 4! orders were tried");
     }
 
     #[test]
