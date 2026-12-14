@@ -16,6 +16,7 @@ set -uo pipefail
 wp_setup tmatrix
 wp_tools_branch || exit 1
 STORE_RUN="${STORE_RUN:-49031139167}"; GRIT_RUN="${GRIT_RUN:-48910062516}"; BUILT_RUN="${BUILT_RUN:-}"
+PERF_RUN="${PERF_RUN-$([ "$(uname -m)" = x86_64 ] && echo 49294354965 || echo 49294393705)}"
 ROUNDS="${ROUNDS:-3}"; STRACE="${STRACE:-1}"; BUDGET_S="${BUDGET_S:-5000}"; NTO="${NTO:-300}"; WTO="${WTO:-900}"; STO="${STO:-240}"; SIZE_S="${SIZE_S:-60}"
 ONLY="${ONLY:-}"
 export WASMER_DIR="$T/home"
@@ -32,6 +33,8 @@ if [ -n "$BUILT_RUN" ]; then
   for f in awk.wasm jq.wasm rd.wasm; do p="$(find "$T/builtdl" -name "$f" | head -n 1)"; [ -n "$p" ] && cp "$p" "$T/bin/$f"; done
   echo "RESULT | tmatrix | built wasm of run $BUILT_RUN | $(ls "$T/bin" | tr '\n' ' ')"
 fi
+PERF_ENG=""
+if [ -n "$PERF_RUN" ]; then wp_engine "$PERF_RUN" "$T/engine-perf" > "$T/log/perf-engine.log" 2>&1 && PERF_ENG="$WP_ENGINE_FILE"; echo "RESULT | tmatrix | perf engine | run $PERF_RUN | ${PERF_ENG:-not found}"; fi
 unset GH_TOKEN GITHUB_TOKEN
 
 sudo apt-get update -qq >/dev/null 2>&1
@@ -50,8 +53,9 @@ rustup toolchain install 1.98.1 --profile minimal --no-self-update -t wasm32-was
 # --- the tree and the data
 sudo mkdir -p /t /a && sudo chown "$(id -u):$(id -g)" /t /a
 git init -q /t && git -C /t remote add origin https://github.com/wasmerio/wasmer.git
-git -C /t fetch -q --depth 40 origin 5684dea91d 2>&1 | tail -n 2
+git -C /t fetch -q --depth 40 origin 5684dea91d0d2d70d13ba667b77dcb2ff5ea123c 2>&1 | tail -n 2
 git -C /t checkout -q FETCH_HEAD 2>&1 | tail -n 2
+[ -f /t/Cargo.toml ] || { echo "RESULT | tmatrix | tree | FAILED | no checkout of 5684dea in /t, every row on the tree would be empty"; exit 1; }
 git -C /t config user.name perf; git -C /t config user.email perf@example.com
 echo "RESULT | tmatrix | tree | $(git -C /t rev-parse --short=10 HEAD) | $(find /t -type f -not -path '/t/.git/*' | wc -l) files, $(find /t -type d -not -path '/t/.git/*' | wc -l) folders, $(du -sm --exclude=.git /t | cut -f1) MB, .git $(du -sm /t/.git | cut -f1) MB | lib/: $(find /t/lib -type f | wc -l) files, $(find /t/lib -name '*.rs' | wc -l) .rs"
 find /t/lib -name '*.rs' -size +30k | grep -v ' ' | LC_ALL=C sort | head -n 40 > /a/big.list
@@ -155,6 +159,7 @@ V="--volume /t:/t --volume /a:/a"
 #   POST (a command whose output is compared instead of stdout), SIZES=1, NOTE, DECOMP=1 (a gzip stream: compare after gzip -d if the bytes differ), NOCMP=1 (outputs are not comparable)
 row() {
   local id="$1" tool="$2" nat="$3" wasm="$4"
+  LAST_ROW_OK=0
   want "$id" || return 0
   if late; then echo "RESULT | tmatrix | $id | $tool | not measured | the budget of $BUDGET_S s is used"; return 0; fi
   local o="$T/o/$id" ncmd="${nat//@S@/nat}" wcmd="${wasm//@S@/wasm}" i t0=$SECONDS
@@ -202,6 +207,7 @@ row() {
     echo "RESULT | tmatrix | $id | sizes native | $(python3 -I "$HERE/progs/strace-sizes.py" "$o/nat.sz")"
     echo "RESULT | tmatrix | $id | sizes engine | $(python3 -I "$HERE/progs/strace-sizes.py" "$o/wasm.sz")"
   fi
+  LAST_ROW_OK=1
   echo "RESULT | step time | row $id | $((SECONDS - t0)) s | $((SECONDS - START)) s since the start"
 }
 
@@ -214,7 +220,7 @@ NOTE="$WINFO" SORT=1 SIZES=1 row find-type find "find /t -type f" "$P_FIND --ent
 NOTE="$WINFO; -size needs a stat of every file" SORT=1 row find-size find "find /t -type f -size +8k" "$P_FIND --entrypoint find $V -- /t -type f -size +8k"
 NOTE="GNU grep 3.12 in WASM, the runner has GNU grep" SORT=1 SIZES=1 row grep-count grep "grep -r -c fn /t/lib" "$P_GREP --entrypoint grep $V -- -r -c fn /t/lib"
 NOTE="GNU grep 3.12 in WASM" SORT=1 row grep-lines grep "grep -rn --include=*.rs unsafe /t/lib" "$P_GREP --entrypoint grep $V -- -rn --include=*.rs unsafe /t/lib"
-NOTE="GNU tar 1.35 in WASM" SIZES=1 row tar-create tar "tar -cf - --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C /t lib" "$P_TAR --entrypoint tar $V -- -cf - --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C /t lib"
+POST='md5sum < /a/tc-@S@.tar | cut -c1-12' NOTE="GNU tar 1.35 in WASM; writes a file, because in WASM stdout is a terminal for tar (see the stdout probe)" SIZES=1 row tar-create tar "tar -cf /a/tc-@S@.tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C /t lib" "$P_TAR --entrypoint tar $V -- -cf /a/tc-@S@.tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C /t lib"
 NOTE="reads a 40 MB archive in blocks" row tar-list tar "tar -tf /a/lib.tar" "$P_TAR --entrypoint tar $V -- -tf /a/lib.tar"
 PRE='mkdir -p /a/xt-@S@' POST='find /a/xt-@S@ -type f -printf "%P %s\n" | LC_ALL=C sort | md5sum' NOTE="creates the files of the archive, the output is the digest of the extracted tree (names and sizes)" SIZES=1 \
   row tar-extract tar "tar -xf /a/lib.tar -C /a/xt-@S@" "$P_TAR --entrypoint tar $V -- -xf /a/lib.tar -C /a/xt-@S@"
@@ -240,8 +246,8 @@ if [ -x "$T/bin/awk-native" ] && [ -s "$T/bin/awk.wasm" ]; then
   NOTE="the same source" row awk-fields awk "$T/bin/awk-native '/fn / {c[\$2]++} END {for (k in c) n++; print n}' $BIG" "$T/bin/awk.wasm $V -- '/fn / {c[\$2]++} END {for (k in c) n++; print n}' $BIG"
 else echo "RESULT | tmatrix | awk | not measured | awk.native $([ -x "$T/bin/awk-native" ] && echo built || echo missing), awk.wasm $([ -s "$T/bin/awk.wasm" ] && echo built || echo missing)"; fi
 if [ -x "$T/bin/jq-native" ] && [ -s "$T/bin/jq.wasm" ]; then
-  NOTE="the same source (jq 1.8.1); 25 MB of JSON, select and count" row jq-select jq "$T/bin/jq-native '[.[] | select(.n % 7 == 0) | .s] | length' /a/big.json" "$T/bin/jq.wasm $V -- '[.[] | select(.n % 7 == 0) | .s] | length' /a/big.json"
-  NOTE="the same source; 200000 lines written to stdout" SIZES=1 row jq-stream jq "$T/bin/jq-native -c '.[]' /a/big.json" "$T/bin/jq.wasm $V -- -c '.[]' /a/big.json"
+  NOTE="the same source (jq 1.8.1); 25 MB of JSON, select and count" row jq-select jq "$T/bin/jq-native -M '[.[] | select(.n % 7 == 0) | .s] | length' /a/big.json" "$T/bin/jq.wasm $V -- -M '[.[] | select(.n % 7 == 0) | .s] | length' /a/big.json"
+  NOTE="the same source; 200000 lines written to stdout" SIZES=1 row jq-stream jq "$T/bin/jq-native -M -c '.[]' /a/big.json" "$T/bin/jq.wasm $V -- -M -c '.[]' /a/big.json"
 else echo "RESULT | tmatrix | jq | not measured | jq.native $([ -x "$T/bin/jq-native" ] && echo built || echo missing), jq.wasm $([ -s "$T/bin/jq.wasm" ] && echo built || echo missing)"; fi
 # readdir by itself: a folder of 10000 files, only names and types are read; the guest asks for no stat
 if [ -x "$T/bin/rd-native" ] && [ -s "$T/bin/rd.wasm" ]; then
@@ -255,15 +261,14 @@ NOTE="uutils coreutils" row wc-l coreutils "wc -l $BIG" "$P_CU --entrypoint wc $
 NOTE="uutils coreutils" row sha256sum coreutils "sha256sum $BIG" "$P_CU --entrypoint sha256sum $V -- $BIG"
 NOTE="uutils coreutils; sorts 600000 lines" row sort coreutils "sort /a/words.txt" "$P_CU --entrypoint sort $V -- /a/words.txt"
 NOTE="uutils coreutils; readdir of the whole tree" SORT=1 row ls-R coreutils "ls -R /t/lib" "$P_CU --entrypoint ls $V -- -R /t/lib"
-NOTE="uutils coreutils" row du coreutils "du -s --apparent-size /t/lib" "$P_CU --entrypoint du $V -- -s --apparent-size /t/lib"
 # python and bash
 NOTE="python 3.13 in WASM, the runner has python 3.12; os.walk and a stat of every file" row python-walk python "python3 /a/walk.py" "$P_PY --entrypoint python $V -- /a/walk.py"
 NOTE="python 3.13 in WASM, 3.12 native; fib, a loop, a dict" row python-cpu python "python3 /a/bench.py" "$P_PY --entrypoint python $V -- /a/bench.py"
-NOTE="bash in WASM against the runner's bash 5.2; only builtins" row bash-loop bash "bash -c 'i=0; while [ \$i -lt 300000 ]; do i=\$((i + 1)); done; echo \$i'" "$P_BASH --entrypoint bash $V -- -c 'i=0; while [ \$i -lt 300000 ]; do i=\$((i + 1)); done; echo \$i'"
+NOTE="bash in WASM against the runner's bash 5.2; only builtins" row bash-loop bash "bash -c 'i=0; while [ \$i -lt 100000 ]; do i=\$((i + 1)); done; echo \$i'" "$P_BASH --entrypoint bash $V -- -c 'i=0; while [ \$i -lt 100000 ]; do i=\$((i + 1)); done; echo \$i'"
 NOTE="bash builtins: glob, test -d on every entry" row bash-glob bash "bash -c 'n=0; for f in /t/lib/*/* /t/lib/*/*/* /t/lib/*/*/*/*; do [ -d \"\$f\" ] && n=\$((n + 1)); done; echo \$n'" "$P_BASH --entrypoint bash $V -- -c 'n=0; for f in /t/lib/*/* /t/lib/*/*/* /t/lib/*/*/*/*; do [ -d \"\$f\" ] && n=\$((n + 1)); done; echo \$n'"
 NOTE="quickjs in WASM, V8 (node) native: another engine, the ratio is not the cost of WASM" row node-cpu node-quickjs "node /a/bench.js" "$P_QJS --entrypoint node $V -- /a/bench.js"
 # curl against a server on this machine
-NOTE="64 MB from a local server; curl 8.4 in WASM" row curl-big curl "curl -s http://127.0.0.1:8099/big.bin" "$P_CURL --net --entrypoint curl -- -s http://127.0.0.1:8099/big.bin"
+POST='md5sum < /a/cb-@S@.bin | cut -c1-12' NOTE="64 MB from a local server into a file; curl 8.4 in WASM" row curl-big curl "curl -sS -o /a/cb-@S@.bin http://127.0.0.1:8099/big.bin" "$P_CURL --net --entrypoint curl $V -- -sS -o /a/cb-@S@.bin http://127.0.0.1:8099/big.bin"
 NOTE="100 small files in one invocation (one connection reused)" row curl-small curl "curl -s 'http://127.0.0.1:8099/s/[1-100].txt'" "$P_CURL --net --entrypoint curl -- -s 'http://127.0.0.1:8099/s/[1-100].txt'"
 # cargo, rustc
 RENV="--env RUSTC=/rust/bin/rustc.wasm --env RUSTC_SYSROOT=/rust --env CARGO=/cargo/bin/cargo.wasm --env HOME=/a/home --env CARGO_HOME=/a/home/cargo --env TMPDIR=/a/tmp --env PATH=/rust/bin:/cargo/bin:/bin --env RUSTC_BOOTSTRAP=1"
@@ -278,7 +283,8 @@ NOTE="a 600 line crate to wasm32-wasip1, -O1; the native rustc 1.98.1 is the sam
 if [ -n "$SQL" ] && [ -n "$CLANGSR" ]; then
   CF="-O2 -c --target=wasm32-wasi -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_WAL"
   NOTE="native clang $("$NCL" --version | head -n 1 | cut -c1-40) with the sysroot of the package; the WASM clang is the clang/clang package" POST='md5sum /a/sq-@S@.o | cut -c1-12' \
-    row clang-sqlite clang "$NCL $CF --sysroot=$CLANGSR $SQL -o /a/sq-@S@.o" "$P_CLANG --entrypoint clang $V --cwd /a -- $CF /a/sqlite3.c -o /a/sq-@S@.o"
+    row clang-sqlite clang "$NCL $CF --sysroot=$CLANGSR $SQL -o /a/sq-@S@.o" "$P_CLANG $V --cwd /a -- $CF /a/sqlite3.c -o /a/sq-@S@.o"
+  [ "$LAST_ROW_OK" = 1 ] || POST='md5sum /a/sq-@S@.o | cut -c1-12' NOTE="the same with --entrypoint clang" row clang-sqlite-ep clang "$NCL $CF --sysroot=$CLANGSR $SQL -o /a/sq-@S@.o" "$P_CLANG --entrypoint clang $V --cwd /a -- $CF /a/sqlite3.c -o /a/sq-@S@.o"
 else echo "RESULT | tmatrix | clang-sqlite | not measured | sqlite ${SQL:-missing}, sysroot ${CLANGSR:-missing}"; fi
 # the start of each tool: the price of one invocation, warm
 NOTE="startup only; the programs are not the same version" NOCMP=1 row start-grep grep "grep --version" "$P_GREP --entrypoint grep -- --version"
@@ -287,6 +293,52 @@ NOTE="startup only" NOCMP=1 row start-coreutils coreutils "true" "$P_CU --entryp
 NOTE="startup only" NOCMP=1 row start-python python "python3 -c pass" "$P_PY --entrypoint python -- -c pass"
 NOTE="startup only" NOCMP=1 row start-bash bash "bash -c :" "$P_BASH --entrypoint bash -- -c :"
 NOTE="startup only" NOCMP=1 row start-clang clang "$NCL --version" "$P_CLANG --entrypoint clang -- --version"
+# --- probes, not timings
+echo "=================== probes"
+# what a guest sees of its stdout: tar refuses to write an archive to a "terminal", jq colors its output
+PROBE='import os, stat; print("isatty", os.isatty(1), "mode", oct(stat.S_IFMT(os.fstat(1).st_mode)))'
+"$W" run --cranelift "$P_PY" --entrypoint python -- -c "$PROBE" > "$T/o/probe-file.txt" 2>&1
+"$W" run --cranelift "$P_PY" --entrypoint python -- -c "$PROBE" 2>&1 | cat > "$T/o/probe-pipe.txt"
+python3 -I -c "$PROBE" > "$T/o/probe-nat-file.txt" 2>&1
+python3 -I -c "$PROBE" 2>&1 | cat > "$T/o/probe-nat-pipe.txt"
+echo "RESULT | tmatrix | stdout probe | stdout redirected to a file: guest [$(tail -n 1 "$T/o/probe-file.txt" | cut -c1-100)] native [$(tail -n 1 "$T/o/probe-nat-file.txt")] | stdout into a pipe: guest [$(tail -n 1 "$T/o/probe-pipe.txt" | cut -c1-100)] native [$(tail -n 1 "$T/o/probe-nat-pipe.txt")]"
+# the host calls behind one readdir of a folder of 12 files: the paths of statx and the getdents64 of one listing
+if [ -s "$T/bin/rd.wasm" ] && command -v strace >/dev/null 2>&1; then
+  mkdir -p /a/d12 && for i in 01 02 03 04 05 06 07 08 09 10 11 12; do : > "/a/d12/p$i.txt"; done
+  strace -f -s 160 -e trace=statx,newfstatat,getdents64,openat,lstat,stat -o "$T/o/rd12.st" "$W" run --cranelift "$T/bin/rd.wasm" $V -- /a/d12 1 > /dev/null 2>&1
+  echo "RESULT | tmatrix | readdir probe | host calls that name /a/d12 for one pass over 12 files: statx $(grep -c 'statx.*/a/d12' "$T/o/rd12.st"), newfstatat $(grep -c 'newfstatat.*/a/d12' "$T/o/rd12.st"), getdents64 $(grep -c 'getdents64' "$T/o/rd12.st"), openat $(grep -c 'openat.*/a/d12' "$T/o/rd12.st") | distinct paths statted: $(grep -o 'statx([^"]*"[^"]*"' "$T/o/rd12.st" | grep -o '"[^"]*"' | sort | uniq -c | sort -rn | head -n 4 | tr '\n' ' ')"
+  grep -E 'statx.*/a/d12/p0[12]|openat.*/a/d12|getdents64' "$T/o/rd12.st" | head -n 12 | cut -c1-200 | sed 's/^/RESULT | tmatrix | readdir probe line | /'
+fi
+# where the host time goes for the rows that stand out: perf on the engine of PERF_RUN (frame pointers, symbols), groups of perf-classify.py
+if [ -n "$PERF_ENG" ] && [ -z "$ONLY" ]; then
+  echo "=================== host profiles on the engine of run $PERF_RUN"
+  wp_perf_tools
+  if [ -n "${PERF:-}" ]; then
+    mkdir -p "$OUTD/profile"
+    prof() { # <label> <command words...>
+      local label="$1"; shift
+      "$PERF" record -F 499 --call-graph fp -o "$T/perf-$label.data" -- "$@" > "$T/log/perf-$label.out" 2>&1
+      echo "RESULT | tmatrix | profile | $label | perf exit $? | $("$PERF" report -i "$T/perf-$label.data" --stdio -g none --sort dso 2>/dev/null | grep -E '^# Samples' | head -n 1)"
+      "$PERF" report -i "$T/perf-$label.data" --stdio -g none --no-children --sort dso,sym -F overhead,dso,sym 2>/dev/null | grep -v -E '^#|^$' > "$OUTD/profile/$label.report.txt"
+      echo "--- profile $label: groups"
+      python3 -I "$HERE/perf-classify.py" "$OUTD/profile/$label.report.txt" 6 | cut -c1-170
+      "$PERF" script -i "$T/perf-$label.data" -F comm,tid,ip,sym,dso 2>/dev/null > "$T/perf-$label.script"
+      echo "--- profile $label: top frames and folded stacks"
+      python3 -I "$HERE/perf-fold.py" "$T/perf-$label.script" "$OUTD/profile/$label.folded.txt" 25 | cut -c1-230
+    }
+    prof bash-loop "$PERF_ENG" run --cranelift "$P_BASH" --entrypoint bash $V -- -c 'i=0; while [ $i -lt 30000 ]; do i=$((i + 1)); done; echo $i'
+    # who calls mmap, munmap and mprotect: the tracepoints with call graphs
+    for sc in mmap munmap mprotect; do
+      "$PERF" record -e "syscalls:sys_enter_$sc" --call-graph fp -o "$T/perf-sc-$sc.data" -- "$PERF_ENG" run --cranelift "$P_BASH" --entrypoint bash $V -- -c 'i=0; while [ $i -lt 3000 ]; do i=$((i + 1)); done; echo $i' > "$T/log/perf-sc-$sc.out" 2>&1
+      echo "RESULT | tmatrix | profile | bash-loop $sc callers | $("$PERF" report -i "$T/perf-sc-$sc.data" --stdio -g none --sort sym 2>/dev/null | grep -E '^# (Samples|Event count)' | head -n 2 | tr '\n' ' ')"
+      "$PERF" report -i "$T/perf-sc-$sc.data" --stdio --no-children --sort sym -g caller,0.5,callee,function,percent --max-stack 16 2>/dev/null | grep -v '^#' | grep -v '^$' | head -n 40 | cut -c1-200 | sed "s/^/RESULT | tmatrix | profile line | $sc callers | /"
+    done
+    [ -x "$T/bin/jq-native" ] && [ -s "$T/bin/jq.wasm" ] && prof jq-stream "$PERF_ENG" run --cranelift "$T/bin/jq.wasm" $V -- -M -c '.[]' /a/big.json
+    [ -s "$T/bin/rd.wasm" ] && prof rd-list "$PERF_ENG" run --cranelift "$T/bin/rd.wasm" $V -- /a/d10k 5
+    prof find-type "$PERF_ENG" run --cranelift "$P_FIND" --entrypoint find $V -- /t -type f
+    prof grep-count "$PERF_ENG" run --cranelift "$P_GREP" --entrypoint grep $V -- -r -c fn /t/lib
+  fi
+fi
 kill "$HTTP_PID" 2>/dev/null
 echo "=================== the table"
 column -t -s "$(printf '\t')" "$OUTD/tmatrix.tsv" | cut -c1-260
