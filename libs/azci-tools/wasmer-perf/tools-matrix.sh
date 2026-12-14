@@ -29,7 +29,7 @@ if gh run download "$GRIT_RUN" --repo fschutt/azul -n remote-Linux -D "$T/grit" 
 echo "RESULT | tmatrix | grit.wasm | run $GRIT_RUN | ${GRITW:-not found} | $([ -n "$GRITW" ] && stat -c %s "$GRITW" || echo 0) bytes"
 if [ -n "$BUILT_RUN" ]; then
   gh run download "$BUILT_RUN" --repo fschutt/azul -n remote-Linux -D "$T/builtdl" > "$T/log/dl-built.log" 2>&1
-  for f in awk.wasm jq.wasm; do p="$(find "$T/builtdl" -name "$f" | head -n 1)"; [ -n "$p" ] && cp "$p" "$T/bin/$f"; done
+  for f in awk.wasm jq.wasm rd.wasm; do p="$(find "$T/builtdl" -name "$f" | head -n 1)"; [ -n "$p" ] && cp "$p" "$T/bin/$f"; done
   echo "RESULT | tmatrix | built wasm of run $BUILT_RUN | $(ls "$T/bin" | tr '\n' ' ')"
 fi
 unset GH_TOKEN GITHUB_TOKEN
@@ -73,6 +73,9 @@ with open("/a/words.txt", "w") as f:
     for i in range(600000):
         f.write("%s-%d\n" % (random.choice(words), random.randrange(10 ** 6)))
 import os
+os.makedirs("/a/d10k", exist_ok=True)
+for i in range(10000):
+    open("/a/d10k/file-%05d.txt" % i, "w").close()
 os.makedirs("/a/www/s", exist_ok=True)
 with open("/a/www/big.bin", "wb") as f:
     f.write(random.randbytes(64 * 1024 * 1024))
@@ -118,6 +121,12 @@ build_tool awk "https://github.com/onetrueawk/awk/archive/refs/tags/20261106.tar
 build_tool jq "https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-1.8.1.tar.gz" \
   "./configure --with-oniguruma=builtin --disable-docs --disable-shared --enable-static && make -j4" \
   "./configure --host=wasm32-wasi --with-oniguruma=builtin --disable-docs --disable-shared --enable-static && make -j4" jq
+# rd.c: a folder of 10000 files read to its end, native and WASM; what a readdir costs by itself, and with a stat of every entry
+clang -O2 "$HERE/progs/rd.c" -o "$T/bin/rd-native" > "$T/log/rd-nat.log" 2>&1 || tail -n 3 "$T/log/rd-nat.log"
+if [ -n "$WASIXCC_OK" ] && [ ! -s "$T/bin/rd.wasm" ]; then
+  wasixcc -O2 "$HERE/progs/rd.c" -o "$T/bin/rd.wasm" > "$T/log/rd-wasm.log" 2>&1 && echo "RESULT | tmatrix | build | rd | wasm built | $(stat -c %s "$T/bin/rd.wasm") bytes" || { echo "RESULT | tmatrix | build | rd | wasm FAILED"; tail -n 4 "$T/log/rd-wasm.log"; }
+fi
+[ -s "$T/bin/rd.wasm" ] && cp "$T/bin/rd.wasm" "$OUTD/built/rd.wasm"
 # the clang of the store: the sysroot it carries, and the sqlite amalgamation
 CLANGSR=""; SQL=""
 mkdir -p "$T/clang-pkg" "$T/csrc"
@@ -234,6 +243,11 @@ if [ -x "$T/bin/jq-native" ] && [ -s "$T/bin/jq.wasm" ]; then
   NOTE="the same source (jq 1.8.1); 25 MB of JSON, select and count" row jq-select jq "$T/bin/jq-native '[.[] | select(.n % 7 == 0) | .s] | length' /a/big.json" "$T/bin/jq.wasm $V -- '[.[] | select(.n % 7 == 0) | .s] | length' /a/big.json"
   NOTE="the same source; 200000 lines written to stdout" SIZES=1 row jq-stream jq "$T/bin/jq-native -c '.[]' /a/big.json" "$T/bin/jq.wasm $V -- -c '.[]' /a/big.json"
 else echo "RESULT | tmatrix | jq | not measured | jq.native $([ -x "$T/bin/jq-native" ] && echo built || echo missing), jq.wasm $([ -s "$T/bin/jq.wasm" ] && echo built || echo missing)"; fi
+# readdir by itself: a folder of 10000 files, only names and types are read; the guest asks for no stat
+if [ -x "$T/bin/rd-native" ] && [ -s "$T/bin/rd.wasm" ]; then
+  NOTE="rd.c: 20 passes over a folder of 10000 files, names and types only (the one-line summary of the engine's cost per entry is time / 200000)" row rd-list rd "$T/bin/rd-native /a/d10k 20" "$T/bin/rd.wasm $V -- /a/d10k 20"
+  NOTE="rd.c: 5 passes, a stat of every entry" row rd-stat rd "$T/bin/rd-native /a/d10k 5 s" "$T/bin/rd.wasm $V -- /a/d10k 5 s"
+else echo "RESULT | tmatrix | rd | not measured | rd-native $([ -x "$T/bin/rd-native" ] && echo built || echo missing), rd.wasm $([ -s "$T/bin/rd.wasm" ] && echo built || echo missing)"; fi
 # coreutils (uutils in WASM, GNU native)
 NOTE="uutils coreutils in WASM, GNU native; copies a tree: opens, reads, creates, writes" PRE='mkdir -p /a/cp-@S@' POST='find /a/cp-@S@ -type f -printf "%P %s\n" | LC_ALL=C sort | md5sum' SIZES=1 \
   row cp-r coreutils "cp -r /t/lib /a/cp-@S@/" "$P_CU --entrypoint cp $V -- -r /t/lib /a/cp-@S@/"
