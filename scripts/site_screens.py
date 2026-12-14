@@ -3,6 +3,8 @@
 
     site_screens.py list                          the scenes, one per line
     site_screens.py check-data                    the scene data and scripts/demo_apps.toml agree
+    site_screens.py cargo-packages                the cargo packages of the apps of the scenes, one per line (the app is named by its
+                                                  identity, the package by `cargo_package` of scripts/demo_apps.toml)
     site_screens.py features                      the cargo features some binary needs (package/feature, comma separated)
     site_screens.py scenarios <dir>               one scenario file per scene in <dir>/<slug>/, and <dir>/plan.json
     site_screens.py run <bins> <dir> <shots>      every scenario of <dir> in its app (<bins>/<package>); the pictures land in <shots>
@@ -404,6 +406,12 @@ def demo_apps():
     with open(DEMO_APPS, "rb") as fh:
         m = tomllib.load(fh)
     return {a["package"]: a for a in m.get("app", [])}
+
+
+def cargo_package_of(package):
+    """The cargo package of an app that the scenes name by its identity: `cargo_package` of its entry in scripts/demo_apps.toml,
+    else the name itself (a package that is not an app of the demo list, the preview window of the forge views)."""
+    return demo_apps().get(package, {}).get("cargo_package", package)
 
 
 # The command line of the apps that do not take the shared kit's switches. `data` is the switch for the data folder (the
@@ -1524,9 +1532,14 @@ def main(argv):
         for app, scene in scenes_of(m, only, heroes=True):
             print("%s\t%s\t%s\t%dx%d@%dx\t%s" % (app["package"], app["slug"], scene["id"], scene["width"], scene["height"], scene["scale"], scene["name"]))
         return 0
+    if cmd == "cargo-packages":
+        # what `cargo build -p` takes: the app is named by its identity, the package may have another name
+        for package in sorted({cargo_package_of(app["package"]) for app, _ in scenes_of(m, only, heroes=True)}):
+            print(package)
+        return 0
     if cmd == "features":
         # the features some package needs for its binary, as cargo takes them: package/feature,package/feature
-        wanted = {(app["package"], f) for app, _ in scenes_of(m, only, heroes=True) for f in app.get("features", [])}
+        wanted = {(cargo_package_of(app["package"]), f) for app, _ in scenes_of(m, only, heroes=True) for f in app.get("features", [])}
         print(",".join("%s/%s" % pair for pair in sorted(wanted)))
         return 0
     if cmd == "check-data":
