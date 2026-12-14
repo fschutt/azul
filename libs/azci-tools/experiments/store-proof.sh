@@ -20,6 +20,8 @@ D="${RUNNER_TEMP:-$PWD/.store-proof}/store-proof"
 mkdir -p "$D"
 echo "=================== upload-test.py"
 python3 libs/azci-tools/upload-test.py "$D" || fail=1
+echo "=================== ingest-times-test.py (every file and folder of a package gets the time that npm gives)"
+python3 -I libs/azci-tools/ingest-times-test.py "$D/ingest-times-test" || fail=1
 echo "=================== store-publish-test.py (run ids are digits, a run must be a success, the exact go, the secrets only in the step write)"
 python3 -I libs/azci-tools/experiments/store-publish-test.py "$D/store-publish-test" || fail=1
 if [ -n "${WORKER_SHA:-}" ]; then
