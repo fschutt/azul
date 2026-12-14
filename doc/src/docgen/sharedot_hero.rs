@@ -20,6 +20,7 @@ use super::{
     favicon,
     orb::{self, LOGO_C, LOGO_R, LOGO_RIM, LOGO_SIZE},
 };
+use crate::l10n;
 
 /// The size of the picture in units. The text is at least 13 units, so it reads at the width of a
 /// phone.
@@ -104,24 +105,27 @@ static ARROWS: [Arrow; 4] = [
     Arrow { name: "domain", from: End::Orb("workspace"), to: End::Orb("proxy-1"), bend: -0.15, gold: true, sync: None },
 ];
 
-/// Labels: x, y, class, text. The ones on the Sync orbs and the two over the ring are placed by [`svg`].
+/// Labels: x, y, class, key of the words (`doc/l10n/en/common.ftl`). The ones on the Sync orbs and the two over the ring are
+/// placed by [`svg`].
 static LABELS: [(f64, f64, &str, &str); 6] = [
-    (58.0, 100.0, "pg-role", "Developer"),
-    (58.0, 116.0, "pg-prog", "Wordpress.sdt"),
-    (195.0, 236.0, "pg-role", "Proxy"),
-    (271.0, 226.0, "pg-role", "Users"),
-    (94.0, 184.0, "pg-role", "Admin"),
-    (94.0, 200.0, "pg-prog", "Workspace"),
+    (58.0, 100.0, "pg-role", "pages-hero-developer"),
+    (58.0, 116.0, "pg-prog", "pages-hero-site-file"),
+    (195.0, 236.0, "pg-role", "pages-hero-proxy"),
+    (271.0, 226.0, "pg-role", "pages-hero-users"),
+    (94.0, 184.0, "pg-role", "pages-hero-admin"),
+    (94.0, 200.0, "pg-prog", "pages-hero-workspace"),
 ];
 
-/// The tiny labels of the Sync orbs: orb, its lines of text, and whether they stand above the orb.
-static TAGS: [(&str, &[&str], bool); 2] = [("sync-1", &["Sync"], true), ("sync-2", &["Sync", "via link"], false)];
-/// The two lines over a ring: ring, first line (a role), second line (a program line).
-static RING_LABELS: [(&str, &str, &str); 1] = [("store", "Storage Mesh", "encrypted")];
+/// The tiny labels of the Sync orbs: orb, the keys of its lines of text, and whether they stand above the orb.
+static TAGS: [(&str, &[&str], bool); 2] = [
+    ("sync-1", &["pages-hero-sync"], true),
+    ("sync-2", &["pages-hero-sync", "pages-hero-via-link"], false),
+];
+/// The two lines over a ring: ring, key of the first line (a role), key of the second line (a program line).
+static RING_LABELS: [(&str, &str, &str); 1] = [("store", "pages-hero-storage-mesh", "pages-hero-encrypted")];
 
-/// The description of the picture, the same as its `<title>`.
-static ALT: &str = "A developer sends a site to a safe store. A server shows it to visitors. \
-                    An administrator points the address at the server.";
+/// The key of the description of the picture, the same as its `<title>`.
+static ALT_KEY: &str = "pages-hero-alt";
 
 // ---- the seed, the generator of numbers, smooth noise ------------------------------------------------
 
@@ -784,9 +788,9 @@ fn orb_use(accent: &str, cx: f64, cy: f64, d: f64) -> String {
     format!("<use href=\"#o{letter}\" transform=\"translate({} {})scale({k})\"/>", n(cx - d / 2.0), n(cy - d / 2.0))
 }
 
-fn text(x: f64, y: f64, class: &str, s: &str, start: bool) -> String {
+fn text(x: f64, y: f64, class: &str, key: &str, start: bool) -> String {
     let anchor = if start { "" } else { " text-anchor=\"middle\"" };
-    format!("<text class=\"{class}\" x=\"{}\" y=\"{}\"{anchor}>{s}</text>", n(x), n(y))
+    format!("<text class=\"{class}\" x=\"{}\" y=\"{}\"{anchor}>{}</text>", n(x), n(y), l10n::en(key))
 }
 
 // ---- the document ------------------------------------------------------------------------------------
@@ -886,9 +890,10 @@ pub fn svg() -> String {
     for (x, y, class, s, start) in labels {
         body.push_str(&text(x, y, class, s, start));
     }
+    let alt = l10n::en(ALT_KEY);
     format!(
         "<svg class=\"pages-hero-svg\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {VIEW_W} {VIEW_H}\" role=\"img\" \
-         aria-label=\"{ALT}\"><title>{ALT}</title><defs>{}</defs>{body}</svg>\n",
+         aria-label=\"{alt}\"><title>{alt}</title><defs>{}</defs>{body}</svg>\n",
         defs()
     )
 }

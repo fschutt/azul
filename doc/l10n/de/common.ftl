@@ -1,0 +1,15 @@
+# Words that more than one area of the site uses.
+
+terminal-copy-command = Kopieren: { $command }
+terminal-command = Befehl: { $command }
+pages-hero-developer = Entwickler
+pages-hero-site-file = Wordpress.sdt
+pages-hero-proxy = Proxy
+pages-hero-users = Nutzer
+pages-hero-admin = Admin
+pages-hero-workspace = Workspace
+pages-hero-sync = Sync
+pages-hero-via-link = per Link
+pages-hero-storage-mesh = Storage Mesh
+pages-hero-encrypted = verschlüsselt
+pages-hero-alt = Ein Entwickler schickt eine Website an einen sicheren Speicher. Ein Server zeigt sie Besuchern. Ein Administrator richtet die Adresse auf den Server.

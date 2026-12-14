@@ -64,6 +64,14 @@ fn a_marked_element_covers_what_is_inside_it() {
 }
 
 #[test]
+fn a_command_of_a_terminal_panel_is_no_text_of_the_page() {
+    let panel = "<div class=\"install-step\"><span class=\"command\">azci run -- echo hello</span><button data-copy=\"x\" data-i18n=\"shell-copy\">Copy</button></div>";
+    assert!(unmarked(panel, &brands()).is_empty());
+    let other = "<span class=\"commander\">azci run echo hello</span>";
+    assert_eq!(unmarked(other, &brands()).len(), 1);
+}
+
+#[test]
 fn a_meta_description_is_a_text() {
     let page = "<meta name=\"description\" content=\"Azul is a GUI library\"><meta name=\"description\" content=\"Azul is a GUI library\" data-i18n-attr=\"content:k\">";
     assert_eq!(unmarked(page, &brands()), vec!["<meta description=\"Azul is a GUI library\">".to_string()]);

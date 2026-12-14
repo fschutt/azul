@@ -137,6 +137,17 @@ fn build(project_root: &Path, site: &Path) -> anyhow::Result<()> {
 /// A name as the value of a line of a file: a name that is a term is written as the term, a brace as a literal.
 fn ftl_value(text: &str, terms: &BTreeMap<String, String>) -> String {
     let mut out = text.replace('{', "{ \"{\" }").replace('}', "{ \"}\" }");
+    // a `<` that looks like the start of a tag is a literal, or the file would be refused
+    let chars: Vec<char> = out.chars().collect();
+    let mut escaped = String::with_capacity(out.len());
+    for (i, c) in chars.iter().enumerate() {
+        if *c == '<' && chars.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic() || *n == '/') {
+            escaped.push_str("{ \"<\" }");
+        } else {
+            escaped.push(*c);
+        }
+    }
+    out = escaped;
     for (id, name) in terms {
         let mut written = String::new();
         let mut rest = out.as_str();
@@ -232,6 +243,13 @@ fn sync_mirrors(project_root: &Path) -> anyhow::Result<()> {
         "app-workspace",
         "The section of the app of the suite on the front page, from the copy of the app in api.json.",
         &suite,
+        &english.terms,
+    )?;
+    write_area(
+        &doc_dir,
+        "products",
+        "The pages of the products, from doc/product_pages.toml, doc/page_headlines.toml and doc/page_cta.toml.",
+        &crate::docgen::product_page::mirror_entries(),
         &english.terms,
     )?;
     Ok(())

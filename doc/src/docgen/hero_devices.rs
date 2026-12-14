@@ -26,6 +26,7 @@ use super::{
     site_screens::{self, webp_dimensions},
 };
 use crate::docgen::example_block::esc;
+use crate::l10n;
 
 /// The folder of the pictures in the input and on the site.
 pub const DIR: &str = site_screens::HERO_DIR;
@@ -227,6 +228,19 @@ pub fn find<'a>(heroes: &'a [Hero], name: &str) -> Option<&'a Hero> {
     heroes.iter().find(|h| h.name == name)
 }
 
+/// The key of the description of a picture: `hero-<name>-alt`. The English is the `alt` of its `[[hero]]` in the scene data.
+pub fn alt_key(name: &str) -> String {
+    format!("hero-{name}-alt")
+}
+
+/// The descriptions of the pictures with their keys, from the scene data. `azul-doc l10n sync-mirrors` writes them with the words of
+/// the pages of the products.
+pub fn mirror_entries() -> Vec<(String, String)> {
+    data(site_screens::DATA_TOML)
+        .map(|(_, list)| list.iter().map(|h| (alt_key(h.name()), h.alt.clone())).collect())
+        .unwrap_or_default()
+}
+
 /// The picture of a product for its top band: a figure with one image. The image carries its size in CSS px, so the page does not
 /// jump, and the alt text of the data. It is the first picture of the page, so it loads at once. An empty string when the build has
 /// no picture of the product.
@@ -238,7 +252,7 @@ pub fn picture_html(heroes: &[Hero], product: &str) -> String {
         "<figure class=\"hero-devices\"><img class=\"hero-devices-img\" src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" \
          fetchpriority=\"high\" decoding=\"async\"></figure>\n",
         esc(&hero.url()),
-        esc(&hero.alt),
+        l10n::mirror(&alt_key(&hero.name), &hero.alt),
         hero.width / SCALE,
         hero.height / SCALE
     )

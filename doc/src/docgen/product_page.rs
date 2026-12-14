@@ -13,6 +13,7 @@ use serde_derive::Deserialize;
 use super::example_block;
 use super::site_map::{Product, SiteMap};
 use crate::docgen::example_block::esc;
+use crate::l10n;
 
 /// The stylesheet of /ui that holds the two-column grid of its example blocks.
 pub static LANDING_CSS_LINK: &str = "<link rel=\"stylesheet\" href=\"/ui-landing.css\">";
@@ -88,6 +89,10 @@ pub struct Feature {
     /// panel of the size of the picture (`pf-shot-empty`), so the page keeps its two columns.
     #[serde(skip)]
     pub placeholder: bool,
+    /// Set by the build, never by the data: the start of the keys of the words of this block (`pp-ci-f3`). A block with no key
+    /// (the blocks of the storage pages, of the tools) has its words as they are.
+    #[serde(skip)]
+    pub key: Option<String>,
 }
 
 /// One entry of a list of definitions: the term, shown as code, and the words that say what it is or does.
@@ -437,6 +442,85 @@ pub fn feature_problems(what: &str, feature: &Feature) -> Vec<String> {
     problems
 }
 
+/// The key of a text of the page of a product: `pp-<product>-<what>`. The English is in `doc/product_pages.toml`, in
+/// `doc/page_headlines.toml` or in `doc/page_cta.toml`, and `azul-doc l10n sync-mirrors` writes it to `doc/l10n/en/products.ftl`.
+pub fn page_key(product: &str, what: &str) -> String {
+    format!("pp-{product}-{what}")
+}
+
+/// The start of the keys of the words of the block `index` (from 0) of the page of a product.
+pub fn feature_key(product: &str, index: usize) -> String {
+    format!("pp-{product}-f{}", index + 1)
+}
+
+/// A text of a block: the key's token when the block has a key, else the words escaped as they are.
+fn feature_text(feature: &Feature, what: &str, english: &str) -> String {
+    match &feature.key {
+        Some(base) => l10n::mirror(&format!("{base}-{what}"), english),
+        None => esc(english),
+    }
+}
+
+/// The English of the words of one block, with their keys.
+fn feature_entries(base: &str, feature: &Feature, out: &mut Vec<(String, String)>) {
+    out.push((format!("{base}-name"), feature.name.clone()));
+    out.push((format!("{base}-text"), feature.text.clone()));
+    if let Some(flag) = &feature.flag {
+        out.push((format!("{base}-flag"), flag.clone()));
+    }
+    for (i, item) in feature.items.iter().enumerate() {
+        out.push((format!("{base}-item-{}", i + 1), item.clone()));
+    }
+    for (i, definition) in feature.definitions.iter().enumerate() {
+        out.push((format!("{base}-def-{}", i + 1), definition.text.clone()));
+    }
+    if let Some(image) = &feature.image {
+        out.push((format!("{base}-alt"), image.alt.clone()));
+    }
+    if let Some(pair) = &feature.image_pair {
+        out.push((format!("{base}-alt-mobile"), pair.mobile.alt.clone()));
+        out.push((format!("{base}-alt-desktop"), pair.desktop.alt.clone()));
+    }
+}
+
+/// The words of the pages of the products with their keys: the data of the pages, the headlines and the closing lines. This is
+/// what `azul-doc l10n sync-mirrors` writes to `doc/l10n/en/products.ftl`.
+pub fn mirror_entries() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let map = SiteMap::embedded();
+    for page in embedded() {
+        let product = page.product.as_str();
+        if let Some(entry) = map.product(product) {
+            out.push((page_key(product, "title"), page_title(entry)));
+        }
+        if let Some(intro) = &page.intro {
+            out.push((page_key(product, "intro"), intro.clone()));
+        }
+        if let Some(title) = &page.hero_title {
+            out.push((page_key(product, "hero-title"), title.clone()));
+        }
+        for (i, button) in page.buttons.iter().enumerate() {
+            out.push((page_key(product, &format!("btn-{}", i + 1)), button.label.clone()));
+        }
+        for (i, feature) in page.features.iter().enumerate() {
+            feature_entries(&feature_key(product, i), feature, &mut out);
+        }
+    }
+    for headline in headlines() {
+        let text = headline.text.trim();
+        if !text.is_empty() {
+            out.push((page_key(&headline.product, "headline"), text.to_string()));
+        }
+    }
+    for product in super::hero_devices::CTA_PRODUCTS {
+        if let Some(title) = super::closing_band::title_of(product) {
+            out.push((page_key(product, "cta"), title));
+        }
+    }
+    out.extend(super::hero_devices::mirror_entries());
+    out
+}
+
 /// A block that has a picture or code stands in two columns on a desktop, as the example blocks of
 /// /ui do: the words on one side, the picture or the code on the other. On a phone the parts stand
 /// one below the other.
@@ -464,15 +548,19 @@ fn lists_html(feature: &Feature) -> String {
     let mut out = String::new();
     if !feature.items.is_empty() {
         out.push_str("<ul class=\"pf-items\">\n");
-        for item in &feature.items {
-            out.push_str(&format!("<li>{}</li>\n", esc(item)));
+        for (i, item) in feature.items.iter().enumerate() {
+            out.push_str(&format!("<li>{}</li>\n", feature_text(feature, &format!("item-{}", i + 1), item)));
         }
         out.push_str("</ul>\n");
     }
     if !feature.definitions.is_empty() {
         out.push_str("<dl class=\"pf-defs\">\n");
-        for definition in &feature.definitions {
-            out.push_str(&format!("<dt><code>{}</code></dt>\n<dd>{}</dd>\n", esc(&definition.term), esc(&definition.text)));
+        for (i, definition) in feature.definitions.iter().enumerate() {
+            out.push_str(&format!(
+                "<dt><code>{}</code></dt>\n<dd>{}</dd>\n",
+                esc(&definition.term),
+                feature_text(feature, &format!("def-{}", i + 1), &definition.text)
+            ));
         }
         out.push_str("</dl>\n");
     }
@@ -484,32 +572,31 @@ fn words_html(feature: &Feature) -> String {
     let flag = feature
         .flag
         .as_ref()
-        .map(|f| format!(" <span class=\"pf-flag\">{}</span>", esc(f)))
+        .map(|f| format!(" <span class=\"pf-flag\">{}</span>", feature_text(feature, "flag", f)))
         .unwrap_or_default();
     format!(
         "<h2>{}{flag}</h2>\n<p>{}</p>\n{}",
-        esc(&feature.name),
-        esc(&feature.text),
+        feature_text(feature, "name", &feature.name),
+        feature_text(feature, "text", &feature.text),
         lists_html(feature)
     )
 }
 
-fn image_html(image: &Image) -> String {
+fn image_html(image: &Image, alt: &str) -> String {
     format!(
-        "<img class=\"pf-shot\" src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
+        "<img class=\"pf-shot\" src=\"{}\" alt=\"{alt}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
         esc(&image.src),
-        esc(&image.alt),
         image.width,
         image.height
     )
 }
 
-fn image_pair_html(pair: &ImagePair) -> String {
+fn image_pair_html(pair: &ImagePair, feature: &Feature) -> String {
     let shot = |image: &Image, platform: &str| {
         format!(
             "<img class=\"app-feature-shot app-feature-shot-{platform}\" src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
             esc(&image.src),
-            esc(&image.alt),
+            feature_text(feature, &format!("alt-{platform}"), &image.alt),
             image.width,
             image.height
         )
@@ -539,12 +626,12 @@ fn feature_intro_html(feature: &Feature) -> String {
     let flag = feature
         .flag
         .as_ref()
-        .map(|f| format!(" <span class=\"pf-flag\">{}</span>", esc(f)))
+        .map(|f| format!(" <span class=\"pf-flag\">{}</span>", feature_text(feature, "flag", f)))
         .unwrap_or_default();
-    let description = format!("<p>{}</p>\n{}", esc(&feature.text), lists_html(feature));
+    let description = format!("<p>{}</p>\n{}", feature_text(feature, "text", &feature.text), lists_html(feature));
     format!(
         "<div class=\"feature-intro\">\n<h2 class=\"feature-title\">{name}{flag}</h2>\n<div class=\"description\">\n{description}</div>\n</div>\n",
-        name = esc(&feature.name),
+        name = feature_text(feature, "name", &feature.name),
     )
 }
 
@@ -559,18 +646,18 @@ pub fn pair_section_html(feature: &Feature) -> String {
     let grid = if right.is_some() { "ui-example-grid" } else { "ui-example-grid pf-image-only" };
     let mut out = format!(
         "<section class=\"feature-section\" aria-label=\"{label}\">\n<div class=\"container\">\n<div class=\"{grid}\">\n{intro}",
-        label = esc(&feature.name),
+        label = feature_text(feature, "name", &feature.name),
         intro = feature_intro_html(feature),
     );
     if let Some(image) = &feature.image {
         out.push_str(&format!(
             "<div class=\"feature-image\">\n<div class=\"screenshot-wrapper\">\n{}</div>\n</div>\n",
-            image_html(image)
+            image_html(image, &feature_text(feature, "alt", &image.alt))
         ));
     } else if let Some(pair) = &feature.image_pair {
         out.push_str(&format!(
             "<div class=\"feature-image feature-image-pair\">\n{}</div>\n",
-            image_pair_html(pair)
+            image_pair_html(pair, feature)
         ));
     } else if feature.placeholder {
         out.push_str(&format!(
@@ -590,7 +677,7 @@ pub fn pair_section_html(feature: &Feature) -> String {
 pub fn plain_section_html(feature: &Feature) -> String {
     format!(
         "<section class=\"feature-section\" aria-label=\"{label}\">\n<div class=\"container\">\n{intro}</div>\n</section>\n",
-        label = esc(&feature.name),
+        label = feature_text(feature, "name", &feature.name),
         intro = feature_intro_html(feature),
     )
 }
@@ -634,8 +721,8 @@ pub fn page_html(product: &Product, features: &[Feature]) -> String {
     page_html_with(product, features, &[])
 }
 
-/// The buttons under the title: the first is the primary one.
-fn buttons_html(buttons: &[Button]) -> String {
+/// The buttons under the title of the page of `product`: the first is the primary one.
+fn buttons_html(product: &str, buttons: &[Button]) -> String {
     if buttons.is_empty() {
         return String::new();
     }
@@ -645,7 +732,7 @@ fn buttons_html(buttons: &[Button]) -> String {
         out.push_str(&format!(
             "<a class=\"btn {kind}\" href=\"{}\">{}</a>",
             esc(&b.href),
-            esc(&b.label)
+            l10n::mirror(&page_key(product, &format!("btn-{}", i + 1)), &b.label)
         ));
     }
     out.push_str("</p>\n");
@@ -654,7 +741,12 @@ fn buttons_html(buttons: &[Button]) -> String {
 
 /// The sentences under the title of a page, in the band at the top: what the product is.
 pub fn intro_html(intro: &str) -> String {
-    format!("<p class=\"hero-subtitle\">{}</p>\n", esc(intro))
+    intro_words_html(&esc(intro))
+}
+
+/// [`intro_html`] for words that are already HTML: escaped text or the token of a key.
+fn intro_words_html(words: &str) -> String {
+    format!("<p class=\"hero-subtitle\">{words}</p>\n")
 }
 
 /// The top of a product page, in the one order of every product of the suite: the title, the
@@ -668,9 +760,14 @@ pub fn top_html(title: &str, intro: Option<&str>, main: &str, web: &str) -> Stri
 
 /// [`top_html`] with a right-column element inside the hero container (such as a product picture).
 pub fn top_html_with_media(title: &str, intro: Option<&str>, main: &str, web: &str, media: &str) -> String {
-    hero_with_media(
-        title,
-        &format!("{}{main}{web}", intro.map(intro_html).unwrap_or_default()),
+    top_html_with_media_html(&esc(title), intro.map(esc).as_deref(), main, web, media)
+}
+
+/// [`top_html_with_media`] for a title and an intro that are already HTML (the token of a key, for example).
+fn top_html_with_media_html(title_html: &str, intro_html: Option<&str>, main: &str, web: &str, media: &str) -> String {
+    hero_with_media_html(
+        title_html,
+        &format!("{}{main}{web}", intro_html.map(intro_words_html).unwrap_or_default()),
         media,
     )
 }
@@ -701,12 +798,14 @@ pub fn hero_media_block_html(media: &str) -> String {
     format!("<section class=\"pf-hero-media\">\n<div class=\"container\">\n{media}</div>\n</section>\n")
 }
 
-/// The terminal panel of a page, for the right column of the top band.
-fn hero_terminal_html(title: Option<&str>, lines: &[String]) -> String {
+/// The terminal panel of the page of `product`, for the right column of the top band.
+fn hero_terminal_html(product: &str, title: Option<&str>, lines: &[String]) -> String {
     if lines.is_empty() {
         return String::new();
     }
-    let heading = title.map(|t| format!("<p class=\"pf-media-title\">{}</p>\n", esc(t))).unwrap_or_default();
+    let heading = title
+        .map(|t| format!("<p class=\"pf-media-title\">{}</p>\n", l10n::mirror(&page_key(product, "hero-title"), t)))
+        .unwrap_or_default();
     let panel = example_block::terminal_column_html(lines);
     format!("<div class=\"pf-media-terminal\">\n{heading}{panel}\n</div>\n")
 }
@@ -778,29 +877,35 @@ pub fn page_html_with_hero_media(
     // A terminal or architecture diagram is the right column of the band itself. Only a page
     // without either one asks for a composed product picture.
     let hero_media = if !hero_terminal.is_empty() {
-        hero_terminal_html(hero_title, hero_terminal)
+        hero_terminal_html(&product.id, hero_title, hero_terminal)
     } else if hero_diagram.is_some() {
         hero_diagram_html(hero_diagram)
     } else {
         hero_picture_slot(&product.id)
     };
+    // The headline and the intro are words of the data files, so they carry a key. The name of the product is the title of a
+    // page that has no headline.
+    let title = match headline.map(str::trim).filter(|h| !h.is_empty()) {
+        Some(headline) => l10n::mirror(&page_key(&product.id, "headline"), headline),
+        None => esc(&product.name),
+    };
+    let intro = intro.map(|intro| l10n::mirror(&page_key(&product.id, "intro"), intro));
     let main = format!(
         "{}{blocks}{closing}",
-        top_html_with_media(
-            heading_of(&product.name, headline),
-            intro,
-            &buttons_html(buttons),
-            "",
-            &hero_media
-        ),
+        top_html_with_media_html(&title, intro.as_deref(), &buttons_html(&product.id, buttons), "", &hero_media),
         closing = closing_band_slot(&product.id)
     );
-    shell(
-        &format!("{} - Azlin", product.name),
-        &product.accent,
-        &product.id,
-        &main,
-    )
+    shell_with_head_html(&page_title_html(product), &product.accent, &product.id, &main, "")
+}
+
+/// The title of the page of a product, as the tab shows it: `<name> - Azlin`, with the key of the title.
+fn page_title_html(product: &Product) -> String {
+    l10n::mirror(&page_key(&product.id, "title"), &page_title(product))
+}
+
+/// The English of the title of the page of a product.
+fn page_title(product: &Product) -> String {
+    format!("{} - Azlin", product.name)
 }
 
 /// The band at the top of a page: the title, and `after` below it.
@@ -810,13 +915,17 @@ pub fn hero_html(title: &str, after: &str) -> String {
 
 /// [`hero_html`] with an optional right-column element (`media`) inside the hero container.
 fn hero_with_media(title: &str, after: &str, media: &str) -> String {
+    hero_with_media_html(&esc(title), after, media)
+}
+
+/// [`hero_with_media`] with a title that is already HTML.
+fn hero_with_media_html(title_html: &str, after: &str, media: &str) -> String {
     format!(
         "<section class=\"hero\" aria-labelledby=\"hero-heading\">\n\
          <div class=\"container\"><div class=\"hero-content\">\n\
-         <h1 id=\"hero-heading\">{}</h1>\n{after}\
+         <h1 id=\"hero-heading\">{title_html}</h1>\n{after}\
          </div>{media}</div>\n\
-         </section>\n",
-        esc(title)
+         </section>\n"
     )
 }
 
@@ -848,6 +957,11 @@ pub fn shell(title: &str, accent: &str, page_id: &str, main: &str) -> String {
 
 /// [`shell`] with more tags in the head of the page, for example `noindex` on a hidden page.
 pub fn shell_with_head(title: &str, accent: &str, page_id: &str, main: &str, extra_head: &str) -> String {
+    shell_with_head_html(&esc(title), accent, page_id, main, extra_head)
+}
+
+/// [`shell_with_head`] with a title that is already HTML: escaped words or the token of a key.
+fn shell_with_head_html(title_html: &str, accent: &str, page_id: &str, main: &str, extra_head: &str) -> String {
     // The page shell, with markers for the parts this module fills in.
     let template = crate::live_templates::template!("product.template.html");
     // The editorial feature sections, two-column blocks and terminal panels take their layout from
@@ -863,7 +977,7 @@ pub fn shell_with_head(title: &str, accent: &str, page_id: &str, main: &str, ext
     };
     let head = format!("{landing}{extra_head}");
     template
-        .replace("@TITLE@", &esc(title))
+        .replace("@TITLE@", title_html)
         .replace("@ACCENT@", accent)
         .replace("@TILE@", &tile_for(page_id).map(|t| format!(" data-tile=\"{t}\"")).unwrap_or_default())
         .replace("@FAVICON@", &super::favicon::links_or(page_id, &super::default_icon_links("", '"', "    ")))
@@ -900,7 +1014,7 @@ pub fn pages_for(map: &SiteMap, heroes: Option<&[super::hero_devices::Hero]>) ->
             page_html_with_hero_media(
                 product,
                 data.intro.as_deref(),
-                &features_for_build(&data.features, heroes),
+                &features_for_build(&data.product, &data.features, heroes),
                 &data.buttons,
                 data.hero_title.as_deref(),
                 &data.hero_terminal,
@@ -914,13 +1028,15 @@ pub fn pages_for(map: &SiteMap, heroes: Option<&[super::hero_devices::Hero]>) ->
 
 /// The blocks of a page for a build: the pictures that point into the folder of the hero pictures are taken out when the build has no hero
 /// pictures at all, and the block shows the empty panel (`placeholder`) where the picture was.
-fn features_for_build(features: &[Feature], heroes: Option<&[super::hero_devices::Hero]>) -> Vec<Feature> {
+fn features_for_build(product: &str, features: &[Feature], heroes: Option<&[super::hero_devices::Hero]>) -> Vec<Feature> {
     let none_at_all = heroes.is_some_and(<[_]>::is_empty);
     let prefix = format!("/{}/", super::hero_devices::DIR);
     features
         .iter()
         .cloned()
-        .map(|mut feature| {
+        .enumerate()
+        .map(|(index, mut feature)| {
+            feature.key = Some(feature_key(product, index));
             if none_at_all && feature.image.as_ref().is_some_and(|image| image.src.starts_with(&prefix)) {
                 feature.image = None;
                 feature.placeholder = true;

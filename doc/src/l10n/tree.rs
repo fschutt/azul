@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 use super::{
     langs::Language,
-    scan::{attr, scan, Ev},
+    scan::{attr, scan, Attr, Ev},
 };
 
 /// The address of a page of the site from its path under the site folder (`storage/index.html` is `/storage`).
@@ -78,6 +78,11 @@ pub fn has_words(text: &str, brands: &BTreeSet<String>) -> bool {
         .any(|w| !brands.contains(w.as_str()) && !is_name_like(w))
 }
 
+/// Whether an element holds a command of a terminal panel (`<span class="command">`): what a person types is no text of the page.
+fn is_command(attrs: &[Attr]) -> bool {
+    attr(attrs, "class").is_some_and(|c| c.split_whitespace().any(|t| t == "command"))
+}
+
 struct Frame {
     /// The element and what is in it stays English.
     island: bool,
@@ -107,7 +112,8 @@ pub fn unmarked(html: &str, brands: &BTreeSet<String>) -> Vec<String> {
                 let own_island = attrs.iter().any(|a| a.name == "data-i18n-en")
                     || attr(&attrs, "translate") == Some("no")
                     || lang.is_some_and(|l| !l.to_ascii_lowercase().starts_with("en"))
-                    || CODE_LIKE.contains(&name.as_str());
+                    || CODE_LIKE.contains(&name.as_str())
+                    || is_command(&attrs);
                 let island = parent_island || own_island;
                 let covers_all = parent_covers
                     || attrs

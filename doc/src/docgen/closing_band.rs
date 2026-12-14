@@ -14,6 +14,7 @@
 
 use serde_derive::Deserialize;
 use crate::docgen::example_block::esc;
+use crate::l10n;
 
 /// The most words of a closing line.
 pub const TITLE_WORDS_MAX: usize = 8;
@@ -148,13 +149,18 @@ pub fn buttons_of(page: &str) -> Vec<String> {
 /// The band: the line, when there is one, and the buttons. An empty string without a button. A band without a line has no heading and
 /// no `aria-labelledby`.
 pub fn band_html(title: Option<&str>, buttons: &[String]) -> String {
+    band_words_html(title.map(esc).as_deref(), buttons)
+}
+
+/// [`band_html`] for a line that is already HTML: escaped text or the token of a key.
+fn band_words_html(title_html: Option<&str>, buttons: &[String]) -> String {
     if buttons.is_empty() {
         return String::new();
     }
-    let (labelled, heading) = match title {
+    let (labelled, heading) = match title_html {
         Some(title) => (
             " aria-labelledby=\"cta-band-heading\"",
-            format!("<h2 id=\"cta-band-heading\">{}</h2>\n", esc(title)),
+            format!("<h2 id=\"cta-band-heading\">{title}</h2>\n"),
         ),
         None => ("", String::new()),
     };
@@ -173,7 +179,10 @@ pub fn band_html(title: Option<&str>, buttons: &[String]) -> String {
 /// page has no button.
 pub fn band_for(product: &str, page: &str) -> String {
     match line_of(product) {
-        Some(line) => band_html(line.cta_title.as_deref(), &buttons_of(page)),
+        Some(line) => {
+            let title = line.cta_title.as_deref().map(|t| l10n::mirror(&super::product_page::page_key(product, "cta"), t));
+            band_words_html(title.as_deref(), &buttons_of(page))
+        }
         None => String::new(),
     }
 }

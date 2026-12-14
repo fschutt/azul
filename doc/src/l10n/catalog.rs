@@ -25,6 +25,7 @@ pub static EN_FILES: &[(&str, &str)] = &[
     ("common", include_str!("../../l10n/en/common.ftl")),
     ("front", include_str!("../../l10n/en/front.ftl")),
     ("nav", include_str!("../../l10n/en/nav.ftl")),
+    ("products", include_str!("../../l10n/en/products.ftl")),
     ("shell", include_str!("../../l10n/en/shell.ftl")),
 ];
 
@@ -32,7 +33,7 @@ pub static EN_FILES: &[(&str, &str)] = &[
 /// copy of the apps in `api.json`, the scenes of the screenshots). A key of such an area that no page uses any more is a
 /// note, not an error: a page was renamed in its own file. The English of such an area is the text of that file, so it may
 /// hold a straight double quote, which a translation may not.
-pub static MIRROR_AREAS: &[&str] = &["nav", "appcards", "app-workspace"];
+pub static MIRROR_AREAS: &[&str] = &["nav", "appcards", "app-workspace", "products"];
 
 /// One message.
 #[derive(Debug, Clone, PartialEq, Eq)]

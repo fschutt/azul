@@ -161,7 +161,7 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
             with_tokens += 1;
             if !is_offered {
                 let left = tree::unmarked(&html, &brands);
-                near.push((left.len(), rel.clone(), left.into_iter().take(4).collect()));
+                near.push((left.len(), rel.clone(), left.into_iter().take(16).collect()));
             }
         }
         // a mirrored key is a key of the catalog whose English is kept in another file
@@ -262,8 +262,10 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
         offered_seen.len()
     ));
     near.sort();
-    for (count, rel, first) in near.iter().take(14) {
-        lines.push(format!("l10n: not offered, {rel}: {count} text(s) that are no key{}", if first.is_empty() { String::new() } else { format!(": {}", first.join(" | ")) }));
+    // the six pages that are nearest to being offered show their texts, the others a few
+    for (at, (count, rel, first)) in near.iter().take(14).enumerate() {
+        let shown: Vec<&str> = first.iter().take(if at < 6 { 16 } else { 3 }).map(String::as_str).collect();
+        lines.push(format!("l10n: not offered, {rel}: {count} text(s) that are no key{}", if shown.is_empty() { String::new() } else { format!(": {}", shown.join(" | ")) }));
     }
     if !drifted.is_empty() {
         let shown: Vec<&str> = drifted.iter().take(5).map(String::as_str).collect();
