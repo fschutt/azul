@@ -132,9 +132,9 @@ pub fn connect_local(store: &Store, bundle: &Bundle) -> Result<(), Failure> {
 ///
 /// # Errors
 ///
-/// A usage failure (64) for a key that is not 64 hexadecimal digits.
+/// A usage failure (64) for an id that is not 64 hexadecimal digits.
 pub fn parse_publisher(text: &str) -> Result<[u8; 32], Failure> {
-    azlin_sdt::text::unhex::<32>(text).ok_or_else(|| Failure::usage("--publisher is a public key: 64 lower-case hexadecimal digits"))
+    azlin_sdt::text::unhex::<32>(text).ok_or_else(|| Failure::usage("--publisher is the id of a publisher: 64 lower-case hexadecimal digits"))
 }
 
 /// The line the owner reads after connecting.

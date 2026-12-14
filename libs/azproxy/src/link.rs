@@ -6,8 +6,8 @@
 //!
 //! The path is `/l/` and the id of the link (12 characters of `a` to `z` and `2` to `7`) or its slug (3 to 64
 //! characters of `a` to `z`, `0` to `9` and `-`): the shape of `libs/links/src/id.rs`, written here again so that the
-//! proxy does not carry the crates of the server side. The fragment holds `pk`, the public key of the publisher: the
-//! one key that may have signed every file of this page. The proxy keeps that key and the link without its fragment.
+//! proxy does not carry the crates of the server side. The fragment holds `pk`, the id of the publisher: the
+//! one publisher that may have signed every file of this page. The proxy keeps that id and the link without its fragment.
 //! Any other part of the fragment (the share key of a link that is also opened by people) is never read and never
 //! kept. A link with no `pk` is refused: the proxy does not learn a publisher from the first file it sees.
 //!
@@ -147,7 +147,7 @@ pub fn parse(text: &str) -> Result<(PublicLink, Option<[u8; 32]>), String> {
                     if found.is_some() {
                         return Err("the link has two pk in its fragment".to_string());
                     }
-                    found = Some(unhex::<32>(&value.to_ascii_lowercase()).ok_or("pk in the fragment of the link is 64 hexadecimal digits (the public key of the publisher)")?);
+                    found = Some(unhex::<32>(&value.to_ascii_lowercase()).ok_or("pk in the fragment of the link is 64 hexadecimal digits (the id of the publisher)")?);
                 }
             }
             found
@@ -163,7 +163,7 @@ pub fn parse(text: &str) -> Result<(PublicLink, Option<[u8; 32]>), String> {
 /// As [`parse`], and the sentence for a link with no `pk`.
 pub fn parse_pinned(text: &str) -> Result<(PublicLink, [u8; 32]), String> {
     let (link, publisher) = parse(text)?;
-    let publisher = publisher.ok_or("the link has no publisher key: a link for azproxy ends with #pk= and the 64 hexadecimal digits of the public key that signs the page")?;
+    let publisher = publisher.ok_or("the link has no publisher key: a link for azproxy ends with #pk= and the 64 hexadecimal digits of the id of the publisher that signs the page")?;
     Ok((link, publisher))
 }
 

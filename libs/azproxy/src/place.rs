@@ -11,8 +11,8 @@
 //!
 //! `link` is the drive link file of AzDrive and `azdrive` (`drive.json`); a `folder /path` stands in its place
 //! for a drive that is a folder (the test beds, a drive mounted on the server). `follow latest` is the one rule
-//! this version has: the proxy takes the newest file at `object` that it can verify. `publisher` is the public
-//! key that must have signed every version.
+//! this version has: the proxy takes the newest file at `object` that it can verify. `publisher` is the id of the
+//! publisher that must have signed every version.
 //!
 //! The main path is a public link of the storage layer:
 //!
@@ -132,7 +132,7 @@ impl Place {
             return Err(Failure::config("place-follow", format!("`follow {follow}`: this version follows the latest file only (`follow latest`); a pinned root comes with the link runtime")));
         }
         let publisher = match lines.optional("publisher")? {
-            Some(text) => Some(unhex::<32>(text).ok_or_else(|| Failure::config("place-publisher", "the publisher is 64 lower-case hexadecimal digits (a public key)"))?),
+            Some(text) => Some(unhex::<32>(text).ok_or_else(|| Failure::config("place-publisher", "the publisher is 64 lower-case hexadecimal digits (the id of a publisher)"))?),
             None => None,
         };
         lines.end()?;

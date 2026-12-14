@@ -201,7 +201,8 @@ sudo test -d /var/lib/azproxy/sites/c.test && sudo test -d /var/lib/azproxy-two/
 
 echo "== a deploy with a proxy that cannot be reached: the others take the file, the exit status says it"
 cp "$AZPROXY_HOME/proxies/two" "$AZPROXY_HOME/proxies/ghost"
-ghost_key="$(printf 'ab%.0s' $(seq 1 32))"
+ghost_key="$("$azproxy" keygen --root "$base/ghost-root" | sed -n 's/^BRIDGE_PUBLIC=//p')"
+test "${#ghost_key}" = 3330 || { echo "FAIL: the key of the ghost is not the 3,330 digits of a key of suite 3"; exit 1; }
 sed -i "s/^ssh-port .*/ssh-port 2/; s/^bridge-public .*/bridge-public $ghost_key/; /^instance /d" "$AZPROXY_HOME/proxies/ghost"
 "$azproxy" network add main ghost 2>&1 | tee "$base/add-ghost.log"
 has 'added ghost' "$base/add-ghost.log"

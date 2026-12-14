@@ -96,9 +96,12 @@ azproxy status --network main
   site off it with `azproxy site remove HOST --proxy PROXY`.
 * `network add NAME PROXY` does not change the epoch. A file that was packaged before has no key slot for the new proxy, so
   package the sites again.
-* The key slots of this version of the format are of suite 1 (X25519, not post-quantum). They are test fixtures: they stand
-  for the proof of the network. The suite of the hardest strength comes before a page of the owner is packaged (see
-  `libs/sdt/CUT.md`).
+* A key slot is sealed to the key of a proxy with the `seal` role of `azlin-crypto`, suite 3: P-384 and ML-KEM-1024
+  together. The key of a proxy is 1,665 bytes (3,330 hexadecimal digits) and a slot is 1,792 bytes, so the head of a file
+  grows with the number of proxies: 4 KiB for one or two, 8 KiB for three or four, 32 KiB for sixteen. A file is made in
+  one suite, and the keys of the owner and of every proxy must be of it. A mix is refused with a sentence that says what to
+  do. `keygen` announces the key of a proxy of the first version under suite 3 and needs no new key, so installing that
+  proxy again is enough. Suite 1 stays for the test fixtures and for files that a proxy still opens (see `libs/sdt/CUT.md`).
 
 ## A public link
 
@@ -106,8 +109,9 @@ azproxy status --network main
 azproxy follow 'https://drive.azlin.io/l/abcdefghijkl#pk=<64 hexadecimal digits>' --proxy NAME --site HOST
 ```
 
-The part after the `#` is the public key of the publisher. `azproxy package` prints it. The proxy keeps it and takes only
-files that this key signed. The part after the `#` is never sent to the server.
+The part after the `#` is the id of the publisher: 64 hexadecimal digits, the hash of the public keys that sign the page.
+`azproxy package` prints it. The proxy keeps it and takes only files that this publisher signed. The part after the `#` is
+never sent to the server.
 
 What the proxy asks, and what it never does:
 
