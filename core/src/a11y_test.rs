@@ -1286,7 +1286,6 @@ mod autotest_generated {
             accessibility_value: OptionString::Some("value".into()),
             description: OptionString::Some("desc".into()),
             accelerator: OptionVirtualKeyCodeCombo::None,
-            default_action: OptionString::Some("activate".into()),
             states: all_states().into(),
             supported_actions: all_actions().into(),
             labelled_by: OptionDomNodeId::Some(DomNodeId::ROOT),
@@ -1333,10 +1332,6 @@ mod autotest_generated {
 
         let mut differs = a.clone();
         differs.supported_actions = Vec::new().into();
-        assert_ne!(a, differs);
-
-        let mut differs = a.clone();
-        differs.default_action = OptionString::None;
         assert_ne!(a, differs);
     }
 

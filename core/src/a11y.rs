@@ -25,9 +25,6 @@ pub struct AccessibilityInfo {
     pub description: OptionString,
     /// Optional keyboard accelerator.
     pub accelerator: OptionVirtualKeyCodeCombo,
-    /// Optional "default action" description. Only used when there is at least
-    /// one `ComponentEventFilter::DefaultAction` callback present on this node.
-    pub default_action: OptionString,
     /// Possible on/off states, such as focused, focusable, selected, selectable,
     /// visible, protected (for passwords), checked, etc.
     pub states: AccessibilityStateVec,
@@ -99,9 +96,6 @@ impl AccessibilityInfo {
         if patch.accelerator.is_some() {
             self.accelerator = patch.accelerator.clone();
         }
-        if patch.default_action.is_some() {
-            self.default_action = patch.default_action.clone();
-        }
         if !patch.states.as_ref().is_empty() {
             self.states = patch.states.clone();
         }
@@ -167,7 +161,6 @@ impl Default for AccessibilityInfo {
             accessibility_value: OptionString::None,
             description: OptionString::None,
             accelerator: OptionVirtualKeyCodeCombo::None,
-            default_action: OptionString::None,
             states: AccessibilityStateVec::from_const_slice(&[]),
             supported_actions: AccessibilityActionVec::from_const_slice(&[]),
             labelled_by: OptionDomNodeId::None,
@@ -586,7 +579,6 @@ impl SmallAriaInfo {
             },
             states: Vec::new().into(),
             accelerator: OptionVirtualKeyCodeCombo::None,
-            default_action: OptionString::None,
             supported_actions: Vec::new().into(),
             is_live_region: false,
             labelled_by: OptionDomNodeId::None,
@@ -720,7 +712,6 @@ impl ProgressAriaInfo {
             role: AccessibilityRole::ProgressBar,
             states: Vec::new().into(),
             accelerator: OptionVirtualKeyCodeCombo::None,
-            default_action: OptionString::None,
             supported_actions: Vec::new().into(),
             is_live_region: false,
             labelled_by: OptionDomNodeId::None,
@@ -857,7 +848,6 @@ impl MeterAriaInfo {
             role: AccessibilityRole::Indicator,
             states: Vec::new().into(),
             accelerator: OptionVirtualKeyCodeCombo::None,
-            default_action: OptionString::None,
             supported_actions: Vec::new().into(),
             is_live_region: false,
             labelled_by: OptionDomNodeId::None,
@@ -983,7 +973,6 @@ impl DialogAriaInfo {
             role: self.role,
             states: Vec::new().into(),
             accelerator: OptionVirtualKeyCodeCombo::None,
-            default_action: OptionString::None,
             supported_actions: Vec::new().into(),
             is_live_region: false,
             labelled_by: OptionDomNodeId::None,

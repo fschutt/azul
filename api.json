@@ -48067,13 +48067,6 @@
                                         "Optional keyboard accelerator."
                                     ]
                                 },
-                                "default_action": {
-                                    "type": "OptionString",
-                                    "doc": [
-                                        "Optional \"default action\" description. Only used when there is at least",
-                                        "one `ComponentEventFilter::DefaultAction` callback present on this node."
-                                    ]
-                                },
                                 "states": {
                                     "type": "AccessibilityStateVec",
                                     "doc": [

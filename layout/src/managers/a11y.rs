@@ -3345,7 +3345,6 @@ mod autotest_generated {
             accessibility_value: OptionString::None,
             description: OptionString::None,
             accelerator: OptionVirtualKeyCodeCombo::None,
-            default_action: OptionString::None,
             states: Vec::<AccessibilityState>::new().into(),
             supported_actions: Vec::<AccessibilityAction>::new().into(),
             labelled_by: OptionDomNodeId::None,
