@@ -5587,6 +5587,8 @@ fn run_e2e_tests_in_one_window(
         event: DebugEvent::RunE2eTests {
             tests: tests.to_vec(),
             snapshots: None,
+            // The runner froze this thread's clock before the first request.
+            frozen_clock: false,
         },
         window_id: None,
         wait_for_render: false,

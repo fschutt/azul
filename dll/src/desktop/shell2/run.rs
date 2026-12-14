@@ -212,7 +212,7 @@ fn run_e2e_dispatcher(dir: &str) {
 /// and exit with its verdict code. Runs alongside the normal window/debug loop (`AZ_BACKEND=headless`,
 /// `AZ_DEBUG`, `AZ_E2E` compose independently).
 #[cfg(any(feature = "debug-server", feature = "e2e-scripting"))]
-fn setup_e2e_runner(test_file: &str) {
+fn setup_e2e_runner(test_file: &str, headless: bool) {
     // A broken test file must be loud, never silently skipped.
     let tests = match debug_server::load_e2e_tests(std::path::Path::new(test_file)) {
         Ok(tests) => tests,
@@ -239,7 +239,10 @@ fn setup_e2e_runner(test_file: &str) {
 
     // Push the event onto the queue (this also sets E2E_ACTIVE so
     // is_debug_enabled() returns true and the timer gets registered).
-    let rx = debug_server::queue_e2e_tests(tests);
+    //
+    // The headless shell runs the scenarios on the engine's frozen clock: no screen waits for
+    // real time, and the same scenario then paints the same pictures on every run.
+    let rx = debug_server::queue_e2e_tests(tests, headless);
 
     // Spawn a thread that blocks on the response, prints results, exits.
     std::thread::Builder::new()
@@ -466,7 +469,10 @@ fn setup_debug_and_e2e(
             if meta.is_dir() {
                 run_e2e_dispatcher(test_file);
             } else {
-                setup_e2e_runner(test_file);
+                let headless = super::AzBackend::headless_selected_by(
+                    settings.shell.backend.as_deref(),
+                );
+                setup_e2e_runner(test_file, headless);
             }
         }
 
