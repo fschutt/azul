@@ -60,7 +60,7 @@ fn the_certificate_settings_are_set_and_checked() {
     let mut limits = Limits::default();
     limits.set_all(&["chain-bytes=2048", "chain-certs=3", "key-bytes=512", "renew-days=10"]).unwrap();
     assert_eq!((limits.chain_bytes, limits.chain_certs, limits.key_bytes, limits.renew_days), (2048, 3, 512, 10));
-    for (name, value) in [("chain-bytes", "10"), ("chain-certs", "0"), ("chain-certs", "33"), ("key-bytes", "255"), ("renew-days", "0"), ("renew-days", "91")] {
+    for (name, value) in [("chain-bytes", "10"), ("chain-certs", "0"), ("chain-certs", "33"), ("key-bytes", "255"), ("renew-days", "91")] {
         assert_eq!(limits.set(name, value).unwrap_err().exit, 64, "{name}={value}");
     }
 }

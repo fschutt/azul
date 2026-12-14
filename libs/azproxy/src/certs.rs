@@ -313,10 +313,21 @@ impl Keeper {
         if state == State::None && note.is_empty() {
             note = format!("no certificate yet: put one in place with azproxy cert --site {}", self.host);
         }
-        if let Some(loaded) = &in_use {
+        let held = in_use.as_ref().map(|loaded| crate::acme_site::Held::of(&loaded.facts));
+        if let Some(text) = crate::acme_site::note_of_site(store, limits, now, held.as_ref()) {
+            // A site that is kept by ACME says how its renewal is going; a file that was not taken comes after it.
+            note = if refused && !note.is_empty() { format!("{text} The file was not taken: {note}") } else { text };
+        } else if let (Some(loaded), Some(held)) = (&in_use, &held) {
             let days = loaded.days_left(now);
-            if state == State::Serving && days < limits.renew_days {
-                note = if days == 0 { "the certificate has run out: put a new one in place with azproxy cert".to_string() } else { format!("{days} {} left, under renew-days {}: put a new certificate in place with azproxy cert", if days == 1 { "day" } else { "days" }, limits.renew_days) };
+            if state == State::Serving && days < crate::acme_site::renew_point(limits, held) / crate::acme_site::DAY {
+                let unit = if days == 1 { "day" } else { "days" };
+                note = if days == 0 {
+                    "the certificate has run out: put a new one in place with azproxy cert".to_string()
+                } else if limits.renew_days > 0 {
+                    format!("{days} {unit} left, under renew-days {}: put a new certificate in place with azproxy cert", limits.renew_days)
+                } else {
+                    format!("{days} {unit} left, under a third of its lifetime: put a new certificate in place with azproxy cert")
+                };
             }
         }
         let status = CertStatus {

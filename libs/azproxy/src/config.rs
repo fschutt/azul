@@ -30,8 +30,8 @@ pub struct Https {
     /// The address of the HTTPS listener and of the redirect listener.
     pub bind: String,
     pub port: u16,
-    /// The port of plain HTTP that answers with a redirect to HTTPS (and, in a later version, the certificate
-    /// authority's challenge). `None`: there is none.
+    /// The port of plain HTTP that answers with a redirect to HTTPS (and the challenge of the certificate
+    /// authority, `acme_site.rs`). `None`: there is none.
     pub redirect_port: Option<u16>,
     pub policy: Policy,
 }

@@ -221,10 +221,12 @@ fn the_days_left_note_starts_under_renew_days() {
     let soon = pki::make(&["a.test"], (NOW - 86_400, NOW + 10 * 86_400 + 100), 1);
     put(&store, &bundle_of(&soon));
     let keeper = keeper();
-    let (status, _) = keeper.look(&store, &limits(), NOW);
+    let mut thirty = limits();
+    thirty.renew_days = 30;
+    let (status, _) = keeper.look(&store, &thirty, NOW);
     assert_eq!(status.state, State::Serving);
     assert!(status.note.contains("10 days left") && status.note.contains("renew-days 30"), "{}", status.note);
-    let (status, _) = keeper.look(&store, &limits(), NOW + 9 * 86_400);
+    let (status, _) = keeper.look(&store, &thirty, NOW + 9 * 86_400);
     assert!(status.note.contains("1 day left"), "{}", status.note);
     let mut early = limits();
     early.renew_days = 5;

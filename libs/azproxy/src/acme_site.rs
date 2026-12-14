@@ -1,0 +1,588 @@
+//! What a server keeps for a certificate from an ACME authority, what it answers to the authority, and when it asks for a new
+//! certificate. The client of the protocol is in `acme.rs`; the loop that runs it is in `acme_serve.rs`.
+//!
+//! **The files.** `<state>/acme/account.key` (mode 0600, folder 0700): the account key of the network, the same on every server,
+//! written by `azproxy cert HOST --acme` from the owner's computer; `<state>/acme/account.thumbprint`: its thumbprint, public text.
+//! `sites/HOST/acme.txt`: the settings of the site (the authority's directory, the contact the person typed or `-`, the terms the person
+//! agreed to). A site that has this file is kept by ACME: the proxy asks for its certificate and renews it. `sites/HOST/state/acme.txt`:
+//! what the last tries found, in the words of the authority. `sites/HOST/state/acme-now`: a request for a certificate now.
+//!
+//! **The answer to the authority (`http-01`).** The authority asks `http://HOST/.well-known/acme-challenge/TOKEN` and may ask any server
+//! of the network, not the one that ordered the certificate. So every server answers every token with `TOKEN.THUMBPRINT`: the
+//! thumbprint is the hash of the PUBLIC account key, the same for all servers, and an answer is only good for the account whose
+//! thumbprint it holds. Nothing is stored for a token. The answer is given for GET on that path only, for a host that is a site of this
+//! proxy with an `acme.txt`, for a token of at most [`acme::TOKEN_MAX`] characters of `A-Z a-z 0-9 - _`; any other token on that path is a
+//! 404. It holds nothing of the request.
+//!
+//! **When a server asks.** A server asks for a certificate when it has none, when it has one that has run out, when the person said so
+//! (`acme-now`), or when the certificate has come to its renewal point. The point is the time the authority suggests (renewal
+//! information, RFC 9773) when it offers one, else a third of the certificate's own lifetime before its end (Let's Encrypt writes: renew
+//! at about two thirds of the lifetime; 90 days now, 64 days from 2027-02-10, 45 days from 2028-02-16), and the setting `renew-days`
+//! when the person gave one. The FIRST try of each server is spread over the renewal window by a hash of its own key: up to
+//! [`SPREAD_DAYS`] days, and never later than [`RETRY_DAYS`] days before the end, so that a failure still has a week of retries and so
+//! that servers do not ask in the same hour. Each server asks for its own certificate for the same names, and Let's Encrypt gives five
+//! certificates for one exact set of names in seven days: a sixth is answered with a rate limit, and that is a wait, not a failure. A
+//! failed try waits 1 h, 2 h, 4 h, 8 h, 16 h, then 24 h.
+
+use std::path::PathBuf;
+
+use azdrive_cli::tools::{exit::Failure, perm};
+use azul_crypto::compat::sha256;
+
+use crate::{acme, certs, der, limits::Limits, store::Store, strict::Lines, tls::Policy};
+
+/// The first line of `sites/HOST/acme.txt`.
+pub const SETTINGS_HEADER: &str = "azproxy-acme 1";
+/// The first line of `sites/HOST/state/acme.txt`.
+pub const STATE_HEADER: &str = "azproxy-acme-state 1";
+/// The path an authority asks for, up to the token.
+pub static PATH_PREFIX: &str = "/.well-known/acme-challenge/";
+
+/// Seconds in a day.
+pub const DAY: u64 = 86_400;
+/// The days over which the first tries of the servers are spread, at most.
+pub const SPREAD_DAYS: u64 = 14;
+/// The days before the end of a certificate by which the first try is made, so that a failure has this long to be tried again.
+pub const RETRY_DAYS: u64 = 7;
+/// The wait after the first failed try, and the longest wait after any.
+pub const BACKOFF_FIRST: u64 = 3600;
+pub const BACKOFF_MAX: u64 = DAY;
+/// The least and the most wait after a rate limit, whatever the authority says.
+pub const LIMIT_WAIT_MIN: u64 = 3600;
+pub const LIMIT_WAIT_MAX: u64 = 7 * DAY;
+/// The most bytes of the words of the authority that are kept.
+pub const SAID_MAX: usize = 200;
+
+fn broken(what: &str, why: impl Into<String>) -> Failure {
+    Failure::config("file-line", format!("{what}: {}", why.into()))
+}
+
+/// What a person says about the authority: written by `azproxy cert --acme`, read at every pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// The directory of the authority.
+    pub directory: String,
+    /// The address the person typed for the authority to write to, when they typed one.
+    pub contact: Option<String>,
+    /// The terms of service the person agreed to (their address), when the authority has some.
+    pub terms: Option<String>,
+}
+
+impl Settings {
+    /// The file's text.
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        format!("{SETTINGS_HEADER}\ndirectory {}\ncontact {}\nterms {}\nchallenge http-01\n", self.directory, self.contact.as_deref().unwrap_or("-"), self.terms.as_deref().unwrap_or("-"))
+    }
+
+    /// Reads the file's text.
+    ///
+    /// # Errors
+    ///
+    /// A config failure (78) for text that is not the file: another version, a line out of order, an address that is not one.
+    pub fn parse(text: &str) -> Result<Settings, Failure> {
+        let what = "the ACME settings of the site (acme.txt)";
+        let mut lines = Lines::new("the ACME settings of the site", text, SETTINGS_HEADER)?;
+        let directory = lines.line("directory")?.to_string();
+        let optional = |value: &str| (value != "-").then(|| value.to_string());
+        let contact = optional(lines.line("contact")?);
+        let terms = optional(lines.line("terms")?);
+        if lines.line("challenge")? != "http-01" {
+            return Err(broken(what, "the challenge is http-01"));
+        }
+        lines.end()?;
+        let settings = Settings { directory, contact, terms };
+        settings.to_client().check().map_err(|failure| broken(what, failure.message))?;
+        Ok(settings)
+    }
+
+    /// The settings of the client.
+    #[must_use]
+    pub fn to_client(&self) -> acme::Settings {
+        acme::Settings { directory: self.directory.clone(), email: self.contact.clone(), agree_terms: self.terms.is_some(), dns_wait: 0 }
+    }
+
+    /// Whether the authority is the staging service of Let's Encrypt: its certificates are good for nothing a browser trusts.
+    #[must_use]
+    pub fn staging(&self) -> bool {
+        self.directory == acme::LETS_ENCRYPT_STAGING
+    }
+
+    /// # Errors
+    ///
+    /// A failure (2) for a site that has no such file, (78) for one that is not the file.
+    pub fn load(site: &Store) -> Result<Settings, Failure> {
+        Settings::parse(&Store::read_text(&site.acme_file())?)
+    }
+}
+
+/// What the last tries found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Nothing has been tried yet.
+    Never,
+    /// The last try gave a certificate.
+    Issued,
+    /// The last try failed (the words are in `said`).
+    Failed,
+    /// The authority answered with a rate limit: a wait, not a failure.
+    Limit,
+}
+
+impl Outcome {
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Outcome::Never => "never",
+            Outcome::Issued => "issued",
+            Outcome::Failed => "failed",
+            Outcome::Limit => "limit",
+        }
+    }
+
+    fn from_word(word: &str) -> Option<Outcome> {
+        [Outcome::Never, Outcome::Issued, Outcome::Failed, Outcome::Limit].into_iter().find(|outcome| outcome.word() == word)
+    }
+}
+
+/// The wait after `failures` failed tries in a row (at least one): one hour, doubling, up to a day.
+#[must_use]
+pub fn backoff(failures: u32) -> u64 {
+    (BACKOFF_FIRST << failures.saturating_sub(1).min(5)).min(BACKOFF_MAX)
+}
+
+/// The characters that change the direction of the text around them or have no width: they are no part of words that go to a terminal.
+fn is_format_mark(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// The words of an authority for the file: control characters made into spaces, at most [`SAID_MAX`] bytes, never empty (`-`).
+fn clean(text: &str) -> String {
+    let mut line = String::new();
+    for word in text.split(|c: char| c.is_control() || c.is_whitespace() || is_format_mark(c)).filter(|word| !word.is_empty()) {
+        if line.len() + word.len() + 1 > SAID_MAX {
+            break;
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if line.is_empty() {
+        "-".to_string()
+    } else {
+        line
+    }
+}
+
+/// `sites/HOST/state/acme.txt`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    pub outcome: Outcome,
+    /// When the last try was made.
+    pub tried: u64,
+    /// When the certificate was issued, 0 when none was.
+    pub issued: u64,
+    /// The tries that failed in a row since the last certificate, and the time of the first of them.
+    pub failures: u32,
+    pub since: u64,
+    /// The time of the next try, when a failure or a limit holds it back.
+    pub next: u64,
+    /// The words of the authority for the last failure or limit; `-` when there are none.
+    pub said: String,
+    /// The window the authority suggested for the certificate in use (RFC 9773), and when to ask again; 0 when it gave none.
+    pub window_start: u64,
+    pub window_end: u64,
+    pub window_next: u64,
+}
+
+impl State {
+    #[must_use]
+    pub fn never() -> State {
+        State { outcome: Outcome::Never, tried: 0, issued: 0, failures: 0, since: 0, next: 0, said: "-".to_string(), window_start: 0, window_end: 0, window_next: 0 }
+    }
+
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        format!(
+            "{STATE_HEADER}\noutcome {}\ntried {}\nissued {}\nfailures {}\nsince {}\nnext {}\nwindow {} {} {}\nsaid {}\n",
+            self.outcome.word(),
+            self.tried,
+            self.issued,
+            self.failures,
+            self.since,
+            self.next,
+            self.window_start,
+            self.window_end,
+            self.window_next,
+            clean(&self.said)
+        )
+    }
+
+    /// # Errors
+    ///
+    /// A config failure (78) for text that is not the file.
+    pub fn parse(text: &str) -> Result<State, Failure> {
+        let mut lines = Lines::new("the ACME state of the site", text, STATE_HEADER)?;
+        let bad = || Failure::config("file-line", "the ACME state of the site has a value that is not what its line holds");
+        let outcome = Outcome::from_word(lines.line("outcome")?).ok_or_else(bad)?;
+        let number = |value: &str| value.parse::<u64>().map_err(|_| bad());
+        let tried = number(lines.line("tried")?)?;
+        let issued = number(lines.line("issued")?)?;
+        let failures = u32::try_from(number(lines.line("failures")?)?).map_err(|_| bad())?;
+        let since = number(lines.line("since")?)?;
+        let next = number(lines.line("next")?)?;
+        let window: Vec<&str> = lines.line("window")?.split(' ').collect();
+        let [start, end, again] = window.as_slice() else { return Err(bad()) };
+        let (window_start, window_end, window_next) = (number(start)?, number(end)?, number(again)?);
+        let said = lines.line("said")?.to_string();
+        lines.end()?;
+        Ok(State { outcome, tried, issued, failures, since, next, said, window_start, window_end, window_next })
+    }
+
+    /// The file of the site, or the state of a site that has never tried: a file that is damaged is a state of never trying too (the next
+    /// pass writes it again).
+    #[must_use]
+    pub fn load(site: &Store) -> State {
+        std::fs::read(site.acme_state_file()).ok().and_then(|bytes| String::from_utf8(bytes).ok()).and_then(|text| State::parse(&text).ok()).unwrap_or_else(State::never)
+    }
+
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn save(&self, site: &Store) -> Result<(), Failure> {
+        perm::make_private_dir(&site.state_dir())?;
+        perm::write_file(&site.acme_state_file(), self.to_text().as_bytes(), 0o600, true)
+    }
+
+    /// A try gave a certificate.
+    pub fn succeeded(&mut self, now: u64) {
+        *self = State { outcome: Outcome::Issued, tried: now, issued: now, ..State::never() };
+    }
+
+    /// A try failed: the wait before the next one grows.
+    pub fn failed(&mut self, now: u64, said: &str) {
+        if self.failures == 0 {
+            self.since = now;
+        }
+        self.failures = self.failures.saturating_add(1);
+        self.outcome = Outcome::Failed;
+        self.tried = now;
+        self.next = now + backoff(self.failures);
+        self.said = clean(said);
+    }
+
+    /// The authority gave a rate limit: wait as long as it says (between an hour and a week; a day when it says nothing). That is not a
+    /// failure, and the count of failures stays.
+    pub fn limited(&mut self, now: u64, retry_after: Option<u64>, said: &str) {
+        self.outcome = Outcome::Limit;
+        self.tried = now;
+        self.next = now + retry_after.unwrap_or(DAY).clamp(LIMIT_WAIT_MIN, LIMIT_WAIT_MAX);
+        self.said = clean(said);
+    }
+
+    /// The window of the authority for the certificate in use, and when to ask again.
+    pub fn windowed(&mut self, start: u64, end: u64, next: u64) {
+        self.window_start = start;
+        self.window_end = end;
+        self.window_next = next;
+    }
+}
+
+/// What this program reads of the certificate in use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub not_before: u64,
+    pub not_after: u64,
+    /// The serial and the authority's key identifier: the name of the certificate for the renewal information.
+    pub serial: Vec<u8>,
+    pub authority_key: Option<Vec<u8>>,
+}
+
+impl Held {
+    #[must_use]
+    pub fn of(facts: &der::Facts) -> Held {
+        Held { not_before: facts.not_before, not_after: facts.not_after, serial: facts.serial.clone(), authority_key: facts.authority_key.clone() }
+    }
+
+    /// The name for the renewal information, when the certificate has an authority key identifier.
+    #[must_use]
+    pub fn id(&self) -> Option<String> {
+        self.authority_key.as_deref().map(|key| acme::certificate_id(key, &self.serial))
+    }
+
+    fn lifetime(&self) -> u64 {
+        self.not_after.saturating_sub(self.not_before)
+    }
+}
+
+/// The seconds before the end of the certificate at which the renewal starts: `renew-days` when the person gave it, else a third of the
+/// lifetime of the certificate.
+#[must_use]
+pub fn renew_point(limits: &Limits, held: &Held) -> u64 {
+    if limits.renew_days > 0 {
+        limits.renew_days * DAY
+    } else {
+        held.lifetime() / 3
+    }
+}
+
+/// A number from 0 to `span` (not included) that the same `seed` always gives: the place of a server in the window.
+fn spread(seed: &[u8], span: u64) -> u64 {
+    if span == 0 {
+        return 0;
+    }
+    let hash = sha256(seed);
+    u64::from_be_bytes([hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], hash[7]]) % span
+}
+
+/// The time at which this server makes its first try for the certificate in use. `seed` says which server it is (its own key and the
+/// host): the same server always has the same place, and servers with other seeds have other places.
+#[must_use]
+pub fn first_try(seed: &[u8], limits: &Limits, held: &Held, state: &State) -> u64 {
+    let latest = held.not_after.saturating_sub(RETRY_DAYS * DAY).max(held.not_before);
+    let window = limits.renew_days == 0 && state.window_end > 0 && state.window_end >= state.window_start;
+    let due = if window {
+        state.window_start + spread(seed, state.window_end - state.window_start + 1)
+    } else {
+        let point = renew_point(limits, held);
+        let room = point.saturating_sub(RETRY_DAYS * DAY).min(SPREAD_DAYS * DAY);
+        held.not_after.saturating_sub(point) + spread(seed, room)
+    };
+    due.min(latest)
+}
+
+/// Why a server asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// There is no certificate.
+    First,
+    /// The certificate has run out.
+    Expired,
+    /// The person asked (`acme-now`).
+    Asked,
+    /// The certificate has come to its renewal point.
+    Renewal,
+}
+
+impl Why {
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Why::First => "there is no certificate yet",
+            Why::Expired => "the certificate has run out",
+            Why::Asked => "it was asked for",
+            Why::Renewal => "the certificate has come to its renewal point",
+        }
+    }
+}
+
+/// What a pass does for a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// Ask the authority now.
+    Order(Why),
+    /// Nothing before this time (seconds since 1970).
+    Wait(u64),
+}
+
+/// Whether to ask the authority now, and if not, until when not. `asked` is the file `acme-now`.
+#[must_use]
+pub fn decide(seed: &[u8], now: u64, held: Option<&Held>, state: &State, limits: &Limits, asked: bool) -> Decision {
+    let held_off = matches!(state.outcome, Outcome::Failed | Outcome::Limit) && state.next > now;
+    if asked {
+        // A person's request is not held back by a failure, but it is by the authority's limit: asking again would only be refused again.
+        return if state.outcome == Outcome::Limit && held_off { Decision::Wait(state.next) } else { Decision::Order(Why::Asked) };
+    }
+    let order = |why: Why| if held_off { Decision::Wait(state.next) } else { Decision::Order(why) };
+    match held {
+        None => order(Why::First),
+        Some(held) if now >= held.not_after => order(Why::Expired),
+        Some(held) => {
+            let due = first_try(seed, limits, held, state);
+            if now < due {
+                Decision::Wait(due)
+            } else {
+                order(Why::Renewal)
+            }
+        }
+    }
+}
+
+/// The time `then` from `now` in words: `in 4 h`.
+fn when(now: u64, then: u64) -> String {
+    let seconds = then.saturating_sub(now);
+    match seconds {
+        0..=59 => "now".to_string(),
+        60..=3599 => format!("in {} min", seconds / 60),
+        3600..=172_799 => format!("in {} h", seconds / 3600),
+        _ => format!("in {} d", seconds / DAY),
+    }
+}
+
+fn days(count: u64) -> String {
+    if count == 1 {
+        "1 day".to_string()
+    } else {
+        format!("{count} days")
+    }
+}
+
+/// The sentence of `azproxy status` for a site that is kept by ACME: how many days the certificate has, whether the proxy renews it by
+/// itself and from when, and, when tries failed, how many, since when, what the authority said, and when the next one is. The sentence
+/// starts with `WARNING` when a renewal failed, `URGENT` when it failed and a sixth of the lifetime or less is left (and when there is
+/// no certificate), and says `has run out` at the end.
+#[must_use]
+pub fn note(seed: &[u8], now: u64, held: Option<&Held>, state: &State, settings: &Settings, limits: &Limits) -> String {
+    let said = if state.said == "-" { String::new() } else { format!("; last: \"{}\"", state.said) };
+    let tail = if settings.staging() { " This is a staging certificate: no browser trusts it." } else { "" };
+    let next = when(now, state.next);
+    let text = match held {
+        None => match state.outcome {
+            Outcome::Failed => format!("URGENT: no certificate. The authority did not give one {} since {}{said}. Next try {next}.", times(state.failures), der::utc_text(state.since)),
+            Outcome::Limit => format!("no certificate yet: waiting for the CA's weekly limit{said}. Next try {next}."),
+            Outcome::Never | Outcome::Issued => "no certificate yet: this proxy asks the authority for one now.".to_string(),
+        },
+        Some(held) if now >= held.not_after => format!("URGENT: the certificate has run out ({}). Renewal failed {} since {}{said}. Next try {next}.", der::utc_text(held.not_after), times(state.failures.max(1)), der::utc_text(if state.since == 0 { held.not_after } else { state.since })),
+        Some(held) => {
+            let left = held.not_after.saturating_sub(now);
+            let count = days(left / DAY);
+            match state.outcome {
+                Outcome::Failed => {
+                    let level = if left <= held.lifetime() / 6 { "URGENT" } else { "WARNING" };
+                    format!("{level}: {count} left, serving. Renewal failed {} since {}{said}. Next try {next}.", times(state.failures), der::utc_text(state.since))
+                }
+                Outcome::Limit => format!("{count} left, serving; waiting for the CA's weekly limit{said}. Next try {next}."),
+                Outcome::Never | Outcome::Issued => {
+                    let due = first_try(seed, limits, held, state);
+                    if now >= due {
+                        format!("{count} left, serving. Renewal is due: this proxy asks the authority now.")
+                    } else {
+                        let how = if limits.renew_days == 0 && state.window_end > 0 { "in the window the authority suggests" } else if limits.renew_days == 0 { "at a third of its lifetime" } else { "by renew-days" };
+                        format!("{count} left, serving. This proxy renews it by itself, {how}, from {}.", der::utc_text(due))
+                    }
+                }
+            }
+        }
+    };
+    format!("{text}{tail}")
+}
+
+fn times(count: u32) -> String {
+    if count == 1 {
+        "1 time".to_string()
+    } else {
+        format!("{count} times")
+    }
+}
+
+/// The path of an authority's request, read: is it one for a token?
+#[derive(Debug, PartialEq, Eq)]
+pub enum Challenge<'a> {
+    /// A path that is none of ours.
+    NotOne,
+    /// The path of a challenge with a token that is not a token: it is answered with a 404.
+    Bad,
+    /// A token.
+    Token(&'a str),
+}
+
+/// Reads a path: `/.well-known/acme-challenge/` and a token of 1 to [`acme::TOKEN_MAX`] characters of `A-Z a-z 0-9 - _`, nothing more.
+#[must_use]
+pub fn challenge(path: &str) -> Challenge<'_> {
+    let Some(token) = path.strip_prefix(PATH_PREFIX) else { return Challenge::NotOne };
+    if token.is_empty() || token.len() > acme::TOKEN_MAX || !token.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_') {
+        return Challenge::Bad;
+    }
+    Challenge::Token(token)
+}
+
+/// What a server answers to an authority.
+#[derive(Clone, Debug)]
+pub struct Responder {
+    acme_dir: PathBuf,
+    sites_dir: PathBuf,
+}
+
+/// The longest thumbprint file that is read, and the length of a thumbprint (SHA-256 in base64url).
+const THUMBPRINT_FILE_MAX: u64 = 128;
+const THUMBPRINT_LEN: usize = 43;
+
+impl Responder {
+    #[must_use]
+    pub fn new(proxy: &Store) -> Responder {
+        Responder { acme_dir: proxy.acme_dir(), sites_dir: proxy.sites_dir() }
+    }
+
+    /// `TOKEN.THUMBPRINT` for a host that is a site of this proxy with an `acme.txt`; `None` for any other host, and when the proxy has
+    /// no account key (no thumbprint file). The token is not stored and not looked at beyond its characters.
+    #[must_use]
+    pub fn answer(&self, host: &str, token: &str) -> Option<String> {
+        if !crate::store::valid_site_name(host) || !self.sites_dir.join(host).join("acme.txt").is_file() {
+            return None;
+        }
+        let Challenge::Token(token) = challenge(&format!("{PATH_PREFIX}{token}")) else { return None };
+        let bytes = perm::read_capped(&self.acme_dir.join("account.thumbprint"), THUMBPRINT_FILE_MAX).ok()?;
+        let thumbprint = std::str::from_utf8(&bytes).ok()?.trim_end_matches('\n');
+        let ok = thumbprint.len() == THUMBPRINT_LEN && thumbprint.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+        ok.then(|| format!("{token}.{thumbprint}"))
+    }
+}
+
+/// The seed of a server in the window: its own key (the public key of the proxy) and the host. A proxy whose key cannot be read has the
+/// folder it runs in.
+#[must_use]
+pub fn seed_of(proxy: &Store, host: &str) -> Vec<u8> {
+    let mut seed = proxy.bridge_public().unwrap_or_else(|_| proxy.root().to_string_lossy().as_bytes().to_vec());
+    seed.extend_from_slice(host.as_bytes());
+    seed
+}
+
+/// The certificate in use as the file of the site holds it: `None` when there is none, or it does not serve (it ran out, the pair does not
+/// match, the file is damaged).
+#[must_use]
+pub fn held_of_site(site: &Store, host: &str, limits: &Limits, now: u64) -> Option<Held> {
+    let bytes = perm::read_capped(&site.bundle_file(), certs::bundle_cap(limits) as u64 + 1).ok()?;
+    let loaded = certs::check(&bytes, limits, Policy::Hybrid, now, Some(host)).ok()?;
+    Some(Held::of(&loaded.facts))
+}
+
+/// A few words for one row of `azproxy status --network` and `site list`, and whether the renewal is failing (a row to look at): `None`
+/// for a site that is not kept by ACME.
+#[must_use]
+pub fn short_of_site(site: &Store, now: u64) -> Option<(String, bool)> {
+    let host = site.site_name()?;
+    Settings::load(site).ok()?;
+    let state = State::load(site);
+    let held = held_of_site(site, &host, &Limits::default(), now);
+    Some(short(now, held.as_ref(), &state))
+}
+
+/// The words of [`short_of_site`].
+#[must_use]
+pub fn short(now: u64, held: Option<&Held>, state: &State) -> (String, bool) {
+    match (state.outcome, held) {
+        (Outcome::Failed, Some(held)) => {
+            let level = if held.not_after.saturating_sub(now) <= held.lifetime() / 6 { "URGENT" } else { "WARNING" };
+            (format!("{level}: renewal failed {}", times(state.failures)), true)
+        }
+        (Outcome::Failed, None) => (format!("URGENT: no certificate, {} failed", times(state.failures)), true),
+        (Outcome::Limit, _) => ("waiting for the CA's weekly limit".to_string(), false),
+        (_, None) => ("asking for the first certificate".to_string(), false),
+        (_, Some(_)) => ("renews by itself".to_string(), false),
+    }
+}
+
+/// The sentence of the note for a site, when the site is kept by ACME and has a certificate in use or none: `None` for a site without
+/// `acme.txt`. This is what `azproxy status` shows on the line `cert note`.
+#[must_use]
+pub fn note_of_site(site: &Store, limits: &Limits, now: u64, held: Option<&Held>) -> Option<String> {
+    let host = site.site_name()?;
+    let settings = Settings::load(site).ok()?;
+    let state = State::load(site);
+    Some(note(&seed_of(site, &host), now, held, &state, &settings, limits))
+}
+
+#[cfg(test)]
+#[path = "acme_site_test.rs"]
+mod tests;
