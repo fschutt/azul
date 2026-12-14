@@ -11229,3 +11229,7 @@ mod ribbon_band_test;
 #[cfg(test)]
 #[path = "ribbon_face_test.rs"]
 mod ribbon_face_test;
+
+#[cfg(test)]
+#[path = "ribbon_tooltip_test.rs"]
+mod ribbon_tooltip_test;

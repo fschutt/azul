@@ -2987,3 +2987,7 @@ mod summary_list_header_test;
 #[cfg(test)]
 #[path = "summary_list_dot_test.rs"]
 mod summary_list_dot_test;
+
+#[cfg(test)]
+#[path = "summary_list_tooltip_test.rs"]
+mod summary_list_tooltip_test;
