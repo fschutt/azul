@@ -2747,3 +2747,51 @@ azdrive-forge-clone-copied = Die Clone-Adresse liegt in der Zwischenablage: { $a
 azdrive-forge-opened = Geöffnet: { $address }
 azdrive-forge-open-failed = Konnte nicht geöffnet werden: { $why }
 azdrive-forge-no-local-file = In diesem Klon gibt es die Datei { $path } nicht.
+
+# Neuer Ordner aus Vorlage, Als Seite verpacken, /deploy (page_deploy.rs, page_templates.rs)
+azdrive-menu-new-from-template = Neuer Ordner aus Vorlage
+azdrive-menu-package-page = Als Seite verpacken
+azdrive-ribbon-package-page = Als Seite verpacken
+azdrive-group-pages = Seiten
+azdrive-bar-deploy = Ordner als Seite bereitstellen
+azdrive-template-blank = Leer
+azdrive-template-blank-folder = Meine Seite
+azdrive-why-page-local = Eine Seite wird aus einem Ordner auf diesem Computer gemacht.
+azdrive-why-page-root = Öffnen oder wählen Sie den Ordner der Seite. Ein ganzes Laufwerk ist keine Seite.
+azdrive-page-template-made = Der Ordner „{ $name }“ ist angelegt. Ändern Sie index.html und verpacken Sie ihn dann als Seite.
+azdrive-page-template-failed = Der Ordner konnte nicht angelegt werden:
+azdrive-page-packaging = „{ $name }“ wird als Seite verpackt ...
+azdrive-page-made = { $files ->
+        [one] „{ $name }“ ist eine Seite aus einer Datei ({ $size }), Version { $version }, für den Proxy { $proxy }.
+       *[other] „{ $name }“ ist eine Seite aus { $files } Dateien ({ $size }), Version { $version }, für den Proxy { $proxy }.
+    }
+azdrive-page-next-place = Die Seite ist die Datei { $file } im Laufwerk „{ $drive }“. Der Proxy { $proxy } folgt „{ $object }“ in diesem Laufwerk und holt die Seite dort ab. Er antwortet unter { $address }.
+azdrive-page-next-link = Die Seite ist die Datei { $file }. Veröffentlichen Sie sie unter { $link }, dort folgt ihr der Proxy { $proxy }.
+azdrive-page-next-upload = Die Seite wurde als { $file } gemacht und im Laufwerk „{ $drive }“ unter „{ $object }“ hochgeladen. Der Proxy { $proxy } folgt ihr dort und holt sie ab. Er antwortet unter { $address }.
+azdrive-page-next-file = Die Seite ist die Datei { $file }. Mit /deploy legen Sie sie dorthin, wo der Proxy { $proxy } folgt, oder Sie schieben sie mit: azproxy push "{ $file }" --proxy { $proxy }
+azdrive-page-no-proxy = Von diesem Computer ist kein Proxy installiert. Installieren Sie einen mit: azproxy install --ssh USER@HOST --key DATEI --name NAME
+azdrive-page-unknown-proxy = Es gibt hier keinen Proxy namens { $name }. Installiert: { $names }.
+azdrive-page-many-proxies = Es sind mehrere Proxys installiert ({ $names }). Geben Sie /deploy und den Namen eines davon ein.
+azdrive-page-record-bad = Der Eintrag des Proxys { $name } lässt sich nicht lesen: { $why }
+azdrive-page-not-connected = Der Proxy { $name } folgt noch nichts. Verbinden Sie ihn zuerst mit: azproxy connect ORTSDATEI --proxy { $name }
+azdrive-page-drive-unrecorded = Der Proxy { $proxy } folgt „{ $object }“, aber sein Eintrag sagt nicht, in welchem Laufwerk. Es wurde nichts abgelegt. Verbinden Sie ihn erneut mit: azproxy connect ORTSDATEI --proxy { $proxy }
+azdrive-page-drive-unknown = Der Proxy { $proxy } folgt „{ $object }“ im Laufwerk „{ $drive }“. AzDrive hat auf diesem Computer kein solches Laufwerk. Es wurde nichts abgelegt. Verpacken Sie die Seite und schieben Sie sie dann mit: azproxy push DATEI --proxy { $proxy }
+azdrive-page-drive-encrypted = Der Proxy { $proxy } folgt „{ $object }“ im Laufwerk „{ $drive }“. Dieses Laufwerk ist verschlüsselt, und ein Proxy liest nur unverschlüsselte Dateien. Es wurde nichts dort abgelegt.
+azdrive-page-inside = Die Seite würde in den Ordner geschrieben, den sie verpackt ({ $file }). Wählen Sie einen anderen Ordner.
+azdrive-page-no-home = Der Ordner von azproxy auf diesem Computer ist nicht bekannt: Es ist kein Home-Ordner gesetzt.
+azdrive-page-args-long = Der Text nach /deploy ist länger als { $max } Zeichen.
+azdrive-page-args-many = /deploy nimmt höchstens zwei Wörter: den Proxy und die Site.
+azdrive-page-no-keyring = Dieser Computer hat keinen Schlüsselbund für den Eigentümerschlüssel. Verpacken Sie die Seite mit der Kommandozeile von azproxy, die den Schlüssel in einer Datei hält.
+azdrive-page-key-denied = Der Schlüsselbund hat den Eigentümerschlüssel nicht herausgegeben. Erlauben Sie AzDrive den Zugriff und versuchen Sie es erneut.
+azdrive-page-key-closed = Der Schlüsselbund ist geschlossen. Versuchen Sie es erneut.
+azdrive-page-key-failed = Der Schlüsselbund ist fehlgeschlagen: { $why }
+azdrive-page-key-damaged = Der Eigentümerschlüssel im Schlüsselbund lässt sich nicht lesen: { $why } Er bleibt, wie er ist.
+azdrive-page-key-not-kept = Der neue Eigentümerschlüssel ließ sich nicht im Schlüsselbund behalten. Es wurde keine Seite gemacht.
+azdrive-page-old-key-file = Ein früheres azproxy hält den Eigentümerschlüssel in der Datei { $file }. Führen Sie dort einmal "azproxy package" aus: Es verschiebt den Schlüssel in den Schlüsselbund. Versuchen Sie es dann erneut.
+azdrive-page-err-too-large = Der Ordner ist zu groß für eine Seite. { $detail } Die Kommandozeile von azproxy kann eine Grenze mit --limit anheben.
+azdrive-page-err-secret = Der Ordner enthält eine Datei, die wie ein Geheimnis aussieht. Nehmen Sie sie aus dem Ordner, oder verpacken Sie den Ordner mit der Kommandozeile von azproxy und nennen Sie den Pfad mit --allow. { $detail }
+azdrive-page-err-link = Der Ordner enthält einen Link, den eine Seite nicht aufnehmen kann: { $detail }
+azdrive-page-err-name = Ein Name im Ordner kann nicht in einer Seite stehen: { $detail }
+azdrive-page-err-io = Der Ordner ließ sich nicht lesen oder die Datei nicht schreiben: { $detail }
+azdrive-page-err-upload = Die Seite ließ sich nicht im Laufwerk „{ $drive }“ unter „{ $object }“ ablegen: { $detail }
+azdrive-page-err-other = Die Seite konnte nicht gemacht werden: { $detail }

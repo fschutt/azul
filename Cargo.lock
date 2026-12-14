@@ -1169,6 +1169,7 @@ dependencies = [
  "azlin-forge",
  "azlin-forge-ui",
  "azlin-pay",
+ "azlin-sdt",
  "azlin-search",
  "azlin-search-index",
  "azlin-storage",

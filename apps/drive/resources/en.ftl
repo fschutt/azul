@@ -2749,3 +2749,51 @@ azdrive-forge-clone-copied = The clone address is on the clipboard: { $address }
 azdrive-forge-opened = Opened: { $address }
 azdrive-forge-open-failed = Could not open it: { $why }
 azdrive-forge-no-local-file = This clone has no file { $path }.
+
+# New folder from template, Package as page, /deploy (page_deploy.rs, page_templates.rs)
+azdrive-menu-new-from-template = New folder from template
+azdrive-menu-package-page = Package as page
+azdrive-ribbon-package-page = Package as page
+azdrive-group-pages = Pages
+azdrive-bar-deploy = Deploy the folder as a page
+azdrive-template-blank = Blank
+azdrive-template-blank-folder = My page
+azdrive-why-page-local = A page is made from a folder on this computer.
+azdrive-why-page-root = Open or select the folder of the page. A whole drive is not a page.
+azdrive-page-template-made = The folder "{ $name }" is made. Change index.html, then package it as a page.
+azdrive-page-template-failed = The folder could not be made:
+azdrive-page-packaging = Packaging "{ $name }" as a page ...
+azdrive-page-made = { $files ->
+        [one] "{ $name }" is a page of one file ({ $size }), version { $version }, for proxy { $proxy }.
+       *[other] "{ $name }" is a page of { $files } files ({ $size }), version { $version }, for proxy { $proxy }.
+    }
+azdrive-page-next-place = The page is the file { $file }, in the drive "{ $drive }". Proxy { $proxy } follows "{ $object }" in that drive and takes the page from there. It answers on { $address }.
+azdrive-page-next-link = The page is the file { $file }. Publish it at { $link }, where proxy { $proxy } follows it.
+azdrive-page-next-upload = The page was made as { $file } and uploaded to "{ $object }" in the drive "{ $drive }". Proxy { $proxy } follows it there and takes the page from there. It answers on { $address }.
+azdrive-page-next-file = The page is the file { $file }. Type /deploy to put it where proxy { $proxy } follows, or push it with: azproxy push "{ $file }" --proxy { $proxy }
+azdrive-page-no-proxy = No proxy is installed from this computer. Install one with: azproxy install --ssh USER@HOST --key FILE --name NAME
+azdrive-page-unknown-proxy = There is no proxy called { $name } here. Installed: { $names }.
+azdrive-page-many-proxies = Several proxies are installed ({ $names }). Type /deploy and the name of one.
+azdrive-page-record-bad = The record of proxy { $name } cannot be read: { $why }
+azdrive-page-not-connected = Proxy { $name } follows nothing yet. Connect it first with: azproxy connect PLACE-FILE --proxy { $name }
+azdrive-page-drive-unrecorded = Proxy { $proxy } follows "{ $object }", but its record does not say in which drive. Nothing was put anywhere. Connect it again with: azproxy connect PLACE-FILE --proxy { $proxy }
+azdrive-page-drive-unknown = Proxy { $proxy } follows "{ $object }" in the drive "{ $drive }". AzDrive has no such drive on this computer. Nothing was put anywhere. Package the page, then push it with: azproxy push FILE --proxy { $proxy }
+azdrive-page-drive-encrypted = Proxy { $proxy } follows "{ $object }" in the drive "{ $drive }". That drive is encrypted, and a proxy reads plain files only. Nothing was put there.
+azdrive-page-inside = The page would be written inside the folder it packages ({ $file }). Choose another folder.
+azdrive-page-no-home = The folder of azproxy on this computer is not known: no home folder is set.
+azdrive-page-args-long = The text after /deploy is longer than { $max } characters.
+azdrive-page-args-many = /deploy takes at most two words: the proxy and the site.
+azdrive-page-no-keyring = This computer has no keyring for the owner key. Package the page with the azproxy command line, which keeps the key in a file.
+azdrive-page-key-denied = The keyring did not give the owner key. Allow AzDrive to use it and try again.
+azdrive-page-key-closed = The keyring is closed. Try again.
+azdrive-page-key-failed = The keyring failed: { $why }
+azdrive-page-key-damaged = The owner key in the keyring cannot be read: { $why } It is left as it is.
+azdrive-page-key-not-kept = The new owner key could not be kept in the keyring. No page was made.
+azdrive-page-old-key-file = An earlier azproxy keeps the owner key in the file { $file }. Run "azproxy package" once there: it moves the key into the keyring. Then try again.
+azdrive-page-err-too-large = The folder is too large for a page. { $detail } The azproxy command line can raise a cap with --limit.
+azdrive-page-err-secret = The folder holds a file that looks like a secret. Take it out of the folder, or package the folder with the azproxy command line and name the path with --allow. { $detail }
+azdrive-page-err-link = The folder holds a link, which a page cannot hold: { $detail }
+azdrive-page-err-name = A name in the folder cannot be in a page: { $detail }
+azdrive-page-err-io = The folder could not be read or the file could not be written: { $detail }
+azdrive-page-err-upload = The page could not be put into the drive "{ $drive }" at "{ $object }": { $detail }
+azdrive-page-err-other = The page could not be made: { $detail }

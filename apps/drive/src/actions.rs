@@ -31,11 +31,13 @@ use crate::{
     fileops::{self, ConflictChoice, Plan, SourceItem, TransferKind, TransferReport},
     go,
     jobs::{Job, PreviewContent},
+    page_deploy::{self, PageJob},
+    page_templates,
     keys::{self, Command, Key, Mods, Step},
     l10n::drive_error_text,
     listing,
     model::{self, GroupBy, ViewLayout},
-    open_current, open_drive, place_up, preview, refresh, save_settings, spawn, transfer_actions,
+    open_current, open_drive, open_slot, place_up, preview, refresh, save_settings, spawn, transfer_actions,
     ui_view, with_state, ClipboardItems, DriveState, Popup, PreviewState, PropertiesState,
     Renaming, Slot, TransferJob, UndoOp,
 };
@@ -99,6 +101,12 @@ pub(crate) enum Action {
     Share,
     Email,
     Zip,
+    /// The files of template number `n` in a new folder of the open folder ("New folder from template").
+    NewFromTemplate(usize),
+    /// The selected folder (else the open one) as one page for a proxy of azproxy, next to the folder.
+    PackageAsPage,
+    /// `/deploy [proxy] [site]`: the same, and the file goes where the proxy follows.
+    Deploy(String),
     Download,
     Upload,
     // View
@@ -303,6 +311,9 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
                 | Action::Share
                 | Action::Email
                 | Action::Zip
+                | Action::NewFromTemplate(_)
+                | Action::PackageAsPage
+                | Action::Deploy(_)
                 | Action::Download
                 | Action::Upload
                 | Action::AddDrive
@@ -332,6 +343,9 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
                 | Action::MoveToMenu
                 | Action::Upload
                 | Action::Zip
+                | Action::NewFromTemplate(_)
+                | Action::PackageAsPage
+                | Action::Deploy(_)
         )
     {
         return Some(String::from(
@@ -368,9 +382,9 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
         Action::Rename => need_selection()
             .or_else(|| (s.selection.len() != 1).then(|| String::from("azdrive-why-rename-one"))),
         Action::NewFolder | Action::NewItemMenu | Action::NewTextDocument
-        | Action::NewEmptyFile | Action::Upload | Action::SelectAll | Action::InvertSelection => {
-            need_folder()
-        }
+        | Action::NewEmptyFile | Action::NewFromTemplate(_) | Action::Upload | Action::SelectAll
+        | Action::InvertSelection => need_folder(),
+        Action::PackageAsPage | Action::Deploy(_) => need_folder().or_else(|| page_source(s).err().map(String::from)),
         Action::SelectNone => need_selection(),
         Action::Download => need_selection(),
         Action::Open | Action::OpenMenu => match &s.place {
@@ -555,6 +569,9 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Action::Share => share_link(info, s),
         Action::Email => email_selected(s),
         Action::Zip => zip_selected(info, app, s),
+        Action::NewFromTemplate(index) => new_from_template(info, app, s, index),
+        Action::PackageAsPage => package_as_page(info, app, s, false, ""),
+        Action::Deploy(args) => package_as_page(info, app, s, true, &args),
         Action::Download => download_selected(info, app, s),
         Action::Upload => {
             let _request = FileDialog::open_multiple_files(
@@ -3294,6 +3311,82 @@ fn zip_selected(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     );
 }
 
+/// New folder from template: the files of template `index` in a new folder of the open folder, by the drive's own calls.
+fn new_from_template(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, index: usize) {
+    let Ok(template) = page_templates::template(index) else {
+        s.error(Text::key("azdrive-page-template-failed"));
+        return;
+    };
+    let taken: Vec<String> = s.entries.iter().map(|e| e.name.to_lowercase()).collect();
+    let name = fileops::new_name(&t(template.folder_key), &|n: &str| taken.contains(&n.to_lowercase()));
+    let key = format!("{}{name}/", s.prefix());
+    let Some(drive) = open_current(s) else {
+        return;
+    };
+    spawn(info, app, s, Job::Page(PageJob::Template { drive, index, key }));
+}
+
+/// The folder "Package as page" and `/deploy` make a page of and the root of its drive: the selected folder when one folder is
+/// selected, else the open folder. Not on a drive that is not a folder of this computer (the packager reads files), not a whole
+/// drive.
+///
+/// # Errors
+///
+/// The key of the words that say why not.
+fn page_source(s: &DriveState) -> Result<(PathBuf, PathBuf), &'static str> {
+    let index = s.current_drive().ok_or("azdrive-why-open-folder")?;
+    let root = s.local_root(index).ok_or("azdrive-why-page-local")?;
+    let selected = s.single_selected().filter(|entry| entry.is_folder && s.selection.len() == 1).map(|entry| entry.key.as_str());
+    let prefix = page_deploy::source_prefix(selected, s.prefix())?;
+    let folder = s.local_dir(index, &prefix).ok_or("azdrive-why-page-local")?;
+    Ok((folder, root))
+}
+
+/// Package as page and `/deploy`: the folder as one `.sdt` file for a proxy of azproxy. With `deploy` the file goes where the
+/// proxy follows; else it stays next to the folder.
+fn package_as_page(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, deploy: bool, args: &str) {
+    let (proxy, site) = match page_deploy::words_of(args) {
+        Ok(words) => words,
+        Err(phrase) => {
+            s.error(phrase);
+            return;
+        }
+    };
+    let Ok((folder, drive_root)) = page_source(s) else {
+        return;
+    };
+    let Some(home) = page_deploy::azproxy_home() else {
+        s.error(Text::key("azdrive-page-no-home"));
+        return;
+    };
+    let drives: Vec<page_deploy::DriveFact> = s
+        .slots
+        .iter()
+        .enumerate()
+        .take(page_deploy::DRIVES_MAX)
+        .map(|(index, slot)| page_deploy::fact(index, &slot.entry.name, &slot.entry.location, slot.entry.azlin().is_some()))
+        .collect();
+    let name = folder.file_name().map_or_else(String::new, |name| name.to_string_lossy().to_string());
+    let ask = page_deploy::Ask { home, folder, drive_root, drives, deploy, proxy, site };
+    // The plan reads the few small record files of azproxy; it is made here because the drive an upload goes into is opened here.
+    let plan = match page_deploy::plan(&ask) {
+        Ok(plan) => plan,
+        Err(phrase) => {
+            s.error(phrase);
+            return;
+        }
+    };
+    let upload = match plan.delivery {
+        page_deploy::Delivery::Upload { index, .. } => match open_slot(s, index) {
+            Some(drive) => Some(drive),
+            None => return,
+        },
+        _ => None,
+    };
+    s.info(Phrase::new("azdrive-page-packaging").arg("name", name));
+    spawn(info, app, s, Job::Page(PageJob::Package { plan: Box::new(plan), upload, now: now_secs() }));
+}
+
 /// Pin to Quick access (the selected folder, else the open one); a pinned
 /// one is unpinned.
 fn toggle_pin(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
@@ -3593,10 +3686,22 @@ fn delete_items(app: &RefAny, s: &DriveState) -> Vec<MenuItem> {
 fn new_items(app: &RefAny) -> Vec<MenuItem> {
     vec![
         menu_item(app, "azdrive-menu-new-folder", Action::NewFolder, false),
+        template_menu(app),
         MenuItem::Separator,
         menu_item(app, "azdrive-menu-new-text", Action::NewTextDocument, false),
         menu_item(app, "azdrive-menu-new-empty", Action::NewEmptyFile, false),
     ]
+}
+
+/// "New folder from template": its entry lists the templates, one entry each (at most [`page_templates::MAX_TEMPLATES`]).
+fn template_menu(app: &RefAny) -> MenuItem {
+    let templates: Vec<MenuItem> = page_templates::TEMPLATES
+        .iter()
+        .take(page_templates::MAX_TEMPLATES)
+        .enumerate()
+        .map(|(index, template)| menu_item(app, template.name_key, Action::NewFromTemplate(index), false))
+        .collect();
+    MenuItem::String(StringMenuItem::create(label("azdrive-menu-new-from-template")).with_children(templates))
 }
 
 /// Open's choices.
@@ -3733,6 +3838,11 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
         items.extend([
             MenuItem::Separator,
             item("azdrive-menu-zip", Action::Zip),
+        ]);
+        if one_folder {
+            items.push(item("azdrive-menu-package-page", Action::PackageAsPage));
+        }
+        items.extend([
             item("azdrive-menu-copy-path", Action::CopyPath),
             MenuItem::Separator,
             item("azdrive-menu-delete", Action::Delete),
@@ -3788,6 +3898,7 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
                 "azdrive-menu-new",
                 vec![
                     item("azdrive-menu-new-folder", Action::NewFolder),
+                    template_menu(app),
                     item("azdrive-menu-new-text", Action::NewTextDocument),
                 ],
             ),

@@ -100,6 +100,7 @@ impl BarHost for DriveState {
     fn unavailable(&self, command: &Command) -> Option<String> {
         match bar_commands::action_of(command.action)? {
             BarAction::Do(action) => actions::why_not(self, action),
+            BarAction::Deploy => actions::why_not(self, &Action::Deploy(String::new())),
             BarAction::Status | BarAction::Log | BarAction::Git | BarAction::Shell => self.shell_reason(),
             BarAction::Go | BarAction::Switch | BarAction::Clear | BarAction::Terminal | BarAction::SearchAll => None,
         }

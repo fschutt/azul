@@ -35,6 +35,9 @@ pub(crate) fn op_of(action: &Action) -> Option<BucketOp> {
         | Action::NewEmptyFile
         | Action::Upload
         | Action::Zip
+        | Action::NewFromTemplate(_)
+        | Action::PackageAsPage
+        | Action::Deploy(_)
         | Action::Undo
         | Action::HideSelected => Some(BucketOp::Write),
         Action::Cut

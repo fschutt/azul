@@ -18,15 +18,19 @@
 //! makes the quiet handle necessary, not pointless: it keeps the start silent, and the quiet
 //! handle keeps what comes after it silent too.
 //!
-//! Nothing else makes a keyring: [`azul_storage_azul::azul_keyring::azlin_keyring`] is called here
-//! and in the worker code that is handed these keyrings ([`Keyrings::store`]). The source gate
-//! `keyring_lazy_gate` fails on any other construction.
+//! A third handle, [`Keyrings::owner`], is the keyring of the service `io.azlin.azproxy`, where the owner's
+//! key of the pages is kept (the same entry the azproxy command line reads). It is the person's too: only
+//! "Package as page" and `/deploy` use it, and they open the gate first ([`crate::jobs::KeyringUse`]).
+//!
+//! Nothing else makes a keyring: [`azul_storage_azul::azul_keyring::azlin_keyring`] and
+//! [`azul_storage_azul::azul_keyring::azlin_keyring_of`] are called here and in the worker code that is handed
+//! these keyrings ([`Keyrings::store`]). The source gate `keyring_lazy_gate` fails on any other construction.
 
 use std::sync::Arc;
 
 use azcloud_kit::SharedKeyring;
 use azul_storage::keyring::{Asking, KeyringGate, KeyringNamespace, KeyringStore};
-use azul_storage_azul::azul_keyring::azlin_keyring;
+use azul_storage_azul::azul_keyring::{azlin_keyring, azlin_keyring_of};
 
 /// The app's keyrings and the gate they are behind. Cheap to clone: the clones share the gate.
 #[derive(Clone)]
@@ -34,6 +38,8 @@ pub(crate) struct Keyrings {
     gate: KeyringGate,
     user: SharedKeyring,
     background: SharedKeyring,
+    /// The owner's key of the pages (service `io.azlin.azproxy`), behind the same gate.
+    owner: Arc<dyn KeyringStore>,
 }
 
 impl Keyrings {
@@ -55,6 +61,7 @@ impl Keyrings {
             gate: gate.clone(),
             user: make(Asking::User),
             background: make(Asking::Never),
+            owner: Arc::new(azlin_keyring_of(gate, azlin_sdt::custody::OWNER_SERVICE, Asking::User)),
         }
     }
 
@@ -77,6 +84,7 @@ impl Keyrings {
         };
         Keyrings {
             gate: gate.clone(),
+            owner: Arc::new(GatedKeyring::new(user.clone(), gate.clone())),
             user: make(user),
             background: make(background),
         }
@@ -95,6 +103,12 @@ impl Keyrings {
     /// The keyring of work that runs by itself after the gate opened: it never shows a prompt.
     pub(crate) fn background(&self) -> &SharedKeyring {
         &self.background
+    }
+
+    /// The keyring of the owner's key of the pages: it may show the system's prompt, so only the work of
+    /// the person's action holds it.
+    pub(crate) fn owner(&self) -> &dyn KeyringStore {
+        &*self.owner
     }
 
     /// Whether `keyring` is the background keyring of this app (a job that holds it is background

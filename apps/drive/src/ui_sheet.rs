@@ -55,8 +55,8 @@ pub(crate) struct ItemRow {
 }
 
 /// The rows of `entry`'s sheet, in the order of the context menu: Preview, Open (a file of a cloud
-/// drive downloads), Rename, Move to, Copy, Properties and Delete last, in red. A folder has no
-/// download.
+/// drive downloads), Rename, Move to, Copy, Package as page (a folder of this computer), Properties and
+/// Delete last, in red. A folder has no download.
 #[must_use]
 pub(crate) fn item_rows(entry: &Entry, cloud: bool, can_share: bool) -> Vec<ItemRow> {
     let row = |label, icon, act, danger| ItemRow {
@@ -94,6 +94,11 @@ pub(crate) fn item_rows(entry: &Entry, cloud: bool, can_share: bool) -> Vec<Item
         ),
         row("azdrive-sheet-trash", "delete", ItemAct::Do(Action::Delete), true),
     ];
+    // A folder of this computer can be made a page, before Properties and Delete.
+    if entry.is_folder && !cloud {
+        let at = rows.len() - 2;
+        rows.insert(at, row("azdrive-menu-package-page", "web", ItemAct::Do(Action::PackageAsPage), false));
+    }
     // Share, after Open, where the platform has a share sheet and the file is on this computer.
     if crate::share::row_shown(can_share, entry, cloud) {
         rows.insert(2, row("azdrive-sheet-share", "share", ItemAct::Share, false));
