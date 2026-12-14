@@ -246,3 +246,12 @@ fn a_signature_as_der_is_what_the_verifier_of_the_der_form_reads() {
     assert_eq!(es256_signature_to_der(&[0u8; 63]), None);
     assert_eq!(es256_signature_to_der(&[0u8; 65]), None);
 }
+
+#[test]
+fn the_signing_key_of_p256_is_wiped_when_it_is_dropped_with_the_features_of_the_lock() {
+    // Compiles only when `SigningKey` is `ZeroizeOnDrop`: a key that stays in memory after its drop is a build that does not run.
+    fn needs<T: zeroize::ZeroizeOnDrop>() {}
+    needs::<p256::ecdsa::SigningKey>();
+    // `Secret` wipes too, and `Es256Key::secret` is one.
+    needs::<Secret<ES256_SECRET_LEN>>();
+}

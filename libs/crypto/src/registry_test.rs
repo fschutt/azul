@@ -70,3 +70,17 @@ fn every_suite_with_a_kem_names_the_aead_of_the_registry() {
         assert!(crate::aead::AeadAlg::from_id(s.aead).is_ok(), "{}", s.name);
     }
 }
+
+#[test]
+fn the_suites_are_eleven_and_the_readme_table_names_each_of_them() {
+    assert_eq!(SUITES.len(), 11);
+    let readme = include_str!("../README.md");
+    for s in SUITES.iter().filter(|s| !s.compat) {
+        assert!(readme.contains(&format!("| {} | {} |", s.id.0, s.name)), "{} is not in the table of the README", s.name);
+    }
+    let compat: Vec<u16> = SUITES.iter().filter(|s| s.compat).map(|s| s.id.0).collect();
+    let (first, last) = (compat.iter().min().copied().unwrap_or(0), compat.iter().max().copied().unwrap_or(0));
+    assert_eq!(usize::from(last - first) + 1, compat.len(), "the ids of the compat suites are one run");
+    assert!(readme.contains(&format!("| 0x{first:04x} to 0x{last:04x} | compat-* |")), "the README row of the compat suites says another range than 0x{first:04x} to 0x{last:04x}");
+    assert_eq!(suite(SUITE_COMPAT_ACME_ES256).map(|s| (s.name, s.compat, s.can_seal(), s.can_sign())), Ok(("compat-acme-es256", true, false, false)));
+}

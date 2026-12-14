@@ -27,6 +27,8 @@
 use p256::ecdsa::signature::{Signer, Verifier};
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
 
+use zeroize::Zeroize;
+
 use crate::error::CryptoError;
 use crate::rng::Rng;
 use crate::secret::Secret;
@@ -122,12 +124,15 @@ impl Es256Key {
         Ok(Es256Key { key, public })
     }
 
-    /// The secret scalar, for the file or the key store that keeps it. It is wiped when dropped.
+    /// The secret scalar, for the file or the key store that keeps it. The [`Secret`] is wiped when dropped, and so is the
+    /// temporary copy that this function reads it through. What it cannot promise: the array that is moved into the [`Secret`] may
+    /// leave a copy in the stack frame of this call until something overwrites it (Rust does not wipe a moved value).
     #[must_use]
     pub fn secret(&self) -> Secret<ES256_SECRET_LEN> {
-        let bytes = self.key.to_bytes();
+        let mut bytes = self.key.to_bytes();
         let mut out = [0u8; ES256_SECRET_LEN];
         out.copy_from_slice(bytes.as_slice());
+        bytes.as_mut_slice().zeroize();
         Secret::new(out)
     }
 
