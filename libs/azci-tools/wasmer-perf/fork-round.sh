@@ -7,8 +7,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 J=()
 # #7237 host hard link: red = the test without the fix, green = the fix
-J+=('PR_SHA=29e2de7f03970a1f49b09ff36ee004245c9f431b RED_SHA=b12d50c328b70b14784fc32e7edff110ff0eee52 PACKAGES="wasmer-wasix" TEST_KIND="--test path_link"')
-J+=('PR_SHA=29e2de7f03970a1f49b09ff36ee004245c9f431b PACKAGES="virtual-fs" TESTS="hard_link host_fs"')
+J+=('PR_SHA=70cd6335848a541cd5ffe0c1ee5616ecfc5ce6ac RED_SHA=b12d50c328b70b14784fc32e7edff110ff0eee52 PACKAGES="wasmer-wasix" TEST_KIND="--test path_link"')
+J+=('PR_SHA=70cd6335848a541cd5ffe0c1ee5616ecfc5ce6ac PACKAGES="virtual-fs" TESTS="hard_link host_fs"')
 # #7238 far calls on AArch64: red = stock with the test, first = the first far-call commit with the test, green = head with the test
 J+=('PR_SHA=233d7e7acd43b698de8bc5a8af4ba0769d64dd1b RED_SHA=9d0047330611ed93c4535a91c2124497d79cb671 EXTRA_REFS="first-commit=75928d954176944f5cf1a2bde2eee4f7e1922684" PACKAGES="wasmer-compiler-cranelift" TEST_KIND="--lib --test aarch64_calls"')
 J+=('PR_SHA=233d7e7acd43b698de8bc5a8af4ba0769d64dd1b PACKAGES="wasmer-compiler"')
