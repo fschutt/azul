@@ -4,6 +4,8 @@
 //! density-to-pixel conversions, and Java UI-thread/loop-thread queues.
 
 pub mod a11y_refresh;
+#[cfg(feature = "a11y")]
+pub mod a11y_wire;
 pub mod bars;
 pub mod display;
 pub mod first_picture;
