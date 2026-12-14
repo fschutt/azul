@@ -5,7 +5,7 @@ Input: `perf report --stdio --no-children --sort dso,sym -F overhead,dso,sym` (l
 Output: the share of each group of all samples, and the top symbols of each group. The groups answer "where does the time go":
   generated code   the compiled WASM code (JIT symbols of the perfmap, or anonymous executable memory)
   page faults      kernel: page faults and page clearing
-  kernel futex     kernel: futex, scheduling, waiting
+  kernel scheduling  kernel: context switches, sched_yield, futex, waiting
   kernel syscalls  kernel: everything else (file system, pipes, mmap, clocks)
   unwinder         libgcc and the dynamic linker's frame lookup, backtraces
   allocator        malloc, free and friends of the host and of the guest's own allocator symbols
@@ -29,7 +29,7 @@ RULES = [
     ("vm libcalls", re.compile(r"wasmer_vm|libcall|memory32|memory_|table_(get|set|copy|fill|init|grow|size)|data_drop|elem_drop|raise_trap|probestack|func_ref|VMSharedMemory|VMMemory|imported_memory|local_memory", re.I)),
 ]
 KERNEL_PF = re.compile(r"page_fault|handle_mm_fault|clear_page|do_anonymous_page|filemap_fault|do_user_addr_fault|exc_page_fault|do_fault|wp_page|handle_pte_fault|lru_cache_add|shmem_fault|try_charge|alloc_pages|get_page_from_freelist|zap_pte|unmap_page_range|free_pages|release_pages|__rmqueue|clear_huge|do_huge|do_wp_page|folio")
-KERNEL_FUTEX = re.compile(r"futex|schedule|__switch_to|finish_task_switch|try_to_wake_up|wake_up|pick_next|ttwu|hrtimer|do_nanosleep|poll|epoll|select|ep_|signal")
+KERNEL_FUTEX = re.compile(r"futex|sched_yield|schedule|__switch_to|finish_task_switch|try_to_wake_up|wake_up|pick_next|ttwu|hrtimer|do_nanosleep|poll|epoll|select|ep_|signal")
 
 
 def group(dso, sym):
@@ -38,7 +38,7 @@ def group(dso, sym):
         if KERNEL_PF.search(sym):
             return "page faults"
         if KERNEL_FUTEX.search(sym):
-            return "kernel futex"
+            return "kernel scheduling"
         return "kernel syscalls"
     if "anon" in d or d.endswith(".map") or d.startswith(("JIT", "jit", "memfd", "/memfd", "perf-")) or d.endswith("(deleted)"):
         return "generated code"
