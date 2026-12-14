@@ -14,6 +14,10 @@
 //! 4. Every block is checked, then the files are decoded into `versions/<n>-<root>.partial`, the folder is renamed,
 //!    and `state/current` is replaced. Until that last step the old version answers.
 //!
+//! A site in the mode staged ([`crate::plan`]) stops before the last step: the version is decoded and kept, and a
+//! rollout record makes it live. A version that the plan names is not refused for being older than the live one: the
+//! owner may go back to it.
+//!
 //! A refusal is not an error: it is a sentence for `status.txt`, and the live version keeps answering. A failure of
 //! the disk is an error.
 
@@ -25,6 +29,7 @@ use azlin_sdt::{Container, FileSource, Kind, OpenOptions, SdtError};
 
 use crate::{
     limits::Limits,
+    plan::{Mode, Plan},
     site::{decode, index_memory, Site},
     status::{load_publisher, save_publisher, Seen},
     store::{version_name, Store},
@@ -47,6 +52,18 @@ pub struct Adopter<'a> {
 
 fn io_failure(error: &SdtError) -> Failure {
     Failure::new(exit::IO, "io", error.detail.clone())
+}
+
+/// Takes the lock of `state/adopt.lock`: the one who holds it changes `state/current`. The lock ends when the file is dropped.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub(crate) fn lock_adoption(store: &Store) -> Result<fs::File, Failure> {
+    let path = store.state_dir().join("adopt.lock");
+    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).map_err(|error| Failure::io(&path.display().to_string(), &error))?;
+    lock.lock().map_err(|error| Failure::io(&path.display().to_string(), &error))?;
+    Ok(lock)
 }
 
 /// Makes the decoded folder `partial` the version folder `target`. The name of the target holds the version and the root
@@ -109,13 +126,15 @@ impl Adopter<'_> {
         if container.manifest().site_id != live.site_id {
             return self.refuse(seen, format!("the file at {} is another site than the one that is live (its site id differs); this site follows one page", self.what)).map(Some);
         }
+        // A version that a signed record of the owner names (a rollout, a preview) is wanted: the rule is for files nobody named.
+        let named = Plan::load(self.store)?.names(&container.root());
         match container.version().cmp(&live.version) {
             std::cmp::Ordering::Equal if container.root() == live.root => {
                 self.remember(seen)?;
                 Ok(Some(Outcome::Unchanged))
             }
-            std::cmp::Ordering::Less if self.limits.refuse_older => self.refuse(seen, format!("the file is version {} and version {} is live: an older version is refused (the setting refuse-older is on)", container.version(), live.version)).map(Some),
-            std::cmp::Ordering::Equal if self.limits.refuse_older => self.refuse(seen, format!("the file is version {} like the live one but holds other content: a version number is used once (the setting refuse-older is on)", live.version)).map(Some),
+            std::cmp::Ordering::Less if self.limits.refuse_older && !named => self.refuse(seen, format!("the file is version {} and version {} is live: an older version is refused (the setting refuse-older is on)", container.version(), live.version)).map(Some),
+            std::cmp::Ordering::Equal if self.limits.refuse_older && !named => self.refuse(seen, format!("the file is version {} like the live one but holds other content: a version number is used once (the setting refuse-older is on)", live.version)).map(Some),
             _ => Ok(None),
         }
     }
@@ -174,9 +193,7 @@ impl Adopter<'_> {
         let partial = self.store.versions_dir().join(format!("{name}.{}-{thread}.partial", std::process::id()));
         let target = self.store.versions_dir().join(&name);
         decode(&container, &partial)?;
-        let lock_path = self.store.state_dir().join("adopt.lock");
-        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).map_err(|error| Failure::io(&lock_path.display().to_string(), &error))?;
-        lock.lock().map_err(|error| Failure::io(&lock_path.display().to_string(), &error))?;
+        let lock = lock_adoption(self.store)?;
         let live = self.live_now()?;
         if let Some(done) = self.compare(&container, live.as_ref(), seen)? {
             let _ = fs::remove_dir_all(&partial);
@@ -188,10 +205,13 @@ impl Adopter<'_> {
                 save_publisher(self.store, &signer)?;
             }
         }
-        self.store.set_current(&name)?;
+        let staged = Plan::load(self.store)?.mode == Mode::Staged;
+        if !staged {
+            self.store.set_current(&name)?;
+        }
         self.remember(seen)?;
         self.store.prune(self.limits.versions_kept, &name);
         drop(lock);
-        Ok(Outcome::Switched(site))
+        Ok(if staged { Outcome::Staged(site) } else { Outcome::Switched(site) })
     }
 }

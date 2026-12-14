@@ -28,6 +28,7 @@ use azul_storage::{ByteRange, Drive, DriveError, ObjectInfo};
 use crate::{
     limits::Limits,
     place::Place,
+    plan::{Mode, Plan},
     adopt::Adopter,
     site::Site,
     status::{Seen, State, Status},
@@ -50,6 +51,8 @@ pub enum Outcome {
     Busy,
     /// A new version is live.
     Switched(Site),
+    /// A new version was checked and kept, and is not live: the site is in the mode staged.
+    Staged(Site),
     /// The file was refused: the sentence says why.
     Refused(String),
     /// The link answered that the page is gone (404 or 410): the status of the answer and the words the server wrote in
@@ -91,6 +94,7 @@ pub fn pass_of(store: &Store, now: u64, current: Option<&Site>, result: Result<O
     let serving = |note: String| Status { checked: now, state: if current.is_some() { State::Serving } else { State::Waiting }, version: live.0, root: live.1, note };
     let (status, switched) = match result {
         Ok(Outcome::Switched(site)) => (Status { checked: now, state: State::Serving, version: site.version, root: Some(site.root), note: format!("version {} is live ({} files)", site.version, site.files().len()) }, Some(site)),
+        Ok(Outcome::Staged(site)) => (serving(format!("version {} is staged, not live: this site is in the mode staged; a rollout record makes it live", site.version)), None),
         Ok(Outcome::Missing) => (serving(if current.is_some() { "the place has no file now; the live version still answers".to_string() } else { nothing_yet.to_string() }), None),
         Ok(Outcome::Gone(code, said)) => (
             serving(format!(
@@ -102,7 +106,10 @@ pub fn pass_of(store: &Store, now: u64, current: Option<&Site>, result: Result<O
         ),
         Ok(Outcome::Unchanged) => match before {
             Some(before) if before.state == State::Refused && live.0 == before.version => (Status { checked: now, ..before }, None),
-            _ => (serving(current.map_or_else(|| "nothing is live yet".to_string(), |site| format!("version {} is live", site.version))), None),
+            _ => {
+                let held = if Plan::load(store).is_ok_and(|plan| plan.mode == Mode::Staged) { "no version is live yet: this site is in the mode staged, and a rollout record makes a kept version live" } else { "nothing is live yet" };
+                (serving(current.map_or_else(|| held.to_string(), |site| format!("version {} is live", site.version))), None)
+            }
         },
         Ok(Outcome::Busy) => (serving("the file changed while it was read; the next look reads it again".to_string()), None),
         Ok(Outcome::Refused(why)) => (Status { checked: now, state: State::Refused, version: live.0, root: live.1, note: why }, None),
@@ -137,7 +144,8 @@ impl Syncer<'_> {
         };
         let seen = Seen { size: info.size, etag: info.etag.clone(), modified: info.modified };
         let refused_before = Status::load(self.store).ok().flatten().is_some_and(|status| status.state == State::Refused);
-        if Seen::load(self.store).as_ref() == Some(&seen) && (current.is_some() || refused_before) {
+        let staged = Plan::load(self.store).is_ok_and(|plan| plan.mode == Mode::Staged);
+        if Seen::load(self.store).as_ref() == Some(&seen) && (current.is_some() || refused_before || staged) {
             return Ok(Outcome::Unchanged);
         }
         if info.size > self.limits.sdt.container_bytes {

@@ -14,6 +14,7 @@ use crate::{
     fetch::{Fetched, LinkFetch},
     limits::Limits,
     place::{Place, Source},
+    plan::{Mode, Plan},
     site::Site,
     status::{Seen, State, Status},
     store::Store,
@@ -49,7 +50,8 @@ impl LinkSyncer<'_> {
         let refused_before = Status::load(self.store).ok().flatten().is_some_and(|status| status.state == State::Refused);
         // The ETag is sent only when "nothing changed" is an answer the proxy can use: a page is live, or the last
         // file was refused and is not asked for again until it changes.
-        let known = Seen::load(self.store).and_then(|seen| seen.etag).filter(|_| current.is_some() || refused_before);
+        let staged = Plan::load(self.store).is_ok_and(|plan| plan.mode == Mode::Staged);
+        let known = Seen::load(self.store).and_then(|seen| seen.etag).filter(|_| current.is_some() || refused_before || staged);
         self.store.ensure()?;
         let part = self.store.incoming_dir().join("download.part");
         let fetched = LinkFetch { transport: self.transport, link, limits: self.limits }.fetch(known.as_deref(), &part);

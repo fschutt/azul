@@ -34,6 +34,8 @@ use crate::{
 pub enum Accepted {
     /// A new version is live: its number and the files in it.
     Live { version: u64, files: usize },
+    /// The file is kept and is not live: the site is in the mode staged.
+    Staged { version: u64, files: usize },
     /// The file is the live version again.
     Same { version: u64 },
 }
@@ -65,6 +67,12 @@ pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path) -> Result<A
             let _ = status.save(store);
             Ok(Accepted::Live { version: site.version, files: site.files().len() })
         }
+        Outcome::Staged(site) => {
+            let (state, version, root) = current.as_ref().map_or((State::Waiting, 0, None), |live| (State::Serving, live.version, Some(live.root)));
+            let status = Status { checked: now, state, version, root, note: format!("version {} is staged, not live (put in place by push): this site is in the mode staged", site.version) };
+            let _ = status.save(store);
+            Ok(Accepted::Staged { version: site.version, files: site.files().len() })
+        }
         Outcome::Unchanged => Ok(Accepted::Same { version: current.map_or(0, |site| site.version) }),
         Outcome::Refused(why) => Err(Failure::new(exit::REFUSED, "refused", why)),
         Outcome::Missing | Outcome::Busy | Outcome::Gone(..) => Err(Failure::new(exit::FAILED, "accept", "the file could not be read as a whole")),
@@ -76,6 +84,7 @@ pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path) -> Result<A
 pub fn describe(accepted: &Accepted) -> String {
     match accepted {
         Accepted::Live { version, files } => format!("accepted: version {version} is live ({files} files)"),
+        Accepted::Staged { version, files } => format!("accepted: version {version} is kept, not live ({files} files): this site is in the mode staged, and a rollout makes it live"),
         Accepted::Same { version } => format!("accepted: version {version} is the live version already"),
     }
 }
