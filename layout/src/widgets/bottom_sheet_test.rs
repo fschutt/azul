@@ -617,3 +617,132 @@ fn the_sheet_stands_over_the_rail_and_the_drawer_catcher_of_a_frame() {
     let css = root_css(300.0, 0.0);
     assert!(css.contains("z-index: 50;"), "the sheet layer, over the rail (6) and the catcher (40): {css}");
 }
+
+// ---- what the pointer's events do, fired as the engine fires them ----
+
+/// The sheet's root, the node the pointer handlers are wired on.
+fn sheet_node() -> DomNodeId {
+    DomNodeId { dom: DomId::ROOT_ID, node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(0))) }
+}
+
+/// The laid-out size of the root: the press measures the sheet by it.
+const LAID_OUT: [(usize, (f32, f32)); 1] = [(0, (400.0, 130.0))];
+
+/// Where the pointer goes down: on the grip, which stands at the sheet's top edge (the layout puts the sheet at the origin).
+const DOWN: (f32, f32) = (200.0, 10.0);
+/// A hundred pixels up from it: past the slop, the sheet grows with the pointer.
+const UP: (f32, f32) = (200.0, -90.0);
+
+fn pointer(styled: &StyledDom, event: EventFilter, state: crate::window_state::FullWindowState, at: (f32, f32)) -> Vec<CallbackChange> {
+    rv::fire_in_sized(styled, sheet_node(), event, state, at, &LAID_OUT).expect("the root is wired for the event").1
+}
+
+fn hover(event: HoverEventFilter) -> EventFilter {
+    EventFilter::Hover(event)
+}
+
+fn window(event: WindowEventFilter) -> EventFilter {
+    EventFilter::Window(event)
+}
+
+fn told(log: &Log) -> Vec<BottomSheetEvent> {
+    log.lock().expect("log").clone()
+}
+
+#[test]
+fn a_drag_of_the_mouse_on_the_grip_grows_the_sheet_and_the_release_settles_it() {
+    let (styled, _, log) = logged(SheetDetent::Peek);
+    pointer(&styled, hover(HoverEventFilter::MouseDown), rv::mouse_at(DOWN, true), DOWN);
+    assert!(told(&log).is_empty(), "a press is no event");
+
+    let moved = pointer(&styled, window(WindowEventFilter::MouseMove), rv::mouse_at(UP, true), UP);
+    let events = told(&log);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, BottomSheetEventKind::Dragged);
+    assert!(near(events[0].height, 230.0), "the sheet follows the pointer: {}", events[0].height);
+    assert_eq!(height_writes(&moved), vec![(false, height_property(events[0].height))]);
+
+    let released = pointer(&styled, window(WindowEventFilter::MouseUp), rv::mouse_at(UP, false), UP);
+    let events = told(&log);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].kind, BottomSheetEventKind::Settled);
+    assert!(near(events[1].height, sheet().height_of(events[1].detent)), "it rests at the height of a detent");
+    assert_eq!(
+        height_writes(&released),
+        vec![(false, height_property(events[1].height)), (true, CssProperty::initial(CssPropertyType::Height))],
+        "the node's own style says so and the drag's override is handed back"
+    );
+}
+
+#[test]
+fn a_drag_of_a_finger_on_the_grip_does_the_same() {
+    let (styled, _, log) = logged(SheetDetent::Peek);
+    pointer(&styled, hover(HoverEventFilter::TouchStart), rv::finger_at(DOWN), DOWN);
+    pointer(&styled, window(WindowEventFilter::TouchMove), rv::finger_at(UP), UP);
+    let events = told(&log);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, BottomSheetEventKind::Dragged);
+    assert!(near(events[0].height, 230.0), "{}", events[0].height);
+    pointer(&styled, window(WindowEventFilter::TouchEnd), rv::finger_at(UP), UP);
+    let events = told(&log);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].kind, BottomSheetEventKind::Settled);
+}
+
+#[test]
+fn a_tap_on_the_grip_steps_the_sheet_to_the_next_detent() {
+    let (styled, _, log) = logged(SheetDetent::Peek);
+    pointer(&styled, hover(HoverEventFilter::MouseDown), rv::mouse_at(DOWN, true), DOWN);
+    let released = pointer(&styled, window(WindowEventFilter::MouseUp), rv::mouse_at(DOWN, false), DOWN);
+    let events = told(&log);
+    assert_eq!(events.len(), 1);
+    assert_eq!((events[0].kind, events[0].detent), (BottomSheetEventKind::Settled, SheetDetent::Half));
+    assert!(near(events[0].height, 400.0));
+    assert_eq!(height_writes(&released).len(), 2);
+}
+
+#[test]
+fn a_press_below_the_band_that_drags_is_not_the_sheets() {
+    let (styled, _, log) = logged(SheetDetent::Peek);
+    let below = (200.0, 100.0);
+    pointer(&styled, hover(HoverEventFilter::MouseDown), rv::mouse_at(below, true), below);
+    let up = (200.0, 0.0);
+    let moved = pointer(&styled, window(WindowEventFilter::MouseMove), rv::mouse_at(up, true), up);
+    let released = pointer(&styled, window(WindowEventFilter::MouseUp), rv::mouse_at(up, false), up);
+    assert!(told(&log).is_empty(), "what lies there is the content's");
+    assert!(height_writes(&moved).is_empty() && height_writes(&released).is_empty());
+}
+
+#[test]
+fn a_move_and_a_release_with_no_press_are_nobodys() {
+    let (styled, _, log) = logged(SheetDetent::Peek);
+    let moved = pointer(&styled, window(WindowEventFilter::MouseMove), rv::mouse_at(UP, true), UP);
+    let released = pointer(&styled, window(WindowEventFilter::MouseUp), rv::mouse_at(UP, false), UP);
+    assert!(told(&log).is_empty());
+    assert!(height_writes(&moved).is_empty() && height_writes(&released).is_empty());
+}
+
+#[test]
+fn a_pointer_that_leaves_with_the_button_up_settles_the_drag_and_one_with_it_down_does_not() {
+    let (styled, _, log) = logged(SheetDetent::Peek);
+    pointer(&styled, hover(HoverEventFilter::MouseDown), rv::mouse_at(DOWN, true), DOWN);
+    pointer(&styled, window(WindowEventFilter::MouseMove), rv::mouse_at(UP, true), UP);
+    pointer(&styled, hover(HoverEventFilter::MouseLeave), rv::mouse_at(UP, true), UP);
+    assert_eq!(told(&log).len(), 1, "the button is still down: the drag goes on outside the sheet");
+    pointer(&styled, hover(HoverEventFilter::MouseLeave), rv::mouse_at(UP, false), UP);
+    let events = told(&log);
+    assert_eq!(events.len(), 2, "the release never came: the drag ends where it was");
+    assert_eq!(events[1].kind, BottomSheetEventKind::Settled);
+}
+
+#[test]
+fn the_system_taking_the_touch_settles_the_drag_as_a_release_would() {
+    let (styled, _, log) = logged(SheetDetent::Peek);
+    pointer(&styled, hover(HoverEventFilter::TouchStart), rv::finger_at(DOWN), DOWN);
+    pointer(&styled, window(WindowEventFilter::TouchMove), rv::finger_at(UP), UP);
+    pointer(&styled, window(WindowEventFilter::TouchCancel), rv::finger_at(UP), UP);
+    let events = told(&log);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1].kind, BottomSheetEventKind::Settled);
+}
+
