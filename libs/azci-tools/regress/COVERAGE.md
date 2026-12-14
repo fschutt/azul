@@ -111,5 +111,5 @@ The reference is `learnings:<section>.<point>` in the `guards` of a case.
 | node | node-hello | by hand: the napi flag |
 | node-quickjs | tool-node-quickjs | |
 | rustc, cargo | tool-rustc, tool-cargo, rustc-mini-workspace | |
-| git, awk, jq, diff | tool-git, tool-awk, tool-jq, tool-diff | built by ingest.sh; set AZCI_FILES to its output folder, else SKIP. A tool with a .webc runs through it (tool-diff). tool-git is skipped on purpose (`[needs] skip`): the C git does not build with the current wasixcc and is replaced by grit |
+| git, awk, jq, diff | tool-git, tool-awk, tool-jq, tool-diff | built by ingest.sh; set AZCI_FILES to its output folder, else SKIP. A tool with a .webc runs through it (tool-diff). tool-git runs a copy of the file that is named `git`, because git drops a leading `git-` from the name of the program (git is built with exceptions off, run 49031139167) |
 | miri, azul-doc, openssl, ninja, openssh-server, patch, make, gix, gh, cross, grcov, chrome, xvfb, gdb, lldb, mingw, msvc, java, ocaml, nim, odin, dmd, racket, swift | none | Not in the store (`get = no`): nothing to run. make comes from the registry in path-from-store |

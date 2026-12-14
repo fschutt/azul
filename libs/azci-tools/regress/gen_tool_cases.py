@@ -10,9 +10,12 @@ ROOT = pathlib.Path(__file__).resolve().parent
 spec = json.loads((ROOT.parent / "tools.json").read_text())
 BY_HAND = {"node", "wasmer", "azul-srcgate"}
 BUILT = {"git", "awk", "jq", "diff"}
-SETUP = {"diff": "printf 'one\\n' > a.txt; printf 'two\\n' > b.txt"}
+SETUP = {"diff": "printf 'one\\n' > a.txt; printf 'two\\n' > b.txt", "git": 'cp "$AZCI_TOOL_GIT" git'}
+# git takes its command from the name of the program and drops a leading "git-": the file git-2.51.0.wasm would be the command "2.51.0.wasm".
+# The case runs a copy that is named git, as the smoke test of ingest.sh does (run_as in tools.json).
+RUN_AS = {"git": "{work}/git"}
 OVERRIDE = {"git": ({"args": ["--version"], "expect": "git version"}, "the smoke of tools.json lists files of a checkout; this case only runs the program")}
-SKIP = {"git": "the C git 2.51.0 does not build with the current wasixcc (run-command.c: 'fork' is undeclared, run 48987693427); git is replaced by grit, so this case stays SKIP on purpose and is not a gap"}
+SKIP = {}
 ARGS = {"diff": ["-q", "/w/a.txt", "/w/b.txt"]}
 FLAGS = {"diff": ["--volume", "{work}:/w"]}
 
@@ -41,7 +44,7 @@ def case_for(t):
             flags += ["--env", "RUSTC_SYSROOT=/rust"]
         rest = ["--", *args]
     else:
-        module = f'"${var}"'
+        module = f'"{RUN_AS[name]}"' if name in RUN_AS else f'"${var}"'
         rest = (["--entrypoint", s["entrypoint"]] if "entrypoint" in s else []) + ["--", *args]
     parts = ['"{wasmer}" run'] + [(f'"{f}"' if f.startswith("$") or "$" in f else q(f)) for f in flags] + [module] + [q(a) if a != "--" else a for a in rest]
     command = " ".join(parts)
