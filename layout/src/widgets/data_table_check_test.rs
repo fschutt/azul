@@ -473,7 +473,7 @@ fn a_table_without_boxes_builds_none_and_one_with_them_builds_a_box_in_every_row
     assert_eq!(nodes_with(rows_of(small()), CHECK_CLASS_NAME), 0);
     assert_eq!(nodes_with(rows_of(small()), CHECK_BOX_CLASS_NAME), 0);
     let rows = geometry(&boxed()).rows.len();
-    assert_eq!(nodes_with(rows_of(boxed()), CHECK_BOX_CLASS_NAME), rows, "a box in every row in view");
+    assert_eq!(nodes_with(rows_of(boxed()), CHECK_BOX_CLASS_NAME), rows + 1, "a box in every row in view and the header's");
     assert_eq!(nodes_with(rows_of(boxed()), CHECK_CLASS_NAME), rows + 2, "and a cell in the header row and the filter row");
 }
 
