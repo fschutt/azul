@@ -419,9 +419,12 @@ fn first_host_is_the_first_exact_name_of_the_leaf() {
     assert_eq!(first_host(&pki_of(&["Example.test"]).chain_pem).as_deref(), Some("example.test"));
 }
 
+/// What [`serve_once`] gives: the address, the certificates and the thread.
+type Served = (std::net::SocketAddr, Arc<Certificates>, thread::JoinHandle<std::io::Result<(Option<u16>, String)>>);
+
 /// A server that answers one connection on a socket: it reads the head, writes `reply`, and says goodbye. The
 /// address, and the thread that returns the group of the handshake and what was read.
-fn serve_once(pki: &pki::Pki, policy: Policy, reply: &'static str) -> (std::net::SocketAddr, Arc<Certificates>, thread::JoinHandle<std::io::Result<(Option<u16>, String)>>) {
+fn serve_once(pki: &pki::Pki, policy: Policy, reply: &'static str) -> Served {
     let certificates = certificates(pki);
     let config = server_config(Arc::clone(&certificates), policy).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

@@ -169,7 +169,7 @@ fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         Some(object) => format!("Next: put {target} at {object} in the place of {proxy}"),
         None => format!("Next: azproxy push {target} --proxy {proxy}"),
     };
-    say(out, &format!("packaged {folder}: {} files, {} bytes, version {}, root {}\na link to this page ends with #pk={}\n{next}\n", made.files, made.bytes, made.version, azlin_sdt::text::hex(&made.root)[..16].to_string(), azlin_sdt::text::hex(&made.publisher)))?;
+    say(out, &format!("packaged {folder}: {} files, {} bytes, version {}, root {}\na link to this page ends with #pk={}\n{next}\n", made.files, made.bytes, made.version, &azlin_sdt::text::hex(&made.root)[..16], azlin_sdt::text::hex(&made.publisher)))?;
     Ok(exit::OK)
 }
 
@@ -387,15 +387,17 @@ fn push_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
 }
 
 #[cfg(feature = "install")]
+#[allow(clippy::too_many_arguments)]
 fn push_proxy(name: &str, site: Option<&str>, file: &str, limits: &Limits, limit_args: &[&str], env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let ssh = azworkspace_core::ssh::OpenSsh::default();
     let forwarded: Vec<String> = limit_args.iter().map(|text| (*text).to_string()).collect();
-    push::push_remote(&ssh, &home, name, site, Path::new(file), &forwarded, limits.sdt.container_bytes as u64, &mut azul_crypto::rng::OsRng, out, err)?;
+    push::push_remote(&ssh, &home, name, site, Path::new(file), &forwarded, limits.sdt.container_bytes, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
 
 #[cfg(not(feature = "install"))]
+#[allow(clippy::too_many_arguments)]
 fn push_proxy(_name: &str, _site: Option<&str>, _file: &str, _limits: &Limits, _limit_args: &[&str], _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
     Err(no_ssh())
 }
@@ -483,6 +485,7 @@ fn aim_of(command: &str, parsed: &Parsed, home: &Home) -> Result<Aim, Failure> {
 
 /// Signs `bodies` for the proxy of `aim` and puts the bundle where the flags say: in a file (`--out`), in the proxy of this
 /// computer (`--root`), or in the proxy of a server (`--proxy`, over ssh).
+#[allow(clippy::too_many_arguments)]
 fn send_records(parsed: &Parsed, env: &Env, aim: &Aim, home: &Home, bodies: Vec<Body>, restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let held = home.control_keys(false)?;
     for note in &held.notes {

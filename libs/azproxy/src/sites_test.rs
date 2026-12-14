@@ -26,7 +26,8 @@ fn hosts_of(route: &Route, a: &Arc<Shared>, b: &Arc<Shared>) -> &'static str {
 #[test]
 fn a_table_adds_finds_replaces_and_takes_out_sites() {
     let sites = Sites::new();
-    assert!(sites.is_empty() && sites.len() == 0 && sites.hosts().is_empty());
+    assert!(sites.is_empty() && sites.hosts().is_empty());
+    assert_eq!(sites.len(), 0);
     let (a, b) = (shared(), shared());
     sites.add("b.test", Arc::clone(&b));
     sites.add("a.test", Arc::clone(&a));
@@ -63,8 +64,7 @@ fn the_plain_listener_picks_the_site_by_its_host() {
 #[test]
 fn a_new_site_is_refused_when_the_proxy_has_as_many_as_the_setting_allows() {
     let (_dir, proxy) = proxy();
-    let mut limits = Limits::default();
-    limits.sites = 2;
+    let mut limits = Limits { sites: 2, ..Limits::default() };
     room_for(&proxy, "a.test", &limits).unwrap();
     proxy.ensure_site("a.test").unwrap();
     proxy.ensure_site("b.test").unwrap();
@@ -125,8 +125,7 @@ fn with_no_name_the_only_site_is_the_one_and_two_sites_need_a_name() {
 #[test]
 fn a_new_site_over_the_setting_is_refused_when_it_is_named_to_be_made() {
     let (_dir, proxy) = proxy();
-    let mut limits = Limits::default();
-    limits.sites = 1;
+    let limits = Limits { sites: 1, ..Limits::default() };
     pick_site(&proxy, Some("a.test"), true, &limits).unwrap();
     assert_eq!(pick_site(&proxy, Some("b.test"), true, &limits).unwrap_err().code, "sites-full");
     assert_eq!(proxy.site_names(), ["a.test"], "the refused site has no folder");

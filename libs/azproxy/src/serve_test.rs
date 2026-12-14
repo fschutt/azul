@@ -109,8 +109,7 @@ fn serve_runs_until_stopped_and_stops_the_listener() {
     let proxy = Store::new(dir.path().join("state"));
     proxy.ensure_site("pages.test").unwrap();
     let clock: Clock = Arc::new(|| 5);
-    let mut limits = Limits::default();
-    limits.poll_seconds = 5;
+    let limits = Limits { poll_seconds: 5, ..Limits::default() };
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);
     let timer = thread::spawn(move || {
@@ -198,8 +197,7 @@ fn the_most_sites_is_the_setting_and_the_ones_over_it_are_said_once_and_started_
     for host in ["a.test", "b.test", "c.test"] {
         proxy.ensure_site(host).unwrap();
     }
-    let mut limits = Limits::default();
-    limits.sites = 2;
+    let limits = Limits { sites: 2, ..Limits::default() };
     let clock: Clock = Arc::new(|| 5);
     let mut log = Vec::new();
     let mut fleet = Fleet::new(&proxy, &local(0), &limits, &clock);

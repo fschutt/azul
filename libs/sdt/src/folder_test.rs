@@ -38,8 +38,8 @@ fn a_page_made_from_the_files_opens_again_with_the_same_bytes() {
     let mut build = Build::new("T", [1; 16], [2; 16], 1, 1_800_000_000);
     build.recipients = vec![Recipient { public: bridge.slot_public(), for_bridge: true }, Recipient { public: owner.slot_public(), for_bridge: false }];
     let mut out = std::io::Cursor::new(Vec::new());
-    write(&mut out, &build, &Keys { root: &*owner.root, signer: Some(&*owner.signing_seed) }, &found, &Limits::default(), &mut OsRng).unwrap();
-    let container = Container::open(out.into_inner(), &*bridge.slot_secret, &OpenOptions::default()).unwrap();
+    write(&mut out, &build, &Keys { root: &owner.root, signer: Some(&*owner.signing_seed) }, &found, &Limits::default(), &mut OsRng).unwrap();
+    let container = Container::open(out.into_inner(), &bridge.slot_secret, &OpenOptions::default()).unwrap();
     let mut seen = Vec::new();
     container.for_each_file(|row, body| {
         seen.push((row.path.clone(), body.to_vec()));

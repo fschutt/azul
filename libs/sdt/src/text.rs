@@ -29,7 +29,7 @@ pub fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
         return None;
     }
     let mut out = [0u8; N];
-    for (slot, pair) in out.iter_mut().zip(digits.chunks_exact(2)) {
+    for (slot, pair) in out.iter_mut().zip(digits.as_chunks::<2>().0) {
         *slot = (nibble(pair[0])? << 4) | nibble(pair[1])?;
     }
     Some(out)

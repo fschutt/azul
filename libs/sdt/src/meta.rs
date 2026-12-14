@@ -162,11 +162,7 @@ pub fn open_region(suite: Suite, key: &[u8; KEY_BYTES], container_id: &[u8; 16],
         if count != expected || body.len() != 4 + count * DIGEST_BYTES {
             return Err(SdtError::reject(3, "sdt-reject-meta-pages", format!("page {number} of the block table holds {count} hashes, it should hold {expected}")));
         }
-        for chunk in body[4..].chunks_exact(DIGEST_BYTES) {
-            let mut hash = [0u8; DIGEST_BYTES];
-            hash.copy_from_slice(chunk);
-            hashes.push(hash);
-        }
+        hashes.extend_from_slice(body[4..].as_chunks::<DIGEST_BYTES>().0);
         page_number += 1;
     }
     if at != region.len() {

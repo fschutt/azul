@@ -236,6 +236,7 @@ pub(crate) mod remote_connect {
     /// A failure for an unknown proxy (2), a connection that does not work, a host key that is not the
     /// one that was confirmed (77), a proxy that is not installed, a first look that was refused (2) or
     /// could not reach the place (75).
+    #[allow(clippy::too_many_arguments)]
     pub fn connect_remote(ssh: &dyn SshTransport, home: &Home, name: &str, site: Option<&str>, bundle: &Bundle, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
         let mut record = home.record(name)?;
         let (user, host) = split_login(&record.login)?;

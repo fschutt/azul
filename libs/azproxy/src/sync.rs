@@ -37,8 +37,10 @@ use crate::{
 /// The size of one ranged read.
 pub const CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 
-/// What a look found.
+/// What a look found. A look makes one of these and hands it on at once, so the size of the largest
+/// variant costs nothing worth a box.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Outcome {
     /// There is no file at the place.
     Missing,

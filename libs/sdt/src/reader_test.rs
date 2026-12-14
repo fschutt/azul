@@ -26,7 +26,7 @@ impl ReadAt for Counting {
 }
 
 fn refused(bytes: Vec<u8>, keys: &Keyset) -> &'static str {
-    open_bridge(bytes, keys).err().expect("the container must be refused").code
+    open_bridge(bytes, keys).expect_err("the container must be refused").code
 }
 
 fn with_prelude(bytes: &[u8], edit: impl FnOnce(&mut Prelude)) -> Vec<u8> {

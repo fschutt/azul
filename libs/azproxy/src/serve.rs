@@ -240,6 +240,7 @@ pub fn start(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log
 /// # Errors
 ///
 /// As [`start`].
+#[allow(clippy::too_many_arguments)]
 pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Opener + Sync), transport: &dyn Transport, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
     let mut started = start(store, config, limits, clock, log)?;
     let (tx, rx) = mpsc::channel::<String>();
@@ -283,7 +284,7 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
             }
             thread::sleep(Duration::from_millis(100));
             ticks = ticks.wrapping_add(1);
-            if ticks % 10 == 0 {
+            if ticks.is_multiple_of(10) {
                 let (added, gone) = started.fleet.scan(log);
                 for run in gone {
                     if let Some(flag) = flags.remove(&run.host) {

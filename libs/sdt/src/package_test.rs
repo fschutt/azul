@@ -45,11 +45,11 @@ fn a_folder_becomes_a_file_the_proxy_opens_and_the_owner_signed_and_reads_back()
     assert_eq!((made.files, made.version, made.site_id), (2, 3, [7; 16]));
     assert_eq!(made.publisher, bench.owner.signer_public());
     let bytes = fs::read(&out).unwrap();
-    let by_proxy = Container::open(bytes.clone(), &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
+    let by_proxy = Container::open(bytes.clone(), &bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
     assert_eq!((by_proxy.version(), by_proxy.root()), (3, made.root));
     assert_eq!(by_proxy.signed_by(), Some(bench.owner.signer_public()));
     assert_eq!(by_proxy.manifest().name, "site");
-    let by_owner = Container::open(bytes, &*bench.owner.slot_secret, &OpenOptions::default()).unwrap();
+    let by_owner = Container::open(bytes, &bench.owner.slot_secret, &OpenOptions::default()).unwrap();
     assert_eq!(by_owner.root(), made.root, "the owner reads the file back with the key of the owner's slot");
     let mut seen = Vec::new();
     by_proxy
@@ -70,9 +70,9 @@ fn a_smaller_block_makes_a_smaller_file_for_a_small_page_and_a_block_size_out_of
     let standard = fs::read(&out).unwrap();
     make(&bench, &Request { block_log2: Some(18), ..request(&bench, &out) }).unwrap();
     let small = fs::read(&out).unwrap();
-    let container = Container::open(small.clone(), &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
+    let container = Container::open(small.clone(), &bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
     assert_eq!((container.prelude().block_log2, container.manifest().block_log2), (18, 18));
-    assert_eq!(Container::open(standard.clone(), &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap().prelude().block_log2, 20, "the default is 1 MiB");
+    assert_eq!(Container::open(standard.clone(), &bench.bridge.slot_secret, &OpenOptions::default()).unwrap().prelude().block_log2, 20, "the default is 1 MiB");
     // A small page is one block, padded to a whole block: 1 MiB under the default and 256 KiB at 18.
     assert!(standard.len() > (1 << 20), "{} bytes", standard.len());
     assert!(small.len() * 3 < standard.len(), "{} bytes at 18, {} bytes at 20", small.len(), standard.len());
@@ -90,7 +90,7 @@ fn the_default_version_is_the_time_and_a_name_and_a_generator_are_written() {
     let out = bench.dir.path().join("site.sdt");
     let made = make(&bench, &Request { version: None, name: Some("Front page"), ..request(&bench, &out) }).unwrap();
     assert_eq!(made.version, 1_800_000_000);
-    let container = Container::open(fs::read(&out).unwrap(), &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
+    let container = Container::open(fs::read(&out).unwrap(), &bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
     assert_eq!((container.manifest().name.as_str(), container.version()), ("Front page", 1_800_000_000));
     assert_eq!(container.manifest().generator, "a test 1");
 }
@@ -101,7 +101,7 @@ fn a_folder_without_a_name_takes_the_fallback_name() {
     let out = bench.dir.path().join("site.sdt");
     let folder = bench.folder.join("..");
     make(&bench, &Request { folder: &folder, ..request(&bench, &out) }).unwrap();
-    let container = Container::open(fs::read(&out).unwrap(), &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
+    let container = Container::open(fs::read(&out).unwrap(), &bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
     assert_eq!(container.manifest().name, "pages");
 }
 
@@ -176,6 +176,6 @@ fn a_second_build_replaces_the_file_and_keeps_the_site_id() {
     let second = make(&bench, &Request { version: Some(4), ..request(&bench, &out) }).unwrap();
     assert_eq!(first.site_id, second.site_id);
     assert_ne!(first.root, second.root);
-    let container = Container::open(fs::read(&out).unwrap(), &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
+    let container = Container::open(fs::read(&out).unwrap(), &bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
     assert_eq!(container.version(), 4);
 }

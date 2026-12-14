@@ -90,7 +90,7 @@ pub fn package(request: &Request<'_>, owner: &OwnerKeys, limits: &Limits, rng: &
     let io = |path: &Path, error: &std::io::Error| SdtError::io(format!("{}: {error}", path.display()));
     let written = (|| {
         let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).open(&part).map_err(|error| io(&part, &error))?;
-        let secrets = Keys { root: &*owner.root, signer: Some(&*owner.signing_seed) };
+        let secrets = Keys { root: &owner.root, signer: Some(&*owner.signing_seed) };
         let written = write(&mut file, &build, &secrets, &inputs, limits, rng)?;
         file.sync_all().map_err(|error| io(&part, &error))?;
         fs::rename(&part, request.out).map_err(|error| io(request.out, &error))?;

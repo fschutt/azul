@@ -7,6 +7,7 @@ use std::{fs::File, path::PathBuf};
 use crate::error::{Result, SdtError};
 
 /// A source of bytes that can be read at any offset.
+#[allow(clippy::len_without_is_empty)]
 pub trait ReadAt {
     /// The size in bytes.
     ///
@@ -86,6 +87,7 @@ impl ReadAt for FileSource {
 
 /// The bytes of one file that goes into a container. The writer asks for them twice and refuses a file
 /// that changed in between.
+#[allow(clippy::len_without_is_empty)]
 pub trait Content {
     /// The size, known without reading the file.
     ///

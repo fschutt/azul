@@ -3,7 +3,10 @@ use std::cell::Cell;
 use super::*;
 use crate::{error::Kind, fixtures::*, source::Content};
 
-fn placements(files: &[(&str, Vec<u8>)], block_log2: u8) -> (Vec<(String, u64, u64, u64)>, Vec<Vec<u8>>) {
+/// The path, the block, the offset in it and the length of one body.
+type Placement = (String, u64, u64, u64);
+
+fn placements(files: &[(&str, Vec<u8>)], block_log2: u8) -> (Vec<Placement>, Vec<Vec<u8>>) {
     let list = inputs(files);
     let mut order: Vec<usize> = (0..list.len()).collect();
     order.sort_by(|a, b| list[*a].path.cmp(&list[*b].path));

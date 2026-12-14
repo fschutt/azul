@@ -293,8 +293,11 @@ fn hpke_key_schedule(suite_id: &[u8], shared: &[u8; 32], info: &[u8], key_len: u
     Some((key, nonce))
 }
 
+/// The key, the base nonce and the `secret` they come from.
+type ScheduleSteps = (Zeroizing<Vec<u8>>, [u8; NONCE_BYTES], [u8; 32]);
+
 /// The steps of the key schedule, with the `secret` they pass through (a known-answer test reads it).
-fn hpke_schedule_steps(suite_id: &[u8], shared: &[u8; 32], info: &[u8], key_len: usize) -> Option<(Zeroizing<Vec<u8>>, [u8; NONCE_BYTES], [u8; 32])> {
+fn hpke_schedule_steps(suite_id: &[u8], shared: &[u8; 32], info: &[u8], key_len: usize) -> Option<ScheduleSteps> {
     let psk_id_hash = labeled_extract(suite_id, &[], b"psk_id_hash", &[])?;
     let info_hash = labeled_extract(suite_id, &[], b"info_hash", info)?;
     let mut context = Vec::with_capacity(1 + 32 + 32);

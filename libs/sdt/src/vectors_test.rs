@@ -14,7 +14,7 @@ use crate::{
 };
 
 fn code(result: crate::Result<crate::Container<Vec<u8>>>) -> &'static str {
-    result.err().expect("the container must be refused").code
+    result.expect_err("the container must be refused").code
 }
 
 fn stored_block(bytes: &[u8], block: usize) -> std::ops::Range<usize> {
@@ -217,7 +217,8 @@ fn sizes_of_shapes_of_site_are_printed() {
             })
             .collect()
     };
-    let shapes: Vec<(&str, u8, Vec<(String, Vec<u8>)>)> = vec![
+    type Shape<'a> = (&'a str, u8, Vec<(String, Vec<u8>)>);
+    let shapes: Vec<Shape<'_>> = vec![
         ("3 files in one folder", 20, flat(3)),
         ("3 files in 3 folders", 20, tree(3, 1)),
         ("300 files in one folder", 20, flat(300)),

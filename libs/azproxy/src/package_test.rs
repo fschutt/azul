@@ -31,7 +31,7 @@ fn request<'a>(bench: &'a Bench, out: &'a Path) -> Request<'a> {
 }
 
 fn open(bench: &Bench, path: &Path) -> Container<Vec<u8>> {
-    Container::open(std::fs::read(path).unwrap(), &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap()
+    Container::open(std::fs::read(path).unwrap(), &bench.bridge.slot_secret, &OpenOptions::default()).unwrap()
 }
 
 #[test]

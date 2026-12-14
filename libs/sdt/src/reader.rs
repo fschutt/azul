@@ -23,18 +23,12 @@ use crate::{
 };
 
 /// How a container is opened.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct OpenOptions {
     pub limits: Limits,
     /// The publisher's public key. When it is set, a container that is not signed by exactly this key is
     /// refused (rule 7).
     pub publisher: Option<[u8; KEY_BYTES]>,
-}
-
-impl Default for OpenOptions {
-    fn default() -> OpenOptions {
-        OpenOptions { limits: Limits::default(), publisher: None }
-    }
 }
 
 /// What `verify` checked.
@@ -81,7 +75,7 @@ fn check_layout(prelude: &Prelude, size: u64) -> Result<()> {
     if footer_end != Some(size) {
         return Err(SdtError::reject(3, "sdt-reject-size", "the footer is not the last 256 bytes of the file (something follows it, or it is cut off)"));
     }
-    if prelude.data_off % 4096 != 0 {
+    if !prelude.data_off.is_multiple_of(4096) {
         return Err(reject_layout("DATA does not start at a multiple of 4096"));
     }
     let data_len = u64::from(prelude.block_count).checked_mul(prelude.stored_block_bytes()).ok_or_else(|| reject_layout("the number of blocks is too large"))?;
@@ -116,12 +110,6 @@ fn read_region<S: ReadAt>(source: &S, offset: u64, length: u64) -> Result<Vec<u8
     let mut bytes = vec![0u8; usize::try_from(length).map_err(|_| reject_layout("a region is too large for this computer"))?];
     source.read_at(offset, &mut bytes)?;
     Ok(bytes)
-}
-
-fn hash_array(chunk: &[u8]) -> [u8; DIGEST_BYTES] {
-    let mut hash = [0u8; DIGEST_BYTES];
-    hash.copy_from_slice(chunk);
-    hash
 }
 
 impl<S: ReadAt> fmt::Debug for Container<S> {
@@ -185,7 +173,7 @@ impl<S: ReadAt> Container<S> {
         }
 
         let tree_bytes = read_region(&source, prelude.tree_off, u64::from(prelude.tree_len))?;
-        let leaves: Vec<[u8; DIGEST_BYTES]> = tree_bytes.chunks_exact(DIGEST_BYTES).take(prelude.block_count as usize).map(hash_array).collect();
+        let leaves: Vec<[u8; DIGEST_BYTES]> = tree_bytes.as_chunks::<DIGEST_BYTES>().0.iter().take(prelude.block_count as usize).copied().collect();
         let levels = tree::levels(suite, leaves.clone());
         if tree::to_bytes(&levels) != tree_bytes {
             return Err(SdtError::reject(6, "sdt-reject-tree", "TREE is not the hash tree of its own leaves"));
@@ -321,9 +309,9 @@ impl<S: ReadAt> Container<S> {
         self.body_with(&mut Walk::default(), body)
     }
 
-    /// The bytes `range` of one body, reading only the blocks they lie in (section 2.13): block `body.block
-    /// + (offset + x) div B` to `body.block + (offset + y) div B`. The blocks are checked; the hash of the
-    /// whole body is not, since the rest of the body is not read.
+    /// The bytes `range` of one body, reading only the blocks they lie in (section 2.13): the block number
+    /// `body.block + (offset + x) div B` to the block number `body.block + (offset + y) div B`. The blocks are
+    /// checked; the hash of the whole body is not, since the rest of the body is not read.
     ///
     /// # Errors
     ///

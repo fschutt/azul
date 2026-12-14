@@ -298,7 +298,7 @@ pub fn parse_bundle(text: &str) -> Result<Vec<Entry>, Refusal> {
 
 /// The bytes of hexadecimal text.
 fn unhex_all(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 2 != 0 || !text.is_ascii() {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
         return None;
     }
     (0..text.len() / 2).map(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).ok()).collect()

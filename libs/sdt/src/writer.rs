@@ -230,7 +230,7 @@ fn check_inputs(build: &Build, inputs: &[Input], order: &[usize], limits: &Limit
         let input = &inputs[index];
         check_path(&input.path, limits.path_bytes)?;
         if let Some(pattern) = secret_name(&input.path) {
-            if !build.allow.iter().any(|allowed| *allowed == input.path) {
+            if !build.allow.contains(&input.path) {
                 return Err(SdtError::secret_name(&input.path, pattern));
             }
         }

@@ -135,7 +135,7 @@ pub fn decode<S: ReadAt>(container: &Container<S>, dest: &Path) -> Result<Decode
             bytes += body.len() as u64;
             Ok(())
         })
-        .map_err(|error| Failure::new(65, &error.code, format!("a file of the container cannot be decoded: {}", error.detail)))?;
+        .map_err(|error| Failure::new(65, error.code, format!("a file of the container cannot be decoded: {}", error.detail)))?;
     let idx = dest.join("site.idx");
     fs::write(&idx, index.as_bytes()).map_err(|error| io(&idx, &error))?;
     Ok(Decoded { files: number, bytes })

@@ -96,8 +96,7 @@ fn no_live_version_is_a_503() {
 
 #[test]
 fn a_head_over_the_cap_is_a_431_and_a_head_under_it_is_read_in_pieces() {
-    let mut limits = Limits::default();
-    limits.header_bytes = 1024;
+    let limits = Limits { header_bytes: 1024, ..Limits::default() };
     let running = Running::start(Arc::new(Shared::new(None)), limits);
     let long = format!("GET / HTTP/1.1\r\nX-Long: {}\r\n\r\n", "a".repeat(4000));
     assert!(talk(running.addr, long.as_bytes()).starts_with("HTTP/1.1 431 "));
@@ -115,8 +114,7 @@ fn a_head_over_the_cap_is_a_431_and_a_head_under_it_is_read_in_pieces() {
 
 #[test]
 fn a_client_that_sends_nothing_is_dropped_after_the_read_time() {
-    let mut limits = Limits::default();
-    limits.read_seconds = 1;
+    let limits = Limits { read_seconds: 1, ..Limits::default() };
     let running = Running::start(Arc::new(Shared::new(None)), limits);
     let mut stream = TcpStream::connect(running.addr).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -129,8 +127,7 @@ fn a_client_that_sends_nothing_is_dropped_after_the_read_time() {
 
 #[test]
 fn one_connection_more_than_the_cap_is_a_503_and_the_next_one_is_served_when_a_slot_is_free() {
-    let mut limits = Limits::default();
-    limits.connections = 1;
+    let limits = Limits { connections: 1, ..Limits::default() };
     let dir = TempDir::new("azproxy-server");
     let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
     let running = Running::start(shared, limits);
@@ -161,8 +158,7 @@ fn one_connection_more_than_the_cap_is_a_503_and_the_next_one_is_served_when_a_s
 
 #[test]
 fn a_refused_client_that_sent_a_body_still_reads_the_whole_503() {
-    let mut limits = Limits::default();
-    limits.connections = 1;
+    let limits = Limits { connections: 1, ..Limits::default() };
     let dir = TempDir::new("azproxy-server");
     let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
     let running = Running::start(shared, limits);
@@ -311,8 +307,7 @@ mod https {
     #[test]
     fn a_client_that_does_not_finish_the_handshake_is_dropped_after_the_read_time() {
         let pki = pki::make(&["example.test"], pki::LONG, 1);
-        let mut limits = Limits::default();
-        limits.read_seconds = 1;
+        let limits = Limits { read_seconds: 1, ..Limits::default() };
         let running = secure(Arc::new(Shared::new(None)), &certificates(&pki), limits);
         let started = std::time::Instant::now();
         let mut stream = TcpStream::connect(running.addr).unwrap();
@@ -343,8 +338,7 @@ mod https {
     fn over_the_cap_on_https_the_connection_is_closed_and_the_next_is_served() {
         let pki = pki::make(&["example.test"], pki::LONG, 1);
         let dir = TempDir::new("azproxy-server");
-        let mut limits = Limits::default();
-        limits.connections = 1;
+        let limits = Limits { connections: 1, ..Limits::default() };
         let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
         let running = secure(shared, &certificates(&pki), limits);
         let holder = TcpStream::connect(running.addr).unwrap();
