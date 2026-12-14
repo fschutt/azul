@@ -149,3 +149,27 @@ fn dns_names_skips_other_kinds_and_bad_characters() {
     assert_eq!(dns_names(&value), vec!["a.test".to_string()]);
     assert!(dns_names(b"").is_empty());
 }
+
+#[test]
+fn the_serial_and_the_authority_key_of_a_certificate_are_read_for_the_renewal_identifier() {
+    let found = facts(&pki::make(&["a.test"], pki::LONG, 7).leaf_der).unwrap();
+    assert_eq!(found.serial, vec![2], "the serial of the test leaf: the content octets of the INTEGER, as they are");
+    assert_eq!(found.authority_key, Some(pki::authority_key_of(7)));
+    let ca = facts(&pki::make(&["a.test"], pki::LONG, 7).ca_der).unwrap();
+    assert_eq!(ca.authority_key, None, "the test authority has no authorityKeyIdentifier");
+}
+
+#[test]
+fn a_time_is_written_for_the_person_and_read_from_rfc_3339() {
+    assert_eq!(utc_text(0), "1970-01-01 00:00 UTC");
+    assert_eq!(utc_text(1_767_225_600), "2026-01-01 00:00 UTC");
+    assert_eq!(utc_text(1_770_031_200), "2026-02-02 11:20 UTC");
+    assert_eq!(rfc3339("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(rfc3339("2026-01-01T00:00:00Z"), Some(1_767_225_600));
+    assert_eq!(rfc3339("2026-01-01T00:00:00.123456Z"), Some(1_767_225_600));
+    assert_eq!(rfc3339("2026-01-01T01:00:00+01:00"), Some(1_767_225_600));
+    assert_eq!(rfc3339("2025-12-31T23:30:00-00:30"), Some(1_767_225_600));
+    for bad in ["", "2026-01-01", "2026-13-01T00:00:00Z", "2026-01-32T00:00:00Z", "2026-01-01T24:00:00Z", "2026-01-01T00:00:00", "2026-01-01T00:00:00+0100", "2026-01-01T00:00:00.Z", "20x6-01-01T00:00:00Z", "2026-01-01T00:00:00Zjunk"] {
+        assert_eq!(rfc3339(bad), None, "{bad:?}");
+    }
+}

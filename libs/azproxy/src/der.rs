@@ -11,6 +11,8 @@ pub const MAX_NAMES: usize = 100;
 
 /// `subjectAltName` (2.5.29.17).
 static OID_SUBJECT_ALT_NAME: [u8; 3] = [0x55, 0x1D, 0x11];
+/// `authorityKeyIdentifier` (2.5.29.35).
+static OID_AUTHORITY_KEY_IDENTIFIER: [u8; 3] = [0x55, 0x1D, 0x23];
 
 /// One element: its tag, its content and what follows it.
 fn element(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])> {
@@ -88,6 +90,11 @@ pub struct Facts {
     /// The public key, as the bytes of the `subjectPublicKey` bit string (32 bytes for Ed25519, the point for ECDSA, the
     /// `RSAPublicKey` for RSA). The TLS code checks that the key of a certificate signs.
     pub public_key: Vec<u8>,
+    /// The serial number: the content octets of the DER INTEGER as the certificate has them, with the zero byte that keeps a number whose
+    /// first bit is set positive (RFC 9773 names the certificate by these bytes: `00 87 65 43 21` is `AIdlQyE`).
+    pub serial: Vec<u8>,
+    /// The `keyIdentifier` of the `authorityKeyIdentifier` extension, when the certificate has one.
+    pub authority_key: Option<Vec<u8>>,
 }
 
 /// The names of a `subjectAltName` extension: the `dNSName` entries.
@@ -112,7 +119,7 @@ pub fn facts(certificate: &[u8]) -> Option<Facts> {
     if let Some((0xA0, _, after)) = element(rest) {
         rest = after;
     }
-    let (_serial, rest) = expect(rest, 0x02)?;
+    let (serial, rest) = expect(rest, 0x02)?;
     let (_algorithm, rest) = expect(rest, 0x30)?;
     let (_issuer, rest) = expect(rest, 0x30)?;
     let (validity, rest) = expect(rest, 0x30)?;
@@ -127,6 +134,7 @@ pub fn facts(certificate: &[u8]) -> Option<Facts> {
         return None;
     }
     let mut names = Vec::new();
+    let mut authority_key = None;
     while let Some((tag, content, after)) = element(rest) {
         rest = after;
         if tag != 0xA3 {
@@ -136,7 +144,7 @@ pub fn facts(certificate: &[u8]) -> Option<Facts> {
         while let Some((0x30, extension, after)) = element(extensions) {
             extensions = after;
             let (oid, extension) = expect(extension, 0x06)?;
-            if oid != OID_SUBJECT_ALT_NAME {
+            if oid != OID_SUBJECT_ALT_NAME && oid != OID_AUTHORITY_KEY_IDENTIFIER {
                 continue;
             }
             let extension = match element(extension) {
@@ -144,10 +152,76 @@ pub fn facts(certificate: &[u8]) -> Option<Facts> {
                 _ => extension,
             };
             let (value, _) = expect(extension, 0x04)?;
-            names = dns_names(value);
+            if oid == OID_SUBJECT_ALT_NAME {
+                names = dns_names(value);
+            } else if let Some((identifier, _)) = expect(value, 0x30) {
+                // `[0] keyIdentifier` is the first member, when there is one; the other members are not read.
+                if let Some((0x80, key, _)) = element(identifier) {
+                    authority_key = Some(key.to_vec());
+                }
+            }
         }
     }
-    Some(Facts { not_before: time(not_before_tag, not_before)?, not_after: time(not_after_tag, not_after)?, names, public_key: public_key.to_vec() })
+    Some(Facts { not_before: time(not_before_tag, not_before)?, not_after: time(not_after_tag, not_after)?, names, public_key: public_key.to_vec(), serial: serial.to_vec(), authority_key })
+}
+
+/// Seconds since 1970 as `2026-02-01 11:20 UTC`.
+#[must_use]
+pub fn utc_text(seconds: u64) -> String {
+    let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX / 2);
+    let rest = seconds % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_part = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_part + 2) / 5 + 1;
+    let month = if month_part < 10 { month_part + 3 } else { month_part - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60)
+}
+
+/// A time of RFC 3339 (`2026-12-15T04:05:06Z`, a fraction of a second and an offset `+01:00` allowed) as seconds since 1970; `None` for
+/// anything else. What an ACME server writes for a window of renewal.
+#[must_use]
+pub fn rfc3339(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20 || !text.is_ascii() || bytes[4] != b'-' || bytes[7] != b'-' || !matches!(bytes[10], b'T' | b't' | b' ') || bytes[13] != b':' || bytes[16] != b':' {
+        return None;
+    }
+    let number = |from: usize, to: usize| -> Option<i64> { text.get(from..to).filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit())).and_then(|digits| digits.parse().ok()) };
+    let (year, month, day, hour, minute, second) = (number(0, 4)?, number(5, 7)?, number(8, 10)?, number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let mut at = 19;
+    if bytes[at] == b'.' {
+        at += 1;
+        let digits = bytes[at..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+        if digits == 0 {
+            return None;
+        }
+        at += digits;
+    }
+    let offset = match bytes.get(at)? {
+        b'Z' | b'z' if at + 1 == bytes.len() => 0,
+        sign @ (b'+' | b'-') if at + 6 == bytes.len() && bytes[at + 3] == b':' => {
+            let (hours, minutes) = (number(at + 1, at + 3)?, number(at + 4, at + 6)?);
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let seconds = hours * 3600 + minutes * 60;
+            if *sign == b'+' {
+                -seconds
+            } else {
+                seconds
+            }
+        }
+        _ => return None,
+    };
+    let seconds = days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second.min(59) + offset;
+    u64::try_from(seconds).ok()
 }
 
 #[cfg(test)]
