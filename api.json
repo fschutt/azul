@@ -48105,6 +48105,18 @@
                                         "1-based column index in the full grid or table (`aria-colindex`, mapped to accesskit `column_index`)."
                                     ]
                                 },
+                                "position_in_set": {
+                                    "type": "OptionUsize",
+                                    "doc": [
+                                        "1-based place of this item among the items of its list (`aria-posinset`, mapped to accesskit `position_in_set`, which counts from 0). A list that builds a window of its rows says the place in the WHOLE list here."
+                                    ]
+                                },
+                                "size_of_set": {
+                                    "type": "OptionUsize",
+                                    "doc": [
+                                        "The number of items of this list (`aria-setsize`, mapped to accesskit `size_of_set`), declared on the list itself. A list that builds a window of its rows says how many rows it has in all."
+                                    ]
+                                },
                                 "role": {
                                     "type": "AccessibilityRole",
                                     "doc": [

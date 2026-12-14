@@ -2915,6 +2915,15 @@ impl A11yManager {
             if let azul_css::corety::OptionUsize::Some(column) = info.column_index {
                 builder.set_column_index(column);
             }
+            // A list that builds a window of its rows: the place of an item
+            // in the WHOLE list (accesskit counts from 0, aria from 1) and
+            // the size of the list on the list.
+            if let azul_css::corety::OptionUsize::Some(place) = info.position_in_set {
+                builder.set_position_in_set(place.saturating_sub(1));
+            }
+            if let azul_css::corety::OptionUsize::Some(size) = info.size_of_set {
+                builder.set_size_of_set(size);
+            }
         }
 
         // MWA-C-a11y: aria-live="polite|assertive" HTML attribute — arrives
@@ -3351,6 +3360,8 @@ mod autotest_generated {
             described_by: OptionDomNodeId::None,
             row_index: azul_css::corety::OptionUsize::None,
             column_index: azul_css::corety::OptionUsize::None,
+            position_in_set: azul_css::corety::OptionUsize::None,
+            size_of_set: azul_css::corety::OptionUsize::None,
             role,
             is_live_region: false,
         }

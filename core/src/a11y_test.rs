@@ -1295,6 +1295,8 @@ mod autotest_generated {
             }),
             row_index: azul_css::corety::OptionUsize::Some(4),
             column_index: azul_css::corety::OptionUsize::Some(2),
+            position_in_set: azul_css::corety::OptionUsize::Some(5),
+            size_of_set: azul_css::corety::OptionUsize::Some(9),
             role: AccessibilityRole::PushButton,
             is_live_region: true,
         }
