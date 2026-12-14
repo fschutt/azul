@@ -602,6 +602,11 @@ def hero_scene_ids(m):
     return ids
 
 
+# The engine's clock of a headless run is frozen: it moves only when a scenario moves it. A step of a scene is followed by this
+# much engine time, so that what an app starts on a timer (a list that loads after a moment, a debounce, a fade) has run
+# before the next step and before the picture. It costs no real time. `wait_settled` then waits for what that started to end.
+SETTLE_WAIT_MS = 1000
+
 DUMPS = ("end", "steps")
 # Ops that only ask: the step after one of them may print its answer, so no settle steps come between.
 ASKING_OPS = ("list_popups", "list_windows", "list_doms", "get_state", "get_app_state")
@@ -636,7 +641,7 @@ def scenario(m, app, scene, dump=None):
     look = m["look"]
     theme = scene.get("theme", look["theme"])
     mode = scene.get("mode", look["mode"])
-    settle = [{"op": "wait_frame"}, {"op": "wait_frame"}, {"op": "wait_settled", "timeout_ms": 3000}]
+    settle = [{"op": "wait_frame"}, {"op": "wait_frame"}, {"op": "wait", "ms": SETTLE_WAIT_MS}, {"op": "wait_settled", "timeout_ms": 3000}]
     preset_step = {"op": "set_display_preset", "preset": scene["preset"]}
     if scene.get("under_bars"):
         preset_step["under_bars"] = True

@@ -310,6 +310,9 @@ RUNNER = textwrap.dedent("""\
             #[serde(default)]
             timeout_ms: Option<u64>,
         },
+        Wait {
+            ms: u64,
+        },
     }
     fn assertions(op: &str) { match op { "assert_exists" => (), _ => () } }
 """)
@@ -702,7 +705,8 @@ class Scenarios(unittest.TestCase):
         self.assertEqual(steps[0], {"op": "set_display_preset", "preset": "off"})
         self.assertEqual(steps[2], {"op": "dpi_changed", "dpi": 96})
         at = [s["op"] for s in steps].index("click")
-        self.assertEqual([s["op"] for s in steps[at + 1:at + 4]], ["wait_frame", "wait_frame", "wait_settled"])
+        self.assertEqual([s["op"] for s in steps[at + 1:at + 5]], ["wait_frame", "wait_frame", "wait", "wait_settled"])
+        self.assertEqual(steps[at + 3], {"op": "wait", "ms": ss.SETTLE_WAIT_MS})
 
     def test_the_prelude_of_a_platform_comes_before_the_steps_of_the_scene(self):
         text = broken('name = "Azlin Docs"', 'name = "Azlin Docs"\nprelude_desktop = [ { op = "click", selector = ".quiet" } ]')
