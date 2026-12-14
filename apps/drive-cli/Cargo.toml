@@ -65,6 +65,8 @@ encryption = ["cloud", "azlin-cloud-kit/encryption", "azlin-storage/encryption"]
 # (`AZLIN_TOKEN_URL`, ...) and the shared config's `endpoints` choose where the drive token goes. A shipped `azdrive cloud` talks
 # to the live token server and ignores all of them (azul_appkit_config::anchors).
 test-hooks = ["cloud", "azlin-cloud-kit/test-hooks"]
+# `UreqTransport::for_acme_test_root`: a certificate authority of a test bed (Pebble) with a root of its own. Off in every build that is released.
+acme-test-roots = []
 
 [lib]
 name = "azdrive_cli"

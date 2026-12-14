@@ -83,3 +83,24 @@ fn a_ping_to_a_host_without_hybrid_groups_is_refused_with_the_host_and_the_group
     assert!(refused.contains("127.0.0.1") && refused.contains("X25519MLKEM768"), "{refused}");
     assert!(seen.recv().expect("seen").is_err(), "no request was read");
 }
+
+#[test]
+fn the_certificate_authority_is_the_one_host_that_may_use_a_classical_group() {
+    let now = 1_800_000_000;
+    let policy = UreqTransport::acme_policy("https://acme-v02.api.letsencrypt.org/directory", now)
+        .expect("a policy");
+    assert!(!policy.is_strict_for("acme-v02.api.letsencrypt.org", now), "the host of the directory");
+    for other in [
+        "acme-staging-v02.api.letsencrypt.org",
+        "letsencrypt.org",
+        "pages.example.org",
+        "evil.test",
+        "api.letsencrypt.org",
+    ] {
+        assert!(policy.is_strict_for(other, now), "{other} is not admitted classical");
+    }
+    assert_eq!(policy.allowances().len(), 1, "one allowance, and it names the host");
+    assert!(UreqTransport::acme_policy("not an address", now).is_err());
+    assert!(UreqTransport::for_acme("https://ca.test:14000/dir", now).is_ok());
+    assert!(UreqTransport::for_acme_test_root(b"no certificate here", "https://ca.test/dir", now).is_err());
+}

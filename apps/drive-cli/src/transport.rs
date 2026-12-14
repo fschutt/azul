@@ -79,6 +79,72 @@ impl UreqTransport {
     }
 }
 
+impl UreqTransport {
+    /// The key exchange policy for a certificate authority that is asked over ACME: the hybrid groups for every host, and a classical
+    /// group for the host of `directory_url` and for no other (`ClientTls::allowing`). Public authorities offer no hybrid group at the
+    /// address of their directory (checked in the ledger row PQ-ACME), so this one host is the exception; every use of it is written on
+    /// the log with its reason, as every allowance is.
+    ///
+    /// # Errors
+    ///
+    /// A sentence for an address with no host, or one the policy refuses.
+    pub fn acme_policy(directory_url: &str, now: u64) -> Result<ClientTls, String> {
+        let host = azlin_tls::agents::host_of(directory_url).ok_or_else(|| {
+            format!("{directory_url} has no host that a classical key exchange can be allowed for")
+        })?;
+        ClientTls::strict()
+            .allowing(
+                host.as_str(),
+                "the directory of the certificate authority takes no hybrid group (ACME, RFC 8555)",
+                "azproxy acme",
+                now,
+            )
+            .map_err(|error| {
+                format!("{host} cannot be allowed a classical key exchange: {error:?}")
+            })
+    }
+
+    /// A transport for the certificate authority at `directory_url`: the Mozilla roots and [`UreqTransport::acme_policy`].
+    ///
+    /// # Errors
+    ///
+    /// As [`UreqTransport::acme_policy`].
+    pub fn for_acme(directory_url: &str, now: u64) -> Result<UreqTransport, String> {
+        Ok(UreqTransport::with_policy(
+            ureq::tls::RootCerts::WebPki,
+            UreqTransport::acme_policy(directory_url, now)?,
+        ))
+    }
+
+    /// As [`UreqTransport::for_acme`] with the root of a test bed (Pebble has a root of its own) in place of the Mozilla roots. Only the
+    /// tests and a program built with the feature `acme-test-roots` have it: a release build cannot trust another root.
+    ///
+    /// # Errors
+    ///
+    /// A sentence for text that holds no certificate, and the failures of [`UreqTransport::acme_policy`].
+    #[cfg(any(test, feature = "acme-test-roots"))]
+    pub fn for_acme_test_root(
+        pem: &[u8],
+        directory_url: &str,
+        now: u64,
+    ) -> Result<UreqTransport, String> {
+        let mut certificates = Vec::new();
+        for item in ureq::tls::parse_pem(pem) {
+            let item = item.map_err(|error| format!("the trust file is not PEM text: {error}"))?;
+            if let ureq::tls::PemItem::Certificate(certificate) = item {
+                certificates.push(certificate);
+            }
+        }
+        if certificates.is_empty() {
+            return Err("the trust file holds no certificate (a block that begins with -----BEGIN CERTIFICATE-----)".to_string());
+        }
+        Ok(UreqTransport::with_policy(
+            ureq::tls::RootCerts::from(certificates),
+            UreqTransport::acme_policy(directory_url, now)?,
+        ))
+    }
+}
+
 impl Transport for UreqTransport {
     /// The call's limits are the request's: its overall time, the times its body may take to
     /// send and its answer to arrive, and the bytes the answer may have.
