@@ -472,6 +472,23 @@ pub fn path_from_c_buffer(buffer: &[u8]) -> Option<String> {
     String::from_utf8(buffer[..end].to_vec()).ok()
 }
 
+/// The value VoiceOver reads for `element` (`accessibilityValue`): what it holds, else the word of its state. UIKit has no
+/// checked flag, only the `Selected` trait ([`selected_trait`]), and no third state at all: a box with some of what it covers
+/// checked says its word (`A11yElement::state_word`) as its value.
+#[cfg(feature = "a11y")]
+#[must_use]
+pub fn element_value(element: &azul_layout::managers::a11y_snapshot::A11yElement) -> Option<&str> {
+    element.value.as_deref().or(element.state_word.as_deref())
+}
+
+/// Whether `element` takes the `Selected` trait: a row, a tab or an option that is selected, and the one trait UIKit has for a checked
+/// box. A mixed box is not selected: its value says what it is ([`element_value`]).
+#[cfg(feature = "a11y")]
+#[must_use]
+pub fn selected_trait(element: &azul_layout::managers::a11y_snapshot::A11yElement) -> bool {
+    element.is_checked() || element.selected
+}
+
 #[cfg(test)]
 #[path = "ios_logic_test.rs"]
 mod ios_logic_test;

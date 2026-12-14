@@ -51,6 +51,8 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
     ("azul-sheet-actions", "Actions", "Aktionen"),
     ("azul-preview-title", "Preview", "Vorschau"),
     ("azul-preview-resize", "Resize", "Gr\u{00F6}\u{00DF}e \u{00E4}ndern"),
+    // the phones' element list: a box that covers other boxes and has some of them ticked (the header box of a table)
+    ("azul-a11y-checked-mixed", "Partially checked", "Teilweise ausgew\u{00E4}hlt"),
 ];
 
 /// The engine's word for `key` in `language` (a BCP 47 tag: `de-DE`): German for a `de` language, English for every other one;

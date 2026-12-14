@@ -609,3 +609,73 @@ fn the_cross_platform_settings_address_opens_the_ios_settings_page_and_nothing_e
     assert_eq!(resolve_open_alias("https://example.com/a?b=c"), "https://example.com/a?b=c");
     assert_eq!(resolve_open_alias("azul-settings:other"), "azul-settings:other", "only the app's own page has an alias");
 }
+
+// ---- what VoiceOver is told of a box ----
+
+#[cfg(feature = "a11y")]
+mod element_state {
+    use azul_core::{
+        dom::{AccessibilityRole, DomId, NodeId},
+        geom::LogicalRect,
+    };
+    use azul_layout::managers::a11y_snapshot::{A11yChecked, A11yElement};
+
+    use super::super::{element_value, selected_trait};
+
+    fn a_box(checked: Option<A11yChecked>, value: Option<&str>, state_word: Option<&str>) -> A11yElement {
+        A11yElement {
+            dom_id: DomId::ROOT_ID,
+            node_id: NodeId::new(1),
+            parent: None,
+            children: Vec::new(),
+            label: "Select all rows".to_string(),
+            description: None,
+            value: value.map(str::to_string),
+            role: AccessibilityRole::CheckButton,
+            bounds: LogicalRect::default(),
+            actions: Vec::new(),
+            focusable: true,
+            focused: false,
+            editable: false,
+            checked,
+            selected: false,
+            state_word: state_word.map(str::to_string),
+            disabled: false,
+        }
+    }
+
+    #[test]
+    fn a_ticked_box_is_selected_and_has_no_value() {
+        let ticked = a_box(Some(A11yChecked::Checked), None, None);
+        assert!(selected_trait(&ticked));
+        assert_eq!(element_value(&ticked), None);
+    }
+
+    #[test]
+    fn an_unticked_box_is_not_selected_and_has_no_value() {
+        let unticked = a_box(Some(A11yChecked::Unchecked), None, None);
+        assert!(!selected_trait(&unticked));
+        assert_eq!(element_value(&unticked), None);
+    }
+
+    #[test]
+    fn a_selected_row_is_selected_whether_or_not_it_is_a_box() {
+        let mut row = a_box(None, None, None);
+        assert!(!selected_trait(&row));
+        row.selected = true;
+        assert!(selected_trait(&row));
+    }
+
+    #[test]
+    fn a_mixed_box_is_not_selected_and_says_its_word_as_its_value() {
+        let mixed = a_box(Some(A11yChecked::Mixed), None, Some("Partially checked"));
+        assert!(!selected_trait(&mixed), "mixed is not ticked");
+        assert_eq!(element_value(&mixed), Some("Partially checked"));
+    }
+
+    #[test]
+    fn what_an_element_holds_is_its_value_before_the_word_of_its_state() {
+        let held = a_box(Some(A11yChecked::Mixed), Some("3 of 7"), Some("Partially checked"));
+        assert_eq!(element_value(&held), Some("3 of 7"));
+    }
+}
