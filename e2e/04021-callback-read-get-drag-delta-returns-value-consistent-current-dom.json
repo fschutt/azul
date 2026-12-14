@@ -82,7 +82,7 @@
     {
       "op": "assert_response",
       "path": "result",
-      "equals": null
+      "equals": "DragDelta { dx: 0.0, dy: 0.0 }"
     },
     {
       "op": "wait_frame"
