@@ -104,9 +104,9 @@ fn vector_03_a_site_of_2000_files_follows_the_placement_rule_and_verifies() {
     let manifest = container.manifest();
     assert_eq!(manifest.files.len(), 2000);
     assert_eq!(written.files, 2000);
-    // /big/ holds 10 bodies of 100 KiB, each over a quarter of a 256 KiB block: one block each. The 1,990 files of
-    // 1000 bytes in /d00/ to /d18/ and /z/ come after them in path order and share blocks whatever their folder:
-    // 262 files fill a block of 262,144 bytes, so 1,990 files take 8 blocks.
+    // The 1,990 files of 1000 bytes in /d00/ to /d18/ and /z/ share blocks whatever their folder: 262 files fill a
+    // block of 262,144 bytes, so they take 8 blocks, the first ones of the container. /big/ holds 10 bodies of
+    // 100 KiB, each over a quarter of a 256 KiB block: one block each, after the shared blocks.
     assert_eq!(manifest.block_count, 10 + 8);
     let block = 1u64 << 18;
     for row in &manifest.files {
@@ -164,12 +164,13 @@ fn vector_03_a_site_with_a_folder_for_every_page_is_not_a_block_for_every_page()
 // 10b. What a changed file costs when folders share blocks
 
 #[test]
-fn vector_10_a_file_that_grows_moves_the_small_files_after_it_and_nothing_before_it_or_after_a_large_body() {
+fn vector_10_a_file_that_grows_moves_the_small_files_after_it_and_no_large_body() {
     let keys = keyset();
     let mut build = build(&keys);
     build.block_log2 = 18;
-    // 600 files of 1000 bytes in 6 folders: 262 files fill a block of 262,144 bytes, so blocks 1 to 3 hold them
-    // (262, 262 and 76 files). /0big.bin sorts first and takes block 0 and 1; /zz/big.bin sorts last.
+    // 600 files of 1000 bytes in 6 folders: 262 files fill a block of 262,144 bytes, so blocks 0 to 2 hold them
+    // (262, 262 and 76 files). The two large bodies of 300,000 bytes come after them, 2 blocks each: blocks 3 and 4
+    // for /0big.bin and blocks 5 and 6 for /zz/big.bin.
     let mut base: Vec<(String, Vec<u8>)> = Vec::new();
     for folder in 0..6 {
         for file in 0..100 {
@@ -182,7 +183,7 @@ fn vector_10_a_file_that_grows_moves_the_small_files_after_it_and_nothing_before
     let first = make_with(&base);
     let (prelude, _) = decode_head(&first).unwrap();
     let count = prelude.block_count as usize;
-    assert_eq!(count, 2 + 3 + 2, "two blocks for /0big.bin, three shared blocks, two for /zz/big.bin");
+    assert_eq!(count, 3 + 2 + 2, "three shared blocks, two blocks for /0big.bin, two for /zz/big.bin");
     let differing = |changed: &[(String, Vec<u8>)]| -> Vec<usize> {
         let other = make_with(changed);
         assert_eq!(decode_head(&other).unwrap().0.block_count as usize, count);
@@ -192,11 +193,11 @@ fn vector_10_a_file_that_grows_moves_the_small_files_after_it_and_nothing_before
     // One byte more fits the slack of the block (262,000 bytes of 262,144): only that block changes.
     let mut one_byte = base.clone();
     one_byte[at].1.push(b'!');
-    assert_eq!(differing(&one_byte), vec![2]);
+    assert_eq!(differing(&one_byte), vec![0]);
     // 200 bytes more do not fit: the last file of the block moves on, and so does every shared block after it.
     let mut more = base.clone();
     more[at].1.extend_from_slice(&[b'!'; 200]);
-    assert_eq!(differing(&more), vec![2, 3, 4], "the shared blocks from the changed one to the last; the large bodies stay");
+    assert_eq!(differing(&more), vec![0, 1, 2], "the shared blocks from the changed one to the last; the large bodies stay");
 }
 
 #[test]
