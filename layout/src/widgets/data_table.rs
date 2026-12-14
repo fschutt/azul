@@ -67,15 +67,30 @@
 //! (Shift+Up / Down extend the row selection, Ctrl / Cmd+Up / Down move the
 //! cursor alone), Page Up / Down by a screen, Home / End to the first / last
 //! column, Ctrl+Home / Ctrl+End to the first / last row, Ctrl+A selects
-//! every row shown, Ctrl+Space toggles the cursor's row, Ctrl+F edits the
-//! filter of the cursor's column, Ctrl+C copies the selected rows
-//! (tab-separated text and an HTML table).
+//! every row shown, Ctrl+Space toggles the cursor's row (Space alone does in
+//! a table with boxes), Ctrl+F edits the filter of the cursor's column,
+//! Ctrl+C copies the selected rows (tab-separated text and an HTML table).
+//!
+//! A COLUMN OF BOXES ([`DataTable::with_row_checkboxes`]): the table makes
+//! a column of its own at the left, 44 px wide and never scrolled away. The
+//! box of a row toggles the row and keeps the others; Shift adds the rows
+//! from the anchor to it. The box in the header selects every row shown, or
+//! none when every one is selected, and is half-filled while some are. A
+//! click on a box is a `Select` event like a click on the row, and starts no
+//! drag. The column is no data column: the cursor never rests on it, and
+//! the data columns' indices in [`DataTableCellRef`] are the same with and
+//! without it.
 //!
 //! ACCESSIBILITY: the table is a `Grid` (its value says where the cursor
-//! is), the header a `Row` of `ColumnHeader`s carrying the sort state
-//! (`aria-sort`: [`azul_core::a11y::AccessibilityState::SortedAscending`] /
-//! `SortedDescending`), every row a `Row` with its index in the WHOLE table,
-//! every cell a `GridCell` named by its column title, its text its value.
+//! is, and that it takes several rows), the header a `Row` of
+//! `ColumnHeader`s carrying the sort state (`aria-sort`:
+//! [`azul_core::a11y::AccessibilityState::SortedAscending`] /
+//! `SortedDescending`), every row a `Row` with its index in the WHOLE table
+//! that says whether it is selected (`aria-selected` true or false), every
+//! cell a `GridCell` named by its column title, its text its value. A box is
+//! a `CheckButton` named "Select row N" (the header's "Select all rows"),
+//! ticked, unticked or mixed; a screen reader's default action on it is a
+//! click.
 //!
 //! Key types: [`DataTable`], [`DataTableColumn`], [`DataTableView`],
 //! [`DataTableEvent`], [`DataTableCell`], [`DataTableFilter`].
@@ -111,6 +126,10 @@ mod data_table_tests;
 #[cfg(test)]
 #[path = "data_table_mouse_test.rs"]
 mod data_table_mouse_test;
+
+#[cfg(test)]
+#[path = "data_table_check_test.rs"]
+mod data_table_check_test;
 
 // ---- the types the app sees ----
 
@@ -1450,21 +1469,25 @@ pub(crate) fn context_menu_at(t: &DataTable, hit: Hit, x: f32, y: f32) -> Option
     let view = &t.view;
     let mut next = view.clone();
     next.drag = DataTableDrag::default();
-    let cell = match hit {
-        Hit::Cell(position, column) => {
-            let row = view.row_at(position, t.row_count).into_option()?;
-            if !view.selection.contains(u64::from(row)) {
-                next = click_select(t, &next, position, false, false);
-            }
-            next.active_column = column;
-            DataTableCellRef::create(row, column)
+    // A box is its row; the cursor's column stays where it is.
+    let on_row = match hit {
+        Hit::Cell(position, column) => Some((position, column)),
+        Hit::Check(position) => Some((position, view.active_column)),
+        _ => None,
+    };
+    let cell = if let Some((position, column)) = on_row {
+        let row = view.row_at(position, t.row_count).into_option()?;
+        if !view.selection.contains(u64::from(row)) {
+            next = click_select(t, &next, position, false, false);
         }
+        next.active_column = column;
+        DataTableCellRef::create(row, column)
+    } else if hit == Hit::Nothing {
         // Empty space under the rows: a menu for the table itself.
-        Hit::Nothing => {
-            next.selection.clear();
-            DataTableCellRef { row: u32::MAX, column: 0 }
-        }
-        _ => return None,
+        next.selection.clear();
+        DataTableCellRef { row: u32::MAX, column: 0 }
+    } else {
+        return None;
     };
     let mut e = DataTableEvent::create(DataTableEventKind::ContextMenu, next);
     e.cell = cell;
@@ -1739,6 +1762,9 @@ pub struct DataTable {
     pub read_only: bool,
     /// Enables dragging selected rows out of the table (`DragStart`): pressing a selected row preserves the selection until release, and dragging starts a row drag instead of extending selection.
     pub rows_draggable: bool,
+    /// A column of boxes at the left that the table makes itself (not one of `columns`, and no data callback for it): a box in
+    /// a row toggles that row, the box in the header selects every row shown or none.
+    pub row_checkboxes: bool,
 }
 
 impl Default for DataTable {
@@ -1781,6 +1807,7 @@ impl DataTable {
             show_filter_row: true,
             read_only: false,
             rows_draggable: false,
+            row_checkboxes: false,
         }
     }
 
@@ -1793,6 +1820,19 @@ impl DataTable {
     #[must_use]
     pub const fn with_rows_draggable(mut self, draggable: bool) -> Self {
         self.set_rows_draggable(draggable);
+        self
+    }
+
+    /// Whether the table makes a column of boxes at its left: the row's box toggles the row, the header's box selects every row
+    /// shown or none. A box click is a `Select` event like a click on the row. The column is never scrolled away.
+    pub const fn set_row_checkboxes(&mut self, checkboxes: bool) {
+        self.row_checkboxes = checkboxes;
+    }
+
+    /// Builder method for `set_row_checkboxes`.
+    #[must_use]
+    pub const fn with_row_checkboxes(mut self, checkboxes: bool) -> Self {
+        self.set_row_checkboxes(checkboxes);
         self
     }
 
@@ -2179,6 +2219,19 @@ pub(crate) fn header_px(t: &DataTable) -> f32 {
     }
 }
 
+/// The width of the column of boxes ([`DataTable::row_checkboxes`]) at the text size 1, px: a finger-sized hit (a phone's rows are 48 px
+/// high). A smaller text size does not make it narrower.
+pub(crate) const CHECK_COLUMN_PX: f32 = 44.0;
+
+/// The width of the column of boxes under the text size: [`CHECK_COLUMN_PX`], wider with a larger text, 0 when the table has none.
+pub(crate) fn check_px(t: &DataTable) -> f32 {
+    if t.row_checkboxes {
+        CHECK_COLUMN_PX * scale_of(t).max(1.0)
+    } else {
+        0.0
+    }
+}
+
 /// One scroll bar: its track (px from the table's top-left) and its thumb
 /// along it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2210,6 +2263,9 @@ pub(crate) struct Geometry {
     /// The rows in view; `index` is the POSITION among the rows shown,
     /// `start` its y.
     pub rows: Vec<Band>,
+    /// The width of the column of boxes at the left (0 without it): it comes before every column, is frozen by construction and its
+    /// width is part of `frozen_width`.
+    pub check_width: f32,
     /// The header row's height.
     pub header_height: f32,
     /// The filter row's height (0 without it).
@@ -2220,7 +2276,7 @@ pub(crate) struct Geometry {
     pub body_bottom: f32,
     /// The width the columns get (left of the vertical scroll bar, if any).
     pub body_width: f32,
-    /// The frozen columns' width, the freeze line included.
+    /// The frozen part's width: the column of boxes, the frozen columns and the freeze line after them.
     pub frozen_width: f32,
     /// The rows that fit wholly (Page Up / Down move by that many).
     pub page_rows: u32,
@@ -2290,7 +2346,8 @@ pub(crate) fn geometry(t: &DataTable) -> Geometry {
     let shown = t.view.shown_count(t.row_count);
     let sizes = column_sizes(t);
     let ncols = u32::try_from(t.columns.len()).unwrap_or(u32::MAX);
-    let total_width: f32 = (0..ncols).map(|i| size_at(&sizes, i, default_column)).sum();
+    let check_width = check_px(t);
+    let total_width: f32 = check_width + (0..ncols).map(|i| size_at(&sizes, i, default_column)).sum::<f32>();
 
     // The bars take room from each other: decide the vertical one, then the
     // horizontal one, then the vertical one again in what is left.
@@ -2312,7 +2369,8 @@ pub(crate) fn geometry(t: &DataTable) -> Geometry {
     // Columns: the frozen ones, then whole columns from `left`; the last
     // `left` is the first column of the widest tail that still fits.
     let frozen = t.frozen_columns.min(ncols);
-    let frozen_width: f32 = (0..frozen).map(|i| size_at(&sizes, i, default_column)).sum::<f32>()
+    let frozen_width: f32 = check_width
+        + (0..frozen).map(|i| size_at(&sizes, i, default_column)).sum::<f32>()
         + if frozen > 0 { FREEZE_LINE_PX } else { 0.0 };
     let room = (body_width - frozen_width).max(0.0);
     let mut first_of_tail = ncols;
@@ -2328,7 +2386,7 @@ pub(crate) fn geometry(t: &DataTable) -> Geometry {
     let max_left = first_of_tail.max(frozen).min(ncols.saturating_sub(1).max(frozen));
     let left = t.view.left_column.max(frozen).min(max_left);
     let (columns, frozen_columns, page_columns) =
-        axis_bands(ncols, frozen, left, &sizes, default_column, 1.0, 0.0, body_width);
+        axis_bands(ncols, frozen, left, &sizes, default_column, 1.0, check_width, body_width);
 
     let vbar = has_vbar.then(|| {
         let len = body_bottom - body_top;
@@ -2354,6 +2412,7 @@ pub(crate) fn geometry(t: &DataTable) -> Geometry {
         columns,
         frozen_columns,
         rows,
+        check_width,
         header_height,
         filter_height,
         body_top,
@@ -2383,6 +2442,10 @@ pub(crate) enum Hit {
     Filter(u32),
     /// A cell: its POSITION among the rows shown, its column.
     Cell(u32, u32),
+    /// The box of the row at this POSITION among the rows shown.
+    Check(u32),
+    /// The box in the header: all rows shown, or none.
+    HeaderCheck,
     /// The vertical track, before (`false`) or after (`true`) the thumb.
     RowsTrack(bool),
     /// The vertical thumb.
@@ -2419,6 +2482,16 @@ pub(crate) fn hit_test(geo: &Geometry, x: f32, y: f32) -> Hit {
     }
     if x < 0.0 || y < 0.0 || x >= geo.body_width || y >= geo.body_bottom {
         return Hit::Nothing;
+    }
+    // The column of boxes: before every column, never scrolled.
+    if x < geo.check_width {
+        return if y < geo.header_height {
+            Hit::HeaderCheck
+        } else if y < geo.body_top {
+            Hit::Nothing
+        } else {
+            band_at(&geo.rows, y).map_or(Hit::Nothing, |r| Hit::Check(r.index))
+        };
     }
     if y < geo.header_height {
         return match band_at(&geo.columns, x) {
@@ -2499,6 +2572,10 @@ pub(crate) const THUMB_CLASS_NAME: &str = "__azul-native-data-table-thumb";
 pub(crate) const NOTICE_CLASS_NAME: &str = "__azul-native-data-table-notice";
 /// The root of the rows the table's `VirtualView` renders.
 pub(crate) const ROWS_CLASS_NAME: &str = "__azul-native-data-table-rows";
+/// The cell of the column of boxes (in the header row, the filter row and every row).
+pub(crate) const CHECK_CLASS_NAME: &str = "__azul-native-data-table-check";
+/// A box: the node a screen reader and a click reach.
+pub(crate) const CHECK_BOX_CLASS_NAME: &str = "__azul-native-data-table-checkbox";
 
 static TABLE_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(TABLE_CLASS_NAME))];
 static ROW_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(ROW_CLASS_NAME))];
@@ -2513,6 +2590,8 @@ static TRACK_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(TRACK_CLASS_
 static THUMB_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(THUMB_CLASS_NAME))];
 static NOTICE_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(NOTICE_CLASS_NAME))];
 static ROWS_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(ROWS_CLASS_NAME))];
+static CHECK_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(CHECK_CLASS_NAME))];
+static CHECK_BOX_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(CHECK_BOX_CLASS_NAME))];
 
 /// What a theme decides about a table: the SKIN of each part, laid over
 /// the part's base (the structure, the same in every theme) by [`build`].
@@ -2549,6 +2628,10 @@ pub(crate) struct DataTableLook {
     pub thumb: Vec<CssPropertyWithConditions>,
     /// "Sorting ..." / "No rows ...".
     pub notice: Vec<CssPropertyWithConditions>,
+    /// The ink of a box that is not ticked.
+    pub check: Vec<CssPropertyWithConditions>,
+    /// The ink of a box that is ticked (or mixed): the theme's accent.
+    pub check_on: Vec<CssPropertyWithConditions>,
     /// The theme's marker class on the table, if it has one.
     pub marker: Option<&'static str>,
 }
@@ -2638,6 +2721,54 @@ pub(crate) static DATA_TABLE_CELL_BASE: &[CssPropertyWithConditions] = &[
     simple(CssProperty::const_padding_left(LayoutPaddingLeft::const_px(CELL_PADDING_X))),
     simple(CssProperty::const_padding_right(LayoutPaddingRight::const_px(CELL_PADDING_X))),
 ];
+
+/// The cell of the column of boxes: the width and the height are set per cell; the box inside fills it and sits in its middle, so
+/// the whole cell is the hit (no padding, nothing to miss with a finger).
+pub(crate) static DATA_TABLE_CHECK_CELL_BASE: &[CssPropertyWithConditions] = &[
+    simple(CssProperty::const_display(LayoutDisplay::Flex)),
+    simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
+    simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(0))),
+    simple(CssProperty::const_flex_shrink(LayoutFlexShrink {
+        inner: FloatValue::const_new(0),
+    })),
+    simple(CssProperty::const_overflow_x(LayoutOverflow::Hidden)),
+    simple(CssProperty::const_overflow_y(LayoutOverflow::Hidden)),
+    simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
+];
+
+/// A box: fills its cell, its glyph in the middle, clicked.
+pub(crate) static DATA_TABLE_CHECK_BOX_BASE: &[CssPropertyWithConditions] = &[
+    simple(CssProperty::const_display(LayoutDisplay::Flex)),
+    simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
+    simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
+    simple(CssProperty::const_justify_content(LayoutJustifyContent::Center)),
+    simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(1))),
+    simple(CssProperty::const_cursor(StyleCursor::Pointer)),
+];
+
+/// The glyph of a box that is ticked, of one that is not and of the header's when some rows are ticked (the icon font's names).
+pub(crate) const CHECK_ON_ICON: &str = "check_box";
+/// See [`CHECK_ON_ICON`].
+pub(crate) const CHECK_OFF_ICON: &str = "check_box_outline_blank";
+/// See [`CHECK_ON_ICON`].
+pub(crate) const CHECK_PART_ICON: &str = "indeterminate_check_box";
+/// A box's glyph, px at the text size 1.
+pub(crate) const CHECK_ICON_PX: f32 = 20.0;
+
+/// The words the table writes for its column of boxes, in ONE place. The table's other words ("Filter", "No rows", "Sorting ...",
+/// "Row n of m") are English literals where they are used, and no widget has a wording table yet (ledger DG8): these move with them.
+pub(crate) mod words {
+    use alloc::string::String;
+
+    /// What a screen reader calls the box of the row shown at `position` (0 = the first row shown).
+    pub(crate) fn select_row(position: u32) -> String {
+        alloc::format!("Select row {}", position + 1)
+    }
+    /// What a screen reader calls the box of the header.
+    pub(crate) const SELECT_ALL_ROWS: &str = "Select all rows";
+    /// The title of the column of boxes: the name of its header cell and of its cell in every row (a cell is named by its column).
+    pub(crate) const SELECT_COLUMN: &str = "Select";
+}
 
 /// A cell's left (and right) padding, px: what a fitted column adds to its
 /// text on each side.
@@ -2974,6 +3105,9 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         shared,
     } = resolved;
     let rows_draggable = table.rows_draggable;
+    // The column of boxes is the first place of every row: the data columns' places move up by one.
+    let place_of_columns = usize::from(geo.check_width > 0.0);
+    let scale = scale_of(&table);
     let view = &table.view;
     let columns = table.columns.as_slice();
     let keys = view.sort.len();
@@ -2998,10 +3132,82 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
             .with_children(DomVec::from_vec(cells))
     };
 
+    // The cell of the column of boxes, `height` high: it holds `inside` (a box, or nothing in the filter row).
+    let check_cell = |height: f32, skin: &[CssPropertyWithConditions], a11y: Option<AccessibilityInfo>, inside: Option<Dom>| -> Dom {
+        let mut p = part(DATA_TABLE_CHECK_CELL_BASE, skin);
+        p.push(px_width(geo.check_width));
+        p.push(px_height(height));
+        let mut cell = Dom::create_div()
+            .with_ids_and_classes(IdOrClassVec::from_const_slice(CHECK_CLASS))
+            .with_css_props(CssPropertyWithConditionsVec::from_vec(p));
+        if let Some(a11y) = a11y {
+            cell = cell.with_accessibility_info(a11y);
+        }
+        match inside {
+            Some(inside) => cell.with_child(inside),
+            None => cell,
+        }
+    };
+    // A box in a cell: the glyph of its state, named for a screen reader and ticked, mixed or not; the click of its node is what toggles.
+    let check_box = |state: CheckState, name: String, hit: Hit, height: f32| -> Dom {
+        let (glyph, said) = match state {
+            CheckState::Ticked => (CHECK_ON_ICON, AccessibilityState::CheckedTrue),
+            CheckState::Partly => (CHECK_PART_ICON, AccessibilityState::CheckedMixed),
+            CheckState::Unticked => (CHECK_OFF_ICON, AccessibilityState::CheckedFalse),
+        };
+        // a ticked box wears the accent: on the header's strip it is the sorted header's, in a selected row the row's own
+        let ink = match (state, hit) {
+            (CheckState::Unticked, _) => &look.check,
+            (_, Hit::HeaderCheck) => &look.header_sorted,
+            _ => &look.check_on,
+        };
+        let mut p = part(DATA_TABLE_CHECK_BOX_BASE, ink);
+        p.push(px_height(height));
+        let mut node = Dom::create_div()
+            .with_ids_and_classes(IdOrClassVec::from_const_slice(CHECK_BOX_CLASS))
+            .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
+            .with_accessibility_info(AccessibilityInfo {
+                states: AccessibilityStateVec::from_vec(alloc::vec![said]),
+                ..AccessibilityInfo::named(AzString::from(name), AccessibilityRole::CheckButton)
+            })
+            .with_child(
+                Dom::create_icon(AzString::from_const_str(glyph)).with_css_props(CssPropertyWithConditionsVec::from_vec(alloc::vec![
+                    simple(CssProperty::const_font_size(StyleFontSize::px(CHECK_ICON_PX * scale.max(1.0)))),
+                ])),
+            );
+        if let Some(shared) = &shared {
+            node = node.with_callback(
+                EventFilter::Hover(HoverEventFilter::Click),
+                RefAny::new(CheckClick {
+                    hit,
+                    shared: shared.clone(),
+                }),
+                on_check_click as usize,
+            );
+        }
+        node
+    };
+
     let mut children: Vec<Dom> = Vec::with_capacity(geo.rows.len() + 8);
 
-    // The header row: the titles, the sort state.
-    let mut header_cells: Vec<Dom> = Vec::with_capacity(geo.columns.len() + 1);
+    // The header row: the box column's cell with the box of the select-all, the titles, the sort state.
+    let mut header_cells: Vec<Dom> = Vec::with_capacity(geo.columns.len() + 2);
+    if place_of_columns > 0 {
+        header_cells.push(check_cell(
+            geo.header_height,
+            &look.header,
+            Some(AccessibilityInfo {
+                column_index: azul_css::corety::OptionUsize::Some(1),
+                ..AccessibilityInfo::named(AzString::from_const_str(words::SELECT_COLUMN), AccessibilityRole::ColumnHeader)
+            }),
+            Some(check_box(
+                header_check_state(&table),
+                String::from(words::SELECT_ALL_ROWS),
+                Hit::HeaderCheck,
+                geo.header_height,
+            )),
+        ));
+    }
     for (i, c) in geo.columns.iter().enumerate() {
         if i == geo.frozen_columns && any_frozen {
             header_cells.push(freeze(geo.header_height));
@@ -3025,7 +3231,7 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
             .with_ids_and_classes(IdOrClassVec::from_const_slice(HEADER_CLASS))
             .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
             .with_accessibility_info(AccessibilityInfo {
-                column_index: azul_css::corety::OptionUsize::Some(c.index as usize + 1),
+                column_index: azul_css::corety::OptionUsize::Some(c.index as usize + 1 + place_of_columns),
                 states: AccessibilityStateVec::from_vec(states),
                 ..AccessibilityInfo::named(AzString::from(title), AccessibilityRole::ColumnHeader)
             })
@@ -3058,7 +3264,10 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
 
     // The filter row: what each column is filtered by, or a placeholder.
     if table.show_filter_row {
-        let mut filter_cells: Vec<Dom> = Vec::with_capacity(geo.columns.len() + 1);
+        let mut filter_cells: Vec<Dom> = Vec::with_capacity(geo.columns.len() + 2);
+        if place_of_columns > 0 {
+            filter_cells.push(check_cell(geo.filter_height, &look.filter, None, None));
+        }
         for (i, c) in geo.columns.iter().enumerate() {
             if i == geo.frozen_columns && any_frozen {
                 filter_cells.push(freeze(geo.filter_height));
@@ -3087,7 +3296,7 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
                 .with_ids_and_classes(IdOrClassVec::from_const_slice(FILTER_CLASS))
                 .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
                 .with_accessibility_info(AccessibilityInfo {
-                    column_index: azul_css::corety::OptionUsize::Some(c.index as usize + 1),
+                    column_index: azul_css::corety::OptionUsize::Some(c.index as usize + 1 + place_of_columns),
                     accessibility_value: value.into(),
                     ..AccessibilityInfo::named(
                         AzString::from(alloc::format!("Filter {title}")),
@@ -3125,7 +3334,21 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         if selected {
             skin.extend(look.row_selected.iter().cloned());
         }
-        let mut row_cells: Vec<Dom> = Vec::with_capacity(geo.columns.len() + 1);
+        let mut row_cells: Vec<Dom> = Vec::with_capacity(geo.columns.len() + 2);
+        if place_of_columns > 0 {
+            let state = if selected { CheckState::Ticked } else { CheckState::Unticked };
+            let inside = row.map(|_| check_box(state, words::select_row(band.index), Hit::Check(band.index), band.size));
+            row_cells.push(check_cell(
+                band.size,
+                &look.cell,
+                Some(AccessibilityInfo {
+                    row_index: azul_css::corety::OptionUsize::Some(band.index as usize + 1),
+                    column_index: azul_css::corety::OptionUsize::Some(1),
+                    ..AccessibilityInfo::named(AzString::from_const_str(words::SELECT_COLUMN), AccessibilityRole::GridCell)
+                }),
+                inside,
+            ));
+        }
         for (i, (c, cell)) in geo.columns.iter().zip(cells).enumerate() {
             if i == geo.frozen_columns && any_frozen {
                 row_cells.push(freeze(band.size));
@@ -3156,7 +3379,7 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
                 .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
                 .with_accessibility_info(AccessibilityInfo {
                     row_index: azul_css::corety::OptionUsize::Some(band.index as usize + 1),
-                    column_index: azul_css::corety::OptionUsize::Some(c.index as usize + 1),
+                    column_index: azul_css::corety::OptionUsize::Some(c.index as usize + 1 + place_of_columns),
                     accessibility_value: value.into(),
                     ..AccessibilityInfo::named(AzString::from(title), AccessibilityRole::GridCell)
                 });
@@ -3174,10 +3397,12 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         if geo.frozen_columns == geo.columns.len() && any_frozen {
             row_cells.push(freeze(band.size));
         }
-        let states = if selected {
-            alloc::vec![AccessibilityState::Selected]
-        } else {
-            Vec::new()
+        // A row of the app can be selected: it says it is, or that it is not (`aria-selected` true or false). A position with no row
+        // (past the end of a stale order) is nothing to select.
+        let states = match (row.is_some(), selected) {
+            (_, true) => alloc::vec![AccessibilityState::Selected],
+            (true, false) => alloc::vec![AccessibilityState::Unselected],
+            (false, false) => Vec::new(),
         };
         let mut row_dom = row_node(
             band.size,
@@ -3620,7 +3845,8 @@ pub(crate) fn table_key(
             }
             Some(DataTableEvent::create(DataTableEventKind::Select, next))
         }
-        K::Space if ctrl => {
+        // Ctrl / Cmd+Space; and Space alone in a table with boxes (the key of a box).
+        K::Space if ctrl || (t.row_checkboxes && !shift) => {
             let mut next = view.clone();
             next.selection.toggle_focused();
             Some(DataTableEvent::create(DataTableEventKind::Select, next))
@@ -4033,6 +4259,7 @@ pub(crate) fn press(
             e.ctrl = ctrl;
             Some(e)
         }
+        Hit::Check(position) => check_press(t, position, shift, ctrl),
         Hit::RowsTrack(after) => {
             let page = i64::from(geo.page_rows.max(1));
             let next = scroll_by(t, geo, if after { page } else { -page }, 0);
@@ -4059,8 +4286,84 @@ pub(crate) fn press(
             };
             Some(DataTableEvent::create(DataTableEventKind::Drag, next))
         }
+        Hit::HeaderCheck => header_check_press(t),
         Hit::Nothing => None,
     }
+}
+
+/// What a click on the box of the row shown at `position` does (the pure half): the row goes in or out of the selection, the others
+/// stay, and the row is the anchor and the cursor. Shift adds the rows from the anchor to it. Ctrl / Cmd does what a plain click does.
+/// No drag starts, and the cursor's column stays where it is: the column of boxes is no cell of the cursor.
+pub(crate) fn check_press(t: &DataTable, position: u32, shift: bool, ctrl: bool) -> Option<DataTableEvent> {
+    let view = &t.view;
+    let key = u64::from(view.row_at(position, t.row_count).into_option()?);
+    let mut next = view.clone();
+    next.drag = DataTableDrag::default();
+    if shift {
+        match order_keys(view) {
+            Some(order) => next.selection.add_range_in(order, key),
+            None => next.selection.add_range(key),
+        }
+    } else {
+        next.selection.toggle(key);
+    }
+    let mut e = DataTableEvent::create(DataTableEventKind::Select, next);
+    e.shift = shift;
+    e.ctrl = ctrl;
+    Some(e)
+}
+
+/// What the box of the header says of the rows shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckState {
+    /// None of the rows shown is selected.
+    Unticked,
+    /// Some of them are.
+    Partly,
+    /// Every one is.
+    Ticked,
+}
+
+/// The state of the header's box over the rows SHOWN (a filter's rows, not the app's). The selection is inside the rows shown (`with_order`
+/// keeps only those), so the count is the length of the selection; with no order (every row shown) it is the keys below `row_count`, found by
+/// a binary search because the keys are ascending. No row is touched: this is as cheap at 500,000 rows as at 5. While the rows are sorted the
+/// order shown is the previous one, and so is the state.
+pub(crate) fn header_check_state(t: &DataTable) -> CheckState {
+    let view = &t.view;
+    let shown = view.shown_count(t.row_count);
+    let keys = view.selection.keys.as_slice();
+    let selected = if view.ordered {
+        keys.len()
+    } else {
+        keys.partition_point(|k| *k < u64::from(t.row_count))
+    };
+    if selected == 0 || shown == 0 {
+        CheckState::Unticked
+    } else if selected >= shown as usize {
+        CheckState::Ticked
+    } else {
+        CheckState::Partly
+    }
+}
+
+/// What a click on the box of the header does (the pure half): none or some of the rows shown ticked, every row shown becomes the
+/// selection; every row ticked, the selection is empty. The anchor and the cursor stay where they are (`clear` and `select_all` leave
+/// them). A table that shows no row does nothing.
+pub(crate) fn header_check_press(t: &DataTable) -> Option<DataTableEvent> {
+    let view = &t.view;
+    if view.shown_count(t.row_count) == 0 {
+        return None;
+    }
+    let mut next = view.clone();
+    next.drag = DataTableDrag::default();
+    match header_check_state(t) {
+        CheckState::Ticked => next.selection.clear(),
+        CheckState::Unticked | CheckState::Partly => match order_keys(view) {
+            Some(order) => next.selection.select_all_in(order),
+            None => next.selection.select_all(u64::from(t.row_count)),
+        },
+    }
+    Some(DataTableEvent::create(DataTableEventKind::Select, next))
 }
 
 /// What a pointer move during a drag does (the pure half): `row` is the
@@ -4365,6 +4668,39 @@ struct RowDrag {
     shared: RefAny,
 }
 
+/// What the node of a box carries: which box, and the table's shared data ([`TableShared`]) - the rows are the DOM of the table's
+/// `VirtualView`, so the table node is no parent of a box to read it from.
+struct CheckClick {
+    hit: Hit,
+    shared: RefAny,
+}
+
+/// A click on a box (`Hit::Check` or `Hit::HeaderCheck`): what a click of the pointer, a tap and a screen reader's default action
+/// all end in. The pure half ([`press`]) decides; Shift and Ctrl / Cmd are the keys the window holds.
+extern "C" fn on_check_click(mut data: RefAny, info: CallbackInfo) -> Update {
+    let Some((hit, mut shared)) = data
+        .downcast_ref::<CheckClick>()
+        .map(|d| (d.hit, d.shared.clone()))
+    else {
+        return Update::DoNothing;
+    };
+    let Some((t, geo)) = shared_of(&mut shared) else {
+        return Update::DoNothing;
+    };
+    let ks = info.get_current_keyboard_state();
+    let (shift, ctrl) = (ks.shift_down(), ks.primary_down());
+    let Some(event) = press(&t, &geo, hit, shift, ctrl, (0.0, 0.0)) else {
+        return Update::DoNothing;
+    };
+    deliver(&mut shared, &t, info, event)
+}
+
+/// Whether a drag now at `x` (px from the table's left edge) that has travelled `dx` sideways since the press began in the column of
+/// boxes: the pointer was pressed where it is now, less the way it went.
+pub(crate) fn drag_began_in_boxes(geo: &Geometry, x: f32, dx: f32) -> bool {
+    geo.check_width > 0.0 && x - dx < geo.check_width
+}
+
 /// A drag out of a row: the selected rows go on the drag
 /// ([`DATA_TABLE_DRAG_MIME`]) and the app hears `DragStart` to add its own
 /// payload. The table's state is the shared data the row carries.
@@ -4375,9 +4711,18 @@ extern "C" fn on_row_drag_start(mut data: RefAny, mut info: CallbackInfo) -> Upd
     else {
         return Update::DoNothing;
     };
-    let Some((t, _)) = shared_of(&mut shared) else {
+    let Some((t, geo)) = shared_of(&mut shared) else {
         return Update::DoNothing;
     };
+    // A drag that began on a box takes no row out: the box is a click, not a handle.
+    if geo.check_width > 0.0 {
+        let now = crate::widgets::cell_grid::cursor_in(&info).map(|(x, _)| x);
+        let travelled = info.get_drag_delta().into_option().map_or(0.0, |d| d.dx);
+        if now.is_some_and(|x| drag_began_in_boxes(&geo, x, travelled)) {
+            info.prevent_default();
+            return Update::DoNothing;
+        }
+    }
     let Some(event) = drag_out(&t, position) else {
         return Update::DoNothing;
     };
@@ -4522,6 +4867,11 @@ extern "C" fn on_table_text(mut data: RefAny, mut info: CallbackInfo) -> Update 
             filter_typed(&t, view, text, caret)
         }
         DataTableEditTarget::None => {
+            // A lone space is the key of the boxes (`table_key` took it): in a table with boxes it starts no edit, F2, Enter or a
+            // double-click does.
+            if t.row_checkboxes && typed == " " {
+                return Update::DoNothing;
+            }
             let Some(row) = view.cursor_row().into_option() else {
                 return Update::DoNothing;
             };
@@ -4600,7 +4950,10 @@ extern "C" fn on_table_mouse_down(mut data: RefAny, mut info: CallbackInfo) -> U
     if closed_filter {
         t.view = without_edit(&t.view);
     }
-    let event = match press(&t, &geo, hit, shift, ctrl, window_px) {
+    // A box is pressed by the click of its own node (`on_check_click`): the click of a pointer, a finger and a screen reader's
+    // default action reach it the same way, and a press of the table would toggle the row twice.
+    let pressed = if matches!(hit, Hit::Check(_) | Hit::HeaderCheck) { Hit::Nothing } else { hit };
+    let event = match press(&t, &geo, pressed, shift, ctrl, window_px) {
         Some(e) => e,
         None if closed_filter => DataTableEvent::create(DataTableEventKind::EditCancel, t.view.clone()),
         None => return Update::DoNothing,

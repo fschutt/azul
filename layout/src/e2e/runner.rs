@@ -8922,6 +8922,11 @@ mod hover_text_cost_tests;
 #[path = "frame_timings_tests.rs"]
 mod frame_timings_tests;
 
+// ==== what a frame of a data table with a column of boxes costs at half a million rows ====
+#[cfg(test)]
+#[path = "data_table_frame_tests.rs"]
+mod data_table_frame_tests;
+
 // A11: a resize in the runner hands the layout tree over instead of copying it (A3-window's note on
 // `relayout_only`). Needs A3-window's `TREE_COPIES` (bdc770f51, `solver3::cache`) merged first.
 #[cfg(test)]

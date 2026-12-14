@@ -13,6 +13,7 @@
   <field name="row_height"/>
   <field name="show_filter_row"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
+  <field name="row_checkboxes" value="true"/>
   <field name="rows_draggable"/>
   <field name="text_scale"/>
   <field name="view"/>

@@ -20,9 +20,9 @@ use crate::{
     },
 };
 
-type Log = Arc<Mutex<Vec<DataTableEvent>>>;
+pub(super) type Log = Arc<Mutex<Vec<DataTableEvent>>>;
 
-extern "C" fn record(mut data: RefAny, _: CallbackInfo, event: DataTableEvent) -> Update {
+pub(super) extern "C" fn record(mut data: RefAny, _: CallbackInfo, event: DataTableEvent) -> Update {
     if let Some(log) = data.downcast_ref::<Log>() {
         log.lock().expect("log").push(event);
     }
@@ -30,14 +30,14 @@ extern "C" fn record(mut data: RefAny, _: CallbackInfo, event: DataTableEvent) -
 }
 
 /// The table of the fixture (1000 rows, five columns) telling its events to `log`.
-fn table(log: &Log) -> DataTable {
+pub(super) fn table(log: &Log) -> DataTable {
     small()
         .with_theme(UiTheme::Flat)
         .with_on_event(RefAny::new(log.clone()), record as DataTableOnEventCallbackType)
 }
 
 /// The table in a 400 x 300 px box at the corner of the window.
-fn page(table: DataTable) -> StyledDom {
+pub(super) fn page(table: DataTable) -> StyledDom {
     let mut dom = Dom::create_body().with_child(
         Dom::create_div()
             .with_css("display: flex; flex-direction: column; width: 400px; height: 300px;")
@@ -50,37 +50,37 @@ fn page(table: DataTable) -> StyledDom {
 }
 
 /// The last row that lies wholly in the window: 56 px of header and filter row, then rows of 26 px up to the 300 px of the window.
-const LAST_ROW_IN_VIEW: u32 = 8;
+pub(super) const LAST_ROW_IN_VIEW: u32 = 8;
 
 /// The y of the middle of the row shown at `position` (the first row in view is position 0 while the table is not scrolled). A point
 /// below the window hits nothing, so a row past the last one in view is refused here and not found by a missing event.
-fn row_y(position: u32) -> f32 {
+pub(super) fn row_y(position: u32) -> f32 {
     assert!(position <= LAST_ROW_IN_VIEW, "row {position} is below the window of 300 px");
     56.0 + 26.0 * position as f32 + 13.0
 }
 
-const X: f32 = 50.0;
+pub(super) const X: f32 = 50.0;
 
-fn click(position: u32) -> serde_json::Value {
+pub(super) fn click(position: u32) -> serde_json::Value {
     serde_json::json!({ "op": "click", "x": X, "y": row_y(position) })
 }
 
-fn right_click(position: u32) -> serde_json::Value {
+pub(super) fn right_click(position: u32) -> serde_json::Value {
     serde_json::json!({ "op": "click", "x": X, "y": row_y(position), "button": "right" })
 }
 
 /// Presses `key`. A `key_down` says the WHOLE modifier state at its key: `shift_held` keeps a Shift pressed before it.
-fn hold(key: &str, shift_held: bool) -> serde_json::Value {
+pub(super) fn hold(key: &str, shift_held: bool) -> serde_json::Value {
     serde_json::json!({ "op": "key_down", "key": key, "modifiers": { "shift": shift_held } })
 }
 
 /// Lets go of every modifier (a `key_up` lists the modifiers still held after it: none).
-fn release_all() -> serde_json::Value {
+pub(super) fn release_all() -> serde_json::Value {
     serde_json::json!({ "op": "key_up", "key": "shift" })
 }
 
 /// The key of the host's primary shortcut modifier: Cmd on a Mac's conventions, Ctrl elsewhere.
-fn primary_key() -> &'static str {
+pub(super) fn primary_key() -> &'static str {
     if azul_core::window::mac_shortcut_conventions() {
         "lwin"
     } else {
@@ -88,12 +88,12 @@ fn primary_key() -> &'static str {
     }
 }
 
-fn frames() -> [serde_json::Value; 2] {
+pub(super) fn frames() -> [serde_json::Value; 2] {
     [serde_json::json!({ "op": "wait_frame" }), serde_json::json!({ "op": "wait_frame" })]
 }
 
 /// Runs `steps` on `page`; every step is followed by two frames, so the pass of one op is done before the next op reads the window.
-fn run(name: &str, page: StyledDom, steps: Vec<serde_json::Value>) -> E2eTestResult {
+pub(super) fn run(name: &str, page: StyledDom, steps: Vec<serde_json::Value>) -> E2eTestResult {
     let mut all = vec![serde_json::json!({ "op": "wait_frame" }), serde_json::json!({ "op": "wait_frame" })];
     for step in steps {
         all.push(step);
@@ -109,7 +109,7 @@ fn run(name: &str, page: StyledDom, steps: Vec<serde_json::Value>) -> E2eTestRes
     run_e2e_test_with_dom(&test, Some(page))
 }
 
-fn assert_passes(result: &E2eTestResult) {
+pub(super) fn assert_passes(result: &E2eTestResult) {
     let failures: Vec<String> = result
         .steps
         .iter()
@@ -124,16 +124,16 @@ fn assert_passes(result: &E2eTestResult) {
     );
 }
 
-fn events(log: &Log) -> Vec<DataTableEvent> {
+pub(super) fn events(log: &Log) -> Vec<DataTableEvent> {
     log.lock().expect("log").clone()
 }
 
 /// The events of one kind, in the order the app heard them.
-fn of_kind(log: &Log, kind: DataTableEventKind) -> Vec<DataTableEvent> {
+pub(super) fn of_kind(log: &Log, kind: DataTableEventKind) -> Vec<DataTableEvent> {
     events(log).into_iter().filter(|e| e.kind == kind).collect()
 }
 
-fn keys(e: &DataTableEvent) -> Vec<u64> {
+pub(super) fn keys(e: &DataTableEvent) -> Vec<u64> {
     e.view.selection.keys.as_slice().to_vec()
 }
 

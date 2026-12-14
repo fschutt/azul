@@ -154,6 +154,9 @@ mod pointer_capture_ops_tests;
 // handlers and tell the app the next selection, through the real dispatcher on a headless window.
 #[cfg(test)]
 mod data_table_mouse_ops_tests;
+// The data table's column of boxes under the real mouse, the real keyboard and a screen reader's default action.
+#[cfg(test)]
+mod data_table_check_ops_tests;
 
 // The BottomSheet under a finger and under the keys: the touch ops, the sheet following the finger and settling on a detent, the
 // app told what a phone's app would be told, the layout at rest, through the real dispatcher on a headless window.
