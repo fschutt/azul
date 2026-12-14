@@ -28,6 +28,29 @@ R="$T/dl/rust/package"; C="$T/dl/cargo/package"
 [ -f "$R/bin/rustc.wasm" ] && [ -f "$C/bin/cargo.wasm" ] || { echo "RESULT | real | FAIL | the npm packages of the store's rustc and cargo did not unpack"; exit 1; }
 echo "RESULT | real | rustc.wasm $(stat -c %s "$R/bin/rustc.wasm") bytes, cargo.wasm $(stat -c %s "$C/bin/cargo.wasm") bytes | native $(RUSTUP_TOOLCHAIN=1.98.1 rustc -vV | sed -n 2p)"
 
+# perfmap names a function only when the module has a name section: say it before the profile, so no frame is claimed that cannot be named
+python3 -I - "$R/bin/rustc.wasm" "$C/bin/cargo.wasm" <<'PYN'
+import sys
+def sections(p):
+    d = open(p, "rb").read()
+    i = 8; out = []
+    while i < len(d):
+        sid = d[i]; i += 1
+        n = 0; sh = 0
+        while True:
+            b = d[i]; i += 1; n |= (b & 0x7f) << sh; sh += 7
+            if not b & 0x80: break
+        name = ""
+        if sid == 0:
+            k = d[i]; name = d[i+1:i+1+k].decode("ascii", "replace")
+        out.append((sid, name, n)); i += n
+    return out
+for p in sys.argv[1:]:
+    s = sections(p)
+    names = [x for x in s if x[0] == 0 and x[1] == "name"]
+    print("RESULT | real | name section | %s | %s | %d custom sections, code section %d bytes" % (p.rsplit("/", 1)[-1], "present, %d bytes" % names[0][2] if names else "absent", sum(1 for x in s if x[0] == 0), sum(x[2] for x in s if x[0] == 10)))
+PYN
+
 mkset() { # <name> <dependencies> <main.rs>
   local d="$T/sets/$1"
   mkdir -p "$d/src"

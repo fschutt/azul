@@ -58,14 +58,14 @@ PYX
   echo "profile cases: $(echo "$PICK" | tr '\n' ';')"
   # a warm cache for the perf engine's Cranelift
   PH="$T/homes/prof-cranelift"; mkdir -p "$PH"
-  WASMER_DIR="$PH" WASMER_CACHE_DIR="$PH/cache" "$ENGINE_PERF" run --cranelift "$KERNELS_WASM" -- fib 1 >/dev/null 2>&1
-  [ "$WSYS" = 1 ] && WASMER_DIR="$PH" WASMER_CACHE_DIR="$PH/cache" "$ENGINE_PERF" run --cranelift --volume "$WORK:/work" --env WORKDIR=/work "$SYS_WASM" -- getpid >/dev/null 2>&1
+  WASMER_DIR="$PH" WASMER_CACHE_DIR="$PH/cache" "$ENGINE_PERF" run --cranelift "${KERNELS_WASM_PROF:-$KERNELS_WASM}" -- fib 1 >/dev/null 2>&1
+  [ "$WSYS" = 1 ] && WASMER_DIR="$PH" WASMER_CACHE_DIR="$PH/cache" "$ENGINE_PERF" run --cranelift --volume "$WORK:/work" --env WORKDIR=/work "${SYS_WASM_PROF:-$SYS_WASM}" -- getpid >/dev/null 2>&1
   while read -r kind name ratio; do
     [ -n "$kind" ] || continue
     [ "$(left)" -gt 300 ] || break
     case "$kind" in
-      kernel) prof "k-$name" "$PH" "$ENGINE_PERF" run --cranelift --profiler perfmap "$KERNELS_WASM" -- "$name" 3 ;;
-      sys)    prof "s-$name" "$PH" "$ENGINE_PERF" run --cranelift --profiler perfmap --volume "$WORK:/work" --env WORKDIR=/work --env CHILD=/work/child.wasm "$SYS_WASM" -- "$(sys_group "$name")" ;;
+      kernel) prof "k-$name" "$PH" "$ENGINE_PERF" run --cranelift --profiler perfmap "${KERNELS_WASM_PROF:-$KERNELS_WASM}" -- "$name" 3 ;;
+      sys)    prof "s-$name" "$PH" "$ENGINE_PERF" run --cranelift --profiler perfmap --volume "$WORK:/work" --env WORKDIR=/work --env CHILD=/work/child.wasm "${SYS_WASM_PROF:-$SYS_WASM}" -- "$(sys_group "$name")" ;;
     esac
   done <<< "$PICK"
   # the start of a small program: 20 warm starts in one recording

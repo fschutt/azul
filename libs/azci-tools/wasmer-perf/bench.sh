@@ -39,15 +39,38 @@ gcc $FL "$P/kernels.c" -o "$B/kernels-gcc" 2>"$B/e2.txt" || head -n5 "$B/e2.txt"
 clang $FL -pthread "$P/sys.c" -o "$B/sys-native" 2>"$B/e3.txt" || head -n5 "$B/e3.txt"
 clang -O2 "$P/hello.c" -o "$B/hello-native" 2>>"$B/e3.txt"
 wasixcc $FL "$P/kernels.c" -o "$B/kernels.wasm" 2>"$B/e4.txt" || head -n8 "$B/e4.txt"
-WSYS=0
+WSYS=0; SYSFL=""
 for f in "-pthread" ""; do
-  if wasixcc $FL $f "$P/sys.c" -o "$B/sys.wasm" 2>"$B/e5.txt"; then WSYS=1; echo "RESULT | build | sys.wasm | flags '$f'"; break; else head -n8 "$B/e5.txt"; fi
+  if wasixcc $FL $f "$P/sys.c" -o "$B/sys.wasm" 2>"$B/e5.txt"; then WSYS=1; SYSFL="$f"; echo "RESULT | build | sys.wasm | flags '$f'"; break; else head -n8 "$B/e5.txt"; fi
 done
+# perfmap only names a function when the module has a name section: the programs of the profiles are built again with -g (same code, names kept)
+wasixcc $FL -g "$P/kernels.c" -o "$B/kernels-names.wasm" 2>"$B/e7.txt" || head -n5 "$B/e7.txt"
+wasixcc $FL -g $SYSFL "$P/sys.c" -o "$B/sys-names.wasm" 2>>"$B/e7.txt" || head -n5 "$B/e7.txt"
+python3 -I - "$B/kernels.wasm" "$B/kernels-names.wasm" "$B/sys.wasm" "$B/sys-names.wasm" <<'PYN'
+import sys
+def has_names(p):
+    d = open(p, "rb").read()
+    i = 8
+    while i < len(d):
+        sid = d[i]; i += 1
+        n = 0; sh = 0
+        while True:
+            b = d[i]; i += 1; n |= (b & 0x7f) << sh; sh += 7
+            if not b & 0x80: break
+        if sid == 0:
+            k = d[i]
+            if d[i+1:i+1+k] == b"name": return True
+        i += n
+    return False
+for p in sys.argv[1:]:
+    try: print("RESULT | build | name section | %s | %s" % (p.rsplit("/", 1)[-1], has_names(p)))
+    except Exception as e: print("RESULT | build | name section | %s | error %s" % (p, e))
+PYN
 wasixcc -O2 "$P/hello.c" -o "$B/hello.wasm" 2>"$B/e6.txt" || head -n5 "$B/e6.txt"
 wasixcc -O2 "$P/child.c" -o "$B/child.wasm" 2>>"$B/e6.txt"
 clang -O2 "$P/child.c" -o "$B/child-native" 2>>"$B/e6.txt"
 ls -l "$B" | awk '{print "RESULT | build | " $9 " | " $5 " bytes"}' | grep -v -E 'e[0-9].txt|total'
-export KERNELS_NATIVE_CLANG="$B/kernels-clang" KERNELS_NATIVE_GCC="$B/kernels-gcc" KERNELS_WASM="$B/kernels.wasm" SYS_NATIVE="$B/sys-native" SYS_WASM="$B/sys.wasm" HELLO_NATIVE="$B/hello-native" HELLO_WASM="$B/hello.wasm"
+export KERNELS_NATIVE_CLANG="$B/kernels-clang" KERNELS_NATIVE_GCC="$B/kernels-gcc" KERNELS_WASM="$B/kernels.wasm" KERNELS_WASM_PROF="$B/kernels-names.wasm" SYS_WASM_PROF="$B/sys-names.wasm" SYS_NATIVE="$B/sys-native" SYS_WASM="$B/sys.wasm" HELLO_NATIVE="$B/hello-native" HELLO_WASM="$B/hello.wasm"
 export WORK="$T/work" HOMES="$T/homes"; mkdir -p "$WORK" "$HOMES"
 cp "$B/child.wasm" "$WORK/child.wasm"; cp "$B/child-native" "$WORK/child-native"
 export CHILD_NATIVE="$WORK/child-native"
