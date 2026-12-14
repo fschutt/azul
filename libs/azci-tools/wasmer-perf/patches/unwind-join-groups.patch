@@ -1,0 +1,289 @@
+diff --git a/lib/compiler/src/engine/artifact.rs b/lib/compiler/src/engine/artifact.rs
+index 809dbe8..2bea3a0 100644
+--- a/lib/compiler/src/engine/artifact.rs
++++ b/lib/compiler/src/engine/artifact.rs
+@@ -668,8 +668,8 @@ impl Artifact {
+                     .expect("RKYV path expected")
+                     .eh_frame
+                     .map(|v| unsafe {
+-                        std::slice::from_raw_parts(
+-                            *custom_sections[v],
++                        std::slice::from_raw_parts_mut(
++                            *custom_sections[v] as *mut u8,
+                             p.get_custom_sections_ref().expect("RKYV path expected")[v]
+                                 .bytes
+                                 .len(),
+@@ -680,8 +680,8 @@ impl Artifact {
+                     .expect("RKYV path expected")
+                     .eh_frame
+                     .map(|v| unsafe {
+-                        std::slice::from_raw_parts(
+-                            *custom_sections[v],
++                        std::slice::from_raw_parts_mut(
++                            *custom_sections[v] as *mut u8,
+                             a.get_custom_sections_ref().expect("RKYV path expected")[v]
+                                 .bytes
+                                 .len(),
+@@ -733,13 +733,13 @@ impl Artifact {
+             } else {
+                 // Default RKYV artifacts (notably Singlepass) also need DWARF unwind
+                 // registration on macOS/aarch64 when compact unwind is absent.
+-                engine_inner.publish_eh_frame(eh_frame)?;
++                engine_inner.publish_eh_frame_mut(eh_frame)?;
+             }
+             #[cfg(not(any(
+                 target_arch = "wasm32",
+                 all(target_os = "macos", target_arch = "aarch64")
+             )))]
+-            engine_inner.publish_eh_frame(eh_frame)?;
++            engine_inner.publish_eh_frame_mut(eh_frame)?;
+ 
+             drop(get_got_address);
+ 
+diff --git a/lib/compiler/src/engine/inner.rs b/lib/compiler/src/engine/inner.rs
+index a51c873..7d10aa8 100644
+--- a/lib/compiler/src/engine/inner.rs
++++ b/lib/compiler/src/engine/inner.rs
+@@ -547,6 +547,21 @@ impl EngineInner {
+             })?;
+         Ok(())
+     }
++    /// Register DWARF-type exception handling information that is in memory the engine can write to.
++    pub(crate) fn publish_eh_frame_mut(
++        &mut self,
++        eh_frame: Option<&mut [u8]>,
++    ) -> Result<(), CompileError> {
++        self.code_memory
++            .last_mut()
++            .unwrap()
++            .unwind_registry_mut()
++            .publish_eh_frame_mut(eh_frame)
++            .map_err(|e| {
++                CompileError::Resource(format!("Error while publishing the unwind code: {e}"))
++            })?;
++        Ok(())
++    }
+     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+     /// Register macos-specific exception handling information associated with the code.
+     pub(crate) fn publish_compact_unwind(
+diff --git a/lib/compiler/src/engine/unwind/dummy.rs b/lib/compiler/src/engine/unwind/dummy.rs
+index 103dac7..02a585c 100644
+--- a/lib/compiler/src/engine/unwind/dummy.rs
++++ b/lib/compiler/src/engine/unwind/dummy.rs
+@@ -29,4 +29,9 @@ impl DummyUnwindRegistry {
+         // Do nothing
+         Ok(())
+     }
++
++    /// Same as `publish_eh_frame`; nothing is joined on this platform.
++    pub fn publish_eh_frame_mut(&mut self, eh_frame: Option<&mut [u8]>) -> Result<(), String> {
++        self.publish_eh_frame(eh_frame.as_deref())
++    }
+ }
+diff --git a/lib/compiler/src/engine/unwind/systemv.rs b/lib/compiler/src/engine/unwind/systemv.rs
+index 3e73ed4..b21cb51 100644
+--- a/lib/compiler/src/engine/unwind/systemv.rs
++++ b/lib/compiler/src/engine/unwind/systemv.rs
+@@ -110,6 +110,19 @@ impl UnwindRegistry {
+         Ok(())
+     }
+ 
++    /// Like `publish_eh_frame`, for a section in memory that stays writable. On a libgcc based system the
++    /// groups of the section are joined first (see `join_groups`), so the section is one registration
++    /// and not one for each function.
++    pub fn publish_eh_frame_mut(&mut self, eh_frame: Option<&mut [u8]>) -> Result<(), String> {
++        let mut eh_frame = eh_frame;
++        if let Some(section) = eh_frame.as_deref_mut()
++            && !using_libunwind()
++        {
++            join_groups(section);
++        }
++        self.publish_eh_frame(eh_frame.as_deref())
++    }
++
+     #[allow(clippy::cast_ptr_alignment)]
+     unsafe fn register_eh_frames(&mut self, eh_frame: &[u8]) {
+         {
+@@ -216,6 +229,58 @@ impl UnwindRegistry {
+     }
+ }
+ 
++/// Makes the groups of an `.eh_frame` section one list for libgcc.
++///
++/// A group is a CIE and its FDEs, followed by a terminator (a zero length). The compilers write one
++/// group for each function, so a big module is hundreds of thousands of lists, and libgcc takes one
++/// registration for each of them. Up to libgcc 12 the first unwinding then sorts all of them, which is
++/// quadratic. This function adds the four bytes of each terminator inside the section to the length of
++/// the record in front of it. The bytes are zero, which is `DW_CFA_nop`, padding that a record may end
++/// with. Every record stays where it is, and only the last terminator of the section ends the list.
++///
++/// Returns `false`, and changes nothing, if a terminator has no record in front of it or a length would
++/// not fit in 32 bits.
++fn join_groups(eh_frame: &mut [u8]) -> bool {
++    let read = |bytes: &[u8], at: usize| u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap());
++    // (offset of the length of a record, bytes to add to it)
++    let mut pads: Vec<(usize, u32)> = Vec::new();
++    let mut previous = None;
++    let mut at = 0;
++    while at + 4 <= eh_frame.len() {
++        let len = read(eh_frame, at);
++        if len == 0 {
++            if at + 4 == eh_frame.len() {
++                break;
++            }
++            let Some(record) = previous else {
++                return false;
++            };
++            match pads.last_mut() {
++                Some((last, add)) if *last == record => *add += 4,
++                _ => pads.push((record, 4)),
++            }
++            at += 4;
++        } else {
++            previous = Some(at);
++            match at.checked_add(len as usize).and_then(|end| end.checked_add(4)) {
++                Some(next) => at = next,
++                None => return false,
++            }
++        }
++    }
++    if pads
++        .iter()
++        .any(|(record, add)| read(eh_frame, *record).checked_add(*add).is_none())
++    {
++        return false;
++    }
++    for (record, add) in pads {
++        let len = read(eh_frame, record) + add;
++        eh_frame[record..record + 4].copy_from_slice(&len.to_ne_bytes());
++    }
++    true
++}
++
+ /// Global flag indicating whether the program exit has been initiated.
+ /// Set to true by an atexit handler to prevent crashes during shutdown
+ /// when deregistering unwind frames. Accesses use `Ordering::SeqCst`
+@@ -260,3 +325,107 @@ impl Drop for UnwindRegistry {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::join_groups;
++
++    /// A record: the length, then that many bytes.
++    fn record(payload: &[u8]) -> Vec<u8> {
++        let mut r = (payload.len() as u32).to_ne_bytes().to_vec();
++        r.extend_from_slice(payload);
++        r
++    }
++
++    fn len_at(bytes: &[u8], at: usize) -> usize {
++        u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
++    }
++
++    /// The offsets of all records, whatever the terminators between them.
++    fn all_records(bytes: &[u8]) -> Vec<usize> {
++        let mut at = 0;
++        let mut records = Vec::new();
++        while at + 4 <= bytes.len() {
++            let len = len_at(bytes, at);
++            if len == 0 {
++                at += 4;
++            } else {
++                records.push(at);
++                at += 4 + len;
++            }
++        }
++        records
++    }
++
++    /// The offsets of the records of the list that libgcc reads: up to the first terminator, which has to be the last four bytes.
++    fn list(bytes: &[u8]) -> Vec<usize> {
++        let mut at = 0;
++        let mut records = Vec::new();
++        loop {
++            let len = len_at(bytes, at);
++            if len == 0 {
++                assert_eq!(at + 4, bytes.len(), "the list ends before the end of the section");
++                return records;
++            }
++            records.push(at);
++            at += 4 + len;
++        }
++    }
++
++    #[test]
++    fn terminators_inside_the_section_are_taken_into_the_record_before() {
++        // cie fde 0, cie fde fde 0, cie fde 0
++        let mut s = Vec::new();
++        for group in [
++            vec![vec![1u8; 4], vec![2u8; 8]],
++            vec![vec![3u8; 4], vec![4u8; 8], vec![5u8; 12]],
++            vec![vec![6u8; 4], vec![7u8; 8]],
++        ] {
++            for r in group {
++                s.extend(record(&r));
++            }
++            s.extend([0u8; 4]);
++        }
++        let before = all_records(&s);
++        assert!(join_groups(&mut s));
++        let records = list(&s);
++        assert_eq!(records, before, "every record is where it was");
++        let lens: Vec<usize> = records.iter().map(|at| len_at(&s, *at)).collect();
++        assert_eq!(lens, [4, 12, 4, 8, 16, 4, 12]);
++        // the bytes that were added to the record are zero
++        assert_eq!(&s[records[1] + 4 + 8..records[1] + 4 + 12], &[0, 0, 0, 0]);
++    }
++
++    #[test]
++    fn two_terminators_in_a_row_are_both_taken_in() {
++        let mut s = record(&[1u8; 4]);
++        s.extend(record(&[2u8; 8]));
++        s.extend([0u8; 8]);
++        s.extend(record(&[3u8; 4]));
++        s.extend([0u8; 4]);
++        assert!(join_groups(&mut s));
++        let records = list(&s);
++        assert_eq!(records.len(), 3);
++        assert_eq!(len_at(&s, records[1]), 16);
++    }
++
++    #[test]
++    fn a_section_with_one_group_is_not_changed() {
++        let mut s = record(&[1u8; 4]);
++        s.extend(record(&[2u8; 8]));
++        s.extend([0u8; 4]);
++        let before = s.clone();
++        assert!(join_groups(&mut s));
++        assert_eq!(s, before);
++    }
++
++    #[test]
++    fn a_terminator_with_no_record_in_front_is_refused_and_nothing_changes() {
++        let mut s = vec![0u8; 4];
++        s.extend(record(&[1u8; 4]));
++        s.extend([0u8; 4]);
++        let before = s.clone();
++        assert!(!join_groups(&mut s));
++        assert_eq!(s, before);
++    }
++}
+diff --git a/lib/compiler/src/engine/unwind/windows_x64.rs b/lib/compiler/src/engine/unwind/windows_x64.rs
+index 1d764db..f72d08e 100644
+--- a/lib/compiler/src/engine/unwind/windows_x64.rs
++++ b/lib/compiler/src/engine/unwind/windows_x64.rs
+@@ -86,6 +86,11 @@ impl UnwindRegistry {
+ 
+         Ok(())
+     }
++
++    /// Same as `publish_eh_frame`; nothing is joined on this platform.
++    pub fn publish_eh_frame_mut(&mut self, eh_frame: Option<&mut [u8]>) -> Result<(), String> {
++        self.publish_eh_frame(eh_frame.as_deref())
++    }
+ }
+ 
+ impl Drop for UnwindRegistry {
