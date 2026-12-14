@@ -1755,3 +1755,26 @@ fn a_screen_is_the_right_column_and_definitions_are_a_list_and_never_a_table() {
     }
     assert!(!css.contains("pf-defs td") && !css.contains("pf-defs th"), "no table rules for a list");
 }
+
+#[test]
+fn the_english_file_of_the_pages_has_every_word_of_the_data() {
+    let entries = mirror_entries();
+    assert!(entries.len() > 80, "{} entries", entries.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for (key, english) in &entries {
+        assert!(seen.insert(key.clone()), "{key} is given twice");
+        let message = crate::l10n::catalog::lookup_english(key)
+            .unwrap_or_else(|| panic!("{key} is not in doc/l10n/en/products.ftl: run `azul-doc l10n sync-mirrors`"));
+        assert_eq!(crate::l10n::message::plain_text(&message.parts), *english, "{key}: run `azul-doc l10n sync-mirrors`");
+    }
+}
+
+#[test]
+fn a_block_of_the_data_gets_the_keys_of_its_place_in_the_page() {
+    let data = embedded().into_iter().find(|d| d.product == "pages").unwrap();
+    let blocks = features_for_build("pages", &data.features, None);
+    assert_eq!(blocks[0].key.as_deref(), Some("pp-pages-f1"));
+    assert_eq!(blocks[3].key.as_deref(), Some("pp-pages-f4"));
+    assert_eq!(feature_key("ci", 11), "pp-ci-f12");
+    assert_eq!(page_key("ci", "btn-2"), "pp-ci-btn-2");
+}
