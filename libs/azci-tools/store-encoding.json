@@ -1,0 +1,16 @@
+{
+  "about": "How upload.py stores each kind of object (upload.py kind_of: webc, wasm, engine, archive, artifact). identity keeps the bytes as they are. zstd is one frame at level 19 with a window of 2^27, written by azci tool pack. azc1 is the container of libs/compress. An object that gains less than 5 percent stays identity whatever this file says. A kind that is not named gets the default. The numbers behind each choice are in measured.",
+  "default": "identity",
+  "kinds": {
+    "webc": "zstd",
+    "wasm": "zstd",
+    "engine": "zstd",
+    "artifact": "zstd",
+    "archive": "identity"
+  },
+  "measured": {
+    "run": 49297325700,
+    "writer": "azci tool pack of commit c2c9487cb05d, ubuntu-24.04, AMD EPYC 7763, 4 cpus",
+    "text": "Stored size as a percent of plain, zstd 19 / azc1 19 / zstd 3 / azc1 3. webc (8 objects, 271 MB): 20.9 / 22.9 / 27.2 / 29.0. wasm (rustc.wasm and cargo.wasm of the npm packages, 141 MB): 16.6 / 17.7 / 22.2 / 23.5. engine (patched x86_64 Wasmer and the release aarch64 Wasmer as a stand-in, 296 MB): 23.7 / 24.5 / 30.4 / 31.0. artifact (the 3 largest and 2 smallest LLVM artifacts of each architecture, 900 MB): 17.6 / 18.7 / 23.2 / 25.0. archive (a gzip file of 36 MB as a stand-in): 99.7 / 100.0 / 100.0 / 100.0, so it stays identity. zstd 19 is the smallest for every kind that compresses. The encode time of level 19 is 2.2 to 3.2 MB/s of plain bytes on one core, once, when the store is written."
+  }
+}
