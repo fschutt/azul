@@ -362,6 +362,12 @@ impl HttpClientConfig {
         self.trust_roots = trust_roots;
         self
     }
+
+    /// Allow the classical key exchange groups for the named hosts (stub: the next commit makes it work)
+    #[must_use]
+    pub fn with_tls_classical_hosts(self, _hosts: StringVec, _reason: AzString) -> Self {
+        self
+    }
 }
 
 /// Reference-counted HTTP connection pool shared across requests configured with `HttpRequestConfig::with_client`.
@@ -754,6 +760,12 @@ impl HttpRequestConfig {
     #[must_use]
     pub fn with_trust_roots(mut self, trust_roots: TrustRoots) -> Self {
         self.trust_roots = trust_roots;
+        self
+    }
+
+    /// Allow the classical key exchange groups for the named hosts (stub: the next commit makes it work)
+    #[must_use]
+    pub fn with_tls_classical_hosts(self, _hosts: StringVec, _reason: AzString) -> Self {
         self
     }
 
