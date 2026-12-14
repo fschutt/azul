@@ -15,7 +15,8 @@
 # If an artifact is not usable by the engine its cache file is replaced by a Cranelift compile; the check after the rounds says so and the variant is NOT compared.
 # ROUNDS (5), JOBS (4), BUDGET_S (5400: no new round starts later), PROFILE (1).
 # MEM=1: after the rounds, 1 and MEMN (4) concurrent cargo builds per variant with the Rss and Pss of every wasmer process (is the code of an artifact shared between processes?).
-#   The memory run: WORKLOADS=cargo ROUNDS=0 V1=0 PROFILE=0 MEM=1.
+#   The memory run: WORKLOADS=cargo ROUNDS=0 V1=0 PROFILE=0 MEM=1. Every concurrent build has its own copy of the cargo home (HOMEVOL); a build that does not finish prints the end of its log.
+# FUNCS="231425 231428 ...": function indexes of rustc.wasm to describe (size, loops, calls, loads) with progs/wasm-func-info.py.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 set -uo pipefail
 . "$HERE/common.sh"
@@ -37,6 +38,10 @@ echo "RESULT | acmp | engines | timed: run $STORE_RUN $("$W" --version) | compil
 (cd "$T/dl" && mkdir -p rust cargo && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
 (cd "$T/dl/cargo" && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
 R="$T/dl/rust/package"; C="$T/dl/cargo/package"
+if [ -n "${FUNCS:-}" ] && [ -f "$R/bin/rustc.wasm" ]; then
+  echo "RESULT | acmp | functions | what the hot generated functions of rustc.wasm are (index space as perf names them; no name section)"
+  python3 -I "$HERE/progs/wasm-func-info.py" "$R/bin/rustc.wasm" $FUNCS | sed 's/^/RESULT | acmp | function | /'
+fi
 toolurl() { python3 -I -c 'import json,sys; print(next(t["url"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == sys.argv[2]))' "$TB/libs/azci-tools/tools.json" "$1"; }
 case " $WORKLOADS " in *" clang "*) wp_get "$T/dl/clang.webc" "$(toolurl clang)" || echo "RESULT | acmp | clang.webc | download failed";; esac
 
@@ -144,7 +149,7 @@ if case " $WORKLOADS " in *" cargo "*) true;; *) false;; esac; then
   cargo_cmd() { # <engine> <home> <target dir name>
     local eng="$1" home="$2" td="$3" e
     printf '%s\n' env "WASMER_DIR=$home" "$eng" run --cranelift --stack-size 33554432
-    printf '%s\n' "$C/bin/cargo.wasm" --volume "$R:/rust" --volume "$C:/cargo" --volume "$d:/work" --volume "$T/home:/home" --volume "$T/tmp:/tmp"
+    printf '%s\n' "$C/bin/cargo.wasm" --volume "$R:/rust" --volume "$C:/cargo" --volume "$d:/work" --volume "${HOMEVOL:-$T/home}:/home" --volume "$T/tmp:/tmp"
     for e in RUSTC=/rust/bin/rustc.wasm RUSTC_SYSROOT=/rust CARGO=/cargo/bin/cargo.wasm HOME=/home CARGO_HOME=/home/cargo TMPDIR=/tmp PATH=/rust/bin:/cargo/bin:/bin \
       CARGO_BUILD_TARGET=wasm32-wasip1 CARGO_BUILD_JOBS="$JOBS" CARGO_INCREMENTAL=0 RUST_MIN_STACK=16777216 RUSTC_BOOTSTRAP=1; do printf '%s\n' --env "$e"; done
     printf '%s\n' -- "${CF[@]}" --config /work/.cargo/wasm-config.toml build --release --offline --locked --manifest-path /work/Cargo.toml --target-dir "/work/$td"
@@ -194,13 +199,14 @@ if case " $WORKLOADS " in *" cargo "*) true;; *) false;; esac; then
         pids=()
         t0=$SECONDS
         for k in $(seq 1 "$n"); do
-          mapfile -t cmd < <(cargo_cmd "$W" "$T/home-$v" "td-$v-mem$n-$k")
+          cp -a "$T/home" "$T/home-mem-$k" 2>/dev/null
+          mapfile -t cmd < <(HOMEVOL="$T/home-mem-$k" cargo_cmd "$W" "$T/home-$v" "td-$v-mem$n-$k")
           "${cmd[@]}" > "$T/log/mem-$v-$n-$k.log" 2>&1 &
           pids+=($!)
         done
         python3 -I "$HERE/progs/memsample.py" "cargo $v, $n at once" 0.5 "${pids[@]}"
         wait
-        fin=0; for k in $(seq 1 "$n"); do grep -q Finished "$T/log/mem-$v-$n-$k.log" && fin=$((fin + 1)); done
+        fin=0; for k in $(seq 1 "$n"); do if grep -q Finished "$T/log/mem-$v-$n-$k.log"; then fin=$((fin + 1)); else echo "RESULT | acmp | mem | build $k of $n did not finish | $(tail -c 400 "$T/log/mem-$v-$n-$k.log" | tr '\n' ' ')"; fi; done
         echo "RESULT | acmp | mem | cargo $v | $n at once | $fin of $n finished | all done after $((SECONDS - t0)) s"
       done
     done
