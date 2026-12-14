@@ -84,22 +84,24 @@ def main():
     ap.add_argument("--out", default=".")
     args = ap.parse_args()
     rows = read_report(args.report)
-    total = sum(r[0] for r in rows) or 1.0
+    listed = sum(r[0] for r in rows)
     shares = {"generated code": 0.0, "host": 0.0, "kernel": 0.0}
     for pct, dso, mark, sym in rows:
         shares[layer(dso, mark)] += pct
     host_name = "user space" if args.native else "host (wasmer, libc, unwinder)"
     out = ["### Where the time goes, recorded rep (%s)" % args.label, ""]
     out.append(
-        "Recorded rep: perf is sampling, so the wall time of this repetition is not a result. %d symbols, shares are of all samples." % len(rows)
+        "Recorded rep: perf is sampling, so the wall time of this repetition is not a result. %d symbols, shares are of all samples; perf listed %.1f%% of them." % (len(rows), listed)
     )
     out.append("")
     out.append("| layer | share |")
     out.append("|---|---:|")
     if not args.native:
-        out.append("| generated code | %.1f%% |" % (100.0 * shares["generated code"] / total))
-    out.append("| %s | %.1f%% |" % (host_name, 100.0 * shares["host"] / total))
-    out.append("| kernel | %.1f%% |" % (100.0 * shares["kernel"] / total))
+        out.append("| generated code | %.1f%% |" % shares["generated code"])
+    out.append("| %s | %.1f%% |" % (host_name, shares["host"]))
+    out.append("| kernel | %.1f%% |" % shares["kernel"])
+    if listed < 99.95:
+        out.append("| not listed by perf | %.1f%% |" % (100.0 - listed))
     out.append("")
     out.append("#### The %d hottest symbols" % args.top)
     out.append("")
