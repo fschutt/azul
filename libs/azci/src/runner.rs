@@ -13,7 +13,9 @@ use std::{
 use azlin_secrets::Zeroizing;
 
 use crate::{
-    compiled, github,
+    compiled,
+    engine::{Runtime, WasmerChild},
+    github,
     job::{now_ms, Job, Spec, State, Status, Store},
     metrics::{self, Channel, Event, Kind, Ring, Sampler},
     profile::{self, Back},
@@ -113,14 +115,14 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
 
 /// Compiles bash and coreutils once, so that parallel jobs do not all do it
 /// (`true` is part of bash and would leave coreutils to them). From the registry, when the job does not run from the base.
-pub fn warm_up(store: &Store, wasmer: &Path, like: &Spec) -> Result<(), String> {
+pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), String> {
     let spec = Spec {
         command: "cat /dev/null".to_string(),
         trace: false,
         ..like.clone()
     };
     let base = base_folder(store, &like.tools)?;
-    run_tool(Command::new(wasmer).args(wasmer_args(None, &spec, base.as_ref()))).map(|_| ())
+    run_tool(&mut engine.command(&wasmer_args(None, &spec, base.as_ref()))).map(|_| ())
 }
 
 /// The top folder of the git checkout we are in.
@@ -326,7 +328,7 @@ fn secrets_from_stdin() -> Result<secrets::Values, String> {
 pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let values = secrets_from_stdin();
     let hidden = values.as_ref().ok().map(secrets::hidden).unwrap_or_default();
-    let wasmer = find_wasmer(store);
+    let engine = find_wasmer(store).map(WasmerChild::new);
     // the numbers of the job: a ring in its folder, unless the owner of the machine turned them off
     let config = metrics::Config::load(&store.root, Some(&job.work()), std::env::var("AZCI_METRICS").ok().as_deref());
     let program = metrics::program_name(&job.spec().command, &hidden);
@@ -346,7 +348,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         .then(|| crate::speculate::scan(&job.work()));
     // threads that copy the output into the log with the secrets blanked
     let mut relays = Vec::new();
-    let child = wasmer.and_then(|wasmer| {
+    let child = engine.and_then(|engine| {
         let mut spec = job.spec();
         let values = values?;
         if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
@@ -364,11 +366,11 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         for used in &spec.tools {
             // the base is given to Wasmer in its folder, and not asked for a second time with --use
             if base.is_none() || !tool_use::is_base(used) {
-                let package = tool_use::package(store, &wasmer, used)?;
+                let package = tool_use::package(store, &engine, used)?;
                 spec.packages.push(package.display().to_string());
             }
             // the module as the store has it compiled for this machine, where Wasmer looks before it compiles
-            compiled::put(store, &wasmer, spec.engine, used, &mut |line| eprintln!("tools: {line}"))?;
+            compiled::put(store, engine.program(), spec.engine, used, &mut |line| eprintln!("tools: {line}"))?;
         }
         if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
             channel.event(Kind::ToolEnd, 0);
@@ -380,7 +382,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             .append(true)
             .open(job.log_path())
             .map_err(|e| e.to_string())?;
-        let mut command = Command::new(wasmer);
+        let mut command = engine.command(&wasmer_args(Some(&job.work()), &spec, base.as_ref()));
         let errors = if spec.trace {
             command
                 .env("RUST_LOG", crate::speculate::TRACE_FILTER)
@@ -390,7 +392,6 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             log.try_clone()
         };
         let errors = errors.map_err(|e| e.to_string())?;
-        command.args(wasmer_args(Some(&job.work()), &spec, base.as_ref()));
         let failed = |e: std::io::Error| format!("starting Wasmer: {e}");
         // the trace of a step can be gigabytes: it goes through a relay that stops at a cap
         if values.is_empty() && !spec.trace {

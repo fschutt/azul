@@ -8,12 +8,13 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
 };
 
 use azlin_secrets::Programs;
 
 use crate::{
+    engine::Runtime,
     job::Store,
     node::Node,
     replicate::{self, Setup},
@@ -218,7 +219,7 @@ fn manifest(command: &str) -> String {
 
 /// What `wasmer run --use` takes for a tool: its package. For a single program one is
 /// built, once.
-pub fn package(store: &Store, wasmer: &Path, used: &Used) -> Result<PathBuf, String> {
+pub fn package(store: &Store, engine: &dyn Runtime, used: &Used) -> Result<PathBuf, String> {
     let blob = blob(store, used);
     if !blob.is_file() {
         return Err(format!("the file of the tool {} is not on this machine", used.name));
@@ -241,8 +242,8 @@ pub fn package(store: &Store, wasmer: &Path, used: &Used) -> Result<PathBuf, Str
         fs::create_dir_all(&source).map_err(failed)?;
         fs::copy(&blob, source.join("program.wasm")).map_err(failed)?;
         fs::write(source.join("wasmer.toml"), manifest(&used.name)).map_err(failed)?;
-        let out = Command::new(wasmer)
-            .args(["package", "build", "--out"])
+        let out = engine
+            .command(&["package".to_string(), "build".to_string(), "--out".to_string()])
             .arg(&made)
             .arg(&source)
             .stdin(Stdio::null())

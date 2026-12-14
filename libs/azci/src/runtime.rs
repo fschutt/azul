@@ -12,6 +12,7 @@ use std::{
 use azlin_secrets::Programs;
 
 use crate::{
+    engine::{Runtime, WasmerChild},
     job::{now_ms, Store},
     node::Node,
     replicate::{self, Setup},
@@ -96,11 +97,7 @@ pub fn patch_set_of(store: &Store, wasmer: &Path) -> Option<String> {
 }
 
 fn runs(wasmer: &Path) -> bool {
-    Command::new(wasmer)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .is_ok_and(|o| o.status.success())
+    WasmerChild::new(wasmer).version().is_some()
 }
 
 /// `$AZCI_WASMER`, else AzCI's own Wasmer, which is fetched first if it is not there yet.
@@ -281,14 +278,7 @@ pub fn build_id(store: &Store) -> String {
         Some(named) => (PathBuf::from(named), None),
         None => (binary(store), release().ok().map(|(_, digest)| digest)),
     };
-    let said = Command::new(&program)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let said = WasmerChild::new(&program).version();
     match (said, pinned) {
         (Some(said), Some(digest)) => format!("{said} (pinned release {})", &digest[..16]),
         (Some(said), None) => format!("{said} (named in AZCI_WASMER)"),

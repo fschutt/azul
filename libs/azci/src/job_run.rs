@@ -1252,7 +1252,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         // the files of GITHUB_ENV and GITHUB_OUTPUT are in the folder of the job, where the steps after a step find them
         like.variables.retain(|(name, _)| name != "GITHUB_ENV" && name != "GITHUB_OUTPUT");
         like.tools = tool_use::fetch_for_job(store, &tool_names, &mut secrets::Wanted::default())?;
-        runner::warm_up(store, &wasmer, &like)?;
+        runner::warm_up(store, &crate::engine::WasmerChild::new(&wasmer), &like)?;
         let workspace = Workspace::new(store, &root, &like, &format!("job {}", job.id))?;
         let mut exec = GuestExec { store, workspace, like, last: None };
         let report = run(&plan, job, &uploads, &mut exec, &options, &found);

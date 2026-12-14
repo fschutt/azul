@@ -17,6 +17,7 @@ mod artifact;
 mod atoms;
 mod compiled;
 mod encoding;
+mod engine;
 mod event;
 mod expr;
 mod export;
@@ -1145,7 +1146,7 @@ fn split_steps(store: &Store, args: &[String]) -> Result<u8, String> {
     github::add(&mut like.variables, &checkout);
     like.tools = tool_use::fetch_for_job(store, &tool_names, &mut wanted)?;
     say(&format!("{} steps, at most {at_once} at a time", steps.len()));
-    runner::warm_up(store, &wasmer, &like)?;
+    runner::warm_up(store, &engine::WasmerChild::new(&wasmer), &like)?;
     if speculative {
         let passed = speculate::run(store, &checkout, &steps, &like, at_once)?;
         return Ok(u8::from(!passed));

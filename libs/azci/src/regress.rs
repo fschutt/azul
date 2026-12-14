@@ -21,7 +21,7 @@ use std::{
 
 use serde_json::{json, Value};
 
-use crate::{job::Store, say, secrets, tool_use};
+use crate::{engine::{Runtime, WasmerChild}, job::Store, say, secrets, tool_use};
 
 /// The format of `baseline.toml`.
 const BASELINE_FORMAT: i64 = 1;
@@ -789,13 +789,7 @@ fn os_name() -> &'static str {
 
 /// Whether this engine knows the feature.
 fn engine_has(wasmer: &Path, feature: &str) -> Result<bool, String> {
-    match feature {
-        "napi" => {
-            let out = Command::new(wasmer).args(["run", "--help"]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", wasmer.display()))?;
-            Ok(String::from_utf8_lossy(&out.stdout).contains("experimental-napi"))
-        }
-        other => Err(format!("unknown engine feature {other:?}")),
-    }
+    WasmerChild::new(wasmer).has(feature)
 }
 
 /// The path of a tool of a case. The variable names it, else the tool store has it. `Err` is the reason for a skip.
@@ -810,7 +804,7 @@ fn tool_path(ctx: &Context, engine: &Engine, name: &str) -> Result<String, Strin
     }
     let used = tool_use::fetch(ctx.store, &[name.to_string()], &mut secrets::Wanted::default()).map_err(|e| format!("tool {name}: {e}"))?;
     let used = used.into_iter().next().ok_or_else(|| format!("tool {name}: the store gave nothing"))?;
-    tool_use::package(ctx.store, &engine.path, &used).map(|p| p.display().to_string()).map_err(|e| format!("tool {name}: {e}"))
+    tool_use::package(ctx.store, &WasmerChild::new(&engine.path), &used).map(|p| p.display().to_string()).map_err(|e| format!("tool {name}: {e}"))
 }
 
 /// The reason a case cannot run here, if it cannot. The tools it needs are returned with their paths.
