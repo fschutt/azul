@@ -448,7 +448,7 @@ impl<B: Bucket, S: Sealer> MetaIndex<B, S> {
         let due = asked
             || inner
                 .last_poll
-                .map_or(true, |last| now.saturating_sub(last) >= self.poll_every);
+                .is_none_or(|last| now.saturating_sub(last) >= self.poll_every);
         if due {
             match inner.repo.pull() {
                 Ok(_) => {}

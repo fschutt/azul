@@ -252,7 +252,7 @@ impl RecompressState {
 fn in_pass(state: &RecompressState, path: &str, entry: &IndexEntry) -> bool {
     entry.object.is_some()
         && entry.modified.unwrap_or(0) >= state.since
-        && state.cursor.as_deref().map_or(true, |done| path > done)
+        && state.cursor.as_deref().is_none_or(|done| path > done)
 }
 
 /// Runs (or goes on with) the pass over `drive`, `now` being the time (seconds since 1970)

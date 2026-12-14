@@ -2499,8 +2499,7 @@ fn x_delta_sync7_2_a_pass_that_left_a_damaged_head_gives_no_licence_to_erase() {
     assert!(state.purge_confirmation().is_some(), "they did confirm it");
     let refused = state
         .erase_licence()
-        .err()
-        .expect("no licence after damage");
+        .expect_err("no licence after damage");
     assert_eq!(refused, EraseRefusal::Damaged { files: 1 });
     assert!(
         refused.to_string().contains("could not be read")

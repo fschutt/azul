@@ -2944,7 +2944,7 @@ impl<D: Drive> EncryptedDrive<D> {
             let puts: Vec<BatchPut<'_>> = small
                 .iter()
                 .map(|(_, key, condition, bytes)| BatchPut {
-                    key: *key,
+                    key,
                     bytes: bytes.as_slice(),
                     condition: *condition,
                 })

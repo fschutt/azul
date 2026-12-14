@@ -309,7 +309,7 @@ fn largest_body(upto: u64) -> u64 {
     }
     let (mut low, mut high) = (0, upto);
     while low < high {
-        let mid = low + (high - low + 1) / 2;
+        let mid = low + (high - low).div_ceil(2);
         if pack_object_len(mid) <= PACK_MAX {
             low = mid;
         } else {

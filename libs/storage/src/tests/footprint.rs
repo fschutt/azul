@@ -306,7 +306,7 @@ fn x_delta_azdrive_keys_32_the_device_key_is_an_entry_of_the_drive_and_goes_with
     );
     let kept: Vec<&str> = done.kept.iter().map(|k| k.what.as_str()).collect();
     assert_eq!(kept, [device.as_str()], "{done:?}");
-    assert_eq!(store.residue(DRIVE).unwrap(), [device.clone()]);
+    assert_eq!(store.residue(DRIVE).unwrap(), std::slice::from_ref(&device));
 
     // with it: gone, and another drive's is not touched
     let proof = proof_for(DRIVE);

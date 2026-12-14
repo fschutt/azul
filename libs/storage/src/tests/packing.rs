@@ -420,14 +420,14 @@ fn a_crash_between_pack_upload_and_index_commit_leaves_no_dangling_reference() {
     let drive = EncryptedDrive::new(Arc::clone(&bucket), key.clone(), index.clone())
         .with_packing(options.clone());
     put_all(&drive, &small_files(5, 400));
-    assert_eq!(data_objects(&*bucket).len(), 1);
+    assert_eq!(data_objects(&bucket).len(), 1);
 
     // The upload lands, the commit never does.
     index.mode.store(1, Ordering::SeqCst);
     let lost = small_files(30, 900)[10..].to_vec();
     let items: Vec<BatchPut<'_>> = lost.iter().map(|(p, b)| BatchPut::new(p, b)).collect();
     assert!(drive.put_many(&items).iter().all(Result::is_err));
-    assert_eq!(data_objects(&*bucket).len(), 2, "the pack went up");
+    assert_eq!(data_objects(&bucket).len(), 2, "the pack went up");
     for (path, _) in &lost {
         assert!(matches!(drive.get(path), Err(DriveError::NotFound { .. })), "{path}");
     }
@@ -435,20 +435,20 @@ fn a_crash_between_pack_upload_and_index_commit_leaves_no_dangling_reference() {
 
     // The commit lands, the journal is not cleared.
     index.mode.store(2, Ordering::SeqCst);
-    let landed = vec![(String::from("landed.txt"), text(800, 1))];
+    let landed = [(String::from("landed.txt"), text(800, 1))];
     let items: Vec<BatchPut<'_>> = landed.iter().map(|(p, b)| BatchPut::new(p, b)).collect();
     assert!(drive.put_many(&items)[0].is_err());
-    assert_eq!(data_objects(&*bucket).len(), 3);
+    assert_eq!(data_objects(&bucket).len(), 3);
 
     // The next start: a pack in flight for a few minutes is left alone (another writer may
     // still commit it); a stale one is cleared up.
     let restarted =
         EncryptedDrive::new(Arc::clone(&bucket), key, index.clone()).with_packing(options);
     assert_eq!(restarted.recover_packs(now_unix()).unwrap(), 0);
-    assert_eq!(data_objects(&*bucket).len(), 3);
+    assert_eq!(data_objects(&bucket).len(), 3);
     let later = now_unix() + JOURNAL_STALE_SECS + 1;
     assert_eq!(restarted.recover_packs(later).unwrap(), 2, "two packs were in flight");
-    assert_eq!(data_objects(&*bucket).len(), 2, "the pack nothing names left the bucket");
+    assert_eq!(data_objects(&bucket).len(), 2, "the pack nothing names left the bucket");
     assert_eq!(restarted.get("landed.txt").unwrap(), text(800, 1), "the committed one stays");
     for (path, bytes) in small_files(5, 400) {
         assert_eq!(restarted.get(&path).unwrap(), bytes);
@@ -686,7 +686,7 @@ fn a_key_rotation_rewraps_packed_files_and_the_reencryption_repacks_them() {
         .with_packing(PackOptions::default());
     let files = small_files(12, 1_500);
     put_all(&before, &files);
-    let old_pack = data_objects(&*bucket).remove(0);
+    let old_pack = data_objects(&bucket).remove(0);
     crate::rotation::rewrap_index(index.as_ref(), &old, &new).unwrap();
     let after = EncryptedDrive::new(Arc::clone(&bucket), new.clone(), Arc::clone(&index))
         .with_packing(PackOptions::default());

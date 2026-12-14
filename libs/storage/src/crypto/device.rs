@@ -951,7 +951,7 @@ fn is_member(bucket: &dyn Drive, drive_key: &DriveKey, member: &str) -> Result<b
     };
     Ok(record
         .members()?
-        .map_or(true, |members| members.contains(member)))
+        .is_none_or(|members| members.contains(member)))
 }
 
 /// Whether the bucket holds an encrypted drive: key files under `.azlin/keys/`.
@@ -1600,7 +1600,7 @@ fn key_from_wrap(
         KeyCheck::Opens(mut record) => {
             let named = record
                 .members()?
-                .map_or(true, |members| members.contains(&member));
+                .is_none_or(|members| members.contains(&member));
             if !named {
                 return Ok(None);
             }

@@ -1366,7 +1366,7 @@ pub fn reencrypt_pass<D: Drive>(
     for (path, entry) in drive.all_entries("")? {
         let due = entry.object.as_ref().is_some_and(|o| o.packed.is_none())
             && entry.modified.unwrap_or(0) < state.before
-            && state.cursor.as_deref().map_or(true, |done| path.as_str() > done);
+            && state.cursor.as_deref().is_none_or(|done| path.as_str() > done);
         if !due {
             continue;
         }

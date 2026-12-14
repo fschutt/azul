@@ -175,7 +175,7 @@ fn x_delta_azdrive_keys_43_an_object_bigger_than_the_index_names_is_refused_on_i
 
     // The storage answers with the object and 4 MiB more.
     let mut bigger = watched.inner.object(&key).unwrap();
-    bigger.extend(std::iter::repeat(0u8).take(4 << 20));
+    bigger.extend(std::iter::repeat_n(0u8, 4 << 20));
     watched.inner.set(&key, bigger);
     watched.forget();
 
