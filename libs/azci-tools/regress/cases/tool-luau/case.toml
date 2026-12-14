@@ -1,0 +1,21 @@
+id = "tool-luau"
+title = "the smoke test of tools.json for luau 0.700.0 still gives what it expects"
+guards = ["luau"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["luau"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_LUAU\" --entrypoint luau -- --help"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["Usage: luau"]
+
+[stock]
+result = "unknown"

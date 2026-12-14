@@ -1,0 +1,21 @@
+id = "tool-lz4"
+title = "the smoke test of tools.json for lz4 1.10.3 still gives what it expects"
+guards = ["lz4"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["lz4"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_LZ4\" --entrypoint lz4 -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["lz4 v1.10.0"]
+
+[stock]
+result = "unknown"

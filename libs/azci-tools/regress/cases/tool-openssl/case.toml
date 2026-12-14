@@ -1,0 +1,21 @@
+id = "tool-openssl"
+title = "the smoke test of tools.json for openssl 3.0.17 still gives what it expects"
+guards = ["openssl"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["openssl"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_OPENSSL\" --entrypoint openssl -- version -a"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["OpenSSL 3.0.16"]
+
+[stock]
+result = "unknown"

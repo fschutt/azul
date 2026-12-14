@@ -1,0 +1,21 @@
+id = "tool-wasm-opt"
+title = "the smoke test of tools.json for wasm-opt 0.1190000.1 still gives what it expects"
+guards = ["wasm-opt"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["wasm-opt"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_WASM_OPT\" --entrypoint wasm-opt -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["wasm-opt version 119"]
+
+[stock]
+result = "unknown"

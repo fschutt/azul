@@ -1,0 +1,21 @@
+id = "tool-binutils"
+title = "the smoke test of tools.json for binutils 2.44.0 still gives what it expects"
+guards = ["binutils"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["binutils"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_BINUTILS\" --entrypoint strings -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["GNU strings (GNU Binutils) 2.44"]
+
+[stock]
+result = "unknown"

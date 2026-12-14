@@ -1,0 +1,21 @@
+id = "tool-sqlite3"
+title = "the smoke test of tools.json for sqlite3 3.54.1 still gives what it expects"
+guards = ["sqlite3"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["sqlite3"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_SQLITE3\" --entrypoint sqlite3 -- -version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["3.54.1"]
+
+[stock]
+result = "unknown"

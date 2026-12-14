@@ -1,0 +1,21 @@
+id = "tool-xxd"
+title = "the smoke test of tools.json for xxd 1.0.0 still gives what it expects"
+guards = ["xxd"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["xxd"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_XXD\" --entrypoint xxd -- -v"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["xxd 2026-06-16"]
+
+[stock]
+result = "unknown"

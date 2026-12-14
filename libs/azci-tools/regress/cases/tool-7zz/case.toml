@@ -1,0 +1,21 @@
+id = "tool-7zz"
+title = "the smoke test of tools.json for 7zz 24.9.1 still gives what it expects"
+guards = ["7zz"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["7zz"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_7ZZ\" --entrypoint 7zz --"
+timeout = 180
+
+[pass]
+exit = 1
+stdout_has = ["7-Zip (z) 24.09"]
+
+[stock]
+result = "unknown"

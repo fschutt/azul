@@ -108,8 +108,9 @@ The reference is `learnings:<section>.<point>` in the `guards` of a case.
 | wasmer | all engine cases | the smoke of the engine is smoke.sh; the cases replace and extend it |
 | azlin-srcgate | none | Cannot be tested here: its smoke runs the source gates of azul (`cargo test -p azlin-srcgate`) in the azul checkout |
 | python, bash, coreutils, grep, sed, tar, clang, find, curl, gzip | tool-<name> | generated from the smoke of tools.json |
+| php, go, sqlite3, lua, luau, make, patch, diffutils, bzip2, xz, zip, unzip, zstd, lz4, 7zz, openssl, binutils, m4, pkgconf, file, rsync, wget, tree, xxd, gawk, which, timeout, nc, rg, fd, wasm-opt, wabt, pandoc | tool-<name> | generated from the smoke of tools.json. These are packages of third parties (the rows have a `publisher` block): ingest.sh runs their smoke test without network, and the case needs the network only to fetch the file |
 | node | node-hello | by hand: the napi flag |
 | node-quickjs | tool-node-quickjs | |
 | rustc, cargo | tool-rustc, tool-cargo, rustc-mini-workspace | |
 | git, awk, jq, diff | tool-git, tool-awk, tool-jq, tool-diff | built by ingest.sh; set AZCI_FILES to its output folder, else SKIP. A tool with a .webc runs through it (tool-diff). tool-git runs a copy of the file that is named `git`, because git drops a leading `git-` from the name of the program (git is built with exceptions off, run 49031139167) |
-| miri, azul-doc, openssl, ninja, openssh-server, patch, make, gix, gh, cross, grcov, chrome, xvfb, gdb, lldb, mingw, msvc, java, ocaml, nim, odin, dmd, racket, swift | none | Not in the store (`get = no`): nothing to run. make comes from the registry in path-from-store |
+| miri, azul-doc, ninja, openssh-server, flex, openssh, clang-23, gix, gh, cross, grcov, chrome, xvfb, gdb, lldb, mingw, msvc, java, ocaml, nim, odin, dmd, racket, swift | none | Not in the store (`get = no`): nothing to run. The case path-from-store still takes make, timeout and which from the registry by name |

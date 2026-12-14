@@ -1,0 +1,21 @@
+id = "tool-bzip2"
+title = "the smoke test of tools.json for bzip2 1.0.9 still gives what it expects"
+guards = ["bzip2"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["bzip2"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_BZIP2\" --entrypoint bzip2 -- --version"
+timeout = 180
+
+[pass]
+exit = 1
+stdout_has = ["Version 1.0.8"]
+
+[stock]
+result = "unknown"

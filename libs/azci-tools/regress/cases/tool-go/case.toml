@@ -1,0 +1,21 @@
+id = "tool-go"
+title = "the smoke test of tools.json for go 1.25.8 still gives what it expects"
+guards = ["go"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["go"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_GO\" --entrypoint go -- version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["go version go1.25.5"]
+
+[stock]
+result = "unknown"

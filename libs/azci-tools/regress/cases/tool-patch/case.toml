@@ -1,0 +1,21 @@
+id = "tool-patch"
+title = "the smoke test of tools.json for patch 2.8.0 still gives what it expects"
+guards = ["patch"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["patch"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_PATCH\" --entrypoint patch -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["GNU patch 2.8"]
+
+[stock]
+result = "unknown"

@@ -1,0 +1,21 @@
+id = "tool-wget"
+title = "the smoke test of tools.json for wget 1.25.0 still gives what it expects"
+guards = ["wget"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["wget"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_WGET\" --entrypoint wget -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["GNU Wget 1.25.0"]
+
+[stock]
+result = "unknown"

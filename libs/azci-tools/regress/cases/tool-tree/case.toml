@@ -1,0 +1,21 @@
+id = "tool-tree"
+title = "the smoke test of tools.json for tree 2.2.1 still gives what it expects"
+guards = ["tree"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["tree"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_TREE\" --entrypoint tree -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["tree v2.2.1"]
+
+[stock]
+result = "unknown"

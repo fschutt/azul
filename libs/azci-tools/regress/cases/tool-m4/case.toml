@@ -1,0 +1,21 @@
+id = "tool-m4"
+title = "the smoke test of tools.json for m4 1.4.21 still gives what it expects"
+guards = ["m4"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["m4"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_M4\" --entrypoint m4 -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["m4 (GNU M4) 1.4.21"]
+
+[stock]
+result = "unknown"

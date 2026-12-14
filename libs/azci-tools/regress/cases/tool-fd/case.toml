@@ -1,0 +1,21 @@
+id = "tool-fd"
+title = "the smoke test of tools.json for fd 10.5.1 still gives what it expects"
+guards = ["fd"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["fd"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_FD\" --entrypoint fd -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["fd 10.5.0"]
+
+[stock]
+result = "unknown"

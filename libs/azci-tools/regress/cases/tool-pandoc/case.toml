@@ -1,0 +1,21 @@
+id = "tool-pandoc"
+title = "the smoke test of tools.json for pandoc 0.0.1 still gives what it expects"
+guards = ["pandoc"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["pandoc"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_PANDOC\" --entrypoint pandoc -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["pandoc 3.5"]
+
+[stock]
+result = "unknown"

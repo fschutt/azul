@@ -1,0 +1,21 @@
+id = "tool-zstd"
+title = "the smoke test of tools.json for zstd 1.5.10 still gives what it expects"
+guards = ["zstd"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["zstd"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_ZSTD\" --entrypoint zstd -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["Zstandard CLI"]
+
+[stock]
+result = "unknown"

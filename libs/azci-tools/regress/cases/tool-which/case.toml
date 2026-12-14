@@ -1,0 +1,21 @@
+id = "tool-which"
+title = "the smoke test of tools.json for which 2.21.0 still gives what it expects"
+guards = ["which"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["which"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_WHICH\" --entrypoint which -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["GNU which v2.21"]
+
+[stock]
+result = "unknown"

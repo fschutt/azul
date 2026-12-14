@@ -1,0 +1,21 @@
+id = "tool-lua"
+title = "the smoke test of tools.json for lua 5.1.9 still gives what it expects"
+guards = ["lua"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["lua"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_LUA\" --entrypoint lua -- -e 'print(6*7)'"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["42"]
+
+[stock]
+result = "unknown"

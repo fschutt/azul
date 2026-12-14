@@ -1,0 +1,21 @@
+id = "tool-wabt"
+title = "the smoke test of tools.json for wabt 1.0.37 still gives what it expects"
+guards = ["wabt"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["wabt"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_WABT\" --entrypoint wasm2wat -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["1.0.37"]
+
+[stock]
+result = "unknown"

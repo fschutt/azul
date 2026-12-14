@@ -1,0 +1,21 @@
+id = "tool-timeout"
+title = "the smoke test of tools.json for timeout 1.3.3 still gives what it expects"
+guards = ["timeout"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["timeout"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_TIMEOUT\" --entrypoint timeout -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["timeout (icedcoffee)"]
+
+[stock]
+result = "unknown"

@@ -1,0 +1,21 @@
+id = "tool-nc"
+title = "the smoke test of tools.json for nc 1.10.0 still gives what it expects"
+guards = ["nc"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["nc"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_NC\" --entrypoint nc -- -h"
+timeout = 180
+
+[pass]
+exit = 1
+stdout_has = ["[v1.10]"]
+
+[stock]
+result = "unknown"

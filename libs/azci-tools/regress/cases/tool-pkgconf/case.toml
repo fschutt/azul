@@ -1,0 +1,21 @@
+id = "tool-pkgconf"
+title = "the smoke test of tools.json for pkgconf 2.4.3 still gives what it expects"
+guards = ["pkgconf"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["pkgconf"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_PKGCONF\" --entrypoint pkgconf -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["2.4.3"]
+
+[stock]
+result = "unknown"

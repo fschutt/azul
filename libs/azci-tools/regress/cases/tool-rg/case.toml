@@ -1,0 +1,21 @@
+id = "tool-rg"
+title = "the smoke test of tools.json for rg 15.2.1 still gives what it expects"
+guards = ["rg"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["rg"]
+network = true
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_RG\" --entrypoint rg -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["ripgrep 15.2.0"]
+
+[stock]
+result = "unknown"
