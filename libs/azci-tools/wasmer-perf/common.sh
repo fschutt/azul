@@ -60,7 +60,13 @@ wp_wasixcc() {
   tar -xzf "$T/dl/wasixcc.tar.gz" -C "$T/wasixcc/dl"
   "$(find "$T/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$T/wasixcc/bin"
   export PATH="$T/wasixcc/bin:$PATH"
-  wasixccenv download-all > "$T/log/wasixcc-download.log" 2>&1 || { tail -n 5 "$T/log/wasixcc-download.log"; return 1; }
+  local try ok=0
+  for try in 1 2 3 4; do
+    wasixccenv download-all > "$T/log/wasixcc-download.log" 2>&1 && { ok=1; break; }
+    echo "wasixccenv download-all failed (try $try): $(grep -a -m3 -i 'error\|failed\|status\|timed' "$T/log/wasixcc-download.log" | cut -c1-200 | tr '\n' ' ')"
+    sleep $((try * 20))
+  done
+  [ "$ok" = 1 ] || { head -n 8 "$T/log/wasixcc-download.log" | cut -c1-200; return 1; }
   wasixccenv print-sysroot 2>&1 | head -n 3
   echo "RESULT | wasixcc | $(wasixcc --version 2>&1 | head -n 1)"
 }
