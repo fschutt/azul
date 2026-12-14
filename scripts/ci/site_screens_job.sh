@@ -79,7 +79,7 @@ if [ -n "${SITE_SCREENS_EXPLORE:-}" ]; then
   IFS=',' read -r -a explored <<< "$SITE_SCREENS_EXPLORE"
   for package in "${explored[@]}"; do packages+=(-p "$package"); done
 else
-  while read -r package; do packages+=(-p "$package"); done < <(python3 scripts/site_screens.py list | cut -f1 | sort -u)
+  while read -r package; do packages+=(-p "$package"); done < <(python3 scripts/site_screens.py cargo-packages)
 fi
 # The build script of azul-dll refuses a libazul in the cargo profile directory. It links the copy in $LINK.
 export AZ_LINK_PATH="$LINK"
