@@ -21,7 +21,8 @@ Needs: pip install fonttools brotli uharfbuzz. Run from the repository root:
     python3 scripts/l10n_fonts.py --out <folder>
 
 The exit code is 1 when a letter of a language of the site is NOTDEF in Calmet UI, or when a
-name table lacks its copyright or licence entry, or when the word is found.
+name table lacks its copyright entry, or when the word is found. A name table without a licence
+entry is a note: the OFL is satisfied by its text file next to the font.
 """
 
 import argparse
@@ -176,8 +177,8 @@ def main():
             say("FAIL: no copyright entry (name 0)")
             failed = True
         if 13 not in names and 14 not in names:
-            say("FAIL: no licence entry (name 13 or 14)")
-            failed = True
+            say("NOTE: no licence entry in the name table (13, 14); the OFL allows the stand-alone text file, "
+                "which is doc/fonts/CalmetUI-SourceSerif4-OFL.txt and libs/fonts-calmet/fonts/")
         family = " ".join(names.get(k, "") for k in (1, 16))
         if "Source Serif" in family:
             say("FAIL: the family name holds the reserved name of the donor")

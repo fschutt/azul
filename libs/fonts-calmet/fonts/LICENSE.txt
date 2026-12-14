@@ -5,3 +5,9 @@ Augustin Calmet's "Commentaire litteral sur tous les livres de l'Ancien et
 du Nouveau Testament" (1732), and made fit for a user interface by the same
 author. The fonts are part of this crate and distributed under its licence
 (MIT, see the repository's LICENSE).
+
+The accents, symbols and spaces of both fonts are drawn after Source Serif 4
+(Adobe, https://github.com/adobe-fonts/source-serif). They stay under the SIL
+Open Font License 1.1, whose text is in CalmetUI-SourceSerif4-OFL.txt next to
+this file. The family name of the fonts is Calmet UI and does not use the
+reserved name of Source Serif 4.

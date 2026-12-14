@@ -19,6 +19,7 @@ pub mod doc_coverage;
 pub mod docgen;
 pub mod e2erun;
 pub mod gene2e;
+pub mod l10n;
 pub mod lint_derives;
 pub mod lint_examples;
 pub mod lint_links;
@@ -2090,6 +2091,10 @@ fn main() -> anyhow::Result<()> {
             }
             return Ok(());
         }
+        ["l10n", rest @ ..] => {
+            // `l10n check | report | build`: the words of the site (doc/l10n/), see l10n/mod.rs.
+            return l10n::cli::run(rest, &project_root);
+        }
         ["marketing", rest @ ..] => {
             // `marketing [--site <dir>] [--checkout <dir>]`: the pages of the root marketing
             // site, written from the files of the checkout into a finished site, in seconds.
@@ -2440,6 +2445,13 @@ fn main() -> anyhow::Result<()> {
                 anyhow::bail!("a marker of a hero picture or a closing band is left in the site:\n  {}", left.join("\n  "));
             }
             println!("  [OK] hero pictures and closing bands: {} page(s) filled", filled);
+
+            // The words of the site: the keys of the generators become their English text, the elements get the markers
+            // of the script, the pages that are offered get the script and the switcher (l10n/mod.rs).
+            let l10n_summary = l10n::pass::run(&root_dir, &project_root, true)?;
+            for line in &l10n_summary.lines {
+                println!("  [OK] {line}");
+            }
 
             // The colours of the finished site in Display P3, with the chroma raised (docgen/display_p3.rs).
             // The sources keep their sRGB hex values, which the site map tests and the orb read.

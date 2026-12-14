@@ -149,6 +149,20 @@ fn blank(v: &str) -> String {
             i = j;
             continue;
         }
+        if c == '<' {
+            // A tag of the site's catalogs (`<a n="docs">`, `</code>`, `<br>`) is no text.
+            let close = chars[i + 1..].iter().position(|&x| x == '>');
+            if let Some(k) = close {
+                let inner: String = chars[i + 1..i + 1 + k].iter().collect();
+                let tag = inner.starts_with(|x: char| x.is_ascii_lowercase() || x == '/')
+                    && inner.chars().all(|x| x.is_ascii_lowercase() || " =\"/-_0-9".contains(x));
+                if tag {
+                    out.push(' ');
+                    i += k + 2;
+                    continue;
+                }
+            }
+        }
         out.push(if c == '}' { ' ' } else { c });
         i += 1;
     }
@@ -378,7 +392,8 @@ fn judge(hits: &[Hit], allow: &[Allowed]) -> Vec<String> {
     wrong
 }
 
-/// The `resources/de.ftl` of every app, relative to `base`, in a stable order.
+/// The `resources/de.ftl` of every app and the German catalogs of the site (`doc/l10n/de/*.ftl`),
+/// relative to `base`, in a stable order.
 fn german_resources(base: &Path) -> Vec<String> {
     let mut out = Vec::new();
     for root in ["apps", "libs", "examples"] {
@@ -391,8 +406,32 @@ fn german_resources(base: &Path) -> Vec<String> {
             }
         }
     }
+    out.extend(site_resources(base));
     out.sort();
     out
+}
+
+/// The German catalogs of the website, `doc/l10n/de/*.ftl`.
+fn site_resources(base: &Path) -> Vec<String> {
+    let dir = base.join("doc/l10n/de");
+    let Ok(files) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = files
+        .flatten()
+        .filter(|f| f.path().extension().is_some_and(|e| e == "ftl"))
+        .map(|f| format!("doc/l10n/de/{}", f.file_name().to_string_lossy()))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Whether `doc/l10n/languages.toml` lists German as released: then its catalogs must be here.
+fn german_site_is_released(base: &Path) -> bool {
+    let text = fs::read_to_string(base.join("doc/l10n/languages.toml")).unwrap_or_default();
+    text.split("[[language]]")
+        .skip(1)
+        .any(|block| block.contains("code = \"de\"") && block.contains("status = \"released\""))
 }
 
 /// Informal text, as it was before 2026-12-10: every case must be found.
@@ -577,6 +616,19 @@ fn the_allow_list_names_real_files() {
     }
 }
 
+/// The catalogs of the site carry inline markup and variables: the markup is no text, the text is read.
+#[test]
+fn site_values_with_markup_are_read_as_text() {
+    let informal = "shell-open = Öffne die <a n=\"docs\">Dokumentation</a> von { -azul }\n";
+    let hits = check_ftl("doc/l10n/de/shell.ftl", informal);
+    assert!(hits.iter().any(|h| h.word == "Öffne" && h.kind == "imperative"), "{hits:?}");
+    let formal = "shell-open = Öffnen Sie die <a n=\"docs\">Dokumentation</a> von { -azul }\n\
+                  shell-code = Rufen Sie <code>azul-doc</code> auf, wenn { $n } Dateien fehlen\n\
+                  shell-tag = Das Wort <em>dein</em> ist hier ein Beispiel\n";
+    let hits = check_ftl("doc/l10n/de/shell.ftl", formal);
+    assert_eq!(hits.iter().map(|h| h.word.as_str()).collect::<Vec<_>>(), vec!["dein"], "{hits:?}");
+}
+
 /// The text of the tree: every app's German resources and the German tables in Rust.
 #[test]
 fn german_text_of_the_tree_is_formal() {
@@ -587,6 +639,12 @@ fn german_text_of_the_tree_is_formal() {
         "{RULE}: only {} resources/de.ftl found - did the layout move?",
         resources.len()
     );
+    if german_site_is_released(&base) {
+        assert!(
+            !site_resources(&base).is_empty(),
+            "{RULE}: German is released in doc/l10n/languages.toml and doc/l10n/de/ has no .ftl file"
+        );
+    }
     let mut hits = Vec::new();
     for rel in &resources {
         let text =

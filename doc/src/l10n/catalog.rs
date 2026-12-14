@@ -1,0 +1,277 @@
+//! The catalog: the messages of one language, read from the files of `doc/l10n/<lang>/`.
+//!
+//! A file is an area (`shell.ftl` is the area `shell`). A key is defined once. Terms (`-azul = Azul`) may be in any
+//! file of the language, usually `brands.ftl`. A problem of a file is a line of [`Catalog::problems`]; the catalog is
+//! still built from what is good, so that a check can say everything that is wrong in one run.
+
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+};
+
+use fluent_syntax::{ast::Entry, parser};
+
+use super::message::{parse_pattern, Part, Terms};
+
+/// The files of the English catalog: the area and the compiled-in text. The folder is `doc/l10n/en/`.
+/// A new area is added here and in `doc/l10n/en/`.
+pub static EN_FILES: &[(&str, &str)] = &[
+    ("brands", include_str!("../../l10n/en/brands.ftl")),
+    ("common", include_str!("../../l10n/en/common.ftl")),
+    ("shell", include_str!("../../l10n/en/shell.ftl")),
+];
+
+/// One message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub key: String,
+    /// The area: the name of the file.
+    pub area: String,
+    pub parts: Vec<Part>,
+    /// The terms the value writes.
+    pub terms: BTreeSet<String>,
+}
+
+/// The messages of one language.
+#[derive(Debug, Clone, Default)]
+pub struct Catalog {
+    pub lang: String,
+    pub messages: BTreeMap<String, Message>,
+    pub terms: Terms,
+    /// What is wrong with the files, one sentence each, with the file and the key.
+    pub problems: Vec<String>,
+}
+
+/// Whether `key` is written the way keys are: lower case words and digits joined by dashes.
+pub fn is_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_lowercase())
+        && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !key.ends_with('-')
+        && !key.contains("--")
+}
+
+/// The lines of the entry `key` in a file: from `key = ` to the line before the next entry. The files are written as
+/// `key = value`, with one space on each side of the `=`, so that this can find an entry without parsing the file.
+pub fn find_entry<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("{key} =");
+    let mut from = 0;
+    while let Some(i) = text[from..].find(&needle) {
+        let at = from + i;
+        if at == 0 || text.as_bytes()[at - 1] == b'\n' {
+            let rest = &text[at..];
+            let mut end = rest.len();
+            let mut pos = 0;
+            for line in rest.split_inclusive('\n') {
+                let continued = line.starts_with(' ') || line.starts_with('\t') || line.trim().is_empty();
+                if pos > 0 && !continued {
+                    end = pos;
+                    break;
+                }
+                pos += line.len();
+            }
+            return Some(&rest[..end]);
+        }
+        from = at + needle.len();
+    }
+    None
+}
+
+impl Catalog {
+    /// The catalog of `lang` from the files `(area, text)`.
+    pub fn from_sources(lang: &str, files: &[(String, String)]) -> Catalog {
+        let mut catalog = Catalog {
+            lang: lang.to_string(),
+            ..Catalog::default()
+        };
+        let mut parsed = Vec::new();
+        for (area, text) in files {
+            let name = format!("{lang}/{area}.ftl");
+            let resource = match parser::parse(text.as_str()) {
+                Ok(resource) => resource,
+                Err((resource, errors)) => {
+                    for error in &errors {
+                        let line = text[..error.pos.start.min(text.len())].matches('\n').count() + 1;
+                        catalog.problems.push(format!("{name}:{line}: {error}"));
+                    }
+                    resource
+                }
+            };
+            parsed.push((area, text, name, resource));
+        }
+        // The terms first: a message may name a term of a file that comes after it.
+        for (_, _, name, resource) in &parsed {
+            for entry in &resource.body {
+                if let Entry::Term(term) = entry {
+                    let id = term.id.name.to_string();
+                    if !term.attributes.is_empty() {
+                        catalog.problems.push(format!("{name}: the term -{id} has attributes"));
+                        continue;
+                    }
+                    let mut used = BTreeSet::new();
+                    match parse_pattern(&term.value, &catalog.terms, &mut used) {
+                        Ok(parts) => match parts.as_slice() {
+                            [Part::Text(text)] => {
+                                if catalog.terms.insert(id.clone(), text.clone()).is_some() {
+                                    catalog.problems.push(format!("{name}: the term -{id} is defined twice"));
+                                }
+                            }
+                            _ => catalog
+                                .problems
+                                .push(format!("{name}: the term -{id} must be plain text, a name")),
+                        },
+                        Err(why) => catalog.problems.push(format!("{name}: -{id}: {why}")),
+                    }
+                }
+            }
+        }
+        for (area, text, name, resource) in &parsed {
+            for entry in &resource.body {
+                match entry {
+                    Entry::Message(message) => {
+                        let key = message.id.name.to_string();
+                        if !is_key(&key) {
+                            catalog.problems.push(format!("{name}: `{key}` is not a key (lower case words joined by dashes)"));
+                            continue;
+                        }
+                        if !message.attributes.is_empty() {
+                            catalog.problems.push(format!("{name}: {key} has attributes, which the site does not use"));
+                            continue;
+                        }
+                        let Some(pattern) = &message.value else {
+                            catalog.problems.push(format!("{name}: {key} has no value"));
+                            continue;
+                        };
+                        if find_entry(text, &key).is_none() {
+                            catalog
+                                .problems
+                                .push(format!("{name}: {key}: write the line as `{key} = value`, one space on each side of the `=`"));
+                            continue;
+                        }
+                        if let Some(first) = catalog.messages.get(&key) {
+                            catalog
+                                .problems
+                                .push(format!("{name}: {key} is also defined in {}.ftl", first.area));
+                            continue;
+                        }
+                        let mut used = BTreeSet::new();
+                        match parse_pattern(pattern, &catalog.terms, &mut used) {
+                            Ok(parts) => {
+                                if let Some(bad) = quote_in(&parts) {
+                                    catalog.problems.push(format!(
+                                        "{name}: {key}: the text has a straight double quote (`{bad}`): write the typographic one of the language"
+                                    ));
+                                    continue;
+                                }
+                                catalog.messages.insert(
+                                    key.clone(),
+                                    Message {
+                                        key,
+                                        area: area.to_string(),
+                                        parts,
+                                        terms: used,
+                                    },
+                                );
+                            }
+                            Err(why) => catalog.problems.push(format!("{name}: {key}: {why}")),
+                        }
+                    }
+                    Entry::Junk { content } => {
+                        let first: String = content.lines().next().unwrap_or("").chars().take(60).collect();
+                        catalog.problems.push(format!("{name}: junk: {first}"));
+                    }
+                    Entry::Term(_) | Entry::Comment(_) | Entry::GroupComment(_) | Entry::ResourceComment(_) => {}
+                }
+            }
+        }
+        catalog
+    }
+
+    /// The catalog of `lang` from the folder `dir`: every `*.ftl` in it, in the order of the names.
+    pub fn load_dir(lang: &str, dir: &Path) -> io::Result<Catalog> {
+        let mut files = Vec::new();
+        let mut names: Vec<_> = fs::read_dir(dir)?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "ftl"))
+            .collect();
+        names.sort();
+        for path in names {
+            let area = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            files.push((area, fs::read_to_string(&path)?));
+        }
+        Ok(Catalog::from_sources(lang, &files))
+    }
+
+    /// The English catalog: the compiled-in files, or the files of the checkout in a run that reads the checkout
+    /// (`azul-doc marketing`, `deploy debug`).
+    pub fn english() -> Catalog {
+        let files: Vec<(String, String)> = english_sources()
+            .into_iter()
+            .map(|(area, text)| (area.to_string(), text.into_owned()))
+            .collect();
+        Catalog::from_sources("en", &files)
+    }
+
+    /// The areas, in order.
+    pub fn areas(&self) -> BTreeSet<String> {
+        self.messages.values().map(|m| m.area.clone()).collect()
+    }
+
+    pub fn message(&self, key: &str) -> Option<&Message> {
+        self.messages.get(key)
+    }
+}
+
+/// The English files as they are read now: `(area, text)`.
+pub fn english_sources() -> Vec<(&'static str, Cow<'static, str>)> {
+    EN_FILES
+        .iter()
+        .map(|(area, compiled)| (*area, crate::live_templates::data(&format!("l10n/en/{area}.ftl"), *compiled)))
+        .collect()
+}
+
+/// One English message, found without reading the whole catalog: the cheap way for the generators' tests, which ask for
+/// a few keys at a time. `None` when no file has the key.
+///
+/// # Panics
+///
+/// With the problems of the entry, when the entry is not a good message.
+pub fn lookup_english(key: &str) -> Option<Message> {
+    let sources = english_sources();
+    let brands = sources.iter().find(|(area, _)| *area == "brands")?.1.to_string();
+    for (area, text) in &sources {
+        if let Some(entry) = find_entry(text, key) {
+            let files = vec![
+                ("brands".to_string(), brands),
+                (area.to_string(), entry.to_string()),
+            ];
+            let mut catalog = Catalog::from_sources("en", &files);
+            assert!(catalog.problems.is_empty(), "{key}: {}", catalog.problems.join("; "));
+            return catalog.messages.remove(key);
+        }
+    }
+    None
+}
+
+/// The first straight double quote in a text of the parts: it would need escaping, and a language has its own marks.
+fn quote_in(parts: &[Part]) -> Option<String> {
+    for part in parts {
+        let found = match part {
+            Part::Text(text) => text.contains('"').then(|| text.chars().take(24).collect::<String>()),
+            Part::Elem { children, .. } => quote_in(children),
+            Part::Select { cases, .. } => cases.iter().find_map(|(_, case)| quote_in(case)),
+            Part::Var(_) | Part::Br => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+#[path = "catalog_test.rs"]
+mod catalog_test;

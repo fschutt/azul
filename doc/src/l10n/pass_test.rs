@@ -1,0 +1,143 @@
+use super::*;
+use crate::l10n::{langs::Languages, resolve::make_token};
+
+const LANGUAGES: &str = "js_keys = [\"shell-js\"]\n\
+    [[language]]\ncode = \"en\"\nnative = \"English\"\nstatus = \"source\"\nplural = [\"one\", \"other\"]\n\
+    [[language]]\ncode = \"de\"\nnative = \"Deutsch\"\nstatus = \"released\"\nplural = [\"one\", \"other\"]\n";
+
+const EN_SHELL: &str = "shell-skip = Skip to main content\nshell-js = Copied!\nshell-language = Language\nshell-extra = Never used\n";
+const DE_SHELL: &str = "shell-skip = Zum Hauptinhalt springen\nshell-js = Kopiert!\nshell-language = Sprache\n";
+
+fn inputs(offered: &[&str], english_shell: &str) -> Inputs {
+    Inputs {
+        english: Catalog::from_sources(
+            "en",
+            &[
+                ("brands".to_string(), "-azul = Azul\n".to_string()),
+                ("shell".to_string(), english_shell.to_string()),
+            ],
+        ),
+        languages: Languages::parse(LANGUAGES).unwrap(),
+        offered: offered.iter().map(|s| s.to_string()).collect(),
+        script: "/* script */".to_string(),
+    }
+}
+
+/// A checkout folder of the translations and a site with one page.
+fn site(page: &str, de: &str) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let l10n = dir.path().join("l10n");
+    std::fs::create_dir_all(l10n.join("de")).unwrap();
+    std::fs::write(l10n.join("de").join("shell.ftl"), de).unwrap();
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), page).unwrap();
+    (dir, l10n, site)
+}
+
+fn page(body: &str) -> String {
+    format!("<!DOCTYPE html><html lang=\"en\"><head><title>T</title></head><body><main>{body}</main><footer><p>f</p></footer></body></html>")
+}
+
+#[test]
+fn a_page_with_keys_is_resolved_and_a_page_that_is_offered_gets_the_script() {
+    let html = page(&format!("<a href=\"#m\">{}</a>", make_token("shell-skip", &[], &[], None)));
+    let (_dir, l10n, site) = site(&html, DE_SHELL);
+    let summary = run_with(&site, &l10n, false, &inputs(&["/"], EN_SHELL)).unwrap();
+    let out = std::fs::read_to_string(site.join("index.html")).unwrap();
+    assert!(out.contains("<a href=\"#m\" data-i18n=\"shell-skip\">Skip to main content</a>"), "{out}");
+    assert!(out.contains("data-i18n-areas=\"shell\""), "{out}");
+    assert!(out.contains("<nav class=\"site-lang\""), "{out}");
+    assert!(out.contains("<script src=\"/i18n.js\" defer></script>"), "{out}");
+    let dictionary = std::fs::read_to_string(site.join("i18n/de/shell.json")).unwrap();
+    assert!(dictionary.contains("\"shell-skip\":\"Zum Hauptinhalt springen\""), "{dictionary}");
+    assert_eq!(std::fs::read_to_string(site.join("i18n.js")).unwrap(), "/* script */");
+    assert!(summary.lines.iter().any(|l| l.contains("1 offered")), "{:?}", summary.lines);
+}
+
+#[test]
+fn a_page_that_is_not_offered_is_english_with_markers_and_nothing_else() {
+    let html = page(&format!("<a href=\"#m\">{}</a>", make_token("shell-skip", &[], &[], None)));
+    let (_dir, l10n, site) = site(&html, DE_SHELL);
+    run_with(&site, &l10n, false, &inputs(&[], EN_SHELL)).unwrap();
+    let out = std::fs::read_to_string(site.join("index.html")).unwrap();
+    assert!(out.contains("data-i18n=\"shell-skip\""), "{out}");
+    assert!(!out.contains("i18n.js") && !out.contains("site-lang") && !out.contains("data-i18n-areas"), "{out}");
+    // the dictionaries of a released language are written all the same
+    assert!(site.join("i18n/de/shell.json").is_file());
+}
+
+#[test]
+fn an_offered_page_with_a_text_that_is_no_key_is_refused() {
+    let html = page(&format!("<a>{}</a><p>This sentence is not a key.</p>", make_token("shell-skip", &[], &[], None)));
+    let (_dir, l10n, site) = site(&html, DE_SHELL);
+    let error = run_with(&site, &l10n, false, &inputs(&["/"], EN_SHELL)).unwrap_err().to_string();
+    assert!(error.contains("offered, and not a key: This sentence is not a key."), "{error}");
+}
+
+#[test]
+fn an_english_text_can_stay_english_inside_an_island() {
+    let html = page(&format!(
+        "<a>{}</a><div data-i18n-en=\"\"><p>This long text is not translated yet.</p></div>",
+        make_token("shell-skip", &[], &[], None)
+    ));
+    let (_dir, l10n, site) = site(&html, DE_SHELL);
+    run_with(&site, &l10n, false, &inputs(&["/"], EN_SHELL)).unwrap();
+}
+
+#[test]
+fn an_offered_page_needs_every_key_in_every_released_language() {
+    let html = page(&format!("<a>{}</a>", make_token("shell-skip", &[], &[], None)));
+    let (_dir, l10n, site) = site(&html, "shell-language = Sprache\n");
+    let error = run_with(&site, &l10n, false, &inputs(&["/"], EN_SHELL)).unwrap_err().to_string();
+    assert!(error.contains("offered in de, and 1 key(s) are not translated: shell-skip"), "{error}");
+}
+
+#[test]
+fn a_full_run_finds_a_key_that_nothing_uses() {
+    let html = page(&format!("<a>{}</a>", make_token("shell-skip", &[], &[], None)));
+    let (_dir, l10n, site) = site(&html, DE_SHELL);
+    let error = run_with(&site, &l10n, true, &inputs(&["/"], EN_SHELL)).unwrap_err().to_string();
+    assert!(error.contains("shell-extra: defined in doc/l10n/en/ and used by no page"), "{error}");
+    assert!(!error.contains("shell-js: defined"), "a key of a script is listed in js_keys: {error}");
+    assert!(!error.contains("shell-language: defined"), "the switcher uses it: {error}");
+    // the same run passes when the key is gone
+    let (_dir2, l10n2, site2) = self::site(&html, DE_SHELL);
+    let english = EN_SHELL.replace("shell-extra = Never used\n", "");
+    run_with(&site2, &l10n2, true, &inputs(&["/"], &english)).unwrap();
+}
+
+#[test]
+fn a_key_in_a_script_or_a_json_file_is_found() {
+    let html = page("<p>x</p>");
+    let (_dir, l10n, site) = site(&html, DE_SHELL);
+    std::fs::write(site.join("a.js"), format!("var t = '{}';", make_token("shell-skip", &[], &[], None))).unwrap();
+    let english = EN_SHELL.replace("shell-extra = Never used\n", "").replace("shell-skip = Skip to main content\n", "");
+    let error = run_with(&site, &l10n, true, &inputs(&[], &english)).unwrap_err().to_string();
+    assert!(error.contains("a.js: holds a key"), "{error}");
+}
+
+#[test]
+fn an_offered_page_that_the_site_does_not_have_is_found_in_a_full_run() {
+    let html = page("<p>x</p>");
+    let (_dir, l10n, site) = site(&html, DE_SHELL);
+    let english = EN_SHELL.replace("shell-extra = Never used\n", "").replace("shell-skip = Skip to main content\n", "");
+    let error = run_with(&site, &l10n, true, &inputs(&["/nothing"], &english)).unwrap_err().to_string();
+    assert!(error.contains("offered.toml lists /nothing"), "{error}");
+}
+
+#[test]
+fn a_released_language_without_a_folder_is_an_error() {
+    let html = page("<p>x</p>");
+    let (_dir, _l10n, site) = site(&html, DE_SHELL);
+    let nowhere = site.join("no-such-folder");
+    let error = run_with(&site, &nowhere, false, &inputs(&[], EN_SHELL)).unwrap_err().to_string();
+    assert!(error.contains("de is released and has no folder"), "{error}");
+}
+
+#[test]
+fn the_names_of_the_terms_are_words_no_text_needs_a_key_for() {
+    let catalog = Catalog::from_sources("en", &[("brands".to_string(), "-azul = Azul\n-drive = Az Drive\n".to_string())]);
+    let words = brand_words(&catalog);
+    assert!(words.contains("Azul") && words.contains("Az") && words.contains("Drive"), "{words:?}");
+}

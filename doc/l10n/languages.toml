@@ -1,0 +1,65 @@
+# The languages of the site.
+#
+# English is the source: it is in the HTML of every page, and no dictionary of it is shipped.
+# A language with `status = "released"` has a dictionary under /i18n/<code>/, and the pages that are
+# listed in `offered.toml` carry the switcher for it. A language with `status = "draft"` is read by
+# the checks and not shipped.
+#
+# `plural` lists the CLDR plural categories of the language that a plural message must write for whole numbers.
+# A rare category (the "many" of French for millions) is left out: the variant marked default takes it.
+# `dir` is `ltr` for every language now: the stylesheet is not ready for a right-to-left language,
+# and the checks refuse `rtl`.
+#
+# `js_keys` are the keys that only a script asks for (`AzulI18n.t`). They are on no page, so the check
+# "every key is used by a page" skips them.
+
+js_keys = []
+
+[[language]]
+code = "en"
+native = "English"
+dir = "ltr"
+status = "source"
+plural = ["one", "other"]
+
+[[language]]
+code = "de"
+native = "Deutsch"
+dir = "ltr"
+status = "draft"
+plural = ["one", "other"]
+
+[[language]]
+code = "fr"
+native = "Français"
+dir = "ltr"
+status = "draft"
+plural = ["one", "other"]
+
+[[language]]
+code = "pt-BR"
+native = "Português (Brasil)"
+dir = "ltr"
+status = "draft"
+plural = ["one", "other"]
+
+[[language]]
+code = "es"
+native = "Español"
+dir = "ltr"
+status = "draft"
+plural = ["one", "other"]
+
+[[language]]
+code = "it"
+native = "Italiano"
+dir = "ltr"
+status = "draft"
+plural = ["one", "other"]
+
+[[language]]
+code = "pl"
+native = "Polski"
+dir = "ltr"
+status = "draft"
+plural = ["one", "few", "many", "other"]
