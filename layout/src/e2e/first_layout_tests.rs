@@ -16,14 +16,18 @@ use azul_core::{
     dom::{Dom, IdOrClass},
     refany::RefAny,
     styled_dom::StyledDom,
-    task::{advance_test_clock_ms, freeze_test_clock, reset_test_clock},
+    task::{
+        advance_test_clock_ms, freeze_test_clock, reset_test_clock, test_clock_is_frozen,
+        test_clock_offset_ms,
+    },
     xml::ComponentMap,
 };
 use azul_layout::callbacks::{CallbackChange, ExternalSystemCallbacks};
 
 use super::Runner;
 use crate::e2e::{
-    create_debug_timer, DebugEvent, DebugRequest, DebugResponseData, E2eTest, ResponseData, TargetHints,
+    create_debug_timer, DebugEvent, DebugRequest, DebugResponseData, E2eTest, ResponseData,
+    TargetHints, DEBUG_TIMER_ID,
 };
 
 /// One `div#go` holding the text "Go": the node a scenario that opens on the app's own DOM asserts.
@@ -53,14 +57,24 @@ fn a_scenario_that_opens_on_a_node() -> E2eTest {
 fn a_timer_with_a_queued_scenario(
     window_id: &str,
 ) -> (crate::timer::Timer, mpsc::Receiver<DebugResponseData>) {
+    a_timer_with_a_queued_run(window_id, a_scenario_that_opens_on_a_node(), false)
+}
+
+/// The same for any one scenario, run on the frozen clock of a headless shell or not.
+fn a_timer_with_a_queued_run(
+    window_id: &str,
+    scenario: E2eTest,
+    frozen_clock: bool,
+) -> (crate::timer::Timer, mpsc::Receiver<DebugResponseData>) {
     let (mut request_tx, request_rx) = spmc::channel();
     let (response_tx, response_rx) = mpsc::channel();
     request_tx
         .send(DebugRequest {
             request_id: 1,
             event: DebugEvent::RunE2eTests {
-                tests: vec![a_scenario_that_opens_on_a_node()],
+                tests: vec![scenario],
                 snapshots: None,
+                frozen_clock,
             },
             // Named: the process's registry of windows is shared by every test of the binary.
             window_id: Some(window_id.to_string()),
@@ -163,6 +177,120 @@ fn a_window_that_has_laid_out_serves_a_queued_scenario() {
 
     let answer = serve_until_answered(&runner, &mut timer, &changes, &answers, 8)
         .expect("a window that has laid out serves the scenario");
+    assert_eq!(verdict_of(answer), ("pass".to_string(), 0));
+    reset_test_clock();
+}
+
+/// One turn of a headless shell's loop: the timer is invoked on the clock as it stands, and the
+/// timer the callback registered in its place (the shell's `start_timer`) takes over.
+fn turn(runner: &Runner, timer: &mut crate::timer::Timer, changes: &Arc<Mutex<Vec<CallbackChange>>>) {
+    let get_time = ExternalSystemCallbacks::rust_internal().get_system_time_fn;
+    runner.with_callback_info(changes, |info| {
+        let _ = timer.invoke(&*info, &get_time);
+    });
+    let mut asked = changes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for change in asked.drain(..) {
+        if let CallbackChange::AddTimer { timer_id, timer: replacement } = change {
+            if timer_id.id == DEBUG_TIMER_ID {
+                *timer = replacement;
+            }
+        }
+    }
+}
+
+/// A headless run freezes the engine's clock, and the debug timer still serves it. A timer is due
+/// when its interval has passed on the engine's clock, and nothing passes it while the clock is
+/// frozen: the scenario would run its first step and wait for a time that no one moves.
+#[test]
+fn a_run_on_the_frozen_clock_is_served_while_the_clock_stands_still() {
+    reset_test_clock();
+    let mut runner = Runner::new(400.0, 200.0, 96, false);
+    runner.layout(the_apps_document(), true);
+    let scenario: E2eTest = serde_json::from_value(serde_json::json!({
+        "name": "waits_between_two_assertions",
+        "steps": [
+            { "op": "assert_text", "selector": "#go", "expected": "Go" },
+            { "op": "wait", "ms": 600 },
+            { "op": "assert_text", "selector": "#go", "expected": "Go" },
+            { "op": "wait", "ms": 250 },
+        ],
+    }))
+    .expect("the scenario literal is a valid E2eTest");
+    let (mut timer, answers) = a_timer_with_a_queued_run("frozen-clock-served", scenario, true);
+    let changes = Arc::new(Mutex::new(Vec::new()));
+
+    turn(&runner, &mut timer, &changes);
+    assert!(
+        test_clock_is_frozen(),
+        "the run did not freeze the engine's clock"
+    );
+    assert!(
+        timer.interval.as_ref().is_none(),
+        "the debug timer kept an interval that a frozen clock never passes"
+    );
+
+    let mut most_time_moved = test_clock_offset_ms();
+    let mut answer = None;
+    for _ in 0..16 {
+        turn(&runner, &mut timer, &changes);
+        most_time_moved = most_time_moved.max(test_clock_offset_ms());
+        if let Ok(a) = answers.try_recv() {
+            answer = Some(a);
+            break;
+        }
+    }
+    let answer = answer.expect("the run was not served on a clock that stands still");
+    assert_eq!(verdict_of(answer), ("pass".to_string(), 0));
+    assert_eq!(
+        most_time_moved, 850,
+        "the clock moved by something other than the two waits of the scenario"
+    );
+
+    assert!(
+        !test_clock_is_frozen() && test_clock_offset_ms() == 0,
+        "the finished run did not give the clock back"
+    );
+    assert!(
+        timer.interval.as_ref().is_some(),
+        "the debug timer did not return to its paced interval"
+    );
+}
+
+/// A test that waits on the wall clock for work outside the process (`wait` with `real`) runs on a
+/// clock that runs; the next test freezes it again, and time does not go back between them.
+#[test]
+fn a_test_that_waits_on_real_time_runs_on_a_clock_that_runs() {
+    reset_test_clock();
+    let mut runner = Runner::new(400.0, 200.0, 96, false);
+    runner.layout(the_apps_document(), true);
+    let scenario: E2eTest = serde_json::from_value(serde_json::json!({
+        "name": "waits_on_the_wall_clock",
+        "steps": [
+            { "op": "wait", "ms": 5, "real": true },
+            { "op": "assert_text", "selector": "#go", "expected": "Go" },
+        ],
+    }))
+    .expect("the scenario literal is a valid E2eTest");
+    let (mut timer, answers) = a_timer_with_a_queued_run("frozen-clock-real", scenario, true);
+    let changes = Arc::new(Mutex::new(Vec::new()));
+
+    turn(&runner, &mut timer, &changes);
+    assert!(
+        !test_clock_is_frozen(),
+        "a test that waits on the wall clock ran on a frozen clock"
+    );
+    let mut answer = None;
+    for _ in 0..64 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        turn(&runner, &mut timer, &changes);
+        if let Ok(a) = answers.try_recv() {
+            answer = Some(a);
+            break;
+        }
+    }
+    let answer = answer.expect("the run was not served");
     assert_eq!(verdict_of(answer), ("pass".to_string(), 0));
     reset_test_clock();
 }
