@@ -966,11 +966,31 @@ pub fn check_box(cb: CheckBox) -> Dom {
     // The checked mark in the dark theme: the desktop's label colour, which
     // reads on the dark field the way the light theme's grey mark reads on
     // white.
-    let is_checked = cb.check_box_state.inner.checked;
+    let state_now = cb.check_box_state.inner;
     let mut content_style: Vec<CssPropertyWithConditions> =
         cb.resolved_content_style().as_slice().to_vec();
-    if checked_now {
+    if checked_now && !state_now.mixed {
         content_style.push(system_palette::dark_background(SystemColorRef::Text));
+    }
+    let mut parts = vec![Dom::create_div()
+        .with_ids_and_classes(IdOrClassVec::from(
+            crate::widgets::check_box::CHECKBOX_CONTENT_CLASS,
+        ))
+        .with_css_props(CssPropertyWithConditionsVec::from_vec(content_style))];
+    // A mixed box holds a dash after its hidden mark; the dash is placed against the box.
+    if state_now.mixed {
+        container_style.push(CssPropertyWithConditions::simple(CssProperty::const_position(
+            LayoutPosition::Relative,
+        )));
+        let mut dash_style = crate::widgets::check_box::DEFAULT_CHECKBOX_MIXED_STYLE.to_vec();
+        dash_style.push(system_palette::dark_background(SystemColorRef::Text));
+        parts.push(
+            Dom::create_div()
+                .with_ids_and_classes(IdOrClassVec::from(
+                    crate::widgets::check_box::CHECKBOX_MIXED_CLASS,
+                ))
+                .with_css_props(CssPropertyWithConditionsVec::from_vec(dash_style)),
+        );
     }
 
     Dom::create_div()
@@ -993,21 +1013,10 @@ pub fn check_box(cb: CheckBox) -> Dom {
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::CheckButton,
             accessibility_name: cb_name,
-            states: azul_core::a11y::AccessibilityStateVec::from_const_slice(if checked_now {
-                &[azul_core::a11y::AccessibilityState::CheckedTrue]
-            } else {
-                &[azul_core::a11y::AccessibilityState::CheckedFalse]
-            }),
+            states: CheckBox::announced_states(state_now),
             ..Default::default()
         })
-        .with_children(
-            vec![Dom::create_div()
-                .with_ids_and_classes(IdOrClassVec::from(
-                    crate::widgets::check_box::CHECKBOX_CONTENT_CLASS,
-                ))
-                .with_css_props(CssPropertyWithConditionsVec::from_vec(content_style))]
-            .into(),
-        )
+        .with_children(parts.into())
 }
 
 use crate::widgets::text_input::{

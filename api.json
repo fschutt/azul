@@ -96341,6 +96341,37 @@
                                     "type": "CheckBox"
                                 },
                                 "fn_body": "object.with_theme(theme)"
+                            },
+                            "set_mixed": {
+                                "doc": [
+                                    "A mixed box: neither checked nor unchecked (see `CheckBoxState::mixed`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "mixed": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_mixed(mixed)"
+                            },
+                            "with_mixed": {
+                                "doc": [
+                                    "Builder method for `set_mixed`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "mixed": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "CheckBox"
+                                },
+                                "fn_body": "object.with_mixed(mixed)"
                             }
                         },
                         "repr": "C"
@@ -96411,7 +96442,7 @@
                     },
                     "CheckBoxState": {
                         "doc": [
-                            "The checked/unchecked state of a `CheckBox`."
+                            "The checked/unchecked/mixed state of a `CheckBox`."
                         ],
                         "external": "azul_layout::widgets::check_box::CheckBoxState",
                         "derive": [
@@ -96428,6 +96459,14 @@
                                     "type": "bool",
                                     "doc": [
                                         "Whether the checkbox is currently checked (`true`) or unchecked (`false`)."
+                                    ]
+                                },
+                                "mixed": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether the checkbox is MIXED: neither checked nor unchecked, as the box of a group is when",
+                                        "some of its members are checked (a dash). A screen reader hears \"mixed\". A click on a mixed",
+                                        "box checks it, so the state `on_toggle` hears is `checked: true, mixed: false`."
                                     ]
                                 }
                             }
