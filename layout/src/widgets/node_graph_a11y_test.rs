@@ -1,6 +1,7 @@
 //! A node graph a screen reader can read and a keyboard can use: the graph, its nodes and their
 //! ports are declared; a node is reached by the arrow keys and removed by Delete; a wire is made
-//! by Enter on an output and Enter on an input, and cut by Delete on a port.
+//! by Enter on an output and Enter on an input, and cut by Delete on a port. The mouse's handlers
+//! of a port (a click picks it up and connects, a middle click cuts) run as the engine fires them.
 
 use azul_core::{
     a11y::AccessibilityState,
@@ -474,4 +475,38 @@ fn the_other_keys_of_a_port_are_left_alone() {
     let (_, chord) =
         rv::press(&p.styled, node(p.inputs[0]), K::Return, &[K::LControl]).expect("handler");
     assert!(!rv::prevented(&chord), "Ctrl+Enter is the app's");
+}
+
+#[test]
+fn a_click_on_an_output_and_a_click_on_an_input_make_a_wire() {
+    let heard_by = log();
+    let p = parts(three(Some(&heard_by)).dom());
+    let up = EventFilter::Hover(HoverEventFilter::LeftMouseUp);
+    rv::fire(&p.styled, node(p.outputs[0]), up).expect("a port takes the click");
+    assert!(heard(&heard_by).is_empty(), "one port is no wire");
+    rv::fire(&p.styled, node(p.inputs[2]), up).expect("a port takes the click");
+    assert_eq!(heard(&heard_by), vec!["connected 3:0 <- 1:0".to_string()]);
+}
+
+#[test]
+fn a_click_and_a_key_press_pick_and_connect_one_wire() {
+    let heard_by = log();
+    let p = parts(three(Some(&heard_by)).dom());
+    rv::fire(&p.styled, node(p.outputs[1]), EventFilter::Hover(HoverEventFilter::LeftMouseUp))
+        .expect("a port takes the click");
+    rv::press(&p.styled, node(p.inputs[2]), K::Return, &[]).expect("handler");
+    assert_eq!(heard(&heard_by), vec!["connected 3:0 <- 2:0".to_string()], "the two ways share the pick");
+}
+
+#[test]
+fn a_middle_click_cuts_the_wires_of_a_port() {
+    let heard_by = log();
+    let p = parts(three(Some(&heard_by)).dom());
+    let middle = EventFilter::Hover(HoverEventFilter::MiddleMouseUp);
+    rv::fire(&p.styled, node(p.inputs[1]), middle).expect("a port takes the middle click");
+    rv::fire(&p.styled, node(p.outputs[0]), middle).expect("a port takes the middle click");
+    assert_eq!(
+        heard(&heard_by),
+        vec!["input cut 2:0".to_string(), "output cut 1:0".to_string()]
+    );
 }

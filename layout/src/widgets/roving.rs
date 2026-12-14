@@ -551,6 +551,92 @@ pub(crate) mod test_support {
         run(styled, target, event, current_window_state, Some(at), None, sizes)
     }
 
+    /// `fire_at` in a window whose state is `state` (a button held, a finger down: [`mouse_at`], [`finger_at`]), the pointer at
+    /// `at`: the real handler of a gesture that follows the pointer, such as a drag the window-level `MouseMove` and `TouchMove`
+    /// follow.
+    ///
+    /// `None` when the node carries no handler for `event`.
+    pub(crate) fn fire_in(
+        styled: &StyledDom,
+        target: DomNodeId,
+        event: EventFilter,
+        state: FullWindowState,
+        at: (f32, f32),
+    ) -> Option<(Update, Vec<CallbackChange>)> {
+        run(styled, target, event, state, Some(at), None, &[])
+    }
+
+    /// [`fire_in`] on a page whose nodes in `sizes` are laid out (`(dom node, (width, height))`): the real handler of a drag
+    /// that measures the node it began on.
+    ///
+    /// `None` when the node carries no handler for `event`.
+    pub(crate) fn fire_in_sized(
+        styled: &StyledDom,
+        target: DomNodeId,
+        event: EventFilter,
+        state: FullWindowState,
+        at: (f32, f32),
+        sizes: &[(usize, (f32, f32))],
+    ) -> Option<(Update, Vec<CallbackChange>)> {
+        run(styled, target, event, state, Some(at), None, sizes)
+    }
+
+    /// The texts the callback showed as tooltips (`CallbackInfo::show_tooltip`, `show_tooltip_at`), in order.
+    pub(crate) fn tooltips(changes: &[CallbackChange]) -> Vec<String> {
+        changes
+            .iter()
+            .filter_map(|c| match c {
+                CallbackChange::ShowTooltip { text, .. } => Some(text.as_str().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the callback hid the tooltip (`CallbackInfo::hide_tooltip`).
+    pub(crate) fn tooltip_hidden(changes: &[CallbackChange]) -> bool {
+        changes.iter().any(|c| matches!(c, CallbackChange::HideTooltip))
+    }
+
+    /// The nodes of `styled` that carry a handler for `event`, in document order.
+    pub(crate) fn nodes_with_handler(styled: &StyledDom, event: EventFilter) -> Vec<DomNodeId> {
+        let nodes = styled.node_data.as_container();
+        (0..nodes.len())
+            .filter(|i| nodes[NodeId::new(*i)].get_callbacks().as_ref().iter().any(|cb| cb.event == event))
+            .map(|i| DomNodeId {
+                dom: DomId::ROOT_ID,
+                node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(i))),
+            })
+            .collect()
+    }
+
+    /// A window whose cursor is at `at` and whose left button is `down`.
+    pub(crate) fn mouse_at(at: (f32, f32), down: bool) -> FullWindowState {
+        let mut state = FullWindowState::default();
+        state.mouse_state.cursor_position = azul_core::window::CursorPosition::InWindow(
+            azul_core::geom::LogicalPosition::new(at.0, at.1),
+        );
+        state.mouse_state.left_down = down;
+        state
+    }
+
+    /// A window with one finger down at `at`.
+    pub(crate) fn finger_at(at: (f32, f32)) -> FullWindowState {
+        let mut state = FullWindowState::default();
+        state.touch_state.touch_points = alloc::vec![azul_core::window::TouchPoint {
+            id: 1,
+            seat_id: azul_core::window::PRIMARY_POINTER_SEAT,
+            position: azul_core::geom::LogicalPosition::new(at.0, at.1),
+            force: 0.5,
+            major: 0.0,
+            minor: 0.0,
+            orientation_rad: 0.0,
+            tool_type: azul_core::window::TouchToolType::Unknown,
+        }]
+        .into();
+        state.touch_state.num_touches = 1;
+        state
+    }
+
     /// `fire` for a wheel: the `Scroll` handler of `target` with the pointer at
     /// `at` and the wheel turned by `raw` (the device's delta: a negative y is
     /// the wheel turned down, which scrolls the content forward).

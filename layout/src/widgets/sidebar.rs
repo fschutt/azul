@@ -3312,3 +3312,7 @@ mod sidebar_test;
 #[cfg(test)]
 #[path = "sidebar_row_extras_test.rs"]
 mod sidebar_row_extras_test;
+
+#[cfg(test)]
+#[path = "sidebar_handlers_test.rs"]
+mod sidebar_handlers_test;

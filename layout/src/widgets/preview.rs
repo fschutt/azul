@@ -1354,3 +1354,7 @@ pub fn pane_range(container_h: f32) -> (f32, f32) {
 #[cfg(test)]
 #[path = "preview_test.rs"]
 mod preview_test;
+
+#[cfg(test)]
+#[path = "preview_pointer_test.rs"]
+mod preview_pointer_test;
