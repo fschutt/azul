@@ -31,6 +31,7 @@ members = [
     "libs/tls", # azlin-tls: the TLS client policy of the Azlin programs (the hybrid groups for every host, a classical group only through a named, logged, expiring allowance of the caller, a refusal that names the host and the groups); the one place of the libs and apps that builds the TLS provider
     "libs/azlin-secrets", # azlin-secrets: the secret stores of AzCI and AzWorkspace (a local SQLite file, libsql, Vault), keys in the system keyring, sealing through azlin-crypto; no azul types
     "libs/azci", # azlin-azci: shell commands as CI jobs inside Wasmer/WASIX, window and command line, a splitter for parallel steps
+    "libs/agent-kit", # azlin-agent-kit: what every program an agent may call has the same (who calls, the hint once per session, the MCP server loop with its caps and token count, the skill verb); serde_json only, no window
     "libs/directory", # azlin-directory: the company directory the apps read (people, groups, nested expansion, a version and a feed of changes) behind one read-only trait; std only, no azul types
     "libs/compress", # azlin-compress: AzDrive's client-side lossless compression (detection, Lepton and deflate-rebuild transforms, per-segment zstd / brotli / dictionaries, the AZC1 container); azlin-storage seals its output
     "libs/preflate", # azlin-preflate: deflate reconstruction (preflate-rs 0.7.6, Apache-2.0, vendored without its LGPL range coder) for azlin-compress

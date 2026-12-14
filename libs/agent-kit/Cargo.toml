@@ -1,0 +1,18 @@
+[package]
+name = "azlin-agent-kit"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    What every program of azul that an agent may call has the same: who calls (a person or the
+    shell of an agent, and the session it runs under), the hint that is shown once per session,
+    the small files that are kept for a session, the Model Context Protocol over stdin and stdout
+    (JSON-RPC written by hand, tools/list and tools/call, caps on every size), the count of what
+    the tools cost a session, and the skill text. A program gives its tools and its texts; the
+    behaviour is the same in all of them. No window, no network, no other dependency than serde_json.
+"""
+publish = false
+
+[dependencies]
+serde_json = "1"
