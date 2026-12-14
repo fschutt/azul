@@ -43,7 +43,10 @@ microdns = "0.2.1"
 # provider and the Mozilla roots.
 lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "rustls-no-provider", "webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
+# The memory of the key exchange group each host took (`kx_memory`). The provider itself comes from azlin-tls.
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
+# The TLS client policy: the hybrid groups for every host, a classical group only for a host the caller names.
+azlin-tls = { path = "../tls" }
 # The Mozilla roots when the host hands in no set of its own (tls.rs); in Cargo.lock already.
 webpki-roots = "1.0"
 

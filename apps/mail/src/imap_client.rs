@@ -151,14 +151,16 @@ impl ImapSource {
         let mut client = imap::Client::new(transport);
         // With TLS, the handshake happens here, on the first read. STARTTLS has read the greeting.
         if account.security != Security::StartTls {
-            client
-                .read_greeting()
-                .map_err(|e| SyncError::Connect(format!("{host}:{}: {e}", account.imap.port)))?;
+            client.read_greeting().map_err(|e| {
+                // A host that took none of the hybrid groups is told with its name and the groups.
+                let words = azmail_core::tls::describe_error(memory, host, &e);
+                SyncError::Connect(format!("{host}:{}: {words}", account.imap.port))
+            })?;
         }
         let capabilities = client.capabilities().map_err(|e| {
             if account.security == Security::StartTls {
                 // The handshake of the upgraded connection happens on this first read.
-                SyncError::Connect(format!("TLS to {host}: {e}"))
+                SyncError::Connect(format!("TLS to {host}: {}", azmail_core::tls::describe_error(memory, host, &e)))
             } else {
                 SyncError::Protocol(format!("CAPABILITY: {e}"))
             }
@@ -328,7 +330,7 @@ pub(crate) fn tls_stream_remembering(
     memory: &TlsMemory,
 ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, SyncError> {
     let tls_error = |e: String| SyncError::Connect(format!("TLS to {host}: {e}"));
-    let config = azmail_core::tls::client_config_remembering(roots, extra_ca, memory)
+    let config = azmail_core::tls::client_config_remembering(host, roots, extra_ca, memory)
         .map_err(tls_error)?;
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|e| tls_error(e.to_string()))?;

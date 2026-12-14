@@ -417,22 +417,92 @@ impl CachedTiles<FolderTiles> {
     }
 }
 
-/// The connection pool every download of this crate uses: rustls with the
-/// pure-Rust crypto provider and the Mozilla roots, an HTTP error status
-/// handed back as a response, 30 s at most per request.
+/// The HTTPS client of a download of this crate: the roots it trusts, the TLS policy and the
+/// connection pools (one agent for the hybrid groups, a second one only for hosts the caller named).
+///
+/// rustls with the pure-Rust crypto provider and the Mozilla roots, an HTTP error status handed
+/// back as a response, 30 s at most per request. It offers the hybrid key exchange groups only: a
+/// host that has none is refused with its name and the groups in the error, and is reached with a
+/// classical group only when the caller names it ([`HttpClient::allowing_classical`], with the
+/// reason).
 #[cfg(feature = "http")]
-pub(crate) fn http_agent() -> ureq::Agent {
-    agent_trusting(ureq::tls::RootCerts::WebPki)
+pub(crate) struct HttpClient {
+    agents: azlin_tls::agents::Agents,
+    tls: azlin_tls::ClientTls,
+    /// The roots it trusts, PEM text; `None`: the Mozilla roots.
+    pems: Option<Vec<String>>,
+    /// Why the roots it was told to trust did not load ([`HttpClient::trusting`]): every
+    /// download fails with it.
+    trust_error: Option<String>,
 }
 
-/// [`http_agent`] trusting exactly the roots in `pems` (PEM text, one or more
-/// certificates each): the app's set, as azul's `TrustRoots::get_certificates_pem`
-/// hands it over, so the downloads trust what the app's other connections trust.
+#[cfg(feature = "http")]
+impl HttpClient {
+    /// The Mozilla roots and the hybrid groups for every host.
+    pub(crate) fn new() -> HttpClient {
+        let tls = azlin_tls::ClientTls::strict();
+        HttpClient {
+            agents: agents_trusting(ureq::tls::RootCerts::WebPki, &tls),
+            tls,
+            pems: None,
+            trust_error: None,
+        }
+    }
+
+    /// Exactly the roots in `pems` (PEM text, one or more certificates each): the app's set, as
+    /// azul's `TrustRoots::get_certificates_pem` hands it over, so the downloads trust what the
+    /// app's other connections trust. A root that does not parse is told by every download: they
+    /// never fall back to the Mozilla roots.
+    pub(crate) fn trusting(mut self, pems: &[String]) -> HttpClient {
+        self.pems = Some(pems.to_vec());
+        self.rebuilt()
+    }
+
+    /// `host` (a name, `*.suffix` or `*`) is also reached with a classical key exchange group,
+    /// because it has no hybrid group. `reason` is required and is written to the log on every
+    /// use. It holds 90 days.
+    ///
+    /// # Errors
+    /// An empty reason or host, or too many hosts.
+    pub(crate) fn allowing_classical(mut self, host: &str, reason: &str, set_by: &str) -> Result<HttpClient, String> {
+        self.tls = self
+            .tls
+            .clone()
+            .allowing(host, reason, set_by, azlin_tls::unix_now())
+            .map_err(|e| format!("{host} is not allowed a classical group: {e}"))?;
+        Ok(self.rebuilt())
+    }
+
+    fn rebuilt(mut self) -> HttpClient {
+        let roots = match &self.pems {
+            Some(pems) => http_roots(pems),
+            None => Ok(ureq::tls::RootCerts::WebPki),
+        };
+        match roots {
+            Ok(roots) => {
+                self.agents = agents_trusting(roots, &self.tls);
+                self.trust_error = None;
+            }
+            Err(why) => self.trust_error = Some(why),
+        }
+        self
+    }
+
+    pub(crate) fn agents(&self) -> &azlin_tls::agents::Agents {
+        &self.agents
+    }
+
+    pub(crate) fn trust_error(&self) -> Option<&String> {
+        self.trust_error.as_ref()
+    }
+}
+
+/// The roots in `pems` (PEM text, one or more certificates each).
 ///
 /// # Errors
 /// An entry that does not parse or holds no certificate, named by its place.
 #[cfg(feature = "http")]
-pub(crate) fn http_agent_trusting(pems: &[String]) -> Result<ureq::Agent, String> {
+fn http_roots(pems: &[String]) -> Result<ureq::tls::RootCerts, String> {
     let mut certs = Vec::new();
     for (i, pem) in pems.iter().enumerate() {
         let before = certs.len();
@@ -447,28 +517,30 @@ pub(crate) fn http_agent_trusting(pems: &[String]) -> Result<ureq::Agent, String
             return Err(format!("trusted root {i} holds no certificate"));
         }
     }
-    Ok(agent_trusting(ureq::tls::RootCerts::Specific(Arc::new(certs))))
+    Ok(ureq::tls::RootCerts::Specific(Arc::new(certs)))
 }
 
 #[cfg(feature = "http")]
-fn agent_trusting(roots: ureq::tls::RootCerts) -> ureq::Agent {
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider_hybrid()))
-        .root_certs(roots)
-        .build();
-    let config = ureq::Agent::config_builder()
-        .tls_config(tls)
-        .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_secs(30)))
-        .build();
-    // The connector keeps one TLS configuration and the group each host took: a tile host
-    // without the first hybrid group costs its retry once for the whole download, not once per tile.
-    ureq::Agent::with_parts(
-        config,
-        rustls_rustcrypto::ureq_connector::connector(TLS_MEMORY_HOSTS),
-        ureq::unversioned::resolver::DefaultResolver::default(),
-    )
+fn agents_trusting(roots: ureq::tls::RootCerts, tls: &azlin_tls::ClientTls) -> azlin_tls::agents::Agents {
+    azlin_tls::agents::Agents::new(tls.clone(), |provider| {
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::Rustls)
+            .unversioned_rustls_crypto_provider(provider)
+            .root_certs(roots.clone())
+            .build();
+        let config = ureq::Agent::config_builder()
+            .tls_config(tls)
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(30)))
+            .build();
+        // The connector keeps one TLS configuration and the group each host took: a tile host
+        // without the first hybrid group costs its retry once for the whole download, not once per tile.
+        ureq::Agent::with_parts(
+            config,
+            azlin_tls::agents::connector(TLS_MEMORY_HOSTS),
+            ureq::unversioned::resolver::DefaultResolver::default(),
+        )
+    })
 }
 
 /// How many hosts an agent remembers the key exchange group of: the tile host, the geocoder and
@@ -492,11 +564,8 @@ pub struct HttpTiles {
     /// The manifest once read, read on the first tile: the tile template
     /// comes from it. Stays `None` for a bare template.
     manifest: Mutex<Option<Manifest>>,
-    /// The connection pool, shared by the fetch threads.
-    agent: ureq::Agent,
-    /// Why the roots it was told to trust did not load ([`HttpTiles::trusting`]): every
-    /// download fails with it.
-    trust_error: Option<String>,
+    /// The connection pools, shared by the fetch threads, and the roots and TLS policy.
+    client: HttpClient,
 }
 
 #[cfg(feature = "http")]
@@ -512,8 +581,7 @@ impl HttpTiles {
             url: url.into(),
             user_agent: user_agent.into(),
             manifest: Mutex::new(None),
-            agent: http_agent(),
-            trust_error: None,
+            client: HttpClient::new(),
         }
     }
 
@@ -522,11 +590,20 @@ impl HttpTiles {
     /// download, saying why: they never fall back to the Mozilla roots.
     #[must_use]
     pub fn trusting(mut self, pems: &[String]) -> Self {
-        match http_agent_trusting(pems) {
-            Ok(agent) => self.agent = agent,
-            Err(why) => self.trust_error = Some(why),
-        }
+        self.client = self.client.trusting(pems);
         self
+    }
+
+    /// The same downloads also reach `host` (a name, `*.suffix` or `*`) with a classical key
+    /// exchange group, because it has no hybrid group. Without this a host with none is refused,
+    /// with its name and the groups in the error. `reason` is required and is written to the log
+    /// on every use; `set_by` says who set it. It holds 90 days.
+    ///
+    /// # Errors
+    /// An empty reason or host, or too many hosts.
+    pub fn allowing_classical(mut self, host: &str, reason: &str, set_by: &str) -> Result<Self, String> {
+        self.client = self.client.allowing_classical(host, reason, set_by)?;
+        Ok(self)
     }
 
     /// The URL of `tile`.
@@ -579,15 +656,16 @@ impl HttpTiles {
 
     /// The bytes at `url`; `None` on a 404.
     fn get(&self, url: &str) -> Result<Option<Vec<u8>>, String> {
-        if let Some(why) = &self.trust_error {
+        if let Some(why) = self.client.trust_error() {
             return Err(format!("{url}: {why}"));
         }
-        let response = self
-            .agent
+        let agents = self.client.agents();
+        let response = agents
+            .for_url(url)
             .get(url)
             .header("User-Agent", self.user_agent.as_str())
             .call()
-            .map_err(|e| format!("{url}: {e}"))?;
+            .map_err(|e| format!("{url}: {}", agents.describe(url, &e)))?;
         match response.status().as_u16() {
             200 => response
                 .into_body()

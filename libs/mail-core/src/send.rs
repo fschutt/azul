@@ -1299,7 +1299,11 @@ fn micromail_config(
         Some((host, port)) => config.relay(host, port),
         None => config.ports(vec![settings.direct_port()]),
     };
+    // A relay is a host we know; direct delivery goes to the recipient's mail server, which no
+    // allowance can name before the connection (only one for every host applies to it).
+    let host = relay.map_or(crate::tls::ANY_HOST, |(host, _)| host);
     let tls = crate::tls::client_config_remembering(
+        host,
         settings.trusted_roots.as_deref(),
         settings.extra_ca_file.as_deref(),
         &settings.tls_memory,

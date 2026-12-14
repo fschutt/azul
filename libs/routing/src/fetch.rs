@@ -78,16 +78,14 @@ pub enum Request<'a> {
 /// One online service as a session asks it: one connection pool, one gate, one cache.
 #[cfg(feature = "http")]
 pub struct Fetcher {
-    agent: ureq::Agent,
+    /// The connection pools, the roots it trusts and its TLS policy.
+    client: crate::source::HttpClient,
     /// The app and its version, nothing about the user.
     user_agent: String,
     gate: Polite,
     cache: Arc<ResponseCache>,
     /// Offline by choice (`--offline`): nothing goes out, the cache answers.
     offline: AtomicBool,
-    /// Why the roots it was told to trust did not load ([`Fetcher::trusting`]): every request
-    /// fails with it.
-    trust_error: Option<String>,
 }
 
 #[cfg(feature = "http")]
@@ -99,12 +97,11 @@ impl Fetcher {
     #[must_use]
     pub fn new(user_agent: impl Into<String>, gap: std::time::Duration, cache: Arc<ResponseCache>) -> Self {
         Self {
-            agent: crate::source::http_agent(),
+            client: crate::source::HttpClient::new(),
             user_agent: user_agent.into(),
             gate: Polite::new(gap),
             cache,
             offline: AtomicBool::new(false),
-            trust_error: None,
         }
     }
 
@@ -113,11 +110,20 @@ impl Fetcher {
     /// saying why: it never falls back to the Mozilla roots.
     #[must_use]
     pub fn trusting(mut self, pems: &[String]) -> Self {
-        match crate::source::http_agent_trusting(pems) {
-            Ok(agent) => self.agent = agent,
-            Err(why) => self.trust_error = Some(why),
-        }
+        self.client = self.client.trusting(pems);
         self
+    }
+
+    /// The same service also reached with a classical key exchange group at `host` (a name,
+    /// `*.suffix` or `*`), because it has no hybrid group. Without this a host with none is
+    /// refused: the error names the host and the groups. `reason` is required and is written to
+    /// the log on every use; `set_by` says who set it. It holds 90 days.
+    ///
+    /// # Errors
+    /// An empty reason or host, or too many hosts.
+    pub fn allowing_classical(mut self, host: &str, reason: &str, set_by: &str) -> Result<Self, String> {
+        self.client = self.client.allowing_classical(host, reason, set_by)?;
+        Ok(self)
     }
 
     /// Offline by choice: nothing goes out, the cache answers what it can.
@@ -174,14 +180,15 @@ impl Fetcher {
             Turn::Stopped => return Ok(None),
             Turn::BackingOff(_) => return offline(FetchError::Busy),
         }
-        if let Some(why) = &self.trust_error {
+        if let Some(why) = self.client.trust_error() {
             return offline(FetchError::Offline(why.clone()));
         }
+        let agents = self.client.agents();
         let validators = kept.as_ref().filter(|e| e.can_revalidate());
         let sent = match *request {
             Request::Get { url, query } => {
-                let mut builder = self
-                    .agent
+                let mut builder = agents
+                    .for_url(url)
                     .get(url)
                     .header("User-Agent", self.user_agent.as_str())
                     .header("Accept", "application/json");
@@ -197,8 +204,8 @@ impl Fetcher {
                     .query_pairs(query.iter().map(|(k, v)| (k.as_str(), v.as_str())))
                     .call()
             }
-            Request::PostJson { url, body } => self
-                .agent
+            Request::PostJson { url, body } => agents
+                .for_url(url)
                 .post(url)
                 .header("User-Agent", self.user_agent.as_str())
                 .header("Content-Type", "application/json")
@@ -208,7 +215,10 @@ impl Fetcher {
             Ok(response) => response,
             Err(e) => {
                 self.gate.failed();
-                return offline(FetchError::Offline(e.to_string()));
+                let url = match *request {
+                    Request::Get { url, .. } | Request::PostJson { url, .. } => url,
+                };
+                return offline(FetchError::Offline(agents.describe(url, &e)));
             }
         };
         let status = response.status().as_u16();
