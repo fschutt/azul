@@ -117,12 +117,14 @@ fn a_key_with_both_parts_opens_a_box_of_each_version() {
 
 #[test]
 fn a_new_box_is_an_envelope_for_the_key_it_is_sealed_to_and_its_size_is_known() {
+    // A reply goes to a request key, a suite 3 key. A share for a contact goes to a suite 4 key
+    // (contacts_file_test.rs).
     let key = MemberKey::generate().unwrap();
     let public = ContactPublic::of_key(&key).unwrap();
-    let sealed = seal(KIND_SHARE, &golden_share(), "Felix", &public).unwrap();
+    let sealed = seal(KIND_REPLY, &golden_share(), "Felix", &public).unwrap();
     assert_eq!(&sealed[..4], b"AZX\x01", "the AZX header, kind Envelope");
     assert_eq!(&sealed[5..7], &[0, 3], "the suite 3");
-    assert_eq!(recipient_of(KIND_SHARE, &sealed).unwrap(), public.id(), "the header names the key");
+    assert_eq!(recipient_of(KIND_REPLY, &sealed).unwrap(), public.id(), "the header names the key");
     let json_len = golden_json().len();
     assert_eq!(sealed.len(), json_len + ENVELOPE_OVERHEAD, "the envelope's bytes beside the JSON");
 }

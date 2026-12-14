@@ -26,7 +26,7 @@
 //! AES-256-GCM ([`drops`]).
 //!
 //! A drive's recovery code can be split 2-of-3 to trusted contacts: Shamir's secret sharing over
-//! GF(256) ([`shamir`]), the shares sealed to each contact's X25519 key ([`contacts`]).
+//! GF(256) ([`shamir`]), the shares sealed to each contact's suite 4 key ([`contacts`]).
 //!
 //! No primitive is named here. Every cipher, hash, key derivation and key exchange is a role of
 //! `azlin-crypto`: the aead role (XChaCha20-Poly1305), BLAKE3's keyed hash and key derivation, the

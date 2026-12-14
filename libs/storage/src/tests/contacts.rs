@@ -9,7 +9,8 @@ use crate::crypto::{
     contacts::{
         contact_from_text, contact_text, open_reply, open_share, read_share, request_from_text,
         request_text, safety_number, safety_number_of, seal_reply, seal_share, set_of,
-        share_recipient, CodeShare, ContactPublic, REPLY_PREFIX, SHARES, SHARE_PREFIX,
+        share_recipient, CodeShare, ContactKey, ContactPublic, ContactSecret, REPLY_PREFIX, SHARES,
+        SHARE_PREFIX,
     },
     device::{
         contact_key_entry, forget_request_key, load_contact_key, new_contact_key, other_devices,
@@ -123,8 +124,9 @@ fn a_printed_share_reads_back_as_people_type_it() {
 #[test]
 fn a_share_sealed_to_a_contact_opens_only_with_that_contacts_key() {
     let shares = CodeShare::split(&code()).unwrap();
-    let (ada, ada_public) = new_key();
-    let (grace, _) = new_key();
+    let ada = ContactKey::generate().unwrap();
+    let ada_public = ada.public().clone();
+    let grace = ContactKey::generate().unwrap();
     let sealed = seal_share(&shares[0], "Felix, drive Photos", &ada_public).unwrap();
     assert!(sealed.starts_with(SHARE_PREFIX));
     assert!(
@@ -228,6 +230,9 @@ fn contact_keys_and_requests_travel_as_text_and_shares_never_print() {
     // A text of a size no key has is capped before anything reads it.
     let huge = format!("azlin-contact:0003{}", "ab".repeat(1 << 20));
     assert_eq!(contact_from_text(&huge), None);
+    // A suite 4 key is about 23 KB: it travels as a file, and its text is not read as a key.
+    let suite_4 = ContactKey::generate().unwrap();
+    assert_eq!(contact_from_text(&contact_text(suite_4.public())), None);
     let shares = CodeShare::split(&code()).unwrap();
     let shown = format!("{:?}", shares[0]);
     assert!(shown.starts_with("CodeShare(1 of 3"), "{shown}");
@@ -243,7 +248,8 @@ fn contact_keys_and_a_drives_request_key_live_in_the_keyring() {
     let entry = contact_key_entry(&ada.id());
     assert!(keyring.get(&entry).unwrap().is_some(), "{entry}");
     let secret = load_contact_key(&keyring, &ada.id()).unwrap().unwrap();
-    assert_eq!(ContactPublic::of_key(&secret), Some(ada.clone()));
+    assert!(matches!(secret, ContactSecret::Suite4(_)), "a new contact key is a suite 4 key");
+    assert_eq!(secret.contact_public(), Some(ada.clone()));
     let (_, stranger) = new_key();
     assert!(load_contact_key(&keyring, &stranger.id()).unwrap().is_none());
     // A share sealed to the key opens with what the keyring keeps.

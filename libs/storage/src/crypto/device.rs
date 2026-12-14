@@ -1960,21 +1960,42 @@ const KIND_CONTACT_KEY: &str = "contact-key";
 const KIND_REQUEST_KEY: &str = "request-key";
 
 /// A new contact key kept in the keyring; its public half (what the owner seals a share to).
-/// The key is a suite 3 key.
+/// The key is a suite 4 key ([`super::contacts::ContactKey`]): it travels as a file
+/// ([`super::contacts::write_contact_key_file`]), not as a text.
 pub fn new_contact_key(keyring: &dyn KeyringStore) -> Result<super::contacts::ContactPublic, DriveError> {
-    let key = MemberKey::generate().map_err(|e| e.for_key("a contact key"))?;
-    let public = contact_public_of(&key, "a contact key")?;
-    store_member_key_entry(keyring, &contact_key_entry(&public.id()), KIND_CONTACT_KEY, &key)?;
-    Ok(public)
+    let key = super::contacts::ContactKey::generate().map_err(|e| e.for_key("a contact key"))?;
+    let id = key.id();
+    store_entry(keyring, &contact_key_entry(&id), KIND_CONTACT_KEY, &key.to_bytes(), None, None, Some(id.as_str()))?;
+    Ok(key.public().clone())
 }
 
-/// The contact key with the id `id` (the id of [`new_contact_key`]'s public half, or of the X25519
-/// key of a box from before suite 3); `None` when this device has none. An old entry has the
-/// X25519 key only, and it opens the boxes of that time.
-pub fn load_contact_key(keyring: &dyn KeyringStore, id: &str) -> Result<Option<MemberKey>, DriveError> {
-    let key = load_member_key_entry(keyring, &contact_key_entry(id), KIND_CONTACT_KEY)?;
+/// The contact key with the id `id` (the id of [`new_contact_key`]'s public half, or of the key a
+/// version before made: a suite 3 key, or the X25519 key of a box from before suite 3); `None` when
+/// this device has none. A key a version before made opens the shares sealed to it, and no share is
+/// sealed to it any more.
+pub fn load_contact_key(
+    keyring: &dyn KeyringStore,
+    id: &str,
+) -> Result<Option<super::contacts::ContactSecret>, DriveError> {
+    use super::contacts::{ContactKey, ContactSecret};
+    let entry = contact_key_entry(id);
+    let Some(stored) = load_entry(keyring, &entry, KIND_CONTACT_KEY)? else {
+        return Ok(None);
+    };
+    if ContactKey::is_stored_here(&stored.bytes) {
+        // The reason is passed on for a suite this build does not know, never for a key's bytes.
+        let key = ContactKey::from_bytes(&stored.bytes).map_err(|e| match e {
+            CryptoError::Unsupported(why) => DriveError::Unsupported(format!(
+                "the keyring entry {entry} holds a key this build does not read: {why}"
+            )),
+            _ => DriveError::InvalidConfig(format!("the keyring entry {entry} holds a damaged key")),
+        })?;
+        // An entry under the id of another key is no key of this one.
+        return Ok(Some(ContactSecret::Suite4(key)).filter(|key| key.id() == id));
+    }
+    let key = load_member_key_entry(keyring, &entry, KIND_CONTACT_KEY)?;
     // An entry under the id of another key is no key of this one.
-    Ok(key.filter(|key| key.id() == id))
+    Ok(key.filter(|key| key.id() == id).map(ContactSecret::Before))
 }
 
 /// The drive's recovery request key: the keyring's, else a new one kept there. It is a suite 3 key.
@@ -1993,12 +2014,6 @@ pub fn request_key(keyring: &dyn KeyringStore, drive: &str) -> Result<MemberKey,
     let key = MemberKey::generate().map_err(|e| e.for_key(drive))?;
     store_member_key_entry(keyring, &entry, KIND_REQUEST_KEY, &key)?;
     Ok(key)
-}
-
-/// The public half of the suite 3 key `key`, for the texts of the contacts.
-fn contact_public_of(key: &MemberKey, what: &str) -> Result<super::contacts::ContactPublic, DriveError> {
-    super::contacts::ContactPublic::of_key(key)
-        .ok_or_else(|| DriveError::Io(format!("{what} has no suite 3 key")))
 }
 
 /// Keeps `key` (a suite 3 key, with the X25519 key of before while it has one) in the keyring
