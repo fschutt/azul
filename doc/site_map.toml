@@ -144,7 +144,7 @@ href = "/storage/docs"
 
 [[product.group.page]]
 id = "storage-ctl"
-title = "Control Plane"
+title = "Azlin Control"
 href = "/storage/ctl"
 noindex = true
 
@@ -225,7 +225,7 @@ href = "/pages/proxy/docs"
 
 [[product.group.page]]
 id = "pages-proxy"
-title = "PageProxy"
+title = "Page Proxy"
 href = "/pages/proxy"
 noindex = true
 

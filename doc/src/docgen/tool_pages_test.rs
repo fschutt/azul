@@ -699,12 +699,12 @@ fn the_three_tools_are_pages_of_their_product_in_the_group_about() {
         assert_eq!(group.title, "About", "{id}");
         assert_eq!(product_page::tile_for(id), product_page::tile_for(&product.id), "{id}: the band has the pattern of its product");
     }
-    // The menus and the pages call two of the tools differently: the owner chose the words of the menu first, and the names of the
-    // pages after (2026-12-10). Each is pinned on its own, so a change of one is a change on purpose.
+    // The menus follow the pages: the entry of the menu has the name of the tool on its page (2026-12-15). Each name is pinned on
+    // its own, so a change of one is a change on purpose.
     for (id, product, menu_label, page_name) in [
-        ("storage-ctl", "storage", "Control Plane", "Azlin Control"),
+        ("storage-ctl", "storage", "Azlin Control", "Azlin Control"),
         ("ci-ctl", "ci", "Azlin CI", "Azlin CI"),
-        ("pages-proxy", "pages", "PageProxy", "Page Proxy"),
+        ("pages-proxy", "pages", "Page Proxy", "Page Proxy"),
     ] {
         let page = m.product(product).unwrap().pages().find(|p| p.id == id).unwrap();
         assert_eq!(page.title, menu_label, "{id}: the entry of the menu");
