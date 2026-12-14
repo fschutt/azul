@@ -186,7 +186,8 @@ The tests and the smoke test run against the simulator, not against `drive.azlin
   address for it is refused. A public address is the HTTPS listener, and the redirect listener, which answers every
   request with a 308 to the same address on HTTPS for a host that the certificate names, and 421 for any other host.
 * Every HTTPS answer says `Strict-Transport-Security: max-age=15552000`.
-* A certificate is a file today: `azproxy cert --proxy NAME --site HOST --cert FILE --key FILE`. The pair is checked on this computer
+* A certificate comes from a certificate authority, and the servers renew it by themselves (the next section), or it is a file
+  that you have: `azproxy cert --proxy NAME --site HOST --cert FILE --key FILE`. The pair is checked on this computer
   and again on the server, with the server's clock: the key must sign and the certificate's public key must check the
   signature, the certificate must be valid now and name a host, and the sizes must be inside the caps. A pair that does
   not load is never written. It is kept in `sites/HOST/tls/bundle.pem` of the state folder, mode 0600.
@@ -211,6 +212,60 @@ classical group first. The TLS layer alone would take the first group of the bro
 server configs: one that knows the hybrid groups only, one that knows the classical groups. A browser that lists no
 hybrid group gets a classical group, and `azproxy status` counts those. `install --tls-require-post-quantum` refuses such
 a browser.
+
+### A certificate from a certificate authority (ACME)
+
+`azproxy cert HOST --acme --network NAME --accept-terms` (or `--proxy NAME` for one server, or `--root DIR` for a proxy that runs
+on this computer) asks a certificate authority for the certificate of HOST. The servers then ask and renew by themselves; this
+computer is not needed again unless a server is added or the account is made new. It is the proof over HTTP (`http-01`, RFC 8555):
+the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80, so the redirect listener must be on port 80
+(`install --public`, or `--https-bind ADDRESS`, which has it by default), and HOST must point at the server.
+
+* **One account key for the network.** This computer makes one ES256 key for the network (or the one server) and the authority, a
+  file of mode 0600 in `<home>/acme/`, and sends it over ssh on the standard input (never as an argument) to
+  `<state>/acme/account.key` of every server, mode 0600 in a folder of mode 0700, owned by the service user. It is never printed
+  or logged; `status` shows its thumbprint only. The key of each certificate is another key, made on the server that asks, new for
+  every order, and it never leaves that server.
+* **Any server can answer.** The authority may ask any server of the network, not the one that ordered. So every server answers
+  every token for a host that has an `acme.txt` with `TOKEN.THUMBPRINT`: the thumbprint is the hash of the public account key. The
+  answer is given for GET on that exact path only, for a token of at most 128 characters of `A-Z a-z 0-9 - _` (anything else is a
+  404), with no cache header, and it echoes nothing of the request. Nothing is stored for a token. An answer is good only for
+  the account that has this thumbprint.
+* **Three steps, so that no server asks too early.** The command first asks every server (nothing is written) whether the name points at
+  it, HTTPS is on and the redirect listener is on port 80 and taken by azproxy; a server that cannot is named, with the command that
+  fixes it, and nothing is changed anywhere. Then every server gets the key, the thumbprint and the settings, and a hold file that
+  keeps its first try back (it ends by itself after ten minutes, by the clock of that server). Then the hold is taken away
+  server by server, and the command waits (`--wait`, 150 seconds unless said, at most 900) until each server has tried, and says what
+  came of it: `issued`, `waiting for the CA's weekly limit`, or the words of the authority.
+* **The terms and the contact.** The command shows the address of the terms of service and stops without `--accept-terms`. A contact
+  address (`--email`) is optional, there is none unless you type one, and it is never read from a file or a setting.
+* **Renewal.** A server renews when a third of the certificate's own lifetime is left (Let's Encrypt gives 90 days now, 64 days from
+  2027-02-10 and 45 days from 2028-02-16), or in the window that the authority names when it offers renewal information (ARI,
+  RFC 9773); the setting `renew-days` names a number of days instead. The first try of each server is spread over the renewal window
+  (at most 14 days, by a hash of the server's own key and the host, never later than seven days before the end), so that servers do not
+  ask in the same hour. A failed try waits 1, 2, 4, 8 and 16 hours, then a day. The old certificate serves until it ends, and a
+  certificate is taken from the next handshake on, without a restart.
+* **Limits.** Each server asks for its own certificate, and Let's Encrypt gives five certificates for one exact set of names in seven
+  days (https://letsencrypt.org/docs/rate-limits/, read 2026-12-15). With six servers or more the sixth waits: its status says
+  `waiting for the CA's weekly limit`, it uses the `Retry-After` of the authority and asks again by itself. A renewal that follows
+  the window of the authority (ARI) is not counted against the limits. `--staging` uses the staging service, says so, and gives
+  certificates no browser trusts.
+* **Status.** `azproxy status` shows the days left, the next try and the words of the authority on the line `cert note`, and
+  `status --network NAME` and `site list` have a few words in each row: `renews by itself`, `WARNING: renewal failed 2 times`, `URGENT: ...` (a sixth of
+  the lifetime or less is left, or there is no certificate).
+* **A server that leaves.** A server that is taken out of a network, or removed without `--uninstall`, still holds the account key;
+  `azproxy remove` and `azproxy network remove` print the line that makes a new account (`azproxy cert HOST --acme --network NAME
+  --new-account`), and the servers that stay get the new key. `remove --uninstall` deletes the key on the server.
+* **The other proof.** `--dns-hook COMMAND` runs `COMMAND present HOST VALUE` and `COMMAND cleanup HOST VALUE` on this computer for the
+  proof over DNS (`dns-01`) and puts the certificate on the servers as a file. Nothing renews that certificate by itself: run the
+  command again before it ends. The command says so.
+* **Post-quantum.** The connection to the directory of the authority is the one connection of azproxy that may use a classical key
+  exchange group, because the authority takes no hybrid group; it is the host of the directory and no other, and each use is one
+  line in the log. Everything else is hybrid or refused.
+* **Tests.** The tests run a certificate authority of their own in the process (`ca_test.rs`). `smoke-acme.sh` runs Pebble (the test
+  authority of the ACME working group, pinned by its SHA-256, downloaded on the runner only) against two servers on `127.0.0.1` and
+  `127.0.0.2`: issue, renewal with the key of the account unchanged, and the messages for a wrong port, a taken port and a name that does not
+  point at the server. A real authority is never asked from a test.
 
 ## The owner's key
 
@@ -337,7 +392,9 @@ the restart.
 
 * The rest of the control plane (the pull of a control link, and uninstall), and an
   optimisation of the pages.
-* Certificates from a certificate authority over ACME (a certificate is a file you give it).
+* A certificate from an authority that renews by itself with the proof over DNS (the certificate of `--dns-hook` is a file), one for
+  several names or a wildcard, and the proof over TLS (`tls-alpn-01`). A command that takes a site off ACME (`acme.txt` in the folder of
+  the site is deleted by hand; the certificate in place serves until it ends).
 * The certificate and key in the secrets store (`libs/azlin-secrets`); today they are a 0600 file in the state folder.
 * The pinned publisher and the exchange of keys at install: the proxy takes the first publisher it sees unless one is
   pinned.
@@ -347,7 +404,8 @@ the restart.
 
 `cargo test -p azlin-azproxy` (and `--no-default-features` for the program that runs on a server). `smoke.sh` runs the
 whole flow against the sshd of a CI runner: install, package, connect, serve, update, HTTPS with a rotation, a public
-link through the simulator, a push, and a second site with its own page and certificate. `smoke-network.sh` runs a network
+link through the simulator, a push, and a second site with its own page and certificate. `smoke-acme.sh` runs the certificate from an
+authority (Pebble) on two servers, issue and renewal. `smoke-network.sh` runs a network
 of two proxies on one server (the first and an instance) with three sites against the same sshd. Runners only.
 `smoke-rollout.sh` runs a rollout over two proxies (staged mode, shares of 5 and 50 percent, a preview, counted versions, `rollout` and
 `rollback` without numbers) and `smoke-verbs.sh` the verbs of the list (`update`, `discover`, `announce`, `remove`). Also runners
