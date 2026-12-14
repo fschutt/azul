@@ -36,6 +36,10 @@ azlin-tls = { path = "../../libs/tls", features = ["ureq"] }
 # tests of the transport. Tests only: the program stays without azul types.
 azul-core = { path = "../../core", default-features = false, features = ["std", "tls-testing"] }
 
+[features]
+# `UreqTransport::for_acme_test_root`: a certificate authority of a test bed (Pebble) with a root of its own. Off in every build that is released.
+acme-test-roots = []
+
 [lib]
 name = "azdrive_cli"
 path = "src/lib.rs"
