@@ -233,6 +233,9 @@ pub struct OverSsh<'a> {
     pub results: &'a Path,
     /// The node as it was before its first step.
     pub before: OnceLock<Option<Health>>,
+    /// The digests of the tool files that the node has, once it said so or was given them: the base of a job is the same for
+    /// every step, so the node is not asked for it again.
+    pub has: Mutex<Vec<String>>,
     /// Where the numbers of the steps go.
     pub watch: Option<Watch<'a>>,
 }
@@ -260,11 +263,19 @@ impl Runner for OverSsh<'_> {
         if let (Some(watch), true) = (&self.watch, with_tools) {
             watch.event(name, index, Kind::ToolStart);
         }
-        let given = tool_use::give_heard(&self.node, self.store, &spec.tools, &mut |hit, millis| {
+        let not_known: Vec<_> = {
+            let has = self.has.lock().unwrap_or_else(PoisonError::into_inner);
+            spec.tools.iter().filter(|used| !has.contains(&used.digest)).cloned().collect()
+        };
+        let given = tool_use::give_heard(&self.node, self.store, &not_known, &mut |hit, millis| {
             if let Some(watch) = &self.watch {
                 watch.cache(name, index, hit, millis);
             }
         });
+        if given.is_ok() {
+            let mut has = self.has.lock().unwrap_or_else(PoisonError::into_inner);
+            has.extend(not_known.iter().map(|used| used.digest.clone()));
+        }
         if let (Some(watch), true) = (&self.watch, with_tools) {
             watch.event(name, index, Kind::ToolEnd);
         }

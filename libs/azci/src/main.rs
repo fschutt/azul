@@ -608,7 +608,7 @@ fn run(store: &Store, args: &[String]) -> Result<u8, String> {
     runner::announced(store)?;
     let checkout = runner::checkout_root()?;
     github::add(&mut run.spec.variables, &checkout);
-    run.spec.tools.extend(tool_use::fetch(store, &run.tools, &mut run.wanted)?);
+    run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
     let secrets = secrets_of(&run.wanted, "local")?;
     let job = runner::start(store, &run.spec, &secrets, |work| {
         runner::copy_checkout(&checkout, work)
@@ -663,7 +663,7 @@ fn on_node(store: &Store, node: &node::Node, args: &[String]) -> Result<u8, Stri
             if run.json || run.and_wait {
                 return Err("--json and --and-wait are for a job on this machine: with --node, `azci run` prints the number, and `azci wait <job> --node NAME` waits".to_string());
             }
-            run.spec.tools.extend(tool_use::fetch(store, &run.tools, &mut run.wanted)?);
+            run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
             tool_use::give(node, store, &run.spec.tools)?;
             // unsealed here: the node needs no key
             let secrets = secrets_of(&run.wanted, &node.name)?;
@@ -815,7 +815,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<
         .collect::<Result<_, _>>()?;
     let checkout = runner::checkout_root()?;
     github::add(&mut like.variables, &checkout);
-    like.tools = tool_use::fetch(store, &tool_names, &mut wanted)?;
+    like.tools = tool_use::fetch_for_job(store, &tool_names, &mut wanted)?;
     let files = runner::checkout_files(&checkout)?;
     // what the steps write comes into the work folder of one job here
     let place = if names.is_empty() {
@@ -872,6 +872,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<
             files: &files,
             results: &results,
             before: OnceLock::new(),
+            has: std::sync::Mutex::new(Vec::new()),
             watch: watch(),
         }));
     }
@@ -1078,9 +1079,9 @@ fn split_steps(store: &Store, args: &[String]) -> Result<u8, String> {
     let wasmer = runner::announced(store)?;
     let checkout = runner::checkout_root()?;
     github::add(&mut like.variables, &checkout);
-    like.tools = tool_use::fetch(store, &tool_names, &mut wanted)?;
+    like.tools = tool_use::fetch_for_job(store, &tool_names, &mut wanted)?;
     say(&format!("{} steps, at most {at_once} at a time", steps.len()));
-    runner::warm_up(&wasmer, &like)?;
+    runner::warm_up(store, &wasmer, &like)?;
     if speculative {
         let passed = speculate::run(store, &checkout, &steps, &like, at_once)?;
         return Ok(u8::from(!passed));

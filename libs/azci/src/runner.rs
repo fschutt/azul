@@ -17,7 +17,8 @@ use crate::{
     job::{now_ms, Job, Spec, State, Status, Store},
     metrics::{self, Channel, Event, Kind, Ring, Sampler},
     profile::{self, Back},
-    secrets, tool_use,
+    secrets,
+    tool_use::{self, Used},
 };
 
 pub use crate::runtime::{announced, find_wasmer, WASMER_VERSION};
@@ -35,12 +36,50 @@ pub fn run_tool(command: &mut Command) -> Result<Vec<u8>, String> {
     }
 }
 
+/// The packages every job runs from, as a folder that Wasmer reads like a registry: `wasmer/bash/1.0.25.webc` and
+/// `wasmer/coreutils/1.0.27.webc`, the files of the tool store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Base {
+    pub folder: PathBuf,
+}
+
+/// Whether `--use` takes the package from the registry: a name like `python/python`, and not a file or a folder.
+pub fn registry_name(package: &str) -> bool {
+    !(package.is_empty()
+        || package.starts_with(['/', '.', '~'])
+        || package.ends_with(".webc")
+        || package.contains(':')
+        || Path::new(package).is_absolute())
+}
+
+/// The base among the tools of a job: both of bash and coreutils, as the files that the base pins, or none.
+pub fn base_folder(store: &Store, tools: &[Used]) -> Result<Option<Base>, String> {
+    let mut found = Vec::new();
+    for base in tool_use::BASE.iter() {
+        match tools.iter().find(|used| tool_use::base_of(used).is_some_and(|of| of.tool == base.tool)) {
+            Some(used) => found.push((base, used)),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(Base { folder: tool_use::registry(store, &found)? }))
+}
+
 /// `wasmer run wasmer/bash …`: the work folder at /work, no network.
-pub fn wasmer_args(work: Option<&Path>, spec: &Spec) -> Vec<String> {
+///
+/// With the base, Wasmer is given a folder with the files of bash and coreutils (`--include-webc`), so `wasmer/bash` and its
+/// dependency `wasmer/coreutils` are taken from them and not from the registry. It then runs offline, unless the job
+/// names a package of the registry with `--use`: that one needs the network.
+pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec<String> {
     let wanted = profile::defaults(spec.tools.iter().map(|used| used.name.as_str()));
     let mut args = vec!["run".to_string(), spec.engine.wasmer_flag().to_string()];
     args.extend(wanted.flags);
     args.push("wasmer/bash".to_string());
+    if let Some(base) = base {
+        args.extend(["--include-webc".to_string(), base.folder.display().to_string()]);
+        if !spec.packages.iter().any(|package| registry_name(package)) {
+            args.push("--offline".to_string());
+        }
+    }
     for package in &spec.packages {
         args.extend(["--use".to_string(), package.clone()]);
     }
@@ -72,15 +111,16 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec) -> Vec<String> {
     args
 }
 
-/// Fetches and compiles bash and coreutils once, so that parallel jobs do not all do it
-/// (`true` is part of bash and would leave coreutils to them).
-pub fn warm_up(wasmer: &Path, like: &Spec) -> Result<(), String> {
+/// Compiles bash and coreutils once, so that parallel jobs do not all do it
+/// (`true` is part of bash and would leave coreutils to them). From the registry, when the job does not run from the base.
+pub fn warm_up(store: &Store, wasmer: &Path, like: &Spec) -> Result<(), String> {
     let spec = Spec {
         command: "cat /dev/null".to_string(),
         trace: false,
         ..like.clone()
     };
-    run_tool(Command::new(wasmer).args(wasmer_args(None, &spec))).map(|_| ())
+    let base = base_folder(store, &like.tools)?;
+    run_tool(Command::new(wasmer).args(wasmer_args(None, &spec, base.as_ref()))).map(|_| ())
 }
 
 /// The top folder of the git checkout we are in.
@@ -312,9 +352,21 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
             channel.event(Kind::ToolStart, 0);
         }
+        let base = base_folder(store, &spec.tools)?;
+        match &base {
+            None => eprintln!("tools: this job does not run from the bash and coreutils of the tool store: Wasmer asks the registry for them"),
+            Some(_) => {
+                if let Some(package) = spec.packages.iter().find(|package| registry_name(package)) {
+                    eprintln!("tools: the job names {package} of the registry, so it is not offline");
+                }
+            }
+        }
         for used in &spec.tools {
-            let package = tool_use::package(store, &wasmer, used)?;
-            spec.packages.push(package.display().to_string());
+            // the base is given to Wasmer in its folder, and not asked for a second time with --use
+            if base.is_none() || !tool_use::is_base(used) {
+                let package = tool_use::package(store, &wasmer, used)?;
+                spec.packages.push(package.display().to_string());
+            }
             // the module as the store has it compiled for this machine, where Wasmer looks before it compiles
             compiled::put(store, &wasmer, used, &mut |line| eprintln!("tools: {line}"))?;
         }
@@ -338,7 +390,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             log.try_clone()
         };
         let errors = errors.map_err(|e| e.to_string())?;
-        command.args(wasmer_args(Some(&job.work()), &spec));
+        command.args(wasmer_args(Some(&job.work()), &spec, base.as_ref()));
         let failed = |e: std::io::Error| format!("starting Wasmer: {e}");
         // the trace of a step can be gigabytes: it goes through a relay that stops at a cap
         if values.is_empty() && !spec.trace {

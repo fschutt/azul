@@ -16,7 +16,7 @@ fn flag_values(args: &[String], flag: &str) -> Vec<String> {
 fn cargo_and_rustc_run_with_a_home_and_a_big_stack() {
     for used in [vec![tool("cargo")], vec![tool("rustc")], vec![tool("cargo"), tool("rustc")]] {
         let spec = Spec { tools: used, ..Spec::default() };
-        let args = wasmer_args(None, &spec);
+        let args = wasmer_args(None, &spec, None);
         // once each, and in front of the program: `wasmer run <flags> wasmer/bash`
         assert_eq!(flag_values(&args, "--stack-size"), ["33554432"]);
         assert_eq!(flag_values(&args, "--env"), ["HOME=/tmp"]);
@@ -29,7 +29,7 @@ fn cargo_and_rustc_run_with_a_home_and_a_big_stack() {
 fn other_tools_get_no_setting_and_diff_is_never_asked_for_its_version() {
     for name in ["diff", "cmp", "grep", "gh"] {
         let spec = Spec { tools: vec![tool(name)], ..Spec::default() };
-        let args = wasmer_args(None, &spec);
+        let args = wasmer_args(None, &spec, None);
         assert!(!args.iter().any(|a| a == "--stack-size" || a == "--env"), "{name}");
         assert!(!args.iter().any(|a| a.contains("--version")), "{name}");
     }
@@ -42,5 +42,105 @@ fn what_the_job_names_wins_over_a_default() {
         variables: vec![("HOME".to_string(), "/work/home".to_string())],
         ..Spec::default()
     };
-    assert_eq!(flag_values(&wasmer_args(None, &spec), "--env"), ["HOME=/work/home"]);
+    assert_eq!(flag_values(&wasmer_args(None, &spec, None), "--env"), ["HOME=/work/home"]);
+}
+
+fn base() -> Base {
+    Base { folder: PathBuf::from("/store/tools/registry/base") }
+}
+
+/// The arguments of `wasmer`, without what the base adds (`--include-webc <folder>`, and `--offline` unless it is left out).
+fn without_base(args: &[String], count: usize) -> Vec<String> {
+    let at = args.iter().position(|a| a == "--include-webc").unwrap();
+    let mut rest = args.to_vec();
+    rest.drain(at..at + count);
+    rest
+}
+
+#[test]
+fn the_base_is_given_to_wasmer_as_a_folder_and_the_job_runs_offline() {
+    let spec = Spec {
+        command: "ls".to_string(),
+        tools: vec![tool("cargo")],
+        variables: vec![("A".to_string(), "b".to_string())],
+        ..Spec::default()
+    };
+    let plain = wasmer_args(Some(Path::new("/w")), &spec, None);
+    let args = wasmer_args(Some(Path::new("/w")), &spec, Some(&base()));
+    assert_eq!(flag_values(&args, "--include-webc"), ["/store/tools/registry/base"]);
+    assert_eq!(args.iter().filter(|a| *a == "--offline").count(), 1);
+    // the name of the registry never stands without the folder, behind it
+    let name = args.iter().position(|a| a == "wasmer/bash").unwrap();
+    assert_eq!(args[name + 1], "--include-webc");
+    assert_eq!(args[name + 2], "/store/tools/registry/base");
+    assert_eq!(args[name + 3], "--offline");
+    // and nothing else is different
+    assert_eq!(without_base(&args, 3), plain);
+    assert!(!plain.iter().any(|a| a == "--offline" || a == "--include-webc"));
+}
+
+#[test]
+fn a_package_of_the_registry_is_not_offline_and_a_file_is() {
+    let named = |package: &str| Spec { packages: vec![package.to_string()], ..Spec::default() };
+    let args = wasmer_args(None, &named("python/python"), Some(&base()));
+    assert_eq!(flag_values(&args, "--include-webc").len(), 1);
+    assert!(!args.iter().any(|a| a == "--offline"));
+    assert_eq!(without_base(&args, 2), wasmer_args(None, &named("python/python"), None));
+    for local in ["/store/ready/grep-1.webc", "./grep.webc", "grep.webc", "/some/folder"] {
+        let args = wasmer_args(None, &named(local), Some(&base()));
+        assert!(args.iter().any(|a| a == "--offline"), "{local}");
+        assert_eq!(flag_values(&args, "--use"), [local]);
+    }
+}
+
+#[test]
+fn what_names_a_package_of_the_registry() {
+    for name in ["python/python", "wasmer/coreutils", "wasmer/bash@1.0.25", "python"] {
+        assert!(registry_name(name), "{name}");
+    }
+    for local in ["", "/abs/x.webc", "./x", "../x", "~/x", "x.webc", "dir/x.webc", "https://example.org/x.webc", "C:\\x"] {
+        assert!(!registry_name(local), "{local}");
+    }
+}
+
+fn store(name: &str) -> Store {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-runner-{name}-{}", std::process::id()));
+    Store { root }
+}
+
+/// The package of the base `tool`, as the tool store holds it: the name and the digest that the base pins.
+fn pinned(tool: &str) -> Used {
+    let base = tool_use::BASE.iter().find(|base| base.tool == tool).unwrap();
+    Used { name: tool.to_string(), digest: base.digest.to_string(), package: true }
+}
+
+#[test]
+fn the_base_is_both_pinned_files_of_bash_and_coreutils_or_none() {
+    let store = store("base");
+    for name in ["bash", "coreutils"] {
+        // the test lays the blobs down itself: the files of the pins are not here
+        let blob = tool_use::blob(&store, &pinned(name));
+        fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        fs::write(&blob, format!("the file of {name}")).unwrap();
+    }
+    // a single program of that name, and a file of another digest, are not the base
+    let program = Used { package: false, ..pinned("bash") };
+    let other = Used { digest: format!("sha384:{}", "b".repeat(96)), ..pinned("bash") };
+    assert!(tool_use::is_base(&pinned("coreutils")));
+    assert!(!tool_use::is_base(&program));
+    assert!(!tool_use::is_base(&other));
+    assert!(!tool_use::is_base(&tool("grep")));
+
+    let base = base_folder(&store, &[tool("grep"), pinned("coreutils"), pinned("bash")]).unwrap().unwrap();
+    // where Wasmer reads a registry: <package>/<version>.webc
+    assert_eq!(fs::read(base.folder.join("wasmer/bash/1.0.25.webc")).unwrap(), b"the file of bash");
+    assert_eq!(fs::read(base.folder.join("wasmer/coreutils/1.0.27.webc")).unwrap(), b"the file of coreutils");
+    // the same folder the second time
+    assert_eq!(base_folder(&store, &[pinned("bash"), pinned("coreutils")]).unwrap(), Some(base));
+
+    assert_eq!(base_folder(&store, &[pinned("bash"), tool("grep")]).unwrap(), None);
+    assert_eq!(base_folder(&store, &[pinned("coreutils")]).unwrap(), None);
+    assert_eq!(base_folder(&store, &[program, pinned("coreutils")]).unwrap(), None);
+    assert_eq!(base_folder(&store, &[other, pinned("coreutils")]).unwrap(), None);
+    assert_eq!(base_folder(&store, &[]).unwrap(), None);
 }

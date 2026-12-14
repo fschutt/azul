@@ -76,6 +76,105 @@ pub(crate) fn blob(store: &Store, used: &Used) -> PathBuf {
     folder(store).join("blobs").join(used.file_name())
 }
 
+/// A package every job runs from.
+pub struct BasePackage {
+    /// The name of the tool in the store.
+    pub tool: &'static str,
+    /// The name Wasmer asks for it by, and its version: where the file stands in the folder that is given to Wasmer. The
+    /// published file does not carry them.
+    pub package: &'static str,
+    pub version: &'static str,
+    /// `sha384:<hex>` of the file that `tools.json` pins by its SHA-256.
+    pub digest: &'static str,
+}
+
+/// Wasmer's bash, and the coreutils that it depends on (`use: wasmer/coreutils@^1.0.19`).
+pub static BASE: [BasePackage; 2] = [
+    BasePackage {
+        tool: "bash",
+        package: "wasmer/bash",
+        version: "1.0.25",
+        digest: "sha384:c25464c931e6557a1ecbcdb755076eb230029260a0c19faf6933b39036ffdce16ce02f6bdf2d427b2676651f1237b55a",
+    },
+    BasePackage {
+        tool: "coreutils",
+        package: "wasmer/coreutils",
+        version: "1.0.27",
+        digest: "sha384:3a0eec50c20787e33d0c0da964c11302eab54a4904222f4b422647efe858805d97739e350efb6b9546d9cd15a620c622",
+    },
+];
+
+/// The base package that this tool is: a package of the name and the digest that the base pins.
+pub fn base_of(used: &Used) -> Option<&'static BasePackage> {
+    BASE.iter().find(|base| used.package && base.tool == used.name && base.digest == used.digest)
+}
+
+pub fn is_base(used: &Used) -> bool {
+    base_of(used).is_some()
+}
+
+/// The base that the names do not have.
+fn base_besides(names: &[String]) -> Vec<String> {
+    BASE.iter().filter(|base| !names.iter().any(|named| named == base.tool)).map(|base| base.tool.to_string()).collect()
+}
+
+/// [`fetch`] for the tools a job names, and after them the base the job runs from (what the job names of it is not
+/// fetched twice). With a tool store of the user's own, a base that is not in it, or that is not the pinned file, is an
+/// error. Without one, the master is asked, and when it cannot give the base the job goes on, with a line that says that
+/// Wasmer will ask its registry.
+pub fn fetch_for_job(store: &Store, names: &[String], wanted: &mut Wanted) -> Result<Vec<Used>, String> {
+    let mut tools = fetch(store, names, wanted)?;
+    // the base reads no secret: what a row of the store says about its variables is not asked for
+    let brought = fetch(store, &base_besides(names), &mut Wanted::default()).and_then(|brought| {
+        match brought.iter().find(|used| !is_base(used)) {
+            Some(other) => {
+                let pinned = BASE.iter().find(|base| base.tool == other.name).map_or("", |base| base.digest);
+                Err(format!("the tool store has {} as {}, and a job runs from the file {pinned}", other.name, other.digest))
+            }
+            None => Ok(brought),
+        }
+    });
+    match brought {
+        Ok(brought) => tools.extend(brought),
+        Err(why) => {
+            if Setup::from_env()?.own.is_some() {
+                return Err(format!("{why}\nonly your tool store is asked, and a job runs from its bash and coreutils"));
+            }
+            eprintln!("tools: {why}");
+            eprintln!("tools: the job does not run from the bash and coreutils of the tool store: Wasmer asks its registry for them, so it needs the network and gets their latest versions");
+        }
+    }
+    Ok(tools)
+}
+
+/// The folder that is given to Wasmer as a registry with the packages of the base, laid out as it reads them
+/// (`<package>/<version>.webc`, for example `wasmer/bash/1.0.25.webc`). The files are links to those of the tool store,
+/// or copies where a link is not possible. Made once for these two files.
+pub fn registry(store: &Store, files: &[(&BasePackage, &Used)]) -> Result<PathBuf, String> {
+    let key: Vec<String> = files.iter().map(|(_, used)| used.digest.trim_start_matches("sha384:").chars().take(16).collect()).collect();
+    let root = folder(store).join("registry").join(key.join("-"));
+    for (base, used) in files {
+        let file = root.join(base.package).join(format!("{}.webc", base.version));
+        if file.is_file() {
+            continue;
+        }
+        let blob = blob(store, used);
+        if !blob.is_file() {
+            return Err(format!("the file of the tool {} is not on this machine", used.name));
+        }
+        let failed = |e: std::io::Error| format!("preparing the registry of the base: {e}");
+        let there = file.parent().ok_or("the registry has no folder")?;
+        fs::create_dir_all(there).map_err(failed)?;
+        // under a name of its own until it is whole
+        let part = there.join(format!("{}.{}.part", base.version, std::process::id()));
+        if fs::hard_link(&blob, &part).is_err() {
+            fs::copy(&blob, &part).map_err(failed)?;
+        }
+        fs::rename(&part, &file).map_err(failed)?;
+    }
+    Ok(root)
+}
+
 /// The tools behind the names, with their files on this machine. Says what is patched,
 /// before anything runs, and notes in `wanted` which variables they read.
 pub fn fetch(store: &Store, names: &[String], wanted: &mut Wanted) -> Result<Vec<Used>, String> {

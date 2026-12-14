@@ -38,3 +38,12 @@ fn a_file_is_kept_only_with_its_digest() {
     take(&store, &used, &b"hello world"[..]).unwrap();
     assert!(has(&store, &used));
 }
+
+#[test]
+fn a_job_is_given_the_base_besides_what_it_names() {
+    let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    assert_eq!(base_besides(&[]), ["bash", "coreutils"]);
+    assert_eq!(base_besides(&names(&["grep"])), ["bash", "coreutils"]);
+    assert_eq!(base_besides(&names(&["coreutils", "grep"])), ["bash"]);
+    assert_eq!(base_besides(&names(&["bash", "coreutils"])), Vec::<String>::new());
+}

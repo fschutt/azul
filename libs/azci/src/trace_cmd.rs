@@ -646,8 +646,8 @@ fn record(store: &Store, args: &[String]) -> Result<u8, String> {
     let wasmer = runner::announced(store)?;
     let checkout = runner::checkout_root()?;
     crate::github::add(&mut like.variables, &checkout);
-    like.tools = tool_use::fetch(store, &tool_names, &mut secrets::Wanted::default())?;
-    runner::warm_up(&wasmer, &like)?;
+    like.tools = tool_use::fetch_for_job(store, &tool_names, &mut secrets::Wanted::default())?;
+    runner::warm_up(store, &wasmer, &like)?;
     let work = stepwise::Workspace::new(store, &checkout, &like, "trace record")?;
     let records = record_steps(store, &work, &steps, &like, overhead)?;
     work.finish(records.iter().all(|s| s.passed));
