@@ -147121,6 +147121,14 @@
                                         "A column of boxes at the left that the table makes itself (not one of `columns`, and no data callback for it): a box in",
                                         "a row toggles that row, the box in the header selects every row shown or none."
                                     ]
+                                },
+                                "copy_rows": {
+                                    "type": "u32",
+                                    "doc": [
+                                        "The most rows Ctrl+C puts on the clipboard: 0 is the default of 50,000, and a value over 1,000,000 is capped to it. A copy that",
+                                        "is cut says so: the `Copy` event reports rows copied and rows selected, and the table shows \"50,000 of 500,000 rows copied\"",
+                                        "until the next action."
+                                    ]
                                 }
                             }
                         ],
@@ -147790,6 +147798,38 @@
                                     "type": "DataTable"
                                 },
                                 "fn_body": "object.with_row_checkboxes(checkboxes)"
+                            },
+                            "set_copy_rows": {
+                                "doc": [
+                                    "The most rows Ctrl+C puts on the clipboard. 0 is the default of 50,000. A value over 1,000,000 is capped to it and says so",
+                                    "once in the diagnostics: a copy of every row of a bigger table is a job for the app's own export."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "rows": "u32"
+                                    }
+                                ],
+                                "fn_body": "object.set_copy_rows(rows)"
+                            },
+                            "with_copy_rows": {
+                                "doc": [
+                                    "Builder method for `set_copy_rows`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "rows": "u32"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "DataTable"
+                                },
+                                "fn_body": "object.with_copy_rows(rows)"
                             },
                             "set_text_scale": {
                                 "doc": [
@@ -148687,6 +148727,19 @@
                                         "table is sorting (and shows the previous order)."
                                     ]
                                 },
+                                "copied_rows": {
+                                    "type": "u32",
+                                    "doc": [
+                                        "How many rows the last copy put on the clipboard when it was cut at the table's copy limit (`DataTable::set_copy_rows`); 0",
+                                        "when it was not. The table shows \"50,000 of 500,000 rows copied\" until the next action."
+                                    ]
+                                },
+                                "copied_of": {
+                                    "type": "u32",
+                                    "doc": [
+                                        "How many rows were selected when the last copy was cut (see `copied_rows`)."
+                                    ]
+                                },
                                 "drag": {
                                     "type": "DataTableDrag",
                                     "doc": [
@@ -149250,7 +149303,14 @@
                                 "index": {
                                     "type": "u32",
                                     "doc": [
-                                        "`Sort` / `Filter` / `ResizeColumn`: the column."
+                                        "`Sort` / `Filter` / `ResizeColumn`: the column; `Copy`: how many rows were copied."
+                                    ]
+                                },
+                                "total": {
+                                    "type": "u32",
+                                    "doc": [
+                                        "`Copy`: how many rows were selected. It is more than `index` when the copy was cut at the table's copy limit",
+                                        "(`DataTable::set_copy_rows`)."
                                     ]
                                 },
                                 "kind": {
@@ -149402,7 +149462,8 @@
                                 "Copy": {
                                     "doc": [
                                         "Ctrl+C: the selected rows are on the clipboard already (`text` is",
-                                        "the tab-separated text)."
+                                        "the tab-separated text). `index` says how many rows were copied and `total` how many were selected: a copy is cut at the",
+                                        "table's copy limit, and the view then carries the note the table shows."
                                     ]
                                 },
                                 "Drag": {

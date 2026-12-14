@@ -157,6 +157,9 @@ mod data_table_mouse_ops_tests;
 // The data table's column of boxes under the real mouse, the real keyboard and a screen reader's default action.
 #[cfg(test)]
 mod data_table_check_ops_tests;
+// The data table's copy under the real keyboard: the limit, the event that says rows copied of rows selected, the hint's note.
+#[cfg(test)]
+mod data_table_copy_ops_tests;
 
 // The BottomSheet under a finger and under the keys: the touch ops, the sheet following the finger and settling on a detent, the
 // app told what a phone's app would be told, the layout at rest, through the real dispatcher on a headless window.

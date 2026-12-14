@@ -135,6 +135,10 @@ mod data_table_check_test;
 #[path = "data_table_a11y_test.rs"]
 mod data_table_a11y_test;
 
+#[cfg(test)]
+#[path = "data_table_copy_test.rs"]
+mod data_table_copy_test;
+
 // ---- the types the app sees ----
 
 /// What a column holds: how it sorts and how its filter reads.
@@ -598,6 +602,11 @@ pub struct DataTableView {
     /// The `query_serial` the `order` belongs to: while the two differ the
     /// table is sorting (and shows the previous order).
     pub order_serial: u32,
+    /// How many rows the last copy put on the clipboard when it was cut at the table's copy limit
+    /// ([`DataTable::set_copy_rows`]); 0 when it was not. The table shows "50,000 of 500,000 rows copied" until the next action.
+    pub copied_rows: u32,
+    /// How many rows were selected when the last copy was cut (see `copied_rows`).
+    pub copied_of: u32,
     /// A pointer drag in progress.
     pub drag: DataTableDrag,
     /// What is being edited.
@@ -629,6 +638,8 @@ impl DataTableView {
             edit_column: 0,
             query_serial: 0,
             order_serial: 0,
+            copied_rows: 0,
+            copied_of: 0,
             drag: DataTableDrag {
                 start_px: 0.0,
                 start_size: 0.0,
@@ -652,6 +663,12 @@ impl DataTableView {
     #[must_use]
     pub const fn has_query(&self) -> bool {
         !self.sort.is_empty() || !self.filters.is_empty()
+    }
+
+    /// Forgets the note of a cut copy: the next action of the table does.
+    pub(crate) const fn forget_cut_copy(&mut self) {
+        self.copied_rows = 0;
+        self.copied_of = 0;
     }
 
     /// Whether a cell or a filter is being edited.
@@ -701,6 +718,30 @@ impl DataTableView {
         } else {
             OptionU32::None
         }
+    }
+
+    /// The selected rows in the order they are shown (the app's row indices), top to bottom: what a menu or a drag acts on. A row the
+    /// filters hide is not in it. The selection itself keeps its keys ascending.
+    #[must_use]
+    pub(crate) fn selected_rows_shown(&self, row_count: u32) -> U32Vec {
+        let selection = &self.selection;
+        let rows: Vec<u32> = if self.ordered {
+            self.order
+                .as_slice()
+                .iter()
+                .copied()
+                .filter(|r| *r < row_count && selection.contains(u64::from(*r)))
+                .collect()
+        } else {
+            selection
+                .keys
+                .as_slice()
+                .iter()
+                .filter_map(|k| u32::try_from(*k).ok())
+                .filter(|r| *r < row_count)
+                .collect()
+        };
+        U32Vec::from_vec(rows)
     }
 
     /// The cursor's row (the app's index): the selection's focus.
@@ -1396,7 +1437,8 @@ pub enum DataTableEventKind {
     /// record (`cell`).
     Activate,
     /// Ctrl+C: the selected rows are on the clipboard already (`text` is
-    /// the tab-separated text).
+    /// the tab-separated text). `index` says how many rows were copied and `total` how many were selected: a copy is cut at the
+    /// table's copy limit, and the view then carries the note the table shows.
     Copy,
     /// A drag started, moved or ended without anything else to do: store
     /// the view (its `drag`).
@@ -1421,8 +1463,11 @@ pub struct DataTableEvent {
     pub cell: DataTableCellRef,
     /// `ResizeColumn`: the new width in px.
     pub size: f32,
-    /// `Sort` / `Filter` / `ResizeColumn`: the column.
+    /// `Sort` / `Filter` / `ResizeColumn`: the column; `Copy`: how many rows were copied.
     pub index: u32,
+    /// `Copy`: how many rows were selected. It is more than `index` when the copy was cut at the table's copy limit
+    /// ([`DataTable::set_copy_rows`]).
+    pub total: u32,
     /// What happened.
     pub kind: DataTableEventKind,
     /// Shift was held.
@@ -1454,6 +1499,7 @@ impl DataTableEvent {
             cell: DataTableCellRef { row: 0, column: 0 },
             size: 0.0,
             index: 0,
+            total: 0,
             kind,
             shift: false,
             ctrl: false,
@@ -1511,23 +1557,8 @@ pub(crate) fn drag_out(t: &DataTable, position: u32) -> Option<DataTableEvent> {
     if !next.selection.contains(u64::from(row)) {
         next = click_select(t, &next, position, false, false);
     }
-    let rows: Vec<u32> = if next.ordered {
-        next.order
-            .as_slice()
-            .iter()
-            .copied()
-            .filter(|r| next.selection.contains(u64::from(*r)))
-            .collect()
-    } else {
-        next.selection
-            .keys
-            .as_slice()
-            .iter()
-            .filter_map(|k| u32::try_from(*k).ok())
-            .filter(|r| *r < t.row_count)
-            .collect()
-    };
-    let text: Vec<String> = rows.iter().map(|r| alloc::format!("{r}")).collect();
+    let rows = next.selected_rows_shown(t.row_count);
+    let text: Vec<String> = rows.as_slice().iter().map(|r| alloc::format!("{r}")).collect();
     let column = next.active_column;
     let mut e = DataTableEvent::create(DataTableEventKind::DragStart, next);
     e.cell = DataTableCellRef::create(row, column);
@@ -1769,6 +1800,9 @@ pub struct DataTable {
     /// A column of boxes at the left that the table makes itself (not one of `columns`, and no data callback for it): a box in
     /// a row toggles that row, the box in the header selects every row shown or none.
     pub row_checkboxes: bool,
+    /// The most rows Ctrl+C puts on the clipboard (default 50,000; 0 is the default, and a value over 1,000,000 is 1,000,000). A copy
+    /// of more selected rows is cut, the `Copy` event says how many were copied of how many, and the table shows it.
+    pub copy_rows: u32,
 }
 
 impl Default for DataTable {
@@ -1812,6 +1846,7 @@ impl DataTable {
             read_only: false,
             rows_draggable: false,
             row_checkboxes: false,
+            copy_rows: DATA_TABLE_COPY_ROWS,
         }
     }
 
@@ -1837,6 +1872,26 @@ impl DataTable {
     #[must_use]
     pub const fn with_row_checkboxes(mut self, checkboxes: bool) -> Self {
         self.set_row_checkboxes(checkboxes);
+        self
+    }
+
+    /// The most rows Ctrl+C puts on the clipboard. 0 is the default of 50,000. A value over 1,000,000 is capped to it and says so
+    /// once in the diagnostics: a copy of every row of a bigger table is a job for the app's own export.
+    pub fn set_copy_rows(&mut self, rows: u32) {
+        if rows > DATA_TABLE_COPY_ROWS_MAX {
+            azul_core::diagnostics::emit_once(0xda7a_7ab1, || {
+                alloc::format!(
+                    "DataTable: a copy of {rows} rows is more than the limit of {DATA_TABLE_COPY_ROWS_MAX}; the table copies at most that many"
+                )
+            });
+        }
+        self.copy_rows = rows;
+    }
+
+    /// Builder method for `set_copy_rows`.
+    #[must_use]
+    pub fn with_copy_rows(mut self, rows: u32) -> Self {
+        self.set_copy_rows(rows);
         self
     }
 
@@ -2773,6 +2828,10 @@ pub(crate) mod words {
     pub(crate) fn column_of(index: u32, columns: u32) -> String {
         alloc::format!("Column {} of {}", super::grouped(index + 1), super::grouped(columns))
     }
+    /// What the table says when a copy was cut at its limit: "50,000 of 500,000 rows copied".
+    pub(crate) fn copy_cut(copied: u32, of: u32) -> String {
+        alloc::format!("{} of {} rows copied", super::grouped(copied), super::grouped(of))
+    }
     /// What a screen reader calls the box of the row shown at `position` (0 = the first row shown).
     pub(crate) fn select_row(position: u32) -> String {
         alloc::format!("Select row {}", position + 1)
@@ -3503,6 +3562,23 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         let mut p = part(DATA_TABLE_OVERLAY_BASE, &look.notice);
         p.push(px_left(8.0));
         p.push(px_top(geo.body_top + 6.0));
+        children.push(
+            Dom::create_div()
+                .with_ids_and_classes(IdOrClassVec::from_const_slice(NOTICE_CLASS))
+                .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
+                .with_accessibility_info(AccessibilityInfo {
+                    is_live_region: true,
+                    ..AccessibilityInfo::named(AzString::from(text.clone()), AccessibilityRole::StaticText)
+                })
+                .with_child(text_line(AzString::from(text))),
+        );
+    }
+    // A copy that was cut at the table's limit says so at the foot of the rows, until the next action.
+    if view.copied_of > view.copied_rows {
+        let text = words::copy_cut(view.copied_rows, view.copied_of);
+        let mut p = part(DATA_TABLE_OVERLAY_BASE, &look.notice);
+        p.push(px_left(8.0));
+        p.push(px_top((geo.body_bottom - row_px(&table) - 4.0).max(geo.body_top)));
         children.push(
             Dom::create_div()
                 .with_ids_and_classes(IdOrClassVec::from_const_slice(NOTICE_CLASS))
@@ -4549,37 +4625,55 @@ pub(crate) fn double_click(t: &DataTable, hit: Hit) -> Option<DataTableEvent> {
     Some(e)
 }
 
-/// The most rows a copy puts on the clipboard.
-pub(crate) const DATA_TABLE_COPY_ROWS: usize = 50_000;
+/// The most rows a copy puts on the clipboard unless the app says otherwise ([`DataTable::set_copy_rows`]).
+pub(crate) const DATA_TABLE_COPY_ROWS: u32 = 50_000;
+/// The most rows [`DataTable::set_copy_rows`] takes: twice the table's yardstick of 500,000 rows. A bigger copy is the app's own export.
+pub(crate) const DATA_TABLE_COPY_ROWS_MAX: u32 = 1_000_000;
 
-/// What a copy puts on the clipboard: the titles, then the selected rows
-/// in the order they show (the cursor's row when nothing is selected), at
-/// most [`DATA_TABLE_COPY_ROWS`].
-pub(crate) fn copied_rows(t: &DataTable) -> Vec<Vec<String>> {
-    let view = &t.view;
-    let selection = &view.selection;
-    let picked: Vec<u32> = if selection.is_empty() {
-        view.cursor_row().into_option().into_iter().collect()
-    } else if view.ordered {
-        view.order
-            .as_slice()
-            .iter()
-            .copied()
-            .filter(|r| selection.contains(u64::from(*r)))
-            .take(DATA_TABLE_COPY_ROWS)
-            .collect()
+/// How many rows a copy of `t` takes at most: the table's own limit, in range.
+pub(crate) const fn copy_limit(t: &DataTable) -> usize {
+    let rows = if t.copy_rows == 0 {
+        DATA_TABLE_COPY_ROWS
+    } else if t.copy_rows > DATA_TABLE_COPY_ROWS_MAX {
+        DATA_TABLE_COPY_ROWS_MAX
     } else {
-        selection
-            .keys
-            .as_slice()
-            .iter()
-            .filter_map(|k| u32::try_from(*k).ok())
-            .filter(|r| *r < t.row_count)
-            .take(DATA_TABLE_COPY_ROWS)
-            .collect()
+        t.copy_rows
+    };
+    rows as usize
+}
+
+/// What a copy puts on the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Copied {
+    /// The titles, then the rows copied in the order they show. Empty when there is no row to copy.
+    pub rows: Vec<Vec<String>>,
+    /// How many rows were selected: the cursor's row when nothing is, else every selected row that is shown.
+    pub selected: usize,
+}
+
+impl Copied {
+    /// How many rows were copied (the titles are no row).
+    pub(crate) const fn copied(&self) -> usize {
+        self.rows.len().saturating_sub(1)
+    }
+}
+
+/// What a copy puts on the clipboard: the titles, then the selected rows in the order they show (the cursor's row when nothing is
+/// selected), at most [`copy_limit`] of them; `selected` counts them all.
+pub(crate) fn copied_rows(t: &DataTable) -> Copied {
+    let view = &t.view;
+    let limit = copy_limit(t);
+    let (picked, selected): (Vec<u32>, usize) = if view.selection.is_empty() {
+        let row: Vec<u32> = view.cursor_row().into_option().into_iter().collect();
+        let count = row.len();
+        (row, count)
+    } else {
+        let shown = view.selected_rows_shown(t.row_count);
+        let picked: Vec<u32> = shown.as_slice().iter().copied().take(limit).collect();
+        (picked, shown.len())
     };
     if picked.is_empty() {
-        return Vec::new();
+        return Copied { rows: Vec::new(), selected };
     }
     let ncols = u32::try_from(t.columns.len()).unwrap_or(0);
     let mut rows = Vec::with_capacity(picked.len() + 1);
@@ -4597,7 +4691,24 @@ pub(crate) fn copied_rows(t: &DataTable) -> Vec<Vec<String>> {
                 .collect(),
         );
     }
-    rows
+    Copied { rows, selected }
+}
+
+/// The `Copy` event of a copy that put `copied` on the clipboard as the text `tsv`: how many rows went and how many were selected.
+/// A copy that was cut leaves the note the table shows in the view.
+pub(crate) fn copy_event(t: &DataTable, copied: &Copied, tsv: String) -> DataTableEvent {
+    let done = copied.copied();
+    let mut next = t.view.clone();
+    next.forget_cut_copy();
+    if copied.selected > done {
+        next.copied_rows = u32::try_from(done).unwrap_or(u32::MAX);
+        next.copied_of = u32::try_from(copied.selected).unwrap_or(u32::MAX);
+    }
+    let mut e = DataTableEvent::create(DataTableEventKind::Copy, next);
+    e.text = AzString::from(tsv);
+    e.index = u32::try_from(done).unwrap_or(u32::MAX);
+    e.total = u32::try_from(copied.selected).unwrap_or(u32::MAX);
+    e
 }
 
 // ---- the handlers: one set on the table node, the table hit-tests itself ----
@@ -4751,6 +4862,10 @@ extern "C" fn on_row_drag_start(mut data: RefAny, mut info: CallbackInfo) -> Upd
 /// Hands `event` to the app; a new sort or filter first brings its order
 /// along (at once, or by starting the job).
 fn deliver(data: &mut RefAny, t: &DataTable, mut info: CallbackInfo, mut event: DataTableEvent) -> Update {
+    // The note of a cut copy lasts until the next action of the table.
+    if event.kind != DataTableEventKind::Copy {
+        event.view.forget_cut_copy();
+    }
     if event.view.is_sorting()
         && matches!(event.kind, DataTableEventKind::Sort | DataTableEventKind::Filter)
     {
@@ -4786,6 +4901,7 @@ fn commit_edit(data: &mut RefAny, t: &DataTable, geo: &Geometry, info: CallbackI
         return fire(t, info, e);
     }
     let mut next = without_edit(view);
+    next.forget_cut_copy();
     if step != 0 {
         let last = i64::try_from(t.columns.len()).unwrap_or(1).saturating_sub(1).max(0);
         let column = (i64::from(view.edit_column) + i64::from(step)).clamp(0, last);
@@ -4836,7 +4952,7 @@ extern "C" fn on_table_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         DataTableEditTarget::None => {
             if key == VirtualKeyCode::C && ctrl {
                 info.prevent_default();
-                return copy_rows(&t, info);
+                return copy_rows(&mut data, &t, info);
             }
             match table_key(&t, &geo, key, shift, ctrl) {
                 Some(event) => {
@@ -4900,23 +5016,21 @@ extern "C" fn on_table_text(mut data: RefAny, mut info: CallbackInfo) -> Update 
 }
 
 /// The selected rows onto the clipboard (tab-separated text and an HTML
-/// table), then the app hears it.
-fn copy_rows(t: &DataTable, mut info: CallbackInfo) -> Update {
-    let rows = copied_rows(t);
-    if rows.len() < 2 {
+/// table), then the app hears it: how many rows went, of how many selected.
+fn copy_rows(data: &mut RefAny, t: &DataTable, mut info: CallbackInfo) -> Update {
+    let copied = copied_rows(t);
+    if copied.rows.len() < 2 {
         return Update::DoNothing;
     }
-    let tsv = crate::widgets::cell_grid::cells_to_tsv(&rows);
-    let html = crate::widgets::cell_grid::cells_to_html(&rows);
+    let tsv = crate::widgets::cell_grid::cells_to_tsv(&copied.rows);
+    let html = crate::widgets::cell_grid::cells_to_html(&copied.rows);
     info.set_clipboard_content(crate::managers::selection::ClipboardContent {
         plain_text: AzString::from(tsv.clone()),
         styled_runs: crate::managers::selection::StyledTextRunVec::from_const_slice(&[]),
         html: Some(AzString::from(html)).into(),
         ..Default::default()
     });
-    let mut e = DataTableEvent::create(DataTableEventKind::Copy, t.view.clone());
-    e.text = AzString::from(tsv);
-    fire(t, info, e)
+    deliver(data, t, info, copy_event(t, &copied, tsv))
 }
 
 /// The engine's Copy (a menu's, or Ctrl+C while it claims the shortcut).
@@ -4928,7 +5042,7 @@ extern "C" fn on_table_copy(mut data: RefAny, mut info: CallbackInfo) -> Update 
         return Update::DoNothing;
     }
     info.prevent_default();
-    copy_rows(&t, info)
+    copy_rows(&mut data, &t, info)
 }
 
 /// A press: sort, resize, filter, select, page or grab a thumb. A cell

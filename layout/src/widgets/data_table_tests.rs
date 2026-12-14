@@ -1018,12 +1018,14 @@ fn copy_puts_the_titles_and_the_selected_rows_in_their_shown_order() {
     let mut t = small();
     t.view = click_select(&t, &t.view, 2, false, false);
     t.view = click_select(&t, &t.view, 3, true, false);
-    let rows = copied_rows(&t);
+    let copied = copied_rows(&t);
+    assert_eq!((copied.copied(), copied.selected), (2, 2));
+    let rows = copied.rows;
     assert_eq!(rows.len(), 3, "the titles and two rows");
     assert_eq!(rows[0], vec!["Name", "Amount", "Date", "City", "Code"]);
     assert_eq!(rows[1][4], "C0002");
     assert_eq!(rows[2][4], "C0003");
-    assert!(copied_rows(&small()).is_empty(), "nothing selected, no cursor: nothing");
+    assert!(copied_rows(&small()).rows.is_empty(), "nothing selected, no cursor: nothing");
 }
 
 #[test]
