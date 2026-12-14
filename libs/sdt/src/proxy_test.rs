@@ -1,0 +1,205 @@
+use azul_crypto::rng::testing::SeqRng;
+use azul_storage::testing::TempDir;
+
+use super::*;
+
+fn record(object: Option<&str>, publisher: Option<&str>) -> String {
+    let mut text = format!("{RECORD_HEADER}\nlogin deploy@example.org\nssh-port 2222\nkey /home/me/.ssh/id_ed25519\nbind 0.0.0.0\nport 8080\nbridge-public {}\nversion azproxy_0.1.0\n", "04".repeat(32));
+    if let Some(object) = object {
+        text.push_str(&format!("object {object}\n"));
+    }
+    if let Some(publisher) = publisher {
+        text.push_str(&format!("publisher {publisher}\n"));
+    }
+    text
+}
+
+fn save(home: &Path, name: &str, text: &str) {
+    fs::create_dir_all(home.join("proxies")).unwrap();
+    fs::write(home.join("proxies").join(name), text).unwrap();
+}
+
+#[test]
+fn a_name_is_plain_and_short_and_a_host_is_lower_case() {
+    for good in ["web", "my-site.1", "a_b", "A"] {
+        assert!(valid_name(good), "{good}");
+    }
+    for bad in ["", ".hidden", "-x", "a b", "a/b", "ü", &"x".repeat(NAME_MAX + 1)] {
+        assert!(!valid_name(bad), "{bad:?}");
+    }
+    for good in ["pages.example.org", "a", "a-b.c1", "127.0.0.1"] {
+        assert!(valid_host(good), "{good}");
+    }
+    for bad in ["", "A.test", "a b", "-a", "a-", ".a", "a.", "a..b", "a:80", "[::1]", "a/b", &"a".repeat(HOST_MAX + 1)] {
+        assert!(!valid_host(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn an_object_is_a_plain_name_in_a_drive_and_a_record_with_another_is_refused() {
+    for good in ["site.sdt", "pages/site.sdt", "a b/c.sdt", &"x".repeat(OBJECT_MAX)] {
+        assert!(plain_object(good), "{good:?}");
+    }
+    for bad in ["", "/site.sdt", "a//b", "./a", "a/../b", "../a", "a/.", ".azlin/x", "a\u{7}b", &"x".repeat(OBJECT_MAX + 1)] {
+        assert!(!plain_object(bad), "{bad:?}");
+    }
+    for bad in ["../../etc/passwd", "/abs/path", "a//b"] {
+        let error = read_target("web", &record(Some(bad), None)).unwrap_err();
+        assert_eq!(error.code, "sdt-record", "{bad}");
+        assert!(error.detail.contains("bad object"), "{}", error.detail);
+    }
+}
+
+#[test]
+fn the_identity_of_a_drive_is_one_text_wherever_it_is_written() {
+    assert_eq!(bucket_drive("https://S3.Example.org/", "pages"), "bucket https://s3.example.org pages");
+    assert_eq!(bucket_drive(" https://s3.example.org ", " pages "), bucket_drive("https://s3.example.org/", "pages"));
+    assert_eq!(folder_drive("127.0.0.1", "/srv/pages/"), "folder localhost /srv/pages");
+    assert_eq!(folder_drive("LOCALHOST", "/srv/pages"), folder_drive("[::1]", "/srv/pages"));
+    assert_eq!(folder_drive("Example.org", "/srv/my pages"), "folder example.org /srv/my pages");
+    assert_eq!(folder_drive("localhost", "/"), "folder localhost /");
+    assert_ne!(folder_drive("example.org", "/srv/pages"), folder_drive("localhost", "/srv/pages"), "the same path on another computer is another drive");
+    assert!(is_this_computer("127.0.0.1") && is_this_computer("::1") && is_this_computer("Localhost") && !is_this_computer("example.org"));
+    for good in ["bucket https://s3.example.org pages", "folder localhost /srv/my pages", "folder example.org /"] {
+        assert!(valid_drive(good), "{good}");
+    }
+    let long = format!("folder h /{}", "x".repeat(DRIVE_MAX));
+    for bad in ["", "bucket https://x", "bucket https://x a b", "folder host", "volume a b", "bucket a\u{7} b", "folder  /x", long.as_str()] {
+        assert!(!valid_drive(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_record_carries_the_drive_between_the_object_and_the_publisher() {
+    let with = |drive: &str| record(Some("pages/site.sdt"), Some(&"06".repeat(32))).replace("object pages/site.sdt\n", &format!("object pages/site.sdt\n{drive}\n"));
+    let read = read_target("web", &with("drive bucket https://s3.example.org pages")).unwrap();
+    assert_eq!(read.drive.as_deref(), Some("bucket https://s3.example.org pages"));
+    assert_eq!((read.object.as_deref(), read.publisher), (Some("pages/site.sdt"), Some([6; 32])));
+    assert_eq!(read_target("web", &record(Some("pages/site.sdt"), None)).unwrap().drive, None, "a record of an earlier azproxy has none");
+    for bad in ["drive nonsense", "drive bucket https://s3.example.org", "drive folder localhost"] {
+        let error = read_target("web", &with(bad)).unwrap_err();
+        assert_eq!(error.code, "sdt-record", "{bad}");
+        assert!(error.detail.contains("bad drive"), "{}", error.detail);
+    }
+    let late = record(Some("pages/site.sdt"), Some(&"06".repeat(32))) + "drive bucket https://s3.example.org pages\n";
+    assert!(read_target("web", &late).is_err(), "the lines keep their order");
+}
+
+#[test]
+fn the_home_is_the_variable_then_the_config_folder_then_the_user_home() {
+    assert_eq!(home_dir(Some("/h"), Some("/x"), Some("/u")), Some(PathBuf::from("/h")));
+    assert_eq!(home_dir(None, Some("/x"), Some("/u")), Some(PathBuf::from("/x/azproxy")));
+    assert_eq!(home_dir(Some(""), None, Some("/u")), Some(PathBuf::from("/u/.config/azproxy")));
+    assert_eq!(home_dir(None, None, None), None);
+}
+
+#[test]
+fn a_record_is_read_with_and_without_its_optional_lines() {
+    let plain = read_target("web", &record(None, None)).unwrap();
+    assert_eq!((plain.name.as_str(), plain.login.as_str(), plain.port, plain.bridge_public, plain.object.as_deref(), plain.publisher), ("web", "deploy@example.org", 8080, [4; 32], None, None));
+    assert_eq!(plain.address(), "example.org:8080");
+    assert!(!plain.follows_a_link());
+    let full = read_target("web", &record(Some("pages/site.sdt"), Some(&"06".repeat(32)))).unwrap();
+    assert_eq!((full.object.as_deref(), full.publisher), (Some("pages/site.sdt"), Some([6; 32])));
+    assert!(!full.follows_a_link());
+    let link = read_target("web", &record(Some("https://drive.azlin.io/l/abcdefghijkl"), None)).unwrap();
+    assert!(link.follows_a_link());
+}
+
+#[test]
+fn a_record_that_is_not_exactly_the_shape_is_refused_with_a_sentence() {
+    let good = record(None, None);
+    let cases: Vec<(String, &str)> = vec![
+        (good.replace("azproxy-record 1", "azproxy-record 2"), "another version"),
+        (good.replace("azproxy-record 1", "something 1"), "not a file of this kind"),
+        (good.replace("login deploy@example.org", "login nobody"), "bad login"),
+        (good.replace("ssh-port 2222", "ssh-port 0"), "bad ssh-port"),
+        (good.replace("port 8080", "port 99999"), "bad port"),
+        (good.replace(&"04".repeat(32), "04"), "bad bridge-public"),
+        (good.replace("bind 0.0.0.0\nport 8080\n", "port 8080\nbind 0.0.0.0\n"), "expected \"bind\""),
+        (format!("{good}surprise 1\n"), "does not know"),
+        (format!("{good}publisher nothex\n"), "bad publisher"),
+        (good.replace("version azproxy_0.1.0\n", ""), "ends before"),
+        ("x".repeat(MAX_FILE_BYTES + 1), "over"),
+        (String::new(), "line 1 should be"),
+    ];
+    for (text, word) in cases {
+        let error = read_target("web", &text).unwrap_err();
+        assert_eq!(error.code, "sdt-record", "{word}");
+        assert!(error.detail.contains(word), "{word}: {}", error.detail);
+    }
+}
+
+#[test]
+fn a_proxy_is_loaded_by_its_name_and_a_missing_one_says_what_to_run() {
+    let dir = TempDir::new("sdt-proxy");
+    save(dir.path(), "web", &record(Some("pages/site.sdt"), None));
+    let target = load(dir.path(), "web").unwrap();
+    assert_eq!(target.object.as_deref(), Some("pages/site.sdt"));
+    for name in ["nope", "../web", "", ".hidden"] {
+        let error = load(dir.path(), name).unwrap_err();
+        assert_eq!(error.code, "sdt-no-proxy", "{name:?}");
+        assert!(error.detail.contains("azproxy install --ssh"), "{}", error.detail);
+    }
+    save(dir.path(), "broken", "not a record\n");
+    assert_eq!(load(dir.path(), "broken").unwrap_err().code, "sdt-record");
+    save(dir.path(), "huge", &"x".repeat(MAX_FILE_BYTES + 1));
+    assert_eq!(load(dir.path(), "huge").unwrap_err().code, "sdt-record");
+}
+
+#[test]
+fn the_proxies_are_listed_sorted_and_a_name_that_is_none_is_left_out() {
+    let dir = TempDir::new("sdt-proxy");
+    assert!(proxies(dir.path()).is_empty());
+    for name in ["zeta", "alpha", "mid.1"] {
+        save(dir.path(), name, &record(None, None));
+    }
+    save(dir.path(), ".hidden", &record(None, None));
+    assert_eq!(proxies(dir.path()), ["alpha", "mid.1", "zeta"]);
+}
+
+#[test]
+fn the_site_id_is_made_once_and_kept_for_the_proxy() {
+    let dir = TempDir::new("sdt-proxy");
+    let first = site_id(dir.path(), "web", None, &mut SeqRng::counting(1, 16)).unwrap();
+    assert_eq!(site_id(dir.path(), "web", None, &mut SeqRng::counting(2, 16)).unwrap(), first);
+    assert_ne!(site_id(dir.path(), "other", None, &mut SeqRng::counting(3, 16)).unwrap(), first);
+    assert_eq!(site_id(dir.path(), "bad name", None, &mut SeqRng::counting(1, 16)).unwrap_err().code, "sdt-name");
+    let text = fs::read_to_string(dir.path().join("sites/web")).unwrap();
+    assert_eq!(text, format!("{SITE_HEADER}\nid {}\n", hex(&first)));
+    fs::write(dir.path().join("sites/web"), "azproxy-site-id 1\nid 12\n").unwrap();
+    let error = site_id(dir.path(), "web", None, &mut SeqRng::counting(1, 16)).unwrap_err();
+    assert_eq!(error.code, "sdt-site-file");
+    assert!(error.detail.contains("32 hexadecimal digits"), "{}", error.detail);
+    fs::write(dir.path().join("sites/web"), "something\n").unwrap();
+    assert_eq!(site_id(dir.path(), "web", None, &mut SeqRng::counting(1, 16)).unwrap_err().code, "sdt-site-file");
+}
+
+#[test]
+fn every_site_of_a_proxy_has_an_id_of_its_own_and_a_name_that_is_no_host_has_none() {
+    let dir = TempDir::new("sdt-proxy");
+    let plain = site_id(dir.path(), "web", None, &mut SeqRng::counting(1, 16)).unwrap();
+    let a = site_id(dir.path(), "web", Some("a.test"), &mut SeqRng::counting(2, 16)).unwrap();
+    let b = site_id(dir.path(), "web", Some("b.test"), &mut SeqRng::counting(3, 16)).unwrap();
+    assert!(a != plain && b != plain && a != b);
+    assert_eq!(site_id(dir.path(), "web", Some("a.test"), &mut SeqRng::counting(9, 16)).unwrap(), a, "made once");
+    assert_ne!(site_id(dir.path(), "other", Some("a.test"), &mut SeqRng::counting(4, 16)).unwrap(), a, "the same host on another proxy is another site");
+    for bad in ["../x", "A.test", "", "a b"] {
+        assert_eq!(site_id(dir.path(), "web", Some(bad), &mut SeqRng::counting(1, 16)).unwrap_err().code, "sdt-site-name", "{bad:?}");
+    }
+    let long = format!("{}.test", "a".repeat(246));
+    assert_eq!(site_id(dir.path(), "web", Some(&long), &mut SeqRng::counting(1, 16)).unwrap_err().code, "sdt-site-name", "a name that would not fit as a file name");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_id_file_and_its_folder_are_for_the_owner_only_and_no_part_file_is_left() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("sdt-proxy");
+    site_id(dir.path(), "web", None, &mut SeqRng::counting(1, 16)).unwrap();
+    let mode = |path: PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(dir.path().join("sites")), 0o700);
+    assert_eq!(mode(dir.path().join("sites/web")), 0o600);
+    let names: Vec<String> = fs::read_dir(dir.path().join("sites")).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(names, ["web"]);
+}

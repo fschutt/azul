@@ -1,0 +1,159 @@
+use azul_crypto::rng::OsRng;
+use azul_storage::testing::TempDir;
+
+use super::*;
+use crate::{
+    error::Kind,
+    keys::BridgeKey,
+    reader::{Container, OpenOptions},
+    suite::Suite,
+};
+
+struct Bench {
+    dir: TempDir,
+    folder: PathBuf,
+    owner: OwnerKeys,
+    bridge: BridgeKey,
+}
+
+fn bench() -> Bench {
+    let dir = TempDir::new("sdt-package");
+    fs::create_dir_all(dir.path().join("site/docs")).unwrap();
+    fs::write(dir.path().join("site/index.html"), b"<h1>front</h1>").unwrap();
+    fs::write(dir.path().join("site/docs/a.txt"), b"a").unwrap();
+    let folder = dir.path().join("site");
+    Bench { dir, folder, owner: OwnerKeys::generate(Suite::V1, &mut OsRng).unwrap(), bridge: BridgeKey::generate(Suite::V1, &mut OsRng).unwrap() }
+}
+
+fn request<'a>(bench: &'a Bench, out: &'a Path) -> Request<'a> {
+    Request { folder: &bench.folder, out, proxy_public: bench.bridge.slot_public(), site_id: [7; 16], version: Some(3), name: None, fallback_name: "pages", allow: Vec::new(), now: 1_800_000_000, generator: "a test 1" }
+}
+
+fn make(bench: &Bench, request: &Request<'_>) -> Result<Packaged> {
+    package(request, &bench.owner, &Limits::default(), &mut OsRng)
+}
+
+fn leftovers(dir: &Path) -> usize {
+    fs::read_dir(dir).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().contains(".part-")).count()
+}
+
+#[test]
+fn a_folder_becomes_a_file_the_proxy_opens_and_the_owner_signed_and_reads_back() {
+    let bench = bench();
+    let out = bench.dir.path().join("site.sdt");
+    let made = make(&bench, &request(&bench, &out)).unwrap();
+    assert_eq!((made.files, made.version, made.site_id), (2, 3, [7; 16]));
+    assert_eq!(made.publisher, bench.owner.signer_public());
+    let bytes = fs::read(&out).unwrap();
+    let by_proxy = Container::open(bytes.clone(), &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
+    assert_eq!((by_proxy.version(), by_proxy.root()), (3, made.root));
+    assert_eq!(by_proxy.signed_by(), Some(bench.owner.signer_public()));
+    assert_eq!(by_proxy.manifest().name, "site");
+    let by_owner = Container::open(bytes, &*bench.owner.slot_secret, &OpenOptions::default()).unwrap();
+    assert_eq!(by_owner.root(), made.root, "the owner reads the file back with the key of the owner's slot");
+    let mut seen = Vec::new();
+    by_proxy
+        .for_each_file(|row, body| {
+            seen.push((row.path.clone(), body.to_vec()));
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(seen, [("/docs/a.txt".to_string(), b"a".to_vec()), ("/index.html".to_string(), b"<h1>front</h1>".to_vec())]);
+    assert_eq!(leftovers(bench.dir.path()), 0);
+}
+
+#[test]
+fn the_default_version_is_the_time_and_a_name_and_a_generator_are_written() {
+    let bench = bench();
+    let out = bench.dir.path().join("site.sdt");
+    let made = make(&bench, &Request { version: None, name: Some("Front page"), ..request(&bench, &out) }).unwrap();
+    assert_eq!(made.version, 1_800_000_000);
+    let container = Container::open(fs::read(&out).unwrap(), &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
+    assert_eq!((container.manifest().name.as_str(), container.version()), ("Front page", 1_800_000_000));
+    assert_eq!(container.manifest().generator, "a test 1");
+}
+
+#[test]
+fn a_folder_without_a_name_takes_the_fallback_name() {
+    let bench = bench();
+    let out = bench.dir.path().join("site.sdt");
+    let folder = bench.folder.join("..");
+    make(&bench, &Request { folder: &folder, ..request(&bench, &out) }).unwrap();
+    let container = Container::open(fs::read(&out).unwrap(), &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
+    assert_eq!(container.manifest().name, "pages");
+}
+
+#[test]
+fn a_secret_name_is_refused_unless_it_is_named_and_nothing_is_left_behind() {
+    let bench = bench();
+    fs::write(bench.folder.join(".env"), b"KEY=1").unwrap();
+    let out = bench.dir.path().join("site.sdt");
+    let error = make(&bench, &request(&bench, &out)).unwrap_err();
+    assert_eq!((error.kind, error.code), (Kind::SecretName, "sdt-secret-name"));
+    assert!(!out.exists());
+    assert_eq!(leftovers(bench.dir.path()), 0);
+    let named = make(&bench, &Request { allow: vec!["/.env".to_string()], ..request(&bench, &out) }).unwrap();
+    assert_eq!(named.files, 3);
+}
+
+#[test]
+fn a_cap_names_its_setting_and_leaves_no_file() {
+    let bench = bench();
+    let out = bench.dir.path().join("site.sdt");
+    let few = Limits { entries: 1, ..Limits::default() };
+    let error = package(&request(&bench, &out), &bench.owner, &few, &mut OsRng).unwrap_err();
+    assert_eq!(error.kind, Kind::TooLarge);
+    assert!(error.detail.contains("entries"), "{}", error.detail);
+    let short = Limits { path_bytes: 4, ..Limits::default() };
+    let error = package(&request(&bench, &out), &bench.owner, &short, &mut OsRng).unwrap_err();
+    assert!(error.detail.contains("path-bytes"), "{}", error.detail);
+    assert!(!out.exists());
+    assert_eq!(leftovers(bench.dir.path()), 0);
+}
+
+#[test]
+fn a_name_that_is_too_long_or_empty_is_refused_with_its_range() {
+    let bench = bench();
+    let out = bench.dir.path().join("site.sdt");
+    let long = "n".repeat(257);
+    let error = make(&bench, &Request { name: Some(&long), ..request(&bench, &out) }).unwrap_err();
+    assert_eq!(error.code, "sdt-input-name");
+    assert!(error.detail.contains("1 to 256"), "{}", error.detail);
+    assert!(!out.exists());
+}
+
+#[test]
+fn a_folder_that_is_not_there_or_is_a_file_and_a_place_that_cannot_be_written_are_named() {
+    let bench = bench();
+    let out = bench.dir.path().join("site.sdt");
+    let none = bench.dir.path().join("none");
+    assert_eq!(make(&bench, &Request { folder: &none, ..request(&bench, &out) }).unwrap_err().kind, Kind::Io);
+    let file = bench.folder.join("index.html");
+    assert_eq!(make(&bench, &Request { folder: &file, ..request(&bench, &out) }).unwrap_err().code, "sdt-input-folder");
+    let nowhere = bench.dir.path().join("no/such/folder/site.sdt");
+    assert_eq!(make(&bench, &request(&bench, &nowhere)).unwrap_err().kind, Kind::Io);
+    assert_eq!(leftovers(bench.dir.path()), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_folder_is_refused() {
+    let bench = bench();
+    std::os::unix::fs::symlink("/etc/hosts", bench.folder.join("hosts")).unwrap();
+    let out = bench.dir.path().join("site.sdt");
+    assert_eq!(make(&bench, &request(&bench, &out)).unwrap_err().code, "sdt-folder-link");
+    assert!(!out.exists());
+}
+
+#[test]
+fn a_second_build_replaces_the_file_and_keeps_the_site_id() {
+    let bench = bench();
+    let out = bench.dir.path().join("site.sdt");
+    let first = make(&bench, &request(&bench, &out)).unwrap();
+    fs::write(bench.folder.join("index.html"), b"<h1>two</h1>").unwrap();
+    let second = make(&bench, &Request { version: Some(4), ..request(&bench, &out) }).unwrap();
+    assert_eq!(first.site_id, second.site_id);
+    assert_ne!(first.root, second.root);
+    let container = Container::open(fs::read(&out).unwrap(), &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
+    assert_eq!(container.version(), 4);
+}

@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod custody;
 pub mod error;
 pub mod folder;
 pub mod json;
@@ -19,14 +20,22 @@ pub mod keys;
 pub mod limits;
 pub mod manifest;
 pub mod meta;
+pub mod package;
 pub mod path;
 pub mod prelude;
+pub mod proxy;
 pub mod reader;
 pub mod source;
 pub mod suite;
 pub mod text;
 pub mod tree;
 pub mod writer;
+
+/// The random source the functions of this crate take, and the one of the operating system: re-exported so that a caller needs no
+/// crate of its own for it.
+pub mod rng {
+    pub use azul_crypto::rng::{OsRng, Rng};
+}
 
 pub use error::{Kind, Result, SdtError};
 pub use keys::{BridgeKey, OwnerKeys};
