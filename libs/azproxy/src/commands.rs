@@ -50,13 +50,13 @@ pub fn keygen(root: &Path, out: &mut dyn Write) -> Result<(), Failure> {
     say(out, &format!("AZ-STATE={state}"))
 }
 
-/// Prints the unit.
+/// Prints the unit of the instance `instance` of a proxy that keeps its state in `root`.
 ///
 /// # Errors
 ///
 /// A usage failure (64) for a root that does not belong in a unit.
-pub fn print_unit(root: &str, out: &mut dyn Write) -> Result<(), Failure> {
-    let text = unit::unit_text(root)?;
+pub fn print_unit(root: &str, instance: &unit::Instance, out: &mut dyn Write) -> Result<(), Failure> {
+    let text = unit::unit_text(root, instance)?;
     out.write_all(text.as_bytes()).map_err(|error| Failure::io("the output", &error))
 }
 

@@ -108,7 +108,7 @@ pub(crate) mod remote_push {
         home::{split_login, Home},
         random::hex_token,
         remote::{pick, picked_site, site_fragment, trust_host, Remote, SCRIPT_SECONDS},
-        unit::{BINARY_PATH, USER},
+        unit::{Instance, BINARY_PATH},
     };
 
     /// The script that makes the private folder the file is copied to.
@@ -117,32 +117,33 @@ pub(crate) mod remote_push {
         format!("set -eu\numask 077\nmkdir -m 0700 {}\necho 'STAGE=ok'\n", sh_quote(stage))
     }
 
-    /// The script that hands the copied file to `accept` as the user the proxy runs as, for the site `site` (or the
-    /// only site the proxy has). `limits` are the `--limit` arguments, already checked by the caller.
+    /// The script that hands the copied file to `accept` as the user the proxy of the instance `instance` runs as, for the
+    /// site `site` (or the only site the proxy has). `limits` are the `--limit` arguments, already checked by the caller.
     ///
     /// # Errors
     ///
     /// A usage failure (64) for a site that is no host name.
-    pub fn accept_script(stage: &str, root: &str, site: Option<&str>, limits: &[String]) -> Result<String, Failure> {
+    pub fn accept_script(stage: &str, instance: &Instance, site: Option<&str>, limits: &[String]) -> Result<String, Failure> {
         let flags: String = limits.iter().map(|limit| format!(" --limit {}", sh_quote(limit))).collect();
         let chosen = site_fragment(site)?;
+        let (root, user, config) = (instance.root(), instance.user(), instance.config_flag());
         Ok(format!(
-            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; AS='runuser -u {USER} --'; else SUDO='sudo -n'; AS='sudo -n -u {USER}'; fi\n\
+            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; AS='runuser -u {user} --'; else SUDO='sudo -n'; AS='sudo -n -u {user}'; fi\n\
              STAGE={stage}\nROOT={root}\nBIN={BINARY_PATH}\n\
              trap '$SUDO rm -rf \"$STAGE\"' EXIT\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              {chosen}\
-             $SUDO install -d -m 0700 -o {USER} -g {USER} \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/incoming\"\n\
-             $SUDO install -m 0600 -o {USER} -g {USER} \"$STAGE/push.sdt\" \"$ROOT/sites/$SITE/incoming/push.sdt\"\n\
+             $SUDO install -d -m 0700 -o {user} -g {user} \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/incoming\"\n\
+             $SUDO install -m 0600 -o {user} -g {user} \"$STAGE/push.sdt\" \"$ROOT/sites/$SITE/incoming/push.sdt\"\n\
              RC=0\n\
-             OUT=$($AS \"$BIN\" accept \"$ROOT/sites/$SITE/incoming/push.sdt\" --root \"$ROOT\" --site \"$SITE\"{flags} 2>&1) || RC=$?\n\
+             OUT=$($AS \"$BIN\" accept \"$ROOT/sites/$SITE/incoming/push.sdt\"{config} --root \"$ROOT\" --site \"$SITE\"{flags} 2>&1) || RC=$?\n\
              $SUDO rm -f \"$ROOT/sites/$SITE/incoming/push.sdt\"\n\
              echo \"AZ-RC=$RC\"\n\
              echo \"AZ-NOTE=$(printf '%s' \"$OUT\" | tail -n 1)\"\n\
              echo \"AZ-SITE=$SITE\"\n\
              echo 'AZ-STATE=changed'\n",
             stage = sh_quote(stage),
-            root = sh_quote(root),
+            root = sh_quote(&root),
         ))
     }
 
@@ -186,7 +187,7 @@ pub(crate) mod remote_push {
         trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
         let stage = format!("/tmp/azlin-stage.azproxy-{}", hex_token(rng, 8)?);
         // Before anything is sent: a name that is no host is a failure here and leaves nothing on the server.
-        let script = accept_script(&stage, &crate::connect::server_root().display().to_string(), site, limits)?;
+        let script = accept_script(&stage, &record.server()?, site, limits)?;
         remote.run_ok(&stage_script(&stage), SCRIPT_SECONDS, "making a private folder on the server")?;
         say(err, format!("[2/3] copying {} ({size} bytes) to {name}", file.display()));
         remote.copy(file, &format!("{stage}/push.sdt"))?;

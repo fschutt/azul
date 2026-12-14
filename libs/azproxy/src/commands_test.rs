@@ -3,6 +3,7 @@ use std::net::TcpListener;
 use azul_storage::testing::TempDir;
 
 use super::*;
+use crate::unit::Instance;
 
 fn lines(bytes: Vec<u8>) -> Vec<String> {
     String::from_utf8(bytes).unwrap().lines().map(str::to_string).collect()
@@ -30,9 +31,20 @@ fn keygen_makes_the_key_once_and_prints_the_same_public_half_after() {
 #[test]
 fn print_unit_prints_the_unit_and_refuses_a_bad_root() {
     let mut out = Vec::new();
-    print_unit("/var/lib/azproxy", &mut out).unwrap();
+    print_unit("/var/lib/azproxy", &Instance::default(), &mut out).unwrap();
     assert!(String::from_utf8(out).unwrap().contains("ReadWritePaths=/var/lib/azproxy\n"));
-    assert_eq!(print_unit("relative", &mut Vec::new()).unwrap_err().exit, 64);
+    assert_eq!(print_unit("relative", &Instance::default(), &mut Vec::new()).unwrap_err().exit, 64);
+}
+
+#[test]
+fn print_unit_of_an_instance_names_its_own_user_folder_and_settings() {
+    let instance = Instance::new(Some("two")).unwrap();
+    let mut out = Vec::new();
+    print_unit("/var/lib/azproxy-two", &instance, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    for line in ["User=azproxy-two", "Group=azproxy-two", "ExecStart=/usr/local/bin/azproxy serve --config /etc/azproxy/azproxy-two.conf --root /var/lib/azproxy-two", "ReadWritePaths=/var/lib/azproxy-two"] {
+        assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+    }
 }
 
 #[test]

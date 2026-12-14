@@ -19,6 +19,7 @@ use crate::{
     place::{Place, Source},
     store::Store,
     strict::MAX_BYTES,
+    unit::Instance,
 };
 
 /// What `connect` sends.
@@ -147,25 +148,19 @@ pub fn summary(place: &Place) -> String {
     }
 }
 
-/// Where the connection's files go on a proxy that was installed by `install`.
-#[must_use]
-pub fn server_root() -> PathBuf {
-    PathBuf::from(crate::config::DEFAULT_ROOT)
-}
-
-/// Where the drive file of the site `site` is on a proxy that was installed by `install`: a place file of a drive link
-/// points there.
+/// Where the drive file of the site `site` is on a proxy that was installed by `install` as the instance `instance`: a place
+/// file of a drive link points there.
 ///
 /// # Errors
 ///
 /// A usage failure (64) for no site (the place file is written here, so the site must be known) and for a name that is
 /// no host name.
-pub fn server_drive_file(site: Option<&str>) -> Result<PathBuf, Failure> {
+pub fn server_drive_file(instance: &Instance, site: Option<&str>) -> Result<PathBuf, Failure> {
     let host = site.ok_or_else(|| Failure::usage("connect: with --proxy, name the site: --site HOST (the place file points at a file in the folder of the site)"))?;
     if !crate::store::valid_site_name(host) {
         return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
     }
-    Ok(server_root().join("sites").join(host).join("drive.json"))
+    Ok(PathBuf::from(instance.root()).join("sites").join(host).join("drive.json"))
 }
 
 #[cfg(feature = "install")]
@@ -184,7 +179,7 @@ pub(crate) mod remote_connect {
         home::{split_login, Home},
         random::hex_token,
         remote::{pick, picked_site, site_fragment, trust_host, Remote, SCRIPT_SECONDS},
-        unit::{BINARY_PATH, SERVICE, USER},
+        unit::{Instance, BINARY_PATH},
     };
 
     /// The script: the files arrive in the text itself (the standard input of `sh -s`, never an
@@ -193,8 +188,8 @@ pub(crate) mod remote_connect {
     /// # Errors
     ///
     /// A failure (1) when the random source does not answer, a usage failure (64) for a site that is no host name.
-    pub fn connect_script(bundle: &Bundle, site: Option<&str>, rng: &mut dyn Rng) -> Result<String, Failure> {
-        let root = super::server_root().display().to_string();
+    pub fn connect_script(bundle: &Bundle, site: Option<&str>, instance: &Instance, rng: &mut dyn Rng) -> Result<String, Failure> {
+        let (root, user, service, config) = (instance.root(), instance.user(), instance.service(), instance.config_flag());
         let chosen = site_fragment(site)?;
         let place = bundle.place.to_text();
         let marker = |payload: &str, rng: &mut dyn Rng| -> Result<String, Failure> {
@@ -206,23 +201,23 @@ pub(crate) mod remote_connect {
             }
         };
         let mut script = format!(
-            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nROOT={root}\nBIN={BINARY_PATH}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\n$SUDO install -d -m 0700 -o {USER} -g {USER} \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/state\"\n"
+            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nROOT={root}\nBIN={BINARY_PATH}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\n$SUDO install -d -m 0700 -o {user} -g {user} \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/state\"\n"
         );
         let word = marker(&place, rng)?;
         script.push_str(&format!("cat > \"$TMP/place\" <<'{word}'\n{place}{word}\n"));
         if let Some(json) = &bundle.drive_json {
             let word = marker(json, rng)?;
             script.push_str(&format!("cat > \"$TMP/drive\" <<'{word}'\n{}\n{word}\n", json.as_str()));
-            script.push_str(&format!("$SUDO install -m 0600 -o {USER} -g {USER} \"$TMP/drive\" \"$ROOT/sites/$SITE/drive.json\"\n"));
+            script.push_str(&format!("$SUDO install -m 0600 -o {user} -g {user} \"$TMP/drive\" \"$ROOT/sites/$SITE/drive.json\"\n"));
         }
         script.push_str(&format!(
-            "$SUDO install -m 0600 -o {USER} -g {USER} \"$TMP/place\" \"$ROOT/sites/$SITE/place.txt\"\n\
+            "$SUDO install -m 0600 -o {user} -g {user} \"$TMP/place\" \"$ROOT/sites/$SITE/place.txt\"\n\
              $SUDO rm -f \"$ROOT/sites/$SITE/state/seen.txt\" \"$ROOT/sites/$SITE/state/status.txt\"\n\
-             $SUDO systemctl restart {SERVICE}\n\
+             $SUDO systemctl restart {service}\n\
              LINE=''\n\
-             for _ in $(seq 1 30); do\n  LINE=$($SUDO \"$BIN\" status --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^state  *//p' | head -n 1) || true\n  case \"$LINE\" in 'no look yet'|'') sleep 1 ;; *) break ;; esac\ndone\n\
+             for _ in $(seq 1 30); do\n  LINE=$($SUDO \"$BIN\" status{config} --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^state  *//p' | head -n 1) || true\n  case \"$LINE\" in 'no look yet'|'') sleep 1 ;; *) break ;; esac\ndone\n\
              echo \"AZ-STATUS=$LINE\"\n\
-             echo \"AZ-NOTE=$($SUDO \"$BIN\" status --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^note  *//p' | head -n 1)\"\n\
+             echo \"AZ-NOTE=$($SUDO \"$BIN\" status{config} --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^note  *//p' | head -n 1)\"\n\
              echo \"AZ-SITE=$SITE\"\n\
              echo 'AZ-STATE=changed'\n"
         ));
@@ -250,7 +245,8 @@ pub(crate) mod remote_connect {
         let mut never = |_: &azworkspace_core::ssh::HostKey| false;
         trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
         say(err, format!("[2/3] sending the place to {name} ({})", summary(&bundle.place)));
-        let script = connect_script(bundle, site, rng)?;
+        let instance = record.server()?;
+        let script = connect_script(bundle, site, &instance, rng)?;
         say(err, "[3/3] waiting for the first look at the place".to_string());
         let output = remote.run_ok(&script, SCRIPT_SECONDS, "connect")?;
         let status = pick(&output, "AZ-STATUS").unwrap_or_default();

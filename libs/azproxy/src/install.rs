@@ -10,6 +10,10 @@
 //!    computer (so that `site remove` and `set` are taken), the unit; the service is started, or restarted when the
 //!    program, the unit or the settings changed.
 //! 4. check: the service is active and answers on its port.
+//!
+//! A server can run more than one proxy. The first has the names azproxy has always used. Another is an instance
+//! (`--instance NAME`, see [`Instance`]) with a user, a state folder, a settings file and a service of its own; the
+//! program is shared. The name is checked before any name of a unit, a user or a path is made from it.
 
 use std::{
     io::Write,
@@ -36,7 +40,7 @@ use crate::{
     random::hex_token,
     remote::{pick, state, trust_host, Remote, SCRIPT_SECONDS},
     tls::Policy,
-    unit::{BINARY_PATH, CONFIG_PATH, SERVICE, USER},
+    unit::{Instance, BINARY_PATH},
 };
 
 /// The largest program this command copies.
@@ -60,6 +64,8 @@ pub struct InstallArgs {
     /// Refuse a visitor that lists no hybrid key exchange group.
     pub require_post_quantum: bool,
     pub host_key: Option<String>,
+    /// The name of the instance on the server, when this proxy is not the first one there (`--instance`).
+    pub instance: Option<String>,
 }
 
 /// The lines of the settings file for HTTPS, from what `install` was given; empty when it was given nothing about
@@ -108,6 +114,21 @@ pub fn parse_target(target: &str) -> Result<(String, u16), Failure> {
     };
     split_login(login)?;
     Ok((login.to_string(), port))
+}
+
+/// What the proxy is called on this computer when `--name` is not given: the host, and for an instance the host and the
+/// name of the instance (the host is cut short so that the name of the instance stays, and no instance takes the record
+/// of another).
+#[must_use]
+pub fn default_name(host: &str, instance: &Instance) -> String {
+    match instance.name() {
+        None => host.chars().take(NAME_MAX).collect(),
+        Some(other) => {
+            let suffix = format!("-{other}");
+            let room = NAME_MAX.saturating_sub(suffix.len());
+            format!("{}{suffix}", host.chars().take(room).collect::<String>())
+        }
+    }
 }
 
 /// What the server is.
@@ -202,16 +223,18 @@ pub fn find_binary(explicit: Option<&Path>, beside: Option<&Path>, triple: &str)
 /// lines the settings have. `control_public` is the text of the public control key of the owner: the proxy takes it as
 /// the only key it takes records from, unless it has another one (then the script says `CONTROL=other` and changes nothing).
 #[must_use]
-pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_config: bool, https: Option<&str>, control_public: &str) -> String {
+#[allow(clippy::too_many_arguments)]
+pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_config: bool, https: Option<&str>, control_public: &str, instance: &Instance) -> String {
+    let (service, user, root, config, instance_flag) = (instance.service(), instance.user(), instance.root(), instance.config_path(), instance.instance_flag());
     format!(
         r#"set -eu
 if [ "$(id -u)" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi
 STAGE={stage}
 WANT={sha256}
 BIN={BINARY_PATH}
-CONF={CONFIG_PATH}
-ROOT=/var/lib/azproxy
-UNIT=/etc/systemd/system/{SERVICE}
+CONF={config}
+ROOT={root}
+UNIT=/etc/systemd/system/{service}
 BIND={bind}
 PORT={port}
 FORCE={force}
@@ -226,11 +249,11 @@ CHANGED=0
 BIN_CHANGED=0
 CONF_CHANGED=0
 UNIT_CHANGED=0
-if ! id {USER} >/dev/null 2>&1; then
-  $SUDO useradd --system --user-group --home-dir "$ROOT" --no-create-home --shell /usr/sbin/nologin {USER}
+if ! id {user} >/dev/null 2>&1; then
+  $SUDO useradd --system --user-group --home-dir "$ROOT" --no-create-home --shell /usr/sbin/nologin {user}
   CHANGED=1
 fi
-$SUDO install -d -m 0700 -o {USER} -g {USER} "$ROOT"
+$SUDO install -d -m 0700 -o {user} -g {user} "$ROOT"
 $SUDO install -d -m 0755 /etc/azproxy
 if ! $SUDO cmp -s "$STAGE/azproxy" "$BIN" 2>/dev/null; then
   $SUDO install -m 0755 "$STAGE/azproxy" "$BIN.new"
@@ -267,23 +290,23 @@ case "$CONTROL_RC:$CONTROL_OUT" in
   2:*) echo 'CONTROL=other' ;;
   *) echo 'AZ-ERROR=trust' >&2; exit 43 ;;
 esac
-$SUDO chown -R {USER}:{USER} "$ROOT"
+$SUDO chown -R {user}:{user} "$ROOT"
 printf '%s\n' "$KEYS" | grep '^BRIDGE_PUBLIC='
 case "$KEYS" in *AZ-STATE=changed*) CHANGED=1 ;; esac
-$SUDO "$BIN" print-unit --root "$ROOT" > "$STAGE/unit"
+$SUDO "$BIN" print-unit --root "$ROOT"{instance_flag} > "$STAGE/unit"
 if ! $SUDO test -f "$UNIT" || ! $SUDO cmp -s "$STAGE/unit" "$UNIT"; then
   $SUDO install -m 0644 "$STAGE/unit" "$UNIT"
   $SUDO systemctl daemon-reload
   UNIT_CHANGED=1
   CHANGED=1
 fi
-$SUDO systemctl enable {SERVICE} >/dev/null 2>&1 || true
-ACTIVE=$(systemctl is-active {SERVICE} 2>/dev/null || true)
+$SUDO systemctl enable {service} >/dev/null 2>&1 || true
+ACTIVE=$(systemctl is-active {service} 2>/dev/null || true)
 if [ "$ACTIVE" != active ]; then
-  $SUDO systemctl start {SERVICE}
+  $SUDO systemctl start {service}
   CHANGED=1
 elif [ "$BIN_CHANGED" = 1 ] || [ "$CONF_CHANGED" = 1 ] || [ "$UNIT_CHANGED" = 1 ]; then
-  $SUDO systemctl restart {SERVICE}
+  $SUDO systemctl restart {service}
 fi
 echo "VERSION=$("$BIN" version | head -n 1)"
 if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchanged'; fi
@@ -301,17 +324,18 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
 
 /// The third script: is the service up, and does it answer.
 #[must_use]
-pub fn check_script() -> String {
+pub fn check_script(instance: &Instance) -> String {
+    let (service, config, root) = (instance.service(), instance.config_path(), instance.root());
     format!(
         r#"set -u
 if [ "$(id -u)" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi
 for _ in $(seq 1 20); do
-  if [ "$(systemctl is-active {SERVICE} 2>/dev/null || true)" = active ]; then break; fi
+  if [ "$(systemctl is-active {service} 2>/dev/null || true)" = active ]; then break; fi
   sleep 1
 done
-echo "SERVICE=$(systemctl is-active {SERVICE} 2>/dev/null || true)"
-PORT=$(sed -n 's/^port //p' {CONFIG_PATH} | head -n 1)
-HOST=$(sed -n 's/^bind //p' {CONFIG_PATH} | head -n 1)
+echo "SERVICE=$(systemctl is-active {service} 2>/dev/null || true)"
+PORT=$(sed -n 's/^port //p' {config} | head -n 1)
+HOST=$(sed -n 's/^bind //p' {config} | head -n 1)
 case "$HOST" in 0.0.0.0) HOST=127.0.0.1 ;; '::') HOST='::1' ;; esac
 CODE=''
 for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -319,13 +343,13 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
   if [ -n "$CODE" ]; then break; fi
   sleep 1
 done
-echo "BIND=$(sed -n 's/^bind //p' {CONFIG_PATH} | head -n 1)"
+echo "BIND=$(sed -n 's/^bind //p' {config} | head -n 1)"
 echo "PORT=$PORT"
 echo "HTTP=$CODE"
-if grep -q '^https-bind ' {CONFIG_PATH}; then echo 'HTTPS=on'; else echo 'HTTPS=off'; fi
-if $SUDO find /var/lib/azproxy -maxdepth 4 -name bundle.pem -path '*/tls/*' 2>/dev/null | grep -q .; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
-if [ "$(systemctl is-active {SERVICE} 2>/dev/null || true)" != active ]; then
-  $SUDO journalctl -u {SERVICE} -n 12 --no-pager 2>&1 | sed 's/^/LOG=/' || true
+if grep -q '^https-bind ' {config}; then echo 'HTTPS=on'; else echo 'HTTPS=off'; fi
+if $SUDO find {root} -maxdepth 4 -name bundle.pem -path '*/tls/*' 2>/dev/null | grep -q .; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
+if [ "$(systemctl is-active {service} 2>/dev/null || true)" != active ]; then
+  $SUDO journalctl -u {service} -n 12 --no-pager 2>&1 | sed 's/^/LOG=/' || true
 fi
 "#
     )
@@ -340,9 +364,14 @@ fi
 /// again).
 #[allow(clippy::too_many_arguments)]
 pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Option<&Path>, ask: &mut dyn FnMut(&HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+    // The name of an instance is checked first: no name of a unit, a user or a path is made from it before that.
+    let instance = Instance::new(args.instance.as_deref())?;
+    if instance.name().is_some() && args.port.is_none() {
+        return Err(Failure::usage("install --instance: give the port of this instance too: --port N. The first proxy of a server has the port 8080, and two proxies cannot listen on one port"));
+    }
     let (login, ssh_port) = parse_target(&args.ssh)?;
     let (user, host) = split_login(&login)?;
-    let name = args.name.clone().unwrap_or_else(|| host.chars().take(NAME_MAX).collect());
+    let name = args.name.clone().unwrap_or_else(|| default_name(host, &instance));
     if !valid_name(&name) {
         return Err(Failure::usage(format!("{name:?} cannot name a proxy: use letters, digits, . _ - (at most {NAME_MAX}); name it with --name")));
     }
@@ -363,6 +392,10 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
     if let Ok(known) = home.record(&name) {
         if known.login != login || known.ssh_port != ssh_port {
             return Err(Failure::new(exit::REFUSED, "name-taken", format!("the name {name:?} is a proxy on {}:{}; give this one another name with --name", known.login, known.ssh_port)));
+        }
+        if known.instance.as_deref() != instance.name() {
+            let what = known.instance.as_deref().map_or_else(|| "the first proxy".to_string(), |other| format!("the instance {other}"));
+            return Err(Failure::new(exit::REFUSED, "name-taken", format!("the name {name:?} is {what} of {login}; give this one another name with --name")));
         }
     }
     let say = |err: &mut dyn Write, line: String| {
@@ -396,24 +429,26 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
     remote.copy(&binary, &format!("{stage}/azproxy"))?;
 
     say(err, "[3/4] installing: the user, the folders, the program, the key of the proxy, the service".to_string());
-    let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some(), https.as_deref(), &control_public), SCRIPT_SECONDS, "installing")?;
+    let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some(), https.as_deref(), &control_public, &instance), SCRIPT_SECONDS, "installing")?;
     let bridge_public = pick(&installed, "BRIDGE_PUBLIC").and_then(|text| unhex::<32>(&text)).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the public key of the proxy"))?;
     let version = pick(&installed, "VERSION").unwrap_or_default();
     let changed = state(&installed) == StepState::Changed;
 
-    say(err, format!("[4/4] checking that {SERVICE} is active and answers"));
-    let checked = remote.run(&check_script(), SCRIPT_SECONDS)?;
+    let service = instance.service();
+    say(err, format!("[4/4] checking that {service} is active and answers"));
+    let checked = remote.run(&check_script(&instance), SCRIPT_SECONDS)?;
     let active = pick(&checked, "SERVICE").unwrap_or_default();
     let listening_on = pick(&checked, "PORT").and_then(|text| text.parse::<u16>().ok()).unwrap_or(port);
     let http = pick(&checked, "HTTP").unwrap_or_default();
     if active != "active" || http.is_empty() {
         let log: Vec<&str> = checked.stdout.lines().filter_map(|line| line.strip_prefix("LOG=")).collect();
-        return Err(Failure::new(exit::FAILED, "not-running", format!("{SERVICE} is {active:?} and {} on its port{}", if http.is_empty() { "does not answer" } else { "answers" }, if log.is_empty() { String::new() } else { format!(". Its log:\n{}", log.join("\n")) })));
+        return Err(Failure::new(exit::FAILED, "not-running", format!("{service} is {active:?} and {} on its port{}", if http.is_empty() { "does not answer" } else { "answers" }, if log.is_empty() { String::new() } else { format!(". Its log:\n{}", log.join("\n")) })));
     }
-    let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher) };
+    let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher), instance: instance.name().map(str::to_string) };
     home.save_record(&configured)?;
 
-    let _ = writeln!(out, "{version} is installed on {login} as {name:?} ({})", if changed { "changed" } else { "unchanged: it was as wanted" });
+    let which = instance.name().map_or_else(String::new, |other| format!(", instance {other}"));
+    let _ = writeln!(out, "{version} is installed on {login} as {name:?}{which} ({})", if changed { "changed" } else { "unchanged: it was as wanted" });
     let _ = writeln!(out, "it answers on port {listening_on} (HTTP {http}{})", match http.as_str() { "503" => ": no page yet", "421" => ": the proxy has several sites and the check names none", _ => "" });
     match pick(&installed, "CONTROL").as_deref() {
         Some("set") => {

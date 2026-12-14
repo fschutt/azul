@@ -9,8 +9,9 @@
 //! drive and a push), `follow` (one look at a link), `sync` (one look at a drive place), `push` (a file by hand),
 //! `runner` and `serve` (the loop);
 //! `records` and `control` (signed records from the owner, and what a proxy does with them);
-//! `commands` (keygen, print-unit, probe, status); `home` (what the owner's computer keeps), `connect`, and,
-//! with the feature `install`, `remote` and `install` (the part that reaches a server over ssh).
+//! `commands` (keygen, print-unit, probe, status); `home` (what the owner's computer keeps), `connect`, `networks` (the
+//! proxies that get the same pages), and, with the feature `install`, `remote` and `install` (the part that reaches a server
+//! over ssh).
 
 #![forbid(unsafe_code)]
 
@@ -39,6 +40,7 @@ pub mod link;
 #[cfg(any(test, feature = "link-sim"))]
 pub mod link_sim;
 pub mod migrate;
+pub mod networks;
 pub mod package;
 pub mod place;
 pub mod pull;

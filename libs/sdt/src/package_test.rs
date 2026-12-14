@@ -26,7 +26,7 @@ fn bench() -> Bench {
 }
 
 fn request<'a>(bench: &'a Bench, out: &'a Path) -> Request<'a> {
-    Request { folder: &bench.folder, out, proxy_public: bench.bridge.slot_public(), site_id: [7; 16], version: Some(3), name: None, fallback_name: "pages", allow: Vec::new(), block_log2: None, now: 1_800_000_000, generator: "a test 1" }
+    Request { folder: &bench.folder, out, proxies: vec![bench.bridge.slot_public()], site_id: [7; 16], version: Some(3), name: None, fallback_name: "pages", allow: Vec::new(), block_log2: None, epoch: 0, now: 1_800_000_000, generator: "a test 1" }
 }
 
 fn make(bench: &Bench, request: &Request<'_>) -> Result<Packaged> {
@@ -178,4 +178,55 @@ fn a_second_build_replaces_the_file_and_keeps_the_site_id() {
     assert_ne!(first.root, second.root);
     let container = Container::open(fs::read(&out).unwrap(), &bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
     assert_eq!(container.version(), 4);
+}
+
+#[test]
+fn a_file_for_a_network_is_opened_by_each_proxy_and_by_the_owner_and_by_no_other_key() {
+    let bench = bench();
+    let second = BridgeKey::generate(Suite::V1, &mut OsRng).unwrap();
+    let stranger = BridgeKey::generate(Suite::V1, &mut OsRng).unwrap();
+    let out = bench.dir.path().join("site.sdt");
+    let made = make(&bench, &Request { proxies: vec![bench.bridge.slot_public(), second.slot_public()], ..request(&bench, &out) }).unwrap();
+    let bytes = fs::read(&out).unwrap();
+    for secret in [&bench.bridge.slot_secret, &second.slot_secret, &bench.owner.slot_secret] {
+        let container = Container::open(bytes.clone(), secret, &OpenOptions::default()).unwrap();
+        assert_eq!((container.root(), container.version()), (made.root, 3));
+    }
+    assert_eq!(Container::open(bytes, &stranger.slot_secret, &OpenOptions::default()).unwrap_err().code, "sdt-key-no-slot");
+}
+
+#[test]
+fn a_new_epoch_is_a_new_file_key_that_a_proxy_that_is_out_cannot_use() {
+    let bench = bench();
+    let gone = BridgeKey::generate(Suite::V1, &mut OsRng).unwrap();
+    let (before, again, after) = (bench.dir.path().join("before.sdt"), bench.dir.path().join("again.sdt"), bench.dir.path().join("after.sdt"));
+    make(&bench, &Request { proxies: vec![bench.bridge.slot_public(), gone.slot_public()], ..request(&bench, &before) }).unwrap();
+    make(&bench, &Request { version: Some(4), ..request(&bench, &again) }).unwrap();
+    make(&bench, &Request { version: Some(5), epoch: 1, ..request(&bench, &after) }).unwrap();
+    let (before, again, after) = (fs::read(&before).unwrap(), fs::read(&again).unwrap(), fs::read(&after).unwrap());
+    assert!(Container::open(before.clone(), &gone.slot_secret, &OpenOptions::default()).is_ok(), "what the proxy holds stays readable by it");
+    assert_eq!(Container::open(after.clone(), &gone.slot_secret, &OpenOptions::default()).unwrap_err().code, "sdt-key-no-slot");
+    let kept = Container::open(after.clone(), &bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
+    assert_eq!((kept.manifest().epoch, kept.version()), (1, 5));
+    let data = |bytes: &[u8]| {
+        let start = Container::open(bytes.to_vec(), &bench.owner.slot_secret, &OpenOptions::default()).unwrap().prelude().data_off as usize;
+        bytes[start..start + 512].to_vec()
+    };
+    assert_eq!(data(&before), data(&again), "the same page under the same file key gives the same blocks");
+    assert_ne!(data(&before), data(&after), "a new epoch gives every block again");
+}
+
+#[test]
+fn a_request_names_from_one_to_fifteen_proxies_and_none_twice() {
+    let bench = bench();
+    let out = bench.dir.path().join("site.sdt");
+    let keys: Vec<[u8; 32]> = (0..16).map(|_| BridgeKey::generate(Suite::V1, &mut OsRng).unwrap().slot_public()).collect();
+    make(&bench, &Request { proxies: keys[..15].to_vec(), ..request(&bench, &out) }).unwrap();
+    let opened = Container::open(fs::read(&out).unwrap(), &bench.owner.slot_secret, &OpenOptions::default()).unwrap();
+    assert_eq!(opened.prelude().nslots, 16, "fifteen proxies and the owner fill the sixteen key slots");
+    for (proxies, wanted) in [(keys.clone(), "from 1 to 15"), (Vec::new(), "from 1 to 15"), (vec![keys[0], keys[0]], "same key")] {
+        let error = make(&bench, &Request { proxies, ..request(&bench, &out) }).unwrap_err();
+        assert_eq!(error.code, "sdt-input-proxies");
+        assert!(error.detail.contains(wanted), "{}", error.detail);
+    }
 }

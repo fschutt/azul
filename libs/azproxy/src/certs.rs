@@ -350,7 +350,7 @@ pub(crate) mod remote_cert {
         home::{split_login, Home},
         random::hex_token,
         remote::{pick, picked_site, site_fragment, trust_host, Remote, SCRIPT_SECONDS},
-        unit::{BINARY_PATH, SERVICE, USER},
+        unit::{Instance, BINARY_PATH},
     };
 
     /// The seconds the script waits for the proxy to take the certificate: its look is every `poll-seconds` (the
@@ -364,7 +364,7 @@ pub(crate) mod remote_cert {
     /// # Errors
     ///
     /// A failure (1) when the random source does not answer, a usage failure (64) for a site that is no host name.
-    pub fn cert_script(bundle: &[u8], short: &str, site: Option<&str>, rng: &mut dyn Rng) -> Result<String, Failure> {
+    pub fn cert_script(bundle: &[u8], short: &str, site: Option<&str>, instance: &Instance, rng: &mut dyn Rng) -> Result<String, Failure> {
         let text = String::from_utf8_lossy(bundle);
         let marker = loop {
             let word = format!("AZPROXY_END_{}", hex_token(rng, 8)?.to_ascii_uppercase());
@@ -372,17 +372,17 @@ pub(crate) mod remote_cert {
                 break word;
             }
         };
-        let root = crate::connect::server_root().display().to_string();
+        let (root, user, config) = (instance.root(), instance.user(), instance.config_flag());
         let chosen = site_fragment(site)?;
         Ok(format!(
             "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nROOT={root}\nBIN={BINARY_PATH}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\ncat > \"$TMP/bundle\" <<'{marker}'\n{text}{newline}{marker}\n\
              if ! \"$BIN\" cert-check --site \"$SITE\" < \"$TMP/bundle\" > \"$TMP/check\" 2> \"$TMP/why\"; then echo \"AZ-ERROR=$(head -c 400 \"$TMP/why\" | tr '\\n' ' ')\" >&2; exit 43; fi\n\
-             $SUDO install -d -m 0700 -o {USER} -g {USER} \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/tls\"\n\
-             $SUDO install -m 0600 -o {USER} -g {USER} \"$TMP/bundle\" \"$ROOT/sites/$SITE/tls/.bundle.new\"\n\
+             $SUDO install -d -m 0700 -o {user} -g {user} \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/tls\"\n\
+             $SUDO install -m 0600 -o {user} -g {user} \"$TMP/bundle\" \"$ROOT/sites/$SITE/tls/.bundle.new\"\n\
              $SUDO mv -f \"$ROOT/sites/$SITE/tls/.bundle.new\" \"$ROOT/sites/$SITE/tls/bundle.pem\"\n\
              cat \"$TMP/check\"\n\
              LINE=''\n\
-             for _ in $(seq 1 {tries}); do\n  LINE=$($SUDO \"$BIN\" status --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^certificate  *//p' | head -n 1) || true\n  case \"$LINE\" in *{short}*) break ;; esac\n  sleep 2\ndone\n\
+             for _ in $(seq 1 {tries}); do\n  LINE=$($SUDO \"$BIN\" status{config} --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^certificate  *//p' | head -n 1) || true\n  case \"$LINE\" in *{short}*) break ;; esac\n  sleep 2\ndone\n\
              case \"$LINE\" in *{short}*) echo 'AZ-TAKEN=yes' ;; *) echo 'AZ-TAKEN=no' ;; esac\n\
              echo \"AZ-CERTIFICATE=$LINE\"\n\
              echo \"AZ-SITE=$SITE\"\n\
@@ -414,12 +414,14 @@ pub(crate) mod remote_cert {
         let names = loaded.facts.names.join(", ");
         say(err, format!("[2/3] sending the certificate for {names} to {name}"));
         let short = hex(&loaded.leaf_sha256)[..16].to_string();
-        let script = cert_script(bundle, &short, site, rng)?;
+        let instance = record.server()?;
+        let script = cert_script(bundle, &short, site, &instance, rng)?;
         let poll = crate::limits::Limits::default().poll_seconds;
+        let service = instance.service();
         say(
             err,
             format!(
-                "[3/3] waiting for {SERVICE} to take it (it looks every poll-seconds, {poll} s by default; I wait up to {TAKE_SECONDS} s)"
+                "[3/3] waiting for {service} to take it (it looks every poll-seconds, {poll} s by default; I wait up to {TAKE_SECONDS} s)"
             ),
         );
         let output = remote.run_ok(&script, SCRIPT_SECONDS + TAKE_SECONDS, "certificate")?;

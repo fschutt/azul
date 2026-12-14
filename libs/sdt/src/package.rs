@@ -1,6 +1,6 @@
-//! A folder of files as one `.sdt` file for one proxy. It is sealed to the key of the proxy (so only that
-//! proxy reads it) and to the key of the owner (so the owner can read it back), and signed by the owner. The
-//! site id stays the same in every version of a site, and the version rises with every build.
+//! A folder of files as one `.sdt` file for one proxy, or for every proxy of a network. It is sealed to the key of each
+//! proxy (so only those proxies read it) and to the key of the owner (so the owner can read it back), and signed by the
+//! owner. The site id stays the same in every version of a site, and the version rises with every build.
 //!
 //! This is the one function that `azproxy package` and AzDrive (`Package as page`, `/deploy`) call, so both
 //! make the same file from the same folder. It reads the files of the folder through [`crate::folder`] (links
@@ -10,6 +10,9 @@
 //!
 //! The keys are given, not read: the caller holds them ([`crate::custody`]). Nothing here reads the
 //! environment or the clock.
+//!
+//! The key slots of this version are of suite 1 (X25519, not post-quantum). They stand for the proof of the network and
+//! for the tests: the slot of the hardest suite comes before a page of the owner is packaged (CUT.md).
 
 use std::{
     fs,
@@ -23,9 +26,13 @@ use crate::{
     folder,
     keys::OwnerKeys,
     limits::Limits,
+    prelude::MAX_SLOTS,
     suite::KEY_BYTES,
     writer::{write, Build, Keys, Recipient},
 };
+
+/// The most proxies one file is sealed to: it has [`MAX_SLOTS`] key slots and one is the owner's.
+pub const MAX_FILE_PROXIES: usize = MAX_SLOTS - 1;
 
 /// What to package and where the file goes.
 pub struct Request<'a> {
@@ -33,8 +40,8 @@ pub struct Request<'a> {
     pub folder: &'a Path,
     /// The `.sdt` file to write (replaced when it is there).
     pub out: &'a Path,
-    /// The public key of the proxy's key slot: what the file is sealed to.
-    pub proxy_public: [u8; KEY_BYTES],
+    /// The public keys of the key slots of the proxies: what the file is sealed to. From 1 to [`MAX_FILE_PROXIES`], none twice.
+    pub proxies: Vec<[u8; KEY_BYTES]>,
     /// The id of the site. It is the same in every version of the site.
     pub site_id: [u8; 16],
     /// The version. `None`: `now`, which rises with every build.
@@ -47,6 +54,9 @@ pub struct Request<'a> {
     pub allow: Vec<String>,
     /// The size of a block as a power of two, from 18 to 22 (256 KiB to 4 MiB). `None`: 20, 1 MiB.
     pub block_log2: Option<u8>,
+    /// The epoch of the file key. It is 0 until a proxy is taken out of a network: the epoch of the network then goes up, and a
+    /// proxy that is out cannot read a file of the new epoch.
+    pub epoch: u32,
     /// Seconds since 1970 now.
     pub now: u64,
     /// Who made the file (`azproxy 0.1.0`): written into the file.
@@ -74,6 +84,7 @@ pub struct Packaged {
 /// setting), `sdt-secret-name` for a path that looks like a secret and is not named, `sdt-input-name` for a
 /// name that is not from 1 to 256 bytes, `sdt-io` for the disk.
 pub fn package(request: &Request<'_>, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
+    check_proxies(&request.proxies)?;
     let inputs = folder::inputs(request.folder, limits)?;
     let name = request.name.map(str::to_string).or_else(|| request.folder.file_name().map(|name| name.to_string_lossy().to_string())).filter(|name| !name.is_empty()).unwrap_or_else(|| request.fallback_name.to_string());
     let mut container_id = [0u8; 16];
@@ -81,7 +92,8 @@ pub fn package(request: &Request<'_>, owner: &OwnerKeys, limits: &Limits, rng: &
     let version = request.version.unwrap_or(request.now);
     let mut build = Build::new(&name, request.site_id, container_id, version, request.now);
     build.generator = request.generator.to_string();
-    build.recipients = vec![Recipient { public: request.proxy_public, for_bridge: true }, Recipient { public: owner.slot_public(), for_bridge: false }];
+    build.recipients = request.proxies.iter().map(|public| Recipient { public: *public, for_bridge: true }).chain([Recipient { public: owner.slot_public(), for_bridge: false }]).collect();
+    build.epoch = request.epoch;
     build.allow = request.allow.clone();
     if let Some(block_log2) = request.block_log2 {
         build.block_log2 = block_log2;
@@ -103,6 +115,22 @@ pub fn package(request: &Request<'_>, owner: &OwnerKeys, limits: &Limits, rng: &
             Err(error)
         }
     }
+}
+
+/// The proxies a file is sealed to: from 1 to [`MAX_FILE_PROXIES`], none twice.
+fn check_proxies(proxies: &[[u8; KEY_BYTES]]) -> Result<()> {
+    if proxies.is_empty() || proxies.len() > MAX_FILE_PROXIES {
+        return Err(SdtError::input(
+            "sdt-input-proxies",
+            format!("a file is sealed to from 1 to {MAX_FILE_PROXIES} proxies (it has {MAX_SLOTS} key slots and one is the owner's), this request names {}", proxies.len()),
+        ));
+    }
+    for (index, key) in proxies.iter().enumerate() {
+        if proxies[..index].contains(key) {
+            return Err(SdtError::input("sdt-input-proxies", "two proxies of the request have the same key"));
+        }
+    }
+    Ok(())
 }
 
 /// The file the bytes go to first, next to the place: hidden, and named for this process.

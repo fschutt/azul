@@ -256,10 +256,11 @@ mod remote {
         home::{Home, ProxyRecord},
         push::remote_push::{accept_script, checked_size, push_remote, stage_script},
         scripted::{output, Scripted},
+        unit::Instance,
     };
 
     fn record() -> ProxyRecord {
-        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None }
+        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
     }
 
     fn pushed(answers: Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>>, file: &Path, cap: u64) -> (Result<(), Failure>, Scripted, String, String) {
@@ -279,15 +280,15 @@ mod remote {
 
     #[test]
     fn the_script_runs_accept_as_the_user_of_the_proxy_and_cleans_up() {
-        let script = accept_script("/tmp/azlin-stage.azproxy-1", "/var/lib/azproxy", Some("pages.test"), &["container-bytes=1000000".to_string()]).unwrap();
+        let script = accept_script("/tmp/azlin-stage.azproxy-1", &Instance::default(), Some("pages.test"), &["container-bytes=1000000".to_string()]).unwrap();
         assert!(script.contains("AS='runuser -u azproxy --'") && script.contains("AS='sudo -n -u azproxy'"), "{script}");
         assert!(script.contains("SITE=pages.test\n"), "{script}");
         assert!(script.contains("accept \"$ROOT/sites/$SITE/incoming/push.sdt\" --root \"$ROOT\" --site \"$SITE\" --limit 'container-bytes=1000000'") || script.contains("--limit container-bytes=1000000"), "{script}");
         assert!(script.contains("trap '$SUDO rm -rf \"$STAGE\"' EXIT") && script.contains("rm -f \"$ROOT/sites/$SITE/incoming/push.sdt\""), "{script}");
         assert!(script.contains("AZ-ERROR=not-installed"));
-        let only = accept_script("/tmp/azlin-stage.azproxy-1", "/var/lib/azproxy", None, &[]).unwrap();
+        let only = accept_script("/tmp/azlin-stage.azproxy-1", &Instance::default(), None, &[]).unwrap();
         assert!(only.contains("AZ-ERROR=site-needed") && only.contains("sites/*"), "without a name it is the only folder of the proxy: {only}");
-        assert_eq!(accept_script("/tmp/s", "/var/lib/azproxy", Some("../etc"), &[]).unwrap_err().exit, 64, "a name that is no host is no part of a script");
+        assert_eq!(accept_script("/tmp/s", &Instance::default(), Some("../etc"), &[]).unwrap_err().exit, 64, "a name that is no host is no part of a script");
         assert!(stage_script("/tmp/azlin-stage.azproxy-1").contains("mkdir -m 0700"));
     }
 
@@ -376,5 +377,48 @@ mod remote {
         assert!(ssh.scripts().is_empty() && ssh.copies().is_empty(), "nothing was sent for a bad name");
         let (result, ..) = pushed_to(vec![output(0, "STAGE=ok\n", ""), output(45, "", "AZ-ERROR=sites-full\n")], Some("new.test"), &file, 1 << 28);
         assert_eq!(result.unwrap_err().code, "sites-full");
+    }
+}
+
+#[cfg(feature = "install")]
+mod instance {
+    use azul_crypto::rng::testing::SeqRng;
+    use azworkspace_core::ssh::pin;
+
+    use super::*;
+    use crate::{
+        home::{Home, ProxyRecord},
+        push::remote_push::{accept_script, push_remote},
+        scripted::{output, Scripted},
+        unit::Instance,
+    };
+
+    fn two() -> Instance {
+        Instance::new(Some("two")).unwrap()
+    }
+
+    #[test]
+    fn the_script_of_an_instance_runs_accept_as_its_own_user_in_its_own_folder_with_its_own_settings() {
+        let script = accept_script("/tmp/azlin-stage.azproxy-1", &two(), Some("pages.test"), &[]).unwrap();
+        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT=/var/lib/azproxy-two\n", "-o azproxy-two -g azproxy-two \"$ROOT/sites\"", "accept \"$ROOT/sites/$SITE/incoming/push.sdt\" --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
+            assert!(script.contains(line), "{line:?}\n{script}");
+        }
+        for never in ["u azproxy --", "u azproxy'", "ROOT=/var/lib/azproxy\n", "azproxy.conf"] {
+            assert!(!script.contains(never), "{never:?} is a name of the first proxy\n{script}");
+        }
+    }
+
+    #[test]
+    fn a_push_to_an_instance_reaches_the_server_with_its_names() {
+        let setup = setup();
+        let file = setup.file("one.sdt", 1, &small_site());
+        let dir = TempDir::new("azproxy-push-home");
+        let home = Home::new(dir.path());
+        home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8081, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: Some("two".to_string()) }).unwrap();
+        let ssh = Scripted::new(1).answering(vec![output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=0\nAZ-NOTE=accepted: version 1 is live (4 files)\nAZ-STATE=changed\n", "")]);
+        pin(&home.known_hosts(), &ssh.key).unwrap();
+        push_remote(&ssh, &home, "web", Some("pages.test"), &file, &[], 1 << 28, &mut SeqRng::new(&[0x11; 16]), &mut Vec::new(), &mut Vec::new()).unwrap();
+        let sent = &ssh.scripts()[1];
+        assert!(sent.contains("ROOT=/var/lib/azproxy-two\n") && sent.contains("runuser -u azproxy-two --") && sent.contains("--config /etc/azproxy/azproxy-two.conf"), "{sent}");
     }
 }

@@ -93,10 +93,10 @@ fn connecting_on_this_computer_writes_the_files_and_forgets_the_old_looks() {
 
 #[test]
 fn the_drive_file_of_a_site_on_a_server_is_in_the_folder_of_the_site_and_needs_its_name() {
-    assert_eq!(server_drive_file(Some("pages.test")).unwrap(), PathBuf::from("/var/lib/azproxy/sites/pages.test/drive.json"));
-    assert_eq!(server_drive_file(None).unwrap_err().exit, 64);
-    assert_eq!(server_drive_file(Some("../x")).unwrap_err().exit, 64);
-    assert_eq!(server_drive_file(Some("Pages.test")).unwrap_err().exit, 64);
+    assert_eq!(server_drive_file(&Instance::default(), Some("pages.test")).unwrap(), PathBuf::from("/var/lib/azproxy/sites/pages.test/drive.json"));
+    assert_eq!(server_drive_file(&Instance::default(), None).unwrap_err().exit, 64);
+    assert_eq!(server_drive_file(&Instance::default(), Some("../x")).unwrap_err().exit, 64);
+    assert_eq!(server_drive_file(&Instance::default(), Some("Pages.test")).unwrap_err().exit, 64);
 }
 
 #[test]
@@ -115,10 +115,11 @@ mod remote {
         connect::remote_connect::{connect_remote, connect_script},
         home::{Home, ProxyRecord},
         scripted::{output, Scripted},
+        unit::Instance,
     };
 
     fn record() -> ProxyRecord {
-        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None }
+        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
     }
 
     fn folder_bundle(object: &str) -> Bundle {
@@ -128,7 +129,7 @@ mod remote {
     #[test]
     fn the_script_carries_the_files_in_here_documents_and_never_in_an_argument() {
         let bundle = Bundle { drive_json: Some(Zeroizing::new("{\"x\":1}".to_string())), ..folder_bundle("a.sdt") };
-        let script = connect_script(&bundle, Some("pages.test"), &mut SeqRng::new(&[0xab; 64])).unwrap();
+        let script = connect_script(&bundle, Some("pages.test"), &Instance::default(), &mut SeqRng::new(&[0xab; 64])).unwrap();
         assert!(script.contains("<<'AZPROXY_END_ABABABABABABABAB'\nazproxy-place 1\nfolder /srv/drive\nobject a.sdt\nfollow latest\nAZPROXY_END_ABABABABABABABAB\n"), "{script}");
         assert!(script.contains("{\"x\":1}\n"));
         assert!(script.contains("install -m 0600 -o azproxy -g azproxy \"$TMP/drive\" \"$ROOT/sites/$SITE/drive.json\""));
@@ -141,10 +142,10 @@ mod remote {
 
     #[test]
     fn without_a_name_the_script_finds_the_only_site_on_the_server_and_a_bad_name_is_no_script() {
-        let script = connect_script(&folder_bundle("a.sdt"), None, &mut SeqRng::new(&[0xab; 64])).unwrap();
+        let script = connect_script(&folder_bundle("a.sdt"), None, &Instance::default(), &mut SeqRng::new(&[0xab; 64])).unwrap();
         assert!(script.contains("sites/*") && script.contains("AZ-ERROR=site-needed"), "{script}");
-        assert_eq!(connect_script(&folder_bundle("a.sdt"), Some("a b"), &mut SeqRng::new(&[0xab; 64])).unwrap_err().exit, 64);
-        assert_eq!(connect_script(&folder_bundle("a.sdt"), Some("$(reboot)"), &mut SeqRng::new(&[0xab; 64])).unwrap_err().exit, 64);
+        assert_eq!(connect_script(&folder_bundle("a.sdt"), Some("a b"), &Instance::default(), &mut SeqRng::new(&[0xab; 64])).unwrap_err().exit, 64);
+        assert_eq!(connect_script(&folder_bundle("a.sdt"), Some("$(reboot)"), &Instance::default(), &mut SeqRng::new(&[0xab; 64])).unwrap_err().exit, 64);
     }
 
     #[test]
@@ -152,7 +153,7 @@ mod remote {
         let bundle = folder_bundle("AZPROXY_END_ABABABABABABABAB");
         let mut bytes = vec![0xab; 8];
         bytes.extend_from_slice(&[0xcd; 8]);
-        let script = connect_script(&bundle, None, &mut SeqRng::new(&bytes)).unwrap();
+        let script = connect_script(&bundle, None, &Instance::default(), &mut SeqRng::new(&bytes)).unwrap();
         assert!(script.contains("<<'AZPROXY_END_CDCDCDCDCDCDCDCD'"), "{script}");
     }
 
@@ -238,5 +239,57 @@ mod remote {
         let unpinned = connect_remote(&ssh, &fresh, "web", None, &folder_bundle("a.sdt"), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
         assert_eq!(unpinned.code, "host-key-unconfirmed");
         assert!(ssh.scripts().is_empty(), "nothing was sent to a server that was not confirmed");
+    }
+}
+
+#[cfg(feature = "install")]
+mod instance {
+    use azul_crypto::rng::testing::SeqRng;
+    use azworkspace_core::ssh::pin;
+
+    use super::*;
+    use crate::{
+        connect::remote_connect::{connect_remote, connect_script},
+        home::{Home, ProxyRecord},
+        scripted::{output, Scripted},
+        unit::Instance,
+    };
+
+    fn two() -> Instance {
+        Instance::new(Some("two")).unwrap()
+    }
+
+    fn bundle() -> Bundle {
+        Bundle { place: Place { source: Source::Folder("/srv/drive".into()), object: "a.sdt".to_string(), publisher: None }, drive_json: None, drive: None }
+    }
+
+    #[test]
+    fn the_script_of_an_instance_uses_its_own_folder_user_service_and_settings() {
+        let script = connect_script(&bundle(), Some("pages.test"), &two(), &mut SeqRng::new(&[0xab; 64])).unwrap();
+        for line in ["ROOT=/var/lib/azproxy-two\n", "-o azproxy-two -g azproxy-two \"$TMP/place\"", "systemctl restart azproxy-two.service", "status --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
+            assert!(script.contains(line), "{line:?}\n{script}");
+        }
+        for never in ["azproxy.service", "ROOT=/var/lib/azproxy\n", "-o azproxy -g", "azproxy.conf"] {
+            assert!(!script.contains(never), "{never:?} is a name of the first proxy\n{script}");
+        }
+    }
+
+    #[test]
+    fn the_drive_file_of_an_instance_is_in_its_own_folder() {
+        assert_eq!(server_drive_file(&two(), Some("pages.test")).unwrap(), PathBuf::from("/var/lib/azproxy-two/sites/pages.test/drive.json"));
+    }
+
+    #[test]
+    fn connecting_an_instance_sends_its_names_and_keeps_its_name_in_the_record() {
+        let dir = TempDir::new("azproxy-connect");
+        let home = Home::new(dir.path());
+        home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8081, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: Some("two".to_string()) }).unwrap();
+        let ssh = Scripted::new(1).answering(vec![output(0, "AZ-STATUS=serving, version 1, looked 0 s ago\nAZ-STATE=changed\n", "")]);
+        pin(&home.known_hosts(), &ssh.key).unwrap();
+        connect_remote(&ssh, &home, "web", Some("pages.test"), &bundle(), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap();
+        let sent = &ssh.scripts()[0];
+        assert!(sent.contains("ROOT=/var/lib/azproxy-two\n") && sent.contains("systemctl restart azproxy-two.service"), "{sent}");
+        let record = home.record("web").unwrap();
+        assert_eq!((record.instance.as_deref(), record.object.as_deref()), (Some("two"), Some("a.sdt")));
     }
 }

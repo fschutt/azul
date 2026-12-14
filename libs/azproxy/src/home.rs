@@ -7,6 +7,9 @@
 //! <home>/owner.key        the owner's keys (mode 0600), only on a computer without a keyring: made when the
 //!                         first page is packaged (with a keyring they are an entry of it, see `keychain`)
 //! <home>/sites/<name>     the id of the site that a proxy serves (the same in every version of it)
+//! <home>/networks/<name>  a network: its epoch and the proxies in it (`azproxy network`; AzDrive reads it too)
+//! <home>/network-sites/<name>@<host>
+//!                         the id of the site of that host in that network
 //! ```
 //!
 //! `<home>` is `$AZPROXY_HOME` when it is set, else `$XDG_CONFIG_HOME/azproxy`, else `~/.config/azproxy`.
@@ -21,6 +24,7 @@ use azdrive_cli::tools::{
     perm,
 };
 use azlin_sdt::{
+    network::Network,
     text::{hex, unhex},
     Kind, SdtError,
 };
@@ -28,6 +32,7 @@ use azlin_sdt::{
 use crate::{
     keychain::{Held, Keychain},
     strict::Lines,
+    unit::Instance,
 };
 
 // The names and the folder of the records are the ones AzDrive reads too (`azlin_sdt::proxy`).
@@ -35,10 +40,13 @@ pub use azlin_sdt::proxy::{home_dir, valid_name, NAME_MAX, RECORD_HEADER, SITE_H
 
 /// The failure for an error of the shared reader of these files: a name that is none is a usage failure, a file that is
 /// damaged a config failure, the disk 74.
-fn proxy_failure(error: &SdtError) -> Failure {
+pub(crate) fn proxy_failure(error: &SdtError) -> Failure {
     match (error.kind, error.code) {
         (_, "sdt-name" | "sdt-site-name") => Failure::usage(error.detail.clone()),
         (_, "sdt-site-file") => Failure::config("site-id", error.detail.clone()),
+        (_, "sdt-no-network") => Failure::new(exit::REFUSED, "unknown-network", error.detail.clone()),
+        (_, "sdt-network-full" | "sdt-network-epoch") => Failure::new(exit::REFUSED, error.code, error.detail.clone()),
+        (_, "sdt-record") => Failure::config("record-bad", error.detail.clone()),
         (Kind::Io, _) => Failure::new(exit::IO, "io", error.detail.clone()),
         (_, "sdt-rng") => Failure::new(exit::FAILED, "entropy", "the random source of this computer did not answer"),
         _ => Failure::new(exit::FAILED, error.code, error.detail.clone()),
@@ -83,6 +91,8 @@ pub struct ProxyRecord {
     pub drive: Option<String>,
     /// The public key that must sign what the proxy takes, when the owner pinned it.
     pub publisher: Option<[u8; 32]>,
+    /// The instance of the proxy on its server, when it is not the first one there (`install --instance`).
+    pub instance: Option<String>,
 }
 
 impl ProxyRecord {
@@ -106,6 +116,9 @@ impl ProxyRecord {
         }
         if let Some(publisher) = &self.publisher {
             text.push_str(&format!("publisher {}\n", hex(publisher)));
+        }
+        if let Some(instance) = &self.instance {
+            text.push_str(&format!("instance {instance}\n"));
         }
         text
     }
@@ -138,8 +151,18 @@ impl ProxyRecord {
         }
         let drive = lines.optional("drive")?.map(|text| if azlin_sdt::proxy::valid_drive(text) { Ok(text.to_string()) } else { Err(bad("drive")) }).transpose()?;
         let publisher = lines.optional("publisher")?.map(|text| unhex::<32>(text).ok_or_else(|| bad("publisher"))).transpose()?;
+        let instance = lines.optional("instance")?.map(|text| if azlin_sdt::proxy::valid_instance(text) { Ok(text.to_string()) } else { Err(bad("instance")) }).transpose()?;
         lines.end()?;
-        Ok(ProxyRecord { name: name.to_string(), login, ssh_port, key, bind, port, bridge_public, version, object, drive, publisher })
+        Ok(ProxyRecord { name: name.to_string(), login, ssh_port, key, bind, port, bridge_public, version, object, drive, publisher, instance })
+    }
+
+    /// The instance of the proxy on its server: the names of its service, its user, its folder and its settings.
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) for an instance name that is none (a record that was changed by hand).
+    pub fn server(&self) -> Result<Instance, Failure> {
+        Instance::new(self.instance.as_deref())
     }
 
     /// The address the proxy answers on from outside, as `host:port`.
@@ -214,6 +237,50 @@ impl Home {
     #[must_use]
     pub fn sites_dir(&self) -> PathBuf {
         self.dir.join("sites")
+    }
+
+    #[must_use]
+    pub fn networks_dir(&self) -> PathBuf {
+        self.dir.join("networks")
+    }
+
+    /// The names of the networks, sorted.
+    #[must_use]
+    pub fn network_names(&self) -> Vec<String> {
+        azlin_sdt::network::networks(&self.dir)
+    }
+
+    /// The network `name`.
+    ///
+    /// # Errors
+    ///
+    /// A failure (2) when there is no such network, with what to run; (78) for a file that is damaged; (74) for the disk.
+    pub fn network(&self, name: &str) -> Result<Network, Failure> {
+        azlin_sdt::network::load_network(&self.dir, name).map_err(|error| proxy_failure(&error))
+    }
+
+    /// Writes (or replaces) a network.
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) for a name that cannot be one, an IO failure (74).
+    pub fn save_network(&self, network: &Network) -> Result<(), Failure> {
+        if !valid_name(&network.name) {
+            return Err(Failure::usage(format!("{:?} cannot name a network: use letters, digits, . _ - (at most {NAME_MAX})", network.name)));
+        }
+        perm::make_private_dir(&self.networks_dir())?;
+        perm::write_file(&self.networks_dir().join(&network.name), network.to_text().as_bytes(), 0o600, true)
+    }
+
+    /// The id of the site `site` of the network `network`: made at the first page that is packaged for it and kept, so that
+    /// every version is of one site on every proxy of the network.
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) for a name that cannot be one or a site that is no host name, (78) for a file that is damaged,
+    /// (74) for the disk.
+    pub fn network_site_id(&self, network: &str, site: &str, rng: &mut dyn azul_crypto::Rng) -> Result<[u8; 16], Failure> {
+        azlin_sdt::network::network_site_id(&self.dir, network, site, rng).map_err(|error| proxy_failure(&error))
     }
 
     /// The id of the site the proxy `name` serves (the site `site`, when the proxy has more than one): made at the first

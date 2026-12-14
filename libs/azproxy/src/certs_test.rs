@@ -340,6 +340,7 @@ mod remote {
         certs::remote_cert::{cert_script, TAKE_SECONDS},
         home::{Home, ProxyRecord},
         scripted::{output, Scripted},
+        unit::Instance,
     };
 
     fn parses(script: &str) -> bool {
@@ -355,7 +356,7 @@ mod remote {
     }
 
     fn record() -> ProxyRecord {
-        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None }
+        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
     }
 
     fn setup(answers: Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>>) -> (TempDir, Home, Scripted) {
@@ -371,7 +372,7 @@ mod remote {
     fn the_script_is_valid_shell_and_carries_the_bundle_in_a_here_document() {
         let pki = pki_of(&["a.test"]);
         let bundle = bundle_of(&pki);
-        let script = cert_script(&bundle, "0123456789abcdef", None, &mut SeqRng::new(&[0xab; 64])).unwrap();
+        let script = cert_script(&bundle, "0123456789abcdef", None, &Instance::default(), &mut SeqRng::new(&[0xab; 64])).unwrap();
         assert!(parses(&script));
         assert!(script.contains("<<'AZPROXY_END_ABABABABABABABAB'\n-----BEGIN CERTIFICATE-----"), "{script}");
         assert!(script.contains(&String::from_utf8(pki.key_pem.clone()).unwrap()));
@@ -388,7 +389,7 @@ mod remote {
         let pki = pki_of(&["a.test"]);
         let key = String::from_utf8(pki.key_pem).unwrap();
         let body: String = key.lines().filter(|line| !line.starts_with("-----")).collect();
-        let script = cert_script(&bundle_of(&pki_of(&["a.test"])), "ab", None, &mut SeqRng::new(&[1; 64])).unwrap();
+        let script = cert_script(&bundle_of(&pki_of(&["a.test"])), "ab", None, &Instance::default(), &mut SeqRng::new(&[1; 64])).unwrap();
         for line in script.lines().filter(|line| line.contains("$BIN") || line.contains("$SUDO")) {
             assert!(!line.contains(&body), "{line}");
         }
@@ -400,7 +401,7 @@ mod remote {
         bundle.extend_from_slice(b"# AZPROXY_END_ABABABABABABABAB\n");
         let mut bytes = vec![0xab; 8];
         bytes.extend_from_slice(&[0xcd; 8]);
-        let script = cert_script(&bundle, "ab", None, &mut SeqRng::new(&bytes)).unwrap();
+        let script = cert_script(&bundle, "ab", None, &Instance::default(), &mut SeqRng::new(&bytes)).unwrap();
         assert!(script.contains("<<'AZPROXY_END_CDCDCDCDCDCDCDCD'"), "{script}");
     }
 
@@ -449,12 +450,12 @@ mod remote {
     #[test]
     fn the_script_names_the_site_or_asks_the_server_for_the_only_one() {
         let bundle = bundle_of(&pki_of(&["shop.a.test"]));
-        let named = cert_script(&bundle, "ab", Some("shop.a.test"), &mut SeqRng::new(&[1; 64])).unwrap();
+        let named = cert_script(&bundle, "ab", Some("shop.a.test"), &Instance::default(), &mut SeqRng::new(&[1; 64])).unwrap();
         assert!(parses(&named) && named.contains("SITE=shop.a.test\n") && named.contains("AZ-ERROR=sites-full"), "{named}");
-        let only = cert_script(&bundle, "ab", None, &mut SeqRng::new(&[1; 64])).unwrap();
+        let only = cert_script(&bundle, "ab", None, &Instance::default(), &mut SeqRng::new(&[1; 64])).unwrap();
         assert!(parses(&only) && only.contains("AZ-ERROR=site-needed"), "{only}");
         for bad in ["Shop.a.test", "a b", "a;rm", "../x", "a/b", "$(x)", ""] {
-            assert_eq!(cert_script(&bundle, "ab", Some(bad), &mut SeqRng::new(&[1; 64])).unwrap_err().exit, 64, "{bad:?}");
+            assert_eq!(cert_script(&bundle, "ab", Some(bad), &Instance::default(), &mut SeqRng::new(&[1; 64])).unwrap_err().exit, 64, "{bad:?}");
         }
     }
 
@@ -470,5 +471,25 @@ mod remote {
         let full = remote_cert::cert_remote(&ssh, &home, "web", Some("z.test"), &bundle_of(&pki), &loaded, NOW, &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap_err();
         assert_eq!(full.code, "sites-full");
         assert!(full.message.contains("sites"), "{}", full.message);
+    }
+}
+
+#[cfg(feature = "install")]
+mod instance {
+    use azul_crypto::rng::testing::SeqRng;
+
+    use super::*;
+    use crate::{certs::remote_cert::cert_script, unit::Instance};
+
+    #[test]
+    fn the_script_of_an_instance_puts_the_certificate_in_its_own_folder_and_asks_its_own_settings() {
+        let two = Instance::new(Some("two")).unwrap();
+        let script = cert_script(&bundle_of(&pki_of(&["a.test"])), "ab", Some("a.test"), &two, &mut SeqRng::new(&[1; 64])).unwrap();
+        for line in ["ROOT=/var/lib/azproxy-two\n", "-o azproxy-two -g azproxy-two \"$ROOT/sites\"", "status --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
+            assert!(script.contains(line), "{line:?}\n{script}");
+        }
+        for never in ["-o azproxy -g", "ROOT=/var/lib/azproxy\n", "azproxy.conf"] {
+            assert!(!script.contains(never), "{never:?}\n{script}");
+        }
     }
 }

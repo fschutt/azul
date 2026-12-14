@@ -386,16 +386,17 @@ pub(crate) mod remote_link {
     use crate::{
         home::{split_login, Home},
         remote::{pick, trust_host, Remote, SCRIPT_SECONDS},
-        unit::{BINARY_PATH, USER},
+        unit::{Instance, BINARY_PATH},
     };
 
-    /// The script that sets (or, with no link, takes away) the control link of the proxy, as the user the proxy runs as. The
-    /// running proxy takes the new link within a second.
+    /// The script that sets (or, with no link, takes away) the control link of the proxy of the instance `instance`, as the
+    /// user the proxy runs as. The running proxy takes the new link within a second.
     #[must_use]
-    pub fn link_script(root: &str, link: Option<&str>) -> String {
+    pub fn link_script(instance: &Instance, link: Option<&str>) -> String {
         let what = link.map_or_else(|| "--remove".to_string(), sh_quote);
+        let (root, user) = (instance.root(), instance.user());
         format!(
-            "set -eu\nif [ \"$(id -u)\" = 0 ]; then AS='runuser -u {USER} --'; else AS='sudo -n -u {USER}'; fi\n\
+            "set -eu\nif [ \"$(id -u)\" = 0 ]; then AS='runuser -u {user} --'; else AS='sudo -n -u {user}'; fi\n\
              ROOT={root}\nBIN={BINARY_PATH}\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              RC=0\n\
@@ -403,7 +404,7 @@ pub(crate) mod remote_link {
              echo \"AZ-RC=$RC\"\n\
              echo \"AZ-NOTE=$(printf '%s' \"$OUT\" | tail -n 1)\"\n\
              echo 'AZ-STATE=changed'\n",
-            root = sh_quote(root),
+            root = sh_quote(&root),
         )
     }
 
@@ -423,7 +424,7 @@ pub(crate) mod remote_link {
         let mut never = |_: &azworkspace_core::ssh::HostKey| false;
         trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
         let _ = writeln!(err, "[2/2] the proxy {name} takes the control link");
-        let output = remote.run_ok(&link_script(&crate::connect::server_root().display().to_string(), link), SCRIPT_SECONDS, "control link")?;
+        let output = remote.run_ok(&link_script(&record.server()?, link), SCRIPT_SECONDS, "control link")?;
         let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(1);
         let note = pick(&output, "AZ-NOTE").unwrap_or_default();
         let note = note.strip_prefix("azproxy: ").unwrap_or(&note).to_string();

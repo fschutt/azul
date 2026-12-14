@@ -24,7 +24,8 @@ use crate::{
     issue,
     keychain::Keychain,
     limits::Limits,
-    package::{self, Request},
+    networks,
+    package::{self, Recipients, Request},
     pull, push,
     records::{self, Body, PageState},
     runner::Runner,
@@ -34,7 +35,7 @@ use crate::{
     status::State,
     store::Store,
     tls::Policy,
-    unit::CONFIG_PATH,
+    unit::{Instance, CONFIG_PATH},
 };
 
 /// What the command line is told about the computer.
@@ -141,10 +142,8 @@ fn probe_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
     Ok(exit::OK)
 }
 
-fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let folder = parsed.positionals.first().ok_or_else(|| Failure::usage("package: the folder is needed. Try: azproxy help package"))?;
-    let proxy = parsed.value("proxy").ok_or_else(|| Failure::usage("package: say which proxy the file is for: --proxy NAME"))?;
-    let target = parsed.value("out").ok_or_else(|| Failure::usage("package: say where the file goes: --out FILE"))?;
+/// Makes the file of `folder` for `to`, from the flags that say what goes into it (`package` and `deploy` have the same).
+fn make_package(parsed: &Parsed, env: &Env, folder: &str, target: &str, to: Recipients<'_>, err: &mut dyn Write) -> Result<package::Packaged, Failure> {
     let version = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
     let block_log2 = parsed
         .value("block-log2")
@@ -159,20 +158,91 @@ fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     limits.set_all(&parsed.values("limit"))?;
     let allow: Vec<String> = parsed.values("allow").iter().map(|path| if path.starts_with('/') { (*path).to_string() } else { format!("/{path}") }).collect();
     let home = home_of(env)?;
-    let request = Request { folder: Path::new(folder), out: Path::new(target), proxy, site: parsed.value("site"), version, name: parsed.value("name"), allow, block_log2, now: env.now };
+    let request = Request { folder: Path::new(folder), out: Path::new(target), to, site: parsed.value("site"), version, name: parsed.value("name"), allow, block_log2, now: env.now };
     let made = package::package(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
     for note in &made.notes {
         let _ = writeln!(err, "azproxy: {note}");
     }
-    let next = match home.record(proxy)?.object {
-        Some(object) if object.starts_with("http") => format!("Next: publish {target} at the link {object}, or: azproxy push {target} --proxy {proxy}"),
-        Some(object) => format!("Next: put {target} at {object} in the place of {proxy}"),
-        None => format!("Next: azproxy push {target} --proxy {proxy}"),
+    Ok(made)
+}
+
+/// The line that says what was made.
+fn packaged_line(folder: &str, to: Recipients<'_>, made: &package::Packaged) -> String {
+    let who = match to {
+        Recipients::Proxy(_) => String::new(),
+        Recipients::Network(network) => format!(" for the network {network} ({}, epoch {})", if made.proxies == 1 { "1 proxy".to_string() } else { format!("{} proxies", made.proxies) }, made.epoch),
     };
-    say(out, &format!("packaged {folder}: {} files, {} bytes, version {}, root {}\na link to this page ends with #pk={}\n{next}\n", made.files, made.bytes, made.version, &azlin_sdt::text::hex(&made.root)[..16], azlin_sdt::text::hex(&made.publisher)))?;
+    format!("packaged {folder}{who}: {} files, {} bytes, version {}, root {}\na link to this page ends with #pk={}\n", made.files, made.bytes, made.version, &azlin_sdt::text::hex(&made.root)[..16], azlin_sdt::text::hex(&made.publisher))
+}
+
+fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let folder = parsed.positionals.first().ok_or_else(|| Failure::usage("package: the folder is needed. Try: azproxy help package"))?;
+    let to = match (parsed.value("proxy"), parsed.value("network")) {
+        (Some(_), Some(_)) => return Err(Failure::usage("package: give --proxy or --network, not both")),
+        (None, None) => return Err(Failure::usage("package: say which proxy the file is for: --proxy NAME, or which network: --network NAME")),
+        (Some(proxy), None) => Recipients::Proxy(proxy),
+        (None, Some(network)) => Recipients::Network(network),
+    };
+    let target = parsed.value("out").ok_or_else(|| Failure::usage("package: say where the file goes: --out FILE"))?;
+    let made = make_package(parsed, env, folder, target, to, err)?;
+    let next = match to {
+        Recipients::Proxy(proxy) => match home_of(env)?.record(proxy)?.object {
+            Some(object) if object.starts_with("http") => format!("Next: publish {target} at the link {object}, or: azproxy push {target} --proxy {proxy}"),
+            Some(object) => format!("Next: put {target} at {object} in the place of {proxy}"),
+            None => format!("Next: azproxy push {target} --proxy {proxy}"),
+        },
+        Recipients::Network(network) => {
+            let site = parsed.value("site").unwrap_or("HOST");
+            format!("Next: azproxy push {target} --network {network} --site {site}, or publish {target} at a public link and run: azproxy follow LINK --network {network} --site {site}")
+        }
+    };
+    say(out, &format!("{}{next}\n", packaged_line(folder, to, &made)))?;
     Ok(exit::OK)
 }
 
+/// The site a command that works on a network needs.
+fn site_of<'a>(command: &str, parsed: &'a Parsed) -> Result<&'a str, Failure> {
+    let site = parsed.value("site").ok_or_else(|| Failure::usage(format!("{command}: with --network, name the site: --site HOST (a network keeps one id for each site)")))?;
+    if !crate::store::valid_site_name(site) {
+        return Err(Failure::usage(format!("{site:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
+    }
+    Ok(site)
+}
+
+/// What a command that reaches the servers of a network needs: the part of this program that speaks ssh.
+#[cfg(feature = "install")]
+fn need_ssh() -> Result<(), Failure> {
+    Ok(())
+}
+
+#[cfg(not(feature = "install"))]
+fn need_ssh() -> Result<(), Failure> {
+    Err(no_ssh())
+}
+
+fn deploy_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let folder = parsed.positionals.first().ok_or_else(|| Failure::usage("deploy: the folder is needed. Try: azproxy help deploy"))?;
+    let network = parsed.value("network").ok_or_else(|| Failure::usage("deploy: say which network: --network NAME. Make one: azproxy network create NAME PROXY..."))?;
+    let site = site_of("deploy", parsed)?;
+    let target = parsed.value("out").ok_or_else(|| Failure::usage("deploy: say where the file goes: --out FILE"))?;
+    if !parsed.has("no-push") {
+        need_ssh()?;
+    }
+    let home = home_of(env)?;
+    let net = networks::members_of(&home, network)?;
+    let to = Recipients::Network(network);
+    let made = make_package(parsed, env, folder, target, to, err)?;
+    say(out, &packaged_line(folder, to, &made))?;
+    if parsed.has("no-push") {
+        say(out, &format!("Next: azproxy push {target} --network {network} --site {site}\n"))?;
+        return Ok(exit::OK);
+    }
+    let mut limits = Limits::default();
+    limits.set_all(&parsed.values("limit"))?;
+    let limit_args = parsed.values("limit");
+    let status = networks::for_each(&net, "proxies took the file", out, err, &mut |name, out, err| push_proxy(name, Some(site), target, &limits, &limit_args, env, out, err));
+    Ok(status)
+}
 /// The bytes of a certificate chain and its key from the files that were named.
 fn bundle_of(parsed: &Parsed, limits: &Limits) -> Result<Vec<u8>, Failure> {
     let cert = parsed.value("cert").ok_or_else(|| Failure::usage("cert: the certificate file is needed: --cert FILE. Try: azproxy help cert"))?;
@@ -280,6 +350,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         redirect_port: parsed.value("redirect-port").map(|port| port.parse::<u16>().ok().ok_or_else(|| Failure::usage("--redirect-port is from 1 to 65535, or 0 for none"))).transpose()?,
         require_post_quantum: parsed.has("tls-require-post-quantum"),
         host_key: parsed.value("host-key").map(str::to_string),
+        instance: parsed.value("instance").map(str::to_string),
     };
     let home = home_of(env)?;
     let label = args.ssh.clone();
@@ -328,7 +399,8 @@ fn connect_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
 fn connect_proxy(name: &str, site: Option<&str>, place_file: &Path, publisher: Option<[u8; 32]>, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     // The drive file of a link lands in the folder of the site: the script names it with the site it picks.
-    let bundle = prepare(place_file, &connect::server_drive_file(site)?, env.now, publisher)?;
+    let instance = home.record(name)?.server()?;
+    let bundle = prepare(place_file, &connect::server_drive_file(&instance, site)?, env.now, publisher)?;
     let ssh = azworkspace_core::ssh::OpenSsh::default();
     connect::connect_remote(&ssh, &home, name, site, &bundle, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
@@ -342,6 +414,12 @@ fn connect_proxy(_name: &str, _site: Option<&str>, _place_file: &Path, _publishe
 fn follow_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let text = parsed.positionals.first().ok_or_else(|| Failure::usage("follow: the link is needed, the whole link with the part after the #. Try: azproxy help follow"))?;
     let bundle = connect::link_bundle(text)?;
+    if let Some(network) = parsed.value("network") {
+        if parsed.value("proxy").is_some() || parsed.value("root").is_some() {
+            return Err(Failure::usage("follow: give --proxy, --network or --root, only one of them"));
+        }
+        return follow_network(network, site_of("follow", parsed)?, &bundle, env, out, err);
+    }
     match (parsed.value("proxy"), parsed.value("root")) {
         (Some(_), Some(_)) => Err(Failure::usage("follow: give --proxy or --root, not both")),
         (None, None) => Err(Failure::usage("follow: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
@@ -354,6 +432,13 @@ fn follow_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
         }
         (Some(name), None) => follow_proxy(name, parsed.value("site"), &bundle, env, out, err),
     }
+}
+
+/// Ties every proxy of the network to the link, one after the other.
+fn follow_network(network: &str, site: &str, bundle: &connect::Bundle, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    need_ssh()?;
+    let net = networks::members_of(&home_of(env)?, network)?;
+    Ok(networks::for_each(&net, "proxies followed the link", out, err, &mut |name, out, err| follow_proxy(name, Some(site), bundle, env, out, err)))
 }
 
 #[cfg(feature = "install")]
@@ -373,6 +458,16 @@ fn push_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
     let file = parsed.positionals.first().ok_or_else(|| Failure::usage("push: the file is needed. Try: azproxy help push"))?;
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
+    if let Some(network) = parsed.value("network") {
+        if parsed.value("proxy").is_some() || parsed.value("root").is_some() {
+            return Err(Failure::usage("push: give --proxy, --network or --root, only one of them"));
+        }
+        let site = site_of("push", parsed)?;
+        need_ssh()?;
+        let net = networks::members_of(&home_of(env)?, network)?;
+        let limit_args = parsed.values("limit");
+        return Ok(networks::for_each(&net, "proxies took the file", out, err, &mut |name, out, err| push_proxy(name, Some(site), file, &limits, &limit_args, env, out, err)));
+    }
     match (parsed.value("proxy"), parsed.value("root")) {
         (Some(_), Some(_)) => Err(Failure::usage("push: give --proxy or --root, not both")),
         (None, None) => Err(Failure::usage("push: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
@@ -611,7 +706,19 @@ fn control_link_proxy(_name: &str, _link: Option<&str>, _env: &Env, _out: &mut d
     Err(no_ssh())
 }
 
-fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    if let Some(network) = parsed.value("network") {
+        if parsed.value("proxy").is_some() || parsed.value("root").is_some() || parsed.value("config").is_some() {
+            return Err(Failure::usage("status: give --proxy, --network or --root, only one of them"));
+        }
+        need_ssh()?;
+        let net = networks::members_of(&home_of(env)?, network)?;
+        let site = parsed.value("site");
+        return Ok(networks::for_each(&net, "proxies answered", out, err, &mut |name, out, _| {
+            say(out, &format!("== {name} ==\n"))?;
+            status_proxy(name, site, env, out)
+        }));
+    }
     if let Some(name) = parsed.value("proxy") {
         return status_proxy(name, parsed.value("site"), env, out);
     }
@@ -632,6 +739,7 @@ fn status_proxy(name: &str, site: Option<&str>, env: &Env, out: &mut dyn Write) 
     };
     let home = home_of(env)?;
     let record = home.record(name)?;
+    let config = record.server()?.config_flag();
     let (user, host) = split_login(&record.login)?;
     let ssh = azworkspace_core::ssh::OpenSsh::default();
     let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
@@ -643,7 +751,7 @@ fn status_proxy(name: &str, site: Option<&str>, env: &Env, out: &mut dyn Write) 
         Some(host) => return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)"))),
         None => String::new(),
     };
-    let answer = remote.run_ok(&format!("set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n$SUDO {BINARY_PATH} status{only}\n"), SCRIPT_SECONDS, "status")?;
+    let answer = remote.run_ok(&format!("set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n$SUDO {BINARY_PATH} status{config}{only}\n"), SCRIPT_SECONDS, "status")?;
     say(out, &answer.stdout)?;
     Ok(exit::OK)
 }
@@ -693,7 +801,9 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "cert-check" => cert_check_command(&parsed, env, out),
         "serve" => serve_command(&parsed, err),
         "sync" => sync_command(&parsed, env, out, err),
-        "status" => status_command(&parsed, env, out),
+        "status" => status_command(&parsed, env, out, err),
+        "network" => networks::run(&parsed, &home_of(env)?, out),
+        "deploy" => deploy_command(&parsed, env, out, err),
         "list" => list_command(env, out),
         "keygen" => {
             let (config, _) = resolve(&parsed)?;
@@ -701,8 +811,15 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
             Ok(exit::OK)
         }
         "print-unit" => {
-            let (config, _) = resolve(&parsed)?;
-            commands::print_unit(&root_of(&parsed, &config)?.display().to_string(), out)?;
+            let instance = Instance::new(parsed.value("instance"))?;
+            // An instance that is given no folder has the folder of its own, not the one of the first proxy.
+            let root = if parsed.value("root").is_none() && instance.name().is_some() {
+                PathBuf::from(instance.root())
+            } else {
+                let (config, _) = resolve(&parsed)?;
+                root_of(&parsed, &config)?
+            };
+            commands::print_unit(&root.display().to_string(), &instance, out)?;
             Ok(exit::OK)
         }
         "probe" => probe_command(&parsed, out),

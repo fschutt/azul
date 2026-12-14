@@ -44,6 +44,8 @@ pub const HOST_MAX: usize = 253;
 pub const MAX_PROXIES: usize = 256;
 /// The longest name of an object of a drive.
 pub const OBJECT_MAX: usize = 1024;
+/// The longest name of an instance of a proxy on its server: the user `azproxy-NAME` must fit the 32 characters of a user name.
+pub const INSTANCE_MAX: usize = 24;
 
 /// The longest identity of a drive in a record.
 pub const DRIVE_MAX: usize = 1024;
@@ -111,6 +113,20 @@ pub fn valid_host(host: &str) -> bool {
     !host.is_empty() && host.len() <= HOST_MAX && !host.starts_with(['-', '.']) && !host.ends_with(['-', '.']) && !host.contains("..") && host.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'.')
 }
 
+/// Whether `name` can name an instance of a proxy on a server (`azproxy install --instance`): from 1 to [`INSTANCE_MAX`] lower
+/// case letters, digits and dashes, the first a letter, no dash last, no two dashes in a row. It becomes a part of a user name,
+/// a unit name and a path on the server, so nothing else is let through.
+#[must_use]
+pub fn valid_instance(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= INSTANCE_MAX
+        && bytes[0].is_ascii_lowercase()
+        && bytes[bytes.len() - 1] != b'-'
+        && !name.contains("--")
+        && bytes.iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
 /// The folder for the state of azproxy on this computer.
 #[must_use]
 pub fn home_dir(azproxy_home: Option<&str>, xdg_config_home: Option<&str>, user_home: Option<&str>) -> Option<PathBuf> {
@@ -135,6 +151,8 @@ pub struct Target {
     pub drive: Option<String>,
     /// The public key that must sign what the proxy takes, when the owner pinned it.
     pub publisher: Option<[u8; KEY_BYTES]>,
+    /// The instance of the proxy on its server, when it is not the first one there (`install --instance`).
+    pub instance: Option<String>,
 }
 
 impl Target {
@@ -153,7 +171,7 @@ impl Target {
 }
 
 /// A reader of one of these files: a header, then one `name value` pair a line, in a fixed order.
-struct Lines<'a> {
+pub(crate) struct Lines<'a> {
     what: &'static str,
     rest: std::str::Lines<'a>,
     peeked: Option<&'a str>,
@@ -161,7 +179,7 @@ struct Lines<'a> {
 }
 
 impl<'a> Lines<'a> {
-    fn new(what: &'static str, text: &'a str, header: &str) -> Result<Lines<'a>> {
+    pub(crate) fn new(what: &'static str, text: &'a str, header: &str) -> Result<Lines<'a>> {
         if text.len() > MAX_FILE_BYTES {
             return Err(SdtError::input("sdt-record", format!("{what} is over {MAX_FILE_BYTES} bytes")));
         }
@@ -190,13 +208,13 @@ impl<'a> Lines<'a> {
         Ok(value)
     }
 
-    fn line(&mut self, name: &str) -> Result<&'a str> {
+    pub(crate) fn line(&mut self, name: &str) -> Result<&'a str> {
         self.number += 1;
         let line = self.next_line().ok_or_else(|| SdtError::input("sdt-record", format!("{} ends before its line {name:?}", self.what)))?;
         self.pair(line, name)
     }
 
-    fn optional(&mut self, name: &str) -> Result<Option<&'a str>> {
+    pub(crate) fn optional(&mut self, name: &str) -> Result<Option<&'a str>> {
         let Some(line) = self.next_line() else { return Ok(None) };
         if line.split_once(' ').map(|(word, _)| word) == Some(name) {
             self.number += 1;
@@ -206,7 +224,7 @@ impl<'a> Lines<'a> {
         Ok(None)
     }
 
-    fn end(&mut self) -> Result<()> {
+    pub(crate) fn end(&mut self) -> Result<()> {
         match self.next_line() {
             None => Ok(()),
             Some(_) => Err(SdtError::input("sdt-record", format!("{} line {} is one this program does not know", self.what, self.number + 1))),
@@ -242,12 +260,13 @@ pub fn read_target(name: &str, text: &str) -> Result<Target> {
     }
     let drive = lines.optional("drive")?.map(|text| if valid_drive(text) { Ok(text.to_string()) } else { Err(bad("drive")) }).transpose()?;
     let publisher = lines.optional("publisher")?.map(|text| unhex::<KEY_BYTES>(text).ok_or_else(|| bad("publisher"))).transpose()?;
+    let instance = lines.optional("instance")?.map(|text| if valid_instance(text) { Ok(text.to_string()) } else { Err(bad("instance")) }).transpose()?;
     lines.end()?;
-    Ok(Target { name: name.to_string(), login, port, bridge_public, object, drive, publisher })
+    Ok(Target { name: name.to_string(), login, port, bridge_public, object, drive, publisher, instance })
 }
 
 /// The text of a file, capped.
-fn read_capped(path: &Path) -> Result<String> {
+pub(crate) fn read_capped(path: &Path) -> Result<String> {
     let file = fs::File::open(path).map_err(|error| SdtError::io(format!("{}: {error}", path.display())))?;
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|error| SdtError::io(format!("{}: {error}", path.display())))?;
@@ -301,7 +320,11 @@ pub fn site_id(home: &Path, name: &str, site: Option<&str>, rng: &mut dyn Rng) -
         Some(host) if valid_host(host) && host.len() + name.len() < 250 => format!("{name}@{host}"),
         Some(host) => return Err(SdtError::input("sdt-site-name", format!("{host:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), not more than {} characters with the name of the proxy", 249 - name.len()))),
     };
-    let dir = home.join("sites");
+    site_id_in(&home.join("sites"), &file, rng)
+}
+
+/// The id kept in the file `file` of the folder `dir`: read when it is there, made and kept when it is not.
+pub(crate) fn site_id_in(dir: &Path, file: &str, rng: &mut dyn Rng) -> Result<[u8; 16]> {
     let path = dir.join(file);
     if path.is_file() {
         let text = read_capped(&path)?;
@@ -313,7 +336,7 @@ pub fn site_id(home: &Path, name: &str, site: Option<&str>, rng: &mut dyn Rng) -
     }
     let mut id = [0u8; 16];
     rng.fill(&mut id).map_err(|_| SdtError::input("sdt-rng", "the random source failed"))?;
-    private_dir(&dir)?;
+    private_dir(dir)?;
     write_private(&path, format!("{SITE_HEADER}\nid {}\n", hex(&id)).as_bytes())?;
     Ok(id)
 }

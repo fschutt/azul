@@ -196,10 +196,11 @@ mod remote {
         home::{Home, ProxyRecord},
         issue::remote_issue::apply_script,
         scripted::{output, Scripted},
+        unit::Instance,
     };
 
     fn record() -> ProxyRecord {
-        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None }
+        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
     }
 
     type Answers = Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>>;
@@ -218,14 +219,14 @@ mod remote {
     #[test]
     fn the_script_runs_apply_as_the_user_of_the_proxy_with_the_bundle_inside_it_and_cleans_up() {
         let bundle = "azproxy-records 1\n{\"v\":1}\nsig 00ff\n";
-        let script = apply_script(bundle, "/var/lib/azproxy", false, &mut SeqRng::new(&[0x11; 16])).unwrap();
+        let script = apply_script(bundle, &Instance::default(), false, &mut SeqRng::new(&[0x11; 16])).unwrap();
         assert!(script.contains("AS='runuser -u azproxy --'") && script.contains("AS='sudo -n -u azproxy'"), "{script}");
         assert!(script.contains("'AZPROXY_END_1111111111111111'\nazproxy-records 1\n{\"v\":1}\nsig 00ff\nAZPROXY_END_1111111111111111\n"), "{script}");
         assert!(script.contains("<<'AZPROXY_END_1111111111111111'"), "the end word is quoted, so nothing in the bundle is expanded: {script}");
         assert!(script.contains("apply \"$ROOT/control/incoming.txt\" --root \"$ROOT\" </dev/null"), "{script}");
         assert!(script.contains("trap 'rm -rf \"$TMP\"' EXIT") && script.contains("rm -f \"$ROOT/control/incoming.txt\""), "{script}");
         assert!(script.contains("AZ-ERROR=not-installed") && !script.contains("systemctl"), "no restart unless it was asked for: {script}");
-        let with = apply_script(bundle, "/var/lib/azproxy", true, &mut SeqRng::new(&[0x11; 16])).unwrap();
+        let with = apply_script(bundle, &Instance::default(), true, &mut SeqRng::new(&[0x11; 16])).unwrap();
         assert!(with.contains("grep -qF 'sudo systemctl restart azproxy'") && with.contains("$SUDO systemctl restart azproxy.service"), "{with}");
     }
 
@@ -233,11 +234,11 @@ mod remote {
     fn a_bundle_that_holds_the_end_word_gets_another_one_and_a_random_source_that_runs_dry_is_a_failure() {
         let bundle = "azproxy-records 1\nAZPROXY_END_1111111111111111\n";
         let mut rng = SeqRng::new(&[0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22]);
-        let script = apply_script(bundle, "/var/lib/azproxy", false, &mut rng).unwrap();
+        let script = apply_script(bundle, &Instance::default(), false, &mut rng).unwrap();
         assert!(script.contains("<<'AZPROXY_END_2222222222222222'"), "{script}");
-        let failure = apply_script(bundle, "/var/lib/azproxy", false, &mut SeqRng::new(&[0x11; 8])).unwrap_err();
+        let failure = apply_script(bundle, &Instance::default(), false, &mut SeqRng::new(&[0x11; 8])).unwrap_err();
         assert_eq!(failure.exit, 1, "{}", failure.message);
-        assert_eq!(apply_script(&"x".repeat(crate::records::MAX_BUNDLE_BYTES + 1), "/r", false, &mut OsRng).unwrap_err().exit, 64);
+        assert_eq!(apply_script(&"x".repeat(crate::records::MAX_BUNDLE_BYTES + 1), &Instance::default(), false, &mut OsRng).unwrap_err().exit, 64);
     }
 
     #[test]
@@ -287,5 +288,25 @@ mod remote {
         let failure = deliver(&ssh, &home, "web", "x", false, &mut OsRng, &mut out, &mut err).unwrap_err();
         assert_eq!(failure.exit, 77, "{}", failure.message);
         assert!(ssh.scripts().is_empty(), "nothing was sent to a server that is not the one that was confirmed");
+    }
+}
+
+#[cfg(feature = "install")]
+mod instance {
+    use azul_crypto::rng::testing::SeqRng;
+
+    use super::*;
+    use crate::{issue::remote_issue::apply_script, unit::Instance};
+
+    #[test]
+    fn the_apply_script_of_an_instance_uses_its_own_user_folder_and_service() {
+        let two = Instance::new(Some("two")).unwrap();
+        let script = apply_script("azproxy-records 1\n{\"v\":1}\nsig 00ff\n", &two, true, &mut SeqRng::new(&[0x11; 16])).unwrap();
+        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT=/var/lib/azproxy-two\n", "-o azproxy-two -g azproxy-two \"$ROOT/control\"", "$SUDO systemctl restart azproxy-two.service"] {
+            assert!(script.contains(line), "{line:?}\n{script}");
+        }
+        for never in ["azproxy.service", "u azproxy --", "u azproxy'", "ROOT=/var/lib/azproxy\n"] {
+            assert!(!script.contains(never), "{never:?}\n{script}");
+        }
     }
 }

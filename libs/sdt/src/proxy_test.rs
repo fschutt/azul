@@ -203,3 +203,20 @@ fn the_id_file_and_its_folder_are_for_the_owner_only_and_no_part_file_is_left() 
     let names: Vec<String> = fs::read_dir(dir.path().join("sites")).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
     assert_eq!(names, ["web"]);
 }
+
+#[test]
+fn an_instance_is_a_short_plain_name_and_a_record_may_carry_it_last() {
+    for good in ["a", "two", "web-2", "a1", &"x".repeat(INSTANCE_MAX)] {
+        assert!(valid_instance(good), "{good}");
+    }
+    for bad in ["", "A", "1a", "-a", "a-", "a--b", "a_b", "a.b", "a b", "ü", "a/b", "../x", "a\nb", &"x".repeat(INSTANCE_MAX + 1)] {
+        assert!(!valid_instance(bad), "{bad:?}");
+    }
+    let text = format!("{}instance two\n", record(None, Some(&"05".repeat(32))));
+    assert_eq!(read_target("web", &text).unwrap().instance.as_deref(), Some("two"));
+    assert_eq!(read_target("web", &record(None, None)).unwrap().instance, None);
+    for bad in ["Two", "a b", "../x", "-x"] {
+        let error = read_target("web", &format!("{}instance {bad}\n", record(None, None))).unwrap_err();
+        assert!(error.detail.contains("bad instance"), "{bad}: {}", error.detail);
+    }
+}

@@ -3,7 +3,7 @@ use azul_storage::testing::TempDir;
 use super::*;
 
 fn record() -> ProxyRecord {
-    ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 2222, key: PathBuf::from("/home/me/.ssh/id_ed25519"), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy 0.1.0".to_string(), object: None, drive: None, publisher: None }
+    ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 2222, key: PathBuf::from("/home/me/.ssh/id_ed25519"), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy 0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
 }
 
 #[test]
@@ -158,4 +158,66 @@ fn every_site_of_a_proxy_has_an_id_of_its_own_and_a_name_that_is_no_host_has_non
     }
     let long = format!("{}.test", "a".repeat(246));
     assert_eq!(home.site_id("web", Some(&long), &mut SeqRng::counting(1, 16)).unwrap_err().exit, 64, "a name that would not fit as a file name");
+}
+
+#[test]
+fn a_record_of_an_instance_carries_its_name_last_and_a_bad_name_is_refused() {
+    let first = record();
+    assert!(!first.to_text().contains("instance"), "the record of the first proxy of a server is as it always was");
+    assert_eq!(first.server().unwrap(), Instance::default());
+    let mut full = record();
+    full.publisher = Some([6; 32]);
+    full.instance = Some("two".to_string());
+    let text = full.to_text();
+    assert!(text.ends_with(&format!("publisher {}\ninstance two\n", hex(&[6; 32]))), "{text}");
+    let back = ProxyRecord::parse("web", &text).unwrap();
+    assert_eq!(back.instance.as_deref(), Some("two"));
+    assert_eq!(back.server().unwrap().service(), "azproxy-two.service");
+    // The record of an instance with nothing after its address still has the name last.
+    let plain = ProxyRecord { instance: Some("two".to_string()), ..record() };
+    assert_eq!(ProxyRecord::parse("web", &plain.to_text()).unwrap().instance.as_deref(), Some("two"));
+    for bad in ["Two", "2", "a--b", "a-", "x y", "a/b", "../x", &"x".repeat(25)] {
+        assert!(ProxyRecord::parse("web", &text.replace("instance two", &format!("instance {bad}"))).is_err(), "{bad:?}");
+    }
+    let before_publisher = text.replace("instance two\n", "").replace("publisher ", "instance two\npublisher ");
+    assert!(ProxyRecord::parse("web", &before_publisher).is_err(), "the instance line is the last one");
+}
+
+#[test]
+fn a_record_azproxy_writes_for_an_instance_is_read_by_the_reader_that_azdrive_uses() {
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path());
+    home.save_record(&ProxyRecord { instance: Some("two".to_string()), ..record() }).unwrap();
+    let read = azlin_sdt::proxy::load(dir.path(), "web").unwrap();
+    assert_eq!(read.instance.as_deref(), Some("two"));
+    assert_eq!(read.bridge_public, [4; 32]);
+}
+
+#[test]
+fn a_home_keeps_its_networks_in_files_of_its_own() {
+    use azul_crypto::rng::testing::SeqRng;
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path());
+    assert!(home.network_names().is_empty());
+    let unknown = home.network("main").unwrap_err();
+    assert_eq!((unknown.exit, unknown.code.as_str()), (2, "unknown-network"));
+    assert!(unknown.message.contains("azproxy network create main"), "{}", unknown.message);
+    let mut network = Network::new("main").unwrap();
+    network.add("one").unwrap();
+    home.save_network(&network).unwrap();
+    assert_eq!(home.network("main").unwrap(), network);
+    assert_eq!(home.network_names(), ["main"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(home.networks_dir().join("main")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    assert_eq!(home.save_network(&Network { name: "bad name".to_string(), epoch: 0, members: Vec::new() }).unwrap_err().exit, 64);
+    std::fs::write(home.networks_dir().join("main"), "azproxy-network 1\nepoch x\n").unwrap();
+    assert_eq!(home.network("main").unwrap_err().exit, 78, "a file that is damaged is a config failure");
+    let id = home.network_site_id("main", "a.test", &mut SeqRng::counting(1, 16)).unwrap();
+    assert_eq!(home.network_site_id("main", "a.test", &mut SeqRng::counting(9, 16)).unwrap(), id, "made once");
+    assert_ne!(home.network_site_id("main", "b.test", &mut SeqRng::counting(3, 16)).unwrap(), id);
+    assert!(dir.path().join("network-sites/main@a.test").is_file());
+    assert_eq!(home.network_site_id("main", "A B", &mut SeqRng::counting(1, 16)).unwrap_err().exit, 64);
 }

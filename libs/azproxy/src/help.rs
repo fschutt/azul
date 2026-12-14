@@ -9,12 +9,16 @@ use crate::{
 const ROOT_FLAG: Flag = Flag { name: "root", value: Some("DIR"), help: "the state folder of the proxy (default /var/lib/azproxy)" };
 const CONFIG_FLAG: Flag = Flag { name: "config", value: Some("FILE"), help: "the settings file (default /etc/azproxy/azproxy.conf; the built-in settings when it is not there)" };
 const SITE_FLAG: Flag = Flag { name: "site", value: Some("HOST"), help: "the site, by its host (pages.example.org); not needed when the proxy has just one site. A host that is new makes a new site" };
+const NETWORK_FLAG: Flag = Flag { name: "network", value: Some("NAME"), help: "do it for every proxy of this network (azproxy help network), one after the other, instead of for one proxy; a proxy that fails does not stop the others. Needs --site" };
 const LIMIT_FLAG: Flag = Flag { name: "limit", value: Some("NAME=VALUE"), help: "raise or lower a cap for this run (see: azproxy help limits); can be given more than once" };
 
-static INSTALL_FLAGS: [Flag; 11] = [
+const INSTANCE_HELP: &str = "an instance name: from 1 to 24 lower case letters, digits and dashes, the first a letter, no dash last, no two dashes in a row";
+
+static INSTALL_FLAGS: [Flag; 12] = [
     Flag { name: "ssh", value: Some("USER@HOST[:PORT]"), help: "the server to install on (required)" },
     Flag { name: "key", value: Some("FILE"), help: "the private key that signs in to the server (required)" },
-    Flag { name: "name", value: Some("NAME"), help: "what to call this proxy on this computer (default: the host)" },
+    Flag { name: "name", value: Some("NAME"), help: "what to call this proxy on this computer (default: the host; for an instance: the host and the instance)" },
+    Flag { name: "instance", value: Some("NAME"), help: "a second proxy on a server that has one: it gets a service, a user, a state folder and a settings file of its own, made from this name (azproxy-NAME). The program is the same file. Needs --port, because two proxies cannot listen on one port. Without this flag the names are the ones azproxy has always used" },
     Flag { name: "binary", value: Some("FILE"), help: "the program for the server (default: azproxy-<triple> beside this program)" },
     Flag { name: "port", value: Some("N"), help: "the port the proxy listens on (default 8080); rewrites the settings" },
     Flag { name: "bind", value: Some("ADDRESS"), help: "the address of the plain listener: 127.0.0.1 (the default) or ::1, this computer only; rewrites the settings" },
@@ -42,14 +46,16 @@ static CONNECT_FLAGS: [Flag; 5] = [
     SITE_FLAG,
 ];
 
-static FOLLOW_FLAGS: [Flag; 3] = [
+static FOLLOW_FLAGS: [Flag; 4] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy that follows the link (made by install)" },
+    NETWORK_FLAG,
     Flag { name: "root", value: Some("DIR"), help: "tie a proxy that runs on this computer, in this state folder, instead; run as the user the proxy runs as" },
     SITE_FLAG,
 ];
 
-static PUSH_FLAGS: [Flag; 4] = [
+static PUSH_FLAGS: [Flag; 5] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy to put the file on (made by install)" },
+    NETWORK_FLAG,
     Flag { name: "root", value: Some("DIR"), help: "put it in this state folder on this computer instead; run as the user the proxy runs as" },
     SITE_FLAG,
     LIMIT_FLAG,
@@ -87,9 +93,10 @@ static SET_FLAGS: [Flag; 4] = [
     Flag { name: "no-restart", value: None, help: "write the settings and leave the running proxy as it is (it reads them when it starts again)" },
 ];
 
-static PACKAGE_FLAGS: [Flag; 8] = [
-    Flag { name: "proxy", value: Some("NAME"), help: "the proxy the file is for (made by install); the file is sealed to its key (required)" },
-    Flag { name: "site", value: Some("HOST"), help: "the site of the proxy the page is for, when the proxy has more than one; each site has its own id" },
+static PACKAGE_FLAGS: [Flag; 9] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "the proxy the file is for (made by install); the file is sealed to its key (this or --network is required)" },
+    Flag { name: "network", value: Some("NAME"), help: "the network the file is for (azproxy help network); the file is sealed to the key of each of its proxies. Needs --site" },
+    Flag { name: "site", value: Some("HOST"), help: "the site the page is for, when the proxy has more than one; each site has its own id. A network needs it" },
     Flag { name: "out", value: Some("FILE"), help: "the .sdt file to write; it is replaced when it is there (required)" },
     Flag { name: "version", value: Some("N"), help: "the version of this build (default: the time now in seconds; every build of a page needs a higher one)" },
     Flag { name: "name", value: Some("TEXT"), help: "the name of the page (default: the name of the folder)" },
@@ -108,9 +115,29 @@ static SERVE_FLAGS: [Flag; 5] = [
 
 static SYNC_FLAGS: [Flag; 4] = [CONFIG_FLAG, ROOT_FLAG, SITE_FLAG, LIMIT_FLAG];
 
-static STATUS_FLAGS: [Flag; 4] = [Flag { name: "proxy", value: Some("NAME"), help: "ask the proxy installed on a server (over ssh) instead of this computer" }, CONFIG_FLAG, ROOT_FLAG, Flag { name: "site", value: Some("HOST"), help: "say only this site (default: every site)" }];
+static STATUS_FLAGS: [Flag; 5] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "ask the proxy installed on a server (over ssh) instead of this computer" },
+    Flag { name: "network", value: Some("NAME"), help: "ask every proxy of this network (over ssh), one after the other" },
+    CONFIG_FLAG,
+    ROOT_FLAG,
+    Flag { name: "site", value: Some("HOST"), help: "say only this site (default: every site)" },
+];
+
+static DEPLOY_FLAGS: [Flag; 9] = [
+    Flag { name: "network", value: Some("NAME"), help: "the network to put the page on (required)" },
+    Flag { name: "site", value: Some("HOST"), help: "the site, by its host (pages.example.org); the network keeps one id for it (required)" },
+    Flag { name: "out", value: Some("FILE"), help: "the .sdt file to write; it is replaced when it is there (required)" },
+    Flag { name: "version", value: Some("N"), help: "the version of this build (default: the time now in seconds)" },
+    Flag { name: "name", value: Some("TEXT"), help: "the name of the page (default: the name of the folder)" },
+    Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret and goes into the page on purpose, as /PATH; can be given more than once" },
+    Flag { name: "block-log2", value: Some("N"), help: "the size of a block as a power of two, from 18 to 22; default 20 (see: azproxy help package)" },
+    LIMIT_FLAG,
+    Flag { name: "no-push", value: None, help: "make the file and send it to no proxy" },
+];
 
 static ROOT_ONLY: [Flag; 1] = [ROOT_FLAG];
+
+static PRINT_UNIT_FLAGS: [Flag; 2] = [ROOT_FLAG, Flag { name: "instance", value: Some("NAME"), help: INSTANCE_HELP }];
 
 static CHECK_FLAGS: [Flag; 2] = [Flag { name: "site", value: Some("HOST"), help: "refuse a certificate that does not name this host" }, LIMIT_FLAG];
 
@@ -122,21 +149,30 @@ static PROBE_FLAGS: [Flag; 3] = [
 
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 23] = [
+pub static COMMANDS: [Command; 25] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
-        usage: "install --ssh USER@HOST[:PORT] --key FILE [--name NAME] [--binary FILE] [--port N] [--bind ADDRESS] [--https-bind ADDRESS [--https-port N] [--redirect-port N] [--tls-require-post-quantum]] [--host-key SHA256:...]",
-        details: "Four steps. Connect: the host key is confirmed first and checked on every later run. Copy: the program goes to a private folder. Install: the user azproxy, its folders, the program, the key of the proxy, the public control key of this computer (made at the first run, see azproxy help control-key) and a systemd service. A proxy that takes records from another owner key already keeps it, and the command says so. Check: the service is active and answers.\n\nYou can run it again and again. What is as wanted is left alone. A program that changed is replaced and the service is restarted. The settings are kept unless --port, --bind or an HTTPS flag is given. The user needs root, or sudo without a password.\n\nHTTPS is on when --https-bind is given. The proxy then listens on that address for HTTPS (port 443) and on port 80 for a redirect to HTTPS. Plain HTTP is never served on a public address. Put a certificate in place with azproxy cert. Until then the HTTPS port refuses handshakes and the redirect answers 503.\n\nA visitor whose browser lists a post-quantum key exchange gets one. Any other visitor gets a classical key exchange. With --tls-require-post-quantum that visitor gets no answer.\n\nThe program for the server is a static Linux binary. Build it with --no-default-features and a musl target. The error says the exact command when it is not found.",
+        usage: "install --ssh USER@HOST[:PORT] --key FILE [--name NAME] [--instance NAME] [--binary FILE] [--port N] [--bind ADDRESS] [--https-bind ADDRESS [--https-port N] [--redirect-port N] [--tls-require-post-quantum]] [--host-key SHA256:...]",
+        details: "Four steps. Connect: the host key is confirmed first and checked on every later run. Copy: the program goes to a private folder. Install: the user azproxy, its folders, the program, the key of the proxy, the public control key of this computer (made at the first run, see azproxy help control-key) and a systemd service. A proxy that takes records from another owner key already keeps it, and the command says so. Check: the service is active and answers.\n\nYou can run it again and again. What is as wanted is left alone. A program that changed is replaced and the service is restarted. The settings are kept unless --port, --bind or an HTTPS flag is given. The user needs root, or sudo without a password.\n\nHTTPS is on when --https-bind is given. The proxy then listens on that address for HTTPS (port 443) and on port 80 for a redirect to HTTPS. Plain HTTP is never served on a public address. Put a certificate in place with azproxy cert. Until then the HTTPS port refuses handshakes and the redirect answers 503.\n\nA visitor whose browser lists a post-quantum key exchange gets one. Any other visitor gets a classical key exchange. With --tls-require-post-quantum that visitor gets no answer.\n\nThe program for the server is a static Linux binary. Build it with --no-default-features and a musl target. The error says the exact command when it is not found.\n\nWith --instance NAME the proxy is a second one on a server that has one. It gets a service azproxy-NAME, a user azproxy-NAME, a state folder /var/lib/azproxy-NAME and a settings file /etc/azproxy/azproxy-NAME.conf. Give --port too, because two proxies cannot listen on one port. The program file is the same for every proxy of the server: installing a new program restarts the proxy that is installed, and the others run the old program until they are installed again. On this computer the proxy is called HOST-NAME unless --name says otherwise. Without --instance the names are the ones azproxy has always used.",
         flags: &INSTALL_FLAGS,
         positionals: 0,
         examples: &["azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --binary target/x86_64-unknown-linux-musl/release/azproxy", "azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --https-bind 0.0.0.0"],
     },
     Command {
+        name: "network",
+        summary: "name the proxies that get the same pages",
+        usage: "network (create NAME [PROXY...] | add NAME PROXY... | remove NAME PROXY... | list | show NAME)",
+        details: "A network is a list of proxies that you installed from this computer. A page that is packaged for it is sealed to the key of each of them, so each proxy opens the same file with its own key. No key is shared: the secret half of the key of a proxy stays on its server. The proxies need not know each other, and they do not talk to each other.\n\nA network has at most 15 proxies. A file has 16 key slots, and one is yours. A proxy can be in more than one network.\n\nadd puts proxies in. A file that was packaged before has no key slot for them, so package the sites again. remove takes proxies out and raises the epoch of the network: the next file of each site is sealed under a new key, and the proxy that is out cannot read it. It keeps the files it has and still answers with them. Take the site off it with azproxy site remove HOST --proxy NAME.\n\nThe list is a file in the folder of azproxy on this computer (networks/NAME): AzDrive reads the same file.",
+        flags: &[],
+        positionals: 17,
+        examples: &["azproxy network create main one two", "azproxy network add main three", "azproxy network remove main two", "azproxy network show main"],
+    },
+    Command {
         name: "follow",
         summary: "tie a proxy to a public link of your page",
-        usage: "follow LINK (--proxy NAME | --root DIR) [--site HOST]",
-        details: "LINK is the whole link, with the part after the #: https://drive.azlin.io/l/abcdefghijkl#pk=<64 hexadecimal digits>. The part after the # is the public key of the publisher. The proxy keeps it and takes only files that this key signed. Quote the link in your shell: the # starts a comment there.\n\nThe proxy asks the link every poll-seconds (60 by default) with the tag of the file it saw last. The answer 304 means nothing changed and costs one small request. A new file is read in pieces, checked with every rule (it must be for this proxy, signed by the key of the link, the same site, not older than the live version), and switched in. The old version answers until then. A link that is gone (404 or 410) or does not answer leaves the live version in place, and the proxy asks again, with longer waits (backoff-seconds) while it fails.\n\nOnly https links are followed (http only for this computer). A redirect is never followed: use the address it points to. The fragment is not sent to the server and is not kept apart from the key.\n\nThe site is named with --site HOST: the host of its address (pages.example.org). The first time that names a new site, the proxy makes its folder. A proxy with one site needs no --site.\n\nThe proxy looks at once and says what it found.",
+        usage: "follow LINK (--proxy NAME | --network NAME | --root DIR) [--site HOST]",
+        details: "LINK is the whole link, with the part after the #: https://drive.azlin.io/l/abcdefghijkl#pk=<64 hexadecimal digits>. The part after the # is the public key of the publisher. The proxy keeps it and takes only files that this key signed. Quote the link in your shell: the # starts a comment there.\n\nThe proxy asks the link every poll-seconds (60 by default) with the tag of the file it saw last. The answer 304 means nothing changed and costs one small request. A new file is read in pieces, checked with every rule (it must be for this proxy, signed by the key of the link, the same site, not older than the live version), and switched in. The old version answers until then. A link that is gone (404 or 410) or does not answer leaves the live version in place, and the proxy asks again, with longer waits (backoff-seconds) while it fails.\n\nOnly https links are followed (http only for this computer). A redirect is never followed: use the address it points to. The fragment is not sent to the server and is not kept apart from the key.\n\nThe site is named with --site HOST: the host of its address (pages.example.org). The first time that names a new site, the proxy makes its folder. A proxy with one site needs no --site.\n\nThe proxy looks at once and says what it found.\n\nWith --network NAME every proxy of the network follows the same link, each on its own: they ask it every poll-seconds, so a new file reaches them within that time of each other, and not at one moment. The site is needed then. A proxy that fails is said, the others go on, and the exit status is the one of the first failure.",
         flags: &FOLLOW_FLAGS,
         positionals: 1,
         examples: &["azproxy follow 'https://drive.azlin.io/l/abcdefghijkl#pk=9f2c...' --proxy pages"],
@@ -144,11 +180,20 @@ pub static COMMANDS: [Command; 23] = [
     Command {
         name: "push",
         summary: "put a .sdt file on a proxy by hand, without a link",
-        usage: "push FILE.sdt (--proxy NAME | --root DIR) [--site HOST] [--limit NAME=VALUE]",
-        details: "Copies the file to the server over ssh (the host key is checked first) and hands it to `azproxy accept` as the user the proxy runs as. The file goes through the same checks as a file from a link: it must be for the key of this proxy, signed by the publisher, the same site, and not older than the live version (refuse-older). The proxy switches to it within a second. A file it refuses is said with the reason, and the live version keeps answering.\n\nIf the proxy follows a link too, its next look at the link sees an older file and refuses it. Push is for a page that has no link, or for the hour in which the link is down. A push and the look at the link may meet: the file with the higher version wins, and the live version is whole at every moment.\n\nThe file goes to the site named with --site HOST, or to the only site the proxy has.",
+        usage: "push FILE.sdt (--proxy NAME | --network NAME | --root DIR) [--site HOST] [--limit NAME=VALUE]",
+        details: "Copies the file to the server over ssh (the host key is checked first) and hands it to `azproxy accept` as the user the proxy runs as. The file goes through the same checks as a file from a link: it must be for the key of this proxy, signed by the publisher, the same site, and not older than the live version (refuse-older). The proxy switches to it within a second. A file it refuses is said with the reason, and the live version keeps answering.\n\nIf the proxy follows a link too, its next look at the link sees an older file and refuses it. Push is for a page that has no link, or for the hour in which the link is down. A push and the look at the link may meet: the file with the higher version wins, and the live version is whole at every moment.\n\nThe file goes to the site named with --site HOST, or to the only site the proxy has.\n\nWith --network NAME the file goes to every proxy of the network, one after the other. The site is needed then. A proxy that fails is said, the others go on, and the exit status is the one of the first failure. The file must have been packaged for the network: each proxy opens it with its own key.",
         flags: &PUSH_FLAGS,
         positionals: 1,
         examples: &["azproxy push site.sdt --proxy pages"],
+    },
+    Command {
+        name: "deploy",
+        summary: "package a folder and put it on every proxy of a network",
+        usage: "deploy FOLDER --network NAME --site HOST --out FILE [--version N] [--name TEXT] [--allow PATH] [--block-log2 N] [--limit NAME=VALUE] [--no-push]",
+        details: "Does azproxy package and then azproxy push for each proxy of the network, one after the other. The file is made once and sealed to the key of each proxy. It is kept at --out, so that you can publish the same file at a public link too.\n\nA proxy that fails is said, the others go on, and the exit status is the one of the first failure. The last line says how many proxies took the file. A proxy that did not take it keeps its live version.\n\nWith --no-push the file is made and nothing is sent.",
+        flags: &DEPLOY_FLAGS,
+        positionals: 1,
+        examples: &["azproxy deploy ./site --network main --site pages.example.org --out ./site.sdt"],
     },
     Command {
         name: "accept",
@@ -224,9 +269,9 @@ pub static COMMANDS: [Command; 23] = [
     },
     Command {
         name: "package",
-        summary: "make the .sdt file of a folder for a proxy",
-        usage: "package FOLDER --proxy NAME [--site HOST] --out FILE [--version N] [--name TEXT] [--allow PATH] [--block-log2 N] [--limit NAME=VALUE]",
-        details: "Reads every file under FOLDER (links are refused; .DS_Store is left out) and writes one file: sealed to the key of the proxy, so only it reads it, sealed to your own key, so you can read it back, and signed by your key. The first time it makes your key and the id of the page; both stay the same for every later build. Your key is an entry of the keyring of this computer (service io.azlin.azproxy, item owner-key) in a build that has the keyring feature, and the file owner.key in the folder of azproxy otherwise, or when the system has no keyring. A file of an earlier version moves into the keyring once, and one line on the error output says so. A file that looks like a secret (.env, *.pem, id_*, .git/) is refused unless it is named with --allow. It prints the key that signed it: a link to the page ends with #pk= and that key. Publish the file at a public link (AzDrive: Package as page), and the proxy that follows the link takes it at its next look when its version is higher than the live one. Or put it on a proxy by hand with azproxy push.",
+        summary: "make the .sdt file of a folder for a proxy or a network",
+        usage: "package FOLDER (--proxy NAME | --network NAME) [--site HOST] --out FILE [--version N] [--name TEXT] [--allow PATH] [--block-log2 N] [--limit NAME=VALUE]",
+        details: "Reads every file under FOLDER (links are refused; .DS_Store is left out) and writes one file: sealed to the key of the proxy, so only it reads it, sealed to your own key, so you can read it back, and signed by your key. The first time it makes your key and the id of the page; both stay the same for every later build. Your key is an entry of the keyring of this computer (service io.azlin.azproxy, item owner-key) in a build that has the keyring feature, and the file owner.key in the folder of azproxy otherwise, or when the system has no keyring. A file of an earlier version moves into the keyring once, and one line on the error output says so. A file that looks like a secret (.env, *.pem, id_*, .git/) is refused unless it is named with --allow. It prints the key that signed it: a link to the page ends with #pk= and that key. Publish the file at a public link (AzDrive: Package as page), and the proxy that follows the link takes it at its next look when its version is higher than the live one. Or put it on a proxy by hand with azproxy push.\n\nWith --network NAME the file is sealed to the key of each proxy of the network, so each opens it with its own key and no key is shared. A network has at most 15 proxies: a file has 16 key slots and one is yours. The site is needed, and the network keeps one id for it, so every proxy takes the file as the same site. The file key is made for the epoch of the network. Taking a proxy out of a network (azproxy network remove) raises the epoch, and the next file cannot be read by that proxy.",
         flags: &PACKAGE_FLAGS,
         positionals: 1,
         examples: &["azproxy package ./site --proxy pages --out ./drive/pages/site.sdt"],
@@ -261,15 +306,15 @@ pub static COMMANDS: [Command; 23] = [
     Command {
         name: "status",
         summary: "what the proxy is doing now",
-        usage: "status [--proxy NAME | --root DIR] [--config FILE] [--site HOST]",
-        details: "Prints the state of the proxy: where it listens, how many sites it has and the memory they may take, and for every site what it follows, whether a version is live, its certificate and the note of the last look. If the server of a link says why it refused (a plan limit, a link that is not for you yet), those words are printed, shortened. They are only shown: the proxy acts on the status code. It prints no key and no credential. --site HOST prints one site. With --proxy it asks the proxy installed on a server, over ssh.",
+        usage: "status [--proxy NAME | --network NAME | --root DIR] [--config FILE] [--site HOST]",
+        details: "Prints the state of the proxy: where it listens, how many sites it has and the memory they may take, and for every site what it follows, whether a version is live, its certificate and the note of the last look. If the server of a link says why it refused (a plan limit, a link that is not for you yet), those words are printed, shortened. They are only shown: the proxy acts on the status code. It prints no key and no credential. --site HOST prints one site. With --proxy it asks the proxy installed on a server, over ssh. With --network it asks every proxy of the network, one after the other, and says which answered.",
         flags: &STATUS_FLAGS,
         positionals: 0,
         examples: &["azproxy status --proxy pages"],
     },
     Command { name: "list", summary: "the proxies installed from this computer", usage: "list", details: "One line for each proxy: its name, its login, its address and what it follows.", flags: &[], positionals: 0, examples: &[] },
     Command { name: "keygen", summary: "make the key of the proxy when there is none, and print its public half", usage: "keygen [--root DIR]", details: "Prints BRIDGE_PUBLIC=<64 hexadecimal digits>, the key a page is sealed to, and AZ-STATE=changed or unchanged. The secret half stays in bridge.key (mode 0600) and is never printed. install runs this; you rarely do.", flags: &ROOT_ONLY, positionals: 0, examples: &[] },
-    Command { name: "print-unit", summary: "print the systemd unit of the service", usage: "print-unit [--root DIR]", details: "The unit install writes: its own user, no new privileges, a read-only disk except the state folder, the one capability to bind a low port.", flags: &ROOT_ONLY, positionals: 0, examples: &[] },
+    Command { name: "print-unit", summary: "print the systemd unit of the service", usage: "print-unit [--root DIR] [--instance NAME]", details: "The unit install writes: its own user, no new privileges, a read-only disk except the state folder, the one capability to bind a low port. With --instance it is the unit of that instance: its own service, user, state folder and settings file.", flags: &PRINT_UNIT_FLAGS, positionals: 0, examples: &[] },
     Command { name: "cert-check", summary: "check a certificate and key that arrive on the standard input", usage: "cert-check [--site HOST] [--limit NAME=VALUE]", details: "Reads PEM text (the chain and the key) from the standard input, checks that the pair would serve, and prints AZ-CERT-SHA256, AZ-CERT-NAMES, AZ-CERT-NOT-AFTER and AZ-CERT-DAYS. Nothing is written. cert runs it on the server before it puts the pair in place.", flags: &CHECK_FLAGS, positionals: 0, examples: &[] },
     Command { name: "probe", summary: "ask a server for a path and print the HTTP status", usage: "probe --port N [--host ADDRESS] [--path PATH]", details: "Prints AZ-HTTP=<status>. Exit status 75 when nothing answers. install uses it to check the service.", flags: &PROBE_FLAGS, positionals: 0, examples: &["azproxy probe --port 8080"] },
     Command { name: "help", summary: "this text, or the text of one command", usage: "help [COMMAND | limits]", details: "`azproxy help limits` prints every cap and how to change it.", flags: &[], positionals: 1, examples: &[] },

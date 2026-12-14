@@ -140,7 +140,7 @@ pub(crate) mod remote_issue {
         home::{split_login, Home},
         random::hex_token,
         remote::{pick, trust_host, Remote, SCRIPT_SECONDS},
-        unit::{BINARY_PATH, SERVICE, USER},
+        unit::{Instance, BINARY_PATH},
     };
 
     /// The script that puts the bundle in a file of the proxy and hands it to `apply` as the user the proxy runs as. The
@@ -150,7 +150,8 @@ pub(crate) mod remote_issue {
     /// # Errors
     ///
     /// A usage failure (64) for a bundle that is too big for a script, or the random source failing.
-    pub fn apply_script(bundle: &str, root: &str, restart: bool, rng: &mut dyn Rng) -> Result<String, Failure> {
+    pub fn apply_script(bundle: &str, instance: &Instance, restart: bool, rng: &mut dyn Rng) -> Result<String, Failure> {
+        let (root, user, service) = (instance.root(), instance.user(), instance.service());
         if bundle.len() > crate::records::MAX_BUNDLE_BYTES {
             return Err(Failure::usage(format!("a bundle is at most {} bytes", crate::records::MAX_BUNDLE_BYTES)));
         }
@@ -159,18 +160,18 @@ pub(crate) mod remote_issue {
             word = format!("AZPROXY_END_{}", hex_token(rng, 8)?.to_ascii_uppercase());
         }
         let restart = if restart {
-            format!("if printf '%s' \"$OUT\" | grep -qF {}; then $SUDO systemctl restart {SERVICE}; echo 'AZ-RESTARTED=yes'; fi\n", sh_quote(RESTART_HINT))
+            format!("if printf '%s' \"$OUT\" | grep -qF {}; then $SUDO systemctl restart {service}; echo 'AZ-RESTARTED=yes'; fi\n", sh_quote(RESTART_HINT))
         } else {
             String::new()
         };
         Ok(format!(
-            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; AS='runuser -u {USER} --'; else SUDO='sudo -n'; AS='sudo -n -u {USER}'; fi\n\
+            "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; AS='runuser -u {user} --'; else SUDO='sudo -n'; AS='sudo -n -u {user}'; fi\n\
              ROOT={root}\nBIN={BINARY_PATH}\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\n\
              cat > \"$TMP/records.txt\" <<'{word}'\n{bundle}{newline}{word}\n\
-             $SUDO install -d -m 0700 -o {USER} -g {USER} \"$ROOT/control\"\n\
-             $SUDO install -m 0600 -o {USER} -g {USER} \"$TMP/records.txt\" \"$ROOT/control/incoming.txt\"\n\
+             $SUDO install -d -m 0700 -o {user} -g {user} \"$ROOT/control\"\n\
+             $SUDO install -m 0600 -o {user} -g {user} \"$TMP/records.txt\" \"$ROOT/control/incoming.txt\"\n\
              RC=0\n\
              OUT=$($AS \"$BIN\" apply \"$ROOT/control/incoming.txt\" --root \"$ROOT\" </dev/null 2>&1) || RC=$?\n\
              $SUDO rm -f \"$ROOT/control/incoming.txt\"\n\
@@ -178,7 +179,7 @@ pub(crate) mod remote_issue {
              printf '%s\\n' \"$OUT\" | while IFS= read -r LINE; do echo \"AZ-LINE=$LINE\"; done\n\
              {restart}\
              echo 'AZ-STATE=changed'\n",
-            root = sh_quote(root),
+            root = sh_quote(&root),
             newline = if bundle.ends_with('\n') { "" } else { "\n" },
         ))
     }
@@ -203,7 +204,7 @@ pub(crate) mod remote_issue {
         say(err, format!("[1/2] checking the host key of {host}"));
         let mut never = |_: &azworkspace_core::ssh::HostKey| false;
         trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
-        let script = apply_script(bundle, &crate::connect::server_root().display().to_string(), restart, rng)?;
+        let script = apply_script(bundle, &record.server()?, restart, rng)?;
         say(err, format!("[2/2] the proxy {name} checks the records and applies them"));
         let output = remote.run_ok(&script, SCRIPT_SECONDS, "records")?;
         let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(1);

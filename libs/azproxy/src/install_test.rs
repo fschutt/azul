@@ -44,15 +44,15 @@ const CONTROL: &str = "azproxy-control-public 1\nsuite 3\nkey 00ff\n";
 #[test]
 fn the_scripts_are_valid_shell() {
     assert!(parses(&probe_script("/tmp/azlin-stage.azproxy-0011223344556677")));
-    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "0.0.0.0", 8080, false, None, CONTROL)));
-    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 80, true, None, CONTROL)));
-    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 8080, true, Some("https-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"), CONTROL)));
-    assert!(parses(&check_script()));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "0.0.0.0", 8080, false, None, CONTROL, &Instance::default())));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 80, true, None, CONTROL, &Instance::default())));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 8080, true, Some("https-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"), CONTROL, &Instance::default())));
+    assert!(parses(&check_script(&Instance::default())));
 }
 
 #[test]
 fn the_install_script_checks_the_hash_before_it_changes_anything_and_keeps_what_is_as_wanted() {
-    let script = install_script("/tmp/azlin-stage.azproxy-00", &"cd".repeat(32), "0.0.0.0", 8080, false, None, CONTROL);
+    let script = install_script("/tmp/azlin-stage.azproxy-00", &"cd".repeat(32), "0.0.0.0", 8080, false, None, CONTROL, &Instance::default());
     let hash_at = script.find("AZ-ERROR=checksum").unwrap();
     let first_change = script.find("useradd").unwrap();
     assert!(hash_at < first_change, "the hash is checked before the first change");
@@ -60,7 +60,7 @@ fn the_install_script_checks_the_hash_before_it_changes_anything_and_keeps_what_
     for line in [want.as_str(), "BIND='0.0.0.0'", "PORT=8080", "FORCE=0", "AZ-ERROR=binary-does-not-run", "cmp -s", "systemctl restart azproxy.service"] {
         assert!(script.contains(line), "{line}");
     }
-    assert!(install_script("/tmp/x", "ab", "0.0.0.0", 1, true, None, CONTROL).contains("FORCE=1"));
+    assert!(install_script("/tmp/x", "ab", "0.0.0.0", 1, true, None, CONTROL, &Instance::default()).contains("FORCE=1"));
     // The poll interval of a new settings file is the default of the program, not a number of its own.
     assert!(script.contains(&format!("POLL={}\n", Config::default().poll_seconds)), "{script}");
 }
@@ -160,7 +160,7 @@ fn an_install_goes_through_four_steps_and_ends_with_the_next_command() {
 #[test]
 fn an_install_that_finds_everything_as_wanted_says_so_and_keeps_what_was_connected() {
     let bench = bench(answers("unchanged"));
-    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [0xab; 32], version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]) }).unwrap();
+    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [0xab; 32], version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]), instance: None }).unwrap();
     let (result, out, _) = go(&bench);
     result.unwrap();
     assert!(out.contains("(unchanged: it was as wanted)"), "{out}");
@@ -278,13 +278,13 @@ fn an_install_with_https_rewrites_the_settings_and_asks_for_a_certificate_next()
 
 #[test]
 fn an_install_without_an_https_flag_keeps_the_https_lines_the_server_has() {
-    let script = install_script("/tmp/x", "ab", "127.0.0.1", 9000, true, None, CONTROL);
+    let script = install_script("/tmp/x", "ab", "127.0.0.1", 9000, true, None, CONTROL, &Instance::default());
     assert!(script.contains("HTTPS_GIVEN=0") && script.contains("/^https-bind /,$p"), "{script}");
 }
 
 #[test]
 fn the_install_script_gives_the_proxy_the_public_control_key_before_it_hands_the_folder_to_the_user() {
-    let script = install_script("/tmp/x", "ab", "0.0.0.0", 8080, false, None, CONTROL);
+    let script = install_script("/tmp/x", "ab", "0.0.0.0", 8080, false, None, CONTROL, &Instance::default());
     assert!(script.contains("<<'AZPROXY_CONTROL_KEY_END'\nazproxy-control-public 1\nsuite 3\nkey 00ff\nAZPROXY_CONTROL_KEY_END\n"), "{script}");
     let keygen = script.find("keygen --root").unwrap();
     let trust = script.find("trust \"$STAGE/owner-control.pub\" --root \"$ROOT\"").unwrap();
@@ -293,7 +293,7 @@ fn the_install_script_gives_the_proxy_the_public_control_key_before_it_hands_the
     for word in ["CONTROL=set", "CONTROL=unchanged", "CONTROL=other", "AZ-ERROR=trust"] {
         assert!(script.contains(word), "{word}");
     }
-    assert!(!install_script("/tmp/x", "ab", "0.0.0.0", 8080, false, None, "azproxy-control-public 1\nsuite 3\nkey 00ff").contains("key 00ffAZPROXY"), "the text ends with a line end");
+    assert!(!install_script("/tmp/x", "ab", "0.0.0.0", 8080, false, None, "azproxy-control-public 1\nsuite 3\nkey 00ff", &Instance::default()).contains("key 00ffAZPROXY"), "the text ends with a line end");
 }
 
 #[test]
@@ -326,4 +326,126 @@ fn a_keyring_that_is_closed_stops_the_install_before_anything_is_sent() {
     let (result, out, _) = go(&bench);
     assert_eq!(result.unwrap_err().code, "keyring-closed");
     assert!(out.is_empty() && bench.ssh.scripts().is_empty() && bench.ssh.copies().is_empty(), "nothing was sent: {:?}", bench.ssh.scripts());
+}
+
+fn two() -> Instance {
+    Instance::new(Some("two")).unwrap()
+}
+
+#[test]
+fn the_scripts_of_an_instance_use_its_own_names_and_none_of_the_first_proxy() {
+    let script = install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 18081, true, None, CONTROL, &two());
+    assert!(parses(&script) && parses(&check_script(&two())));
+    for line in [
+        "ROOT=/var/lib/azproxy-two\n",
+        "CONF=/etc/azproxy/azproxy-two.conf\n",
+        "UNIT=/etc/systemd/system/azproxy-two.service\n",
+        "if ! id azproxy-two >/dev/null 2>&1; then\n",
+        "--shell /usr/sbin/nologin azproxy-two\n",
+        "install -d -m 0700 -o azproxy-two -g azproxy-two \"$ROOT\"\n",
+        "chown -R azproxy-two:azproxy-two \"$ROOT\"\n",
+        "print-unit --root \"$ROOT\" --instance two > \"$STAGE/unit\"\n",
+        "systemctl enable azproxy-two.service",
+        "systemctl start azproxy-two.service",
+        "systemctl restart azproxy-two.service",
+        "BIN=/usr/local/bin/azproxy\n",
+    ] {
+        assert!(script.contains(line), "{line:?}\n{script}");
+    }
+    for never in ["azproxy.service", "ROOT=/var/lib/azproxy\n", "/etc/azproxy/azproxy.conf", " azproxy >/dev/null", "-o azproxy -g", "azproxy:azproxy"] {
+        assert!(!script.contains(never), "{never:?} is a name of the first proxy\n{script}");
+    }
+    let check = check_script(&two());
+    for line in ["systemctl is-active azproxy-two.service", "/etc/azproxy/azproxy-two.conf", "find /var/lib/azproxy-two -maxdepth 4", "journalctl -u azproxy-two.service"] {
+        assert!(check.contains(line), "{line:?}\n{check}");
+    }
+    for never in ["azproxy.service", "/etc/azproxy/azproxy.conf", "/var/lib/azproxy "] {
+        assert!(!check.contains(never), "{never:?}\n{check}");
+    }
+}
+
+#[test]
+fn the_scripts_of_the_first_proxy_are_what_they_always_were() {
+    let script = install_script("/tmp/x", "ab", "0.0.0.0", 8080, false, None, CONTROL, &Instance::default());
+    for line in ["CONF=/etc/azproxy/azproxy.conf\n", "ROOT=/var/lib/azproxy\n", "UNIT=/etc/systemd/system/azproxy.service\n", "--shell /usr/sbin/nologin azproxy\n", "print-unit --root \"$ROOT\" > \"$STAGE/unit\"\n", "systemctl restart azproxy.service"] {
+        assert!(script.contains(line), "{line:?}\n{script}");
+    }
+    assert!(!script.contains("--instance") && !script.contains("azproxy-two"), "{script}");
+    let check = check_script(&Instance::default());
+    assert!(check.contains("find /var/lib/azproxy -maxdepth 4") && check.contains("/etc/azproxy/azproxy.conf") && !check.contains("azproxy-"), "{check}");
+}
+
+#[test]
+fn an_install_of_an_instance_is_a_record_of_its_own_with_its_name_in_it() {
+    let mut bench = bench(answers("changed"));
+    bench.args.instance = Some("two".to_string());
+    bench.args.port = Some(8081);
+    let (result, out, err) = go(&bench);
+    result.unwrap();
+    assert!(err.contains("[4/4] checking that azproxy-two.service is active and answers"), "{err}");
+    assert!(out.contains("is installed on deploy@example.org as \"example.org-two\", instance two (changed)"), "{out}");
+    let record = bench.home.record("example.org-two").unwrap();
+    assert_eq!(record.instance.as_deref(), Some("two"));
+    assert_eq!(bench.home.names(), ["example.org-two"], "no record of the first proxy is made or changed");
+    let scripts = bench.ssh.scripts();
+    assert!(scripts[1].contains("ROOT=/var/lib/azproxy-two\n") && scripts[1].contains("PORT=8081\n"), "{}", scripts[1]);
+    assert!(scripts[2].contains("azproxy-two.service"), "{}", scripts[2]);
+    assert!(out.contains("Next: azproxy follow LINK --proxy example.org-two --site HOST"), "{out}");
+}
+
+#[test]
+fn a_name_that_is_no_instance_is_refused_before_the_server_is_asked_anything() {
+    for bad in ["", "Two", "2two", "a b", "x;reboot", "../x", "a--b", "-a", "a-", "abcdefghijklmnopqrstuvwxy", "$(id)", "a`id`", "a\nb", "ä"] {
+        let mut bench = bench(answers("changed"));
+        bench.args.instance = Some(bad.to_string());
+        bench.args.port = Some(8081);
+        let error = go(&bench).0.unwrap_err();
+        assert_eq!(error.exit, 64, "{bad:?}");
+        assert!(error.message.contains("lower case letters, digits and dashes"), "{bad:?}: {}", error.message);
+        assert!(bench.ssh.scripts().is_empty() && bench.ssh.copies().is_empty(), "{bad:?}: the server was reached");
+        assert!(bench.home.names().is_empty() && !bench.home.known_hosts().exists(), "{bad:?}: something was made on this computer");
+    }
+}
+
+#[test]
+fn an_instance_needs_its_own_port_because_two_proxies_cannot_listen_on_one() {
+    let mut bench = bench(answers("changed"));
+    bench.args.instance = Some("two".to_string());
+    let error = go(&bench).0.unwrap_err();
+    assert_eq!(error.exit, 64);
+    assert!(error.message.contains("--port N") && error.message.contains("8080"), "{}", error.message);
+    assert!(bench.ssh.scripts().is_empty());
+}
+
+#[test]
+fn a_record_name_is_never_taken_over_by_another_instance_of_the_same_server() {
+    let mut bench = bench(answers("changed"));
+    bench.args.name = Some("front".to_string());
+    go(&bench).0.unwrap();
+    let before = std::fs::read_to_string(bench.home.proxies_dir().join("front")).unwrap();
+    let other = Bench { ssh: Scripted::new(1).answering(answers("changed")), args: InstallArgs { instance: Some("two".to_string()), port: Some(8081), ..bench.args.clone() }, ..bench };
+    let taken = go(&other).0.unwrap_err();
+    assert_eq!(taken.code, "name-taken");
+    assert!(taken.message.contains("the first proxy"), "{}", taken.message);
+    assert!(other.ssh.scripts().is_empty(), "nothing was sent to the server");
+    assert_eq!(std::fs::read_to_string(other.home.proxies_dir().join("front")).unwrap(), before);
+    // And the other way round: the name of an instance is not taken over by a proxy that is not one.
+    other.home.save_record(&ProxyRecord { name: "second".to_string(), instance: Some("two".to_string()), ..other.home.record("front").unwrap() }).unwrap();
+    let back = Bench { ssh: Scripted::new(1).answering(answers("changed")), args: InstallArgs { instance: None, port: None, name: Some("second".to_string()), ..other.args.clone() }, ..other };
+    let taken = go(&back).0.unwrap_err();
+    assert_eq!(taken.code, "name-taken");
+    assert!(taken.message.contains("the instance two"), "{}", taken.message);
+    assert!(back.ssh.scripts().is_empty());
+}
+
+#[test]
+fn the_default_name_of_an_instance_keeps_the_instance_when_the_host_is_long() {
+    assert_eq!(default_name("example.org", &Instance::default()), "example.org");
+    assert_eq!(default_name("example.org", &two()), "example.org-two");
+    let long = "h".repeat(60);
+    assert_eq!(default_name(&long, &Instance::default()).len(), NAME_MAX);
+    let longest = Instance::new(Some("abcdefghijklmnopqrstuvwx")).unwrap();
+    let name = default_name(&long, &longest);
+    assert!(name.len() <= NAME_MAX && name.ends_with("-abcdefghijklmnopqrstuvwx") && valid_name(&name), "{name}");
+    assert_ne!(default_name(&long, &two()), default_name(&long, &longest), "two instances never get one name");
 }

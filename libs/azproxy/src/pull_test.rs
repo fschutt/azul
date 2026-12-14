@@ -308,10 +308,11 @@ mod remote {
         home::{Home, ProxyRecord},
         pull::remote_link::link_script,
         scripted::{output, Scripted},
+        unit::Instance,
     };
 
     fn record() -> ProxyRecord {
-        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None }
+        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
     }
 
     fn told(answers: Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>>, link: Option<&str>) -> (Result<(), Failure>, Scripted, String) {
@@ -327,11 +328,11 @@ mod remote {
 
     #[test]
     fn the_script_runs_control_link_as_the_user_of_the_proxy() {
-        let script = link_script("/var/lib/azproxy", Some("https://drive.azlin.io/l/abcdefghijkl"));
+        let script = link_script(&Instance::default(), Some("https://drive.azlin.io/l/abcdefghijkl"));
         assert!(script.contains("AS='runuser -u azproxy --'") && script.contains("AS='sudo -n -u azproxy'"), "{script}");
         assert!(script.contains("control-link 'https://drive.azlin.io/l/abcdefghijkl' --root \"$ROOT\" </dev/null"), "{script}");
         assert!(script.contains("AZ-ERROR=not-installed"));
-        assert!(link_script("/var/lib/azproxy", None).contains("control-link --remove --root"));
+        assert!(link_script(&Instance::default(), None).contains("control-link --remove --root"));
     }
 
     #[test]
@@ -348,5 +349,22 @@ mod remote {
         assert!(failed.message.contains("the disk is full"), "{}", failed.message);
         let (missing, ..) = told(vec![output(40, "", "AZ-ERROR=not-installed\n")], None);
         assert_eq!(missing.unwrap_err().code, "not-installed");
+    }
+}
+
+#[cfg(feature = "install")]
+mod instance {
+    use super::*;
+    use crate::{pull::remote_link::link_script, unit::Instance};
+
+    #[test]
+    fn the_control_link_script_of_an_instance_runs_as_its_own_user_in_its_own_folder() {
+        let script = link_script(&Instance::new(Some("two")).unwrap(), Some("https://drive.azlin.io/l/abcdefghijkl"));
+        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT=/var/lib/azproxy-two\n", "control-link 'https://drive.azlin.io/l/abcdefghijkl' --root \"$ROOT\""] {
+            assert!(script.contains(line), "{line:?}\n{script}");
+        }
+        for never in ["u azproxy --", "u azproxy'", "ROOT=/var/lib/azproxy\n"] {
+            assert!(!script.contains(never), "{never:?}\n{script}");
+        }
     }
 }

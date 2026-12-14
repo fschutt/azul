@@ -20,6 +20,7 @@ pub mod keys;
 pub mod limits;
 pub mod manifest;
 pub mod meta;
+pub mod network;
 pub mod package;
 pub mod path;
 pub mod prelude;
