@@ -182,7 +182,9 @@ pub fn contact_key_from_file(bytes: &[u8]) -> Result<ContactPublic, KeyFileError
 /// As [`contact_key_file`], and `Io` when the file cannot be written.
 pub fn write_contact_key_file(path: &Path, key: &ContactPublic) -> Result<(), KeyFileError> {
     let bytes = contact_key_file(key)?;
-    std::fs::write(path, bytes).map_err(|e| KeyFileError::Io(format!("{}: {e}", path.display())))
+    // A public key: the shared mode. The file is put in place whole, or not at all.
+    crate::durable::replace(path, &bytes, crate::durable::Mode::Shared)
+        .map_err(|e| KeyFileError::Io(format!("{}: {e}", path.display())))
 }
 
 /// Reads a contact key from the file at `path`. A file over the cap is refused from its length, and
