@@ -99,7 +99,7 @@ if [ "$need_cc" != 0 ]; then
 fi
 
 WASMER="${WASMER:-}" OUT="$OUT" HERE="$HERE" REPO="$REPO" python3 - "$@" <<'PY'
-import gzip, hashlib, io, json, os, pathlib, re, shlex, shutil, subprocess, sys, tarfile, tempfile, urllib.request
+import gzip, hashlib, http.client, io, json, os, pathlib, re, shlex, shutil, subprocess, sys, tarfile, tempfile, time, urllib.request
 
 HERE, REPO, OUT = (pathlib.Path(os.environ[k]) for k in ("HERE", "REPO", "OUT"))
 WASMER = os.environ["WASMER"]
@@ -162,6 +162,29 @@ def netless():
     return _NETLESS[0]
 
 
+DOWNLOAD_TRIES = 5  # a source is fetched once per run; one answer of a mirror that fails must not lose the whole row
+
+
+def get_bytes(url, path):
+    """The bytes at url into path. A failure is tried again after 2, 4, 8 and 16 seconds (the pause doubles; AZCI_DOWNLOAD_PAUSE sets the first one, at most 10 seconds),
+    and every failed try is printed with its reason, so that the log says why a row was lost. The last failure is raised."""
+    try:
+        pause = min(float(os.environ.get("AZCI_DOWNLOAD_PAUSE", "2")), 10.0)
+    except ValueError:
+        pause = 2.0
+    for attempt in range(1, DOWNLOAD_TRIES + 1):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "azci-ingest"})
+            with urllib.request.urlopen(req, timeout=300) as r, open(path, "wb") as f:
+                shutil.copyfileobj(r, f)
+            return
+        except (OSError, http.client.HTTPException) as e:
+            print(f"download {url}: try {attempt} of {DOWNLOAD_TRIES} failed: {type(e).__name__}: {e}", flush=True)
+            if attempt == DOWNLOAD_TRIES:
+                raise RuntimeError(f"{url}: the download failed {DOWNLOAD_TRIES} times, the last time with {type(e).__name__}: {e}") from e
+            time.sleep(pause * (2 ** (attempt - 1)))
+
+
 def download(url, path, digest):
     """The file at url, if it has the digest of tools.json: a sha256, or a sha512 as npm gives."""
     kind = "sha512" if len(digest) == 128 else "sha256"
@@ -174,9 +197,7 @@ def download(url, path, digest):
         return h.hexdigest()
 
     if not path.exists() or got() != digest:
-        req = urllib.request.Request(url, headers={"User-Agent": "azci-ingest"})
-        with urllib.request.urlopen(req, timeout=300) as r, open(path, "wb") as f:
-            shutil.copyfileobj(r, f)
+        get_bytes(url, path)
     if got() != digest:
         raise RuntimeError(f"{url}: {kind} is {got()}, tools.json says {digest}")
     return path
