@@ -147112,7 +147112,9 @@
                                 "rows_draggable": {
                                     "type": "bool",
                                     "doc": [
-                                        "Enables dragging selected rows out of the table (`DragStart`): pressing a selected row preserves the selection until release, and dragging starts a row drag instead of extending selection."
+                                        "Enables dragging selected rows out of the table (`DragStart`): pressing a selected row preserves the selection until release, and dragging starts a row drag instead of extending selection.",
+                                        "With it, a drag from a row always carries rows out (the pressed row, or the whole selection when the pressed row is in it) and",
+                                        "never selects a range; without it, a drag over rows selects the range."
                                     ]
                                 },
                                 "row_checkboxes": {
@@ -148158,7 +148160,8 @@
                                 "column": {
                                     "type": "u32",
                                     "doc": [
-                                        "Resize: the column; Select: the shown position the drag started on."
+                                        "Resize: the column. Select: the app's ROW the range grows from (not a position among the rows shown: the order may change",
+                                        "while the pointer is down). Pending: the app's row that was pressed."
                                     ]
                                 },
                                 "kind": {
@@ -148196,7 +148199,8 @@
                                 },
                                 "Select": {
                                     "doc": [
-                                        "Selecting rows from the pressed one."
+                                        "Selecting the rows from the one the drag started on to the one under the pointer. The pointer held past the body's top or",
+                                        "bottom edge scrolls the rows on a timer until the release or Escape, faster the farther it is."
                                     ]
                                 },
                                 "ResizeColumn": {
@@ -148744,6 +148748,13 @@
                                     "type": "DataTableDrag",
                                     "doc": [
                                         "A pointer drag in progress."
+                                    ]
+                                },
+                                "drag_base": {
+                                    "type": "U64Vec",
+                                    "doc": [
+                                        "A Select drag that started with Ctrl / Cmd held: the rows that were selected before the press, which the dragged range is",
+                                        "added to. Empty for any other drag."
                                     ]
                                 },
                                 "edit": {

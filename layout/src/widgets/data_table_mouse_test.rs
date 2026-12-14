@@ -2,8 +2,8 @@
 //! click's selection, Ctrl+A under a filter and Ctrl+drag. The pure halves of the handlers (`press`, `drag_move`, `drag_end`,
 //! `context_menu_at`, `table_key`): the real mouse through the engine's dispatcher is `e2e/data_table_mouse_ops_tests.rs`.
 //!
-//! A test here says what the code does NOW. The day a rule changes (Ctrl+drag adding, the drag's origin kept as a row) the commit that
-//! changes the rule changes its test, and says so.
+//! A test here says what the code does. The day a rule changes the commit that changes the rule changes its test, and says so. The drag's
+//! autoscroll, Ctrl+drag and the origin of a drag are in `data_table_drag_test.rs`.
 
 use azul_core::window::VirtualKeyCode as K;
 use azul_css::{corety::U64Vec, AzString};
@@ -62,7 +62,7 @@ fn a_drag_selects_the_rows_from_the_pressed_one_to_the_one_under_the_pointer() {
     let down = pressed(&t, &geo, 2, false, false);
     assert_eq!(down.kind, DataTableEventKind::Select);
     assert_eq!(down.view.drag.kind, DataTableDragKind::Select, "a press on a row starts a drag-select");
-    assert_eq!(down.view.drag.column, 2, "the drag knows the shown position it started on");
+    assert_eq!(down.view.drag.column, 2, "the drag knows the app row it started on (the same as the position in an unsorted table)");
     assert_eq!(keys(&down.view), vec![2]);
     t.view = down.view;
 
@@ -210,7 +210,7 @@ fn a_selection_made_before_a_filter_keeps_only_the_rows_the_filter_shows() {
 }
 
 #[test]
-fn a_drag_that_starts_with_ctrl_replaces_the_selection_as_it_does_today() {
+fn a_drag_that_starts_with_ctrl_adds_the_range_and_keeps_the_rows_selected_before() {
     let mut t = small();
     t.view = click_select(&t, &t.view, 1, false, false);
     t.view = click_select(&t, &t.view, 8, false, true);
@@ -225,8 +225,8 @@ fn a_drag_that_starts_with_ctrl_replaces_the_selection_as_it_does_today() {
     let out = drag_move(&t, &geo, Some(7), (0.0, 0.0)).expect("a move");
     assert_eq!(
         keys(&out.view),
-        vec![5, 6, 7],
-        "the drag keeps no modifier: the range from the origin replaces the rows picked before"
+        vec![1, 5, 6, 7, 8],
+        "the range from the origin is added to the rows picked before the press"
     );
 }
 

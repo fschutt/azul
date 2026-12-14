@@ -8,7 +8,7 @@ use super::data_table_mouse_ops_tests::{assert_passes, click, of_kind, page, rel
 use crate::widgets::data_table::DataTableEventKind;
 
 /// The modifiers of the window's primary shortcut key: Cmd on a Mac's conventions, Ctrl elsewhere.
-fn primary() -> serde_json::Value {
+pub(super) fn primary() -> serde_json::Value {
     if azul_core::window::mac_shortcut_conventions() {
         serde_json::json!({ "meta": true })
     } else {
@@ -17,7 +17,7 @@ fn primary() -> serde_json::Value {
 }
 
 /// `primary` + `key`, pressed and let go.
-fn shortcut(key: &str) -> [serde_json::Value; 2] {
+pub(super) fn shortcut(key: &str) -> [serde_json::Value; 2] {
     [
         serde_json::json!({ "op": "key_down", "key": key, "modifiers": primary() }),
         serde_json::json!({ "op": "key_up", "key": key, "modifiers": primary() }),

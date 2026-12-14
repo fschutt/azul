@@ -139,6 +139,10 @@ mod data_table_a11y_test;
 #[path = "data_table_copy_test.rs"]
 mod data_table_copy_test;
 
+#[cfg(test)]
+#[path = "data_table_drag_test.rs"]
+mod data_table_drag_test;
+
 // ---- the types the app sees ----
 
 /// What a column holds: how it sorts and how its filter reads.
@@ -523,7 +527,8 @@ pub enum DataTableDragKind {
     /// No drag.
     #[default]
     None,
-    /// Selecting rows from the pressed one.
+    /// Selecting the rows from the one the drag started on to the one under the pointer. The pointer held past the body's top or
+    /// bottom edge scrolls the rows on a timer until the release or Escape, faster the farther it is.
     Select,
     /// Dragging the right edge of column `column`'s header.
     ResizeColumn,
@@ -548,7 +553,8 @@ pub struct DataTableDrag {
     pub start_size: f32,
     /// Resize: the width the drag has reached (drawn until the release).
     pub size: f32,
-    /// Resize: the column; Select: the shown position the drag started on.
+    /// Resize: the column. Select: the app's ROW the range grows from (not a position among the rows shown: the order may change
+    /// while the pointer is down). Pending: the app's row that was pressed.
     pub column: u32,
     /// What the drag does.
     pub kind: DataTableDragKind,
@@ -609,6 +615,9 @@ pub struct DataTableView {
     pub copied_of: u32,
     /// A pointer drag in progress.
     pub drag: DataTableDrag,
+    /// A Select drag that started with Ctrl / Cmd held: the rows that were selected before the press, which the dragged range is
+    /// added to. Empty for any other drag.
+    pub drag_base: U64Vec,
     /// What is being edited.
     pub edit: DataTableEditTarget,
     /// `order` holds the rows shown; `false` = every row in the app's order.
@@ -647,6 +656,7 @@ impl DataTableView {
                 column: 0,
                 kind: DataTableDragKind::None,
             },
+            drag_base: U64Vec::from_const_slice(&[]),
             edit: DataTableEditTarget::None,
             ordered: false,
         }
@@ -663,6 +673,12 @@ impl DataTableView {
     #[must_use]
     pub const fn has_query(&self) -> bool {
         !self.sort.is_empty() || !self.filters.is_empty()
+    }
+
+    /// Ends the pointer drag in the view: no drag, and no rows kept for a Ctrl / Cmd drag.
+    pub(crate) fn end_drag(&mut self) {
+        self.drag = DataTableDrag::default();
+        self.drag_base = U64Vec::from_const_slice(&[]);
     }
 
     /// Forgets the note of a cut copy: the next action of the table does.
@@ -879,6 +895,18 @@ impl DataTableView {
         if !self.selection.keys.is_empty() || self.selection.focus.is_some() {
             let keys: Vec<u64> = order.iter().map(|r| u64::from(*r)).collect();
             self.selection.retain_in(U64Vec::from_vec(keys));
+        }
+        if !self.drag_base.is_empty() {
+            let mut listed = order.clone();
+            listed.sort_unstable();
+            let kept: Vec<u64> = self
+                .drag_base
+                .as_slice()
+                .iter()
+                .copied()
+                .filter(|k| u32::try_from(*k).is_ok_and(|r| listed.binary_search(&r).is_ok()))
+                .collect();
+            self.drag_base = U64Vec::from_vec(kept);
         }
         self.order = U32Vec::from_vec(order);
         self.ordered = true;
@@ -1518,7 +1546,7 @@ pub const DATA_TABLE_DRAG_MIME: &str = "application/x-azul-data-table";
 pub(crate) fn context_menu_at(t: &DataTable, hit: Hit, x: f32, y: f32) -> Option<DataTableEvent> {
     let view = &t.view;
     let mut next = view.clone();
-    next.drag = DataTableDrag::default();
+    next.end_drag();
     // A box is its row; the cursor's column stays where it is.
     let on_row = match hit {
         Hit::Cell(position, column) => Some((position, column)),
@@ -1553,7 +1581,7 @@ pub(crate) fn drag_out(t: &DataTable, position: u32) -> Option<DataTableEvent> {
     let view = &t.view;
     let row = view.row_at(position, t.row_count).into_option()?;
     let mut next = view.clone();
-    next.drag = DataTableDrag::default();
+    next.end_drag();
     if !next.selection.contains(u64::from(row)) {
         next = click_select(t, &next, position, false, false);
     }
@@ -1796,6 +1824,8 @@ pub struct DataTable {
     /// selecting, resizing and copying still work).
     pub read_only: bool,
     /// Enables dragging selected rows out of the table (`DragStart`): pressing a selected row preserves the selection until release, and dragging starts a row drag instead of extending selection.
+    /// With it, a drag from a row always carries rows out (the pressed row, or the whole selection when the pressed row is in it) and
+    /// never selects a range; without it, a drag over rows selects the range.
     pub rows_draggable: bool,
     /// A column of boxes at the left that the table makes itself (not one of `columns`, and no data callback for it): a box in
     /// a row toggles that row, the box in the header selects every row shown or none.
@@ -3963,7 +3993,7 @@ pub(crate) fn table_key(
         K::F10 if shift => menu_key(),
         K::Escape if view.drag.kind != DataTableDragKind::None => {
             let mut next = view.clone();
-            next.drag = DataTableDrag::default();
+            next.end_drag();
             Some(DataTableEvent::create(DataTableEventKind::Drag, next))
         }
         _ => None,
@@ -4025,7 +4055,7 @@ pub(crate) fn cell_edit_key(
 
 use azul_core::{
     callbacks::TimerCallbackReturn,
-    task::{ThreadId, ThreadReceiver, TimerId},
+    task::{Duration, SystemTimeDiff, TerminateTimer, ThreadId, ThreadReceiver, TimerId},
 };
 
 use crate::{
@@ -4243,14 +4273,16 @@ extern "C" fn order_ready(mut reply: RefAny, mut msg: RefAny, mut info: Callback
 // ---- the pointer: presses, drags, the wheel (the pure halves) ----
 
 /// The row position nearest to `y` in view (a drag that left the table
-/// keeps a target).
+/// keeps a target). Only the rows that lie wholly in view count: a drag never targets the part of a row that is cut off, it scrolls
+/// to it instead ([`autoscroll_step`]).
 pub(crate) fn nearest_row(geo: &Geometry, y: f32) -> Option<u32> {
-    let first = geo.rows.first()?;
+    let whole = geo.rows.get(..geo.rows.len().min(geo.page_rows.max(1) as usize))?;
+    let first = whole.first()?;
     if y < first.start {
         return Some(first.index);
     }
     Some(
-        geo.rows
+        whole
             .iter()
             .rev()
             .find(|b| y >= b.start)
@@ -4330,21 +4362,28 @@ pub(crate) fn press(
             };
             next.active_column = c;
             reveal_column(t, &mut next, geo, c);
-            next.drag = if on_selected {
-                DataTableDrag {
-                    column: position,
-                    kind: DataTableDragKind::Pending,
-                    ..DataTableDrag::default()
+            next.end_drag();
+            if let Some(row) = row {
+                if on_selected {
+                    next.drag = DataTableDrag {
+                        column: row,
+                        kind: DataTableDragKind::Pending,
+                        ..DataTableDrag::default()
+                    };
+                } else if !t.rows_draggable {
+                    // The range grows from the press's anchor (a Shift press keeps the anchor of the rows before it), as an app ROW:
+                    // the order may change while the pointer is down. Ctrl / Cmd keeps the rows selected before the press.
+                    let origin = next.selection.anchor.into_option().and_then(|a| u32::try_from(a).ok()).unwrap_or(row);
+                    next.drag = DataTableDrag {
+                        column: origin,
+                        kind: DataTableDragKind::Select,
+                        ..DataTableDrag::default()
+                    };
+                    if ctrl {
+                        next.drag_base = view.selection.keys.clone();
+                    }
                 }
-            } else if t.rows_draggable {
-                DataTableDrag::default()
-            } else {
-                DataTableDrag {
-                    column: position,
-                    kind: DataTableDragKind::Select,
-                    ..DataTableDrag::default()
-                }
-            };
+            }
             let mut e = DataTableEvent::create(DataTableEventKind::Select, next);
             e.shift = shift;
             e.ctrl = ctrl;
@@ -4389,7 +4428,7 @@ pub(crate) fn check_press(t: &DataTable, position: u32, shift: bool, ctrl: bool)
     let view = &t.view;
     let key = u64::from(view.row_at(position, t.row_count).into_option()?);
     let mut next = view.clone();
-    next.drag = DataTableDrag::default();
+    next.end_drag();
     if shift {
         match order_keys(view) {
             Some(order) => next.selection.add_range_in(order, key),
@@ -4446,7 +4485,7 @@ pub(crate) fn header_check_press(t: &DataTable) -> Option<DataTableEvent> {
         return None;
     }
     let mut next = view.clone();
-    next.drag = DataTableDrag::default();
+    next.end_drag();
     match header_check_state(t) {
         CheckState::Ticked => next.selection.clear(),
         CheckState::Unticked | CheckState::Partly => match order_keys(view) {
@@ -4516,16 +4555,11 @@ pub(crate) fn drag_move(
         }
         DataTableDragKind::Select => {
             let position = row?;
-            let origin = view.row_at(drag.column, t.row_count).into_option()?;
             let target = view.row_at(position, t.row_count).into_option()?;
             if view.cursor_row().into_option() == Some(target) {
                 return None;
             }
-            let mut base = view.clone();
-            base.selection.anchor = azul_css::corety::OptionU64::Some(u64::from(origin));
-            let mut next = key_select(t, &base, position, true, false);
-            reveal_row(&mut next, geo, position);
-            Some(DataTableEvent::create(DataTableEventKind::Select, next))
+            Some(DataTableEvent::create(DataTableEventKind::Select, drag_select_to(t, position)?))
         }
     }
 }
@@ -4536,20 +4570,97 @@ pub(crate) fn drag_end(t: &DataTable) -> Option<DataTableEvent> {
     let view = &t.view;
     let drag = view.drag;
     let mut next = view.clone();
-    next.drag = DataTableDrag::default();
+    next.end_drag();
     match drag.kind {
         DataTableDragKind::None => None,
         DataTableDragKind::ResizeColumn => Some(resized(next, drag.column, drag.size)),
         DataTableDragKind::Pending => {
-            let mut e = DataTableEvent::create(
-                DataTableEventKind::Select,
-                click_select(t, &next, drag.column, false, false),
-            );
+            // The pressed row alone: `column` is its app row, whatever the order is by now.
+            next.selection.click(u64::from(drag.column));
+            let mut e = DataTableEvent::create(DataTableEventKind::Select, next);
             e.index = drag.column;
             Some(e)
         }
         _ => Some(DataTableEvent::create(DataTableEventKind::Drag, next)),
     }
+}
+
+/// The view with the rows from the drag's origin to the row shown at `position` selected: that range alone, or added to the rows that
+/// were selected before the press when Ctrl / Cmd was held at it. The origin is an app row, so a sort or a filter that arrived while
+/// the pointer was down moves the range with the rows, not with the positions. An origin the filters hide leaves the row at `position`
+/// alone. `None` when no row is shown at `position`.
+pub(crate) fn drag_select_to(t: &DataTable, position: u32) -> Option<DataTableView> {
+    let view = &t.view;
+    let target = u64::from(view.row_at(position, t.row_count).into_option()?);
+    let origin = view.drag.column;
+    let origin_shown = view.position_of(origin, t.row_count).is_some();
+    let mut next = view.clone();
+    next.selection.anchor = azul_css::corety::OptionU64::Some(if origin_shown { u64::from(origin) } else { target });
+    let order = order_keys(view);
+    if view.drag_base.is_empty() {
+        match order {
+            Some(order) => next.selection.extend_in(order, target),
+            None => next.selection.extend(target),
+        }
+    } else {
+        next.selection.keys = view.drag_base.clone();
+        match order {
+            Some(order) => next.selection.add_range_in(order, target),
+            None => next.selection.add_range(target),
+        }
+    }
+    Some(next)
+}
+
+/// The most rows one tick of the drag's autoscroll moves.
+pub(crate) const DRAG_SCROLL_MAX_ROWS: u32 = 64;
+
+/// How many rows a tick scrolls when the pointer is `past` px beyond the body's edge: one, and one more for each whole row the pointer
+/// is away from it, at most [`DRAG_SCROLL_MAX_ROWS`].
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+pub(crate) fn drag_scroll_rows(past: f32, row_height: f32) -> u32 {
+    if !past.is_finite() || !row_height.is_finite() || row_height <= 0.0 {
+        return 1;
+    }
+    let more = (past / row_height).floor().clamp(0.0, DRAG_SCROLL_MAX_ROWS as f32) as u32;
+    (1 + more).min(DRAG_SCROLL_MAX_ROWS)
+}
+
+/// What one tick of the autoscroll does while a Select drag has the pointer at `y` px under the table's top edge (it may be above or
+/// below the table): outside the rows' body the view scrolls by [`drag_scroll_rows`] rows and the selection reaches the first (above) or
+/// the last whole (below) row in view, though the pointer stands still. `None` while the pointer is over the body, or when nothing
+/// changes any more (the view is at the first or the last row and the selection already reaches it).
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn autoscroll_step(t: &DataTable, y: f32) -> Option<DataTableEvent> {
+    let view = &t.view;
+    if view.drag.kind != DataTableDragKind::Select || !y.is_finite() {
+        return None;
+    }
+    let geo = geometry(t);
+    if geo.shown == 0 {
+        return None;
+    }
+    let row_h = row_px(t);
+    // The body ends under the last row that lies wholly in it: the part of a row that is cut off counts as outside.
+    let last_whole_end = geo.body_top + geo.page_rows as f32 * row_h;
+    let (down, past) = if y > last_whole_end {
+        (true, y - last_whole_end)
+    } else if y < geo.body_top {
+        (false, geo.body_top - y)
+    } else {
+        return None;
+    };
+    let rows = i64::from(drag_scroll_rows(past, row_h));
+    let top = (i64::from(geo.top) + if down { rows } else { -rows }).clamp(0, i64::from(geo.max_top));
+    let top = u32::try_from(top).unwrap_or(0);
+    let target = if down {
+        (top + geo.page_rows.max(1) - 1).min(geo.shown - 1)
+    } else {
+        top
+    };
+    let mut next = drag_select_to(t, target)?;
+    next.top = top;
+    (next != *view).then(|| DataTableEvent::create(DataTableEventKind::Select, next))
 }
 
 /// The `ResizeColumn` event that leaves column `column` `size` px wide in
@@ -4608,7 +4719,7 @@ pub(crate) fn double_click(t: &DataTable, hit: Hit) -> Option<DataTableEvent> {
         let size = fit_width(t, &geometry(t), column);
         let mut next = t.view.clone();
         // The first click of the two grabbed the edge: no drag stays.
-        next.drag = DataTableDrag::default();
+        next.end_drag();
         return Some(resized(next, column, size));
     }
     let Hit::Cell(position, column) = hit else {
@@ -5092,17 +5203,22 @@ extern "C" fn on_table_mouse_down(mut data: RefAny, mut info: CallbackInfo) -> U
         let node = info.get_hit_node();
         info.capture_pointer(node);
     }
+    if event.view.drag.kind == DataTableDragKind::Select {
+        start_drag_scroll(&t.id, &mut info);
+    }
     deliver(&mut data, &t, info, event)
 }
 
 /// A move while a drag is in progress.
 extern "C" fn on_table_mouse_move(mut data: RefAny, info: CallbackInfo) -> Update {
-    let Some((t, geo)) = shared_of(&mut data) else {
+    let Some((t, _)) = shared_of(&mut data) else {
         return Update::DoNothing;
     };
     if t.view.drag.kind == DataTableDragKind::None {
         return Update::DoNothing;
     }
+    // The rows in view as the view says now: the autoscroll moved them since the last build.
+    let geo = geometry(&t);
     let pos = crate::widgets::cell_grid::cursor_in(&info);
     let row = pos.and_then(|(_, y)| nearest_row(&geo, y));
     let window_px = info
@@ -5114,6 +5230,75 @@ extern "C" fn on_table_mouse_move(mut data: RefAny, info: CallbackInfo) -> Updat
         return Update::DoNothing;
     };
     deliver(&mut data, &t, info, event)
+}
+
+/// The timer of a Select drag: it scrolls while the pointer is held past the rows' top or bottom edge.
+struct DragScroll {
+    /// The table node's marker: the table's latest state is found through it on every tick.
+    id: AzString,
+}
+
+/// One tick of the drag's autoscroll, in nanoseconds: about 30 a second.
+const DRAG_SCROLL_TICK_NANOS: u32 = 33_000_000;
+
+/// The timer of the table named `id`. One per table: a new press replaces the timer of an earlier one.
+fn drag_scroll_timer_id(id: &AzString) -> TimerId {
+    // FNV-1a over the marker, kept in the range above the counter of `TimerId::unique`.
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in id.as_str().bytes() {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    }
+    TimerId {
+        id: (hash | 0x8000_0000) as usize,
+    }
+}
+
+/// Starts the autoscroll timer of the Select drag that begins now.
+fn start_drag_scroll(id: &AzString, info: &mut CallbackInfo) {
+    let timer = Timer::create(
+        RefAny::new(DragScroll { id: id.clone() }),
+        TimerCallback::create(drag_scroll_tick),
+        info.get_system_time_fn(),
+    )
+    .with_interval(Duration::System(SystemTimeDiff {
+        secs: 0,
+        nanos: DRAG_SCROLL_TICK_NANOS,
+    }));
+    info.add_timer(drag_scroll_timer_id(id), timer);
+}
+
+/// One tick: the drag is over (released, Escape, another press took the table) and the timer ends, or the pointer that is held outside
+/// the rows' body scrolls them by [`autoscroll_step`] and the app hears the new selection.
+extern "C" fn drag_scroll_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let Some(id) = data.downcast_ref::<DragScroll>().map(|d| d.id.clone()) else {
+        return TimerCallbackReturn::terminate_unchanged();
+    };
+    let Some(node) = info.get_callback_info_mut().get_node_id_by_marker(id) else {
+        return TimerCallbackReturn::terminate_unchanged();
+    };
+    let Some(mut latest) = info.get_callback_info_mut().get_dataset(node) else {
+        return TimerCallbackReturn::terminate_unchanged();
+    };
+    let Some((t, _)) = shared_of(&mut latest) else {
+        return TimerCallbackReturn::terminate_unchanged();
+    };
+    let pointer = {
+        let window = info.callback_info.get_current_window_state();
+        if t.view.drag.kind != DataTableDragKind::Select || !window.mouse_state.left_down {
+            return TimerCallbackReturn::terminate_unchanged();
+        }
+        window.mouse_state.cursor_position.get_position()
+    };
+    let Some(pointer) = pointer else {
+        return TimerCallbackReturn::continue_unchanged();
+    };
+    let Some(origin) = info.callback_info.get_node_position(node) else {
+        return TimerCallbackReturn::continue_unchanged();
+    };
+    let Some(event) = autoscroll_step(&t, pointer.y - origin.y) else {
+        return TimerCallbackReturn::continue_unchanged();
+    };
+    TimerCallbackReturn::create(deliver(&mut latest, &t, info.callback_info, event), TerminateTimer::Continue)
 }
 
 /// The release ends a drag: a resize keeps the width.
