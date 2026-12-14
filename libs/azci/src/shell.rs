@@ -294,8 +294,11 @@ impl Scanner<'_> {
                     self.at += 1;
                     self.finish(&mut words, &mut cases);
                 }
-                '(' if self.peek_at(1) == Some('(') && words.iter().all(|w| KEYWORDS.contains(&w.text.as_str())) => {
-                    // `(( i++ ))` is arithmetic, not a command
+                '(' if self.peek_at(1) == Some('(')
+                    && (words.iter().all(|w| KEYWORDS.contains(&w.text.as_str()))
+                        || (words.len() == 1 && words[0].text == "for")) =>
+                {
+                    // `(( i++ ))` and `for (( i = 0; i < n; i++ ))` are arithmetic, not commands
                     self.at += 2;
                     let mut depth = 0usize;
                     while let Some(inner) = self.peek() {

@@ -116,6 +116,13 @@ fn arithmetic_is_not_a_command() {
 }
 
 #[test]
+fn the_head_of_an_arithmetic_for_loop_is_not_a_command() {
+    let script = "for ((i = 0; i < ${#URLS[@]}; i++)); do\n  curl \"${URLS[$i]}\"\ndone";
+    assert_eq!(programs(script), ["curl"]);
+    assert_eq!(programs("for x in a b; do make $x; done"), ["make"]);
+}
+
+#[test]
 fn a_variable_expansion_is_kept_in_the_words() {
     let found = bash("cargo build --target ${TARGET:-x86_64}");
     assert_eq!(found[0].args, ["build", "--target", "${TARGET:-x86_64}"]);
