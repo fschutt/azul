@@ -33,6 +33,16 @@ export AZCI_WORK="$T/work" AZCI_TOOLS_DIR="$T/tools"
 if [ -n "${BUILD_TOOLS:-}" ]; then
   echo "=================== ingest.sh $BUILD_TOOLS"
   (cd "$HERE/../../.." && AZCI_OUT="$T/ingest" WASMER="${AZCI_ENGINE_PATCHED:-$AZCI_ENGINE_STOCK}" GH_TOKEN="$KEEP_TOKEN" bash libs/azci-tools/ingest.sh $BUILD_TOOLS 2>&1 | tail -n 30 | cut -c1-200)
+  # the lines above are cut to 200 characters, and the reason of a failed tool (the error, or what its smoke test said) is behind the provenance: print the record of a failed tool without the provenance
+  python3 -I - "$T/ingest/ingest.json" <<'PYX'
+import json, sys
+try:
+    for r in json.load(open(sys.argv[1]))["tools"]:
+        if not r.get("ok"):
+            print("INGEST-FAILED | %s %s | %s" % (r["name"], r.get("version"), json.dumps({k: v for k, v in r.items() if k != "provenance"})[:1500]))
+except (OSError, ValueError, KeyError) as e:
+    print("no ingest.json to read: %s" % e)
+PYX
   export AZCI_FILES="$T/ingest/files"
   echo "files: $(ls "$AZCI_FILES" 2>/dev/null | tr '\n' ' ')"
 fi

@@ -6,8 +6,11 @@
 # runtime does not change an artifact (store-rekey.json), but the loader of the engine (lib/compiler/src/engine/link.rs, patched by arm64-far-call) reads every artifact
 # when it starts, so one start of each artifact under the new engine is the proof that the old bytes still load and run.
 # For each artifact of artifacts.json: `wasmer run --cranelift <artifact> -- --version`, once, on a new WASMER_DIR (no cache of a former start), with a limit of
-# LOAD_LIMIT seconds (default 300). The module passes when it exits 0 and prints a line. A module that fails runs once more on the stock Wasmer 7.6.0, so one run says
-# whether the new engine broke it. The verdict line says pass when the six modules that matter pass: rustc, cargo, the python atom, clang-16, coreutils and grep.
+# LOAD_LIMIT seconds (default 300). Three tools choose what they do by the name they are started under, so they are started under it: coreutils as coreutils, llvm-ar as
+# llvm-ar, lld as wasm-ld (a link of that name to the artifact). cargo gets HOME. A module that exits 0 and prints a line started and ran. A module that fails runs once
+# more on the stock Wasmer 7.6.0 with the same arguments: when the exit code and the first line are the same, the module started and ran its own code, and its own error
+# (a node without N-API on Arm: "Spawn failed") is not the engine's. Anything else is a FAIL. The verdict line says pass when no module is a FAIL and the six modules
+# that matter (rustc, cargo, the python atom, clang-16, coreutils and grep) started.
 # The modules are our own output; the only code that runs besides the engine is the version line of each tool. The run needs no token for the modules (they get none).
 set -uo pipefail
 T="${RUNNER_TEMP:-$HOME}/azci-load-smoke"
@@ -36,12 +39,13 @@ stock_engine() { # downloads the stock release once, prints its path
   fi
   printf '%s' "$STOCK"
 }
-# one start: <engine> <file>; sets R_CODE, R_SECS and R_LINE (the first line that the module printed)
+# one start: <engine> <file> [engine flags]; sets R_CODE, R_SECS and R_LINE (the first line that the module printed)
 start_one() {
-  local home out t0
+  local home out t0 eng="$1" f="$2"
+  shift 2
   home="$(mktemp -d "$T/home-XXXXXX")"
   t0=$SECONDS
-  out="$(cd "$T/out" && WASMER_DIR="$home" timeout "$LIMIT" "$1" run --cranelift "$2" -- --version < /dev/null 2>&1)"
+  out="$(cd "$T/out" && WASMER_DIR="$home" timeout "$LIMIT" "$eng" run --cranelift "$@" "$f" -- --version < /dev/null 2>&1)"
   R_CODE=$?
   R_SECS=$((SECONDS - t0))
   R_LINE="$(printf '%s\n' "$out" | grep -a -v '^[[:space:]]*$' | head -n 1 | tr -d '\r' | cut -c1-120)"
@@ -55,26 +59,42 @@ for a in sorted(json.load(open(listing))["artifacts"], key=lambda a: (os.path.ge
 PYX
 echo "artifacts: $(wc -l < "$T/modules.tsv") ($(cut -f3,4 "$T/modules.tsv" | sort -u | tr '\t' ' ' | tr '\n' ';'))"
 MUST="rustc cargo python:python clang:clang-16 coreutils:coreutils grep:grep"
-total=0; passed=0; must_total=0; must_passed=0
+total=0; zero=0; same=0; bad=0; must_total=0; must_started=0
 while IFS=$'\t' read -r name file target cpu compiler; do
   total=$((total + 1))
-  start_one "$W" "$file"
-  ok=no; { [ "$R_CODE" = 0 ] && [ -n "$R_LINE" ]; } && ok=yes
+  runfile="$file"; flags=()
+  case "$name" in
+    coreutils:coreutils) invoke=coreutils ;;
+    clang:llvm-ar) invoke=llvm-ar ;;
+    clang:lld) invoke=wasm-ld ;;
+    *) invoke="" ;;
+  esac
+  [ "$name" = cargo ] && flags=(--env HOME=/home)
+  if [ -n "$invoke" ]; then mkdir -p "$T/names/$invoke"; runfile="$T/names/$invoke/$invoke.wasmu"; ln -sf "$file" "$runfile"; fi
+  start_one "$W" "$runfile" ${flags[@]+"${flags[@]}"}
   ismust=no; for m in $MUST; do { [ "$name" = "$m" ] || [ "$name" = "$m.wasm" ]; } && ismust=yes; done
   [ "$ismust" = yes ] && must_total=$((must_total + 1))
-  if [ "$ok" = yes ]; then
-    passed=$((passed + 1)); [ "$ismust" = yes ] && must_passed=$((must_passed + 1))
-    echo "RESULT | load-smoke | $name | $(stat -c %s "$file") bytes | exit $R_CODE | $R_SECS s | $R_LINE"
+  as=""; [ -n "$invoke" ] && as=" (as $invoke)"
+  if [ "$R_CODE" = 0 ] && [ -n "$R_LINE" ]; then
+    zero=$((zero + 1)); [ "$ismust" = yes ] && must_started=$((must_started + 1))
+    echo "RESULT | load-smoke | $name | $(stat -c %s "$file") bytes | exit 0 | $R_SECS s | $R_LINE$as"
   else
-    ctl="no stock engine"; S="$(stock_engine)"
-    if [ -n "$S" ]; then
-      c0="$R_CODE"; s0="$R_SECS"; l0="$R_LINE"
-      start_one "$S" "$file"
-      ctl="stock 7.6.0: exit $R_CODE, $R_SECS s, $R_LINE"
-      R_CODE="$c0"; R_SECS="$s0"; R_LINE="$l0"
+    c0="$R_CODE"; s0="$R_SECS"; l0="$R_LINE"
+    S="$(stock_engine)"
+    if [ -z "$S" ]; then
+      bad=$((bad + 1))
+      echo "RESULT | load-smoke | $name | $(stat -c %s "$file") bytes | FAIL exit $c0 | $s0 s | $l0$as | no stock engine to compare with"
+    else
+      start_one "$S" "$runfile" ${flags[@]+"${flags[@]}"}
+      if [ "$R_CODE" = "$c0" ] && [ "$R_LINE" = "$l0" ]; then
+        same=$((same + 1)); [ "$ismust" = yes ] && must_started=$((must_started + 1))
+        echo "RESULT | load-smoke | $name | $(stat -c %s "$file") bytes | own error, the same on stock 7.6.0 | exit $c0 | $s0 s | $l0$as"
+      else
+        bad=$((bad + 1))
+        echo "RESULT | load-smoke | $name | $(stat -c %s "$file") bytes | FAIL exit $c0 | $s0 s | $l0$as | stock 7.6.0: exit $R_CODE, $R_SECS s, $R_LINE"
+      fi
     fi
-    echo "RESULT | load-smoke | $name | $(stat -c %s "$file") bytes | FAIL exit $R_CODE | $R_SECS s | $R_LINE | control: $ctl"
   fi
 done < "$T/modules.tsv"
-verdict=FAIL; [ "$must_total" -ge 6 ] && [ "$must_passed" = "$must_total" ] && verdict=pass
-echo "RESULT | load-smoke | $verdict | $passed of $total artifacts start | $must_passed of the $must_total that matter ($MUST) | engine run $WASMER_RUN | artifacts of run $ARTIFACT_RUN"
+verdict=FAIL; [ "$bad" = 0 ] && [ "$must_total" -ge 6 ] && [ "$must_started" = "$must_total" ] && verdict=pass
+echo "RESULT | load-smoke | $verdict | $total artifacts: $zero exit 0, $same own error as stock 7.6.0, $bad other | $must_started of the $must_total that matter started ($MUST) | engine run $WASMER_RUN | artifacts of run $ARTIFACT_RUN"
