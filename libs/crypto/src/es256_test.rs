@@ -149,3 +149,100 @@ fn a_der_signature_of_the_wrong_shape_is_refused() {
     padded.extend(der_integer(&hex(SAMPLE_S)));
     assert!(!es256_verify_der(&public(), b"sample", &padded));
 }
+
+/// The private key of RFC 6979 A.2.5.
+const SECRET: &str = "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721";
+const ORDER: &str = "FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551";
+
+/// `n - s` for 32-byte big-endian numbers: the other form of a signature (the low-S form of a high `s`, and back).
+fn other_s(s: &[u8]) -> Vec<u8> {
+    let order = hex(ORDER);
+    let mut out = vec![0u8; 32];
+    let mut borrow = 0i16;
+    for i in (0..32).rev() {
+        let mut digit = i16::from(order[i]) - i16::from(s[i]) - borrow;
+        borrow = i16::from(digit < 0);
+        if digit < 0 {
+            digit += 256;
+        }
+        out[i] = digit as u8;
+    }
+    out
+}
+
+fn same_signature(found: &[u8], r: &str, s: &str) -> bool {
+    found[..32] == hex(r)[..] && (found[32..] == hex(s)[..] || found[32..] == other_s(&hex(s))[..])
+}
+
+#[test]
+fn the_key_of_rfc_6979_a_2_5_has_its_public_key_and_signs_the_known_answers() {
+    let key = Es256Key::from_secret(&hex(SECRET)).unwrap();
+    assert_eq!(key.public_sec1().as_slice(), public().as_slice());
+    assert_eq!(key.secret().expose().as_slice(), hex(SECRET).as_slice());
+    let sample = key.sign(b"sample").unwrap();
+    let test = key.sign(b"test").unwrap();
+    assert!(same_signature(&sample, SAMPLE_R, SAMPLE_S), "{sample:02x?}");
+    assert!(same_signature(&test, TEST_R, TEST_S), "{test:02x?}");
+    assert!(es256_verify(&public(), b"sample", &sample));
+    assert!(es256_verify(&public(), b"test", &test));
+    assert_eq!(key.sign(b"sample").unwrap(), sample, "the same key and message give the same signature");
+    assert_ne!(sample, test);
+}
+
+#[test]
+fn a_key_is_made_from_the_random_source_and_its_signatures_verify() {
+    use crate::rng::testing::SeqRng;
+    let key = Es256Key::generate(&mut SeqRng::counting(1, 64)).unwrap();
+    let again = Es256Key::from_secret(key.secret().expose()).unwrap();
+    assert_eq!(key.public_sec1(), again.public_sec1());
+    let signature = key.sign(b"a message").unwrap();
+    assert!(es256_verify(key.public_sec1(), b"a message", &signature));
+    assert!(!es256_verify(key.public_sec1(), b"another message", &signature));
+    let other = Es256Key::generate(&mut SeqRng::counting(100, 64)).unwrap();
+    assert_ne!(key.public_sec1(), other.public_sec1());
+    assert!(!es256_verify(other.public_sec1(), b"a message", &signature));
+    assert_eq!(format!("{key:?}"), "Es256Key(..)");
+}
+
+#[test]
+fn a_failing_random_source_makes_no_key_and_a_scalar_out_of_range_is_drawn_again() {
+    use crate::{error::CryptoError, rng::testing::SeqRng};
+    assert_eq!(Es256Key::generate(&mut SeqRng::new(&[])).unwrap_err(), CryptoError::Rng);
+    // The first 32 bytes are zero (no key), the next 32 are the key of RFC 6979.
+    let mut stream = vec![0u8; 32];
+    stream.extend(hex(SECRET));
+    let key = Es256Key::generate(&mut SeqRng::new(&stream)).unwrap();
+    assert_eq!(key.public_sec1().as_slice(), public().as_slice());
+    // Eight scalars in a row that are no keys.
+    let mut zeros = Vec::new();
+    for _ in 0..8 {
+        zeros.extend(vec![0u8; 32]);
+    }
+    assert_eq!(Es256Key::generate(&mut SeqRng::new(&zeros)).unwrap_err(), CryptoError::Rng);
+}
+
+#[test]
+fn a_secret_that_is_no_scalar_is_refused() {
+    use crate::error::CryptoError;
+    assert_eq!(Es256Key::from_secret(&[]).unwrap_err(), CryptoError::BadKey("es256-secret-length"));
+    assert_eq!(Es256Key::from_secret(&[1u8; 31]).unwrap_err(), CryptoError::BadKey("es256-secret-length"));
+    assert_eq!(Es256Key::from_secret(&[1u8; 33]).unwrap_err(), CryptoError::BadKey("es256-secret-length"));
+    assert_eq!(Es256Key::from_secret(&[0u8; 32]).unwrap_err(), CryptoError::BadKey("es256-secret"));
+    assert_eq!(Es256Key::from_secret(&hex(ORDER)).unwrap_err(), CryptoError::BadKey("es256-secret"));
+    assert_eq!(Es256Key::from_secret(&[0xff; 32]).unwrap_err(), CryptoError::BadKey("es256-secret"));
+}
+
+#[test]
+fn a_signature_as_der_is_what_the_verifier_of_the_der_form_reads() {
+    let key = Es256Key::from_secret(&hex(SECRET)).unwrap();
+    for message in [&b"sample"[..], b"test", b"another", b""] {
+        let signature = key.sign(message).unwrap();
+        let der = es256_signature_to_der(&signature).unwrap();
+        assert!(es256_verify_der(&public(), message, &der), "{message:?}");
+        assert!(der.len() <= ES256_DER_SIGNATURE_MAX_LEN);
+    }
+    assert_eq!(es256_signature_to_der(&raw(SAMPLE_R, SAMPLE_S)).unwrap(), der(SAMPLE_R, SAMPLE_S));
+    assert_eq!(es256_signature_to_der(&raw(TEST_R, TEST_S)).unwrap(), der(TEST_R, TEST_S));
+    assert_eq!(es256_signature_to_der(&[0u8; 63]), None);
+    assert_eq!(es256_signature_to_der(&[0u8; 65]), None);
+}
