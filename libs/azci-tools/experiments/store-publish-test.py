@@ -106,7 +106,7 @@ def main():
     check("check-runs: a bad id stops before any call of gh", code == 2 and calls.read_text() == "", "%d %s calls=%r" % (code, out, calls.read_text()))
 
     # 3. the steps with foreign code refuse the secrets
-    for mode in ["prepare", "dry-run", "list"]:
+    for mode in ["prepare", "dry-run", "list", "folder", "make-folder"]:
         code, out = run(SCRIPT, [mode], env_extra={"AZCI_TURSO_TOKEN": "x"}, path_front=fake)
         check("%s: refuses to start with a secret in the environment" % mode, code == 3 and "secrets" in out, "%d %s" % (code, out))
         code, out = run(SCRIPT, [mode], env_extra={"AZCI_TURSO_URL": "x"}, path_front=fake)
@@ -302,6 +302,15 @@ def main():
     check("store-exclusions.json: no rule now (the Arm LLVM artifacts are in), and every rule that is added has a match and a reason",
           isinstance(real, list) and all(r.get("match") and len(r.get("reason", "")) > 40 for r in real) and real == [], str(real))
 
+    # 4b. make-folder: needs azci-out, and writes nothing when it is not there
+    tree2 = work / "tree2"
+    exp2 = tree2 / "libs" / "azci-tools" / "experiments"
+    exp2.mkdir(parents=True)
+    for name in ("store-publish.sh", "store-folder.sh"):
+        shutil.copy(HERE / name, exp2 / name)
+    code, out = run(exp2 / "store-publish.sh", ["make-folder"], path_front=fake, cwd=tree2)
+    check("make-folder: without azci-out/ingest.json it stops and builds nothing", code == 1 and "ingest.json is missing" in out and not (tree2 / "azci-store").exists() and not (tree2 / "azci-build.log").exists(), "%d %s" % (code, out))
+
     # 5. the workflow
     wf = HERE.parent.parent.parent / ".github" / "workflows" / "tools-store.yml"
     if wf.is_file():
@@ -323,6 +332,10 @@ def main():
             check("workflow: nothing but that step names a secret", write.count("secrets.") == 2)
             check("workflow: write has the environment tools-store", "    environment: tools-store" in write and "environment:" not in ingest)
             check("workflow: write needs ingest and does not run for dry-run", "    needs: ingest" in write and "if: inputs.mode != 'dry-run'" in write)
+            check("workflow: the mode folder is a choice, runs in ingest only, and hands over azci-store unpacked for seven days",
+                  "          - folder\n" in head and "name: azci-store" in ingest and "retention-days: 7" in ingest and "compression-level: 0" in ingest.split("name: azci-store")[1]
+                  and "inputs.mode != 'folder'" in write and "make-folder" in ingest)
+            check("workflow: the mode folder does not ask for the word go (it writes to no store)", "inputs.mode != 'dry-run' && inputs.mode != 'folder'" in ingest)
             check("workflow: concurrency, one at a time, no cancel", "group: tools-store" in head and "cancel-in-progress: false" in head)
             check("workflow: ingest and write do not interpolate inputs into a script", not any(("${{ inputs." in l and "run:" in l) for l in lines))
             for l in lines:

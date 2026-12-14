@@ -13,6 +13,9 @@
 #   list                  upload.py --dry-run azci-out: what would go into the store, plain size, stored size, encoding, digest, the totals. Sends nothing, contacts
 #                         no store, runs without the secrets; the first and the last line say that nothing is uploaded before the owner's go (question T2).
 #   dry-run               prepare, then list (what the job `ingest` does for the mode dry-run)
+#   make-folder           store-folder.sh: builds azci, writes azci-store (index.json and blobs/) with upload.py --folder as store-encoding.json says, and reads it
+#                         back with azci. No secrets, no store: for a machine that cannot reach the store. Needs azci-out.
+#   folder                prepare, then make-folder (what the job `ingest` does for the mode folder)
 #   write migrate|upload|recompress
 #                         job `write`, the ONLY step with the secrets AZCI_TURSO_URL and AZCI_TURSO_TOKEN. It compares GO with "the owner said go (T2)" first,
 #                         then runs upload.py (--migrate, azci-out, --recompress). It does not run ingest.sh, no build, no foreign code, no `gh`.
@@ -58,7 +61,7 @@ case "$MODE" in
     check_runs "$@"
     exit $?
     ;;
-  prepare | dry-run)
+  prepare | dry-run | folder)
     [ -z "${AZCI_TURSO_URL:-}${AZCI_TURSO_TOKEN:-}" ] || { echo "prepare runs foreign code and must not see the secrets of the store: AZCI_TURSO_URL or AZCI_TURSO_TOKEN is set" >&2; exit 3; }
     cd "$REPO" || exit 1
     IDS="${ARTIFACT_RUN:-} ${INGEST_RUNS:-}"
@@ -93,9 +96,13 @@ print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["ge
       fi
     done
     python3 -I libs/azci-tools/experiments/store-join.py azci-out --exclusions libs/azci-tools/store-exclusions.json --rekey libs/azci-tools/store-rekey.json || exit 1
+    [ "$MODE" = folder ] && exec bash "$HERE/store-folder.sh"
     [ "$MODE" = dry-run ] || exit 0
     env -u AZCI_TURSO_URL -u AZCI_TURSO_TOKEN python3 libs/azci-tools/upload.py --dry-run azci-out
     python3 -I libs/azci-tools/experiments/store-join.py azci-out --show
+    ;;
+  make-folder)
+    exec bash "$HERE/store-folder.sh"
     ;;
   list)
     [ -z "${AZCI_TURSO_URL:-}${AZCI_TURSO_TOKEN:-}" ] || { echo "the list runs without the secrets of the store" >&2; exit 3; }
@@ -120,7 +127,7 @@ print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["ge
     esac
     ;;
   *)
-    echo "usage: store-publish.sh check-ids <id>... | check-runs <id>... | prepare | list | dry-run | write migrate|upload|recompress" >&2
+    echo "usage: store-publish.sh check-ids <id>... | check-runs <id>... | prepare | list | dry-run | make-folder | folder | write migrate|upload|recompress" >&2
     exit 2
     ;;
 esac

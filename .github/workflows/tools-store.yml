@@ -3,11 +3,14 @@ name: tools store
 # The steps of the tool store on a runner: libs/azci-tools/experiments/store-publish.sh. Two jobs.
 #
 #   ingest   runs ingest.sh (it runs foreign code), downloads the files of the runs `artifact_run` and `ingest_runs`, lists what would go into
-#            the store (names, plain size, stored size, encoding, totals). No secrets, no environment. The only job for the mode dry-run.
+#            the store (names, plain size, stored size, encoding, totals). No secrets, no environment. The only job for the modes dry-run and folder.
 #   write    needs ingest; not for the mode dry-run. The ONLY job with the secrets of the store. It takes the folder azci-out from ingest and runs
 #            store-publish.sh write <mode>: the exact word go, then upload.py. No ingest.sh, no build, no foreign code, no `gh`.
 #
 #   dry-run     lists what would go into the store and the totals; sends nothing and contacts no store
+#   folder      writes the store as a folder (index.json and blobs/), packed as store-encoding.json says, reads it back with azci and hands it over as the
+#               artifact azci-store (seven days). For a machine that cannot reach the store: the owner downloads it and sets AZCI_TOOLS=<folder>.
+#               No secrets, no store, nothing is uploaded.
 #   migrate     brings the tables and columns of the store up to date
 #   upload      sends the tools and artifacts that passed (the files come from ingest)
 #   recompress  packs the rows that are stored as they are
@@ -28,6 +31,7 @@ on:
         type: choice
         options:
           - dry-run
+          - folder
           - migrate
           - upload
           - recompress
@@ -65,7 +69,7 @@ jobs:
           persist-credentials: false
 
       - name: The word go
-        if: inputs.mode != 'dry-run'
+        if: inputs.mode != 'dry-run' && inputs.mode != 'folder'
         env:
           MODE: ${{ inputs.mode }}
           GO: ${{ inputs.go }}
@@ -76,7 +80,7 @@ jobs:
           fi
 
       - name: Ingest and the files of the runs
-        if: inputs.mode == 'dry-run' || inputs.mode == 'upload'
+        if: inputs.mode == 'dry-run' || inputs.mode == 'upload' || inputs.mode == 'folder'
         env:
           ARTIFACT_RUN: ${{ inputs.artifact_run }}
           INGEST_RUNS: ${{ inputs.ingest_runs }}
@@ -86,6 +90,20 @@ jobs:
       - name: The list
         if: inputs.mode == 'dry-run' || inputs.mode == 'upload'
         run: bash libs/azci-tools/experiments/store-publish.sh list
+
+      - name: The folder store, written and read back
+        if: inputs.mode == 'folder'
+        run: bash libs/azci-tools/experiments/store-publish.sh make-folder
+
+      - name: Hand the folder store over
+        if: inputs.mode == 'folder'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: azci-store
+          path: azci-store
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
       - name: Hand azci-out to the job write
         if: inputs.mode == 'upload'
@@ -103,7 +121,7 @@ jobs:
 
   write:
     needs: ingest
-    if: inputs.mode != 'dry-run'
+    if: inputs.mode != 'dry-run' && inputs.mode != 'folder'
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     environment: tools-store
