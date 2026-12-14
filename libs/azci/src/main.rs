@@ -424,7 +424,7 @@ fn command(args: &[String]) -> Result<u8, String> {
             say(&format!("Wasmer {} is at {}", runner::WASMER_VERSION, wasmer.display()));
         }
         "run" => return run(&store, rest),
-        "mesh" | "join" | "requests" | "accept" | "refuse" => return mesh::command(&store, name, rest),
+        "mesh" | "join" | "requests" | "accept" | "refuse" | "update" => return mesh::command(&store, name, rest),
         "node" if rest.first().is_some_and(|a| matches!(a.as_str(), "requests" | "accept" | "refuse" | "ask")) => return mesh::command(&store, name, rest),
         "node" => {
             if let Some(hint) = mesh::verbs::hint(rest) {

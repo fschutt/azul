@@ -32,7 +32,7 @@ use super::{
     exec::{Executor, RunnerExecutor},
     keys::{self, Identity},
     limits::*,
-    pair,
+    pair, release,
     serve::{self, Config, Server},
     util::{now_s, s, Home},
 };
@@ -56,7 +56,14 @@ pub static HELP: &str = "  azci mesh serve [--name NAME]     on a machine that r
   azci mesh set relay <https://...>|off
                                      a relay of your own (none by default: no public relay is ever asked)
   azci mesh status                   the key of this machine, its mesh, the settings and where they come from
-  --json                             on join, node requests|accept|refuse|ask, mesh ls|status|set|revoke|forget: one line of JSON,
+  azci update [--json]               which azci each machine runs, against the newest release the mesh holds for its kind of machine
+  azci update --apply                take the newest release from a member of the mesh: signed by the owner key, checked by hash and
+                                     size, run once with --version, then swapped in (the old file stays as azci.prev); never a
+                                     file that a package manager owns. `--rollback` puts azci.prev back
+  azci update --publish FILE [--version V] [--target T]
+                                     the founder signs FILE as the release for T (default: the name azci-<T> of the file, else this
+                                     machine's kind); the members get it from any member that holds it
+  --json                             on join, node requests|accept|refuse|ask, mesh ls|status|set|revoke|forget, update: one line of JSON,
                                      {\"v\":1,...}, an error is {\"v\":1,\"ok\":false,\"error\":...} with exit code 1 (what AzWorkspace reads)";
 
 /// `azci mesh ...`, `azci node requests|accept|refuse|ask ...` and `azci join|requests|accept|refuse ...`.
@@ -72,7 +79,7 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
     } else {
         (name, args)
     };
-    let json_out = rest.iter().any(|a| a == "--json") && matches!(sub, "join" | "requests" | "accept" | "refuse" | "ask" | "revoke" | "forget" | "ls" | "list" | "set" | "status");
+    let json_out = rest.iter().any(|a| a == "--json") && matches!(sub, "join" | "requests" | "accept" | "refuse" | "ask" | "revoke" | "forget" | "ls" | "list" | "set" | "status" | "update");
     let result = match sub {
         "serve" => serve_command(store, rest),
         "join" => join_command(rest),
@@ -84,6 +91,7 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
         "run" => run_command(store, rest),
         "set" => set_command(store, rest),
         "status" => status_command(store, rest),
+        "update" => update_command(store, rest),
         "help" | "-h" | "--help" => {
             crate::say(HELP);
             Ok(0)
@@ -347,6 +355,20 @@ fn requests_command(rest: &[String]) -> Result<u8, String> {
     Ok(0)
 }
 
+/// After the founder accepted: when this machine holds a release newer than the azci of the machine that joined, a line that says so.
+fn release_hint(home: &Home, open: &[Value], handle: &str) -> Option<String> {
+    let asked = open.iter().find(|r| text_of(r, "handle") == handle)?;
+    let (os, arch, azci) = (text_of(asked, "os"), text_of(asked, "arch"), text_of(asked, "azci"));
+    let signed = devices::load(home).ok()??;
+    let held = release::summary(home, &signed.list.owner_keys);
+    held.as_object()?
+        .iter()
+        .filter(|(target, _)| release::target_fits(os, arch, target))
+        .filter_map(|(target, what)| Some((target.clone(), what.get("version")?.as_str()?.to_string())))
+        .find(|(_, version)| release::newer(version, azci))
+        .map(|(target, version)| format!("this machine holds azci {version} for {target}; the new machine runs {azci}: `azci update --apply` there takes it"))
+}
+
 fn decide_command(verb: &str, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
     let json_out = take_flag(&mut args, "--json");
@@ -384,6 +406,9 @@ fn decide_command(verb: &str, rest: &[String]) -> Result<u8, String> {
     if ok {
         crate::say(&message);
         if verb == "accept" {
+            if let Some(line) = release_hint(&home, &open, &handle) {
+                crate::say(&line);
+            }
             crate::say("Next: azci list");
         }
         Ok(0)
@@ -418,6 +443,7 @@ pub fn view(store: &Store) -> Result<Option<View>, String> {
             machines.push(json!({
                 "kind": "mesh", "name": d.name, "id": d.id, "role": d.role, "this_machine": true, "online": true,
                 "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "azci": env!("CARGO_PKG_VERSION"),
+                "target": release::target(), "releases": release::summary(&home, &signed.list.owner_keys),
                 "epoch": signed.list.epoch, "why": Value::Null,
             }));
         }
@@ -455,6 +481,7 @@ pub fn view(store: &Store) -> Result<Option<View>, String> {
                         "kind": "mesh", "name": target.name, "id": target.id, "role": target.role, "this_machine": false, "online": true,
                         "os": word("os"), "arch": word("arch"), "cores": number("cores"), "disk_max_mb": number("disk_max_mb"),
                         "free_mb": number("free_mb"), "jobs": number("jobs"), "azci": word("azci"), "epoch": number("epoch"),
+                        "target": pong.get("target").cloned().unwrap_or(Value::Null), "releases": pong.get("releases").cloned().unwrap_or(Value::Null),
                         "list_moved": moved, "why": Value::Null,
                     }));
                 }
@@ -690,6 +717,172 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     crate::say(&format!("disk maximum:        {} MB, from {source} (floor {} MB, ceiling {} percent of the disk)", limit >> 20, settings::MIN_DISK_MB, settings::MAX_DISK_PERCENT));
     crate::say(&format!("relay:               {}", conf.relay.clone().unwrap_or_else(|| "none (local network only)".to_string())));
     crate::say(&format!("requests stay open:  {} minutes", conf.request_minutes()));
+    Ok(0)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// update
+
+/// `azci update`: what each machine runs; `--apply` takes the newest release of the mesh for this machine; `--rollback`; `--publish`.
+fn update_command(store: &Store, rest: &[String]) -> Result<u8, String> {
+    let mut args = rest.to_vec();
+    let json_out = take_flag(&mut args, "--json");
+    let (apply, rollback) = (take_flag(&mut args, "--apply"), take_flag(&mut args, "--rollback"));
+    let publish = take_value(&mut args, "--publish")?;
+    let (version, target) = (take_value(&mut args, "--version")?, take_value(&mut args, "--target")?);
+    if let Some(extra) = args.first() {
+        return Err(format!("usage: azci update [--json] | --apply | --rollback | --publish FILE [--version V] [--target T]; not {extra:?}"));
+    }
+    if usize::from(apply) + usize::from(rollback) + usize::from(publish.is_some()) > 1 {
+        return Err("--apply, --rollback and --publish are three different things: one at a time".to_string());
+    }
+    if (version.is_some() || target.is_some()) && publish.is_none() {
+        return Err("--version and --target go with --publish".to_string());
+    }
+    if let Some(file) = publish {
+        return publish_release(&file, version, target, json_out);
+    }
+    if rollback {
+        let exe = std::env::current_exe().map_err(s)?;
+        let prev = release::rollback(&exe)?;
+        if json_out {
+            crate::say(&json!({"v": 1, "ok": true, "rolled_back": true, "file": exe.display().to_string(), "previous": prev.display().to_string()}).to_string());
+        } else {
+            crate::say(&format!("went back: {} is the file that was {}; the one that ran is {} now", exe.display(), prev.display(), prev.display()));
+        }
+        return Ok(0);
+    }
+    if apply {
+        return apply_update(store, json_out);
+    }
+    let Some(view) = view(store)? else {
+        return Err("this machine is in no mesh: `azci mesh serve` on the first machine founds one, `azci join` on the others".to_string());
+    };
+    let states = release::states(&view.machines);
+    if json_out {
+        // version 1: {"v":1,"mesh":{...},"machines":[{name,azci,target,latest,state,why,this_machine}]}
+        crate::say(&json!({"v": 1, "mesh": view_header(&view), "machines": states}).to_string());
+        return Ok(0);
+    }
+    let text = |m: &Value, key: &str| m.get(key).and_then(Value::as_str).unwrap_or("?").to_string();
+    crate::say(&format!("mesh of {}: the azci of each machine, and the newest release the mesh holds for its kind of machine", view.founder));
+    for m in &states {
+        let line = format!("{:<16} {:<10} {:<28} {}", text(m, "name"), text(m, "azci"), text(m, "target"), text(m, "state"));
+        match m.get("why").and_then(Value::as_str) {
+            Some(why) => crate::say(&format!("{line}  ({why})")),
+            None => crate::say(&line),
+        }
+    }
+    let behind: Vec<&Value> = states.iter().filter(|m| text(m, "state") == "behind").collect();
+    let nothing_held = states.iter().all(|m| m.get("latest").is_none_or(Value::is_null));
+    if let Some(m) = behind.iter().find(|m| m.get("this_machine").and_then(Value::as_bool) == Some(true)) {
+        crate::say(&format!("Next: azci update --apply   (this machine runs {}, the mesh holds {})", text(m, "azci"), text(m, "latest")));
+    } else if let Some(m) = behind.first() {
+        crate::say(&format!("Next: azci update --apply   (on {}, which runs {}; the mesh holds {})", text(m, "name"), text(m, "azci"), text(m, "latest")));
+    } else if nothing_held && Home::open().is_ok_and(|home| home.owner_key_file().is_file()) {
+        crate::say("Next: azci update --publish FILE   (the azci file for each kind of machine; the name azci-<target> says which)");
+    }
+    Ok(0)
+}
+
+fn publish_release(file: &str, version: Option<String>, target: Option<String>, json_out: bool) -> Result<u8, String> {
+    let home = Home::open()?;
+    let owner = keys::load_owner(&home)?.ok_or("only the founder (the machine with the owner key) publishes a release")?;
+    let file = std::path::absolute(file).map_err(s)?;
+    let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let target = target.or_else(|| release::target_of_file_name(&name)).unwrap_or_else(|| release::target().to_string());
+    let version = match version {
+        Some(version) => version,
+        None if target == release::target() => release::version_of(&file)?,
+        None => return Err(format!("name the version with --version: this machine cannot run a file for {target}")),
+    };
+    let (_, published) = release::publish(&home, &owner, &file, &version, &target)?;
+    if json_out {
+        crate::say(&json!({"v": 1, "ok": true, "published": {"version": published.version, "target": published.target, "id": published.id, "size": published.size}}).to_string());
+    } else {
+        crate::say(&format!(
+            "published azci {} for {} ({} bytes, {}). A member gets it from any member that holds it, with `azci update --apply`.",
+            published.version, published.target, published.size, published.id
+        ));
+        crate::say("Next: azci update   (shows which machine is behind)");
+    }
+    Ok(0)
+}
+
+/// `azci update --apply`: asks the members, takes the first release for this machine that is newer than this program, checks it and swaps.
+fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
+    let home = Home::open()?;
+    let identity = keys::load_or_create(&home)?;
+    let signed = client::my_list(&home)?;
+    let pinned = signed.list.owner_keys.clone();
+    let (mine, current) = (release::target(), env!("CARGO_PKG_VERSION"));
+    let exe = std::env::current_exe().map_err(s)?;
+    if let Some(who) = release::owned_by(&exe) {
+        return Err(format!("{} belongs to {who}; update it with that, not with `azci update`", exe.display()));
+    }
+    let targets = client::targets(&home, &identity.id_hex())?;
+    if targets.is_empty() {
+        return Err("this mesh has no other member to take a release from".to_string());
+    }
+    let relay = settings::load(store).relay;
+    let rt = runtime()?;
+    let (got, notes) = rt.block_on(async {
+        let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
+        let blob_store = BlobStore::open(home.blobs_dir())?;
+        let mut got: Option<(release::Release, Value, String)> = None;
+        let mut notes: Vec<String> = Vec::new();
+        for target in &targets {
+            let attempt = async {
+                let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &target.hints).await?;
+                let Some(envelope) = client::ask_release(&conn, mine).await? else {
+                    conn.close(0u32.into(), b"none");
+                    return Ok::<_, String>(None);
+                };
+                let found = release::Release::open(&envelope, &pinned)?;
+                if found.target != mine || !release::newer(&found.version, current) {
+                    conn.close(0u32.into(), b"none");
+                    return Ok(None);
+                }
+                blobs::fetch(&conn, &blob_store, &[blobs::Want { id: found.id.clone(), size: found.size }], &mut |_done: u64, _total: u64| {}).await?;
+                conn.close(0u32.into(), b"done");
+                Ok(Some((found, envelope)))
+            }
+            .await;
+            match attempt {
+                Ok(Some((found, envelope))) => {
+                    got = Some((found, envelope, target.name.clone()));
+                    break;
+                }
+                Ok(None) => {}
+                Err(why) => notes.push(format!("{}: {why}", target.name)),
+            }
+        }
+        bound.endpoint.close().await;
+        Ok::<_, String>((got, notes))
+    })?;
+    for note in &notes {
+        eprintln!("AzCI: {note}");
+    }
+    let Some((found, envelope, from)) = got else {
+        if json_out {
+            crate::say(&json!({"v": 1, "ok": true, "updated": false, "version": current, "target": mine, "why": "no member holds a newer release for this machine", "notes": notes}).to_string());
+        } else {
+            crate::say(&format!("azci {current} ({mine}) is the newest that a member of the mesh holds for this machine"));
+        }
+        return Ok(0);
+    };
+    let blob = BlobStore::open(home.blobs_dir())?.path(&found.id);
+    let prev = release::install(&blob, &exe, &found)?;
+    // this machine holds it now and hands it on
+    let _ = release::keep(&home, &envelope, &found, Some(&blob));
+    let _ = std::fs::remove_file(&blob);
+    if json_out {
+        crate::say(&json!({"v": 1, "ok": true, "updated": true, "from": current, "to": found.version, "source": from, "file": exe.display().to_string(), "previous": prev.display().to_string()}).to_string());
+    } else {
+        crate::say(&format!("updated azci {current} -> {} (from {from}): {}", found.version, exe.display()));
+        crate::say(&format!("the old file is {}; `azci update --rollback` puts it back. A running `azci mesh serve` keeps the old version until it is started again.", prev.display()));
+        crate::say("Next: azci --version");
+    }
     Ok(0)
 }
 

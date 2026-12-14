@@ -39,6 +39,7 @@ use super::{
     keys::{Identity, Owner},
     limits::*,
     pair::{self, Asking},
+    release,
     signed::{self, Nonces},
     util::{hex, now_s, s, write_private, Home},
     wire::{recv_json, send_json, send_log, text},
@@ -652,6 +653,7 @@ impl Server {
                 "ping" => self.ping_stream(&mut send).await,
                 "list" => self.list_stream(&mut send).await,
                 "list-push" => self.list_push_stream(&session, &mut send, &first).await,
+                "release" => self.release_stream(&session, &mut send, &first).await,
                 "join-relay" => self.relay_stream(&conn, &session, &mut send, &first).await,
                 "job" => self.job_stream(&conn, &session, &mut send, &mut recv, &first).await,
                 "get" => blobs::serve_get(&mut send, &first, &session.served).await,
@@ -670,16 +672,46 @@ impl Server {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         let free_mb = super::super::settings::disk_free_kb(&self.home.dir).map_or(0, |kb| kb / 1024);
         let running = MAX_JOBS - self.jobs.available_permits().min(MAX_JOBS);
-        let epoch = self.list().map_or(0, |signed| signed.list.epoch);
+        let signed = self.list().ok();
+        let epoch = signed.as_ref().map_or(0, |signed| signed.list.epoch);
+        let releases = signed.as_ref().map_or_else(|| json!({}), |signed| release::summary(&self.home, &signed.list.owner_keys));
         send_json(
             send,
             &json!({
                 "t": "pong", "v": 1, "name": self.name, "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
                 "cores": cores, "free_mb": free_mb, "disk_max_mb": self.limit_bytes >> 20,
                 "jobs": running, "azci": env!("CARGO_PKG_VERSION"), "epoch": epoch, "founder": self.owner.is_some(),
+                "target": release::target(), "releases": releases,
             }),
         )
         .await
+    }
+
+    /// A member asks for the record of the release for its target. It is answered with the record this machine holds (or null), and
+    /// the file of that release is served on this connection from then on, so that the member can take it.
+    async fn release_stream(&self, session: &Session, send: &mut SendStream, request: &Value) -> Result<(), String> {
+        let target = text(request, "target")?;
+        if !release::valid_target(target) {
+            return Err(format!("{target:?} is not the name of a kind of machine"));
+        }
+        let signed = self.list()?;
+        let held = match release::load(&self.home, &signed.list.owner_keys, target) {
+            Ok(held) => held,
+            Err(why) => {
+                self.say(&format!("a record of a release that does not check is not handed on: {why}"));
+                None
+            }
+        };
+        let answer = match held {
+            Some((envelope, found)) if release::blob_file(&self.home, &found.id).is_file() => {
+                if let Ok(mut served) = session.served.lock() {
+                    served.insert(found.id.clone(), release::blob_file(&self.home, &found.id));
+                }
+                json!({"t": "release", "record": envelope})
+            }
+            _ => json!({"t": "release", "record": Value::Null}),
+        };
+        send_json(send, &answer).await
     }
 
     async fn list_stream(&self, send: &mut SendStream) -> Result<(), String> {

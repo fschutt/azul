@@ -253,6 +253,20 @@ pub async fn ping(conn: &Connection) -> Result<Value, String> {
     }
 }
 
+/// Asks a member for the record of the release for `target`: the signed record as it holds it, or `None` when it holds none. The
+/// file of that release is served on the same connection until it is closed.
+pub async fn ask_release(conn: &Connection, target: &str) -> Result<Option<Value>, String> {
+    let (mut send, mut recv) = conn.open_bi().await.map_err(s)?;
+    send_json(&mut send, &json!({"t": "release", "target": target})).await?;
+    let _ = send.finish();
+    match tokio::time::timeout(Duration::from_secs(10), recv_json(&mut recv)).await {
+        Ok(Ok(answer)) if text(&answer, "t") == Ok("release") => Ok(answer.get("record").filter(|r| !r.is_null()).cloned()),
+        Ok(Ok(answer)) => Err(text(&answer, "why").unwrap_or("an answer that is not a release").to_string()),
+        Ok(Err(why)) => Err(why),
+        Err(_) => Err("no answer within 10 seconds".to_string()),
+    }
+}
+
 /// Hands a list to the members of it, except `skip` (ids). Each answer is the name of the member and how it went.
 pub async fn push_list(endpoint: &Endpoint, home: &Home, signed: &Signed, skip: &[String]) -> Vec<(String, Result<(), String>)> {
     let mut out = Vec::new();

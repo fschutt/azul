@@ -34,6 +34,8 @@ pub const DOMAIN_JOB: &str = "azci-mesh-job-v1";
 pub const DOMAIN_LIST: &str = "azci-mesh-member-list-v1";
 /// The domain of the signature of a request to join.
 pub const DOMAIN_JOIN: &str = "azci-mesh-join-v1";
+/// The domain of the signature of a release of azci (the file for the machines of the mesh).
+pub const DOMAIN_RELEASE: &str = "azci-mesh-release-v1";
 /// The suite the mesh signs with.
 pub const SUITE: SuiteId = SUITE_STRONG_1024;
 /// The largest bundle of public keys read from a peer or a file, in bytes.
