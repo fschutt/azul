@@ -21,6 +21,7 @@ mod event;
 mod expr;
 mod export;
 mod follow;
+mod forge;
 mod github;
 mod inventory;
 mod plan;
@@ -44,6 +45,7 @@ mod metrics_report;
 mod metrics_db;
 mod native;
 mod node;
+mod offload;
 mod pack;
 #[cfg(feature = "gui")]
 mod password_vault;
@@ -132,12 +134,27 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
 
   azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--cell VALUE] [--unknown run|skip]
                                      [--keep-going] [--json] [--use PKG] [--tool NAME] [--engine E] [--metrics-to PLACE]
+                                     [--forge NODE]
                                      the steps of one job of a workflow. The jobs it waits for are
                                      assumed, not run; an artifact of such a job is taken from DIR/<name>;
                                      a step that publishes is never run. The result is not passed when
                                      something was assumed or left out. --native: on a CI runner, in this folder.
                                      When the steps came across workarounds, a record of them is made (here,
-                                     or in PLACE) that `azci explain <run>` reads
+                                     or in PLACE) that `azci explain <run>` reads. --forge NODE: the whole job
+                                     on the runner of a forge node (see `azci forge`), natively, as GitHub
+                                     would run it; the files and the report come back into --collect and
+                                     --json-to. A job that names a secret, a step that publishes, or assumed
+                                     files over 20 MB stay where they are, and the message says which rule
+
+  azci forge add github:owner/name [--name N] [--branch B] [--workflow FILE] [--calls-per-hour N] [--parallel N]
+                                     a repository of GitHub as a node: its runners run one command at a
+                                     time. The credential is the login of `gh`; AzCI never reads it and
+                                     counts its own calls (1000 an hour for a node, 4 runs in flight)
+  azci forge run <node> <ref> <runner> '<command>' [--artifacts 'globs'] [--codegen] [--lineage NAME]
+                                     start the command of remote.yml on a runner; prints the run id
+  azci forge status|wait|log|download|delete <node> ...
+                                     one look, wait ONCE (every 60 s, exit 0 passed, 1 failed, 2 no answer),
+                                     the log, the files, remove a run or a branch; `azci forge ls` the nodes
   azci trace record <steps.txt> --out DIR [--overhead] [--use PKG] [--tool NAME] [--engine E]
                                      run the steps one after the other in one guest folder and
                                      keep, per step, the files it read, wrote, listed and asked about
@@ -434,6 +451,7 @@ fn command(args: &[String]) -> Result<u8, String> {
         "check" => return check::command(rest),
         "plan" => return plan::command(&store, rest),
         "cache" => return cache_cmd::command(&store, rest),
+        "forge" => return forge::command(&store, rest),
         "bench" => return bench::command(&store, rest),
         "metrics" => metrics_cmd::metrics(&store, rest)?,
         "workaround" | "workarounds" => return workaround_cmd::command(&store, rest),

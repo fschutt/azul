@@ -1,0 +1,405 @@
+//! `azci job <file.yml> <job> --forge NODE`: ONE whole job on the runner of a forge (forge.rs), with the log and the files coming back.
+//!
+//! The runner needs the checkout and the job's small input files, so the submitter makes a branch of the repository for it:
+//! a commit with the files of this working tree (what `git ls-files` lists, as they are on disk) and the folders of `--assume`
+//! under `azci-forge/assume/`. The branch is `ci-wip/azci-forge-<job>-<second>`; AzCI deletes it when the job is over, whatever
+//! the job came to, and deletes the ones that an earlier run left behind (a kill, a lost network) when they are a day old. The
+//! workflow of the forge runs one command: it builds AzCI from that branch and runs `azci job <file> <job> --native` with the
+//! same options. The files the job collects and the report of the job are uploaded and come back into `--collect` and `--json-to`.
+//!
+//! Never offloaded: a job whose steps name a secret (no secret goes to a forge, and the workflow of the forge holds none), a job with
+//! a step that publishes, a job that calls another workflow, a job whose assumed files are more than 20 MB (the branch holds them).
+//! The job then stays where it is, and the message says which rule held it back.
+
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use crate::{
+    forge::{Forge, ForgeNode, Github, Handle, RealGh, Request, Target},
+    job::Store,
+    node::quote,
+    ready::{self, Ask},
+    workflow::{Job, What, Workflow},
+};
+
+/// The start of the name of a branch AzCI makes.
+pub const REF_PREFIX: &str = "ci-wip/azci-forge-";
+/// Where the files of the assumed jobs are in the branch.
+const ASSUME_DIR: &str = "azci-forge/assume";
+/// Where the job writes what comes back, on the runner.
+const OUT_DIR: &str = "azci-forge-out";
+/// The branch of a job that was killed is deleted by the next run after this long.
+const STALE_S: u64 = 24 * 3600;
+/// The files of the assumed jobs are in a commit: this much of them, in so many files.
+pub const MOST_EXTRA_BYTES: u64 = 20 * 1024 * 1024;
+const MOST_EXTRA_FILES: usize = 5000;
+
+/// A file that goes into the branch though no commit has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extra {
+    pub path: String,
+    pub bytes: Vec<u8>,
+    pub exec: bool,
+}
+
+/// What `azci job` was asked to do, for the forge.
+pub struct Offer<'a> {
+    /// The checkout.
+    pub root: PathBuf,
+    pub file: &'a str,
+    pub job: &'a str,
+    pub runner: String,
+    /// The options of `azci job` that the runner takes too: `--cell`, `--unknown`, `--keep-going`.
+    pub forward: &'a [String],
+    pub assume: &'a [(String, PathBuf)],
+    pub collect: Option<&'a Path>,
+    pub json_to: Option<&'a Path>,
+}
+
+/// The git of the checkout.
+pub trait Repo {
+    /// A commit with the files of the working tree and these files. Its id.
+    fn commit(&self, extras: &[Extra], message: &str) -> Result<String, String>;
+    /// Makes the branch of the remote hold the commit.
+    fn push(&self, commit: &str, branch: &str) -> Result<(), String>;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// what is never offloaded
+
+/// The names of the secrets the steps of a job ask for.
+pub fn secrets_named(workflow: &Workflow, job: &Job) -> BTreeSet<String> {
+    let scope = ready::Scope::of_in(workflow, job);
+    let mut texts: Vec<(Option<usize>, &str)> = job.env_open.values().map(|v| (None, v.as_str())).collect();
+    for (index, step) in job.steps.iter().enumerate() {
+        texts.extend(step.env_open.values().map(|v| (Some(index), v.as_str())));
+        match &step.what {
+            What::Run { script, .. } => texts.push((Some(index), script.as_str())),
+            What::Uses { with, .. } => texts.extend(with.values().map(|v| (Some(index), v.as_str()))),
+            What::Nothing => {}
+        }
+    }
+    let mut names = BTreeSet::new();
+    for (step, text) in texts {
+        for demand in ready::demands_of_text(&scope, &job.key, step, text) {
+            if demand.kind == Ask::Secret {
+                names.insert(demand.what);
+            }
+        }
+    }
+    names
+}
+
+/// Why a job is not offloaded, or `None`.
+pub fn refusal(secrets: &BTreeSet<String>, publishers: &[String], reusable: bool) -> Option<String> {
+    if let Some(name) = secrets.iter().next() {
+        return Some(format!(
+            "the job names the secret {name}{}: no secret goes to a forge, so the job stays on a machine that holds it",
+            if secrets.len() > 1 { format!(" and {} more", secrets.len() - 1) } else { String::new() }
+        ));
+    }
+    if let Some(step) = publishers.first() {
+        return Some(format!("{step}: a step that publishes never runs on a forge from here"));
+    }
+    if reusable {
+        return Some("the job calls another workflow; offload the jobs of that workflow".to_string());
+    }
+    None
+}
+
+/// The label of the runner for a job, when it names one.
+pub fn runner_of(job: &Job) -> Result<String, String> {
+    let label = job.platform.label.as_str();
+    if label.is_empty() || label.contains([',', '$', '{', ' ']) {
+        return Err(format!("the job runs on {label:?}, which is not one runner of the forge: name a job that runs on one label such as ubuntu-22.04"));
+    }
+    Ok(label.to_string())
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the branch and the command
+
+/// A piece of a path for a name: letters, digits, `.`, `_` and `-`.
+fn plain(name: &str) -> String {
+    let word: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+    word.trim_start_matches(['.', '-']).chars().take(40).collect()
+}
+
+/// `ci-wip/azci-forge-<job>-<second>`
+pub fn ref_name(job: &str, now: u64) -> String {
+    let job = plain(job);
+    format!("{REF_PREFIX}{}-{now}", if job.is_empty() { "job" } else { job.as_str() })
+}
+
+/// The branches of the list that AzCI made more than a day before `now`. A name that does not end in a second is not ours.
+pub fn stale(refs: &[String], now: u64) -> Vec<String> {
+    refs.iter()
+        .filter(|name| name.starts_with(REF_PREFIX))
+        .filter(|name| name.rsplit_once('-').and_then(|(_, second)| second.parse::<u64>().ok()).is_some_and(|made| made + STALE_S < now))
+        .cloned()
+        .collect()
+}
+
+/// Where the files of an assumed job are in the branch, and so on the runner.
+fn assumed_at(name: &str) -> String {
+    format!("{ASSUME_DIR}/{}", plain(name))
+}
+
+/// What the workflow of the forge runs: AzCI is built from the branch, and runs the job on the runner itself.
+pub fn runner_command(file: &str, job: &str, forward: &[String], assumed: &[String]) -> String {
+    let mut words = vec!["job".to_string(), quote(file), quote(job)];
+    words.extend(forward.iter().map(|w| quote(w)));
+    words.push("--native".to_string());
+    for name in assumed {
+        words.push("--assume".to_string());
+        words.push(quote(&format!("{name}={}", assumed_at(name))));
+    }
+    words.extend(["--collect".to_string(), format!("{OUT_DIR}/collect"), "--json-to".to_string(), format!("{OUT_DIR}/result.json")]);
+    format!(
+        "set -e; cargo build --profile e2e-dll -p azlin-azci --no-default-features --features metrics-db; export AZCI_HOME=\"$RUNNER_TEMP/azci-home\"; mkdir -p {OUT_DIR}/collect; target/e2e-dll/azci {}",
+        words.join(" ")
+    )
+}
+
+/// The files of the folders of `--assume`, as they go into the branch. More than `most_bytes` or `MOST_EXTRA_FILES` is an error that
+/// says how much it is.
+pub fn gather(assume: &[(String, PathBuf)], most_bytes: u64) -> Result<Vec<Extra>, String> {
+    fn walk(dir: &Path, base: &Path, at: &str, out: &mut Vec<Extra>, bytes: &mut u64, most_bytes: u64) -> Result<(), String> {
+        let mut entries: Vec<_> = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|e| format!("{}: {e}", path.display()))?;
+            if kind.is_dir() {
+                walk(&path, base, at, out, bytes, most_bytes)?;
+            } else if kind.is_file() {
+                let meta = entry.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+                *bytes += meta.len();
+                if *bytes > most_bytes || out.len() >= MOST_EXTRA_FILES {
+                    return Err(format!(
+                        "the files the job assumes are more than {} MB or {MOST_EXTRA_FILES} files (at {}): the branch of the forge does not take them",
+                        most_bytes / (1024 * 1024),
+                        path.display()
+                    ));
+                }
+                let relative = path.strip_prefix(base).map_err(|e| e.to_string())?;
+                let parts: Vec<String> = relative.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+                #[cfg(unix)]
+                let exec = {
+                    use std::os::unix::fs::PermissionsExt;
+                    meta.permissions().mode() & 0o111 != 0
+                };
+                #[cfg(not(unix))]
+                let exec = false;
+                out.push(Extra {
+                    path: format!("{at}/{}", parts.join("/")),
+                    bytes: fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?,
+                    exec,
+                });
+            } else {
+                return Err(format!("{}: a link is not copied into the branch of the forge", path.display()));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    let mut bytes = 0u64;
+    for (name, dir) in assume {
+        walk(dir, dir, &assumed_at(name), &mut out, &mut bytes, most_bytes)?;
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the git of the checkout
+
+pub struct GitRepo {
+    pub root: PathBuf,
+    /// The remote of this checkout that is the repository of the forge.
+    pub remote: String,
+    /// A copy of the index, which the commit is made in: the index of the checkout is not touched.
+    pub index: PathBuf,
+}
+
+/// The name of the remote whose address is the repository, from the lines of `git remote -v`.
+pub fn remote_of(listing: &str, repo: &str) -> Option<String> {
+    listing.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let (name, url) = (parts.next()?, parts.next()?);
+        let url = url.trim_end_matches(".git");
+        (url.ends_with(&format!("github.com/{repo}")) || url.ends_with(&format!("github.com:{repo}"))).then(|| name.to_string())
+    })
+}
+
+impl GitRepo {
+    pub fn open(store: &Store, root: &Path, node: &ForgeNode) -> Result<GitRepo, String> {
+        let listing = git_in(root, &["remote", "-v"], &[], None)?;
+        let remote = remote_of(&listing, &node.repo)
+            .ok_or_else(|| format!("no remote of this checkout is github.com/{}: add it with `git remote add`", node.repo))?;
+        let index = crate::forge::folder(store).join(&node.name).join("index");
+        Ok(GitRepo { root: root.to_path_buf(), remote, index })
+    }
+
+    fn git(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<String, String> {
+        git_in(&self.root, args, &[("GIT_INDEX_FILE", self.index.as_path())], stdin)
+    }
+}
+
+fn git_in(root: &Path, args: &[&str], envs: &[(&str, &Path)], stdin: Option<&[u8]>) -> Result<String, String> {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root).args(args).stderr(Stdio::piped()).stdout(Stdio::piped());
+    for (name, value) in envs {
+        command.env(name, value);
+    }
+    command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+    let mut child = command.spawn().map_err(|e| format!("git: {e}"))?;
+    if let (Some(bytes), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        pipe.write_all(bytes).map_err(|e| format!("git: {e}"))?;
+    }
+    let output = child.wait_with_output().map_err(|e| format!("git: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim_end().to_string())
+    } else {
+        let said = String::from_utf8_lossy(&output.stderr);
+        Err(format!("git {}: {}", args.first().copied().unwrap_or(""), said.lines().next().unwrap_or("failed")))
+    }
+}
+
+impl Repo for GitRepo {
+    fn commit(&self, extras: &[Extra], message: &str) -> Result<String, String> {
+        if let Some(parent) = self.index.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let real = git_in(&self.root, &["rev-parse", "--path-format=absolute", "--git-path", "index"], &[], None)?;
+        fs::copy(&real, &self.index).map_err(|e| format!("{real}: {e}"))?;
+        // the files git knows, as they are on disk now; a file that is only staged stays in the copy of the index
+        self.git(&["add", "-u"], None)?;
+        for extra in extras {
+            let id = self.git(&["hash-object", "-w", "--stdin"], Some(&extra.bytes))?;
+            let entry = format!("{},{id},{}", if extra.exec { "100755" } else { "100644" }, extra.path);
+            self.git(&["update-index", "--add", "--cacheinfo", &entry], None)?;
+        }
+        let tree = self.git(&["write-tree"], None)?;
+        let parent = git_in(&self.root, &["rev-parse", "HEAD"], &[], None)?;
+        self.git(&["-c", "user.name=AzCI", "-c", "user.email=azci@localhost", "commit-tree", &tree, "-p", &parent, "-m", message], None)
+    }
+
+    fn push(&self, commit: &str, branch: &str) -> Result<(), String> {
+        git_in(&self.root, &["push", "--quiet", &self.remote, &format!("{commit}:refs/heads/{branch}")], &[], None).map(|_| ())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the job
+
+/// Copies the files of a folder into another, below it: the files of a run come back where the caller asked.
+fn copy_tree(from: &Path, to: &Path) -> Result<usize, String> {
+    let mut count = 0;
+    fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            count += copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+/// The folder of the files the job uploaded, in a download of the run: `<dir>/<artifact>/azci-forge-out`.
+fn out_of(download: &Path) -> Option<PathBuf> {
+    fs::read_dir(download).ok()?.flatten().map(|e| e.path().join(OUT_DIR)).find(|p| p.is_dir())
+}
+
+/// What happens to a job on a forge once the branch is pushed: the dispatch, the wait, the files. The exit code of the job.
+fn through(forge: &dyn Forge, offer: &Offer, branch: &str, keep: &Path) -> Result<u8, String> {
+    let assumed: Vec<String> = offer.assume.iter().map(|(name, _)| name.clone()).collect();
+    let request = Request {
+        reference: branch.to_string(),
+        runner: offer.runner.clone(),
+        command: runner_command(offer.file, offer.job, offer.forward, &assumed),
+        artifacts: format!("{OUT_DIR}/**"),
+        ..Request::default()
+    };
+    let handle: Handle = forge.dispatch(&request)?;
+    crate::say(&format!("job {} of {} is run {} on {}: {}", offer.job, offer.file, handle.id, offer.runner, handle.url));
+    let outcome = forge.wait(&handle)?;
+    let download = keep.join(handle.id.to_string());
+    // the files of a job that failed are as useful as the files of one that passed
+    forge.fetch(&handle, &download)?;
+    if let Some(out) = out_of(&download) {
+        if let Some(to) = offer.collect {
+            let copied = copy_tree(&out.join("collect"), to)?;
+            crate::say(&format!("{copied} files of the job are in {}", to.display()));
+        }
+        if let Some(to) = offer.json_to {
+            fs::copy(out.join("result.json"), to).map_err(|e| format!("the report of the job is not in the files of the run: {}: {e}", to.display()))?;
+        }
+    } else if offer.collect.is_some() || offer.json_to.is_some() {
+        return Err(format!("the run uploaded no {OUT_DIR}: the job did not get as far as writing its files; the log: {}", handle.url));
+    }
+    match forge.log(&handle, if outcome.passed { 20 } else { 80 }) {
+        Ok(log) => crate::say(&log),
+        Err(why) => crate::say(&format!("the log was not read: {why}")),
+    }
+    crate::say(&format!(
+        "job {} on the forge: {} in {} s (run {}, the files are in {})",
+        offer.job,
+        if outcome.passed { "passed" } else { outcome.conclusion.as_str() },
+        outcome.seconds,
+        handle.id,
+        download.display()
+    ));
+    Ok(if outcome.passed { 0 } else { 1 })
+}
+
+/// The job on the forge: the old branches of AzCI are deleted, the branch is made and pushed, the job runs, the branch is deleted
+/// whatever came of it.
+pub fn run(forge: &dyn Forge, repo: &dyn Repo, offer: &Offer, extras: &[Extra], keep: &Path, now: u64) -> Result<u8, String> {
+    match forge.refs(REF_PREFIX) {
+        Ok(refs) => {
+            for old in stale(&refs, now) {
+                match forge.delete(&Target::Ref(old.clone())) {
+                    Ok(()) => crate::say(&format!("branch {old} of an earlier run was a day old: deleted")),
+                    Err(why) => crate::say(&format!("branch {old} of an earlier run is a day old and is still there: {why}")),
+                }
+            }
+        }
+        Err(why) => crate::say(&format!("the old branches of AzCI were not looked for: {why}")),
+    }
+    let branch = ref_name(offer.job, now);
+    let commit = repo.commit(extras, &format!("AzCI: job {} of {}", offer.job, offer.file))?;
+    repo.push(&commit, &branch)?;
+    let result = through(forge, offer, &branch, keep);
+    if let Err(why) = forge.delete(&Target::Ref(branch.clone())) {
+        crate::say(&format!("the branch {branch} is still there, the next run deletes it after a day: {why}"));
+    }
+    result
+}
+
+/// The job file and the job, read by `azci job`, for a forge: the refusals first, then the run.
+pub fn command(store: &Store, node_name: &str, offer: Offer, secrets: &BTreeSet<String>, publishers: &[String], reusable: bool) -> Result<u8, String> {
+    let not_offloaded = |why: String| format!("job {} is not offloaded to {node_name}: {why}", offer.job);
+    if let Some(why) = refusal(secrets, publishers, reusable) {
+        return Err(not_offloaded(why));
+    }
+    // the folders of --assume go into the branch: more than 20 MB of them is a reason to keep the job where its files are
+    let extras = gather(offer.assume, MOST_EXTRA_BYTES).map_err(not_offloaded)?;
+    let node = ForgeNode::load(store, node_name)?;
+    let github = Github::new(store, &node, &RealGh);
+    let repo = GitRepo::open(store, &offer.root, &node)?;
+    let keep = crate::forge::folder(store).join(&node.name).join("runs");
+    run(&github, &repo, &offer, &extras, &keep, crate::forge::now_s())
+}
+
+#[cfg(test)]
+#[path = "offload_test.rs"]
+mod tests;

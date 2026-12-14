@@ -1083,7 +1083,7 @@ pub fn json(report: &Report) -> Value {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E] [--metrics-to PLACE]";
+const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E] [--metrics-to PLACE] [--forge NODE]";
 
 /// The workarounds that the steps of a run came across, as `(step, id, value)` of the record of a run. The value is 0 when
 /// the entry keeps the result the same, 1 when it approximates, 2 when it is not available yet. A step that did not run
@@ -1129,6 +1129,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let (mut native, mut as_json, mut unknown) = (false, false, Unknown::Skip);
     let mut json_to: Option<PathBuf> = None;
     let mut metrics_to: Option<String> = None;
+    // `--forge NODE`: the job runs on the runner of a forge, with the options of this list
+    let (mut forge, mut forward): (Option<String>, Vec<String>) = (None, Vec::new());
     let mut options = Options::default();
     let mut like = Spec::default();
     let mut tool_names = Vec::new();
@@ -1156,17 +1158,27 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                 export::below(dir).map_err(|e| e.replace("--dir", "--json-to"))?;
                 json_to = Some(PathBuf::from(dir));
             }
-            "--keep-going" => options.keep_going = true,
+            "--forge" => forge = Some(it.next().ok_or(USAGE)?.clone()),
+            "--keep-going" => {
+                options.keep_going = true;
+                forward.push(arg.clone());
+            }
             "--step-limit" => {
                 options.step_limit_s = Some(it.next().and_then(|n| n.parse::<u64>().ok()).filter(|n| (1..=DEFAULT_LIMIT_S).contains(n)).ok_or(USAGE)?);
             }
-            "--cell" => cell = Some(it.next().ok_or(USAGE)?.clone()),
+            "--cell" => {
+                let value = it.next().ok_or(USAGE)?;
+                cell = Some(value.clone());
+                forward.extend([arg.clone(), value.clone()]);
+            }
             "--unknown" => {
-                unknown = match it.next().ok_or(USAGE)?.as_str() {
+                let value = it.next().ok_or(USAGE)?;
+                unknown = match value.as_str() {
                     "run" => Unknown::Run,
                     "skip" => Unknown::Skip,
                     other => return Err(format!("--unknown {other}: run or skip")),
-                }
+                };
+                forward.extend([arg.clone(), value.clone()]);
             }
             "--use" => like.packages.push(it.next().ok_or(USAGE)?.clone()),
             "--tool" => tool_names.push(it.next().ok_or(USAGE)?.clone()),
@@ -1198,6 +1210,31 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     let root = runner::checkout_root()?;
     let plan = plan(&workflow, job, unknown, &root)?;
+    if let Some(node) = &forge {
+        if native || !like.packages.is_empty() || !tool_names.is_empty() || options.step_limit_s.is_some() || metrics_to.is_some() {
+            return Err("--forge runs the job natively on the runner of the forge: --native, --use, --tool, --step-limit and --metrics-to are not for it".to_string());
+        }
+        let publishers: Vec<String> = plan
+            .steps
+            .iter()
+            .filter_map(|s| match &s.act {
+                Act::Never(why) => Some(format!("step {} {}: {why}", s.number, s.label)),
+                _ => None,
+            })
+            .collect();
+        let offer = crate::offload::Offer {
+            root: root.clone(),
+            file: &file,
+            job: &job_name,
+            runner: crate::offload::runner_of(job)?,
+            forward: &forward,
+            assume: &options.assume,
+            collect: options.collect.as_deref(),
+            json_to: json_to.as_deref(),
+        };
+        let secrets = crate::offload::secrets_named(&workflow, job);
+        return crate::offload::command(store, node, offer, &secrets, &publishers, job.reusable.is_some());
+    }
     let set = crate::workaround_cmd::load(Some(store))?;
     let facts = workaround::Facts::new(Some(root.clone()));
     let found = workaround::scan(&workflow, &set, &facts);
