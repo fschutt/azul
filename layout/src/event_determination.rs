@@ -1538,6 +1538,19 @@ pub fn determine_all_events(
 
     if let Some(manager) = gesture_manager {
         let event_was_mouse_release = !current_mouse_down && previous_mouse_down;
+        // A finger that lifts ends a drag as the release of the button does. `mouse_down()` never says it: the touch points are the
+        // pointer of the primary seat while no button is held. Several fingers: the last one to lift is the release.
+        let primary_touches = |state: &FullWindowState| {
+            state
+                .touch_state
+                .touch_points
+                .as_ref()
+                .iter()
+                .filter(|point| point.seat_id == azul_core::window::PRIMARY_POINTER_SEAT)
+                .count()
+        };
+        let event_was_touch_release = primary_touches(previous_state) > 0 && primary_touches(current_state) == 0;
+        let event_was_release = event_was_mouse_release || event_was_touch_release;
 
         // W3C: DragStart / Drag / DragEnd fire on the drag SOURCE — the node
         // the gesture began on — for the WHOLE gesture, not on whatever the
@@ -1581,7 +1594,7 @@ pub fn determine_all_events(
         }
 
         // Detect DragEnd (on the drag source)
-        if manager.is_dragging() && event_was_mouse_release {
+        if manager.is_dragging() && event_was_release {
             events.push(SyntheticEvent::new(
                 EventType::DragEnd,
                 EventSource::User,
@@ -1591,8 +1604,10 @@ pub fn determine_all_events(
             ));
 
             // When mouse is released during a node drag, generate a Drop event
-            // on the current drop target (the node under the cursor)
-            if manager.is_node_drag_active() {
+            // on the current drop target (the node under the cursor). A finger that lifts
+            // ends the drag without a drop: the node under the mouse cursor is not the
+            // node under the finger.
+            if manager.is_node_drag_active() && event_was_mouse_release {
                 events.push(SyntheticEvent::new(
                     EventType::Drop,
                     EventSource::User,
@@ -4057,6 +4072,42 @@ mod autotest_generated {
             over,
             "Drop on the node under the cursor"
         );
+    }
+
+    /// A drag that a finger began ends when the finger lifts: the touch points are not a button of the mouse state, so only the
+    /// release of a button ended a drag before. No drop follows, because the node under the mouse cursor is not the node under the finger.
+    #[test]
+    fn a_finger_that_lifts_ends_the_drag_it_began() {
+        use azul_core::window::{TouchPoint, TouchPointVec, TouchToolType, PRIMARY_POINTER_SEAT};
+        let source = node(0, 1);
+        let hover = hover_with(hits(&[(0, 1)]), hits(&[(0, 9)]));
+        let finger = |id: u64| TouchPoint {
+            id,
+            seat_id: PRIMARY_POINTER_SEAT,
+            position: LogicalPosition::new(5.0, 5.0),
+            force: 0.5,
+            major: 0.0,
+            minor: 0.0,
+            orientation_rad: 0.0,
+            tool_type: TouchToolType::Unknown,
+        };
+        let touching = |ids: &[u64]| {
+            let mut s = cursor_at(5.0, 5.0);
+            s.touch_state.touch_points = TouchPointVec::from_vec(ids.iter().map(|id| finger(*id)).collect());
+            s.touch_state.num_touches = ids.len();
+            s
+        };
+        let g = dragging_from(source);
+
+        let lifted = run(&touching(&[]), &touching(&[1]), &hover, Some(&g), None);
+        assert_eq!(only(&lifted, EventType::DragEnd).target, source, "DragEnd on the source");
+        assert_eq!(count(&lifted, EventType::Drop), 0, "no drop for a finger");
+
+        let held = run(&touching(&[1]), &touching(&[1]), &hover, Some(&g), None);
+        assert_eq!(count(&held, EventType::DragEnd), 0, "a finger that stays does not end it");
+
+        let one_of_two = run(&touching(&[2]), &touching(&[1, 2]), &hover, Some(&g), None);
+        assert_eq!(count(&one_of_two, EventType::DragEnd), 0, "the last finger to lift ends it");
     }
 
     #[test]
