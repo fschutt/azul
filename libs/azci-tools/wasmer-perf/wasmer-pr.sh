@@ -22,8 +22,9 @@ unset GH_TOKEN GITHUB_TOKEN
 FORK=https://github.com/fschutt/wasmer.git
 show() { grep -a -m 8 -A14 -E '^(error|warning)' "$1" | cut -c1-200 | head -n 70; echo "--- end of $(basename "$1")"; tail -n 12 "$1" | cut -c1-200; }
 echo "RESULT | rust | $(rustc --version) | $(cargo --version)"
-git clone -q --depth 2 --no-checkout "$FORK" "$T/src" 2>&1 | tail -n 2
+[ -d "$T/src/.git" ] || git clone -q --depth 2 --no-checkout "$FORK" "$T/src" 2>&1 | tail -n 2   # wasmer-pr-multi.sh runs this script again on the same tree and target folder
 git -C "$T/src" fetch -q --depth 2 origin "$PR_SHA" 2>&1 | tail -n 2
+git -C "$T/src" fetch -q --depth 1 origin 5684dea91d0d2d70d13ba667b77dcb2ff5ea123c 2>&1 | tail -n 2   # v7.6.0, for the diff against it and for LINT_BASE (a stack of commits does not reach it with depth 2)
 git -C "$T/src" checkout -q "$PR_SHA" 2>&1 | tail -n 2
 git -C "$T/src" submodule -q update --init --depth 1 lib/napi wasmer-test-files tests/wast/spec 2>&1 | tail -n 2
 cd "$T/src" || exit 1
@@ -69,9 +70,12 @@ run_tests green
 if [ "${FULL_LINT:-0}" = 1 ]; then
   # What docs/CONTRIBUTING.md asks for: `make lint` (the parts that apply to Rust files: formatting and lint-packages; the yaml, C and toml checks are for files this branch does not touch).
   echo "=================== make lint-formatting and make lint-packages (FULL_LINT=1, LLVM 23 installed as the CI lint job does)"
-  wp_get "$T/dl/llvm.sh" https://apt.llvm.org/llvm.sh
-  sudo bash "$T/dl/llvm.sh" 23 > "$T/log/llvm-sh.log" 2>&1; echo "llvm.sh exit $?"
-  sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev >> "$T/log/llvm-sh.log" 2>&1
+  if [ ! -f "$T/dl/llvm.done" ]; then
+    wp_get "$T/dl/llvm.sh" https://apt.llvm.org/llvm.sh
+    sudo bash "$T/dl/llvm.sh" 23 > "$T/log/llvm-sh.log" 2>&1; echo "llvm.sh exit $?"
+    sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev >> "$T/log/llvm-sh.log" 2>&1
+    touch "$T/dl/llvm.done"
+  fi
   export LLVM_SYS_231_PREFIX=/usr/lib/llvm-23
   t0=$SECONDS
   make lint-formatting > "$T/log/lint-formatting.log" 2>&1; code=$?
