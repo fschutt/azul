@@ -126,7 +126,7 @@ impl Announcement {
             cores: thread::available_parallelism().map_or(1, usize::from) as u32,
             memory_mb: plan::memory_mb(),
             ssh,
-            azci: env!("CARGO_PKG_VERSION").to_string(),
+            azci: crate::update::build(),
         }
     }
 

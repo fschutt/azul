@@ -19,6 +19,13 @@ COMMON="-p azlin-azci --no-default-features --features metrics-db"
 HEAD_SHA=$(git -C "$HERE" rev-parse HEAD)
 say "machine $(uname -sm) $(getconf _NPROCESSORS_ONLN 2>/dev/null) cpus, $(rustc --version), commit $HEAD_SHA"
 
+# the tests are compiled first: an error in the code of the tests shows after minutes, not after the whole run
+s=$(now)
+cargo test --profile $PROFILE $COMMON --no-run > "$OUT/test-build.txt" 2>&1
+code=$?
+say "tests compiled: exit $code seconds $(( $(now) - s )) errors: $(grep -c '^error' "$OUT/test-build.txt")"
+[ "$code" = 0 ] || { grep -E '^error' -A12 "$OUT/test-build.txt" | head -n 120; exit 1; }
+
 # two builds: the commit of this checkout, and another one (a build that differs only in its commit)
 build() { # build <name> <commit>
   local s code
@@ -178,7 +185,12 @@ cargo test --profile $PROFILE $COMMON --no-fail-fast > "$OUT/test.txt" 2>&1
 code=$?
 passed=$(grep -h '^test result:' "$OUT/test.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')
 say "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(grep -c '^error' "$OUT/test.txt")"
-for module in forge offload update plan node; do
+# the feature lan: the announcement of the build over the network (lan.rs is built only with it)
+s=$(now)
+cargo test --profile $PROFILE -p azlin-azci --no-default-features --features metrics-db,lan lan --no-fail-fast > "$OUT/test-lan.txt" 2>&1
+say "tests with the feature lan (names with lan): exit $? seconds $(( $(now) - s )): $(grep -h '^test result:' "$OUT/test-lan.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}'); compile errors $(grep -c '^error' "$OUT/test-lan.txt")"
+grep -E '^error' -A12 "$OUT/test-lan.txt" | head -n 60
+for module in forge offload update plan node advise hook context_pack follow engine; do
   say "tests of $module: $(grep -c "^test $module::tests::.* ok$" "$OUT/test.txt") ok, $(grep -c "^test $module::tests::.* FAILED$" "$OUT/test.txt") failed"
 done
 grep -E "^test .* FAILED$" "$OUT/test.txt" | head -n 40 | sed 's/^/UPDPROOF /'

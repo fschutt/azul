@@ -556,3 +556,12 @@ fn a_name_needs_a_host_key_before_anything_is_listened_for() {
     let error = target("me@box", 22, true, Some(SHA_A), &store).unwrap_err();
     assert!(error.contains("the LAN is off here"), "{error}");
 }
+
+#[test]
+fn a_machine_announces_its_build_with_the_commit_and_a_listener_reads_it_as_a_version() {
+    let ours = Announcement::of_this_machine("box".to_string(), 22);
+    assert_eq!(ours.azci, crate::update::build());
+    assert!(ours.azci.starts_with(env!("CARGO_PKG_VERSION")) && ours.azci.contains("+g"), "{}", ours.azci);
+    let heard = Device::from_sighting(&sighting("box", "10.0.0.7", ours.pairs()), 1_000).unwrap();
+    assert_eq!(heard.announced.azci, ours.azci);
+}
