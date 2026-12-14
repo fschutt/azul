@@ -78,10 +78,6 @@ const ROOTS: &[Root] = &[
         min_files: 7,
     },
     Root {
-        dir: "apps/cloud-api/src",
-        min_files: 2,
-    },
-    Root {
         dir: "apps/drive-cli/src",
         min_files: 50,
     },
@@ -758,7 +754,6 @@ fn a_deleter_in_a_crate_the_gate_used_to_leave_out_is_found() {
         "apps/mail/src",
         "libs/mail-core/src",
         "libs/appkit/src",
-        "apps/cloud-api/src",
         "apps/drive-cli/src",
     ] {
         assert!(ROOTS.iter().any(|root| root.dir == dir), "{dir} is read");

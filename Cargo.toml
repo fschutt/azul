@@ -70,7 +70,7 @@ members = [
     "libs/tlog", # Azlin transparency log: signed checkpoints, witnesses, the release record, proof bundles and the monitor (W1-S45c)
     "libs/reports", # Azlin reports: content reports, the counting that pauses a link, decisions and their statements of reasons (W1-S46a)
     "libs/sim", # Azlin sim: the seeded simulation harness that runs the engine's crates together (W1-SIM)
-    "libs/cloud-kit", # azlin-cloud-kit: the Azlin cloud client of the desktop apps and the azcloud CLI (token server, account, bucket, sync, links)
+    "libs/cloud-kit", # azlin-cloud-kit: the Azlin cloud client of the desktop apps and `azdrive cloud` (token server, account, bucket, sync, links)
     "libs/pay", # azlin-pay: the checkout's client half - the provider registry, the offer filter, the pills, the surfaces, the navigation bridge, the checkout state machine
     "libs/pay-methods", # azlin-pay-methods: the payment methods registry by country (methods, providers, routes, the providers' documented test data); data plus a checked parser
     "apps/pay-sandbox", # azul-pay-sandbox: a loopback-only test stand-in for payment providers (Stripe-, GoCardless-, dLocal-, EBANX-, KOMOJU-shaped APIs, test pages, signed webhooks); test data only, never in a release
@@ -134,14 +134,6 @@ exclude = [
     # wayland-client/scanner out of the azul lockfile). Lives under doc/
     # (the azul-doc tool's home) rather than as its own root folder.
     "doc/aztest",
-    # The `azcloud` CLI and its S3-over-iroh transport over azlin-cloud-kit
-    # (own [workspace], own rust-toolchain.toml). It links azlin-client from
-    # the private azul-apps checkout next to this one, which azul's CI does
-    # not have, and the iso crates pin Rust 1.99 and exact tokio / rustls /
-    # iroh versions that would collide with this lockfile (iroh 1.2 here,
-    # 1.3 there). A member - even behind a feature - would put the missing
-    # path into every `cargo metadata` of this workspace.
-    "apps/cloud-api",
 ]
 
 [patch.crates-io]

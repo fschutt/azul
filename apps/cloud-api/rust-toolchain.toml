@@ -1,7 +1,0 @@
-# The iso crates this links (azlin-proto: rust-version 1.99) need Rust 1.99 or newer. This folder
-# is built on its own, so it names its toolchain itself. Keep it equal to the workspace's.
-# Run cargo from this folder so rustup picks this file.
-[toolchain]
-channel = "1.100.1"
-components = ["clippy", "rustfmt"]
-profile = "minimal"

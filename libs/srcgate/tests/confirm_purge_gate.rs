@@ -88,19 +88,9 @@ const ALLOWED: &[Allow] = &[
         "the definition of `ReencryptState::confirm_purge`, the record of the user's answer",
     ),
     Allow::rule(
-        "apps/cloud-api/src/bin/azcloud.rs",
-        CONFIRM_PURGE,
-        "`azcloud reencrypt --erase-old-versions --yes`: the user's own command records the answer",
-    ),
-    Allow::rule(
         "apps/drive-cli/src/cloud/keys.rs",
         CONFIRM_PURGE,
         "`azdrive cloud reencrypt --erase-old-versions --yes`: the user's own command records the answer",
-    ),
-    Allow::rule(
-        "apps/cloud-api/src/bin/azcloud.rs",
-        ERASE_NAMED,
-        "`azcloud reencrypt --erase-old-versions --yes`: the same command erases on it, after the pass",
     ),
     Allow::rule(
         "apps/drive-cli/src/cloud/keys.rs",

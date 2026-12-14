@@ -58,10 +58,6 @@ const ROOTS: &[Root] = &[
         min_files: 65,
     },
     Root {
-        dir: "apps/cloud-api/src",
-        min_files: 1,
-    },
-    Root {
         dir: "apps/drive-cli/src",
         min_files: 50,
     },
