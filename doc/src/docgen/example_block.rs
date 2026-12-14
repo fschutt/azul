@@ -180,10 +180,10 @@ pub fn terminal_column_html(lines: &[String]) -> String {
 /// labelled region named `Screen: <label>`.
 pub fn screen_column_html(label: &str, lines: &[String]) -> String {
     format!(
-        "        <div class=\"term-stack\">\n        <div class=\"code-panel\" role=\"region\" aria-label=\"Screen: {}\">\n          \
+        "        <div class=\"term-stack\">\n        <div class=\"code-panel\" role=\"region\" aria-label=\"{}\">\n          \
          <div class=\"install-commands\">\n          <div class=\"install-step\"><pre class=\"out\">{}</pre></div>\n          \
          </div>\n        </div>\n        </div>",
-        esc(label),
+        l10n::attr("terminal-screen", &[("label", label)]),
         esc(&lines.join("\n"))
     )
 }
