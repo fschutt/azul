@@ -669,6 +669,30 @@ fn the_table_is_one_focus_stop_with_the_grid_role_and_its_cells_carry_their_plac
     assert_eq!(c.column_index.into_option(), Some(2));
 }
 
+/// The grid says it takes several rows (the bridge hands that to the screen reader), and a selected row says it is selected.
+#[test]
+fn the_grid_says_it_takes_several_rows_and_a_selected_row_says_it_is_selected() {
+    let grid = small().with_theme(UiTheme::Flat).dom();
+    let g = grid.root.get_accessibility_info().expect("a role");
+    assert!(g.states.as_ref().contains(&AccessibilityState::Multiselectable));
+
+    let mut view = DataTableView::create();
+    view.selection.select_keys(U64Vec::from_vec(vec![1]));
+    let dom = rows_of(small().with_view(view).with_theme(UiTheme::Flat));
+    // the header row and the filter row, then the rows from position 0
+    let states = |position: usize| {
+        dom.children.as_ref()[2 + position]
+            .root
+            .get_accessibility_info()
+            .expect("a row")
+            .states
+            .as_ref()
+            .to_vec()
+    };
+    assert_eq!(states(1), vec![AccessibilityState::Selected], "the selected row");
+    assert!(states(0).is_empty() && states(2).is_empty(), "the others say nothing");
+}
+
 #[test]
 fn a_header_click_sorts_a_small_table_at_once_and_the_header_says_so() {
     let t = small();
