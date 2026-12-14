@@ -137585,6 +137585,36 @@
                                         "A column or a grid."
                                     ]
                                 },
+                                "first_item": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "A window of a long list: the index of `items[0]` in the whole list (module docs)."
+                                    ]
+                                },
+                                "total_items": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "A window of a long list: how many items the whole list has; 0 means `items` is all of it."
+                                    ]
+                                },
+                                "columns": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "A window of a grid: how many items a row holds (a column holds one)."
+                                    ]
+                                },
+                                "headers_above": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "A window: how many section headers stand above the items it holds."
+                                    ]
+                                },
+                                "headers_below": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "A window: how many section headers stand below the items it holds."
+                                    ]
+                                },
                                 "theme": {
                                     "type": "OptionUiTheme",
                                     "doc": [
@@ -137747,6 +137777,131 @@
                                     "type": "ThumbnailStrip"
                                 },
                                 "fn_body": "object.with_layout(layout)"
+                            },
+                            "set_window": {
+                                "doc": [
+                                    "The strip holds a window of a long list: `items[0]` is item `first_item` of `total_items`,",
+                                    "a row of a grid holds `columns` items (module docs, THOUSANDS OF ITEMS)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "first_item": "usize"
+                                    },
+                                    {
+                                        "total_items": "usize"
+                                    },
+                                    {
+                                        "columns": "usize"
+                                    }
+                                ],
+                                "fn_body": "object.set_window(first_item, total_items, columns)"
+                            },
+                            "with_window": {
+                                "doc": [
+                                    "Builder method for `set_window`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "first_item": "usize"
+                                    },
+                                    {
+                                        "total_items": "usize"
+                                    },
+                                    {
+                                        "columns": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ThumbnailStrip"
+                                },
+                                "fn_body": "object.with_window(first_item, total_items, columns)"
+                            },
+                            "set_headers_outside": {
+                                "doc": [
+                                    "How many section headers stand above and below the window."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "above": "usize"
+                                    },
+                                    {
+                                        "below": "usize"
+                                    }
+                                ],
+                                "fn_body": "object.set_headers_outside(above, below)"
+                            },
+                            "with_headers_outside": {
+                                "doc": [
+                                    "Builder method for `set_headers_outside`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "above": "usize"
+                                    },
+                                    {
+                                        "below": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ThumbnailStrip"
+                                },
+                                "fn_body": "object.with_headers_outside(above, below)"
+                            },
+                            "item_height_px": {
+                                "doc": [
+                                    "The height in px of one item of a windowed strip: the preview and its frame, and in a grid",
+                                    "the line of the number. The app multiplies it by the rows it scrolls past."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "f32"
+                                },
+                                "fn_body": "object.item_height_px()"
+                            },
+                            "item_width_px": {
+                                "doc": [
+                                    "The width in px of one item of a windowed grid: the preview and its frame. A grid of width",
+                                    "`w` px (less its padding) holds `floor(w / item_width_px)` items in a row."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "f32"
+                                },
+                                "fn_body": "object.item_width_px()"
+                            },
+                            "is_windowed": {
+                                "doc": [
+                                    "Whether `items` is a window of a longer list."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "object.is_windowed()"
                             },
                             "set_accessibility_name": {
                                 "doc": [
@@ -140076,6 +140231,12 @@
                                 "SelectAll": {
                                     "doc": [
                                         "Ctrl+A (Cmd+A) was pressed on item `index`: the app selects every item."
+                                    ]
+                                },
+                                "Scroll": {
+                                    "doc": [
+                                        "A windowed strip was scrolled and stopped: `index` is the first item in view. The app",
+                                        "hands the strip a window around it."
                                     ]
                                 }
                             }

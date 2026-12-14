@@ -122,6 +122,8 @@ pub extern "C" fn on_strip_event(mut data: RefAny, mut info: CallbackInfo, event
         ThumbnailStripEventKind::Delete => ed.delete_slides(),
         ThumbnailStripEventKind::SectionToggled => ed.toggle_fold(event.index),
         ThumbnailStripEventKind::SelectAll => ed.rail_select_all(),
+        // The rail of the slides is not windowed, so no scroll of it is ever sent.
+        ThumbnailStripEventKind::Scroll => return Update::DoNothing,
         // A slide outside the selection is chosen first, as a click chooses it; AzShow has no
         // slide menu yet, so the right click ends there.
         ThumbnailStripEventKind::ContextMenu => {
