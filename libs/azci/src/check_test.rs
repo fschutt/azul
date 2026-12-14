@@ -362,6 +362,27 @@ fn the_report_is_text_and_json() {
 }
 
 #[test]
+fn the_json_says_which_job_each_blocker_is_in() {
+    let text = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ls\n      - run: apt-get install x\n      - run: apt-get update\n  b:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ls\n  c:\n    runs-on: windows-2022\n    steps:\n      - run: ls\n";
+    let json = with_root(text, None).json();
+    let blockers = json["blockers"].as_object().unwrap();
+    // a job that blocks nothing is not named
+    assert_eq!(blockers.keys().collect::<Vec<_>>(), ["a", "c"]);
+    // one row for a program, with the number of steps it was found in
+    let apt = blockers["a"].as_array().unwrap();
+    assert_eq!(apt.len(), 1);
+    assert_eq!(
+        (apt[0]["kind"].as_str(), apt[0]["what"].as_str(), apt[0]["verdict"].as_str(), apt[0]["steps"].as_u64()),
+        (Some("program"), Some("apt-get"), Some("missing"), Some(2))
+    );
+    let runner = blockers["c"].as_array().unwrap();
+    assert_eq!((runner[0]["kind"].as_str(), runner[0]["what"].as_str()), (Some("runner"), Some("runs-on windows-2022")));
+    // the counts of the rows are the sizes of these lists
+    let apt_jobs = json["wanted"].as_array().unwrap().iter().find(|r| r["what"] == "apt-get").unwrap()["jobs"].as_u64().unwrap();
+    assert_eq!(apt_jobs as usize, blockers.values().filter(|rows| rows.as_array().unwrap().iter().any(|r| r["what"] == "apt-get")).count());
+}
+
+#[test]
 fn without_a_tool_list_nothing_is_ok() {
     let workflow = workflow::read(
         "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ls\n      - uses: actions/checkout@v4\n",

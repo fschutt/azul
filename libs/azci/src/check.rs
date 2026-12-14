@@ -1271,6 +1271,30 @@ impl Report {
         lines.join("\n")
     }
 
+    /// By the key of the job: every program, action or runner that is not ok, with the verdict, the reason and the steps
+    /// it was found in. The rows of `wanted` count the jobs; this says which ones.
+    fn blockers_json(&self) -> Value {
+        type Key<'a> = (&'a str, &'a str, &'a str, Option<&'static str>);
+        let mut by_job: BTreeMap<&str, BTreeMap<Key, BTreeSet<Option<usize>>>> = BTreeMap::new();
+        for finding in self.findings.iter().filter(|f| f.verdict >= Verdict::Unsure) {
+            let key = (finding.kind.name(), finding.what.as_str(), finding.verdict.name(), finding.reason.map(|r| r.name()));
+            by_job.entry(finding.job.as_str()).or_default().entry(key).or_default().insert(finding.step);
+        }
+        let jobs: BTreeMap<&str, Vec<Value>> = by_job
+            .into_iter()
+            .map(|(job, found)| {
+                let rows = found
+                    .into_iter()
+                    .map(|((kind, what, verdict, reason), steps)| {
+                        json!({"kind": kind, "what": what, "verdict": verdict, "reason": reason, "steps": steps.iter().flatten().count()})
+                    })
+                    .collect();
+                (job, rows)
+            })
+            .collect();
+        json!(jobs)
+    }
+
     pub fn json(&self) -> Value {
         let rows: Vec<Value> = self
             .wanted()
@@ -1286,6 +1310,7 @@ impl Report {
             Verdict::ALL.iter().map(|v| (v.name(), self.jobs_with(*v))).collect();
         json!({
             "file": self.file,
+            "blockers": self.blockers_json(),
             "tools": {"source": self.source, "count": self.tools},
             "jobs": {"defined": self.defined_jobs, "expanded": self.expanded_jobs, "steps": self.steps},
             "can_run": self.exit_code() == 0,
