@@ -330,6 +330,6 @@ fn every_end_of_a_drag_forgets_the_rows_kept_for_it() {
     let boxed = held.clone().with_row_checkboxes(true);
     let ticked = check_press(&boxed, 3, false, false).expect("a box");
     assert!(ticked.view.drag_base.is_empty());
-    let menu = context_menu_at(&held, Hit::Cell(2, 0), 0.0, 0.0).expect("a menu");
+    let menu = context_menu_at(&held, Hit::Cell(2, 0), (0.0, 0.0), (0.0, 0.0), false, false).expect("a menu");
     assert!(menu.view.drag_base.is_empty());
 }

@@ -212,15 +212,15 @@ fn space_toggles_the_cursor_row_when_the_table_has_checkboxes() {
 fn a_right_click_on_a_box_asks_for_the_menu_of_its_row() {
     let mut t = boxed();
     t.view.active_column = 2;
-    let e = context_menu_at(&t, Hit::Check(4), 10.0, 100.0).expect("a menu for the row");
+    let e = context_menu_at(&t, Hit::Check(4), (10.0, 100.0), (10.0, 100.0), false, false).expect("a menu for the row");
     assert_eq!(e.kind, DataTableEventKind::ContextMenu);
     assert_eq!((e.cell.row, e.cell.column), (4, 2), "the row of the box, the cursor's column");
     assert_eq!(keys(&e.view), vec![4], "a row outside the selection is selected alone");
     assert_eq!(e.view.active_column, 2);
     let ticked_rows = ticked(&ticked(&t, 4, false, false), 6, false, false);
-    let e = context_menu_at(&ticked_rows, Hit::Check(6), 10.0, 100.0).expect("a menu for the row");
+    let e = context_menu_at(&ticked_rows, Hit::Check(6), (10.0, 100.0), (10.0, 100.0), false, false).expect("a menu for the row");
     assert_eq!(keys(&e.view), vec![4, 6], "a ticked row keeps the whole selection");
-    assert!(context_menu_at(&t, Hit::HeaderCheck, 10.0, 5.0).is_none(), "the header's box asks for no menu");
+    assert!(context_menu_at(&t, Hit::HeaderCheck, (10.0, 5.0), (10.0, 5.0), false, false).is_none(), "the header's box asks for no menu");
 }
 
 #[test]

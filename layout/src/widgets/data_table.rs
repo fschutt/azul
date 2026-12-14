@@ -81,6 +81,12 @@
 //! the data columns' indices in [`DataTableCellRef`] are the same with and
 //! without it.
 //!
+//! A RIGHT CLICK ACTS ON THE SELECTION: the row under the pointer joins the selection first, as a left click with the same keys
+//! would select it (a row that is selected keeps the whole selection). The `ContextMenu` event then holds the pointer in the table's
+//! pixels (`x`, `y`) and in the window's (`window_x`, `window_y`: what `CallbackInfo::open_menu_at` takes), and
+//! [`DataTableView::selected_rows_shown`] lists the selected rows in the order they show. `examples/rust/src/data_table_menu.rs` opens a
+//! menu from the event that deletes every selected row.
+//!
 //! ACCESSIBILITY: the table is a `Grid` (its value says where the cursor
 //! is, and that it takes several rows), the header a `Row` of
 //! `ColumnHeader`s carrying the sort state (`aria-sort`:
@@ -142,6 +148,10 @@ mod data_table_copy_test;
 #[cfg(test)]
 #[path = "data_table_drag_test.rs"]
 mod data_table_drag_test;
+
+#[cfg(test)]
+#[path = "data_table_menu_test.rs"]
+mod data_table_menu_test;
 
 // ---- the types the app sees ----
 
@@ -737,9 +747,9 @@ impl DataTableView {
     }
 
     /// The selected rows in the order they are shown (the app's row indices), top to bottom: what a menu or a drag acts on. A row the
-    /// filters hide is not in it. The selection itself keeps its keys ascending.
+    /// filters hide is not in it, and neither is a row at or past `row_count`. The selection itself keeps its keys ascending.
     #[must_use]
-    pub(crate) fn selected_rows_shown(&self, row_count: u32) -> U32Vec {
+    pub fn selected_rows_shown(&self, row_count: u32) -> U32Vec {
         let selection = &self.selection;
         let rows: Vec<u32> = if self.ordered {
             self.order
@@ -1471,7 +1481,12 @@ pub enum DataTableEventKind {
     /// A drag started, moved or ended without anything else to do: store
     /// the view (its `drag`).
     Drag,
-    /// Context menu requested at `(x, y)` px in the table via right-click on `cell` (selecting its row) or Menu/Shift+F10 on the cursor (`cell.row == u32::MAX` clears selection on empty space).
+    /// Context menu requested at `(x, y)` px in the table, which is `(window_x, window_y)` px in the window (what
+    /// `CallbackInfo::open_menu_at` takes), via right-click on `cell` or Menu/Shift+F10 on the cursor (`cell.row == u32::MAX` clears
+    /// the selection on empty space). The menu acts on the whole selection: `view.selected_rows_shown(row_count)` lists its rows in the
+    /// order they show. A right click on a selected row keeps the whole selection, whatever keys are held. On a row that is not
+    /// selected it selects as a left click does with the same keys: the row alone, with Ctrl / Cmd added to the selection, with Shift
+    /// the rows from the anchor. `shift` and `ctrl` say which keys were held.
     ContextMenu,
     /// Row drag initiated with `cell.row` under the pointer; `DATA_TABLE_DRAG_MIME` and CSV row indices (for example `"3,4,7"`) are populated automatically, and callers may attach extra payloads via `CallbackInfo::set_drag_data`.
     DragStart,
@@ -1506,6 +1521,10 @@ pub struct DataTableEvent {
     pub x: f32,
     /// See `x`.
     pub y: f32,
+    /// `ContextMenu`: where, px in the window: the pointer of a right click, the foot of the cursor's cell for the Menu key.
+    pub window_x: f32,
+    /// See `window_x`.
+    pub window_y: f32,
 }
 
 impl DataTableEvent {
@@ -1533,6 +1552,8 @@ impl DataTableEvent {
             ctrl: false,
             x: 0.0,
             y: 0.0,
+            window_x: 0.0,
+            window_y: 0.0,
         }
     }
 }
@@ -1541,9 +1562,17 @@ impl DataTableEvent {
 /// indices, "3,4,7".
 pub const DATA_TABLE_DRAG_MIME: &str = "application/x-azul-data-table";
 
-/// What a right click at (`x`, `y`) on `hit` asks for: the row under it
-/// joins the selection (alone, if it was not in it), then a context menu.
-pub(crate) fn context_menu_at(t: &DataTable, hit: Hit, x: f32, y: f32) -> Option<DataTableEvent> {
+/// What a right click at `local` px in the table (`window` px in the window) on `hit` asks for, with `shift` and `ctrl` held: a row
+/// that is selected keeps the whole selection; any other row is selected as a left click with the same keys selects it (alone, added
+/// with Ctrl / Cmd, the rows from the anchor with Shift); the empty space under the rows clears the selection. Then a context menu.
+pub(crate) fn context_menu_at(
+    t: &DataTable,
+    hit: Hit,
+    local: (f32, f32),
+    window: (f32, f32),
+    shift: bool,
+    ctrl: bool,
+) -> Option<DataTableEvent> {
     let view = &t.view;
     let mut next = view.clone();
     next.end_drag();
@@ -1556,7 +1585,7 @@ pub(crate) fn context_menu_at(t: &DataTable, hit: Hit, x: f32, y: f32) -> Option
     let cell = if let Some((position, column)) = on_row {
         let row = view.row_at(position, t.row_count).into_option()?;
         if !view.selection.contains(u64::from(row)) {
-            next = click_select(t, &next, position, false, false);
+            next = click_select(t, &next, position, shift, ctrl);
         }
         next.active_column = column;
         DataTableCellRef::create(row, column)
@@ -1569,8 +1598,10 @@ pub(crate) fn context_menu_at(t: &DataTable, hit: Hit, x: f32, y: f32) -> Option
     };
     let mut e = DataTableEvent::create(DataTableEventKind::ContextMenu, next);
     e.cell = cell;
-    e.x = x;
-    e.y = y;
+    (e.x, e.y) = local;
+    (e.window_x, e.window_y) = window;
+    e.shift = shift;
+    e.ctrl = ctrl;
     Some(e)
 }
 
@@ -4877,8 +4908,18 @@ pub(crate) fn table_callbacks(shared: &RefAny) -> Vec<CoreCallbackData> {
     ]
 }
 
-/// A right click: the row under the pointer joins the selection (alone,
-/// when it was not in it), then the app shows its menu.
+/// Gives a `ContextMenu` event of the keyboard its place in the window: where the table's corner is in it, and the cell's foot in the
+/// table. A table that is not found in the window leaves the place the table's own.
+fn place_in_window(info: &mut CallbackInfo, id: &AzString, event: &mut DataTableEvent) {
+    let node = info.get_node_id_by_marker(id.clone());
+    let origin = node.and_then(|n| info.get_node_position(n));
+    let (ox, oy) = origin.map_or((0.0, 0.0), |p| (p.x, p.y));
+    event.window_x = ox + event.x;
+    event.window_y = oy + event.y;
+}
+
+/// A right click: the row under the pointer joins the selection as a left click with the same keys would (a row that is selected
+/// keeps the whole selection), then the app shows its menu at the pointer.
 extern "C" fn on_table_right_up(mut data: RefAny, info: CallbackInfo) -> Update {
     let Some((t, geo)) = shared_of(&mut data) else {
         return Update::DoNothing;
@@ -4886,7 +4927,10 @@ extern "C" fn on_table_right_up(mut data: RefAny, info: CallbackInfo) -> Update 
     let Some((x, y)) = crate::widgets::cell_grid::cursor_in(&info) else {
         return Update::DoNothing;
     };
-    let Some(event) = context_menu_at(&t, hit_test(&geo, x, y), x, y) else {
+    let ks = info.get_current_keyboard_state();
+    let (shift, ctrl) = (ks.shift_down(), ks.primary_down());
+    let window = info.get_cursor_position().map_or((x, y), |p| (p.x, p.y));
+    let Some(event) = context_menu_at(&t, hit_test(&geo, x, y), (x, y), window, shift, ctrl) else {
         return Update::DoNothing;
     };
     deliver(&mut data, &t, info, event)
@@ -5066,9 +5110,12 @@ extern "C" fn on_table_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
                 return copy_rows(&mut data, &t, info);
             }
             match table_key(&t, &geo, key, shift, ctrl) {
-                Some(event) => {
+                Some(mut event) => {
                     // The key is the table's: no spatial navigation, no scrolling.
                     info.prevent_default();
+                    if event.kind == DataTableEventKind::ContextMenu {
+                        place_in_window(&mut info, &t.id, &mut event);
+                    }
                     deliver(&mut data, &t, info, event)
                 }
                 None => Update::DoNothing,

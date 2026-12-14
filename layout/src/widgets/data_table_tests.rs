@@ -1350,15 +1350,15 @@ fn a_right_click_or_the_menu_key_asks_for_a_context_menu() {
     let t = small();
     let selected = click_select(&t, &t.view, 1, false, false);
     let t = t.with_view(selected.clone());
-    let e = context_menu_at(&t, Hit::Cell(3, 2), 50.0, 120.0).expect("a menu");
+    let e = context_menu_at(&t, Hit::Cell(3, 2), (50.0, 120.0), (50.0, 120.0), false, false).expect("a menu");
     assert_eq!(e.kind, DataTableEventKind::ContextMenu);
     let row = t.view.row_at(3, t.row_count).into_option().expect("a row shown at 3");
     assert_eq!(e.cell, DataTableCellRef::create(row, 2));
     assert_eq!(e.view.selection.keys.as_slice(), &[u64::from(row)], "the row alone");
     assert_eq!((e.x, e.y), (50.0, 120.0));
-    let kept = context_menu_at(&t, Hit::Cell(1, 0), 5.0, 5.0).expect("a menu");
+    let kept = context_menu_at(&t, Hit::Cell(1, 0), (5.0, 5.0), (5.0, 5.0), false, false).expect("a menu");
     assert_eq!(kept.view.selection.keys.as_slice(), selected.selection.keys.as_slice(), "a selected row keeps it");
-    let empty = context_menu_at(&t, Hit::Nothing, 5.0, 500.0).expect("a menu for the table");
+    let empty = context_menu_at(&t, Hit::Nothing, (5.0, 500.0), (5.0, 500.0), false, false).expect("a menu for the table");
     assert!(empty.view.selection.is_empty());
     assert_eq!(empty.cell.row, u32::MAX);
     let geo = geometry(&t);

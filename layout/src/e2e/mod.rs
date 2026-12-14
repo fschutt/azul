@@ -164,6 +164,10 @@ mod data_table_copy_ops_tests;
 // adding, Escape and the release ending it, and an order that changes while the pointer is down.
 #[cfg(test)]
 mod data_table_drag_ops_tests;
+// The data table's right click through the dispatcher: the pointer in window px, the selected rows in shown order, the keys held, and the
+// menu of examples/rust/src/data_table_menu.rs acting on every selected row.
+#[cfg(test)]
+mod data_table_menu_ops_tests;
 
 // The BottomSheet under a finger and under the keys: the touch ops, the sheet following the finger and settling on a detent, the
 // app told what a phone's app would be told, the layout at rest, through the real dispatcher on a headless window.

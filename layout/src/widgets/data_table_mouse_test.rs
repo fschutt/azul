@@ -146,7 +146,7 @@ fn a_right_click_on_a_sorted_table_hands_over_the_selection_as_app_rows_in_ascen
     t.view = pressed(&t, &geo, 0, false, false).view;
     t.view = pressed(&t, &geo, 2, true, false).view;
 
-    let e = context_menu_at(&t, Hit::Cell(1, 0), 50.0, 120.0).expect("a menu");
+    let e = context_menu_at(&t, Hit::Cell(1, 0), (50.0, 120.0), (50.0, 120.0), false, false).expect("a menu");
     assert_eq!(e.kind, DataTableEventKind::ContextMenu);
     assert_eq!(e.cell.row, 998, "the cell is the APP's row shown at position 1");
     assert_eq!(keys(&e.view), vec![997, 998, 999], "the keys are the app's rows, ascending, not the order shown");
@@ -161,11 +161,11 @@ fn a_right_click_on_a_sorted_table_hands_over_the_selection_as_app_rows_in_ascen
     );
     assert_eq!((e.x, e.y), (50.0, 120.0));
 
-    let alone = context_menu_at(&t, Hit::Cell(6, 0), 50.0, 120.0).expect("a menu");
+    let alone = context_menu_at(&t, Hit::Cell(6, 0), (50.0, 120.0), (50.0, 120.0), false, false).expect("a menu");
     assert_eq!(keys(&alone.view), vec![shown(&t, 6)], "a row outside the selection is selected alone");
     assert_eq!(alone.cell.row, 993);
 
-    let empty = context_menu_at(&t, Hit::Nothing, 5.0, 500.0).expect("a menu for the table");
+    let empty = context_menu_at(&t, Hit::Nothing, (5.0, 500.0), (5.0, 500.0), false, false).expect("a menu for the table");
     assert!(empty.view.selection.is_empty(), "empty space clears it");
     assert_eq!(empty.cell.row, u32::MAX);
 }

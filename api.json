@@ -148920,6 +148920,24 @@
                                 },
                                 "fn_body": "object.position_of(row, row_count)"
                             },
+                            "selected_rows_shown": {
+                                "doc": [
+                                    "The selected rows in the order they are shown (the app's row indices), top to bottom: what a menu or a drag acts on. A row the",
+                                    "filters hide is not in it, and neither is a row at or past `row_count`. The selection itself keeps its keys ascending."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "row_count": "u32"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "U32Vec"
+                                },
+                                "fn_body": "object.selected_rows_shown(row_count)"
+                            },
                             "row_at": {
                                 "doc": [
                                     "The app's row shown at `position` (0 = the first row shown)."
@@ -149353,6 +149371,18 @@
                                     "doc": [
                                         "See `x`."
                                     ]
+                                },
+                                "window_x": {
+                                    "type": "f32",
+                                    "doc": [
+                                        "`ContextMenu`: where, px in the window: the pointer of a right click, the foot of the cursor's cell for the Menu key."
+                                    ]
+                                },
+                                "window_y": {
+                                    "type": "f32",
+                                    "doc": [
+                                        "See `window_x`."
+                                    ]
                                 }
                             }
                         ],
@@ -149485,7 +149515,12 @@
                                 },
                                 "ContextMenu": {
                                     "doc": [
-                                        "Context menu requested at `(x, y)` px in the table via right-click on `cell` (selecting its row) or Menu/Shift+F10 on the cursor (`cell.row == u32::MAX` clears selection on empty space)."
+                                        "Context menu requested at `(x, y)` px in the table, which is `(window_x, window_y)` px in the window (what",
+                                        "`CallbackInfo::open_menu_at` takes), via right-click on `cell` or Menu/Shift+F10 on the cursor (`cell.row == u32::MAX` clears",
+                                        "the selection on empty space). The menu acts on the whole selection: `view.selected_rows_shown(row_count)` lists its rows in the",
+                                        "order they show. A right click on a selected row keeps the whole selection, whatever keys are held. On a row that is not",
+                                        "selected it selects as a left click does with the same keys: the row alone, with Ctrl / Cmd added to the selection, with Shift",
+                                        "the rows from the anchor. `shift` and `ctrl` say which keys were held."
                                     ]
                                 },
                                 "DragStart": {

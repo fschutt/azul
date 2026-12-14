@@ -66,6 +66,10 @@ name = "widgets"
 path = "src/widgets.rs"
 
 [[example]]
+name = "data_table_menu"
+path = "src/data_table_menu.rs"
+
+[[example]]
 name = "ribbon"
 path = "src/ribbon.rs"
 
