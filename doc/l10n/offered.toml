@@ -5,4 +5,4 @@
 # unmarked text. A page that is not listed gets no switcher and no script: it is shown in English.
 # Paths are the addresses of the site, without a trailing slash (the front page is "/").
 
-pages = []
+pages = ["/", "/ci", "/pages", "/sdk", "/storage"]

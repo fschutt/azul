@@ -38,6 +38,9 @@ site="$out/site-offer"
 mkdir -p "$site"
 "$out/azul-doc-head" marketing --checkout "$here" --site "$site" > "$site.log" 2>&1
 echo "offer probe: marketing exit $?"
+# the English of the pages that are offered is still the English of the base, after the markers and the runtime are taken out
+python3 "$here/scripts/l10n_identity.py" compare "$out/site-base-1" "$site" "$out/report-offer.txt"
+echo "offer probe: identity exit $?"
 grep -E "^l10n:|^Error|^  [a-z/]" "$site.log" | cut -c1-600 | head -90
 
 git -C "$here" checkout -- doc/l10n/offered.toml doc/l10n/languages.toml
