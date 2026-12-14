@@ -185,7 +185,7 @@ mod https {
         let shown = text(&proxy, &config(&dir), now);
         assert!(shown.contains("certificate   serving, 74 days left (until "), "{shown}");
         assert!(shown.contains("a.test and 2 more, sha256 abababababababab"), "{shown}");
-        assert!(shown.contains("handshakes    12 with a hybrid post-quantum key exchange, 3 with a classical one (a client that knows no post-quantum group gets a classical one)"), "{shown}");
+        assert!(shown.contains("handshakes    12 with a hybrid post-quantum key exchange, 3 with a classical one, as of the last look 1 min ago. A client that knows no post-quantum group gets a classical one"), "{shown}");
         assert!(!shown.contains("cert note"), "{shown}");
         cert.state = CertState::Kept;
         cert.note = "the private key is not the key of the certificate".to_string();
@@ -194,7 +194,7 @@ mod https {
         let shown = text(&proxy, &config(&dir), now);
         assert!(shown.contains("certificate   kept: the file holds one that was not taken, the old one serves, 74 days left"), "{shown}");
         assert!(shown.contains("cert note     the private key is not the key of the certificate"), "{shown}");
-        assert!(shown.contains("12 with a hybrid post-quantum key exchange, 0 with a classical one\n") || shown.ends_with("0 with a classical one"), "{shown}");
+        assert!(shown.contains("12 with a hybrid post-quantum key exchange, 0 with a classical one, as of the last look 1 min ago\n"), "{shown}");
         cert.state = CertState::None;
         cert.sha256 = None;
         cert.not_after = 0;
