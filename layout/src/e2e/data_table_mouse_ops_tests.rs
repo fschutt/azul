@@ -49,8 +49,13 @@ fn page(table: DataTable) -> StyledDom {
     StyledDom::create(&mut dom, css)
 }
 
-/// The y of the middle of the row shown at `position` (the first row in view is position 0 while the table is not scrolled).
+/// The last row that lies wholly in the window: 56 px of header and filter row, then rows of 26 px up to the 300 px of the window.
+const LAST_ROW_IN_VIEW: u32 = 8;
+
+/// The y of the middle of the row shown at `position` (the first row in view is position 0 while the table is not scrolled). A point
+/// below the window hits nothing, so a row past the last one in view is refused here and not found by a missing event.
 fn row_y(position: u32) -> f32 {
+    assert!(position <= LAST_ROW_IN_VIEW, "row {position} is below the window of 300 px");
     56.0 + 26.0 * position as f32 + 13.0
 }
 
@@ -149,7 +154,7 @@ fn a_click_shift_click_and_ctrl_click_on_rows_select_as_a_list_does() {
             release_all(),
             hold("shift", false),
             hold(primary_key(), true),
-            click(11),
+            click(7),
             release_all(),
         ],
     );
@@ -163,9 +168,9 @@ fn a_click_shift_click_and_ctrl_click_on_rows_select_as_a_list_does() {
             vec![2, 3, 4, 5],
             vec![2, 3, 4, 5, 8],
             vec![2, 4, 5, 8],
-            vec![2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            vec![2, 3, 4, 5, 6, 7, 8],
         ],
-        "a plain click, Shift to row 5, Ctrl on 8 adds, Ctrl on 3 takes out, Ctrl+Shift to 11 adds the rows from the anchor 3"
+        "a plain click, Shift to row 5, Ctrl on 8 adds, Ctrl on 3 takes out, Ctrl+Shift to 7 adds the rows from the anchor 3"
     );
     assert!(selects[1].shift && !selects[1].ctrl, "the event says Shift was held");
     assert!(selects[2].ctrl && !selects[2].shift, "and that the primary key was");
@@ -207,15 +212,15 @@ fn a_right_click_keeps_the_selection_of_a_selected_row_and_replaces_it_on_anothe
     let result = run(
         "table_right_click",
         page(table(&log)),
-        vec![click(2), hold("shift", false), click(5), release_all(), right_click(3), right_click(9)],
+        vec![click(2), hold("shift", false), click(5), release_all(), right_click(3), right_click(7)],
     );
     assert_passes(&result);
     let menus = of_kind(&log, DataTableEventKind::ContextMenu);
     assert_eq!(menus.len(), 2, "one menu per right click: {:?}", events(&log).iter().map(|e| e.kind).collect::<Vec<_>>());
     assert_eq!(menus[0].cell.row, 3, "the cell under the pointer");
     assert_eq!(keys(&menus[0]), vec![2, 3, 4, 5], "a click on a selected row keeps the whole selection");
-    assert_eq!(menus[1].cell.row, 9);
-    assert_eq!(keys(&menus[1]), vec![9], "a row outside the selection is selected alone");
+    assert_eq!(menus[1].cell.row, 7);
+    assert_eq!(keys(&menus[1]), vec![7], "a row outside the selection is selected alone");
     assert!(menus[0].x > 0.0 && menus[0].y > 0.0, "the menu is asked for at the pointer: ({}, {})", menus[0].x, menus[0].y);
 }
 
