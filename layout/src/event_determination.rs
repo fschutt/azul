@@ -1556,12 +1556,18 @@ pub fn determine_all_events(
         // the gesture began on — for the WHOLE gesture, not on whatever the
         // cursor is over now (only DragEnter/Over/Leave/Drop follow the
         // cursor). The source is resolved once at DragStart (dll, from the
-        // press point) and held in the manager; before it is set the cursor
-        // is still on the source (within the drag threshold), so the hover
-        // node is the correct fallback. Without this a drag whose cursor
-        // leaves the dragged element stopped receiving Drag events — the
-        // "drag suddenly stops" desync.
-        let drag_source = manager.drag_source_node().unwrap_or(mouse_target);
+        // press point) and held in the manager. Before it is set the source
+        // is the node the left button went down on (the press target). The
+        // pointer is no longer on it when the first move passes the
+        // threshold with one long step: a fast flick, a coalesced move, a
+        // scripted move of a whole row. The node under the cursor is the
+        // last resort. Without the source a drag whose cursor leaves the
+        // dragged element stopped receiving Drag events — the "drag
+        // suddenly stops" desync.
+        let drag_source = manager
+            .drag_source_node()
+            .or_else(|| hover_manager.press_target(MouseButton::Left))
+            .unwrap_or(mouse_target);
 
         // Detect DragStart (on the drag source)
         // `is_dragging()` first: once the drag has started, the detection (a
@@ -4108,6 +4114,31 @@ mod autotest_generated {
 
         let one_of_two = run(&touching(&[2]), &touching(&[1, 2]), &hover, Some(&g), None);
         assert_eq!(count(&one_of_two, EventType::DragEnd), 0, "the last finger to lift ends it");
+    }
+
+    /// A drag that passes the threshold with its first long step has left the node it began on. The `DragStart` still fires on the node
+    /// the button went down on, as a drag that takes short steps does.
+    #[test]
+    fn a_drag_start_fires_on_the_node_that_was_pressed_when_the_first_step_is_long() {
+        let pressed = node(0, 1);
+        let under_the_cursor = node(0, 9);
+        let hover = hover_with_press(hits(&[(0, 1)]), hits(&[(0, 9)]), pressed);
+        let mut g = GestureAndDragManager::new();
+        g.start_input_session(
+            LogicalPosition::new(5.0, 5.0),
+            ts(0),
+            1,
+            WindowPosition::Uninitialized,
+            LogicalPosition::new(5.0, 5.0),
+        );
+        g.record_input_sample(LogicalPosition::new(5.0, 100.0), ts(1), 1, LogicalPosition::new(5.0, 100.0));
+        let held = |y: f32| {
+            let mut s = cursor_at(5.0, y);
+            s.mouse_state.left_down = true;
+            s
+        };
+        let start = only(&run(&held(100.0), &held(5.0), &hover, Some(&g), None), EventType::DragStart);
+        assert_eq!(start.target, pressed, "not the node under the cursor, {under_the_cursor:?}");
     }
 
     #[test]
