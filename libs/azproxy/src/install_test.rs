@@ -127,7 +127,7 @@ fn answers(changed: &str) -> Vec<azworkspace_core::words::Outcome<Output>> {
     ]
 }
 
-fn go(bench: &Bench) -> (Result<(), Failure>, String, String) {
+fn go(bench: &Bench) -> (Result<Installed, Failure>, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let result = run(&bench.ssh, &bench.home, &bench.args, None, &mut |_| false, &mut OsRng, &mut out, &mut err);
     (result, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
@@ -448,4 +448,67 @@ fn the_default_name_of_an_instance_keeps_the_instance_when_the_host_is_long() {
     let name = default_name(&long, &longest);
     assert!(name.len() <= NAME_MAX && name.ends_with("-abcdefghijklmnopqrstuvwx") && valid_name(&name), "{name}");
     assert_ne!(default_name(&long, &two()), default_name(&long, &longest), "two instances never get one name");
+}
+
+#[test]
+fn what_install_did_is_a_value_and_the_lines_are_made_from_it() {
+    let bench = bench(answers("changed"));
+    let (result, out, _) = go(&bench);
+    let done = result.unwrap();
+    assert_eq!((done.name.as_str(), done.login.as_str(), done.ssh_port, done.port, done.http.as_str()), ("example.org", "deploy@example.org", 22, 8080, "503"));
+    assert_eq!((done.version.as_str(), done.changed, done.instance.clone(), done.follows.clone(), done.wants_certificate), ("azproxy 0.1.0", true, None, None, false));
+    assert_eq!(done.next, "azproxy follow LINK --proxy example.org --site HOST");
+    assert_eq!(done.to_text(), out, "what is printed is what the value says");
+    assert_eq!(Control::Set.word(), "set");
+    assert_eq!(Control::Other.word(), "other");
+    assert_eq!(Control::Unknown.word(), "unknown");
+}
+
+#[test]
+fn the_key_is_the_first_default_key_of_the_ssh_folder_or_a_sentence_that_says_to_give_one() {
+    let dir = TempDir::new("azproxy-install");
+    assert_eq!(default_key(None).unwrap_err().code, "no-key");
+    assert_eq!(default_key(Some(dir.path())).unwrap_err().code, "no-key");
+    std::fs::write(dir.path().join("id_rsa"), "x").unwrap();
+    assert_eq!(default_key(Some(dir.path())).unwrap(), dir.path().join("id_rsa"));
+    std::fs::write(dir.path().join("id_ed25519"), "x").unwrap();
+    assert_eq!(default_key(Some(dir.path())).unwrap(), dir.path().join("id_ed25519"));
+    let failure = default_key(Some(dir.path().join("nothing").as_path())).unwrap_err();
+    assert!(failure.message.contains("--key FILE"), "{}", failure.message);
+}
+
+fn quiet_lan() -> DiscoverSettings {
+    DiscoverSettings { targets: Vec::new(), bind: "127.0.0.1:0".parse().unwrap(), wait: std::time::Duration::from_millis(100) }
+}
+
+#[test]
+fn lan_takes_an_address_of_a_local_network_and_refuses_a_public_one() {
+    let located = locate_on_lan("deploy@192.168.1.20", &quiet_lan()).unwrap();
+    assert_eq!((located.target.as_str(), located.address.to_string(), located.announced), ("deploy@192.168.1.20", "192.168.1.20".to_string(), None));
+    assert_eq!(locate_on_lan("deploy@10.0.0.7:2222", &quiet_lan()).unwrap().target, "deploy@10.0.0.7:2222");
+    let public = locate_on_lan("deploy@8.8.8.8", &quiet_lan()).unwrap_err();
+    assert_eq!((public.exit, public.code.as_str()), (2, "not-lan"));
+    assert!(public.message.contains("leave --lan out"), "{}", public.message);
+    assert_eq!(locate_on_lan("nobody", &quiet_lan()).unwrap_err().exit, 64);
+}
+
+#[test]
+fn lan_finds_a_name_that_only_an_announcer_knows_and_says_so_when_nobody_does() {
+    use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let address = socket.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let me = crate::lan::Announcement { program: "azproxy".to_string(), name: "pi.invalid".to_string(), ssh_port: 2200, port: 0, version: "0.1.0".to_string() };
+    let announcer = std::thread::spawn(move || crate::lan::announce_on(socket, false, 30, &me, &flag, &mut |_| {}));
+    let settings = DiscoverSettings { targets: vec![address], bind: "127.0.0.1:0".parse().unwrap(), wait: std::time::Duration::from_millis(500) };
+    let located = locate_on_lan("deploy@pi.invalid", &settings).unwrap();
+    assert_eq!((located.target.as_str(), located.announced.as_deref()), ("deploy@127.0.0.1:2200", Some("pi.invalid")));
+    let explicit = locate_on_lan("deploy@pi.invalid:2222", &settings).unwrap();
+    assert_eq!(explicit.target, "deploy@127.0.0.1:2222");
+    stop.store(true, Ordering::Relaxed);
+    announcer.join().unwrap().unwrap();
+    let missing = locate_on_lan("deploy@other.invalid", &quiet_lan()).unwrap_err();
+    assert_eq!((missing.exit, missing.code.as_str()), (2, "lan-not-found"));
+    assert!(missing.message.contains("azproxy announce"), "{}", missing.message);
 }

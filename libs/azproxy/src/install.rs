@@ -17,6 +17,7 @@
 
 use std::{
     io::Write,
+    net::{IpAddr, ToSocketAddrs},
     path::{Path, PathBuf},
 };
 
@@ -34,6 +35,7 @@ use azworkspace_core::{
 use crate::{
     config::{check_bind, valid_bind, Config, Https, DEFAULT_BIND, DEFAULT_PORT},
     home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX},
+    lan::{discover, is_lan_address, DiscoverSettings},
     random::hex_token,
     remote::{pick, pick_key, state, trust_host, Remote, SCRIPT_SECONDS},
     tls::Policy,
@@ -63,6 +65,148 @@ pub struct InstallArgs {
     pub host_key: Option<String>,
     /// The name of the instance on the server, when this proxy is not the first one there (`--instance`).
     pub instance: Option<String>,
+}
+
+/// Whether the proxy takes records of the control key of this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// It takes them from now on.
+    Set,
+    /// It already takes records from another owner key, so `site remove` and `set` from this computer are refused.
+    Other,
+    /// The script did not say.
+    Unknown,
+}
+
+impl Control {
+    /// The word of the JSON output.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Control::Set => "set",
+            Control::Other => "other",
+            Control::Unknown => "unknown",
+        }
+    }
+}
+
+/// What `install` did: the lines it prints, as values (the Workspace app reads these).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installed {
+    /// The name of the proxy on this computer.
+    pub name: String,
+    /// `user@host`.
+    pub login: String,
+    pub ssh_port: u16,
+    /// The instance on the server, when it is not the first proxy there.
+    pub instance: Option<String>,
+    /// What the program on the server says it is (`azproxy 0.1.0`).
+    pub version: String,
+    /// Whether anything on the server changed (false: it was as wanted).
+    pub changed: bool,
+    /// The port the proxy listens on.
+    pub port: u16,
+    /// What the proxy answered at the check (`503`: no page yet).
+    pub http: String,
+    pub control: Control,
+    /// HTTPS is on and there is no certificate yet.
+    pub wants_certificate: bool,
+    /// What the proxy follows, when it is connected.
+    pub follows: Option<String>,
+    /// The command to type next.
+    pub next: String,
+}
+
+impl Installed {
+    /// The lines `install` prints, the last one the next command.
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        let which = self.instance.as_deref().map_or_else(String::new, |other| format!(", instance {other}"));
+        let mut text = format!("{} is installed on {} as {:?}{which} ({})\n", self.version, self.login, self.name, if self.changed { "changed" } else { "unchanged: it was as wanted" });
+        text.push_str(&format!("it answers on port {} (HTTP {}{})\n", self.port, self.http, match self.http.as_str() { "503" => ": no page yet", "421" => ": the proxy has several sites and the check names none", _ => "" }));
+        match self.control {
+            Control::Set => text.push_str("it takes records signed by the control key of this computer from now on (azproxy site remove, azproxy set)\n"),
+            Control::Other => text.push_str("it takes records from another owner key already, so azproxy site remove and azproxy set from this computer are refused. To change the owner on purpose, run on the server: azproxy trust KEYFILE --replace (KEYFILE: azproxy control-key > owner-control.pub)\n"),
+            Control::Unknown => {}
+        }
+        if self.wants_certificate {
+            text.push_str("HTTPS is on, and there is no certificate yet\n");
+        } else if let Some(object) = &self.follows {
+            text.push_str(&format!("it follows {object}\n"));
+        }
+        text.push_str(&format!("Next: {}\n", self.next));
+        text
+    }
+
+    /// The same as JSON, for `--json` and for a program that calls this one.
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name,
+            "login": self.login,
+            "ssh_port": self.ssh_port,
+            "instance": self.instance,
+            "version": self.version,
+            "changed": self.changed,
+            "port": self.port,
+            "http": self.http,
+            "control": self.control.word(),
+            "wants_certificate": self.wants_certificate,
+            "follows": self.follows,
+            "next": self.next,
+        })
+    }
+}
+
+/// The key that signs in when `--key` is not given: the first of `id_ed25519`, `id_ecdsa` and `id_rsa` in the ssh folder of
+/// this computer.
+///
+/// # Errors
+///
+/// A failure (2) that says to give `--key FILE` when none of them is there.
+pub fn default_key(ssh_dir: Option<&Path>) -> Result<PathBuf, Failure> {
+    let missing = || Failure::new(exit::REFUSED, "no-key", "there is no ssh key to sign in with: give one with --key FILE (azproxy looked for id_ed25519, id_ecdsa and id_rsa in the folder .ssh of your home)");
+    let dir = ssh_dir.ok_or_else(missing)?;
+    ["id_ed25519", "id_ecdsa", "id_rsa"].into_iter().map(|name| dir.join(name)).find(|path| path.is_file()).ok_or_else(missing)
+}
+
+/// Where `--lan` found the machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Located {
+    /// `USER@HOST:PORT` for [`InstallArgs::ssh`]: as it was given when its name is an address of a local network, else the
+    /// address of the machine that announced the name.
+    pub target: String,
+    /// The address of the machine.
+    pub address: IpAddr,
+    /// The name the machine announced, when that is how it was found.
+    pub announced: Option<String>,
+}
+
+/// `install --lan`: the machine must be on a local network. A name or an address that the system knows must be an address of
+/// a local network (a public address is refused: `--lan` is for debugging with a machine beside this computer). A name that the
+/// system does not know is looked for among the machines that answer `azproxy announce`. The host key is confirmed by `install`
+/// as for any server: it is shown, and `--host-key` is the fingerprint you read on the machine.
+///
+/// # Errors
+///
+/// A usage failure (64) for a target that is none, a refusal (2) for a public address (`not-lan`) or a name nobody on the
+/// local network answers to (`lan-not-found`).
+pub fn locate_on_lan(ssh: &str, settings: &DiscoverSettings) -> Result<Located, Failure> {
+    let (login, port) = parse_target(ssh)?;
+    let (user, host) = split_login(&login)?;
+    let resolved: Vec<IpAddr> = (host, port).to_socket_addrs().map(|found| found.map(|address| address.ip()).collect()).unwrap_or_default();
+    if let Some(public) = resolved.iter().find(|address| !is_lan_address(**address)) {
+        return Err(Failure::new(exit::REFUSED, "not-lan", format!("{host} is {public}, which is not an address of a local network (10.x.x.x, 172.16 to 172.31, 192.168.x.x, 169.254.x.x). --lan is for a machine beside this computer; for a server on the Internet leave --lan out")));
+    }
+    if let Some(address) = resolved.first() {
+        return Ok(Located { target: ssh.to_string(), address: *address, announced: None });
+    }
+    let found = discover(settings)?;
+    let one = found.iter().find(|one| one.announcement.name == host && one.address.is_ipv4()).ok_or_else(|| {
+        Failure::new(exit::REFUSED, "lan-not-found", format!("no machine called {host} is known to this computer or answered on the local network in {} seconds. On that machine run: azproxy announce (or give its address instead of its name). To see who answers: azproxy discover", settings.wait.as_secs().max(1)))
+    })?;
+    let ssh_port = if ssh.contains(':') { port } else { one.announcement.ssh_port };
+    Ok(Located { target: format!("{user}@{}:{ssh_port}", one.address), address: one.address, announced: Some(one.announcement.name.clone()) })
 }
 
 /// The lines of the settings file for HTTPS, from what `install` was given; empty when it was given nothing about
@@ -353,14 +497,14 @@ fi
 }
 
 /// What the command does, with the transport, the home, the answer to "is this your server" and the random
-/// source handed in. Progress goes to `err`, the result to `out`.
+/// source handed in. Progress goes to `err`, the result to `out` and, as values, to the caller.
 ///
 /// # Errors
 ///
 /// The failure of the first step that did not work; what was done before stays (the command is safe to run
 /// again).
 #[allow(clippy::too_many_arguments)]
-pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Option<&Path>, ask: &mut dyn FnMut(&HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Option<&Path>, ask: &mut dyn FnMut(&HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Installed, Failure> {
     // The name of an instance is checked first: no name of a unit, a user or a path is made from it before that.
     let instance = Instance::new(args.instance.as_deref())?;
     if instance.name().is_some() && args.port.is_none() {
@@ -444,30 +588,23 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
     let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher), instance: instance.name().map(str::to_string) };
     home.save_record(&configured)?;
 
-    let which = instance.name().map_or_else(String::new, |other| format!(", instance {other}"));
-    let _ = writeln!(out, "{version} is installed on {login} as {name:?}{which} ({})", if changed { "changed" } else { "unchanged: it was as wanted" });
-    let _ = writeln!(out, "it answers on port {listening_on} (HTTP {http}{})", match http.as_str() { "503" => ": no page yet", "421" => ": the proxy has several sites and the check names none", _ => "" });
-    match pick(&installed, "CONTROL").as_deref() {
-        Some("set") => {
-            let _ = writeln!(out, "it takes records signed by the control key of this computer from now on (azproxy site remove, azproxy set)");
-        }
-        Some("other") => {
-            let _ = writeln!(out, "it takes records from another owner key already, so azproxy site remove and azproxy set from this computer are refused. To change the owner on purpose, run on the server: azproxy trust KEYFILE --replace (KEYFILE: azproxy control-key > owner-control.pub)");
-        }
-        _ => {}
-    }
-    let kept = home.record(&name).ok().and_then(|known| known.object);
+    let control = match pick(&installed, "CONTROL").as_deref() {
+        Some("set") => Control::Set,
+        Some("other") => Control::Other,
+        _ => Control::Unknown,
+    };
+    let follows = home.record(&name).ok().and_then(|known| known.object);
     let wants_certificate = pick(&checked, "HTTPS").is_some_and(|word| word == "on") && pick(&checked, "CERTIFICATE").is_none_or(|word| word == "none");
-    if wants_certificate {
-        let _ = writeln!(out, "HTTPS is on, and there is no certificate yet");
-        let _ = writeln!(out, "Next: azproxy cert --proxy {name} --site HOST --cert FILE --key FILE");
-    } else if let Some(object) = kept {
-        let _ = writeln!(out, "it follows {object}");
-        let _ = writeln!(out, "Next: azproxy status --proxy {name}");
+    let next = if wants_certificate {
+        format!("azproxy cert --proxy {name} --site HOST --cert FILE --key FILE")
+    } else if follows.is_some() {
+        format!("azproxy status --proxy {name}")
     } else {
-        let _ = writeln!(out, "Next: azproxy follow LINK --proxy {name} --site HOST");
-    }
-    Ok(())
+        format!("azproxy follow LINK --proxy {name} --site HOST")
+    };
+    let report = Installed { name, login, ssh_port, instance: instance.name().map(str::to_string), version, changed, port: listening_on, http, control, wants_certificate, follows, next };
+    let _ = out.write_all(report.to_text().as_bytes());
+    Ok(report)
 }
 
 #[cfg(test)]
