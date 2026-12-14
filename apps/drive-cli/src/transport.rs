@@ -79,6 +79,45 @@ impl UreqTransport {
     }
 }
 
+impl UreqTransport {
+    /// A transport for a certificate authority that is asked over ACME (`azproxy cert --acme`): the Mozilla roots, or, with
+    /// `pem_roots`, only the certificates in that PEM text (the root of a test bed such as Pebble, which has a root of its own). With
+    /// `classical_url` (the directory of the authority) the host of that address may also be reached with a classical key exchange
+    /// group: the person said so for that name, and the reason is written on the log at each use (`ClientTls::allowing`). Without it the
+    /// hybrid groups only are offered.
+    ///
+    /// # Errors
+    ///
+    /// A sentence for PEM text that holds no certificate or cannot be read, and for an address with no host or one the policy refuses.
+    pub fn for_acme(pem_roots: Option<&[u8]>, classical_url: Option<&str>, now: u64) -> Result<UreqTransport, String> {
+        let roots = match pem_roots {
+            None => ureq::tls::RootCerts::WebPki,
+            Some(pem) => {
+                let mut certificates = Vec::new();
+                for item in ureq::tls::parse_pem(pem) {
+                    let item = item.map_err(|error| format!("the trust file is not PEM text: {error}"))?;
+                    if let ureq::tls::PemItem::Certificate(certificate) = item {
+                        certificates.push(certificate);
+                    }
+                }
+                if certificates.is_empty() {
+                    return Err("the trust file holds no certificate (a block that begins with -----BEGIN CERTIFICATE-----)".to_string());
+                }
+                ureq::tls::RootCerts::from(certificates)
+            }
+        };
+        let mut tls = ClientTls::strict();
+        if let Some(url) = classical_url {
+            let host = azlin_tls::agents::host_of(url).ok_or_else(|| format!("{url} has no host that a classical key exchange can be allowed for"))?;
+            let host = host.as_str();
+            tls = tls
+                .allowing(host, "the person gave --acme-classical for this certificate authority", "azproxy cert", now)
+                .map_err(|error| format!("{host} cannot be allowed a classical key exchange: {error:?}"))?;
+        }
+        Ok(UreqTransport::with_policy(roots, tls))
+    }
+}
+
 impl Transport for UreqTransport {
     /// The call's limits are the request's: its overall time, the times its body may take to
     /// send and its answer to arrive, and the bytes the answer may have.
