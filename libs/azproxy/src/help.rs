@@ -32,13 +32,24 @@ static INSTALL_FLAGS: [Flag; 15] = [
     Flag { name: "lan", value: None, help: "the server is a machine on your local network (a name or an address of 10.x, 172.16-31, 192.168 or 169.254): a name that only the machine announces is found by azproxy discover; a public address is refused. For debugging; the host key is shown and must be confirmed like any other" },
 ];
 
-static CERT_FLAGS: [Flag; 6] = [
-    Flag { name: "proxy", value: Some("NAME"), help: "the proxy to put the certificate on (made by install)" },
+static CERT_FLAGS: [Flag; 17] = [
+    Flag { name: "acme", value: None, help: "ask a certificate authority (Let's Encrypt) for the certificate of HOST: every server answers the authority on port 80, asks for its own certificate and renews it by itself. This is the way in" },
+    Flag { name: "network", value: Some("NAME"), help: "with --acme: every server of this network (azproxy help network)" },
+    Flag { name: "proxy", value: Some("NAME"), help: "the one server to put the certificate on (made by install)" },
     Flag { name: "root", value: Some("DIR"), help: "put it in this state folder on this computer instead; run as the user the proxy runs as" },
-    Flag { name: "cert", value: Some("FILE"), help: "the certificate chain, PEM text, the certificate of the site first (required)" },
-    Flag { name: "key", value: Some("FILE"), help: "the private key, PEM text, unencrypted (not needed when --cert holds it); the file must not be readable by others" },
+    Flag { name: "staging", value: None, help: "with --acme: the staging service of Let's Encrypt. Its certificates are for trying and no browser trusts them; its limits are much higher" },
+    Flag { name: "accept-terms", value: None, help: "with --acme: you have read the terms of service of the authority and agree (the command shows their address and stops without this flag)" },
+    Flag { name: "email", value: Some("ADDRESS"), help: "with --acme: an address for the authority to write to. Optional, and typed here only: it is never read from a file or a setting. Without it the authority has no contact" },
+    Flag { name: "new-account", value: None, help: "with --acme: make a new account key (the file of this computer is replaced). Use it after a server left a network without remove --uninstall: the key it still holds is then good for nothing" },
+    Flag { name: "renew", value: None, help: "with --acme: ask for a new certificate now, whatever the one in place has left (the limits of the authority apply)" },
+    Flag { name: "wait", value: Some("SECONDS"), help: "with --acme: the seconds to wait for the first try of each server (default 150, at most 900)" },
+    Flag { name: "acme-directory", value: Some("URL"), help: "with --acme: the directory of the authority: an https address, or letsencrypt (the default) or letsencrypt-staging" },
+    Flag { name: "dns-hook", value: Some("COMMAND"), help: "with --acme: the other proof, a text record in the zone of the host: COMMAND is run as COMMAND present HOST VALUE and afterwards as COMMAND cleanup HOST VALUE. The certificate is then a file on the servers and nothing renews it by itself" },
+    Flag { name: "dns-wait", value: Some("SECONDS"), help: "with --dns-hook: the seconds to wait after the record is put (default 30, at most 900)" },
     SITE_FLAG,
     LIMIT_FLAG,
+    Flag { name: "cert", value: Some("FILE"), help: "a certificate that you have: the chain, PEM text, the certificate of the site first (without --acme)" },
+    Flag { name: "key", value: Some("FILE"), help: "with --cert: the private key, PEM text, unencrypted (not needed when --cert holds it); the file must not be readable by others" },
 ];
 
 static CONNECT_FLAGS: [Flag; 5] = [
@@ -180,6 +191,14 @@ static ROOT_ONLY: [Flag; 1] = [ROOT_FLAG];
 
 static PRINT_UNIT_FLAGS: [Flag; 2] = [ROOT_FLAG, Flag { name: "instance", value: Some("NAME"), help: INSTANCE_HELP }];
 
+static ACME_CHECK_FLAGS: [Flag; 5] = [
+    CONFIG_FLAG,
+    ROOT_FLAG,
+    Flag { name: "site", value: Some("HOST"), help: "the host the certificate is for" },
+    Flag { name: "key-file", value: Some("FILE"), help: "the account key, PEM text, mode 0600" },
+    Flag { name: "settings-file", value: Some("FILE"), help: "the settings of the site (the text of sites/HOST/acme.txt)" },
+];
+
 static CHECK_FLAGS: [Flag; 2] = [Flag { name: "site", value: Some("HOST"), help: "refuse a certificate that does not name this host" }, LIMIT_FLAG];
 
 static PROBE_FLAGS: [Flag; 3] = [
@@ -212,7 +231,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 32] = [
+pub static COMMANDS: [Command; 33] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -368,12 +387,12 @@ pub static COMMANDS: [Command; 32] = [
     },
     Command {
         name: "cert",
-        summary: "put a certificate and its key on a proxy, for HTTPS",
-        usage: "cert (--proxy NAME | --root DIR) [--site HOST] --cert FILE [--key FILE] [--limit NAME=VALUE]",
-        details: "Reads the certificate chain and the private key (PEM text). Checks on this computer that the pair would serve. Sends it over ssh, checks it again on the server with the server's clock, and puts it in place.\n\nThe proxy takes it at its next look (every poll-seconds), without a restart. Open connections go on with the old certificate. The next handshake uses the new one.\n\nChecked: the key is the key of the certificate (it signs, and the public key of the certificate checks the signature). The certificate has not run out and has begun. It names at least one host. The chain and the key are inside the caps (chain-bytes, chain-certs, key-bytes).\n\nNot checked: that the chain leads to a root that browsers trust. A chain from the origin authority of a CDN leads to a root that only that CDN knows. A visitor checks the chain of a public authority.\n\nThe certificate must name the host of its site. A certificate is only served for a host that it names, and the proxy never shows the certificate of one site to a visitor of another. A pair that names another host is refused and nothing is written.\n\nA pair that does not load is never written. A pair that stops loading later (it ran out) leaves the old one serving, and the reason is a line in `azproxy status`. Run this command again before a certificate runs out. `azproxy status` says the days left. renew-days is the number of days where it starts to say so.\n\nThe TLS is the pure-Rust provider rustls-rustcrypto-azul (the one azdrive uses), TLS 1.3 only. Its README says it is not audited, and its ML-KEM code is not audited either. ring, the other provider in this code base, has classical groups only and is not part of this program. Until the secrets store takes them over, the key and the certificate are one file of mode 0600 in the folder of the site: sites/HOST/tls/bundle.pem.",
+        summary: "get a certificate for HTTPS: Let's Encrypt (renews itself) or one you have",
+        usage: "cert HOST --acme (--network NAME | --proxy NAME | --root DIR) [--accept-terms] [--staging] [--email ADDRESS] [--renew] [--new-account] [--wait SECONDS] | cert (--proxy NAME | --root DIR) [--site HOST] --cert FILE [--key FILE] [--limit NAME=VALUE]",
+        details: "Asks a certificate authority (Let's Encrypt) for the certificate of HOST: azproxy cert HOST --acme --network main. The servers renew it by themselves.\n\nWhat happens. This computer makes one account key for the network (a file of mode 0600 in the folder of azproxy) and puts it, with the settings, on every server over ssh: on the standard input, never as an argument, into a folder that only the service user reads (mode 0600). First it asks every server whether it can answer the authority: HTTPS on, the redirect listener on port 80 (the authority asks only there), port 80 taken by azproxy and by no other program. A server that cannot is named with the command that fixes it, and nothing is written anywhere. Then each server asks for its own certificate for HOST, with a key of its own. The authority proves the host by asking http://HOST/.well-known/acme-challenge/TOKEN on port 80: every server of the network answers it, whichever of them the authority reaches, and no answer is stored.\n\nThe authority has terms of service: the command shows their address and needs --accept-terms. A contact address (--email) is optional, is never read from a file, and without it the authority has none.\n\nRenewal. A server renews when a third of the lifetime of its certificate is left (Let's Encrypt gives 90 days now, 64 days from 10 February 2027 and 45 days from 16 February 2028), or in the window that the authority names when it offers renewal information (ARI, RFC 9773). The setting renew-days names a number of days instead (0 is the rule above, the default). The first tries of the servers are spread over days by a hash of the name of the server, so that they do not all ask in one hour. A try that fails is tried again after 1, 2, 4, 8 and 16 hours, then every day. azproxy status shows the days left, the next try and the words of the authority on the line cert note: WARNING when a renewal failed, URGENT when it failed and a sixth of the lifetime or less is left. The old certificate keeps serving as long as it is good.\n\nLimits. Let's Encrypt (https://letsencrypt.org/docs/rate-limits/) gives five certificates for the same names in seven days, and every server asks for its own. With six servers or more the sixth waits: its status says waiting for the CA's weekly limit, and it asks again by itself when the authority says it may. A renewal that follows the window of the authority (ARI) is not counted against the limits.\n\nThe account key is on every server of the network. A server that is taken out of the network without azproxy remove NAME --uninstall still holds it: make a new account for the others with azproxy cert HOST --acme --new-account.\n\n--staging uses the staging service of Let's Encrypt and says so: its certificates are for trying.\n\nThe other proof, --dns-hook COMMAND, is run on this computer: it puts a text record in the zone of the host. The certificate is then a file on the servers, and nothing renews it by itself: run the command again before it runs out.\n\nThe connection to the directory of the authority is the one connection of azproxy that may use a classical key exchange (the authority takes no hybrid group); it is logged each time. Everything else is hybrid or refused.\n\nA certificate that you have (--cert FILE, --key FILE): Reads the certificate chain and the private key (PEM text). Checks on this computer that the pair would serve. Sends it over ssh, checks it again on the server with the server's clock, and puts it in place.\n\nThe proxy takes it at its next look (every poll-seconds), without a restart. Open connections go on with the old certificate. The next handshake uses the new one.\n\nChecked: the key is the key of the certificate (it signs, and the public key of the certificate checks the signature). The certificate has not run out and has begun. It names at least one host. The chain and the key are inside the caps (chain-bytes, chain-certs, key-bytes).\n\nNot checked: that the chain leads to a root that browsers trust. A chain from the origin authority of a CDN leads to a root that only that CDN knows. A visitor checks the chain of a public authority.\n\nThe certificate must name the host of its site. A certificate is only served for a host that it names, and the proxy never shows the certificate of one site to a visitor of another. A pair that names another host is refused and nothing is written.\n\nA pair that does not load is never written. A pair that stops loading later (it ran out) leaves the old one serving, and the reason is a line in `azproxy status`. Run this command again before a certificate runs out. `azproxy status` says the days left. renew-days is the number of days where it starts to say so.\n\nThe TLS is the pure-Rust provider rustls-rustcrypto-azul (the one azdrive uses), TLS 1.3 only. Its README says it is not audited, and its ML-KEM code is not audited either. ring, the other provider in this code base, has classical groups only and is not part of this program. Until the secrets store takes them over, the key and the certificate are one file of mode 0600 in the folder of the site: sites/HOST/tls/bundle.pem.",
         flags: &CERT_FLAGS,
-        positionals: 0,
-        examples: &["azproxy cert --proxy pages --cert fullchain.pem --key privkey.pem"],
+        positionals: 1,
+        examples: &["azproxy cert pages.example.org --acme --network main --accept-terms", "azproxy cert pages.example.org --acme --proxy pages --staging --accept-terms", "azproxy cert --proxy pages --cert fullchain.pem --key privkey.pem"],
     },
     Command {
         name: "serve",
@@ -441,6 +460,15 @@ pub static COMMANDS: [Command; 32] = [
     },
     Command { name: "keygen", summary: "make the key of the proxy when there is none, and print its public half", usage: "keygen [--root DIR]", details: "Prints BRIDGE_PUBLIC=<hexadecimal digits>, the key a page is sealed to (3,330 digits, the public key of suite 3), and AZ-STATE=changed or unchanged. A key that an earlier version made is printed under suite 3 and needs no new key. The secret half stays in bridge.key (mode 0600) and is never printed. install runs this; you rarely do.", flags: &ROOT_ONLY, positionals: 0, examples: &[] },
     Command { name: "print-unit", summary: "print the systemd unit of the service", usage: "print-unit [--root DIR] [--instance NAME]", details: "The unit install writes: its own user, no new privileges, a read-only disk except the state folder, the one capability to bind a low port. With --instance it is the unit of that instance: its own service, user, state folder and settings file.", flags: &PRINT_UNIT_FLAGS, positionals: 0, examples: &[] },
+    Command {
+        name: "acme-check",
+        summary: "check a server for cert --acme, writing nothing (cert runs it)",
+        usage: "acme-check [--config FILE] [--root DIR] --site HOST --key-file FILE --settings-file FILE",
+        details: "Reads the account key and the settings that cert --acme sends, checks both, and prints AZ-ACME-THUMBPRINT (the thumbprint of the key, public), AZ-ACME-HTTPS (on or off), AZ-ACME-REDIRECT (the port of the redirect listener, or none) and AZ-ACME-DIRECTORY (the host of the authority). Nothing is written and the authority is not asked.",
+        flags: &ACME_CHECK_FLAGS,
+        positionals: 0,
+        examples: &[],
+    },
     Command { name: "cert-check", summary: "check a certificate and key that arrive on the standard input", usage: "cert-check [--site HOST] [--limit NAME=VALUE]", details: "Reads PEM text (the chain and the key) from the standard input, checks that the pair would serve, and prints AZ-CERT-SHA256, AZ-CERT-NAMES, AZ-CERT-NOT-AFTER and AZ-CERT-DAYS. Nothing is written. cert runs it on the server before it puts the pair in place.", flags: &CHECK_FLAGS, positionals: 0, examples: &[] },
     Command { name: "probe", summary: "ask a server for a path and print the HTTP status", usage: "probe --port N [--host ADDRESS] [--path PATH]", details: "Prints AZ-HTTP=<status>. Exit status 75 when nothing answers. install uses it to check the service.", flags: &PROBE_FLAGS, positionals: 0, examples: &["azproxy probe --port 8080"] },
     Command { name: "help", summary: "this text, or the text of one command", usage: "help [COMMAND | limits]", details: "`azproxy help limits` prints every cap and how to change it.", flags: &[], positionals: 1, examples: &[] },
@@ -454,7 +482,7 @@ pub fn find(name: &str) -> Option<&'static Command> {
 }
 
 /// What this version leaves out.
-pub static LEFT_OUT: &str = "Not in this version:\n  certificates from a certificate authority (ACME): a certificate is a file you give it\n  the certificate and key in the secrets store (a 0600 file in the state folder for now)\n  range requests and compressed bodies (gzip and br files of a container are refused)\n  more than one manifest page (about 4,000 files at most)\n  any rule but `follow latest` (no pinned root)\n  a drive link that renews its credentials (connect again to renew)\n  Windows servers";
+pub static LEFT_OUT: &str = "Not in this version:\n  certificates from a certificate authority that renew by themselves with the DNS proof\n  the certificate and key in the secrets store (a 0600 file in the state folder for now)\n  range requests and compressed bodies (gzip and br files of a container are refused)\n  more than one manifest page (about 4,000 files at most)\n  any rule but `follow latest` (no pinned root)\n  a drive link that renews its credentials (connect again to renew)\n  Windows servers";
 
 /// The text of `azproxy help`.
 #[must_use]
@@ -464,7 +492,7 @@ pub fn overview() -> String {
         text.push_str(&format!("  {:<12} {}\n", command.name, command.summary));
     }
     text.push_str("\nOther words: ls is list, rm is remove, upgrade is update, and --server is --proxy.\n");
-    text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE [--https-bind 0.0.0.0]\n  azproxy cert --proxy NAME --site HOST --cert FILE --key FILE   (for HTTPS)\n  azproxy package FOLDER --proxy NAME --out FILE\n  azproxy follow LINK --proxy NAME --site HOST   (or: azproxy push FILE --proxy NAME)\n\nSites:\n  One proxy serves many sites, each by its host. A site has its own folder:\n  /var/lib/azproxy/sites/HOST/ (place, versions, certificate). The key of the\n  proxy, bridge.key, stays in /var/lib/azproxy/ for all sites.\n\n");
+    text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE [--https-bind 0.0.0.0]\n  azproxy cert HOST --acme --proxy NAME --accept-terms   (for HTTPS)\n  azproxy package FOLDER --proxy NAME --out FILE\n  azproxy follow LINK --proxy NAME --site HOST   (or: azproxy push FILE --proxy NAME)\n\nSites:\n  One proxy serves many sites, each by its host. A site has its own folder:\n  /var/lib/azproxy/sites/HOST/ (place, versions, certificate). The key of the\n  proxy, bridge.key, stays in /var/lib/azproxy/ for all sites.\n\n");
     text.push_str(LEFT_OUT);
     text.push_str("\n\nRun: azproxy help COMMAND   (azproxy help limits for the caps)\n");
     text

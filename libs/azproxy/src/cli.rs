@@ -16,7 +16,7 @@ use azdrive_cli::{
 
 use crate::{
     args::{self, Parsed},
-    builds, certs, clock, commands,
+    acme, acme_owner, builds, certs, clock, commands,
     config::{valid_bind, Config},
     connect::{self, connect_local, prepare},
     control, folders, help,
@@ -444,7 +444,148 @@ fn bundle_of(parsed: &Parsed, limits: &Limits) -> Result<Vec<u8>, Failure> {
     Ok(bytes)
 }
 
+/// The flags that only mean something with `--acme`.
+static ACME_ONLY_FLAGS: [&str; 10] = ["staging", "acme-directory", "accept-terms", "email", "new-account", "renew", "wait", "dns-hook", "dns-wait", "network"];
+
+/// Where a certificate goes.
+enum CertTarget<'a> {
+    Root(&'a str),
+    Proxy(&'a str),
+    Network(&'a str),
+}
+
+fn cert_target<'a>(parsed: &'a Parsed) -> Result<CertTarget<'a>, Failure> {
+    match (parsed.value("proxy"), parsed.value("network"), parsed.value("root")) {
+        (Some(name), None, None) => Ok(CertTarget::Proxy(name)),
+        (None, Some(name), None) => Ok(CertTarget::Network(name)),
+        (None, None, Some(root)) => Ok(CertTarget::Root(root)),
+        (None, None, None) => Err(Failure::usage("cert: say which servers: --network NAME (every server of a network), --proxy NAME (one server installed from this computer) or --root DIR (a proxy that runs on this computer)")),
+        _ => Err(Failure::usage("cert: give --network, --proxy or --root, only one of them")),
+    }
+}
+
+/// The host of the command: the word after `cert`, or `--site`.
+fn cert_host(parsed: &Parsed) -> Result<Option<&str>, Failure> {
+    match (parsed.positionals.first().map(String::as_str), parsed.value("site")) {
+        (Some(word), Some(site)) if word != site => Err(Failure::usage(format!("cert: the host is {word} and --site says {site}: give one of them"))),
+        (Some(word), _) => Ok(Some(word)),
+        (None, site) => Ok(site),
+    }
+}
+
+/// The seconds of `--wait` or `--dns-wait`: from `least` to `most`, or `default`.
+fn wait_of(parsed: &Parsed, flag: &str, default: u64, least: u64, most: u64) -> Result<u64, Failure> {
+    match parsed.value(flag) {
+        None => Ok(default),
+        Some(text) => text.parse::<u64>().ok().filter(|seconds| (least..=most).contains(seconds)).ok_or_else(|| Failure::usage(format!("cert: --{flag} is from {least} to {most} seconds"))),
+    }
+}
+
+/// The transport to the authority of a directory, from this computer: the usual roots, and the classical group for the one host of the
+/// directory (the program that is built for a test bed trusts the roots in `<home>/acme/test-roots.pem` when that file is there).
+fn acme_connect(home: &Home, now: u64) -> impl Fn(&str) -> Result<Box<dyn azul_storage::Transport>, String> {
+    let roots = acme::acme_dir(home).join("test-roots.pem");
+    move |directory: &str| crate::acme_serve::connect_real(directory, now, &roots)
+}
+
+fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    if parsed.has("cert") || parsed.has("key") {
+        return Err(Failure::usage("cert: give --acme, or --cert (and --key): not both"));
+    }
+    let host = cert_host(parsed)?.ok_or_else(|| Failure::usage("cert --acme: say the host the certificate is for: azproxy cert HOST --acme --network NAME"))?;
+    let target = cert_target(parsed)?;
+    if parsed.has("dns-hook") {
+        return cert_dns_command(parsed, env, host, &target, out, err);
+    }
+    if parsed.has("dns-wait") {
+        return Err(Failure::usage("cert: --dns-wait goes with --dns-hook"));
+    }
+    let home = home_of(env)?;
+    let ask = acme_owner::Ask {
+        host,
+        staging: parsed.has("staging"),
+        directory: parsed.value("acme-directory"),
+        accept_terms: parsed.has("accept-terms"),
+        email: parsed.value("email"),
+        new_account: parsed.has("new-account"),
+        renew: parsed.has("renew"),
+        wait_seconds: wait_of(parsed, "wait", acme_owner::WAIT_DEFAULT, 1, acme_owner::WAIT_MAX)?,
+    };
+    let connect = acme_connect(&home, env.now);
+    let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
+    let mut rng = azul_crypto::rng::OsRng;
+    match target {
+        CertTarget::Root(root) => {
+            let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            acme_owner::run_local(&home, &proxy, &ask, &connect, &mut rng, &sleep, out, err)
+        }
+        CertTarget::Proxy(name) => cert_acme_remote(&home, acme_owner::Scope::Proxy(name), &ask, &connect, &sleep, out, err),
+        CertTarget::Network(name) => cert_acme_remote(&home, acme_owner::Scope::Network(name), &ask, &connect, &sleep, out, err),
+    }
+}
+
+#[cfg(feature = "install")]
+fn cert_acme_remote(home: &Home, scope: acme_owner::Scope<'_>, ask: &acme_owner::Ask<'_>, connect: acme_owner::Connect<'_>, sleep: &dyn Fn(u64), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let ssh = CliSsh::default();
+    acme_owner::run_remote(&ssh, home, scope, ask, connect, &mut azul_crypto::rng::OsRng, sleep, out, err)
+}
+
+#[cfg(not(feature = "install"))]
+fn cert_acme_remote(_home: &Home, _scope: acme_owner::Scope<'_>, _ask: &acme_owner::Ask<'_>, _connect: acme_owner::Connect<'_>, _sleep: &dyn Fn(u64), _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    Err(no_ssh())
+}
+
+/// `cert HOST --acme --dns-hook COMMAND`: the certificate is asked for from this computer with the proof `dns-01` and put on the servers
+/// as a file; it is not renewed by itself, and the words say so.
+fn cert_dns_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let mut limits = Limits::default();
+    limits.set_all(&parsed.values("limit"))?;
+    let home = home_of(env)?;
+    let scope = match target {
+        CertTarget::Root(_) => "root",
+        CertTarget::Proxy(name) | CertTarget::Network(name) => *name,
+    };
+    let directory = acme_owner::directory_of(parsed.value("acme-directory"), parsed.has("staging"))?;
+    if parsed.has("staging") {
+        acme_owner::say_staging(err);
+    }
+    let settings = acme::Settings { directory, email: parsed.value("email").map(str::to_string), agree_terms: parsed.has("accept-terms"), dns_wait: wait_of(parsed, "dns-wait", acme::DNS_WAIT_DEFAULT, 0, acme::DNS_WAIT_MAX)? };
+    let request = acme::Request { host, scope, settings, renew: parsed.has("renew"), new_account: parsed.has("new-account"), limits: &limits, now: env.now };
+    let mut hook = parsed.value("dns-hook").map(acme::CommandHook::new);
+    let dns = hook.as_mut().map(|hook| hook as &mut dyn acme::DnsHook);
+    let transport = acme_connect(&home, env.now)(&request.settings.directory).map_err(|why| acme_owner::no_transport(&why))?;
+    let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
+    let obtained = acme::obtain(&home, &request, &*transport, dns, &mut azul_crypto::rng::OsRng, &sleep, err)?;
+    let loaded = certs::check(&obtained.bundle, &limits, Policy::Hybrid, env.now, Some(host))?;
+    let left = loaded.days_left(env.now);
+    let status = match target {
+        CertTarget::Root(root) => {
+            let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            let store = pick_site(&proxy, Some(host), true, &limits)?;
+            certs::import(&store, &obtained.bundle, &limits, Policy::Hybrid, env.now)?;
+            say(out, &format!("certificate for {host}: {left} days left\nin place: {}; the proxy takes it at its next look\n", store.bundle_file().display()))?;
+            exit::OK
+        }
+        CertTarget::Proxy(name) => cert_proxy(name, Some(host), &obtained.bundle, &loaded, env, out, err)?,
+        CertTarget::Network(name) => {
+            let net = networks::members_of(&home, name)?;
+            networks::for_each(&net, "proxies took the certificate", out, err, &mut |member, out, err| cert_proxy(member, Some(host), &obtained.bundle, &loaded, env, out, err))
+        }
+    };
+    say(out, &format!("This certificate came by the DNS proof and is a file on the servers: nothing renews it by itself. Run this command again before it runs out ({left} days from now). The proof over HTTP (without --dns-hook) is renewed by the servers themselves.\n"))?;
+    Ok(status)
+}
+
 fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    if parsed.has("acme") {
+        return cert_acme_command(parsed, env, out, err);
+    }
+    for flag in ACME_ONLY_FLAGS {
+        if parsed.has(flag) {
+            return Err(Failure::usage(format!("cert: --{flag} goes with --acme: it is for a certificate that is asked for from a certificate authority. Try: azproxy help cert")));
+        }
+    }
+    let site = cert_host(parsed)?;
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
     let bytes = bundle_of(parsed, &limits)?;
@@ -454,15 +595,15 @@ fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
         (None, Some(root)) => {
             let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
             // A site is only made for a certificate that names it.
-            certs::check(&bytes, &limits, Policy::Hybrid, env.now, parsed.value("site"))?;
-            let store = pick_site(&proxy, parsed.value("site"), true, &limits)?;
+            certs::check(&bytes, &limits, Policy::Hybrid, env.now, site)?;
+            let store = pick_site(&proxy, site, true, &limits)?;
             let loaded = certs::import(&store, &bytes, &limits, Policy::Hybrid, env.now)?;
             say(out, &format!("certificate for {}: {} days left\nin place: {}; the proxy takes it at its next look\nNext: azproxy status --root {}\n", loaded.facts.names.join(", "), loaded.days_left(env.now), store.bundle_file().display(), proxy.root().display()))?;
             Ok(exit::OK)
         }
         (Some(name), None) => {
-            let loaded = certs::check(&bytes, &limits, Policy::Hybrid, env.now, parsed.value("site"))?;
-            cert_proxy(name, parsed.value("site"), &bytes, &loaded, env, out, err)
+            let loaded = certs::check(&bytes, &limits, Policy::Hybrid, env.now, site)?;
+            cert_proxy(name, site, &bytes, &loaded, env, out, err)
         }
     }
 }
@@ -488,6 +629,28 @@ fn cert_check_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result
     let mut bytes = Vec::new();
     std::io::stdin().take(cap as u64 + 1).read_to_end(&mut bytes).map_err(|error| Failure::io("the standard input", &error))?;
     certs::check_report(&bytes, &limits, env.now, parsed.value("site"), out)?;
+    Ok(exit::OK)
+}
+
+/// What `cert --acme` asks of a server before it writes anything: the account key it was given makes this thumbprint, the settings are
+/// settings, and this is what the proxy listens on. Nothing is written and the authority is not asked.
+fn acme_check_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
+    let (config, _) = resolve(parsed)?;
+    let host = parsed.value("site").ok_or_else(|| Failure::usage("acme-check: the host is needed: --site HOST"))?;
+    if !crate::store::valid_site_name(host) {
+        return Err(Failure::usage(format!("acme-check: {host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
+    }
+    let key_file = parsed.value("key-file").ok_or_else(|| Failure::usage("acme-check: the key file is needed: --key-file FILE"))?;
+    let settings_file = parsed.value("settings-file").ok_or_else(|| Failure::usage("acme-check: the settings file is needed: --settings-file FILE"))?;
+    let account = acme::read_key(Path::new(key_file), "the account key")?;
+    let bytes = azdrive_cli::tools::perm::read_capped(Path::new(settings_file), 4096)?;
+    let text = String::from_utf8(bytes).map_err(|_| Failure::config("file-line", "the ACME settings are not text"))?;
+    let settings = crate::acme_site::Settings::parse(&text)?;
+    let (https, redirect) = match &config.https {
+        Some(https) => ("on", https.redirect_port.map_or_else(|| "none".to_string(), |port| port.to_string())),
+        None => ("off", "none".to_string()),
+    };
+    say(out, &format!("AZ-ACME-THUMBPRINT={}\nAZ-ACME-HTTPS={https}\nAZ-ACME-REDIRECT={redirect}\nAZ-ACME-DIRECTORY={}\n", acme::thumbprint(&account), acme::host_name(&settings.directory)))?;
     Ok(exit::OK)
 }
 
@@ -568,7 +731,16 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
     let ssh = CliSsh::default();
     let removed = machines::remove(&ssh, &home, name, how, env.now)?;
     say(out, &if parsed.has("json") { json_text(&removed.to_json()) } else { removed.to_text() })?;
+    if !parsed.has("json") && !removed.uninstalled && acme::acme_dir(&home).is_dir() {
+        say(out, &acme_key_left(name, "azproxy cert HOST --acme --new-account"))?;
+    }
     Ok(exit::OK)
+}
+
+/// The line for a server that left a network or was removed without `--uninstall` while the owner's computer has an ACME account: the
+/// account key is still on that server, and a new one makes it good for nothing.
+pub(crate) fn acme_key_left(name: &str, command: &str) -> String {
+    format!("Next: {command}   ({name} still holds the account key of the certificate authority; a new account makes it good for nothing, and the servers that stay get the new key)\n")
 }
 
 #[cfg(not(feature = "install"))]
@@ -1673,6 +1845,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "package" => package_command(&parsed, env, out, err),
         "cert" => cert_command(&parsed, env, out, err),
         "cert-check" => cert_check_command(&parsed, env, out),
+        "acme-check" => acme_check_command(&parsed, out),
         "serve" => serve_command(&parsed, env, out, err),
         "sync" => sync_command(&parsed, env, out, err),
         "status" => status_command(&parsed, env, out, err),

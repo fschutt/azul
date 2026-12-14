@@ -146,6 +146,9 @@ fn remove(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failur
     say(out, &format!("network {name}: took out {}. {} now, epoch {}.\n", taken.join(", "), plural(network.members.len(), "proxy", "proxies"), network.epoch))?;
     say(out, "The next file of each site is sealed under a new key, and the proxy cannot read it. It keeps the files it has and still answers with them. To stop that: azproxy site remove HOST --proxy NAME.\n")?;
     say(out, &format!("Next: package every site of the network again: azproxy deploy FOLDER --site HOST --network {name}\n"))?;
+    if crate::acme::acme_dir(home).is_dir() {
+        say(out, &crate::cli::acme_key_left(&taken.join(", "), &format!("azproxy cert HOST --acme --network {name} --new-account")))?;
+    }
     Ok(exit::OK)
 }
 
