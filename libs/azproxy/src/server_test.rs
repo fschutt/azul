@@ -236,8 +236,12 @@ mod https {
     }
 
     fn redirecting(sites: Arc<Sites>, certificates: &Arc<Certificates>, https_port: u16) -> Running {
+        redirecting_acme(sites, certificates, https_port, None)
+    }
+
+    fn redirecting_acme(sites: Arc<Sites>, certificates: &Arc<Certificates>, https_port: u16, acme: Option<Arc<Responder>>) -> Running {
         let clock: Clock = Arc::new(|| 784_111_777);
-        let mode = Mode::Redirect { https_port, certificates: Arc::clone(certificates) };
+        let mode = Mode::Redirect { https_port, certificates: Arc::clone(certificates), acme };
         let server = Server::bind_mode("127.0.0.1", 0, mode, sites, Limits::default(), clock).unwrap();
         let (addr, stop) = (server.addr(), server.stop_handle());
         Running { addr, stop, thread: Some(thread::spawn(move || server.run())) }
@@ -377,7 +381,7 @@ mod https {
         }
         let tls_mode = Mode::Tls { config, certificates: Arc::clone(&certificates) };
         assert!(Server::bind_mode("0.0.0.0", 0, tls_mode, Arc::new(Sites::new()), Limits::default(), Arc::clone(&clock)).is_ok());
-        let redirect = Mode::Redirect { https_port: 443, certificates };
+        let redirect = Mode::Redirect { https_port: 443, certificates, acme: None };
         assert!(Server::bind_mode("0.0.0.0", 0, redirect, Arc::new(Sites::new()), Limits::default(), clock).is_ok());
     }
 
@@ -437,6 +441,90 @@ mod https {
         let running = redirecting(one_site(Arc::new(Shared::new(None))), &certificates(&pki), 443);
         let moved = talk(running.addr, b"GET /a HTTP/1.1\r\nHost: example.test\r\n\r\n");
         assert!(moved.contains("Location: https://example.test/a\r\n"), "{moved}");
+        running.finish();
+    }
+
+    const THUMB: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFG";
+
+    /// A proxy folder with the sites `example.test` (kept by ACME) and `shop.test` (not), and the thumbprint of an account.
+    fn acme_proxy(dir: &TempDir, thumbprint: Option<&str>) -> (crate::store::Store, Arc<Sites>) {
+        use azdrive_cli::tools::perm;
+        let proxy = crate::store::Store::new(dir.path().join("state"));
+        let site = proxy.ensure_site("example.test").unwrap();
+        proxy.ensure_site("shop.test").unwrap();
+        perm::write_file(&site.acme_file(), b"azproxy-acme 1\n", 0o600, true).unwrap();
+        if let Some(thumbprint) = thumbprint {
+            perm::make_private_dir(&proxy.acme_dir()).unwrap();
+            perm::write_file(&proxy.acme_thumbprint_file(), format!("{thumbprint}\n").as_bytes(), 0o600, true).unwrap();
+        }
+        (proxy, sites_with(&[("example.test", Arc::new(Shared::new(None))), ("shop.test", Arc::new(Shared::new(None)))]))
+    }
+
+    #[test]
+    fn the_redirect_listener_answers_the_authority_with_the_token_and_the_thumbprint_and_nothing_more() {
+        let dir = TempDir::new("azproxy-server");
+        let (proxy, sites) = acme_proxy(&dir, Some(THUMB));
+        let running = redirecting_acme(sites, &Arc::new(Certificates::new()), 443, Some(Arc::new(Responder::new(&proxy))));
+        let answer = talk(running.addr, b"GET /.well-known/acme-challenge/tok-EN_1 HTTP/1.1\r\nHost: Example.test:80\r\n\r\n");
+        let body = format!("tok-EN_1.{THUMB}");
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        assert!(answer.ends_with(&format!("\r\n\r\n{body}")) && answer.contains(&format!("Content-Length: {}\r\n", body.len())), "{answer}");
+        assert!(answer.contains("Content-Type: application/octet-stream\r\n"), "{answer}");
+        let lower = answer.to_ascii_lowercase();
+        for header in ["cache-control", "set-cookie", "location", "etag", "last-modified", "strict-transport-security"] {
+            assert!(!lower.contains(&format!("{header}:")), "{header}: {answer}");
+        }
+        assert!(!answer.contains("tok-EN_1.tok") && answer.matches("tok-EN_1").count() == 1, "nothing of the request is echoed but the token in the body: {answer}");
+        running.finish();
+    }
+
+    #[test]
+    fn a_path_that_is_not_a_token_a_host_that_is_not_kept_by_acme_and_a_method_that_is_not_get_are_not_answered() {
+        let dir = TempDir::new("azproxy-server");
+        let (proxy, sites) = acme_proxy(&dir, Some(THUMB));
+        let running = redirecting_acme(sites, &Arc::new(Certificates::new()), 443, Some(Arc::new(Responder::new(&proxy))));
+        let long = format!("GET /.well-known/acme-challenge/{} HTTP/1.1\r\nHost: example.test\r\n\r\n", "t".repeat(129));
+        let longest = format!("GET /.well-known/acme-challenge/{} HTTP/1.1\r\nHost: example.test\r\n\r\n", "t".repeat(128));
+        assert!(talk(running.addr, long.as_bytes()).starts_with("HTTP/1.1 404 "), "129 characters are no token");
+        assert!(talk(running.addr, longest.as_bytes()).starts_with("HTTP/1.1 200 "), "128 are");
+        for token in ["a.b", "..", "a%2f..", "a%20b", "a%25", ""] {
+            let answer = talk(running.addr, format!("GET /.well-known/acme-challenge/{token} HTTP/1.1\r\nHost: example.test\r\n\r\n").as_bytes());
+            assert!(answer.starts_with("HTTP/1.1 404 ") && !answer.contains(THUMB), "{token:?}: {answer}");
+        }
+        // A line break or any other control character in the path is not a request at all: it never reaches the responder, and nothing of it
+        // is echoed (no header is made of it).
+        for token in ["a%0d%0aSet-Cookie:%20x=1", "a%0a", "a%00"] {
+            let answer = talk(running.addr, format!("GET /.well-known/acme-challenge/{token} HTTP/1.1\r\nHost: example.test\r\n\r\n").as_bytes());
+            assert!(answer.starts_with("HTTP/1.1 400 ") && !answer.contains(THUMB) && !answer.to_ascii_lowercase().contains("set-cookie"), "{token:?}: {answer}");
+        }
+        let queried = talk(running.addr, b"GET /.well-known/acme-challenge/tok?x=1 HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        assert!(queried.ends_with(&format!("\r\n\r\ntok.{THUMB}")), "the query is not part of the token: {queried}");
+        let shop = talk(running.addr, b"GET /.well-known/acme-challenge/tok HTTP/1.1\r\nHost: shop.test\r\n\r\n");
+        assert!(shop.starts_with("HTTP/1.1 404 ") && !shop.contains(THUMB), "a site that is not kept by ACME gives no thumbprint: {shop}");
+        let stranger = talk(running.addr, b"GET /.well-known/acme-challenge/tok HTTP/1.1\r\nHost: evil.test\r\n\r\n");
+        assert!(stranger.starts_with("HTTP/1.1 404 ") && !stranger.contains(THUMB), "{stranger}");
+        let none = talk(running.addr, b"GET /.well-known/acme-challenge/tok HTTP/1.0\r\n\r\n");
+        assert!(none.starts_with("HTTP/1.1 404 ") && !none.contains(THUMB), "{none}");
+        for method in ["HEAD", "POST", "PUT", "DELETE", "OPTIONS"] {
+            let answer = talk(running.addr, format!("{method} /.well-known/acme-challenge/tok HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\n\r\n").as_bytes());
+            assert!(!answer.contains(THUMB) && !answer.starts_with("HTTP/1.1 200 "), "{method}: {answer}");
+        }
+        let other = talk(running.addr, b"GET /.well-known/acme-challenge HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        assert!(other.starts_with("HTTP/1.1 503 "), "the path without a token is an ordinary path: {other}");
+        running.finish();
+    }
+
+    #[test]
+    fn a_proxy_without_an_account_or_without_a_responder_answers_no_challenge_and_redirects_as_before() {
+        let dir = TempDir::new("azproxy-server");
+        let (proxy, sites) = acme_proxy(&dir, None);
+        let running = redirecting_acme(Arc::clone(&sites), &Arc::new(Certificates::new()), 443, Some(Arc::new(Responder::new(&proxy))));
+        let answer = talk(running.addr, b"GET /.well-known/acme-challenge/tok HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        assert!(answer.starts_with("HTTP/1.1 404 "), "{answer}");
+        running.finish();
+        let running = redirecting_acme(sites, &Arc::new(Certificates::new()), 443, None);
+        let answer = talk(running.addr, b"GET /.well-known/acme-challenge/tok HTTP/1.1\r\nHost: example.test\r\n\r\n");
+        assert!(answer.starts_with("HTTP/1.1 503 "), "a proxy that has no responder treats the path as any other: {answer}");
         running.finish();
     }
 

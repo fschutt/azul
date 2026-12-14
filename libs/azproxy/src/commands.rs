@@ -96,7 +96,7 @@ pub fn ago(now: u64, then: u64) -> String {
 
 /// The lines about the certificate of a site (when HTTPS is on): the one in use and the days it has left, the handshakes
 /// by kind.
-fn certificate_lines(store: &Store, config: &Config, now: u64, out: &mut dyn Write) -> Result<(), Failure> {
+fn certificate_lines(store: &Store, config: &Config, limits: &Limits, now: u64, out: &mut dyn Write) -> Result<(), Failure> {
     if config.https.is_none() {
         return Ok(());
     }
@@ -115,8 +115,12 @@ fn certificate_lines(store: &Store, config: &Config, now: u64, out: &mut dyn Wri
                 CertState::Kept => format!("kept: the file holds one that was not taken, the old one serves, {} days left, {names}{sha}", cert.days_left(now)),
             };
             say(out, &format!("certificate   {line}"))?;
-            if !cert.note.is_empty() {
-                say(out, &format!("cert note     {}", cert.note))?;
+            // A site that is kept by ACME says how its renewal stands as of now, not as of the last look at the file.
+            let held = crate::acme_site::held_of_site(store, store.site_name().as_deref().unwrap_or(""), limits, now);
+            match crate::acme_site::note_of_site(store, limits, now, held.as_ref()) {
+                Some(note) => say(out, &format!("cert note     {note}"))?,
+                None if !cert.note.is_empty() => say(out, &format!("cert note     {}", cert.note))?,
+                None => {}
             }
             let classical = if cert.classical > 0 { ". A client that knows no post-quantum group gets a classical one" } else { "" };
             say(out, &format!("handshakes    {} with a hybrid post-quantum key exchange, {} with a classical one, as of the last look {}{classical}", cert.hybrid, cert.classical, ago(now, cert.checked)))
@@ -125,9 +129,9 @@ fn certificate_lines(store: &Store, config: &Config, now: u64, out: &mut dyn Wri
 }
 
 /// The lines about one site: what it follows, its certificate, what its last look found.
-fn site_lines(store: &Store, config: &Config, host: &str, now: u64, out: &mut dyn Write) -> Result<(), Failure> {
+fn site_lines(store: &Store, config: &Config, limits: &Limits, host: &str, now: u64, out: &mut dyn Write) -> Result<(), Failure> {
     say(out, &format!("site          {host}"))?;
-    certificate_lines(store, config, now, out)?;
+    certificate_lines(store, config, limits, now, out)?;
     match store.place() {
         Ok(place) => {
             match &place.source {
@@ -207,7 +211,7 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
         }
     }
     for host in names.iter().filter(|name| only.is_none_or(|only| only == name.as_str())) {
-        site_lines(&proxy.site(host)?, config, host, now, out)?;
+        site_lines(&proxy.site(host)?, config, limits, host, now, out)?;
     }
     Ok(())
 }

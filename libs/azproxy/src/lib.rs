@@ -12,12 +12,15 @@
 //! `commands` (keygen, print-unit, probe, status); `home` (what the owner's computer keeps), `connect`, `networks` (the
 //! proxies that get the same pages), `machines` (list, remove, update), `lan` (discover and announce on the local network),
 //! `pages` (pack, push, set the mode and roll out, as functions for another program), `acme` (the client of a certificate authority
-//! over ACME),
+//! over ACME), `acme_site` (what a server keeps for it, what it answers to the authority, when it asks) and `acme_serve` (the loop that
+//! asks and renews by itself),
 //! and, with the feature `install`, `remote` and `install` (the part that reaches a server over ssh).
 
 #![forbid(unsafe_code)]
 
 pub mod acme;
+pub mod acme_serve;
+pub mod acme_site;
 pub mod adopt;
 pub mod args;
 pub mod builds;

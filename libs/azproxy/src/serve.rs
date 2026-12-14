@@ -33,6 +33,8 @@ use azdrive_cli::{
 use azul_storage::Transport;
 
 use crate::{
+    acme_serve::{self, Renewer},
+    acme_site::Responder,
     certs::Keeper,
     config::{Config, Exposure},
     limits::Limits,
@@ -224,7 +226,7 @@ pub fn start(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log
         log(&format!("listening on https://{}/ (key exchange: {})", secure.addr(), https.policy.word()));
         servers.push(secure);
         if let Some(port) = https.redirect_port {
-            let redirect = Server::bind_mode(&https.bind, port, Mode::Redirect { https_port: secure_port, certificates: Arc::clone(certificates) }, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?;
+            let redirect = Server::bind_mode(&https.bind, port, Mode::Redirect { https_port: secure_port, certificates: Arc::clone(certificates), acme: Some(Arc::new(Responder::new(store))) }, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?;
             redirect_addr = Some(redirect.addr());
             log(&format!("listening on http://{}/ (sends every request to https)", redirect.addr()));
             servers.push(redirect);
@@ -261,6 +263,20 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
                 });
             }
         });
+        // The certificates that are kept by ACME: one thread for the proxy, whatever the number of sites.
+        if config.https.is_some() {
+            scope.spawn({
+                let (flag, tx) = (Arc::clone(&control_stop), tx.clone());
+                let roots = store.acme_dir().join("test-roots.pem");
+                move || {
+                    let connect = move |directory: &str, now: u64| acme_serve::connect_real(directory, now, &roots);
+                    let sleep = |seconds: u64| thread::sleep(Duration::from_secs(seconds));
+                    Renewer { proxy: store, limits, connect: &connect, sleep: &sleep }.run(clock, &flag, &mut |line| {
+                        let _ = tx.send(format!("acme: {line}"));
+                    });
+                }
+            });
+        }
         let mut flags: BTreeMap<String, Arc<AtomicBool>> = BTreeMap::new();
         let mut pending: Vec<Arc<SiteRun>> = started.fleet.runs.values().cloned().collect();
         let mut ticks = 0u32;

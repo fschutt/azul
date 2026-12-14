@@ -45,7 +45,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { header_bytes: 8 * 1024, connections: 64, read_seconds: 10, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 30, sites: 16, memory_mb: 256, sdt: SdtLimits::default() }
+        Limits { header_bytes: 8 * 1024, connections: 64, read_seconds: 10, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 256, sdt: SdtLimits::default() }
     }
 }
 
@@ -70,7 +70,7 @@ pub static SETTINGS: [Setting; 14] = [
     Setting { name: "chain-bytes", what: "the size of a certificate chain file", least: 1024, most: 1_048_576 },
     Setting { name: "chain-certs", what: "certificates in a chain", least: 1, most: 32 },
     Setting { name: "key-bytes", what: "the size of a private key file", least: 256, most: 65_536 },
-    Setting { name: "renew-days", what: "days before expiry at which a new certificate is looked for", least: 1, most: 90 },
+    Setting { name: "renew-days", what: "days before expiry at which a new certificate is looked for; 0, the default, is the time the authority suggests or, without one, a third of the lifetime of the certificate", least: 0, most: 90 },
     Setting { name: "sites", what: "hosts one proxy serves, each its own site with its own follower, versions and certificate", least: 1, most: 256 },
     Setting { name: "memory-mb", what: "MiB held in memory for the pages of all hosts together; each host has the same share", least: 16, most: 65_536 },
 ];

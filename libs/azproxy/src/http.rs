@@ -299,6 +299,18 @@ pub fn plain(status: u16, text: &str, now: u64) -> Response {
     response
 }
 
+/// The answer to the request of a certificate authority for a challenge: 200 and the text, which is `TOKEN.THUMBPRINT` and nothing of
+/// the request. It has no `Cache-Control` and no other header that a page has: an authority reads it once.
+#[must_use]
+pub fn challenge_answer(text: &str, now: u64) -> Response {
+    let mut response = base(200, now);
+    let bytes = text.as_bytes().to_vec();
+    response.headers.push(("Content-Type", "application/octet-stream".to_string()));
+    response.headers.push(("Content-Length", bytes.len().to_string()));
+    response.body = Body::Bytes(bytes);
+    response
+}
+
 /// The seconds a browser is told to remember that this host speaks HTTPS only: 180 days. It is sent on every answer of
 /// the HTTPS listener and on no other.
 pub const HSTS_SECONDS: u64 = 15_552_000;

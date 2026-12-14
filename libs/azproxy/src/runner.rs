@@ -105,11 +105,13 @@ impl Runner<'_> {
         rollout::take(self.store, self.limits, self.shared)
     }
 
-    /// What a change of the plan or of the versions on the disk looks like: the live version, the date of the plan file and the number
-    /// of decoded versions. The wait between two looks ends when it changes.
-    fn stamp(&self) -> (Option<std::ffi::OsString>, Option<std::time::SystemTime>, usize) {
+    /// What a change of the plan or of the versions on the disk looks like: the live version, the date of the plan file, the number
+    /// of decoded versions and the date of the certificate file. The wait between two looks ends when it changes.
+    fn stamp(&self) -> (Option<std::ffi::OsString>, Option<std::time::SystemTime>, usize, Option<std::time::SystemTime>) {
         let planned = std::fs::metadata(self.store.plan_file()).and_then(|meta| meta.modified()).ok();
-        (self.current_name(), planned, self.store.versions().len())
+        // A certificate that was put in place (by `cert`, or by the loop of ACME) is taken at once, like a version that was pushed.
+        let certificate = std::fs::metadata(self.store.bundle_file()).and_then(|meta| meta.modified()).ok();
+        (self.current_name(), planned, self.store.versions().len(), certificate)
     }
 
     /// The seconds to wait after `failures` looks in a row that could not reach the place.

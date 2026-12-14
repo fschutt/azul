@@ -64,7 +64,7 @@ fn a_site_is_read_from_its_folder_with_the_versions_the_plan_and_the_size() {
     let rollout = info.rollout.as_ref().unwrap();
     assert_eq!((rollout.percent, rollout.new_version, rollout.old_version), (5, Some(3), Some(1)));
     assert_eq!(info.previews, PreviewInfo { count: 2, open: 1, last_end: NOW + 3600 });
-    assert_eq!(info.certificate, Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false }));
+    assert_eq!(info.certificate, Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false, renewal: None, failing: false }));
     assert_eq!(info.bytes, "<h1>one</h1>".len() as u64);
     assert!(info.changed > 0 && info.problem.is_none(), "{info:?}");
     assert_eq!(collect(&bench.proxy, NOW, Some("a.test")).unwrap(), infos);
@@ -96,7 +96,7 @@ fn a_row_goes_to_json_and_back_and_a_row_that_is_none_is_refused() {
     full.rollout = Some(RolloutInfo { percent: 5, new_version: Some(8), new_root: "ab".repeat(32), old_version: None, old_root: Some("cd".repeat(32)) });
     full.previews = PreviewInfo { count: 2, open: 1, last_end: NOW + 60 };
     full.follows = Some("pages/site.sdt".to_string());
-    full.certificate = Some(CertificateInfo { state: "kept-old".to_string(), days_left: 3, ended: false });
+    full.certificate = Some(CertificateInfo { state: "kept-old".to_string(), days_left: 3, ended: false, renewal: None, failing: false });
     for one in [full, info("b.test", None)] {
         assert_eq!(SiteInfo::from_json(&one.to_json()), Some(one.clone()), "{one:?}");
     }
@@ -137,7 +137,7 @@ fn servers_that_hold_the_same_state_agree_and_the_one_that_differs_is_named_with
     staged.proxies[0].sites = Ok(vec![SiteInfo { mode: "staged".to_string(), ..info("a.test", Some(7)) }]);
     assert_eq!(staged.agreement("a.test"), "the servers do not agree: one mode staged where the others have auto");
     let mut times = same.clone();
-    times.proxies[0].sites = Ok(vec![SiteInfo { bytes: 1, changed: 5, certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 9, ended: false }), ..info("a.test", Some(7)) }]);
+    times.proxies[0].sites = Ok(vec![SiteInfo { bytes: 1, changed: 5, certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 9, ended: false, renewal: None, failing: false }), ..info("a.test", Some(7)) }]);
     assert_eq!(times.agreement("a.test"), "all 3 servers agree", "the size, the time and the certificate are shown and not compared");
     let alone = Listing { proxies: vec![proxy("one", vec![info("a.test", Some(7))])] };
     assert_eq!(alone.agreement("a.test"), "one server answered");
@@ -158,7 +158,7 @@ fn rolling(percent: u8) -> SiteInfo {
     site.staged = vec![VersionRef { version: 8, root: format!("{:064x}", 8) }];
     site.rollout = Some(RolloutInfo { percent, new_version: Some(8), new_root: format!("{:064x}", 8), old_version: Some(7), old_root: Some(format!("{:064x}", 7)) });
     site.previews = PreviewInfo { count: 2, open: 2, last_end: NOW + 600 };
-    site.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false });
+    site.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false, renewal: None, failing: false });
     site
 }
 
@@ -228,7 +228,7 @@ fn show_says_every_version_with_its_root_and_an_unknown_site_names_the_known_one
 #[test]
 fn the_status_is_one_line_for_each_server_and_one_sentence_about_how_it_stands() {
     let mut web1 = info("pages.example.org", Some(3));
-    web1.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false });
+    web1.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false, renewal: None, failing: false });
     let all_ok = Listing { proxies: vec![proxy("web1", vec![web1.clone()]), proxy("web2", vec![web1.clone()])] };
     assert_eq!(
         all_ok.status_text(Some("main"), " --network main"),
@@ -240,7 +240,7 @@ fn the_status_is_one_line_for_each_server_and_one_sentence_about_how_it_stands()
         "2 servers, 1 site\n  web1   web1.example.org   ok       pages.example.org v3\n  web2   web2.example.org   DOWN     did not answer in 10 s\n1 of 2 servers is down. Visitors can still load pages.example.org from web1.\nNext: azproxy status --long web2\n"
     );
     let mut near = web1.clone();
-    near.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 12, ended: false });
+    near.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 12, ended: false, renewal: None, failing: false });
     assert_eq!(
         Listing { proxies: vec![proxy("web1", vec![near])] }.status_text(None, ""),
         "1 server, 1 site\n  web1   web1.example.org   PROBLEM  pages.example.org v3\nweb1 needs a look.\nNext: azproxy status --long web1\n"
@@ -253,7 +253,7 @@ fn the_status_is_one_line_for_each_server_and_one_sentence_about_how_it_stands()
 
 #[test]
 fn the_words_for_a_certificate_say_when_to_renew_with_one_number_for_everything() {
-    let words = |state: &str, days_left: u64, ended: bool| CertificateInfo { state: state.to_string(), days_left, ended }.words();
+    let words = |state: &str, days_left: u64, ended: bool| CertificateInfo { state: state.to_string(), days_left, ended, renewal: None, failing: false }.words();
     assert_eq!(words("serving", 61, false), "certificate 61 days");
     assert_eq!(words("serving", CERT_WARN_DAYS + 1, false), format!("certificate {} days", CERT_WARN_DAYS + 1));
     assert_eq!(words("serving", CERT_WARN_DAYS, false), format!("certificate {CERT_WARN_DAYS} days: renew it"));
