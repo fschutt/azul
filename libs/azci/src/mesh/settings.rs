@@ -85,6 +85,7 @@ pub fn parse(text: &str, name: &str) -> Settings {
 
 impl Settings {
     /// Whether the window posts a notification when a machine wants to join (on unless the file says false).
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn notifications_on(&self) -> bool {
         self.notify.unwrap_or(true)
     }

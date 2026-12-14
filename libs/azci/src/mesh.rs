@@ -5,6 +5,8 @@
 //! The submodules are the other mesh: a laptop offloads a job to a machine of the same person over the local network,
 //! with iroh (`net`, the feature `mesh`), and the settings both read (`settings`).
 
+// the notification and the panel of requests to join are the window's; a program without the window does not use them
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub mod join_notice;
 pub mod settings;
 pub mod verbs;

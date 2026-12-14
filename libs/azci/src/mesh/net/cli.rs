@@ -302,12 +302,14 @@ fn open_requests(home: &Home) -> Vec<Value> {
 }
 
 /// The open requests to join now, for the window (an empty list when this machine has no mesh folder yet).
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn open_requests_now() -> Vec<Value> {
     Home::open().map(|home| open_requests(&home)).unwrap_or_default()
 }
 
 /// What the window does when a person presses a button: writes the decision (`accept`, `refuse` or `ask`) for the request `handle` and
 /// returns at once; the serving machine acts within half a second and leaves its answer, which [`take_result`] reads.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn decide_now(handle: &str, verb: &str) -> Result<(), String> {
     if !matches!(verb, "accept" | "refuse" | "ask") {
         return Err(format!("{verb:?} is not a decision"));
@@ -322,6 +324,7 @@ pub fn decide_now(handle: &str, verb: &str) -> Result<(), String> {
 }
 
 /// The answer of the serving machine to a decision made with [`decide_now`], once it is there: the text, and whether it said ok.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn take_result(handle: &str) -> Option<(bool, String)> {
     let home = Home::open().ok()?;
     let path = home.requests_dir().join(format!("{handle}.result"));
