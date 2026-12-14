@@ -10,7 +10,7 @@ use crate::{
     keys::{BridgeKey, OwnerKeys},
     limits::Limits,
     meta::{self, KIND_BLOCK_TABLE, KIND_MANIFEST},
-    prelude::{decode_head, encode_head, slot_info, Footer, FOOTER_BYTES, HEAD_BYTES},
+    prelude::{decode_head, encode_head, slot_info, Footer},
     reader::{Container, OpenOptions},
     suite::Suite,
     writer::{write, Build, Input, Keys, Recipient, Written},
@@ -26,11 +26,25 @@ pub struct Keyset {
     pub bridge: BridgeKey,
 }
 
+/// The keys of suite 1, which the vectors and most of the tests pin: a fixture, since the keys of this build are of suite 3.
 pub fn keyset() -> Keyset {
     Keyset {
         owner: OwnerKeys::generate(Suite::V1, &mut SeqRng::counting(1, 96)).unwrap(),
         bridge: BridgeKey::generate(Suite::V1, &mut SeqRng::counting(101, 32)).unwrap(),
     }
+}
+
+/// The same secrets under suite 3.
+pub fn keyset_v3() -> Keyset {
+    Keyset {
+        owner: OwnerKeys::generate(Suite::V3, &mut SeqRng::counting(1, 96)).unwrap(),
+        bridge: BridgeKey::generate(Suite::V3, &mut SeqRng::counting(101, 32)).unwrap(),
+    }
+}
+
+/// The keys of both suites: what a container does, it does under each of them.
+pub fn both() -> [Keyset; 2] {
+    [keyset(), keyset_v3()]
 }
 
 /// A source of random bytes that is the same on every run: for a vector, never for a real build.
@@ -39,7 +53,7 @@ pub fn rng() -> SeqRng {
 }
 
 pub fn build(keys: &Keyset) -> Build {
-    let mut build = Build::new("A page", SITE_ID, CONTAINER_ID, 1, BUILT_AT);
+    let mut build = Build::new(keys.owner.suite, "A page", SITE_ID, CONTAINER_ID, 1, BUILT_AT);
     build.generator = "azlin-sdt fixture".to_string();
     build.recipients = vec![Recipient { public: keys.bridge.slot_public(), for_bridge: true }, Recipient { public: keys.owner.slot_public(), for_bridge: false }];
     build
@@ -90,8 +104,8 @@ pub fn pseudo(len: usize, seed: u64) -> Vec<u8> {
 /// container out again (HEAD, META, TREE, DATA, FOOTER). The blocks and the tree stay as they were; the
 /// footer is signed again with the owner's key when it was signed before.
 pub fn forge(bytes: &[u8], keys: &Keyset, edit: impl FnOnce(&str) -> String) -> Vec<u8> {
-    let suite = Suite::V1;
     let (mut prelude, slots) = decode_head(bytes).unwrap();
+    let suite = Suite::from_id(prelude.suite).unwrap();
     let meta_old = &bytes[prelude.meta_off as usize..(prelude.meta_off + u64::from(prelude.meta_len)) as usize];
     let file_key = suite.unwrap_key(&keys.owner.slot_secret, &slot_info(&prelude.site_id, 0), &slots[1].wrap).unwrap();
     let meta_key = meta::meta_key(suite, &file_key, &prelude.container_id).unwrap();
@@ -105,25 +119,27 @@ pub fn forge(bytes: &[u8], keys: &Keyset, edit: impl FnOnce(&str) -> String) -> 
     let tree_bytes = bytes[prelude.tree_off as usize..(prelude.tree_off + u64::from(prelude.tree_len)) as usize].to_vec();
     let data_len = u64::from(prelude.block_count) * prelude.stored_block_bytes();
     let data = bytes[prelude.data_off as usize..(prelude.data_off + data_len) as usize].to_vec();
-    let old_footer = Footer::from_bytes(&bytes[prelude.footer_off as usize..]).unwrap();
+    let old_footer = Footer::from_bytes(suite, &bytes[prelude.footer_off as usize..]).unwrap();
 
-    prelude.meta_off = HEAD_BYTES as u64;
     prelude.meta_len = meta_new.len() as u32;
     prelude.tree_off = prelude.meta_off + u64::from(prelude.meta_len);
     prelude.data_off = (prelude.tree_off + u64::from(prelude.tree_len)).div_ceil(4096) * 4096;
     prelude.footer_off = prelude.data_off + data_len;
-    prelude.size_total = prelude.footer_off + FOOTER_BYTES as u64;
     let mut footer = Footer { meta_hash: suite.digest(&[&meta_new]), signature: None, ..old_footer.clone() };
     if old_footer.signature.is_some() {
         let message = footer.signed_message();
-        footer.signature = Some((keys.owner.signer_public(), suite.sign(&keys.owner.signing_seed, &message)));
+        let public = suite.signer_public(&keys.owner.signing_seed).unwrap();
+        let signature = suite.sign(&keys.owner.signing_seed, &message, &mut nonces).unwrap();
+        footer.signature = Some((public, signature));
     }
+    let footer_blob = footer.to_bytes(suite);
+    prelude.size_total = prelude.footer_off + footer_blob.len() as u64;
     let mut out = encode_head(&prelude, &slots);
     out.extend_from_slice(&meta_new);
     out.extend_from_slice(&tree_bytes);
     out.resize(prelude.data_off as usize, 0);
     out.extend_from_slice(&data);
-    out.extend_from_slice(&footer.to_bytes());
+    out.extend_from_slice(&footer_blob);
     out
 }
 

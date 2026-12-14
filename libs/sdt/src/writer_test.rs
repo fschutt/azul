@@ -146,58 +146,62 @@ fn an_empty_file_takes_no_block_and_is_at_block_0_offset_0() {
 
 #[test]
 fn the_same_files_in_any_order_make_the_same_container() {
-    let keys = keyset();
-    let files = vec![("/index.html", b"<p>i</p>".to_vec()), ("/a/b.css", b"b{}".to_vec()), ("/a/a.css", b"a{}".to_vec()), ("/z.bin", pseudo(300_000, 4))];
-    let mut reversed = files.clone();
-    reversed.reverse();
-    assert_eq!(quick(&keys, &files), quick(&keys, &reversed));
+    for keys in both() {
+        let files = vec![("/index.html", b"<p>i</p>".to_vec()), ("/a/b.css", b"b{}".to_vec()), ("/a/a.css", b"a{}".to_vec()), ("/z.bin", pseudo(300_000, 4))];
+        let mut reversed = files.clone();
+        reversed.reverse();
+        assert_eq!(quick(&keys, &files), quick(&keys, &reversed));
+    }
 }
 
 #[test]
 fn the_summary_is_what_the_file_says() {
-    let keys = keyset();
-    let build = build(&keys);
-    let files = [("/index.html", b"<p>i</p>".to_vec()), ("/x.bin", pseudo(300_000, 4))];
-    let (bytes, written) = make(&build, &keys, &inputs(&files), true, &Limits::default()).unwrap();
-    assert_eq!(written.size_total, bytes.len() as u64);
-    assert_eq!((written.block_count, written.files, written.version), (2, 2, 1));
-    assert_eq!((written.site_id, written.container_id), (SITE_ID, CONTAINER_ID));
-    assert_eq!(written.signer, Some(keys.owner.signer_public()));
-    let container = open_bridge(bytes, &keys).unwrap();
-    assert_eq!(container.root(), written.root);
-    assert_eq!(container.footer().meta_hash, written.meta_hash);
-    let (_, unsigned) = make(&build, &keys, &inputs(&files), false, &Limits::default()).unwrap();
-    assert_eq!(unsigned.signer, None);
+    for keys in both() {
+        let build = build(&keys);
+        let files = [("/index.html", b"<p>i</p>".to_vec()), ("/x.bin", pseudo(300_000, 4))];
+        let (bytes, written) = make(&build, &keys, &inputs(&files), true, &Limits::default()).unwrap();
+        assert_eq!(written.size_total, bytes.len() as u64);
+        assert_eq!((written.block_count, written.files, written.version), (2, 2, 1));
+        assert_eq!((written.site_id, written.container_id), (SITE_ID, CONTAINER_ID));
+        assert_eq!(written.signer, Some(keys.owner.publisher()));
+        let container = open_bridge(bytes, &keys).unwrap();
+        assert_eq!(container.root(), written.root);
+        assert_eq!(container.footer().meta_hash, written.meta_hash);
+        let (_, unsigned) = make(&build, &keys, &inputs(&files), false, &Limits::default()).unwrap();
+        assert_eq!(unsigned.signer, None);
+    }
 }
 
 #[test]
 fn the_front_page_and_the_404_page_are_found_by_name_or_named() {
-    let keys = keyset();
-    let with = open_bridge(quick(&keys, &[("/index.html", b"i".to_vec()), ("/404.html", b"n".to_vec())]), &keys).unwrap();
-    assert_eq!((with.manifest().entry.as_deref(), with.manifest().not_found.as_deref()), (Some("/index.html"), Some("/404.html")));
-    let without = open_bridge(quick(&keys, &[("/other.html", b"i".to_vec())]), &keys).unwrap();
-    assert_eq!((without.manifest().entry.as_deref(), without.manifest().not_found.as_deref()), (None, None));
-    let mut named = build(&keys);
-    named.entry = Some("/other.html".to_string());
-    let (bytes, _) = make(&named, &keys, &inputs(&[("/other.html", b"i".to_vec())]), true, &Limits::default()).unwrap();
-    assert_eq!(open_bridge(bytes, &keys).unwrap().manifest().entry.as_deref(), Some("/other.html"));
-    named.entry = Some("/missing.html".to_string());
-    let error = make(&named, &keys, &inputs(&[("/other.html", b"i".to_vec())]), true, &Limits::default()).unwrap_err();
-    assert_eq!((error.rule, error.code), (17, "sdt-reject-closure"));
+    for keys in both() {
+        let with = open_bridge(quick(&keys, &[("/index.html", b"i".to_vec()), ("/404.html", b"n".to_vec())]), &keys).unwrap();
+        assert_eq!((with.manifest().entry.as_deref(), with.manifest().not_found.as_deref()), (Some("/index.html"), Some("/404.html")));
+        let without = open_bridge(quick(&keys, &[("/other.html", b"i".to_vec())]), &keys).unwrap();
+        assert_eq!((without.manifest().entry.as_deref(), without.manifest().not_found.as_deref()), (None, None));
+        let mut named = build(&keys);
+        named.entry = Some("/other.html".to_string());
+        let (bytes, _) = make(&named, &keys, &inputs(&[("/other.html", b"i".to_vec())]), true, &Limits::default()).unwrap();
+        assert_eq!(open_bridge(bytes, &keys).unwrap().manifest().entry.as_deref(), Some("/other.html"));
+        named.entry = Some("/missing.html".to_string());
+        let error = make(&named, &keys, &inputs(&[("/other.html", b"i".to_vec())]), true, &Limits::default()).unwrap_err();
+        assert_eq!((error.rule, error.code), (17, "sdt-reject-closure"));
+    }
 }
 
 #[test]
 fn a_name_and_a_path_that_are_not_ascii_or_hold_quotes_round_trip() {
-    let keys = keyset();
-    let mut named = build(&keys);
-    named.name = "Größe \"des\" Hauses \\ 家".to_string();
-    named.lang = Some("de".to_string());
-    let (bytes, _) = make(&named, &keys, &inputs(&[("/größe/ü ö.html", b"x".to_vec()), ("/家.txt", b"y".to_vec())]), true, &Limits::default()).unwrap();
-    let container = open_bridge(bytes, &keys).unwrap();
-    assert_eq!(container.manifest().name, named.name);
-    assert_eq!(container.manifest().lang.as_deref(), Some("de"));
-    assert_eq!(container.read_body(container.find("/größe/ü ö.html").unwrap().identity().unwrap()).unwrap(), b"x");
-    assert!(container.find("/家.txt").is_some());
+    for keys in both() {
+        let mut named = build(&keys);
+        named.name = "Größe \"des\" Hauses \\ 家".to_string();
+        named.lang = Some("de".to_string());
+        let (bytes, _) = make(&named, &keys, &inputs(&[("/größe/ü ö.html", b"x".to_vec()), ("/家.txt", b"y".to_vec())]), true, &Limits::default()).unwrap();
+        let container = open_bridge(bytes, &keys).unwrap();
+        assert_eq!(container.manifest().name, named.name);
+        assert_eq!(container.manifest().lang.as_deref(), Some("de"));
+        assert_eq!(container.read_body(container.find("/größe/ü ö.html").unwrap().identity().unwrap()).unwrap(), b"x");
+        assert!(container.find("/家.txt").is_some());
+    }
 }
 
 #[test]
@@ -254,18 +258,19 @@ fn a_manifest_over_the_most_one_page_holds_is_not_in_the_cut_and_says_so() {
 
 #[test]
 fn a_build_that_cannot_be_made_is_refused_with_a_code() {
-    let keys = keyset();
-    let files = inputs(&[("/index.html", b"x".to_vec())]);
-    let go = |change: &dyn Fn(&mut Build)| {
-        let mut build = build(&keys);
-        change(&mut build);
-        make(&build, &keys, &files, true, &Limits::default()).unwrap_err().code
-    };
-    assert_eq!(go(&|b| b.recipients.clear()), "sdt-input-recipients");
-    assert_eq!(go(&|b| b.recipients = vec![b.recipients[0].clone(); 17]), "sdt-input-recipients");
-    assert_eq!(go(&|b| b.block_log2 = 17), "sdt-input-block-log2");
-    assert_eq!(go(&|b| b.block_log2 = 23), "sdt-input-block-log2");
-    assert_eq!(go(&|b| b.name.clear()), "sdt-input-name");
+    for keys in both() {
+        let files = inputs(&[("/index.html", b"x".to_vec())]);
+        let go = |change: &dyn Fn(&mut Build)| {
+            let mut build = build(&keys);
+            change(&mut build);
+            make(&build, &keys, &files, true, &Limits::default()).unwrap_err().code
+        };
+        assert_eq!(go(&|b| b.recipients.clear()), "sdt-input-recipients");
+        assert_eq!(go(&|b| b.recipients = vec![b.recipients[0].clone(); 17]), "sdt-input-recipients");
+        assert_eq!(go(&|b| b.block_log2 = 17), "sdt-input-block-log2");
+        assert_eq!(go(&|b| b.block_log2 = 23), "sdt-input-block-log2");
+        assert_eq!(go(&|b| b.name.clear()), "sdt-input-name");
+    }
 }
 
 #[test]
@@ -348,16 +353,74 @@ fn the_files_are_read_one_at_a_time_and_a_failed_read_is_an_error() {
 
 #[test]
 fn a_container_is_written_in_the_default_order_head_meta_tree_data_footer() {
-    let keys = keyset();
-    let bytes = quick(&keys, &[("/a.bin", pseudo(300_000, 1)), ("/b.bin", pseudo(300_000, 2))]);
+    for keys in both() {
+        let bytes = quick(&keys, &[("/a.bin", pseudo(300_000, 1)), ("/b.bin", pseudo(300_000, 2))]);
+        let (prelude, slots) = crate::prelude::decode_head(&bytes).unwrap();
+        assert_eq!(slots.len(), 2);
+        assert_eq!(prelude.meta_off, 4096);
+        assert_eq!(prelude.tree_off, prelude.meta_off + u64::from(prelude.meta_len));
+        assert_eq!(prelude.tree_len, 3 * 32);
+        assert!(prelude.data_off >= prelude.tree_off + u64::from(prelude.tree_len) && prelude.data_off % 4096 == 0);
+        assert!(prelude.data_off - (prelude.tree_off + u64::from(prelude.tree_len)) < 4096);
+        assert_eq!(prelude.footer_off, prelude.data_off + 2 * (1 << 20) + 2 * 16);
+        assert_eq!(prelude.size_total, bytes.len() as u64);
+        assert_eq!(bytes.len() as u64 - prelude.footer_off, crate::prelude::footer_bytes(keys.owner.suite, true) as u64, "the footer is the last bytes of the file");
+        assert!(bytes[(prelude.tree_off + u64::from(prelude.tree_len)) as usize..prelude.data_off as usize].iter().all(|byte| *byte == 0));
+    }
+}
+
+#[test]
+fn a_recipient_key_of_another_suite_than_the_build_is_refused_before_anything_is_written() {
+    for (keys, wrong) in [(keyset(), keyset_v3()), (keyset_v3(), keyset())] {
+        let mut build = build(&keys);
+        build.recipients = vec![Recipient { public: keys.bridge.slot_public(), for_bridge: true }, Recipient { public: wrong.bridge.slot_public(), for_bridge: true }, Recipient { public: keys.owner.slot_public(), for_bridge: false }];
+        let error = make(&build, &keys, &inputs(&[("/index.html", b"x".to_vec())]), true, &Limits::default()).unwrap_err();
+        assert_eq!((error.kind, error.code), (Kind::Key, "sdt-key-recipient"));
+        assert!(error.detail.contains("recipient 2") && error.detail.contains("another suite"), "{error}");
+    }
+}
+
+#[test]
+fn a_recipient_key_of_the_right_size_that_is_no_key_is_refused_by_either_suite() {
+    for keys in both() {
+        let mut build = build(&keys);
+        build.recipients[0].public = vec![0u8; keys.owner.suite.slot_public_bytes()];
+        let error = make(&build, &keys, &inputs(&[("/index.html", b"x".to_vec())]), true, &Limits::default()).unwrap_err();
+        assert_eq!((error.kind, error.code), (Kind::Key, "sdt-key-recipient"));
+    }
+}
+
+#[test]
+fn a_build_of_suite_three_is_signed_by_both_keys_and_its_slots_are_the_envelopes_of_azlin_crypto() {
+    let keys = keyset_v3();
+    let bytes = quick(&keys, &[("/index.html", b"x".to_vec())]);
     let (prelude, slots) = crate::prelude::decode_head(&bytes).unwrap();
-    assert_eq!(slots.len(), 2);
-    assert_eq!(prelude.meta_off, 4096);
-    assert_eq!(prelude.tree_off, prelude.meta_off + u64::from(prelude.meta_len));
-    assert_eq!(prelude.tree_len, 3 * 32);
-    assert!(prelude.data_off >= prelude.tree_off + u64::from(prelude.tree_len) && prelude.data_off % 4096 == 0);
-    assert!(prelude.data_off - (prelude.tree_off + u64::from(prelude.tree_len)) < 4096);
-    assert_eq!(prelude.footer_off, prelude.data_off + 2 * (1 << 20) + 2 * 16);
-    assert_eq!(prelude.size_total, bytes.len() as u64);
-    assert!(bytes[(prelude.tree_off + u64::from(prelude.tree_len)) as usize..prelude.data_off as usize].iter().all(|byte| *byte == 0));
+    assert_eq!(prelude.suite, 3);
+    assert_eq!(slots.iter().map(|slot| slot.wrap.len()).collect::<Vec<_>>(), [1765, 1765]);
+    let footer = crate::prelude::Footer::from_bytes(Suite::V3, &bytes[prelude.footer_off as usize..]).unwrap();
+    let (public, signature) = footer.signature.clone().unwrap();
+    assert_eq!((public.len(), signature.len()), (2624, 4765));
+    assert_eq!(public, Suite::V3.signer_public(&keys.owner.signing_seed).unwrap());
+    assert!(Suite::V3.verify(&public, &footer.signed_message(), &signature));
+    assert_eq!(Suite::V3.publisher_id(&public), keys.owner.publisher());
+    // the wrap of each slot opens with the secret of its recipient, under the site and the epoch of the container
+    let info = crate::prelude::slot_info(&prelude.site_id, 0);
+    let by_bridge = Suite::V3.unwrap_key(&keys.bridge.slot_secret, &info, &slots[0].wrap).unwrap();
+    let by_owner = Suite::V3.unwrap_key(&keys.owner.slot_secret, &info, &slots[1].wrap).unwrap();
+    assert_eq!(*by_bridge, *by_owner, "both slots hold the one file key");
+    assert!(Suite::V3.unwrap_key(&keys.owner.slot_secret, &info, &slots[0].wrap).is_err(), "a slot is for its own recipient");
+}
+
+#[test]
+fn the_same_page_under_suite_three_is_a_larger_file_with_the_same_blocks() {
+    let (v1, v3) = (keyset(), keyset_v3());
+    let files = [("/index.html", b"<p>i</p>".to_vec())];
+    let (old, new) = (quick(&v1, &files), quick(&v3, &files));
+    assert_eq!(old.len() % 4096, 0);
+    assert!(new.len() > old.len(), "the slots and the footer of suite 3 are larger: {} and {} bytes", new.len(), old.len());
+    let (old_prelude, _) = crate::prelude::decode_head(&old).unwrap();
+    let (new_prelude, _) = crate::prelude::decode_head(&new).unwrap();
+    assert_eq!((old_prelude.suite, new_prelude.suite), (1, 3));
+    // the page is split into the same blocks: only the slots and the footer differ
+    assert_eq!((old_prelude.block_count, old_prelude.block_log2), (new_prelude.block_count, new_prelude.block_log2));
 }

@@ -24,10 +24,7 @@ use azdrive_cli::tools::{
     exit::{self, Failure},
     perm,
 };
-use azlin_sdt::{
-    text::{hex, unhex},
-    Suite,
-};
+use azlin_sdt::{keys::public_from_text, text::hex, Suite};
 use azul_crypto::Rng;
 use azworkspace_core::{
     ssh::{HostKey, Output, SshTransport, Target},
@@ -38,7 +35,7 @@ use crate::{
     config::{check_bind, valid_bind, Config, Https, DEFAULT_BIND, DEFAULT_PORT},
     home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX},
     random::hex_token,
-    remote::{pick, state, trust_host, Remote, SCRIPT_SECONDS},
+    remote::{pick, pick_key, state, trust_host, Remote, SCRIPT_SECONDS},
     tls::Policy,
     unit::{Instance, BINARY_PATH},
 };
@@ -430,7 +427,7 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
 
     say(err, "[3/4] installing: the user, the folders, the program, the key of the proxy, the service".to_string());
     let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some(), https.as_deref(), &control_public, &instance), SCRIPT_SECONDS, "installing")?;
-    let bridge_public = pick(&installed, "BRIDGE_PUBLIC").and_then(|text| unhex::<32>(&text)).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the public key of the proxy"))?;
+    let bridge_public = pick_key(&installed, "BRIDGE_PUBLIC").and_then(|text| public_from_text(&text).ok()).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the public key of the proxy"))?;
     let version = pick(&installed, "VERSION").unwrap_or_default();
     let changed = state(&installed) == StepState::Changed;
 

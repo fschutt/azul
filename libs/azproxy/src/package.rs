@@ -108,7 +108,7 @@ pub fn package(home: &Home, request: &Request<'_>, limits: &SdtLimits, rng: &mut
 ///
 /// A failure (2) for an unknown proxy or network, for a network that has no proxy, for a member that has no record on this
 /// computer or has the key of another member; a usage failure (64) for a network and no site.
-fn recipients(home: &Home, request: &Request<'_>) -> Result<(Vec<[u8; 32]>, u32, String), Failure> {
+fn recipients(home: &Home, request: &Request<'_>) -> Result<(Vec<Vec<u8>>, u32, String), Failure> {
     match request.to {
         Recipients::Proxy(name) => Ok((vec![home.record(name)?.bridge_public], 0, name.to_string())),
         Recipients::Network(name) => {
@@ -119,7 +119,7 @@ fn recipients(home: &Home, request: &Request<'_>) -> Result<(Vec<[u8; 32]>, u32,
             if request.site.is_none() {
                 return Err(Failure::usage(format!("package: a network has many sites, so name the site: --site HOST (the network {name} keeps one id for each site)")));
             }
-            let mut keys: Vec<[u8; 32]> = Vec::new();
+            let mut keys: Vec<Vec<u8>> = Vec::new();
             let mut names: Vec<&str> = Vec::new();
             for member in &network.members {
                 let record = home.record(member).map_err(|_| Failure::new(exit::REFUSED, "network-member-missing", format!("the network {name} names the proxy {member}, and this computer has no record of it. Take it out: azproxy network remove {name} {member}")))?;

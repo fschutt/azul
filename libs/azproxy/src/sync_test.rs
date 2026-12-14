@@ -117,7 +117,7 @@ fn the_first_version_goes_live_and_pins_the_publisher() {
     let site = pass.switched.expect("a version went live");
     assert_eq!(site.files().len(), 1);
     assert_eq!(setup.live().unwrap().root, site.root);
-    assert_eq!(load_publisher(&setup.store).unwrap(), Some(setup.keys.owner.signer_public()));
+    assert_eq!(load_publisher(&setup.store).unwrap(), Some(setup.keys.owner.publisher()));
     assert!(setup.ranges() >= 1);
     assert!(!setup.store.incoming_dir().join("download.part").exists());
 }
@@ -209,7 +209,7 @@ fn a_signature_by_another_key_is_refused_after_the_first_version_pinned_the_publ
     let mut setup = Setup::new();
     setup.publish_version(1, &[("index.html", b"one")]);
     let live = setup.syncer().pass(1, None).switched.unwrap();
-    let intruder = Keyset { owner: OwnerKeys::generate(Suite::V1, &mut OsRng).unwrap(), bridge: BridgeKey::from_text(&setup.keys.bridge.to_text()).unwrap() };
+    let intruder = Keyset { owner: OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap(), bridge: BridgeKey::from_text(&setup.keys.bridge.to_text()).unwrap() };
     let (bytes, _) = container(&intruder, SITE, 2, &[("index.html", b"hacked")]);
     setup.publish(&bytes);
     let pass = setup.syncer().pass(2, Some(&live));
@@ -225,7 +225,7 @@ fn a_publisher_in_the_place_file_is_checked_from_the_first_version_on() {
     let pass = setup.syncer().pass(1, None);
     assert!(refused(&pass).contains("sdt-reject-signer"), "{}", pass.status.note);
     assert_eq!(setup.live().map(|site| site.version), None);
-    setup.place.publisher = Some(setup.keys.owner.signer_public());
+    setup.place.publisher = Some(setup.keys.owner.publisher());
     setup.publish_version(1, &[("index.html", b"one")]);
     assert_eq!(setup.syncer().pass(2, None).status.state, State::Serving);
 }

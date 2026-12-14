@@ -84,7 +84,7 @@ impl fmt::Display for Refusal {
 /// The fingerprint of a proxy: the first 16 bytes of the hash of its public key, in hexadecimal. A record carries it, so
 /// it is made for one proxy.
 #[must_use]
-pub fn fingerprint(proxy_public: &[u8; 32]) -> String {
+pub fn fingerprint(proxy_public: &[u8]) -> String {
     hex(&azul_crypto::hash::blake3_256(proxy_public)[..16])
 }
 

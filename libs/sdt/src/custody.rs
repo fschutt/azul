@@ -130,7 +130,7 @@ pub fn owner_keys(shelf: &dyn KeyShelf, create: bool, rng: &mut dyn Rng) -> Resu
     if let Some(keys) = read(shelf)? {
         return Ok(keys);
     }
-    let keys = OwnerKeys::generate(Suite::V1, rng).map_err(Custody::Entropy)?;
+    let keys = OwnerKeys::generate(Suite::DEFAULT, rng).map_err(Custody::Entropy)?;
     keep(shelf, &keys)?;
     Ok(keys)
 }

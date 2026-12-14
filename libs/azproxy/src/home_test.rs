@@ -3,7 +3,7 @@ use azul_storage::testing::TempDir;
 use super::*;
 
 fn record() -> ProxyRecord {
-    ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 2222, key: PathBuf::from("/home/me/.ssh/id_ed25519"), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy 0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
+    ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 2222, key: PathBuf::from("/home/me/.ssh/id_ed25519"), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy 0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
 }
 
 #[test]
@@ -105,7 +105,10 @@ fn a_record_azproxy_writes_is_read_by_the_reader_that_azdrive_uses() {
     for written in [record(), full] {
         home.save_record(&written).unwrap();
         let read = azlin_sdt::proxy::load(dir.path(), "web").unwrap();
-        assert_eq!((read.login.as_str(), read.bridge_public, read.object.as_deref(), read.drive.as_deref(), read.publisher, read.address()), (written.login.as_str(), written.bridge_public, written.object.as_deref(), written.drive.as_deref(), written.publisher, written.address()));
+        assert_eq!(
+            (read.login.as_str(), read.bridge_public.clone(), read.object.as_deref(), read.drive.as_deref(), read.publisher, read.address()),
+            (written.login.as_str(), written.bridge_public.clone(), written.object.as_deref(), written.drive.as_deref(), written.publisher, written.address())
+        );
     }
     assert_eq!(azlin_sdt::proxy::proxies(dir.path()), home.names());
     let id = home.site_id("web", Some("a.test"), &mut SeqRng::counting(1, 16)).unwrap();
@@ -119,7 +122,7 @@ fn the_owner_key_is_made_on_demand_once_and_read_back() {
     assert_eq!(home.owner_keys(false).unwrap_err().code, "no-owner-key");
     let made = home.owner_keys(true).unwrap();
     let again = home.owner_keys(false).unwrap();
-    assert_eq!(made.signer_public(), again.signer_public());
+    assert_eq!(made.publisher(), again.publisher());
     assert_eq!(home.owner_keys(true).unwrap().slot_public(), made.slot_public());
     #[cfg(unix)]
     {
@@ -190,7 +193,7 @@ fn a_record_azproxy_writes_for_an_instance_is_read_by_the_reader_that_azdrive_us
     home.save_record(&ProxyRecord { instance: Some("two".to_string()), ..record() }).unwrap();
     let read = azlin_sdt::proxy::load(dir.path(), "web").unwrap();
     assert_eq!(read.instance.as_deref(), Some("two"));
-    assert_eq!(read.bridge_public, [4; 32]);
+    assert_eq!(read.bridge_public, vec![4u8; 32]);
 }
 
 #[test]

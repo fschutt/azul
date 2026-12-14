@@ -119,7 +119,7 @@ mod remote {
     };
 
     fn record() -> ProxyRecord {
-        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
+        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
     }
 
     fn folder_bundle(object: &str) -> Bundle {
@@ -283,7 +283,7 @@ mod instance {
     fn connecting_an_instance_sends_its_names_and_keeps_its_name_in_the_record() {
         let dir = TempDir::new("azproxy-connect");
         let home = Home::new(dir.path());
-        home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8081, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: Some("two".to_string()) }).unwrap();
+        home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8081, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: Some("two".to_string()) }).unwrap();
         let ssh = Scripted::new(1).answering(vec![output(0, "AZ-STATUS=serving, version 1, looked 0 s ago\nAZ-STATE=changed\n", "")]);
         pin(&home.known_hosts(), &ssh.key).unwrap();
         connect_remote(&ssh, &home, "web", Some("pages.test"), &bundle(), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap();

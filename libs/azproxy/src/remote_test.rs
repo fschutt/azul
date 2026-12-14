@@ -46,6 +46,17 @@ fn a_new_host_key_is_pinned_only_when_it_is_the_expected_one_or_the_user_says_so
 }
 
 #[test]
+fn a_public_key_of_suite_three_is_read_whole_and_any_other_value_is_cut_at_300_characters() {
+    let key = "ab".repeat(azlin_sdt::Suite::V3.slot_public_bytes());
+    let answer = Output { stdout: format!("BRIDGE_PUBLIC={key}\nOTHER={key}\nAZ-STATE=changed\n"), ..Output::default() };
+    assert_eq!(pick_key(&answer, "BRIDGE_PUBLIC").as_deref(), Some(key.as_str()));
+    assert_eq!(pick(&answer, "OTHER").map(|value| value.len()), Some(300));
+    let long = Output { stdout: format!("BRIDGE_PUBLIC={}\n", "ab".repeat(4000)), ..Output::default() };
+    assert_eq!(pick_key(&long, "BRIDGE_PUBLIC").map(|value| value.len()), Some(azlin_sdt::keys::public_digits_max()), "a longer value is cut, and what is left is no key");
+    assert_eq!(pick_key(&answer, "NONE"), None);
+}
+
+#[test]
 fn picked_lines_and_the_state_come_from_the_answer() {
     let answer = Output { stdout: "A=1\nBRIDGE_PUBLIC=ab\nAZ-STATE=unchanged\n".to_string(), ..Output::default() };
     assert_eq!(pick(&answer, "BRIDGE_PUBLIC").as_deref(), Some("ab"));

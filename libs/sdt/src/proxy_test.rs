@@ -2,6 +2,7 @@ use azul_crypto::rng::testing::SeqRng;
 use azul_storage::testing::TempDir;
 
 use super::*;
+use crate::suite::Suite;
 
 fn record(object: Option<&str>, publisher: Option<&str>) -> String {
     let mut text = format!("{RECORD_HEADER}\nlogin deploy@example.org\nssh-port 2222\nkey /home/me/.ssh/id_ed25519\nbind 0.0.0.0\nport 8080\nbridge-public {}\nversion azproxy_0.1.0\n", "04".repeat(32));
@@ -96,7 +97,7 @@ fn the_home_is_the_variable_then_the_config_folder_then_the_user_home() {
 #[test]
 fn a_record_is_read_with_and_without_its_optional_lines() {
     let plain = read_target("web", &record(None, None)).unwrap();
-    assert_eq!((plain.name.as_str(), plain.login.as_str(), plain.port, plain.bridge_public, plain.object.as_deref(), plain.publisher), ("web", "deploy@example.org", 8080, [4; 32], None, None));
+    assert_eq!((plain.name.as_str(), plain.login.as_str(), plain.port, plain.bridge_public.clone(), plain.object.as_deref(), plain.publisher), ("web", "deploy@example.org", 8080, vec![4u8; 32], None, None));
     assert_eq!(plain.address(), "example.org:8080");
     assert!(!plain.follows_a_link());
     let full = read_target("web", &record(Some("pages/site.sdt"), Some(&"06".repeat(32)))).unwrap();
@@ -104,6 +105,20 @@ fn a_record_is_read_with_and_without_its_optional_lines() {
     assert!(!full.follows_a_link());
     let link = read_target("web", &record(Some("https://drive.azlin.io/l/abcdefghijkl"), None)).unwrap();
     assert!(link.follows_a_link());
+}
+
+#[test]
+fn the_key_of_a_proxy_is_the_public_key_of_a_suite_and_a_key_of_any_other_size_is_refused() {
+    let with = |digits: usize| record(None, None).replace(&"04".repeat(32), &"04".repeat(digits));
+    assert_eq!(read_target("web", &with(32)).unwrap().bridge_public.len(), 32, "suite 1");
+    let large = read_target("web", &with(Suite::V3.slot_public_bytes())).unwrap();
+    assert_eq!(large.bridge_public, vec![4u8; Suite::V3.slot_public_bytes()], "suite 3");
+    assert!(with(Suite::V3.slot_public_bytes()).len() < MAX_FILE_BYTES, "a record of a proxy of suite 3 is under the cap of a record");
+    for digits in [1usize, 31, 33, 64, Suite::V3.slot_public_bytes() - 1, Suite::V3.slot_public_bytes() + 1] {
+        let error = read_target("web", &with(digits)).unwrap_err();
+        assert_eq!(error.code, "sdt-record", "{digits} bytes");
+        assert!(error.detail.contains("bad bridge-public"), "{}", error.detail);
+    }
 }
 
 #[test]

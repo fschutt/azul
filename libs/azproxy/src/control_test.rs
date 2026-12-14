@@ -23,7 +23,7 @@ fn bench() -> Bench {
     let store = Store::new(dir.path().join("root"));
     commands::keygen(store.root(), &mut Vec::new()).unwrap();
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
-    let proxy = records::fingerprint(&store.bridge_key().unwrap().slot_public());
+    let proxy = records::fingerprint(&store.bridge_public().unwrap());
     Bench { dir, store, public: public_text(&public), secret, proxy }
 }
 

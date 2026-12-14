@@ -80,8 +80,8 @@ pub struct ProxyRecord {
     pub key: PathBuf,
     pub bind: String,
     pub port: u16,
-    /// The public key of the proxy's slot: what a page is sealed to.
-    pub bridge_public: [u8; 32],
+    /// The public key of the proxy's slot: what a page is sealed to (32 bytes for suite 1, 1,665 for suite 3).
+    pub bridge_public: Vec<u8>,
     /// The program version on the server.
     pub version: String,
     /// What the proxy follows, once it is connected: an object of a drive, or the address of a public link.
@@ -138,7 +138,7 @@ impl ProxyRecord {
             return Err(bad("bind"));
         }
         let port: u16 = lines.line("port")?.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad("port"))?;
-        let bridge_public = unhex::<32>(lines.line("bridge-public")?).ok_or_else(|| bad("bridge-public"))?;
+        let bridge_public = azlin_sdt::keys::public_from_text(lines.line("bridge-public")?).map_err(|_| bad("bridge-public"))?;
         let version = lines.line("version")?.to_string();
         let object = lines.optional("object")?.map(str::to_string);
         if let Some(object) = &object {

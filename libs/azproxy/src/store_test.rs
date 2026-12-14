@@ -98,7 +98,7 @@ fn the_bridge_key_is_read_from_a_private_file_only() {
     store.ensure().unwrap();
     assert_eq!(store.bridge_key().unwrap_err().exit, 2);
     let mut rng = azul_crypto::rng::OsRng;
-    let key = BridgeKey::generate(Suite::V1, &mut rng).unwrap();
+    let key = BridgeKey::generate(Suite::DEFAULT, &mut rng).unwrap();
     perm::write_file(&store.bridge_key_file(), key.to_text().as_bytes(), 0o600, false).unwrap();
     let read = store.bridge_key().unwrap();
     assert_eq!(read.slot_public(), key.slot_public());

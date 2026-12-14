@@ -17,7 +17,7 @@ struct Bench {
 fn bench() -> Bench {
     let dir = TempDir::new("azproxy-package");
     let home = Home::new(dir.path().join("home"));
-    let bridge = BridgeKey::generate(Suite::V1, &mut OsRng).unwrap();
+    let bridge = BridgeKey::generate(Suite::DEFAULT, &mut OsRng).unwrap();
     home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
     std::fs::create_dir_all(dir.path().join("site/docs")).unwrap();
     std::fs::write(dir.path().join("site/index.html"), b"<h1>front</h1>").unwrap();
@@ -43,7 +43,7 @@ fn a_folder_becomes_a_file_the_proxy_opens_and_the_owner_signed() {
     let container = open(&bench, &out);
     assert_eq!(container.version(), 3);
     assert_eq!(container.root(), made.root);
-    assert_eq!(container.signed_by(), Some(bench.home.owner_keys(false).unwrap().signer_public()));
+    assert_eq!(container.signed_by(), Some(bench.home.owner_keys(false).unwrap().publisher()));
     assert_eq!(container.manifest().name, "site");
     let mut seen = Vec::new();
     container.for_each_file(|row, body| {
@@ -113,7 +113,7 @@ fn a_cap_names_its_setting_and_an_unknown_proxy_says_what_to_run() {
 
 /// A second proxy with a key of its own, recorded as `name`.
 fn second_proxy(bench: &Bench, name: &str) -> BridgeKey {
-    let bridge = BridgeKey::generate(Suite::V1, &mut OsRng).unwrap();
+    let bridge = BridgeKey::generate(Suite::DEFAULT, &mut OsRng).unwrap();
     bench.home.save_record(&ProxyRecord { name: name.to_string(), login: format!("deploy@{name}.example.org"), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
     bridge
 }
@@ -140,7 +140,7 @@ fn a_file_for_a_network_is_opened_by_each_proxy_of_it_with_its_own_key_and_by_no
         assert_eq!(container.root(), made.root);
         assert_eq!(container.prelude().nslots, 3, "two proxies and the owner");
     }
-    let stranger = BridgeKey::generate(Suite::V1, &mut OsRng).unwrap();
+    let stranger = BridgeKey::generate(Suite::DEFAULT, &mut OsRng).unwrap();
     assert_eq!(Container::open(bytes, &stranger.slot_secret, &OpenOptions::default()).unwrap_err().code, "sdt-key-no-slot");
 }
 

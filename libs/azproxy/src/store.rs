@@ -225,6 +225,16 @@ impl Store {
         BridgeKey::from_text(&text).map_err(|error| Failure::config("bridge-key", format!("{}: {}", path.display(), error.detail)))
     }
 
+    /// The public key of this proxy as it announces it (`BridgeKey::announced_public`): what a page is sealed to, and what the
+    /// fingerprint of a record is made from.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::bridge_key`].
+    pub fn bridge_public(&self) -> Result<Vec<u8>, Failure> {
+        self.bridge_key()?.announced_public().map_err(|error| Failure::config("bridge-key", error.detail))
+    }
+
     /// The place this proxy follows.
     ///
     /// # Errors

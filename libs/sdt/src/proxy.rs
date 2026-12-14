@@ -142,8 +142,8 @@ pub struct Target {
     pub login: String,
     /// The port the proxy answers on.
     pub port: u16,
-    /// The public key of the proxy's slot: what a page is sealed to.
-    pub bridge_public: [u8; KEY_BYTES],
+    /// The public key of the proxy's slot: what a page is sealed to ([`crate::suite::Suite::slot_public_bytes`] long).
+    pub bridge_public: Vec<u8>,
     /// What the proxy follows once it is connected: an object of a drive, or the address of a public link.
     pub object: Option<String>,
     /// The drive that object is in ([`bucket_drive`], [`folder_drive`]), when the proxy follows a drive: what a program that puts
@@ -248,7 +248,7 @@ pub fn read_target(name: &str, text: &str) -> Result<Target> {
     lines.line("key")?;
     lines.line("bind")?;
     let port: u16 = lines.line("port")?.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad("port"))?;
-    let bridge_public = unhex::<KEY_BYTES>(lines.line("bridge-public")?).ok_or_else(|| bad("bridge-public"))?;
+    let bridge_public = crate::keys::public_from_text(lines.line("bridge-public")?).map_err(|_| bad("bridge-public"))?;
     lines.line("version")?;
     let object = lines.optional("object")?.map(str::to_string);
     if let Some(object) = &object {

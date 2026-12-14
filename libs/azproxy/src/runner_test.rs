@@ -82,7 +82,7 @@ fn a_connected_proxy_goes_live_hands_the_site_to_the_listener_and_follows_the_ne
     let setup = setup();
     setup.connect();
     setup.write_key();
-    let keys = crate::fixtures::Keyset { owner: azlin_sdt::OwnerKeys::generate(azlin_sdt::Suite::V1, &mut azul_crypto::rng::OsRng).unwrap(), bridge: BridgeKey::from_text(&setup.key.to_text()).unwrap() };
+    let keys = crate::fixtures::Keyset { owner: azlin_sdt::OwnerKeys::generate(azlin_sdt::Suite::DEFAULT, &mut azul_crypto::rng::OsRng).unwrap(), bridge: BridgeKey::from_text(&setup.key.to_text()).unwrap() };
     let (bytes, _) = container(&keys, SITE, 1, &small_site());
     put(&setup.drive_root(), "site.sdt", &bytes, 1_700_000_010);
     assert!(setup.shared.get().is_none());
@@ -117,12 +117,12 @@ fn run_looks_until_it_is_stopped_and_logs_a_change_once() {
 }
 
 fn keys_of(setup: &Setup) -> crate::fixtures::Keyset {
-    crate::fixtures::Keyset { owner: azlin_sdt::OwnerKeys::generate(azlin_sdt::Suite::V1, &mut azul_crypto::rng::OsRng).unwrap(), bridge: BridgeKey::from_text(&setup.key.to_text()).unwrap() }
+    crate::fixtures::Keyset { owner: azlin_sdt::OwnerKeys::generate(azlin_sdt::Suite::DEFAULT, &mut azul_crypto::rng::OsRng).unwrap(), bridge: BridgeKey::from_text(&setup.key.to_text()).unwrap() }
 }
 
 fn follow_link(setup: &Setup, keys: &crate::fixtures::Keyset) {
     let link = crate::link::PublicLink { origin: "https://sim.test".to_string(), id: "abcdefghijkl".to_string() };
-    let place = Place { source: Source::Url(link), object: String::new(), publisher: Some(keys.owner.signer_public()) };
+    let place = Place { source: Source::Url(link), object: String::new(), publisher: Some(keys.owner.publisher()) };
     std::fs::write(setup.store.place_file(), place.to_text()).unwrap();
 }
 

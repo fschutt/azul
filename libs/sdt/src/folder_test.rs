@@ -34,8 +34,8 @@ fn a_page_made_from_the_files_opens_again_with_the_same_bytes() {
     put(dir.path(), "index.html", b"front");
     put(dir.path(), "a/b/c.txt", b"deep");
     let found = inputs(dir.path(), &Limits::default()).unwrap();
-    let (owner, bridge) = (OwnerKeys::generate(Suite::V1, &mut OsRng).unwrap(), BridgeKey::generate(Suite::V1, &mut OsRng).unwrap());
-    let mut build = Build::new("T", [1; 16], [2; 16], 1, 1_800_000_000);
+    let (owner, bridge) = (OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap(), BridgeKey::generate(Suite::DEFAULT, &mut OsRng).unwrap());
+    let mut build = Build::new(Suite::DEFAULT, "T", [1; 16], [2; 16], 1, 1_800_000_000);
     build.recipients = vec![Recipient { public: bridge.slot_public(), for_bridge: true }, Recipient { public: owner.slot_public(), for_bridge: false }];
     let mut out = std::io::Cursor::new(Vec::new());
     write(&mut out, &build, &Keys { root: &owner.root, signer: Some(&*owner.signing_seed) }, &found, &Limits::default(), &mut OsRng).unwrap();

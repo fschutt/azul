@@ -64,7 +64,7 @@ fn a_file_keychain_makes_the_file_once_and_reads_it_back() {
     let made = keychain.owner_keys(&home, true).unwrap();
     assert!(made.notes.is_empty());
     assert!(home.owner_key_file().is_file());
-    assert_eq!(keychain.owner_keys(&home, false).unwrap().signer_public(), made.signer_public());
+    assert_eq!(keychain.owner_keys(&home, false).unwrap().publisher(), made.publisher());
 }
 
 #[test]
@@ -78,8 +78,8 @@ fn a_keyring_holds_the_keys_and_no_file_is_made() {
     assert!(!home.owner_key_file().exists(), "the keys are not a file");
     assert_eq!(memory.names(), [OWNER_ITEM]);
     let text = memory.get(OWNER_ITEM).unwrap().unwrap();
-    assert!(text.starts_with("azproxy-owner-key 1\nsuite 1\n"), "the entry is the versioned key text");
-    assert_eq!(keychain.owner_keys(&home, false).unwrap().signer_public(), made.signer_public());
+    assert!(text.starts_with("azproxy-owner-key 1\nsuite 3\n"), "the entry is the versioned key text, of the newest suite");
+    assert_eq!(keychain.owner_keys(&home, false).unwrap().publisher(), made.publisher());
 }
 
 #[test]
@@ -100,14 +100,14 @@ fn the_file_of_the_first_version_moves_into_the_keyring_once_and_one_line_says_s
     let before = old_file(&home);
     let (memory, keychain) = ring();
     let held = keychain.owner_keys(&home, false).unwrap();
-    assert_eq!(held.signer_public(), before.signer_public(), "the same keys, not new ones");
+    assert_eq!(held.publisher(), before.publisher(), "the same keys, not new ones");
     assert_eq!(held.notes.len(), 1, "{:?}", held.notes);
     assert!(held.notes[0].contains("moved from") && held.notes[0].contains("owner.key") && held.notes[0].contains(OWNER_SERVICE) && held.notes[0].contains(OWNER_ITEM), "{:?}", held.notes);
     assert!(!home.owner_key_file().exists(), "the file is gone");
     assert_eq!(memory.names(), [OWNER_ITEM]);
     let again = keychain.owner_keys(&home, true).unwrap();
     assert!(again.notes.is_empty(), "the move is told once");
-    assert_eq!(again.signer_public(), before.signer_public());
+    assert_eq!(again.publisher(), before.publisher());
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn a_move_that_was_cut_before_the_file_went_finishes_without_new_keys() {
     let (memory, keychain) = ring();
     memory.set(OWNER_ITEM, &std::fs::read_to_string(home.owner_key_file()).unwrap()).unwrap();
     let held = keychain.owner_keys(&home, false).unwrap();
-    assert_eq!(held.signer_public(), before.signer_public());
+    assert_eq!(held.publisher(), before.publisher());
     assert!(held.notes[0].contains("already") && held.notes[0].contains("removed"), "{:?}", held.notes);
     assert!(!home.owner_key_file().exists());
 }
@@ -130,7 +130,7 @@ fn a_keyring_and_a_file_with_different_keys_stop_the_command_and_change_nothing(
     old_file(&home);
     let file_text = std::fs::read_to_string(home.owner_key_file()).unwrap();
     let (memory, keychain) = ring();
-    let other = OwnerKeys::generate(Suite::V1, &mut OsRng).unwrap().to_text();
+    let other = OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap().to_text();
     memory.set(OWNER_ITEM, &other).unwrap();
     let error = keychain.owner_keys(&home, true).unwrap_err();
     assert_eq!((error.exit, error.code.as_str()), (78, "owner-key-twice"));
@@ -148,7 +148,7 @@ fn a_keyring_that_does_not_give_the_keys_back_leaves_the_file_where_it_is() {
     let error = keychain.owner_keys(&home, false).unwrap_err();
     assert_eq!((error.exit, error.code.as_str()), (1, "keyring-not-kept"));
     assert!(error.message.contains("Nothing was removed"), "{}", error.message);
-    assert_eq!(Keychain::files().owner_keys(&home, false).unwrap().signer_public(), before.signer_public(), "the file still holds the keys");
+    assert_eq!(Keychain::files().owner_keys(&home, false).unwrap().publisher(), before.publisher(), "the file still holds the keys");
     // and a new key is not made on a keyring that forgets
     let fresh = TempDir::new("azproxy-keychain");
     assert_eq!(keychain.owner_keys(&Home::new(fresh.path().join("h")), true).unwrap_err().code, "keyring-not-kept");
@@ -164,7 +164,7 @@ fn a_system_without_a_keyring_keeps_the_file_and_says_so() {
     assert_eq!(made.notes.len(), 1);
     assert!(made.notes[0].contains("no keyring") && made.notes[0].contains("owner.key"), "{:?}", made.notes);
     assert!(home.owner_key_file().is_file());
-    assert_eq!(keychain.owner_keys(&home, false).unwrap().signer_public(), made.signer_public());
+    assert_eq!(keychain.owner_keys(&home, false).unwrap().publisher(), made.publisher());
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn a_declined_prompt_is_denied_and_a_broken_keyring_is_a_failure_and_the_file_is
     let error = broken.owner_keys(&home, true).unwrap_err();
     assert_eq!((error.exit, error.code.as_str()), (1, "keyring-failed"));
     assert!(error.message.contains("locked"), "{}", error.message);
-    assert_eq!(Keychain::files().owner_keys(&home, false).unwrap().signer_public(), before.signer_public());
+    assert_eq!(Keychain::files().owner_keys(&home, false).unwrap().publisher(), before.publisher());
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn a_closed_gate_turns_the_call_away_before_the_system_is_asked_and_touches_noth
     assert_eq!(gate.admitted(), 0);
     assert_eq!(gate.refused(), 1, "one call, turned away");
     assert!(home.owner_key_file().is_file(), "the file is not moved while the gate is closed");
-    assert_eq!(Keychain::files().owner_keys(&home, false).unwrap().signer_public(), before.signer_public());
+    assert_eq!(Keychain::files().owner_keys(&home, false).unwrap().publisher(), before.publisher());
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn two_computers_of_one_name_each_make_their_own_keys() {
     let (_, two) = ring();
     let a = one.owner_keys(&home(&dir), true).unwrap();
     let b = two.owner_keys(&home(&dir), true).unwrap();
-    assert_ne!(a.signer_public(), b.signer_public());
+    assert_ne!(a.publisher(), b.publisher());
 }
 
 #[test]
@@ -306,7 +306,7 @@ fn a_command_that_needs_no_key_gets_the_keyring_of_the_system_behind_a_closed_ga
         assert_eq!((error.exit, error.code.as_str()), (1, "keyring-closed"), "{line}");
     }
     assert!(home.owner_key_file().is_file(), "the file of the first version is not moved while the gate is closed");
-    assert_eq!(Keychain::files().owner_keys(&home, false).unwrap().signer_public(), before.signer_public());
+    assert_eq!(Keychain::files().owner_keys(&home, false).unwrap().publisher(), before.publisher());
     let empty = Home::new(dir.path().join("empty"));
     let error = Keychain::closed("a test").owner_keys(&empty, true).unwrap_err();
     assert_eq!(error.code.as_str(), "keyring-closed");

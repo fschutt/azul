@@ -164,7 +164,7 @@ mod race {
         let sim = LinkSim::new();
         let server = HttpSim::start(&sim);
         let link = PublicLink { origin: format!("http://{}", server.addr), id: ID.to_string() };
-        std::fs::write(setup.store.place_file(), Place { source: Source::Url(link), object: String::new(), publisher: Some(setup.keys.owner.signer_public()) }.to_text()).unwrap();
+        std::fs::write(setup.store.place_file(), Place { source: Source::Url(link), object: String::new(), publisher: Some(setup.keys.owner.publisher()) }.to_text()).unwrap();
         let shared = Shared::new(None);
         let transport = UreqTransport::new();
         let runner = || Runner { store: &setup.store, limits: &setup.limits, opener: &NoOpener, transport: &transport, shared: &shared, keeper: None };
@@ -260,7 +260,7 @@ mod remote {
     };
 
     fn record() -> ProxyRecord {
-        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
+        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
     }
 
     fn pushed(answers: Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>>, file: &Path, cap: u64) -> (Result<(), Failure>, Scripted, String, String) {
@@ -414,7 +414,7 @@ mod instance {
         let file = setup.file("one.sdt", 1, &small_site());
         let dir = TempDir::new("azproxy-push-home");
         let home = Home::new(dir.path());
-        home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8081, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: Some("two".to_string()) }).unwrap();
+        home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8081, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: Some("two".to_string()) }).unwrap();
         let ssh = Scripted::new(1).answering(vec![output(0, "STAGE=ok\n", ""), output(0, "AZ-RC=0\nAZ-NOTE=accepted: version 1 is live (4 files)\nAZ-STATE=changed\n", "")]);
         pin(&home.known_hosts(), &ssh.key).unwrap();
         push_remote(&ssh, &home, "web", Some("pages.test"), &file, &[], 1 << 28, &mut SeqRng::new(&[0x11; 16]), &mut Vec::new(), &mut Vec::new()).unwrap();

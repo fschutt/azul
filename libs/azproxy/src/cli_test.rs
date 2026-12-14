@@ -83,7 +83,7 @@ fn connect_then_sync_takes_the_file_at_the_place_and_says_so_and_a_refused_file_
     assert_eq!((code, out.as_str()), (0, "waiting: version 0: the place has no file yet\n"));
 
     let bridge = Store::new(&root).bridge_key().unwrap();
-    let keys = Keyset { owner: OwnerKeys::generate(Suite::V1, &mut OsRng).unwrap(), bridge };
+    let keys = Keyset { owner: OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap(), bridge };
     let (bytes, _) = container(&keys, SITE, 1, &small_site());
     put(&drive, "pages/site.sdt", &bytes, 1_700_000_100);
     let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
@@ -118,7 +118,7 @@ fn package_moves_the_owner_key_into_the_keyring_once_and_says_so_on_the_error_ou
     // the first version of the program: the key is a file
     let (code, _, err) = package(&files, 1);
     assert_eq!((code, err.as_str()), (0, ""));
-    let signer = home.owner_keys(false).unwrap().signer_public();
+    let signer = home.owner_keys(false).unwrap().publisher();
     assert!(home.owner_key_file().is_file());
 
     // a computer with a keyring: the first command that needs the key moves it, and says so
@@ -132,7 +132,7 @@ fn package_moves_the_owner_key_into_the_keyring_once_and_says_so_on_the_error_ou
     assert_eq!(memory.names(), ["owner-key"]);
     let (code, _, err) = package(&keyring, 3);
     assert_eq!((code, err.as_str()), (0, ""), "the move is told once");
-    assert_eq!(home_of(&keyring).unwrap().owner_keys(false).unwrap().signer_public(), signer, "the same owner as before the move");
+    assert_eq!(home_of(&keyring).unwrap().owner_keys(false).unwrap().publisher(), signer, "the same owner as before the move");
 
     // a command that does not need the key leaves the keyring alone: the list and the version
     let counting = Arc::new(azul_storage::keyring::CountingKeyring::new());
@@ -218,8 +218,8 @@ fn follow_ties_a_proxy_to_a_link_and_sync_takes_the_file_the_link_serves() {
     let sim = LinkSim::new();
     let server = HttpSim::start(&sim);
     let bridge = Store::new(&root).bridge_key().unwrap();
-    let keys = Keyset { owner: OwnerKeys::generate(Suite::V1, &mut OsRng).unwrap(), bridge };
-    let link = format!("{}#pk={}", server.link("abcdefghijkl"), azlin_sdt::text::hex(&keys.owner.signer_public()));
+    let keys = Keyset { owner: OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap(), bridge };
+    let link = format!("{}#pk={}", server.link("abcdefghijkl"), azlin_sdt::text::hex(&keys.owner.publisher()));
     let (code, out, err) = go(&env, &format!("follow {link} --root {} --site pages.test", root.display()));
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("connected") && out.contains("(a public link), publisher ") && out.lines().last().unwrap().starts_with("Next: azproxy serve --root "), "{out}");
@@ -349,7 +349,7 @@ fn list_says_there_is_nothing_or_one_line_for_each_proxy() {
     assert_eq!(code, 0);
     assert!(out.starts_with("no proxies yet"), "{out}");
     let home = Home::new(env.home.clone().unwrap());
-    home.save_record(&crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [1; 32], version: "v".to_string(), object: Some("a.sdt".to_string()), drive: None, publisher: None, instance: None }).unwrap();
+    home.save_record(&crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: Some("a.sdt".to_string()), drive: None, publisher: None, instance: None }).unwrap();
     let (_, out, _) = go(&env, "list");
     assert_eq!(out, "web              u@example.org:22  http://example.org:8080/  follows a.sdt\n");
     assert_eq!(go(&Env { home: None, ..env.clone() }, "list").0, 78);
@@ -512,7 +512,7 @@ fn trust_and_apply_take_a_signed_removal_once_and_the_settings_reach_the_next_st
     let root_flag = format!("--root {}", root.display());
     assert_eq!(go(&env, &format!("keygen {root_flag}")).0, 0);
     let store = Store::new(root.clone());
-    let proxy = fingerprint(&store.bridge_key().unwrap().slot_public());
+    let proxy = fingerprint(&store.bridge_public().unwrap());
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
     let key_file = dir.path().join("owner-control.pub");
     std::fs::write(&key_file, public_text(&public)).unwrap();
@@ -628,7 +628,7 @@ fn signed_records_for_a_file_ask_nothing_send_nothing_and_name_the_proxy_by_its_
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     let home = Home::new(dir.path().join("home"));
-    home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
+    home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
     let (_, public, _) = go(&env, "control-key");
     let file = dir.path().join("records.txt");
     let (code, out, err) = go(&env, &format!("site remove a.example.org --proxy web --out {}", file.display()));

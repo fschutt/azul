@@ -349,7 +349,7 @@ pub(crate) fn package(plan: &Plan, owner: &dyn KeyringStore, now: u64, rng: &mut
     let request = sdt::Request {
         folder: &plan.folder,
         out: &plan.out,
-        proxies: vec![plan.target.bridge_public],
+        proxies: vec![plan.target.bridge_public.clone()],
         site_id,
         version: None,
         name: None,

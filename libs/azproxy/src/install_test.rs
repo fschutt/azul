@@ -145,7 +145,7 @@ fn an_install_goes_through_four_steps_and_ends_with_the_next_command() {
     assert!(out.contains("azproxy 0.1.0 is installed on deploy@example.org as \"example.org\" (changed)"), "{out}");
     assert!(out.contains("it answers on port 8080 (HTTP 503: no page yet)"), "{out}");
     let record = bench.home.record("example.org").unwrap();
-    assert_eq!((record.port, record.bridge_public, record.ssh_port), (8080, [0xab; 32], 22));
+    assert_eq!((record.port, record.bridge_public, record.ssh_port), (8080, vec![0xab; 32], 22));
     assert_eq!(bench.ssh.scripts().len(), 3);
     let copies = bench.ssh.copies();
     assert_eq!(copies.len(), 1);
@@ -160,7 +160,7 @@ fn an_install_goes_through_four_steps_and_ends_with_the_next_command() {
 #[test]
 fn an_install_that_finds_everything_as_wanted_says_so_and_keeps_what_was_connected() {
     let bench = bench(answers("unchanged"));
-    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [0xab; 32], version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]), instance: None }).unwrap();
+    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![0xab; 32], version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]), instance: None }).unwrap();
     let (result, out, _) = go(&bench);
     result.unwrap();
     assert!(out.contains("(unchanged: it was as wanted)"), "{out}");

@@ -11,8 +11,9 @@
 //! The keys are given, not read: the caller holds them ([`crate::custody`]). Nothing here reads the
 //! environment or the clock.
 //!
-//! The key slots of this version are of suite 1 (X25519, not post-quantum). They stand for the proof of the network and
-//! for the tests: the slot of the hardest suite comes before a page of the owner is packaged (CUT.md).
+//! The suite of the file is the suite of the owner's keys, and the keys of the proxies must be of it. Keys made by this build are
+//! of suite 3: the key slots are sealed with P-384 and ML-KEM-1024 together, and the footer is signed with Ed25519 and
+//! ML-DSA-87 together. Suite 1 (X25519, Ed25519, not post-quantum) is for the tests (CUT.md).
 
 use std::{
     fs,
@@ -27,7 +28,7 @@ use crate::{
     keys::OwnerKeys,
     limits::Limits,
     prelude::MAX_SLOTS,
-    suite::KEY_BYTES,
+    suite::Suite,
     writer::{write, Build, Keys, Recipient},
 };
 
@@ -40,8 +41,9 @@ pub struct Request<'a> {
     pub folder: &'a Path,
     /// The `.sdt` file to write (replaced when it is there).
     pub out: &'a Path,
-    /// The public keys of the key slots of the proxies: what the file is sealed to. From 1 to [`MAX_FILE_PROXIES`], none twice.
-    pub proxies: Vec<[u8; KEY_BYTES]>,
+    /// The public keys of the key slots of the proxies: what the file is sealed to. From 1 to [`MAX_FILE_PROXIES`], none twice,
+    /// each of the suite of the owner's keys ([`Suite::slot_public_bytes`] long).
+    pub proxies: Vec<Vec<u8>>,
     /// The id of the site. It is the same in every version of the site.
     pub site_id: [u8; 16],
     /// The version. `None`: `now`, which rises with every build.
@@ -71,7 +73,7 @@ pub struct Packaged {
     pub version: u64,
     pub site_id: [u8; 16],
     pub root: [u8; 32],
-    /// The public key that signed it: a link to the page ends with `#pk=` and these digits.
+    /// The id of the publisher that signed it: a link to the page ends with `#pk=` and these digits.
     pub publisher: [u8; 32],
 }
 
@@ -84,15 +86,15 @@ pub struct Packaged {
 /// setting), `sdt-secret-name` for a path that looks like a secret and is not named, `sdt-input-name` for a
 /// name that is not from 1 to 256 bytes, `sdt-io` for the disk.
 pub fn package(request: &Request<'_>, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
-    check_proxies(&request.proxies)?;
+    check_proxies(&request.proxies, owner.suite)?;
     let inputs = folder::inputs(request.folder, limits)?;
     let name = request.name.map(str::to_string).or_else(|| request.folder.file_name().map(|name| name.to_string_lossy().to_string())).filter(|name| !name.is_empty()).unwrap_or_else(|| request.fallback_name.to_string());
     let mut container_id = [0u8; 16];
     rng.fill(&mut container_id).map_err(|_| SdtError::input("sdt-rng", "the random source failed"))?;
     let version = request.version.unwrap_or(request.now);
-    let mut build = Build::new(&name, request.site_id, container_id, version, request.now);
+    let mut build = Build::new(owner.suite, &name, request.site_id, container_id, version, request.now);
     build.generator = request.generator.to_string();
-    build.recipients = request.proxies.iter().map(|public| Recipient { public: *public, for_bridge: true }).chain([Recipient { public: owner.slot_public(), for_bridge: false }]).collect();
+    build.recipients = request.proxies.iter().map(|public| Recipient { public: public.clone(), for_bridge: true }).chain([Recipient { public: owner.slot_public(), for_bridge: false }]).collect();
     build.epoch = request.epoch;
     build.allow = request.allow.clone();
     if let Some(block_log2) = request.block_log2 {
@@ -109,7 +111,7 @@ pub fn package(request: &Request<'_>, owner: &OwnerKeys, limits: &Limits, rng: &
         Ok::<_, SdtError>(written)
     })();
     match written {
-        Ok(written) => Ok(Packaged { files: written.files, bytes: written.size_total, version: written.version, site_id: written.site_id, root: written.root, publisher: owner.signer_public() }),
+        Ok(written) => Ok(Packaged { files: written.files, bytes: written.size_total, version: written.version, site_id: written.site_id, root: written.root, publisher: owner.publisher() }),
         Err(error) => {
             let _ = fs::remove_file(&part);
             Err(error)
@@ -117,12 +119,21 @@ pub fn package(request: &Request<'_>, owner: &OwnerKeys, limits: &Limits, rng: &
     }
 }
 
-/// The proxies a file is sealed to: from 1 to [`MAX_FILE_PROXIES`], none twice.
-fn check_proxies(proxies: &[[u8; KEY_BYTES]]) -> Result<()> {
+/// The proxies a file is sealed to: from 1 to [`MAX_FILE_PROXIES`], none twice, each with a key of `suite`, the suite of the
+/// owner's keys. A key of another suite is a proxy that was installed under another suite than the owner's keys: the sentence
+/// says so, and nothing is sealed to a key that is not read as the suite says.
+fn check_proxies(proxies: &[Vec<u8>], suite: Suite) -> Result<()> {
     if proxies.is_empty() || proxies.len() > MAX_FILE_PROXIES {
         return Err(SdtError::input(
             "sdt-input-proxies",
             format!("a file is sealed to from 1 to {MAX_FILE_PROXIES} proxies (it has {MAX_SLOTS} key slots and one is the owner's), this request names {}", proxies.len()),
+        ));
+    }
+    if let Some(at) = proxies.iter().position(|key| key.len() != suite.slot_public_bytes()) {
+        let found = Suite::of_public_len(proxies[at].len()).map_or_else(|| "no suite this build knows".to_string(), |other| format!("suite {}", other.id()));
+        return Err(SdtError::input(
+            "sdt-input-proxies",
+            format!("the key of proxy {} is a key of {found}, and the keys of the owner are of suite {}: install the proxy again, or make the owner's keys again, so that both are of one suite", at + 1, suite.id()),
         ));
     }
     for (index, key) in proxies.iter().enumerate() {

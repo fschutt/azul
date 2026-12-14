@@ -17,6 +17,17 @@ fn hex_refuses_upper_case_the_wrong_length_and_other_characters() {
 }
 
 #[test]
+fn hex_of_any_even_length_is_read_and_a_bad_digit_or_an_odd_count_is_none() {
+    assert_eq!(unhex_vec("000fa5ff"), Some(vec![0x00, 0x0f, 0xa5, 0xff]));
+    assert_eq!(unhex_vec(""), Some(Vec::new()));
+    assert_eq!(unhex_vec("00F0"), None);
+    assert_eq!(unhex_vec("00f"), None);
+    assert_eq!(unhex_vec("00fg"), None);
+    let long = "ab".repeat(1665);
+    assert_eq!(unhex_vec(&long).map(|bytes| bytes.len()), Some(1665));
+}
+
+#[test]
 fn base64url_matches_the_rfc_4648_vectors_without_padding() {
     assert_eq!(base64url(b""), "");
     assert_eq!(base64url(b"f"), "Zg");

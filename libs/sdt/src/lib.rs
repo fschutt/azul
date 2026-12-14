@@ -2,10 +2,11 @@
 //! reader. The writer packs a folder's files into one sealed container (AzDrive's "Package as page"); the
 //! reader opens it with the secret of a key slot and reads bodies by arithmetic (azproxy's `serve`).
 //!
-//! Every primitive (hash, key derivation, AES-256-GCM, X25519 and HPKE, Ed25519) is reached through
-//! `azlin-crypto`, in `suite.rs`, under the numbered suite of the prelude: no primitive is named anywhere
-//! else, and a later suite is a new arm there. What version 1 of the format has and this cut leaves out is
-//! refused with `sdt-not-in-cut` and a sentence, never guessed; the list is in CUT.md.
+//! Every primitive (hash, key derivation, AES-256-GCM, the key slots and the signature of suite 1 and of suite 3)
+//! is reached through `azlin-crypto`, in `suite.rs`, under the numbered suite of the prelude: no primitive is
+//! named anywhere else, and a later suite is a new arm there. The keys this build makes are of suite 3. What version 1
+//! of the format has and this cut leaves out is refused with `sdt-not-in-cut` and a sentence, never guessed; the list is
+//! in CUT.md.
 //!
 //! The crate holds no global state and reads no environment: the limits are a value ([`Limits`]), the
 //! clock is a number the caller passes, the random source is a parameter.

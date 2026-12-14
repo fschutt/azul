@@ -250,7 +250,7 @@ pub fn apply(store: &Store, bundle: &str, now: u64) -> Result<Report, Failure> {
 ///
 /// A failure when the proxy has no key yet or the key file is damaged.
 pub fn proxy_fingerprint(store: &Store) -> Result<String, Failure> {
-    Ok(records::fingerprint(&store.bridge_key()?.slot_public()))
+    Ok(records::fingerprint(&store.bridge_public()?))
 }
 
 /// One record: its checks, and what it does. Nothing is changed unless every check passes.

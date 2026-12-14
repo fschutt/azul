@@ -20,7 +20,7 @@ use crate::{
     manifest::{self, Body, Context, Enc, FileRow, Manifest},
     meta::{self, KIND_BLOCK_TABLE, KIND_MANIFEST},
     path::{check_path, content_type, fold, secret_name},
-    prelude::{encode_head, slot_info, Footer, Prelude, Slot, SlotKind, BLOCK_TAG_BYTES, DEFAULT_BLOCK_LOG2, FOOTER_BYTES, HEAD_BYTES, MAJOR, MAX_BLOCK_LOG2, MAX_SLOTS, MINOR, MIN_BLOCK_LOG2, SLOT_FOR_BRIDGE},
+    prelude::{encode_head, footer_bytes, head_bytes, slot_info, Footer, Prelude, Slot, SlotKind, BLOCK_TAG_BYTES, DEFAULT_BLOCK_LOG2, MAJOR, MAX_BLOCK_LOG2, MAX_SLOTS, MINOR, MIN_BLOCK_LOG2, SLOT_FOR_BRIDGE},
     source::Content,
     suite::{Suite, DIGEST_BYTES, KEY_BYTES, NONCE_BYTES},
     tree,
@@ -32,10 +32,10 @@ pub struct Input {
     pub content: Box<dyn Content>,
 }
 
-/// A key slot to write: the public key it wraps the file key to.
+/// A key slot to write: the public key it wraps the file key to ([`Suite::slot_public_bytes`] long).
 #[derive(Clone, Debug)]
 pub struct Recipient {
-    pub public: [u8; KEY_BYTES],
+    pub public: Vec<u8>,
     /// Bit 0 of the slot's flags: the slot was made for a bridge.
     pub for_bridge: bool,
 }
@@ -67,11 +67,11 @@ pub struct Build {
 }
 
 impl Build {
-    /// A build of suite 1 with the defaults: blocks of 1 MiB, epoch 0, no recipient yet.
+    /// A build of `suite` with the defaults: blocks of 1 MiB, epoch 0, no recipient yet.
     #[must_use]
-    pub fn new(name: &str, site_id: [u8; 16], container_id: [u8; 16], version: u64, built_at: u64) -> Build {
+    pub fn new(suite: Suite, name: &str, site_id: [u8; 16], container_id: [u8; 16], version: u64, built_at: u64) -> Build {
         Build {
-            suite: Suite::V1,
+            suite,
             name: name.to_string(),
             lang: None,
             generator: format!("azlin-sdt {}", env!("CARGO_PKG_VERSION")),
@@ -107,6 +107,7 @@ pub struct Written {
     pub site_id: [u8; 16],
     pub container_id: [u8; 16],
     pub version: u64,
+    /// The id of the publisher that signed it ([`Suite::publisher_id`]), when it is signed.
     pub signer: Option<[u8; KEY_BYTES]>,
 }
 
@@ -216,6 +217,12 @@ fn check_inputs(build: &Build, inputs: &[Input], order: &[usize], limits: &Limit
     }
     if build.recipients.is_empty() || build.recipients.len() > MAX_SLOTS {
         return Err(SdtError::input("sdt-input-recipients", format!("a container needs from 1 to {MAX_SLOTS} key slots, this build has {}", build.recipients.len())));
+    }
+    if let Some(at) = build.recipients.iter().position(|recipient| recipient.public.len() != build.suite.slot_public_bytes()) {
+        return Err(SdtError::key(
+            "sdt-key-recipient",
+            format!("the key of recipient {} is {} bytes, and a key of suite {} is {}: it is a key of another suite", at + 1, build.recipients[at].public.len(), build.suite.id(), build.suite.slot_public_bytes()),
+        ));
     }
     if build.name.is_empty() || build.name.len() > 256 {
         return Err(SdtError::input("sdt-input-name", "the name of the page is from 1 to 256 bytes"));
@@ -338,13 +345,13 @@ pub fn write<W: Write + Seek>(out: &mut W, build: &Build, keys: &Keys<'_>, input
 
     // The layout: HEAD, META, TREE, DATA, FOOTER.
     let block_bytes = 1u64 << build.block_log2;
-    let meta_off = HEAD_BYTES as u64;
+    let meta_off = head_bytes(suite, build.recipients.len()) as u64;
     let meta_len = u32::try_from(meta_bytes.len()).map_err(|_| SdtError::input("sdt-meta-page", "META is too large"))?;
     let tree_off = meta_off + u64::from(meta_len);
     let tree_len = u32::try_from(tree::stored_hashes(u64::from(block_count)) * DIGEST_BYTES as u64).map_err(|_| SdtError::input("sdt-tree", "the tree is too large"))?;
     let data_off = align_up(tree_off + u64::from(tree_len), 4096);
     let footer_off = data_off + u64::from(block_count) * (block_bytes + BLOCK_TAG_BYTES);
-    let size_total = footer_off + FOOTER_BYTES as u64;
+    let size_total = footer_off + footer_bytes(suite, keys.signer.is_some()) as u64;
     if size_total > limits.container_bytes {
         return Err(SdtError::too_large("container-bytes", "the container", size_total, limits.container_bytes));
     }
@@ -381,12 +388,17 @@ pub fn write<W: Write + Seek>(out: &mut W, build: &Build, keys: &Keys<'_>, input
     let mut footer = Footer { root, meta_hash, version: build.version, container_id: build.container_id, site_id: build.site_id, signature: None };
     let mut signer = None;
     if let Some(seed) = keys.signer {
-        let public = suite.signer_public(seed);
-        footer.signature = Some((public, suite.sign(seed, &footer.signed_message())));
-        signer = Some(public);
+        let public = suite.signer_public(seed)?;
+        let signature = suite.sign(seed, &footer.signed_message(), rng)?;
+        signer = Some(suite.publisher_id(&public));
+        footer.signature = Some((public, signature));
+    }
+    let footer_blob = footer.to_bytes(suite);
+    if footer_blob.len() as u64 != size_total - footer_off {
+        return Err(SdtError::input("sdt-internal", "the footer has another size than the layout said"));
     }
     out.seek(SeekFrom::Start(footer_off)).map_err(|error| io_error(&error))?;
-    out.write_all(&footer.to_bytes()).map_err(|error| io_error(&error))?;
+    out.write_all(&footer_blob).map_err(|error| io_error(&error))?;
     let info = slot_info(&build.site_id, build.epoch);
     let mut slots = Vec::with_capacity(build.recipients.len());
     for recipient in &build.recipients {

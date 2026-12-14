@@ -60,7 +60,7 @@ fn keys_on_the_shelf_are_read_and_nothing_is_written() {
     let keys = OwnerKeys::generate(Suite::V1, &mut rng()).unwrap();
     let shelf = Memory::holding(&keys.to_text());
     let found = owner_keys(&shelf, true, &mut rng()).unwrap();
-    assert_eq!(found.signer_public(), keys.signer_public());
+    assert_eq!(found.publisher(), keys.publisher());
     assert_eq!((shelf.reads.get(), shelf.writes.get(), shelf.holds.get()), (1, 0, 0));
 }
 
@@ -79,10 +79,10 @@ fn keys_are_made_once_under_a_hold_and_read_back() {
     assert_eq!(shelf.holds.get(), 1);
     assert_eq!(shelf.writes.get(), 1);
     let text = shelf.text.borrow().clone().unwrap();
-    assert!(text.starts_with("azproxy-owner-key 1\nsuite 1\n"), "the text is versioned");
+    assert!(text.starts_with("azproxy-owner-key 1\nsuite 3\n"), "the text is versioned, and the keys are made under the newest suite");
     // the second call finds them: no hold, no write
     let again = owner_keys(&shelf, true, &mut SeqRng::counting(9, 256)).unwrap();
-    assert_eq!(again.signer_public(), made.signer_public());
+    assert_eq!(again.publisher(), made.publisher());
     assert_eq!((shelf.holds.get(), shelf.writes.get()), (1, 1));
 }
 

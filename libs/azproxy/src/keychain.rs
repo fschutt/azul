@@ -302,7 +302,7 @@ fn file_keys(path: &Path, create: bool, rng: &mut dyn Rng) -> Result<OwnerKeys, 
         if !create {
             return Err(Failure::new(exit::REFUSED, "no-owner-key", format!("there is no owner key at {}: it is made when the first page is packaged", path.display())));
         }
-        let keys = OwnerKeys::generate(Suite::V1, rng).map_err(|error| Failure::new(exit::FAILED, "entropy", error.detail))?;
+        let keys = OwnerKeys::generate(Suite::DEFAULT, rng).map_err(|error| Failure::new(exit::FAILED, "entropy", error.detail))?;
         perm::write_file(path, keys.to_text().as_bytes(), 0o600, false)?;
         return Ok(keys);
     }

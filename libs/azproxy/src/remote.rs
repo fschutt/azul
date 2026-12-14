@@ -165,6 +165,13 @@ pub fn pick(output: &Output, name: &str) -> Option<String> {
     values(&output.stdout, name, 300).into_iter().next().map(str::to_string)
 }
 
+/// The value of the line `NAME=value` of a script's answer, for a value that is the public key of a proxy: 3,330 digits for
+/// suite 3, more than the 300 characters that [`pick`] reads of any other value.
+#[must_use]
+pub fn pick_key(output: &Output, name: &str) -> Option<String> {
+    values(&output.stdout, name, azlin_sdt::keys::public_digits_max()).into_iter().next().map(str::to_string)
+}
+
 /// The site a script says it worked on (`AZ-SITE`), when that is a host name, else the one that was asked for. The words
 /// of a server are only printed, but they are not printed when they are not a name.
 #[must_use]

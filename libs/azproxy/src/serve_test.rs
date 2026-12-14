@@ -219,7 +219,7 @@ fn a_site_that_fails_does_not_stop_the_others() {
     let proxy = proxy_with_key(&dir, &keys);
     let sim = LinkSim::new();
     let (bytes, _) = container(&keys, SITE, 1, &small_site());
-    let owner = keys.owner.signer_public();
+    let owner = keys.owner.publisher();
     // a: the link is down. b: a good file. c: a file that the key pinned for its link did not sign.
     for (host, id, publisher) in [("a.test", "aaaaaaaaaaaa", owner), ("b.test", "bbbbbbbbbbbb", owner), ("c.test", "cccccccccccc", [9u8; 32])] {
         let store = proxy.ensure_site(host).unwrap();

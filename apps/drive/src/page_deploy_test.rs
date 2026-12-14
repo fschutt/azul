@@ -49,7 +49,7 @@ fn bench() -> Bench {
     let drive_root = dir.path().join("drive");
     fs::create_dir_all(drive_root.join("site")).unwrap();
     fs::write(drive_root.join("site/index.html"), b"<h1>front</h1>").unwrap();
-    Bench { dir, home, drive_root, bridge: BridgeKey::generate(Suite::V1, &mut OsRng).unwrap() }
+    Bench { dir, home, drive_root, bridge: BridgeKey::generate(Suite::DEFAULT, &mut OsRng).unwrap() }
 }
 
 /// The identity of the folder of the drive of the bench, as a record of a proxy that is on this computer spells it.
@@ -160,11 +160,11 @@ fn a_page_is_made_for_the_proxy_signed_with_a_key_that_stays_in_the_keyring() {
     assert_eq!((made.packaged.files, made.packaged.version), (1, 1_800_000_000));
     let text = keyring.get(OWNER_ITEM).unwrap().expect("the key is in the keyring");
     let owner = OwnerKeys::from_text(&text).unwrap();
-    assert_eq!(made.packaged.publisher, owner.signer_public());
+    assert_eq!(made.packaged.publisher, owner.publisher());
     assert!(!bench.home.join("owner.key").exists(), "no key file is made");
     let bytes = fs::read(bench.drive_root.join("pages/site.sdt")).unwrap();
     let opened = Container::open(bytes, &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
-    assert_eq!(opened.signed_by(), Some(owner.signer_public()), "the proxy opens it and sees the owner's signature");
+    assert_eq!(opened.signed_by(), Some(owner.publisher()), "the proxy opens it and sees the owner's signature");
     assert_eq!(opened.manifest().name, "site");
     let said = made.said();
     assert_eq!(keys_of(&said), "azdrive-page-made");

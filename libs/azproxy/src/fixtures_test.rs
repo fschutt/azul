@@ -15,12 +15,12 @@ pub struct Keyset {
 
 pub fn keyset() -> Keyset {
     let mut rng = OsRng;
-    Keyset { owner: OwnerKeys::generate(Suite::V1, &mut rng).unwrap(), bridge: BridgeKey::generate(Suite::V1, &mut rng).unwrap() }
+    Keyset { owner: OwnerKeys::generate(Suite::DEFAULT, &mut rng).unwrap(), bridge: BridgeKey::generate(Suite::DEFAULT, &mut rng).unwrap() }
 }
 
 /// A signed container of `site` at `version` holding `files`, readable by the bridge and by the owner.
 pub fn container(keys: &Keyset, site: [u8; 16], version: u64, files: &[(&str, &[u8])]) -> (Vec<u8>, Written) {
-    let mut build = Build::new("Test site", site, [(version % 250) as u8 + 1; 16], version, 1_800_000_000);
+    let mut build = Build::new(keys.owner.suite, "Test site", site, [(version % 250) as u8 + 1; 16], version, 1_800_000_000);
     build.recipients = vec![Recipient { public: keys.bridge.slot_public(), for_bridge: true }, Recipient { public: keys.owner.slot_public(), for_bridge: false }];
     let inputs: Vec<Input> = files.iter().map(|(path, bytes)| Input { path: if path.starts_with('/') { (*path).to_string() } else { format!("/{path}") }, content: Box::new(bytes.to_vec()) }).collect();
     let secrets = Keys { root: &keys.owner.root, signer: Some(&*keys.owner.signing_seed) };

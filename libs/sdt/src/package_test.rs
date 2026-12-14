@@ -17,12 +17,16 @@ struct Bench {
 }
 
 fn bench() -> Bench {
+    bench_of(Suite::DEFAULT)
+}
+
+fn bench_of(suite: Suite) -> Bench {
     let dir = TempDir::new("sdt-package");
     fs::create_dir_all(dir.path().join("site/docs")).unwrap();
     fs::write(dir.path().join("site/index.html"), b"<h1>front</h1>").unwrap();
     fs::write(dir.path().join("site/docs/a.txt"), b"a").unwrap();
     let folder = dir.path().join("site");
-    Bench { dir, folder, owner: OwnerKeys::generate(Suite::V1, &mut OsRng).unwrap(), bridge: BridgeKey::generate(Suite::V1, &mut OsRng).unwrap() }
+    Bench { dir, folder, owner: OwnerKeys::generate(suite, &mut OsRng).unwrap(), bridge: BridgeKey::generate(suite, &mut OsRng).unwrap() }
 }
 
 fn request<'a>(bench: &'a Bench, out: &'a Path) -> Request<'a> {
@@ -43,11 +47,11 @@ fn a_folder_becomes_a_file_the_proxy_opens_and_the_owner_signed_and_reads_back()
     let out = bench.dir.path().join("site.sdt");
     let made = make(&bench, &request(&bench, &out)).unwrap();
     assert_eq!((made.files, made.version, made.site_id), (2, 3, [7; 16]));
-    assert_eq!(made.publisher, bench.owner.signer_public());
+    assert_eq!(made.publisher, bench.owner.publisher());
     let bytes = fs::read(&out).unwrap();
     let by_proxy = Container::open(bytes.clone(), &bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
     assert_eq!((by_proxy.version(), by_proxy.root()), (3, made.root));
-    assert_eq!(by_proxy.signed_by(), Some(bench.owner.signer_public()));
+    assert_eq!(by_proxy.signed_by(), Some(bench.owner.publisher()));
     assert_eq!(by_proxy.manifest().name, "site");
     let by_owner = Container::open(bytes, &bench.owner.slot_secret, &OpenOptions::default()).unwrap();
     assert_eq!(by_owner.root(), made.root, "the owner reads the file back with the key of the owner's slot");
@@ -183,8 +187,8 @@ fn a_second_build_replaces_the_file_and_keeps_the_site_id() {
 #[test]
 fn a_file_for_a_network_is_opened_by_each_proxy_and_by_the_owner_and_by_no_other_key() {
     let bench = bench();
-    let second = BridgeKey::generate(Suite::V1, &mut OsRng).unwrap();
-    let stranger = BridgeKey::generate(Suite::V1, &mut OsRng).unwrap();
+    let second = BridgeKey::generate(Suite::DEFAULT, &mut OsRng).unwrap();
+    let stranger = BridgeKey::generate(Suite::DEFAULT, &mut OsRng).unwrap();
     let out = bench.dir.path().join("site.sdt");
     let made = make(&bench, &Request { proxies: vec![bench.bridge.slot_public(), second.slot_public()], ..request(&bench, &out) }).unwrap();
     let bytes = fs::read(&out).unwrap();
@@ -198,7 +202,7 @@ fn a_file_for_a_network_is_opened_by_each_proxy_and_by_the_owner_and_by_no_other
 #[test]
 fn a_new_epoch_is_a_new_file_key_that_a_proxy_that_is_out_cannot_use() {
     let bench = bench();
-    let gone = BridgeKey::generate(Suite::V1, &mut OsRng).unwrap();
+    let gone = BridgeKey::generate(Suite::DEFAULT, &mut OsRng).unwrap();
     let (before, again, after) = (bench.dir.path().join("before.sdt"), bench.dir.path().join("again.sdt"), bench.dir.path().join("after.sdt"));
     make(&bench, &Request { proxies: vec![bench.bridge.slot_public(), gone.slot_public()], ..request(&bench, &before) }).unwrap();
     make(&bench, &Request { version: Some(4), ..request(&bench, &again) }).unwrap();
@@ -220,13 +224,75 @@ fn a_new_epoch_is_a_new_file_key_that_a_proxy_that_is_out_cannot_use() {
 fn a_request_names_from_one_to_fifteen_proxies_and_none_twice() {
     let bench = bench();
     let out = bench.dir.path().join("site.sdt");
-    let keys: Vec<[u8; 32]> = (0..16).map(|_| BridgeKey::generate(Suite::V1, &mut OsRng).unwrap().slot_public()).collect();
+    let keys: Vec<Vec<u8>> = (0..16).map(|_| BridgeKey::generate(Suite::DEFAULT, &mut OsRng).unwrap().slot_public()).collect();
     make(&bench, &Request { proxies: keys[..15].to_vec(), ..request(&bench, &out) }).unwrap();
     let opened = Container::open(fs::read(&out).unwrap(), &bench.owner.slot_secret, &OpenOptions::default()).unwrap();
     assert_eq!(opened.prelude().nslots, 16, "fifteen proxies and the owner fill the sixteen key slots");
-    for (proxies, wanted) in [(keys.clone(), "from 1 to 15"), (Vec::new(), "from 1 to 15"), (vec![keys[0], keys[0]], "same key")] {
+    for (proxies, wanted) in [(keys.clone(), "from 1 to 15"), (Vec::new(), "from 1 to 15"), (vec![keys[0].clone(), keys[0].clone()], "same key")] {
         let error = make(&bench, &Request { proxies, ..request(&bench, &out) }).unwrap_err();
         assert_eq!(error.code, "sdt-input-proxies");
         assert!(error.detail.contains(wanted), "{}", error.detail);
     }
+}
+
+#[test]
+fn what_this_build_makes_is_suite_three_and_suite_one_is_still_made_for_keys_of_suite_one() {
+    for (suite, id) in [(Suite::DEFAULT, 3u8), (Suite::V1, 1)] {
+        let bench = bench_of(suite);
+        let out = bench.dir.path().join("site.sdt");
+        let made = make(&bench, &request(&bench, &out)).unwrap();
+        let container = Container::open(fs::read(&out).unwrap(), &bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
+        assert_eq!(container.prelude().suite, id);
+        assert_eq!((container.version(), container.root()), (3, made.root));
+        assert_eq!(container.signed_by(), Some(bench.owner.publisher()));
+        assert_eq!(container.slots().len(), 2, "the proxy's slot and the owner's");
+        let all = container.verify().unwrap();
+        assert_eq!(all.files, 2);
+    }
+    assert_eq!(Suite::DEFAULT, Suite::V3);
+}
+
+#[test]
+fn the_head_of_a_file_of_suite_three_grows_with_its_key_slots_and_the_head_of_suite_one_does_not() {
+    let out_of = |bench: &Bench| bench.dir.path().join("site.sdt");
+    let head = |suite: Suite, proxies: usize| {
+        let bench = bench_of(suite);
+        let keys: Vec<Vec<u8>> = (0..proxies).map(|_| BridgeKey::generate(suite, &mut OsRng).unwrap().slot_public()).collect();
+        let out = out_of(&bench);
+        make(&bench, &Request { proxies: keys, ..request(&bench, &out) }).unwrap();
+        let container = Container::open(fs::read(&out).unwrap(), &bench.owner.slot_secret, &OpenOptions::default()).unwrap();
+        (container.prelude().nslots, container.prelude().meta_off)
+    };
+    // suite 1: a slot is 128 bytes, so the head stays one page
+    assert_eq!(head(Suite::V1, 1), (2, 4096));
+    assert_eq!(head(Suite::V1, 15), (16, 4096));
+    // suite 3: a slot is 1,792 bytes (the wrap of 1,765 bytes and its 14 bytes of its own, rounded up to 128), and the head is rounded up to 4 KiB
+    assert_eq!(head(Suite::V3, 1), (2, 4096));
+    assert_eq!(head(Suite::V3, 2), (3, 8192));
+    assert_eq!(head(Suite::V3, 3), (4, 8192));
+    assert_eq!(head(Suite::V3, 4), (5, 12288));
+    assert_eq!(head(Suite::V3, 15), (16, 32768));
+}
+
+#[test]
+fn a_proxy_of_another_suite_than_the_owner_is_refused_with_a_sentence_that_names_both_and_nothing_is_written() {
+    for (owner_suite, proxy_suite) in [(Suite::V3, Suite::V1), (Suite::V1, Suite::V3)] {
+        let bench = bench_of(owner_suite);
+        let other = BridgeKey::generate(proxy_suite, &mut OsRng).unwrap();
+        let out = bench.dir.path().join("site.sdt");
+        let error = make(&bench, &Request { proxies: vec![bench.bridge.slot_public(), other.slot_public()], ..request(&bench, &out) }).unwrap_err();
+        assert_eq!(error.code, "sdt-input-proxies");
+        assert!(error.detail.contains("proxy 2"), "{}", error.detail);
+        assert!(error.detail.contains(&format!("suite {}", proxy_suite.id())), "{}", error.detail);
+        assert!(error.detail.contains(&format!("suite {}", owner_suite.id())), "{}", error.detail);
+        assert!(error.detail.contains("install the proxy again"), "{}", error.detail);
+        assert!(!out.exists());
+        assert_eq!(leftovers(bench.dir.path()), 0);
+    }
+    // a key that is no key of any suite is named as that
+    let bench = bench();
+    let out = bench.dir.path().join("site.sdt");
+    let error = make(&bench, &Request { proxies: vec![vec![1u8; 33]], ..request(&bench, &out) }).unwrap_err();
+    assert_eq!(error.code, "sdt-input-proxies");
+    assert!(error.detail.contains("no suite this build knows"), "{}", error.detail);
 }

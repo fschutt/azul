@@ -16,7 +16,7 @@ use crate::{
     limits::{Limits, HARD_MANIFEST_BYTES},
     manifest::{self, Body, Context, FileRow, Manifest},
     meta,
-    prelude::{decode_head, slot_info, Footer, Prelude, Slot, SlotKind, FOOTER_BYTES, HEAD_BYTES},
+    prelude::{decode_head, footer_bytes, head_len, slot_info, Footer, Prelude, Slot, SlotKind, FOOTER_BYTES, HEAD_BYTES},
     source::ReadAt,
     suite::{AuthFailed, Suite, DIGEST_BYTES, KEY_BYTES, NONCE_BYTES},
     tree,
@@ -26,8 +26,8 @@ use crate::{
 #[derive(Clone, Debug, Default)]
 pub struct OpenOptions {
     pub limits: Limits,
-    /// The publisher's public key. When it is set, a container that is not signed by exactly this key is
-    /// refused (rule 7).
+    /// The id of the publisher ([`Suite::publisher_id`]: the public key of suite 1, a hash of the keys of suite 3). When it is
+    /// set, a container that is not signed by exactly this publisher is refused (rule 7).
     pub publisher: Option<[u8; KEY_BYTES]>,
 }
 
@@ -66,14 +66,15 @@ fn reject_layout(detail: impl Into<String>) -> SdtError {
 }
 
 /// Rule 3: every offset in range, the regions apart, the size what the prelude says, nothing after the
-/// footer.
-fn check_layout(prelude: &Prelude, size: u64) -> Result<()> {
+/// footer. `head_end` is the size of HEAD.
+fn check_layout(prelude: &Prelude, size: u64, suite: Suite, head_end: u64) -> Result<()> {
     if prelude.size_total != size {
         return Err(SdtError::reject(3, "sdt-reject-size", format!("the prelude says {} bytes, the file has {size}", prelude.size_total)));
     }
-    let footer_end = prelude.footer_off.checked_add(FOOTER_BYTES as u64);
-    if footer_end != Some(size) {
-        return Err(SdtError::reject(3, "sdt-reject-size", "the footer is not the last 256 bytes of the file (something follows it, or it is cut off)"));
+    let (unsigned, signed) = (footer_bytes(suite, false) as u64, footer_bytes(suite, true) as u64);
+    if !size.checked_sub(prelude.footer_off).is_some_and(|length| length == unsigned || length == signed) {
+        let which = if unsigned == signed { format!("{unsigned} bytes") } else { format!("{unsigned} or {signed} bytes") };
+        return Err(SdtError::reject(3, "sdt-reject-size", format!("the footer is not the last {which} of the file (something follows it, or it is cut off)")));
     }
     if !prelude.data_off.is_multiple_of(4096) {
         return Err(reject_layout("DATA does not start at a multiple of 4096"));
@@ -89,7 +90,7 @@ fn check_layout(prelude: &Prelude, size: u64) -> Result<()> {
     }
     let mut regions = [("META", prelude.meta_off, u64::from(prelude.meta_len)), ("TREE", prelude.tree_off, u64::from(prelude.tree_len)), ("DATA", prelude.data_off, data_len)];
     regions.sort_by_key(|region| region.1);
-    let mut end_of_last = HEAD_BYTES as u64;
+    let mut end_of_last = head_end;
     for (name, start, length) in regions {
         if length == 0 {
             continue;
@@ -136,12 +137,20 @@ impl<S: ReadAt> Container<S> {
         if size < (HEAD_BYTES + FOOTER_BYTES) as u64 {
             return Err(SdtError::reject(3, "sdt-reject-truncated", format!("the file is {size} bytes, a container is at least {}", HEAD_BYTES + FOOTER_BYTES)));
         }
-        let head = read_region(&source, 0, HEAD_BYTES as u64)?;
+        // The first HEAD_BYTES say how long the head is (suite 3 has a head of 8192 bytes for three slots), then the rest is read.
+        let mut head = read_region(&source, 0, HEAD_BYTES as u64)?;
+        let head_size = head_len(&head)?;
+        if size < (head_size + FOOTER_BYTES) as u64 {
+            return Err(SdtError::reject(3, "sdt-reject-truncated", format!("the file is {size} bytes, its head alone is {head_size} and a footer is at least {FOOTER_BYTES}")));
+        }
+        if head_size > head.len() {
+            head.extend_from_slice(&read_region(&source, head.len() as u64, (head_size - head.len()) as u64)?);
+        }
         let (prelude, slots) = decode_head(&head)?;
         let suite = Suite::from_id(prelude.suite)?;
-        check_layout(&prelude, size)?;
+        check_layout(&prelude, size, suite, head_size as u64)?;
 
-        let footer = Footer::from_bytes(&read_region(&source, prelude.footer_off, FOOTER_BYTES as u64)?)?;
+        let footer = Footer::from_bytes(suite, &read_region(&source, prelude.footer_off, size - prelude.footer_off)?)?;
         if footer.container_id != prelude.container_id || footer.site_id != prelude.site_id {
             return Err(SdtError::reject(4, "sdt-reject-ids", "the footer names another container or another site than the head"));
         }
@@ -154,7 +163,7 @@ impl<S: ReadAt> Container<S> {
                 if !suite.verify(public, &footer.signed_message(), signature) {
                     return Err(SdtError::reject(7, "sdt-reject-signature", "the signature of the footer is not valid"));
                 }
-                if publisher.is_some_and(|wanted| wanted != *public) {
+                if publisher.is_some_and(|wanted| wanted != suite.publisher_id(public)) {
                     return Err(SdtError::reject(7, "sdt-reject-signer", "the container is signed by another key than the publisher's"));
                 }
             }
@@ -226,10 +235,10 @@ impl<S: ReadAt> Container<S> {
         self.footer.version
     }
 
-    /// The public key that signed the container, when it is signed.
+    /// The id of the publisher that signed the container, when it is signed ([`Suite::publisher_id`]).
     #[must_use]
     pub fn signed_by(&self) -> Option<[u8; KEY_BYTES]> {
-        self.footer.signature.map(|(public, _)| public)
+        self.footer.signature.as_ref().map(|(public, _)| self.suite.publisher_id(public))
     }
 
     /// The file row of a path.
@@ -377,7 +386,7 @@ impl<S: ReadAt> Container<S> {
 
 /// Finds the slot for this secret and opens it.
 fn unwrap_file_key(suite: Suite, prelude: &Prelude, slots: &[Slot], secret: &[u8; KEY_BYTES]) -> Result<(usize, Zeroizing<[u8; KEY_BYTES]>)> {
-    let kid = Slot::kid_of(suite, &suite.slot_public(secret));
+    let kid = Slot::kid_of(suite, &suite.slot_public(secret)?);
     let index = slots
         .iter()
         .position(|slot| slot.kind == SlotKind::Hpke && slot.kid == kid)

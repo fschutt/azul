@@ -42,11 +42,12 @@ pub fn keygen(root: &Path, out: &mut dyn Write) -> Result<(), Failure> {
     let (key, state) = if store.bridge_key_file().is_file() {
         (store.bridge_key()?, "unchanged")
     } else {
-        let key = BridgeKey::generate(Suite::V1, &mut OsRng).map_err(|error| Failure::new(exit::FAILED, "entropy", error.detail))?;
+        let key = BridgeKey::generate(Suite::DEFAULT, &mut OsRng).map_err(|error| Failure::new(exit::FAILED, "entropy", error.detail))?;
         perm::write_file(&store.bridge_key_file(), key.to_text().as_bytes(), 0o600, false)?;
         (key, "changed")
     };
-    say(out, &format!("BRIDGE_PUBLIC={}", hex(&key.slot_public())))?;
+    let public = key.announced_public().map_err(|error| Failure::config("bridge-key", error.detail))?;
+    say(out, &format!("BRIDGE_PUBLIC={}", hex(&public)))?;
     say(out, &format!("AZ-STATE={state}"))
 }
 

@@ -375,7 +375,7 @@ fn connect_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
             for note in &owner.notes {
                 let _ = writeln!(err, "azproxy: {note}");
             }
-            Some(owner.signer_public())
+            Some(owner.publisher())
         }
         (false, Some(text)) => Some(connect::parse_publisher(text)?),
         (false, None) => None,

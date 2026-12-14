@@ -30,7 +30,7 @@ impl Setup {
         store.ensure().unwrap();
         let keys = keyset();
         let link = PublicLink { origin: "https://sim.test".to_string(), id: ID.to_string() };
-        let place = Place { source: Source::Url(link), object: String::new(), publisher: Some(keys.owner.signer_public()) };
+        let place = Place { source: Source::Url(link), object: String::new(), publisher: Some(keys.owner.publisher()) };
         Setup { _dir: dir, store, keys, sim: LinkSim::new(), place, limits: Limits::default() }
     }
 
@@ -184,7 +184,7 @@ fn a_file_signed_by_another_key_is_refused_and_a_304_keeps_it_refused() {
     let setup = Setup::new();
     setup.publish_version(1, &[("index.html", b"one")]);
     let live = setup.syncer().pass(1, None).switched.unwrap();
-    let intruder = Keyset { owner: OwnerKeys::generate(Suite::V1, &mut OsRng).unwrap(), bridge: BridgeKey::from_text(&setup.keys.bridge.to_text()).unwrap() };
+    let intruder = Keyset { owner: OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap(), bridge: BridgeKey::from_text(&setup.keys.bridge.to_text()).unwrap() };
     let (bytes, _) = container(&intruder, SITE, 2, &[("index.html", b"hacked")]);
     setup.sim.put(ID, &bytes);
     let pass = setup.syncer().pass(2, Some(&live));
