@@ -1,0 +1,414 @@
+use std::{io::Cursor, path::Path, time::Instant};
+
+use super::*;
+use crate::job::{Spec, State, Status};
+
+/// A store of its own under the target folder.
+fn store(name: &str) -> Store {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("mcp-{name}-{}-{}", std::process::id(), now_ms()));
+    Store { root }
+}
+
+struct Fake(Result<Value, String>);
+
+impl Starter for Fake {
+    fn start(&self, _: &str) -> Result<Value, String> {
+        self.0.clone()
+    }
+}
+
+fn estimate() -> Value {
+    json!({"id": 12, "state": "started", "node": "here", "position": 0, "slots": 2, "over_slots": false, "eta_min": 20.0, "basis": "the median of 3 earlier passed runs of this command"})
+}
+
+/// A job in `status`; an ended one was 3 seconds long.
+fn job(store: &Store, command: &str, status: Status, exit: Option<i32>) -> Job {
+    let job = store.create(&Spec { command: command.to_string(), ..Spec::default() }).unwrap();
+    let mut state = State::new(status);
+    state.exit = exit;
+    state.started_ms = if status.is_final() { 1_000 } else { now_ms() };
+    state.ended_ms = if status.is_final() { 4_000 } else { 0 };
+    job.write_state(&state).unwrap();
+    job
+}
+
+/// Sends the messages through `serve`, over a pipe made of memory, and gives the answers.
+fn ask(server: &Server, messages: &[Value]) -> Vec<Value> {
+    let input: String = messages.iter().map(|m| format!("{m}\n")).collect();
+    let mut out = Vec::new();
+    server.serve(&mut Cursor::new(input.into_bytes()), &mut out).unwrap();
+    String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("not JSON ({e}): {l}"))).collect()
+}
+
+fn call(server: &Server, name: &str, args: Value) -> Value {
+    let answers = ask(server, &[json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})]);
+    assert_eq!(answers.len(), 1);
+    answers.into_iter().next().unwrap()
+}
+
+fn text_of(answer: &Value) -> String {
+    answer["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no text: {answer}")).to_string()
+}
+
+fn is_error(answer: &Value) -> bool {
+    answer["result"]["isError"].as_bool().unwrap_or_else(|| panic!("no isError: {answer}"))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the protocol
+
+#[test]
+fn initialize_tools_list_and_a_call_go_over_a_pipe() {
+    let store = store("roundtrip");
+    let starter = Fake(Ok(estimate()));
+    let server = Server::new(&store, &starter);
+    let answers = ask(
+        &server,
+        &[
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}),
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            json!({"jsonrpc": "2.0", "id": "three", "method": "tools/call", "params": {"name": "azci_run", "arguments": {"command": "make all"}}}),
+            json!({"jsonrpc": "2.0", "id": 4, "method": "ping"}),
+        ],
+    );
+    // four answers for five messages: the notification gets none
+    assert_eq!(answers.len(), 4);
+    assert_eq!(answers[0]["id"], 1);
+    assert_eq!(answers[0]["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(answers[0]["result"]["serverInfo"]["name"], "azci");
+    assert_eq!(answers[0]["result"]["capabilities"]["tools"]["listChanged"], false);
+    let names: Vec<&str> = answers[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["azci_run", "azci_wait", "azci_log", "azci_cancel"]);
+    assert_eq!(answers[2]["id"], "three");
+    assert_eq!(text_of(&answers[2]), "job 12 started on here.\nestimate: 20.0 min, the median of 3 earlier passed runs of this command.\nnext: azci_wait with jobs [12]");
+    assert!(!is_error(&answers[2]));
+    assert_eq!(answers[3]["result"], json!({}));
+}
+
+#[test]
+fn a_version_that_is_not_known_gets_the_newest_one() {
+    let store = store("version");
+    let starter = Fake(Ok(estimate()));
+    let server = Server::new(&store, &starter);
+    for (asked, given) in [("2024-11-05", "2024-11-05"), ("2025-06-18", "2025-06-18"), ("1999-01-01", "2025-06-18")] {
+        let a = ask(&server, &[json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": asked}})]);
+        assert_eq!(a[0]["result"]["protocolVersion"], given, "{asked}");
+    }
+    // no parameters at all
+    let a = ask(&server, &[json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"})]);
+    assert_eq!(a[0]["result"]["protocolVersion"], "2025-06-18");
+}
+
+#[test]
+fn the_server_says_that_watching_a_github_run_is_not_there_yet() {
+    let store = store("github");
+    let starter = Fake(Ok(estimate()));
+    let server = Server::new(&store, &starter);
+    let a = ask(&server, &[json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})]);
+    let instructions = a[0]["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("Watching a GitHub run is NOT available yet"), "{instructions}");
+    assert!(instructions.contains("there is no tool for it"), "{instructions}");
+    // and there is none: no tool, and no name that looks like one
+    let tools = a[1]["result"]["tools"].to_string();
+    assert!(!tools.to_lowercase().contains("github"), "{tools}");
+    // a call of it is an error of the protocol, not a made-up answer
+    let a = call(&server, "azci_watch_github", json!({"run_id": 5}));
+    assert_eq!(a["error"]["code"], -32602);
+    assert!(a["error"]["message"].as_str().unwrap().contains("no tool azci_watch_github"));
+    // the text that helps and the skill say it too
+    assert!(HELP.contains("Watching a GitHub run is NOT available yet"));
+    assert!(crate::follow::SKILL.contains("Watching a GitHub run is NOT available yet"));
+}
+
+#[test]
+fn the_tools_are_four_sentences_and_cost_under_the_budget() {
+    let list = tools_json();
+    let tools = list.as_array().unwrap();
+    assert_eq!(tools.len(), 4);
+    for tool in tools {
+        let description = tool["description"].as_str().unwrap();
+        assert!(!description.contains('\n') && !description.contains(". "), "one sentence: {description}");
+        assert!(description.ends_with('.'), "{description}");
+        // the schema is an object that names what is required
+        assert_eq!(tool["inputSchema"]["type"], "object");
+        assert!(tool["inputSchema"]["required"].as_array().is_some_and(|r| !r.is_empty()), "{tool}");
+    }
+    let cost = tokens();
+    assert!(cost < TOKEN_BUDGET, "{cost} tokens (bytes / 4) of {TOKEN_BUDGET}");
+    // the number `azci mcp --tools` says is the same one
+    assert_eq!((list.to_string().len() + INSTRUCTIONS.len()) / 4, cost);
+}
+
+#[test]
+fn a_message_that_is_not_a_request_is_answered_with_the_error_of_the_protocol() {
+    let store = store("errors");
+    let starter = Fake(Ok(estimate()));
+    let server = Server::new(&store, &starter);
+    let code = |text: &str| -> (i64, Value) {
+        let answer: Value = serde_json::from_str(&server.handle(text, 1).unwrap()).unwrap();
+        (answer["error"]["code"].as_i64().unwrap(), answer["id"].clone())
+    };
+    assert_eq!(code("{not json"), (-32700, Value::Null));
+    assert_eq!(code("[1,2]"), (-32600, Value::Null));
+    assert_eq!(code(r#"{"jsonrpc":"2.0","id":7,"method":"tools/nothing"}"#), (-32601, json!(7)));
+    assert_eq!(code(r#"{"jsonrpc":"2.0","id":8,"params":{}}"#), (-32600, json!(8)));
+    assert_eq!(code(r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{}}"#), (-32602, json!(9)));
+    // a notification is never answered, not even when it is wrong; neither is an answer of the client
+    assert_eq!(server.handle(r#"{"jsonrpc":"2.0","method":"nothing/at/all"}"#, 1), None);
+    assert_eq!(server.handle(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{}}"#, 1), None);
+    assert_eq!(server.handle(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, 1), None);
+}
+
+#[test]
+fn a_message_over_the_limit_is_skipped_and_the_next_one_is_read() {
+    let store = store("long");
+    let starter = Fake(Ok(estimate()));
+    let server = Server::new(&store, &starter);
+    let big = format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"pad\":\"{}\"}}\n", "x".repeat(MOST_MESSAGE_BYTES + 10));
+    let input = format!("{big}{}\n\n{}\n", json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}), json!({"jsonrpc": "2.0", "id": 3, "method": "ping"}));
+    let mut out = Vec::new();
+    server.serve(&mut Cursor::new(input.into_bytes()), &mut out).unwrap();
+    let answers: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(answers.len(), 3);
+    assert_eq!(answers[0]["error"]["code"], -32600);
+    assert_eq!((&answers[1]["id"], &answers[2]["id"]), (&json!(2), &json!(3)));
+    // a last message with no newline at the end is read, and a closed input ends the server
+    let mut out = Vec::new();
+    server.serve(&mut Cursor::new(br#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#.to_vec()), &mut out).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains("\"id\":5"));
+}
+
+#[test]
+fn the_server_writes_nothing_but_one_line_for_each_answer() {
+    let store = store("lines");
+    let starter = Fake(Ok(estimate()));
+    let server = Server::new(&store, &starter);
+    let mut out = Vec::new();
+    let input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\r\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n";
+    server.serve(&mut Cursor::new(input.as_bytes().to_vec()), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.ends_with('\n'));
+    for line in text.lines() {
+        assert!(serde_json::from_str::<Value>(line).is_ok());
+    }
+    // the same question gives the same bytes
+    let mut again = Vec::new();
+    server.serve(&mut Cursor::new(input.as_bytes().to_vec()), &mut again).unwrap();
+    assert_eq!(text.as_bytes(), again.as_slice());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// azci_run
+
+#[test]
+fn a_job_that_cannot_start_is_an_error_of_the_tool_with_the_reason() {
+    let store = store("run-fails");
+    let starter = Fake(Err("the Wasmer of the tool store does not run on this machine".to_string()));
+    let server = Server::new(&store, &starter);
+    let a = call(&server, "azci_run", json!({"command": "make"}));
+    assert!(is_error(&a));
+    assert!(text_of(&a).contains("does not run on this machine"));
+    // a command that is missing, empty or not a string
+    for args in [json!({}), json!({"command": "  "}), json!({"command": 5})] {
+        let a = call(&server, "azci_run", args);
+        assert!(is_error(&a));
+        assert!(text_of(&a).contains("needs a command"));
+    }
+    let long = "x".repeat(MOST_COMMAND_BYTES + 1);
+    let a = call(&server, "azci_run", json!({"command": long}));
+    assert!(is_error(&a));
+    assert!(text_of(&a).contains("the most is 20000"));
+}
+
+#[test]
+fn the_estimate_is_said_in_three_lines_and_a_queue_is_said() {
+    let busy = json!({"id": 4, "state": "queued", "node": "here", "position": 3, "slots": 2, "over_slots": true, "eta_min": null, "basis": "no earlier passed run of this command"});
+    assert_eq!(started_text(&busy), "job 4 queued on here, 3 job(s) ahead of it.\nestimate: none, no earlier passed run of this command.\nnext: azci_wait with jobs [4]");
+    assert_eq!(started_text(&estimate()).lines().count(), 3);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// azci_wait
+
+#[test]
+fn a_job_that_has_ended_is_answered_at_once() {
+    let store = store("wait-ended");
+    let starter = Fake(Ok(estimate()));
+    let server = Server::new(&store, &starter);
+    let passed = job(&store, "make", Status::Passed, Some(0));
+    let began = Instant::now();
+    let a = call(&server, "azci_wait", json!({"jobs": [passed.number]}));
+    assert!(began.elapsed() < Duration::from_millis(900));
+    assert_eq!(text_of(&a), format!("job {}: passed, 3.0 s", passed.number));
+    assert!(!is_error(&a));
+    // a failed job is no error of the tool: its step, exit and log are the answer
+    let failed = job(&store, "make", Status::Failed, Some(2));
+    fs::write(failed.log_path(), "compiling\nerror: boom\n").unwrap();
+    let a = call(&server, "azci_wait", json!({"jobs": [failed.number]}));
+    assert!(!is_error(&a));
+    let text = text_of(&a);
+    assert!(text.starts_with(&format!("job {}: failed (exit 2), 3.0 s", failed.number)), "{text}");
+    assert!(text.contains("error: boom") && text.contains(&format!("the whole log: azci log {}", failed.number)), "{text}");
+    // several jobs: one line of counts
+    let a = call(&server, "azci_wait", json!({"jobs": [passed.number, failed.number]}));
+    assert!(text_of(&a).starts_with(&format!("jobs {} {}: 1 passed, 1 failed", passed.number, failed.number)), "{}", text_of(&a));
+}
+
+#[test]
+fn a_job_that_still_runs_is_still_running_with_its_estimated_end() {
+    let store = store("wait-running");
+    let starter = Fake(Ok(estimate()));
+    let server = Server::new(&store, &starter);
+    // an earlier run of the same command that took 20 minutes gives the estimate
+    let earlier = store.create(&Spec { command: "make all".to_string(), ..Spec::default() }).unwrap();
+    let mut state = State::new(Status::Passed);
+    state.started_ms = 1_000;
+    state.ended_ms = 1_201_000;
+    earlier.write_state(&state).unwrap();
+    let running = job(&store, "make all", Status::Running, None);
+    let began = Instant::now();
+    let a = call(&server, "azci_wait", json!({"jobs": [running.number], "timeout_s": 1}));
+    assert!(began.elapsed() >= Duration::from_millis(900), "it waited for its timeout");
+    assert!(!is_error(&a));
+    let text = text_of(&a);
+    assert!(text.starts_with(&format!("still_running: job {}: running, estimated end ", running.number)), "{text}");
+    assert!(text.ends_with(&format!("Call azci_wait again with jobs [{}].", running.number)), "{text}");
+    // one that ended and one that runs: both are said
+    let done = job(&store, "make", Status::Passed, Some(0));
+    let a = call(&server, "azci_wait", json!({"jobs": [done.number, running.number], "timeout_s": 1}));
+    let text = text_of(&a);
+    assert!(text.starts_with(&format!("job {}: passed", done.number)), "{text}");
+    assert!(text.contains(&format!("still_running: job {}", running.number)), "{text}");
+}
+
+#[test]
+fn the_third_short_wait_for_the_same_job_is_the_guard_and_does_not_wait() {
+    let store = store("wait-guard");
+    let starter = Fake(Ok(estimate()));
+    let server = Server::new(&store, &starter);
+    let running = job(&store, "forever", Status::Running, None);
+    let args = json!({"jobs": [running.number], "timeout_s": 1});
+    for _ in 0..2 {
+        assert!(text_of(&call(&server, "azci_wait", args.clone())).starts_with("still_running: "));
+    }
+    let began = Instant::now();
+    let third = text_of(&call(&server, "azci_wait", args.clone()));
+    assert!(began.elapsed() < Duration::from_millis(500), "the guard answers at once");
+    assert!(third.starts_with(&format!("still_running. job {}: running, ", running.number)), "{third}");
+    assert!(third.contains("call azci_wait with timeout_s 60 or more"), "{third}");
+}
+
+#[test]
+fn the_arguments_of_a_wait_are_checked_and_capped_with_a_line_that_says_so() {
+    let store = store("wait-args");
+    let starter = Fake(Ok(estimate()));
+    let server = Server::new(&store, &starter);
+    let passed = job(&store, "make", Status::Passed, Some(0));
+    for (args, why) in [
+        (json!({}), "a list of job numbers"),
+        (json!({"jobs": []}), "needs jobs"),
+        (json!({"jobs": ["a"]}), "is not a job number"),
+        (json!({"jobs": [1.5]}), "is not a job number"),
+        (json!({"jobs": [passed.number], "timeout_s": "soon"}), "is not a whole number"),
+        (json!({"jobs": [999]}), "there is no job 999"),
+        (json!({"jobs": (1..=65).collect::<Vec<u64>>()}), "at most 64"),
+    ] {
+        let a = call(&server, "azci_wait", args.clone());
+        assert!(is_error(&a), "{args}");
+        assert!(text_of(&a).contains(why), "{args}: {}", text_of(&a));
+    }
+    let a = call(&server, "azci_wait", json!({"jobs": [passed.number, passed.number], "timeout_s": 9000}));
+    let text = text_of(&a);
+    assert!(text.starts_with(&format!("job {}: passed", passed.number)), "{text}");
+    assert!(text.ends_with("timeout_s 9000 is taken as 540: a wait is a second at least and 540 seconds at most"), "{text}");
+    let a = call(&server, "azci_wait", json!({"jobs": [passed.number], "timeout_s": 0}));
+    assert!(text_of(&a).contains("timeout_s 0 is taken as 1"));
+}
+
+#[test]
+fn a_text_over_the_limit_is_cut_with_a_line_that_says_where_the_rest_is() {
+    let store = store("cut");
+    let starter = Fake(Ok(estimate()));
+    let server = Server::new(&store, &starter);
+    let failed = job(&store, "make", Status::Failed, Some(1));
+    // twenty lines of 2000 characters, some of them not one byte each
+    let line = "é".repeat(1000);
+    fs::write(failed.log_path(), (0..30).map(|_| format!("{line}\n")).collect::<String>()).unwrap();
+    let text = text_of(&call(&server, "azci_wait", json!({"jobs": [failed.number]})));
+    assert!(text.len() < MOST_TEXT_BYTES + 200, "{}", text.len());
+    assert!(text.contains(&format!("... cut at {MOST_TEXT_BYTES} bytes")), "{}", text.len());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// azci_log and azci_cancel
+
+#[test]
+fn the_log_is_its_tail_and_a_long_one_says_where_the_whole_is() {
+    let store = store("log");
+    let starter = Fake(Ok(estimate()));
+    let server = Server::new(&store, &starter);
+    let j = job(&store, "make", Status::Passed, Some(0));
+    assert_eq!(text_of(&call(&server, "azci_log", json!({"job": j.number}))), "the log is empty");
+    fs::write(j.log_path(), (1..=300).map(|n| format!("line {n}\n")).collect::<String>()).unwrap();
+    let text = text_of(&call(&server, "azci_log", json!({"job": j.number})));
+    let mut lines = text.lines();
+    assert_eq!(lines.next().unwrap(), format!("the last 40 of 300 lines. The whole log: azci log {}, or the file {}", j.number, j.log_path().display()));
+    assert_eq!(lines.next(), Some("line 261"));
+    assert_eq!(text.lines().last(), Some("line 300"));
+    assert_eq!(text.lines().count(), 41);
+    let text = text_of(&call(&server, "azci_log", json!({"job": j.number, "tail": 3})));
+    assert_eq!(text.lines().count(), 4);
+    // more than the limit is the limit, and says so
+    let text = text_of(&call(&server, "azci_log", json!({"job": j.number, "tail": 5000})));
+    assert_eq!(text.lines().count(), 1 + MOST_TAIL as usize + 1);
+    assert!(text.ends_with("tail 5000 is taken as 200: the whole log is read from the file"));
+    // a short log is the log
+    fs::write(j.log_path(), "one\ntwo\n").unwrap();
+    assert_eq!(text_of(&call(&server, "azci_log", json!({"job": j.number}))), "one\ntwo");
+    // a last line with no newline is a line
+    fs::write(j.log_path(), "one\ntwo").unwrap();
+    assert_eq!(count_lines(&j.log_path()), Some(2));
+}
+
+#[test]
+fn the_log_of_a_step_is_the_log_of_the_guest_that_ran_it() {
+    let store = store("log-step");
+    let starter = Fake(Ok(estimate()));
+    let server = Server::new(&store, &starter);
+    let guest = job(&store, "bash step 2", Status::Failed, Some(1));
+    fs::write(guest.log_path(), "the step says\nthis\n").unwrap();
+    let parent = job(&store, "workflow", Status::Failed, Some(1));
+    follow::append_step(&parent, &follow::StepLine { number: 2, state: "failed".into(), ms: 5, exit: Some(1), job: Some(guest.number), label: "cargo build".into() }).unwrap();
+    follow::append_step(&parent, &follow::StepLine { number: 1, state: "provided".into(), ms: 0, exit: None, job: None, label: "checkout".into() }).unwrap();
+    assert_eq!(text_of(&call(&server, "azci_log", json!({"job": parent.number, "step": 2}))), "the step says\nthis");
+    // a step that has no guest, and one that is not there
+    for step in [1, 9] {
+        let a = call(&server, "azci_log", json!({"job": parent.number, "step": step}));
+        assert!(is_error(&a));
+        assert!(text_of(&a).contains(&format!("has no log of step {step}")), "{}", text_of(&a));
+    }
+    let a = call(&server, "azci_log", json!({"job": 4000}));
+    assert!(is_error(&a) && text_of(&a).contains("there is no job 4000"));
+    let a = call(&server, "azci_log", json!({}));
+    assert!(is_error(&a) && text_of(&a).contains("needs job"));
+}
+
+#[test]
+fn a_job_is_cancelled_and_a_job_that_has_ended_is_said_as_it_is() {
+    let store = store("cancel");
+    let starter = Fake(Ok(estimate()));
+    let server = Server::new(&store, &starter);
+    let passed = job(&store, "make", Status::Passed, Some(0));
+    assert_eq!(text_of(&call(&server, "azci_cancel", json!({"job": passed.number}))), format!("job {}: passed, 3.0 s", passed.number));
+    // a job that nobody runs any more (its supervisor was silent for long) is cancelled at once
+    let lost = job(&store, "orphan", Status::Running, None);
+    fs::write(lost.dir.join("alive"), "1").unwrap();
+    let text = text_of(&call(&server, "azci_cancel", json!({"job": lost.number})));
+    assert!(text.starts_with(&format!("job {}: cancelled", lost.number)), "{text}");
+    let a = call(&server, "azci_cancel", json!({"job": 777}));
+    assert!(is_error(&a) && text_of(&a).contains("there is no job 777"));
+    let a = call(&server, "azci_cancel", json!({"job": -1}));
+    assert!(is_error(&a) && text_of(&a).contains("not a whole number"));
+}

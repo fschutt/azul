@@ -8,6 +8,7 @@ mod gui;
 use azul_storage as _;
 mod apt;
 mod agent;
+mod mcp;
 mod bench;
 mod apt_index;
 mod cache;
@@ -121,6 +122,8 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      failed, finished), the id first. Start it as a background
                                      command (the Monitor tool of Claude Code); never loop on `status`
   azci install claude [--to FILE]    the text of the skill that tells an agent how to use these
+  azci mcp [--tools]                 the tools azci_run, azci_wait, azci_log, azci_cancel for an agent, on stdin and
+                                     stdout (claude mcp add azci -- azci mcp). Watching a GitHub run is NOT available yet
   azci log <job> [-n N]              a job's output (the last N lines)
   azci cancel <job>                  stop a job
   azci files <job>                   the files of a job's work folder, also while it runs
@@ -452,7 +455,7 @@ fn command(args: &[String]) -> Result<u8, String> {
         "status" if rest.is_empty() => list(&store, &agent::caller()),
         "status" => {
             let job = job_named(&store, rest)?;
-            if let Some(text) = agent::poll_guard(&store, &agent::caller(), &job, job::now_ms()) {
+            if let Some(text) = agent::poll_guard(&store, &agent::caller(), &job, job::now_ms(), agent::Advice::Cli) {
                 say(&text);
                 return Ok(follow::STILL_RUNNING);
             }
@@ -503,6 +506,7 @@ fn command(args: &[String]) -> Result<u8, String> {
         "wait" => return follow::wait_command(&store, rest),
         "watch" => return follow::watch_command(&store, rest),
         "install" => follow::install(rest)?,
+        "mcp" => return mcp::command(&store, rest),
         "log" => log(&store, rest)?,
         "cancel" => {
             let job = job_named(&store, rest)?;
