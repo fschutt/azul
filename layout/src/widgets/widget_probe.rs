@@ -30,7 +30,7 @@ use super::{
 
 const NS: [usize; 3] = [1_000, 10_000, 100_000];
 
-/// One measurement: the best of three runs after one warm-up (one run only when the warm-up already took seconds).
+/// One measurement: the best of three runs after one warm-up (one run only when the warm-up already took a minute).
 struct Out {
     build_ms: f64,
     styled_ms: f64,
@@ -63,7 +63,7 @@ fn measure<W>(make: impl Fn() -> W, build: impl Fn(W) -> Dom) -> Out {
         (b, s, nodes)
     };
     let (mut b, mut s, nodes) = one();
-    if b + s > 4000.0 {
+    if b + s > 60_000.0 {
         return Out { build_ms: b, styled_ms: s, nodes, runs: 1 };
     }
     for _ in 0..3 {
@@ -140,12 +140,13 @@ fn tree_flat(n: usize) -> TreeViewNode {
     root
 }
 
-/// A tree of `n` nodes with ten children each (node `i` has the children `10i+1 ..= 10i+10`), every parent expanded.
-fn tree_nested(i: usize, n: usize) -> TreeViewNode {
-    let mut node = TreeViewNode::new(format!("node {i}")).with_expanded(true);
+/// A tree of `n` nodes with ten children each (node `i` has the children `10i+1 ..= 10i+10`), every parent expanded
+/// (`all == false`: only the root).
+fn tree_nested(i: usize, n: usize, all: bool) -> TreeViewNode {
+    let mut node = TreeViewNode::new(format!("node {i}")).with_expanded(all || i == 0);
     for c in (10 * i + 1)..=(10 * i + 10) {
         if c < n {
-            node.add_child(tree_nested(c, n));
+            node.add_child(tree_nested(c, n, all));
         }
     }
     node
@@ -158,7 +159,15 @@ fn probe_tree_view_flat() {
 
 #[test]
 fn probe_tree_view_nested() {
-    sweep("tree_view_nested", |n| (measure(|| TreeView::new(tree_nested(0, n)), |w| w.dom()), String::new()));
+    sweep("tree_view_nested", |n| (measure(|| TreeView::new(tree_nested(0, n, true)), |w| w.dom()), String::new()));
+}
+
+/// The contrast: the same tree with every parent but the root collapsed (the app's own way to window a tree).
+#[test]
+fn probe_tree_view_nested_collapsed() {
+    sweep("tree_view_nested_collapsed", |n| {
+        (measure(|| TreeView::new(tree_nested(0, n, false)), |w| w.dom()), String::new())
+    });
 }
 
 // ---- combobox: options (the list is closed) ----
@@ -323,4 +332,22 @@ fn probe_code_view_lines() {
         let extra = format!(" data_callback_calls={}", asked.load(Ordering::Relaxed));
         (o, extra)
     });
+}
+
+// ---- the shape of the growth of the chart, at more sizes ----
+
+#[test]
+fn probe_chart_curve() {
+    for n in [100_usize, 300, 3_000, 30_000, 300_000, 1_000_000] {
+        for (name, bar) in [("chart_bar_curve", true), ("chart_line_curve", false)] {
+            let o = measure(|| if bar { bar_chart(n, false) } else { line_chart(n, false) }, |w| w.dom());
+            println!(
+                "PROBE {name} n={n} build_ms={:.2} styled_ms={:.2} nodes={}{}",
+                o.build_ms,
+                o.styled_ms,
+                o.nodes,
+                if o.runs == 1 { " runs=1" } else { "" }
+            );
+        }
+    }
 }
