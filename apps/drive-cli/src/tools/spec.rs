@@ -880,6 +880,83 @@ pub fn find(name: &str) -> Option<&'static CommandSpec> {
     COMMANDS.iter().find(|command| command.name == name)
 }
 
+/// The rows of `azdrive cloud <command>` of this build: none without the feature `cloud`. They are
+/// rows of the same table, and the help, the completions, the man page and the reference write them.
+/// The program that runs them is `crate::cloud`, not `super::run`.
+#[must_use]
+pub fn cloud_commands() -> &'static [CommandSpec] {
+    #[cfg(feature = "cloud")]
+    {
+        super::spec_cloud::COMMANDS
+    }
+    #[cfg(not(feature = "cloud"))]
+    {
+        &[]
+    }
+}
+
+/// The flags every `azdrive cloud` command takes: none without the feature `cloud`.
+#[must_use]
+pub fn cloud_flags() -> &'static [FlagSpec] {
+    #[cfg(feature = "cloud")]
+    {
+        super::spec_cloud::FLAGS
+    }
+    #[cfg(not(feature = "cloud"))]
+    {
+        &[]
+    }
+}
+
+/// Whether the row is one of `azdrive cloud <command>`.
+#[must_use]
+pub fn is_cloud(command: &CommandSpec) -> bool {
+    command.name.starts_with("cloud ")
+}
+
+/// The flags every command of this row takes: the cloud commands have their own.
+#[must_use]
+pub fn globals_of(command: &CommandSpec) -> &'static [FlagSpec] {
+    if is_cloud(command) {
+        cloud_flags()
+    } else {
+        GLOBAL_FLAGS
+    }
+}
+
+/// Every row of this build: the tools side, then the cloud commands.
+pub fn all_commands() -> impl Iterator<Item = &'static CommandSpec> {
+    COMMANDS.iter().chain(cloud_commands())
+}
+
+/// [`find`] among every row of this build.
+#[must_use]
+pub fn find_any(name: &str) -> Option<&'static CommandSpec> {
+    all_commands().find(|command| command.name == name)
+}
+
+/// The first words of every row of this build: [`first_words`], then `cloud` when there are cloud rows.
+#[must_use]
+pub fn all_first_words() -> Vec<&'static str> {
+    let mut words = first_words();
+    if !cloud_commands().is_empty() {
+        words.push("cloud");
+    }
+    words
+}
+
+/// The line that describes a first word in the completions: the summary of its first row, and for
+/// `cloud` (which has no row of its own) what the commands are.
+#[must_use]
+pub fn summary_of_first_word(first: &str) -> &'static str {
+    if first == "cloud" {
+        return "the account and the files of your Azlin drive";
+    }
+    all_commands()
+        .find(|command| command.name.split(' ').next() == Some(first))
+        .map_or("", |command| command.summary)
+}
+
 /// The words a user can type first, without repeats: `put`, `get`, `backup`, ...
 #[must_use]
 pub fn first_words() -> Vec<&'static str> {

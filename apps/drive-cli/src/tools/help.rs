@@ -2,7 +2,12 @@
 
 use super::{
     exit::TABLE,
-    spec::{find, CommandSpec, FlagSpec, ENVIRONMENT, GLOBAL_FLAGS, GROUPS, HELP},
+    spec::{find, globals_of, CommandSpec, FlagSpec, ENVIRONMENT, GLOBAL_FLAGS, GROUPS, HELP},
+};
+#[cfg(feature = "cloud")]
+use super::{
+    spec::{cloud_commands, cloud_flags},
+    spec_cloud::{LIMITS, TITLE},
 };
 
 /// Columns of the text.
@@ -86,6 +91,7 @@ pub fn top() -> String {
             }
         }
     }
+    out.push_str(&cloud_list_for_top());
     out.push_str(
         "\nOn a mail server (one program, two units):\n  \
 deliver      read new mail from the mail server and seal it\n  \
@@ -113,7 +119,7 @@ pub fn command(spec: &CommandSpec) -> String {
         out.push_str(&flag_lines(&own));
     }
     out.push_str("\nAlso:\n");
-    let mut all: Vec<&FlagSpec> = GLOBAL_FLAGS.iter().collect();
+    let mut all: Vec<&FlagSpec> = globals_of(spec).iter().collect();
     all.push(&HELP);
     out.push_str(&flag_lines(&all));
     if !spec.examples.is_empty() {
@@ -123,6 +129,67 @@ pub fn command(spec: &CommandSpec) -> String {
         }
     }
     out
+}
+
+/// The name of a cloud command as it is typed after `azdrive cloud`.
+#[cfg(feature = "cloud")]
+fn verb_of(command: &CommandSpec) -> &str {
+    command.name.strip_prefix("cloud ").unwrap_or(command.name)
+}
+
+/// One line for each cloud command, the verb in a column.
+#[cfg(feature = "cloud")]
+fn cloud_lines() -> String {
+    let mut out = String::new();
+    for command in cloud_commands() {
+        out.push_str(&format!("  {:<16} {}\n", verb_of(command), command.summary));
+    }
+    out
+}
+
+/// The cloud commands in the list of `azdrive --help`; nothing without the feature `cloud`.
+#[cfg(feature = "cloud")]
+fn cloud_list_for_top() -> String {
+    format!(
+        "\n{TITLE} (azdrive cloud <command>; azdrive help cloud has the flags):\n{}",
+        cloud_lines()
+    )
+}
+
+#[cfg(not(feature = "cloud"))]
+fn cloud_list_for_top() -> String {
+    String::new()
+}
+
+/// The help of `azdrive cloud`: its commands, the flags all of them take, and what they cannot do
+/// that the `azcloud` before them could.
+#[cfg(feature = "cloud")]
+#[must_use]
+pub fn cloud() -> String {
+    let mut out = String::from(
+        "azdrive cloud: the account and the files of your Azlin drive\n\nUsage: azdrive cloud <command> [flags]\n\n",
+    );
+    out.push_str(&wrap(LIMITS, 0, WIDTH));
+    out.push_str("\nCommands:\n");
+    out.push_str(&cloud_lines());
+    out.push_str("\nEvery azdrive cloud command takes:\n");
+    let mut all: Vec<&FlagSpec> = cloud_flags().iter().collect();
+    all.push(&HELP);
+    out.push_str(&flag_lines(&all));
+    out.push('\n');
+    out.push_str(&wrap(
+        "azdrive help cloud <command> shows one command. azdrive cloud --help shows every command and flag in one text. The exit codes of these commands are 0 (done), 1 (failed) and 2 (usage).",
+        0,
+        WIDTH,
+    ));
+    out
+}
+
+/// There are no cloud commands in this build.
+#[cfg(not(feature = "cloud"))]
+#[must_use]
+pub fn cloud() -> String {
+    String::from("azdrive cloud: this azdrive was built without the feature `cloud`\n")
 }
 
 /// The list of the exit codes.

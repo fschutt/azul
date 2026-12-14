@@ -16,7 +16,7 @@
 //!
 //! | module | what it holds |
 //! |---|---|
-//! | [`usage`], [`args`] | the text of `--help` and the flags, as azcloud had them |
+//! | [`usage`], [`args`] | the text of `--help` and the flags, as azcloud had them; the rows of the table of the program ([`crate::tools::spec_cloud`]) say the same, and `spec_test.rs` compares the two |
 //! | [`account`] | `config`, `signup`, `invite`, `join`, `status`, `info`, `refresh`, `transport`, `lockdown`, `restore`, `gc` |
 //! | [`files`] | `up`, `down`, `ls`, `rm`, and the encrypted drive and the drive index they open |
 //! | `keys` (feature `encryption`) | `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`, `mail-drop`, `git-remote` |
@@ -227,3 +227,7 @@ pub fn run(argv: &[String]) -> i32 {
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_test;
+
+#[cfg(test)]
+#[path = "spec_test.rs"]
+mod spec_test;

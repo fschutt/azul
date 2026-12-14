@@ -4,7 +4,10 @@
 use super::{
     exit::TABLE,
     help::flag_head,
-    spec::{CommandSpec, FlagSpec, COMMANDS, ENVIRONMENT, GLOBAL_FLAGS, GROUPS},
+    spec::{
+        all_commands, cloud_commands, cloud_flags, CommandSpec, FlagSpec, ENVIRONMENT,
+        GLOBAL_FLAGS, GROUPS,
+    },
 };
 
 /// Text as roff: a backslash, a hyphen, and a dot or quote at the start of a line are escaped.
@@ -56,6 +59,12 @@ fn command_section(command: &CommandSpec) -> String {
     out
 }
 
+// The title of the group of the cloud commands; there are none without the feature `cloud`.
+#[cfg(feature = "cloud")]
+use super::spec_cloud::TITLE as CLOUD_TITLE;
+#[cfg(not(feature = "cloud"))]
+static CLOUD_TITLE: &str = "";
+
 /// The manual page.
 #[must_use]
 pub fn page() -> String {
@@ -75,17 +84,29 @@ Messages are in English. The words after code are stable and are meant for progr
     for (title, names) in GROUPS {
         out.push_str(&format!(".SS {}\n", escape(title)));
         for name in *names {
-            if let Some(command) = COMMANDS.iter().find(|c| c.name == *name) {
+            if let Some(command) = all_commands().find(|c| c.name == *name) {
                 out.push_str(&format!(".TP\n.B {}\n{}\n", escape(command.name), escape(command.summary)));
             }
+        }
+    }
+    if !cloud_commands().is_empty() {
+        out.push_str(&format!(".SS {}\n", escape(CLOUD_TITLE)));
+        for command in cloud_commands() {
+            out.push_str(&format!(".TP\n.B {}\n{}\n", escape(command.name), escape(command.summary)));
         }
     }
     out.push_str(".SH FLAGS OF EVERY COMMAND\n");
     for flag in GLOBAL_FLAGS {
         out.push_str(&flag_entry(flag));
     }
+    if !cloud_commands().is_empty() {
+        out.push_str(".SH FLAGS OF EVERY AZDRIVE CLOUD COMMAND\n");
+        for flag in cloud_flags() {
+            out.push_str(&flag_entry(flag));
+        }
+    }
     out.push_str(".SH THE COMMANDS IN DETAIL\n");
-    for command in COMMANDS {
+    for command in all_commands() {
         out.push_str(&command_section(command));
     }
     out.push_str(".SH ENVIRONMENT\nA flag beats the environment, the environment beats the config file. No variable holds a secret.\n");

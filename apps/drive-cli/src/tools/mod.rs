@@ -5,6 +5,7 @@
 //! | module | what it holds |
 //! |---|---|
 //! | [`spec`] | the table of the commands: the one place that says what exists |
+//! | `spec_cloud` (feature `cloud`) | the rows of `azdrive cloud <command>`, in the same table; `crate::cloud` runs them |
 //! | [`help`], [`completions`], [`man`] | the help, the shell completions and the manual page, written from the table |
 //! | [`args`], [`config`] | the arguments of a command, and the settings: flags, environment, config file |
 //! | [`exit`] | the exit codes and the failure a command ends with |
@@ -65,6 +66,8 @@ pub mod schedule;
 pub mod session;
 pub mod snippets;
 pub mod spec;
+#[cfg(feature = "cloud")]
+pub mod spec_cloud;
 pub mod status;
 pub mod timefmt;
 pub mod units;
@@ -231,7 +234,8 @@ fn help_command(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         "exit-codes" => help::exit_codes(),
         "environment" => help::environment(),
         "markdown" => reference::markdown(),
-        name => match spec::find(name) {
+        "cloud" if !spec::cloud_commands().is_empty() => help::cloud(),
+        name => match spec::find_any(name) {
             Some(command) => help::command(command),
             None => {
                 return Err(Failure::usage(format!(

@@ -751,6 +751,541 @@ azdrive help put
 azdrive help exit-codes
 ```
 
+## Azlin cloud drive
+
+azdrive cloud sends every request over HTTPS with the hybrid key exchange groups only. It has no S3 over iroh and no classical key exchange for a host that takes none of the hybrid groups: the azcloud before it had both.
+
+Every `azdrive cloud` command takes these flags, and not the ones above:
+
+- `--json`: print one JSON object on stdout
+- `--config FILE`: the shared config file (AZLIN_CONFIG; default ~/.azlin/config.json)
+- `--profile NAME`: local, trial or production (AZLIN_PROFILE). Only a test build reads it
+- `--token-url URL`: the token server (AZLIN_TOKEN_URL). Only a test build reads it
+- `--s3-url URL`: the S3 endpoint, over the drive's own (AZLIN_S3_URL). Only a test build reads it
+- `--meet-url URL`: the meeting server (AZMEET_WORKER)
+- `--relay WHERE`: off, default or a relay address (AZMEET_RELAY)
+- `--transport HOW`: auto, iroh or https (AZCLOUD_TRANSPORT). This program has https only
+- `--iroh-node ID`: the node to dial over iroh (AZLIN_IROH_NODE). Only a test build reads it
+- `--iroh-addr IP:PORT`: the address of that node (AZLIN_IROH_ADDR). Only a test build reads it
+- `--state-dir DIR`: the state folder of this device (AZCLOUD_HOME; default: azcloud in the config folder of the system)
+- `--data-dir DIR`: the data root of the Azlin apps (AZLIN_DATA)
+- `--azlin-home DIR`: the .azlin folder (AZLIN_HOME; default ~/.azlin)
+- `--drive ID`: which drive of the state folder; default: the current one
+- `--device-name NAME`: the name of this device, the first time (AZCLOUD_DEVICE)
+- `--no-refresh`: do not renew the credentials first
+- `--allow-plain-secrets`: this computer has no keyring: keep the keys of the drive in the secrets file of the state folder, readable by this user only. Any program of this user reads it. Without the flag a command that would keep a key there stops and says so
+- `-h, --help`: show this text
+
+A flag beats the environment, the environment beats the config file, and the config file beats the default.
+
+### `azdrive cloud config`
+
+Show the endpoints and folders in use and where each came from.
+
+```text
+azdrive cloud config
+```
+
+Shows the endpoints and the folders this run would use, and where each value came from: a flag, the environment, the config file or a built-in default. It asks no server and makes no folder.
+
+Examples:
+
+```bash
+azdrive cloud config
+azdrive cloud config --json
+```
+
+### `azdrive cloud signup`
+
+Make a new encrypted drive at the token server.
+
+```text
+azdrive cloud signup [--tier SIZE] [--name NAME] [--recovery-out FILE]
+```
+
+Makes a new drive at the token server and encrypts it as it is made. The recovery code is shown once: on the screen, or in the file --recovery-out names, which only you can read. Azlin cannot reset it. A path that cannot be written stops the command before any drive is made.
+
+Flags:
+
+- `--tier SIZE`: the size of the drive; default 100GB
+- `--name NAME`: the name of the drive; default Azlin Storage
+- `--recovery-out FILE`: write the recovery code into this file
+
+Examples:
+
+```bash
+azdrive cloud signup --recovery-out ./recovery.txt
+```
+
+### `azdrive cloud invite`
+
+Make a join code for another device.
+
+```text
+azdrive cloud invite [--member NAME] [--out FILE]
+```
+
+Makes a join code for another device. The code is a secret: whoever has it joins the drive once. It carries the key of an encrypted drive, sealed for the device that joins, so that device reads the files too. Without --out the code is printed; with --out it goes into a file that only you can read.
+
+Flags:
+
+- `--member NAME`: the member the code is for: a family of tokens of its own
+- `--out FILE`: write the code into this file instead of printing it
+
+Examples:
+
+```bash
+azdrive cloud invite --out ./join.txt
+```
+
+### `azdrive cloud join`
+
+Join the drive of a join code.
+
+```text
+azdrive cloud join --code-file FILE | -
+```
+
+This device joins the drive of a join code. The code is read from a file, or from standard input with a dash. A code on the command line would show in ps and in the history of the shell, so it is refused there.
+
+Flags:
+
+- `--code-file FILE`: the file with the join code
+
+Examples:
+
+```bash
+azdrive cloud join --code-file ./join.txt
+```
+
+### `azdrive cloud status`
+
+Show the drive, the credentials and the nodes of this device.
+
+```text
+azdrive cloud status
+```
+
+Shows the drive this device is on, until when its credentials last, and the nodes it knows. It reads the state folder and asks no server.
+
+Examples:
+
+```bash
+azdrive cloud status --json
+```
+
+### `azdrive cloud encryption`
+
+Say whether the drive is encrypted and this device has its key.
+
+```text
+azdrive cloud encryption
+```
+
+Says whether the drive is encrypted and whether this device keeps its key. With --json the word state is one of encrypted, locked, setup_pending, new, not_encrypted or undecided.
+
+Examples:
+
+```bash
+azdrive cloud encryption --json
+```
+
+### `azdrive cloud encrypt`
+
+Encrypt the drive from this device.
+
+```text
+azdrive cloud encrypt --yes [--out FILE]
+```
+
+Makes the keys of the drive on this device and encrypts it. The recovery code is shown once: Azlin cannot reset it. Files that are in the drive already stay as they are. Without --yes nothing is done, and the command says what it would do.
+
+Flags:
+
+- `--yes`: do it
+- `--out FILE`: write the recovery code into this file instead of the screen
+
+Examples:
+
+```bash
+azdrive cloud encrypt --yes --out ./recovery.txt
+```
+
+### `azdrive cloud unlock`
+
+Get the drive key from the wrap of this device in the bucket.
+
+```text
+azdrive cloud unlock
+```
+
+Gets the key of the drive onto this device from the wrap that the drive keeps for it in the bucket. Use it when azdrive cloud encryption says locked.
+
+Examples:
+
+```bash
+azdrive cloud unlock
+```
+
+### `azdrive cloud recover`
+
+Get the drive key with the recovery code.
+
+```text
+azdrive cloud recover --code-file FILE | -
+```
+
+This device gets the key of the drive with the recovery code. The code is read from a file, or from standard input with a dash, never from the command line.
+
+Flags:
+
+- `--code-file FILE`: the file with the recovery code
+
+Examples:
+
+```bash
+azdrive cloud recover --code-file ./recovery.txt
+```
+
+### `azdrive cloud rotate`
+
+Lock the drive down and make a new drive key.
+
+```text
+azdrive cloud rotate --yes [--out FILE]
+```
+
+For the day you think the drive was taken. It locks the drive down: every other device, key and link is revoked. Then it makes a new drive key. The new recovery code is shown once. Run azdrive cloud reencrypt afterwards. Without --yes nothing is done.
+
+Flags:
+
+- `--yes`: do it
+- `--out FILE`: write the new recovery code into this file instead of the screen
+
+Examples:
+
+```bash
+azdrive cloud rotate --yes --out ./recovery.txt
+```
+
+### `azdrive cloud reencrypt`
+
+Put every file into a new object under the new key.
+
+```text
+azdrive cloud reencrypt [--erase-old-versions --yes]
+```
+
+Run it after azdrive cloud rotate: every file goes into a new object under the new key.
+
+With --erase-old-versions and --yes the old versions, the objects the old key still opens, are erased for good once every file is done, and never while a file could not be read. The command has no --dry-run.
+
+Flags:
+
+- `--erase-old-versions`: erase the old versions when every file is done
+- `--yes`: confirm the erasing
+
+Examples:
+
+```bash
+azdrive cloud reencrypt
+azdrive cloud reencrypt --erase-old-versions --yes
+```
+
+### `azdrive cloud packs`
+
+Tidy the packs that small files share.
+
+```text
+azdrive cloud packs [--grace-days DAYS]
+```
+
+Small files share packs. This clears up the uploads that a crash left half done, repacks the packs that are less than half live, and deletes the retired packs a number of days after they were retired.
+
+Flags:
+
+- `--grace-days DAYS`: days between the retiring of a pack and its deleting; default 30
+
+Examples:
+
+```bash
+azdrive cloud packs --grace-days 14
+```
+
+### `azdrive cloud mail-drop`
+
+Give the drop key for the mail of the encrypted drive.
+
+```text
+azdrive cloud mail-drop [--classic] [--cloudflare-account ID --cloudflare-token-file FILE] [--worker NAME]
+```
+
+Gives the hybrid drop key of the drive (suite 5, ML-KEM-1024) for incoming mail. With your Cloudflare account and a file with an API token the key is set on your mail Worker; the token goes to Cloudflare only.
+
+--classic gives the AZD1 key (X25519 only) to a Worker that does not read the record.
+
+Flags:
+
+- `--classic`: give the AZD1 key, X25519 only
+- `--cloudflare-account ID`: your Cloudflare account
+- `--cloudflare-token-file FILE`: the file with your Cloudflare API token
+- `--worker NAME`: the mail Worker; default azlin-mail-worker
+
+Examples:
+
+```bash
+azdrive cloud mail-drop --cloudflare-account 0123abcd --cloudflare-token-file ./cf.token
+```
+
+### `azdrive cloud git-remote`
+
+Git's remote helper over the drive index.
+
+```text
+azdrive cloud git-remote <remote> <url>
+```
+
+Speaks git's remote helper protocol over the drive index. The program git-remote-azlin runs it for git clone azlin::drive://<drive id>; you do not type it.
+
+### `azdrive cloud info`
+
+Show the token server's view of the drive.
+
+```text
+azdrive cloud info
+```
+
+Asks the token server what it knows of the drive and prints it.
+
+Examples:
+
+```bash
+azdrive cloud info
+```
+
+### `azdrive cloud refresh`
+
+Get new credentials and the node list now.
+
+```text
+azdrive cloud refresh
+```
+
+Gets new credentials and the list of nodes from the token server now, not at the next command that finds them due.
+
+Examples:
+
+```bash
+azdrive cloud refresh
+```
+
+### `azdrive cloud transport`
+
+Show which transport the requests take and why.
+
+```text
+azdrive cloud transport [--parallel N]
+```
+
+Shows how requests reach the drive and why. This program has no S3 over iroh, so it says iroh in this build: false.
+
+Flags:
+
+- `--parallel N`: how many requests the drive runs at once
+
+Examples:
+
+```bash
+azdrive cloud transport
+```
+
+### `azdrive cloud up`
+
+Upload a file through the encryption and the drive index.
+
+```text
+azdrive cloud up <file> [--key KEY]
+```
+
+Uploads a file through the encryption and the drive index. The file is never read whole: a big one goes up in parts, and can be resumed. An Azlin drive is encrypted, so a drive that this device cannot show to be (a new one, an older one, a bucket that hides its key files) is refused, and nothing is written.
+
+Flags:
+
+- `--key KEY`: the name in the drive; default uploads/<the name of the file>
+
+Examples:
+
+```bash
+azdrive cloud up ./report.pdf --key reports/2026.pdf
+```
+
+### `azdrive cloud down`
+
+Download a file, decrypted.
+
+```text
+azdrive cloud down <key> <file>
+```
+
+Downloads the file of the drive that has the name <key> into <file>. It is decrypted a segment at a time.
+
+Examples:
+
+```bash
+azdrive cloud down reports/2026.pdf ./report.pdf
+```
+
+### `azdrive cloud ls`
+
+List the files under a prefix.
+
+```text
+azdrive cloud ls [prefix]
+```
+
+Lists the files of the drive whose names start with the prefix; without one, all of them.
+
+Examples:
+
+```bash
+azdrive cloud ls reports/
+```
+
+### `azdrive cloud rm`
+
+Delete a file.
+
+```text
+azdrive cloud rm <key>
+```
+
+Deletes the file of the drive that has the name <key>.
+
+Examples:
+
+```bash
+azdrive cloud rm reports/2026.pdf
+```
+
+### `azdrive cloud sync`
+
+Refused: no folder sync through the encryption yet.
+
+```text
+azdrive cloud sync
+```
+
+Refused, and it exits 1. The sync of the command line stored the files of a folder in the clear, and an Azlin drive is always encrypted. The sync of AzDrive goes through the encryption; this one does not yet.
+
+### `azdrive cloud share`
+
+Refused: no link to a file through the encryption yet.
+
+```text
+azdrive cloud share
+```
+
+Refused, and it exits 1. A link made here pointed at a file in the clear, and an Azlin drive is always encrypted. Share in AzDrive goes through the encryption; this does not yet.
+
+### `azdrive cloud lockdown`
+
+Revoke every other device, key and link of the drive.
+
+```text
+azdrive cloud lockdown --yes
+```
+
+Revokes every other device, key and public link of the drive at once. This device goes on with new credentials; every other one must join again. Without --yes nothing is done.
+
+Flags:
+
+- `--yes`: do it
+
+Examples:
+
+```bash
+azdrive cloud lockdown --yes
+```
+
+### `azdrive cloud lockdown-cancel`
+
+Cancel a lockdown that waits for the recovery code.
+
+```text
+azdrive cloud lockdown-cancel --code-file FILE | -
+```
+
+Cancels a pending lockdown that was made with the recovery key. The recovery code signs the cancel: the token of this device alone cancels nothing. The code is read from a file, or from standard input with a dash.
+
+Flags:
+
+- `--code-file FILE`: the file with the recovery code
+
+Examples:
+
+```bash
+azdrive cloud lockdown-cancel --code-file ./recovery.txt
+```
+
+### `azdrive cloud restore`
+
+Restore objects as they were at a time.
+
+```text
+azdrive cloud restore <prefix> --as-of TIME
+```
+
+Asks for the objects under the prefix to be restored as they were at TIME. The request is queued and its id is printed; azdrive cloud restore-status shows how far it is.
+
+Flags:
+
+- `--as-of TIME`: the time, as RFC 3339 (2026-12-01T09:00:00Z)
+
+Examples:
+
+```bash
+azdrive cloud restore reports/ --as-of 2026-12-01T09:00:00Z
+```
+
+### `azdrive cloud restore-status`
+
+Show the progress of a restore.
+
+```text
+azdrive cloud restore-status <id>
+```
+
+Shows how far the restore with this id is.
+
+Examples:
+
+```bash
+azdrive cloud restore-status r_123
+```
+
+### `azdrive cloud gc`
+
+Delete the blobs that no sync index names.
+
+```text
+azdrive cloud gc <prefix> | cloud gc --azlin [--grace-hours HOURS] [--dry-run]
+```
+
+Deletes the blobs under the prefix that no sync index names and that are older than the grace time. With --azlin it takes the two prefixes of the Azlin apps. With --dry-run it says what it would delete and deletes nothing; it is the only command that reads --dry-run.
+
+Flags:
+
+- `--azlin`: the two prefixes of the Azlin apps, instead of one
+- `--grace-hours HOURS`: keep blobs younger than this; default 24
+- `--dry-run`: say what would be deleted and delete nothing
+- `--parallel N`: how many requests the drive runs at once
+
+Examples:
+
+```bash
+azdrive cloud gc --azlin --dry-run
+```
+
 ## Environment
 
 The same keys work as `AZDRIVE_KEY=value` lines in a config file. No variable holds a secret: keys and credentials are files.

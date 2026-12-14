@@ -1,7 +1,9 @@
 //! The scripts that complete `azdrive` in bash, zsh and fish, written from the table of the
 //! commands.
 
-use super::spec::{first_words, CommandSpec, FlagSpec, COMMANDS, GLOBAL_FLAGS, HELP};
+use super::spec::{
+    all_commands, all_first_words, globals_of, summary_of_first_word, CommandSpec, FlagSpec, HELP,
+};
 
 /// The shells there is a script for.
 pub static SHELLS: [&str; 3] = ["bash", "zsh", "fish"];
@@ -11,7 +13,7 @@ static OTHER_WORDS: [&str; 3] = ["deliver", "sync", "version"];
 
 fn all_flags(command: &CommandSpec) -> Vec<&'static FlagSpec> {
     let mut flags: Vec<&'static FlagSpec> = command.flags.iter().collect();
-    flags.extend(GLOBAL_FLAGS.iter());
+    flags.extend(globals_of(command).iter());
     flags.push(&HELP);
     flags
 }
@@ -35,7 +37,7 @@ fn quoted(text: &str) -> String {
 /// The script for bash.
 #[must_use]
 pub fn bash() -> String {
-    let mut firsts: Vec<&str> = first_words();
+    let mut firsts: Vec<&str> = all_first_words();
     firsts.extend(OTHER_WORDS.iter());
     let mut out = String::from("# bash completion for azdrive (written by: azdrive completions bash)\n_azdrive() {\n    local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n");
     out.push_str(&format!(
@@ -43,9 +45,9 @@ pub fn bash() -> String {
         firsts.join(" ")
     ));
     out.push_str("    case \"${COMP_WORDS[1]}\" in\n");
-    for first in first_words() {
+    for first in all_first_words() {
         let mut words: Vec<String> = Vec::new();
-        for command in COMMANDS.iter().filter(|c| c.name.split(' ').next() == Some(first)) {
+        for command in all_commands().filter(|c| c.name.split(' ').next() == Some(first)) {
             if let Some((_, second)) = command.name.split_once(' ') {
                 words.push(second.to_string());
             }
@@ -64,11 +66,8 @@ pub fn bash() -> String {
 #[must_use]
 pub fn zsh() -> String {
     let mut out = String::from("#compdef azdrive\n# zsh completion for azdrive (written by: azdrive completions zsh)\n_azdrive() {\n  local -a commands\n  commands=(\n");
-    for first in first_words() {
-        let summary = COMMANDS
-            .iter()
-            .find(|c| c.name.split(' ').next() == Some(first))
-            .map_or("", |c| c.summary);
+    for first in all_first_words() {
+        let summary = summary_of_first_word(first);
         out.push_str(&format!(
             "    '{first}:{}'\n",
             quoted(&summary.replace(':', " -"))
@@ -78,10 +77,10 @@ pub fn zsh() -> String {
         out.push_str(&format!("    '{word}:see the mail server documentation'\n"));
     }
     out.push_str("  )\n  if (( CURRENT == 2 )); then\n    _describe 'command' commands\n    return\n  fi\n  case $words[2] in\n");
-    for first in first_words() {
+    for first in all_first_words() {
         out.push_str(&format!("    {first})\n      _arguments \\\n"));
         let mut specs: Vec<String> = Vec::new();
-        for command in COMMANDS.iter().filter(|c| c.name.split(' ').next() == Some(first)) {
+        for command in all_commands().filter(|c| c.name.split(' ').next() == Some(first)) {
             for flag in all_flags(command) {
                 let help = quoted(&flag.help.replace(['[', ']'], "|"));
                 let (equals, action) = if flag.value.is_some() {
@@ -105,11 +104,8 @@ pub fn zsh() -> String {
 #[must_use]
 pub fn fish() -> String {
     let mut out = String::from("# fish completion for azdrive (written by: azdrive completions fish)\ncomplete -c azdrive -f\n");
-    for first in first_words() {
-        let summary = COMMANDS
-            .iter()
-            .find(|c| c.name.split(' ').next() == Some(first))
-            .map_or("", |c| c.summary);
+    for first in all_first_words() {
+        let summary = summary_of_first_word(first);
         out.push_str(&format!(
             "complete -c azdrive -n '__fish_use_subcommand' -a {first} -d '{}'\n",
             quoted(summary)
@@ -120,9 +116,9 @@ pub fn fish() -> String {
             "complete -c azdrive -n '__fish_use_subcommand' -a {word} -d 'see the mail server documentation'\n"
         ));
     }
-    for first in first_words() {
+    for first in all_first_words() {
         let mut seen: Vec<&str> = Vec::new();
-        for command in COMMANDS.iter().filter(|c| c.name.split(' ').next() == Some(first)) {
+        for command in all_commands().filter(|c| c.name.split(' ').next() == Some(first)) {
             if let Some((_, second)) = command.name.split_once(' ') {
                 out.push_str(&format!(
                     "complete -c azdrive -n '__fish_seen_subcommand_from {first}' -a {second} -d '{}'\n",
