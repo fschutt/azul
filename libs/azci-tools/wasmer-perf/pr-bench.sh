@@ -38,6 +38,7 @@ fi
 echo "=================== the two builds"
 git clone -q --no-checkout "$FORK" "$T/src" 2>&1 | tail -n 2
 git -C "$T/src" fetch -q origin "$PR_SHA" 2>&1 | tail -n 2
+for v in PR_SHA2 PR_SHA3; do [ -n "${!v:-}" ] && git -C "$T/src" fetch -q origin "${!v}" 2>&1 | tail -n 2; done
 git -C "$T/src" checkout -q "$BASE" 2>&1 | tail -n 2
 git -C "$T/src" submodule -q update --init --depth 1 lib/napi tests/wast/spec wasmer-test-files 2>&1 | tail -n 2
 echo "RESULT | ref | stock $(git -C "$T/src" rev-parse HEAD) | branch $PR_SHA | parent of the branch $(git -C "$T/src" rev-parse "$PR_SHA^")"
@@ -52,6 +53,12 @@ build() { # <label> <sha>: builds into $T/wasmer-<label>
 }
 build stock "$BASE"
 build branch "$PR_SHA"
+# PR_SHA2 and PR_SHA3 (optional): more heads built and measured next to the first, as wasmer-branch2 and wasmer-branch3 (a comparison of two stages of one branch)
+EXTRA=()
+for n in 2 3; do
+  v="PR_SHA$n"
+  if [ -n "${!v:-}" ]; then build "branch$n" "${!v}"; [ -x "$T/wasmer-branch$n" ] && EXTRA+=("$T/wasmer-branch$n"); fi
+done
 [ -x "$T/wasmer-stock" ] && [ -x "$T/wasmer-branch" ] || { tail -n 20 "$T/log/build-branch.log" | cut -c1-200; echo "RESULT | prbench | blocked | a build failed"; exit 0; }
 git -C "$T/src" checkout -q "$BASE" 2>&1 | tail -n 1
 
@@ -119,11 +126,14 @@ PYF
     echo "RESULT | readdir | $label | lsdump of the mixed folder | $(tail -n 1 "$T/lsdump-$label.txt") | md5 of the dump $(md5sum < "$T/lsdump-$label.txt" | cut -c1-12), $(wc -l < "$T/lsdump-$label.txt") lines"
   }
   rdeng stock "$T/wasmer-stock"; rdeng branch "$T/wasmer-branch"
-  if cmp -s "$T/lsdump-stock.txt" "$T/lsdump-branch.txt"; then echo "RESULT | readdir | the dump of the mixed folder is byte for byte the same on stock and on the branch (names, d_type, d_ino, st_ino)"; else echo "RESULT | readdir | the dumps DIFFER:"; diff "$T/lsdump-stock.txt" "$T/lsdump-branch.txt" | head -n 20 | cut -c1-160; fi
-  "$B/lsdump-native" "$RDT/mixed" | sed 's/ ino [0-9]* stat_ino [0-9]*//' | sort > "$T/lsdump-native.txt"
-  sed 's/ ino [0-9]* stat_ino [0-9]*//' "$T/lsdump-branch.txt" | sort > "$T/lsdump-branch-names.txt"
-  echo "RESULT | readdir | names and d_type of the mixed folder, native against the branch: $(diff <(grep -v '^entries' "$T/lsdump-native.txt") <(grep -v '^entries' "$T/lsdump-branch-names.txt") > /dev/null && echo equal || echo DIFFERENT)"
-  for eng in native "$T/wasmer-stock" "$T/wasmer-branch"; do
+  for e in "${EXTRA[@]}"; do rdeng "$(basename "$e" | sed 's/^wasmer-//')" "$e"; done
+  for lab in branch $(for e in "${EXTRA[@]}"; do basename "$e" | sed 's/^wasmer-//'; done); do
+    if cmp -s "$T/lsdump-stock.txt" "$T/lsdump-$lab.txt"; then echo "RESULT | readdir | the dump of the mixed folder is byte for byte the same on stock and on $lab (names, d_type, d_ino, st_ino)"; else echo "RESULT | readdir | the dumps of stock and $lab DIFFER:"; diff "$T/lsdump-stock.txt" "$T/lsdump-$lab.txt" | head -n 20 | cut -c1-160; fi
+  done
+  "$B/lsdump-native" "$RDT/mixed" | grep -v '^entries' | awk '{print $1}' | sort > "$T/lsdump-native-names.txt"
+  grep -v '^entries' "$T/lsdump-branch.txt" | awk '{print $1}' | sort > "$T/lsdump-branch-names.txt"
+  echo "RESULT | readdir | names of the mixed folder, native against the branch: $(cmp -s "$T/lsdump-native-names.txt" "$T/lsdump-branch-names.txt" && echo equal || echo DIFFERENT) ($(wc -l < "$T/lsdump-native-names.txt") names; the numbers of d_type differ between Linux and WASI and are not compared)"
+  for eng in native "$T/wasmer-stock" "$T/wasmer-branch" "${EXTRA[@]}"; do
     if [ "$eng" = native ]; then
       wl "rd 20 passes d10k names" native "$B/rd-native" "$RDT/d10k" 20
       wl "rd 5 passes d10k stat" native "$B/rd-native" "$RDT/d10k" 5 s
@@ -135,7 +145,7 @@ PYF
     fi
   done
 fi
-for eng in native "$T/wasmer-stock" "$T/wasmer-branch"; do
+for eng in native "$T/wasmer-stock" "$T/wasmer-branch" "${EXTRA[@]}"; do
   n="$(basename "$eng")"
   if [ "$eng" = native ]; then
     wl "find -type f" native find "$TREE" -type f
