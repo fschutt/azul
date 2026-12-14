@@ -40,15 +40,15 @@ CMD=()
 VARS=()
 
 left() { echo $((HARD_S - (SECONDS - START))); }
-say() { echo "RESULT | ev | $*"; }
-disk() { say "disk | $1 | $(df -h / /mnt 2>/dev/null | awk 'NR>1{printf "%s %s free of %s; ", $6, $4, $2}')"; }
+note() { echo "RESULT | ev | $*"; }
+disk() { note "disk | $1 | $(df -h / /mnt 2>/dev/null | awk 'NR>1{printf "%s %s free of %s; ", $6, $4, $2}')"; }
 stat_row() { echo "$@" | tr ' ' '\n' | grep . | sort -n | awk '{v[NR] = $1} END{if (NR) printf "median %.2f s of %d (min %.2f, max %.2f)", v[int((NR + 1) / 2)], NR, v[1], v[NR]; else printf "no value"}'; }
 medv() { echo "$@" | tr ' ' '\n' | grep . | sort -n | awk '{v[NR] = $1} END{if (NR) printf "%.3f", v[int((NR + 1) / 2)]; else print "0"}'; }
 phase() { # <name> <function>: runs a phase, says how long it took, never stops the script
   local name="$1" t0=$SECONDS code; shift
   echo "=================== phase $name (at $((SECONDS - START)) s of the script, $(left) s left of HARD_S)"
   "$@"; code=$?
-  say "phase $name | exit $code | $((SECONDS - t0)) s | at $((SECONDS - START)) s of the script"
+  note "phase $name | exit $code | $((SECONDS - t0)) s | at $((SECONDS - START)) s of the script"
   return 0
 }
 summary() { [ -n "${GITHUB_STEP_SUMMARY:-}" ] && printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY"; return 0; }
@@ -83,7 +83,7 @@ timed() {
   /usr/bin/time -f "%e %U %S %M" -o "$T/log/t-$lbl" timeout 1500 "${CMD[@]}" > "$T/log/o-$lbl.log" 2>&1
   T_CODE=$?
   if [ "$T_CODE" -eq 0 ] && grep -q Finished "$T/log/o-$lbl.log"; then read -r T_WALL T_USER T_SYS T_RSS < <(tail -n 1 "$T/log/t-$lbl"); return 0; fi
-  say "build failed | $lbl | exit $T_CODE | $(grep -a -m1 -E '^error|panicked|could not' "$T/log/o-$lbl.log" | cut -c1-200)"
+  note "build failed | $lbl | exit $T_CODE | $(grep -a -m1 -E '^error|panicked|could not' "$T/log/o-$lbl.log" | cut -c1-200)"
   tail -n 4 "$T/log/o-$lbl.log" | cut -c1-200
   return 1
 }
@@ -93,7 +93,7 @@ mkhome() { # <variant> <module names...>: the artifacts under the cache file nam
   local v="$1" n; shift
   mkdir -p "$T/home-$v/$REL"
   for n in "$@"; do cp "${ARTF[$n]}" "$T/home-$v/$REL/${DIGEST[$n]}.bin"; done
-  for n in "$@"; do say "home $v | $n installed as ${DIGEST[$n]}.bin | sha256 $(sha256sum "$T/home-$v/$REL/${DIGEST[$n]}.bin" | cut -c1-16)"; done
+  for n in "$@"; do note "home $v | $n installed as ${DIGEST[$n]}.bin | sha256 $(sha256sum "$T/home-$v/$REL/${DIGEST[$n]}.bin" | cut -c1-16)"; done
 }
 checkhome() { # <variant> <module>: did the engine keep the artifact?
   [ "$(sha256sum "$T/home-$1/$REL/${DIGEST[$2]}.bin" 2> /dev/null | cut -c1-16)" = "$(sha256sum "${ARTF[$2]}" | cut -c1-16)" ] && echo "unchanged (the engine used it)" || echo "REPLACED (the engine did not accept it)"
@@ -111,23 +111,23 @@ wp_setup ev
 
 # ----------------------------------------------------------------------------- 1 setup
 ph_setup() {
-  [ "$(uname -m)" = x86_64 ] || { say "not run | x86-64 only (the stored artifacts are x86-64-v3)"; return 1; }
+  [ "$(uname -m)" = x86_64 ] || { note "not run | x86-64 only (the stored artifacts are x86-64-v3)"; return 1; }
   disk start
   sudo apt-get update -qq > /dev/null 2>&1
   sudo apt-get install -y -qq strace time > /dev/null 2>&1
   wp_perf_tools
   sudo mount -o remount,mode=755 /sys/kernel/tracing > /dev/null 2>&1
-  say "tools | $(strace -V 2>&1 | head -n 1) | $(/usr/bin/time --version 2>&1 | head -n 1) | tracefs mode $(stat -c %a /sys/kernel/tracing 2>/dev/null || echo none)"
+  note "tools | $(strace -V 2>&1 | head -n 1) | $(/usr/bin/time --version 2>&1 | head -n 1) | tracefs mode $(stat -c %a /sys/kernel/tracing 2>/dev/null || echo none)"
   # the engine of the store (phase 6 repeats the failure on it) and the stored artifacts: the token of the runner is used here and then dropped
   wp_engine "$STORE_RUN" "$T/engine-store" && WSTORE="$WP_ENGINE_FILE"
   mkdir -p "$T/arts"
-  gh run download "$ARTIFACT_RUN" --repo fschutt/azul -n remote-Linux -D "$T/arts" > "$T/log/dl-arts.log" 2>&1 || { cat "$T/log/dl-arts.log"; say "stored artifacts | none (run $ARTIFACT_RUN did not download)"; }
+  gh run download "$ARTIFACT_RUN" --repo fschutt/azul -n remote-Linux -D "$T/arts" > "$T/log/dl-arts.log" 2>&1 || { cat "$T/log/dl-arts.log"; note "stored artifacts | none (run $ARTIFACT_RUN did not download)"; }
   unset GH_TOKEN GITHUB_TOKEN
   # LLVM 23 for the engine, as engine-build.sh installs it
   wp_get "$T/dl/llvm.sh" https://apt.llvm.org/llvm.sh
   sudo bash "$T/dl/llvm.sh" 23 > "$T/log/llvm-sh.log" 2>&1; echo "llvm.sh exit $?"
   sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev >> "$T/log/llvm-sh.log" 2>&1; echo "apt dev exit $?"
-  [ -x /usr/lib/llvm-23/bin/llvm-config ] || { tail -n 5 "$T/log/llvm-sh.log"; say "setup | no llvm-config 23"; return 1; }
+  [ -x /usr/lib/llvm-23/bin/llvm-config ] || { tail -n 5 "$T/log/llvm-sh.log"; note "setup | no llvm-config 23"; return 1; }
   disk "after setup"
   return 0
 }
@@ -137,9 +137,9 @@ ph_engine() {
   local ws="$T/wasmer-src" tgt="$T/engine-target" t0 mine want avail
   avail="$(df -BG --output=avail /mnt 2> /dev/null | tail -n 1 | tr -dc 0-9)"
   if [ "${avail:-0}" -ge 12 ] && sudo mkdir -p /mnt/wperf 2> /dev/null && sudo chown "$(id -u):$(id -g)" /mnt/wperf 2> /dev/null; then tgt=/mnt/wperf/engine-target; fi
-  say "engine | target folder $tgt"
+  note "engine | target folder $tgt"
   git clone -q --depth 1 --branch v7.6.0 https://github.com/wasmerio/wasmer.git "$ws" 2>&1 | tail -n 2
-  (cd "$ws" && git submodule -q update --init --depth 1 lib/napi 2>&1 | tail -n 1; say "source | $(git rev-parse HEAD) | $(git describe --tags 2>/dev/null)")
+  (cd "$ws" && git submodule -q update --init --depth 1 lib/napi 2>&1 | tail -n 1; note "source | $(git rev-parse HEAD) | $(git describe --tags 2>/dev/null)")
   python3 -I - "$HERE/handover" "$ws" <<'PYX'
 import os, subprocess, sys
 series, ws = sys.argv[1:3]
@@ -155,21 +155,21 @@ PYX
   (cd "$ws" && git remote add fork "$FORK" 2> /dev/null; git fetch -q --depth 1 fork "$STRIPPED_SHA" 2>&1 | tail -n 2
    git add -A -- . ':!lib/napi' 2> /dev/null
    mine="$(git write-tree)"; want="$(git rev-parse 'FETCH_HEAD^{tree}')"
-   say "series | tree $mine | stripped branch $STRIPPED_SHA tree $want | $([ "$mine" = "$want" ] && echo EQUAL || echo DIFFERENT)"
+   note "series | tree $mine | stripped branch $STRIPPED_SHA tree $want | $([ "$mine" = "$want" ] && echo EQUAL || echo DIFFERENT)"
    [ "$mine" = "$want" ] || git diff --cached --stat "$want" 2> /dev/null | tail -n 12)
-  python3 -I "$HERE/local-patches.py" "$ws" perfidx || { say "engine | local patch perfidx did not apply"; return 1; }
+  python3 -I "$HERE/local-patches.py" "$ws" perfidx || { note "engine | local patch perfidx did not apply"; return 1; }
   (cd "$ws" && rustup toolchain install --profile minimal --no-self-update 2>&1 | tail -n 1; rustup show active-toolchain 2>&1 | head -n 1)
   t0=$SECONDS
   (cd "$ws" && LLVM_SYS_231_PREFIX=/usr/lib/llvm-23 CARGO_TARGET_DIR="$tgt" CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=line-tables-only RUSTFLAGS="-C force-frame-pointers=yes" \
     timeout 3300 cargo build --release --manifest-path lib/cli/Cargo.toml --features "$FEATURES" --bin wasmer --locked > "$T/log/build.log" 2>&1; echo "cargo exit $?")
-  say "engine build | $((SECONDS - t0)) s | features $FEATURES | $(grep -a -m3 -E '^error' -A4 "$T/log/build.log" | cut -c1-200 | tr '\n' ' ')"
+  note "engine build | $((SECONDS - t0)) s | features $FEATURES | $(grep -a -m3 -E '^error' -A4 "$T/log/build.log" | cut -c1-200 | tr '\n' ' ')"
   if [ -x "$tgt/release/wasmer" ]; then
     W="$tgt/release/wasmer"; ENGINE_NOTE="engine: the series of ten patches and perfidx, built in this job"
-    say "engine | $W | $(stat -c %s "$W") bytes | sha384 $(sha384sum "$W" | cut -c1-24) | $("$W" --version 2>&1 | head -n 1)"
+    note "engine | $W | $(stat -c %s "$W") bytes | sha384 $(sha384sum "$W" | cut -c1-24) | $("$W" --version 2>&1 | head -n 1)"
   else
     tail -n 30 "$T/log/build.log" | cut -c1-220
     if [ -n "$WSTORE" ]; then W="$WSTORE"; ENGINE_NOTE="engine: THE STORE ENGINE of run $STORE_RUN (the series did not build; this is not the engine the job was made for)"; fi
-    say "engine | the series did not build | $ENGINE_NOTE"
+    note "engine | the series did not build | $ENGINE_NOTE"
     return 1
   fi
   disk "after the engine build"
@@ -180,24 +180,24 @@ PYX
 # The engine does not take the stored artifacts, or there are none: compile them here with LLVM for x86-64-v3 (about 10 minutes).
 l3_compile() {
   local n mf
-  say "l3 | compiling rustc.wasm and cargo.wasm here with LLVM (x86-64-v3, opt aggressive, the default of the engine)"
+  note "l3 | compiling rustc.wasm and cargo.wasm here with LLVM (x86-64-v3, opt aggressive, the default of the engine)"
   for n in rustc cargo; do
     mf="$(modfile "$n")"
     /usr/bin/time -f "%e %M %x" -o "$T/log/c3-$n.time" timeout 2400 "$W" compile "$mf" -o "$T/l3c.$n.wasmu" --llvm --target x86_64-unknown-linux-gnu "${V3FLAGS[@]}" < /dev/null > "$T/log/c3-$n.log" 2>&1
-    say "l3 compile | $n | $(tail -n 1 "$T/log/c3-$n.time") (wall s, peak kB, exit) | $(stat -c %s "$T/l3c.$n.wasmu" 2> /dev/null || echo 0) bytes"
+    note "l3 compile | $n | $(tail -n 1 "$T/log/c3-$n.time") (wall s, peak kB, exit) | $(stat -c %s "$T/l3c.$n.wasmu" 2> /dev/null || echo 0) bytes"
     ARTF[$n]="$T/l3c.$n.wasmu"
   done
   mkhome l3 rustc cargo
   touch_modules "$T/home-l3"
 }
 ph_modules() {
-  [ -x "$W" ] || { say "modules | no engine"; return 1; }
+  [ -x "$W" ] || { note "modules | no engine"; return 1; }
   rustup toolchain install 1.98.1 --profile minimal --no-self-update -t wasm32-wasip1 > /dev/null 2>&1
   (cd "$T/dl" && mkdir -p rust cargo && cd rust && npm pack @ai-ecoverse/wasi-rustc@1.98.1-10 --ignore-scripts > /dev/null 2>&1 && tar -xzf ./*.tgz)
   (cd "$T/dl/cargo" && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts > /dev/null 2>&1 && tar -xzf ./*.tgz)
   R="$T/dl/rust/package"; C="$T/dl/cargo/package"
-  [ -f "$R/bin/rustc.wasm" ] && [ -f "$C/bin/cargo.wasm" ] || { say "modules | the npm packages of rustc and cargo did not unpack"; return 1; }
-  say "modules | rustc.wasm $(stat -c %s "$R/bin/rustc.wasm") bytes | cargo.wasm $(stat -c %s "$C/bin/cargo.wasm") bytes | native $(RUSTUP_TOOLCHAIN=1.98.1 rustc -vV | sed -n 2p)"
+  [ -f "$R/bin/rustc.wasm" ] && [ -f "$C/bin/cargo.wasm" ] || { note "modules | the npm packages of rustc and cargo did not unpack"; return 1; }
+  note "modules | rustc.wasm $(stat -c %s "$R/bin/rustc.wasm") bytes | cargo.wasm $(stat -c %s "$C/bin/cargo.wasm") bytes | native $(RUSTUP_TOOLCHAIN=1.98.1 rustc -vV | sed -n 2p)"
   # the project: the regex set, vendored
   PROJ="$T/sets/regex"; PROJ0="$T/sets/regex-clean"
   mkdir -p "$PROJ/src" "$T/tmp" "$T/home"
@@ -206,13 +206,13 @@ ph_modules() {
   (cd "$PROJ" && mkdir -p .cargo && RUSTUP_TOOLCHAIN=1.98.1 cargo vendor --versioned-dirs vendor > .cargo/config.toml 2> "$T/log/vendor.log")
   sed 's|directory = "vendor"|directory = "/work/vendor"|' "$PROJ/.cargo/config.toml" > "$PROJ/.cargo/wasm-config.toml"
   cp -a "$PROJ" "$PROJ0"
-  say "project regex | $(find "$PROJ/vendor" -maxdepth 1 -mindepth 1 -type d | wc -l) crates | $(find "$PROJ/vendor" -name '*.rs' | xargs cat | wc -l) lines of Rust | $(ls "$PROJ/vendor" | tr '\n' ' ')"
-  say "project regex | wasm32-wasip1 installed for 1.98.1: $(RUSTUP_TOOLCHAIN=1.98.1 rustup target list --installed 2> /dev/null | tr '\n' ' ')"
+  note "project regex | $(find "$PROJ/vendor" -maxdepth 1 -mindepth 1 -type d | wc -l) crates | $(find "$PROJ/vendor" -name '*.rs' | xargs cat | wc -l) lines of Rust | $(ls "$PROJ/vendor" | tr '\n' ' ')"
+  note "project regex | wasm32-wasip1 installed for 1.98.1: $(RUSTUP_TOOLCHAIN=1.98.1 rustup target list --installed 2> /dev/null | tr '\n' ' ')"
   # which cache file does the engine use for each module? Run each once with Cranelift in a scratch home
   LEARN="$T/home-learn"; mkdir -p "$LEARN"
   touch_modules "$LEARN"
   REL="$(dirname "$(cd "$LEARN" && find cache -type f -name '*.bin' | head -n 1)")"
-  say "modules | cache folder $REL | .bin files after the learning runs: $(cd "$LEARN" && find cache -type f -name '*.bin' -printf '%f %s; ')"
+  note "modules | cache folder $REL | .bin files after the learning runs: $(cd "$LEARN" && find cache -type f -name '*.bin' -printf '%f %s; ')"
   # the stored LLVM artifacts: the key is "sha384:" and the sha384 of the module, the cache file is named by the sha256 of the same bytes
   local aj adir n d f mf have st
   aj="$(find "$T/arts" -name artifacts.json 2> /dev/null | head -n 1)"; adir="$(dirname "${aj:-/nonexistent}")"
@@ -220,7 +220,7 @@ ph_modules() {
     DIGEST[$n]=""; ARTF[$n]=""
     mf="$(modfile "$n")"
     st="$(cachestem "$(sha256sum "$mf" | cut -d' ' -f1)")"
-    [ -n "$st" ] || { say "modules | $n | the engine wrote no cache file named by the sha256 of the module"; continue; }
+    [ -n "$st" ] || { note "modules | $n | the engine wrote no cache file named by the sha256 of the module"; continue; }
     DIGEST[$n]="$st"
     [ -n "$aj" ] || continue
     d=""; f=""
@@ -235,8 +235,8 @@ PYA
     have="sha384:$(sha384sum "$mf" | cut -d' ' -f1)"
     if [ -n "$d" ] && [ "$have" = "$d" ]; then
       ARTF[$n]="$adir/$f"
-      say "modules | $n | stored artifact $f, same module (sha384 key equal) | $(stat -c %s "${ARTF[$n]}") bytes | cache file $st.bin"
-    else say "modules | $n | the module here ($have) is NOT the module of the stored artifact (${d:-none})"; fi
+      note "modules | $n | stored artifact $f, same module (sha384 key equal) | $(stat -c %s "${ARTF[$n]}") bytes | cache file $st.bin"
+    else note "modules | $n | the module here ($have) is NOT the module of the stored artifact (${d:-none})"; fi
   done
   mkdir -p "$T/home-cl/$REL"
   L3_OK=0
@@ -244,16 +244,16 @@ PYA
     if [ -n "${ARTF[rustc]}" ] && [ -n "${ARTF[cargo]}" ]; then
       mkhome l3 rustc cargo
       touch_modules "$T/home-l3"
-      say "home l3 | the stored artifacts after one run: rustc $(checkhome l3 rustc); cargo $(checkhome l3 cargo)"
+      note "home l3 | the stored artifacts after one run: rustc $(checkhome l3 rustc); cargo $(checkhome l3 cargo)"
       [ "$(checkhome l3 rustc)" = "unchanged (the engine used it)" ] && [ "$(checkhome l3 cargo)" = "unchanged (the engine used it)" ] && L3_OK=1
     fi
     if [ "$L3_OK" != 1 ]; then
       l3_compile
       [ "$(checkhome l3 rustc)" = "unchanged (the engine used it)" ] && [ "$(checkhome l3 cargo)" = "unchanged (the engine used it)" ] && L3_OK=1
-      say "home l3 | the compiled artifacts after one run: rustc $(checkhome l3 rustc); cargo $(checkhome l3 cargo)"
+      note "home l3 | the compiled artifacts after one run: rustc $(checkhome l3 rustc); cargo $(checkhome l3 cargo)"
     fi
   fi
-  say "modules | variant l3 usable: $L3_OK"
+  note "modules | variant l3 usable: $L3_OK"
   disk "after the modules"
   return 0
 }
@@ -261,14 +261,14 @@ PYA
 # ----------------------------------------------------------------------------- 4 timed reps
 ph_timed() {
   local v i
-  [ -x "$W" ] && [ -n "$PROJ" ] || { say "timed | no engine or project"; return 1; }
+  [ -x "$W" ] && [ -n "$PROJ" ] || { note "timed | no engine or project"; return 1; }
   VARS=(native cl)
   [ "$L3_OK" = 1 ] && VARS+=(l3)
-  say "timed | $ENGINE_NOTE | variants ${VARS[*]} | $ROUNDS rounds | jobs $JOBS | $(nproc) cpus"
+  note "timed | $ENGINE_NOTE | variants ${VARS[*]} | $ROUNDS rounds | jobs $JOBS | $(nproc) cpus"
   echo "--- the first run of each variant (cl compiles rustc.wasm and cargo.wasm now; l3 loads two artifacts; native is an ordinary build)"
   for v in "${VARS[@]}"; do
     vcmd "$v" "td-$v-first"
-    if timed "$v-first"; then FIRST[$v]="$T_WALL"; MDG[$v]="$(rl_digest "td-$v-first")"; say "timed | first run | $v | wall $T_WALL s | user $T_USER s | system $T_SYS s | maxrss $T_RSS kB | rlib digest ${MDG[$v]}"; fi
+    if timed "$v-first"; then FIRST[$v]="$T_WALL"; MDG[$v]="$(rl_digest "td-$v-first")"; note "timed | first run | $v | wall $T_WALL s | user $T_USER s | system $T_SYS s | maxrss $T_RSS kB | rlib digest ${MDG[$v]}"; fi
   done
   echo "--- $ROUNDS rounds, the variants interleaved (clean: no tracing, no perf, no strace)"
   for i in $(seq 1 "$ROUNDS"); do
@@ -276,14 +276,14 @@ ph_timed() {
       vcmd "$v" "td-$v-$i"
       if timed "$v-$i"; then
         TS[$v]="${TS[$v]:-} $T_WALL"; CPU[$v]="${CPU[$v]:-} $(awk -v u="$T_USER" -v s="$T_SYS" 'BEGIN{printf "%.2f", u + s}')"
-        say "timed | round $i | $v | wall $T_WALL s | user $T_USER s | system $T_SYS s | maxrss $T_RSS kB | rlib digest $(rl_digest "td-$v-$i")"
+        note "timed | round $i | $v | wall $T_WALL s | user $T_USER s | system $T_SYS s | maxrss $T_RSS kB | rlib digest $(rl_digest "td-$v-$i")"
       fi
     done
   done
   echo "--- result"
-  for v in "${VARS[@]}"; do say "timed | $v | first run ${FIRST[$v]:-n/a} s | warm $(stat_row ${TS[$v]:-}) | cpu (user+system) $(stat_row ${CPU[$v]:-}) | measured (run $RID)"; done
-  say "timed | rlib digests (equal: the same bytes in every rlib): $(for v in "${VARS[@]}"; do printf '%s %s; ' "$v" "${MDG[$v]:-n/a}"; done)"
-  [ "$L3_OK" = 1 ] && say "timed | the artifacts of l3 after the rounds: rustc $(checkhome l3 rustc); cargo $(checkhome l3 cargo)"
+  for v in "${VARS[@]}"; do note "timed | $v | first run ${FIRST[$v]:-n/a} s | warm $(stat_row ${TS[$v]:-}) | cpu (user+system) $(stat_row ${CPU[$v]:-}) | measured (run $RID)"; done
+  note "timed | rlib digests (equal: the same bytes in every rlib): $(for v in "${VARS[@]}"; do printf '%s %s; ' "$v" "${MDG[$v]:-n/a}"; done)"
+  [ "$L3_OK" = 1 ] && note "timed | the artifacts of l3 after the rounds: rustc $(checkhome l3 rustc); cargo $(checkhome l3 cargo)"
   local nat cl l3 ncpu clcpu l3cpu
   nat="$(medv ${TS[native]:-})"; cl="$(medv ${TS[cl]:-})"; l3="$(medv ${TS[l3]:-})"
   ncpu="$(medv ${CPU[native]:-})"; clcpu="$(medv ${CPU[cl]:-})"; l3cpu="$(medv ${CPU[l3]:-})"
@@ -306,7 +306,7 @@ rec_stat() { # <variant> <out dir>: perf stat and /usr/bin/time -v around one bu
   vcmd "$v" "td-$v-rec-stat"
   /usr/bin/time -v -o "$out/time-stat.txt" timeout 600 "$PERF" stat -e task-clock,context-switches,cpu-migrations,page-faults,cycles,instructions -o "$out/perf-stat.txt" -- "${CMD[@]}" > "$T/log/rec-stat-$v.log" 2>&1
   code=$?
-  say "record | stat | $v | exit $code | $(grep -a -E 'task-clock|cycles|instructions' "$out/perf-stat.txt" | tr -s ' ' | tr '\n' ';' | cut -c1-220) | peak rss $(grep -a 'Maximum resident' "$out/time-stat.txt" | awk '{print $NF}') kB (recorded rep)"
+  note "record | stat | $v | exit $code | $(grep -a -E 'task-clock|cycles|instructions' "$out/perf-stat.txt" | tr -s ' ' | tr '\n' ';' | cut -c1-220) | peak rss $(grep -a 'Maximum resident' "$out/time-stat.txt" | awk '{print $NF}') kB (recorded rep)"
 }
 rec_perf() { # <variant> <out dir>: perf record of one build (the perf map names the generated code), then the layers and the hottest symbols
   local v="$1" out="$2" nat="" code data
@@ -315,7 +315,7 @@ rec_perf() { # <variant> <out dir>: perf record of one build (the perf map names
   vcmd "$v" "td-$v-rec-perf"; WK_PROF=0
   /usr/bin/time -v -o "$out/time-perf.txt" timeout 600 "$PERF" record -F 999 -g -o "$data" -- "${CMD[@]}" > "$T/log/rec-perf-$v.log" 2>&1
   code=$?
-  say "record | perf record | $v | exit $code | data $(stat -c %s "$data" 2> /dev/null || echo 0) bytes | $(tail -n 2 "$T/log/rec-perf-$v.log" | tr '\n' ' ' | cut -c1-160)"
+  note "record | perf record | $v | exit $code | data $(stat -c %s "$data" 2> /dev/null || echo 0) bytes | $(tail -n 2 "$T/log/rec-perf-$v.log" | tr '\n' ' ' | cut -c1-160)"
   "$PERF" report -i "$data" --stdio --no-children -g none --sort dso,sym -F overhead,dso,sym 2> /dev/null | grep -v -E '^#|^$' > "$T/perf-$v.report.txt"
   python3 -I "$REC/perf-layers.py" "$T/perf-$v.report.txt" --label "$v" --top 30 --time "$out/time-stat.txt" --stat "$out/perf-stat.txt" --out "$out" $nat
   if [ "$v" != native ]; then echo "--- finer groups of the same report (perf-classify.py)"; python3 -I "$HERE/perf-classify.py" "$T/perf-$v.report.txt" 5 | cut -c1-170; fi
@@ -326,7 +326,7 @@ rec_trace() { # <variant> <out dir>: the guest system calls, from the trace log 
   WK_LOG='warn,wasmer_wasix=trace'; vcmd "$v" "td-$v-rec-trace"; WK_LOG=""
   /usr/bin/time -v -o "$out/time-trace.txt" timeout 1500 "${CMD[@]}" 2>&1 > "$T/log/rec-trace-$v.stdout" | python3 -I "$REC/trace-aggregate.py" --out "$out" --label "$v"
   code="${PIPESTATUS[0]}"
-  say "record | trace | $v | exit $code | $((SECONDS - t0)) s (recorded rep: not a result)"
+  note "record | trace | $v | exit $code | $((SECONDS - t0)) s (recorded rep: not a result)"
   python3 -I - "$out/trace-summary.json" <<'PYT'
 import json, sys
 try:
@@ -344,33 +344,33 @@ rec_sys() { # <variant> <out dir>: the system calls of the host process: perf tr
   vcmd "$v" "td-$v-rec-sys"
   if perf_trace_ok; then
     timeout 600 "$PERF" trace -s -o "$T/sys-$v.txt" -- "${CMD[@]}" > "$T/log/rec-sys-$v.log" 2>&1; code=$?
-    if python3 -I "$REC/host-syscalls.py" "$T/sys-$v.txt" --kind perf-trace --label "$v" --out "$out"; then say "record | host syscalls | $v | perf trace -s worked | exit $code"; return 0; fi
+    if python3 -I "$REC/host-syscalls.py" "$T/sys-$v.txt" --kind perf-trace --label "$v" --out "$out"; then note "record | host syscalls | $v | perf trace -s worked | exit $code"; return 0; fi
   fi
-  say "record | host syscalls | $v | perf trace -s did not work here, using strace -f -c -w"
+  note "record | host syscalls | $v | perf trace -s did not work here, using strace -f -c -w"
   vcmd "$v" "td-$v-rec-sys2"
   timeout 600 strace -f -c -w -o "$T/sys-$v.txt" "${CMD[@]}" > "$T/log/rec-sys2-$v.log" 2>&1; code=$?
   python3 -I "$REC/host-syscalls.py" "$T/sys-$v.txt" --kind strace --label "$v" --out "$out"
-  say "record | host syscalls | $v | strace -f -c -w | exit $code"
+  note "record | host syscalls | $v | strace -f -c -w | exit $code"
 }
 ph_record() {
   local v out t0=$SECONDS
-  [ -x "$W" ] && [ -n "$PERF" ] && [ -n "$PROJ" ] || { say "record | no engine, no perf or no project"; return 1; }
+  [ -x "$W" ] && [ -n "$PERF" ] && [ -n "$PROJ" ] || { note "record | no engine, no perf or no project"; return 1; }
   # does the engine log the close of a system call? A short run (cargo.wasm --version) with the same filter, through the aggregator
   echo "--- preflight: a run of cargo.wasm --version with RUST_LOG=warn,wasmer_wasix=trace through trace-aggregate.py"
   timeout 120 env "WASMER_DIR=$T/home-cl" "RUST_LOG=warn,wasmer_wasix=trace" "$W" run --cranelift --stack-size 33554432 "$C/bin/cargo.wasm" --volume "$C:/cargo" --env HOME=/tmp -- --version 2>&1 > /dev/null \
     | python3 -I "$REC/trace-aggregate.py" --out "$T/pf-out" --label preflight --raw-mb 0 | sed -n '1,16p'
   for v in l3 cl native; do
     [ "$v" = l3 ] && [ "$L3_OK" != 1 ] && continue
-    if [ $((SECONDS - t0)) -gt "$REC_CAP_S" ] || [ "$(left)" -lt 1800 ]; then say "record | $v | not run: the cap of the phase ($REC_CAP_S s) or the time left ($(left) s)"; continue; fi
+    if [ $((SECONDS - t0)) -gt "$REC_CAP_S" ] || [ "$(left)" -lt 1800 ]; then note "record | $v | not run: the cap of the phase ($REC_CAP_S s) or the time left ($(left) s)"; continue; fi
     out="$OUTD/record-$v-$RID"; mkdir -p "$out"
     echo "=================== recorded reps of $v (each tool its own repetition; their wall time is NOT a result)"
     rec_stat "$v" "$out"
     rec_perf "$v" "$out"
     [ "$v" = native ] || rec_trace "$v" "$out"
     rec_sys "$v" "$out"
-    say "record | $v | files: $(ls "$out" | tr '\n' ' ') | $(du -sk "$out" | cut -f1) kB"
+    note "record | $v | files: $(ls "$out" | tr '\n' ' ') | $(du -sk "$out" | cut -f1) kB"
   done
-  say "record | all folders | $(du -sk "$OUTD"/record-* 2> /dev/null | awk '{s += $1} END{print s " kB"}') (the limit is 200 MB; no raw perf data is kept)"
+  note "record | all folders | $(du -sk "$OUTD"/record-* 2> /dev/null | awk '{s += $1} END{print s " kB"}') (the limit is 200 MB; no raw perf data is kept)"
 }
 
 # ----------------------------------------------------------------------------- 6 four builds at once
@@ -378,7 +378,7 @@ warm_home() { # <engine> <home> <label>: one build, so that the cache of this en
   WK_ENGINE="$1"; WK_HOME="$2"; WK_TD="td-warm-$3"; WK_WORK="$PROJ"; WK_TMP="$T/tmp"; WK_HOMEVOL="$T/home"; WK_LOG=""; WK_PROF=0
   mapfile -t CMD < <(wcmd)
   timeout 900 "${CMD[@]}" > "$T/log/warm-$3.log" 2>&1
-  say "enoent | warm | $3 | exit $? | finished: $(grep -a -c Finished "$T/log/warm-$3.log")"
+  note "enoent | warm | $3 | exit $? | finished: $(grep -a -c Finished "$T/log/warm-$3.log")"
 }
 # enoent_trial <label> <engine> <warm home> <n> <isolated: w own WASMER_DIR, t own /tmp, p own project folder, - nothing> <seconds between starts> [strace]
 enoent_trial() {
@@ -403,10 +403,10 @@ enoent_trial() {
   for k in $(seq 1 "$n"); do
     if grep -a -q Finished "$T/log/en-$label-$k.log" 2> /dev/null; then fin=$((fin + 1)); head -c 20000 "$T/log/en-$label-$k.log" > "$OUTD/enoent/$label-p$k-passed-head.log"; else failed="$failed $k"; fi
   done
-  say "enoent | $label | $([ "$eng" = "$WSTORE" ] && echo "the store engine of run $STORE_RUN" || echo "the engine of this job") | $n at once, isolated '$iso', $gap s between starts${tr:+, $tr} | $fin of $n finished | $((SECONDS - t0)) s | measured (run $RID)"
+  note "enoent | $label | $([ "$eng" = "$WSTORE" ] && echo "the store engine of run $STORE_RUN" || echo "the engine of this job") | $n at once, isolated '$iso', $gap s between starts${tr:+, $tr} | $fin of $n finished | $((SECONDS - t0)) s | measured (run $RID)"
   EN_FIN="$fin"
   for k in $failed; do
-    say "enoent | $label | build $k failed | exit $(cat "$T/log/en-$label-$k.exit" 2> /dev/null) | $(grep -a -m1 -E 'could not execute|^error|panicked' "$T/log/en-$label-$k.log" | cut -c1-200)"
+    note "enoent | $label | build $k failed | exit $(cat "$T/log/en-$label-$k.exit" 2> /dev/null) | $(grep -a -m1 -E 'could not execute|^error|panicked' "$T/log/en-$label-$k.log" | cut -c1-200)"
     head -c 1000000 "$T/log/en-$label-$k.log" > "$OUTD/enoent/$label-p$k-failed.log"
   done
   k="${failed# }"; k="${k%% *}"
@@ -423,10 +423,10 @@ enoent_trial() {
   fi
 }
 ph_enoent() {
-  [ -x "$W" ] && [ -n "$PROJ" ] || { say "enoent | no engine"; return 1; }
+  [ -x "$W" ] && [ -n "$PROJ" ] || { note "enoent | no engine"; return 1; }
   mkdir -p "$OUTD/enoent"
   local t0=$SECONDS eng_fail="" home_fail="" k fin=0
-  say "enoent | the machine | open files limit $(ulimit -n) | processes limit $(ulimit -u) | max_map_count $(sysctl -n vm.max_map_count 2> /dev/null) | $(free -m | awk '/Mem/{print $2 " MB, " $7 " MB available"}') | $(nproc) cpus"
+  note "enoent | the machine | open files limit $(ulimit -n) | processes limit $(ulimit -u) | max_map_count $(sysctl -n vm.max_map_count 2> /dev/null) | $(free -m | awk '/Mem/{print $2 " MB, " $7 " MB available"}') | $(nproc) cpus"
   if [ -x "$WSTORE" ]; then
     warm_home "$WSTORE" "$T/home-cl-store" store
     enoent_trial store-4 "$WSTORE" "$T/home-cl-store" 4 - 0
@@ -434,16 +434,16 @@ ph_enoent() {
   fi
   enoent_trial new-4 "$W" "$T/home-cl" 4 - 0
   [ "$EN_FIN" -lt 4 ] && { eng_fail="$W"; home_fail="$T/home-cl"; }
-  if [ -z "$eng_fail" ]; then say "enoent | not reproduced: four builds at once finished on the store engine and on this engine (ledger row 17 needs another look)"; return 0; fi
-  say "enoent | reproduced | one shared resource is changed at a time"
+  if [ -z "$eng_fail" ]; then note "enoent | not reproduced: four builds at once finished on the store engine and on this engine (ledger row 17 needs another look)"; return 0; fi
+  note "enoent | reproduced | one shared resource is changed at a time"
   enoent_trial own-wasmer-dir "$eng_fail" "$home_fail" 4 w 0
   enoent_trial own-tmp "$eng_fail" "$home_fail" 4 t 0
   enoent_trial own-project "$eng_fail" "$home_fail" 4 p 0
   enoent_trial staggered-3s "$eng_fail" "$home_fail" 4 - 3
   for k in 1 2 3 4; do enoent_trial "seq-$k" "$eng_fail" "$home_fail" 1 - 0; fin=$((fin + EN_FIN)); done
-  say "enoent | one after the other | $fin of 4 finished"
+  note "enoent | one after the other | $fin of 4 finished"
   if [ $((SECONDS - t0)) -lt "$EN_CAP_S" ] && [ "$(left)" -gt 2400 ]; then enoent_trial strace-4 "$eng_fail" "$home_fail" 4 - 0 strace; fi
-  say "enoent | logs kept in the artifact: $(ls "$OUTD/enoent" | wc -l) files, $(du -sk "$OUTD/enoent" | cut -f1) kB"
+  note "enoent | logs kept in the artifact: $(ls "$OUTD/enoent" | wc -l) files, $(du -sk "$OUTD/enoent" | cut -f1) kB"
 }
 
 # ----------------------------------------------------------------------------- 7 the tests of the merged branch
@@ -453,7 +453,7 @@ ph_tests() {
   git -C "$src" fetch -q --depth 2 origin "$MERGED_SHA" 2>&1 | tail -n 2
   git -C "$src" checkout -q "$MERGED_SHA" 2>&1 | tail -n 2
   git -C "$src" submodule -q update --init --depth 1 lib/napi wasmer-test-files tests/wast/spec 2>&1 | tail -n 2
-  say "tests | merged branch | head $(git -C "$src" rev-parse HEAD) | $([ "$(git -C "$src" rev-parse HEAD)" = "$MERGED_SHA" ] && echo same || echo DIFFERENT) | parent $(git -C "$src" rev-parse --short=10 'HEAD^' 2> /dev/null)"
+  note "tests | merged branch | head $(git -C "$src" rev-parse HEAD) | $([ "$(git -C "$src" rev-parse HEAD)" = "$MERGED_SHA" ] && echo same || echo DIFFERENT) | parent $(git -C "$src" rev-parse --short=10 'HEAD^' 2> /dev/null)"
   (cd "$src" && rustup toolchain install --profile minimal --no-self-update > /dev/null 2>&1; rustup component add rustfmt > /dev/null 2>&1; rustup show active-toolchain 2>&1 | head -n 1; cargo fmt --all -- --check > "$T/log/fmt.log" 2>&1; echo "RESULT | ev | tests | fmt | exit $?")
   export LLVM_SYS_231_PREFIX=/usr/lib/llvm-23
   local list=(
@@ -467,14 +467,14 @@ ph_tests() {
   for item in "${list[@]}"; do
     lbl="${item%%|*}"; cmd="${item#*|}"
     cap=$(( $(left) - 120 )); [ "$cap" -gt 2400 ] && cap=2400
-    if [ "$cap" -lt 300 ]; then say "tests | $lbl | not run: $(left) s left of HARD_S"; continue; fi
+    if [ "$cap" -lt 300 ]; then note "tests | $lbl | not run: $(left) s left of HARD_S"; continue; fi
     t0=$SECONDS; n=$((n + 1))
     (cd "$src" && timeout "$cap" cargo test $cmd > "$T/log/test-$n.log" 2>&1); code=$?
-    say "tests | $lbl | exit $code | $((SECONDS - t0)) s | $(grep -a -E '^test result' "$T/log/test-$n.log" | tr '\n' ' ' | cut -c1-300)"
+    note "tests | $lbl | exit $code | $((SECONDS - t0)) s | $(grep -a -E '^test result' "$T/log/test-$n.log" | tr '\n' ' ' | cut -c1-300)"
     grep -a -E '^test .* FAILED$|panicked at' "$T/log/test-$n.log" | head -n 12 | cut -c1-200
     [ "$code" -eq 0 ] || { bad=$((bad + 1)); grep -a -m6 -E '^error' -A6 "$T/log/test-$n.log" | cut -c1-200 | head -n 24; tail -n 6 "$T/log/test-$n.log" | cut -c1-200; }
   done
-  say "tests | merged branch | $bad of $n test commands failed | $(grep -a -h -E '^test .* \.\.\. ok$' "$T"/log/test-*.log 2> /dev/null | wc -l) tests passed in all | not run on arm64, macOS or Windows"
+  note "tests | merged branch | $bad of $n test commands failed | $(grep -a -h -E '^test .* \.\.\. ok$' "$T"/log/test-*.log 2> /dev/null | wc -l) tests passed in all | not run on arm64, macOS or Windows"
 }
 
 # ----------------------------------------------------------------------------- run
@@ -486,4 +486,4 @@ phase record ph_record
 phase enoent ph_enoent
 phase tests ph_tests
 disk end
-say "done | $((SECONDS - START)) s | $ENGINE_NOTE | run $RID"
+note "done | $((SECONDS - START)) s | $ENGINE_NOTE | run $RID"

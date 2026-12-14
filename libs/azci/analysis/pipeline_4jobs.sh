@@ -33,12 +33,12 @@ ROOT="$PWD"
 W="${RUNNER_TEMP:-$HOME}/azci-pipe"
 START=$SECONDS
 mkdir -p "$OUT" "$W"
-say() { echo "PIPE $*"; }
+note() { echo "PIPE $*"; }
 now() { date +%s.%N; }
 span() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", b - a }'; }
 left() { echo $((HARD_S - (SECONDS - START))); }
 want() { case " $PHASES " in *" $1 "*) return 0 ;; esac; return 1; }
-fits() { [ "$(left)" -gt "$1" ] || { say "$2 not started: $(left) s are left of $HARD_S, it needs about $1"; return 1; }; }
+fits() { [ "$(left)" -gt "$1" ] || { note "$2 not started: $(left) s are left of $HARD_S, it needs about $1"; return 1; }; }
 # the longest a command may run: what it is given, or what is left of the time less the reserve
 capfor() { local l=$(( $(left) - RESERVE_S )); [ "$l" -lt "$1" ] && echo "$l" || echo "$1"; }
 free_mb() { df -m "$W" | awk 'NR==2 {print $4}'; }
@@ -50,24 +50,24 @@ TIMEV=""
 # timed <file> <command...>: the command, and in the file what `time -v` says of it and its children, when the program is there
 timed() { local file=$1; shift; if [ -n "$TIMEV" ]; then $TIMEV -o "$file" "$@"; else "$@"; fi; }
 
-say "label $LABEL, commit $(git rev-parse HEAD 2>/dev/null), phases $PHASES"
-say "machine: $(uname -sm), $(nproc) cpus, $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //'), $(free -m | awk '/Mem:/ {print $2}') MB, $(free_mb) MB free, $(. /etc/os-release; echo "$PRETTY_NAME")"
+note "label $LABEL, commit $(git rev-parse HEAD 2>/dev/null), phases $PHASES"
+note "machine: $(uname -sm), $(nproc) cpus, $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //'), $(free -m | awk '/Mem:/ {print $2}') MB, $(free_mb) MB free, $(. /etc/os-release; echo "$PRETTY_NAME")"
 
 # ---- setup, not timed. The binary of azci is copied out of target, which every job wipes.
 s=$(now)
 cargo build --profile $PROFILE -p azlin-azci --no-default-features --features metrics-db > "$OUT/build.txt" 2>&1
 code=$?
-say "build of azci: exit $code, $(span "$s" "$(now)") s, warnings $(grep '^warning: ' "$OUT/build.txt" | grep -vc 'generated' || true), errors $(grep -c '^error' "$OUT/build.txt" || true)"
+note "build of azci: exit $code, $(span "$s" "$(now)") s, warnings $(grep '^warning: ' "$OUT/build.txt" | grep -vc 'generated' || true), errors $(grep -c '^error' "$OUT/build.txt" || true)"
 [ "$code" = 0 ] || { grep -a -m10 -e '^error' -A6 "$OUT/build.txt" | cut -c1-200; exit 1; }
 AZCI="$W/azci"
 cp "target/$PROFILE/azci" "$AZCI"
-say "rustc $(rustc --version), cargo $(cargo --version | cut -c1-40), $(rustup --version 2>/dev/null | head -n 1), in this checkout (rust-toolchain.toml)"
+note "rustc $(rustc --version), cargo $(cargo --version | cut -c1-40), $(rustup --version 2>/dev/null | head -n 1), in this checkout (rust-toolchain.toml)"
 s=$(now)
 rustup target add aarch64-unknown-none > "$OUT/rustup-target.txt" 2>&1
-say "target aarch64-unknown-none: exit $?, $(span "$s" "$(now)") s"
+note "target aarch64-unknown-none: exit $?, $(span "$s" "$(now)") s"
 s=$(now)
 cargo fetch --locked > "$OUT/fetch.txt" 2>&1
-say "cargo fetch --locked: exit $?, $(span "$s" "$(now)") s (the crates are there before the passes, so no pass pays for a download; a job at GitHub does)"
+note "cargo fetch --locked: exit $?, $(span "$s" "$(now)") s (the crates are there before the passes, so no pass pays for a download; a job at GitHub does)"
 rm -rf target
 
 # the data folder of azci and the master of the tools are folders of this run: nothing goes to the real master
@@ -79,9 +79,9 @@ export AZCI_HOME="$W/home" AZLIN_CI_RUNS="$W/runs" AZCI_MASTER_URL="$W/nomaster"
 # the plan is made with the seconds GitHub measured for the four jobs (costs_pipeline_2026-12-14.toml), so that the cost is known, and once more with
 # the lane model (--lanes builtin), whose wasm lane scales the steps that compile: that plan is what the guest pass G is compared with
 "$AZCI" plan "$FILE" --json --costs "$HERE/costs_pipeline_2026-12-14.toml" > "$OUT/plan.json" 2> "$OUT/plan.err"
-say "plan.json written: exit $?, $(wc -c < "$OUT/plan.json") bytes (the seconds in it are model output, not measured)"
+note "plan.json written: exit $?, $(wc -c < "$OUT/plan.json") bytes (the seconds in it are model output, not measured)"
 "$AZCI" plan "$FILE" --json --costs "$HERE/costs_pipeline_2026-12-14.toml" --lanes builtin > "$OUT/plan-lanes.json" 2> "$OUT/plan-lanes.err"
-say "plan-lanes.json written: exit $?, $(wc -c < "$OUT/plan-lanes.json") bytes (model output)"
+note "plan-lanes.json written: exit $?, $(wc -c < "$OUT/plan-lanes.json") bytes (model output)"
 
 count() { local n; n=$(grep -c "	$2	" "$1/events.log" 2>/dev/null); echo "${n:-0}"; }
 
@@ -121,14 +121,14 @@ pass() {
     cap=$(capfor 1500)
     [ "$job" = codegen_linux ] && cap=$(capfor 3000)
     if [ "$cap" -lt 120 ]; then
-      say "$name-$job not started: $(left) s are left"
+      note "$name-$job not started: $(left) s are left"
       continue
     fi
     one "$name-$job" "$job" "$ROOT" "$cache" "$cap" 1
-    say "after $name-$job: $(free_mb) MB free$([ "$cache" != - ] && echo ", the cache is $(du -sm "$cache" | cut -f1) MB")"
+    note "after $name-$job: $(free_mb) MB free$([ "$cache" != - ] && echo ", the cache is $(du -sm "$cache" | cut -f1) MB")"
   done
   rm -rf target
-  say "pass $name: $(span "$s" "$(now)") s for $# jobs"
+  note "pass $name: $(span "$s" "$(now)") s for $# jobs"
 }
 
 if want P; then
@@ -138,17 +138,17 @@ fi
 CACHE="$W/cache-w"
 if want W; then
   if fits 1900 "pass W"; then
-    [ -e "$CACHE" ] && { say "refuses: $CACHE exists"; exit 1; }
+    [ -e "$CACHE" ] && { note "refuses: $CACHE exists"; exit 1; }
     mkdir -p "$CACHE"
     pass W "$CACHE" $JOBS
-    say "cache after W: $("$AZCI" cache stats --dir "$CACHE" 2>&1 | tr '\n' ' ' | cut -c1-300)"
+    note "cache after W: $("$AZCI" cache stats --dir "$CACHE" 2>&1 | tr '\n' ' ' | cut -c1-300)"
     cp "$CACHE/events.log" "$OUT/events-W.log" 2>/dev/null
   fi
 fi
 if want H; then
   if [ -d "$CACHE" ] && fits 1100 "pass H"; then
     pass H "$CACHE" $JOBS
-    say "cache after H: $("$AZCI" cache stats --dir "$CACHE" 2>&1 | tr '\n' ' ' | cut -c1-300)"
+    note "cache after H: $("$AZCI" cache stats --dir "$CACHE" 2>&1 | tr '\n' ' ' | cut -c1-300)"
     grep "	skip	" "$CACHE/events.log" 2>/dev/null | cut -f5 | sed 's/^\(.\{60\}\).*/\1/' | sort | uniq -c | sort -rn | head -n 6 | sed 's/^/PIPE H skipped by the wrapper: /'
     cp "$CACHE/events.log" "$OUT/events-H.log" 2>/dev/null
   fi
@@ -162,7 +162,7 @@ guest() {
   gh run download "$STORE_RUN" --repo fschutt/azul -n remote-Linux -D "$base/folder" > "$OUT/store-download.txt" 2>&1
   store="$base/folder/azci-store"
   if [ ! -f "$store/index.json" ]; then
-    say "guest: the folder store of run $STORE_RUN is not there: $(head -n 3 "$OUT/store-download.txt" | tr '\n' ' ' | cut -c1-200)"
+    note "guest: the folder store of run $STORE_RUN is not there: $(head -n 3 "$OUT/store-download.txt" | tr '\n' ' ' | cut -c1-200)"
     return
   fi
   tools=$(python3 -I - "$store/index.json" <<'PY'
@@ -173,28 +173,28 @@ print("HAVE " + " ".join(have))
 print("ASK " + " ".join(n for n in ["rustc", "cargo", "tar", "awk", "grep", "sed", "find", "diff", "python"] if n in have))
 PY
 )
-  say "guest: store of run $STORE_RUN, $(ls "$store/blobs" | wc -l) blobs; $(echo "$tools" | grep '^HAVE ' | cut -c1-300)"
+  note "guest: store of run $STORE_RUN, $(ls "$store/blobs" | wc -l) blobs; $(echo "$tools" | grep '^HAVE ' | cut -c1-300)"
   for t in $(echo "$tools" | grep '^ASK ' | cut -d' ' -f2-); do targs+=(--tool "$t"); done
-  say "guest: tools asked for: ${targs[*]:-none}"
+  note "guest: tools asked for: ${targs[*]:-none}"
   (
     export AZCI_HOME="$base/home" AZ_KEYRING=file AZ_KEYRING_FILE="$base/keyring.json" AZ_BACKEND=headless AZCI_TOOLS="$store" HOME="$base/user"
     unset WASMER_CACHE_DIR WASMER_DIR AZCI_WASMER AZCI_MASTER_URL
     mkdir -p "$HOME"
     "$AZCI" setup > "$OUT/guest-setup.txt" 2>&1
-    say "guest: setup exit $?: $(tr '\n' ' ' < "$OUT/guest-setup.txt" | cut -c1-240)"
+    note "guest: setup exit $?: $(tr '\n' ' ' < "$OUT/guest-setup.txt" | cut -c1-240)"
     WASMER="$AZCI_HOME/wasmer/7.6.0/bin/wasmer"
-    say "guest: engine $("$WASMER" --version 2>&1 | head -n 1), $(wc -c < "$WASMER") bytes, patch set $(tr -d '\n' < "$AZCI_HOME/wasmer/7.6.0/patch-set" 2>/dev/null | cut -c1-40), $(grep -c . "$AZCI_HOME/wasmer/7.6.0/patches" 2>/dev/null) patch lines"
-    say "guest: features $("$WASMER" -vV 2>&1 | head -n 8 | tr '\n' ';' | cut -c1-300)"
+    note "guest: engine $("$WASMER" --version 2>&1 | head -n 1), $(wc -c < "$WASMER") bytes, patch set $(tr -d '\n' < "$AZCI_HOME/wasmer/7.6.0/patch-set" 2>/dev/null | cut -c1-40), $(grep -c . "$AZCI_HOME/wasmer/7.6.0/patches" 2>/dev/null) patch lines"
+    note "guest: features $("$WASMER" -vV 2>&1 | head -n 8 | tr '\n' ';' | cut -c1-300)"
     # whether the engine writes trace lines: the first line of RUST_LOG=wasmer_wasix=trace in the log of a job, or none
     out="$OUT/guest-trace"
     RUST_LOG=wasmer_wasix=trace "$AZCI" run --and-wait --json -- 'echo traced' > "$out.json" 2> "$out.err"
     id=$(python3 -I -c 'import json,sys; print(json.loads(open(sys.argv[1]).read().splitlines()[-1])["jobs"][0]["id"])' "$out.json" 2>/dev/null)
     [ -n "$id" ] && "$AZCI" log "$id" > "$out.log" 2>&1
-    say "guest: first trace line of RUST_LOG=wasmer_wasix=trace: $(grep -h -m1 -i -e 'wasmer_wasix' -e ' TRACE ' "$out.log" "$out.err" 2>/dev/null | head -n 1 | cut -c1-220)"
+    note "guest: first trace line of RUST_LOG=wasmer_wasix=trace: $(grep -h -m1 -i -e 'wasmer_wasix' -e ' TRACE ' "$out.log" "$out.err" 2>/dev/null | head -n 1 | cut -c1-220)"
     for job in $JOBS; do
       rm -rf target
       cap=$(capfor 600)
-      [ "$cap" -lt 120 ] && { say "G-$job not started: $(left) s are left"; continue; }
+      [ "$cap" -lt 120 ] && { note "G-$job not started: $(left) s are left"; continue; }
       s=$(now)
       timed "$ROOT/$OUT/time-G-$job.txt" timeout -k 30 "$cap" "$AZCI" job "$FILE" "$job" --keep-going --unknown run --step-limit 120 "${targs[@]}" --json-to "azci-out/G-$job.json" > "$OUT/G-$job.txt" 2>&1
       code=$?
@@ -212,18 +212,18 @@ PY
       rm -rf target
       cap=$(capfor ${RECORD_CAP:-1800})
       if [ "$cap" -lt 120 ]; then
-        say "recorded rep of $RECORD not started: $(left) s are left"
+        note "recorded rep of $RECORD not started: $(left) s are left"
       else
         s=$(now)
         RUST_LOG=warn,wasmer_wasix=trace NO_COLOR=1 timeout -k 30 "$cap" "$AZCI" job "$FILE" "$RECORD" --keep-going --unknown run --step-limit 120 "${targs[@]}" --json-to "azci-out/R-$RECORD.json" > "$OUT/R-$RECORD.txt" 2>&1
         code=$?
-        say "recorded rep of $RECORD: exit $code, $(span "$s" "$(now)") s (recorded rep: this wall time is NOT a result)"
+        note "recorded rep of $RECORD: exit $code, $(span "$s" "$(now)") s (recorded rep: this wall time is NOT a result)"
         cp "azci-out/R-$RECORD.json" "$OUT/R-$RECORD.json" 2>/dev/null
         logs=$(find "$W/runs" "$AZCI_HOME" -maxdepth 3 -name log -newer "$base/mark/start" 2>/dev/null)
-        say "recorded rep: $(echo "$logs" | grep -c .) job logs, $(echo "$logs" | xargs -r du -ch 2>/dev/null | tail -n 1 | cut -f1) in all; engine $("$WASMER" --version 2>&1 | head -n 1), features $("$WASMER" -vV 2>&1 | head -n 8 | tr '\n' ';' | cut -c1-200)"
-        say "recorded rep: first trace line: $(echo "$logs" | xargs -r grep -a -h -m1 'wasmer_wasix' 2>/dev/null | head -n 1 | cut -c1-240)"
+        note "recorded rep: $(echo "$logs" | grep -c .) job logs, $(echo "$logs" | xargs -r du -ch 2>/dev/null | tail -n 1 | cut -f1) in all; engine $("$WASMER" --version 2>&1 | head -n 1), features $("$WASMER" -vV 2>&1 | head -n 8 | tr '\n' ';' | cut -c1-200)"
+        note "recorded rep: first trace line: $(echo "$logs" | xargs -r grep -a -h -m1 'wasmer_wasix' 2>/dev/null | head -n 1 | cut -c1-240)"
         echo "$logs" | xargs -r cat | grep -a 'wasmer_wasix' | python3 -I "$HERE/../../azci-tools/record/trace-aggregate.py" --out "$rec" --label "$RECORD" > "$rec/aggregate.out" 2>&1
-        say "recorded rep: trace-aggregate exit $?, $(ls "$rec" | tr '\n' ' ')"
+        note "recorded rep: trace-aggregate exit $?, $(ls "$rec" | tr '\n' ' ')"
         head -n 60 "$rec/trace-summary.md" 2>/dev/null | cut -c1-200 | sed 's/^/PIPE recorded rep: /'
         python3 -I "$HERE/pipeline_report.py" table "$OUT" 2>/dev/null | sed -n '/^### '"$RECORD"'/,/^### /p' | head -n 30 | sed 's/^/PIPE step table: /'
         rm -rf target
@@ -244,7 +244,7 @@ if want A; then
     mkdir -p "$ACACHE"
     for round in AC AW; do
       cap=$(capfor 3000)
-      [ "$cap" -lt 200 ] && { say "pass $round not started: $(left) s are left"; break; }
+      [ "$cap" -lt 200 ] && { note "pass $round not started: $(left) s are left"; break; }
       s=$(now)
       pids=()
       for job in $JOBS; do
@@ -255,21 +255,21 @@ if want A; then
         sleep 3
       done
       for pid in "${pids[@]}"; do wait "$pid"; done
-      say "pass $round: the four jobs at once took $(span "$s" "$(now)") s, $(free -m | awk '/Mem:/ {print $3}') MB in use at the end, $(free_mb) MB free"
+      note "pass $round: the four jobs at once took $(span "$s" "$(now)") s, $(free -m | awk '/Mem:/ {print $3}') MB in use at the end, $(free_mb) MB free"
       cat "$OUT"/$round-*.lines
       for job in $JOBS; do rm -rf "$W/co-$job/target"; done
     done
     cp "$ACACHE/events.log" "$OUT/events-A.log" 2>/dev/null
-    say "cache after A: $("$AZCI" cache stats --dir "$ACACHE" 2>&1 | tr '\n' ' ' | cut -c1-300)"
+    note "cache after A: $("$AZCI" cache stats --dir "$ACACHE" 2>&1 | tr '\n' ' ' | cut -c1-300)"
   fi
 fi
 
-say "table of the steps (markdown; the column of GitHub is added from the file of pipeline_github.py by hand):"
+note "table of the steps (markdown; the column of GitHub is added from the file of pipeline_github.py by hand):"
 python3 -I "$HERE/pipeline_report.py" table "$OUT" | tee "$OUT/table.md"
 if ls "$OUT"/G-*.json > /dev/null 2>&1; then
-  say "the steps of the guest jobs, the slowest first (measured, clean reps; the native column is not in this run unless the native passes ran):"
+  note "the steps of the guest jobs, the slowest first (measured, clean reps; the native column is not in this run unless the native passes ran):"
   python3 -I "$HERE/pipeline_report.py" rank "$OUT" "$OUT" | tee "$OUT/rank.md"
 fi
-say "calibration of the plan against these passes (the plan column is MODEL OUTPUT, every other number is measured):"
+note "calibration of the plan against these passes (the plan column is MODEL OUTPUT, every other number is measured):"
 python3 -I "$HERE/pipeline_report.py" calibrate "$OUT" "$OUT/plan.json" "$HERE/pipeline-github_2026-12-14.json" "$OUT/plan-lanes.json" | tee "$OUT/calibration.md"
-say "done after $((SECONDS - START)) s"
+note "done after $((SECONDS - START)) s"

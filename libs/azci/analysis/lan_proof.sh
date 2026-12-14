@@ -17,8 +17,8 @@ mkdir -p "$OUT" "$BIN" "$W"
 now() { date +%s; }
 # no step of the proof may hold the run: a step that does not end in its time is killed, and the line says so
 cap() { local seconds=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout "$seconds" "$@"; else "$@"; fi; }
-say() { echo "LANPROOF $*"; }
-say "machine $(uname -sm) $(getconf _NPROCESSORS_ONLN 2>/dev/null) cpus, $(rustc --version)"
+note() { echo "LANPROOF $*"; }
+note "machine $(uname -sm) $(getconf _NPROCESSORS_ONLN 2>/dev/null) cpus, $(rustc --version)"
 export CARGO_TERM_COLOR=never
 PROFILE=e2e-dll
 COMMON="-p azlin-azci --no-default-features"
@@ -29,7 +29,7 @@ build() { # build <name> <features>
   cargo build --profile $PROFILE $COMMON --features "$2" > "$OUT/build-$1.txt" 2>&1
   code=$?
   e=$(now)
-  say "build $1 (features $2) exit $code seconds $((e - s)) warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/build-$1.txt")"
+  note "build $1 (features $2) exit $code seconds $((e - s)) warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/build-$1.txt")"
   return $code
 }
 
@@ -37,7 +37,7 @@ build plain metrics-db || exit 1
 cp target/$PROFILE/azci "$W/azci-plain"
 build lan metrics-db,lan || exit 1
 cp target/$PROFILE/azci "$W/azci-lan"
-say "binary plain $(wc -c < "$W/azci-plain") bytes, with lan $(wc -c < "$W/azci-lan") bytes"
+note "binary plain $(wc -c < "$W/azci-plain") bytes, with lan $(wc -c < "$W/azci-lan") bytes"
 
 # the packages the feature adds to the build of AzCI, and whether cargo-vet has them
 if [ "$LINUX" = 1 ] && [ "$FULL" = 1 ]; then
@@ -45,7 +45,7 @@ if [ "$LINUX" = 1 ] && [ "$FULL" = 1 ]; then
   cargo tree $COMMON --features metrics-db,lan -e normal --prefix none -f '{p}' 2>/dev/null | sed 's/ (\*)$//' | sort -u > "$OUT/tree-lan.txt"
   comm -13 "$OUT/tree-plain.txt" "$OUT/tree-lan.txt" > "$OUT/tree-new.txt"
   comm -23 "$OUT/tree-plain.txt" "$OUT/tree-lan.txt" > "$OUT/tree-gone.txt"
-  say "packages in the build: plain $(wc -l < "$OUT/tree-plain.txt"), with lan $(wc -l < "$OUT/tree-lan.txt"), added $(wc -l < "$OUT/tree-new.txt"), gone $(wc -l < "$OUT/tree-gone.txt")"
+  note "packages in the build: plain $(wc -l < "$OUT/tree-plain.txt"), with lan $(wc -l < "$OUT/tree-lan.txt"), added $(wc -l < "$OUT/tree-new.txt"), gone $(wc -l < "$OUT/tree-gone.txt")"
   while read -r name version rest; do
     [ -z "$name" ] && continue
     case "$rest" in *"("*) continue ;; esac
@@ -62,7 +62,7 @@ if [ "$LINUX" = 1 ] && [ "$FULL" = 1 ]; then
         break
       fi
     done
-    say "package added $name $v: $where"
+    note "package added $name $v: $where"
   done < "$OUT/tree-new.txt"
 fi
 
@@ -74,8 +74,8 @@ run_tests() { # run_tests <name> <features>
   code=$?
   e=$(now)
   passed=$(grep -h '^test result:' "$OUT/test-$1.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')
-  say "tests $1 (features $2) exit $code seconds $((e - s)): $passed; warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/test-$1.txt")"
-  say "tests $1: lan tests $(grep -c '^test lan::tests::.* ok$' "$OUT/test-$1.txt") ok, $(grep -c '^test lan::tests::.* FAILED$' "$OUT/test-$1.txt") failed"
+  note "tests $1 (features $2) exit $code seconds $((e - s)): $passed; warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/test-$1.txt")"
+  note "tests $1: lan tests $(grep -c '^test lan::tests::.* ok$' "$OUT/test-$1.txt") ok, $(grep -c '^test lan::tests::.* FAILED$' "$OUT/test-$1.txt") failed"
 }
 if [ "$FULL" = 1 ]; then
   run_tests lan test-hooks,metrics-db,lan
@@ -91,17 +91,17 @@ if [ "$LINUX" = 1 ]; then
   CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release -p azlin-azci --no-default-features --features metrics-db,lan --target x86_64-unknown-linux-musl > "$OUT/build-musl.txt" 2>&1
   code=$?
   e=$(now)
-  say "build musl with lan exit $code seconds $((e - s)) warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/build-musl.txt")"
+  note "build musl with lan exit $code seconds $((e - s)) warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/build-musl.txt")"
   if [ "$code" = 0 ]; then
     cp target/x86_64-unknown-linux-musl/release/azci "$W/azci-musl"
     strip "$W/azci-musl" 2>/dev/null
     file "$W/azci-musl" | sed 's/^/LANPROOF file: /'
-    say "musl binary $(wc -c < "$W/azci-musl") bytes, stripped; ldd: $(ldd "$W/azci-musl" 2>&1 | head -1)"
+    note "musl binary $(wc -c < "$W/azci-musl") bytes, stripped; ldd: $(ldd "$W/azci-musl" 2>&1 | head -1)"
     cp "$W/azci-musl" "$BIN/azci-x86_64-unknown-linux-musl"
   fi
   # the plan of the owner's devices: with the Mac as a node, without it, and the box alone
   cap 600 bash libs/azci/analysis/release_probe.sh "$W/azci-lan" fleet > "$OUT/fleet.txt" 2>&1
-  say "fleet plans exit $?"
+  note "fleet plans exit $?"
   grep '^FLEET' "$OUT/fleet.txt" | grep -e ' summary' -e 'makespan' > "$OUT/fleet-summary.txt" 2>/dev/null
   if [ "$code" = 0 ]; then
     cap 1500 bash libs/azci/lan-smoke.sh "$W/azci-lan" "$W/azci-plain" "$W/azci-musl" > "$OUT/smoke.txt" 2>&1
@@ -114,7 +114,7 @@ else
   file "$W/azci-lan" | sed 's/^/LANPROOF file: /'
   cap 1500 bash libs/azci/lan-smoke.sh "$W/azci-lan" "$W/azci-plain" > "$OUT/smoke.txt" 2>&1
 fi
-say "smoke exit $? (124 means: it did not end in 25 minutes)"
+note "smoke exit $? (124 means: it did not end in 25 minutes)"
 # if the smoke was killed, its own copy at the end did not run: take the files of its folder here
 mkdir -p "$OUT/smoke-files"
 for f in target/azci-lan-smoke-*/*.log target/azci-lan-smoke-*/*.txt target/azci-lan-smoke-*/*.json; do [ -f "$f" ] && cp "$f" "$OUT/smoke-files/"; done

@@ -11,18 +11,18 @@ LABEL=${1:-run}
 OUT="$PWD/target/out/pin"
 W="${RUNNER_TEMP:-$PWD/target}/azci-pin-proof"
 mkdir -p "$OUT" "$W"
-say() { echo "PINPROOF $*"; }
+note() { echo "PINPROOF $*"; }
 now() { date +%s; }
 cap() { local seconds=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout "$seconds" "$@"; else "$@"; fi; }
 export CARGO_TERM_COLOR=never
 PROFILE=e2e-dll
 COMMON="-p azlin-azci --no-default-features --features metrics-db"
-say "label $LABEL machine $(uname -sm) $(getconf _NPROCESSORS_ONLN 2>/dev/null) cpus, commit $(git rev-parse HEAD 2>/dev/null)"
+note "label $LABEL machine $(uname -sm) $(getconf _NPROCESSORS_ONLN 2>/dev/null) cpus, commit $(git rev-parse HEAD 2>/dev/null)"
 
 s=$(now)
 cargo build --profile $PROFILE $COMMON > "$OUT/build.txt" 2>&1
 code=$?
-say "build exit $code seconds $(( $(now) - s )) warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/build.txt")"
+note "build exit $code seconds $(( $(now) - s )) warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/build.txt")"
 [ "$code" = 0 ] || { tail -n 30 "$OUT/build.txt"; exit 1; }
 AZCI="$PWD/target/$PROFILE/azci"
 
@@ -32,8 +32,8 @@ if [ "${2:-}" != notests ]; then
   cargo test --profile $PROFILE $COMMON --no-fail-fast > "$OUT/test.txt" 2>&1
   code=$?
   passed=$(grep -h '^test result:' "$OUT/test.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')
-  say "tests exit $code seconds $(( $(now) - s )): $passed; warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/test.txt")"
-  say "tests of the base: $(grep -c -e '^test runner::tests::.*base.* ok$' -e '^test tool_use::tests::.*base.* ok$' "$OUT/test.txt") ok, $(grep -c -e '^test runner::tests::.* FAILED$' -e '^test tool_use::tests::.* FAILED$' "$OUT/test.txt") failed"
+  note "tests exit $code seconds $(( $(now) - s )): $passed; warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/test.txt")"
+  note "tests of the base: $(grep -c -e '^test runner::tests::.*base.* ok$' -e '^test tool_use::tests::.*base.* ok$' "$OUT/test.txt") ok, $(grep -c -e '^test runner::tests::.* FAILED$' -e '^test tool_use::tests::.* FAILED$' "$OUT/test.txt") failed"
 fi
 
 # the pinned packages of tools.json, from their addresses, and the store that holds them
@@ -77,9 +77,9 @@ export HOME="$W/user"
 mkdir -p "$HOME"
 ( cd "$CHECKOUT" && "$AZCI" setup > "$OUT/setup.txt" 2>&1 )
 WASMER="$AZCI_HOME/wasmer/7.6.0/bin/wasmer"
-say "wasmer $("$WASMER" --version 2>&1 | head -n 1) at $WASMER"
+note "wasmer $("$WASMER" --version 2>&1 | head -n 1) at $WASMER"
 "$WASMER" run --help > "$OUT/wasmer-run-help.txt" 2>&1
-say "wasmer run has --include-webc: $(grep -c -e '--include-webc' "$OUT/wasmer-run-help.txt") line(s), --offline: $(grep -c -e '--offline' "$OUT/wasmer-run-help.txt") line(s)"
+note "wasmer run has --include-webc: $(grep -c -e '--include-webc' "$OUT/wasmer-run-help.txt") line(s), --offline: $(grep -c -e '--offline' "$OUT/wasmer-run-help.txt") line(s)"
 
 # a command in a network of its own with nothing in it, as the same user and with the variables of this script
 offline() {
@@ -88,7 +88,7 @@ offline() {
 }
 offline curl -sS --max-time 8 -o /dev/null https://registry.wasmer.io/graphql > "$OUT/offline-probe.txt" 2>&1
 probe=$?
-say "a request to the registry in the network of its own: exit $probe (0 would mean the network is not blocked), $(head -n 1 "$OUT/offline-probe.txt" | cut -c1-120)"
+note "a request to the registry in the network of its own: exit $probe (0 would mean the network is not blocked), $(head -n 1 "$OUT/offline-probe.txt" | cut -c1-120)"
 
 # one case: <name> <store> <network: open|blocked>
 JOB='printf "bash %s\n" "$BASH_VERSION"; printf "b\na\nc\n" | sort | tr "\n" " "; echo; ls / | head -n 3 | wc -l; echo done'
@@ -105,25 +105,25 @@ case_run() {
   fi
   code=$?
   find "$cache" -type f | sed "s|^$cache/||" | sort > "$log.cache"
-  say "case $name (store $(basename "$store"), network $net) exit $code seconds $(( $(now) - s )): job output lines $(wc -l < "$log.out"), ok $(grep -c '^done$' "$log.out"), sorted $(grep -c '^a b c ' "$log.out")"
-  say "case $name cache: $(wc -l < "$log.cache") files, checkouts $(grep -c '^checkouts/' "$log.cache"), queries $(grep -c 'queries' "$log.cache"), compiled $(grep -c '^compiled/' "$log.cache")"
-  for line in $(grep '^compiled/' "$log.cache"); do say "case $name compiled $line"; done
-  grep -e '^tools:' "$log.err" | cut -c1-260 | while IFS= read -r line; do say "case $name says $line"; done
-  tail -n 5 "$log.err" | cut -c1-220 | while IFS= read -r line; do say "case $name stderr $line"; done
-  tail -n 5 "$log.out" | cut -c1-160 | while IFS= read -r line; do say "case $name out $line"; done
+  note "case $name (store $(basename "$store"), network $net) exit $code seconds $(( $(now) - s )): job output lines $(wc -l < "$log.out"), ok $(grep -c '^done$' "$log.out"), sorted $(grep -c '^a b c ' "$log.out")"
+  note "case $name cache: $(wc -l < "$log.cache") files, checkouts $(grep -c '^checkouts/' "$log.cache"), queries $(grep -c 'queries' "$log.cache"), compiled $(grep -c '^compiled/' "$log.cache")"
+  for line in $(grep '^compiled/' "$log.cache"); do note "case $name compiled $line"; done
+  grep -e '^tools:' "$log.err" | cut -c1-260 | while IFS= read -r line; do note "case $name says $line"; done
+  tail -n 5 "$log.err" | cut -c1-220 | while IFS= read -r line; do note "case $name stderr $line"; done
+  tail -n 5 "$log.out" | cut -c1-160 | while IFS= read -r line; do note "case $name out $line"; done
 }
 
 # the atoms of the pinned packages: the names under which Wasmer keeps their compiled modules
-say "pinned atoms: bash 5B37A9F95FCA50F55024B7FC37B786FA80024E55320266CB19936729D24C70CE, coreutils 6CF91FA11CE37023DA12143AAB660829F94B825D005A9C0E62971C15CCD51387 (read from the packages, measured on a Mac)"
-if command -v strace >/dev/null 2>&1; then say "strace is here"; else say "strace is not here"; fi
+note "pinned atoms: bash 5B37A9F95FCA50F55024B7FC37B786FA80024E55320266CB19936729D24C70CE, coreutils 6CF91FA11CE37023DA12143AAB660829F94B825D005A9C0E62971C15CCD51387 (read from the packages, measured on a Mac)"
+if command -v strace >/dev/null 2>&1; then note "strace is here"; else note "strace is not here"; fi
 
 case_run open "$W/store" open
 case_run blocked "$W/store" blocked
 case_run nobase "$W/emptystore" open
 # no store of the user's own: the master is an empty folder, so the base is not there and the job asks the registry, saying so
 ( cd "$CHECKOUT" && unset AZCI_TOOLS; mkdir -p "$W/cache-master"; WASMER_CACHE_DIR="$W/cache-master" cap 900 "$AZCI" run --and-wait -- 'echo master-case-ok' > "$OUT/case-master.out" 2> "$OUT/case-master.err"; echo "exit $?" >> "$OUT/case-master.out" )
-say "case master (no store of its own, the master has nothing): $(tr '\n' ' ' < "$OUT/case-master.out" | cut -c1-120)"
-grep -e '^tools:' "$OUT/case-master.err" | cut -c1-300 | while IFS= read -r line; do say "case master says $line"; done
+note "case master (no store of its own, the master has nothing): $(tr '\n' ' ' < "$OUT/case-master.out" | cut -c1-120)"
+grep -e '^tools:' "$OUT/case-master.err" | cut -c1-300 | while IFS= read -r line; do note "case master says $line"; done
 # the Wasmer of the tool store (the build of run 49031139167, with the patches of that day), not the official release
 ENGINE_RUN=49031139167
 if [ "$(uname -m)" = x86_64 ] && command -v gh >/dev/null 2>&1; then
@@ -132,15 +132,15 @@ if [ "$(uname -m)" = x86_64 ] && command -v gh >/dev/null 2>&1; then
   ENGINE=$(find "$W/engine" -type f -name 'wasmer-7.6.0-x86_64-unknown-linux-gnu' | head -n 1)
   if [ -n "$ENGINE" ]; then
     chmod +x "$ENGINE"
-    say "store engine: $(wc -c < "$ENGINE") bytes, sha256 $(sha256sum "$ENGINE" | cut -d' ' -f1), $("$ENGINE" --version 2>&1 | head -n 1)"
+    note "store engine: $(wc -c < "$ENGINE") bytes, sha256 $(sha256sum "$ENGINE" | cut -d' ' -f1), $("$ENGINE" --version 2>&1 | head -n 1)"
     "$ENGINE" run --help > "$OUT/engine-run-help.txt" 2>&1
-    say "store engine run --help: --include-webc $(grep -c -e '--include-webc' "$OUT/engine-run-help.txt") line(s), --offline $(grep -c -e '--offline' "$OUT/engine-run-help.txt") line(s)"
+    note "store engine run --help: --include-webc $(grep -c -e '--include-webc' "$OUT/engine-run-help.txt") line(s), --offline $(grep -c -e '--offline' "$OUT/engine-run-help.txt") line(s)"
     case_run engine-open "$W/store" open "$ENGINE"
     case_run engine-blocked "$W/store" blocked "$ENGINE"
   else
-    say "store engine: not found in the artifact of run $ENGINE_RUN: $(head -n 2 "$OUT/engine-download.txt" | tr '\n' ' ' | cut -c1-200)"
+    note "store engine: not found in the artifact of run $ENGINE_RUN: $(head -n 2 "$OUT/engine-download.txt" | tr '\n' ' ' | cut -c1-200)"
   fi
 else
-  say "store engine: not tried (gh here: $(command -v gh >/dev/null 2>&1 && echo yes || echo no), machine $(uname -m))"
+  note "store engine: not tried (gh here: $(command -v gh >/dev/null 2>&1 && echo yes || echo no), machine $(uname -m))"
 fi
-say "done"
+note "done"

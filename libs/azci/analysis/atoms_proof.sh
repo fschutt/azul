@@ -16,21 +16,21 @@ OUT="$PWD/target/out/atoms"
 W="${RUNNER_TEMP:-$PWD/target}/azci-atoms-proof"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$OUT" "$W"
-say() { echo "ATOMSPROOF $*"; }
+note() { echo "ATOMSPROOF $*"; }
 now() { date +%s; }
 now_ms() { date +%s%3N; }
 cap() { local seconds=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout "$seconds" "$@"; else "$@"; fi; }
 export CARGO_TERM_COLOR=never
 PROFILE=e2e-dll
 COMMON="-p azlin-azci --no-default-features --features metrics-db"
-say "label $LABEL machine $(uname -sm) $(getconf _NPROCESSORS_ONLN 2>/dev/null) cpus, commit $(git rev-parse HEAD 2>/dev/null)"
-say "cpu features of the baseline x86-64-v3 that this machine has: $(grep -o -w -E 'sse2|pni|ssse3|sse4_1|sse4_2|popcnt|avx|avx2|bmi1|bmi2|fma|abm' /proc/cpuinfo | sort -u | tr '\n' ' ')"
-say "libgcc: $(dpkg -s libgcc-s1 2>/dev/null | grep -m1 '^Version' | tr -d '\n'), glibc $(getconf GNU_LIBC_VERSION 2>/dev/null)"
+note "label $LABEL machine $(uname -sm) $(getconf _NPROCESSORS_ONLN 2>/dev/null) cpus, commit $(git rev-parse HEAD 2>/dev/null)"
+note "cpu features of the baseline x86-64-v3 that this machine has: $(grep -o -w -E 'sse2|pni|ssse3|sse4_1|sse4_2|popcnt|avx|avx2|bmi1|bmi2|fma|abm' /proc/cpuinfo | sort -u | tr '\n' ' ')"
+note "libgcc: $(dpkg -s libgcc-s1 2>/dev/null | grep -m1 '^Version' | tr -d '\n'), glibc $(getconf GNU_LIBC_VERSION 2>/dev/null)"
 
 s=$(now)
 cargo build --profile $PROFILE $COMMON > "$OUT/build.txt" 2>&1
 code=$?
-say "build exit $code seconds $(( $(now) - s )) warnings: $(grep '^warning: ' "$OUT/build.txt" | grep -vc 'generated' || true), errors: $(grep -c '^error' "$OUT/build.txt" || true)"
+note "build exit $code seconds $(( $(now) - s )) warnings: $(grep '^warning: ' "$OUT/build.txt" | grep -vc 'generated' || true), errors: $(grep -c '^error' "$OUT/build.txt" || true)"
 [ "$code" = 0 ] || { grep -a -m20 -e '^error' -A6 "$OUT/build.txt" | cut -c1-200; exit 1; }
 AZCI="$PWD/target/$PROFILE/azci"
 
@@ -39,17 +39,17 @@ if [ "${2:-}" != notests ]; then
   cargo test --profile $PROFILE $COMMON --no-fail-fast > "$OUT/test.txt" 2>&1
   code=$?
   passed=$(grep -h '^test result:' "$OUT/test.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')
-  say "tests exit $code seconds $(( $(now) - s )): $passed; warnings: $(grep '^warning: ' "$OUT/test.txt" | grep -vc 'generated' || true), errors: $(grep -c '^error' "$OUT/test.txt" || true)"
-  say "tests of the atoms and the compiled modules: $(grep -c -e '^test atoms::tests::.* ok$' -e '^test compiled::tests::.* ok$' "$OUT/test.txt") ok, $(grep -c -e '^test atoms::tests::.* FAILED$' -e '^test compiled::tests::.* FAILED$' "$OUT/test.txt") failed"
-  grep -a -e '^test .* FAILED$' "$OUT/test.txt" | head -n 20 | while IFS= read -r line; do say "failed: $line"; done
+  note "tests exit $code seconds $(( $(now) - s )): $passed; warnings: $(grep '^warning: ' "$OUT/test.txt" | grep -vc 'generated' || true), errors: $(grep -c '^error' "$OUT/test.txt" || true)"
+  note "tests of the atoms and the compiled modules: $(grep -c -e '^test atoms::tests::.* ok$' -e '^test compiled::tests::.* ok$' "$OUT/test.txt") ok, $(grep -c -e '^test atoms::tests::.* FAILED$' -e '^test compiled::tests::.* FAILED$' "$OUT/test.txt") failed"
+  grep -a -e '^test .* FAILED$' "$OUT/test.txt" | head -n 20 | while IFS= read -r line; do note "failed: $line"; done
 fi
 
 # the folder store of the run STORE_RUN, and the same folder without its compiled modules
 mkdir -p "$W/folder"
 gh run download "$STORE_RUN" --repo fschutt/azul -n remote-Linux -D "$W/folder" > "$OUT/store-download.txt" 2>&1
 STORE="$W/folder/azci-store"
-[ -f "$STORE/index.json" ] || { say "the folder store of run $STORE_RUN is not there: $(head -n 3 "$OUT/store-download.txt" | tr '\n' ' ' | cut -c1-200)"; exit 1; }
-say "store of run $STORE_RUN: $(ls "$STORE/blobs" | wc -l) blobs, $(du -sb "$STORE" | cut -f1) bytes"
+[ -f "$STORE/index.json" ] || { note "the folder store of run $STORE_RUN is not there: $(head -n 3 "$OUT/store-download.txt" | tr '\n' ' ' | cut -c1-200)"; exit 1; }
+note "store of run $STORE_RUN: $(ls "$STORE/blobs" | wc -l) blobs, $(du -sb "$STORE" | cut -f1) bytes"
 python3 -I - "$STORE" "$W/store-without" <<'PY'
 import json, os, sys
 
@@ -84,11 +84,11 @@ export HOME="$W/user"
 mkdir -p "$HOME"
 unset WASMER_CACHE_DIR WASMER_DIR AZCI_WASMER AZCI_MASTER_URL
 ( cd "$CHECKOUT" && AZCI_TOOLS="$WITH" "$AZCI" setup > "$OUT/setup.txt" 2>&1 )
-say "setup exit $?: $(tr '\n' ' ' < "$OUT/setup.txt" | cut -c1-300)"
+note "setup exit $?: $(tr '\n' ' ' < "$OUT/setup.txt" | cut -c1-300)"
 WASMER="$AZCI_HOME/wasmer/7.6.0/bin/wasmer"
-say "wasmer: $("$WASMER" --version 2>&1 | head -n 1), $(wc -c < "$WASMER") bytes, sha256 $(sha256sum "$WASMER" | cut -d' ' -f1)"
-say "patch set of this engine (a digest of its patches, from the folder store): $(cat "$AZCI_HOME/wasmer/7.6.0/patch-set" 2>/dev/null | tr -d '\n' | cut -c1-80)"
-say "patches of this engine: $(grep -c . "$AZCI_HOME/wasmer/7.6.0/patches" 2>/dev/null) lines"
+note "wasmer: $("$WASMER" --version 2>&1 | head -n 1), $(wc -c < "$WASMER") bytes, sha256 $(sha256sum "$WASMER" | cut -d' ' -f1)"
+note "patch set of this engine (a digest of its patches, from the folder store): $(cat "$AZCI_HOME/wasmer/7.6.0/patch-set" 2>/dev/null | tr -d '\n' | cut -c1-80)"
+note "patches of this engine: $(grep -c . "$AZCI_HOME/wasmer/7.6.0/patches" 2>/dev/null) lines"
 
 # One case: <name> <store> <tools, in words> <wasmer cache folder> <command>. The job runs from `azci run --and-wait --json`.
 JOBS_BASE='echo ok; ls / | head -n 1; echo done'
@@ -132,7 +132,7 @@ done
 # the same output with and without
 outsum() { grep -v -e guest-seconds -e '^tools:' "$1" 2>/dev/null | sha256sum | cut -c1-12; }
 for tool in base rustc python find; do
-  say "output of $tool: without $(outsum "$OUT/without-$tool-cold.log"), with $(outsum "$OUT/with-$tool-cold.log") (sha256 of the log without the time line and the lines of the supervisor)"
+  note "output of $tool: without $(outsum "$OUT/without-$tool-cold.log"), with $(outsum "$OUT/with-$tool-cold.log") (sha256 of the log without the time line and the lines of the supervisor)"
 done
-say "disk: store $(du -sm "$STORE" | cut -f1) MB, data folder of azci $(du -sm "$AZCI_HOME" | cut -f1) MB, caches $(du -sm "$W"/cache-* | awk '{s += $1} END {print s}') MB"
-say "done"
+note "disk: store $(du -sm "$STORE" | cut -f1) MB, data folder of azci $(du -sm "$AZCI_HOME" | cut -f1) MB, caches $(du -sm "$W"/cache-* | awk '{s += $1} END {print s}') MB"
+note "done"
