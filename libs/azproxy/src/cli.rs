@@ -1196,12 +1196,6 @@ fn site_mode(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err
     Ok(status)
 }
 
-/// The site a command that signs a rollout or a preview names: `--site HOST`.
-fn records_site<'a>(command: &str, parsed: &'a Parsed) -> Result<&'a str, Failure> {
-    let host = parsed.value("site").ok_or_else(|| Failure::usage(format!("{command}: say the site: --site HOST. Try: azproxy help {command}")))?;
-    host_of_site(command, host)
-}
-
 /// A number of a build, from `--version` or `--old`.
 fn build_number(command: &str, flag: &str, text: &str) -> Result<u64, Failure> {
     text.parse().map_err(|_| Failure::usage(format!("{command}: --{flag} is the number of a build, a whole number")))
