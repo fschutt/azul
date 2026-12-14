@@ -129,7 +129,7 @@ fn vector_03_a_site_of_2000_files_follows_the_placement_rule_and_verifies() {
 }
 
 #[test]
-#[ignore = "52 MiB; run in release on the runner: cargo test --release -p azlin-sdt -- --ignored"]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "52 MiB; run in release: cargo test --release -p azlin-sdt --features slow-tests")]
 fn vector_03_the_full_size_site_of_50_mb_and_2000_files() {
     let keys = keyset();
     let files = site_of_2000(512 * 1024, 100);
@@ -202,7 +202,7 @@ fn vector_10_a_file_that_grows_moves_the_small_files_after_it_and_no_large_body(
 }
 
 #[test]
-#[ignore = "prints the size of a container for shapes of site; run in release: cargo test --release -p azlin-sdt -- --ignored --nocapture sizes_of_shapes"]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "prints the size of a container for shapes of site; run in release: cargo test --release -p azlin-sdt --features slow-tests -- --nocapture sizes_of_shapes")]
 fn sizes_of_shapes_of_site_are_printed() {
     let keys = keyset();
     let flat = |files: usize| -> Vec<(String, Vec<u8>)> { (0..files).map(|file| (format!("/f{file}.html"), vec![b'a'; 1000])).collect() };

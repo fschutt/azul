@@ -22,6 +22,11 @@ unicode-normalization = "0.1"
 # Keys are wiped when they are dropped.
 zeroize = { version = "1.8", features = ["alloc"] }
 
+[features]
+# Off by default: the two tests of src/vectors_test.rs that take too long for a debug run (the 52 MiB vector 3, and the print of
+# the size of a container for shapes of site). `cargo test --release -p azlin-sdt --features slow-tests` runs them.
+slow-tests = []
+
 [dev-dependencies]
 azlin-storage = { path = "../storage", features = ["testing"] }
 

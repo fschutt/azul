@@ -111,7 +111,7 @@ These are written down because a second implementation needs them to read our fi
 ## Tests
 
 `cargo test -p azlin-sdt` runs the unit tests of every module and the vectors of 2.15 that apply (`src/vectors_test.rs`,
-named `vector_NN_...`). The full size vector 3 (2,000 files, over 50 MiB) is `#[ignore]` and runs on a runner in release mode:
-`cargo test --release -p azlin-sdt -- --ignored`. Vector 8 pins the SHA-256 of a whole file and its root. The first value was taken
+named `vector_NN_...`). The full size vector 3 (2,000 files, over 50 MiB) is ignored unless the feature `slow-tests` is on, and runs
+on a runner in release mode: `cargo test --release -p azlin-sdt --features slow-tests`. Vector 8 pins the SHA-256 of a whole file and its root. The first value was taken
 from a run on `ubuntu-22.04` (x86_64) and checked on `macos-15` (aarch64). The placement rule of 2.6 changed after that.
 The value now pinned was taken from run 49353721252 on `ubuntu-22.04` (x86_64). It has not been run on another platform.
