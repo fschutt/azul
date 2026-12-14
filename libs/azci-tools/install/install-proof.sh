@@ -16,7 +16,10 @@
 #      the same fetch code as tools.azlin.io, with a test certificate), and shows that every kind of change is refused:
 #      a changed program, size, manifest, signature, check tool, key, program name; and every exit status.
 #   5. Runs install.ps1 the same way: on Linux with pwsh, on Windows with Windows PowerShell 5.1.
-#   6. azlin_sign: keygen looks at both paths first and leaves no secret behind; sign refuses a secret key file that
+#   6. The serial rules, for both scripts: a lower serial is refused, an equal one reinstalls, a higher one updates,
+#      a manifest without a serial installs only on a fresh system, a serial file with anything but 1 to 20 digits is
+#      refused, 10 is higher than 9, and a failed install leaves the serial file as it was.
+#   7. azlin_sign: keygen looks at both paths first and leaves no secret behind; sign refuses a secret key file that
 #      others can read (Linux; Windows has no such mode) and an existing signature file.
 #
 # Last line: RESULT | install proof | pass, or FAIL with the number of failed checks.
@@ -242,10 +245,14 @@ mkdir -p "$SRC"
 cp "$VERIFY" "$SRC/azlin-verify-$PLATFORM$EXE"
 cp "$VERIFY" "$SRC/azlin-verify-$OTHER_PLATFORM$EXE"
 for program in azci azproxy; do
-  AZLIN_SIGN="$SIGN" bash "$HERE/make-manifest.sh" "$SRC" "$program" 0.0.0-proof "$program --help" "$WORK/test.secret" "$PLATFORM=$WORK/fake-program" > "$WORK/make.log" 2>&1 \
-    && ok "make-manifest.sh: $program" || { bad "make-manifest.sh: $program"; show "$WORK/make.log"; }
+  AZLIN_SIGN="$SIGN" bash "$HERE/make-manifest.sh" "$SRC" "$program" 0.0.0-proof 5 "$program --help" "$WORK/test.secret" "$PLATFORM=$WORK/fake-program" > "$WORK/make.log" 2>&1 \
+    && ok "make-manifest.sh: $program (serial 5)" || { bad "make-manifest.sh: $program"; show "$WORK/make.log"; }
 done
-run_case "make-manifest.sh refuses to overwrite a manifest" 2 "never overwrites" env AZLIN_SIGN="$SIGN" bash "$HERE/make-manifest.sh" "$SRC" azci 0.0.0-proof "x" "$WORK/test.secret" "$PLATFORM=$WORK/fake-program"
+run_case "make-manifest.sh refuses to overwrite a manifest" 2 "never overwrites" env AZLIN_SIGN="$SIGN" bash "$HERE/make-manifest.sh" "$SRC" azci 0.0.0-proof 5 "x" "$WORK/test.secret" "$PLATFORM=$WORK/fake-program"
+run_case "make-manifest.sh refuses to run without a serial" 2 "serial" env AZLIN_SIGN="$SIGN" bash "$HERE/make-manifest.sh" "$WORK/mm-none" azci 0.0.0-proof "azci --help" "$WORK/test.secret" "$PLATFORM=$WORK/fake-program"
+run_case "make-manifest.sh refuses a serial that is not digits" 2 "serial" env AZLIN_SIGN="$SIGN" bash "$HERE/make-manifest.sh" "$WORK/mm-none" azci 0.0.0-proof 7x "azci --help" "$WORK/test.secret" "$PLATFORM=$WORK/fake-program"
+run_case "make-manifest.sh refuses a serial of 21 digits" 2 "serial" env AZLIN_SIGN="$SIGN" bash "$HERE/make-manifest.sh" "$WORK/mm-none" azci 0.0.0-proof 123456789012345678901 "azci --help" "$WORK/test.secret" "$PLATFORM=$WORK/fake-program"
+check "make-manifest.sh made nothing for those three" test ! -e "$WORK/mm-none"
 note "manifest of azci:"
 sed 's/^/        | /' "$SRC/azci/manifest"
 
@@ -264,6 +271,86 @@ check "fill.sh leaves __PROGRAM__ for the server when it is given -" grep -q '__
 check "fill.sh fills the other platforms with none" grep -q '"none"' "$SRC/install.sh"
 run_case "fill.sh refuses a key file that is not a key" 2 "public key" bash "$HERE/fill.sh" "$HERE/install.sh" "$WORK/short.sh" azci "$HERE/hosts.json" "$TOOLS_URL"
 check "fill.sh wrote nothing for it" test ! -e "$WORK/short.sh"
+
+# Sources for the serial rules: a folder with a signed manifest of azci at a serial, and the check tool.
+make_source() { # make_source NAME SERIAL PROGRAM_FILE
+  local dir="$WORK/src-$1"
+  mkdir -p "$dir"
+  cp "$SRC/azlin-verify-$PLATFORM$EXE" "$dir/"
+  AZLIN_SIGN="$SIGN" bash "$HERE/make-manifest.sh" "$dir" azci 0.0.0-proof "$2" "azci --help" "$WORK/test.secret" "$PLATFORM=$3" > "$WORK/make.log" 2>&1 \
+    || { bad "make-manifest.sh for the source $1"; show "$WORK/make.log"; }
+}
+resign() { # resign FROM TO SED_SCRIPT: a copy of a source with its manifest edited and signed again with the test key
+  cp -R "$WORK/src-$1" "$WORK/src-$2"
+  sed "$3" "$WORK/src-$1/azci/manifest" > "$WORK/src-$2/azci/manifest.new"
+  mv "$WORK/src-$2/azci/manifest.new" "$WORK/src-$2/azci/manifest"
+  mv "$WORK/src-$2/azci/manifest.sig" "$WORK/src-$2/azci/manifest.sig.old"
+  "$SIGN" sign "$WORK/test.secret" "$WORK/src-$2/azci/manifest" "$WORK/src-$2/azci/manifest.sig" > "$WORK/resign.log" 2>&1 \
+    || { bad "signing the source $2 again"; show "$WORK/resign.log"; }
+}
+make_source s4 4 "$SIGN"
+make_source s6 6 "$WORK/fake-program"
+make_source s7bad 7 "$WORK/fake-program"
+flip_first_byte "$WORK/src-s7bad/azci/azci-$PLATFORM$EXE"
+make_source s9 9 "$SIGN"
+make_source s10 10 "$WORK/fake-program"
+resign s6 noserial '/^serial /d'
+resign s6 badserial 's/^serial .*/serial x1/'
+cp -R "$WORK/src-s6" "$WORK/src-s6tamper"
+sed 's/^serial .*/serial 0/' "$WORK/src-s6/azci/manifest" > "$WORK/src-s6tamper/azci/manifest.new"
+mv "$WORK/src-s6tamper/azci/manifest.new" "$WORK/src-s6tamper/azci/manifest"
+check "the manifest of the source s6 has the serial line" grep -q '^serial 6$' "$WORK/src-s6/azci/manifest"
+check "the manifest without a serial has none" test "$(grep -c '^serial ' "$WORK/src-noserial/azci/manifest")" = 0
+
+inst() { # inst KIND NAME WANT_CODE WANT_TEXT SOURCE DEST: the installer of KIND (sh or ps) from SOURCE into DEST
+  local kind="$1" name="$2" want="$3" text="$4" source="$5" dest="$6"
+  if [ "$kind" = sh ]; then
+    run_case "$kind: $name" "$want" "$text" env AZLIN_INSTALL_SOURCE="$source" AZLIN_INSTALL_DIR="$dest" bash "$SRC/install.sh"
+  else
+    run_case "$kind: $name" "$want" "$text" env "$PS_PLATENV" AZLIN_INSTALL_SOURCE="$(native "$source")" AZLIN_INSTALL_DIR="$(native "$dest")" "${PS_RUN[@]}" "$(native "$SRC/install.ps1")"
+  fi
+}
+prove_serial() { # prove_serial KIND: the serial rules, in one install folder after the other
+  local k="$1" d prog sf
+  next_dest
+  d="$DEST"
+  prog="$d/azci$EXE"
+  sf="$d/.azci.serial"
+  inst "$k" "the first install (serial 5) writes the serial file" 0 "Installed azci" "$SRC" "$d"
+  check "$k: the serial file holds 5" test "$(cat "$sf")" = 5
+  inst "$k" "the same serial again is a reinstall" 0 "Installed azci" "$SRC" "$d"
+  inst "$k" "a higher serial (6) is an update" 0 "Installed azci" "$WORK/src-s6" "$d"
+  check "$k: the serial file holds 6" test "$(cat "$sf")" = 6
+  inst "$k" "a lower serial (4) is refused" 4 "lower than the installed serial 6" "$WORK/src-s4" "$d"
+  check "$k: after the refusal the program is still the old one" cmp -s "$WORK/fake-program" "$prog"
+  check "$k: after the refusal the serial file still holds 6" test "$(cat "$sf")" = 6
+  inst "$k" "a manifest without a serial over a serial install is refused" 4 "has no serial" "$WORK/src-noserial" "$d"
+  check "$k: the serial file still holds 6 after that" test "$(cat "$sf")" = 6
+  inst "$k" "a failed install (changed program, serial 7) leaves the serial file" 4 "sha256" "$WORK/src-s7bad" "$d"
+  check "$k: the serial file still holds 6 after a failed install" test "$(cat "$sf")" = 6
+  inst "$k" "a manifest whose serial was edited after signing" 4 "signature of the manifest is not good" "$WORK/src-s6tamper" "$d"
+  printf 'abc\n' > "$sf"
+  inst "$k" "letters in the serial file are refused" 4 "something else than a serial" "$WORK/src-s6" "$d"
+  check "$k: the file with letters is left as it is" test "$(cat "$sf")" = abc
+  printf '123456789012345678901\n' > "$sf"
+  inst "$k" "a serial file of 21 digits is refused" 4 "something else than a serial" "$WORK/src-s6" "$d"
+  : > "$sf"
+  inst "$k" "an empty serial file is refused" 4 "something else than a serial" "$WORK/src-s6" "$d"
+  printf '9\n' > "$sf"
+  inst "$k" "serial 10 is higher than 9 (a number, not text)" 0 "Installed azci" "$WORK/src-s10" "$d"
+  check "$k: the serial file holds 10" test "$(cat "$sf")" = 10
+  inst "$k" "serial 9 is lower than 10" 4 "lower than the installed serial 10" "$WORK/src-s9" "$d"
+  printf '99999999999999999999\n' > "$sf"
+  inst "$k" "a serial of 20 digits is compared as a number" 4 "lower than the installed serial" "$WORK/src-s10" "$d"
+  next_dest
+  d="$DEST"
+  inst "$k" "a manifest without a serial installs on a fresh system" 0 "Installed azci" "$WORK/src-noserial" "$d"
+  check "$k: it writes no serial file" test ! -e "$d/.azci.serial"
+  next_dest
+  d="$DEST"
+  inst "$k" "a manifest whose serial is not digits is refused" 4 "serial that is not digits" "$WORK/src-badserial" "$d"
+  check "$k: nothing is installed after it" test ! -e "$d/azci$EXE"
+}
 
 # ---- the check tool alone ----
 section "azlin_verify"
@@ -376,6 +463,9 @@ if [ "$OS" = linux ]; then
   next_dest
   run_case "a program file that is not there" 3 "not in the local source" env AZLIN_INSTALL_DIR="$DEST" bash "$WORK/v-missing/install.sh"
   check "nothing installed after a missing file" nothing_installed
+
+  section "install.sh and the serial of the manifest"
+  prove_serial sh
 else
   section "install.sh on Windows"
   run_case "install.sh sends Windows to install.ps1" 2 "install.ps1" env AZLIN_INSTALL_SOURCE="$SRC" bash "$SRC/install.sh"
@@ -450,6 +540,9 @@ else
   next_dest
   run_case "iex: a refusal leaves the session open and sets the code" 4 "session still open, code 4" \
     env "$PS_PLATENV" AZLIN_PROOF_SCRIPT="$(native "$WORK/v-psprog/install.ps1")" AZLIN_INSTALL_SOURCE="$(native "$WORK/v-psprog")" AZLIN_INSTALL_DIR="$(native "$DEST")" "$PWSH" -NoProfile -NonInteractive -Command "$IEX_CMD"
+
+  section "install.ps1 and the serial of the manifest ($PWSH)"
+  prove_serial ps
 fi
 
 # ---- 6. the second source: HTTPS ----

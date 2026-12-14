@@ -8,8 +8,12 @@
 # the program into a copy of it. It does the same five steps as install.sh and trusts the same chain:
 # the TLS connection to the host that served this script, then the SHA-256 of the check tool and the
 # public key written in this script, then the signed manifest (azlin-crypto, suite 3: Ed25519 and
-# ML-DSA-87, both must be good), then the SHA-256 of the program. A signed manifest of an older
-# version that is served again is NOT detected (it has no end date).
+# ML-DSA-87, both must be good), then the SHA-256 of the program.
+# The manifest has a line "serial N" inside the signed text. The script writes N to a file next to the
+# program (.<program>.serial) after the install, and refuses a manifest with a LOWER serial (a rollback
+# is a new manifest with a higher serial that points at the older program). A manifest without a serial
+# installs only where no serial file exists. What is NOT protected: a FRESH install (no serial file yet)
+# can still be handed an old signed manifest; that needs an expiry date, which is not in version 1.
 #
 # Settings by environment (all optional): AZLIN_INSTALL_SOURCE (a folder, or an https address; the
 # default is the folder of this script when it holds <program>\manifest, else the tools host),
@@ -17,7 +21,8 @@
 # AZLIN_INSTALL_PLATFORM (for a test).
 #
 # Exit status (the same as install.sh): 0 installed; 1 an unexpected failure; 2 this system or this
-# copy of the script cannot install; 3 a download failed; 4 a check failed and nothing was installed;
+# copy of the script cannot install; 3 a download failed; 4 a check (signature, SHA-256, size, manifest,
+# serial) failed and nothing was installed;
 # 5 the program could not be put in place. Started with iex, the script does not close your window:
 # it sets $LASTEXITCODE and returns. Its names all start with Azlin so that they do not meet yours.
 
@@ -33,6 +38,17 @@ function Write-AzlinStep([string]$Text) { $script:AzlinStep = $script:AzlinStep 
 function Stop-AzlinInstall([int]$ExitCode, [string]$Text) { throw ('AZLIN:{0}:{1}' -f $ExitCode, $Text) }
 
 function Get-AzlinSha256([string]$Path) { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLower() }
+
+# A serial is 1 to 20 digits; two serials are compared as numbers, however long they are.
+function Test-AzlinSerial([string]$Text) { return ($Text -cmatch '^[0-9]{1,20}\z') }
+function Test-AzlinSerialLess([string]$Left, [string]$Right) {
+  $lo = $Left.TrimStart('0')
+  if ($lo.Length -eq 0) { $lo = '0' }
+  $hi = $Right.TrimStart('0')
+  if ($hi.Length -eq 0) { $hi = '0' }
+  if ($lo.Length -ne $hi.Length) { return ($lo.Length -lt $hi.Length) }
+  return ([string]::CompareOrdinal($lo, $hi) -lt 0)
+}
 
 function Get-AzlinFile([string]$Source, [string]$Name, [string]$Dest) {
   if ($Source.StartsWith('https://')) {
@@ -131,11 +147,12 @@ function Install-Azlin {
     # the manifest is signed: now it can be read
     $lines = [System.IO.File]::ReadAllLines($manifestPath)
     if ($lines.Count -lt 1 -or $lines[0].TrimEnd() -ne 'azlin-install-manifest 1') { Stop-AzlinInstall 4 'the manifest has an unknown format' }
-    $manifestProgram = $null; $version = $null; $next = $null; $entry = $null
+    $manifestProgram = $null; $version = $null; $next = $null; $entry = $null; $manifestSerial = $null
     foreach ($line in $lines) {
       $words = $line.TrimEnd() -split ' '
       if ($words[0] -eq 'program' -and $null -eq $manifestProgram) { $manifestProgram = $words[1] }
       elseif ($words[0] -eq 'version' -and $null -eq $version) { $version = $words[1] }
+      elseif ($words[0] -eq 'serial' -and $null -eq $manifestSerial) { if ($words.Count -eq 2) { $manifestSerial = $words[1] } else { $manifestSerial = 'bad' } }
       elseif ($words[0] -eq 'next' -and $null -eq $next) { $next = $line.TrimEnd().Substring(4).TrimStart() }
       elseif ($words[0] -eq 'file' -and $words.Count -ge 5 -and $words[1] -eq $platform -and $null -eq $entry) { $entry = $words }
     }
@@ -149,6 +166,24 @@ function Install-Azlin {
     if ($wantSha -cnotmatch '^[0-9a-f]{64}$') { Stop-AzlinInstall 4 'the manifest has a sha256 that is not 64 hex digits' }
     if ($wantSize -notmatch '^[0-9]+$') { Stop-AzlinInstall 4 'the manifest has a size that is not a number' }
 
+    # where it goes, and the serial of what is installed there
+    if ($env:AZLIN_INSTALL_DIR) {
+      $destDir = $env:AZLIN_INSTALL_DIR
+    } else {
+      if (-not $env:LOCALAPPDATA) { Stop-AzlinInstall 2 'LOCALAPPDATA is not set: set AZLIN_INSTALL_DIR' }
+      $destDir = Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') 'azlin'
+    }
+    $serialFile = Join-Path $destDir ('.' + $AzlinProgram + '.serial')
+    if ($null -ne $manifestSerial -and -not (Test-AzlinSerial $manifestSerial)) { Stop-AzlinInstall 4 'the manifest has a serial that is not digits (1 to 20)' }
+    if (Test-Path -LiteralPath $serialFile) {
+      if (-not (Test-Path -LiteralPath $serialFile -PathType Leaf)) { Stop-AzlinInstall 4 ($serialFile + ' is not a file') }
+      $installedSerial = ''
+      if ((Get-Item -Force -LiteralPath $serialFile).Length -le 64) { $installedSerial = [System.IO.File]::ReadAllText($serialFile).TrimEnd("`n") }
+      if (-not (Test-AzlinSerial $installedSerial)) { Stop-AzlinInstall 4 ($serialFile + ' holds something else than a serial (1 to 20 digits): look at it, and move it away to install again') }
+      if ($null -eq $manifestSerial) { Stop-AzlinInstall 4 ('the manifest has no serial, but ' + $AzlinProgram + ' is installed with serial ' + $installedSerial + ': a manifest without a serial installs only where no serial file exists') }
+      if (Test-AzlinSerialLess $manifestSerial $installedSerial) { Stop-AzlinInstall 4 ('the manifest has serial ' + $manifestSerial + ', lower than the installed serial ' + $installedSerial + ': to go back to an older program, publish a new manifest with a higher serial that points at the older program') }
+    }
+
     # step 4: the program
     Write-AzlinStep ('fetching ' + $AzlinProgram + ' ' + $version + ' for ' + $platform + ' and checking its sha256')
     $programPath = Join-Path $tmp 'program'
@@ -158,13 +193,7 @@ function Install-Azlin {
     $got = Get-AzlinSha256 $programPath
     if ($got -ne $wantSha) { Stop-AzlinInstall 4 ($file + ' has the sha256 ' + $got + ', the manifest says ' + $wantSha) }
 
-    # step 5: in place
-    if ($env:AZLIN_INSTALL_DIR) {
-      $destDir = $env:AZLIN_INSTALL_DIR
-    } else {
-      if (-not $env:LOCALAPPDATA) { Stop-AzlinInstall 2 'LOCALAPPDATA is not set: set AZLIN_INSTALL_DIR' }
-      $destDir = Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') 'azlin'
-    }
+    # step 5: in place; the serial file is written last, when the program is in place and checked
     Write-AzlinStep ('installing into ' + $destDir)
     try {
       New-Item -ItemType Directory -Path $destDir -Force | Out-Null
@@ -175,6 +204,15 @@ function Install-Azlin {
       Move-Item -LiteralPath $staged -Destination $final -Force
     } catch {
       Stop-AzlinInstall 5 ('cannot put the program in place: ' + $_.Exception.Message)
+    }
+    if ($null -ne $manifestSerial) {
+      try {
+        $serialStaged = $serialFile + '.new'
+        [System.IO.File]::WriteAllText($serialStaged, $manifestSerial + "`n")
+        Move-Item -LiteralPath $serialStaged -Destination $serialFile -Force
+      } catch {
+        Stop-AzlinInstall 5 ('the program is in place, but ' + $serialFile + ' could not be written: ' + $_.Exception.Message)
+      }
     }
 
     Write-AzlinNote ('Installed ' + $AzlinProgram + ' ' + $version + ': ' + $final + ' (sha256 ' + $wantSha + ')')

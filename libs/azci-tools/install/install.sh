@@ -17,8 +17,12 @@
 #   5. It puts the program in ~/.local/bin (or AZLIN_INSTALL_DIR) and prints the next command.
 # So the chain of trust is: the TLS connection to the host that served this script, then the SHA-256 of
 # the check tool and the public key in the script, then the signed manifest, then the SHA-256 of the
-# program. Where the files come from (the tools host or a folder) is no part of that chain. What is NOT
-# protected: a signed manifest of an older version that is served again (it has no end date).
+# program. Where the files come from (the tools host or a folder) is no part of that chain.
+# The manifest has a line "serial N" inside the signed text. The script writes N to a file next to the
+# program (.<program>.serial) after the install, and refuses a manifest with a LOWER serial (a rollback
+# is a new manifest with a higher serial that points at the older program). A manifest without a serial
+# installs only where no serial file exists. What is NOT protected: a FRESH install (no serial file yet)
+# can still be handed an old signed manifest; that needs an expiry date, which is not in version 1.
 #
 # Settings by environment (all optional): AZLIN_INSTALL_SOURCE (a folder, or an https address; the
 # default is the folder of this script when it holds <program>/manifest, else the tools host),
@@ -26,7 +30,7 @@
 #
 # Exit status: 0 installed; 1 an unexpected failure; 2 this system or this copy of the script cannot
 # install (unsupported system, no tool, a template that was not filled); 3 a download failed;
-# 4 a check failed (signature, SHA-256, size, manifest) and nothing was installed; 5 the program could
+# 4 a check failed (signature, SHA-256, size, manifest, serial) and nothing was installed; 5 the program could
 # not be put in place.
 if [ -z "${BASH_VERSION:-}" ]; then
   echo "azlin install: this script needs bash: curl -fsSL <host>/install.sh | bash (exit 2)" >&2
@@ -72,6 +76,31 @@ sha256_of() {
     openssl dgst -sha256 "$1" | sed 's/^.*= //'
   else
     die 2 "no sha256sum, shasum or openssl on this system"
+  fi
+}
+
+# A serial is 1 to 20 digits; two serials are compared as numbers, however long they are.
+serial_valid() {
+  case "$1" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  [ "${#1}" -le 20 ]
+}
+serial_norm() {
+  local s="$1"
+  while [ "${#s}" -gt 1 ] && [ "${s:0:1}" = 0 ]; do
+    s="${s:1}"
+  done
+  printf '%s' "$s"
+}
+serial_less() { # serial_less A B: A is lower than B
+  local a b
+  a="$(serial_norm "$1")"
+  b="$(serial_norm "$2")"
+  if [ "${#a}" -ne "${#b}" ]; then
+    [ "${#a}" -lt "${#b}" ]
+  else
+    [[ "$a" < "$b" ]]
   fi
 }
 
@@ -194,6 +223,30 @@ case "$WANT_SIZE" in
   '' | *[!0-9]*) die 4 "the manifest has a size that is not a number" ;;
 esac
 
+# where it goes, and the serial of what is installed there
+if [ -n "${AZLIN_INSTALL_DIR:-}" ]; then
+  DEST_DIR="$AZLIN_INSTALL_DIR"
+else
+  [ -n "${HOME:-}" ] || die 2 "HOME is not set: set AZLIN_INSTALL_DIR"
+  DEST_DIR="$HOME/.local/bin"
+fi
+SERIAL_FILE="$DEST_DIR/.$PROGRAM.serial"
+SERIAL_LINE="$(awk '$1 == "serial" { if (NF == 2) print "serial=" $2; else print "serial=bad"; exit }' "$TMP/manifest")"
+MANIFEST_SERIAL=""
+if [ -n "$SERIAL_LINE" ]; then
+  MANIFEST_SERIAL="${SERIAL_LINE#serial=}"
+  serial_valid "$MANIFEST_SERIAL" || die 4 "the manifest has a serial that is not digits (1 to 20)"
+fi
+if [ -e "$SERIAL_FILE" ]; then
+  [ -f "$SERIAL_FILE" ] || die 4 "$SERIAL_FILE is not a file"
+  INSTALLED_SERIAL="$(head -c 64 "$SERIAL_FILE")"
+  serial_valid "$INSTALLED_SERIAL" || die 4 "$SERIAL_FILE holds something else than a serial (1 to 20 digits): look at it, and move it away to install again"
+  [ -n "$MANIFEST_SERIAL" ] || die 4 "the manifest has no serial, but $PROGRAM is installed with serial $INSTALLED_SERIAL: a manifest without a serial installs only where no serial file exists"
+  if serial_less "$MANIFEST_SERIAL" "$INSTALLED_SERIAL"; then
+    die 4 "the manifest has serial $MANIFEST_SERIAL, lower than the installed serial $INSTALLED_SERIAL: to go back to an older program, publish a new manifest with a higher serial that points at the older program"
+  fi
+fi
+
 # step 4: the program
 step "fetching $PROGRAM $VERSION for $PLATFORM and checking its sha256"
 fetch "$PROGRAM/$FILE" "$TMP/program"
@@ -202,18 +255,16 @@ GOT_SIZE="$(wc -c < "$TMP/program" | tr -d ' ')"
 GOT="$(sha256_of "$TMP/program")"
 [ "$GOT" = "$WANT_SHA" ] || die 4 "$FILE has the sha256 $GOT, the manifest says $WANT_SHA"
 
-# step 5: in place
-if [ -n "${AZLIN_INSTALL_DIR:-}" ]; then
-  DEST_DIR="$AZLIN_INSTALL_DIR"
-else
-  [ -n "${HOME:-}" ] || die 2 "HOME is not set: set AZLIN_INSTALL_DIR"
-  DEST_DIR="$HOME/.local/bin"
-fi
+# step 5: in place; the serial file is written last, when the program is in place and checked
 step "installing into $DEST_DIR"
 mkdir -p "$DEST_DIR" || die 5 "cannot make the folder $DEST_DIR"
 cp "$TMP/program" "$DEST_DIR/.$PROGRAM.new" || die 5 "cannot write into $DEST_DIR"
 chmod 755 "$DEST_DIR/.$PROGRAM.new" || die 5 "cannot make $DEST_DIR/.$PROGRAM.new executable"
 mv -f "$DEST_DIR/.$PROGRAM.new" "$DEST_DIR/$PROGRAM" || die 5 "cannot put the program in place: $DEST_DIR/$PROGRAM"
+if [ -n "$MANIFEST_SERIAL" ]; then
+  printf '%s\n' "$MANIFEST_SERIAL" > "$SERIAL_FILE.new" || die 5 "the program is in place, but $SERIAL_FILE could not be written"
+  mv -f "$SERIAL_FILE.new" "$SERIAL_FILE" || die 5 "the program is in place, but $SERIAL_FILE could not be written"
+fi
 
 note "Installed $PROGRAM $VERSION: $DEST_DIR/$PROGRAM (sha256 $WANT_SHA)"
 case ":${PATH:-}:" in

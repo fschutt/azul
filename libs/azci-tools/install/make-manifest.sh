@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # make-manifest.sh: writes the signed manifest of one program, and the program files next to it.
 #
-#   AZLIN_SIGN=PATH_TO_azlin_sign make-manifest.sh OUT_DIR PROGRAM VERSION NEXT SECRET_FILE PLATFORM=FILE...
+#   AZLIN_SIGN=PATH_TO_azlin_sign make-manifest.sh OUT_DIR PROGRAM VERSION SERIAL NEXT SECRET_FILE PLATFORM=FILE...
 #
 #   OUT_DIR      the folder that install.sh and install.ps1 read as their local source; it gets
 #                OUT_DIR/PROGRAM/manifest, OUT_DIR/PROGRAM/manifest.sig and one file per platform
+#   SERIAL       required: 1 to 20 digits, higher with every release. The install scripts refuse a
+#                manifest with a lower serial than the one installed. To go back to an older program,
+#                publish a NEW manifest with a higher serial that points at the older program.
 #   NEXT         the text of the last line the install script prints: the next command for the user
 #   SECRET_FILE  the secret key of azlin_sign keygen (the release key is the owner's: a test uses a key
 #                of its own and throws it away)
@@ -17,6 +20,7 @@
 #   azlin-install-manifest 1
 #   program azci
 #   version 0.1.0
+#   serial 7
 #   next azci --help
 #   file x86_64-linux azci-x86_64-linux <sha256> <size in bytes>
 #
@@ -29,13 +33,14 @@ die() {
   exit 2
 }
 
-[ $# -ge 6 ] || die "usage: AZLIN_SIGN=PATH make-manifest.sh OUT_DIR PROGRAM VERSION NEXT SECRET_FILE PLATFORM=FILE..."
+[ $# -ge 7 ] || die "usage: AZLIN_SIGN=PATH make-manifest.sh OUT_DIR PROGRAM VERSION SERIAL NEXT SECRET_FILE PLATFORM=FILE... (the serial is required)"
 OUT_DIR="$1"
 PROGRAM="$2"
 VERSION="$3"
-NEXT="$4"
-SECRET_FILE="$5"
-shift 5
+SERIAL="$4"
+NEXT="$5"
+SECRET_FILE="$6"
+shift 6
 SIGN="${AZLIN_SIGN:-}"
 
 [ -n "$SIGN" ] && [ -x "$SIGN" ] || die "AZLIN_SIGN must name the azlin_sign program"
@@ -46,6 +51,10 @@ esac
 case "$VERSION" in
   '' | *[!0-9A-Za-z._+-]*) die "the version '$VERSION' has characters that are not allowed" ;;
 esac
+case "$SERIAL" in
+  '' | *[!0-9]*) die "the serial '$SERIAL' is not digits: it is 1 to 20 digits, higher with every release" ;;
+esac
+[ "${#SERIAL}" -le 20 ] || die "the serial '$SERIAL' has more than 20 digits"
 case "$NEXT" in
   '' | *[![:print:]]*) die "the next text must be printable ASCII and not empty" ;;
 esac
@@ -69,6 +78,7 @@ MANIFEST="$DIR/manifest"
   printf 'azlin-install-manifest 1\n'
   printf 'program %s\n' "$PROGRAM"
   printf 'version %s\n' "$VERSION"
+  printf 'serial %s\n' "$SERIAL"
   printf 'next %s\n' "$NEXT"
 } > "$MANIFEST"
 
