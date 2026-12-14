@@ -178,7 +178,7 @@ for m in $MODS_WANTED; do
   WASMER_DIR="$learn" "$PROD" run --cranelift --volume "$T/data:/w" "$T/dl/$m.webc" --entrypoint "$entry" -- "${args[@]}" > "$T/log/learn-$m.log" 2>&1
   bin="$(find "$learn/cache" -type f -name '*.bin' -printf '%s %p\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2-)"
   [ -n "$bin" ] || { echo "RESULT | module | $m | no cache file after a run: $(tail -n 2 "$T/log/learn-$m.log" | cut -c1-160)"; continue; }
-  stem="$(basename "$bin" .bin)"
+  stem="$(basename "$bin" .bin | tr A-F a-f)" # the engine names the file with upper-case hex digits
   # b. the atom with that hash
   "$WL" package unpack "$T/dl/$m.webc" -o "$T/atoms/$m" --format webc --overwrite > "$T/log/unpack-$m.log" 2>&1 || "$PROD" package unpack "$T/dl/$m.webc" -o "$T/atoms/$m" --format webc --overwrite >> "$T/log/unpack-$m.log" 2>&1
   atom=""
