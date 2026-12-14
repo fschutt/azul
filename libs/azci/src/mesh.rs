@@ -1,6 +1,24 @@
 //! `split --node …`: the steps of a file spread over several nodes. A node that is free
 //! takes the next step. What a step wrote comes back into one folder. A node that stops
 //! answering has its step run on another.
+//!
+//! The submodules are the other mesh: a laptop offloads a job to a machine of the same person over the local network,
+//! with iroh (`net`, the feature `mesh`), and the settings both read (`settings`).
+
+pub mod settings;
+#[cfg(feature = "mesh")]
+pub mod net;
+
+/// `azci mesh ...` and `azci join <code>`: the mesh of the person's own machines.
+pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String> {
+    #[cfg(feature = "mesh")]
+    return net::cli::command(store, name, args);
+    #[cfg(not(feature = "mesh"))]
+    {
+        let _ = (store, args);
+        Err(format!("`azci {name}` is in the builds with the feature `mesh`; this one has none"))
+    }
+}
 
 use std::{
     collections::{HashSet, VecDeque},

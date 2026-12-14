@@ -1,0 +1,63 @@
+use super::*;
+
+#[test]
+fn the_file_is_read_with_its_ranges() {
+    let text = "[lan]\nx = 1\n[disk]\nmax_mb = 2048\n[mesh]\nrelay = \"https://relay.example\"\nrequest_minutes = 90\n";
+    let settings = parse(text, "ci.toml");
+    assert_eq!(settings.disk_max_mb, Some(2048));
+    assert_eq!(settings.relay.as_deref(), Some("https://relay.example"));
+    assert_eq!(settings.request_minutes, Some(90));
+    assert_eq!(settings.request_minutes(), REQUEST_MAX_MINUTES, "a request does not stay open longer than the cap");
+    assert_eq!(Settings::default().request_minutes(), REQUEST_MINUTES);
+}
+
+#[test]
+fn values_out_of_range_are_ignored_not_fatal() {
+    let settings = parse("[disk]\nmax_mb = -5\n[mesh]\nrelay = \"http://not-https\"\nrequest_minutes = 0\n", "ci.toml");
+    assert_eq!(settings, Settings::default());
+    assert_eq!(parse("this is [not toml", "ci.toml"), Settings::default());
+    assert_eq!(parse("[mesh]\nrelay = \"\"\n", "ci.toml").relay, None, "an empty relay is how `set relay off` says no relay");
+}
+
+#[test]
+fn sizes_are_whole_numbers_with_a_unit() {
+    assert_eq!(parse_size_mb("20480").unwrap(), 20480);
+    assert_eq!(parse_size_mb("512M").unwrap(), 512);
+    assert_eq!(parse_size_mb("20G").unwrap(), 20 * 1024);
+    assert_eq!(parse_size_mb(" 1T ").unwrap(), 1024 * 1024);
+    for bad in ["", "abc", "1.5G", "20X", "-1", "99999999999999999999"] {
+        assert!(parse_size_mb(bad).is_err(), "{bad:?}");
+    }
+    assert!(parse_size_mb(&format!("{}T", u64::MAX / 2)).is_err(), "overflow is an error");
+}
+
+#[test]
+fn a_value_below_the_floor_or_over_the_disk_is_brought_in_and_said() {
+    let (mb, note) = clamp_disk_mb(10, Path::new("."));
+    assert_eq!(mb, MIN_DISK_MB);
+    assert!(note.unwrap().contains("floor"));
+    let (mb, note) = clamp_disk_mb(2048, Path::new("."));
+    if disk_total_kb(Path::new(".")).is_some_and(|kb| kb / 1024 / 100 * MAX_DISK_PERCENT >= 2048) {
+        assert_eq!((mb, note), (2048, None));
+    }
+    let (mb, note) = clamp_disk_mb(u64::MAX / 4, Path::new("."));
+    if let Some(total) = disk_total_kb(Path::new(".")) {
+        if total / 1024 / 100 * MAX_DISK_PERCENT >= MIN_DISK_MB {
+            assert!(mb <= total / 1024, "never more than the disk");
+            assert!(note.unwrap().contains("percent of this disk"));
+        }
+    }
+}
+
+#[test]
+fn a_setting_is_written_into_its_table_and_nothing_else_changes() {
+    let before = "# my file\n[lan]\nx = 1\n";
+    let after = with_value(before, "disk", "max_mb", "2048");
+    assert_eq!(after, "# my file\n[lan]\nx = 1\n\n[disk]\nmax_mb = 2048\n");
+    let again = with_value(&after, "disk", "max_mb", "4096");
+    assert_eq!(again, "# my file\n[lan]\nx = 1\n\n[disk]\nmax_mb = 4096\n");
+    let inside = with_value("[disk]\nother = 1\n\n[lan]\nx = 1\n", "disk", "max_mb", "512");
+    assert_eq!(inside, "[disk]\nother = 1\nmax_mb = 512\n\n[lan]\nx = 1\n");
+    assert_eq!(parse(&inside, "t").disk_max_mb, Some(512));
+    assert!(with_value("", "mesh", "relay", "\"\"").parse::<toml::Table>().is_ok());
+}

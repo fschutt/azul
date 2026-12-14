@@ -1,0 +1,253 @@
+//! The settings of the mesh and the disk maximum, in the file the AzCI folder already has: `ci.toml` (the `[lan]` and
+//! `[metrics]` tables are its other readers).
+//!
+//! ```toml
+//! [disk]
+//! max_mb = 20480          # the disk maximum of this machine, in MB
+//! [mesh]
+//! relay = "https://..."   # a relay of your own; absent: none (no public relay is ever asked)
+//! request_minutes = 10    # how long a request to join stays open (1 to 60)
+//! ```
+//!
+//! The disk maximum stays the environment variable `AZCI_CACHE_MAX_MB` first (`cache::default_limit` asks it before
+//! it comes here), then this file, then a tenth of the disk. A value out of range is brought into it and told on
+//! stderr; a file that is no TOML is told and left alone. Nothing here crashes.
+
+use std::{fs, path::Path, process::Command};
+
+use crate::job::Store;
+
+/// The smallest disk maximum a setting may name, in MB: a job's files and a tool do not fit below it.
+pub const MIN_DISK_MB: u64 = 512;
+/// The most of the disk the maximum may be, in percent.
+pub const MAX_DISK_PERCENT: u64 = 90;
+/// How long a request to join stays open, in minutes, when `ci.toml` says nothing.
+pub const REQUEST_MINUTES: u64 = 10;
+/// The most a setting may make it, in minutes.
+pub const REQUEST_MAX_MINUTES: u64 = 60;
+
+/// What the file says. `None`: not set.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub disk_max_mb: Option<u64>,
+    pub relay: Option<String>,
+    pub request_minutes: Option<u64>,
+}
+
+/// The file: `ci.toml` in the AzCI folder.
+pub fn file(store: &Store) -> std::path::PathBuf {
+    store.root.join("ci.toml")
+}
+
+/// Reads the settings of `text`. `name` is for the diagnostics.
+pub fn parse(text: &str, name: &str) -> Settings {
+    let mut settings = Settings::default();
+    let table: toml::Table = match text.parse() {
+        Ok(table) => table,
+        Err(why) => {
+            eprintln!("AzCI: {name}: {why}");
+            return settings;
+        }
+    };
+    if let Some(disk) = table.get("disk").and_then(toml::Value::as_table) {
+        match disk.get("max_mb").map(toml::Value::as_integer) {
+            Some(Some(mb)) if mb > 0 => settings.disk_max_mb = Some(mb as u64),
+            Some(_) => eprintln!("AzCI: {name}: [disk] max_mb must be a whole number of MB above 0, ignored"),
+            None => {}
+        }
+    }
+    if let Some(mesh) = table.get("mesh").and_then(toml::Value::as_table) {
+        match mesh.get("request_minutes").map(toml::Value::as_integer) {
+            Some(Some(minutes)) if minutes > 0 => settings.request_minutes = Some(minutes as u64),
+            Some(_) => eprintln!("AzCI: {name}: [mesh] request_minutes must be a whole number of minutes above 0, ignored"),
+            None => {}
+        }
+        if let Some(relay) = mesh.get("relay").and_then(toml::Value::as_str) {
+            if relay.is_empty() {
+                // `relay = ""` is how `azci mesh set relay off` says no relay
+            } else if relay.starts_with("https://") && relay.len() <= 300 {
+                settings.relay = Some(relay.to_string());
+            } else {
+                eprintln!("AzCI: {name}: [mesh] relay must be an https:// address of at most 300 characters, ignored");
+            }
+        }
+    }
+    settings
+}
+
+impl Settings {
+    /// How long a request to join stays open, in minutes: the setting brought into 1 to [`REQUEST_MAX_MINUTES`] (and said
+    /// on stderr when it was brought), else [`REQUEST_MINUTES`].
+    pub fn request_minutes(&self) -> u64 {
+        match self.request_minutes {
+            None => REQUEST_MINUTES,
+            Some(minutes) if minutes > REQUEST_MAX_MINUTES => {
+                eprintln!("AzCI: [mesh] request_minutes {minutes} is over the most, {REQUEST_MAX_MINUTES}; using {REQUEST_MAX_MINUTES}");
+                REQUEST_MAX_MINUTES
+            }
+            Some(minutes) => minutes,
+        }
+    }
+}
+
+/// The settings of this machine.
+pub fn load(store: &Store) -> Settings {
+    let path = file(store);
+    match fs::read_to_string(&path) {
+        Ok(text) => parse(&text, &path.display().to_string()),
+        Err(_) => Settings::default(),
+    }
+}
+
+/// The total size of the disk `dir` is on, in KB (`df -Pk`).
+pub fn disk_total_kb(dir: &Path) -> Option<u64> {
+    disk_columns(dir).map(|(total, _)| total)
+}
+
+/// The free space of the disk `dir` is on, in KB.
+pub fn disk_free_kb(dir: &Path) -> Option<u64> {
+    disk_columns(dir).map(|(_, free)| free)
+}
+
+fn disk_columns(dir: &Path) -> Option<(u64, u64)> {
+    let mut at = dir;
+    while !at.exists() {
+        at = at.parent()?;
+    }
+    let out = Command::new("df").arg("-Pk").arg(at).stderr(std::process::Stdio::null()).output().ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let line = text.lines().nth(1)?;
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let total = fields.get(1)?.parse::<u64>().ok()?;
+    let free = fields.get(3)?.parse::<u64>().ok()?;
+    Some((total, free))
+}
+
+/// A disk maximum in MB brought into its range for the disk `dir` is on: the floor, and 90 percent of the disk. The
+/// second item says what was changed.
+pub fn clamp_disk_mb(mb: u64, dir: &Path) -> (u64, Option<String>) {
+    if mb < MIN_DISK_MB {
+        return (MIN_DISK_MB, Some(format!("the disk maximum {mb} MB is below the floor of {MIN_DISK_MB} MB; {MIN_DISK_MB} MB is used")));
+    }
+    if let Some(total_kb) = disk_total_kb(dir) {
+        let ceiling = total_kb / 1024 / 100 * MAX_DISK_PERCENT;
+        if ceiling >= MIN_DISK_MB && mb > ceiling {
+            return (ceiling, Some(format!("the disk maximum {mb} MB is over {MAX_DISK_PERCENT} percent of this disk; {ceiling} MB is used")));
+        }
+    }
+    (mb, None)
+}
+
+/// The disk maximum from `ci.toml`, in MB, already in its range. Tells what it changed on stderr. `None`: not set.
+/// Called by `cache::default_limit` after the environment variable and before the tenth of the disk.
+pub fn disk_max_mb_setting() -> Option<u64> {
+    let store = Store::open_default().ok()?;
+    let mb = load(&store).disk_max_mb?;
+    let (mb, note) = clamp_disk_mb(mb, &store.root);
+    if let Some(note) = note {
+        eprintln!("AzCI: {note}");
+    }
+    Some(mb)
+}
+
+/// The text of `ci.toml` with `key = value` in the table `[table]`: the key is replaced when it is there, else added at
+/// the end of the table, else a table is added at the end of the file. Nothing else changes.
+pub fn with_value(text: &str, table: &str, key: &str, value: &str) -> String {
+    let header = format!("[{table}]");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut start = None;
+    for (at, line) in lines.iter().enumerate() {
+        if line.trim() == header {
+            start = Some(at);
+            break;
+        }
+    }
+    let new_line = format!("{key} = {value}");
+    match start {
+        Some(start) => {
+            let mut end = lines.len();
+            for (at, line) in lines.iter().enumerate().skip(start + 1) {
+                if line.trim_start().starts_with('[') {
+                    end = at;
+                    break;
+                }
+            }
+            let mut found = None;
+            for (at, line) in lines.iter().enumerate().take(end).skip(start + 1) {
+                let name = line.split('=').next().unwrap_or("").trim();
+                if name == key && line.contains('=') {
+                    found = Some(at);
+                    break;
+                }
+            }
+            match found {
+                Some(at) => lines[at] = new_line,
+                None => {
+                    // after the last line of the table that is not empty
+                    let mut at = end;
+                    while at > start + 1 && lines[at - 1].trim().is_empty() {
+                        at -= 1;
+                    }
+                    lines.insert(at, new_line);
+                }
+            }
+        }
+        None => {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(header);
+            lines.push(new_line);
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// Writes `key = value` into `[table]` of `ci.toml`. The file is written whole or not at all.
+pub fn set(store: &Store, table: &str, key: &str, value: &str) -> Result<(), String> {
+    let path = file(store);
+    let before = fs::read_to_string(&path).unwrap_or_default();
+    let after = with_value(&before, table, key, value);
+    if after.parse::<toml::Table>().is_err() {
+        return Err(format!("{} would not be TOML after the change; nothing was written", path.display()));
+    }
+    fs::create_dir_all(&store.root).map_err(|e| format!("{}: {e}", store.root.display()))?;
+    let part = path.with_extension(format!("toml.{}.part", std::process::id()));
+    fs::write(&part, after).map_err(|e| format!("{}: {e}", part.display()))?;
+    fs::rename(&part, &path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// `20G`, `20480`, `512M`: a size in MB. Whole numbers only; the unit is M (default) or G or T.
+pub fn parse_size_mb(text: &str) -> Result<u64, String> {
+    let text = text.trim();
+    let (digits, unit) = match text.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
+        Some((at, _)) => text.split_at(at),
+        None => (text, ""),
+    };
+    let number: u64 = digits.parse().map_err(|_| format!("{text:?} is not a size: write 20480, 512M or 20G"))?;
+    let times = match unit.to_ascii_uppercase().as_str() {
+        "" | "M" | "MB" => 1,
+        "G" | "GB" => 1024,
+        "T" | "TB" => 1024 * 1024,
+        _ => return Err(format!("{text:?} is not a size: write 20480, 512M or 20G")),
+    };
+    number.checked_mul(times).ok_or_else(|| format!("{text:?} is too large"))
+}
+
+/// Where the disk maximum of this machine comes from, in words: the variable, `ci.toml` or the default.
+pub fn disk_max_source(store: &Store) -> &'static str {
+    let from_env = std::env::var("AZCI_CACHE_MAX_MB").ok().and_then(|v| v.parse::<u64>().ok()).is_some();
+    if from_env {
+        "the variable AZCI_CACHE_MAX_MB"
+    } else if load(store).disk_max_mb.is_some() {
+        "[disk] max_mb of ci.toml"
+    } else {
+        "the default: a tenth of the disk"
+    }
+}
+
+#[cfg(test)]
+#[path = "settings_test.rs"]
+mod tests;

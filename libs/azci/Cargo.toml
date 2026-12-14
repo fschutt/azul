@@ -25,6 +25,11 @@ test-hooks = ["azul?/test-hooks"]
 # The machines of the local network that run AzCI, found with multicast DNS: `node announce`, `node discover`,
 # `node add --lan`, and the hint of `run`. Off unless asked for: without it nothing of this is built or listed in `help`.
 lan = ["dep:swarm-discovery", "dep:tokio"]
+# The mesh of the owner's own machines (src/mesh/net): a laptop offloads a job to a PC over the local network, with iroh (QUIC to a
+# node's key), a request to join that a person accepts, signed jobs and files by hash. Off unless asked for: without it nothing of this
+# is built or listed in `help`. Local-network discovery only; the public relay is a named setting (off). Randomness for the keys: the OS
+# source of azlin-crypto.
+mesh = ["dep:iroh", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:tokio", "azlin-crypto/os-rng"]
 
 [dependencies]
 # Secret stores, keys, scopes and encryption: the library AzWorkspace uses too.
@@ -58,7 +63,12 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 # Multicast DNS for the feature `lan`: the discovery of the dll's `iroh` feature, used without iroh. Version 0.6.5 and
 # later announce a record that Bonjour keeps. Its runtime is the one of tokio, with the features it asks for.
 swarm-discovery = { version = "0.6.6", optional = true }
-tokio = { version = "1", default-features = false, features = ["rt", "time", "net"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "sync", "macros", "time", "net"], optional = true }
+
+# The iroh transport of the feature `mesh`: the version, the features and the crypto provider of the dll's `iroh` feature (same lock entries).
+iroh = { version = "1.2", default-features = false, features = ["tls-ring"], optional = true }
+iroh-mdns-address-lookup = { version = "0.6.1", optional = true }
+n0-future = { version = "0.3", optional = true }
 
 # macOS reads the processes of a step with libproc and the disk with statvfs, not with `ps` and `df`.
 [target.'cfg(target_os = "macos")'.dependencies]

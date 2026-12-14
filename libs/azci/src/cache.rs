@@ -249,9 +249,13 @@ fn write_whole(path: &Path, data: &[u8]) -> Result<(), String> {
     fs::rename(&temp, path).map_err(|e| io_error(path, &e))
 }
 
-/// How big the cache may be: `AZCI_CACHE_MAX_MB`, else a tenth of the disk `dir` is on.
+/// How big the cache may be: `AZCI_CACHE_MAX_MB`, else `[disk] max_mb` of ci.toml, else a tenth of the disk `dir` is on.
 pub fn default_limit(dir: &Path) -> u64 {
     if let Some(mb) = std::env::var("AZCI_CACHE_MAX_MB").ok().and_then(|v| v.parse::<u64>().ok()) {
+        return mb.saturating_mul(1 << 20);
+    }
+    // `[disk] max_mb` of ci.toml, brought into its range (src/mesh/settings.rs)
+    if let Some(mb) = crate::mesh::settings::disk_max_mb_setting() {
         return mb.saturating_mul(1 << 20);
     }
     let mut at = dir;

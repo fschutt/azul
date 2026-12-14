@@ -1,0 +1,391 @@
+//! The mesh in one process: two or three iroh endpoints on the loopback of this machine, no local network, no Wasmer. A shell
+//! stands where the runner stands (the seam is `exec::Executor`). Proves: a new machine joins only when a person accepts, a
+//! signed job runs on the other machine, its log streams back, its exit code and its files come back, and the box refuses an
+//! unknown device, an expired job and a replayed nonce; the founder rule and the relay of a request. The search of the
+//! local network (mDNS) is NOT proven here: it needs two machines.
+
+use std::{
+    fs,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+
+use iroh::EndpointId;
+use serde_json::json;
+
+use crate::job::Spec;
+
+use super::{
+    blobs::{self, BlobStore},
+    client::{self, Direct, Files},
+    devices,
+    endpoint::{self, Lan},
+    exec::{Executor, Finished, Running},
+    keys::{self, Identity, DOMAIN_JOIN},
+    pair::{self, About, Asking, Transcript},
+    scratch, signed,
+    serve::{Config, Server},
+    util::{hex, now_s, Home},
+    wire::{recv_json, send_json, text},
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// a shell in place of the runner
+
+struct ShellExecutor {
+    base: PathBuf,
+    started: AtomicU32,
+}
+
+impl ShellExecutor {
+    fn new(name: &str) -> Arc<ShellExecutor> {
+        Arc::new(ShellExecutor { base: scratch(name), started: AtomicU32::new(0) })
+    }
+
+    fn started(&self) -> u32 {
+        self.started.load(Ordering::SeqCst)
+    }
+}
+
+struct Shell {
+    child: Child,
+    work: PathBuf,
+    log: PathBuf,
+    offset: u64,
+}
+
+impl Executor for ShellExecutor {
+    fn start(&self, spec: &Spec, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
+        let number = self.started.fetch_add(1, Ordering::SeqCst);
+        let dir = self.base.join(format!("job-{number}"));
+        let work = dir.join("work");
+        fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+        fill(&work)?;
+        let log = dir.join("log.txt");
+        let file = fs::File::create(&log).map_err(|e| e.to_string())?;
+        let err = file.try_clone().map_err(|e| e.to_string())?;
+        let child = Command::new("sh")
+            .arg("-c")
+            .arg(&spec.command)
+            .current_dir(&work)
+            .stdout(Stdio::from(file))
+            .stderr(Stdio::from(err))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(Box::new(Shell { child, work, log, offset: 0 }))
+    }
+}
+
+fn files_below(root: &Path, base: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files_below(&path, base, out);
+        } else if let Ok(relative) = path.strip_prefix(base) {
+            out.push(relative.to_string_lossy().replace('\\', "/"));
+        }
+    }
+}
+
+impl Running for Shell {
+    fn log(&mut self) -> Vec<u8> {
+        let Ok(bytes) = fs::read(&self.log) else { return Vec::new() };
+        let new = bytes.get(self.offset as usize..).unwrap_or_default().to_vec();
+        self.offset += new.len() as u64;
+        new
+    }
+
+    fn finished(&mut self) -> Option<Finished> {
+        let status = self.child.try_wait().ok()??;
+        let mut outputs = Vec::new();
+        files_below(&self.work.join("out"), &self.work, &mut outputs);
+        Some(Finished { status: if status.success() { "passed" } else { "failed" }.to_string(), exit: status.code(), work: self.work.clone(), outputs })
+    }
+
+    fn cancel(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// machines
+
+/// A serving machine on the loopback.
+struct Node {
+    home: Home,
+    server: Arc<Server>,
+    id: EndpointId,
+    addr: SocketAddr,
+    _endpoint: iroh::Endpoint,
+}
+
+/// A home with a new mesh in it: this machine is the founder.
+fn founder_home(name: &str) -> Home {
+    let home = Home::at(scratch(name));
+    let identity = keys::load_or_create(&home).unwrap();
+    let owner = keys::create_owner(&home).unwrap();
+    devices::found(&home, &owner, &identity, name).unwrap();
+    home
+}
+
+async fn serve(home: Home, name: &str, exec: Arc<dyn Executor>, lifetime: Duration) -> Node {
+    let identity = keys::load_or_create(&home).unwrap();
+    let for_bind = keys::load_or_create(&home).unwrap();
+    let owner = keys::load_owner(&home).unwrap();
+    let id = identity.id();
+    let config = Config { home: home.clone(), identity, owner, name: name.to_string(), exec, store: None, limit_bytes: 1 << 30, request_lifetime: lifetime, quiet: true };
+    let server = Server::new(config).unwrap();
+    let bound = endpoint::bind(&for_bind, None, Lan::Off).await.unwrap();
+    let port = endpoint::port_of(&bound.endpoint).unwrap();
+    tokio::spawn(server.clone().run(bound.endpoint.clone()));
+    tokio::spawn(server.clone().watch());
+    Node { home, server, id, addr: SocketAddr::from(([127, 0, 0, 1], port)), _endpoint: bound.endpoint }
+}
+
+async fn until<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..300 {
+        if let Some(found) = look() {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// A new machine asks `node` to let it join and the person accepts as soon as the request shows. The lines the joiner
+/// printed come back with the machine.
+async fn join_and_accept(node: &Node, name: &str) -> (Home, Identity, Vec<String>) {
+    let home = Home::at(scratch(&format!("{name}-home")));
+    let identity = keys::load_or_create(&home).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let writer = seen.clone();
+    let mut say = move |line: &str| writer.lock().unwrap().push(line.to_string());
+    let joiner = client::join(&home, &identity, Some(name), Some(Direct { id: node.id, addr: node.addr }), None, Duration::from_secs(60), &mut say);
+    let server = node.server.clone();
+    let person = async {
+        let (handle, ..) = until("the request to join", || server.waiting().into_iter().next()).await;
+        server.decide(&handle, "accept").await.unwrap();
+    };
+    let (joined, ()) = tokio::join!(joiner, person);
+    joined.unwrap();
+    let lines = seen.lock().unwrap().clone();
+    (home, identity, lines)
+}
+
+fn tree_with(top: &Path, text: &str) -> Files {
+    fs::create_dir_all(top).unwrap();
+    fs::write(top.join("input.txt"), text).unwrap();
+    let (manifest, paths) = blobs::build_manifest(top, &["input.txt".to_string()]).unwrap();
+    Files { manifest, paths, tools: Vec::new() }
+}
+
+fn job(command: &str) -> Spec {
+    Spec { command: command.to_string(), ..Spec::default() }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the proofs
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_machine_joins_only_when_a_person_accepts_then_a_job_runs_and_comes_back() {
+    let exec = ShellExecutor::new("loop1-exec");
+    let box_node = serve(founder_home("loop1-box"), "box", exec.clone(), Duration::from_secs(60)).await;
+
+    // the new machine asks; nothing is accepted by itself
+    let home = Home::at(scratch("loop1-mac"));
+    let lap = keys::load_or_create(&home).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let writer = seen.clone();
+    let mut say = move |line: &str| writer.lock().unwrap().push(line.to_string());
+    let joiner = client::join(&home, &lap, Some("mac"), Some(Direct { id: box_node.id, addr: box_node.addr }), None, Duration::from_secs(60), &mut say);
+    let server = box_node.server.clone();
+    let person = async {
+        let (handle, name, code, fp) = until("the request to join", || server.waiting().into_iter().next()).await;
+        assert_eq!((handle.as_str(), name.as_str()), ("mac", "mac"));
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(server.waiting().len(), 1, "the request is still waiting for the person");
+        assert!(devices::load(&box_node.home).unwrap().unwrap().list.find(&lap.id_hex()).is_none(), "not a member before the person accepts");
+        let shown = seen.lock().unwrap().join("\n");
+        assert!(shown.contains(&code), "the joiner shows the code {code}: {shown}");
+        assert!(shown.contains(&fp), "the joiner shows the fingerprint {fp}: {shown}");
+        assert!(server.said().iter().any(|l| l.contains("wants to join") && l.contains(&code) && l.contains(&fp)), "the box shows the same two");
+        // a member that is not the founder would be refused here; the founder accepts
+        server.decide(&handle, "accept").await.unwrap()
+    };
+    let (joined, accepted) = tokio::join!(joiner, person);
+    let signed = joined.unwrap();
+    assert!(accepted.contains("accepted"), "{accepted}");
+    assert_eq!(signed.list.epoch, 2);
+    assert_eq!(signed.list.find(&lap.id_hex()).unwrap().role, "member");
+    assert_eq!(devices::load(&home).unwrap().unwrap().list, signed.list, "the joiner kept the list");
+    assert!(server.waiting().is_empty());
+
+    // a signed job runs on the box, the log streams back, the exit code and the files come back
+    let bound = endpoint::bind(&lap, None, Lan::Off).await.unwrap();
+    let conn = endpoint::connect(&bound.endpoint, box_node.id, &[box_node.addr]).await.unwrap();
+    let pong = client::ping(&conn).await.unwrap();
+    assert_eq!(pong["epoch"], json!(2));
+    let store = BlobStore::open(home.blobs_dir()).unwrap();
+    let out = scratch("loop1-out");
+    let mut log: Vec<u8> = Vec::new();
+    let spec = job("cat input.txt; mkdir -p out; echo built > out/result.txt; echo second line");
+    let outcome = client::submit(&conn, &lap, &box_node.id.to_string(), &store, tree_with(&scratch("loop1-tree"), "hello from the mac\n"), &spec, Some(&out), now_s(), &mut log).await.unwrap();
+    assert_eq!((outcome.status.as_str(), outcome.exit, outcome.files), ("passed", Some(0), 1));
+    let log = String::from_utf8_lossy(&log).to_string();
+    assert!(log.contains("hello from the mac") && log.contains("second line"), "{log}");
+    assert_eq!(fs::read_to_string(out.join("out/result.txt")).unwrap().trim(), "built");
+
+    // the exit code is the job's
+    let failing = client::submit(&conn, &lap, &box_node.id.to_string(), &store, tree_with(&scratch("loop1-tree2"), "x"), &job("echo bad; exit 7"), None, now_s(), &mut Vec::<u8>::new()).await.unwrap();
+    assert_eq!((failing.status.as_str(), failing.exit), ("failed", Some(7)));
+    assert_eq!(super::cli::exit_code(&failing.status, failing.exit), 7);
+    assert_eq!(exec.started(), 2);
+    conn.close(0u32.into(), b"done");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_box_refuses_an_unknown_device_an_expired_job_and_a_replayed_nonce() {
+    let exec = ShellExecutor::new("loop2-exec");
+    let box_node = serve(founder_home("loop2-box"), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (home, lap, _) = join_and_accept(&box_node, "mac").await;
+    let box_id = box_node.id.to_string();
+    let bound = endpoint::bind(&lap, None, Lan::Off).await.unwrap();
+    let conn = endpoint::connect(&bound.endpoint, box_node.id, &[box_node.addr]).await.unwrap();
+    let store = BlobStore::open(home.blobs_dir()).unwrap();
+
+    // (a) a device that is not in the list
+    let stranger = Identity::generate().unwrap();
+    let stranger_home = Home::at(scratch("loop2-stranger"));
+    let stranger_bound = endpoint::bind(&stranger, None, Lan::Off).await.unwrap();
+    let stranger_conn = endpoint::connect(&stranger_bound.endpoint, box_node.id, &[box_node.addr]).await.unwrap();
+    let stranger_store = BlobStore::open(stranger_home.blobs_dir()).unwrap();
+    let refused = client::submit(&stranger_conn, &stranger, &box_id, &stranger_store, tree_with(&scratch("loop2-tree-a"), "x"), &job("echo no"), None, now_s(), &mut Vec::<u8>::new()).await.unwrap_err();
+    assert!(!refused.ran, "{refused:?}");
+    until("the box to say it refused the stranger", || box_node.server.said().iter().any(|l| l.contains("not a member")).then_some(())).await;
+
+    // (b) a job that expired (signed 1000 seconds ago, valid for 300)
+    let expired = client::submit(&conn, &lap, &box_id, &store, tree_with(&scratch("loop2-tree-b"), "x"), &job("echo no"), None, now_s() - 1000, &mut Vec::<u8>::new()).await.unwrap_err();
+    assert!(!expired.ran && expired.why.contains("expired"), "{expired:?}");
+
+    // (c) the same signed envelope twice: the first is taken (it fails to find its files), the second is a replay
+    let tree = format!("sha384:{}", "1".repeat(96));
+    let body = signed::new_body(&lap, &box_id, &tree, &job("echo replayed").to_text(), now_s()).unwrap();
+    let message = json!({"t": "job", "job": signed::sign(&lap, &body).unwrap()});
+    let first = endpoint::connect(&bound.endpoint, box_node.id, &[box_node.addr]).await.unwrap();
+    let (mut send, mut recv) = first.open_bi().await.unwrap();
+    send_json(&mut send, &message).await.unwrap();
+    let answer = recv_json(&mut recv).await.unwrap();
+    assert_eq!(text(&answer, "t").unwrap(), "accepted", "{answer}");
+    first.close(0u32.into(), b"gone");
+    let second = endpoint::connect(&bound.endpoint, box_node.id, &[box_node.addr]).await.unwrap();
+    let (mut send, mut recv) = second.open_bi().await.unwrap();
+    send_json(&mut send, &message).await.unwrap();
+    let answer = recv_json(&mut recv).await.unwrap();
+    assert_eq!(text(&answer, "t").unwrap(), "rejected", "{answer}");
+    assert!(text(&answer, "why").unwrap().contains("sent before"), "{answer}");
+
+    assert_eq!(exec.started(), 0, "none of the three ran anything");
+    conn.close(0u32.into(), b"done");
+}
+
+/// What a joiner would send to the member `member`, signed with its own key.
+fn asking_of(joiner: &Identity, member: &EndpointId) -> Asking {
+    let (nonce_j, nonce_m) = (pair::nonce().unwrap(), pair::nonce().unwrap());
+    let transcript = Transcript { joiner_id: *joiner.id().as_bytes(), member_id: *member.as_bytes(), joiner_keys: joiner.verify.to_bytes(), nonce_j, nonce_m };
+    Asking {
+        about: About::this_machine("third"),
+        suite: joiner.verify.suite.0,
+        keys: joiner.verify.to_bytes(),
+        joiner_id: transcript.joiner_id,
+        member_id: transcript.member_id,
+        nonce_j,
+        nonce_m,
+        sig: keys::sign(joiner, DOMAIN_JOIN, &transcript.bytes()).unwrap(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_founder_accepts_a_member_forwards_the_request_unchanged_and_a_relay_that_alters_it_is_refused() {
+    let exec = ShellExecutor::new("loop3-exec");
+    let founder = serve(founder_home("loop3-founder"), "founder", exec.clone(), Duration::from_secs(60)).await;
+
+    // a first member joins the founder, then serves too
+    let (member_home, member_identity, _) = join_and_accept(&founder, "member").await;
+    let member = serve(member_home, "member", exec.clone(), Duration::from_secs(60)).await;
+
+    // a third machine asks the member
+    let home = Home::at(scratch("loop3-third"));
+    let third = keys::load_or_create(&home).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let writer = seen.clone();
+    let mut say = move |line: &str| writer.lock().unwrap().push(line.to_string());
+    let joiner = client::join(&home, &third, Some("third"), Some(Direct { id: member.id, addr: member.addr }), None, Duration::from_secs(60), &mut say);
+    let (member_server, founder_server) = (member.server.clone(), founder.server.clone());
+    let people = async {
+        let (handle, _, code, fp) = until("the request at the member", || member_server.waiting().into_iter().next()).await;
+        // the member is not the founder: it cannot accept, it can ask
+        let error = member_server.decide(&handle, "accept").await.unwrap_err();
+        assert!(error.contains("only the founder"), "{error}");
+        assert_eq!(member_server.waiting().len(), 1, "a refused accept leaves the request open");
+        let asked = member_server.decide(&handle, "ask").await.unwrap();
+        assert!(asked.contains("founder"), "{asked}");
+        // the founder shows the SAME code and fingerprint
+        let (founder_handle, _, founder_code, founder_fp) = until("the request at the founder", || founder_server.waiting().into_iter().next()).await;
+        assert_eq!((founder_code.as_str(), founder_fp.as_str()), (code.as_str(), fp.as_str()));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let shown = seen.lock().unwrap().join("\n");
+        assert!(shown.contains(&code) && shown.contains(&fp), "the joiner shows the same two: {shown}");
+        assert!(founder_server.said().iter().any(|l| l.contains("forwarded by member")), "the founder says who forwarded it");
+        // nobody but the founder can say yes: the member's own attempt to accept it after asking stays refused
+        assert!(member_server.decide(&handle, "accept").await.is_err());
+        founder_server.decide(&founder_handle, "accept").await.unwrap();
+    };
+    let (joined, ()) = tokio::join!(joiner, people);
+    let signed = joined.unwrap();
+    assert_eq!(signed.list.epoch, 3);
+    assert!(signed.list.find(&third.id_hex()).is_some());
+    until("the member to have the new list", || (devices::load(&member.home).unwrap().unwrap().list.epoch == 3).then_some(())).await;
+    assert_eq!(devices::load(&founder.home).unwrap().unwrap().list.epoch, 3);
+
+    // a relay that alters the code is refused by the founder, and nothing is left open
+    let fourth = Identity::generate().unwrap();
+    let asking = asking_of(&fourth, &member.id);
+    let mut altered = pair::relay_message(&asking);
+    altered["code"] = json!("000 000");
+    let bound = endpoint::bind(&member_identity, None, Lan::Off).await.unwrap();
+    let conn = endpoint::connect(&bound.endpoint, founder.id, &[founder.addr]).await.unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    send_json(&mut send, &altered).await.unwrap();
+    let answer = recv_json(&mut recv).await.unwrap();
+    assert_eq!(text(&answer, "t").unwrap(), "join-relay-no", "{answer}");
+    assert!(text(&answer, "why").unwrap().contains("altered"), "{answer}");
+    assert!(founder.server.waiting().is_empty());
+    // forwarded unchanged, the same request is taken (and waits for the founder)
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    send_json(&mut send, &pair::relay_message(&asking)).await.unwrap();
+    let answer = recv_json(&mut recv).await.unwrap();
+    assert_eq!(text(&answer, "t").unwrap(), "join-relay-seen", "{answer}");
+    assert_eq!(founder.server.waiting().len(), 1);
+    assert_eq!(hex(&asking.joiner_id), fourth.id_hex());
+    conn.close(0u32.into(), b"done");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_that_nobody_answers_expires_and_the_joiner_is_told() {
+    let exec = ShellExecutor::new("loop4-exec");
+    let box_node = serve(founder_home("loop4-box"), "box", exec, Duration::from_secs(2)).await;
+    let home = Home::at(scratch("loop4-mac"));
+    let lap = keys::load_or_create(&home).unwrap();
+    let answer = client::join(&home, &lap, Some("mac"), Some(Direct { id: box_node.id, addr: box_node.addr }), None, Duration::from_secs(30), &mut |_: &str| {}).await;
+    let error = answer.unwrap_err();
+    assert!(error.contains("not accepted") && error.contains("in time"), "{error}");
+    assert!(box_node.server.waiting().is_empty());
+    assert!(devices::load(&home).unwrap().is_none(), "nothing was kept");
+}

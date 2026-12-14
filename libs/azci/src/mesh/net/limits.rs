@@ -1,0 +1,72 @@
+//! Every cap of the mesh, with its reason. A value over a cap is cut or refused with a diagnostic that names the cap; it is
+//! never a crash. What a person may change is in `ci.toml` (`settings.rs`), the rest is here.
+
+use std::time::Duration;
+
+/// The protocol name of the mesh on iroh. The number changes with a protocol that does not read the old one.
+pub const ALPN: &[u8] = b"azci/mesh/1";
+/// The mDNS service of a serving machine, apart from the `irohv1` of every other iroh program: only AzCI looks for it.
+pub const MDNS_SERVICE: &str = "azcimesh1";
+/// The user data a serving machine announces; a machine that joins asks only these endpoints.
+pub const BOX_TAG: &str = "azci1:box";
+
+/// One control message (JSON): a request, an answer, a signed job. Larger is refused.
+pub const MAX_CONTROL: usize = 1 << 20;
+/// The most bytes of a file in one range of a transfer.
+pub const MAX_RANGE: u64 = 1 << 20;
+/// Ranges in one `get`.
+pub const MAX_GET_ITEMS: usize = 256;
+/// Bytes in all the ranges of one `get`.
+pub const MAX_GET_BYTES: u64 = 64 << 20;
+/// Files in a source tree.
+pub const MAX_TREE_FILES: usize = 200_000;
+/// Bytes of a source tree.
+pub const MAX_TREE_BYTES: u64 = 8 << 30;
+/// Files a job sends back.
+pub const MAX_OUTPUT_FILES: usize = 20_000;
+/// Bytes of the files a job sends back.
+pub const MAX_OUTPUT_BYTES: u64 = 4 << 30;
+/// The longest path of a file in a tree.
+pub const MAX_PATH_BYTES: usize = 1024;
+/// The most bytes of a log in one message.
+pub const LOG_CHUNK: usize = 32 << 10;
+/// Members in one list: the founder and the machines that joined.
+pub const MAX_DEVICES: usize = 16;
+/// Connections at once.
+pub const MAX_CONNECTIONS: usize = 16;
+/// Streams at once on one connection.
+pub const MAX_STREAMS: usize = 64;
+/// Jobs at once on a box.
+pub const MAX_JOBS: usize = 2;
+/// Requests to join that one serving machine holds open at once.
+pub const MAX_REQUESTS: usize = 8;
+/// Requests to join one serving machine takes per minute, from all addresses.
+pub const JOIN_PER_MINUTE: usize = 30;
+/// Requests to join one serving machine takes per minute from one address.
+pub const JOIN_PER_ADDRESS: usize = 6;
+/// Connections at once from machines that are not members (they may ask to join and do nothing else).
+pub const MAX_STRANGERS: usize = 4;
+/// The longest text a machine may say about itself (its system, its architecture, its version).
+pub const MAX_ABOUT: usize = 32;
+/// A job is valid for this long when it is signed.
+pub const JOB_VALID_S: u64 = 300;
+/// A job that is valid for longer than this is refused.
+pub const JOB_MAX_VALID_S: u64 = 600;
+/// How far a clock may differ, in seconds.
+pub const SKEW_S: u64 = 60;
+/// Nonces the box remembers.
+pub const MAX_NONCES: usize = 100_000;
+/// The longest command of a job.
+pub const MAX_COMMAND_BYTES: usize = 64 << 10;
+/// Tools of one job.
+pub const MAX_TOOLS: usize = 32;
+/// The wait for a connection.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long `join` listens on the network for a serving machine.
+pub const FIND_BOX: Duration = Duration::from_secs(25);
+/// The most serving machines `join` tries.
+pub const MAX_CANDIDATES: usize = 8;
+/// How often the log of a running job is looked at.
+pub const LOG_POLL: Duration = Duration::from_millis(150);
+/// The longest a job may run on a box, in seconds. A longer job is cancelled and said so.
+pub const MAX_JOB_S: u64 = 6 * 3600;

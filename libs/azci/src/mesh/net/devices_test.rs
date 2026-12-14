@@ -1,0 +1,97 @@
+use super::*;
+use crate::mesh::net::{
+    keys::{Identity, Owner},
+    scratch,
+};
+use serde_json::json;
+
+fn member(name: &str) -> Device {
+    Device::of(&Identity::generate().unwrap(), name, ROLE_MEMBER)
+}
+
+#[test]
+fn a_new_mesh_is_the_founder_alone_and_loads_again() {
+    let home = Home::at(scratch("devices-found"));
+    let (owner, founder) = (Owner::generate().unwrap(), Identity::generate().unwrap());
+    let signed = found(&home, &owner, &founder, "pc").unwrap();
+    assert_eq!(signed.list.epoch, 1);
+    assert_eq!(signed.list.devices.len(), 1);
+    assert_eq!(signed.list.devices[0].role, ROLE_FOUNDER);
+    assert_eq!(load(&home).unwrap().unwrap().list, signed.list);
+}
+
+#[test]
+fn adding_raises_the_epoch_and_keeps_names_distinct() {
+    let home = Home::at(scratch("devices-add"));
+    let (owner, founder) = (Owner::generate().unwrap(), Identity::generate().unwrap());
+    let mut list = found(&home, &owner, &founder, "pc").unwrap().list;
+    list.add(member("mac")).unwrap();
+    list.add(member("mac")).unwrap();
+    assert_eq!(list.epoch, 3);
+    let names: Vec<&str> = list.devices.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["pc", "mac", "mac-2"]);
+    assert!(list.devices.iter().skip(1).all(|d| d.role == ROLE_MEMBER), "whatever a device says, it joins as a member");
+    let gone = list.remove("mac-2").unwrap();
+    assert_eq!(gone.name, "mac-2");
+    assert_eq!(list.epoch, 4);
+    assert!(list.remove("pc").is_err(), "the founder is not revoked");
+    assert!(list.remove("nobody").is_err());
+}
+
+#[test]
+fn the_list_has_a_cap() {
+    let owner = Owner::generate().unwrap();
+    let founder = Identity::generate().unwrap();
+    let mut list = List::new(&owner, &founder, "pc");
+    let one = member("m");
+    for number in 0..MAX_DEVICES - 1 {
+        let mut device = one.clone();
+        device.id = format!("{number:064x}");
+        list.add(device).unwrap();
+    }
+    let mut over = one.clone();
+    over.id = format!("{:064x}", 999);
+    assert!(list.add(over).unwrap_err().contains("the most"));
+}
+
+#[test]
+fn a_member_takes_a_list_only_from_the_owner_and_only_with_a_higher_epoch() {
+    let (founder_home, member_home) = (Home::at(scratch("devices-founder")), Home::at(scratch("devices-member")));
+    let (owner, founder) = (Owner::generate().unwrap(), Identity::generate().unwrap());
+    let first = found(&founder_home, &owner, &founder, "pc").unwrap();
+    let mut list = first.list.clone();
+    list.add(member("mac")).unwrap();
+    let second = commit(&founder_home, &owner, &list).unwrap();
+    assert!(commit(&founder_home, &owner, &list).is_err(), "the founder does not sign the same epoch twice");
+
+    // a machine that joins takes the first list once, then only a higher epoch
+    assert_eq!(accept(&member_home, &first.envelope).unwrap().list.epoch, 1);
+    assert!(accept(&member_home, &first.envelope).is_err(), "equal epoch");
+    assert_eq!(accept(&member_home, &second.envelope).unwrap().list.epoch, 2);
+    assert!(accept(&member_home, &first.envelope).is_err(), "lower epoch");
+    let (offered, kept) = offer(&member_home, &first.envelope).unwrap();
+    assert_eq!((offered.epoch, kept), (1, false), "an old list is no error to offer, and is not kept");
+    assert_eq!(load(&member_home).unwrap().unwrap().list.epoch, 2);
+
+    // another owner, a higher epoch
+    let (stranger, other) = (Owner::generate().unwrap(), Identity::generate().unwrap());
+    let mut forged = List::new(&stranger, &other, "evil");
+    forged.epoch = 50;
+    let envelope = forged.sign(&stranger).unwrap();
+    assert!(accept(&member_home, &envelope).unwrap_err().contains("another owner"));
+
+    // the right owner's list with a changed body
+    let mut tampered = second.envelope.clone();
+    let body = tampered["body"].as_str().unwrap().to_string();
+    let flipped = if body.starts_with('7') { format!("6{}", &body[1..]) } else { format!("7{}", &body[1..]) };
+    tampered["body"] = json!(flipped);
+    assert!(accept(&member_home, &tampered).is_err());
+}
+
+#[test]
+fn names_are_made_safe() {
+    assert_eq!(clean_name("My Mac (2)"), "My-Mac--2");
+    assert_eq!(clean_name("../../etc"), "etc");
+    assert_eq!(clean_name("..."), "machine");
+    assert_eq!(clean_name(&"a".repeat(200)).len(), 48);
+}

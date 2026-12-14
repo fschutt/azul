@@ -1,0 +1,154 @@
+//! Small things every part of the mesh uses: the folder of its files, hex, the clock, files that are written whole or
+//! not at all. No global state: the folder is a value that the commands pass down.
+
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+/// An error of any library as the text the commands of AzCI pass on.
+pub fn s<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+/// Seconds since 1970 by this machine's clock.
+pub fn now_s() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Lower case hex.
+pub fn hex(bytes: &[u8]) -> String {
+    azul_crypto::vectors::encode_hex(bytes)
+}
+
+/// Bytes of a hex text of at most `max_bytes` bytes.
+pub fn unhex(text: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    if text.len() > max_bytes.saturating_mul(2) {
+        return Err(format!("a hex text of {} characters is over the cap of {} bytes", text.len(), max_bytes));
+    }
+    azul_crypto::vectors::decode_hex(text).ok_or_else(|| "not hex".to_string())
+}
+
+/// Exactly 32 bytes of hex.
+pub fn unhex32(text: &str) -> Result<[u8; 32], String> {
+    let bytes = unhex(text, 32)?;
+    <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| "not 32 bytes".to_string())
+}
+
+/// The folder of the mesh's files: `$AZCI_MESH_HOME`, else `~/.azlin/ci`.
+#[derive(Clone, Debug)]
+pub struct Home {
+    pub dir: PathBuf,
+}
+
+impl Home {
+    pub fn open() -> Result<Home, String> {
+        let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+        if let Some(dir) = var("AZCI_MESH_HOME") {
+            return Ok(Home { dir: std::path::absolute(dir).map_err(s)? });
+        }
+        let home = var("HOME").ok_or("HOME is not set: set AZCI_MESH_HOME")?;
+        Ok(Home { dir: home.join(".azlin").join("ci") })
+    }
+
+    pub fn at(dir: PathBuf) -> Home {
+        Home { dir }
+    }
+
+    /// The device key: the id on the network and the key that signs.
+    pub fn key_file(&self) -> PathBuf {
+        self.dir.join("node.key")
+    }
+
+    /// The signed list of the members of the mesh, as the owner signed it.
+    pub fn members_file(&self) -> PathBuf {
+        self.dir.join("members.json")
+    }
+
+    /// The key of the owner: only the founder has it.
+    pub fn owner_key_file(&self) -> PathBuf {
+        self.dir.join("owner.key")
+    }
+
+    /// The requests to join that a serving machine holds open: one file each, and the decisions of the commands.
+    pub fn requests_dir(&self) -> PathBuf {
+        self.dir.join("requests")
+    }
+
+    /// Where machines were last seen on the network, by id.
+    pub fn hints_file(&self) -> PathBuf {
+        self.dir.join("hints.json")
+    }
+
+    /// The files by hash that came over the network.
+    pub fn blobs_dir(&self) -> PathBuf {
+        self.dir.join("blobs")
+    }
+
+    /// The nonces of the jobs a box has seen.
+    pub fn nonces_file(&self) -> PathBuf {
+        self.dir.join("nonces.log")
+    }
+
+    /// Makes the folder, closed to other users where the system allows it.
+    pub fn ensure(&self) -> Result<(), String> {
+        fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700));
+        }
+        Ok(())
+    }
+}
+
+fn create_private(part: &Path) -> std::io::Result<fs::File> {
+    let _ = fs::remove_file(part);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(part)
+}
+
+/// Writes a file whole or not at all, readable by this user only (mode 0600 from the first byte).
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or_else(|| format!("{}: no folder", path.display()))?;
+    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let part = parent.join(format!(".{name}.{}.part", std::process::id()));
+    let failed = |e: std::io::Error| format!("{}: {e}", part.display());
+    let mut file = create_private(&part).map_err(failed)?;
+    file.write_all(bytes).map_err(failed)?;
+    file.sync_all().map_err(failed)?;
+    drop(file);
+    fs::rename(&part, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The bytes of a file of at most `max` bytes.
+pub fn read_capped(path: &Path, max: usize) -> Result<Vec<u8>, String> {
+    let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() > max {
+        return Err(format!("{} is larger than {max} bytes", path.display()));
+    }
+    Ok(bytes)
+}
+
+/// Whether a path of a tree is a plain relative path: no root, no `..`, no empty part, no NUL, not too long.
+pub fn plain_relative(path: &str) -> bool {
+    if path.is_empty() || path.len() > super::limits::MAX_PATH_BYTES || path.contains('\0') || path.starts_with('/') {
+        return false;
+    }
+    path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+#[cfg(test)]
+#[path = "util_test.rs"]
+mod tests;

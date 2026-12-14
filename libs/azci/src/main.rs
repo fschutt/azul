@@ -359,6 +359,8 @@ fn help() -> String {
     let text = lan::help(HELP);
     #[cfg(not(feature = "lan"))]
     let text = HELP.to_string();
+    #[cfg(feature = "mesh")]
+    let text = format!("{text}\n\n{}", mesh::net::HELP);
     format!("{text}\n\n{}", secrets::USAGE)
 }
 
@@ -421,6 +423,8 @@ fn command(args: &[String]) -> Result<u8, String> {
             say(&format!("Wasmer {} is at {}", runner::WASMER_VERSION, wasmer.display()));
         }
         "run" => return run(&store, rest),
+        "mesh" | "join" | "requests" | "accept" | "refuse" => return mesh::command(&store, name, rest),
+        "node" if rest.first().is_some_and(|a| matches!(a.as_str(), "requests" | "accept" | "refuse" | "ask")) => return mesh::command(&store, name, rest),
         "node" => node::command(&store, rest)?,
         "native" => native::command(&store, rest)?,
         "secret" => secrets::command(rest)?,
