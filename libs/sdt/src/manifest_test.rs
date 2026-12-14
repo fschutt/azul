@@ -34,6 +34,7 @@ fn sample() -> Manifest {
         block_count: 1,
         epoch: 0,
         icons: Vec::new(),
+        declared: Declared::default(),
         files: vec![row("/index.html", b"hello", 0, 0)],
     }
 }
@@ -278,4 +279,64 @@ fn a_manifest_that_is_no_object_or_has_no_sdt_is_refused() {
 fn files_in_sealed_pages_are_not_in_the_cut() {
     let error = read(&edited("\"files\":[{", "\"files\":{\"pages\":1},\"unused\":[{")).unwrap_err();
     assert_eq!(error.kind, crate::error::Kind::NotInCut);
+}
+
+fn app_manifest() -> Manifest {
+    use crate::app::{App, Load, Network, Persist, Runtime};
+    let mut manifest = sample();
+    let mut wasm = row("/runtime/php.wasm", b"\0asm", 0, 10);
+    wasm.content_type = "application/wasm".to_string();
+    wasm.hot = true;
+    manifest.files.push(row("/app.html", b"shell", 0, 5));
+    manifest.files.push(wasm);
+    manifest.declared = Declared {
+        app: Some(App { shell: "/app.html".to_string(), persist: Persist::Opfs, quota_mb: 512, network: Network::Hosts(vec!["api.example.org".to_string(), "*.cdn.example.org".to_string()]) }),
+        runtimes: vec![Runtime { id: "php".to_string(), src: "/runtime/php.wasm".to_string(), size: 4, load: Load::Interaction, requires: vec!["wasm".to_string()] }],
+        requires: vec!["own-service-worker".to_string(), "cross-origin-isolation".to_string(), "opfs".to_string()],
+    };
+    manifest
+}
+
+fn read_app(manifest: &Manifest) -> Result<Manifest> {
+    read_text(&text_of(manifest), &context_for(&sample()), &Limits::default())
+}
+
+#[test]
+fn an_app_reads_back_as_itself_and_is_named_in_crit() {
+    let manifest = app_manifest();
+    let text = text_of(&manifest);
+    assert!(text.contains("\"crit\":[\"app\",\"requires\",\"runtimes\"]"), "{text}");
+    assert!(text.contains("\"kind\":\"client-run\""), "{text}");
+    assert_eq!(read_app(&manifest).unwrap(), manifest);
+    let mut none = app_manifest();
+    none.declared.app.as_mut().unwrap().network = crate::app::Network::None;
+    assert_eq!(read_app(&none).unwrap(), none);
+    assert!(!text_of(&sample()).contains("crit"), "a plain site writes no crit");
+}
+
+#[test]
+fn the_members_of_an_app_are_understood_and_the_service_worker_is_not() {
+    for name in ["app", "runtimes", "requires"] {
+        assert!(UNDERSTOOD.contains(&name), "{name}");
+        assert!(!REFUSED.contains(&name), "{name}");
+    }
+    let error = read(&edited("\"format\":1,", "\"format\":1,\"serviceworker\":{\"src\":\"/sw.js\"},")).unwrap_err();
+    assert_eq!(error.kind, crate::error::Kind::NotInCut);
+}
+
+#[test]
+fn an_app_that_does_not_fit_its_files_or_its_words_is_refused() {
+    let change = |edit: &dyn Fn(&mut Manifest)| {
+        let mut manifest = app_manifest();
+        edit(&mut manifest);
+        let error = read_app(&manifest).unwrap_err();
+        (error.rule, error.code)
+    };
+    assert_eq!(change(&|m| m.declared.app.as_mut().unwrap().shell = "/missing.html".to_string()), (17, "sdt-reject-closure"));
+    assert_eq!(change(&|m| m.declared.runtimes[0].src = "/missing.wasm".to_string()), (17, "sdt-reject-closure"));
+    assert_eq!(change(&|m| m.declared.runtimes[0].size = 5), (15, "sdt-reject-runtime"));
+    assert_eq!(change(&|m| m.files[2].content_type = "application/octet-stream".to_string()), (15, "sdt-reject-runtime"));
+    assert_eq!(change(&|m| m.declared.requires = vec!["gps".to_string()]), (15, "sdt-reject-member"));
+    assert_eq!(change(&|m| m.declared.requires.retain(|word| word != "opfs")), (15, "sdt-reject-requires"));
+    assert_eq!(change(&|m| m.declared.app.as_mut().unwrap().persist = crate::app::Persist::None), (15, "sdt-reject-member"), "no state, and a quota of 512 megabytes");
 }

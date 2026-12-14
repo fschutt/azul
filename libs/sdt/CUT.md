@@ -34,7 +34,8 @@ change before the first real page is published; after that, a change is a new fo
   `2^block_log2` bytes with 18 to 22, default 20, sealed under their own key with a zero nonce.
 - The manifest (2.8) with the members this cut needs: `name`, `lang`, `start_url`, `scope`, `icons` (a list of `src`), and
   in `sdt`: `format`, `site_id`, `container_id`, `version`, `built_at`, `generator`, `base`, `entry`, `not_found`,
-  `trailing_slash` (only `keep`), `index`, `block_log2`, `keys.epoch`, `counts`, `crit`, and `files` as an inline list of
+  `trailing_slash` (only `keep`), `index`, `block_log2`, `keys.epoch`, `counts`, `crit`, the members of an application
+  (`app`, `runtimes`, `requires`, see "Apps" below), and `files` as an inline list of
   rows of kind `file` with one `identity` body each, the content type, the ETag, and the flags `hot` and `immutable`
   (read and kept; the hot set and the tier hints are not acted on).
 - The hash tree, the footer and the signature (2.9). The reader always checks the whole tree against the root in
@@ -50,6 +51,31 @@ change before the first real page is published; after that, a change is a new fo
 - A network of proxies (`src/network.rs`, `package.rs`): a page is sealed to 1 to 15 proxies and to the owner, one slot each, so
   each proxy opens the same file with its own key. The epoch of the network is the epoch of the file key. A proxy that is
   taken out of a network cannot derive the key of the next epoch.
+
+## Apps: `sdt.app`, `sdt.runtimes`, `sdt.requires`
+
+A container with `sdt.app` is a client-run application (section 6 of the specification); a container without it is a site. All three
+members are in the cut, and each one that is present is named in `crit`, so that a reader that does not know it refuses the container.
+The writer writes `crit` only then: a plain site's manifest is the bytes it was before.
+
+- `app`: `{kind, shell, state: {persist, quota_mb}, network}`. `kind` is `client-run`, the only kind of version 1 (it may be left out when
+  reading). `shell` is a file of the container. `persist` is `opfs`, `idb` or `none`; `quota_mb` is 0 to 1,048,576 and 0 with `none`.
+  `network` is `"none"` (also when left out) or 1 to 32 hosts: plain host names in lower case, `*.example.org` allowed, no scheme, port,
+  path or other character, because the build writes them into a content security policy.
+- `runtimes`: at most 64 of `{id, src, size, load, requires}`. `id` is 1 to 64 letters, digits, `-`, `_` or `.`, none twice. `src` is a file of the container;
+  a `.wasm` file must have the type `application/wasm`; `size` is the length of that file. `load` is `eager`, `idle`, `visible` or
+  `interaction` and is always written. `requires` is a list of `wasm`, `own-service-worker`, `cross-origin-isolation`, `opfs`.
+  The writer sets the `hot` flag on the files of the runtimes (the flag is kept; the tier hint is not acted on).
+- `requires`: a list of `own-service-worker`, `cross-origin-isolation`, `opfs`, none twice. A runtime may require only what the site
+  requires (and `wasm`), and an app with `persist: "opfs"` needs `opfs` in the list. Both are checked on writing and on reading.
+
+The owner declares them in the file `.sdt-app.json` at the top of the folder, with the members in the shape above and without `size`
+(the writer counts it). The file is strict (a member it does not know is refused, up to 64 KiB) and is not part of the page; a file of that
+name deeper in the folder is a file like any other. Both `azproxy package` and AzDrive read it, since both go through
+`package::package`. The refusals are `sdt-input-declaration` (the file), `sdt-reject-closure` (a shell or runtime that is no file),
+`sdt-reject-runtime` (a type or a size) and `sdt-reject-requires` (the words among themselves).
+
+`serviceworker` and `headers` stay out: the loader's own worker and the header rules are the next step.
 
 ## Suite 3, and suite 1 for tests
 
@@ -91,7 +117,7 @@ under suite 3, and the files it holds open as before.
   1 MiB minus 64 bytes. With the rows of this cut that is about 4,000 files. A build over it is refused with a sentence
   that says so.
 - Rows of kind `alias`, `redirect`, `gone`; a status other than 200; per-row `headers`; `to` (2.8). The members `routes`,
-  `urls`, `runtimes`, `app`, `requires`, `serviceworker`, `headers`, `redirects`, `negotiate`, `pages` of `sdt`. A
+  `urls`, `serviceworker`, `headers`, `redirects`, `negotiate`, `pages` of `sdt`. A
   `trailing_slash` other than `keep`.
 - Slots of type `sym` (the browser's key from a link fragment): skipped by the reader, not written.
 - `--stream` order of META and TREE after DATA (2.3). The writer writes HEAD, META, TREE, DATA, FOOTER. The reader follows

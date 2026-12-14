@@ -296,3 +296,39 @@ fn a_proxy_of_another_suite_than_the_owner_is_refused_with_a_sentence_that_names
     assert_eq!(error.code, "sdt-input-proxies");
     assert!(error.detail.contains("no suite this build knows"), "{}", error.detail);
 }
+
+fn app_folder(bench: &Bench, declaration: &str) {
+    fs::create_dir_all(bench.folder.join("runtime")).unwrap();
+    fs::write(bench.folder.join("app.html"), b"<p>shell</p>").unwrap();
+    fs::write(bench.folder.join("runtime/m.wasm"), b"\0asm\x01\0\0\0").unwrap();
+    fs::write(bench.folder.join(".sdt-app.json"), declaration).unwrap();
+}
+
+#[test]
+fn a_folder_with_a_declaration_becomes_an_app_and_the_declaration_is_not_a_file_of_it() {
+    let bench = bench();
+    app_folder(&bench, r#"{"app": {"shell": "/app.html", "state": {"persist": "idb", "quota_mb": 64}, "network": "none"}, "runtimes": [{"id": "m", "src": "/runtime/m.wasm", "load": "eager", "requires": ["wasm"]}]}"#);
+    let out = bench.dir.path().join("app.sdt");
+    let made = make(&bench, &request(&bench, &out)).unwrap();
+    assert_eq!(made.files, 4, "index, docs/a.txt, app.html and the runtime: not the declaration");
+    let container = Container::open(fs::read(&out).unwrap(), &bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
+    let declared = &container.manifest().declared;
+    let app = declared.app.as_ref().unwrap();
+    assert_eq!((app.shell.as_str(), app.quota_mb), ("/app.html", 64));
+    assert_eq!((declared.runtimes[0].src.as_str(), declared.runtimes[0].size), ("/runtime/m.wasm", 8));
+    assert!(container.manifest().files.iter().all(|row| row.path != "/.sdt-app.json"));
+}
+
+#[test]
+fn an_app_that_names_a_file_the_folder_does_not_have_is_refused_and_leaves_nothing_behind() {
+    let bench = bench();
+    app_folder(&bench, r#"{"app": {"shell": "/missing.html", "state": {"persist": "none"}}}"#);
+    let out = bench.dir.path().join("app.sdt");
+    let error = make(&bench, &request(&bench, &out)).unwrap_err();
+    assert_eq!(error.code, "sdt-reject-closure", "{error}");
+    assert!(error.detail.contains("/missing.html"), "{}", error.detail);
+    assert!(!out.exists());
+    assert_eq!(leftovers(bench.dir.path()), 0);
+    fs::write(bench.folder.join(".sdt-app.json"), "{\"app\": 1}").unwrap();
+    assert_eq!(make(&bench, &request(&bench, &out)).unwrap_err().code, "sdt-input-declaration");
+}

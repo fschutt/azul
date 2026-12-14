@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod app;
 pub mod custody;
 pub mod error;
 pub mod folder;
@@ -39,6 +40,7 @@ pub mod rng {
     pub use azul_crypto::rng::{OsRng, Rng};
 }
 
+pub use app::{App, Declared, Runtime};
 pub use error::{Kind, Result, SdtError};
 pub use keys::{BridgeKey, OwnerKeys};
 pub use limits::Limits;
