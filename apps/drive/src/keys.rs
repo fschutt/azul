@@ -173,7 +173,7 @@ pub const SHORTCUTS: [Shortcut; 41] = [
     Shortcut::new("azdrive-shortcut-group-organize", "Mod+Z", "azdrive-shortcut-undo"),
     Shortcut::new("azdrive-shortcut-group-organize", "Mod+Shift+N", "azdrive-shortcut-new-folder"),
     Shortcut::new("azdrive-shortcut-group-select", "Mod+A", "azdrive-shortcut-select-all"),
-    Shortcut::new("azdrive-shortcut-group-select", "Mod+Space", "azdrive-shortcut-toggle-focused"),
+    Shortcut::new("azdrive-shortcut-group-select", "Ctrl+Space", "azdrive-shortcut-toggle-focused"),
     Shortcut::new("azdrive-shortcut-group-select", "Shift+Down", "azdrive-shortcut-extend"),
     Shortcut::new("azdrive-shortcut-group-select", "Escape", "azdrive-shortcut-select-none"),
     Shortcut::new("azdrive-shortcut-group-select", "Shift+F10", "azdrive-shortcut-context-menu"),
@@ -262,8 +262,10 @@ pub fn command_for(key: Key, mods: Mods) -> Option<Command> {
         Key::Delete => Command::Delete,
         Key::Apps => Command::ContextMenu,
         Key::F10 if shift => Command::ContextMenu,
-        Key::Space if ctrl => Command::ToggleFocused,
-        Key::Space if !alt && !shift && !control => Command::QuickLook,
+        // Explorer's Ctrl+Space, with the Control key also on a Mac: Cmd+Space is Spotlight and
+        // never reaches the window, so it is no chord of ours either.
+        Key::Space if control => Command::ToggleFocused,
+        Key::Space if !alt && !shift && !ctrl => Command::QuickLook,
         Key::Char('n') if ctrl && shift && !alt => Command::NewFolder,
         Key::Char(c @ '1'..='8') if ctrl && shift && !alt => Command::Layout(c as u8 - b'0'),
         Key::Char('p') if alt && !ctrl && shift => Command::DetailsPane,
@@ -416,7 +418,8 @@ mod tests {
                 keep: false
             })
         );
-        assert_eq!(command_for(Key::Space, CTRL), Some(Command::ToggleFocused));
+        assert_eq!(command_for(Key::Space, PC_CTRL), Some(Command::ToggleFocused));
+        assert_eq!(command_for(Key::Space, CONTROL), Some(Command::ToggleFocused), "the Control key, on a Mac too");
     }
 
     #[test]
@@ -547,7 +550,8 @@ mod tests {
     #[test]
     fn space_opens_quick_look_and_cmd_k_is_no_key() {
         assert_eq!(command_for(Key::Space, NONE), Some(Command::QuickLook));
-        assert_eq!(command_for(Key::Space, CTRL), Some(Command::ToggleFocused));
+        assert_eq!(command_for(Key::Space, CONTROL), Some(Command::ToggleFocused));
+        assert_eq!(command_for(Key::Space, CTRL), None, "Cmd+Space is Spotlight: no chord of ours");
         assert_eq!(command_for(Key::Char('k'), CTRL), None);
         assert_eq!(command_for(Key::Char('k'), PC_CTRL), None);
         assert_eq!(command_for(Key::Char('k'), NONE), Some(Command::TypeAhead('k')));

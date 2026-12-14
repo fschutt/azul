@@ -171,7 +171,7 @@ pub const SHORTCUTS: [Shortcut; 24] = [
     Shortcut::new("azsheets-shortcuts-move", "PageUp / PageDown", "azsheets-shortcut-screen"),
     Shortcut::new("azsheets-shortcuts-select", "Mod+A", "azsheets-shortcut-select-sheet"),
     Shortcut::new("azsheets-shortcuts-sheets", "Mod+PageDown / Mod+PageUp", "azsheets-shortcut-next-sheet"),
-    Shortcut::new("azsheets-shortcuts-select", "Shift+Space / Mod+Space", "azsheets-shortcut-select-row-column"),
+    Shortcut::new("azsheets-shortcuts-select", "Shift+Space / Ctrl+Space", "azsheets-shortcut-select-row-column"),
     Shortcut::new("azsheets-shortcuts-formulas", "F9", "azsheets-shortcut-calculate"),
 ];
 
