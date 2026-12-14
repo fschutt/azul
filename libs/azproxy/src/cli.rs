@@ -16,7 +16,7 @@ use azdrive_cli::{
 
 use crate::{
     args::{self, Parsed},
-    certs, clock, commands,
+    builds, certs, clock, commands,
     config::{valid_bind, Config},
     connect::{self, connect_local, prepare},
     control, help,
@@ -26,8 +26,9 @@ use crate::{
     limits::Limits,
     networks,
     package::{self, Recipients, Request},
-    pull, push,
-    records::{self, Body, PageState},
+    plan::{self, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
+    pull, push, random,
+    records::{self, Body, PageState, PreviewGrant},
     runner::Runner,
     serve,
     server::{Clock, Shared},
@@ -162,6 +163,12 @@ fn make_package(parsed: &Parsed, env: &Env, folder: &str, target: &str, to: Reci
     let made = package::package(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
     for note in &made.notes {
         let _ = writeln!(err, "azproxy: {note}");
+    }
+    // The list of the builds of the site is what `rollout` and `preview` name a version by. A list that cannot be written is a note, not a failure: the file is made.
+    if let Some(host) = parsed.value("site").filter(|host| crate::store::valid_site_name(host)) {
+        if let Err(failure) = builds::record(&home, host, builds::Build { version: made.version, root: made.root, time: env.now }) {
+            let _ = writeln!(err, "azproxy: the build is not in the list of builds of {host} ({}): azproxy rollout cannot name it", failure.message);
+        }
     }
     Ok(made)
 }
@@ -578,17 +585,80 @@ fn aim_of(command: &str, parsed: &Parsed, home: &Home) -> Result<Aim, Failure> {
     }
 }
 
+/// The proxies the records are for: the one of `--proxy` or `--root`, or every proxy of the network of `--network`.
+fn aims_of(command: &str, parsed: &Parsed, home: &Home) -> Result<Vec<Aim>, Failure> {
+    let Some(network) = parsed.value("network") else {
+        return aim_of(command, parsed, home).map(|aim| vec![aim]);
+    };
+    if parsed.value("proxy").is_some() || parsed.value("root").is_some() {
+        return Err(Failure::usage(format!("{command}: give --proxy, --network or --root, only one of them")));
+    }
+    let net = networks::members_of(home, network)?;
+    let mut aims = Vec::with_capacity(net.members.len());
+    for name in &net.members {
+        let record = home.record(name)?;
+        aims.push(Aim { fingerprint: records::fingerprint(&record.bridge_public), label: name.clone(), root: None, proxy: Some(name.clone()) });
+    }
+    Ok(aims)
+}
+
+/// The file for one member of a network: `records.txt` is `records.NAME.txt`.
+fn member_file(file: &str, member: &str) -> String {
+    let path = Path::new(file);
+    match (path.file_stem().and_then(|stem| stem.to_str()), path.extension().and_then(|extension| extension.to_str())) {
+        (Some(stem), Some(extension)) => path.with_file_name(format!("{stem}.{member}.{extension}")).display().to_string(),
+        _ => format!("{file}.{member}"),
+    }
+}
+
+/// Signs `bodies` for each proxy of `aims`, one after the other, and puts the bundles where the flags say. A proxy that fails
+/// does not stop the others: its failure is a line on `err`, and the status is the one of the first failure.
+#[allow(clippy::too_many_arguments)]
+fn send_records_all(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodies: &[Body], restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    if let [aim] = aims {
+        return send_records_to(parsed.value("out"), env, aim, home, bodies.to_vec(), restart, out, err);
+    }
+    let mut first_failure = exit::OK;
+    let mut failed: Vec<&str> = Vec::new();
+    for aim in aims {
+        let file = parsed.value("out").map(|file| member_file(file, &aim.label));
+        say(out, &format!("== {} ==\n", aim.label))?;
+        let status = match send_records_to(file.as_deref(), env, aim, home, bodies.to_vec(), restart, out, err) {
+            Ok(status) => status,
+            Err(failure) => {
+                let _ = writeln!(err, "azproxy: {}: {}", aim.label, failure.message);
+                failure.exit
+            }
+        };
+        if status != exit::OK {
+            failed.push(&aim.label);
+            if first_failure == exit::OK {
+                first_failure = status;
+            }
+        }
+    }
+    let total = aims.len();
+    say(out, &format!("{} of {total} proxies took the records{}\n", total - failed.len(), if failed.is_empty() { String::new() } else { format!("; it did not work for {}", failed.join(", ")) }))?;
+    Ok(first_failure)
+}
+
 /// Signs `bodies` for the proxy of `aim` and puts the bundle where the flags say: in a file (`--out`), in the proxy of this
 /// computer (`--root`), or in the proxy of a server (`--proxy`, over ssh).
 #[allow(clippy::too_many_arguments)]
 fn send_records(parsed: &Parsed, env: &Env, aim: &Aim, home: &Home, bodies: Vec<Body>, restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    send_records_to(parsed.value("out"), env, aim, home, bodies, restart, out, err)
+}
+
+/// [`send_records`] with the file of `--out` given.
+#[allow(clippy::too_many_arguments)]
+fn send_records_to(out_file: Option<&str>, env: &Env, aim: &Aim, home: &Home, bodies: Vec<Body>, restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let held = home.control_keys(false)?;
     for note in &held.notes {
         let _ = writeln!(err, "azproxy: {note}");
     }
     let count = bodies.len();
     let bundle = issue::issue(&held.keys, &aim.fingerprint, &home.issued_file(&aim.fingerprint), bodies, env.now, &mut azul_crypto::rng::OsRng)?;
-    if let Some(file) = parsed.value("out") {
+    if let Some(file) = out_file {
         // A file that is there holds the records of before: the new ones are added, so that a link that serves the file carries
         // what a proxy that was offline missed.
         let (text, total) = if Path::new(file).is_file() {
@@ -636,25 +706,135 @@ fn ask_on_terminal(question: &str) -> bool {
 }
 
 fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let mut words = parsed.positionals.iter().map(String::as_str);
-    match words.next() {
-        Some("remove") => {}
-        Some(other) => return Err(Failure::usage(format!("site: {other:?} is not something it does. Try: azproxy help site"))),
-        None => return Err(Failure::usage("site: say what to do: site remove HOST. Try: azproxy help site")),
+    let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["remove", rest @ ..] => site_remove(parsed, env, rest, ask, out, err),
+        ["mode", rest @ ..] => site_mode(parsed, env, rest, out, err),
+        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: remove or mode. Try: azproxy help site"))),
+        [] => Err(Failure::usage("site: say what to do: site remove HOST, or site mode HOST staged. Try: azproxy help site")),
     }
-    let host = words.next().ok_or_else(|| Failure::usage("site remove: the host of the site is needed. Try: azproxy help site"))?;
-    if !crate::store::valid_site_name(host) {
-        return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
+}
+
+/// The host a command that signs records for a site names, checked.
+fn host_of_site<'a>(command: &str, host: &'a str) -> Result<&'a str, Failure> {
+    if crate::store::valid_site_name(host) {
+        Ok(host)
+    } else {
+        Err(Failure::usage(format!("{command}: {host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")))
     }
+}
+
+fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let [host] = rest else {
+        return Err(Failure::usage(if rest.is_empty() { "site remove: the host of the site is needed. Try: azproxy help site" } else { "site remove: it takes one host. Try: azproxy help site" }));
+    };
+    let host = host_of_site("site remove", host)?;
     let home = home_of(env)?;
-    let aim = aim_of("site remove", parsed, &home)?;
+    let aims = aims_of("site remove", parsed, &home)?;
     if !parsed.has("yes") && parsed.value("out").is_none() {
-        let question = format!("Take the site {host} away from {}? Its folder is kept in sites/.removed there; nothing is deleted.", aim.label);
+        let labels: Vec<&str> = aims.iter().map(|aim| aim.label.as_str()).collect();
+        let question = format!("Take the site {host} away from {}? Its folder is kept in sites/.removed there; nothing is deleted.", labels.join(", "));
         if !ask(&question) {
             return Err(Failure::new(exit::REFUSED, "not-confirmed", "nothing was changed: it was not confirmed. Run it again and answer y, or give --yes (needed when there is no terminal to ask on)"));
         }
     }
-    send_records(parsed, env, &aim, &home, vec![Body::Page { host: host.to_string(), state: PageState::Removed }], false, out, err)
+    send_records_all(parsed, env, &aims, &home, &[Body::Page { host: host.to_string(), state: PageState::Removed }], false, out, err)
+}
+
+fn site_mode(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let [host, mode] = rest else {
+        return Err(Failure::usage("site mode: say the host and the mode: site mode HOST staged (or auto). Try: azproxy help site"));
+    };
+    let host = host_of_site("site mode", host)?;
+    let state = match *mode {
+        "staged" => PageState::Staged,
+        "auto" => PageState::Live,
+        other => return Err(Failure::usage(format!("site mode: {other:?} is not a mode: staged or auto"))),
+    };
+    let home = home_of(env)?;
+    let aims = aims_of("site mode", parsed, &home)?;
+    send_records_all(parsed, env, &aims, &home, &[Body::Page { host: host.to_string(), state }], false, out, err)
+}
+
+/// The site a command that signs a rollout or a preview names: `--site HOST`.
+fn records_site<'a>(command: &str, parsed: &'a Parsed) -> Result<&'a str, Failure> {
+    let host = parsed.value("site").ok_or_else(|| Failure::usage(format!("{command}: say the site: --site HOST. Try: azproxy help {command}")))?;
+    host_of_site(command, host)
+}
+
+/// A number of a build, from `--version` or `--old`.
+fn build_number(command: &str, flag: &str, text: &str) -> Result<u64, Failure> {
+    text.parse().map_err(|_| Failure::usage(format!("{command}: --{flag} is the number of a build, a whole number")))
+}
+
+/// The share of a rollout: a whole number from 0 to 100, with or without a `%`.
+fn percent_of(text: &str) -> Result<u8, Failure> {
+    text.strip_suffix('%').unwrap_or(text).parse::<u8>().ok().filter(|percent| *percent <= 100).ok_or_else(|| Failure::usage("rollout: the share is a whole number from 0 to 100"))
+}
+
+fn rollout_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let text = parsed.positionals.first().ok_or_else(|| Failure::usage("rollout: the share is needed, a whole number from 0 to 100. Try: azproxy help rollout"))?;
+    let percent = percent_of(text)?;
+    let host = records_site("rollout", parsed)?;
+    let version = parsed.value("version").ok_or_else(|| Failure::usage("rollout: say the version that gets the share: --version N. Try: azproxy help rollout"))?;
+    let home = home_of(env)?;
+    let new = builds::root_of(&home, host, build_number("rollout", "version", version)?)?;
+    let old = match (parsed.value("old"), percent) {
+        (Some(number), _) => Some(builds::root_of(&home, host, build_number("rollout", "old", number)?)?),
+        (None, 100) => None,
+        (None, _) => return Err(Failure::usage("rollout: below 100% the rest of the visitors get an old version: name it with --old N")),
+    };
+    if old == Some(new) {
+        return Err(Failure::usage("rollout: --version and --old are the same build"));
+    }
+    let aims = aims_of("rollout", parsed, &home)?;
+    send_records_all(parsed, env, &aims, &home, &[Body::Rollout { host: host.to_string(), new, old, percent }], false, out, err)
+}
+
+fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let host = records_site("preview", parsed)?;
+    let home = home_of(env)?;
+    let versions = parsed.values("version");
+    let mut grants: Vec<PreviewGrant> = Vec::new();
+    let mut links: Vec<(String, String)> = Vec::new();
+    let mut minutes = 0u64;
+    if parsed.has("revoke") {
+        if !versions.is_empty() || parsed.has("minutes") {
+            return Err(Failure::usage("preview: --revoke takes no --version and no --minutes"));
+        }
+    } else {
+        if versions.is_empty() {
+            return Err(Failure::usage("preview: say which version the browser sees: --version N (twice for two browsers), or --revoke. Try: azproxy help preview"));
+        }
+        if versions.len() > MAX_GRANTS {
+            return Err(Failure::usage(format!("preview: a site has at most {MAX_GRANTS} grants")));
+        }
+        let least = MIN_GRANT_SECONDS / 60;
+        let most = MAX_GRANT_SECONDS / 60;
+        minutes = match parsed.value("minutes") {
+            Some(text) => text.parse::<u64>().ok().filter(|minutes| (least..=most).contains(minutes)).ok_or_else(|| Failure::usage(format!("preview: --minutes is a whole number from {least} (one minute) to {most} (7 days)")))?,
+            None => 60,
+        };
+        let until = env.now + minutes * 60;
+        for text in versions {
+            let number = build_number("preview", "version", text)?;
+            let root = builds::root_of(&home, host, number)?;
+            let token = random::hex_token(&mut azul_crypto::rng::OsRng, 16)?;
+            grants.push(PreviewGrant { root, token: plan::token_hash(host, &token), until });
+            links.push((format!("version {number}"), format!("https://{host}/?azp-preview={token}")));
+        }
+    }
+    let aims = aims_of("preview", parsed, &home)?;
+    let status = send_records_all(parsed, env, &aims, &home, &[Body::Preview { host: host.to_string(), grants }], false, out, err)?;
+    if links.is_empty() {
+        say(out, &format!("every preview link of {host} is taken back; a browser that holds a cookie of one goes back to the ordinary rule\n"))?;
+    } else {
+        for (what, link) in &links {
+            say(out, &format!("{what}: {link}\n"))?;
+        }
+        say(out, &format!("Open each link once in the browser that is to see that version. The links work for {minutes} minutes once the proxies have the records. They are shown here only: nothing keeps a copy of the tokens. This run replaced every earlier grant of {host}.\n"))?;
+    }
+    Ok(status)
 }
 
 fn set_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
@@ -795,6 +975,8 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "control-key" => control_key_command(env, out, err),
         "control-link" => control_link_command(&parsed, env, out, err),
         "site" => site_command(&parsed, env, &mut ask_on_terminal, out, err),
+        "rollout" => rollout_command(&parsed, env, out, err),
+        "preview" => preview_command(&parsed, env, out, err),
         "set" => set_command(&parsed, env, out, err),
         "package" => package_command(&parsed, env, out, err),
         "cert" => cert_command(&parsed, env, out, err),

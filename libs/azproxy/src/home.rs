@@ -213,6 +213,12 @@ impl Home {
         self.dir.join("control.key")
     }
 
+    /// The list of the builds of one site that this computer made ([`crate::builds`]).
+    #[must_use]
+    pub fn builds_file(&self, host: &str) -> PathBuf {
+        self.dir.join("builds").join(format!("{host}.txt"))
+    }
+
     /// The file of the counters this computer issued for the proxy with this fingerprint.
     #[must_use]
     pub fn issued_file(&self, proxy: &str) -> PathBuf {

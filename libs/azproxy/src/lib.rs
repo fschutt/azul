@@ -17,6 +17,7 @@
 
 pub mod adopt;
 pub mod args;
+pub mod builds;
 pub mod certs;
 pub mod cli;
 pub mod clock;
