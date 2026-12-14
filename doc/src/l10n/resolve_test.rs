@@ -132,6 +132,33 @@ fn a_mirrored_key_carries_its_own_english() {
 }
 
 #[test]
+fn english_that_passed_a_markdown_renderer_is_carried_as_hex_and_escaped_as_that_renderer_escapes() {
+    let t = make_token_md("app-x-card-1", "Say \"hi\" & go <now>\nand 日本");
+    assert!(!t.contains("hi") && !t.contains('&'), "the words are not in the token as they are: {t}");
+    let r = resolved(&format!("<p>{t}</p>"));
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert_eq!(r.html, "<p data-i18n=\"app-x-card-1\">Say &quot;hi&quot; &amp; go &lt;now&gt;\nand 日本</p>");
+    assert_eq!(r.used.mirrors.get("app-x-card-1").map(String::as_str), Some("Say \"hi\" & go <now>\nand 日本"));
+    // in an attribute the same escape is the one of an attribute
+    let r = resolved(&format!("<img alt=\"{}\">", make_token_md("app-x-alt-1", "A \"b\"")));
+    assert_eq!(r.html, "<img alt=\"A &quot;b&quot;\" data-i18n-attr=\"alt:app-x-alt-1\">");
+}
+
+#[test]
+fn a_token_that_stands_alone_gives_its_english_for_a_drop_cap() {
+    let inner = |t: &str| t.strip_prefix(OPEN).and_then(|t| t.strip_suffix(CLOSE)).unwrap().to_string();
+    let (key, english, quoted) = lone_token(&inner(&make_token("app-x-card", &[], &[], Some("Fast & small")))).unwrap();
+    assert_eq!((key.as_str(), english.as_str(), quoted), ("app-x-card", "Fast & small", false));
+    let (_, english, quoted) = lone_token(&inner(&make_token_md("app-x-card", "Say \"hi\""))).unwrap();
+    assert_eq!((english.as_str(), quoted), ("Say \"hi\"", true));
+    // the English of a key of the files, when it is words and nothing else
+    let (_, english, _) = lone_token(&inner(&token("shell-skip"))).unwrap();
+    assert_eq!(english, "Skip to main content");
+    assert!(lone_token(&inner(&make_token("shell-count", &[("n", "3")], &[], None))).is_none(), "a variable: no");
+    assert!(lone_token(&inner(&token("shell-footer"))).is_none(), "markup: no");
+}
+
+#[test]
 fn a_page_without_keys_is_not_changed() {
     let page = "<!DOCTYPE html><html lang=\"en\"><body><p class=\"a\">Text &amp; more</p><script>var a = '<b>';</script></body></html>";
     let r = resolved(page);

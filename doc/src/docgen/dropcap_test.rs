@@ -626,3 +626,26 @@ fn the_donate_paragraph_takes_the_lines_the_model_predicts_next_to_its_initial()
     assert_eq!((laptop.1, laptop.2), (3, LINES_WIDE));
     assert!(DOCS.contains("min-height: calc(var(--dc-lines) * 1lh);"));
 }
+
+// ---- a paragraph that is one key ---------------------------------------------------------------------------
+
+#[test]
+fn a_paragraph_that_is_one_key_gets_the_initial_of_its_english_and_names_its_key() {
+    use crate::l10n::resolve::{make_token, make_token_md};
+    let token = make_token("app-x-intro-1", &[], &[], Some("Reader opens books & more."));
+    let html = format!("<div class=\"docs-content\">\n<p>{token}</p>\n</div>");
+    let out = mark_main(&html, "workspace");
+    assert!(out.contains("<p class=\"dropcap-kanzlei dc-R\""), "{out}");
+    assert!(
+        out.contains("data-i18n-dc=\"app-x-intro-1\"><span class=\"dropcap\">R</span>eader opens books &amp; more.</p>"),
+        "{out}"
+    );
+    // English that went through a Markdown renderer is escaped as that renderer escapes
+    let token = make_token_md("app-x-intro-2", "Say \"hello\" to a book.");
+    let out = mark_main(&format!("<div class=\"docs-content\"><p>{token}</p></div>"), "workspace");
+    assert!(out.contains("<span class=\"dropcap\">S</span>ay &quot;hello&quot; to a book.</p>"), "{out}");
+    // a first letter that is no capital A to Z: no initial, as for any paragraph
+    let token = make_token("app-x-intro-3", &[], &[], Some("an opening in lower case"));
+    let html = format!("<div class=\"docs-content\"><p>{token}</p></div>");
+    assert_eq!(mark_main(&html, "workspace"), html);
+}
