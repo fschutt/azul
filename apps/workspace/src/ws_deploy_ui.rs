@@ -1,0 +1,277 @@
+//! What a page shows of the machines that serve it, and the sheets of the calls to them: the state chips of a row, the part of
+//! the page card with Deploy, Preview, Roll out and Roll back, the line that says whether the servers agree, what each server
+//! reported, and the sheets (deploy a version, the share of the visitors, the question before going back, a preview link and the
+//! link that was made).
+//!
+//! The page says what the machines hold, from the last look; a button that cannot work now is dim and says why. Every sheet
+//! shows the command of the program that does the same. A link is shown with its QR code and a Copy button for as long as its
+//! sheet is open: it is in memory only, and the programs do not show it a second time.
+
+use azul::prelude::*;
+use azul_appkit::{
+    l10n::{t, t_args, Arg},
+    pieces,
+    qr::QrCode,
+    ui::qr_dom,
+};
+use azworkspace_core::{
+    checks::Level,
+    pages::{Page, PageMode, PageRow},
+    pages_net::{ProxyReport, ROLLOUT_STEPS},
+};
+
+use crate::{
+    ws::{Field, Ws},
+    ws_actions::Act,
+    ws_cli,
+    ws_deploy::{commands, default_version, why_not, why_not_roll_back, DeployAct, DeploySheet, SourceKind, MINUTE_CHOICES},
+    ws_domains::ago,
+    ws_group_sheets::said,
+    ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, YELLOW},
+    ws_look::{self, button, code, controls, danger, dot, field, heading, muted, plain, primary},
+    ws_runners_ui::switch,
+};
+
+/// A button of the calls to the machines as an `Act`.
+fn act(a: DeployAct) -> Act {
+    crate::ws_deploy::act(a)
+}
+
+// ---- the chips of a row ----
+
+/// The chips a page row shows besides its mode: the live version, a version that waits, a rollout that runs, a server that does
+/// not agree. A page that no machine serves has none.
+pub(crate) fn chips(row: &PageRow) -> Vec<Dom> {
+    let mut out = Vec::new();
+    if row.networks.is_empty() {
+        return out;
+    }
+    if let Some((version, percent)) = &row.rollout {
+        out.push(tag(&t_args("azworkspace-pages-chip-rollout", &[("version", Arg::from(version.as_str())), ("percent", Arg::from(usize::from(*percent)))]), YELLOW));
+    } else if let Some(staged) = row.staged.last() {
+        out.push(tag(&t_args("azworkspace-pages-chip-staged", &[("version", Arg::from(staged.as_str()))]), GREY));
+    }
+    if row.agree_level != Level::Ok {
+        out.push(tag(&t("azworkspace-pages-chip-problem"), YELLOW));
+    }
+    out
+}
+
+// ---- the part of the page card ----
+
+/// What a server reported, in one line.
+fn report_line(report: &ProxyReport) -> String {
+    if !report.reachable {
+        return t("azworkspace-pages-report-down");
+    }
+    let live = report.live.as_deref().unwrap_or("-");
+    let mut parts = vec![t_args("azworkspace-pages-report-live", &[("version", Arg::from(live))])];
+    if !report.staged.is_empty() {
+        parts.push(t_args("azworkspace-pages-report-staged", &[("versions", Arg::from(report.staged.join(", ")))]));
+    }
+    if let Some((version, percent)) = &report.rollout {
+        parts.push(t_args("azworkspace-pages-report-rollout", &[("version", Arg::from(version.as_str())), ("percent", Arg::from(usize::from(*percent)))]));
+    }
+    parts.join(". ")
+}
+
+/// The buttons of the page, the line that says whether the servers agree, and what each server reported. Only for a page that
+/// your own servers serve (a Proxy page with a network).
+pub(crate) fn part(ws: &Ws, app: &RefAny, page: &Page, row: &PageRow) -> Vec<Dom> {
+    if page.mode != PageMode::Proxy || page.networks.is_empty() {
+        return Vec::new();
+    }
+    let id = page.id.as_str();
+    let off = why_not(ws, id);
+    let on = off.is_none();
+    let reason = off.unwrap_or("azworkspace-pages-not-allowed");
+    let sheet = |s: DeploySheet| act(DeployAct::Sheet(s));
+    let mut rows = vec![heading(&t("azworkspace-pages-servers-title"))];
+    rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(row.agree_level), plain(&ws_look::say(&row.agree)).with_id("workspace-page-agree")]));
+    let differs = row.agree_level != Level::Ok && !page.reports.is_empty();
+    if let Some((version, percent)) = &row.rollout {
+        rows.push(muted(&t_args("azworkspace-pages-state-rollout", &[("version", Arg::from(version.as_str())), ("percent", Arg::from(usize::from(*percent)))])));
+    }
+    let mut buttons = vec![
+        if on { primary(app, "azworkspace-pages-deploy", "workspace-page-deploy", sheet(DeploySheet::Deploy { page: id.to_string() })) } else { gbutton(app, "azworkspace-pages-deploy", "workspace-page-deploy", sheet(DeploySheet::Deploy { page: id.to_string() }), false, reason) },
+        gbutton(app, "azworkspace-pages-preview", "workspace-page-preview", sheet(DeploySheet::Preview { page: id.to_string() }), on && !page.versions.is_empty(), if on { "azworkspace-pages-versions-none" } else { reason }),
+        gbutton(app, "azworkspace-pages-rollout", "workspace-page-rollout", sheet(DeploySheet::Rollout { page: id.to_string() }), on && !page.versions.is_empty(), if on { "azworkspace-pages-versions-none" } else { reason }),
+    ];
+    let back = why_not_roll_back(ws, id);
+    buttons.push(gbutton(app, "azworkspace-pages-versions-roll-back", "workspace-page-roll-back-net", sheet(DeploySheet::RollBack { page: id.to_string() }), back.is_none(), back.unwrap_or("azworkspace-pages-no-older")));
+    rows.push(controls(buttons));
+    let mut more = Vec::new();
+    if differs {
+        more.push(gbutton(app, "azworkspace-pages-resend", "workspace-page-resend", act(DeployAct::Resend(id.to_string())), on, reason));
+    }
+    if !page.live_previews(azul_appkit::update::unix_now()).is_empty() {
+        more.push(gbutton(app, "azworkspace-pages-end-previews", "workspace-page-end-previews", act(DeployAct::EndPreviews(id.to_string())), on, reason));
+    }
+    more.push(if ws.running > 0 { gbutton(app, "azworkspace-pages-look", "workspace-page-look", act(DeployAct::Look), false, "azworkspace-busy") } else { button(app, "azworkspace-pages-look", "workspace-page-look", act(DeployAct::Look)) });
+    rows.push(controls(more));
+    if page.reports.is_empty() {
+        rows.push(muted(&t("azworkspace-pages-report-none")).with_id("workspace-page-reports-none"));
+    }
+    for (i, report) in page.reports.iter().enumerate() {
+        let level = if report.reachable { Level::Ok } else { Level::Fail };
+        let name = ws.workspace.proxy_label(&report.proxy);
+        rows.push(
+            pieces::flex_row(
+                "gap: 10px; align-items: center; padding: 2px 2px; min-width: 0px;",
+                vec![dot(level), pieces::column("gap: 1px; flex-grow: 1; min-width: 0px;", vec![pieces::block("font-weight: bold; font-size: 13px;", pieces::text(name.as_str())), muted(&report_line(report))])],
+            )
+            .with_id(format!("workspace-page-report-{i}").as_str()),
+        );
+    }
+    if let Some(words) = &ws.deploy_ui.look_error {
+        rows.push(muted(&ws_look::say(words)).with_id("workspace-page-look-error"));
+    } else if ws.deploy_ui.looked_at > 0 {
+        rows.push(muted(&t_args("azworkspace-pages-looked", &[("ago", Arg::from(ago(ws.deploy_ui.looked_at)))])).with_id("workspace-page-looked"));
+    }
+    if ws.services.backends.pages.is_sample() {
+        rows.push(muted(&t("azworkspace-backend-sample")).with_id("workspace-page-sample"));
+    }
+    rows
+}
+
+// ---- the sheets ----
+
+/// "Cancel" and the buttons after it. "Cancel" goes back to the page.
+fn foot(app: &RefAny, page: &str, buttons: Vec<Dom>) -> Dom {
+    let mut row = vec![button(app, "azworkspace-cancel", "workspace-sheet-cancel", act(DeployAct::Back(Some(page.to_string()))))];
+    row.extend(buttons);
+    controls(row)
+}
+
+/// The command lines of a sheet, under its choices.
+fn command_lines(ws: &Ws, app: &RefAny, sheet: &DeploySheet) -> Vec<Dom> {
+    commands(ws, sheet).iter().enumerate().map(|(i, line)| ws_cli::command(app, &format!("workspace-deploy-command-{i}"), line)).collect()
+}
+
+/// The names of the networks that serve a page, as one text.
+fn served_by(ws: &Ws, page: &Page) -> String {
+    ws.workspace.networks_of_page(page).iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// The title (a key) and the content of a sheet of the calls to the machines.
+pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &DeploySheet) -> (&'static str, Dom) {
+    let (title, rows) = match sheet {
+        DeploySheet::Deploy { page } => ("azworkspace-pages-sheet-deploy", deploy(ws, app, sheet, page)),
+        DeploySheet::Rollout { page } => ("azworkspace-pages-sheet-rollout", rollout(ws, app, sheet, page)),
+        DeploySheet::RollBack { page } => ("azworkspace-pages-sheet-rollback", roll_back(ws, app, sheet, page)),
+        DeploySheet::Preview { page } => ("azworkspace-pages-sheet-preview", preview(ws, app, sheet, page)),
+        DeploySheet::Links { page } => ("azworkspace-pages-sheet-links", links(ws, app, page)),
+    };
+    (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
+}
+
+fn deploy(ws: &Ws, app: &RefAny, sheet: &DeploySheet, page: &str) -> Vec<Dom> {
+    let Some(found) = ws.workspace.page(page) else { return vec![muted(&t("azworkspace-pages-none-open"))] };
+    let ui = &ws.deploy_ui;
+    let sources = vec![
+        chip(app, &t("azworkspace-pages-source-folder"), "workspace-deploy-source-folder", act(DeployAct::Source(SourceKind::Folder)), ui.source == SourceKind::Folder),
+        chip(app, &t("azworkspace-pages-source-sdt"), "workspace-deploy-source-sdt", act(DeployAct::Source(SourceKind::Sdt)), ui.source == SourceKind::Sdt),
+    ];
+    let (label, ph) = match ui.source {
+        SourceKind::Folder => ("azworkspace-pages-deploy-folder", "azworkspace-pages-deploy-folder-ph"),
+        SourceKind::Sdt => ("azworkspace-pages-deploy-file", "azworkspace-pages-deploy-file-ph"),
+    };
+    let mut rows = vec![muted(&t_args("azworkspace-pages-deploy-to", &[("page", Arg::from(found.name.as_str())), ("networks", Arg::from(served_by(ws, found)))]))];
+    rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", sources));
+    rows.extend(said(ws));
+    rows.push(field(app, Field::DeployPath, &ws.drafts.deploy_path, label, ph, "workspace-deploy-path", "gap: 3px;"));
+    if found.versions.is_empty() {
+        rows.push(muted(&t("azworkspace-pages-deploy-first")).with_id("workspace-deploy-first"));
+    } else {
+        rows.push(switch(app, "workspace-deploy-staged", &t("azworkspace-pages-deploy-staged"), ui.staged, act(DeployAct::Staged(!ui.staged)), true));
+        rows.push(muted(&t(if ui.staged { "azworkspace-pages-deploy-staged-note" } else { "azworkspace-pages-deploy-live-note" })));
+    }
+    rows.extend(command_lines(ws, app, sheet));
+    rows.push(foot(app, page, vec![primary(app, "azworkspace-pages-deploy-go", "workspace-deploy-go", act(DeployAct::Deploy))]));
+    rows
+}
+
+/// The chips of the versions of a page: the newest first, the chosen one pressed.
+fn version_chips(ws: &Ws, app: &RefAny, found: &Page) -> Dom {
+    let chosen = ws.deploy_ui.version.clone().or_else(|| default_version(ws, &found.id));
+    let chips: Vec<Dom> = found
+        .versions
+        .iter()
+        .rev()
+        .take(6)
+        .map(|v| {
+            let text = if found.live.as_deref() == Some(v.label.as_str()) { t_args("azworkspace-pages-version-is-live", &[("version", Arg::from(v.label.as_str()))]) } else { v.label.clone() };
+            chip(app, &text, &format!("workspace-deploy-version-{}", v.label), act(DeployAct::Version(v.label.clone())), chosen.as_deref() == Some(v.label.as_str()))
+        })
+        .collect();
+    pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips)
+}
+
+fn rollout(ws: &Ws, app: &RefAny, sheet: &DeploySheet, page: &str) -> Vec<Dom> {
+    let Some(found) = ws.workspace.page(page) else { return vec![muted(&t("azworkspace-pages-none-open"))] };
+    let steps: Vec<Dom> = ROLLOUT_STEPS
+        .iter()
+        .map(|p| chip(app, &t_args("azworkspace-pages-percent", &[("percent", Arg::from(usize::from(*p)))]), &format!("workspace-deploy-percent-{p}"), act(DeployAct::Percent(*p)), ws.deploy_ui.percent == *p))
+        .collect();
+    let mut rows = vec![muted(&t("azworkspace-pages-rollout-note")), heading(&t("azworkspace-pages-rollout-version")), version_chips(ws, app, found), heading(&t("azworkspace-pages-rollout-share")), pieces::flex_row("gap: 8px; flex-wrap: wrap;", steps)];
+    rows.push(muted(&t(if ws.deploy_ui.percent >= 100 { "azworkspace-pages-rollout-full" } else { "azworkspace-pages-rollout-part" })));
+    rows.extend(said(ws));
+    rows.extend(command_lines(ws, app, sheet));
+    rows.push(foot(app, page, vec![primary(app, "azworkspace-pages-rollout-go", "workspace-rollout-go", act(DeployAct::Rollout))]));
+    rows
+}
+
+fn roll_back(ws: &Ws, app: &RefAny, sheet: &DeploySheet, page: &str) -> Vec<Dom> {
+    let Some(found) = ws.workspace.page(page) else { return vec![muted(&t("azworkspace-pages-none-open"))] };
+    let older = found.older_than_live().map(|v| v.label.clone()).unwrap_or_default();
+    let live = found.live.clone().unwrap_or_default();
+    let mut rows = vec![plain(&t_args("azworkspace-pages-rollback-ask", &[("live", Arg::from(live.as_str())), ("older", Arg::from(older.as_str()))])), muted(&t("azworkspace-pages-rollback-note"))];
+    rows.extend(said(ws));
+    rows.extend(command_lines(ws, app, sheet));
+    rows.push(foot(app, page, vec![danger(app, "azworkspace-pages-rollback-go", "workspace-rollback-go", act(DeployAct::RollBack))]));
+    rows
+}
+
+fn preview(ws: &Ws, app: &RefAny, sheet: &DeploySheet, page: &str) -> Vec<Dom> {
+    let Some(found) = ws.workspace.page(page) else { return vec![muted(&t("azworkspace-pages-none-open"))] };
+    let lasts: Vec<Dom> = MINUTE_CHOICES
+        .iter()
+        .map(|m| chip(app, &t_args("azworkspace-pages-minutes", &[("minutes", Arg::from(*m as usize))]), &format!("workspace-deploy-minutes-{m}"), act(DeployAct::Minutes(*m)), ws.deploy_ui.minutes == *m))
+        .collect();
+    let mut rows = vec![muted(&t("azworkspace-pages-preview-note")), heading(&t("azworkspace-pages-rollout-version")), version_chips(ws, app, found), heading(&t("azworkspace-pages-preview-lasts")), pieces::flex_row("gap: 8px; flex-wrap: wrap;", lasts)];
+    rows.extend(said(ws));
+    rows.extend(command_lines(ws, app, sheet));
+    rows.push(foot(app, page, vec![primary(app, "azworkspace-pages-preview-go", "workspace-preview-go", act(DeployAct::Preview))]));
+    rows
+}
+
+/// The QR code of a link, when it fits.
+fn qr(url: &str) -> Option<Dom> {
+    QrCode::encode(url.as_bytes()).ok().map(|symbol| pieces::block("align-self: flex-start;", qr_dom(&symbol, 4)))
+}
+
+fn links(ws: &Ws, app: &RefAny, page: &str) -> Vec<Dom> {
+    let now = azul_appkit::update::unix_now();
+    let mut rows = vec![plain(&t("azworkspace-pages-links-once")), muted(&t("azworkspace-pages-links-anyone"))];
+    for (i, link) in ws.deploy_ui.shown.iter().enumerate() {
+        let minutes = (link.until.saturating_sub(now) / 60) as usize;
+        let mut cells = vec![muted(&t_args("azworkspace-pages-link-on", &[("network", Arg::from(link.network.as_str())), ("minutes", Arg::from(minutes))])), code(link.url.as_str()).with_id(format!("workspace-preview-link-{i}").as_str())];
+        cells.extend(qr(link.url.as_str()));
+        cells.push(controls(vec![primary(app, "azworkspace-copy", &format!("workspace-preview-copy-{i}"), act(DeployAct::CopyLink(i)))]));
+        rows.push(pieces::column("gap: 6px; padding: 8px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 6px; min-width: 0px;", cells));
+    }
+    if ws.deploy_ui.shown.is_empty() {
+        rows.push(muted(&t("azworkspace-pages-links-gone")));
+    }
+    rows.push(controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", act(DeployAct::Back(Some(page.to_string()))))]));
+    rows
+}
+
+/// A green tag for the chip of a live version, kept for the rows that show it.
+pub(crate) fn live_tag(text: &str) -> Dom {
+    tag(text, GREEN)
+}
+
+#[cfg(test)]
+#[path = "ws_deploy_ui_test.rs"]
+mod ws_deploy_ui_test;

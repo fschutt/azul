@@ -67,6 +67,8 @@ pub(crate) struct Services {
     pub(crate) mover: crate::ws_move_fakes::MoveServices,
     /// The stores of secrets and the question to the person before a value is shown.
     pub(crate) secrets: crate::ws_secrets::SecretServices,
+    /// The seams to the machines that serve the pages and build together: the proxy, the mesh, the install of their programs.
+    pub(crate) backends: crate::ws_backends::Backends,
 }
 
 /// The client of the signing service of the Domain Connect links, at its own address. The private key is
@@ -97,6 +99,7 @@ impl Services {
             gate,
             mover: crate::ws_move_fakes::MoveServices::real(),
             secrets: crate::ws_secrets::SecretServices::real(),
+            backends: crate::ws_backends::Backends::real(),
         }
     }
 
@@ -145,6 +148,7 @@ impl Services {
             gate: KeyringGate::opened_for("a sample run"),
             mover: crate::ws_move_fakes::MoveServices::sample(crate::ws_move_fakes::MoveWorld::new()),
             secrets: crate::ws_secrets::SecretServices::sample(),
+            backends: crate::ws_backends::Backends::sample(azul_appkit::update::unix_now()),
         }
     }
 
@@ -230,6 +234,10 @@ pub(crate) enum Field {
     Buy(crate::ws_buy::BuyField),
     /// A text of the stores of secrets (the token and the values: in memory only).
     Secrets(crate::ws_secrets::SecretField),
+    /// The folder or the file a new version of a page comes from.
+    DeployPath,
+    /// The name of a network being made.
+    NetworkName,
 }
 
 /// The drafts, one per field.
@@ -279,6 +287,10 @@ pub(crate) struct Drafts {
     pub(crate) buy: crate::ws_buy::BuyDrafts,
     /// The texts typed for the stores of secrets (the token and the values print as `***`).
     pub(crate) secrets: crate::ws_secrets::SecretDrafts,
+    /// The folder or the file a new version of a page comes from.
+    pub(crate) deploy_path: String,
+    /// The name of the network being made.
+    pub(crate) network_name: String,
 }
 
 impl Drafts {
@@ -315,6 +327,8 @@ impl Drafts {
             Field::MoveFile => &self.move_file,
             Field::Buy(field) => self.buy.get(*field),
             Field::Secrets(field) => self.secrets.get(*field),
+            Field::DeployPath => &self.deploy_path,
+            Field::NetworkName => &self.network_name,
         }
     }
 
@@ -362,6 +376,8 @@ impl Drafts {
                 self.secrets.set(*field, text);
                 return;
             }
+            Field::DeployPath => &mut self.deploy_path,
+            Field::NetworkName => &mut self.network_name,
         };
         *slot = text.to_string();
     }
@@ -478,6 +494,14 @@ pub(crate) enum Sheet {
     Buy(crate::ws_buy::BuySheet),
     /// A form or a question of the stores of secrets (the Stores tab of the Runners section).
     Secrets(crate::ws_secrets::SecretSheet),
+    /// The counted steps of the install of a program on a server.
+    Programs(crate::ws_programs::ProgramSheet),
+    /// A network, or a form or a question about one.
+    Networks(crate::ws_networks::NetworkSheet),
+    /// A call to the machines that serve a page: deploy, roll out, roll back, preview, the links.
+    Deploy(crate::ws_deploy::DeploySheet),
+    /// A request to join the mesh of the runners, or the question before a machine leaves it.
+    Mesh(crate::ws_mesh::MeshSheet),
 }
 
 /// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
@@ -632,6 +656,16 @@ pub(crate) struct Ws {
     pub(crate) unreadable: Option<Words>,
     /// The history of the numbers, the alerts, and the work that keeps them.
     pub(crate) monitor: crate::ws_monitor::MonitorState,
+    /// The install of a program on a server that runs or ran last.
+    pub(crate) programs_ui: crate::ws_programs::ProgramsUi,
+    /// The network the Networks tab shows.
+    pub(crate) networks_ui: crate::ws_networks::NetworksUi,
+    /// What the window holds of the calls to the machines that serve the pages.
+    pub(crate) deploy_ui: crate::ws_deploy::DeployUi,
+    /// The machines of the mesh and the requests to join.
+    pub(crate) mesh_ui: crate::ws_mesh::MeshUi,
+    /// The notifications of the system that an answer asked for; the window posts them and empties the list.
+    pub(crate) outbox: Vec<crate::ws_notify::Outgoing>,
 }
 
 impl Ws {
@@ -640,6 +674,8 @@ impl Ws {
         match std::mem::take(&mut self.sheet) {
             Sheet::Mail(sheet) => crate::ws_mail_work::closed(self, &sheet),
             Sheet::Secrets(_) => crate::ws_secrets::closed(self),
+            Sheet::Programs(_) => crate::ws_programs::closed(self),
+            Sheet::Deploy(_) => crate::ws_deploy::closed(self),
             _ => {}
         }
     }
@@ -723,6 +759,11 @@ impl Ws {
             secrets_ui: crate::ws_secrets::SecretsUi::default(),
             unreadable,
             monitor,
+            programs_ui: crate::ws_programs::ProgramsUi::default(),
+            networks_ui: crate::ws_networks::NetworksUi::default(),
+            deploy_ui: crate::ws_deploy::DeployUi::default(),
+            mesh_ui: crate::ws_mesh::MeshUi::default(),
+            outbox: Vec::new(),
         }
     }
 
@@ -736,13 +777,16 @@ impl Ws {
 
     /// The open view.
     pub(crate) fn view(&self) -> View {
-        self.section.view_at(self.tab)
+        let views = self.views();
+        views[self.tab.min(views.len() - 1)]
     }
 
     /// Goes to `section`, on its first tab.
     pub(crate) fn open_section(&mut self, section: Section) {
         self.section = section;
         self.tab = 0;
+        // a preview link is held until its sheet is gone, by whatever way
+        crate::ws_deploy::closed(self);
         self.sheet = Sheet::None;
         self.onboarding_open = false;
     }
@@ -786,6 +830,8 @@ impl Ws {
         lines.extend(crate::ws_mail_work::lines(self));
         lines.extend(crate::ws_monitor::lines(self));
         lines.extend(crate::ws_buy::lines(self));
+        lines.extend(crate::ws_deploy::lines(self));
+        lines.extend(crate::ws_mesh::lines(self));
         lines
     }
 

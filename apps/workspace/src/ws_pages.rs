@@ -17,6 +17,7 @@ use azworkspace_core::{
     checks::Level,
     dns_records::zone_text,
     page_link::{share_store_name, SharePart},
+    networks::NetworkKind,
     pages::{PageMode, PagesCtx},
     words::{Outcome, Words},
 };
@@ -65,6 +66,8 @@ pub(crate) enum PagesAct {
     DraftMode(PageMode),
     /// A Pages VM the form of a new page has ticked or not.
     DraftVm(String),
+    /// A network the form of a new page has ticked or not (the form asks from the second network on).
+    DraftNetwork(String),
     SavePage,
     /// Enter in a field of a sheet: the button of that sheet.
     Enter,
@@ -91,11 +94,13 @@ pub(crate) struct PagesUi {
     pub(crate) mode: PageMode,
     /// The Pages VMs the form has ticked.
     pub(crate) vms: Vec<Id>,
+    /// The networks the form has ticked.
+    pub(crate) networks: Vec<Id>,
 }
 
 impl Default for PagesUi {
     fn default() -> PagesUi {
-        PagesUi { page: None, mode: PageMode::Link, vms: Vec::new() }
+        PagesUi { page: None, mode: PageMode::Link, vms: Vec::new(), networks: Vec::new() }
     }
 }
 
@@ -141,6 +146,7 @@ fn open_sheet(ws: &mut Ws, sheet: PageSheet) {
         PageSheet::Add => {
             ws.pages_ui.mode = PageMode::Link;
             ws.pages_ui.vms.clear();
+            ws.pages_ui.networks.clear();
         }
         PageSheet::Rename { id } => ws.drafts.page_name = page_name(ws, id),
         PageSheet::Address { id } => ws.drafts.page_address = ws.workspace.page(id).map(|p| p.address.clone()).unwrap_or_default(),
@@ -213,6 +219,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: PagesAct, out: &mut Vec<Effect>) {
                 ws.pages_ui.vms.push(id);
             }
         }
+        PagesAct::DraftNetwork(id) => {
+            if let Some(at) = ws.pages_ui.networks.iter().position(|n| *n == id) {
+                ws.pages_ui.networks.remove(at);
+            } else {
+                ws.pages_ui.networks.push(id);
+            }
+        }
         PagesAct::SavePage => save_page(ws, &actor, today, out),
         PagesAct::Enter => match ws.sheet.clone() {
             Sheet::Pages(PageSheet::Add) => save_page(ws, &actor, today, out),
@@ -280,8 +293,9 @@ fn try_add(
     c: &PagesCtx<'_>,
     typed: (&str, &str, &str, &str),
     mode: PageMode,
-    vms: &[Id],
+    served: (&[Id], &[Id]),
 ) -> Outcome<(String, Vec<Words>, Option<SharePart>)> {
+    let (vms, networks) = served;
     let (file, name, address, link) = typed;
     let added = trial.add_page(c, name, file, mode)?;
     let mut part = None;
@@ -290,8 +304,14 @@ fn try_add(
             if !address.trim().is_empty() {
                 trial.set_page_address(c, &added.id, address)?;
             }
-            for vm in vms {
-                trial.set_page_vm(c, &added.id, vm, true)?;
+            // the servers of a page come from its networks when there are any; else from the ones that were ticked
+            if networks.is_empty() {
+                for vm in vms {
+                    trial.set_page_vm(c, &added.id, vm, true)?;
+                }
+            }
+            for network in networks {
+                trial.set_page_network(c, &added.id, network, true)?;
             }
         }
         PageMode::Link => {
@@ -313,7 +333,10 @@ fn save_page(ws: &mut Ws, actor: &str, today: u32, out: &mut Vec<Effect>) {
     ws.drafts.page_link.clear();
     let mut trial = ws.workspace.clone();
     let c = PagesCtx { actor, today, limits: &ws.limits };
-    match try_add(&mut trial, &c, (&file, &name, &address, &link), ws.pages_ui.mode, &ws.pages_ui.vms) {
+    // one network: the page is put in it without a question; from the second on the form asked
+    let pages_networks: Vec<Id> = ws.workspace.networks_of_kind(NetworkKind::Pages).iter().map(|n| n.id.clone()).collect();
+    let networks: Vec<Id> = if pages_networks.len() == 1 { pages_networks } else { ws.pages_ui.networks.clone() };
+    match try_add(&mut trial, &c, (&file, &name, &address, &link), ws.pages_ui.mode, (&ws.pages_ui.vms, &networks)) {
         Ok((id, notes, part)) => {
             ws.workspace = trial;
             ws.pages_ui.page = Some(id.clone());
@@ -326,6 +349,7 @@ fn save_page(ws: &mut Ws, actor: &str, today: u32, out: &mut Vec<Effect>) {
             ws.drafts.page_name.clear();
             ws.drafts.page_address.clear();
             ws.pages_ui.vms.clear();
+            ws.pages_ui.networks.clear();
             let behind = ws.phone.then_some(id);
             back_to(ws, behind.as_deref());
         }

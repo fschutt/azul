@@ -43,6 +43,10 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Move(sheet) => Some(crate::ws_move_dns_sheets::sheet(ws, app, sheet)),
         Sheet::Buy(sheet) => Some(crate::ws_buy_sheets::sheet(ws, app, sheet)),
         Sheet::Secrets(sheet) => Some(crate::ws_secret_sheets::sheet(ws, app, sheet)),
+        Sheet::Programs(_) => Some(crate::ws_programs_ui::sheet(ws, app)),
+        Sheet::Networks(sheet) => Some(crate::ws_networks_ui::sheet(ws, app, sheet)),
+        Sheet::Deploy(sheet) => Some(crate::ws_deploy_ui::sheet(ws, app, sheet)),
+        Sheet::Mesh(sheet) => Some(crate::ws_mesh_ui::sheet(ws, app, sheet)),
     }
 }
 

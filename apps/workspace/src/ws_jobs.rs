@@ -132,6 +132,12 @@ pub(crate) enum WsJob {
     Secrets(Box<crate::ws_secrets::Job>),
     /// Work of the monitor: a look at the sources, the install of the history timer.
     Monitor(Box<crate::ws_monitor::Job>),
+    /// The install of a program (azproxy, azci) on a server: four counted steps.
+    Programs(Box<crate::ws_programs::Job>),
+    /// Calls to the machines that serve the pages: deploy, rollout, preview, the look.
+    Pages(Box<crate::ws_deploy::Job>),
+    /// Calls to the mesh of the runners: the look, accept, refuse, ask, update, remove.
+    Mesh(Box<crate::ws_mesh::Job>),
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -175,6 +181,9 @@ impl WsJob {
             WsJob::Move(_) => "move",
             WsJob::Buy(_) => "buy",
             WsJob::Secrets(_) => "secrets",
+            WsJob::Programs(_) => "programs",
+            WsJob::Pages(_) => "pages",
+            WsJob::Mesh(_) => "mesh",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -255,6 +264,12 @@ pub(crate) enum WsResult {
     Secrets(Box<crate::ws_secrets::Answer>),
     /// What the monitor found.
     Monitor(Box<crate::ws_monitor::Answer>),
+    /// A step of an install began, or the install ended.
+    Programs(Box<crate::ws_programs::Answer>),
+    /// What the machines that serve the pages answered.
+    Pages(Box<crate::ws_deploy::Answer>),
+    /// What the mesh of the runners answered.
+    Mesh(Box<crate::ws_mesh::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -666,6 +681,9 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Buy(job) => WsResult::Buy(Box::new(crate::ws_buy_jobs::run(*job, limits))),
         WsJob::Secrets(job) => WsResult::Secrets(Box::new(crate::ws_secrets::run(*job, limits))),
         WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
+        WsJob::Programs(job) => WsResult::Programs(Box::new(crate::ws_programs::run(*job, &mut |answer| emit(WsResult::Programs(Box::new(answer)))))),
+        WsJob::Pages(job) => WsResult::Pages(Box::new(crate::ws_deploy::run(*job))),
+        WsJob::Mesh(job) => WsResult::Mesh(Box::new(crate::ws_mesh::run(*job))),
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
             let result = install_facts(&services, &target, &domain, &release, limits).map(|(_host, spec, triple)| {
@@ -931,6 +949,9 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Buy(answer) => crate::ws_buy::apply(ws, *answer),
         WsResult::Secrets(answer) => crate::ws_secrets::apply(ws, *answer),
         WsResult::Monitor(answer) => crate::ws_monitor::apply(ws, *answer),
+        WsResult::Programs(answer) => crate::ws_programs::apply(ws, *answer),
+        WsResult::Pages(answer) => crate::ws_deploy::apply(ws, *answer),
+        WsResult::Mesh(answer) => crate::ws_mesh::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
             Next::nothing()
@@ -1113,7 +1134,8 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     };
     let m = &mut *guard;
     // a save is no work the window shows, and neither is the monitor's: only the other answers end a "running"
-    let progress = matches!(&result, WsResult::Upgrade(answer) if crate::ws_upgrade::is_progress(answer));
+    let progress = matches!(&result, WsResult::Upgrade(answer) if crate::ws_upgrade::is_progress(answer))
+        || matches!(&result, WsResult::Programs(answer) if crate::ws_programs::is_progress(answer));
     if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_)) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }
@@ -1125,9 +1147,13 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     let save = (next.save && m.ws.unreadable.is_none()).then(|| (m.ws.dir.clone(), m.ws.workspace.clone()));
     let limits = m.ws.limits.clone();
     let alerts = std::mem::take(&mut m.ws.monitor.to_notify);
+    let outgoing = std::mem::take(&mut m.ws.outbox);
     drop(guard);
     for words in &alerts {
         crate::ws_monitor::post(&mut info, words);
+    }
+    for notice in &outgoing {
+        crate::ws_notify::post(&mut info, notice);
     }
     for job in next.jobs {
         spawn(&mut info, &app, job, limits.clone());

@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 237] = [
+pub(crate) static SCENES: [&str; 252] = [
     "overview",
     "servers",
     "server-detail",
@@ -280,6 +280,21 @@ pub(crate) static SCENES: [&str; 237] = [
     "sheet-move-back-confirm",
     "sheet-move-back-done",
     "sheet-move-reopened",
+    "net-pages",
+    "net-page-detail",
+    "net-sheet-deploy",
+    "net-sheet-rollout",
+    "net-sheet-rollback",
+    "net-sheet-preview",
+    "net-sheet-preview-links",
+    "net-networks",
+    "net-sheet-network-new",
+    "net-sheet-network-add",
+    "net-server-programs",
+    "net-sheet-install",
+    "net-sheet-install-failed",
+    "net-runners",
+    "net-sheet-request",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
@@ -304,6 +319,10 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Move(sheet) => crate::ws_move_dns_sheets::name(sheet),
         Sheet::Buy(sheet) => crate::ws_buy::name(sheet),
         Sheet::Secrets(sheet) => crate::ws_secrets::name(sheet),
+        Sheet::Programs(_) => "install",
+        Sheet::Networks(sheet) => crate::ws_networks::name(sheet),
+        Sheet::Deploy(sheet) => crate::ws_deploy::name(sheet),
+        Sheet::Mesh(sheet) => crate::ws_mesh::name(sheet),
     }
 }
 
@@ -358,6 +377,11 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.mover = crate::ws_move_dns::MoveUi::default();
     ws.buy = crate::ws_buy::BuyUi::default();
     ws.secrets_ui = crate::ws_secrets::SecretsUi::default();
+    ws.programs_ui = crate::ws_programs::ProgramsUi::default();
+    ws.networks_ui = crate::ws_networks::NetworksUi::default();
+    ws.deploy_ui = crate::ws_deploy::DeployUi::default();
+    ws.mesh_ui = crate::ws_mesh::MeshUi::default();
+    ws.outbox.clear();
     ws.onboarding_open = false;
     ws.unreadable = None;
 }
@@ -918,6 +942,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         other if crate::ws_e2e_upgrade::is_scene(other) => crate::ws_e2e_upgrade::scene(ws, other)?,
         other if crate::ws_e2e_move_dns::is_scene(other) => crate::ws_e2e_move_dns::scene(ws, other)?,
         other if crate::ws_e2e_buy::is_scene(other) => crate::ws_e2e_buy::scene(ws, other)?,
+        other if crate::ws_e2e_net::is_scene(other) => crate::ws_e2e_net::scene(ws, other)?,
         other if crate::ws_monitor_scenes::NAMES.contains(&other) => crate::ws_monitor_scenes::apply(ws, other),
         other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {
             Some(n) if (1..=Page::ALL.len()).contains(&n) => onboarding_at(ws, Page::from_number(n)),
@@ -987,6 +1012,8 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "person_open": ws.groups_ui.person,
         "actor": ws.actor(),
         "runners": ws.workspace.runner_servers().len(),
+        "networks": ws.workspace.networks.list.len(),
+        "mesh_requests": ws.mesh_ui.requests.len(),
         "runner_open": crate::ws_runners::open_runner(ws),
         "secrets": ws.workspace.runners.secrets.len(),
         "agents": ws.workspace.runners.agents.len(),

@@ -68,6 +68,7 @@ fn page_row(app: &RefAny, row: &PageRow, index: usize, selected: bool) -> Dom {
     if let Some(live) = &row.live {
         tags.push(tag(live, GREY));
     }
+    tags.extend(crate::ws_deploy_ui::chips(row));
     let place = match row.mode {
         PageMode::Link => muted(&t("azworkspace-pages-served-by-link")),
         PageMode::Proxy if row.address.is_empty() => muted(&t("azworkspace-pages-no-address-short")),
@@ -152,6 +153,7 @@ pub(crate) fn page_card(ws: &Ws, app: &RefAny, id: &str) -> Dom {
         PageMode::Link => rows.extend(link_part(ws, app, page)),
     }
     rows.extend(versions_part(ws, app, page));
+    rows.extend(crate::ws_deploy_ui::part(ws, app, page, &row));
     // what can be done
     let pause = if page.paused {
         change(ws, app, "azworkspace-pages-resume", "workspace-page-pause", act(PagesAct::Pause { page: id.to_string(), on: false }))
@@ -178,18 +180,23 @@ fn proxy_part(ws: &Ws, app: &RefAny, page: &Page) -> Vec<Dom> {
     }
     let label = if page.address.is_empty() { "azworkspace-pages-address-set" } else { "azworkspace-pages-address-change" };
     rows.push(controls(vec![change(ws, app, label, "workspace-page-address-edit", act(PagesAct::Sheet(PageSheet::Address { id: id.to_string() })))]));
-    rows.push(heading(&t("azworkspace-pages-vms-title")));
-    let servers = ws.workspace.pages_vm_servers();
-    if servers.is_empty() {
-        rows.push(muted(&t("azworkspace-pages-vms-none")).with_id("workspace-page-vms-none"));
-    }
-    for (i, server) in servers.iter().enumerate() {
-        let on = page.vms.contains(&server.id);
-        let press = act(PagesAct::Vm { page: id.to_string(), vm: server.id.clone(), on: !on });
-        rows.push(switch(app, &format!("workspace-page-vm-{i}"), &format!("{} ({})", server.name, server.host), on, press, may));
-    }
-    if let Some(words) = ws.workspace.clear_text_words(&page.vms) {
-        rows.push(muted(&ws_look::say(&words)).with_id("workspace-page-clear-text"));
+    match crate::ws_networks_ui::served_by(ws, app, page) {
+        Some(parts) => rows.extend(parts),
+        None => {
+            rows.push(heading(&t("azworkspace-pages-vms-title")));
+            let servers = ws.workspace.pages_vm_servers();
+            if servers.is_empty() {
+                rows.push(muted(&t("azworkspace-pages-vms-none")).with_id("workspace-page-vms-none"));
+            }
+            for (i, server) in servers.iter().enumerate() {
+                let on = page.vms.contains(&server.id);
+                let press = act(PagesAct::Vm { page: id.to_string(), vm: server.id.clone(), on: !on });
+                rows.push(switch(app, &format!("workspace-page-vm-{i}"), &format!("{} ({})", server.name, server.host), on, press, may));
+            }
+            if let Some(words) = ws.workspace.clear_text_words(&page.vms) {
+                rows.push(muted(&ws_look::say(&words)).with_id("workspace-page-clear-text"));
+            }
+        }
     }
     rows.push(heading(&t("azworkspace-pages-dns-title")));
     match ws.workspace.page_wanted(id) {
@@ -254,8 +261,13 @@ fn versions_part(ws: &Ws, app: &RefAny, page: &Page) -> Vec<Dom> {
         }
         rows.push(pieces::flex_row("gap: 8px; align-items: center;", cells));
     }
-    let back = gbutton(app, "azworkspace-pages-versions-roll-back", "workspace-page-roll-back", act(PagesAct::RollBack(id.to_string())), ws.may_change_pages() && has_older(page), if ws.may_change_pages() { "azworkspace-pages-no-older" } else { "azworkspace-pages-not-allowed" });
-    rows.push(controls(vec![back, button(app, "azworkspace-pages-versions-all", "workspace-page-versions", act(PagesAct::Sheet(PageSheet::Versions { id: id.to_string() })))]));
+    let mut buttons = Vec::new();
+    // a page that machines serve goes back on them (its own button below); one that none serves goes back in the list
+    if page.networks.is_empty() {
+        buttons.push(gbutton(app, "azworkspace-pages-versions-roll-back", "workspace-page-roll-back", act(PagesAct::RollBack(id.to_string())), ws.may_change_pages() && has_older(page), if ws.may_change_pages() { "azworkspace-pages-no-older" } else { "azworkspace-pages-not-allowed" }));
+    }
+    buttons.push(button(app, "azworkspace-pages-versions-all", "workspace-page-versions", act(PagesAct::Sheet(PageSheet::Versions { id: id.to_string() }))));
+    rows.push(controls(buttons));
     rows
 }
 
@@ -293,6 +305,7 @@ fn pages_vms(m: &Manager, app: &RefAny) -> Dom {
         idle_button(app, "azworkspace-pages-vm-add", "workspace-pagesvm-add", act(PagesAct::AddVm), "azworkspace-pages-not-allowed")
     };
     let mut children = vec![controls(vec![add]), card("workspace-pagesvm-note", vec![plain(&t("azworkspace-pages-vms-intro"))])];
+    children.extend(crate::ws_networks_ui::hint(ws, app, azworkspace_core::networks::NetworkKind::Pages));
     let rows = ws.workspace.pages_vm_rows();
     if rows.is_empty() {
         children.push(muted(&t("azworkspace-pages-vms-empty")).with_id("workspace-pagesvm-empty"));

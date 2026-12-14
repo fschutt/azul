@@ -15,7 +15,7 @@ use crate::{
 /// The page of the open view.
 pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
     match m.ws.view() {
-        View::Services => services(m),
+        View::Services => services(m, app),
         View::Language => language(),
         _ => page_of("workspace-page-storage", vec![storage::section(m, app)]),
     }
@@ -27,7 +27,7 @@ fn page_of(id: &str, children: Vec<Dom>) -> Dom {
 
 /// What the workspace talks to: this computer, the servers of the company, the provider's page,
 /// public DNS. Nothing else, and nothing is sent anywhere without a button.
-fn services(m: &Manager) -> Dom {
+fn services(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
     let servers = ws.workspace.servers.len();
     let domains = ws.workspace.domains.len();
@@ -46,6 +46,8 @@ fn services(m: &Manager) -> Dom {
                     muted(&t("azworkspace-services-dns")),
                 ],
             ),
+            heading(&t("azworkspace-notify-title")),
+            card("workspace-services-notify", vec![crate::ws_mesh_ui::notify_switch(ws, app), muted(&t("azworkspace-notify-note"))]),
         ],
     )
 }

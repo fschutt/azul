@@ -196,13 +196,14 @@ fn ribbon(ws: &Ws, app: &RefAny, strip: &Strip) -> Dom {
             .dom()
     };
     let tabs: Vec<RibbonTab> = ws
-        .section
         .views()
         .iter()
         .map(|view| RibbonTab::create(label(view.name())).with_icon(view.icon()).with_location(location()))
         .collect();
+    // the tab of networks goes when the second network does: the open tab is the last one then
+    let active = ws.tab.min(tabs.len().saturating_sub(1));
     let ribbon = Ribbon::create(tabs)
-        .with_active_tab(ws.tab)
+        .with_active_tab(active)
         .with_on_tab_click(app.clone(), on_tab as RibbonOnTabClickCallbackType)
         .with_tab_style(if strip.phone { TabStyle::TouchPills } else { TabStyle::Pills });
     dress_ribbon(ribbon, strip).dom_desktop().with_id(s("workspace-tabs"))
@@ -213,7 +214,7 @@ extern "C" fn on_tab(mut data: RefAny, _info: CallbackInfo, index: usize) -> Upd
     let Some(mut m) = data.downcast_mut::<Manager>() else {
         return Update::DoNothing;
     };
-    let last = m.ws.section.views().len() - 1;
+    let last = m.ws.views().len() - 1;
     m.ws.tab = index.min(last);
     if m.ws.view() == View::Versions {
         // the tab looks again when it is opened
@@ -252,6 +253,7 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Storage | View::Services | View::Language => crate::ws_settings::page(m, app),
         View::Graphs => crate::ws_graphs::page(m, app, lines),
         View::Alerts => crate::ws_alerts::page(m, app, lines),
+        View::Networks => crate::ws_networks_ui::page(m, app),
     };
     let mut column = vec![];
     if let Some(words) = &ws.notice {

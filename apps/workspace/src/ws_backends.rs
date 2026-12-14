@@ -1,0 +1,150 @@
+//! What the window asks of the machines of the pages and the runners, and what answers it.
+//!
+//! The window never calls a program of the pages or the runners itself: it holds one handle for
+//! each seam of the core crate (`PagesBackend`, `MeshBackend`, `InstallBackend`). A sample run and
+//! the scenes hold the stand-ins of the core crate. A run for users holds [`Unbuilt`] until the
+//! programs are wired in: every call answers `NotBuilt` with the name of what is missing, so a
+//! screen says so in words and never shows invented machines as real ones.
+
+use std::sync::Arc;
+
+use azworkspace_core::{
+    installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed},
+    installs_fake::FakeInstall,
+    mesh::{Found, JoinRequest, Machine, MeshBackend, MeshError},
+    mesh_fake::FakeMesh,
+    networks::NetworkSync,
+    pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, SiteReport},
+    pages_backend_fake::FakePages,
+    pages_net::{DeployPlan, DeploySource, ModePlan, PreviewPlan, RolloutPlan, SitePlan},
+};
+
+use crate::ws::Ws;
+
+/// The three handles of a window.
+#[derive(Clone)]
+pub(crate) struct Backends {
+    pub(crate) pages: Arc<dyn PagesBackend>,
+    pub(crate) mesh: Arc<dyn MeshBackend>,
+    pub(crate) install: Arc<dyn InstallBackend>,
+}
+
+impl Backends {
+    /// The real world: nothing is wired in yet.
+    pub(crate) fn real() -> Backends {
+        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt) }
+    }
+
+    /// The stand-ins: empty machines at the time `now`, a mesh with a few machines and one request, an install that works.
+    pub(crate) fn sample(now: u64) -> Backends {
+        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()) }
+    }
+}
+
+/// Puts the stand-in machines `pages` into the window, in place of the empty ones a scene starts with.
+pub(crate) fn stand_in(ws: &mut Ws, pages: FakePages) {
+    ws.services.backends.pages = Arc::new(pages);
+}
+
+/// The backend of a run that has no programs wired in.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Unbuilt;
+
+/// What is missing: the names of the programs (the sentence around them is in the resources).
+const PAGES: &str = "azproxy";
+const MESH: &str = "azci";
+const INSTALL: &str = "azproxy, azci";
+
+impl PagesBackend for Unbuilt {
+    fn is_sample(&self) -> bool {
+        false
+    }
+
+    fn sync_network(&self, _sync: &NetworkSync) -> Result<Delivery, PagesError> {
+        Err(PagesError::NotBuilt(PAGES))
+    }
+
+    fn read_networks(&self) -> Result<Vec<NetworkSync>, PagesError> {
+        Err(PagesError::NotBuilt(PAGES))
+    }
+
+    fn read_sites(&self, _network: &str) -> Result<Vec<SiteReport>, PagesError> {
+        Err(PagesError::NotBuilt(PAGES))
+    }
+
+    fn deploy(&self, _plan: &DeployPlan, _source: &DeploySource) -> Result<Delivery, PagesError> {
+        Err(PagesError::NotBuilt(PAGES))
+    }
+
+    fn set_mode(&self, _plan: &ModePlan) -> Result<Delivery, PagesError> {
+        Err(PagesError::NotBuilt(PAGES))
+    }
+
+    fn rollout(&self, _plan: &RolloutPlan) -> Result<Delivery, PagesError> {
+        Err(PagesError::NotBuilt(PAGES))
+    }
+
+    fn preview(&self, _plan: &PreviewPlan) -> Result<PreviewLink, PagesError> {
+        Err(PagesError::NotBuilt(PAGES))
+    }
+
+    fn revoke_previews(&self, _site: &SitePlan) -> Result<Delivery, PagesError> {
+        Err(PagesError::NotBuilt(PAGES))
+    }
+
+    fn remove_site(&self, _site: &SitePlan) -> Result<Delivery, PagesError> {
+        Err(PagesError::NotBuilt(PAGES))
+    }
+}
+
+impl MeshBackend for Unbuilt {
+    fn is_sample(&self) -> bool {
+        false
+    }
+
+    fn machines(&self) -> Result<Vec<Machine>, MeshError> {
+        Err(MeshError::NotBuilt(MESH))
+    }
+
+    fn requests(&self, _now: u64) -> Result<Vec<JoinRequest>, MeshError> {
+        Err(MeshError::NotBuilt(MESH))
+    }
+
+    fn accept(&self, _id: &str, _code: &str) -> Result<(), MeshError> {
+        Err(MeshError::NotBuilt(MESH))
+    }
+
+    fn refuse(&self, _id: &str) -> Result<(), MeshError> {
+        Err(MeshError::NotBuilt(MESH))
+    }
+
+    fn ask(&self, _id: &str) -> Result<(), MeshError> {
+        Err(MeshError::NotBuilt(MESH))
+    }
+
+    fn discover(&self, _wait_seconds: u32) -> Result<Vec<Found>, MeshError> {
+        Err(MeshError::NotBuilt(MESH))
+    }
+
+    fn update(&self, _name: &str) -> Result<(), MeshError> {
+        Err(MeshError::NotBuilt(MESH))
+    }
+
+    fn remove(&self, _name: &str) -> Result<(), MeshError> {
+        Err(MeshError::NotBuilt(MESH))
+    }
+}
+
+impl InstallBackend for Unbuilt {
+    fn is_sample(&self) -> bool {
+        false
+    }
+
+    fn install(&self, _plan: &InstallPlan, _progress: &mut dyn FnMut(InstallStage)) -> Result<Installed, InstallError> {
+        Err(InstallError::NotBuilt(INSTALL))
+    }
+}
+
+#[cfg(test)]
+#[path = "ws_backends_test.rs"]
+mod ws_backends_test;

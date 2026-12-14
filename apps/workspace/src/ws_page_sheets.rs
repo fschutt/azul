@@ -11,7 +11,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azworkspace_core::pages::PageMode;
+use azworkspace_core::{networks::NetworkKind, pages::PageMode};
 
 use crate::{
     ws::{Field, Ws},
@@ -93,17 +93,30 @@ fn add(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         PageMode::Proxy => {
             rows.push(muted(&t("azworkspace-pages-mode-note-proxy")));
             rows.push(field(app, Field::PageAddress, &ws.drafts.page_address, "azworkspace-pages-address", "azworkspace-pages-address-placeholder", "workspace-page-address-field", "gap: 3px;"));
-            rows.push(heading(&t("azworkspace-pages-pick-vms")));
-            let servers = ws.workspace.pages_vm_servers();
-            if servers.is_empty() {
-                rows.push(muted(&t("azworkspace-pages-vms-none")).with_id("workspace-page-vms-none"));
-            }
-            for (i, server) in servers.iter().enumerate() {
-                let on = ws.pages_ui.vms.contains(&server.id);
-                rows.push(switch(app, &format!("workspace-page-draft-vm-{i}"), &format!("{} ({})", server.name, server.host), on, act(PagesAct::DraftVm(server.id.clone())), true));
-            }
-            if let Some(words) = ws.workspace.clear_text_words(&ws.pages_ui.vms) {
-                rows.push(muted(&ws_look::say(&words)).with_id("workspace-page-clear-text"));
+            let networks = ws.workspace.networks_of_kind(NetworkKind::Pages);
+            if networks.len() >= 2 {
+                rows.push(heading(&t("azworkspace-networks-served-by")));
+                let chips: Vec<Dom> = networks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| chip(app, &n.name, &format!("workspace-page-draft-network-{i}"), act(PagesAct::DraftNetwork(n.id.clone())), ws.pages_ui.networks.contains(&n.id)))
+                    .collect();
+                rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
+            } else if networks.len() == 1 {
+                rows.push(muted(&t("azworkspace-pages-add-your-servers")).with_id("workspace-page-add-your-servers"));
+            } else {
+                rows.push(heading(&t("azworkspace-pages-pick-vms")));
+                let servers = ws.workspace.pages_vm_servers();
+                if servers.is_empty() {
+                    rows.push(muted(&t("azworkspace-pages-vms-none")).with_id("workspace-page-vms-none"));
+                }
+                for (i, server) in servers.iter().enumerate() {
+                    let on = ws.pages_ui.vms.contains(&server.id);
+                    rows.push(switch(app, &format!("workspace-page-draft-vm-{i}"), &format!("{} ({})", server.name, server.host), on, act(PagesAct::DraftVm(server.id.clone())), true));
+                }
+                if let Some(words) = ws.workspace.clear_text_words(&ws.pages_ui.vms) {
+                    rows.push(muted(&ws_look::say(&words)).with_id("workspace-page-clear-text"));
+                }
             }
         }
     }

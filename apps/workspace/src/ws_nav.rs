@@ -59,6 +59,8 @@ pub(crate) enum View {
     Graphs,
     /// What fires, what is silenced, the rules and the history of the alerts.
     Alerts,
+    /// The networks of servers of a section (Pages, Runners): a tab that is there from the second network of a kind on, after the others.
+    Networks,
 }
 
 /// What a section is: its words, its icon, its tabs.
@@ -227,6 +229,7 @@ impl View {
             View::Links => "azworkspace-view-links",
             View::Graphs => "azworkspace-view-graphs",
             View::Alerts => "azworkspace-view-alerts",
+            View::Networks => "azworkspace-view-networks",
         }
     }
 
@@ -265,6 +268,7 @@ impl View {
             View::Links => "link",
             View::Graphs => "show_chart",
             View::Alerts => "notifications",
+            View::Networks => "lan",
         }
     }
 }

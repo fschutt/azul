@@ -1,0 +1,250 @@
+//! The Networks tab of the Pages and the Runners sections, and the sheets that go with it.
+//!
+//! Built like the groups of the people sections: a flat list of networks on the left, the open one on the right (a phone
+//! shows the list, and the open network as a bottom sheet). The tab is there from the second network of a kind on; with one,
+//! a small card on the machines tab says how to make another. Every change is a model command; the page shows its words.
+//! Where a program has a verb for what a button does, the command is one line under it.
+
+use azul::prelude::*;
+use azul_appkit::{
+    l10n::{t, t_args, Arg},
+    pieces,
+};
+use azworkspace_core::{
+    installs::Program,
+    networks::{NetworkKind, NetworkRow, NetworkSync, NETWORK_NAME_MAX},
+};
+
+use crate::{
+    ws::{Field, Ws},
+    ws_actions::Act,
+    ws_cli,
+    ws_group_sheets::said,
+    ws_groups_ui::{chip, gbutton, tag, GREY, PICKED},
+    ws_look::{self, button, card, controls, danger, dot, field, frame_page, heading, idle_button, muted, plain, pressable, primary},
+    ws_networks::{kind_of, open_network, NetworkSheet, NetworksAct},
+    ws_programs::ProgramsAct,
+    Manager,
+};
+
+/// A button of the networks as an `Act`.
+pub(crate) fn act(a: NetworksAct) -> Act {
+    Act::Networks(a)
+}
+
+/// The words of the kind of network the section is about, for headings.
+fn kind_slug(kind: NetworkKind) -> &'static str {
+    match kind {
+        NetworkKind::Pages => "pages",
+        NetworkKind::Runners => "runners",
+    }
+}
+
+/// A button that changes the networks: off, with the reason, when the person may not.
+fn change(ws: &Ws, app: &RefAny, label: &str, id: &str, press: Act) -> Dom {
+    gbutton(app, label, id, press, ws.may_change_pages(), "azworkspace-networks-not-allowed")
+}
+
+// ---- the tab ----
+
+fn network_row(app: &RefAny, row: &NetworkRow, index: usize, selected: bool) -> Dom {
+    let counts = t_args("azworkspace-networks-counts", &[("servers", Arg::from(row.members.len())), ("pages", Arg::from(row.pages.len()))]);
+    let lines = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(row.name.as_str())), muted(&counts)];
+    let tint = if selected { PICKED } else { "" };
+    let inside = pieces::flex_row(
+        &format!("gap: 12px; align-items: center; flex-wrap: wrap; padding: 8px 12px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px; min-width: 0px; {tint}"),
+        vec![dot(row.level), pieces::column("gap: 1px; flex-grow: 1; min-width: 120px;", lines)],
+    );
+    pressable(app, inside, &row.name, act(NetworksAct::Open(row.id.clone()))).with_id(format!("workspace-network-row-{index}").as_str())
+}
+
+/// The tab of the networks of the open section.
+pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
+    let ws = &m.ws;
+    let Some(kind) = kind_of(ws.section) else {
+        return frame_page("workspace-page-networks", vec![muted(&t("azworkspace-networks-none"))]);
+    };
+    let rows: Vec<NetworkRow> = ws.workspace.network_rows().into_iter().filter(|r| r.kind == kind).collect();
+    let open = open_network(ws, kind);
+    let mut children = vec![
+        controls(vec![change(ws, app, "azworkspace-networks-new", "workspace-network-new", act(NetworksAct::Sheet(NetworkSheet::New { kind })))]),
+        muted(&t(if kind == NetworkKind::Pages { "azworkspace-networks-intro-pages" } else { "azworkspace-networks-intro-runners" })),
+    ];
+    if rows.is_empty() {
+        children.push(muted(&t("azworkspace-networks-none")).with_id("workspace-networks-empty"));
+    }
+    let list: Vec<Dom> = rows.iter().enumerate().map(|(i, row)| network_row(app, row, i, !ws.phone && open.as_deref() == Some(row.id.as_str()))).collect();
+    let list = pieces::column("gap: 6px; flex-grow: 1; min-width: 0px;", list);
+    match open {
+        Some(id) if !ws.phone => children.push(pieces::flex_row("gap: 14px; align-items: flex-start; min-width: 0px;", vec![list, pieces::column("width: 400px; flex-shrink: 0;", vec![network_card(ws, app, &id)])])),
+        _ => children.push(list),
+    }
+    frame_page(&format!("workspace-page-networks-{}", kind_slug(kind)), children)
+}
+
+/// The open network: its servers, the pages it serves, and what can be done with it.
+pub(crate) fn network_card(ws: &Ws, app: &RefAny, id: &str) -> Dom {
+    let Some(row) = ws.workspace.network_rows().into_iter().find(|r| r.id == id) else {
+        return card("workspace-network-detail", vec![muted(&t("azworkspace-networks-none-open"))]);
+    };
+    let mut rows = vec![
+        pieces::block("font-weight: bold; font-size: 18px;", pieces::text(row.name.as_str())),
+        muted(&ws_look::say(&row.kind.label())),
+        heading(&t("azworkspace-networks-servers")),
+    ];
+    if row.members.is_empty() {
+        rows.push(muted(&t("azworkspace-networks-no-servers")).with_id("workspace-network-no-servers"));
+    }
+    for (i, member) in row.members.iter().enumerate() {
+        let version = member.version.as_deref().map(|v| t_args("azworkspace-pages-vm-version", &[("version", Arg::from(v))])).unwrap_or_default();
+        let cells = vec![
+            dot(member.level),
+            pieces::column(
+                "gap: 1px; flex-grow: 1; min-width: 120px;",
+                vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(member.name.as_str())), muted(&ws_look::say(&member.state)), muted(&version)],
+            ),
+            controls(vec![change(ws, app, "azworkspace-networks-remove-server", &format!("workspace-network-member-remove-{i}"), act(NetworksAct::Sheet(NetworkSheet::RemoveServer { id: id.to_string(), server: member.server.clone() })))]),
+        ];
+        rows.push(pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap; padding: 4px 2px; min-width: 0px;", cells).with_id(format!("workspace-network-member-{i}").as_str()));
+    }
+    rows.push(controls(vec![change(ws, app, "azworkspace-networks-add-server", "workspace-network-add-server", act(NetworksAct::Sheet(NetworkSheet::AddServer { id: id.to_string() })))]));
+    if row.kind == NetworkKind::Pages {
+        rows.push(heading(&t("azworkspace-networks-pages")));
+        if row.pages.is_empty() {
+            rows.push(muted(&t("azworkspace-networks-no-pages")).with_id("workspace-network-no-pages"));
+        }
+        for (i, (_, name)) in row.pages.iter().enumerate() {
+            rows.push(plain(name).with_id(format!("workspace-network-page-{i}").as_str()));
+        }
+    }
+    if let Some(line) = ws.workspace.network_sync(id).ok().and_then(|sync| sync.create_command()) {
+        rows.push(ws_cli::command(app, "workspace-network-command", &line));
+    }
+    card("workspace-network-detail", rows)
+}
+
+/// The small card on the machines tab while there is one network of a kind: how to make another.
+pub(crate) fn hint(ws: &Ws, app: &RefAny, kind: NetworkKind) -> Option<Dom> {
+    if ws.workspace.networks_of_kind(kind).len() != 1 {
+        return None;
+    }
+    let id = format!("workspace-networks-hint-{}", kind_slug(kind));
+    let press = act(NetworksAct::Sheet(NetworkSheet::New { kind }));
+    let make = if ws.may_change_pages() { button(app, "azworkspace-networks-new", &format!("{id}-new"), press) } else { idle_button(app, "azworkspace-networks-new", &format!("{id}-new"), press, "azworkspace-networks-not-allowed") };
+    Some(card(&id, vec![plain(&t(if kind == NetworkKind::Pages { "azworkspace-networks-hint-pages" } else { "azworkspace-networks-hint-runners" })), controls(vec![make])]))
+}
+
+// ---- the sheets ----
+
+/// "Cancel" and the buttons after it. A phone's "Cancel" goes back to the network.
+fn foot(app: &RefAny, back: Option<&str>, buttons: Vec<Dom>) -> Dom {
+    let mut row = vec![button(app, "azworkspace-cancel", "workspace-sheet-cancel", act(NetworksAct::Back(back.map(str::to_string))))];
+    row.extend(buttons);
+    controls(row)
+}
+
+/// The title (a key) and the content of a sheet of the networks.
+pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &NetworkSheet) -> (&'static str, Dom) {
+    let (title, rows) = match sheet {
+        NetworkSheet::Network { id } => ("azworkspace-networks-sheet-network", vec![network_card(ws, app, id), controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)])]),
+        NetworkSheet::New { kind } => ("azworkspace-networks-sheet-new", new_form(ws, app, *kind)),
+        NetworkSheet::AddServer { id } => ("azworkspace-networks-sheet-add", add_server(ws, app, id)),
+        NetworkSheet::RemoveServer { id, server } => ("azworkspace-networks-sheet-remove", remove_server(ws, app, id, server)),
+    };
+    (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
+}
+
+fn new_form(ws: &Ws, app: &RefAny, kind: NetworkKind) -> Vec<Dom> {
+    let typed = ws.drafts.network_name.trim().to_string();
+    let mut rows = vec![muted(&t(if kind == NetworkKind::Pages { "azworkspace-networks-new-note-pages" } else { "azworkspace-networks-new-note-runners" }))];
+    rows.extend(said(ws));
+    rows.push(field(app, Field::NetworkName, &ws.drafts.network_name, "azworkspace-networks-name", "azworkspace-networks-name-ph", "workspace-network-name", "gap: 3px;"));
+    rows.push(muted(&t_args("azworkspace-networks-name-rule", &[("max", Arg::from(NETWORK_NAME_MAX))])));
+    if !typed.is_empty() {
+        let sync = NetworkSync { name: typed, kind, members: Vec::new() };
+        if let Some(line) = sync.create_command() {
+            rows.push(ws_cli::command(app, "workspace-network-new-command", &line));
+        }
+    }
+    rows.push(foot(app, None, vec![primary(app, "azworkspace-networks-create", "workspace-network-create", act(NetworksAct::Create(kind)))]));
+    rows
+}
+
+/// The servers that could join, and the ones that need their program first.
+fn add_server(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
+    let program = ws.workspace.network(id).map_or(Program::Azproxy, |n| n.kind.program());
+    let mut rows = vec![muted(&t_args("azworkspace-networks-add-note", &[("program", Arg::from(program.bin()))]))];
+    rows.extend(said(ws));
+    let candidates = ws.workspace.network_candidates(id);
+    if candidates.is_empty() {
+        rows.push(muted(&t("azworkspace-networks-add-none")).with_id("workspace-network-add-none"));
+    }
+    for (i, candidate) in candidates.iter().enumerate() {
+        let name = pieces::block("font-weight: bold; font-size: 14px; flex-grow: 1; min-width: 120px;", pieces::text(candidate.name.as_str()));
+        let button_dom = if candidate.ready {
+            primary(app, "azworkspace-networks-add", &format!("workspace-network-add-{i}"), act(NetworksAct::Member { id: id.to_string(), server: candidate.server.clone(), on: true }))
+        } else {
+            button(app, "azworkspace-networks-install-first", &format!("workspace-network-install-{i}"), Act::Programs(ProgramsAct::Install { server: candidate.server.clone(), program }))
+        };
+        let note = if candidate.ready { String::new() } else { t_args("azworkspace-networks-needs-program", &[("program", Arg::from(program.bin()))]) };
+        rows.push(pieces::flex_row("gap: 10px; align-items: center; flex-wrap: wrap; padding: 4px 2px; min-width: 0px;", vec![name, muted(&note), controls(vec![button_dom])]).with_id(format!("workspace-network-candidate-{i}").as_str()));
+    }
+    rows.push(foot(app, Some(id), Vec::new()));
+    rows
+}
+
+/// The question before a server leaves a network: what it means for the pages, and the command.
+fn remove_server(ws: &Ws, app: &RefAny, id: &str, server: &str) -> Vec<Dom> {
+    let name = ws.workspace.server(server).map_or_else(|| server.to_string(), |s| s.name.clone());
+    let network = ws.workspace.network(id).map(|n| n.name.clone()).unwrap_or_default();
+    let mut rows = vec![plain(&t_args("azworkspace-networks-remove-ask", &[("server", Arg::from(name.as_str())), ("network", Arg::from(network.as_str()))])), muted(&t("azworkspace-networks-remove-note"))];
+    rows.extend(said(ws));
+    if let Some(line) = ws.workspace.network_sync(id).ok().and_then(|sync| {
+        let proxy = ws.workspace.program_name(server, Program::Azproxy);
+        sync.remove_command(&[proxy.as_str()])
+    }) {
+        rows.push(ws_cli::command(app, "workspace-network-remove-command", &line));
+    }
+    rows.push(foot(app, Some(id), vec![danger(app, "azworkspace-networks-remove-go", "workspace-network-remove-go", act(NetworksAct::Member { id: id.to_string(), server: server.to_string(), on: false }))]));
+    rows
+}
+
+/// The chips of the networks a page is served by, or the one switch while there is one network. `None` when there is none.
+pub(crate) fn served_by(ws: &Ws, app: &RefAny, page: &azworkspace_core::pages::Page) -> Option<Vec<Dom>> {
+    let networks = ws.workspace.networks_of_kind(NetworkKind::Pages);
+    if networks.is_empty() {
+        return None;
+    }
+    let may = ws.may_change_pages();
+    let mut rows = vec![heading(&t("azworkspace-networks-served-by"))];
+    if let [only] = networks.as_slice() {
+        let on = page.networks.contains(&only.id);
+        let names: Vec<String> = only.members.iter().filter_map(|m| ws.workspace.server(m).map(|s| s.name.clone())).collect();
+        let text = if names.is_empty() { t("azworkspace-networks-your-servers") } else { names.join(", ") };
+        let press = act(NetworksAct::PageNetwork { page: page.id.clone(), network: only.id.clone(), on: !on });
+        rows.push(crate::ws_runners_ui::switch(app, "workspace-page-network-0", &text, on, press, may));
+        return Some(rows);
+    }
+    let chips: Vec<Dom> = networks
+        .iter()
+        .enumerate()
+        .map(|(i, network)| {
+            let on = page.networks.contains(&network.id);
+            let press = act(NetworksAct::PageNetwork { page: page.id.clone(), network: network.id.clone(), on: !on });
+            let id = format!("workspace-page-network-{i}");
+            if may { chip(app, &network.name, &id, press, on) } else { ws_look::button_text(app, &network.name, &id, press) }
+        })
+        .collect();
+    rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
+    rows.push(muted(&t("azworkspace-networks-served-note")));
+    Some(rows)
+}
+
+/// A tag with the name of a network, for the rows of a page.
+pub(crate) fn name_tag(name: &str) -> Dom {
+    tag(name, GREY)
+}
+
+#[cfg(test)]
+#[path = "ws_networks_ui_test.rs"]
+mod ws_networks_ui_test;
