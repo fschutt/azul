@@ -10,10 +10,10 @@
 # `dir` is `ltr` for every language now: the stylesheet is not ready for a right-to-left language,
 # and the checks refuse `rtl`.
 #
-# `js_keys` are the keys that only a script asks for (`AzulI18n.t`). They are on no page, so the check
-# "every key is used by a page" skips them.
+# `js_keys` are the keys that only a script asks for (`AzulI18n.t`) or that the runtime writes itself, as the
+# name of the switcher. They are on no page, so the check "every key is used by a page" skips them.
 
-js_keys = []
+js_keys = ["shell-copy", "shell-copied", "shell-language"]
 
 [[language]]
 code = "en"

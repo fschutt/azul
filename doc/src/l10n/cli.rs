@@ -4,9 +4,14 @@
 //! azul-doc l10n check                    every file of doc/l10n/ parses, the languages hold against English
 //! azul-doc l10n report [--lang <code>]   what a language lacks, what it leaves as English, what is long
 //! azul-doc l10n build --site <folder>    the dictionaries and i18n.js of the released languages
+//! azul-doc l10n sync-mirrors             writes doc/l10n/en/nav.ftl from the site map (the English stays in the map)
 //! ```
 
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 use anyhow::Context;
 
@@ -17,7 +22,7 @@ use super::{
     report,
 };
 
-const USAGE: &str = "usage: azul-doc l10n check | report [--lang <code>] | build --site <folder>";
+const USAGE: &str = "usage: azul-doc l10n check | report [--lang <code>] | build --site <folder> | sync-mirrors";
 
 /// The catalogs of the checkout: English and every language that has a folder, with the languages file.
 fn load(project_root: &Path) -> anyhow::Result<(Languages, Catalog, Vec<Catalog>)> {
@@ -129,13 +134,69 @@ fn build(project_root: &Path, site: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A name as the value of a line of a file: a name that is a term is written as the term, a brace as a literal.
+fn ftl_value(text: &str, terms: &BTreeMap<String, String>) -> String {
+    let mut out = text.replace('{', "{ \"{\" }").replace('}', "{ \"}\" }");
+    for (id, name) in terms {
+        let mut written = String::new();
+        let mut rest = out.as_str();
+        while let Some(i) = rest.find(name.as_str()) {
+            let before = rest[..i].chars().next_back();
+            let after = rest[i + name.len()..].chars().next();
+            let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+            written.push_str(&rest[..i]);
+            if edge(before) && edge(after) {
+                written.push_str(&format!("{{ -{id} }}"));
+            } else {
+                written.push_str(name);
+            }
+            rest = &rest[i + name.len()..];
+        }
+        written.push_str(rest);
+        out = written;
+    }
+    if out.starts_with(['[', '*', '.']) {
+        let first: String = out.chars().take(1).collect();
+        out = format!("{{ \"{first}\" }}{}", &out[first.len()..]);
+    }
+    out
+}
+
+/// `l10n sync-mirrors`: the names of the navigation, from the site map and the list of the apps.
+fn sync_mirrors(project_root: &Path) -> anyhow::Result<()> {
+    let doc_dir = project_root.join("doc");
+    // the data files are looked up from `doc/`, see live_templates
+    std::env::set_current_dir(&doc_dir)?;
+    crate::live_templates::enable();
+    let english = Catalog::load_dir("en", &doc_dir.join("l10n").join("en")).context("doc/l10n/en")?;
+    let map = crate::docgen::apps::site_map();
+    let entries = crate::docgen::site_nav::mirror_entries(&map);
+    let mut out = String::from(
+        "# The names of the navigation. `azul-doc l10n sync-mirrors` writes this file from doc/site_map.toml and the list of the\n\
+         # apps. The English is not edited here: change the site map and write the file again.\n\n",
+    );
+    for (key, text) in &entries {
+        out.push_str(&format!("{key} = {}\n", ftl_value(text, &english.terms)));
+    }
+    let dest = doc_dir.join("l10n").join("en").join("nav.ftl");
+    let before = fs::read_to_string(&dest).unwrap_or_default();
+    if before == out {
+        println!("l10n sync-mirrors: {} name(s), nav.ftl is as it was", entries.len());
+    } else {
+        fs::write(&dest, out)?;
+        println!("l10n sync-mirrors: {} name(s) written to {}", entries.len(), dest.display());
+    }
+    Ok(())
+}
+
 /// `azul-doc l10n ...`.
 pub fn run(args: &[&str], project_root: &Path) -> anyhow::Result<()> {
     match args {
         ["check"] => check(project_root),
         ["report"] => report_cmd(project_root, None),
-        ["report", "--lang", code] => report_cmd(project_root, Some(code)),
+        ["report", "--lang", code] => report_cmd(project_root, Some(*code)),
         ["build", "--site", folder] => build(project_root, Path::new(folder)),
+        ["sync-mirrors"] => sync_mirrors(project_root),
         _ => anyhow::bail!("{USAGE}"),
     }
 }

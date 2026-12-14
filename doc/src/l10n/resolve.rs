@@ -30,11 +30,13 @@ pub const SEP: char = '\u{E002}';
 /// Between the name and the value of a field.
 pub const EQ: char = '\u{E003}';
 
-/// Where a text stands: in the body of an element or in an attribute.
+/// Where a text stands: in the body of an element, in an attribute, or in the body of an element in a test, where an
+/// anchor has no `data-n` (a test reads the page as it was before the keys).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ctx {
     Text,
     Attr,
+    Bare,
 }
 
 /// What a token says.
@@ -107,7 +109,7 @@ pub fn parse_token(body: &str) -> Result<Token, String> {
 /// The text escaped for the place where it stands.
 pub fn escape(text: &str, ctx: Ctx) -> String {
     match ctx {
-        Ctx::Text => escape_text(text),
+        Ctx::Text | Ctx::Bare => escape_text(text),
         Ctx::Attr => esc(text),
     }
 }
@@ -162,7 +164,8 @@ pub fn render(
                             .map(|(_, a)| a.as_str())
                             .ok_or_else(|| format!("the anchor `{name}` is not given"))?;
                         let sep = if attrs.is_empty() { "" } else { " " };
-                        out.push_str(&format!("<{} data-n=\"{name}\"{sep}{attrs}>", tag.name()));
+                        let named = if ctx == Ctx::Bare { String::new() } else { format!(" data-n=\"{name}\"") };
+                        out.push_str(&format!("<{}{named}{sep}{attrs}>", tag.name()));
                     }
                     None => out.push_str(&format!("<{}>", tag.name())),
                 }

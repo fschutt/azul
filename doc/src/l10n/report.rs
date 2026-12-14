@@ -72,32 +72,13 @@ pub fn plural_problems(catalog: &Catalog, language: &Language) -> Vec<String> {
 pub fn brand_literals(catalog: &Catalog) -> Vec<String> {
     let mut out = Vec::new();
     for (key, message) in &catalog.messages {
-        let mut texts = Vec::new();
-        collect_texts(&message.parts, &mut texts);
-        for text in texts {
-            for (term, name) in &catalog.terms {
-                if contains_word(&text, name) {
-                    out.push(format!("{}/{key}: `{name}` is written out: write {{ -{term} }}", catalog.lang));
-                }
+        for (term, name) in &catalog.terms {
+            if contains_word(&message.literal, name) {
+                out.push(format!("{}/{key}: `{name}` is written out: write {{ -{term} }}", catalog.lang));
             }
         }
     }
     out
-}
-
-fn collect_texts(parts: &[Part], out: &mut Vec<String>) {
-    for part in parts {
-        match part {
-            Part::Text(text) => out.push(text.clone()),
-            Part::Elem { children, .. } => collect_texts(children, out),
-            Part::Select { cases, .. } => {
-                for (_, case) in cases {
-                    collect_texts(case, out);
-                }
-            }
-            Part::Var(_) | Part::Br => {}
-        }
-    }
 }
 
 /// Whether `word` is in `text` as a word of its own.

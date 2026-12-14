@@ -412,7 +412,7 @@ fn a_product_in_beta_gets_the_banner_with_the_words_and_the_button() {
         "the content stands in the container of the strip: {html}"
     );
     assert!(
-        html.contains("<span>Product still in Beta:</span> <button type=\"button\" class=\"btn btn-secondary fl-notify\" data-notify=\"beta\">Get notified</button>"),
+        html.contains("<span>Product still in Beta:</span> <button type=\"button\" class=\"btn btn-secondary fl-notify\" data-i18n-en data-notify=\"beta\">Get notified</button>"),
         "{html}"
     );
     assert!(

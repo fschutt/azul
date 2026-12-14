@@ -165,7 +165,10 @@ fn what_a_generator_may_not_do_is_an_error() {
         (format!("<p>{}</p>", make_token("shell-count", &[], &[], None)), "not given"),
         (format!("<p>{}</p>", make_token("shell-credit", &[], &[], None)), "anchor"),
         (format!("<p title=\"{}\">x</p>", token("shell-note")), "markup in an attribute"),
-        (format!("<p><b>x</b>{}</p>", token("shell-credit")), "rich text"),
+        (
+            format!("<p><b>x</b>{}</p>", make_token("shell-credit", &[], &[("amdg", "href=\"/x\"")], None)),
+            "rich text",
+        ),
         (format!("<!-- {t} --><p>x</p>"), "comment"),
     ];
     for (html, word) in cases {

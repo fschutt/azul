@@ -128,5 +128,6 @@ fn the_licence_text_of_the_accents_travels_with_the_font() {
         assert!(text.contains("SIL OPEN FONT LICENSE Version 1.1") && text.contains("Source Serif 4"), "{path}");
     }
     let note = std::fs::read_to_string(root.join("../libs/fonts-calmet/fonts/LICENSE.txt")).unwrap();
+    let note = note.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(note.contains("SIL Open Font License") && note.contains("Source Serif 4"), "LICENSE.txt names the licence of the accents");
 }

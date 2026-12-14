@@ -37,6 +37,9 @@ pub mod tree;
 #[path = "files_test.rs"]
 mod files_test;
 #[cfg(test)]
+#[path = "fill_test.rs"]
+mod fill_test;
+#[cfg(test)]
 #[path = "fonts_test.rs"]
 mod fonts_test;
 #[cfg(test)]
@@ -53,7 +56,7 @@ pub fn plain_html(key: &str, vars: &[(&str, &str)], anchors: &[(&str, &str)]) ->
     let vars: Vec<(String, String)> = vars.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
     let anchors: Vec<(String, String)> = anchors.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
     let mut out = String::new();
-    resolve::render(&message.parts, &vars, &anchors, resolve::Ctx::Text, &mut out)
+    resolve::render(&message.parts, &vars, &anchors, resolve::Ctx::Bare, &mut out)
         .unwrap_or_else(|why| panic!("{key}: {why}"));
     out
 }
@@ -95,4 +98,37 @@ pub fn mirror(key: &str, english: &str) -> String {
     } else {
         resolve::make_token(key, &[], &[], Some(english))
     }
+}
+
+/// A template with its words as places: `{{key}}`, `{{key; $n=3}}` for a variable, `{{key; docs=href="/ui/"}}` for the
+/// attributes of the anchor `docs` of a rich text. Each place becomes what `full` gives for it, so a template holds no English
+/// word of its own.
+pub fn fill(template: &str) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        let Some(len) = rest[start..].find("}}") else { break };
+        out.push_str(&rest[..start]);
+        out.push_str(&place(&rest[start + 2..start + len]));
+        rest = &rest[start + len + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// One place of a template: the text between `{{` and `}}`.
+fn place(inner: &str) -> String {
+    let mut fields = inner.split(';');
+    let key = fields.next().unwrap_or("").trim();
+    let (mut vars, mut anchors) = (Vec::new(), Vec::new());
+    for field in fields {
+        let Some((name, value)) = field.split_once('=') else {
+            panic!("the place {{{{{inner}}}}} of a template has a field with no `=`");
+        };
+        match name.trim().strip_prefix('$') {
+            Some(var) => vars.push((var, value.trim())),
+            None => anchors.push((name.trim(), value.trim())),
+        }
+    }
+    full(key, &vars, &anchors)
 }

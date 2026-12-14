@@ -13,13 +13,15 @@ use std::{
 
 use fluent_syntax::{ast::Entry, parser};
 
-use super::message::{parse_pattern, Part, Terms};
+use super::message::{literal_text, parse_pattern, Part, Terms};
 
 /// The files of the English catalog: the area and the compiled-in text. The folder is `doc/l10n/en/`.
 /// A new area is added here and in `doc/l10n/en/`.
 pub static EN_FILES: &[(&str, &str)] = &[
     ("brands", include_str!("../../l10n/en/brands.ftl")),
     ("common", include_str!("../../l10n/en/common.ftl")),
+    ("front", include_str!("../../l10n/en/front.ftl")),
+    ("nav", include_str!("../../l10n/en/nav.ftl")),
     ("shell", include_str!("../../l10n/en/shell.ftl")),
 ];
 
@@ -32,6 +34,8 @@ pub struct Message {
     pub parts: Vec<Part>,
     /// The terms the value writes.
     pub terms: BTreeSet<String>,
+    /// The text of the value that was typed by hand: what is left when the terms are taken out.
+    pub literal: String,
 }
 
 /// The messages of one language.
@@ -172,6 +176,7 @@ impl Catalog {
                                         area: area.to_string(),
                                         parts,
                                         terms: used,
+                                        literal: literal_text(pattern),
                                     },
                                 );
                             }

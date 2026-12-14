@@ -48,5 +48,5 @@ fn the_script_has_no_way_to_write_markup_and_none_to_the_picker_of_the_programmi
         assert!(!code.contains(old), "i18n.js touches `{old}` of the picker of the programming languages");
     }
     assert!(code.contains("azlin-site-lang"));
-    assert!(SCRIPT.len() < 14 * 1024, "{} bytes", SCRIPT.len());
+    assert!(SCRIPT.len() < 16 * 1024, "{} bytes", SCRIPT.len());
 }

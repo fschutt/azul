@@ -239,6 +239,33 @@ fn placeable(
     }
 }
 
+/// The text a translator typed in a pattern, with no term spelled out: the text elements, also those of the
+/// variants of a select, one per line. A name that stands in it is a name written by hand.
+pub fn literal_text(pattern: &Pattern<&str>) -> String {
+    let mut out = String::new();
+    literal_into(pattern, &mut out);
+    out
+}
+
+fn literal_into(pattern: &Pattern<&str>, out: &mut String) {
+    for element in &pattern.elements {
+        match element {
+            PatternElement::TextElement { value } => {
+                out.push_str(value);
+                out.push('\n');
+            }
+            PatternElement::Placeable {
+                expression: Expression::Select { variants, .. },
+            } => {
+                for variant in variants {
+                    literal_into(&variant.value, out);
+                }
+            }
+            PatternElement::Placeable { .. } => out.push('\n'),
+        }
+    }
+}
+
 /// The parts of a pattern. `terms` are the names of the files; the terms a pattern writes are added to `used`.
 pub fn parse_pattern(
     pattern: &Pattern<&str>,

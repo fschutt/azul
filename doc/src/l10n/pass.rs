@@ -46,10 +46,14 @@ pub fn brand_words(catalog: &Catalog) -> BTreeSet<String> {
         .collect()
 }
 
-/// The area of a key of a page: the file of English, else the area a mirrored key belongs to.
+/// The area of a key of a page: the file of English it is defined in.
 fn area_of(key: &str, english: &Catalog) -> Option<String> {
     english.message(key).map(|m| m.area.clone())
 }
+
+/// The areas whose keys are written by `azul-doc l10n sync-mirrors` from a file that owns the English (the site map). A
+/// key of such an area that no page uses any more is a note, not an error: a page was renamed in its own file.
+pub static MIRROR_AREAS: &[&str] = &["nav"];
 
 /// What the pass reads besides the site.
 pub struct Inputs {
@@ -125,12 +129,13 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
 
     let brands = brand_words(english);
     let mut used_keys: BTreeSet<String> = BTreeSet::new();
-    let mut mirrors: BTreeMap<String, String> = BTreeMap::new();
     let mut offered_seen: BTreeSet<String> = BTreeSet::new();
     let mut offered_areas: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut pages_total = 0usize;
     let mut with_tokens = 0usize;
     let mut unmarked_total = 0usize;
+    let mut missing_mirrors = 0usize;
+    let mut drifted: BTreeSet<String> = BTreeSet::new();
 
     for page in crate::docgen::site_pictures::html_pages(site) {
         pages_total += 1;
@@ -157,8 +162,23 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
             page_use = resolved.used;
             with_tokens += 1;
         }
-        used_keys.extend(page_use.keys.iter().cloned());
-        mirrors.extend(page_use.mirrors.clone());
+        // a mirrored key is a key of the catalog whose English is kept in another file
+        let mut page_keys: BTreeSet<String> = page_use.keys.clone();
+        for (key, english_text) in &page_use.mirrors {
+            if let Some(message) = english.message(key) {
+                if super::message::plain_text(&message.parts) != *english_text {
+                    drifted.insert(key.clone());
+                }
+                page_keys.insert(key.clone());
+            } else if !is_offered {
+                missing_mirrors += 1;
+            } else {
+                problems.push(format!(
+                    "{rel}: the mirrored key {key} is not in doc/l10n/en/ (`azul-doc l10n sync-mirrors` writes nav.ftl): {english_text}"
+                ));
+            }
+        }
+        used_keys.extend(page_keys.iter().cloned());
         if is_offered {
             offered_seen.insert(address.clone());
             let left = tree::unmarked(&html, &brands);
@@ -173,17 +193,14 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
             if english.areas().contains("shell") {
                 areas.insert("shell".to_string());
             }
-            for key in &page_use.keys {
+            for key in &page_keys {
                 if let Some(area) = area_of(key, english) {
                     areas.insert(area);
                 }
             }
-            for key in page_use.mirrors.keys() {
-                problems.push(format!("{rel}: the mirrored key {key} has no area"));
-            }
             for language in &released {
                 let Some(catalog) = catalogs.get(&language.code) else { continue };
-                let missing: Vec<&String> = page_use.keys.iter().filter(|k| !catalog.messages.contains_key(*k)).collect();
+                let missing: Vec<&String> = page_keys.iter().filter(|k| !catalog.messages.contains_key(*k)).collect();
                 if !missing.is_empty() {
                     let shown: Vec<&str> = missing.iter().take(6).map(|k| k.as_str()).collect();
                     problems.push(format!(
@@ -226,7 +243,10 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
                 problems.push(format!("offered.toml lists {address}, and the site has no such page"));
             }
         }
-        for key in english.messages.keys() {
+        for (key, message) in &english.messages {
+            if MIRROR_AREAS.contains(&message.area.as_str()) {
+                continue;
+            }
             if !used_keys.contains(key) && !languages.js_keys.contains(key) {
                 problems.push(format!("{key}: defined in doc/l10n/en/ and used by no page (a key of a script goes in js_keys of languages.toml)"));
             }
@@ -239,6 +259,19 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
         used_keys.len(),
         offered_seen.len()
     ));
+    if !drifted.is_empty() {
+        let shown: Vec<&str> = drifted.iter().take(5).map(String::as_str).collect();
+        lines.push(format!(
+            "l10n: {} name(s) differ from doc/l10n/en/ (the English of the site map changed; the translations may need a look): {}",
+            drifted.len(),
+            shown.join(", ")
+        ));
+    }
+    if missing_mirrors > 0 {
+        lines.push(format!(
+            "l10n: {missing_mirrors} name(s) of pages that are not offered have no line in doc/l10n/en/ (azul-doc l10n sync-mirrors)"
+        ));
+    }
     if !released.is_empty() {
         let mut sizes: BTreeMap<(String, String), usize> = BTreeMap::new();
         for language in &released {

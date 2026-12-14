@@ -82,7 +82,8 @@ fn a_void_tag_and_a_self_closing_tag_have_no_closing_tag() {
 fn a_less_than_sign_in_text_is_text() {
     let events = scan("<p>1 < 2 and a <b>c</b></p>");
     let texts: Vec<&Ev> = events.iter().filter(|e| matches!(e, Ev::Text { .. })).collect();
-    assert_eq!(texts.len(), 3, "{events:?}");
+    assert_eq!(texts.len(), 2, "{events:?}");
+    assert_eq!(texts[0], &Ev::Text { start: 3, end: 15 }, "the sign stays in the text before it");
 }
 
 #[test]

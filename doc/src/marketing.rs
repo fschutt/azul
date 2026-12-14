@@ -247,7 +247,7 @@ pub fn write_site(
         }
         None => String::from("<a href=\"#notify\" class=\"btn btn-primary btn-hero-primary\">Get notified</a>"),
     };
-    let page = fs::read_to_string(templates_dir.join("azlin-index.template.html"))?
+    let page = crate::l10n::fill(&fs::read_to_string(templates_dir.join("azlin-index.template.html"))?)
         .replace("<!-- HERO_ACTIONS -->", &hero_actions)
         .replace(
             "<!-- APP_CARDS -->",

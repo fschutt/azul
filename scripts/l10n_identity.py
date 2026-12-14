@@ -15,7 +15,8 @@ What the normaliser takes out of the head site, and nothing else:
   - the attributes `data-i18n`, `data-i18n-t`, `-attr`, `-args`, `-dc`, `-en`, `-areas`
   - the attribute `data-n` (the name of an anchor of a message)
   - the runtime, between `<!--i18n-->` and `<!--/i18n-->` (boot script, script tag, switcher)
-  - the block of the language switcher in flora.css, between `/* i18n:begin */` and `/* i18n:end */`
+  - a block of the runtime in a stylesheet or a script, between `/* i18n:begin */` and `/* i18n:end */`
+  - a call `azT('key', 'English')` of a script, which is its English text
   - the files of the runtime: `i18n.js` and the folder `i18n/`
 """
 import difflib
@@ -28,14 +29,18 @@ TEXT = {".html", ".css", ".js", ".json", ".xml", ".txt", ".svg", ".toml", ".md",
 ATTR = re.compile(r"""[ \t]*\bdata-(?:i18n(?:-[a-z]+)?|n)(?=[\s=>/])(?:=(?:"[^"]*"|'[^']*'))?""")
 RUNTIME = re.compile(r"<!--i18n-->.*?<!--/i18n-->", re.S)
 CSS_BLOCK = re.compile(r"\n?[ \t]*/\* i18n:begin \*/.*?/\* i18n:end \*/[ \t]*\n?", re.S)
+# a script asks for a word with azT('key', 'English'): the English is what the page had
+AZT = re.compile(r"""\bazT\('[a-z0-9-]+',\s*('(?:[^'\\\n]|\\.)*')\)""")
 SKIP_HEAD = ("i18n.js", "i18n/")
 
 
 def normalise(text, name=""):
     """The text of a head file without the markers."""
     text = RUNTIME.sub("", text)
-    if name.endswith(".css"):
+    if name.endswith((".css", ".js", ".html")):
         text = CSS_BLOCK.sub("\n", text)
+    if name.endswith((".js", ".html")):
+        text = AZT.sub(r"\1", text)
     if name.endswith(".html"):
         # an attribute is the whole of ` data-i18n...="..."`, the space before it included
         text = ATTR.sub("", text)
@@ -147,13 +152,15 @@ def selftest():
         ("<head><!--i18n--><script>1</script><!--/i18n--><title>T</title></head>", "<head><title>T</title></head>"),
         ("<footer><p>f</p><!--i18n--><nav>x\n</nav><!--/i18n--></footer>", "<footer><p>f</p></footer>"),
         ("a\n/* i18n:begin */\n.x{y:z}\n/* i18n:end */\nb", "a\nb"),
+        ("<script>x = azT('shell-copied', 'Copied!');</script>", "<script>x = 'Copied!';</script>"),
+        ("<script>\n/* i18n:begin */ function azT(k, d) { return d; } /* i18n:end */\nvar a;</script>", "<script>\nvar a;</script>"),
         # a name that only starts like a marker is English and stays
         ('<a data-index="1">x</a>', '<a data-index="1">x</a>'),
         ('<a data-nav="1">x</a>', '<a data-nav="1">x</a>'),
     ]
     wrong = []
     for i, (head, want) in enumerate(cases):
-        name = "x.css" if "i18n:begin" in head else "x.html"
+        name = "x.css" if head.startswith("a\n/*") else "x.html"
         got = normalise(head, name)
         if got != want:
             wrong.append(f"case {i}: {head!r}\n   got  {got!r}\n   want {want!r}")

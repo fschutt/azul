@@ -29,8 +29,63 @@ const ROOTS: &[Root] = &[Root {
 /// The files and folders (a trailing `/`) of the generators of the site.
 static READ: &[&str] = &["doc/src/docgen/", "doc/src/marketing.rs", "doc/src/dllgen/deploy.rs"];
 
-/// Where English words stand in these literals, and why. The measured counts of step (a); each step lowers them.
-static BUDGET: &[Allow] = &[];
+/// Where English words stand in these literals, and why. The counts are exact: one more is a new English literal in a
+/// generator, one fewer is a count that went down and is lowered here. `scripts/l10n_budget.py` writes this block from
+/// the output of a failing run of this test.
+// budget:begin
+static BUDGET: &[Allow] = &[
+    Allow::exactly("doc/src/dllgen/deploy.rs", "html-text", 4, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/agentic.rs", "html-text", 2, "a file for language models, English"),
+    Allow::exactly("doc/src/docgen/agentic.rs", "sentence", 1, "a file for language models, English"),
+    Allow::exactly("doc/src/docgen/apidocs.rs", "html-attr", 3, "the API reference stays English (D track)"),
+    Allow::exactly("doc/src/docgen/apidocs.rs", "html-text", 11, "the API reference stays English (D track)"),
+    Allow::exactly("doc/src/docgen/app_copy.rs", "html-text", 1, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/apps.rs", "html-text", 9, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/blog.rs", "html-text", 3, "the blog is locked text, English with lang=en (D track)"),
+    Allow::exactly("doc/src/docgen/donate.rs", "html-text", 1, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/donate.rs", "sentence", 6, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/embed.rs", "html-text", 7, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/embed.rs", "sentence", 1, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/example_block.rs", "html-attr", 2, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/example_block.rs", "html-text", 3, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/guide.rs", "html-text", 6, "the guide is locked text, English with lang=en (D track)"),
+    Allow::exactly("doc/src/docgen/mod.rs", "html-attr", 3, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/mod.rs", "html-text", 4, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/notify.rs", "sentence", 7, "the sign-up and its consent text stay English with lang=en"),
+    Allow::exactly("doc/src/docgen/orb.rs", "html-attr", 1, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/product_docs.rs", "html-attr", 1, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/sharedot_hero.rs", "sentence", 1, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/site_nav.rs", "html-attr", 2, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/site_nav.rs", "html-text", 1, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/storage_pages/docs.rs", "html-text", 2, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/storage_pages/docs.rs", "sentence", 1, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/storage_pages/downloads.rs", "html-attr", 2, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/storage_pages/mod.rs", "html-attr", 2, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/storage_pages/mod.rs", "html-text", 1, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/sync_sdk/lang/native.rs", "html-text", 1, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/sync_sdk/parse.rs", "html-text", 2, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/tool_pages.rs", "html-text", 2, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/widgets/catalog.rs", "html-text", 1, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/widgets/catalog.rs", "sentence", 3, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/widgets/def.rs", "html-text", 7, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/widgets/mod.rs", "html-text", 1, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/widgets/page.rs", "html-attr", 5, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/widgets/page.rs", "html-text", 7, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/widgets/page.rs", "sentence", 1, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/docgen/widgets/render.rs", "html-text", 1, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/src/marketing.rs", "html-text", 3, "not extracted yet: its page is English until it is"),
+    Allow::exactly("doc/templates/api-lang.js", "script text", 67, "scripts of the API reference, English (D track)"),
+    Allow::exactly("doc/templates/api-nav.js", "script text", 1, "scripts of the API reference, English (D track)"),
+    Allow::exactly("doc/templates/azul-review.js", "script text", 12, "script text of a page that is not extracted yet"),
+    Allow::exactly("doc/templates/azul-search.js", "script text", 16, "script text of a page that is not extracted yet"),
+    Allow::exactly("doc/templates/copy-button.js", "script text", 3, "script text of a page that is not extracted yet"),
+    Allow::exactly("doc/templates/docs-widgets.js", "script text", 7, "script text of a page that is not extracted yet"),
+    Allow::exactly("doc/templates/embed.js", "script text", 1, "script text of a page that is not extracted yet"),
+    Allow::exactly("doc/templates/example-blocks.js", "script text", 5, "script text of a page that is not extracted yet"),
+    Allow::exactly("doc/templates/notify.js", "script text", 4, "the sign-up and its consent text stay English with lang=en"),
+    Allow::exactly("doc/templates/site-nav.js", "script text", 19, "script text of a page that is not extracted yet"),
+];
+// budget:end
 
 /// The macros whose text is for the person who builds the site, not for a reader of it.
 static DIAGNOSTIC_MACROS: &[&str] = &[
@@ -123,7 +178,9 @@ fn text_nodes(s: &str) -> Vec<&str> {
             }
             let start = j + 1;
             let end = s[start..].find('<').map_or(s.len(), |k| start + k);
-            out.push(&s[start..end]);
+            if end > start {
+                out.push(&s[start..end]);
+            }
             i = end;
         } else {
             i += 1;
@@ -328,6 +385,8 @@ fn script_strings(src: &str) -> Vec<(usize, String)> {
     let chars: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
     let (mut i, mut line) = (0usize, 1usize);
+    // `azT('key', 'English')`: the English after a key is the fallback of that key, a text that is already extracted
+    let mut fallback_next = false;
     while i < chars.len() {
         let c = chars[i];
         match c {
@@ -353,6 +412,10 @@ fn script_strings(src: &str) -> Vec<(usize, String)> {
             '\'' | '"' | '`' => {
                 let quote = c;
                 let start_line = line;
+                let lead: String = chars[..i].iter().rev().skip_while(|c| c.is_whitespace()).take(4).collect();
+                let after_key_call = lead == "(Tza";
+                let is_fallback = fallback_next && lead.starts_with(',');
+                fallback_next = after_key_call;
                 let mut s = String::new();
                 i += 1;
                 while i < chars.len() && chars[i] != quote {
@@ -371,7 +434,9 @@ fn script_strings(src: &str) -> Vec<(usize, String)> {
                     i += 1;
                 }
                 i += 1;
-                out.push((start_line, s));
+                if !is_fallback {
+                    out.push((start_line, s));
+                }
             }
             _ => i += 1,
         }
@@ -388,7 +453,9 @@ fn script_says_english(s: &str) -> bool {
     }
     let first = t.chars().next().is_some_and(|c| c.is_ascii_uppercase());
     let word_chars = t.chars().all(|c| c.is_ascii_alphabetic() || " .,!?…'-".contains(c));
-    first && word_chars && t.chars().any(|c| c.is_ascii_lowercase()) && says_english(t)
+    // `Content-Type` is the name of a header, not a word that a reader sees
+    let header = t.split('-').skip(1).any(|p| p.chars().next().is_some_and(|c| c.is_ascii_uppercase()));
+    first && word_chars && !header && t.chars().any(|c| c.is_ascii_lowercase()) && says_english(t)
 }
 
 /// The scripts of the site, `doc/templates/*.js`, with the lines of their English strings. `i18n.js` has no words.
@@ -431,6 +498,10 @@ fn the_script_rule_reads_strings_and_not_comments() {
     assert!(!script_says_english("https://azul.rs"));
     assert!(!script_says_english("data-i18n"));
     assert!(!script_says_english("Content-Type"));
+    // the English after a key is the fallback of that key
+    let keyed = "b.textContent = azT('shell-copy', 'Copy'); b.title = 'Close';";
+    let said: Vec<String> = script_strings(keyed).into_iter().map(|(_, s)| s).filter(|s| script_says_english(s)).collect();
+    assert_eq!(said, vec!["Close".to_string()]);
 }
 
 #[test]

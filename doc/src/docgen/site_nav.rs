@@ -14,14 +14,68 @@
 //! hover and on focus through CSS alone.
 
 use super::site_map::{Page, Product, SiteMap};
-use crate::docgen::example_block::esc;
+use crate::{docgen::example_block::esc, l10n};
 
 /// The product whose flyover the orb opens on a page that belongs to no product.
 pub static ORB_DEFAULT: &str = "workspace";
 
-/// The words of the beta banner, and the label of its button.
-pub static BETA_TEXT: &str = "Product still in Beta:";
+/// The label of the button of the banner. It is the name of the sign-up of `notify.rs`, whose words stay English.
 pub static NOTIFY_LABEL: &str = "Get notified";
+
+/// A name for a key: lower case letters and digits, one dash between the runs.
+fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+/// The key of the name of a product.
+fn product_key(product: &Product) -> String {
+    format!("nav-product-{}", slug(&product.id))
+}
+
+/// The key of the short label of a product.
+fn short_key(product: &Product) -> String {
+    format!("nav-short-{}", slug(&product.id))
+}
+
+/// The key of the title of a group of a product.
+fn group_key(product: &Product, title: &str) -> String {
+    format!("nav-group-{}-{}", slug(&product.id), slug(title))
+}
+
+/// The key of the title of a page.
+fn page_key(page: &Page) -> String {
+    format!("nav-page-{}", slug(&page.id))
+}
+
+/// Every name the navigation shows, with its key: `(key, English)`, in the order of the map. These are the lines of
+/// `doc/l10n/en/nav.ftl`. The English stays in `site_map.toml`; `azul-doc l10n sync-mirrors` writes the file.
+pub fn mirror_entries(map: &SiteMap) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut add = |key: String, english: &str| {
+        if !out.iter().any(|(k, _)| *k == key) {
+            out.push((key, english.to_string()));
+        }
+    };
+    for product in map.public_products() {
+        add(product_key(product), &product.name);
+        add(short_key(product), &product.short);
+        for (group, pages) in product.public_groups() {
+            add(group_key(product, &group.title), &group.title);
+            for page in pages {
+                add(page_key(page), &page.title);
+            }
+        }
+    }
+    out
+}
 
 /// ` aria-current="page"` on the link of the page the reader is on.
 fn current(page: &Page, active: &str) -> &'static str {
@@ -66,19 +120,19 @@ fn groups_html(product: &Product, active: &str, class: &str) -> String {
         out.push_str(&format!(
             "<div class=\"{class}\"><p aria-hidden=\"true\">{title}</p>\n\
              <ul aria-label=\"{title}\">\n",
-            title = esc(&group.title),
+            title = l10n::mirror(&group_key(product, &group.title), &group.title),
         ));
         for page in pages {
             if !page.linked {
                 // The name of an app that has no page to open: plain text, out of the tab order.
-                out.push_str(&format!("<li><span class=\"fl-plain\">{}</span></li>\n", esc(&page.title)));
+                out.push_str(&format!("<li><span class=\"fl-plain\">{}</span></li>\n", l10n::mirror(&page_key(page), &page.title)));
                 continue;
             }
             out.push_str(&format!(
                 "<li><a href=\"{href}\"{state}>{title}</a></li>\n",
                 href = esc(&page.href),
                 state = current(page, active),
-                title = esc(&page.title),
+                title = l10n::mirror(&page_key(page), &page.title),
             ));
         }
         out.push_str("</ul></div>\n");
@@ -115,8 +169,8 @@ pub fn tabs_html(map: &SiteMap, active: &str) -> String {
             href = esc(&home.href),
             state = product_state(product, active),
             id = product.id,
-            name = esc(&product.name),
-            short = esc(&product.short),
+            name = l10n::mirror(&product_key(product), &product.name),
+            short = l10n::mirror(&short_key(product), &product.short),
             fly = flyover_html(product, active),
         ));
     }
@@ -130,7 +184,7 @@ fn flyover_html(product: &Product, active: &str) -> String {
         "<div class=\"fl-fly\" id=\"fly-{id}\" role=\"group\" aria-label=\"{name}\">\n\
          <div class=\"fl-fly-in\">\n{groups}</div>\n</div>\n",
         id = product.id,
-        name = esc(&product.name),
+        name = l10n::mirror(&product_key(product), &product.name),
         groups = groups_html(product, active, "fl-fly-group"),
     )
 }
@@ -139,8 +193,9 @@ fn flyover_html(product: &Product, active: &str) -> String {
 /// button of the product, the same one the strip has, and under it the groups and pages of the
 /// flyover of the product.
 pub fn drawer_html(map: &SiteMap, active: &str) -> String {
-    let mut out = String::from(
-        "<aside class=\"mobile-menu\" id=\"site-nav-panel\" aria-label=\"Site navigation\">\n",
+    let mut out = format!(
+        "<aside class=\"mobile-menu\" id=\"site-nav-panel\" aria-label=\"{}\">\n",
+        l10n::en("shell-site-nav")
     );
     for product in map.public_products() {
         let Some(home) = product.home() else { continue };
@@ -151,7 +206,7 @@ pub fn drawer_html(map: &SiteMap, active: &str) -> String {
             accent = product.accent,
             href = esc(&home.href),
             state = product_state(product, active),
-            name = esc(&product.name),
+            name = l10n::mirror(&product_key(product), &product.name),
             groups = groups_html(product, active, "fl-m-group"),
         ));
     }
@@ -172,17 +227,19 @@ pub fn banner_html(map: &SiteMap, active: &str) -> String {
     };
     format!(
         "<link rel=\"stylesheet\" href=\"/notify.css\">\n\
-         <div class=\"fl-beta\" role=\"region\" aria-label=\"Beta notice\" data-beta=\"{id}\">\n\
+         <div class=\"fl-beta\" role=\"region\" aria-label=\"{notice}\" data-beta=\"{id}\">\n\
          <div class=\"container fl-beta-in\">\n\
-         <span>{text}</span> <button type=\"button\" class=\"btn btn-secondary fl-notify\" data-notify=\"{id}\">{label}</button>\
+         <span>{text}</span> <button type=\"button\" class=\"btn btn-secondary fl-notify\" data-i18n-en data-notify=\"{id}\">{label}</button>\
          <noscript><a class=\"btn btn-secondary fl-notify\" href=\"/notify.html?product={id}\">{label}</a></noscript>\n\
-         <button class=\"fl-beta-x\" type=\"button\" aria-label=\"Dismiss\"><span aria-hidden=\"true\">&times;</span></button>\n\
+         <button class=\"fl-beta-x\" type=\"button\" aria-label=\"{dismiss}\"><span aria-hidden=\"true\">&times;</span></button>\n\
          </div>\n\
          </div>\n\
          <script src=\"/notify.js\" defer></script>\n\
          <script>try{{if(localStorage.getItem(\"azul-beta-{id}\"))document.currentScript.previousElementSibling.previousElementSibling.hidden=true}}catch(e){{}}</script>",
         id = product.id,
-        text = BETA_TEXT,
+        text = l10n::en("shell-beta-text"),
+        notice = l10n::en("shell-beta-notice"),
+        dismiss = l10n::en("shell-dismiss"),
         label = NOTIFY_LABEL,
     )
 }
