@@ -1,5 +1,5 @@
 {
- "about": "The patches of the second engine that differ from the first. Each file is a diff against the previous patch of tools.json, so the series applies in this order on wasmer v7.6.0 (5684dea91d); the two napi patches are a repository of their own and do not matter. Proven: the series applies, and the tree equals perf/azci-engine-v2-stripped-wip. Not yet run: the tests of the merged branch perf/azci-engine-v2-wip.",
+ "about": "The patches of the second engine that differ from the first. Each file is a diff against the previous patch of tools.json, so the series applies in this order on wasmer v7.6.0 (5684dea91d); the two napi patches are a repository of their own and do not matter. Proven in run 49370788954: the series applies and builds, the tree equals perf/azci-engine-v2-stripped-wip, and the tests of the merged branch perf/azci-engine-v2-wip (0bde3329ec) pass: 0 of 6 test commands failed, 466 tests. Not run on arm64, macOS or Windows.",
  "order": [
   "spawn-open-fd (first engine)",
   "host-hard-link (NEW FILE)",
