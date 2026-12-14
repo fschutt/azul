@@ -56,6 +56,18 @@ if "$azproxy" install --ssh "root@8.8.8.8" --lan --binary "$server" > "$base/pub
 cat "$base/public.log"
 has 'not an address of a local network' "$base/public.log"
 
+echo "== install --server: the login, the port, the host key and the key come from the list that AzWorkspace writes"
+mkdir -p "$AZPROXY_HOME/servers"
+printf 'azproxy-server 1\nwritten-by smoke-verbs.sh\nlogin %s\nssh-port 22\nhost-key %s\nkey file %s\n' "$login" "$fingerprint" "$HOME/.ssh/id_ed25519" > "$AZPROXY_HOME/servers/runner"
+"$azproxy" install --server runner --name one --port "$port1" --bind 127.0.0.1 --binary "$server" > "$base/server.log" 2>&1 || { cat "$base/server.log"; exit 1; }
+cat "$base/server.log"
+has 'unchanged: it was as wanted' "$base/server.log"
+if "$azproxy" install --server runner --ssh "$login" --binary "$server" > "$base/both.log" 2>&1; then echo "FAIL: --server and --ssh were both taken"; exit 1; fi
+has 'not both' "$base/both.log"
+if "$azproxy" install --server nope --binary "$server" > "$base/nope.log" 2>&1; then echo "FAIL: a server that is not in the list was taken"; exit 1; fi
+has 'no server "nope"' "$base/nope.log"
+test ! -e "$AZPROXY_HOME/lock" || { echo "FAIL: the lock of the folder was not put back"; exit 1; }
+
 echo "== update: one proxy, then all of them, and as JSON"
 "$azproxy" update one --binary "$server" > "$base/update1.log" 2>&1 || { cat "$base/update1.log"; exit 1; }
 cat "$base/update1.log"
@@ -145,4 +157,4 @@ has 'one-' "$base/removed.log"
 has 'two-' "$base/removed.log"
 if "$azproxy" remove one --yes > "$base/remove-again.log" 2>&1; then echo "FAIL: a proxy that was removed was removed again"; exit 1; fi
 has 'there is no proxy' "$base/remove-again.log"
-echo "ok: install without --key and with --lan, list --json, status (short, json and long), update, discover and announce, remove, and remove --uninstall"
+echo "ok: install without --key, with --lan and with --server, list --json, status (short, json and long), update, discover and announce, remove, and remove --uninstall"

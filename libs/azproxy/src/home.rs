@@ -15,13 +15,19 @@
 //!                         the builds of a site that this computer made (`builds`), and the newest file of `deploy`
 //! <home>/folders/<host>.txt
 //!                         the folder, the network and the mode a site was deployed with (`folders`)
+//! <home>/servers/<name>   a server as AzWorkspace keeps it: login, ssh port, host key, a reference to the ssh key (`servers`).
+//!                         AzWorkspace writes it, this program reads it (`install --server NAME`)
+//! <home>/lock             who is writing now (`lock`): the networks, the records of the proxies, the servers and the host keys
+//!                         are written by one program at a time
 //! ```
 //!
-//! `<home>` is `$AZPROXY_HOME` when it is set, else `$XDG_CONFIG_HOME/azproxy`, else `~/.config/azproxy`.
+//! `<home>` is `$AZPROXY_HOME` when it is set, else `$XDG_CONFIG_HOME/azproxy`, else `~/.config/azproxy`. AzWorkspace asks
+//! [`Home`] for the folder and does not make a rule of its own, so there is one home on a computer.
 
 use std::{
     fs,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use azdrive_cli::tools::{
@@ -36,6 +42,8 @@ use azlin_sdt::{
 
 use crate::{
     keychain::{Held, Keychain},
+    lock::{self, HomeLock},
+    servers::ServerEntry,
     strict::Lines,
     unit::Instance,
 };
@@ -186,12 +194,41 @@ impl ProxyRecord {
 pub struct Home {
     dir: PathBuf,
     keychain: Keychain,
+    /// How this program names itself to one that finds the lock held (`azproxy 0.1.0`; AzWorkspace says its own).
+    program: String,
+    /// How long a write waits for the lock.
+    lock_wait: Duration,
 }
 
 impl Home {
     #[must_use]
     pub fn new(dir: impl Into<PathBuf>) -> Home {
-        Home { dir: dir.into(), keychain: Keychain::files() }
+        Home { dir: dir.into(), keychain: Keychain::files(), program: format!("azproxy {}", env!("CARGO_PKG_VERSION")), lock_wait: lock::WAIT }
+    }
+
+    /// This folder, written by the program `program` (a line such as `AzWorkspace 0.1.0`): the name that a program that finds the
+    /// lock held says.
+    #[must_use]
+    pub fn with_program(mut self, program: &str) -> Home {
+        self.program = program.to_string();
+        self
+    }
+
+    /// This folder, with another time to wait for the lock than the 5 seconds of [`lock::WAIT`].
+    #[must_use]
+    pub fn with_lock_wait(mut self, wait: Duration) -> Home {
+        self.lock_wait = wait;
+        self
+    }
+
+    /// Takes the lock of the folder: one writer at a time ([`crate::lock`]). A function of this type that writes takes it for the
+    /// one write; a program that writes the files itself takes it first and drops it after.
+    ///
+    /// # Errors
+    ///
+    /// A failure (75, `home-in-use`) when a living process holds it for longer than the wait, (74) for the disk.
+    pub fn lock(&self) -> Result<HomeLock, Failure> {
+        lock::acquire(&self.dir, &self.program, self.lock_wait)
     }
 
     /// This folder with the keychain that holds the owner's keys.
@@ -295,6 +332,7 @@ impl Home {
         if !valid_name(&network.name) {
             return Err(Failure::usage(format!("{:?} cannot name a network: use letters, digits, . _ - (at most {NAME_MAX})", network.name)));
         }
+        let _lock = self.lock()?;
         perm::make_private_dir(&self.networks_dir())?;
         perm::write_file(&self.networks_dir().join(&network.name), network.to_text().as_bytes(), 0o600, true)
     }
@@ -330,6 +368,7 @@ impl Home {
         if !valid_name(&record.name) {
             return Err(Failure::usage(format!("{:?} cannot name a proxy: use letters, digits, . _ - (at most {NAME_MAX})", record.name)));
         }
+        let _lock = self.lock()?;
         perm::make_private_dir(&self.proxies_dir())?;
         perm::write_file(&self.proxies_dir().join(&record.name), record.to_text().as_bytes(), 0o600, true)
     }
@@ -364,11 +403,72 @@ impl Home {
         if !valid_name(name) || !from.is_file() {
             return Err(Failure::new(exit::REFUSED, "unknown-proxy", format!("there is no proxy {name:?} on this computer. See the proxies: azproxy list")));
         }
+        let _lock = self.lock()?;
         let dir = self.dir.join("removed-proxies");
         perm::make_private_dir(&dir)?;
         let to = dir.join(format!("{name}-{now}"));
         fs::rename(&from, &to).map_err(|error| Failure::io(&to.display().to_string(), &error))?;
         Ok(to)
+    }
+
+    /// The folder of the servers, one file for each ([`crate::servers`]).
+    #[must_use]
+    pub fn servers_dir(&self) -> PathBuf {
+        self.dir.join("servers")
+    }
+
+    /// The server `name` of the list that AzWorkspace keeps.
+    ///
+    /// # Errors
+    ///
+    /// A failure (2) when there is no such server, with what to run; (78) for a file that is damaged.
+    pub fn server(&self, name: &str) -> Result<ServerEntry, Failure> {
+        let unknown = || Failure::new(exit::REFUSED, "unknown-server", format!("there is no server {name:?} in the list of this computer (the list is written by AzWorkspace into {}). Name the server by its login instead: azproxy install --ssh USER@HOST", self.servers_dir().display()));
+        if !valid_name(name) {
+            return Err(unknown());
+        }
+        let path = self.servers_dir().join(name);
+        if !path.is_file() {
+            return Err(unknown());
+        }
+        let bytes = perm::read_capped(&path, crate::strict::MAX_BYTES as u64)?;
+        let text = String::from_utf8(bytes).map_err(|_| Failure::config("server-bad", format!("{} is not text", path.display())))?;
+        ServerEntry::parse(name, &text)
+    }
+
+    /// The names of the servers, sorted.
+    #[must_use]
+    pub fn server_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.servers_dir()).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| valid_name(name)).collect();
+        names.sort();
+        names
+    }
+
+    /// Writes (or replaces) the file of a server. This is the call of the program that is the master of the list (AzWorkspace);
+    /// no command of azproxy calls it. It takes the lock of the folder for the write.
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) for an entry that would not read back, (75) when the folder is in use, (74) for the disk.
+    pub fn save_server(&self, entry: &ServerEntry) -> Result<(), Failure> {
+        entry.check()?;
+        let _lock = self.lock()?;
+        perm::make_private_dir(&self.servers_dir())?;
+        perm::write_file(&self.servers_dir().join(&entry.name), entry.to_text().as_bytes(), 0o600, true)
+    }
+
+    /// Takes the file of a server out of the list (the server was removed in AzWorkspace). It takes the lock of the folder.
+    ///
+    /// # Errors
+    ///
+    /// A failure (2) when there is no such server, (75) when the folder is in use, (74) for the disk.
+    pub fn remove_server(&self, name: &str) -> Result<(), Failure> {
+        let path = self.servers_dir().join(name);
+        if !valid_name(name) || !path.is_file() {
+            return Err(Failure::new(exit::REFUSED, "unknown-server", format!("there is no server {name:?} in the list of this computer")));
+        }
+        let _lock = self.lock()?;
+        fs::remove_file(&path).map_err(|error| Failure::io(&path.display().to_string(), &error))
     }
 
     /// The names of the proxies, sorted.

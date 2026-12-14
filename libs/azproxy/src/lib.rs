@@ -32,6 +32,8 @@ pub mod fetch;
 pub mod follow;
 pub mod help;
 pub mod home;
+pub mod lock;
+pub mod servers;
 pub mod http;
 #[cfg(feature = "install")]
 pub mod install;

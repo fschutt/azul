@@ -69,6 +69,28 @@ installed. The others run the old program until they are installed again.
   (`connect`, `follow`, `push`, `cert`, `status`, `set`, `site remove`, `control-link`), so `--proxy NAME` is all that is
   typed. Without `--instance` nothing changes: the names are the old ones, and the unit text is the same bytes.
 
+## The folder, shared with AzWorkspace
+
+The folder of azproxy is `$AZPROXY_HOME`, else `$XDG_CONFIG_HOME/azproxy`, else `~/.config/azproxy`. AzWorkspace asks this
+library (`Home`) for it, so a computer has one folder and every fact has one owner:
+
+| In the folder | Held | Written by |
+|---|---|---|
+| `networks/NAME`, `proxies/NAME`, `builds/`, `folders/` | the networks, the proxies that `install` found, the builds | azproxy (AzWorkspace calls `Home::save_network` and has no copy of the format) |
+| `known_hosts` | the host keys that were confirmed | AzWorkspace and `install` (one line is never written twice) |
+| `servers/NAME` | a server of the list that AzWorkspace keeps: login, ssh port, host key, a reference to the key | AzWorkspace only (`Home::save_server`); azproxy reads it |
+
+`servers/NAME` has the lines `azproxy-server 1`, `login USER@HOST`, `ssh-port N`, and, when there are any, `host-key SHA256:...` and
+`key store NAME` (an entry of the key store of the app) or `key file PATH`, after an optional `written-by PROGRAM`. A key is never
+in the file. `azproxy install --server NAME` takes the login, the port, the host key and the key file from it; a flag you give
+wins, and the proxy is called after the server unless `--name` says otherwise. A server whose key is in the key store is installed
+from AzWorkspace: the app gives the library its own transport, which reads that key into memory for one call.
+
+One program writes at a time. A write takes the file `lock` of the folder (made with `create_new`; it names the process, when
+that process started, and the program). A lock whose process is gone, or whose pid another process has now, is taken over. A
+lock whose process is alive is waited on for 5 seconds, then the program stops with one line, `the folder is in use by PROGRAM
+(process N); try again`, and exit code 75. The networks, the records of the proxies, the servers and the host keys are written under it.
+
 ## Networks
 
 A network is a name for proxies that get the same pages. It is a file on the owner's computer, `networks/NAME` in the
