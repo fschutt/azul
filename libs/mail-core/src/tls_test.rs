@@ -169,6 +169,21 @@ fn a_refused_connection_is_told_with_the_host_the_groups_and_the_setting() {
 }
 
 #[test]
+fn a_new_memory_names_the_preset_servers_without_a_hybrid_group_and_no_other_host() {
+    let memory = TlsMemory::new();
+    let now = azlin_tls::unix_now();
+    for host in ["outlook.office365.com", "imap.mail.me.com"] {
+        assert!(!memory.tls().is_strict_for(host, now), "{host} is named");
+    }
+    // The outgoing servers cannot be named (signed-in submission takes no classical group for one
+    // host), and neither can a host the account has not got, nor every host.
+    for host in ["imap.gmail.com", "smtp.office365.com", "smtp.mail.me.com", "127.0.0.1", ANY_HOST] {
+        assert!(memory.tls().is_strict_for(host, now), "{host} is not named");
+    }
+    assert_eq!(memory.tls().allowances().len(), 2);
+}
+
+#[test]
 fn a_host_the_policy_names_is_reached_with_a_classical_group_and_another_host_is_not() {
     let ca = TestCa::new("azul test root mail tls allowed");
     let (port, seen) = serve_tls_classical_only_with(

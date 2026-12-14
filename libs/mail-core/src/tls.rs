@@ -52,6 +52,38 @@ pub struct TlsMemory {
     tls: ClientTls,
 }
 
+/// Who named the allowances of [`TlsMemory::new`].
+const PRESET_SET_BY: &str = "azlin-mail-core: the account presets";
+
+/// The IMAP and POP3 servers of the account presets ([`crate::account::provider_for`]) that take no
+/// hybrid key exchange group, and why. A client that offered only those was refused by each on
+/// 14 December 2026. The outgoing servers of the presets are not here: signed-in submission cannot
+/// take a classical group for one host ([`crate::submit`]), so naming them could only turn a
+/// working connection into a refused one.
+static PRESET_CLASSICAL: [(&str, &str); 2] = [
+    (
+        "outlook.office365.com",
+        "Microsoft's IMAP and POP3 server (the Outlook preset) answers TLS 1.2 only: a TLS 1.3 \
+         client got a protocol version alert",
+    ),
+    (
+        "imap.mail.me.com",
+        "Apple's IMAP server (the iCloud preset) answered a client that offers only hybrid key \
+         exchange groups with a handshake failure",
+    ),
+];
+
+/// The policy of a new memory: the hybrid groups for every host, and a classical group for the
+/// servers of [`PRESET_CLASSICAL`] and for none else. Each is named with its reason, and the reason
+/// is written to the log with every connection that uses one.
+fn preset_policy() -> ClientTls {
+    let now = azlin_tls::unix_now();
+    PRESET_CLASSICAL.iter().fold(ClientTls::strict(), |policy, (host, reason)| {
+        let kept = policy.clone();
+        policy.allowing(host, reason, PRESET_SET_BY, now).unwrap_or(kept)
+    })
+}
+
 /// The host name a connection takes when the server is not known before it (direct delivery to the
 /// recipient's mail server): only an allowance for every host (`*`) applies to it.
 pub const ANY_HOST: &str = "*";
@@ -65,7 +97,8 @@ struct Submission {
 }
 
 impl TlsMemory {
-    /// An empty memory.
+    /// An empty memory, with the hybrid groups for every host and a classical group for the IMAP
+    /// and POP3 servers of the presets that take no hybrid one ([`PRESET_CLASSICAL`]).
     #[must_use]
     pub fn new() -> Self {
         Self::with_lifetime(KX_HINT_LIFETIME)
@@ -79,7 +112,7 @@ impl TlsMemory {
                 RememberingSessions::kx_only(TLS_MEMORY_HOSTS, lifetime).with_notice(Arc::new(say)),
             ),
             submission: Arc::new(Mutex::new(Vec::new())),
-            tls: ClientTls::strict(),
+            tls: preset_policy(),
         }
     }
 
