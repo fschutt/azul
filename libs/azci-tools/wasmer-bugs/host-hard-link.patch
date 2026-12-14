@@ -1,8 +1,10 @@
 Hard links on a mounted folder never reached the disk. Includes the unlink fix.
-wasmerio/wasmer#7237 at c695e02806, without its tests. Applies to wasmer v7.6.0 (5684dea91d).
+The new name has the inode of the old one, so a program sees one file with two names.
+wasmerio/wasmer#7237 at 70cd633584 (fork branch fix/host-fs-hard-link-tests-wip), without its tests.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after spawn-open-fd.patch.
 
 diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
-index 8d2b7fd0ad18..0b99c49a24a8 100644
+index 8d2b7fd..0b99c49 100644
 --- a/lib/virtual-fs/src/host_fs.rs
 +++ b/lib/virtual-fs/src/host_fs.rs
 @@ -221,6 +221,15 @@ impl crate::FileSystem for FileSystem {
@@ -22,7 +24,7 @@ index 8d2b7fd0ad18..0b99c49a24a8 100644
          let path = self.prepare_path(path)?;
  
 diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
-index 5336a0c338e4..4207c9cc2745 100644
+index 5336a0c..4207c9c 100644
 --- a/lib/virtual-fs/src/lib.rs
 +++ b/lib/virtual-fs/src/lib.rs
 @@ -147,6 +147,10 @@ where
@@ -36,8 +38,38 @@ index 5336a0c338e4..4207c9cc2745 100644
      fn remove_dir(&self, path: &Path) -> Result<()> {
          (**self).remove_dir(path)
      }
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index cc21229..89ba9fc 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -2025,6 +2025,25 @@ impl WasiFs {
+         Ok(self.create_inode_with_stat(inodes, kind, is_preopened, name.into(), stat))
+     }
+ 
++    /// Creates the inode of a name that was hard-linked to `source`. It has a backing path of its
++    /// own and the file identity of `source`, so that `stat` of the two names gives one inode.
++    pub(crate) fn create_linked_inode(
++        &self,
++        inodes: &WasiInodes,
++        kind: Kind,
++        name: String,
++        source: &InodeGuard,
++    ) -> Result<InodeGuard, Errno> {
++        let mut stat = self.get_stat_for_kind(&kind)?;
++        stat.st_ino = source.ino().as_u64();
++        Ok(inodes.add_inode_val(InodeVal {
++            stat: RwLock::new(stat),
++            is_preopened: false,
++            name: RwLock::new(name.into()),
++            kind: RwLock::new(kind),
++        }))
++    }
++
+     /// Creates an inode and inserts it given a Kind, does not assume the file exists.
+     pub(crate) fn create_inode_with_default_stat(
+         &self,
 diff --git a/lib/wasix/src/syscalls/wasi/path_link.rs b/lib/wasix/src/syscalls/wasi/path_link.rs
-index d0ae5d849696..68c40b82d363 100644
+index d0ae5d8..d48e183 100644
 --- a/lib/wasix/src/syscalls/wasi/path_link.rs
 +++ b/lib/wasix/src/syscalls/wasi/path_link.rs
 @@ -157,6 +157,7 @@ pub(crate) fn path_link_internal(
@@ -48,7 +80,7 @@ index d0ae5d849696..68c40b82d363 100644
      let target_inode = if let Some((source_path, target_path)) = materialized_paths {
          match state.fs.root_fs.symlink_metadata(&target_path) {
              Ok(_) => return Err(Errno::Exist),
-@@ -166,6 +167,7 @@ pub(crate) fn path_link_internal(
+@@ -166,15 +167,18 @@ pub(crate) fn path_link_internal(
  
          match state.fs.root_fs.hard_link(&source_path, &target_path) {
              Ok(()) => {
@@ -56,7 +88,22 @@ index d0ae5d849696..68c40b82d363 100644
                  let kind = Kind::File {
                      handle: None,
                      path: target_path.clone(),
-@@ -215,12 +217,16 @@ pub(crate) fn path_link_internal(
+                     fd: None,
+                 };
+-                match state
+-                    .fs
+-                    .create_inode(inodes, kind, false, new_entry_name.clone())
+-                {
++                match state.fs.create_linked_inode(
++                    inodes,
++                    kind,
++                    new_entry_name.clone(),
++                    &source_inode,
++                ) {
+                     Ok(inode) => inode,
+                     Err(err) => {
+                         let _ = state.fs.root_fs.remove_file(&target_path);
+@@ -215,12 +219,16 @@ pub(crate) fn path_link_internal(
              | Kind::Epoll { .. } => return Err(Errno::Notdir),
          }
      }

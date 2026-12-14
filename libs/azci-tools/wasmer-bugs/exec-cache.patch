@@ -4,14 +4,45 @@ together with the identity of the file: device, inode, length, time of the last 
 change of the inode. A later spawn that finds the same identity asks the module cache with the remembered hash and
 does not read the file. A file that changed less than two seconds before it was read is not remembered.
 The time that is compared is taken before the file is read, not after it is hashed.
-Branch perf/wasix-exec-cache of https://github.com/fschutt/wasmer.git at 29c86abdbe, without its tests.
-Applies to wasmer v7.6.0 (5684dea91d).
+A file is remembered only after its pages were written back with fsync, before it is read. A program that holds a
+writable shared mapping can change the bytes of a file and not its identity while the page is dirty. This is only
+known for ext4, xfs, btrfs and f2fs. A file on another file system, or on another platform, is read again at each spawn.
+Branch perf/wasix-exec-cache-v2 of https://github.com/fschutt/wasmer.git at de9ce517a0, without its tests.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after exit-wakes-waiters.patch.
 
 diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
-index 8d2b7fd..f1ef58a 100644
+index ab4cf97..857f68e 100644
 --- a/lib/virtual-fs/src/host_fs.rs
 +++ b/lib/virtual-fs/src/host_fs.rs
-@@ -435,6 +435,21 @@ impl VirtualFile for File {
+@@ -423,6 +423,27 @@ impl File {
+     }
+ }
+ 
++/// Whether the file system of `file` writes the dirty pages of a file back to its disk, and takes a
++/// write through a shared mapping as a change of the file once a page was written back. A file system
++/// in memory (tmpfs, ramfs) never writes its pages back, and the others are not known to do it.
++#[cfg(target_os = "linux")]
++fn writes_pages_back(file: &fs::File) -> bool {
++    use std::os::unix::io::AsRawFd;
++
++    const EXT4: u32 = 0xEF53;
++    const XFS: u32 = 0x5846_5342;
++    const BTRFS: u32 = 0x9123_683E;
++    const F2FS: u32 = 0xF2F5_2010;
++
++    // SAFETY: `statfs` is plain data, and the call only writes into it.
++    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
++    // SAFETY: the descriptor is open for as long as `file` is borrowed.
++    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut stat) } != 0 {
++        return false;
++    }
++    matches!(stat.f_type as u32, EXT4 | XFS | BTRFS | F2FS)
++}
++
+ #[async_trait::async_trait]
+ impl VirtualFile for File {
+     fn last_accessed(&self) -> u64 {
+@@ -464,6 +485,26 @@ impl VirtualFile for File {
          self.metadata().len()
      }
  
@@ -30,14 +61,19 @@ index 8d2b7fd..f1ef58a 100644
 +        })
 +    }
 +
++    #[cfg(target_os = "linux")]
++    fn settle_host_file(&self) -> bool {
++        writes_pages_back(&self.inner_std) && self.inner_std.sync_all().is_ok()
++    }
++
      fn set_len(&mut self, new_size: u64) -> crate::Result<()> {
          fs::File::set_len(&self.inner_std, new_size).map_err(Into::into)
      }
 diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
-index 5336a0c..0934a43 100644
+index 072b4d1..5b929ff 100644
 --- a/lib/virtual-fs/src/lib.rs
 +++ b/lib/virtual-fs/src/lib.rs
-@@ -341,6 +341,22 @@ impl<'a> OpenOptions<'a> {
+@@ -366,6 +366,22 @@ impl<'a> OpenOptions<'a> {
      }
  }
  
@@ -60,7 +96,7 @@ index 5336a0c..0934a43 100644
  /// This trait relies on your file closing when it goes out of scope via `Drop`
  pub trait VirtualFile:
      fmt::Debug + AsyncRead + AsyncWrite + AsyncSeek + Unpin + Upcastable + Send
-@@ -363,6 +379,12 @@ pub trait VirtualFile:
+@@ -388,6 +404,23 @@ pub trait VirtualFile:
      /// the size of the file in bytes
      fn size(&self) -> u64;
  
@@ -70,11 +106,22 @@ index 5336a0c..0934a43 100644
 +        None
 +    }
 +
++    /// Writes the dirty pages of a host file to its disk, and returns whether the file system keeps
++    /// this promise: after the call, a write through a shared mapping of the file moves the modification
++    /// time again, so a file with the same [`HostFileIdentity`] holds the same bytes.
++    ///
++    /// Without it, a program that writes through a mapping that it holds changes the bytes of the file
++    /// and not its identity until the kernel writes the page back, which takes about half a minute. Only
++    /// the host file system on Linux answers, and only for the file systems that write pages back.
++    fn settle_host_file(&self) -> bool {
++        false
++    }
++
      /// Change the size of the file, if the `new_size` is greater than the current size
      /// the extra bytes will be allocated and zeroed
      fn set_len(&mut self, new_size: u64) -> Result<()>;
 diff --git a/lib/wasix/src/bin_factory/mod.rs b/lib/wasix/src/bin_factory/mod.rs
-index 05adb29..9369570 100644
+index 05adb29..edb8204 100644
 --- a/lib/wasix/src/bin_factory/mod.rs
 +++ b/lib/wasix/src/bin_factory/mod.rs
 @@ -10,9 +10,10 @@ use std::{
@@ -240,7 +287,7 @@ index 05adb29..9369570 100644
      let mut f = fs
          .new_open_options()
          .read(true)
-@@ -454,19 +477,35 @@ async fn load_executable_from_filesystem(
+@@ -454,19 +477,43 @@ async fn load_executable_from_filesystem(
      // Fast path if the file is fully available in memory. This prevents a
      // redundant copy and keeps executable classification in one place.
      if let Some(buf) = f.as_owned_buffer() {
@@ -266,6 +313,14 @@ index 05adb29..9369570 100644
 +        return Ok((Executable::Module(module), Some(*sample)));
      }
 +
++    // Only a file that `remember` is going to keep needs the barrier, and it comes before the read.
++    // A sample of a file that changed a moment ago is returned as it is. `remember` drops it.
++    // A program that holds a writable shared mapping of the file can change the bytes without a
++    // change of the identity, as long as the page that it writes to is dirty. After the barrier a
++    // write has to fault again, and a fault moves the modification time. A file on a file system
++    // that cannot promise this loses its sample, and it is read again at each spawn.
++    let sample = sample.filter(|sample| !sample.is_settled() || f.settle_host_file());
++
 +    let mut data = Vec::with_capacity(f.size() as usize);
 +    f.read_to_end(&mut data).await.context("Read failed")?;
 +    let executable = load_executable_from_buffer(OwnedBuffer::from_bytes(data), rt).await?;
@@ -282,7 +337,7 @@ index 05adb29..9369570 100644
      // Resolving through the inode tree follows symlinks and reaches a file that
      // only exists in memory, but it sees only what a preopen covers. Without a
      // matching one the virtual root has nothing to offer, so fall back to
-@@ -485,7 +524,7 @@ async fn load_executable_from_wasi_fs(
+@@ -485,7 +532,7 @@ async fn load_executable_from_wasi_fs(
                  path = path.to_string_lossy().as_ref(),
                  "Unable to resolve executable through the preopens",
              );
@@ -291,7 +346,7 @@ index 05adb29..9369570 100644
          }
      };
  
-@@ -503,9 +542,9 @@ async fn load_executable_from_wasi_fs(
+@@ -503,9 +550,9 @@ async fn load_executable_from_wasi_fs(
      };
  
      if let Some(buffer) = buffer {
@@ -303,7 +358,7 @@ index 05adb29..9369570 100644
      }
  }
  
-@@ -530,6 +569,81 @@ async fn load_executable_from_buffer(
+@@ -530,6 +577,92 @@ async fn load_executable_from_buffer(
      }
  }
  
@@ -314,6 +369,13 @@ index 05adb29..9369570 100644
 +    identity: HostFileIdentity,
 +    /// Nanoseconds since the Unix epoch.
 +    taken_ns: i128,
++}
++
++impl FileSample {
++    /// Whether the file had not changed for the settling time when the identity was taken.
++    fn is_settled(&self) -> bool {
++        KnownExecutables::is_settled(&self.identity, self.taken_ns)
++    }
 +}
 +
 +/// The hash of the bytes of each host executable at its last spawn, with the identity of the file
@@ -336,6 +398,10 @@ index 05adb29..9369570 100644
 +    /// Bounds the memory of an embedder that runs for a long time.
 +    const MAX_FILES: usize = 1024;
 +
++    fn is_settled(identity: &HostFileIdentity, taken_ns: i128) -> bool {
++        taken_ns - identity.modified_ns.max(identity.changed_ns) > Self::SETTLE_NS
++    }
++
 +    fn lookup(&self, identity: &HostFileIdentity) -> Option<ModuleHash> {
 +        let (known, hash) = self.by_file.get(&(identity.device, identity.inode))?;
 +        (known == identity).then_some(*hash)
@@ -344,7 +410,7 @@ index 05adb29..9369570 100644
 +    /// `taken_ns` is the time before the identity was taken, not the time of this call: the file is
 +    /// read and hashed in between, and that can take longer than the settling time.
 +    fn remember(&mut self, identity: HostFileIdentity, hash: ModuleHash, taken_ns: i128) {
-+        if taken_ns - identity.modified_ns.max(identity.changed_ns) <= Self::SETTLE_NS {
++        if !Self::is_settled(&identity, taken_ns) {
 +            return;
 +        }
 +        let key = (identity.device, identity.inode);

@@ -1,58 +1,434 @@
-A large directory read by fd_readdir was very slow. Each call listed the whole directory
-again, with a stat for every entry, and then skipped to the cookie. For a directory of n entries
-and a buffer of k entries that costs n * n / k. Grit's status on a folder of 5000 files ran for
-minutes. The listing of the first call (cookie 0) is now kept for the calls that follow on the
-same fd, and dropped when the fd closes. Ours; applies to wasmer v7.6.0 (5684dea91d).
+fd_readdir on a large folder was very slow. Each call listed the whole folder again, with a stat for every entry,
+and then skipped to the cookie. A folder of n entries read with a buffer of k entries cost n * n / k.
+The listing of the call at cookie 0 is now kept in the open file description of the folder, next to the offset.
+A duplicate of the descriptor and a forked process share it, and every close path drops it. The listing is made
+without a stat of every entry (FileSystem::list_dir, a default method of the trait), the entries are written
+to the guest in one call, and the inode of a file or folder is the one that stat reports.
+Branch perf/readdir-final-v2-wip of https://github.com/fschutt/wasmer.git at a77bfab8d3, without its tests.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after arm64-far-call.patch.
 
+diff --git a/lib/virtual-fs/src/arc_fs.rs b/lib/virtual-fs/src/arc_fs.rs
+index d3ca55c..d31687d 100644
+--- a/lib/virtual-fs/src/arc_fs.rs
++++ b/lib/virtual-fs/src/arc_fs.rs
+@@ -30,6 +30,10 @@ impl FileSystem for ArcFileSystem {
+         self.fs.read_dir(path)
+     }
+ 
++    fn list_dir(&self, path: &Path) -> Result<Vec<ListedEntry>> {
++        self.fs.list_dir(path)
++    }
++
+     fn create_dir(&self, path: &Path) -> Result<()> {
+         self.fs.create_dir(path)
+     }
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index 0b99c49..ab4cf97 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -1,6 +1,6 @@
+ use crate::{
+-    DirEntry, FileType, FsError, Metadata, OpenOptions, OpenOptionsConfig, ReadDir, Result,
+-    VirtualFile,
++    DirEntry, FileType, FsError, ListedEntry, Metadata, OpenOptions, OpenOptionsConfig, ReadDir,
++    Result, VirtualFile,
+ };
+ use bytes::{Buf, Bytes};
+ use futures::future::BoxFuture;
+@@ -159,6 +159,23 @@ impl crate::FileSystem for FileSystem {
+         Ok(ReadDir::new(data))
+     }
+ 
++    fn list_dir(&self, path: &Path) -> Result<Vec<ListedEntry>> {
++        let path = self.prepare_path(path)?;
++
++        // The type of an entry comes with the entry on most systems, so this asks nothing but
++        // the folder itself.
++        fs::read_dir(path)?
++            .map(|entry| {
++                let entry = entry?;
++                Ok(ListedEntry {
++                    name: entry.file_name(),
++                    file_type: file_type_of(entry.file_type()?),
++                })
++            })
++            .collect::<std::result::Result<Vec<_>, io::Error>>()
++            .map_err(Into::into)
++    }
++
+     fn create_dir(&self, path: &Path) -> Result<()> {
+         let path = self.prepare_path(path)?;
+ 
+@@ -261,38 +278,41 @@ impl crate::FileSystem for FileSystem {
+     }
+ }
+ 
++fn file_type_of(filetype: std::fs::FileType) -> FileType {
++    let (char_device, block_device, socket, fifo) = {
++        #[cfg(unix)]
++        {
++            use std::os::unix::fs::FileTypeExt;
++            (
++                filetype.is_char_device(),
++                filetype.is_block_device(),
++                filetype.is_socket(),
++                filetype.is_fifo(),
++            )
++        }
++        #[cfg(not(unix))]
++        {
++            (false, false, false, false)
++        }
++    };
++
++    FileType {
++        dir: filetype.is_dir(),
++        file: filetype.is_file(),
++        symlink: filetype.is_symlink(),
++        char_device,
++        block_device,
++        socket,
++        fifo,
++    }
++}
++
+ impl TryInto<Metadata> for std::fs::Metadata {
+     type Error = io::Error;
+ 
+     fn try_into(self) -> std::result::Result<Metadata, Self::Error> {
+-        let filetype = self.file_type();
+-        let (char_device, block_device, socket, fifo) = {
+-            #[cfg(unix)]
+-            {
+-                use std::os::unix::fs::FileTypeExt;
+-                (
+-                    filetype.is_char_device(),
+-                    filetype.is_block_device(),
+-                    filetype.is_socket(),
+-                    filetype.is_fifo(),
+-                )
+-            }
+-            #[cfg(not(unix))]
+-            {
+-                (false, false, false, false)
+-            }
+-        };
+-
+         Ok(Metadata {
+-            ft: FileType {
+-                dir: filetype.is_dir(),
+-                file: filetype.is_file(),
+-                symlink: filetype.is_symlink(),
+-                char_device,
+-                block_device,
+-                socket,
+-                fifo,
+-            },
++            ft: file_type_of(self.file_type()),
+             accessed: self
+                 .accessed()
+                 .and_then(|time| time.duration_since(UNIX_EPOCH).map_err(io::Error::other))
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index 4207c9c..072b4d1 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -95,6 +95,23 @@ pub use ops::{copy_reference, copy_reference_ext, create_dir_all, walk};
+ pub trait FileSystem: fmt::Debug + Send + Sync + 'static + Upcastable {
+     fn readlink(&self, path: &Path) -> Result<PathBuf>;
+     fn read_dir(&self, path: &Path) -> Result<ReadDir>;
++    /// Lists the names and the types of the entries of a folder, and nothing else.
++    ///
++    /// The entries come in no particular order. A file system that knows the type of an entry
++    /// without asking for its metadata (a host folder does) overrides this, so that listing a
++    /// folder does not cost a call per entry. The default reads the folder with
++    /// [`FileSystem::read_dir`].
++    fn list_dir(&self, path: &Path) -> Result<Vec<ListedEntry>> {
++        self.read_dir(path)?
++            .map(|entry| {
++                let entry = entry?;
++                Ok(ListedEntry {
++                    name: entry.file_name(),
++                    file_type: entry.file_type()?,
++                })
++            })
++            .collect()
++    }
+     fn create_dir(&self, path: &Path) -> Result<()>;
+     fn create_symlink(&self, _source: &Path, _target: &Path) -> Result<()> {
+         Err(FsError::Unsupported)
+@@ -135,6 +152,10 @@ where
+         (**self).read_dir(path)
+     }
+ 
++    fn list_dir(&self, path: &Path) -> Result<Vec<ListedEntry>> {
++        (**self).list_dir(path)
++    }
++
+     fn readlink(&self, path: &Path) -> Result<PathBuf> {
+         (**self).readlink(path)
+     }
+@@ -650,6 +671,13 @@ impl ReadDir {
+     }
+ }
+ 
++/// The name and the type of an entry of a folder, as [`FileSystem::list_dir`] returns them.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct ListedEntry {
++    pub name: OsString,
++    pub file_type: FileType,
++}
++
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct DirEntry {
+     pub path: PathBuf,
+diff --git a/lib/virtual-fs/src/mount_fs.rs b/lib/virtual-fs/src/mount_fs.rs
+index e77481f..8618881 100644
+--- a/lib/virtual-fs/src/mount_fs.rs
++++ b/lib/virtual-fs/src/mount_fs.rs
+@@ -413,6 +413,41 @@ impl MountFileSystem {
+         Ok(ReadDir::new(entries))
+     }
+ 
++    /// The names and types of [`Self::read_dir_from_exact_node`], without the metadata of the entries.
++    fn list_dir_from_exact_node(&self, node: &ExactNode) -> Result<Vec<ListedEntry>> {
++        let mut entries = Vec::new();
++
++        let backing = if let Some(fs) = &node.fs {
++            Some(fs.list_dir(&node.source_path))
++        } else {
++            self.resolve_mount(&node.path)
++                .map(|resolved| resolved.fs.list_dir(&resolved.delegated_path))
++        };
++
++        if let Some(base_entries) = backing {
++            match base_entries {
++                Ok(base_entries) => {
++                    entries.extend(
++                        base_entries
++                            .into_iter()
++                            .filter(|entry| !node.child_names.contains(&entry.name)),
++                    );
++                }
++                Err(FsError::EntryNotFound) if node.has_children() => {}
++                Err(error)
++                    if node.has_children() && Self::should_fallback_to_synthetic_dir(&error) => {}
++                Err(error) => return Err(error),
++            }
++        }
++
++        entries.extend(node.child_names.iter().cloned().map(|name| ListedEntry {
++            name,
++            file_type: FileType::new_dir(),
++        }));
++
++        Ok(entries)
++    }
++
+     fn mount_node_mut<'a>(
+         node: &'a mut MountNode,
+         components: &[OsString],
+@@ -527,6 +562,19 @@ impl FileSystem for MountFileSystem {
+         }
+     }
+ 
++    fn list_dir(&self, path: &Path) -> Result<Vec<ListedEntry>> {
++        let path = self.prepare_path(path)?;
++
++        if let Some(node) = self.exact_node(&path) {
++            return self.list_dir_from_exact_node(&node);
++        }
++
++        match self.resolve_mount(path) {
++            Some(resolved) => resolved.fs.list_dir(&resolved.delegated_path),
++            None => Err(FsError::EntryNotFound),
++        }
++    }
++
+     fn read_dir(&self, path: &Path) -> Result<ReadDir> {
+         let path = self.prepare_path(path)?;
+ 
+diff --git a/lib/virtual-fs/src/passthru_fs.rs b/lib/virtual-fs/src/passthru_fs.rs
+index a0d3efe..fb0ae2e 100644
+--- a/lib/virtual-fs/src/passthru_fs.rs
++++ b/lib/virtual-fs/src/passthru_fs.rs
+@@ -33,6 +33,10 @@ impl FileSystem for PassthruFileSystem {
+         self.fs.read_dir(path)
+     }
+ 
++    fn list_dir(&self, path: &Path) -> Result<Vec<ListedEntry>> {
++        self.fs.list_dir(path)
++    }
++
+     fn create_dir(&self, path: &Path) -> Result<()> {
+         self.fs.create_dir(path)
+     }
+diff --git a/lib/virtual-fs/src/trace_fs.rs b/lib/virtual-fs/src/trace_fs.rs
+index 667bc84..af1538b 100644
+--- a/lib/virtual-fs/src/trace_fs.rs
++++ b/lib/virtual-fs/src/trace_fs.rs
+@@ -7,7 +7,7 @@ use std::{
+ use futures::future::BoxFuture;
+ use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
+ 
+-use crate::{FileOpener, FileSystem, OpenOptionsConfig, VirtualFile};
++use crate::{FileOpener, FileSystem, ListedEntry, OpenOptionsConfig, VirtualFile};
+ 
+ /// A [`FileSystem`] wrapper that will automatically log all operations at the
+ /// `trace` level.
+@@ -49,6 +49,11 @@ where
+         self.0.read_dir(path)
+     }
+ 
++    #[tracing::instrument(level = "trace", skip(self), err)]
++    fn list_dir(&self, path: &std::path::Path) -> crate::Result<Vec<ListedEntry>> {
++        self.0.list_dir(path)
++    }
++
+     #[tracing::instrument(level = "trace", skip(self), err)]
+     fn create_dir(&self, path: &std::path::Path) -> crate::Result<()> {
+         self.0.create_dir(path)
+diff --git a/lib/wasix/src/fs/fd.rs b/lib/wasix/src/fs/fd.rs
+index ee9e945..ae04aa2 100644
+--- a/lib/wasix/src/fs/fd.rs
++++ b/lib/wasix/src/fs/fd.rs
+@@ -2,7 +2,7 @@ use std::{
+     borrow::Cow,
+     collections::HashMap,
+     path::PathBuf,
+-    sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard, atomic::AtomicU64},
++    sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, atomic::AtomicU64},
+ };
+ 
+ use virtual_fs::{Pipe, PipeRx, PipeTx, VirtualFile};
+@@ -11,7 +11,7 @@ use wasmer_wasix_types::wasi::{Fdflags, Fdflagsext, Filestat, Rights};
+ use crate::net::socket::InodeSocket;
+ use crate::os::epoll::EpollState;
+ 
+-use super::{InodeGuard, InodeWeakGuard, NotificationInner};
++use super::{DirListing, InodeGuard, InodeWeakGuard, NotificationInner};
+ 
+ /// Shared handle to an open [`VirtualFile`].
+ pub(crate) type VirtualFileLock = Arc<RwLock<Box<dyn VirtualFile + Send + Sync + 'static>>>;
+@@ -36,7 +36,11 @@ pub struct FdInner {
+     pub rights_inheriting: Rights,
+     pub flags: Fdflags,         // This is file table related flags, not fd flags
+     pub offset: Arc<AtomicU64>, // This also belongs in the file table
+-    pub fd_flags: Fdflagsext,   // This is the actual FD flags that belongs here
++    /// The listing that `fd_readdir` made at cookie 0, for the calls that continue at a cookie. It belongs
++    /// to the open file description like the offset: a duplicate and a forked process share it, and it
++    /// goes away with the last descriptor that holds it.
++    pub readdir: Arc<Mutex<Option<DirListing>>>,
++    pub fd_flags: Fdflagsext, // This is the actual FD flags that belongs here
+ }
+ 
+ impl Fd {
 diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index 89ba9fc..7751cdc 100644
 --- a/lib/wasix/src/fs/mod.rs
 +++ b/lib/wasix/src/fs/mod.rs
-@@ -574,6 +574,11 @@
-     pub root_fs: WasiFsRoot,
-     pub root_inode: InodeGuard,
-     pub has_unioned: Mutex<HashSet<PackageId>>,
-+    /// The listing of a directory that `fd_readdir` is reading, by the fd of the directory. A
-+    /// directory is read in many calls, each continuing at the cookie of the one before. Listing
-+    /// it again for every call costs time that grows with the square of the number of entries.
-+    /// The listing is made again when a read starts at cookie 0, and dropped when the fd closes.
-+    pub(crate) readdir_cache: Mutex<HashMap<WasiFd, std::sync::Arc<Vec<(String, Filetype, u64)>>>>,
-     ephemeral_symlinks: Arc<RwLock<HashMap<PathBuf, EphemeralSymlinkEntry>>>,
-     /// Rights each preopen was configured with. Every path operation is capped
-     /// by the ceiling of the preopen that owns what it resolves to, however
-@@ -713,6 +718,7 @@
-             root_fs: self.root_fs.clone(),
-             root_inode: self.root_inode.clone(),
-             has_unioned: Mutex::new(self.has_unioned.lock().unwrap().clone()),
-+            readdir_cache: Mutex::new(HashMap::new()),
-             ephemeral_symlinks: self.ephemeral_symlinks.clone(),
-             preopen_ceilings: RwLock::new(self.preopen_ceilings.read().unwrap().clone()),
-             init_preopens: self.init_preopens.clone(),
-@@ -874,6 +880,7 @@
-             root_fs: fs_backing,
-             root_inode,
-             has_unioned: Mutex::new(HashSet::new()),
-+            readdir_cache: Mutex::new(HashMap::new()),
-             ephemeral_symlinks: Arc::new(RwLock::new(HashMap::new())),
-             preopen_ceilings: RwLock::new(Vec::new()),
-             init_preopens: Default::default(),
-@@ -2800,6 +2807,7 @@
-     ///
-     /// Lock order: `fd_map` write, then inode read (never the reverse).
-     pub(crate) fn close_fd_and_capture_flush(&self, fd: WasiFd) -> CloseFdOutcome {
-+        self.readdir_cache.lock().unwrap().remove(&fd);
-         let mut fd_map = self.fd_map.write().unwrap();
-         Self::close_fd_locked(&mut fd_map, fd)
+@@ -519,6 +519,10 @@ impl FileSystem for WasiFsRoot {
+         self.root.read_dir(path)
      }
+ 
++    fn list_dir(&self, path: &Path) -> virtual_fs::Result<Vec<virtual_fs::ListedEntry>> {
++        self.root.list_dir(path)
++    }
++
+     fn create_dir(&self, path: &Path) -> virtual_fs::Result<()> {
+         self.root.create_dir(path)
+     }
+@@ -559,6 +563,9 @@ impl FileSystem for WasiFsRoot {
+     }
+ }
+ 
++/// The entries of one directory as `fd_readdir` serves them: name, file type and inode.
++pub type DirListing = Arc<Vec<(String, Filetype, u64)>>;
++
+ /// Warning, modifying these fields directly may cause invariants to break and
+ /// should be considered unsafe.  These fields may be made private in a future release
+ ///
+@@ -2131,6 +2138,7 @@ impl WasiFs {
+                 rights_inheriting,
+                 flags: fs_flags,
+                 offset: Arc::new(AtomicU64::new(0)),
++                readdir: Arc::default(),
+                 fd_flags,
+             },
+             open_flags,
+@@ -2200,6 +2208,7 @@ impl WasiFs {
+                     rights_inheriting: fd.inner.rights_inheriting,
+                     flags: fd.inner.flags,
+                     offset: fd.inner.offset.clone(),
++                    readdir: fd.inner.readdir.clone(),
+                     fd_flags: match cloexec {
+                         None => fd.inner.fd_flags,
+                         Some(cloexec) => {
+@@ -2237,6 +2246,7 @@ impl WasiFs {
+                 rights_inheriting: ALL_RIGHTS,
+                 flags: Fdflags::empty(),
+                 offset: Arc::new(AtomicU64::new(0)),
++                readdir: Arc::default(),
+                 fd_flags: Fdflagsext::empty(),
+             },
+             open_flags: 0,
+@@ -2313,6 +2323,7 @@ impl WasiFs {
+             let new_fd_entry = Fd {
+                 inner: FdInner {
+                     offset: fd_entry.inner.offset.clone(),
++                    readdir: fd_entry.inner.readdir.clone(),
+                     // dup2 aliases an existing descriptor; it does not open a
+                     // child beneath it. Preserve the descriptor's active
+                     // rights just like clone_fd does. In particular, stdio's
+@@ -2744,6 +2755,7 @@ impl WasiFs {
+                     rights_inheriting: Rights::empty(),
+                     flags: fd_flags,
+                     offset: Arc::new(AtomicU64::new(0)),
++                    readdir: Arc::default(),
+                     fd_flags: Fdflagsext::empty(),
+                 },
+                 // since we're not calling open on this, we don't need open flags
+diff --git a/lib/wasix/src/state/mod.rs b/lib/wasix/src/state/mod.rs
+index c06aa8e..1f263e8 100644
+--- a/lib/wasix/src/state/mod.rs
++++ b/lib/wasix/src/state/mod.rs
+@@ -168,13 +168,13 @@ impl WasiState {
+ 
+ // Implementations of direct to FS calls so that we can easily change their implementation
+ impl WasiState {
+-    pub(crate) fn fs_read_dir<P: AsRef<Path>>(
++    pub(crate) fn fs_list_dir<P: AsRef<Path>>(
+         &self,
+         path: P,
+-    ) -> Result<virtual_fs::ReadDir, Errno> {
++    ) -> Result<Vec<virtual_fs::ListedEntry>, Errno> {
+         self.fs
+             .root_fs
+-            .read_dir(path.as_ref())
++            .list_dir(path.as_ref())
+             .map_err(fs_error_into_wasi_err)
+     }
+ 
 diff --git a/lib/wasix/src/syscalls/wasi/fd_readdir.rs b/lib/wasix/src/syscalls/wasi/fd_readdir.rs
+index b7de219..fcdfa05 100644
 --- a/lib/wasix/src/syscalls/wasi/fd_readdir.rs
 +++ b/lib/wasix/src/syscalls/wasi/fd_readdir.rs
-@@ -40,52 +40,70 @@
-     }
-     let mut buf_idx = 0usize;
+@@ -1,4 +1,5 @@
+ use super::*;
++use crate::fs::{Inode, PosixPath};
+ use crate::syscalls::*;
  
+ /// ### `fd_readdir()`
+@@ -38,54 +39,64 @@ pub fn fd_readdir<M: MemorySize>(
+     if !working_dir.inner.rights.contains(Rights::FD_READDIR) {
+         return Ok(Errno::Access);
+     }
+-    let mut buf_idx = 0usize;
+-
 -    let entries: Vec<(String, Filetype, u64)> = {
++    // The listing belongs to the open file description that `working_dir` holds, so a descriptor
++    // that closes while this call runs takes it along, and a new descriptor never sees it.
 +    let cached = if cookie != 0 {
-+        state.fs.readdir_cache.lock().unwrap().get(&fd).cloned()
++        working_dir.inner.readdir.lock().unwrap().clone()
 +    } else {
 +        None
 +    };
@@ -102,8 +478,7 @@ diff --git a/lib/wasix/src/syscalls/wasi/fd_readdir.rs b/lib/wasix/src/syscalls/
 -                entry_vec.push(("..".to_string(), Filetype::Directory, 0));
 -                entry_vec.sort_by(|a, b| a.0.cmp(&b.0));
 -                entry_vec
-+                // A read that continues at a cookie uses the listing of the call before. Listing
-+                // the directory again for every call is slow for a large directory.
++                // A read that continues at a cookie uses the listing of the call before.
 +                if let Some(listing) = cached {
 +                    listing
 +                } else {
@@ -111,55 +486,48 @@ diff --git a/lib/wasix/src/syscalls/wasi/fd_readdir.rs b/lib/wasix/src/syscalls/
 +                    // we need to support multiple calls,
 +                    // simple and obviously correct implementation for now:
 +                    // maintain consistent order via lexacographic sorting
-+                    let fs_info = wasi_try_ok!(
-+                        wasi_try_ok!(state.fs_read_dir(path))
-+                            .collect::<Result<Vec<_>, _>>()
-+                            .map_err(fs_error_into_wasi_err)
-+                    );
-+                    let mut entry_vec = wasi_try_ok!(
-+                        fs_info
++                    let mut entry_vec: Vec<(String, Filetype, u64)> =
++                        wasi_try_ok!(state.fs_list_dir(path))
 +                            .into_iter()
 +                            .map(|entry| {
-+                                let filename = entry.file_name().to_string_lossy().to_string();
-+                                trace!("getting file: {:?}", filename);
-+                                let filetype = virtual_file_type_to_wasi_file_type(
-+                                    entry.file_type().map_err(fs_error_into_wasi_err)?,
-+                                );
-+                                Ok((
-+                                    filename, filetype, 0, // TODO: inode
-+                                ))
++                                let name = entry
++                                    .name
++                                    .into_string()
++                                    .unwrap_or_else(|name| name.to_string_lossy().into_owned());
++                                let file_type =
++                                    virtual_file_type_to_wasi_file_type(entry.file_type);
++                                let ino = entry_ino(path, &name, file_type);
++                                (name, file_type, ino)
 +                            })
-+                            .collect::<Result<Vec<(String, Filetype, u64)>, _>>()
-+                    );
-+                    let entry_names: std::collections::HashSet<_> =
-+                        entry_vec.iter().map(|(name, _, _)| name.clone()).collect();
-+                    entry_vec.extend(
-+                        entries
-+                            .iter()
-+                            .filter(|(name, _)| !entry_names.contains(*name))
-+                            .map(|(name, inode)| {
-+                                let stat = inode.stat.read().unwrap();
-+                                (name.clone(), stat.st_filetype, stat.st_ino)
-+                            }),
-+                    );
++                            .collect();
++                    if !entries.is_empty() {
++                        let missing: Vec<(String, Filetype, u64)> = {
++                            let known: std::collections::HashSet<&str> =
++                                entry_vec.iter().map(|(name, _, _)| name.as_str()).collect();
++                            entries
++                                .iter()
++                                .filter(|(name, _)| !known.contains(name.as_str()))
++                                .map(|(name, inode)| {
++                                    let stat = inode.stat.read().unwrap();
++                                    (name.clone(), stat.st_filetype, stat.st_ino)
++                                })
++                                .collect()
++                        };
++                        entry_vec.extend(missing);
++                    }
 +                    // adding . and .. special folders
 +                    // TODO: inode
 +                    entry_vec.push((".".to_string(), Filetype::Directory, 0));
 +                    entry_vec.push(("..".to_string(), Filetype::Directory, 0));
 +                    entry_vec.sort_by(|a, b| a.0.cmp(&b.0));
 +                    let listing = std::sync::Arc::new(entry_vec);
-+                    state
-+                        .fs
-+                        .readdir_cache
-+                        .lock()
-+                        .unwrap()
-+                        .insert(fd, listing.clone());
++                    *working_dir.inner.readdir.lock().unwrap() = Some(listing.clone());
 +                    listing
 +                }
              }
              Kind::Root { entries } => {
                  trace!("reading root");
-@@ -97,17 +115,19 @@
+@@ -97,17 +108,19 @@ pub fn fd_readdir<M: MemorySize>(
                      entry_vec.sort_by(|a, b| a.0.cmp(&b.0));
                      entry_vec
                  };
@@ -190,3 +558,89 @@ diff --git a/lib/wasix/src/syscalls/wasi/fd_readdir.rs b/lib/wasix/src/syscalls/
              }
              Kind::File { .. }
              | Kind::Symlink { .. }
+@@ -121,41 +134,58 @@ pub fn fd_readdir<M: MemorySize>(
+         }
+     };
+ 
+-    for (cur_cookie, (entry_path_str, wasi_file_type, ino)) in
++    let packed = pack_dirents(&entries, cookie, buf_len.into());
++    wasi_try_mem_ok!(
++        buf_arr
++            .subslice(0..packed.len() as u64)
++            .write_slice(&packed)
++    );
++    let buf_idx: M::Offset = wasi_try_ok!(packed.len().try_into().map_err(|_| Errno::Overflow));
++    wasi_try_mem_ok!(bufused_ref.write(buf_idx));
++    Ok(Errno::Success)
++}
++
++/// The inode number of an entry of the folder `dir`, the same number that `stat` reports for it.
++///
++/// The number of a file or a folder is a hash of its path, so it is known without asking the host.
++/// A libc takes an inode of 0 as unknown and calls `fstatat` for the entry, so every entry gets
++/// the number that its `fstatat` would give. Other kinds (links, devices, pipes) stay 0.
++fn entry_ino(dir: &Path, name: &str, file_type: Filetype) -> u64 {
++    if !matches!(file_type, Filetype::RegularFile | Filetype::Directory) {
++        return 0;
++    }
++    let path = PosixPath::from_path(dir).join(&PosixPath::new(name));
++    Inode::from_path(path.as_str()).as_u64()
++}
++
++/// Packs the entries from `cookie` on into at most `buf_len` bytes, as `fd_readdir` returns them:
++/// a header and the name of each entry. The entry that does not fit is cut at the end of the
++/// buffer and nothing follows it.
++fn pack_dirents(entries: &[(String, Filetype, u64)], cookie: u64, buf_len: u64) -> Vec<u8> {
++    let header_len = std::mem::size_of::<Dirent>();
++    let mut out: Vec<u8> = Vec::with_capacity(buf_len.min(16 * 1024) as usize);
++    for (next_cookie, (name, file_type, ino)) in
+         (cookie + 1..).zip(entries.iter().skip(cookie as usize))
+     {
+-        let namlen = entry_path_str.len();
+-        trace!("returning dirent for {}", entry_path_str);
+         let dirent = Dirent {
+-            d_next: cur_cookie,
++            d_next: next_cookie,
+             d_ino: *ino,
+-            d_namlen: namlen as u32,
+-            d_type: *wasi_file_type,
++            d_namlen: name.len() as u32,
++            d_type: *file_type,
+         };
+-        let dirent_bytes = dirent_to_le_bytes(&dirent);
+-        let buf_len: u64 = buf_len.into();
+-        let upper_limit = std::cmp::min(
+-            (buf_len - buf_idx as u64) as usize,
+-            std::mem::size_of::<Dirent>(),
+-        );
+-        for (i, b) in dirent_bytes.iter().enumerate().take(upper_limit) {
+-            wasi_try_mem_ok!(buf_arr.index((i + buf_idx) as u64).write(*b));
+-        }
+-        buf_idx += upper_limit;
+-        if upper_limit != std::mem::size_of::<Dirent>() {
++        let header = dirent_to_le_bytes(&dirent);
++        let room = (buf_len - out.len() as u64) as usize;
++        let take = room.min(header_len);
++        out.extend_from_slice(&header[..take]);
++        if take != header_len {
+             break;
+         }
+-        let upper_limit = std::cmp::min((buf_len - buf_idx as u64) as usize, namlen);
+-        for (i, b) in entry_path_str.bytes().take(upper_limit).enumerate() {
+-            wasi_try_mem_ok!(buf_arr.index((i + buf_idx) as u64).write(b));
+-        }
+-        buf_idx += upper_limit;
+-        if upper_limit != namlen {
++        let room = (buf_len - out.len() as u64) as usize;
++        let take = room.min(name.len());
++        out.extend_from_slice(&name.as_bytes()[..take]);
++        if take != name.len() {
+             break;
+         }
+     }
+-
+-    let buf_idx: M::Offset = wasi_try_ok!(buf_idx.try_into().map_err(|_| Errno::Overflow));
+-    wasi_try_mem_ok!(bufused_ref.write(buf_idx));
+-    Ok(Errno::Success)
++    out
+ }

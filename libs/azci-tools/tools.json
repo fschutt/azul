@@ -41,9 +41,9 @@
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/host-hard-link.patch",
-          "sha384": "26a0fe4ccdda1f96803e96835cf811b2d9b2714b5441debad1bfde2d695432fc073d2dd9cda9fb0f2b102ab874231317",
+          "sha384": "d68cd5b27c64e677a283c589729f9dce5e3890b34eb86600c6cf7397f69842a1fcbf9e729468d238084b80684665cc40",
           "upstream": "https://github.com/wasmerio/wasmer/pull/7237",
-          "why": "Hard links never reached the disk, so cargo's final binary was missing."
+          "why": "Hard links never reached the disk, so cargo's final binary was missing. The new name now also has the inode of the old one."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/arm64-far-call.patch",
@@ -65,9 +65,9 @@
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/readdir-cache.patch",
-          "sha384": "f476138ba33f1df793662c5e59fb201a1540b167e1238ce29b56e204477b3b0c23fc6f3bd17a845d6cdb39cd76f7c853",
+          "sha384": "0cd8f72e2b8e284261a96ad7ccdd13ce33fc7c0aa23d7af9df285647c596bf92c1b822538047e3d3853adb896eff575a",
           "upstream": null,
-          "why": "Every directory read listed the whole folder again, so a folder of thousands of files took minutes (grit status)."
+          "why": "Every directory read listed the whole folder again, so a folder of thousands of files took minutes (grit status). The listing is now kept in the open file description, made without a stat of every entry, written to the guest in one call and given the inode that stat reports. Twenty passes over a folder of 10,000 files take 0.168 s instead of 72.7 s (measured, run 49354724822)."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/features-remembered.patch",
@@ -83,9 +83,15 @@
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/exec-cache.patch",
-          "sha384": "b2a015ec23a8a36c1f0165da844b9c268d9904f59f8a27688ad4f27c809a8bf6434e5d0bb722ee45abbdd385eae91636",
+          "sha384": "f63773b096a2e9ac60d83f7b16cc9adb028a5fb5ad45c1bf9cf79023d66138abc8f8a9f61f7c4608eb9e78f2b06a5212",
           "upstream": null,
-          "why": "Every start of an executable read the whole file and hashed it again, 160 ms for a module of 116 MB. The start now remembers the hash by the identity of the file (device, inode, length, modification time, change time) and asks the module cache with it while the file is the same."
+          "why": "Every start of an executable read the whole file and hashed it again, 160 ms for a module of 116 MB. The start now remembers the hash by the identity of the file (device, inode, length, modification time, change time) and asks the module cache with it while the file is the same. A file is remembered only after its pages were written back with fsync (ext4, xfs, btrfs, f2fs). On another file system it is read at each spawn."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/host-fs-direct-io.patch",
+          "sha384": "3905dc1d0e8f6c749ffd00af3fdfb6b1c8db30718bcc1f118093931ade17d47889c116a7a4d238b98adcc51e4b286be9",
+          "upstream": "https://github.com/wasmerio/wasmer/pull/7247",
+          "why": "Every small read and write of a host file handed off twice to the blocking pool of tokio. A read of 4 KiB cost 41.2 us and now costs 2.7 us (measured, run 49316001862; the host needs 0.7 us)."
         }
       ],
       "wasixcc": true,

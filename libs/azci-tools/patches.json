@@ -148,7 +148,7 @@
         "engine_patch": "wasmer-bugs/host-hard-link.patch",
         "repro": "wasmer-bugs/hard-link.wat (second.txt must appear on the host); wasmer-bugs/hard-link-unlink.wat (first.txt must be gone)"
       },
-      "why": "The link call reports success but the new name exists only in memory. Neither the host filesystem nor the wrapper around it passes hard_link on. With that fixed, unlink also needs a fix, or it deletes neither name.",
+      "why": "The link call reports success but the new name exists only in memory. Neither the host filesystem nor the wrapper around it passes hard_link on. With that fixed, unlink also needs a fix, or it deletes neither name. A third change gives the new name the inode of the old one, so a program sees one file with two names.",
       "warning": "azci runs cargo on its own patched build of Wasmer."
     },
     {
@@ -158,7 +158,7 @@
         "engine_patch": "wasmer-bugs/readdir-cache.patch",
         "repro": "wasmer-bugs/readdir-big.c (must print: listed 20000 files, each once, within seconds)"
       },
-      "why": "Each fd_readdir call lists the whole folder again, with a stat for every entry, and skips to the cookie. The work grows with the square of the folder size. The patch keeps the listing of the first call (cookie 0) for the next calls on that descriptor and drops it when the descriptor closes.",
+      "why": "Each fd_readdir call lists the whole folder again, with a stat for every entry, and skips to the cookie. The work grows with the square of the folder size. The patch keeps the listing of the call at cookie 0 in the open file description, next to the offset. A duplicate of the descriptor and a forked process share it, and every close path drops it. The listing is made without a stat of every entry, the entries go to the guest in one write, and the inode of a file or folder is the one that stat reports.",
       "warning": "azci runs programs that list large folders on its own patched build of Wasmer."
     },
     {
@@ -168,8 +168,18 @@
         "engine_patch": "wasmer-bugs/exec-cache.patch",
         "repro": "wasmer-bugs/exec-cache.c with exec-cache-child.c, the children padded with wasmer-bugs/pad-wasm.py (must print: exec-cache: all steps ran the bytes on disk, and a spawn median under 30 ms for a 60 MB child)"
       },
-      "why": "Each spawn of an executable reads the whole file and hashes it with sha256 to ask the module cache for the module: 162 ms for a module of 116 MB, 95 percent of a spawn. The patch remembers the hash by the identity of the file (device, inode, length, modification time, change time) and skips both while the file is the same. A file changed less than two seconds ago is not remembered.",
+      "why": "Each spawn of an executable reads the whole file and hashes it with sha256 to ask the module cache for the module: 162 ms for a module of 116 MB, 95 percent of a spawn. The patch remembers the hash by the identity of the file (device, inode, length, modification time, change time) and skips both while the file is the same. A file changed less than two seconds ago is not remembered. A file is remembered only after its pages were written back with fsync, because a program that holds a writable shared mapping can change the bytes and not the identity. This is only known for ext4, xfs, btrfs and f2fs. On another file system the file is read at each spawn.",
       "warning": "azci runs programs that start the same large executable many times on its own patched build of Wasmer."
+    },
+    {
+      "id": "wasmer-host-fs-direct-io",
+      "applies_to": "Wasmer 7.6.0, any program that reads or writes regular files in small pieces (cargo, rustc reading sources, grep, tar)",
+      "change": {
+        "engine_patch": "wasmer-bugs/host-fs-direct-io.patch",
+        "repro": "wasmer-perf/progs/sys.c, cases read4k and write4k (a read of 4 KiB takes about 41 us on stock Wasmer 7.6.0 and 2.7 us with the patch, measured in run 49316001862)"
+      },
+      "why": "A read, write or seek of a regular host file handed off twice to the blocking pool of tokio (seek, then read), so every small read paid two thread switches. A regular file now uses the std handle that the type already holds, on the calling thread. A FIFO, a device and a socket keep the tokio path.",
+      "warning": "azci runs programs that read many small pieces on its own patched build of Wasmer."
     },
     {
       "id": "cargo-wasm-environment",
