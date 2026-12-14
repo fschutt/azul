@@ -212,7 +212,8 @@ ph_modules() {
   (cd "$PROJ" && mkdir -p .cargo && RUSTUP_TOOLCHAIN=1.98.1 cargo vendor --versioned-dirs vendor > .cargo/config.toml 2> "$T/log/vendor.log")
   sed 's|directory = "vendor"|directory = "/work/vendor"|' "$PROJ/.cargo/config.toml" > "$PROJ/.cargo/wasm-config.toml"
   cp -a "$PROJ" "$PROJ0"
-  say "project regex | $(find "$PROJ/vendor" -maxdepth 1 -mindepth 1 -type d | wc -l) crates | $(find "$PROJ/vendor" -name '*.rs' | xargs cat | wc -l) lines of Rust"
+  say "project regex | $(find "$PROJ/vendor" -maxdepth 1 -mindepth 1 -type d | wc -l) crates | $(find "$PROJ/vendor" -name '*.rs' | xargs cat | wc -l) lines of Rust | $(ls "$PROJ/vendor" | tr '\n' ' ')"
+  say "project regex | wasm32-wasip1 installed for 1.98.1: $(RUSTUP_TOOLCHAIN=1.98.1 rustup target list --installed 2> /dev/null | tr '\n' ' ')"
   # which cache file does the engine use for each module? Run each once with Cranelift in a scratch home
   LEARN="$T/home-learn"; mkdir -p "$LEARN"
   touch_modules "$LEARN"
