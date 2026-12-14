@@ -61,10 +61,12 @@ wp_wasixcc() {
   "$(find "$T/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$T/wasixcc/bin"
   export PATH="$T/wasixcc/bin:$PATH"
   local try ok=0
-  for try in 1 2 3 4; do
+  # wasixccenv asks api.github.com without a token (it would use GITHUB_TOKEN, which these scripts do not hand to foreign code). The runners of one IP share the
+  # 60 requests an hour of an anonymous client, so a 403 is answered by waiting: 30, 60, 120, 240 and 300 seconds, about 12 minutes in all.
+  for try in 1 2 3 4 5 6; do
     wasixccenv download-all > "$T/log/wasixcc-download.log" 2>&1 && { ok=1; break; }
     echo "wasixccenv download-all failed (try $try): $(grep -a -m3 -i 'error\|failed\|status\|timed' "$T/log/wasixcc-download.log" | cut -c1-200 | tr '\n' ' ')"
-    sleep $((try * 20))
+    case "$try" in 1) sleep 30;; 2) sleep 60;; 3) sleep 120;; 4) sleep 240;; 5) sleep 300;; esac
   done
   [ "$ok" = 1 ] || { head -n 8 "$T/log/wasixcc-download.log" | cut -c1-200; return 1; }
   wasixccenv print-sysroot 2>&1 | head -n 3
