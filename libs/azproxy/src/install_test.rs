@@ -478,7 +478,8 @@ fn the_key_is_the_first_default_key_of_the_ssh_folder_or_a_sentence_that_says_to
 }
 
 fn quiet_lan() -> DiscoverSettings {
-    DiscoverSettings { targets: Vec::new(), bind: "127.0.0.1:0".parse().unwrap(), wait: std::time::Duration::from_millis(100) }
+    // The question goes to a loopback port where nobody listens, so nobody answers.
+    DiscoverSettings { targets: vec!["127.0.0.1:9".parse().unwrap()], bind: "127.0.0.1:0".parse().unwrap(), wait: std::time::Duration::from_millis(100) }
 }
 
 #[test]
