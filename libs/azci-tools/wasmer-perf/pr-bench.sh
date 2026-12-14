@@ -27,6 +27,12 @@ for f in "-pthread" ""; do
   if wasixcc -O2 -ffp-contract=off $f "$P/sys.c" -o "$B/sys.wasm" 2>"$B/e2.txt"; then WSYS=1; echo "RESULT | build | sys.wasm | flags '$f'"; break; else head -n8 "$B/e2.txt"; fi
 done
 wasixcc -O2 "$P/child.c" -o "$B/child.wasm" 2>>"$B/e2.txt"
+if [ "${RD:-0}" = 1 ]; then
+  clang -O2 "$P/rd.c" -o "$B/rd-native" 2>>"$B/e1.txt"
+  wasixcc -O2 "$P/rd.c" -o "$B/rd.wasm" 2>>"$B/e2.txt" || head -n5 "$B/e2.txt"
+  wasixcc -O2 "$P/lsdump.c" -o "$B/lsdump.wasm" 2>>"$B/e2.txt" || head -n5 "$B/e2.txt"
+  clang -O2 "$P/lsdump.c" -o "$B/lsdump-native" 2>>"$B/e1.txt"
+fi
 [ "$WSYS" = 1 ] || { echo "RESULT | prbench | blocked | sys.wasm did not build"; exit 0; }
 
 echo "=================== the two builds"
@@ -62,7 +68,7 @@ TREE="$T/tree"
 git -C "$T/src" worktree add -q --detach "$TREE" "$BASE" 2>&1 | tail -n 1
 echo "RESULT | tree | $(find "$TREE" -type f | wc -l) files, $(find "$TREE" -type d | wc -l) folders, $(du -sm "$TREE" | cut -f1) MB, $(find "$TREE" -name Cargo.toml | wc -l) Cargo.toml"
 toolurl() { python3 -I -c 'import json,sys; print(next(t["url"] for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == sys.argv[2]))' "$TB/libs/azci-tools/tools.json" "$1"; }
-for t in find grep tar; do wp_get "$T/dl/$t.webc" "$(toolurl "$t")" || echo "RESULT | workload | $t | download failed"; done
+for t in find grep tar coreutils; do wp_get "$T/dl/$t.webc" "$(toolurl "$t")" || echo "RESULT | workload | $t | download failed"; done
 (cd "$T/dl" && mkdir -p cargo && cd cargo && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
 C="$T/dl/cargo/package"; mkdir -p "$T/home" "$T/tmp"
 # wl <label> <engine file|native> <command words...>: one warm-up, then ROUNDS rounds; prints the median wall time and the md5 of the output
@@ -88,6 +94,47 @@ SRC="$T/src"
 mkdir -p "$T/tarout"
 # the tree of cargo metadata is the checkout with its submodules; check that cargo itself reads it
 (cd "$SRC" && cargo metadata --no-deps --offline --format-version 1 > "$T/meta-native.json" 2> "$T/meta-native.err"; echo "RESULT | workload | cargo metadata native check | exit $? | $(head -c 300 "$T/meta-native.err" | tr '\n' ' ') | $(wc -c < "$T/meta-native.json") bytes")
+if [ "${RD:-0}" = 1 ]; then
+  echo "=================== readdir: a folder of 10000 files, a folder of 12, a folder with every kind of entry"
+  sudo apt-get install -y -qq strace >/dev/null 2>&1
+  RDT="$T/rdtree"; mkdir -p "$RDT/d10k" "$RDT/d12" "$RDT/mixed/sub"
+  python3 -I - "$RDT" <<'PYF'
+import os, sys
+r = sys.argv[1]
+for i in range(10000):
+    open("%s/d10k/f%05d.txt" % (r, i), "w").close()
+for i in range(1, 13):
+    open("%s/d12/p%02d.txt" % (r, i), "w").close()
+for n in ("a.txt", "b.txt", "C.txt", "z.rs", "\u00e9t\u00e9.txt"):
+    open("%s/mixed/%s" % (r, n), "w").write("x")
+os.symlink("a.txt", r + "/mixed/link")
+os.symlink("nowhere", r + "/mixed/dangling")
+os.mkfifo(r + "/mixed/fifo")
+PYF
+  rdeng() { # <label> <engine> : strace counts of one pass over d12, the dump of mixed, rd on d10k
+    local label="$1" eng="$2" home="$T/home-rd-$1"
+    strace -f -e trace=statx,newfstatat,getdents64,openat -o "$T/rd12-$label.st" env WASMER_DIR="$home" "$eng" run --cranelift "$B/rd.wasm" --volume "$RDT:/a" -- /a/d12 1 > /dev/null 2>&1
+    echo "RESULT | readdir | $label | one pass over a folder of 12 files, host calls that name /a/d12: statx $(grep -c 'statx.*d12' "$T/rd12-$label.st"), getdents64 $(grep -c 'getdents64' "$T/rd12-$label.st") | all statx of the process $(grep -c statx "$T/rd12-$label.st")"
+    env WASMER_DIR="$home" "$eng" run --cranelift "$B/lsdump.wasm" --volume "$RDT:/a" -- /a/mixed > "$T/lsdump-$label.txt" 2>&1
+    echo "RESULT | readdir | $label | lsdump of the mixed folder | $(tail -n 1 "$T/lsdump-$label.txt") | md5 of the dump $(md5sum < "$T/lsdump-$label.txt" | cut -c1-12), $(wc -l < "$T/lsdump-$label.txt") lines"
+  }
+  rdeng stock "$T/wasmer-stock"; rdeng branch "$T/wasmer-branch"
+  if cmp -s "$T/lsdump-stock.txt" "$T/lsdump-branch.txt"; then echo "RESULT | readdir | the dump of the mixed folder is byte for byte the same on stock and on the branch (names, d_type, d_ino, st_ino)"; else echo "RESULT | readdir | the dumps DIFFER:"; diff "$T/lsdump-stock.txt" "$T/lsdump-branch.txt" | head -n 20 | cut -c1-160; fi
+  "$B/lsdump-native" "$RDT/mixed" | sed 's/ ino [0-9]* stat_ino [0-9]*//' | sort > "$T/lsdump-native.txt"
+  sed 's/ ino [0-9]* stat_ino [0-9]*//' "$T/lsdump-branch.txt" | sort > "$T/lsdump-branch-names.txt"
+  echo "RESULT | readdir | names and d_type of the mixed folder, native against the branch: $(diff <(grep -v '^entries' "$T/lsdump-native.txt") <(grep -v '^entries' "$T/lsdump-branch-names.txt") > /dev/null && echo equal || echo DIFFERENT)"
+  for eng in native "$T/wasmer-stock" "$T/wasmer-branch"; do
+    if [ "$eng" = native ]; then
+      wl "rd 20 passes d10k names" native "$B/rd-native" "$RDT/d10k" 20
+      wl "rd 5 passes d10k stat" native "$B/rd-native" "$RDT/d10k" 5 s
+      wl "ls -R lib" native ls -R "$TREE/lib"
+    else
+      wl "rd 20 passes d10k names" "$eng" "$B/rd.wasm" --volume "$RDT:/a" -- /a/d10k 20
+      wl "rd 5 passes d10k stat" "$eng" "$B/rd.wasm" --volume "$RDT:/a" -- /a/d10k 5 s
+      wl "ls -R lib" "$eng" "$T/dl/coreutils.webc" --entrypoint ls --volume "$TREE:/t" -- -R /t/lib
+    fi
+  done
+fi
 for eng in native "$T/wasmer-stock" "$T/wasmer-branch"; do
   n="$(basename "$eng")"
   if [ "$eng" = native ]; then
