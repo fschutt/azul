@@ -6,6 +6,11 @@
 # Nothing here uploads anything. Output of a script: lines "RESULT | ..." and the files below azci-out/wasmer-perf.
 TOOLS_SHA="${TOOLS_SHA:-92618a12637bd0d611b36938c2199de0d686667a}"
 
+# The token of the runner (ephemeral, contents: read and actions: read of a public repository) is kept in a shell variable that is not exported, because the scripts
+# unset GH_TOKEN and GITHUB_TOKEN before they run foreign code. wp_wasixcc hands it to the one command `wasixccenv download-all`, as an environment variable of that
+# command only, so that the download of the release info has the rate limit of a token. It is never put on a command line and never printed.
+KEEP_TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+
 wp_get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A wasmer-perf -o "$1" "$2"; }
 
 wp_machine() {
@@ -61,10 +66,10 @@ wp_wasixcc() {
   "$(find "$T/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$T/wasixcc/bin"
   export PATH="$T/wasixcc/bin:$PATH"
   local try ok=0
-  # wasixccenv asks api.github.com without a token (it would use GITHUB_TOKEN, which these scripts do not hand to foreign code). The runners of one IP share the
-  # 60 requests an hour of an anonymous client, so a 403 is answered by waiting: 30, 60, 120, 240 and 300 seconds, about 12 minutes in all.
+  # wasixccenv reads GITHUB_TOKEN for its requests to api.github.com. Without it the runners of one IP share the 60 requests an hour of an anonymous client, so
+  # a 403 is answered by waiting: 30, 60, 120, 240 and 300 seconds, about 12 minutes in all (the fallback after a 403 with the token).
   for try in 1 2 3 4 5 6; do
-    wasixccenv download-all > "$T/log/wasixcc-download.log" 2>&1 && { ok=1; break; }
+    GITHUB_TOKEN="$KEEP_TOKEN" wasixccenv download-all > "$T/log/wasixcc-download.log" 2>&1 && { ok=1; break; }
     echo "wasixccenv download-all failed (try $try): $(grep -a -m3 -i 'error\|failed\|status\|timed' "$T/log/wasixcc-download.log" | cut -c1-200 | tr '\n' ' ')"
     case "$try" in 1) sleep 30;; 2) sleep 60;; 3) sleep 120;; 4) sleep 240;; 5) sleep 300;; esac
   done
