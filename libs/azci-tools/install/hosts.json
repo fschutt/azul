@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "hosts": {
+    "ci.azlin.io": "azci",
+    "proxy.azlin.io": "azproxy"
+  },
+  "tools_source": "https://tools.azlin.io/install"
+}
