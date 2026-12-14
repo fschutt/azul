@@ -5,13 +5,15 @@
       "from": "sha384:6c0b3f650d71e5acf17fbd2d530f0b360c70623dcf95567205c558ba56d73f5cbc8330c5bb7da4041aceeb58adc69892",
       "to": "sha384:32890837c63523135ee8a9bc9dfe9dbd8e3ce8e324479a6f3e33a2ddedf23c909746173278c59b46a83c33569dc2d30e",
       "target": "x86_64-unknown-linux-gnu",
-      "proof": "run 49029546399 (ubuntu-24.04, LLVM 23.1.8, baseline x86-64-v3): cargo.wasm and the python atom compiled with Wasmer built with the old patch files (commit 5eb9bd6930) and with the new ones give the same bytes (sha256 823228801d7e969119e03261d2175e5a1a40943f0c360bdf5284cb391e105eba and 6e3afbedd7fa9181ce33c201a7c06973b5c00fc63a3a6a5243d4baf7167fe62b), and equal the artifacts of run 49018810775",
+      "proof": "run 49029546399 (ubuntu-24.04, LLVM 23.1.8, baseline x86-64-v3): cargo.wasm and the python atom compiled with Wasmer built with the old patch files (commit 5eb9bd6930) and with the new ones give the same bytes (sha256 823228801d7e969119e03261d2175e5a1a40943f0c360bdf5284cb391e105eba and 6e3afbedd7fa9181ce33c201a7c06973b5c00fc63a3a6a5243d4baf7167fe62b), and equal the artifacts of run 49018810775; run 49289541899 (ubuntu-24.04, AMD EPYC 7763, LLVM 23.1.8, baseline x86-64-v3): rustc.wasm and the clang-16 atom give the same bytes under the old and the new engine (sha256 8116e3789ab33b7fce0c0564d4d5f7bf46bafadc67c27ae1c0bba0b0c328d937 and d6e6aef39138d60b516850219a786e6f220cc25dc84e776117655ab92dc2344d), and equal the artifacts of run 49018810775",
       "measured": {
         "names": [
           "cargo",
-          "python:python"
+          "python:python",
+          "rustc",
+          "clang:clang-16"
         ],
-        "text": "cargo.wasm and the python atom, run 49029546399, sha256 equal under old and new engine and equal to the stored artifacts of run 49018810775"
+        "text": "cargo.wasm and the python atom (run 49029546399), rustc.wasm and the clang-16 atom (run 49289541899): sha256 equal under old and new engine and equal to the stored artifacts of run 49018810775"
       }
     },
     {
