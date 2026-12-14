@@ -14,9 +14,9 @@ const LIMIT_FLAG: Flag = Flag { name: "limit", value: Some("NAME=VALUE"), help: 
 
 const INSTANCE_HELP: &str = "an instance name: from 1 to 24 lower case letters, digits and dashes, the first a letter, no dash last, no two dashes in a row";
 
-static INSTALL_FLAGS: [Flag; 12] = [
+static INSTALL_FLAGS: [Flag; 13] = [
     Flag { name: "ssh", value: Some("USER@HOST[:PORT]"), help: "the server to install on (required)" },
-    Flag { name: "key", value: Some("FILE"), help: "the private key that signs in to the server (required)" },
+    Flag { name: "key", value: Some("FILE"), help: "the private key that signs in to the server (default: the first of id_ed25519, id_ecdsa and id_rsa in your .ssh folder)" },
     Flag { name: "name", value: Some("NAME"), help: "what to call this proxy on this computer (default: the host; for an instance: the host and the instance)" },
     Flag { name: "instance", value: Some("NAME"), help: "a second proxy on a server that has one: it gets a service, a user, a state folder and a settings file of its own, made from this name (azproxy-NAME). The program is the same file. Needs --port, because two proxies cannot listen on one port. Without this flag the names are the ones azproxy has always used" },
     Flag { name: "binary", value: Some("FILE"), help: "the program for the server (default: azproxy-<triple> beside this program)" },
@@ -27,6 +27,7 @@ static INSTALL_FLAGS: [Flag; 12] = [
     Flag { name: "redirect-port", value: Some("N"), help: "the port of plain HTTP that sends visitors to HTTPS (default 80; 0 for none)" },
     Flag { name: "tls-require-post-quantum", value: None, help: "refuse a visitor whose browser lists no post-quantum key exchange (off by default: such a visitor gets a classical one)" },
     Flag { name: "host-key", value: Some("SHA256:..."), help: "the fingerprint of the server's host key as your provider shows it; asked on the terminal when it is not given" },
+    Flag { name: "lan", value: None, help: "the server is a machine on your local network (a name or an address of 10.x, 172.16-31, 192.168 or 169.254): a name that only the machine announces is found by azproxy discover; a public address is refused. For debugging; the host key is shown and must be confirmed like any other" },
 ];
 
 static CERT_FLAGS: [Flag; 6] = [
@@ -174,13 +175,34 @@ static PROBE_FLAGS: [Flag; 3] = [
 ];
 
 
+const JSON_FLAG: Flag = Flag { name: "json", value: None, help: "print the result as JSON (one object) instead of lines" };
+
+static LIST_FLAGS: [Flag; 1] = [JSON_FLAG];
+
+static REMOVE_FLAGS: [Flag; 3] = [
+    Flag { name: "forget", value: None, help: "do not ask the server: only take it out of your list (the machine is gone or cannot be reached; if it is still on, the proxy keeps running there)" },
+    Flag { name: "yes", value: None, help: "do not ask; needed when there is no terminal to ask on" },
+    JSON_FLAG,
+];
+
+static UPDATE_FLAGS: [Flag; 2] = [Flag { name: "binary", value: Some("FILE"), help: "the program for the servers (default: azproxy-<triple> beside this program)" }, JSON_FLAG];
+
+static DISCOVER_FLAGS: [Flag; 2] = [Flag { name: "seconds", value: Some("N"), help: "how long to listen: from 1 to 30 seconds; default 3" }, JSON_FLAG];
+
+static ANNOUNCE_FLAGS: [Flag; 4] = [
+    Flag { name: "name", value: Some("NAME"), help: "the name of this machine (default: its host name)" },
+    Flag { name: "ssh-port", value: Some("N"), help: "the port of its ssh server (default 22)" },
+    Flag { name: "port", value: Some("N"), help: "the port of its proxy, when it has one (default: none)" },
+    Flag { name: "seconds", value: Some("N"), help: "how long to answer: from 1 to 86400 seconds; default 3600" },
+];
+
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 27] = [
+pub static COMMANDS: [Command; 31] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
-        usage: "install --ssh USER@HOST[:PORT] --key FILE [--name NAME] [--instance NAME] [--binary FILE] [--port N] [--bind ADDRESS] [--https-bind ADDRESS [--https-port N] [--redirect-port N] [--tls-require-post-quantum]] [--host-key SHA256:...]",
-        details: "Four steps. Connect: the host key is confirmed first and checked on every later run. Copy: the program goes to a private folder. Install: the user azproxy, its folders, the program, the key of the proxy, the public control key of this computer (made at the first run, see azproxy help control-key) and a systemd service. A proxy that takes records from another owner key already keeps it, and the command says so. Check: the service is active and answers.\n\nYou can run it again and again. What is as wanted is left alone. A program that changed is replaced and the service is restarted. The settings are kept unless --port, --bind or an HTTPS flag is given. The user needs root, or sudo without a password.\n\nHTTPS is on when --https-bind is given. The proxy then listens on that address for HTTPS (port 443) and on port 80 for a redirect to HTTPS. Plain HTTP is never served on a public address. Put a certificate in place with azproxy cert. Until then the HTTPS port refuses handshakes and the redirect answers 503.\n\nA visitor whose browser lists a post-quantum key exchange gets one. Any other visitor gets a classical key exchange. With --tls-require-post-quantum that visitor gets no answer.\n\nThe program for the server is a static Linux binary. Build it with --no-default-features and a musl target. The error says the exact command when it is not found.\n\nWith --instance NAME the proxy is a second one on a server that has one. It gets a service azproxy-NAME, a user azproxy-NAME, a state folder /var/lib/azproxy-NAME and a settings file /etc/azproxy/azproxy-NAME.conf. Give --port too, because two proxies cannot listen on one port. The program file is the same for every proxy of the server: installing a new program restarts the proxy that is installed, and the others run the old program until they are installed again. On this computer the proxy is called HOST-NAME unless --name says otherwise. Without --instance the names are the ones azproxy has always used.",
+        usage: "install --ssh USER@HOST[:PORT] [--key FILE] [--name NAME] [--instance NAME] [--binary FILE] [--port N] [--bind ADDRESS] [--https-bind ADDRESS [--https-port N] [--redirect-port N] [--tls-require-post-quantum]] [--host-key SHA256:...] [--lan]",
+        details: "Four steps. Connect: the host key is confirmed first and checked on every later run. Copy: the program goes to a private folder. Install: the user azproxy, its folders, the program, the key of the proxy, the public control key of this computer (made at the first run, see azproxy help control-key) and a systemd service. A proxy that takes records from another owner key already keeps it, and the command says so. Check: the service is active and answers.\n\nYou can run it again and again. What is as wanted is left alone. A program that changed is replaced and the service is restarted. The settings are kept unless --port, --bind or an HTTPS flag is given. The user needs root, or sudo without a password.\n\nHTTPS is on when --https-bind is given. The proxy then listens on that address for HTTPS (port 443) and on port 80 for a redirect to HTTPS. Plain HTTP is never served on a public address. Put a certificate in place with azproxy cert. Until then the HTTPS port refuses handshakes and the redirect answers 503.\n\nA visitor whose browser lists a post-quantum key exchange gets one. Any other visitor gets a classical key exchange. With --tls-require-post-quantum that visitor gets no answer.\n\nThe program for the server is a static Linux binary. Build it with --no-default-features and a musl target. The error says the exact command when it is not found.\n\nWith --instance NAME the proxy is a second one on a server that has one. It gets a service azproxy-NAME, a user azproxy-NAME, a state folder /var/lib/azproxy-NAME and a settings file /etc/azproxy/azproxy-NAME.conf. Give --port too, because two proxies cannot listen on one port. The program file is the same for every proxy of the server: installing a new program restarts the proxy that is installed, and the others run the old program until they are installed again. On this computer the proxy is called HOST-NAME unless --name says otherwise. Without --instance the names are the ones azproxy has always used.\n\nWithout --key the key is the first of id_ed25519, id_ecdsa and id_rsa in your .ssh folder. To bring every proxy of this computer to the program that is here, run azproxy update. With --lan the machine is one on your local network, for debugging with a machine of your own: azproxy discover lists the machines that answer azproxy announce, and the host key that is shown must be the one the machine says.",
         flags: &INSTALL_FLAGS,
         positionals: 0,
         examples: &["azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --binary target/x86_64-unknown-linux-musl/release/azproxy", "azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --https-bind 0.0.0.0"],
@@ -356,7 +378,43 @@ pub static COMMANDS: [Command; 27] = [
         positionals: 0,
         examples: &["azproxy status --proxy pages"],
     },
-    Command { name: "list", summary: "the proxies installed from this computer", usage: "list", details: "One line for each proxy: its name, its login, its address and what it follows.", flags: &[], positionals: 0, examples: &[] },
+    Command { name: "list", summary: "the proxies installed from this computer", usage: "list [--json]", details: "One line for each proxy: its name, its login, its address, what it follows and the networks it is in. With --json one object, {\"machines\": [...]}, with a row for each proxy.", flags: &LIST_FLAGS, positionals: 0, examples: &["azproxy list", "azproxy list --json"] },
+    Command {
+        name: "remove",
+        summary: "stop the proxy on a server and take it out of your list (nothing is deleted)",
+        usage: "remove NAME [--forget] [--yes] [--json]",
+        details: "Stops the service of the proxy over ssh and keeps it from starting at boot, then moves the record of this computer to removed-proxies/ in the folder of azproxy (nothing is deleted there either). On the server stay the user, the folder with the keys and the pages, the settings and the program; the answer lists them, so you can delete them if you want the machine clean.\n\nA proxy that is a member of a network is not removed: take it out first with azproxy network remove NETWORK NAME, so that the next page is not sealed for its key. With --forget the server is not asked: for a machine that is gone.",
+        flags: &REMOVE_FLAGS,
+        positionals: 1,
+        examples: &["azproxy remove pages", "azproxy remove old-box --forget --yes"],
+    },
+    Command {
+        name: "update",
+        summary: "bring the program on your servers to the one on this computer (install again)",
+        usage: "update [NAME...] [--binary FILE] [--json]",
+        details: "Runs azproxy install again for each named proxy, or for every proxy of this computer when no name is given, with the login, the port, the key and the instance of its record. The program on the server is replaced when it differs (its SHA-256 is compared after the copy) and the service is restarted; the settings stay as they are. A proxy that fails does not stop the others; the last line says how many were done, and the exit status is the one of the first failure.",
+        flags: &UPDATE_FLAGS,
+        positionals: 40,
+        examples: &["azproxy update", "azproxy update pages --binary target/x86_64-unknown-linux-musl/release/azproxy"],
+    },
+    Command {
+        name: "discover",
+        summary: "ask the local network which machines answer (they run azproxy announce)",
+        usage: "discover [--seconds N] [--json]",
+        details: "Sends one question to the local network (a multicast group and the broadcast address, UDP port 47317) and prints the machines that answer within the time: their name, address, ssh port and version. Only answers from addresses of a local network are read. Nothing is stored. To install on one: azproxy install --ssh USER@NAME --lan.",
+        flags: &DISCOVER_FLAGS,
+        positionals: 0,
+        examples: &["azproxy discover", "azproxy discover --seconds 10 --json"],
+    },
+    Command {
+        name: "announce",
+        summary: "answer the questions of discover on the local network, for debugging",
+        usage: "announce [--name NAME] [--ssh-port N] [--port N] [--seconds N]",
+        details: "Run it on the machine that should be found. It listens on UDP port 47317 and answers each question with the name of the machine, its ssh port, its proxy port and the version. It answers only questions from addresses of a local network, at most 20 in a second, and stops after --seconds (an hour unless told; Ctrl-C stops it earlier). A second one on the same computer is refused.",
+        flags: &ANNOUNCE_FLAGS,
+        positionals: 0,
+        examples: &["azproxy announce --name studio", "azproxy announce --seconds 600"],
+    },
     Command { name: "keygen", summary: "make the key of the proxy when there is none, and print its public half", usage: "keygen [--root DIR]", details: "Prints BRIDGE_PUBLIC=<hexadecimal digits>, the key a page is sealed to (3,330 digits, the public key of suite 3), and AZ-STATE=changed or unchanged. A key that an earlier version made is printed under suite 3 and needs no new key. The secret half stays in bridge.key (mode 0600) and is never printed. install runs this; you rarely do.", flags: &ROOT_ONLY, positionals: 0, examples: &[] },
     Command { name: "print-unit", summary: "print the systemd unit of the service", usage: "print-unit [--root DIR] [--instance NAME]", details: "The unit install writes: its own user, no new privileges, a read-only disk except the state folder, the one capability to bind a low port. With --instance it is the unit of that instance: its own service, user, state folder and settings file.", flags: &PRINT_UNIT_FLAGS, positionals: 0, examples: &[] },
     Command { name: "cert-check", summary: "check a certificate and key that arrive on the standard input", usage: "cert-check [--site HOST] [--limit NAME=VALUE]", details: "Reads PEM text (the chain and the key) from the standard input, checks that the pair would serve, and prints AZ-CERT-SHA256, AZ-CERT-NAMES, AZ-CERT-NOT-AFTER and AZ-CERT-DAYS. Nothing is written. cert runs it on the server before it puts the pair in place.", flags: &CHECK_FLAGS, positionals: 0, examples: &[] },

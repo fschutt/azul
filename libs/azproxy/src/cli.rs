@@ -23,8 +23,9 @@ use crate::{
     home::Home,
     issue,
     keychain::Keychain,
+    lan,
     limits::Limits,
-    networks,
+    machines, networks,
     package::{self, Recipients, Request},
     plan::{self, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
     pull, push, random,
@@ -48,6 +49,10 @@ pub struct Env {
     pub keychain: Keychain,
     /// The folder of this program (the programs for the servers are looked for there).
     pub exe_dir: Option<PathBuf>,
+    /// The folder `.ssh` of the person (where the key for a server is looked for when `--key` is not given).
+    pub ssh_dir: Option<PathBuf>,
+    /// The name of this computer (what `announce` says when `--name` is not given).
+    pub host_name: Option<String>,
     /// Seconds since 1970 now.
     pub now: u64,
 }
@@ -315,19 +320,113 @@ fn cert_check_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result
     Ok(exit::OK)
 }
 
-fn list_command(env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+fn list_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
-    let names = home.names();
-    if names.is_empty() {
-        say(out, "no proxies yet. Install one: azproxy install --ssh USER@HOST --key FILE\n")?;
+    let found = machines::list(&home);
+    say(out, &if parsed.has("json") { machines::list_json(&found) } else { machines::list_text(&found) })?;
+    Ok(exit::OK)
+}
+
+/// A whole number of seconds from 1 to `most`, or `default`.
+fn seconds_of(parsed: &Parsed, command: &str, default: u64, most: u64) -> Result<u64, Failure> {
+    match parsed.value("seconds") {
+        None => Ok(default),
+        Some(text) => text.parse::<u64>().ok().filter(|seconds| (1..=most).contains(seconds)).ok_or_else(|| Failure::usage(format!("{command}: --seconds is from 1 to {most}"))),
     }
-    for name in names {
-        match home.record(&name) {
-            Ok(record) => say(out, &format!("{name:<16} {}:{}  http://{}/  {}\n", record.login, record.ssh_port, record.address(), record.object.as_deref().map_or_else(|| "not connected".to_string(), |object| format!("follows {object}"))))?,
-            Err(failure) => say(out, &format!("{name:<16} unreadable: {}\n", failure.message))?,
+}
+
+/// A port from `least` to 65535, or `default`.
+fn port_of(parsed: &Parsed, command: &str, flag: &str, default: u16, least: u16) -> Result<u16, Failure> {
+    match parsed.value(flag) {
+        None => Ok(default),
+        Some(text) => text.parse::<u16>().ok().filter(|port| *port >= least).ok_or_else(|| Failure::usage(format!("{command}: --{flag} is from {least} to 65535"))),
+    }
+}
+
+fn json_text(value: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_default() + "\n"
+}
+
+fn discover_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
+    let seconds = seconds_of(parsed, "discover", lan::DISCOVER_SECONDS, lan::DISCOVER_SECONDS_MAX)?;
+    let found = lan::discover(&lan::DiscoverSettings::lan(std::time::Duration::from_secs(seconds)))?;
+    say(out, &if parsed.has("json") { json_text(&lan::found_json(&found, seconds)) } else { lan::found_text(&found, seconds) })?;
+    Ok(exit::OK)
+}
+
+fn announce_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let name = parsed.value("name").map(str::to_string).or_else(|| env.host_name.clone()).ok_or_else(|| Failure::usage("announce: this computer has no name that is known here: give one with --name NAME"))?;
+    let me = lan::Announcement { program: "azproxy".to_string(), name, ssh_port: port_of(parsed, "announce", "ssh-port", 22, 1)?, port: port_of(parsed, "announce", "port", 0, 0)?, version: env!("CARGO_PKG_VERSION").to_string() };
+    let seconds = seconds_of(parsed, "announce", lan::ANNOUNCE_SECONDS, lan::ANNOUNCE_SECONDS_MAX)?;
+    lan::check_announcement(&me)?;
+    let _ = writeln!(err, "azproxy: announcing {} on the local network for {seconds} seconds (UDP port {}); Ctrl-C stops it", me.name, lan::PORT);
+    let done = lan::announce(&lan::AnnounceSettings::lan(seconds), &me, &AtomicBool::new(false), &mut |line| {
+        let _ = writeln!(err, "azproxy: {line}");
+    })?;
+    say(out, &format!("answered {} of {} questions\n", done.answers, done.questions))?;
+    Ok(exit::OK)
+}
+
+#[cfg(feature = "install")]
+fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write) -> Result<i32, Failure> {
+    let [name] = parsed.positionals.as_slice() else {
+        return Err(Failure::usage("remove: say which proxy: azproxy remove NAME (azproxy list shows them). Try: azproxy help remove"));
+    };
+    let home = home_of(env)?;
+    let record = home.record(name)?;
+    machines::check_not_in_network(&home, name)?;
+    if !parsed.has("yes") {
+        let question = if parsed.has("forget") {
+            format!("Take {name} out of your list without asking {}? If the machine is on, the proxy keeps running there.", record.login)
+        } else {
+            format!("Stop {} on {} and take {name} out of your list? Nothing is deleted on the server or here.", record.server()?.service(), record.login)
+        };
+        if !ask(&question) {
+            return Err(Failure::new(exit::REFUSED, "not-confirmed", "nothing was changed: it was not confirmed. Run it again and answer y, or give --yes (needed when there is no terminal to ask on)"));
         }
     }
+    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let removed = machines::remove(&ssh, &home, name, parsed.has("forget"), env.now)?;
+    say(out, &if parsed.has("json") { json_text(&removed.to_json()) } else { removed.to_text() })?;
     Ok(exit::OK)
+}
+
+#[cfg(not(feature = "install"))]
+fn remove_command(_parsed: &Parsed, _env: &Env, _ask: &mut dyn FnMut(&str) -> bool, _out: &mut dyn Write) -> Result<i32, Failure> {
+    Err(no_ssh())
+}
+
+#[cfg(feature = "install")]
+fn update_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let home = home_of(env)?;
+    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let binary = parsed.value("binary").map(PathBuf::from);
+    let json = parsed.has("json");
+    let beside = env.exe_dir.as_deref();
+    let done = if json {
+        machines::update(&ssh, &home, &parsed.positionals, binary.as_deref(), beside, &mut crate::remote::ask_on_terminal, &mut azul_crypto::rng::OsRng, &mut std::io::sink(), err)?
+    } else {
+        machines::update(&ssh, &home, &parsed.positionals, binary.as_deref(), beside, &mut crate::remote::ask_on_terminal, &mut azul_crypto::rng::OsRng, out, err)?
+    };
+    let failed: Vec<&str> = done.iter().filter(|one| one.result.is_err()).map(|one| one.name.as_str()).collect();
+    if json {
+        let rows: Vec<serde_json::Value> = done
+            .iter()
+            .map(|one| match &one.result {
+                Ok(installed) => serde_json::json!({ "name": one.name, "ok": true, "installed": installed.to_json() }),
+                Err(failure) => serde_json::json!({ "name": one.name, "ok": false, "code": failure.code, "error": failure.message }),
+            })
+            .collect();
+        say(out, &json_text(&serde_json::json!({ "updated": rows })))?;
+    } else if done.len() > 1 {
+        say(out, &format!("updated {} of {}{}\n", done.len() - failed.len(), done.len(), if failed.is_empty() { String::new() } else { format!("; it did not work for {}", failed.join(", ")) }))?;
+    }
+    Ok(done.iter().find_map(|one| one.result.as_ref().err()).map_or(exit::OK, |failure| failure.exit))
+}
+
+#[cfg(not(feature = "install"))]
+fn update_command(_parsed: &Parsed, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    Err(no_ssh())
 }
 
 fn help_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
@@ -345,9 +444,14 @@ fn help_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
 #[cfg(feature = "install")]
 fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let missing = |flag: &str| Failure::usage(format!("install: --{flag} is needed. Try: azproxy help install"));
-    let args = crate::install::InstallArgs {
-        ssh: parsed.value("ssh").ok_or_else(|| missing("ssh"))?.to_string(),
-        key: PathBuf::from(parsed.value("key").ok_or_else(|| missing("key"))?),
+    let ssh_target = parsed.value("ssh").ok_or_else(|| missing("ssh"))?.to_string();
+    let key = match parsed.value("key") {
+        Some(key) => PathBuf::from(key),
+        None => crate::install::default_key(env.ssh_dir.as_deref())?,
+    };
+    let mut args = crate::install::InstallArgs {
+        ssh: ssh_target,
+        key,
         name: parsed.value("name").map(str::to_string),
         binary: parsed.value("binary").map(PathBuf::from),
         port: parsed.value("port").map(|port| port.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| Failure::usage("--port is from 1 to 65535"))).transpose()?,
@@ -360,6 +464,21 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         instance: parsed.value("instance").map(str::to_string),
     };
     let home = home_of(env)?;
+    if parsed.has("lan") {
+        let located = crate::install::locate_on_lan(&args.ssh, &lan::DiscoverSettings::lan(std::time::Duration::from_secs(2)))?;
+        match &located.announced {
+            Some(name) => {
+                let _ = writeln!(err, "azproxy: {name} answered on the local network from {}", located.address);
+                if args.name.is_none() {
+                    args.name = Some(name.clone());
+                }
+            }
+            None => {
+                let _ = writeln!(err, "azproxy: {} is {}, an address of a local network", args.ssh, located.address);
+            }
+        }
+        args.ssh = located.target;
+    }
     let label = args.ssh.clone();
     let ssh = azworkspace_core::ssh::OpenSsh::default();
     crate::install::run(&ssh, &home, &args, env.exe_dir.as_deref(), &mut |key| crate::remote::ask_on_terminal(&label, key), &mut azul_crypto::rng::OsRng, out, err)?;
@@ -986,7 +1105,11 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "status" => status_command(&parsed, env, out, err),
         "network" => networks::run(&parsed, &home_of(env)?, out),
         "deploy" => deploy_command(&parsed, env, out, err),
-        "list" => list_command(env, out),
+        "list" => list_command(&parsed, env, out),
+        "remove" => remove_command(&parsed, env, &mut ask_on_terminal, out),
+        "update" => update_command(&parsed, env, out, err),
+        "discover" => discover_command(&parsed, out),
+        "announce" => announce_command(&parsed, env, out, err),
         "keygen" => {
             let (config, _) = resolve(&parsed)?;
             commands::keygen(&root_of(&parsed, &config)?, out)?;

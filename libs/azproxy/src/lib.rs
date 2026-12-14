@@ -10,8 +10,8 @@
 //! `runner` and `serve` (the loop);
 //! `records` and `control` (signed records from the owner, and what a proxy does with them);
 //! `commands` (keygen, print-unit, probe, status); `home` (what the owner's computer keeps), `connect`, `networks` (the
-//! proxies that get the same pages), and, with the feature `install`, `remote` and `install` (the part that reaches a server
-//! over ssh).
+//! proxies that get the same pages), `machines` (list, remove, update), `lan` (discover and announce on the local network),
+//! and, with the feature `install`, `remote` and `install` (the part that reaches a server over ssh).
 
 #![forbid(unsafe_code)]
 

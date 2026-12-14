@@ -10,7 +10,7 @@ fn words(line: &str) -> Vec<String> {
 }
 
 fn env(dir: &TempDir) -> Env {
-    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), now: 1_800_000_000 }
+    Env { home: Some(dir.path().join("home")), keychain: Keychain::files(), exe_dir: Some(dir.path().to_path_buf()), ssh_dir: None, host_name: None, now: 1_800_000_000 }
 }
 
 fn go(env: &Env, line: &str) -> (i32, String, String) {
@@ -28,7 +28,7 @@ fn no_arguments_help_and_version_print_the_text_and_succeed() {
     assert!(out.starts_with("azproxy ") && out.contains("Commands:") && out.contains("Not in this version"), "{out}");
     assert_eq!(go(&env, "help").1, out);
     assert_eq!(go(&env, "--help").1, out);
-    assert!(go(&env, "help install").1.starts_with("azproxy install --ssh USER@HOST[:PORT] --key FILE"));
+    assert!(go(&env, "help install").1.starts_with("azproxy install --ssh USER@HOST[:PORT] [--key FILE]"));
     assert_eq!(go(&env, "install --help").1, go(&env, "help install").1);
     assert!(go(&env, "help limits").1.contains("header-bytes"));
     assert_eq!(go(&env, "version").1, format!("azproxy {}\n", env!("CARGO_PKG_VERSION")));
@@ -371,13 +371,14 @@ fn the_settings_file_is_read_and_a_flag_overrides_it() {
 
 #[cfg(feature = "install")]
 #[test]
-fn install_needs_its_two_flags_and_status_of_an_unknown_proxy_says_what_to_run() {
+fn install_needs_its_server_and_a_key_and_status_of_an_unknown_proxy_says_what_to_run() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
     assert_eq!(go(&env, "install --key k").0, 64);
+    // The key is looked for in the ssh folder of the person: this computer has none here, so the sentence says to give one.
     let (code, _, err) = go(&env, "install --ssh root@example.org");
-    assert_eq!(code, 64);
-    assert!(err.contains("--key is needed"), "{err}");
+    assert_eq!(code, 2);
+    assert!(err.contains("give one with --key FILE"), "{err}");
     let (code, _, err) = go(&env, "status --proxy nope");
     assert_eq!(code, 2);
     assert!(err.contains("azproxy install --ssh"), "{err}");
@@ -805,4 +806,69 @@ fn a_file_that_is_there_gets_the_new_records_added_and_the_proxy_takes_the_file_
     let (code, _, err) = go(&env, &format!("site remove a.example.org {root_flag} --out {}", other.display()));
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("no bundle of records") && std::fs::read_to_string(&other).unwrap() == "hello\n", "{err}");
+}
+
+#[test]
+fn list_json_has_a_row_for_each_proxy_and_the_networks_it_is_in() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (code, out, _) = go(&env, "list --json");
+    assert_eq!(code, 0);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap(), serde_json::json!({ "machines": [] }));
+    let home = Home::new(env.home.clone().unwrap());
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None };
+    home.save_record(&record).unwrap();
+    assert_eq!(go(&env, "network create main web").0, 0);
+    let json: serde_json::Value = serde_json::from_str(&go(&env, "list --json").1).unwrap();
+    assert_eq!((json["machines"][0]["name"].as_str(), json["machines"][0]["networks"][0].as_str()), (Some("web"), Some("main")));
+    assert!(go(&env, "list").1.ends_with("not connected  in main\n"));
+}
+
+#[test]
+fn discover_and_announce_read_their_numbers_and_refuse_what_is_out_of_range_with_one_sentence() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    for line in ["discover --seconds 0", "discover --seconds 31", "discover --seconds x", "announce --name pi --seconds 0", "announce --name pi --seconds 86401", "announce --name pi --ssh-port 0", "announce --name pi --port 70000", "announce", "announce --name ../x", "announce --name pi extra"] {
+        let (code, out, err) = go(&env, line);
+        assert_eq!(code, 64, "{line}: {err}");
+        assert!(out.is_empty() && err.starts_with("azproxy: ") && err.lines().count() == 1, "{line}: {out:?} {err:?}");
+    }
+}
+
+#[cfg(feature = "install")]
+#[test]
+fn remove_and_update_refuse_before_they_ask_a_server_and_forget_needs_no_server() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    assert_eq!(go(&env, "remove").0, 64);
+    assert_eq!(go(&env, "remove nope --yes").0, 2);
+    assert_eq!(go(&env, "update").0, 2, "no proxy to update");
+    let home = Home::new(env.home.clone().unwrap());
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None };
+    home.save_record(&record).unwrap();
+    assert_eq!(go(&env, "network create main web").0, 0);
+    let (code, _, err) = go(&env, "remove web --yes");
+    assert_eq!(code, 2);
+    assert!(err.contains("azproxy network remove main web"), "{err}");
+    assert_eq!(go(&env, "network remove main web").0, 0);
+    // Without --yes and without anybody to answer, nothing is changed.
+    let parsed = args::parse(help::find("remove").unwrap(), &words("web --forget")).unwrap();
+    let refused = remove_command(&parsed, &env, &mut |_| false, &mut Vec::<u8>::new()).unwrap_err();
+    assert_eq!((refused.exit, refused.code.as_str()), (2, "not-confirmed"));
+    assert_eq!(home.names(), ["web"]);
+    let (code, out, _) = go(&env, "remove web --forget --yes --json");
+    assert_eq!(code, 0);
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((json["name"].as_str(), json["stopped"].as_str()), (Some("web"), Some("not-asked")));
+    assert!(home.names().is_empty());
+}
+
+#[cfg(feature = "install")]
+#[test]
+fn install_with_lan_refuses_a_public_address_before_anything_is_sent() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (code, _, err) = go(&env, "install --ssh root@8.8.8.8 --key k --lan");
+    assert_eq!(code, 2);
+    assert!(err.contains("not an address of a local network"), "{err}");
 }
