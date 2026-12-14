@@ -158,7 +158,7 @@ def compute():
         allsums = set()
         for e in hdr:
             if (k, e) in rows:
-                allsums |= set(rows[(k, e)][3])
+                allsums.add(tuple(sorted(set(rows[(k, e)][3]))))
         if len(allsums) > 1:
             result("compute", k, "CHECKSUM DIFFERS", sorted(allsums))
     json.dump({"%s|%s" % key: val[:3] for key, val in rows.items()}, open(os.path.join(OUT, "compute.json"), "w"))

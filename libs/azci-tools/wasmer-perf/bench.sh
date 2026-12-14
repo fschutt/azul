@@ -31,6 +31,7 @@ sudo apt-get update -qq >/dev/null 2>&1
 sudo apt-get install -y -qq clang gcc time strace >/dev/null 2>&1
 echo "RESULT | native compilers | $(clang --version | head -n1) | $(gcc --version | head -n1)"
 wp_wasixcc || { echo "RESULT | bench | blocked | no wasixcc"; exit 0; }
+export WASIXCC_WASM_EXCEPTIONS=no # the default (exceptions on) makes modules that Singlepass cannot run (the tools agent, singlepass-exceptions)
 P="$HERE/progs"; B="$T/build"; mkdir -p "$B"
 FL="-O2 -ffp-contract=off"
 clang $FL "$P/kernels.c" -o "$B/kernels-clang" 2>"$B/e1.txt" || head -n5 "$B/e1.txt"
