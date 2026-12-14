@@ -110,6 +110,10 @@ pub fn run(
     let site = site.canonicalize()?;
     let api_data = crate::load_api_json(&project_root.join("api.json"))?;
     let pages = write_site(&project_root, &site, &api_data, settings)?;
+    // The keys of the generators become English text and the elements get their markers.
+    for line in crate::l10n::pass::run(&site, &project_root, false)?.lines {
+        println!("[marketing] {line}");
+    }
     // The pictures of the pages come from the finished site. A site without them leaves the
     // sizes out and says so; the full build has them.
     let pictures = docgen::img_dims::annotate_pages(&site, &pages)?;
@@ -243,7 +247,7 @@ pub fn write_site(
         }
         None => String::from("<a href=\"#notify\" class=\"btn btn-primary btn-hero-primary\">Get notified</a>"),
     };
-    let page = fs::read_to_string(templates_dir.join("azlin-index.template.html"))?
+    let page = crate::l10n::fill(&fs::read_to_string(templates_dir.join("azlin-index.template.html"))?)
         .replace("<!-- HERO_ACTIONS -->", &hero_actions)
         .replace(
             "<!-- APP_CARDS -->",

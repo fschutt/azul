@@ -1,0 +1,8 @@
+# The pages that are offered in the released languages.
+#
+# A page is listed when every text and every label of it is a key (or sits in an element marked
+# `data-i18n-en`, a text that stays English). The build refuses a listed page that still has an
+# unmarked text. A page that is not listed gets no switcher and no script: it is shown in English.
+# Paths are the addresses of the site, without a trailing slash (the front page is "/").
+
+pages = []

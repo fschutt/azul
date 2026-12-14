@@ -82,6 +82,8 @@ libc = "0.2"
 nanospinner = "0.3"
 rust-fontconfig = { version = "5.3", default-features = false, features = ["std", "parsing", "async-registry"] }
 tungstenite = "0.30"
+# The words of the site (doc/l10n/*.ftl) are read with the Fluent parser that the apps use. No new crate: 0.12.0 is in Cargo.lock.
+fluent-syntax = { version = "0.12", default-features = false }
 # The hash of a canonical page body (the drift check of the translations) is the hash role of `azlin-crypto`.
 azlin-crypto = { path = "../libs/crypto", default-features = false }
 

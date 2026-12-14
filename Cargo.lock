@@ -2351,6 +2351,7 @@ dependencies = [
  "colored",
  "comrak",
  "flate2",
+ "fluent-syntax",
  "ignore",
  "image",
  "indexmap",

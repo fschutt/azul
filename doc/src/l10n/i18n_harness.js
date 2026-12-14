@@ -1,0 +1,312 @@
+'use strict';
+/* The tests of templates/i18n.js, run by node against a small fake page.
+ * Environment: AZ_I18N_JS (the script), AZ_I18N_CASES (doc/l10n/tests/cases.json), AZ_I18N_BOOT (the boot snippet of the
+ * head, with __CODES__). It prints `ok <number of checks>`. */
+const fs = require('fs');
+
+let checks = 0;
+function fail(message) {
+  console.error('FAIL: ' + message);
+  process.exit(1);
+}
+function check(condition, message) {
+  checks++;
+  if (!condition) fail(message);
+}
+function same(got, want, message) {
+  checks++;
+  if (JSON.stringify(got) !== JSON.stringify(want)) {
+    fail(message + '\n  got  ' + JSON.stringify(got) + '\n  want ' + JSON.stringify(want));
+  }
+}
+
+// ---- a fake page ----
+class Text {
+  constructor(value) {
+    this.nodeType = 3;
+    this.nodeValue = value;
+    this.parentNode = null;
+  }
+  cloneNode() {
+    return new Text(this.nodeValue);
+  }
+}
+class Fragment {
+  constructor() {
+    this.nodeType = 11;
+    this.childNodes = [];
+  }
+  appendChild(child) {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  removeChild(child) {
+    const i = this.childNodes.indexOf(child);
+    if (i >= 0) this.childNodes.splice(i, 1);
+    child.parentNode = null;
+    return child;
+  }
+}
+class El {
+  constructor(tag) {
+    this.nodeType = 1;
+    this.tagName = tag;
+    this.attrs = new Map();
+    this.childNodes = [];
+    this.parentNode = null;
+    this.listeners = {};
+  }
+  get firstChild() {
+    return this.childNodes[0] || null;
+  }
+  getAttribute(name) {
+    return this.attrs.has(name) ? this.attrs.get(name) : null;
+  }
+  setAttribute(name, value) {
+    this.attrs.set(name, String(value));
+  }
+  removeAttribute(name) {
+    this.attrs.delete(name);
+  }
+  hasAttribute(name) {
+    return this.attrs.has(name);
+  }
+  appendChild(child) {
+    if (child.nodeType === 11) {
+      for (const kid of child.childNodes.slice()) this.appendChild(kid);
+      return child;
+    }
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  removeChild(child) {
+    const i = this.childNodes.indexOf(child);
+    if (i >= 0) this.childNodes.splice(i, 1);
+    child.parentNode = null;
+    return child;
+  }
+  insertBefore(child, reference) {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    const i = this.childNodes.indexOf(reference);
+    child.parentNode = this;
+    this.childNodes.splice(i < 0 ? this.childNodes.length : i, 0, child);
+    return child;
+  }
+  cloneNode(deep) {
+    const copy = new El(this.tagName);
+    for (const [k, v] of this.attrs) copy.attrs.set(k, v);
+    if (deep) for (const kid of this.childNodes) copy.appendChild(kid.cloneNode(true));
+    return copy;
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] = this.listeners[type] || []).push(fn);
+  }
+  click() {
+    for (const fn of this.listeners.click || []) fn();
+  }
+  matches(selector) {
+    return selector.split(',').some((one) => {
+      one = one.trim();
+      if (one.startsWith('[')) return this.attrs.has(one.slice(1, -1));
+      if (one.startsWith('.')) return (this.getAttribute('class') || '').split(/\s+/).includes(one.slice(1));
+      return this.tagName === one;
+    });
+  }
+  querySelectorAll(selector) {
+    const out = [];
+    const walk = (node) => {
+      for (const kid of node.childNodes) {
+        if (kid.nodeType === 1) {
+          if (kid.matches(selector)) out.push(kid);
+          walk(kid);
+        }
+      }
+    };
+    walk(this);
+    return out;
+  }
+}
+function html(el) {
+  const attrs = [...el.attrs]
+    .filter(([k]) => k !== 'dir')
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([k, v]) => ` ${k}="${v}"`)
+    .join('');
+  const kids = el.childNodes.map((k) => (k.nodeType === 3 ? k.nodeValue : html(k))).join('');
+  return `<${el.tagName}${attrs}>${kids}</${el.tagName}>`;
+}
+function h(tag, attrs, ...kids) {
+  const el = new El(tag);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+  for (const kid of kids) el.appendChild(typeof kid === 'string' ? new Text(kid) : kid);
+  return el;
+}
+function fakeDocument(root) {
+  const events = [];
+  const doc = {
+    documentElement: root,
+    events,
+    createElement: (tag) => new El(tag),
+    createTextNode: (value) => new Text(value),
+    createDocumentFragment: () => new Fragment(),
+    querySelectorAll: (selector) => root.querySelectorAll(selector),
+    dispatchEvent: (event) => events.push(event.type + ':' + event.detail.lang),
+  };
+  return doc;
+}
+
+const api = require(process.env.AZ_I18N_JS);
+
+// ---- the language choice, and the boot snippet that must choose the same ----
+const released = ['de', 'fr', 'pt-BR'];
+const picks = [
+  [[], '', null, ['de'], 'en'],
+  [released, '', null, ['en-US'], 'en'],
+  [released, '', null, ['de-AT', 'en'], 'de'],
+  [released, '', null, ['fr-CA'], 'fr'],
+  [released, '', null, ['pt'], 'pt-BR'],
+  [released, '', null, ['pt-PT', 'en'], 'pt-BR'],
+  [released, '', null, ['ja', 'de'], 'de'],
+  [released, '', null, ['en', 'de'], 'en'],
+  [released, '', null, [], 'en'],
+  [released, '?lang=fr', 'de', ['en'], 'fr'],
+  [released, '?lang=xx', null, ['de'], 'en'],
+  [released, '?x=1&lang=pt', null, ['de'], 'pt-BR'],
+  [released, '', 'de', ['fr'], 'de'],
+  [released, '', 'en', ['de'], 'en'],
+  [released, '', 'xx', ['de'], 'en'],
+];
+for (const [codes, search, stored, browser, want] of picks) {
+  const got = api.pick(codes, search, stored, browser);
+  same(got, want, `pick ${JSON.stringify([codes, search, stored, browser])}`);
+  const boot = process.env.AZ_I18N_BOOT.replace('__CODES__', JSON.stringify(codes));
+  const marks = [];
+  const documentElement = {
+    setAttribute: (k) => marks.push('set ' + k),
+    removeAttribute: (k) => marks.push('remove ' + k),
+  };
+  const run = new Function('document', 'location', 'localStorage', 'navigator', 'setTimeout', boot);
+  run(
+    { documentElement },
+    { search },
+    { getItem: () => stored },
+    { languages: browser },
+    (fn) => marks.push('timer')
+  );
+  const hides = marks.includes('set data-i18n-wait');
+  check(hides === (want !== 'en'), `the boot snippet hides the page exactly when pick leaves English: ${JSON.stringify([codes, search, stored, browser])} -> ${marks}`);
+}
+
+// ---- messages, shared with the Rust side ----
+for (const c of JSON.parse(fs.readFileSync(process.env.AZ_I18N_CASES, 'utf8'))) {
+  same(api.toHtml(api.build(c.json, c.vars, c.lang)), c.text, 'case: ' + c.name);
+}
+
+// ---- the page ----
+function page() {
+  const intro = h('p', { class: 'dropcap-kanzlei dc-R', 'data-accent': 'green', 'data-i18n-dc': 'intro' }, h('span', { class: 'dropcap' }, 'R'), 'eader text');
+  return h(
+    'html',
+    { lang: 'en', 'data-i18n-areas': 'shell' },
+    h('head', {}, h('title', { 'data-i18n': 'title' }, 'Home')),
+    h(
+      'body',
+      {},
+      h('a', { href: '#main', class: 'skip', 'data-i18n': 'skip' }, 'Skip to main content'),
+      h('p', { 'data-i18n': 'credit' }, h('a', { 'data-n': 'amdg', href: 'https://x.example/', target: '_blank' }, 'A.M.D.G.'), ' - Project 2026'),
+      h('button', { 'aria-label': 'Light / dark', title: 'Light / dark', 'data-i18n-attr': 'aria-label:lamp,title:lamp' }, h('svg', {}), ''),
+      h('li', { 'data-i18n-t': 'item' }, h('svg', {}), ' Item '),
+      intro,
+      h('div', { 'data-i18n-en': '' }, 'English only'),
+      h('span', { 'data-i18n': 'count', 'data-i18n-args': '{"":{"n":"3"}}' }, '3 things'),
+      h('span', { 'data-i18n': 'missing' }, 'Not translated')
+    )
+  );
+}
+const de = {
+  title: 'Startseite',
+  skip: 'Zum Hauptinhalt springen',
+  credit: [{ e: 'a', n: 'amdg', c: ['A.M.D.G.'] }, ' - Projekt 2026'],
+  lamp: 'Hell / dunkel',
+  item: 'Eintrag',
+  intro: 'Dies ist der Anfang.',
+  count: [{ s: 'n', k: { one: [{ v: 'n' }, ' Sache'], other: [{ v: 'n' }, ' Sachen'] }, d: 'other' }],
+};
+
+const root = page();
+const doc = fakeDocument(root);
+const before = html(root);
+api.apply(doc, de, 'de');
+const after = html(root);
+check(after.includes('<title data-i18n="title">Startseite</title>'), 'a text is replaced');
+check(after.includes('>Zum Hauptinhalt springen</a>'), 'a link keeps its address and gets the text');
+check(after.includes('<a data-n="amdg" href="https://x.example/" target="_blank">A.M.D.G.</a> - Projekt 2026'), 'a rich text clones the anchor of the English page, with its address');
+check(after.includes('aria-label="Hell / dunkel"') && after.includes('title="Hell / dunkel"'), 'attributes are set');
+check(after.includes('<li data-i18n-t="item"><svg></svg> Eintrag </li>'), 'only the first text changes, the whitespace stays');
+check(after.includes('class="dropcap-kanzlei dc-D"') && after.includes('<span class="dropcap">D</span>ies ist der Anfang.'), 'the drop cap follows the new first letter');
+check(after.includes('<div data-i18n-en="" lang="en">English only</div>'), 'a text that stays English says so');
+check(after.includes('>3 Sachen</span>'), 'a plural is chosen by the number');
+check(after.includes('<span data-i18n="missing" lang="en">Not translated</span>'), 'a key that is missing leaves the English and says so');
+check(after.includes('<html data-i18n-areas="shell" lang="de">'), 'the page says its language');
+
+// an accented capital has no initial
+const accented = { ...de, intro: 'Ärgerlich ist das.' };
+api.apply(doc, accented, 'de');
+const again = html(root);
+check(again.includes('<p data-accent="green" data-i18n-dc="intro">Ärgerlich ist das.</p>') || again.includes('data-i18n-dc="intro">Ärgerlich ist das.</p>'), 'a capital that is no letter A to Z has no initial: ' + again);
+check(!again.includes('dropcap-kanzlei'), 'and the paragraph loses the class');
+
+// back to English: the page is as it was, byte for byte
+api.apply(doc, {}, 'en');
+same(html(root), before, 'English restores the page');
+
+// ---- a whole start: the switcher, the dictionaries, the choice of the reader ----
+async function whole() {
+  const root2 = page();
+  const body = root2.childNodes[1];
+  const nav = h('nav', { class: 'site-lang', hidden: '' }, h('button', { 'data-site-lang': 'en', 'aria-pressed': 'true' }, 'English'), h('button', { 'data-site-lang': 'de', 'aria-pressed': 'false' }, 'Deutsch'));
+  body.appendChild(nav);
+  root2.setAttribute('data-i18n-wait', '');
+  const doc2 = fakeDocument(root2);
+  doc2.defaultView = null;
+  const fetched = [];
+  const store = {};
+  const win = {
+    document: doc2,
+    location: { search: '' },
+    navigator: { languages: ['de-DE', 'en'] },
+    localStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => (store[k] = v) },
+    CustomEvent: function (type, init) {
+      this.type = type;
+      this.detail = init.detail;
+    },
+    fetch: (url) => {
+      fetched.push(url);
+      return Promise.resolve({ ok: url === '/i18n/de/shell.json', json: () => Promise.resolve({ _: { lang: 'de' }, ...de }) });
+    },
+  };
+  win.fetch.bind = () => win.fetch;
+  doc2.defaultView = win;
+  await api.start(win);
+  same(fetched, ['/i18n/de/shell.json'], 'the dictionary of the area is fetched once');
+  check(html(root2).includes('>Zum Hauptinhalt springen</a>'), 'start shows German for a German browser');
+  check(!root2.hasAttribute('data-i18n-wait'), 'the page is shown again');
+  check(!nav.hasAttribute('hidden'), 'the switcher is shown');
+  same(nav.childNodes.map((b) => b.getAttribute('aria-pressed')), ['false', 'true'], 'the pressed button is the language');
+  same(doc2.events, ['azlin:i18n:de'], 'an event tells the scripts');
+  same(api.t('lamp', 'Light'), 'Hell / dunkel', 'a script asks for a key');
+  same(api.t('nothing', 'Fallback'), 'Fallback', 'and gets its own words for a key that is missing');
+  nav.childNodes[0].click();
+  await new Promise((resolve) => setImmediate(resolve));
+  check(html(root2).includes('>Skip to main content</a>'), 'English is back');
+  same(store['azlin-site-lang'], 'en', 'the choice is kept');
+  same(api.lang(), 'en', 'the script says the language');
+}
+whole().then(
+  () => console.log('ok ' + checks),
+  (e) => fail(String(e && e.stack || e))
+);
