@@ -37,3 +37,9 @@ rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5", fea
 [lib]
 name = "azlin_tls"
 path = "src/lib.rs"
+
+# Asks hosts whether they take a hybrid key exchange group (by hand, or a step of a run).
+[[example]]
+name = "probe"
+path = "examples/probe.rs"
+required-features = ["ureq"]
