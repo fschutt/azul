@@ -159,6 +159,25 @@ fn probe_1_a_sort_while_the_button_is_down_moves_the_origin() {
     println!("PROBE 2h the order changes under a held button: the origin was row {origin_before}, position 2 now shows row {origin_after}; the drag to position 4 selects {:?}", keys(&mv.view));
 }
 
+#[test]
+fn probe_1_ctrl_drag_and_draggable_rows() {
+    let mut t = small();
+    let geo = geometry(&t);
+    t.view = click_select(&t, &t.view, 1, false, false);
+    t.view = click_select(&t, &t.view, 8, false, true);
+    let down = press(&t, &geo, Hit::Cell(5, 0), false, true, (0.0, 0.0)).unwrap();
+    println!("PROBE 7a rows 1 and 8 selected, Ctrl+press on row 5: keys={:?} drag={:?}", keys(&down.view), down.view.drag.kind);
+    t.view = down.view;
+    let mv = drag_move(&t, &geo, Some(7), (0.0, 0.0)).unwrap();
+    println!("PROBE 7b then the drag to row 7: keys={:?}", keys(&mv.view));
+    let d = small().with_rows_draggable(true);
+    let geo = geometry(&d);
+    let down = press(&d, &geo, Hit::Cell(2, 0), false, false, (0.0, 0.0)).unwrap();
+    println!("PROBE 7c rows_draggable=true, press on an unselected row: drag.kind={:?}", down.view.drag.kind);
+    let mv = drag_move(&d.clone().with_view(down.view), &geo, Some(5), (0.0, 0.0));
+    println!("PROBE 7d then a move to row 5: {:?}", mv.map(|e| e.kind));
+}
+
 // ---- ask 1: right click ----
 
 #[test]
