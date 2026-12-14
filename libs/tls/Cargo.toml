@@ -1,0 +1,39 @@
+[package]
+name = "azlin-tls"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The TLS client policy of the Azlin programs: the key exchange groups a client offers to one host,
+    and what happens when a host takes none of them. The default is the hybrid groups only (no
+    classical fallback). A host that cannot do better is reached only through an explicit, named
+    allowance of the caller, with a reason, logged on every use and expiring. A refusal is a
+    diagnostic that names the host and the groups. The provider and the agents are built here and
+    nowhere else in the libs and apps.
+"""
+publish = false
+
+[features]
+default = []
+# `Agents`: a strict ureq agent and, when the caller named a host, a second one for those hosts.
+ureq = ["dep:ureq", "rustls-rustcrypto/ureq"]
+
+[dependencies]
+# The policy, the peer rules and the diagnostic: no TLS library, no I/O.
+azlin-crypto = { path = "../crypto", default-features = false }
+# The same rustls and the same provider (the owner's fork) as the rest of the tree: no crate enters Cargo.lock.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
+rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
+ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider"], optional = true }
+
+[dev-dependencies]
+# Throwaway roots and a loopback TLS server (azul-core's tls_testing). Tests only: libazul must not
+# COMPILE azul-core (scripts/demo_gate.py).
+azul-core = { path = "../../core", default-features = false, features = ["std", "tls-testing"] }
+ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5", features = ["ureq"] }
+
+[lib]
+name = "azlin_tls"
+path = "src/lib.rs"

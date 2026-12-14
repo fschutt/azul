@@ -1614,6 +1614,15 @@ jobs:
           ./scripts/zero_test_guard.sh --strict azul-crypto-tests.txt
           cargo check -p azlin-crypto --tests --no-default-features
 
+      - name: Run azlin-tls tests
+        run: |
+          set -o pipefail
+          # The TLS client policy (hybrid groups for every host, a classical group only through a named allowance, the refusal
+          # that names the host and the groups). The agents are a feature of the crate.
+          cargo test -p azlin-tls --all-features --no-fail-fast 2>&1 | tee azlin-tls-tests.txt
+          ./scripts/zero_test_guard.sh --strict azlin-tls-tests.txt
+          cargo check -p azlin-tls --tests --no-default-features
+
       - name: Run azlin-secrets tests
         run: |
           set -o pipefail
