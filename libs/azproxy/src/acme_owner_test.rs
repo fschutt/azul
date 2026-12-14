@@ -1,0 +1,471 @@
+//! The tests of `acme_owner.rs`: what the owner's computer asks, writes and says. The authority is the one of `ca_test.rs`; the servers
+//! are a scripted ssh that answers each script from a list (`scripted_test.rs`), and the scripts themselves are read, never run on a
+//! server, except that each is given to `sh -n`.
+
+use std::{cell::RefCell, sync::Arc};
+
+use azul_crypto::rng::testing::SeqRng;
+use azul_storage::testing::TempDir;
+
+use super::*;
+use crate::{
+    ca::{ca, Ca, SharedCa, Zone, DIRECTORY, HOST},
+    pki,
+};
+
+fn authority() -> Arc<Ca> {
+    let zone: Zone = Arc::default();
+    Arc::new(ca(&zone))
+}
+
+fn connect_to(authority: &Arc<Ca>) -> impl Fn(&str) -> Result<Box<dyn Transport>, String> {
+    let authority = Arc::clone(authority);
+    move |_| Ok(Box::new(SharedCa(Arc::clone(&authority))) as Box<dyn Transport>)
+}
+
+fn ask() -> Ask<'static> {
+    Ask { host: HOST, staging: false, directory: Some(DIRECTORY), accept_terms: true, email: None, new_account: false, renew: false, wait_seconds: 30 }
+}
+
+fn rng() -> SeqRng {
+    SeqRng::counting(1, 4096)
+}
+
+fn no_sleep(_: u64) {}
+
+fn plan_of(dir: &TempDir, renew: bool) -> Plan {
+    let home = Home::new(dir.path().join("home"));
+    let (account, _) = acme::account_key(&home, "main", DIRECTORY, &mut rng(), false).unwrap();
+    let settings = acme_site::Settings { directory: DIRECTORY.to_string(), contact: Some("me@example.org".to_string()), terms: Some("https://ca.test/terms.pdf".to_string()) };
+    Plan::new(HOST, settings, &account, renew, 30).unwrap()
+}
+
+#[test]
+fn the_authority_is_a_word_for_the_two_that_are_known_and_an_address_for_any_other() {
+    assert_eq!(directory_of(None, false).unwrap(), acme::LETS_ENCRYPT);
+    assert_eq!(directory_of(Some("letsencrypt"), false).unwrap(), acme::LETS_ENCRYPT);
+    assert_eq!(directory_of(None, true).unwrap(), acme::LETS_ENCRYPT_STAGING);
+    assert_eq!(directory_of(Some("letsencrypt-staging"), false).unwrap(), acme::LETS_ENCRYPT_STAGING);
+    assert_eq!(directory_of(Some("https://ca.test/dir"), false).unwrap(), "https://ca.test/dir");
+    let both = directory_of(Some("https://ca.test/dir"), true).unwrap_err();
+    assert_eq!(both.exit, exit::USAGE);
+    assert!(both.message.contains("--staging") && both.message.contains("--acme-directory"), "{}", both.message);
+}
+
+#[test]
+fn a_plan_has_the_thumbprint_of_the_key_and_refuses_a_host_that_is_no_name() {
+    let dir = TempDir::new("azproxy-acme-owner");
+    let plan = plan_of(&dir, false);
+    assert_eq!(plan.thumbprint.len(), 43);
+    assert!(plan.key_pem.starts_with("-----BEGIN PRIVATE KEY-----"));
+    let account = Es256Key::from_secret(&[3u8; 32]).unwrap();
+    for bad in ["", "localhost", "Upper.test", "a b.test", "a;b.test", "*.test"] {
+        assert_eq!(Plan::new(bad, plan.settings.clone(), &account, false, 30).err().unwrap().exit, exit::USAGE, "{bad:?}");
+    }
+}
+
+#[test]
+fn what_a_server_says_about_port_80_is_read_and_each_trouble_is_a_sentence_with_the_command_that_mends_it() {
+    let said = |https: &str, redirect: &str, port80: &str| format!("AZ-ACME-THUMBPRINT=abc-_\nAZ-ACME-HTTPS={https}\nAZ-ACME-REDIRECT={redirect}\nAZ-ACME-DIRECTORY=ca.test\nAZ-ACME-PORT80={port80}\n");
+    let good = Facts::read(&said("on", "80", "ours")).unwrap();
+    assert_eq!(good, Facts { https: true, redirect: Some(80), port80: Port80::Ours, thumbprint: "abc-_".to_string() });
+    assert_eq!(good.problem("web1"), None);
+    assert_eq!(Facts::read(&said("on", "80", "unknown")).unwrap().problem("web1"), None, "a server without ss cannot tell, and is not refused for that");
+    let off = Facts::read(&said("off", "none", "free")).unwrap().problem("web1").unwrap();
+    assert!(off.starts_with("web1: HTTPS is off") && off.ends_with("azproxy install --server web1 --public"), "{off}");
+    let none = Facts::read(&said("on", "none", "free")).unwrap().problem("web1").unwrap();
+    assert!(none.contains("no listener on port 80") && none.ends_with("azproxy install --server web1 --public"), "{none}");
+    let moved = Facts::read(&said("on", "8080", "free")).unwrap().problem("web1").unwrap();
+    assert!(moved.contains("on port 8080") && moved.ends_with("azproxy install --server web1 --public --redirect-port 80"), "{moved}");
+    let taken = Facts::read(&said("on", "80", "taken:nginx (pid 412)")).unwrap();
+    assert_eq!(taken.port80, Port80::Taken("nginx (pid 412)".to_string()));
+    assert!(taken.problem("web1").unwrap().contains("port 80 is taken by nginx (pid 412)"), "{:?}", taken.problem("web1"));
+    let free = Facts::read(&said("on", "80", "free")).unwrap().problem("web1").unwrap();
+    assert!(free.contains("nothing listens on port 80") && free.ends_with("azproxy status --proxy web1"), "{free}");
+}
+
+#[test]
+fn an_answer_that_is_not_the_facts_is_not_read_and_what_is_read_is_made_clean() {
+    assert_eq!(Facts::read(""), None);
+    assert_eq!(Facts::read("AZ-ACME-HTTPS=on\nAZ-ACME-REDIRECT=80\nAZ-ACME-PORT80=ours\n"), None, "no thumbprint");
+    assert_eq!(Facts::read("AZ-ACME-THUMBPRINT=a\nAZ-ACME-HTTPS=maybe\nAZ-ACME-REDIRECT=80\nAZ-ACME-PORT80=ours\n"), None);
+    assert_eq!(Facts::read("AZ-ACME-THUMBPRINT=a\nAZ-ACME-HTTPS=on\nAZ-ACME-REDIRECT=99999\nAZ-ACME-PORT80=ours\n"), None);
+    let dirty = Facts::read("AZ-ACME-THUMBPRINT=a b\u{7}c;$(x)\nAZ-ACME-HTTPS=on\nAZ-ACME-REDIRECT=80\nAZ-ACME-PORT80=taken:ng\u{1b}[31minx\n").unwrap();
+    assert_eq!(dirty.thumbprint, "abcx");
+    assert_eq!(dirty.port80, Port80::Taken("ng[31minx".to_string()), "no escape sequence reaches the terminal");
+}
+
+#[test]
+fn a_report_of_a_server_is_words_for_the_person_and_says_whether_it_is_good() {
+    let reported = |outcome: &str, certificate: &str, note: &str| Reported { outcome: outcome.to_string(), certificate: certificate.to_string(), note: note.to_string() };
+    let issued = reported("issued", "serving, 89 days left", "89 days left, serving. This proxy renews it by itself, at a third of its lifetime, from 2027-03-01 00:00 UTC.");
+    assert!(issued.good() && issued.words("web1").starts_with("web1: 89 days left, serving."));
+    let limit = reported("limit", "none", "no certificate yet: waiting for the CA's weekly limit. Next try in 24 h.");
+    assert!(limit.good(), "a wait for the limit is not a failure");
+    assert_eq!(limit.words("web6"), "web6: no certificate yet: waiting for the CA's weekly limit. Next try in 24 h.");
+    let failed = reported("failed", "none", "URGENT: no certificate. The authority did not give one 1 time since 2027-01-15 08:00 UTC; last: \"no\". Next try in 1 h.");
+    assert!(!failed.good() && failed.words("web2").starts_with("web2: URGENT: no certificate."));
+    let waiting = reported("", "none", "");
+    assert!(!waiting.good());
+    assert!(waiting.words("web3").contains("no try yet in the time that was waited") && waiting.words("web3").ends_with("azproxy status --proxy web3"));
+    let had = reported("", "serving, 40 days left", "40 days left, serving. This proxy renews it by itself, at a third of its lifetime, from 2027-02-01 00:00 UTC.");
+    assert!(had.good() && had.words("web4").starts_with("web4: 40 days left, serving."), "a server that had a certificate before is good");
+    let read = Reported::read("AZ-ACME-CERT=serving, 89 days left\nAZ-ACME-NOTE=ok\u{7}\nAZ-ACME-OUTCOME=issued\n");
+    assert_eq!(read, reported("issued", "serving, 89 days left", "ok"));
+    assert_eq!(Reported::read(""), Reported::default());
+}
+
+#[test]
+fn the_sentences_about_the_terms_and_staging_say_what_to_do() {
+    assert_eq!(terms_sentence(acme::LETS_ENCRYPT, "https://letsencrypt.org/terms.pdf"), "acme-v02.api.letsencrypt.org has terms of service: https://letsencrypt.org/terms.pdf. Read them, and if you agree add --accept-terms");
+    let mut out = Vec::new();
+    say_staging(&mut out);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.starts_with("staging: ") && text.contains("no browser trusts") && text.contains("without --staging"), "{text}");
+    assert_eq!((no_transport("cannot be made").exit, no_transport("x").code.as_str()), (exit::REFUSED, "acme-transport"));
+}
+
+#[test]
+fn terms_that_are_not_accepted_stop_everything_before_a_key_is_made() {
+    let dir = TempDir::new("azproxy-acme-owner");
+    let home = Home::new(dir.path().join("home"));
+    let authority = authority();
+    let connect = connect_to(&authority);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let refused = prepare(&home, "main", &Ask { accept_terms: false, ..ask() }, &connect, &mut rng(), &no_sleep, &mut out, &mut err).err().unwrap();
+    assert_eq!((refused.exit, refused.code.as_str()), (exit::REFUSED, "terms-not-accepted"));
+    assert!(refused.message.contains("ca.test has terms of service: https://ca.test/terms.pdf") && refused.message.contains("--accept-terms"), "{}", refused.message);
+    assert!(!acme::acme_dir(&home).exists(), "no account key is made before the person has read the terms");
+    assert_eq!(authority.log(), ["GET /directory"], "nothing but the directory was asked");
+    assert!(out.is_empty());
+}
+
+#[test]
+fn accepted_terms_make_the_account_key_once_and_the_plan_has_what_the_person_typed_and_nothing_else() {
+    let dir = TempDir::new("azproxy-acme-owner");
+    let home = Home::new(dir.path().join("home"));
+    let authority = authority();
+    let connect = connect_to(&authority);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let plan = prepare(&home, "main", &ask(), &connect, &mut rng(), &no_sleep, &mut out, &mut err).unwrap();
+    assert_eq!(plan.settings, acme_site::Settings { directory: DIRECTORY.to_string(), contact: None, terms: Some("https://ca.test/terms.pdf".to_string()) }, "no contact address unless the person typed one");
+    let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
+    assert_eq!(out, format!("account of main at ca.test: key {}\n", plan.thumbprint));
+    assert!(err.contains("you agreed to the terms of service of ca.test: https://ca.test/terms.pdf") && err.contains("a new account key for ca.test is in "), "{err}");
+    assert!(!out.contains("PRIVATE KEY") && !err.contains("PRIVATE KEY"));
+    let again = prepare(&home, "main", &ask(), &connect, &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap();
+    assert_eq!(again.thumbprint, plan.thumbprint, "the account key is kept");
+    let renewed = prepare(&home, "main", &Ask { new_account: true, email: Some("me@example.org"), ..ask() }, &connect, &mut SeqRng::counting(100, 4096), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap();
+    assert_ne!(renewed.thumbprint, plan.thumbprint, "--new-account makes a new key");
+    assert_eq!(renewed.settings.contact.as_deref(), Some("me@example.org"));
+    let other = prepare(&home, "pages", &ask(), &connect, &mut SeqRng::counting(50, 4096), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap();
+    assert_ne!(other.thumbprint, renewed.thumbprint, "a proxy of its own has an account of its own");
+}
+
+#[test]
+fn staging_is_said_and_the_directory_that_is_asked_is_the_staging_one() {
+    let dir = TempDir::new("azproxy-acme-owner");
+    let home = Home::new(dir.path().join("home"));
+    let asked = RefCell::new(Vec::new());
+    let connect = |directory: &str| -> Result<Box<dyn Transport>, String> {
+        asked.borrow_mut().push(directory.to_string());
+        Err("not reached in this test".to_string())
+    };
+    let mut err = Vec::new();
+    let failure = prepare(&home, "main", &Ask { staging: true, directory: None, ..ask() }, &connect, &mut rng(), &no_sleep, &mut Vec::new(), &mut err).err().unwrap();
+    assert_eq!(failure.code, "acme-transport");
+    assert_eq!(asked.into_inner(), [acme::LETS_ENCRYPT_STAGING]);
+    assert!(String::from_utf8(err).unwrap().starts_with("staging: this is the test service of Let's Encrypt"));
+    let usage = prepare(&home, "main", &Ask { staging: true, ..ask() }, &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).err().unwrap();
+    assert_eq!(usage.exit, exit::USAGE);
+    let no_wait = prepare(&home, "main", &Ask { wait_seconds: 0, ..ask() }, &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).err().unwrap();
+    assert_eq!(no_wait.exit, exit::USAGE);
+}
+
+#[test]
+fn a_proxy_on_this_computer_gets_the_files_with_the_modes_of_a_secret() {
+    let dir = TempDir::new("azproxy-acme-owner");
+    let home = Home::new(dir.path().join("home"));
+    let authority = authority();
+    let proxy = Store::new(dir.path().join("proxy"));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let status = run_local(&home, &proxy, &Ask { renew: true, ..ask() }, &connect_to(&authority), &mut rng(), &no_sleep, &mut out, &mut err).unwrap();
+    assert_eq!(status, 0);
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("in place for www.example.test: the account key and the settings") && out.contains("renews it by itself"), "{out}");
+    assert!(out.lines().last().unwrap().starts_with("Next: azproxy status --root "), "{out}");
+    let site = proxy.site(HOST).unwrap();
+    let settings = acme_site::Settings::load(&site).unwrap();
+    assert_eq!(settings.directory, DIRECTORY);
+    let key = acme::read_key(&proxy.acme_account_file(), "the account key").unwrap();
+    assert_eq!(std::fs::read_to_string(proxy.acme_thumbprint_file()).unwrap(), format!("{}\n", acme::thumbprint(&key)));
+    assert!(site.acme_now_file().is_file(), "--renew asks for a certificate now");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&proxy.acme_account_file()), mode(&proxy.acme_thumbprint_file()), mode(&site.acme_file())), (0o600, 0o600, 0o600));
+        assert_eq!(mode(&proxy.acme_dir()), 0o700);
+    }
+    let again = Store::new(dir.path().join("second"));
+    run_local(&home, &again, &ask(), &connect_to(&authority), &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap();
+    assert!(!again.site(HOST).unwrap().acme_now_file().exists());
+}
+
+#[test]
+fn install_local_replaces_the_files_of_an_earlier_run() {
+    let dir = TempDir::new("azproxy-acme-owner");
+    let proxy = Store::new(dir.path().join("proxy"));
+    let first = plan_of(&dir, false);
+    install_local(&proxy, &first).unwrap();
+    let second = Plan { settings: acme_site::Settings { contact: None, ..first.settings.clone() }, ..plan_of(&dir, false) };
+    install_local(&proxy, &second).unwrap();
+    assert_eq!(acme_site::Settings::load(&proxy.site(HOST).unwrap()).unwrap().contact, None);
+}
+
+#[cfg(feature = "install")]
+mod ssh_flow {
+    use azworkspace_core::ssh::pin;
+
+    use super::*;
+    use crate::{
+        home::ProxyRecord,
+        scripted::{output, Scripted},
+        unit::Instance,
+    };
+    use azlin_sdt::network::Network;
+
+    const SHA: &str = "sha256 0123456789abcdef";
+
+    fn parses(script: &str) {
+        use std::{
+            io::Write as _,
+            process::{Command, Stdio},
+        };
+        let mut child = Command::new("sh").arg("-n").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}\n{script}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn record(name: &str) -> ProxyRecord {
+        ProxyRecord { name: name.to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
+    }
+
+    /// A home with the servers `web1` and `web2` in the network `main`, and a scripted ssh that answers in turn.
+    fn setup(answers: Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>>) -> (TempDir, Home, Scripted) {
+        let dir = TempDir::new("azproxy-acme-owner");
+        let home = Home::new(dir.path().join("home"));
+        let mut network = Network::new("main").unwrap();
+        for name in ["web1", "web2"] {
+            home.save_record(&record(name)).unwrap();
+            network.add(name).unwrap();
+        }
+        home.save_network(&network).unwrap();
+        let ssh = Scripted::new(1).answering(answers);
+        pin(&home.known_hosts(), &ssh.key).unwrap();
+        (dir, home, ssh)
+    }
+
+    fn thumbprint_of_account(home: &Home) -> String {
+        let (key, _) = acme::account_key(home, "main", DIRECTORY, &mut rng(), false).unwrap();
+        acme::thumbprint(&key)
+    }
+
+    fn facts(thumbprint: &str, https: &str, redirect: &str, port80: &str) -> String {
+        format!("AZ-ACME-THUMBPRINT={thumbprint}\nAZ-ACME-HTTPS={https}\nAZ-ACME-REDIRECT={redirect}\nAZ-ACME-DIRECTORY=ca.test\nAZ-ACME-PORT80={port80}\n")
+    }
+
+    fn armed(thumbprint: &str) -> String {
+        format!("{}AZ-SITE=www.example.test\nAZ-STATE=armed\n", facts(thumbprint, "on", "80", "ours"))
+    }
+
+    fn went(outcome: &str, note: &str) -> String {
+        format!("AZ-ACME-CERT=serving, 89 days left, {SHA}\nAZ-ACME-NOTE={note}\nAZ-ACME-OUTCOME={outcome}\nAZ-SITE=www.example.test\nAZ-STATE=changed\n")
+    }
+
+    const OK_NOTE: &str = "89 days left, serving. This proxy renews it by itself, at a third of its lifetime, from 2027-03-01 00:00 UTC.";
+
+    #[test]
+    fn every_step_is_valid_shell_and_the_key_is_in_a_here_document_and_in_no_argument() {
+        let dir = TempDir::new("azproxy-acme-owner");
+        let plan = plan_of(&dir, false);
+        let body: Vec<&str> = plan.key_pem.lines().filter(|line| !line.starts_with("-----")).collect();
+        for step in [Step::Check, Step::Arm, Step::Go] {
+            let script = script(&plan, &Instance::default(), step, &mut SeqRng::new(&[0xab; 64])).unwrap();
+            parses(&script);
+            for placeholder in ["@ROOT@", "@BIN@", "@USER@", "@CONFIG@", "@SITE@", "@MARKER@", "@RENEW@", "@TRIES@", "@KEY@", "@SETTINGS@"] {
+                assert!(!script.contains(placeholder), "{step:?}: {placeholder} was not replaced\n{script}");
+            }
+            for line in script.lines().filter(|line| line.contains("$BIN") || line.contains("$SUDO")) {
+                assert!(!body.iter().any(|part| line.contains(part)), "{step:?}: the key is in an argument: {line}");
+            }
+            assert_eq!(script.contains(body[0]), step != Step::Go, "{step:?}: only the steps that need the key carry it");
+            assert!(script.contains("SITE=www.example.test\n"), "{step:?}");
+        }
+        let check = script(&plan, &Instance::default(), Step::Check, &mut SeqRng::new(&[0xab; 64])).unwrap();
+        assert!(check.contains("<<'AZPROXY_END_ABABABABABABABAB'\n-----BEGIN PRIVATE KEY-----") && check.contains("acme-check --root \"$ROOT\" --site \"$SITE\" --key-file \"$TMP/key\" --settings-file \"$TMP/settings\""), "{check}");
+        assert!(!check.contains("acme-hold") && !check.contains("account.key"), "the check writes nothing");
+        assert!(check.contains("AZ-ACME-PORT80=ours") && check.contains("sport = :80"));
+    }
+
+    #[test]
+    fn the_hold_is_put_in_place_before_the_settings_and_taken_away_last() {
+        let dir = TempDir::new("azproxy-acme-owner");
+        let plan = plan_of(&dir, false);
+        let arm = script(&plan, &Instance::default(), Step::Arm, &mut SeqRng::new(&[1; 64])).unwrap();
+        let (hold, key, acme_txt) = (arm.find("acme-hold\"").unwrap(), arm.find("account.key\"").unwrap(), arm.find("acme.txt\"").unwrap());
+        assert!(hold < key && key < acme_txt, "the hold first, the settings (which make a server answer) last\n{arm}");
+        assert!(arm.find("acme-check").unwrap() < hold, "the pair is checked before anything is put in place");
+        assert!(arm.contains("install -m 0600 -o azproxy -g azproxy \"$TMP/key\"") && arm.contains("install -d -m 0700 -o azproxy -g azproxy"), "{arm}");
+        let go = script(&plan, &Instance::default(), Step::Go, &mut SeqRng::new(&[1; 64])).unwrap();
+        assert!(go.contains("rm -f \"$ROOT/sites/$SITE/state/acme-hold\""), "{go}");
+        assert!(go.contains(&format!("seq 1 {}", plan.wait_seconds / 2)));
+        assert!(go.contains("if [ 0 = 1 ]") && !go.contains("if [ 1 = 1 ]"));
+        let renew = script(&plan_of(&dir, true), &Instance::default(), Step::Go, &mut SeqRng::new(&[1; 64])).unwrap();
+        assert!(renew.contains("if [ 1 = 1 ]") && renew.contains("acme-now\""), "{renew}");
+    }
+
+    #[test]
+    fn a_marker_that_is_in_the_text_is_not_used_and_a_host_that_is_no_name_is_refused() {
+        let dir = TempDir::new("azproxy-acme-owner");
+        let mut plan = plan_of(&dir, false);
+        plan.settings.contact = Some("AZPROXY_END_ABABABABABABABAB@example.org".to_string());
+        let mut bytes = vec![0xab; 8];
+        bytes.extend_from_slice(&[0xcd; 8]);
+        let script = script(&plan, &Instance::default(), Step::Check, &mut SeqRng::new(&bytes)).unwrap();
+        assert!(script.contains("<<'AZPROXY_END_CDCDCDCDCDCDCDCD'"), "{script}");
+        plan.host = "../x".to_string();
+        assert_eq!(script(&plan, &Instance::default(), Step::Check, &mut SeqRng::new(&[1; 64])).unwrap_err().exit, exit::USAGE);
+    }
+
+    #[test]
+    fn two_servers_are_checked_armed_and_let_go_in_this_order_and_the_person_reads_each() {
+        let (dir, home, ssh) = setup(Vec::new());
+        let thumb = thumbprint_of_account(&home);
+        *ssh.answers.lock().unwrap() = vec![
+            output(0, &facts(&thumb, "on", "80", "ours"), ""),
+            output(0, &facts(&thumb, "on", "80", "ours"), ""),
+            output(0, &armed(&thumb), ""),
+            output(0, &armed(&thumb), ""),
+            output(0, &went("issued", OK_NOTE), ""),
+            output(0, &went("issued", OK_NOTE), ""),
+        ];
+        let authority = authority();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority), &mut rng(), &no_sleep, &mut out, &mut err).unwrap();
+        assert_eq!(status, 0);
+        let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
+        assert!(out.contains("web1: can answer the authority on port 80\nweb2: can answer the authority on port 80\n"), "{out}");
+        assert!(out.contains(&format!("web1: {OK_NOTE}\nweb2: {OK_NOTE}\n")), "{out}");
+        assert!(out.contains("main: 2 of 2 servers have their certificate\n") && out.lines().last() == Some("Next: azproxy status --network main"), "{out}");
+        for step in ["[1/3] checking 2 servers", "[2/3] putting the account key and the settings on 2 servers", "[3/3] every server answers the authority now"] {
+            assert!(err.contains(step), "{step}\n{err}");
+        }
+        let scripts = ssh.scripts();
+        assert_eq!(scripts.len(), 6);
+        for (at, script) in scripts.iter().enumerate() {
+            parses(script);
+            let (check, arm, go) = (script.contains("acme-check"), script.contains("acme-hold\""), script.contains("seq 1 "));
+            assert_eq!((check, arm && !go, go), (at < 4, (2..4).contains(&at), at >= 4), "script {at}");
+        }
+        let key = acme::key_pem(&acme::read_key(&acme::account_file(&home, "main", DIRECTORY).unwrap(), "key").unwrap());
+        for line in key.lines().filter(|line| !line.starts_with("-----")) {
+            assert!(!out.contains(line) && !err.contains(line), "the key is shown");
+        }
+        drop(dir);
+    }
+
+    #[test]
+    fn a_server_that_cannot_answer_the_authority_stops_the_command_before_anything_is_written() {
+        let (_dir, home, ssh) = setup(Vec::new());
+        let thumb = thumbprint_of_account(&home);
+        *ssh.answers.lock().unwrap() = vec![output(0, &facts(&thumb, "on", "80", "ours"), ""), output(0, &facts(&thumb, "on", "80", "taken:nginx (pid 7)"), "")];
+        let authority = authority();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let failure = run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority), &mut rng(), &no_sleep, &mut out, &mut err).unwrap_err();
+        assert_eq!((failure.exit, failure.code.as_str()), (exit::REFUSED, "acme-not-ready"));
+        assert!(failure.message.contains("1 of 2 servers cannot answer the authority") && failure.message.contains("nothing was changed on any of them"), "{}", failure.message);
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("azproxy: web2: port 80 is taken by nginx (pid 7)"), "{err}");
+        assert_eq!(ssh.scripts().len(), 2, "two checks and nothing else");
+        assert!(ssh.scripts().iter().all(|script| !script.contains("acme-hold\"")));
+        assert!(authority.problems().is_empty());
+    }
+
+    #[test]
+    fn every_trouble_is_one_sentence_for_its_server_and_a_server_that_does_not_answer_is_one_of_them() {
+        let (_dir, home, ssh) = setup(Vec::new());
+        let thumb = thumbprint_of_account(&home);
+        *ssh.answers.lock().unwrap() = vec![output(0, &facts(&thumb, "off", "none", "free"), ""), output(0, &facts("WRONG", "on", "80", "ours"), "")];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let failure = run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut out, &mut err).unwrap_err();
+        assert!(failure.message.contains("2 of 2 servers cannot answer"), "{}", failure.message);
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains("azproxy: web1: HTTPS is off on this server") && err.contains("azproxy install --server web1 --public"), "{err}");
+        assert!(err.contains("azproxy: web2: the server made another thumbprint of the account key"), "{err}");
+        let (_dir, home, ssh) = setup(vec![output(40, "", "AZ-ERROR=not-installed\n")]);
+        let thumb = thumbprint_of_account(&home);
+        ssh.answers.lock().unwrap().push(output(0, &facts(&thumb, "on", "80", "ours"), ""));
+        let mut err = Vec::new();
+        let failure = run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut err).unwrap_err();
+        assert!(failure.message.contains("1 of 2 servers cannot answer"), "{}", failure.message);
+        assert!(String::from_utf8(err).unwrap().contains("azproxy: web1: "), "the server that is not installed is named");
+    }
+
+    #[test]
+    fn terms_that_are_not_accepted_and_a_proxy_that_is_not_there_stop_before_any_script() {
+        let (_dir, home, ssh) = setup(Vec::new());
+        let failure = run_remote(&ssh, &home, Scope::Network("main"), &Ask { accept_terms: false, ..ask() }, &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        assert_eq!(failure.code, "terms-not-accepted");
+        let failure = run_remote(&ssh, &home, Scope::Proxy("nope"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        assert_eq!((failure.exit, failure.code.as_str()), (exit::REFUSED, "unknown-proxy"));
+        let failure = run_remote(&ssh, &home, Scope::Network("none"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap_err();
+        assert_eq!(failure.exit, exit::REFUSED);
+        assert!(ssh.scripts().is_empty());
+    }
+
+    #[test]
+    fn a_first_try_that_failed_is_a_failure_of_the_command_and_a_limit_is_not() {
+        let (_dir, home, ssh) = setup(Vec::new());
+        let thumb = thumbprint_of_account(&home);
+        let failed = "URGENT: no certificate. The authority did not give one 1 time since 2027-01-15 08:00 UTC; last: \"no\". Next try in 1 h.";
+        let limit = "no certificate yet: waiting for the CA's weekly limit. Next try in 24 h.";
+        *ssh.answers.lock().unwrap() = vec![
+            output(0, &facts(&thumb, "on", "80", "ours"), ""),
+            output(0, &facts(&thumb, "on", "80", "ours"), ""),
+            output(0, &armed(&thumb), ""),
+            output(0, &armed(&thumb), ""),
+            output(0, &went("failed", failed), ""),
+            output(0, &went("limit", limit), ""),
+        ];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut out, &mut err).unwrap();
+        assert_eq!(status, exit::FAILED);
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(&format!("web1: {failed}\nweb2: {limit}\n")), "{out}");
+        assert!(out.contains("main: 1 of 2 servers have their certificate; the others try again by themselves"), "{out}");
+    }
+
+    #[test]
+    fn one_proxy_is_a_scope_of_its_own_with_an_account_of_its_own() {
+        let (_dir, home, ssh) = setup(Vec::new());
+        let (key, _) = acme::account_key(&home, "web1", DIRECTORY, &mut SeqRng::counting(9, 4096), false).unwrap();
+        let thumb = acme::thumbprint(&key);
+        *ssh.answers.lock().unwrap() = vec![output(0, &facts(&thumb, "on", "80", "ours"), ""), output(0, &armed(&thumb), ""), output(0, &went("issued", OK_NOTE), "")];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = run_remote(&ssh, &home, Scope::Proxy("web1"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut out, &mut err).unwrap();
+        assert_eq!(status, 0);
+        assert!(String::from_utf8(out).unwrap().ends_with("Next: azproxy status --proxy web1\n"));
+        assert_eq!(ssh.scripts().len(), 3);
+        assert!(acme::account_file(&home, "web1", DIRECTORY).unwrap().is_file());
+        assert!(!acme::account_file(&home, "main", DIRECTORY).unwrap().exists(), "the account of the network was not made for one proxy");
+    }
+
+    #[test]
+    fn the_certificate_that_was_made_for_the_test_has_the_serial_and_the_key_identifier_of_the_renewal_name() {
+        let pki = pki::make(&[HOST], pki::LONG, 9);
+        let facts = crate::der::facts(&pki.leaf_der).unwrap();
+        assert_eq!(acme::certificate_id(facts.authority_key.as_deref().unwrap(), &facts.serial), acme::certificate_id(&pki::authority_key_of(9), &[2]));
+    }
+}

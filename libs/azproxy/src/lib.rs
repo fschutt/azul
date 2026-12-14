@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 pub mod acme;
+pub mod acme_owner;
 pub mod acme_serve;
 pub mod acme_site;
 pub mod adopt;
