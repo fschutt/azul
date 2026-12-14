@@ -7,9 +7,14 @@
 //! <home>/owner.key        the owner's keys (mode 0600), only on a computer without a keyring: made when the
 //!                         first page is packaged (with a keyring they are an entry of it, see `keychain`)
 //! <home>/sites/<name>     the id of the site that a proxy serves (the same in every version of it)
-//! <home>/networks/<name>  a network: its epoch and the proxies in it (`azproxy network`; AzDrive reads it too)
+//! <home>/networks/<name>  a network: its epoch and the proxies in it (`azproxy network`; AzWorkspace reads and writes it
+//!                         through this library; the `/deploy` of AzDrive does not read it, it puts a page on one proxy)
 //! <home>/network-sites/<name>@<host>
 //!                         the id of the site of that host in that network
+//! <home>/builds/<host>.txt, <host>.sdt
+//!                         the builds of a site that this computer made (`builds`), and the newest file of `deploy`
+//! <home>/folders/<host>.txt
+//!                         the folder, the network and the mode a site was deployed with (`folders`)
 //! ```
 //!
 //! `<home>` is `$AZPROXY_HOME` when it is set, else `$XDG_CONFIG_HOME/azproxy`, else `~/.config/azproxy`.

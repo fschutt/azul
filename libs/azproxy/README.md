@@ -1,8 +1,10 @@
 # azproxy
 
-The mini PageProxy. One program that installs itself on a server over ssh, follows a public link (a `.sdt` file) for
-each site, and serves the newest verified version of each file as static pages, over HTTPS. A file can also be put on it
-by hand. One proxy serves many sites, each by its host.
+The mini PageProxy. Two builds of one program. The one for your computer installs the other on a server over ssh (`azproxy
+install`): the server build is a separate file, made with `--no-default-features` for a static Linux target (musl), and
+the install copies that file; it does not copy itself. The server build follows a public link (a `.sdt` file) for each
+site, and serves the newest verified version of each file as static pages, over HTTPS. A file can also be put on it by
+hand. One proxy serves many sites, each by its host.
 
 Run `azproxy help` for the commands and `azproxy help limits` for every cap and how to change it. The format it reads is
 in `libs/sdt` (`CUT.md` says which part of the specification this version has).
@@ -70,7 +72,8 @@ installed. The others run the old program until they are installed again.
 ## Networks
 
 A network is a name for proxies that get the same pages. It is a file on the owner's computer, `networks/NAME` in the
-folder of azproxy, and AzDrive reads the same file:
+folder of azproxy. AzWorkspace reads and writes the same file through the library of this program. The `/deploy` of AzDrive
+puts a page on one proxy, the one of its record in `proxies/NAME`, and does not read the networks:
 
 ```text
 azproxy network create main one two
@@ -320,3 +323,10 @@ the restart.
 whole flow against the sshd of a CI runner: install, package, connect, serve, update, HTTPS with a rotation, a public
 link through the simulator, a push, and a second site with its own page and certificate. `smoke-network.sh` runs a network
 of two proxies on one server (the first and an instance) with three sites against the same sshd. Runners only.
+`smoke-rollout.sh` runs a rollout over two proxies (staged mode, shares of 5 and 50 percent, a preview, counted versions, `rollout` and
+`rollback` without numbers) and `smoke-verbs.sh` the verbs of the list (`update`, `discover`, `announce`, `remove`). Also runners
+only.
+
+To try azproxy on a Linux computer of your own, `azproxy-on-host.sh USER@HOST [KEY-FILE]` installs it, deploys a page twice,
+rolls the second version out and back, and takes azproxy off again. The computer is changed for real, so use a new virtual
+machine.
