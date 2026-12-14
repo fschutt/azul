@@ -2760,8 +2760,21 @@ impl A11yManager {
                     AccessibilityState::SortedDescending => {
                         builder.set_sort_direction(accesskit::SortDirection::Descending);
                     }
+                    // A grid or a list whose rows can be selected several at a time: the
+                    // screen reader says so (`aria-multiselectable`).
+                    AccessibilityState::Multiselectable => {
+                        builder.set_multiselectable();
+                    }
                     _ => {}
                 }
+            }
+            // An item that can be selected and is not: `aria-selected="false"`, not the silence of an
+            // item that cannot be selected at all. `Selected` says `true` above.
+            let states = info.states.as_ref();
+            if states.contains(&AccessibilityState::Selectable)
+                && !states.contains(&AccessibilityState::Selected)
+            {
+                builder.set_selected(false);
             }
         }
 
@@ -5306,3 +5319,8 @@ mod retained_tree_tests {
         assert_eq!(m, before, "a refused patch leaves the mirror as it was");
     }
 }
+
+// The grid's multiselect and the rows' "not selected" at the bridge.
+#[cfg(all(test, feature = "a11y"))]
+#[path = "a11y_grid_test.rs"]
+mod a11y_grid_test;
