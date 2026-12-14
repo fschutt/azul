@@ -112,6 +112,37 @@ mod tests {
         );
     }
 
+    /// A thawed clock runs on real time again, keeps the offset, and never reads earlier than the
+    /// frozen clock did.
+    #[test]
+    #[cfg(feature = "std")]
+    fn a_thawed_clock_runs_on_real_time_and_never_reads_earlier() {
+        reset_test_clock();
+        freeze_test_clock();
+        let _ = advance_test_clock_ms(300);
+        let frozen = Instant::now();
+
+        thaw_test_clock();
+        assert!(!test_clock_is_frozen());
+        assert_eq!(test_clock_offset_ms(), 300, "a thaw dropped the offset");
+        std::thread::sleep(core::time::Duration::from_millis(15));
+        let thawed = Instant::now();
+        assert!(
+            thawed.duration_since(&frozen) >= sys_dur(0, 15_000_000),
+            "a thawed clock did not follow real time"
+        );
+
+        // Frozen again, it starts from the real time and the same offset: still not earlier.
+        freeze_test_clock();
+        assert!(test_clock_is_frozen());
+        assert_eq!(
+            thawed.duration_since(&Instant::now()),
+            sys_dur(0, 0),
+            "freezing again moved the clock back"
+        );
+        reset_test_clock();
+    }
+
     #[test]
     fn linear_interpolate_zero_interval_is_one_not_nan() {
         let t = tick(5);

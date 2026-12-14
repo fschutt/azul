@@ -312,6 +312,15 @@ pub fn freeze_test_clock() {
     });
 }
 
+/// Lets this thread's frozen clock run on real time again. [`freeze_test_clock`] stops it again.
+///
+/// The offset stays. The clock reads the real time plus that offset, which is never earlier than
+/// what the frozen clock read, so a timer stamped while it was frozen still sees time go forward.
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+pub fn thaw_test_clock() {
+    TEST_CLOCK_BASE.with(|c| c.set(None));
+}
+
 /// Whether this thread's clock is frozen (see [`freeze_test_clock`]).
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 #[must_use]

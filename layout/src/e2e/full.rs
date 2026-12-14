@@ -4190,6 +4190,11 @@ pub enum DebugEvent {
         /// Used by `restore_snapshot` steps to look up pre-saved states.
         #[serde(default)]
         snapshots: Option<std::collections::HashMap<String, serde_json::Value>>,
+        /// Run on the engine's frozen clock: from the start of the run, the engine's time moves
+        /// only when a scenario moves it (`tick_ms`, `wait`). Set by the headless shell, which has
+        /// no real time to keep; a window on a screen runs on real time.
+        #[serde(default)]
+        frozen_clock: bool,
     },
 
     // DOM Mutation
@@ -6460,8 +6465,44 @@ fn collect_resource_counts(
     out
 }
 
+/// The engine's clock on this thread, as the run of a headless shell holds it. `wasm32` has no
+/// frozen clock: there nothing is frozen and the calls do nothing.
+#[cfg(feature = "std")]
+mod engine_clock {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) use azul_core::task::{
+        freeze_test_clock as freeze, reset_test_clock as reset, test_clock_is_frozen as is_frozen,
+        thaw_test_clock as thaw,
+    };
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) const fn is_frozen() -> bool {
+        false
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub(super) const fn freeze() {}
+    #[cfg(target_arch = "wasm32")]
+    pub(super) const fn thaw() {}
+    #[cfg(target_arch = "wasm32")]
+    pub(super) const fn reset() {}
+}
+
+/// Whether a test has a `wait` on the wall clock (`"real": true`).
+#[cfg(feature = "std")]
+fn test_waits_on_real_time(test: &E2eTest) -> bool {
+    test.steps.iter().any(|step| {
+        step.op == "wait"
+            && step
+                .params
+                .get("real")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+    })
+}
+
 /// Saved state for resuming E2E test execution across timer ticks.
 #[cfg(feature = "std")]
+#[allow(clippy::struct_excessive_bools)]
 struct E2eContinuation {
     /// Response channel from the original request
     response_tx: mpsc::Sender<DebugResponseData>,
@@ -6481,6 +6522,10 @@ struct E2eContinuation {
     current_step_results: Vec<E2eStepResult>,
     /// Whether the current test has failed
     current_test_failed: bool,
+    /// This run froze the engine clock (`RunE2eTests::frozen_clock`) and owes it back
+    /// (`reset_test_clock`) when the last test is done. False when the clock was frozen by
+    /// someone else (the in-process runner) or not at all.
+    clock_frozen_here: bool,
     /// Start time of the current test
     test_start: std::time::Instant,
     /// Component map reference
@@ -6769,7 +6814,7 @@ pub fn init_recording(record: Option<&std::path::Path>) {
 /// `std::process::exit`.
 #[cfg(feature = "std")]
 #[cfg(feature = "e2e-server")]
-pub fn queue_e2e_tests(tests: Vec<E2eTest>) -> mpsc::Receiver<DebugResponseData> {
+pub fn queue_e2e_tests(tests: Vec<E2eTest>, frozen_clock: bool) -> mpsc::Receiver<DebugResponseData> {
     E2E_ACTIVE.store(true, Ordering::SeqCst);
 
     let test_count = tests.len();
@@ -6804,6 +6849,7 @@ pub fn queue_e2e_tests(tests: Vec<E2eTest>) -> mpsc::Receiver<DebugResponseData>
         event: DebugEvent::RunE2eTests {
             tests,
             snapshots: None,
+            frozen_clock,
         },
         window_id: None,
         wait_for_render: false,
@@ -16534,6 +16580,17 @@ fn resume_e2e_continuation_inner(
             cont.current_test_failed = false;
             cont.artifact_bytes = 0;
             cont.test_start = wall_clock_now();
+            // A test that waits on the wall clock (`wait` with `real`) waits for work outside the
+            // process, and only a clock that runs lets the engine's timers poll for it. The other
+            // tests run on the frozen clock. The offset is kept either way, so time never goes
+            // back between two tests.
+            if cont.clock_frozen_here {
+                if test_waits_on_real_time(test) {
+                    engine_clock::thaw();
+                } else {
+                    engine_clock::freeze();
+                }
+            }
             // Name the scenario for as long as it runs. Every diagnostic the
             // ENGINE emits meanwhile — image-churn, text-without-block, any
             // future lint — is tagged with it, so a Grafana query on
@@ -17511,7 +17568,10 @@ fn resume_e2e_continuation_inner(
         cont.input_released = false;
     }
 
-    // All tests done — send results
+    // All tests done — give the clock back, then send results
+    if cont.clock_frozen_here {
+        engine_clock::reset();
+    }
     drop(cont.response_tx.send(DebugResponseData::Ok {
         window_state: None,
         data: Some(ResponseData::E2eResults(E2eResultsResponse {
@@ -17728,27 +17788,44 @@ pub extern "C" fn debug_timer_callback(
         || session.pending.is_some()
         || !session.settle_waiters.is_empty();
 
+    // A timer is due when its interval has passed on the ENGINE's clock, and a frozen engine clock
+    // never passes it: the timer would run once and wait for a time that no one moves, with the
+    // scenario suspended in it. While the clock is frozen the poll therefore has no interval and
+    // runs on every turn of the shell's loop; it has the paced interval again once the clock runs.
+    let clock_frozen = engine_clock::is_frozen();
+
     // Hand the session back to the timer's `RefAny` so the next tick resumes
     // exactly where this one left off.
-    let rearm_ms = match timer_data.downcast_mut::<DebugTimerData>() {
+    let rearm = match timer_data.downcast_mut::<DebugTimerData>() {
         Some(mut dtd) => {
             dtd.session = session;
-            dtd.pace.on_tick(worked)
+            let new_rate = dtd.pace.on_tick(worked);
+            if clock_frozen != dtd.clock_frozen {
+                dtd.clock_frozen = clock_frozen;
+                Some((!clock_frozen).then(|| dtd.pace.interval_ms()))
+            } else if clock_frozen {
+                None
+            } else {
+                new_rate.map(Some)
+            }
         }
         None => None,
     };
     // A new rate re-registers the timer under the same id with the SAME
     // `RefAny` (the session and the pace travel with it); every shell's
     // `start_timer` replaces the running OS timer of that id.
-    if let Some(ms) = rearm_ms {
+    if let Some(interval_ms) = rearm {
         let timer = azul_layout::timer::Timer::create(
             timer_data.clone(),
             azul_layout::timer::TimerCallback::create(debug_timer_callback),
             azul_layout::callbacks::ExternalSystemCallbacks::rust_internal().get_system_time_fn,
-        )
-        .with_interval(azul_core::task::Duration::System(
-            azul_core::task::SystemTimeDiff::from_millis(ms),
-        ));
+        );
+        let timer = match interval_ms {
+            Some(ms) => timer.with_interval(azul_core::task::Duration::System(
+                azul_core::task::SystemTimeDiff::from_millis(ms),
+            )),
+            None => timer,
+        };
         timer_info
             .callback_info
             .add_timer(azul_core::task::TimerId { id: DEBUG_TIMER_ID }, timer);
@@ -24815,6 +24892,7 @@ fn serve_debug_event(
         DebugEvent::RunE2eTests {
             ref tests,
             ref snapshots,
+            frozen_clock,
         } => {
             // One scheduler slot per window. A second run started while one is
             // suspended (or while a scenario STEP is itself `run_e2e_tests`)
@@ -24835,10 +24913,19 @@ fn serve_debug_event(
                 None,
             );
 
+            // A headless run has no real time to keep: from here, engine time is what the
+            // scenarios move it by, and nothing else. A clock that is already frozen belongs to
+            // the in-process runner, which freezes it per scenario and resets it itself.
+            let clock_frozen_here = *frozen_clock && !engine_clock::is_frozen();
+            if clock_frozen_here {
+                engine_clock::freeze();
+            }
+
             // Delegate to resume_e2e_continuation with initial state.
             // This handles both straight-through execution and yield/resume
             // when a step (like resize) needs a relayout between steps.
             let cont = E2eContinuation {
+                clock_frozen_here,
                 resume_not_before: None,
                 resume_after_frame: None,
                 frame_wait_ticks: 0,
@@ -27776,6 +27863,7 @@ pub fn create_debug_timer(
         slot,
         session: E2eSession::new(),
         pace,
+        clock_frozen: false,
     });
 
     Timer::create(
@@ -27813,6 +27901,9 @@ struct DebugTimerData {
     /// How often this timer polls (busy while requests arrive, idle after a
     /// quiet second): see [`DebugPollPace`].
     pace: DebugPollPace,
+    /// The timer is registered without an interval because the engine's clock is frozen
+    /// (see `debug_timer_callback`).
+    clock_frozen: bool,
 }
 
 #[cfg(feature = "std")]
