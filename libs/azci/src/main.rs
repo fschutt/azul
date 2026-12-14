@@ -8,6 +8,7 @@ mod gui;
 use azul_storage as _;
 mod apt;
 mod agent;
+mod jobhook;
 mod mcp;
 mod bench;
 mod apt_index;
@@ -122,6 +123,11 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      failed, finished), the id first. Start it as a background
                                      command (the Monitor tool of Claude Code); never loop on `status`
   azci install claude [--to FILE]    the text of the skill that tells an agent how to use these
+  azci run ... --on-finish A --on-fail A --on-any A --job-timeout T    what azci does when the job ends: A is resume
+                                     (restart the Claude session that started it), notify or exec:<script>.
+                                     --then-resume is --on-finish resume --on-fail resume. A lost, cancelled or
+                                     timed-out job counts as failed unless --on-any says otherwise
+  azci hooks trust <script>          let a script of a repository (.azci/hooks/on-finish ...) run; `hooks pending`
   azci mcp [--tools]                 the tools azci_run, azci_wait, azci_log, azci_cancel for an agent, on stdin and
                                      stdout (claude mcp add azci -- azci mcp). Watching a GitHub run is NOT available yet
   azci log <job> [-n N]              a job's output (the last N lines)
@@ -407,6 +413,10 @@ fn no_arguments(_: Store) -> u8 {
 
 fn command(args: &[String]) -> Result<u8, String> {
     let store = Store::open_default()?;
+    // a job that ended while no azci was there to deliver its hook is delivered now, once
+    if !args.first().is_some_and(|a| a.starts_with("__") || matches!(a.as_str(), "hook-run" | "help" | "-h" | "--help" | "-V" | "--version")) {
+        jobhook::sweep_at_start(&store);
+    }
     let (nodes, args) = take_nodes(args)?;
     if !nodes.is_empty() {
         if args.first().is_some_and(|a| a == "split") {
@@ -507,6 +517,8 @@ fn command(args: &[String]) -> Result<u8, String> {
         "watch" => return follow::watch_command(&store, rest),
         "install" => follow::install(rest)?,
         "mcp" => return mcp::command(&store, rest),
+        "hooks" => return jobhook::command(&store, rest),
+        "hook-run" => return jobhook::hook_run(&store, rest),
         "log" => log(&store, rest)?,
         "cancel" => {
             let job = job_named(&store, rest)?;
@@ -556,17 +568,24 @@ struct Run {
     and_wait: bool,
     /// `--timeout T`, of `--and-wait`.
     timeout: Option<Duration>,
+    /// `--on-finish`, `--on-fail`, `--on-any`, `--then-resume`: what is done when the job ends.
+    hooks: jobhook::Hooks,
+    /// `--job-timeout T`: the job is stopped after this long, and its hook gets the event `timeout`.
+    job_timeout: Option<Duration>,
 }
 
 /// `[--use PKG] [--tool NAME] [--engine E] [SECRETS] -- <command>`
 fn parse_run(args: &[String]) -> Result<Run, String> {
     const USAGE: &str = "usage: azci run [--use PKG] [--tool NAME] [--engine E] \
-                         [--secret NAME]... [--repo R] [--env ENV] [--store NAME] [--json] [--and-wait [--timeout T]] -- '<command>'";
+                         [--secret NAME]... [--repo R] [--env ENV] [--store NAME] [--json] [--and-wait [--timeout T]] \
+                         [--on-finish A] [--on-fail A] [--on-any A] [--then-resume] [--job-timeout T] -- '<command>'";
     let mut spec = Spec::default();
     let mut tools = Vec::new();
     let mut wanted = secrets::Wanted::default();
     let mut secret_bytes = 0;
     let (mut json, mut and_wait, mut timeout) = (false, false, None);
+    let mut hooks = jobhook::Hooks::default();
+    let mut job_timeout = None;
     let mut args = args.iter();
     loop {
         match args.next().map(String::as_str) {
@@ -585,6 +604,20 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
             Some("--timeout") => {
                 let (time, note) = follow::parse_timeout(args.next().ok_or(USAGE)?)?;
                 timeout = Some(time);
+                if let Some(note) = note {
+                    eprintln!("AzCI: {note}");
+                }
+            }
+            Some("--on-finish") => hooks.on_finish = Some(jobhook::Action::parse(args.next().ok_or(USAGE)?)?),
+            Some("--on-fail") => hooks.on_fail = Some(jobhook::Action::parse(args.next().ok_or(USAGE)?)?),
+            Some("--on-any") => hooks.on_any = Some(jobhook::Action::parse(args.next().ok_or(USAGE)?)?),
+            Some("--then-resume") => {
+                hooks.on_finish = Some(jobhook::Action::Resume);
+                hooks.on_fail = Some(jobhook::Action::Resume);
+            }
+            Some("--job-timeout") => {
+                let (time, note) = follow::parse_timeout(args.next().ok_or(USAGE)?)?;
+                job_timeout = Some(time);
                 if let Some(note) = note {
                     eprintln!("AzCI: {note}");
                 }
@@ -612,7 +645,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     if spec.command.trim().is_empty() {
         return Err(USAGE.to_string());
     }
-    Ok(Run { spec, tools, wanted, secret_bytes, json, and_wait, timeout })
+    Ok(Run { spec, tools, wanted, secret_bytes, json, and_wait, timeout, hooks, job_timeout })
 }
 
 /// The values in these packs of secrets, longest first: what a record of the numbers must not hold.
@@ -634,16 +667,38 @@ fn secrets_of(wanted: &secrets::Wanted, runner: &str) -> Result<Zeroizing<Vec<u8
 
 fn run(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut run = parse_run(args)?;
+    let caller = agent::caller();
+    // what is wished for the end of the job is checked before anything starts
+    if run.and_wait && !run.hooks.is_empty() {
+        return Err("--and-wait answers now and a hook answers when the job has ended: use one of them".to_string());
+    }
+    let here = std::env::current_dir().map_err(|e| format!("this folder: {e}"))?;
+    let intent = jobhook::intent_for(&run.hooks, caller.session(), run.job_timeout, &here)?;
     runner::announced(store)?;
     let checkout = runner::checkout_root()?;
     github::add(&mut run.spec.variables, &checkout);
     run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
     let secrets = secrets_of(&run.wanted, "local")?;
-    let job = runner::start(store, &run.spec, &secrets, |work| {
-        runner::copy_checkout(&checkout, work)
-    })?;
-    if let Some(hint) = agent::hint_once(store, &agent::caller(), job::now_ms()) {
+    let job = match &intent {
+        None => runner::start(store, &run.spec, &secrets, |work| runner::copy_checkout(&checkout, work))?,
+        // the wish is in the job folder, flushed, before the job starts
+        Some(intent) => {
+            let job = runner::prepare(store, &run.spec, |work| runner::copy_checkout(&checkout, work))?;
+            jobhook::write_intent(store, &job, intent)?;
+            runner::launch(store, &job, &secrets)?;
+            jobhook::spawn_supervisor(store, &job)?;
+            job
+        }
+    };
+    let real = jobhook::Real::from_env();
+    let cx = jobhook::Cx { store, effects: &real, hook_timeout: jobhook::HOOK_TIMEOUT };
+    // the fast path: whatever way this function is left, a job that has ended is delivered; the process of `hook-run` is the guarantee
+    let _guard = intent.as_ref().map(|_| jobhook::Guard::new(&cx, job.clone()));
+    if let Some(hint) = agent::hint_once(store, &caller, job::now_ms()) {
         eprintln!("{hint}");
+    }
+    if intent.as_ref().is_some_and(|i| i.hooks.wants_resume()) {
+        eprintln!("{}", jobhook::parked_note(job.number));
     }
     if run.and_wait {
         return Ok(follow::and_wait(store, job, run.json, run.timeout));
