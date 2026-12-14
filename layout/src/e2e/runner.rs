@@ -3556,6 +3556,11 @@ impl Runner {
                         };
                         for f in filters {
                             let (event_type, data) = match f {
+                                // The default action is a click (`process_accessibility_action`): the DLL maps it to
+                                // `Click`, and this port must, or no `Hover(Click)` callback is reached.
+                                EventFilter::Hover(HoverEventFilter::Click) => {
+                                    (EventType::Click, mouse_data())
+                                }
                                 EventFilter::Hover(HoverEventFilter::MouseUp)
                                 | EventFilter::Focus(FocusEventFilter::MouseUp) => {
                                     (EventType::MouseUp, mouse_data())
