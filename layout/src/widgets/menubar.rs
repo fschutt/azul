@@ -273,6 +273,7 @@ fn item_accessibility(item: &StringMenuItem) -> AccessibilityInfo {
         role: AccessibilityRole::MenuItem,
         accessibility_name: Some(item.label.clone()).into(),
         states: AccessibilityStateVec::from_vec(states),
+        accelerator: item.accelerator.clone(),
         ..Default::default()
     }
 }
@@ -855,6 +856,21 @@ mod autotest_generated {
             );
             assert_children_count_is_in_sync(&bar);
         }
+    }
+
+    #[test]
+    fn a_bar_item_tells_a_screen_reader_its_accelerator() {
+        let bar = build_menubar_dom(&menu_of(vec![MenuItem::String(decorated_leaf("Quit"))]));
+        let info = bar.children.as_ref()[0]
+            .root
+            .get_accessibility_info()
+            .expect("a bar item is declared");
+        assert_eq!(
+            info.accelerator
+                .as_ref()
+                .map(|combo| combo.to_display_string().as_str().to_string()),
+            Some("Q".to_string())
+        );
     }
 
     #[test]

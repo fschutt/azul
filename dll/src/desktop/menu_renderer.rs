@@ -2,6 +2,7 @@
 //! (items, separators, checkbox/image icons, shortcuts, hover states, submenus, and callbacks).
 
 use azul_core::{
+    a11y::{AccessibilityInfo, AccessibilityRole, AccessibilityState, AccessibilityStateVec},
     callbacks::{CoreCallback, CoreCallbackData, CoreCallbackDataVec, Update},
     dom::{Dom, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClassVec},
     menu::{Menu, MenuItem, MenuItemIcon, MenuItemState, OptionMenuItemIcon, StringMenuItem},
@@ -209,9 +210,14 @@ pub fn create_menu_dom_with_css(
 fn create_menu_dom(menu: &Menu, menu_window_data: &RefAny, picks: &MenuPicks) -> Dom {
     // Container for all menu items
     let mut container =
-        Dom::create_div().with_ids_and_classes(IdOrClassVec::from_vec(vec![IdOrClass::Class(
-            "menu-container".into(),
-        )]));
+        Dom::create_div()
+            .with_ids_and_classes(IdOrClassVec::from_vec(vec![IdOrClass::Class(
+                "menu-container".into(),
+            )]))
+            .with_accessibility_info(AccessibilityInfo {
+                role: AccessibilityRole::MenuPopup,
+                ..Default::default()
+            });
 
     // Anchored menus (e.g., dropdowns and menu bar items) get an inline `min-width` floor
     // clamped above the stylesheet minimum via `menu_anchor_min_width`, preventing narrow
@@ -368,6 +374,12 @@ fn create_string_menu_item_dom(
         item_dom = item_dom.with_child(arrow_dom);
     }
 
+    item_dom = item_dom.with_accessibility_info(menu_item_accessibility(
+        item,
+        is_disabled,
+        has_children,
+    ));
+
     // Attach callbacks if not disabled
     if !is_disabled {
         let mut callbacks = Vec::new();
@@ -414,6 +426,35 @@ fn create_string_menu_item_dom(
     }
 
     item_dom
+}
+
+/// What a screen reader is told about a menu row: a menu item named by its label that is
+/// unavailable when the app greyed or disabled it, checked or not when it carries a
+/// checkbox, closed when it opens a submenu, and the shortcut that runs it.
+fn menu_item_accessibility(
+    item: &StringMenuItem,
+    is_disabled: bool,
+    has_children: bool,
+) -> AccessibilityInfo {
+    let mut states = Vec::new();
+    if is_disabled {
+        states.push(AccessibilityState::Unavailable);
+    }
+    match item.icon.as_option() {
+        Some(MenuItemIcon::Checkbox(true)) => states.push(AccessibilityState::CheckedTrue),
+        Some(MenuItemIcon::Checkbox(false)) => states.push(AccessibilityState::CheckedFalse),
+        _ => {}
+    }
+    if has_children {
+        states.push(AccessibilityState::Collapsed);
+    }
+    AccessibilityInfo {
+        role: AccessibilityRole::MenuItem,
+        accessibility_name: Some(item.label.clone()).into(),
+        states: AccessibilityStateVec::from_vec(states),
+        accelerator: item.accelerator.clone(),
+        ..Default::default()
+    }
 }
 
 /// Create icon DOM element
@@ -477,145 +518,7 @@ fn create_separator_dom() -> Dom {
 ///
 /// Converts VirtualKeyCodeCombo to human-readable string like "Ctrl+C"
 fn format_accelerator(combo: &azul_core::window::VirtualKeyCodeCombo) -> AzString {
-    let key_strs: Vec<&str> = combo
-        .keys
-        .as_slice()
-        .iter()
-        .map(|k| virtual_key_to_str(k))
-        .collect();
-
-    AzString::from(key_strs.join("+"))
-}
-
-fn virtual_key_to_str(key: &azul_core::window::VirtualKeyCode) -> &'static str {
-    use azul_core::window::VirtualKeyCode::*;
-    match key {
-        Key1 => "1",
-        Key2 => "2",
-        Key3 => "3",
-        Key4 => "4",
-        Key5 => "5",
-        Key6 => "6",
-        Key7 => "7",
-        Key8 => "8",
-        Key9 => "9",
-        Key0 => "0",
-        A => "A",
-        B => "B",
-        C => "C",
-        D => "D",
-        E => "E",
-        F => "F",
-        G => "G",
-        H => "H",
-        I => "I",
-        J => "J",
-        K => "K",
-        L => "L",
-        M => "M",
-        N => "N",
-        O => "O",
-        P => "P",
-        Q => "Q",
-        R => "R",
-        S => "S",
-        T => "T",
-        U => "U",
-        V => "V",
-        W => "W",
-        X => "X",
-        Y => "Y",
-        Z => "Z",
-        Escape => "Esc",
-        Tab => "Tab",
-        Space => "Space",
-        Return => "Enter",
-        Back => "Backspace",
-        Delete => "Del",
-        Insert => "Ins",
-        Home => "Home",
-        End => "End",
-        PageUp => "Page Up",
-        PageDown => "Page Down",
-        Left => "Left",
-        Right => "Right",
-        Up => "Up",
-        Down => "Down",
-        F1 => "F1",
-        F2 => "F2",
-        F3 => "F3",
-        F4 => "F4",
-        F5 => "F5",
-        F6 => "F6",
-        F7 => "F7",
-        F8 => "F8",
-        F9 => "F9",
-        F10 => "F10",
-        F11 => "F11",
-        F12 => "F12",
-        F13 => "F13",
-        F14 => "F14",
-        F15 => "F15",
-        F16 => "F16",
-        F17 => "F17",
-        F18 => "F18",
-        F19 => "F19",
-        F20 => "F20",
-        F21 => "F21",
-        F22 => "F22",
-        F23 => "F23",
-        F24 => "F24",
-        LControl | RControl => "Ctrl",
-        LShift | RShift => "Shift",
-        LAlt | RAlt => "Alt",
-        LWin | RWin => "Super",
-        Numpad0 => "Num 0",
-        Numpad1 => "Num 1",
-        Numpad2 => "Num 2",
-        Numpad3 => "Num 3",
-        Numpad4 => "Num 4",
-        Numpad5 => "Num 5",
-        Numpad6 => "Num 6",
-        Numpad7 => "Num 7",
-        Numpad8 => "Num 8",
-        Numpad9 => "Num 9",
-        NumpadAdd => "Num +",
-        NumpadSubtract => "Num -",
-        NumpadMultiply => "Num *",
-        NumpadDivide => "Num /",
-        NumpadDecimal => "Num .",
-        NumpadComma => "Num ,",
-        NumpadEnter => "Num Enter",
-        NumpadEquals => "Num =",
-        Numlock => "Num Lock",
-        Scroll => "Scroll Lock",
-        Snapshot => "Print Screen",
-        Pause => "Pause",
-        Minus => "-",
-        Plus => "+",
-        Equals => "=",
-        LBracket => "[",
-        RBracket => "]",
-        Semicolon => ";",
-        Apostrophe => "'",
-        Grave => "`",
-        Backslash => "\\",
-        Slash => "/",
-        Period => ".",
-        Comma => ",",
-        Colon => ":",
-        At => "@",
-        Asterisk => "*",
-        Caret => "^",
-        Underline => "_",
-        Yen => "¥",
-        Copy => "Copy",
-        Paste => "Paste",
-        Cut => "Cut",
-        Compose => "Compose",
-        Capital => "Caps Lock",
-        _ => "?",
-    }
+    combo.to_display_string()
 }
 
 /// Layout and styling metrics derived once from [`SystemStyle`] so popup sizing
@@ -1300,6 +1203,58 @@ mod menu_metrics_tests {
             160.0,
             "no anchor: the stylesheet's floor stands"
         );
+    }
+
+    /// A popup menu is a menu of menu items: each row is named by its label and says
+    /// whether it is unavailable, checked, a submenu or has a shortcut.
+    #[test]
+    fn every_row_of_a_menu_tells_a_screen_reader_what_it_is() {
+        use azul_core::window::{VirtualKeyCode, VirtualKeyCodeCombo, VirtualKeyCodeVec};
+
+        let mut save = StringMenuItem::create("Save".to_string().into());
+        save.accelerator = Some(VirtualKeyCodeCombo {
+            keys: VirtualKeyCodeVec::from_vec(vec![VirtualKeyCode::LControl, VirtualKeyCode::S]),
+        })
+        .into();
+        let mut greyed = StringMenuItem::create("Undo".to_string().into());
+        greyed.menu_item_state = MenuItemState::Greyed;
+        let mut more = StringMenuItem::create("More".to_string().into());
+        more.children = MenuItemVec::from_vec(vec![plain("Inner")]);
+        let dom = create_menu_dom(
+            &menu_of(vec![
+                MenuItem::String(save),
+                MenuItem::String(greyed),
+                with_checkbox("Bold", true),
+                with_checkbox("Italic", false),
+                MenuItem::String(more),
+            ]),
+            &window_data(),
+            &MenuPicks::default(),
+        );
+        let root = dom.root.get_accessibility_info().expect("the menu is declared");
+        assert_eq!(root.role, AccessibilityRole::MenuPopup);
+        let rows: Vec<&AccessibilityInfo> = dom
+            .children
+            .as_ref()
+            .iter()
+            .map(|c| c.root.get_accessibility_info().expect("a row is declared"))
+            .collect();
+        for row in &rows {
+            assert_eq!(row.role, AccessibilityRole::MenuItem);
+        }
+        let names: Vec<&str> = rows
+            .iter()
+            .map(|r| r.accessibility_name.as_ref().map_or("", |n| n.as_str()))
+            .collect();
+        assert_eq!(names, ["Save", "Undo", "Bold", "Italic", "More"]);
+        assert_eq!(
+            rows[0].accelerator.as_ref().map(|c| c.to_display_string().as_str().to_string()),
+            Some("Ctrl+S".to_string())
+        );
+        assert_eq!(rows[1].states.as_ref(), &[AccessibilityState::Unavailable]);
+        assert_eq!(rows[2].states.as_ref(), &[AccessibilityState::CheckedTrue]);
+        assert_eq!(rows[3].states.as_ref(), &[AccessibilityState::CheckedFalse]);
+        assert_eq!(rows[4].states.as_ref(), &[AccessibilityState::Collapsed]);
     }
 
     /// Omits the checkmark/icon gutter when no item in the menu has an icon, avoiding
