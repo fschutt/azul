@@ -1,6 +1,7 @@
 # The section of the app of the suite on the front page, from the copy of the app in api.json.
 # `azul-doc l10n sync-mirrors` writes this file. The English is not edited here: change its source and write the file again.
 
+app-workspace-name = { -azlin } Workspace
 app-workspace-intro-1 = { -azlin } Workspace is your control center for managing domains, mail servers, team permissions, CI runners, and { -azlin } desktop apps.
     A setup wizard installs selected apps locally without administrator rights, while later launches open the Overview dashboard.
 app-workspace-s1-title = Workspace status at a glance

@@ -322,8 +322,9 @@ pub fn screens_or_placeholders(root: &Path, slug: &str) -> Vec<Screen> {
 }
 
 /// The strip of screenshots of an app: the phone first, then the desktop, in one row that
-/// scrolls sideways. The scroller takes the focus, so the keyboard can scroll it.
-pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
+/// scrolls sideways. The scroller takes the focus, so the keyboard can scroll it. `name_html` is the name of the app as it
+/// stands in a text, already escaped.
+pub fn strip_html(name_html: &str, slug: &str, screens: &[Screen]) -> String {
     // A picture that only a feature section uses (`strip = false`) is not in the strip.
     let screens: Vec<&Screen> = screens.iter().filter(|s| s.strip).collect();
     if screens.is_empty() {
@@ -332,8 +333,7 @@ pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
     let mut ordered: Vec<&Screen> = screens.iter().copied().filter(|s| s.platform == "mobile").collect();
     ordered.extend(screens.iter().copied().filter(|s| s.platform != "mobile"));
     let mut out = format!(
-        "<div class=\"shots\" tabindex=\"0\" role=\"region\" aria-label=\"{}\">\n",
-        esc(name)
+        "<div class=\"shots\" tabindex=\"0\" role=\"region\" aria-label=\"{name_html}\">\n"
     );
     for s in ordered {
         let src = if s.file.starts_with('/') {
@@ -344,7 +344,7 @@ pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
         let alt = if is_placeholder(s) {
             String::new()
         } else if s.alt.is_empty() {
-            esc(name)
+            name_html.to_string()
         } else {
             l10n::mirror(&app_copy::strip_alt_key(slug, &s.platform, &s.scene_key()), &s.alt)
         };
@@ -437,17 +437,13 @@ pub fn front_cards_html(
             .map(|href| app_copy::web_link_html(&front.name, &href))
             .unwrap_or_default();
         let buttons = if linked { app_buttons_html(&front.slug, &web_link) } else { String::new() };
+        let name = l10n::mirror(&app_copy::name_key(&front.slug), &front.name);
         out.push_str(&format!(
             "<div class=\"app-entry\">\n<article class=\"feature-card app-card\" aria-label=\"{name}\">\n\
              <h3>{name}{marker}</h3>\n{}{}{}</article>\n</div>\n",
             text(&front.package),
-            strip_html(
-                &front.name,
-                &front.slug,
-                &screens_or_placeholders(screens, &front.slug)
-            ),
+            strip_html(&name, &front.slug, &screens_or_placeholders(screens, &front.slug)),
             buttons,
-            name = esc(&front.name),
         ));
     }
     out
@@ -483,7 +479,7 @@ pub fn suite_section_html(
 fn suite_title_html(suite: &FrontApp) -> String {
     format!(
         "<h2 class=\"suite-title\">{name} <span class=\"pill\">{beta}</span></h2>\n",
-        name = esc(&suite.name),
+        name = l10n::mirror(&app_copy::name_key(&suite.slug), &suite.name),
         beta = l10n::en("apps-beta"),
     )
 }
@@ -510,7 +506,7 @@ pub fn suite_front_html(map: &SiteMap, manifest: &Manifest, screens: &Path, copy
         app_copy::description_html(copy, &suite.slug),
         app_buttons_html(&suite.slug, ""),
         app_copy::sections_html(copy, &suite.slug, &shots),
-        name = esc(&suite.name),
+        name = l10n::mirror(&app_copy::name_key(&suite.slug), &suite.name),
     )
 }
 
@@ -530,7 +526,7 @@ fn suite_section_with(suite: &FrontApp, app: &App, screens: &[Screen], version: 
         app_links_html(&suite.slug),
         downloads_section_html(version, app),
         app_copy::sections_html(copy, &suite.slug, screens),
-        name = esc(&suite.name),
+        name = l10n::mirror(&app_copy::name_key(&suite.slug), &suite.name),
     )
 }
 
@@ -738,7 +734,7 @@ pub fn app_html(
     // points.
     let sections = app_copy::sections_html(copy, &slug, screens);
     let features = if sections.is_empty() {
-        format!("{}{}", strip_html(name, &slug, screens), app_copy::points_html(copy, &slug))
+        format!("{}{}", strip_html(&esc(name), &slug, screens), app_copy::points_html(copy, &slug))
     } else {
         sections
     };

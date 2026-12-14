@@ -1,5 +1,6 @@
 # The section of the app of the suite on the front page.
 
+app-workspace-name = { -azlin } Workspace
 app-workspace-intro-1 = { -azlin } Workspace è il centro di controllo per gestire domini, server di posta, autorizzazioni del team, runner CI e applicazioni desktop { -azlin }.
     Una procedura guidata installa in locale le applicazioni scelte senza diritti di amministratore; gli avvii successivi aprono il pannello Overview.
 app-workspace-s1-title = Lo stato del Workspace a colpo d’occhio

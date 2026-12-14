@@ -435,6 +435,7 @@ pub fn front_entries<'a>(map: &SiteMap, copy_of: &dyn Fn(&str) -> Option<&'a App
     for front in &map.front_apps {
         let slug = &front.slug;
         let copy = copy_of(&front.package);
+        out.push((name_key(slug), front.name.clone()));
         if front.suite {
             let Some(copy) = copy else { continue };
             out.extend(block_entries(&format!("app-{slug}-intro"), &description_parts(&copy.description).intro));
@@ -654,6 +655,11 @@ fn shot_html(slug: &str, key: &str, shot: &SectionShot, screens: &[Screen]) -> S
         width,
         height
     )
+}
+
+/// The key of the name of an app of the front page. The name is a brand: every language writes it as it is.
+pub fn name_key(slug: &str) -> String {
+    format!("app-{slug}-name")
 }
 
 /// The key of the description of a picture of the strip of an app: the scene `scene` of the screenshot job on `platform`.

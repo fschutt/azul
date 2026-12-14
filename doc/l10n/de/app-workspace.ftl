@@ -1,5 +1,6 @@
 # The section of the app of the suite on the front page.
 
+app-workspace-name = { -azlin } Workspace
 app-workspace-intro-1 = { -azlin } Workspace ist Ihre Schaltzentrale für Domains, Mailserver, Teamrechte, CI-Runner und { -azlin }-Desktop-Apps.
     Ein Einrichtungsassistent installiert ausgewählte Apps lokal ohne Administratorrechte, spätere Starts öffnen die Übersicht.
 app-workspace-s1-title = Der Status des Workspace auf einen Blick

@@ -132,6 +132,8 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
     let mut unmarked_total = 0usize;
     let mut missing_mirrors = 0usize;
     let mut drifted: BTreeSet<String> = BTreeSet::new();
+    // The pages that have keys and are not offered yet: how many texts of each are no key, to see which page is next.
+    let mut near: Vec<(usize, String, Vec<String>)> = Vec::new();
 
     for page in crate::docgen::site_pictures::html_pages(site) {
         pages_total += 1;
@@ -157,6 +159,10 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
             html = resolved.html;
             page_use = resolved.used;
             with_tokens += 1;
+            if !is_offered {
+                let left = tree::unmarked(&html, &brands);
+                near.push((left.len(), rel.clone(), left.into_iter().take(4).collect()));
+            }
         }
         // a mirrored key is a key of the catalog whose English is kept in another file
         let mut page_keys: BTreeSet<String> = page_use.keys.clone();
@@ -255,6 +261,10 @@ pub fn run_with(site: &Path, l10n_dir: &Path, full: bool, inputs: &Inputs) -> an
         used_keys.len(),
         offered_seen.len()
     ));
+    near.sort();
+    for (count, rel, first) in near.iter().take(14) {
+        lines.push(format!("l10n: not offered, {rel}: {count} text(s) that are no key{}", if first.is_empty() { String::new() } else { format!(": {}", first.join(" | ")) }));
+    }
     if !drifted.is_empty() {
         let shown: Vec<&str> = drifted.iter().take(5).map(String::as_str).collect();
         lines.push(format!(
