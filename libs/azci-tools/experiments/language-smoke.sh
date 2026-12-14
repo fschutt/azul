@@ -14,7 +14,7 @@ if [ -n "${WASMER_RUN:-}" ] && gh run download "$WASMER_RUN" --repo fschutt/azul
   chmod +x "$W"
   echo "wasmer: our patched build of run $WASMER_RUN"
 else
-  get "$S/wasmer.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+  get "$S/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
   mkdir -p "$S/wasmer" && tar -xzf "$S/wasmer.tar.gz" -C "$S/wasmer"
   W="$S/wasmer/bin/wasmer"
   echo "wasmer: the stock release"

@@ -16,7 +16,8 @@
 #   scripts/remote.sh run <branch> macos-15 'bash libs/azci-tools/ingest.sh wasmer' \
 #       --artifacts $'azci-out/ingest.json\nazci-out/files/wasmer-*'
 #
-# WASMER=<path> picks the wasmer binary. Without one, Linux x86_64 downloads the pinned release.
+# WASMER=<path> picks the wasmer binary. Without one, the machine (uname -sm) picks the pinned release: Linux x86_64, Linux aarch64 and macOS arm64 have one
+# (the keys linux_amd64, linux_aarch64 and darwin_arm64 of tools.json); another machine needs WASMER=<path>. AZCI_PLATFORM=<key> overrides the key.
 # AZCI_WORK (default /work) is where a build happens. The source tree is mounted there at run time.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -30,6 +31,8 @@ pin() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1]));
 for k in sys.argv[2].split("."): d=d[k]
 print(d)' "$HERE/tools.json" "$1"; }
 
+. "$HERE/pins.sh" # the Wasmer and the wasixcc of this machine: azci_platform, azci_has_pin, azci_pin, azci_check_sha
+
 # engine [name ...]: does the selection hold a tool that runs under wasmer? (A tool with a
 # "base" is a native program and does not, unless it has "cargo": a Rust program for WASIX.)
 engine() { python3 -c 'import json,sys; n = sys.argv[2:]
@@ -38,15 +41,15 @@ sys.exit(not any(t["get"]!="no" and ("base" not in t or "cargo" in t) and (not n
 if [ -z "${WASMER:-}" ] && engine "$@"; then
   if command -v wasmer >/dev/null; then
     WASMER="$(command -v wasmer)"
-  elif [ "$(uname -sm)" = "Linux x86_64" ]; then
+  elif azci_has_pin wasmer; then
     mkdir -p "$OUT/wasmer"
-    curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/wasmer.tar.gz" "$(pin wasmer.linux_amd64_url)"
-    echo "$(pin wasmer.linux_amd64_sha256)  $OUT/wasmer.tar.gz" | sha256sum -c -
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/wasmer.tar.gz" "$(azci_pin wasmer url)"
+    azci_check_sha "$(azci_pin wasmer sha256)" "$OUT/wasmer.tar.gz"
     tar -xzf "$OUT/wasmer.tar.gz" -C "$OUT/wasmer"
     WASMER="$OUT/wasmer/bin/wasmer"
     export WASMER_DIR="$OUT/wasmer"
   else
-    echo "no wasmer: set WASMER=<path>" >&2
+    echo "no wasmer pinned for this machine ($(uname -sm)): set WASMER=<path>" >&2
     exit 2
   fi
 fi
@@ -74,11 +77,18 @@ if needs crate "$@" || needs cargo "$@"; then
 fi
 
 # A C program needs wasixcc, which brings its own clang and sysroot. The patched Wasmer's
-# smoke test compiles a reproduction with it (on x86-64 Linux; no wasixcc is pinned elsewhere).
-if needs source "$@" || needs cargo "$@" || { [ "$(uname -sm)" = "Linux x86_64" ] && needs wasixcc "$@"; }; then
+# smoke test compiles a reproduction with it (on a machine that has a wasixcc pin: Linux x86_64, Linux aarch64, macOS arm64).
+need_cc=0
+{ needs source "$@" || needs cargo "$@"; } && need_cc=2 # the build of a tool needs it
+[ "$need_cc" = 0 ] && azci_has_pin wasixcc && needs wasixcc "$@" && need_cc=1 # only its own smoke test
+if [ "$need_cc" != 0 ]; then
+  if ! azci_has_pin wasixcc; then
+    echo "no wasixcc pinned for this machine ($(uname -sm)): the tools that are built from C or Rust cannot be built here" >&2
+    exit 2
+  fi
   mkdir -p "$OUT/wasixcc/dl" "$OUT/wasixcc/bin"
-  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/wasixcc/wasixcc.tar.gz" "$(pin wasixcc.linux_amd64_url)"
-  echo "$(pin wasixcc.linux_amd64_sha256)  $OUT/wasixcc/wasixcc.tar.gz" | sha256sum -c -
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$OUT/wasixcc/wasixcc.tar.gz" "$(azci_pin wasixcc url)"
+  azci_check_sha "$(azci_pin wasixcc sha256)" "$OUT/wasixcc/wasixcc.tar.gz"
   tar -xzf "$OUT/wasixcc/wasixcc.tar.gz" -C "$OUT/wasixcc/dl"
   "$(find "$OUT/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$OUT/wasixcc/bin"
   PATH="$OUT/wasixcc/bin:$PATH"
@@ -86,7 +96,7 @@ if needs source "$@" || needs cargo "$@" || { [ "$(uname -sm)" = "Linux x86_64" 
 fi
 
 WASMER="${WASMER:-}" OUT="$OUT" HERE="$HERE" REPO="$REPO" python3 - "$@" <<'PY'
-import gzip, hashlib, io, json, os, pathlib, re, shlex, shutil, subprocess, sys, tarfile, urllib.request
+import gzip, hashlib, io, json, os, pathlib, re, shlex, shutil, subprocess, sys, tarfile, tempfile, urllib.request
 
 HERE, REPO, OUT = (pathlib.Path(os.environ[k]) for k in ("HERE", "REPO", "OUT"))
 WASMER = os.environ["WASMER"]
@@ -316,13 +326,20 @@ def smoke_file(t, path):
         flags += ["--volume", f"{REPO}:/src"]
     rest = ["--entrypoint", s["entrypoint"]] if "entrypoint" in s else []
     rest += ["--", *s["args"]]
-    ok, out = run([WASMER, "run", *flags, str(path), *rest]) if "exit" not in s else run_exit(
-        [WASMER, "run", *flags, str(path), *rest], s["exit"])
+    target = path
+    if s.get("run_as"):
+        # Wasmer gives the program the path of the file as its name. git takes its command from that name and drops a leading "git-":
+        # git-2.51.0.wasm became the command "2.51.0.wasm". The smoke test runs a copy that has the name the program expects.
+        folder = pathlib.Path(tempfile.mkdtemp(prefix="runas-", dir=os.environ.get("AZCI_WORK")))
+        target = folder / s["run_as"]
+        shutil.copyfile(path, target)
+    ok, out = run([WASMER, "run", *flags, str(target), *rest]) if "exit" not in s else run_exit(
+        [WASMER, "run", *flags, str(target), *rest], s["exit"])
     ok = ok and s["expect"] in out
     if not ok:
         print(out[-2000:])
     shown = [f.replace(str(REPO), "<source>") for f in flags]
-    return ok, {"smoke": shlex.join(["wasmer", "run", *shown, path.name, *rest])}
+    return ok, {"smoke": shlex.join(["wasmer", "run", *shown, target.name, *rest])}
 
 
 def build(t):

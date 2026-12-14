@@ -70,4 +70,4 @@ These fail on stock Wasmer 7.6.0 and on our patched build alike. Each has a case
 - wasixcc with C++ and exceptions off: the step `wasm-opt --asyncify` stops on libc++abi (wasixcc-asyncify-libcxxabi).
 - wasixcc and `fork`: `fork` is declared only when exceptions are off (wasixcc-fork-needs-no-exceptions).
 - wasixcc and `-fPIC` with exceptions off: wasixcc refuses it as no valid build (wasixcc-pic-needs-exceptions).
-- The C `git` 2.51.0 built from source: it does not build with the current wasixcc, for the `fork` reason above. git is replaced by grit (`experiments/grit-wasix.sh`, `grit-patches/`), so the case `tool-git` is skipped on purpose and is not a gap to fix.
+- The C `git` 2.51.0 built from source: it builds with exceptions off (`WASIXCC_WASM_EXCEPTIONS=no` in `tools.json`), because `fork` is declared only then. Run 49031139167 built it and its smoke test passed. The case `tool-git` runs it from a copy that is named `git`, because git drops a leading `git-` from the name of the program.

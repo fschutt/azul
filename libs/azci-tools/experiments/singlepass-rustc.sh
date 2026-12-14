@@ -11,7 +11,7 @@ KEEP_TOKEN="${GH_TOKEN:-}"
 if [ -n "${WASMER_RUN:-}" ] && GH_TOKEN="$KEEP_TOKEN" gh run download "$WASMER_RUN" --repo fschutt/azul -n remote-Linux -D "$T/patched" >/dev/null 2>&1; then
   W="$(find "$T/patched" -type f -name 'wasmer-7.6.0-*' | head -n 1)"; chmod +x "$W"
 else
-  get "$T/wasmer.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+  get "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
   mkdir -p "$T/wasmer" && tar -xzf "$T/wasmer.tar.gz" -C "$T/wasmer"; W="$T/wasmer/bin/wasmer"
 fi
 unset GH_TOKEN GITHUB_TOKEN

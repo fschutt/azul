@@ -9,9 +9,9 @@ T="$REPO/azci-out/wasmer-fix"
 mkdir -p "$T/stock" "$T/repro" "$T/wasixcc/dl" "$T/wasixcc/bin"
 export GITHUB_TOKEN="${GH_TOKEN:-}"
 get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$1" "$2"; }
-get "$T/wasmer.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+get "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/wasmer.tar.gz" -C "$T/stock"
-get "$T/wasixcc.tar.gz" https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-x86_64-unknown-linux-gnu.tar.gz
+get "$T/wasixcc.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasixcc-url)"
 echo "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f  $T/wasixcc.tar.gz" | sha256sum -c - || exit 1
 tar -xzf "$T/wasixcc.tar.gz" -C "$T/wasixcc/dl"
 "$(find "$T/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$T/wasixcc/bin" >/dev/null

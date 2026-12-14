@@ -14,7 +14,7 @@ cd "$ROOT"
 
 get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --create-dirs -o "$1" "$2" || echo "FETCH FAILED: $2"; }
 
-get engines/wasmer.tar.gz https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+get engines/wasmer.tar.gz "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 echo "82f7efcd2af16a79498d2edde4ea1b6588440c88e7ec82560feea92f6fd5c417  engines/wasmer.tar.gz" | sha256sum -c - || exit 1
 mkdir -p engines/wasmer && tar -xzf engines/wasmer.tar.gz -C engines/wasmer
 export WASMER_DIR="$ROOT/engines/wasmer"

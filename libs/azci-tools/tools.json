@@ -2,7 +2,11 @@
   "wasmer": {
     "version": "7.6.0",
     "linux_amd64_url": "https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz",
-    "linux_amd64_sha256": "82f7efcd2af16a79498d2edde4ea1b6588440c88e7ec82560feea92f6fd5c417"
+    "linux_amd64_sha256": "82f7efcd2af16a79498d2edde4ea1b6588440c88e7ec82560feea92f6fd5c417",
+    "linux_aarch64_url": "https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-aarch64.tar.gz",
+    "linux_aarch64_sha256": "e9371a45b30661c78810119b2a130f76762b52562f5a50881d1096e6eb3f0f10",
+    "darwin_arm64_url": "https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-darwin-arm64.tar.gz",
+    "darwin_arm64_sha256": "d3f071b3c09cf0ba847d0a734ee8da50fe37d4c97d2cea36a7230cf93cbe227a"
   },
   "wasix_build": {
     "cargo_wasix": "0.1.34",
@@ -10,7 +14,11 @@
   },
   "wasixcc": {
     "linux_amd64_url": "https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-x86_64-unknown-linux-gnu.tar.gz",
-    "linux_amd64_sha256": "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f"
+    "linux_amd64_sha256": "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f",
+    "linux_aarch64_url": "https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-aarch64-unknown-linux-gnu.tar.gz",
+    "linux_aarch64_sha256": "b4cf06f3ce00a0b2bdc376de24324bac2c963f4672914bf9a1ba99000a4866a7",
+    "darwin_arm64_url": "https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-aarch64-apple-darwin.tar.gz",
+    "darwin_arm64_sha256": "23a422875195814aae5ac42036baa6a1c3d7f3a6413c7d59afa47705e62013a8"
   },
   "tools": [
     {
@@ -63,7 +71,7 @@
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/features-remembered.patch",
-          "sha384": "dc5725d21c9788db5fc4a3b2a16156b8cb359f4763762e011a05fe3a9c2ad152b024ac261eaac5bdeb20cf7761385f67",
+          "sha384": "0edb8fd566d083021f77ac5b77a8fc2f13e66cfdfe092b624fb6a3b0cea21fc6bfb3b408dcd88eaab386b1bd0db02acb",
           "upstream": null,
           "why": "Every start of a large module validated it twice to find its features, 1.7 s for a module of 111 MB. The features are now remembered by the hash of the module."
         },
@@ -72,11 +80,23 @@
           "sha384": "a748f49d262216badba3a275b3a1e2fe6267b959742bcab90554a52d951b7496b8861b0dc3ff3578fd60b978ba57ec23",
           "upstream": null,
           "why": "A thread still waiting when its process ended was never stopped. A cargo that starts many rustc grew by the memory of every one of them (8.6 GB for 45 crates, now 1.7 GB). It includes the vfork fix: a vfork child that still runs on the memory of its parent leaves the waits of the parent alone when it ends."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/exec-cache.patch",
+          "sha384": "b2a015ec23a8a36c1f0165da844b9c268d9904f59f8a27688ad4f27c809a8bf6434e5d0bb722ee45abbdd385eae91636",
+          "upstream": null,
+          "why": "Every start of an executable read the whole file and hashed it again, 160 ms for a module of 116 MB. The start now remembers the hash by the identity of the file (device, inode, length, modification time, change time) and asks the module cache with it while the file is the same."
         }
       ],
       "wasixcc": true,
       "build": ["cargo build --release --manifest-path lib/cli/Cargo.toml --features cranelift,singlepass,wasm-c-api$([ \"$(uname -sm)\" = \"Linux aarch64\" ] || echo ,napi-v8) --bin wasmer --locked"],
       "binary": "release/wasmer",
+      "cache_subdir": "compiled/cranelift-opts-rkyv-v25",
+      "engines": {
+        "x86_64-unknown-linux-gnu": { "size": 133265456, "sha384": "a9a11c67b36d2f359eb6311a764cb52be0abdd16b49bb28e46a342f97058d121be4f31c708b8fe828d0bf7e061099f1f", "built_in_run": 49031139167, "regress_run": 49034284109 },
+        "aarch64-unknown-linux-gnu": { "size": 75774576, "sha384": "b36085cdab4651749d9bc3f138be5cc58e5806d61c47e0c4425bf0c43c58d0086107f4fc877c824ee5e1d0c552fe9481", "built_in_run": 49030057482, "regress_run": 49283174579 }
+      },
+      "node_requires": "A node that loads LLVM artifacts needs libgcc 13 or newer (Ubuntu 24.04, Debian 13). On libgcc 12 the first load of the rustc artifact takes 38 s (measured: run 49027030598 on ubuntu-22.04-arm; 0.26 s on libgcc 14, run 49028234346; 99.36 percent of the samples in _Unwind_Find_FDE, run 49027549737). The libgcc mechanism is our reading of the source. x86 on libgcc 12 is not measured.",
       "smoke": { "script": "wasmer-bugs/smoke.sh", "expect": "wasmer smoke: ok" }
     },
     {
@@ -282,9 +302,9 @@
       "get": "build",
       "source": {"url": "https://mirrors.edge.kernel.org/pub/software/scm/git/git-2.51.0.tar.xz", "sha256": "60a7c2251cc2e588d5cd87bae567260617c6de0c22dca9cdbfc4c7d2b8990b62"},
       "deps": [{"url": "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz", "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"}],
-      "build": ["cd ../zlib-1.3.1 && ./configure --static && make -j4 libz.a", "make -j4 git uname_S=WASI NO_OPENSSL=1 NO_CURL=1 NO_EXPAT=1 NO_PERL=1 NO_PYTHON=1 NO_TCLTK=1 NO_GETTEXT=1 NO_ICONV=1 NO_UNIX_SOCKETS=1 NO_REGEX=NeedsStartEnd CSPRNG_METHOD=getentropy CC=wasixcc AR=wasixar CFLAGS='-O2 -I../zlib-1.3.1' LDFLAGS='-L../zlib-1.3.1'"],
+      "build": ["cd ../zlib-1.3.1 && WASIXCC_WASM_EXCEPTIONS=no ./configure --static && WASIXCC_WASM_EXCEPTIONS=no make -j4 libz.a", "WASIXCC_WASM_EXCEPTIONS=no make -j4 git uname_S=WASI NO_OPENSSL=1 NO_CURL=1 NO_EXPAT=1 NO_PERL=1 NO_PYTHON=1 NO_TCLTK=1 NO_GETTEXT=1 NO_ICONV=1 NO_UNIX_SOCKETS=1 NO_REGEX=NeedsStartEnd CSPRNG_METHOD=getentropy CC=wasixcc AR=wasixar CFLAGS='-O2 -I../zlib-1.3.1' LDFLAGS='-L../zlib-1.3.1'"],
       "binary": "git",
-      "smoke": {"args": ["-c", "safe.directory=*", "-C", "/src", "ls-files", "libs/azci-tools"], "expect": "tools.json", "mount_source": true}
+      "smoke": {"args": ["-c", "safe.directory=*", "-C", "/src", "ls-files", "libs/azci-tools"], "expect": "tools.json", "mount_source": true, "run_as": "git"}
     },
     {
       "name": "curl",

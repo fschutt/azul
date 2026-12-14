@@ -8,7 +8,7 @@ S="${RUNNER_TEMP:-$HOME}/azci-readdir"
 mkdir -p "$S/dl" "$S/bin" "$S/stock" "$S/work"
 get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$1" "$2"; }
 
-get "$S/stock.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+get "$S/stock.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$S/stock.tar.gz" -C "$S/stock"
 STOCK="$S/stock/bin/wasmer"
 gh run download "${WASMER_RUN:?set WASMER_RUN}" --repo fschutt/azul -n remote-Linux -D "$S/patched" >/dev/null 2>&1
@@ -18,7 +18,7 @@ chmod +x "$OURS"
 "$OURS" --version
 
 export GITHUB_TOKEN="${GH_TOKEN:-}"
-get "$S/wasixcc.tar.gz" https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-x86_64-unknown-linux-gnu.tar.gz
+get "$S/wasixcc.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasixcc-url)"
 echo "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f  $S/wasixcc.tar.gz" | sha256sum -c - || exit 1
 tar -xzf "$S/wasixcc.tar.gz" -C "$S/dl"
 ENVTOOL="$(find "$S/dl" -type f -name wasixccenv | head -n 1)"

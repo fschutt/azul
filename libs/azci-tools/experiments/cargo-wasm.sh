@@ -9,7 +9,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 T="$PWD/azci-out/cargo"
 ENGINE="${ENGINE:-cranelift}"
 mkdir -p "$T/wasmer" "$T/rust" "$T/cargo" "$T/home" "$T/tmp" "$T/work" "$T/log"
-curl -fsSL --retry 5 --retry-all-errors -o "$T/wasmer.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+curl -fsSL --retry 5 --retry-all-errors -o "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/wasmer.tar.gz" -C "$T/wasmer"
 export WASMER_DIR="$T/wasmer" PATH="$T/wasmer/bin:$PATH"
 # WASMER_BIN=<path> runs on another build of the engine (wasmer-spawn-fix.sh).

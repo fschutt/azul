@@ -3,7 +3,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 // Times each hash over a buffer of 20 MB and one of 100 MB: one warm-up run, then 20 runs; prints the median and the minimum.
-// HASHES="sha256 xxh3 ..." picks some of them (default: all).
+// HASHES="sha256 xxh3 ..." picks some of them (default: all). HASHFILE=<path> times the bytes of that file instead of the two buffers.
 
 fn fill(n: usize) -> Vec<u8> {
     let mut x: u64 = 0x9E3779B97F4A7C15;
@@ -55,26 +55,35 @@ fn main() {
         ("crc32fast", Box::new(|b| format!("{:08x}", crc32fast::hash(b)).chars().take(4).collect())),
         ("fnv1a-loop", Box::new(|b| format!("{:016x}", fnv1a(b)).chars().take(4).collect())),
     ];
-    for mb in [20usize, 100] {
-        let buf = fill(mb * 1024 * 1024);
+    let mut inputs: Vec<(String, Vec<u8>)> = Vec::new();
+    if let Ok(path) = std::env::var("HASHFILE") {
+        let buf = std::fs::read(&path).expect("HASHFILE cannot be read");
+        inputs.push((format!("{} bytes", buf.len()), buf));
+    } else {
+        for mb in [20usize, 100] {
+            inputs.push((format!("{mb} MB"), fill(mb * 1024 * 1024)));
+        }
+    }
+    for (label, buf) in &inputs {
+        let mb = buf.len() as f64 / 1048576.0;
         for (name, f) in &all {
             if !wanted.is_empty() && !wanted.iter().any(|w| name.starts_with(w.as_str())) {
                 continue;
             }
-            let first = black_box(f(black_box(&buf))); // warm-up
+            let first = black_box(f(black_box(buf))); // warm-up
             let mut ms: Vec<f64> = (0..20)
                 .map(|_| {
                     let t = Instant::now();
-                    black_box(f(black_box(&buf)));
+                    black_box(f(black_box(buf)));
                     t.elapsed().as_secs_f64() * 1000.0
                 })
                 .collect();
             ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
             let median = (ms[9] + ms[10]) / 2.0;
-            let gbs = |t: f64| (mb as f64 * 1048576.0) / (t / 1000.0) / 1e9;
+            let gbs = |t: f64| (mb * 1048576.0) / (t / 1000.0) / 1e9;
             println!(
-                "HASH | {:<18} | {:>3} MB | median {:>9.2} ms ({:>6.2} GB/s) | min {:>9.2} ms ({:>6.2} GB/s) | first bytes {}",
-                name, mb, median, gbs(median), ms[0], gbs(ms[0]), first
+                "HASH | {:<18} | {:>14} | median {:>9.2} ms ({:>6.2} GB/s) | min {:>9.2} ms ({:>6.2} GB/s) | first bytes {}",
+                name, label, median, gbs(median), ms[0], gbs(ms[0]), first
             );
         }
     }

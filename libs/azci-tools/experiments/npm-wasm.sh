@@ -5,7 +5,7 @@ set -uo pipefail
 unset GH_TOKEN GITHUB_TOKEN
 T="$PWD/azci-out/npm"
 mkdir -p "$T/wasmer" "$T/proj" "$T/home" "$T/log"
-curl -fsSL --retry 5 --retry-all-errors -o "$T/wasmer.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+curl -fsSL --retry 5 --retry-all-errors -o "$T/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
 tar -xzf "$T/wasmer.tar.gz" -C "$T/wasmer"
 export WASMER_DIR="$T/wasmer" PATH="$T/wasmer/bin:$PATH"
 url="$(python3 -c 'import json; print(next(t["url"] for t in json.load(open("libs/azci-tools/tools.json"))["tools"] if t["name"] == "node"))')"

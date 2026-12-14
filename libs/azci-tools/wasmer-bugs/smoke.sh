@@ -55,7 +55,7 @@ r = subprocess.run(sys.argv[1:], capture_output=True, text=True)
 lines = r.stdout.strip().splitlines()
 print("%.2f %s" % (time.time() - t, lines[-1] if lines else "no output"))' "$@"; }
 first="$(WASMER_DIR="$FEAT" timed "$W" run --singlepass "$D/features-big.wasm" --invoke go)"
-remembered="$(ls "$FEAT/cache/features" 2>/dev/null | wc -l | tr -d ' ')"
+remembered="$(find "$FEAT/cache/features" -type f 2>/dev/null | wc -l | tr -d ' ')"   # <cache dir>/features/v1-<version>/<sha256>.txt
 second="$(WASMER_DIR="$FEAT" timed "$W" run --singlepass "$D/features-big.wasm" --invoke go)"
 mv "$FEAT/cache/features" "$FEAT/cache/features-off" 2>/dev/null
 third="$(WASMER_DIR="$FEAT" timed "$W" run --singlepass "$D/features-big.wasm" --invoke go)"
@@ -84,8 +84,23 @@ if command -v wasixcc >/dev/null; then
     [ -n "$rss" ] && [ "$rss" -lt 1000 ]
     result "threads left waiting by an ended process are stopped: after 24 children $rss MB, $threads threads" $?
   fi
+  # a file that is spawned again is not read and hashed again; a file changed under the same path runs the bytes that are on disk
+  mkdir -p "$D/exec"
+  wasixcc "$BUGS/exec-cache.c" -o "$D/exec/exec-cache.wasm"
+  for tag in A B; do
+    child="$D/exec/child-$(tr A-Z a-z <<<"$tag").wasm"
+    wasixcc "-DTAG=\"$tag\"" "$BUGS/exec-cache-child.c" -o "$child"
+    python3 "$BUGS/pad-wasm.py" "$child" 60
+  done
+  out="$(perl -e 'alarm shift; exec @ARGV' 300 "$W" run "$D/exec/exec-cache.wasm" --volume "$D/exec:/app" -- 12 2>&1)"
+  wrong="$(grep -c 'WRONG' <<<"$out")"
+  [ "$wrong" = 0 ] && grep -q 'exec-cache: all steps ran the bytes on disk' <<<"$out"
+  result "a changed file runs the bytes on disk (exec cache): $wrong wrong steps" $?
+  median="$(awk '/spawn ms:/ {print $6}' <<<"$out")"
+  [ -n "$median" ] && [ "${median%.*}" -lt 30 ]
+  result "a spawn of a 60 MB file that was spawned before takes under 30 ms (exec cache): median ${median:-none} ms" $?
 else
-  echo "  skip posix_spawn (#7236), the big directory and the waiting threads: no wasixcc to compile the reproductions"
+  echo "  skip posix_spawn (#7236), the big directory, the waiting threads and the exec cache: no wasixcc to compile the reproductions"
 fi
 
 # the node tool needs Wasmer's N-API, which is not a default feature. There is no V8 to link

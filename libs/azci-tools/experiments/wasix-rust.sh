@@ -23,7 +23,7 @@ wx_setup() {
     chmod +x "$W"
     echo "wasmer: our patched build of run $WASMER_RUN"
   else
-    wx_get "$S/wasmer.tar.gz" https://github.com/wasmerio/wasmer/releases/download/v7.6.0/wasmer-linux-amd64.tar.gz
+    wx_get "$S/wasmer.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasmer-url)"
     tar -xzf "$S/wasmer.tar.gz" -C "$S/wasmer"
     W="$S/wasmer/bin/wasmer"
     echo "wasmer: the stock release"
@@ -34,7 +34,7 @@ wx_setup() {
   export GITHUB_TOKEN="${GH_TOKEN:-}" # cargo-wasix and wasixccenv ask the GitHub API
   command -v cargo-wasix >/dev/null || cargo install cargo-wasix --version 0.1.34 --locked >>"$S/setup.log" 2>&1 || echo "no cargo-wasix"
   cargo wasix download-toolchain "v2026-09-18.1+rust-1.97" >>"$S/setup.log" 2>&1 || echo "no WASIX toolchain"
-  wx_get "$S/wasixcc.tar.gz" https://github.com/wasix-org/wasixcc/releases/download/v0.4.7/wasixcc-x86_64-unknown-linux-gnu.tar.gz
+  wx_get "$S/wasixcc.tar.gz" "$(bash "$(dirname "${BASH_SOURCE[0]}")/../pins.sh" wasixcc-url)"
   echo "d39db81b6b76d9567e0f61955f390b8586d932ab683816989e23305f27099c2f  $S/wasixcc.tar.gz" | sha256sum -c - || return 1
   tar -xzf "$S/wasixcc.tar.gz" -C "$S/wasixcc/dl"
   "$(find "$S/wasixcc/dl" -type f -name wasixccenv | head -n 1)" install-executables "$S/wasixcc/bin" >/dev/null

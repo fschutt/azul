@@ -5,7 +5,7 @@ A case is a folder of `cases/`. Run one with `regress/run-case.sh <engine> <case
 "Cannot be tested" always says why. A line that says "owner app" belongs to the case list of the app agent.
 `regress/gen_tool_cases.py --check` tells when a tool smoke case no longer matches `tools.json`.
 
-## 1. The 23 entries of patches.json
+## 1. The 24 entries of patches.json
 
 | Entry | Case | Note |
 |---|---|---|
@@ -26,6 +26,7 @@ A case is a folder of `cases/`. Run one with `regress/run-case.sh <engine> <case
 | wasmer-arm64-far-call | arm64-far-call, cranelift-arm-rustc | AArch64 only; an x86 run gives SKIP with the reason |
 | wasmer-host-hard-link | hard-link | link, then unlink of the first name |
 | wasmer-readdir-cache | readdir-large | 20000 files, limit 8 s |
+| wasmer-exec-cache | exec-cache | a 60 MB child spawned 40 times: median under 30 ms (stock 67 to 73 ms, patched 0.5 ms; runs 49002300953, 49003285939); a file changed under the same path in four ways runs the bytes on disk |
 | cargo-wasm-environment | rustc-mini-workspace | the environment of every call of the wasm cargo |
 | cargo-wasm-full-source-paths | rustc-mini-workspace | the build fails with a relative source path without it |
 | cargo-wasm-build-scripts-for-wasip1 | rustc-mini-workspace | the workspace has a build script and a proc macro |
@@ -110,5 +111,5 @@ The reference is `learnings:<section>.<point>` in the `guards` of a case.
 | node | node-hello | by hand: the napi flag |
 | node-quickjs | tool-node-quickjs | |
 | rustc, cargo | tool-rustc, tool-cargo, rustc-mini-workspace | |
-| git, awk, jq, diff | tool-git, tool-awk, tool-jq, tool-diff | built by ingest.sh; set AZCI_FILES to its output folder, else SKIP. A tool with a .webc runs through it (tool-diff). tool-git is skipped on purpose (`[needs] skip`): the C git does not build with the current wasixcc and is replaced by grit |
+| git, awk, jq, diff | tool-git, tool-awk, tool-jq, tool-diff | built by ingest.sh; set AZCI_FILES to its output folder, else SKIP. A tool with a .webc runs through it (tool-diff). tool-git runs a copy of the file that is named `git`, because git drops a leading `git-` from the name of the program (git is built with exceptions off, run 49031139167) |
 | miri, azul-doc, openssl, ninja, openssh-server, patch, make, gix, gh, cross, grcov, chrome, xvfb, gdb, lldb, mingw, msvc, java, ocaml, nim, odin, dmd, racket, swift | none | Not in the store (`get = no`): nothing to run. make comes from the registry in path-from-store |
