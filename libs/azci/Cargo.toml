@@ -22,6 +22,9 @@ gui = ["dep:azul", "dep:azlin-password-core", "dep:azlin-storage", "dep:azlin-st
 metrics-db = ["dep:turso", "dep:aegis"]
 # For tests: AZ_KEYRING=file keeps the keyring in a file. Never in a released build.
 test-hooks = ["azul?/test-hooks"]
+# The machines of the local network that run AzCI, found with multicast DNS: `node announce`, `node discover`,
+# `node add --lan`, and the hint of `run`. Off unless asked for: without it nothing of this is built or listed in `help`.
+lan = ["dep:swarm-discovery", "dep:tokio"]
 
 [dependencies]
 # Secret stores, keys, scopes and encryption: the library AzWorkspace uses too.
@@ -51,6 +54,11 @@ azlin-storage = { path = "../../libs/storage", optional = true }
 azlin-storage-azul = { path = "../../libs/storage-azul", optional = true }
 # Linked statically: AzCI is one file to download.
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["std", "logging", "a11y", "link-static"], optional = true }
+
+# Multicast DNS for the feature `lan`: the discovery of the dll's `iroh` feature, used without iroh. Version 0.6.5 and
+# later announce a record that Bonjour keeps. Its runtime is the one of tokio, with the features it asks for.
+swarm-discovery = { version = "0.6.6", optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "time", "net"], optional = true }
 
 # macOS reads the processes of a step with libproc and the disk with statvfs, not with `ps` and `df`.
 [target.'cfg(target_os = "macos")'.dependencies]

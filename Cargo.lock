@@ -823,6 +823,8 @@ dependencies = [
  "libc",
  "serde_json",
  "serde_yaml",
+ "swarm-discovery",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
  "turso-azul",
  "zstd 0.14.5",

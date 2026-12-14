@@ -25,6 +25,8 @@ mod plan;
 mod job;
 mod job_run;
 mod lanes;
+#[cfg(feature = "lan")]
+mod lan;
 mod keychain;
 mod location;
 mod lost;
@@ -337,7 +339,11 @@ runner, environment, repository, organization. A job on this machine is the runn
 `local`; a job on a node is the runner with the node's name.";
 
 fn help() -> String {
-    format!("{HELP}\n\n{}", secrets::USAGE)
+    #[cfg(feature = "lan")]
+    let text = lan::help(HELP);
+    #[cfg(not(feature = "lan"))]
+    let text = HELP.to_string();
+    format!("{text}\n\n{}", secrets::USAGE)
 }
 
 /// More parallel jobs than this are capped.
@@ -614,8 +620,23 @@ fn run(store: &Store, args: &[String]) -> Result<u8, String> {
         say(&follow::estimate(store, &job, "here", plan::slots_here()).json());
     } else {
         say(&job.number.to_string());
+        #[cfg(feature = "lan")]
+        lan_hint(store, &job);
     }
     Ok(0)
+}
+
+/// After the number: when a machine of this network that runs AzCI would finish the job sooner, a line says so. Only for a
+/// person at a terminal; it reads what `node announce` and `node discover` wrote, and sends nothing.
+#[cfg(feature = "lan")]
+fn lan_hint(store: &Store, job: &Job) {
+    use io::IsTerminal;
+    if !io::stderr().is_terminal() {
+        return;
+    }
+    if let Some(text) = lan::hint(store, job, std::env::var("AZCI_LAN").ok().as_deref()) {
+        eprintln!("{text}");
+    }
 }
 
 /// Takes every `--node <name>` out of the arguments (not out of the command after `--`).

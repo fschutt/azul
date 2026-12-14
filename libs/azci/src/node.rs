@@ -368,25 +368,42 @@ fn find_binary(store: &Store, cpu: &str) -> Result<PathBuf, String> {
 }
 
 fn add(store: &Store, args: &[String]) -> Result<(), String> {
+    #[cfg(not(feature = "lan"))]
     const USAGE: &str =
         "usage: azci node add <user@host[:port]> --key <file> [--name N] [--binary <file>]";
+    #[cfg(feature = "lan")]
+    const USAGE: &str = "usage: azci node add <user@host[:port]> --key <file> [--name N] [--binary <file>] [--host-key SHA256:...] \
+                         | azci node add <user@name> --lan --host-key SHA256:... --key <file>";
     let (mut target, mut key, mut name, mut binary) = (None, None, None, None);
+    #[cfg(feature = "lan")]
+    let (mut by_name, mut host_key) = (false, None::<String>);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--key" => key = Some(args.next().ok_or(USAGE)?),
             "--name" => name = Some(args.next().ok_or(USAGE)?.clone()),
             "--binary" => binary = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            #[cfg(feature = "lan")]
+            "--lan" => by_name = true,
+            #[cfg(feature = "lan")]
+            "--host-key" => host_key = Some(args.next().ok_or(USAGE)?.clone()),
             _ if target.is_none() => target = Some(arg),
             _ => return Err(USAGE.to_string()),
         }
     }
     let (login, port) = parse_target(target.ok_or(USAGE)?)?;
+    // by the name a machine announced: its address, its port, and its key in known_hosts before ssh connects
+    #[cfg(feature = "lan")]
+    let (login, port, found) = crate::lan::target(&login, port, by_name, host_key.as_deref(), store)?;
+    #[cfg(not(feature = "lan"))]
+    let found: Option<String> = None;
     let key = std::path::absolute(key.ok_or(USAGE)?).map_err(|e| e.to_string())?;
     if !key.is_file() {
         return Err(format!("there is no key file {}", key.display()));
     }
-    let name = name.unwrap_or_else(|| login.split('@').nth(1).unwrap_or("node").to_string());
+    let name = name
+        .or(found)
+        .unwrap_or_else(|| login.split('@').nth(1).unwrap_or("node").to_string());
     if !valid_name(&name) {
         return Err(format!("{name:?} cannot be a node name: use letters, digits, . _ -"));
     }
@@ -473,6 +490,13 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             list(store);
             Ok(())
         }
+        #[cfg(feature = "lan")]
+        Some("discover") => crate::lan::discover(store, &args[1..]),
+        #[cfg(feature = "lan")]
+        Some("announce") => crate::lan::announce(store, &args[1..]),
+        #[cfg(feature = "lan")]
+        _ => Err("usage: azci node add … | azci node ls | azci node discover | azci node announce".to_string()),
+        #[cfg(not(feature = "lan"))]
         _ => Err("usage: azci node add … | azci node ls".to_string()),
     }
 }
