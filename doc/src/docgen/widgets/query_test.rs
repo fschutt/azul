@@ -16,7 +16,7 @@ use super::{
     page::{page, THEMES},
     snippets::Language,
 };
-use crate::docgen::node_harness_test::node;
+use crate::docgen::node_harness_test::{js_code, node};
 use crate::docgen::test_support::lang;
 
 const WIDGETS_JS: &str = include_str!("../../../templates/docs-widgets.js");
@@ -216,4 +216,43 @@ fn a_switch_writes_one_parameter_and_leaves_the_others() {
     if let Some(out) = run_cases(&cases) {
         assert_eq!(out, format!("ok {count}"));
     }
+}
+
+#[test]
+fn the_address_of_a_card_is_the_clean_page_and_the_id_and_nothing_of_the_query() {
+    let address = |origin: &str, path: &str, id: &str, expect: &str| {
+        json!({"fn": "address", "args": [origin, path, id], "expect": expect})
+    };
+    let cases = json!([
+        address("https://example.test", "/ui/widgets/", "w-DataTable", "https://example.test/ui/widgets/#w-DataTable"),
+        // the host is the one of the page: another host, a port, a mirror below a path
+        address("http://localhost:8771", "/ui/widgets/", "w-Button", "http://localhost:8771/ui/widgets/#w-Button"),
+        address("https://mirror.test", "/azul/ui/widgets/", "w-Button", "https://mirror.test/azul/ui/widgets/#w-Button"),
+        // the address without the closing slash stays as the reader has it; the server adds the slash and keeps the id
+        address("https://example.test", "/ui/widgets", "w-Button", "https://example.test/ui/widgets#w-Button"),
+        // the twins of the page that old bookmarks use give the clean address
+        address("https://example.test", "/ui/widgets.html", "w-Button", "https://example.test/ui/widgets/#w-Button"),
+        address("https://example.test", "/ui/widgets/index.html", "w-Button", "https://example.test/ui/widgets/#w-Button"),
+    ]);
+    let count = cases.as_array().unwrap().len();
+    if let Some(out) = run_cases(&cases) {
+        assert_eq!(out, format!("ok {count}"));
+    }
+}
+
+#[test]
+fn the_script_builds_the_address_at_the_click_from_the_location_of_the_page_and_names_no_host() {
+    // the location is read when the button is pressed, never kept from the load of the page
+    assert!(WIDGETS_JS.contains("window.AzulCopy.copy(\n        Link.address(window.location.origin, window.location.pathname, card.getAttribute('id')),"));
+    assert_eq!(WIDGETS_JS.matches("window.AzulCopy.copy(").count(), 2, "the code and the link: two calls of the one shared function");
+    // the address has no query and no hash of the page: it is the page and the id
+    let address = &WIDGETS_JS[WIDGETS_JS.find("function address(").unwrap()..];
+    let address = &address[..address.find("\n    }").unwrap()];
+    assert!(!address.contains("search") && !address.contains("location"), "{address}");
+    // no host is written in the script
+    for host in ["http://", "https://", ".rs", ".io", ".com"] {
+        assert!(!js_code(WIDGETS_JS).contains(host), "the script has `{host}`");
+    }
+    // the id is the one of the card in the page
+    assert!(WIDGETS_JS.contains("card.querySelector('button.wg-link')"));
 }

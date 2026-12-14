@@ -1,10 +1,13 @@
 use super::{
     events::{bullets, Bullet, Filter, Section},
     groups::Group,
-    page::{page, Card},
+    page::{card_id, link_html, page, Card, ShotRef},
     related::Method,
+    render::Look,
     snippets::Language,
 };
+use regex::Regex;
+
 use crate::docgen::heading_scale_test as sheets;
 use crate::docgen::language_button_html;
 use crate::docgen::heading_scale_test::{rule_of, FLORA, WIDGETS};
@@ -516,4 +519,148 @@ fn the_text_of_the_note_at_the_top_is_the_size_of_the_text_of_the_page_at_every_
     assert!(rule_of(WIDGETS, ".wg-note {").contains("font-size: 14px"));
     let page_html = the_page(&[]);
     assert!(!main_of(&page_html).contains("wg-builder-note"), "a page built without a Builder link has no note");
+}
+
+fn gap_card(class: &str) -> Card {
+    Card { gap: Some("no binding builds it".to_string()), blank: None, ..card(class) }
+}
+
+/// A page with a card of every kind: one that draws nothing, one with a picture, one that no binding builds.
+fn the_page_of_every_kind_of_card() -> String {
+    let groups = vec![
+        Group { title: "Basic controls".to_string(), widgets: vec!["Button".to_string(), "CheckBox".to_string()] },
+        Group { title: "Lists and tables".to_string(), widgets: vec!["DataTable".to_string()] },
+    ];
+    let mut picture = card("CheckBox");
+    picture.blank = None;
+    picture.shots = vec![ShotRef {
+        look: Look { flora: true, dark: false },
+        ground: "#ffffff".to_string(),
+        file: "check_box.flora-light.png".to_string(),
+        width: 120,
+        height: 40,
+    }];
+    page(
+        &[card("Button"), picture, gap_card("DataTable")],
+        &groups,
+        &[],
+        &languages(),
+        &|class| format!("/ui/api/0.2.0#st.{class}"),
+        None,
+    )
+}
+
+#[test]
+fn every_card_has_one_id_and_one_control_that_names_its_widget_and_the_ids_of_the_page_are_unique() {
+    let page_html = the_page_of_every_kind_of_card();
+    let html = main_of(&page_html);
+    let cards: Vec<&str> = html.split("<article ").skip(1).map(|a| &a[..a.find("</article>").expect("the card ends")]).collect();
+    assert_eq!(cards.len(), 3);
+    for (class, card) in ["Button", "CheckBox", "DataTable"].into_iter().zip(&cards) {
+        let id = card_id(class);
+        assert_eq!(id, format!("w-{class}"), "the anchor is `w-` and the name of the class");
+        assert_eq!(card.matches(&format!(" id=\"{id}\"")).count(), 1, "{class}: one id");
+        assert_eq!(card.matches("class=\"wg-link\"").count(), 1, "{class}: one control");
+        // the control is a button of the header with the name of the widget, and the title of the card links to the same anchor
+        let head = &card[card.find("<header").unwrap()..card.find("</header>").unwrap()];
+        assert!(head.contains(&link_html(class)), "{class}: the control is in the header: {head}");
+        assert_eq!(
+            link_html(class),
+            format!("<button type=\"button\" class=\"wg-link\" aria-label=\"Copy link to {class}\">Copy link</button>")
+        );
+        assert!(head.contains(&format!("<a href=\"#{id}\">{class}</a>")), "{class}: the title links to the card");
+    }
+    // no id twice on the page: not a card, not a heading, not a group
+    let ids = Regex::new(r#"\sid="([^"]+)""#).unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for c in ids.captures_iter(html) {
+        assert!(seen.insert(c[1].to_string()), "the id `{}` is on the page twice", &c[1]);
+    }
+    for class in ["Button", "CheckBox", "DataTable"] {
+        assert!(seen.contains(&card_id(class)) && seen.contains(&format!("h-{class}")), "{class}");
+    }
+    // a card of a widget that is not on the page has no control, and the page has no control that belongs to no card
+    assert_eq!(html.matches("class=\"wg-link\"").count(), cards.len());
+}
+
+#[test]
+fn the_id_of_a_card_depends_on_the_class_and_not_on_the_place_in_the_page() {
+    let one = the_page_of_every_kind_of_card();
+    let groups = vec![Group {
+        title: "Everything".to_string(),
+        widgets: vec!["DataTable".to_string(), "Button".to_string()],
+    }];
+    let other = page(
+        &[gap_card("DataTable"), card("Button")],
+        &groups,
+        &[],
+        &languages(),
+        &|class| format!("/ui/api/0.2.0#st.{class}"),
+        None,
+    );
+    for html in [&one, &other] {
+        for id in ["w-Button", "w-DataTable"] {
+            assert_eq!(main_of(html).matches(&format!(" id=\"{id}\"")).count(), 1, "{id}");
+        }
+    }
+}
+
+/// The elements above the control of a card: the card, its header.
+fn above_the_link() -> Vec<sheets::El> {
+    let mut chain = above_the_note();
+    chain.extend([
+        sheets::el("div", &["wg-layout"], ""),
+        sheets::el("div", &["wg-sections"], "wg"),
+        sheets::el("article", &["wg-card"], ""),
+        sheets::el("header", &["wg-head"], ""),
+        sheets::el("button", &["wg-link"], ""),
+    ]);
+    chain
+}
+
+#[test]
+fn the_control_is_a_finger_high_on_a_phone_in_the_colors_of_the_site_and_keeps_the_focus_ring() {
+    let mut rules = sheets::rules_of(sheets::FLORA);
+    rules.extend(sheets::rules_of(sheets::DOCS));
+    rules.extend(sheets::rules_of(sheets::WIDGETS));
+    let chain = above_the_link();
+    for width in sheets::WIDTHS {
+        let height = sheets::value(&rules, &chain, "min-height", width);
+        if width <= 640 {
+            assert_eq!(height.as_deref(), Some("44px"), "the control at {width}px");
+        } else {
+            assert_eq!(height, None, "the control at {width}px is a line of text");
+        }
+    }
+    // the colors are the tokens of the site, so the dark theme follows: no color of its own
+    let rule = rule_of(WIDGETS, ".wg-link {");
+    for (property, token) in [("color", "var(--fl-ink)"), ("border", "1px solid var(--fl-bd)"), ("border-radius", "var(--fl-r)")] {
+        assert!(rule.contains(&format!("{property}: {token}")), "{rule}");
+    }
+    for literal in ["#", "rgb", "hsl"] {
+        assert!(!rule.contains(literal), "the control has a color of its own: {rule}");
+    }
+    assert!(rule_of(WIDGETS, ".wg-link:hover {").contains("var(--fl-acc)"));
+    assert!(rule_of(WIDGETS, ".wg-card:target {").contains("var(--fl-acc)"), "the card that a link points to is marked");
+    // it is a button of the page: the keyboard reaches it and it shows the ring of the other controls
+    assert!(WIDGETS.contains(".wg-link:focus-visible,"));
+    assert!(rule_of(WIDGETS, ".wg-side select:focus-visible,").contains("outline: 2px solid var(--fl-acc)"));
+    // the label does not change the width of the button: it says Copy link, then Copied!
+    assert!(rule.contains("min-width: 7em"), "{rule}");
+    // the header wraps, so the control cannot push a card wider than the screen
+    assert!(rule_of(WIDGETS, ".wg-head {").contains("flex-wrap: wrap"));
+}
+
+#[test]
+fn a_link_to_a_card_lands_below_the_strip_by_the_scroll_padding_of_the_page_and_no_card_has_an_offset_of_its_own() {
+    // The jump to `#w-<Class>` stops at the strip because of the rule of the root; a card states no offset (the test of the sheets
+    // forbids `scroll-margin`), so the cards, the headings and the groups all land the same way.
+    let rules = sheets::rules_of(sheets::FLORA);
+    for width in sheets::WIDTHS {
+        let padding = sheets::value(&rules, &[sheets::el("html", &[], "")], "scroll-padding-top", width).expect("scroll padding on the root");
+        assert!(padding.contains("var(--fl-header-h)"), "{padding}");
+    }
+    assert!(!WIDGETS.contains("scroll-margin") && !WIDGETS.contains("scroll-padding"));
+    // the script puts the card back at the top with the browser's own jump, which takes that padding
+    assert!(WIDGETS_JS.contains("wanted.scrollIntoView({ behavior: 'auto', block: 'start' })"));
 }

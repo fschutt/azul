@@ -6,6 +6,7 @@
 .wg-side select:focus-visible,
 .wg-card a:focus-visible,
 .wg-copy:focus-visible,
+.wg-link:focus-visible,
 .wg-pre:focus-visible,
 .wg-nav a:focus-visible {
     outline: 2px solid var(--fl-acc);
@@ -35,6 +36,23 @@
 .wg-head h3 a { color: inherit; text-decoration: none; }
 .wg-head h3 a:hover { text-decoration: underline; }
 .wg-api { margin-left: auto; font-size: 14px; }
+/* The Copy link button of a card, next to the link to the API reference: it copies the address of the card (`widgets/#w-<Class>`).
+   The colors are the tokens of the site, so the dark theme follows; the card that a link points to takes the border of the accent. */
+.wg-link {
+    padding: 4px 12px;
+    font: inherit;
+    font-size: 14px;
+    line-height: 1.2;
+    color: var(--fl-ink);
+    background: transparent;
+    border: 1px solid var(--fl-bd);
+    border-radius: var(--fl-r);
+    cursor: pointer;
+    /* the label is Copy link, then Copied!: the button keeps its width, so the link next to it stays where it is */
+    min-width: 7em;
+}
+.wg-link:hover { border-color: var(--fl-acc); }
+.wg-card:target { border-color: var(--fl-acc); }
 .wg-sum { flex-basis: 100%; margin: 0; font-size: 15px; line-height: 1.45; color: var(--fl-ink); }
 
 .wg-stage {
@@ -110,6 +128,8 @@
 
 @media (max-width: 640px) {
     .wg-card { padding: 14px 12px; }
+    /* a finger needs 44 px */
+    .wg-link { min-height: 44px; }
 }
 
 /* ---- the sidebar: the theme dropdown, the language picker, then two lists, each under a label like the first two:

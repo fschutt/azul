@@ -5,7 +5,10 @@
    A link can pick the language and the theme: widgets/?proglang=rust&theme=flora. A value that the
    page does not offer is ignored. The lists of what the page offers are the page's own: the
    language list of the page (`wg-langs`) and the options of the theme dropdown. Switching either
-   one writes it to the query string, so every state of the page is a link. */
+   one writes it to the query string, so every state of the page is a link.
+
+   A card is a link target too: widgets/#w-<Class>. The Copy link button of a card copies that
+   address, built from the page's own location at the click. */
 (function () {
   'use strict';
 
@@ -33,7 +36,12 @@
       var text = p.toString();
       return text ? '?' + text : '';
     }
-    return { pick: pick, read: read, write: write };
+    /* The address of a card: the page without its query and its hash, then the id. The twin of the
+       page that old bookmarks use (widgets.html) gives the clean address. */
+    function address(origin, pathname, id) {
+      return origin + pathname.replace(/index\.html$/, '').replace(/\.html$/, '/') + '#' + id;
+    }
+    return { pick: pick, read: read, write: write, address: address };
   }());
   if (typeof module === 'object' && module && module.exports) {
     module.exports = Link;
@@ -88,6 +96,39 @@
   }
 
   var cards = Array.prototype.slice.call(root.querySelectorAll('.wg-card'));
+
+  /* ---- the link of a card ---- */
+  /* the Copy link button copies the address of its card, through the one copy function of the
+     site: copy-button.js, in the footer of the page */
+  cards.forEach(function (card) {
+    var button = card.querySelector('button.wg-link');
+    if (!button) return;
+    button.addEventListener('click', function () {
+      window.AzulCopy.copy(
+        Link.address(window.location.origin, window.location.pathname, card.getAttribute('id')),
+        button
+      );
+    });
+  });
+  /* A link that names a card: the browser jumps to it, then the cards above it fill in with code
+     and the page reflows around it. Until the reader moves the page, every fill-in puts the card
+     back at the top. A touch, the wheel, a key or another link ends it, and so does the time. */
+  var SETTLE_MS = 4000;
+  var wanted = null;
+  try {
+    var hash = decodeURIComponent(window.location.hash.slice(1));
+    wanted = cards.filter(function (c) { return c.getAttribute('id') === hash; })[0] || null;
+  } catch (e) {}
+  function release() { wanted = null; }
+  if (wanted) {
+    ['wheel', 'pointerdown', 'keydown', 'hashchange'].forEach(function (type) {
+      window.addEventListener(type, release, { once: true, passive: true });
+    });
+    window.setTimeout(release, SETTLE_MS);
+  }
+  function keep() {
+    if (wanted) wanted.scrollIntoView({ behavior: 'auto', block: 'start' });
+  }
 
   /* ---- the code ---- */
   /* XML and JSON are formats of this page, not languages of the site: the language of the
@@ -207,6 +248,11 @@
   }
 
   function show(card) {
+    render(card);
+    keep();
+  }
+
+  function render(card) {
     var ui = card._ui || build(card);
     var id = chosen();
     var shown = id || 'rust';
@@ -279,5 +325,6 @@
   }
   window.addEventListener('load', function () {
     if (window.Prism) refresh();
+    keep();
   });
 }());

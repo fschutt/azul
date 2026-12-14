@@ -2,9 +2,10 @@
 /* The harness of copy_button_test.rs: it runs the real scripts of the site against a small fake page.
 
    The scripts are the footer script `copy-button.js` and its three callers: the example blocks
-   (`example-blocks.js`), the widgets page (`docs-widgets.js`) and the printed commands (a button with
-   `data-copy`, handled by the footer script). Every check calls the one shared function from the place
-   of a caller, the way a click in the browser does.
+   (`example-blocks.js`), the widgets page (`docs-widgets.js`, with the Copy button of a code box and the
+   Copy link button of a card) and the printed commands (a button with `data-copy`, handled by the footer
+   script). Every check calls the one shared function from the place of a caller, the way a click in the
+   browser does.
 
    The files come in the environment: AZ_COPY_JS, AZ_BLOCKS_JS, AZ_WIDGETS_JS. A failed check ends
    the process with a message; a run that passes prints `ok <number of checks>`. */
@@ -80,6 +81,8 @@ class El {
     return child;
   }
   select() { this.selected = true; }
+  /* the options are copied out of the page's context, so the checks compare them with plain objects */
+  scrollIntoView(options) { this.ownerDocument.scrolled.push({ id: this.getAttribute('id'), options: JSON.parse(JSON.stringify(options)) }); }
   descendants() { return this.children.flatMap((c) => [c, ...c.descendants()]); }
   /* `a b` and `a`: the last compound is the element, the others are ancestors in order */
   isMatch(selector) {
@@ -113,6 +116,7 @@ function page() {
   const doc = {
     listeners: {},
     execCommands: [],
+    scrolled: [],
     body: null,
     addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
     createElement(tag) { return new El(tag, doc); },
@@ -144,9 +148,16 @@ function page() {
     URLSearchParams
   };
   win.window = win;
-  win.addEventListener = () => {};
+  win.listeners = {};
+  win.addEventListener = (type, fn, options) => { (win.listeners[type] = win.listeners[type] || []).push({ fn, options }); };
+  /* an event of the window: a listener that asked for `once` is gone after it */
+  win.fire = (type) => {
+    const due = win.listeners[type] || [];
+    win.listeners[type] = due.filter((l) => !(l.options && l.options.once));
+    due.forEach((l) => l.fn({ type }));
+  };
   win.history = { replaceState() {} };
-  win.location = { search: '', pathname: '/x', hash: '' };
+  win.location = { origin: 'https://example.test', search: '', pathname: '/x', hash: '' };
   vm.createContext(win);
   return {
     win, doc, timers, written, clipboard,
@@ -358,31 +369,53 @@ function pageWithFooter() {
     assert.strictEqual(p.timers.pending.length, 0);
   });
 
-  /* ---- the widgets page: the Copy button of a card ---- */
-  await check('widgets page: the Copy button of a card copies the code that the card shows', async () => {
+  /* ---- the widgets page: the Copy button and the Copy link button of a card ---- */
+  /* a root with a card for each class, as page.rs writes them: the header with the Copy link button, the box for the code */
+  function widgetsPage(classes, where) {
     const p = pageWithFooter();
+    Object.assign(p.win.location, where || {});
     const root = p.doc.createElement('div');
     root.setAttribute('data-snippets', '/ui/widgets/snippets');
     root.setAttribute('data-style', 'flora');
-    const card = p.doc.createElement('article');
-    card.className = 'wg-card';
-    card.setAttribute('data-class', 'Button');
-    const box = p.doc.createElement('div');
-    box.className = 'wg-code';
-    card.appendChild(box);
-    root.appendChild(card);
+    const cards = classes.map((cls) => {
+      const card = p.doc.createElement('article');
+      card.className = 'wg-card';
+      card.setAttribute('id', 'w-' + cls);
+      card.setAttribute('data-class', cls);
+      const head = p.doc.createElement('header');
+      head.className = 'wg-head';
+      const link = p.doc.createElement('button');
+      link.className = 'wg-link';
+      link.textContent = 'Copy link';
+      head.appendChild(link);
+      card.appendChild(head);
+      const box = p.doc.createElement('div');
+      box.className = 'wg-code';
+      card.appendChild(box);
+      root.appendChild(card);
+      return card;
+    });
     p.doc.getElementById = (id) => {
       if (id === 'wg') return root;
       if (id === 'wg-langs') return { textContent: JSON.stringify([{ id: 'rust', name: 'Rust', highlight: 'rust', dom: true }]) };
       return null;
     };
+    p.fetched = [];
     p.win.fetch = (url) => {
-      assert.strictEqual(url, '/ui/widgets/snippets/Button.json');
-      return Promise.resolve({ ok: true, json: () => Promise.resolve({ rust: 'Button::new("Ok")' }) });
+      p.fetched.push(url);
+      const name = /\/([A-Za-z]+)\.json$/.exec(url)[1];
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ rust: name + '::new("Ok")' }) });
     };
     p.run(read('AZ_WIDGETS_JS'), 'docs-widgets.js');
+    return { p, root, cards };
+  }
+
+  await check('widgets page: the Copy button of a card copies the code that the card shows', async () => {
+    const { p, cards } = widgetsPage(['Button']);
+    const [card] = cards;
     await tick();
     await tick();
+    assert.deepStrictEqual(p.fetched, ['/ui/widgets/snippets/Button.json']);
     const button = card.querySelector('button.wg-copy');
     assert(button, 'the card has its Copy button');
     assert.strictEqual(button.textContent, 'Copy');
@@ -393,6 +426,79 @@ function pageWithFooter() {
     assert.strictEqual(button.textContent, 'Copied!', 'the same words as every other Copy button of the site');
     p.timers.advance(1500);
     assert.strictEqual(button.textContent, 'Copy');
+  });
+
+  await check('widgets page: the Copy link button of a card copies the address of that card and says Copied!', async () => {
+    const { p, cards } = widgetsPage(['Button', 'CheckBox'], { pathname: '/ui/widgets/', search: '?proglang=c&theme=flat' });
+    await tick();
+    await tick();
+    const [first, second] = cards.map((c) => c.querySelector('button.wg-link'));
+    first.click();
+    await tick();
+    assert.deepStrictEqual(p.written, ['https://example.test/ui/widgets/#w-Button'], 'the page, the id of the card, and nothing of the query');
+    assert.strictEqual(first.textContent, 'Copied!', 'the same words as every other Copy button of the site');
+    assert.strictEqual(second.textContent, 'Copy link', 'the other cards say nothing');
+    second.click();
+    await tick();
+    assert.strictEqual(p.written[1], 'https://example.test/ui/widgets/#w-CheckBox');
+    p.timers.advance(1500);
+    assert.strictEqual(first.textContent, 'Copy link');
+    assert.strictEqual(second.textContent, 'Copy link');
+    /* the address is the one of the page at the click: another host and the old twin of the page give theirs */
+    Object.assign(p.win.location, { origin: 'http://localhost:8771', pathname: '/ui/widgets.html', hash: '#w-CheckBox' });
+    first.click();
+    await tick();
+    assert.strictEqual(p.written[2], 'http://localhost:8771/ui/widgets/#w-Button');
+  });
+
+  await check('widgets page: a link to a card puts the card back at the top while the cards fill in, until the reader moves', async () => {
+    const { p } = widgetsPage(['Button', 'CheckBox'], { hash: '#w-CheckBox' });
+    await tick();
+    await tick();
+    const top = { id: 'w-CheckBox', options: { behavior: 'auto', block: 'start' } };
+    assert(p.doc.scrolled.length >= 2, 'every fill-in puts the card back: ' + p.doc.scrolled.length);
+    p.doc.scrolled.forEach((s) => assert.deepStrictEqual(s, top));
+    const beforeLoad = p.doc.scrolled.length;
+    p.win.fire('load');
+    assert.strictEqual(p.doc.scrolled.length, beforeLoad + 1, 'the load of the page does too');
+    const before = p.doc.scrolled.length;
+    p.win.fire('wheel');
+    p.win.fire('load');
+    assert.strictEqual(p.doc.scrolled.length, before, 'the wheel ends it');
+    assert.strictEqual(p.timers.pending.length, 1, 'the time of it is one timer, still running');
+    p.timers.advance(3999);
+    assert.strictEqual(p.timers.pending.length, 1);
+    p.timers.advance(1);
+    assert.strictEqual(p.timers.pending.length, 0);
+  });
+
+  await check('widgets page: every touch, key, and other link, and the time, ends it; a hash that is no card never starts it', async () => {
+    for (const type of ['pointerdown', 'keydown', 'hashchange']) {
+      const { p } = widgetsPage(['Button', 'CheckBox'], { hash: '#w-Button' });
+      await tick();
+      await tick();
+      p.win.fire(type);
+      const before = p.doc.scrolled.length;
+      assert(before > 0, type);
+      p.win.fire('load');
+      assert.strictEqual(p.doc.scrolled.length, before, type + ' ends it');
+    }
+    const timed = widgetsPage(['Button'], { hash: '#w-Button' });
+    await tick();
+    await tick();
+    timed.p.timers.advance(4000);
+    const before = timed.p.doc.scrolled.length;
+    timed.p.win.fire('load');
+    assert.strictEqual(timed.p.doc.scrolled.length, before, 'the time ends it');
+    for (const hash of ['', '#', '#g-basic-controls', '#w-Nope', '#w-', '#%E0%A4%A']) {
+      const { p } = widgetsPage(['Button'], { hash });
+      await tick();
+      await tick();
+      p.win.fire('load');
+      assert.deepStrictEqual(p.doc.scrolled, [], 'no scrolling for `' + hash + '`');
+      assert.strictEqual(p.timers.pending.length, 0, 'no timer for `' + hash + '`');
+      assert.strictEqual((p.win.listeners.wheel || []).length, 0, 'no listener for `' + hash + '`');
+    }
   });
 
   /* ---- one word, one place ---- */

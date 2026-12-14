@@ -5,6 +5,9 @@
 //! site, plus the two formats of the definition) and the list of the groups to jump to. The code
 //! of a card is not in the page: `docs-widgets.js` fetches `widgets/snippets/<Class>.json` when
 //! the card comes near the screen, so a page of 100 widgets in 30 languages stays small.
+//!
+//! Every card is a link target, `/ui/widgets/#w-<Class>`, and has a button that copies that address
+//! ([`card_id`], [`link_html`]).
 
 use std::fmt::Write as _;
 
@@ -99,18 +102,39 @@ fn look_words(look: Look) -> String {
     )
 }
 
+/// The words on the button that copies the address of a card. Its accessible name adds the widget: `Copy link to Button`.
+pub const LINK_LABEL: &str = "Copy link";
+
+/// The id of a card, and so the anchor of its link: `w-` and the name of the api.json class. The name is unique in
+/// api.json and does not depend on the order of the page, so a link to a card keeps working when cards move or new ones come.
+#[must_use]
+pub fn card_id(class: &str) -> String {
+    format!("w-{class}")
+}
+
+/// The button of a card that copies its address. `docs-widgets.js` gives it to the shared copy function of the site.
+#[must_use]
+pub fn link_html(class: &str) -> String {
+    format!(
+        "<button type=\"button\" class=\"wg-link\" aria-label=\"{LINK_LABEL} to {class}\">{LINK_LABEL}</button>"
+    )
+}
+
 fn gap_card_html(card: &Card, reason: &str, class_href: &dyn Fn(&str) -> String) -> String {
     let class = &card.class;
     let api = class_href(class);
+    let id = card_id(class);
     format!(
-        r##"    <article class="wg-card wg-gap" id="w-{class}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
+        r##"    <article class="wg-card wg-gap" id="{id}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
       <header class="wg-head">
-        <h3 id="h-{class}"><a href="#w-{class}">{class}</a></h3>
+        <h3 id="h-{class}"><a href="#{id}">{class}</a></h3>
         <a class="wg-api" href="{api}" aria-label="{class} in the API reference">API reference</a>
+        {link}
 {summary}      </header>
       <p class="wg-note">No picture and no code: {reason}</p>
     </article>
 "##,
+        link = link_html(class),
         summary = summary_html(&card.summary),
         reason = inline(reason),
     )
@@ -122,6 +146,7 @@ fn card_html(card: &Card, class_href: &dyn Fn(&str) -> String) -> String {
     }
     let class = &card.class;
     let api = class_href(class);
+    let id = card_id(class);
     let mut shots = String::new();
     for s in &card.shots {
         let _ = writeln!(
@@ -143,14 +168,16 @@ fn card_html(card: &Card, class_href: &dyn Fn(&str) -> String) -> String {
         None => format!("      <div class=\"wg-stage\">\n{shots}      </div>\n"),
     };
     format!(
-        r##"    <article class="wg-card" id="w-{class}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
+        r##"    <article class="wg-card" id="{id}" data-name="{class}" data-class="{class}" aria-labelledby="h-{class}">
       <header class="wg-head">
-        <h3 id="h-{class}"><a href="#w-{class}">{class}</a></h3>
+        <h3 id="h-{class}"><a href="#{id}">{class}</a></h3>
         <a class="wg-api" href="{api}" aria-label="{class} in the API reference">API reference</a>
+        {link}
 {summary}      </header>
 {stage}      <section class="wg-code" aria-label="{class} code"></section>
     </article>
 "##,
+        link = link_html(class),
         summary = summary_html(&card.summary),
     )
 }

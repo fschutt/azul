@@ -193,12 +193,28 @@ fn the_site_has_a_picture_per_widget_and_look_and_a_code_file_per_widget() {
         );
     }
     let html = &site.docs["widgets.html"];
+    // every widget is one card with one id and one control that copies the link to it
     for w in &catalog.widgets {
-        assert!(
-            html.contains(&format!("id=\"w-{}\"", w.class)),
-            "no card {}",
+        assert_eq!(
+            html.matches(&format!(" id=\"{}\"", super::page::card_id(&w.class))).count(),
+            1,
+            "no card, or two, for {}",
             w.class
         );
+        assert_eq!(
+            html.matches(&super::page::link_html(&w.class)).count(),
+            1,
+            "no control, or two, for {}",
+            w.class
+        );
+    }
+    assert_eq!(html.matches("class=\"wg-link\"").count(), catalog.widgets.len());
+    assert_eq!(html.matches("<article ").count(), catalog.widgets.len());
+    // no id is in the main part of the page twice, so no link can point to two places
+    let main = &html[html.find("<main").expect("a main element")..html.find("</main>").expect("the main element ends")];
+    let mut ids = std::collections::BTreeSet::new();
+    for id in main.split(" id=\"").skip(1).map(|r| &r[..r.find('"').unwrap()]) {
+        assert!(ids.insert(id), "the id `{id}` is on the page twice");
     }
     let _ = eval::CLASSES.len();
 }
