@@ -108,6 +108,10 @@ azproxy status --network main
   The first version goes live at once; after it the site is in the mode `staged`, so a new version is kept on every server
   until `rollout` names who sees it, and the version that is live keeps answering. `site mode HOST auto` turns that off for
   the site. Without `--out` the file is kept in the folder of azproxy (`builds/HOST.sdt`).
+* A folder is an application, not only a site, when it has the file `.sdt-app.json` at its top: it names the shell page, the
+  runtime files (WebAssembly) with when each loads, what the app may fetch and where its state stays in the visitor's
+  browser. The file is not part of the page. `package` and `deploy` check it against the files of the folder and say what
+  does not fit (`libs/sdt/CUT.md`, "Apps").
 * A site counts its versions: 1, 2, 3 (a deploy takes one more than the highest that this computer built or that a server
   holds). `azproxy rollout 5`, `azproxy preview` and `azproxy rollback` need no numbers when they are run in the folder
   that was deployed: the servers say which version is staged and which is live, so a version that CI or another computer
