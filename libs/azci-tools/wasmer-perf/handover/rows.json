@@ -1,0 +1,106 @@
+{
+ "about": "The patches of the second engine that differ from the first. Each file is a diff against the previous patch of tools.json, so the series applies in this order on wasmer v7.6.0 (5684dea91d); the two napi patches are a repository of their own and do not matter. Proven: the series applies, and the tree equals perf/azci-engine-v2-stripped-wip. Not yet run: the tests of the merged branch perf/azci-engine-v2-wip.",
+ "order": [
+  "spawn-open-fd (first engine)",
+  "host-hard-link (NEW FILE)",
+  "arm64-far-call (first engine)",
+  "napi-thread-env-ids, napi-busy-thread (first engine)",
+  "readdir-cache (NEW FILE)",
+  "features-remembered (first engine)",
+  "exit-wakes-waiters (first engine)",
+  "exec-cache (NEW FILE)",
+  "host-fs-direct-io (NEW, last)"
+ ],
+ "tools_json_patches": [
+  {
+   "file": "libs/azci-tools/wasmer-bugs/host-hard-link.patch",
+   "sha384": "d68cd5b27c64e677a283c589729f9dce5e3890b34eb86600c6cf7397f69842a1fcbf9e729468d238084b80684665cc40",
+   "upstream": "https://github.com/wasmerio/wasmer/pull/7237",
+   "why": "Hard links never reached the disk, so cargo's final binary was missing. The new name now also has the inode of the old one.",
+   "replaces": "the file of the same name"
+  },
+  {
+   "file": "libs/azci-tools/wasmer-bugs/readdir-cache.patch",
+   "sha384": "0cd8f72e2b8e284261a96ad7ccdd13ce33fc7c0aa23d7af9df285647c596bf92c1b822538047e3d3853adb896eff575a",
+   "upstream": null,
+   "why": "Every directory read listed the whole folder again, so a folder of thousands of files took minutes (grit status). The listing is now kept in the open file description, made without a stat of every entry, written to the guest in one call and given the inode that stat reports. Twenty passes over a folder of 10,000 files take 0.168 s instead of 72.7 s (measured, run 49354724822).",
+   "replaces": "the file of the same name"
+  },
+  {
+   "file": "libs/azci-tools/wasmer-bugs/exec-cache.patch",
+   "sha384": "f63773b096a2e9ac60d83f7b16cc9adb028a5fb5ad45c1bf9cf79023d66138abc8f8a9f61f7c4608eb9e78f2b06a5212",
+   "upstream": null,
+   "why": "Every start of an executable read the whole file and hashed it again, 160 ms for a module of 116 MB. The start now remembers the hash by the identity of the file (device, inode, length, modification time, change time) and asks the module cache with it while the file is the same. A file is remembered only after its pages were written back with fsync (ext4, xfs, btrfs, f2fs). On another file system it is read at each spawn.",
+   "replaces": "the file of the same name"
+  },
+  {
+   "file": "libs/azci-tools/wasmer-bugs/host-fs-direct-io.patch",
+   "sha384": "3905dc1d0e8f6c749ffd00af3fdfb6b1c8db30718bcc1f118093931ade17d47889c116a7a4d238b98adcc51e4b286be9",
+   "upstream": "https://github.com/wasmerio/wasmer/pull/7247",
+   "why": "Every small read and write of a host file handed off twice to the blocking pool of tokio. A read of 4 KiB cost 41.2 us and now costs 2.7 us (measured, run 49316001862; the host needs 0.7 us).",
+   "new": true,
+   "position": "last, after exec-cache.patch"
+  }
+ ],
+ "patches_json_rows": [
+  {
+   "id": "wasmer-host-hard-link",
+   "replaces_why_of_row": true,
+   "why": "The link call reports success but the new name exists only in memory. Neither the host filesystem nor the wrapper around it passes hard_link on. With that fixed, unlink also needs a fix, or it deletes neither name. A third change gives the new name the inode of the old one, so a program sees one file with two names."
+  },
+  {
+   "id": "wasmer-readdir-cache",
+   "replaces_why_of_row": true,
+   "why": "Each fd_readdir call lists the whole folder again, with a stat for every entry, and skips to the cookie. The work grows with the square of the folder size. The patch keeps the listing of the call at cookie 0 in the open file description, next to the offset. A duplicate of the descriptor and a forked process share it, and every close path drops it. The listing is made without a stat of every entry, the entries go to the guest in one write, and the inode of a file or folder is the one that stat reports."
+  },
+  {
+   "id": "wasmer-exec-cache",
+   "replaces_why_of_row": true,
+   "why": "Each spawn of an executable reads the whole file and hashes it with sha256 to ask the module cache for the module: 162 ms for a module of 116 MB, 95 percent of a spawn. The patch remembers the hash by the identity of the file (device, inode, length, modification time, change time) and skips both while the file is the same. A file changed less than two seconds ago is not remembered. A file is remembered only after its pages were written back with fsync, because a program that holds a writable shared mapping can change the bytes and not the identity. This is only known for ext4, xfs, btrfs and f2fs. On another file system the file is read at each spawn."
+  },
+  {
+   "id": "wasmer-host-fs-direct-io",
+   "new": true,
+   "applies_to": "Wasmer 7.6.0, any program that reads or writes regular files in small pieces (cargo, rustc reading sources, grep, tar)",
+   "change": {
+    "engine_patch": "wasmer-bugs/host-fs-direct-io.patch",
+    "repro": "wasmer-perf/progs/sys.c, cases read4k and write4k (a read of 4 KiB takes about 41 us on stock Wasmer 7.6.0 and 2.7 us with the patch, measured in run 49316001862)"
+   },
+   "why": "A read, write or seek of a regular host file handed off twice to the blocking pool of tokio (seek, then read), so every small read paid two thread switches. A regular file now uses the std handle that the type already holds, on the calling thread. A FIFO, a device and a socket keep the tokio path.",
+   "warning": "azci runs programs that read many small pieces on its own patched build of Wasmer."
+  }
+ ],
+ "proof": {
+  "host-fs-direct-io": {
+   "branch": "perf/host-fs-direct-io",
+   "tip": "402e55e30b (the third commit changes a test only; the source is that of 5ae5bf6f98)",
+   "runs": "49325036338 (fmt, host_fs 12 passed, lint-formatting, lint-packages, clippy, windows-msvc check, all exit 0), 49326900948 (macOS arm64: host_fs 12 passed, FIFO test 3 of 3), bench 49316001862 (read 4 KiB 41,168 ns to 2,671 ns, native 726 ns)"
+  },
+  "readdir-cache": {
+   "branch": "perf/readdir-final-v2-wip",
+   "tip": "a77bfab8d3",
+   "runs": "49347320685 (red at 2b5fe9a0910a: the six descriptor tests fail; green: all pass; fmt, lint-formatting, lint-packages, clippy on the touched files, windows-msvc check), bench 49354724822 (stock against this head)"
+  },
+  "host-hard-link": {
+   "branch": "fix/host-fs-hard-link-tests-wip",
+   "tip": "70cd633584",
+   "runs": "49348380899 (path_link 1 passed, virtual-fs hard_link 4, host_fs 12), 49350823583 (red at b12d50c328 fails with exit code 4, the inode check; green passes)"
+  },
+  "exec-cache": {
+   "branch": "perf/wasix-exec-cache-v2",
+   "tip": "de9ce517a0 (tree of 4ca3746a91)",
+   "runs": "49353120493 (fmt 0; virtual-fs host_identity 6 and settle 3 passed; wasmer-wasix known_ 4 and bin_factory 28 passed), 49350823583 (the first version of the guard broke two existing tests: fixed)",
+   "mmap_measurement": "49348380899 (ext4: a write to a dirty page leaves the identity unchanged for 31.0 s; fsync of the read-only descriptor costs 8.1 ms with one dirty page, 8.2 us clean; tmpfs never moves it)"
+  },
+  "unchanged (the files of the first engine stay)": {
+   "spawn-open-fd": "732d5bdc34",
+   "arm64-far-call": "b7650cb310 (test branch 233d7e7acd, 49348380899: stock fails the distance test only, the first commit fails both PIC tests, the head passes all four; not run on arm64)",
+   "features-remembered": "81592655c4",
+   "exit-wakes-waiters": "2634a0e (tests 89645c2ed8, 49348380899: exit_atomics 7 passed with controls)"
+  }
+ },
+ "branches": {
+  "merged with tests": "perf/azci-engine-v2-wip = 0bde3329ec",
+  "stripped (the tree that the patches make)": "perf/azci-engine-v2-stripped-wip = b5ebd5e066 (parent 5684dea91d)"
+ }
+}

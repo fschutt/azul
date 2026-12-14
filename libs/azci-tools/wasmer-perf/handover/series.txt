@@ -1,0 +1,10 @@
+spawn-open-fd
+host-hard-link
+arm64-far-call
+napi-thread-env-ids
+napi-busy-thread
+readdir-cache
+features-remembered
+exit-wakes-waiters
+exec-cache
+host-fs-direct-io
