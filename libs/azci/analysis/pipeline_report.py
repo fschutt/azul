@@ -6,6 +6,9 @@
     python3 -I pipeline_report.py table <folder of the azci json files> [<pipeline-github.json>]
         a markdown table for each of the four jobs: the seconds of each step in each pass, and, when the json of
         `pipeline_github.py` is given, the median of GitHub for the same step
+    python3 -I pipeline_report.py rank <folder with the G-<job>.json files> [<folder with the native passes P and H>]
+        the steps of each guest job, the slowest first, with their share of the job and, when the native folder is given, the
+        ratio of the guest seconds to the native seconds of the same step (the warm pass H, else the plain pass P)
     python3 -I pipeline_report.py calibrate <folder of the azci json files> <plan.json> [<pipeline-github.json>]
         the seconds that `azci plan --json` gives for each of the four jobs (MODEL OUTPUT) beside the seconds measured in the passes
         and the median of GitHub: how far the cost model is from the first real runs
@@ -204,11 +207,42 @@ def calibrate(folder, plan_path, github):
           "The error of the model is the ratio column; one run is one sample, so read it as a first calibration, not as a fit.")
 
 
+def rank(guest_folder, native_folder):
+    """The ranked list of the steps of each guest job; the ratio to the native step where the same step is in the native folder."""
+    for job in JOBS:
+        try:
+            guest = json.loads((Path(guest_folder) / f"G-{job}.json").read_text())
+        except (OSError, ValueError):
+            print(f"\n### {job}\n\nno guest json for this job.\n")
+            continue
+        native = {}
+        if native_folder:
+            for key in ("H", "P"):
+                try:
+                    data = json.loads((Path(native_folder) / f"{key}-{job}.json").read_text())
+                except (OSError, ValueError):
+                    continue
+                native = {step.get("n"): step.get("ms", 0) / 1000 for step in data.get("steps", [])}
+                break
+        steps = [s for s in guest.get("steps", []) if s.get("ms", 0) > 0]
+        total = sum(s["ms"] for s in steps) or 1
+        print(f"\n### {job} (guest, steps by seconds; result {guest.get('result')})\n")
+        print("| rank | step | state | guest seconds | share of the job | native seconds | guest / native |")
+        print("|---|---|---|---|---|---|---|")
+        for rank_no, step in enumerate(sorted(steps, key=lambda s: -s["ms"]), 1):
+            seconds = step["ms"] / 1000
+            nat = native.get(step.get("n"))
+            ratio = "" if not nat else f"{seconds / nat:.1f}"
+            print(f"| {rank_no} | {step.get('n')} {short(step.get('label'))} | {step.get('state')} | {seconds:.1f} | {100 * step['ms'] / total:.0f} % | {'' if nat is None else f'{nat:.1f}'} | {ratio} |")
+
+
 def main(argv):
     if len(argv) >= 8 and argv[0] == "job":
         job_lines(argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7])
     elif len(argv) >= 2 and argv[0] == "table":
         table(argv[1], argv[2] if len(argv) > 2 else None)
+    elif len(argv) >= 2 and argv[0] == "rank":
+        rank(argv[1], argv[2] if len(argv) > 2 else None)
     elif len(argv) >= 3 and argv[0] == "calibrate":
         calibrate(argv[1], argv[2], argv[3] if len(argv) > 3 else None)
     else:

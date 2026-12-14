@@ -15,7 +15,9 @@
 # changes the seconds by up to 40 percent, so compare the passes of one run with each other first.
 # What differs from a job at GitHub: the toolchain and the crates are fetched before the passes (GitHub's job downloads them inside its steps),
 # so the step "Install Rust" is not comparable; the steps that cache, upload or download are skipped by azci job (it says so in the step).
-# Not here: a recorded rep (the trace of a guest run) and the Wasmer patches. STORE_RUN names the run whose folder store gives the tools of G.
+# RECORD=<job> adds a recorded rep of that job in the guest (phase G; the trace of the engine, summed up by libs/azci-tools/record/trace-aggregate.py into
+# azci-out/pipeline/record-<job>). Not here: the Wasmer patches. STORE_RUN names the run whose folder store gives the tools of G. The guest needs a runner
+# whose system runs the engine of the store: ubuntu-24.04 (ubuntu-22.04 did not: run 49382620914).
 set -u
 LABEL=${1:-run}
 PHASES=${PHASES:-"P W H G A"}
@@ -197,6 +199,32 @@ PY
       python3 -I "$HERE/pipeline_report.py" job "G-$job" "$OUT/G-$job.json" "$code" "$wall" - - "$OUT/time-G-$job.txt"
       grep -m1 '^JOB ' "$OUT/G-$job.txt" | cut -c1-300 | sed 's/^/PIPE guest: /'
     done
+    # a recorded rep of one job: the same run with the system-call trace of the engine on (RECORD=<job>, empty: none). The tables are labelled
+    # "recorded rep"; its wall time is never quoted, the clean reps above are the times. The trace goes to the log of each step's guest job.
+    if [ -n "${RECORD:-}" ]; then
+      rec="$ROOT/$OUT/record-$RECORD"
+      mkdir -p "$rec" "$base/mark"
+      touch "$base/mark/start"
+      rm -rf target
+      cap=$(capfor ${RECORD_CAP:-1800})
+      if [ "$cap" -lt 120 ]; then
+        say "recorded rep of $RECORD not started: $(left) s are left"
+      else
+        s=$(now)
+        RUST_LOG=warn,wasmer_wasix=trace NO_COLOR=1 timeout -k 30 "$cap" "$AZCI" job "$FILE" "$RECORD" --keep-going --unknown run --step-limit 120 "${targs[@]}" --json-to "azci-out/R-$RECORD.json" > "$OUT/R-$RECORD.txt" 2>&1
+        code=$?
+        say "recorded rep of $RECORD: exit $code, $(span "$s" "$(now)") s (recorded rep: this wall time is NOT a result)"
+        cp "azci-out/R-$RECORD.json" "$OUT/R-$RECORD.json" 2>/dev/null
+        logs=$(find "$W/runs" "$AZCI_HOME" -maxdepth 3 -name log -newer "$base/mark/start" 2>/dev/null)
+        say "recorded rep: $(echo "$logs" | grep -c .) job logs, $(echo "$logs" | xargs -r du -ch 2>/dev/null | tail -n 1 | cut -f1) in all; engine $("$WASMER" --version 2>&1 | head -n 1), features $("$WASMER" -vV 2>&1 | head -n 8 | tr '\n' ';' | cut -c1-200)"
+        say "recorded rep: first trace line: $(echo "$logs" | xargs -r grep -a -h -m1 'wasmer_wasix' 2>/dev/null | head -n 1 | cut -c1-240)"
+        echo "$logs" | xargs -r cat | grep -a 'wasmer_wasix' | python3 -I "$HERE/../../azci-tools/record/trace-aggregate.py" --out "$rec" --label "$RECORD" > "$rec/aggregate.out" 2>&1
+        say "recorded rep: trace-aggregate exit $?, $(ls "$rec" | tr '\n' ' ')"
+        head -n 60 "$rec/trace-summary.md" 2>/dev/null | cut -c1-200 | sed 's/^/PIPE recorded rep: /'
+        python3 -I "$HERE/pipeline_report.py" table "$OUT" 2>/dev/null | sed -n '/^### '"$RECORD"'/,/^### /p' | head -n 30 | sed 's/^/PIPE step table: /'
+        rm -rf target
+      fi
+    fi
   )
   rm -rf target
 }
@@ -234,6 +262,10 @@ fi
 
 say "table of the steps (markdown; the column of GitHub is added from the file of pipeline_github.py by hand):"
 python3 -I "$HERE/pipeline_report.py" table "$OUT" | tee "$OUT/table.md"
+if ls "$OUT"/G-*.json > /dev/null 2>&1; then
+  say "the steps of the guest jobs, the slowest first (measured, clean reps; the native column is not in this run unless the native passes ran):"
+  python3 -I "$HERE/pipeline_report.py" rank "$OUT" "$OUT" | tee "$OUT/rank.md"
+fi
 say "calibration of the plan against these passes (the plan column is MODEL OUTPUT, every other number is measured):"
 python3 -I "$HERE/pipeline_report.py" calibrate "$OUT" "$OUT/plan.json" | tee "$OUT/calibration.md"
 say "done after $((SECONDS - START)) s"
