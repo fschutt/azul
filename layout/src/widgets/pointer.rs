@@ -3,7 +3,7 @@
 //!
 //! A drag does not stay on the node that began it: the pointer leaves the border, the finger outruns the pane. So the PRESS is a
 //! hover event of the widget's root (`MouseDown`, `TouchStart`), and the moves and the release are WINDOW-level events
-//! (`WindowEventFilter::MouseOver`, `TouchMove`, `MouseUp`, `TouchEnd`, `TouchCancel`): they reach the handler wherever the pointer
+//! (`WindowEventFilter::MouseMove`, `TouchMove`, `MouseUp`, `TouchEnd`, `TouchCancel`): they reach the handler wherever the pointer
 //! is, and a touch, which is delivered to the node under the finger only, reaches it too. The position of the pointer is read from
 //! the window, not from a node: [`window_point`].
 
