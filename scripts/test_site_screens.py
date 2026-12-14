@@ -1403,6 +1403,13 @@ class PreviewApp(unittest.TestCase):
         self.assertEqual(wanted, [("azul-forge-ui", "preview")])
         self.assertEqual(m["app"][0].get("features"), None)
 
+    def test_an_app_is_built_by_its_cargo_package_and_named_by_its_identity(self):
+        listed = {"AzWriter": {"package": "AzWriter", "cargo_package": "azlin-writer"}, "AzPlain": {"package": "AzPlain"}}
+        with unittest.mock.patch.object(ss, "demo_apps", return_value=listed):
+            self.assertEqual(ss.cargo_package_of("AzWriter"), "azlin-writer")
+            self.assertEqual(ss.cargo_package_of("AzPlain"), "AzPlain")
+            self.assertEqual(ss.cargo_package_of("azul-forge-ui"), "azul-forge-ui")
+
     def test_the_apps_of_the_pages_are_held_to_the_demo_list_and_this_one_is_not(self):
         m = preview_data()
         listed = {"AzWriter": {"platforms": ["linux", "macos-arm64", "android"]}}
