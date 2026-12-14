@@ -26,7 +26,7 @@ fn bench() -> Bench {
 }
 
 fn request<'a>(bench: &'a Bench, out: &'a Path) -> Request<'a> {
-    Request { folder: &bench.folder, out, proxy_public: bench.bridge.slot_public(), site_id: [7; 16], version: Some(3), name: None, fallback_name: "pages", allow: Vec::new(), now: 1_800_000_000, generator: "a test 1" }
+    Request { folder: &bench.folder, out, proxy_public: bench.bridge.slot_public(), site_id: [7; 16], version: Some(3), name: None, fallback_name: "pages", allow: Vec::new(), block_log2: None, now: 1_800_000_000, generator: "a test 1" }
 }
 
 fn make(bench: &Bench, request: &Request<'_>) -> Result<Packaged> {
@@ -59,6 +59,28 @@ fn a_folder_becomes_a_file_the_proxy_opens_and_the_owner_signed_and_reads_back()
         })
         .unwrap();
     assert_eq!(seen, [("/docs/a.txt".to_string(), b"a".to_vec()), ("/index.html".to_string(), b"<h1>front</h1>".to_vec())]);
+    assert_eq!(leftovers(bench.dir.path()), 0);
+}
+
+#[test]
+fn a_smaller_block_makes_a_smaller_file_for_a_small_page_and_a_block_size_out_of_range_is_refused() {
+    let bench = bench();
+    let out = bench.dir.path().join("site.sdt");
+    make(&bench, &request(&bench, &out)).unwrap();
+    let standard = fs::read(&out).unwrap();
+    make(&bench, &Request { block_log2: Some(18), ..request(&bench, &out) }).unwrap();
+    let small = fs::read(&out).unwrap();
+    let container = Container::open(small.clone(), &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap();
+    assert_eq!((container.prelude().block_log2, container.manifest().block_log2), (18, 18));
+    assert_eq!(Container::open(standard.clone(), &*bench.bridge.slot_secret, &OpenOptions::default()).unwrap().prelude().block_log2, 20, "the default is 1 MiB");
+    // A small page is one block, padded to a whole block: 1 MiB under the default and 256 KiB at 18.
+    assert!(standard.len() > (1 << 20), "{} bytes", standard.len());
+    assert!(small.len() * 3 < standard.len(), "{} bytes at 18, {} bytes at 20", small.len(), standard.len());
+    for wrong in [0u8, 17, 23, 255] {
+        let error = make(&bench, &Request { block_log2: Some(wrong), ..request(&bench, &out) }).unwrap_err();
+        assert_eq!((error.kind, error.code), (Kind::Input, "sdt-input-block-log2"), "{wrong}");
+        assert!(error.detail.contains("from 18 to 22"), "{}", error.detail);
+    }
     assert_eq!(leftovers(bench.dir.path()), 0);
 }
 

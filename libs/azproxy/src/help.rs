@@ -87,13 +87,14 @@ static SET_FLAGS: [Flag; 4] = [
     Flag { name: "no-restart", value: None, help: "write the settings and leave the running proxy as it is (it reads them when it starts again)" },
 ];
 
-static PACKAGE_FLAGS: [Flag; 7] = [
+static PACKAGE_FLAGS: [Flag; 8] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy the file is for (made by install); the file is sealed to its key (required)" },
     Flag { name: "site", value: Some("HOST"), help: "the site of the proxy the page is for, when the proxy has more than one; each site has its own id" },
     Flag { name: "out", value: Some("FILE"), help: "the .sdt file to write; it is replaced when it is there (required)" },
     Flag { name: "version", value: Some("N"), help: "the version of this build (default: the time now in seconds; every build of a page needs a higher one)" },
     Flag { name: "name", value: Some("TEXT"), help: "the name of the page (default: the name of the folder)" },
     Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret (.env, *.pem, id_*, .git/) and goes into the page on purpose, as /PATH; can be given more than once" },
+    Flag { name: "block-log2", value: Some("N"), help: "the size of a block as a power of two, from 18 (256 KiB) to 22 (4 MiB); default 20 (1 MiB). The file is made of whole blocks, so a small page, and a file just over a quarter of a block, waste less with a smaller block. A smaller block costs more rows: the block table and the tree hold a hash for every block. Use the same size for every build of a page: a build with another size shares no block with the one before" },
     LIMIT_FLAG,
 ];
 
@@ -224,7 +225,7 @@ pub static COMMANDS: [Command; 23] = [
     Command {
         name: "package",
         summary: "make the .sdt file of a folder for a proxy",
-        usage: "package FOLDER --proxy NAME [--site HOST] --out FILE [--version N] [--name TEXT] [--allow PATH] [--limit NAME=VALUE]",
+        usage: "package FOLDER --proxy NAME [--site HOST] --out FILE [--version N] [--name TEXT] [--allow PATH] [--block-log2 N] [--limit NAME=VALUE]",
         details: "Reads every file under FOLDER (links are refused; .DS_Store is left out) and writes one file: sealed to the key of the proxy, so only it reads it, sealed to your own key, so you can read it back, and signed by your key. The first time it makes your key and the id of the page; both stay the same for every later build. Your key is an entry of the keyring of this computer (service io.azlin.azproxy, item owner-key) in a build that has the keyring feature, and the file owner.key in the folder of azproxy otherwise, or when the system has no keyring. A file of an earlier version moves into the keyring once, and one line on the error output says so. A file that looks like a secret (.env, *.pem, id_*, .git/) is refused unless it is named with --allow. It prints the key that signed it: a link to the page ends with #pk= and that key. Publish the file at a public link (AzDrive: Package as page), and the proxy that follows the link takes it at its next look when its version is higher than the live one. Or put it on a proxy by hand with azproxy push.",
         flags: &PACKAGE_FLAGS,
         positionals: 1,

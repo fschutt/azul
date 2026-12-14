@@ -27,7 +27,7 @@ fn bench() -> Bench {
 }
 
 fn request<'a>(bench: &'a Bench, out: &'a Path) -> Request<'a> {
-    Request { folder: &bench.folder, out, proxy: "web", site: None, version: Some(3), name: None, allow: Vec::new(), now: 1_800_000_000 }
+    Request { folder: &bench.folder, out, proxy: "web", site: None, version: Some(3), name: None, allow: Vec::new(), block_log2: None, now: 1_800_000_000 }
 }
 
 fn open(bench: &Bench, path: &Path) -> Container<Vec<u8>> {

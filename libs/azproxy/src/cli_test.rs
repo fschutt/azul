@@ -178,6 +178,16 @@ fn package_makes_the_file_for_a_proxy_and_the_proxy_takes_it() {
     assert!(err.contains("looks like a secret"), "{err}");
     let (code, _, _) = go(&env, &format!("package {} --proxy web --out {} --allow .env --version 8", site.display(), file.display()));
     assert_eq!(code, 0);
+    assert_eq!(std::fs::read(&file).unwrap()[49], 20, "the block size of a file is 2^20 when none is asked for");
+    let (code, _, err) = go(&env, &format!("package {} --proxy web --out {} --allow .env --version 9 --block-log2 18", site.display(), file.display()));
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(std::fs::read(&file).unwrap()[49], 18, "the block size of the file is the one that was asked for");
+    for wrong in ["17", "23", "0", "big", "20.5"] {
+        let (code, _, err) = go(&env, &format!("package {} --proxy web --out {} --version 10 --block-log2 {wrong}", site.display(), file.display()));
+        assert_eq!(code, 64, "{wrong}: {err}");
+        assert!(err.contains("--block-log2 is a whole number from 18 to 22"), "{wrong}: {err}");
+    }
+    assert_eq!(std::fs::read(&file).unwrap()[49], 18, "a refused block size leaves the file of the last build as it was");
     for line in ["package", "package x", "package x --proxy web", "package x --out y", "package x --proxy web --out y --version many"] {
         assert_eq!(go(&env, line).0, 64, "{line}");
     }
