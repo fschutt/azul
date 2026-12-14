@@ -114,3 +114,12 @@ published = "2026-12-09"
 reason = "ML-DSA-65 and ML-DSA-87 signatures of the azlin-crypto suites 3 and 4. Security release (operand-dependent long multiply on Cortex-M3)."
 approved_by = "owner"
 approved = "2026-12-10"
+
+[[approved]]
+name = "pin-project-lite"
+version = "0.2.19"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
+published = "2026-12-02"
+reason = "The owner approves the override of the 14-day cooldown on 2026-12-15. The version is 14 days old on 2026-12-16."
+approved_by = "owner"
+approved = "2026-12-15"
