@@ -169,6 +169,13 @@ impl Editor {
         self.editing = None;
     }
 
+    /// Every slide selected in the rail; the canvas keeps the current one.
+    pub fn rail_select_all(&mut self) {
+        self.rail.select_all(self.deck.slides.len() as u64);
+        self.selection.clear();
+        self.editing = None;
+    }
+
     /// A new slide of `layout` after the current one, on the canvas.
     pub fn new_slide(&mut self, layout: LayoutKind) {
         self.checkpoint();
@@ -939,6 +946,15 @@ mod tests {
         assert_eq!(ed.deck.slides.len(), n);
         assert!(ed.redo());
         assert_eq!(ed.deck.slides.len(), n + 1);
+    }
+
+    #[test]
+    fn select_all_in_the_rail_selects_every_slide_and_keeps_the_current_one() {
+        let mut ed = editor();
+        ed.go_to(2);
+        ed.rail_select_all();
+        assert_eq!(ed.selected_slides().len(), ed.deck.slides.len());
+        assert_eq!(ed.current, 2, "the canvas stays on the slide it showed");
     }
 
     #[test]

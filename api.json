@@ -139797,6 +139797,18 @@
                                     "doc": [
                                         "The section whose first item is `index` was folded or unfolded."
                                     ]
+                                },
+                                "ContextMenu": {
+                                    "doc": [
+                                        "Item `index` was right-clicked or long-pressed, or the Menu key or Shift+F10 was",
+                                        "pressed on it: the app opens its menu for the selection, and selects the item first",
+                                        "when it is not in the selection (`shift` and `ctrl` say what was held on a click)."
+                                    ]
+                                },
+                                "SelectAll": {
+                                    "doc": [
+                                        "Ctrl+A (Cmd+A) was pressed on item `index`: the app selects every item."
+                                    ]
                                 }
                             }
                         ],

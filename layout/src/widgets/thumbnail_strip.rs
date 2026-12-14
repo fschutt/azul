@@ -19,7 +19,11 @@
 //!   item that is now at `target`; `target == count` is the end);
 //! - `Delete` (Delete / Backspace on the focused item);
 //! - `SectionToggled` (a click on a header: `index` is the section's first
-//!   item).
+//!   item);
+//! - `ContextMenu` (a right click, a press-and-hold, the Menu key or
+//!   Shift+F10 on item `index`: the app opens its menu for the selection and
+//!   selects the item first when it is not in it);
+//! - `SelectAll` (Ctrl+A or Cmd+A: the app selects every item).
 //!
 //! DRAG REORDER goes through the engine's drag and drop: every item is
 //! `draggable`; `DragStart` sets the item's index as drag data (MIME
@@ -30,7 +34,8 @@
 //! KEYBOARD (WAI-ARIA APG listbox): the items are ONE Tab stop - the active
 //! item. Up / Down (and Left / Right in the grid) select the neighbour and
 //! take the focus there, Shift extends; Home / End go to the ends; Ctrl /
-//! Cmd + Up / Down move the item; Enter activates; Delete / Backspace delete.
+//! Cmd + Up / Down move the item; Enter activates; Delete / Backspace delete;
+//! Ctrl / Cmd + A selects all; the Menu key and Shift+F10 ask for the menu.
 //!
 //! Key types: [`ThumbnailStrip`], [`ThumbnailItem`], [`ThumbnailStripEvent`].
 
@@ -221,6 +226,12 @@ pub enum ThumbnailStripEventKind {
     Delete,
     /// The section whose first item is `index` was folded or unfolded.
     SectionToggled,
+    /// Item `index` was right-clicked or long-pressed, or the Menu key or Shift+F10 was pressed on
+    /// it: the app opens its menu for the selection, and selects the item first when it is not in
+    /// the selection (`shift` and `ctrl` say what was held on a click).
+    ContextMenu,
+    /// Ctrl+A (Cmd+A) was pressed on item `index`: the app selects every item.
+    SelectAll,
 }
 
 /// One action in the strip.
@@ -796,6 +807,8 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
         let callbacks = alloc::vec![
             CoreCallbackData::create(EventFilter::Hover(HoverEventFilter::Click), data.clone(), on_item_click as usize),
             CoreCallbackData::create(EventFilter::Hover(HoverEventFilter::DoubleClick), data.clone(), on_item_double_click as usize),
+            CoreCallbackData::create(EventFilter::Hover(HoverEventFilter::RightMouseUp), data.clone(), on_item_context_menu as usize),
+            CoreCallbackData::create(EventFilter::Hover(HoverEventFilter::LongPress), data.clone(), on_item_context_menu as usize),
             CoreCallbackData::create(EventFilter::Hover(HoverEventFilter::DragStart), data.clone(), on_item_drag_start as usize),
             CoreCallbackData::create(EventFilter::Hover(HoverEventFilter::DragOver), data.clone(), on_item_drag_over as usize),
             CoreCallbackData::create(EventFilter::Hover(HoverEventFilter::DragLeave), data.clone(), on_item_drag_leave as usize),
@@ -901,6 +914,18 @@ extern "C" fn on_item_double_click(mut data: RefAny, info: CallbackInfo) -> Upda
         info,
         ThumbnailStripEvent::create(ThumbnailStripEventKind::Activate, index),
     )
+}
+
+/// A right click or a press-and-hold on an item: the app opens its menu.
+extern "C" fn on_item_context_menu(mut data: RefAny, info: CallbackInfo) -> Update {
+    let Some((index, mut shared)) = item_of(&mut data) else {
+        return Update::DoNothing;
+    };
+    let ks = info.get_current_keyboard_state();
+    let mut event = ThumbnailStripEvent::create(ThumbnailStripEventKind::ContextMenu, index);
+    event.shift = ks.shift_down();
+    event.ctrl = ks.primary_down();
+    emit(&mut shared, info, event)
 }
 
 /// A drag leaves an item: its index is the drag's data.
@@ -1149,6 +1174,30 @@ extern "C" fn on_item_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
                 &mut shared,
                 info,
                 ThumbnailStripEvent::create(ThumbnailStripEventKind::Delete, index),
+            )
+        }
+        K::A if ctrl && !shift => {
+            info.prevent_default();
+            emit(
+                &mut shared,
+                info,
+                ThumbnailStripEvent::create(ThumbnailStripEventKind::SelectAll, index),
+            )
+        }
+        K::Apps => {
+            info.prevent_default();
+            emit(
+                &mut shared,
+                info,
+                ThumbnailStripEvent::create(ThumbnailStripEventKind::ContextMenu, index),
+            )
+        }
+        K::F10 if shift => {
+            info.prevent_default();
+            emit(
+                &mut shared,
+                info,
+                ThumbnailStripEvent::create(ThumbnailStripEventKind::ContextMenu, index),
             )
         }
         _ => Update::DoNothing,
@@ -1504,6 +1553,36 @@ mod thumbnail_strip_tests {
         let (_, changes) = rv::fire(&styled, id(items[0]), EventFilter::Hover(HoverEventFilter::DragEnd))
             .expect("the dragged item hears the end of the drag");
         assert!(indicators(&changes).is_empty());
+    }
+
+    #[test]
+    fn a_right_click_a_long_press_the_menu_key_and_ctrl_a_ask_the_app() {
+        let log = log();
+        let styled = StyledDom::create_from_dom(strip(&log).with_theme(UiTheme::Flat).dom());
+        let kids = children(&styled);
+        let items = &kids[1..];
+        let (primary, _) = rv::command_keys();
+        rv::fire(&styled, id(items[2]), EventFilter::Hover(HoverEventFilter::RightMouseUp))
+            .expect("an item takes the right click");
+        rv::fire(&styled, id(items[0]), EventFilter::Hover(HoverEventFilter::LongPress))
+            .expect("an item takes the long press");
+        rv::press(&styled, id(items[1]), K::Apps, &[]).expect("a key handler");
+        rv::press(&styled, id(items[1]), K::F10, &[K::LShift]).expect("a key handler");
+        let (update, _) = rv::press(&styled, id(items[1]), K::F10, &[]).expect("a key handler");
+        assert_eq!(update, Update::DoNothing, "F10 alone is the app's menu bar");
+        rv::press(&styled, id(items[3]), K::A, &[primary]).expect("a key handler");
+        let (update, _) = rv::press(&styled, id(items[3]), K::A, &[]).expect("a key handler");
+        assert_eq!(update, Update::DoNothing, "a plain A is a letter");
+        assert_eq!(
+            log.lock().expect("log").as_slice(),
+            [
+                "ContextMenu 2 0",
+                "ContextMenu 0 0",
+                "ContextMenu 1 0",
+                "ContextMenu 1 0",
+                "SelectAll 3 0",
+            ]
+        );
     }
 
     #[test]

@@ -121,6 +121,14 @@ pub extern "C" fn on_strip_event(mut data: RefAny, mut info: CallbackInfo, event
         }
         ThumbnailStripEventKind::Delete => ed.delete_slides(),
         ThumbnailStripEventKind::SectionToggled => ed.toggle_fold(event.index),
+        ThumbnailStripEventKind::SelectAll => ed.rail_select_all(),
+        // A slide outside the selection is chosen first, as a click chooses it; AzShow has no
+        // slide menu yet, so the right click ends there.
+        ThumbnailStripEventKind::ContextMenu => {
+            if !ed.rail.contains(event.index as u64) {
+                ed.rail_select(event.index, false, false);
+            }
+        }
     }
     Update::RefreshDom
 }
