@@ -595,3 +595,177 @@ fn what_cannot_run_in_a_guest_has_a_reason_from_the_closed_list_and_a_missing_to
     let json = report.json();
     assert_eq!(json["wanted"].as_array().unwrap().iter().find(|r| r["what"] == "codesign").unwrap()["reason"], "os-sdk");
 }
+
+const MODES: &str = "on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [ci, deploy]
+        default: ci
+jobs:
+  build:
+    if: github.event.inputs.mode == 'ci'
+    runs-on: ubuntu-22.04
+    steps:
+      - run: ls
+  ship:
+    if: github.event.inputs.mode == 'deploy'
+    runs-on: ubuntu-22.04
+    steps:
+      - run: gh release create v1
+  after:
+    needs: ship
+    runs-on: ubuntu-22.04
+    steps:
+      - run: apt-get install x
+";
+
+/// A report for a run: the event of `--event` and the inputs of `--input`, as the command line takes them.
+fn for_run(text: &str, event: Option<&str>, inputs: &[&str]) -> Report {
+    let inputs: Vec<String> = inputs.iter().map(|s| s.to_string()).collect();
+    let event = crate::event::Event::from_args(event, &inputs).unwrap();
+    let options = Options { root: None, facts: event.map(|e| e.facts()).unwrap_or_default() };
+    let workflow = workflow::read(text, "t.yml", &options).unwrap();
+    check(&workflow, &sample(), None)
+}
+
+#[test]
+fn the_jobs_that_the_run_skips_are_not_read_and_are_named() {
+    // a dispatch with the default mode: ship is skipped, and so is the job that needs it
+    let report = for_run(MODES, Some("workflow_dispatch"), &[]);
+    assert_eq!(report.skipped, ["ship", "after"]);
+    assert_eq!(report.jobs.keys().collect::<Vec<_>>(), ["build"]);
+    assert!(report.findings.iter().all(|f| f.what != "gh" && f.what != "apt-get"), "{:?}", report.findings);
+    assert_eq!(report.exit_code(), 0);
+    assert_eq!(report.ready_jobs(), ["build"]);
+    assert!(report.judged.starts_with("workflow_dispatch with mode=ci"), "{}", report.judged);
+    let text = report.text(10);
+    assert!(text.contains("2 jobs are skipped by the `if` for this run (not read): ship, after"), "{text}");
+    assert!(report.ready_text().contains("A run is judged as workflow_dispatch with mode=ci:"), "{}", report.ready_text());
+    let json = report.json();
+    assert_eq!((json["skipped"][0].as_str(), json["skipped"][1].as_str()), (Some("ship"), Some("after")));
+    assert!(json["ready"]["assumes"].as_str().unwrap().contains("workflow_dispatch with mode=ci"), "{}", json["ready"]["assumes"]);
+
+    // the other mode: build is skipped, and what the other jobs need is read
+    let report = for_run(MODES, Some("workflow_dispatch"), &["mode=deploy"]);
+    assert_eq!(report.skipped, ["build"]);
+    assert_eq!(report.jobs.keys().collect::<Vec<_>>(), ["after", "ship"]);
+    assert_eq!(finding(&report, "gh").verdict, Verdict::Missing);
+    assert_eq!(report.exit_code(), 3);
+    assert!(report.text(10).contains("1 job is skipped by the `if` for this run (not read): build"));
+
+    // a push has no inputs, so no mode is true
+    let report = for_run(MODES, Some("push"), &[]);
+    assert_eq!(report.skipped, ["build", "ship", "after"]);
+    assert!(report.jobs.is_empty());
+    assert_eq!(report.exit_code(), 0);
+    assert!(report.judged.starts_with("push"), "{}", report.judged);
+
+    // without a run the reader knows nothing: no job is left out
+    let report = for_run(MODES, None, &[]);
+    assert!(report.skipped.is_empty());
+    assert_eq!(report.jobs.len(), 3);
+    assert!(report.judged.starts_with("a push"), "{}", report.judged);
+    assert!(!report.text(10).contains("skipped by the `if`"));
+}
+
+const STEPS: &str = "jobs:
+  a:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Build it
+        run: cargo build
+      - run: codesign -s - x
+      - run: gh pr list
+      - run: $X
+      - run: sort y
+        if: false
+      - uses: actions/checkout@v4
+      - run: ls && gh x
+";
+
+#[test]
+fn every_step_says_whether_it_can_run_in_wasm_and_why_not() {
+    let report = with_root(STEPS, None);
+    let steps = &report.steps_wasm["a"];
+    let shown: Vec<(&str, Wasm)> = steps.iter().map(|s| (s.label.as_str(), s.wasm)).collect();
+    assert_eq!(
+        shown,
+        [
+            ("Build it", Wasm::Yes),
+            ("codesign -s - x", Wasm::Native),
+            ("gh pr list", Wasm::No),
+            ("$X", Wasm::Unsure),
+            ("sort y", Wasm::Skipped),
+            ("uses actions/checkout", Wasm::Yes),
+            // the worst program of a step decides
+            ("ls && gh x", Wasm::No),
+        ]
+    );
+    assert_eq!(steps[0].why, "");
+    assert!(steps[1].why.starts_with("codesign: "), "{}", steps[1].why);
+    assert!(steps[2].why.contains("gh") && steps[2].why.contains("WASI"), "{}", steps[2].why);
+    assert!(steps[3].why.starts_with("$X: "), "{}", steps[3].why);
+    assert_eq!(steps[4].why, "");
+    assert_eq!((steps[0].step, steps[6].step), (0, 6));
+    // the counts and the line
+    let counts = report.wasm_counts();
+    assert_eq!(counts.values().sum::<usize>(), 7);
+    assert_eq!((counts["wasm"], counts["native"], counts["no"], counts["unsure"], counts["skipped"]), (2, 1, 2, 1, 1));
+    assert_eq!(
+        report.wasm_line().unwrap(),
+        "steps: 2 of 7 can run in WASM, 1 only on a node that allows native steps, 2 cannot, 1 are unsure, 1 are skipped by their `if`"
+    );
+    assert!(report.text(10).contains("steps: 2 of 7 can run in WASM"));
+    // the json has the steps from 1, and the same words
+    let json = report.json();
+    assert_eq!(json["steps_wasm"]["a"][1]["step"], 2);
+    assert_eq!(json["steps_wasm"]["a"][1]["wasm"], "native");
+    assert_eq!(json["steps_wasm"]["a"][1]["label"], "codesign -s - x");
+    assert_eq!(json["steps_wasm"]["a"][4]["wasm"], "skipped");
+    assert_eq!(json["steps_wasm"]["a"][0]["why"], "");
+}
+
+#[test]
+fn a_skipped_job_has_no_steps_and_a_long_step_has_a_short_label() {
+    let long = "an-unusually-long-name-for-a-step-that-someone-wrote-in-a-workflow-so-that-the-label-has-to-be-cut-short";
+    let text = format!(
+        "jobs:\n  gone:\n    if: false\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ls\n  here:\n    runs-on: ubuntu-22.04\n    steps:\n      - name: {long}\n        run: ls\n      - run: |\n\n          echo   one\n          echo two\n"
+    );
+    let report = with_root(&text, None);
+    assert!(!report.steps_wasm.contains_key("gone"));
+    let labels: Vec<&str> = report.steps_wasm["here"].iter().map(|s| s.label.as_str()).collect();
+    assert_eq!(labels[0].chars().count(), 63, "{}", labels[0]);
+    assert!(labels[0].ends_with("...") && labels[0].starts_with("an-unusually-long-name"), "{}", labels[0]);
+    // the first line of a script, with its blanks squeezed
+    assert_eq!(labels[1], "echo one");
+    // no step at all: no line
+    let none = with_root("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps: []\n", None);
+    assert!(none.wasm_line().is_none());
+}
+
+#[test]
+fn a_linux_job_of_either_architecture_could_use_a_guest_and_another_system_could_not() {
+    let text = "jobs:
+  x64:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo build
+  arm:
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - run: cargo build
+  mac:
+    runs-on: macos-15
+    steps:
+      - run: cargo build
+  win:
+    runs-on: windows-2022
+    steps:
+      - run: cargo build
+";
+    let report = with_root(text, None);
+    let guest = |name: &str| report.classes.iter().find(|j| j.job == name).unwrap_or_else(|| panic!("no job {name}")).guest_possible;
+    assert_eq!([guest("x64"), guest("arm"), guest("mac"), guest("win")], [true, true, false, false]);
+}

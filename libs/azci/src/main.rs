@@ -17,6 +17,7 @@ mod artifact;
 mod atoms;
 mod compiled;
 mod encoding;
+mod event;
 mod expr;
 mod export;
 mod follow;
@@ -178,6 +179,7 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      with a line for each job; nothing is run
 
   azci check [file.yml] [--wanted] [--json] [--all] [--manifest tools.json]
+            [--event NAME] [--input name=value]...
                                      can this workflow run here at all? Every program its
                                      run lines start and every action it uses is ok,
                                      patched, native (a node that allows it), missing (no
@@ -209,9 +211,19 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      --ready says for each job whether it can start alone:
                                      ready, ready after <job> (an artifact or an output),
                                      needs network, needs secret X, needs context Y.
+                                     --event NAME and --input name=value (once for each
+                                     input) say which run to judge, for example --event
+                                     workflow_dispatch --input run_mode=deploy. A job or a
+                                     step whose if is false for that run is left out, and
+                                     the report says how many. An input that is not given
+                                     has the default of the file. Without them the run is
+                                     judged as a push, and an if that reads the event is
+                                     not known. Each step is flagged wasm, native, no,
+                                     unsure or skipped (in the json: steps_wasm).
 
   azci plan [file.yml] [--network none|fake:<file.toml>] [--costs file.toml]
-            [--explain] [--json] [--all]
+            [--explain] [--json] [--all] [--steps]
+            [--event NAME] [--input name=value]...
                                      where would each job of the workflow go if it were
                                      submitted now, and why? From the reports of the nodes of
                                      a network and the seconds each job took before (--costs).
@@ -224,7 +236,10 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      slots shared by nodes; [busy] spans in which others
                                      hold slots. A costs file with replay = true is one real
                                      run: a job that is not in it did not run. Exit 3 when a
-                                     job cannot run on any node.
+                                     job cannot run on any node. --event and --input judge
+                                     the run as check does and leave out the jobs whose if
+                                     is false for it. --steps lists the steps of each job,
+                                     with whether each can run in WASM and what stops it.
   azci plan [--like <job> | --seconds N] -- '<command>'
                                      where would this command go right now, node by node
   azci check [file.yml] --plan       the check, then the plan

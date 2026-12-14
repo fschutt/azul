@@ -914,7 +914,8 @@ pub struct JobClass {
     /// Every step that makes it a runner is a Rust test that may be portable.
     pub maybe_wasm: bool,
     pub crates: BTreeSet<String>,
-    /// The job runs on a Linux arm64 runner: a guest could run its native programs.
+    /// The job runs on a Linux runner, of either architecture: a guest (a Linux machine of the architecture of its node) could run
+    /// its native programs.
     pub guest_possible: bool,
     pub os: String,
     /// Steps by class (`None`: unknown).
@@ -949,7 +950,7 @@ pub struct Totals {
     pub runner_maybe_wasm: usize,
     /// Runners of a native program that is not Rust tests.
     pub runner_native: usize,
-    /// Runner jobs that a Linux arm64 guest could take.
+    /// Runner jobs that a Linux guest could take.
     pub runner_guest_possible: usize,
     /// The other runner jobs: they need a native lockdown if they do not become WASM.
     pub runner_lockdown: usize,
@@ -1015,7 +1016,7 @@ impl Totals {
             ),
             format!("cross toolchain {} jobs (builders: WASM with a cross toolchain)", self.cross_toolchain),
             format!(
-                "runners {} jobs: {} run Rust tests that may be portable (the portability map decides), {} run something native; {} could use a Linux guest (arm64 runner), {} need a native lockdown if they stay native",
+                "runners {} jobs: {} run Rust tests that may be portable (the portability map decides), {} run something native; {} could use a Linux guest (a Linux runner), {} need a native lockdown if they stay native",
                 self.jobs[slot(Class::Runner)],
                 self.runner_maybe_wasm,
                 self.runner_native,

@@ -659,3 +659,175 @@ fn a_local_action_has_its_inputs_with_their_defaults() {
     let step = action.steps.iter().find(|s| s.env_open.contains_key("TREE_PATH")).expect("the unpack step");
     assert_eq!(step.env_open["TREE_PATH"], "${{ inputs.path }}");
 }
+
+const DISPATCH: &str = "on:
+  push:
+  workflow_dispatch:
+    inputs:
+      run_mode:
+        type: choice
+        options: [ci, deploy, demos]
+        default: ci
+      publish:
+        type: boolean
+        default: false
+      only:
+        type: string
+        default: ''
+jobs:
+  ci_job:
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci'
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo ci
+  demo_job:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.run_mode == 'demos'
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo demo
+  after_demo:
+    needs: demo_job
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo after
+  always_after:
+    needs: demo_job
+    if: ${{ always() }}
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo always
+  typed:
+    if: inputs.publish == true
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo typed
+";
+
+fn read_for(text: &str, event: &str, inputs: &[&str]) -> Result<Workflow, String> {
+    let inputs: Vec<String> = inputs.iter().map(|s| s.to_string()).collect();
+    let event = Event::from_args(Some(event), &inputs)?;
+    read(text, "t.yml", &Options { root: None, facts: event.map(|e| e.facts()).unwrap_or_default() })
+}
+
+/// The conditions of the jobs of `DISPATCH`, in the order of the file.
+fn conditions(workflow: &Workflow) -> Vec<Tri> {
+    workflow.jobs.iter().map(|j| j.condition).collect()
+}
+
+#[test]
+fn a_dispatch_with_a_mode_leaves_out_the_jobs_of_the_other_modes_and_those_that_need_them() {
+    use Tri::{False, True};
+    // run_mode=deploy: no job of ci or of demos; what needs a skipped job is skipped, unless its `if` names a status function
+    let deploy = read_for(DISPATCH, "workflow_dispatch", &["run_mode=deploy"]).unwrap();
+    assert_eq!(conditions(&deploy), [False, False, False, True, False]);
+    // the default of the file is `ci`
+    let default = read_for(DISPATCH, "workflow_dispatch", &[]).unwrap();
+    assert_eq!(conditions(&default), [True, False, False, True, False]);
+    let ci = read_for(DISPATCH, "workflow_dispatch", &["run_mode=ci"]).unwrap();
+    assert_eq!(conditions(&ci), conditions(&default));
+    // demos: the job and what needs it run
+    let demos = read_for(DISPATCH, "workflow_dispatch", &["run_mode=demos"]).unwrap();
+    assert_eq!(conditions(&demos), [False, True, True, True, False]);
+    // a boolean input has a type for `inputs.x` and a text for `github.event.inputs.x`
+    let publish = read_for(DISPATCH, "workflow_dispatch", &["publish=true"]).unwrap();
+    assert_eq!(conditions(&publish), [True, False, False, True, True]);
+}
+
+#[test]
+fn the_facts_of_the_run_are_kept_with_the_defaults_of_the_file_filled_in() {
+    let workflow = read_for(DISPATCH, "workflow_dispatch", &["Run_Mode=deploy"]).unwrap();
+    assert_eq!(workflow.facts.get("github.event_name"), Value::Text("workflow_dispatch".to_string()));
+    assert_eq!(workflow.facts.get("github.event.inputs.run_mode"), Value::Text("deploy".to_string()));
+    assert_eq!(workflow.facts.get("github.event.inputs.publish"), Value::Text("false".to_string()));
+    assert_eq!(workflow.facts.get("inputs.publish"), Value::Bool(false));
+    assert_eq!(workflow.facts.get("inputs.only"), Value::Text(String::new()));
+    // a workflow that was read without a run knows nothing of it
+    let none = read_text(DISPATCH);
+    assert!(none.facts.get("github.event_name").is_unknown());
+    assert_eq!(conditions(&none), [Tri::Unknown, Tri::Unknown, Tri::True, Tri::True, Tri::Unknown]);
+}
+
+#[test]
+fn an_input_that_the_file_does_not_have_or_that_does_not_fit_is_refused_with_the_file() {
+    let refused = |input: &str| read_for(DISPATCH, "workflow_dispatch", &[input]).unwrap_err();
+    let why = refused("nope=1");
+    assert!(why.starts_with("t.yml: --input nope: the workflow has no such input"), "{why}");
+    assert!(why.contains("run_mode, publish, only"), "{why}");
+    assert!(refused("run_mode=other").contains("one of ci, deploy, demos"));
+    assert!(refused("publish=maybe").contains("a boolean is true or false"));
+    let number = "on:\n  workflow_dispatch:\n    inputs:\n      n:\n        type: number\njobs:\n  a:\n    runs-on: x\n    steps: []\n";
+    assert!(read_for(number, "workflow_dispatch", &["n=abc"]).unwrap_err().contains("a number"));
+    assert!(read_for(number, "workflow_dispatch", &["n=3"]).is_ok());
+    // a file with no inputs says so
+    let bare = "on: workflow_dispatch\njobs:\n  a:\n    runs-on: x\n    steps: []\n";
+    assert!(read_for(bare, "workflow_dispatch", &["a=1"]).unwrap_err().contains("it has no inputs"));
+    assert!(read_for(bare, "workflow_dispatch", &[]).is_ok());
+}
+
+#[test]
+fn another_event_has_no_inputs_and_an_event_the_file_does_not_list_is_said() {
+    let push = read_for(DISPATCH, "push", &[]).unwrap();
+    assert_eq!(conditions(&push), [Tri::True, Tri::False, Tri::False, Tri::True, Tri::False]);
+    assert!(push.diagnostics.iter().all(|d| !d.contains("does not start")), "{:?}", push.diagnostics);
+    let other = read_for(DISPATCH, "pull_request", &[]).unwrap();
+    assert!(other.diagnostics.contains(&"pull_request does not start this file (on: push, workflow_dispatch)".to_string()), "{:?}", other.diagnostics);
+    // a dispatch of a file that cannot be dispatched
+    let pushed = "on: push\njobs:\n  a:\n    runs-on: x\n    steps: []\n";
+    let flow = read_for(pushed, "workflow_dispatch", &[]).unwrap();
+    assert!(flow.diagnostics.iter().any(|d| d.contains("workflow_dispatch does not start this file (on: push)")), "{:?}", flow.diagnostics);
+    // a required input without a default that was not given counts as empty, and says so
+    let required = "on:\n  workflow_dispatch:\n    inputs:\n      tag:\n        required: true\njobs:\n  a:\n    runs-on: x\n    steps: []\n";
+    let flow = read_for(required, "workflow_dispatch", &[]).unwrap();
+    assert!(flow.diagnostics.iter().any(|d| d.contains("the input tag has no default and was not given")), "{:?}", flow.diagnostics);
+}
+
+#[test]
+fn a_job_that_needs_a_skipped_job_is_skipped_down_the_chain() {
+    let text = "jobs:\n  a:\n    if: false\n    runs-on: x\n    steps: []\n  b:\n    needs: a\n    runs-on: x\n    steps: []\n  c:\n    needs: [b]\n    runs-on: x\n    steps: []\n  \
+                d:\n    needs: [c]\n    if: failure()\n    runs-on: x\n    steps: []\n  e:\n    needs: [d]\n    runs-on: x\n    steps: []\n  f:\n    runs-on: x\n    steps: []\n";
+    let workflow = read_text(text);
+    let by_key = |key: &str| job(&workflow, key).condition;
+    assert_eq!([by_key("a"), by_key("b"), by_key("c")], [Tri::False, Tri::False, Tri::False]);
+    // a status function in its own `if` keeps a job out of the chain; what needs that job goes on from there
+    assert_eq!(by_key("d"), Tri::Unknown);
+    assert_eq!(by_key("e"), Tri::True);
+    assert_eq!(by_key("f"), Tri::True);
+}
+
+fn written(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = checkout().join(format!("target/azci-workflow-{name}-{}", std::process::id()));
+    for (file, text) in files {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    root
+}
+
+#[test]
+fn a_called_workflow_sees_the_event_of_the_run_but_not_the_inputs_of_the_dispatch() {
+    let root = written(
+        "event-called",
+        &[
+            (
+                ".github/workflows/main.yml",
+                "on:\n  workflow_dispatch:\n    inputs:\n      name:\n        type: string\n        default: ''\njobs:\n  call:\n    uses: ./.github/workflows/child.yml\n",
+            ),
+            (
+                ".github/workflows/child.yml",
+                "on:\n  workflow_call:\n    inputs:\n      name:\n        type: string\njobs:\n  inner:\n    runs-on: ubuntu-22.04\n    steps:\n      - if: inputs.name == 'x'\n        run: echo by-input\n      \
+                 - if: github.event_name == 'workflow_dispatch'\n        run: echo by-event\n      - if: github.event.inputs.name == 'x'\n        run: echo by-dispatch-input\n",
+            ),
+        ],
+    );
+    let event = Event::from_args(Some("workflow_dispatch"), &["name=x".to_string()]).unwrap().unwrap();
+    let options = Options { root: Some(root.clone()), facts: event.facts() };
+    let mut workflow = read_file(&root.join(".github/workflows/main.yml"), &options).unwrap();
+    workflow.include_called(&options);
+    assert_eq!(workflow.jobs.len(), 1, "{:?}", ids(&workflow));
+    let steps: Vec<Tri> = workflow.jobs[0].steps.iter().map(|s| s.condition).collect();
+    // `inputs.name` of the child is what its caller gives, which is not known here
+    assert_eq!(steps, [Tri::Unknown, Tri::True, Tri::True]);
+    // the dispatch itself has them
+    assert_eq!(workflow.facts.get("inputs.name"), Value::Text("x".to_string()));
+}

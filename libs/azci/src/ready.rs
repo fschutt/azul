@@ -34,6 +34,17 @@ const PROVIDED_GITHUB: [&str; 3] = ["repository", "sha", "ref"];
 /// What a run of a node is taken to be: a push, which has no event inputs. A job that reads
 /// `github.event.inputs.x` finds it empty, as it does on GitHub for a push.
 pub const ASSUMES: &str = "the run is a push: github.event_name is push and github.event.inputs.* are empty";
+
+/// What a run is taken to be, as the end of the sentence "A run is judged as ...": a push, unless the reader was told an
+/// event (`--event`, `--input`).
+pub fn judged_as(facts: &Context) -> String {
+    match crate::event::describe(facts) {
+        Some(run) => format!(
+            "{run}: github.event_name and the inputs are those of the run; an input that was not given has the default of the file"
+        ),
+        None => ASSUMES.trim_start_matches("the run is ").to_string(),
+    }
+}
 /// Local actions are opened this deep.
 const DEEPEST_ACTION: usize = 5;
 /// More needs than this are not kept.
@@ -70,6 +81,8 @@ pub struct Scope {
     /// What an earlier step of the job gave, as `steps.<id>.outputs.<name>`: the cache steps answer `cache-hit` with `false`,
     /// because nothing is restored here.
     outputs: Vec<(String, String)>,
+    /// What the workflow was read for (`--event`): the event and the inputs. `None`: a push, as `ASSUMES` says.
+    run: Option<Context>,
 }
 
 impl Scope {
@@ -80,7 +93,18 @@ impl Scope {
             matrix: job.matrix.clone(),
             inputs: Vec::new(),
             outputs: Vec::new(),
+            run: None,
         }
+    }
+
+    /// The scope of a job of `workflow`: the run the file was read for, when the reader was told one.
+    pub fn of_in(workflow: &Workflow, job: &Job) -> Scope {
+        let mut scope = Scope::of(job);
+        if let Expr::Text(_) = workflow.facts.get("github.event_name") {
+            // the inputs of a job of a called workflow are what its caller gives, which is not known here
+            scope.run = Some(if job.id.contains(" / ") { workflow.facts.without("inputs") } else { workflow.facts.clone() });
+        }
+        scope
     }
 
     /// The step `id` gave `name` the value `value`, for the steps after it.
@@ -102,9 +126,15 @@ impl Scope {
     }
 
     fn context(&self) -> Context {
-        let mut context = Context::new();
-        context.set("github.event_name", Expr::Text("push".to_string()));
-        context.set_null_under("github.event.inputs");
+        let mut context = match &self.run {
+            Some(run) => run.clone(),
+            None => {
+                let mut context = Context::new();
+                context.set("github.event_name", Expr::Text("push".to_string()));
+                context.set_null_under("github.event.inputs");
+                context
+            }
+        };
         if let Some(os) = self.os {
             context.set("runner.os", Expr::Text(os.to_string()));
         }
@@ -330,7 +360,7 @@ pub fn action_demands(job: &str, step: Option<usize>, action: &str, with: &BTree
 pub fn uploads(workflow: &Workflow) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for job in &workflow.jobs {
-        let mut scope = Scope::of(job);
+        let mut scope = Scope::of_in(workflow, job);
         upload_steps(workflow, &job.key, &job.steps, &mut scope, &mut out);
     }
     out.sort();

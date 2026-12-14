@@ -26,7 +26,8 @@ use serde_json::{json, Value as Json};
 
 use crate::{
     catalogue::Catalogue,
-    check::{self, Need, Verdict},
+    check::{self, Need, StepWasm, Verdict, Wasm},
+    event::Event,
     expr::Tri,
     inventory,
     job::Store,
@@ -838,6 +839,8 @@ pub struct PlanJob {
     /// Seconds of the steps with a cargo command that compiles, from the steps of the cost model. `None`: the model has no
     /// step seconds for this job, or a compiling step of the workflow is not among them: then the whole job counts.
     pub compile_s: Option<u64>,
+    /// Each step, and whether it can run in WASM (`check`). Empty for a command.
+    pub steps: Vec<StepWasm>,
 }
 
 fn artifacts_of(job: &workflow::Job) -> Vec<String> {
@@ -1034,6 +1037,7 @@ pub fn jobs_and_drops(
                 over_cap: Vec::new(),
                 peak_mb: 0,
                 compile_s,
+                steps: report.steps_wasm.get(&job.id).cloned().unwrap_or_default(),
             });
         }
     }
@@ -1208,6 +1212,10 @@ pub struct Plan {
     pub unused_costs: usize,
     /// Jobs of the plan that share the seconds of one job of the cost model with another.
     pub reused_costs: usize,
+    /// Jobs of the file whose `if:` is false for the run (`--event`): they are not in the plan.
+    pub skipped: usize,
+    /// The run the plan is for, when the reader was told one (`--event`): `workflow_dispatch with run_mode=deploy`.
+    pub run: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1748,7 +1756,7 @@ pub fn schedule(
     unrunnable.sort();
     unrunnable.dedup_by_key(|(i, _)| *i);
     drop(scheduler);
-    Plan { jobs, nodes, placed, unrunnable, blocked, model: model.clone(), makespan_s, summed_s, dropped: 0, unused_costs: 0, reused_costs: 0 }
+    Plan { jobs, nodes, placed, unrunnable, blocked, model: model.clone(), makespan_s, summed_s, dropped: 0, unused_costs: 0, reused_costs: 0, skipped: 0, run: String::new() }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1997,6 +2005,49 @@ impl Plan {
         out
     }
 
+    /// The line about the run, when the reader was told one: the event, and the jobs its `if:` leaves out.
+    fn run_line(&self) -> String {
+        if self.run.is_empty() {
+            return String::new();
+        }
+        let (jobs, are, their) = if self.skipped == 1 { ("job", "is", "its") } else { ("jobs", "are", "their") };
+        format!("run: {}. {} {jobs} {are} left out by {their} `if`.\n", self.run, self.skipped)
+    }
+
+    /// How many steps of the jobs in the plan can run in WASM. Nothing when no job has steps.
+    fn steps_line(&self) -> String {
+        let mut counts = [0usize; 5];
+        for step in self.jobs.iter().flat_map(|job| &job.steps) {
+            counts[wasm_slot(step.wasm)] += 1;
+        }
+        let total: usize = counts.iter().sum();
+        if total == 0 {
+            return String::new();
+        }
+        format!(
+            "steps: {} of {} can run in WASM, {} only on a node that allows native steps, {} cannot, {} are unsure, {} are skipped by their `if` (azci plan --steps lists them)\n",
+            counts[0], total, counts[1], counts[2], counts[3], counts[4]
+        )
+    }
+
+    /// Every step of the jobs of the plan, with whether it can run in WASM and what stops it: `--steps`.
+    pub fn steps_text(&self, limit: usize) -> String {
+        let mut out = String::new();
+        let with_steps: Vec<&PlanJob> = self.jobs.iter().filter(|job| !job.steps.is_empty()).collect();
+        for job in with_steps.iter().take(limit) {
+            let _ = writeln!(out, "{}", job.name);
+            for step in &job.steps {
+                let why = if step.why.is_empty() { String::new() } else { format!("  [{}]", step.why) };
+                let _ = writeln!(out, "  {:>3} {:<8} {}{}", step.step + 1, step.wasm.name(), step.label, why);
+            }
+        }
+        if with_steps.len() > limit {
+            let more = with_steps.len() - limit;
+            let _ = writeln!(out, "... and {more} more {} (--all lists them)", if more == 1 { "job" } else { "jobs" });
+        }
+        out.trim_end().to_string()
+    }
+
     fn unrunnable_text(&self, most: usize) -> String {
         if self.unrunnable.is_empty() && self.blocked.is_empty() {
             return String::new();
@@ -2039,6 +2090,8 @@ impl Plan {
         let mut gates: Vec<usize> = (0..self.jobs.len()).filter(|i| self.jobs[*i].needs.is_empty()).collect();
         gates.sort_by_key(|i| (Reverse(self.jobs[*i].rank), *i));
         let _ = writeln!(out, "gates first: {}", names_of(&self.jobs, &gates, 6));
+        out.push_str(&self.run_line());
+        out.push_str(&self.steps_line());
         out.push_str(&self.lanes_text());
         let _ = writeln!(out);
         let name_w = self.nodes.iter().take(limit).map(|n| n.name.chars().count()).max().unwrap_or(0).max(14);
@@ -2124,6 +2177,8 @@ impl Plan {
             keys.join(" > ")
         };
         let _ = writeln!(out, "longest chain: {shown} ({} jobs)", chain.len());
+        out.push_str(&self.run_line());
+        out.push_str(&self.steps_line());
         if let Some(node) = here {
             let slots = node.slots(self.model.job_cores);
             let _ = writeln!(
@@ -2212,6 +2267,7 @@ impl Plan {
                     "known_cost": job.cost.is_some(), "compile_s": job.compile_s, "peak_mb": job.peak_mb, "needs": job.needs.iter().map(|n| self.jobs[*n].id.clone()).collect::<Vec<_>>(),
                     "placed": placed, "cannot_run": blocked,
                     "over_cap": job.over_cap.iter().map(|c| json!({"crate": c.name, "class": c.class, "peak_mb": c.peak_mb, "seconds": c.seconds})).collect::<Vec<_>>(),
+                    "steps": job.steps.iter().map(|s| json!({"step": s.step + 1, "label": s.label, "wasm": s.wasm.name(), "why": s.why})).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -2230,12 +2286,24 @@ impl Plan {
             "native_lane_jobs": self.native_lane_jobs(),
             "memory_waits": self.memory_waits(),
             "compile_unknown": self.compile_unknown(),
+            "run": (!self.run.is_empty()).then(|| self.run.clone()),
+            "skipped_jobs": self.skipped,
             "lanes": self.model.lanes.as_ref().map(|l| json!({
                 "wasm_speed_ratio": l.speed_milli as f64 / 1000.0, "wasm_heap_ratio": l.heap_milli as f64 / 1000.0,
                 "wasm_private_mb": l.private_mb, "wasm_shared_mb": l.shared_mb, "cache_hit_share": l.cache_milli as f64 / 1000.0, "cache_both": l.cache_native,
                 "memory_cap_mb": l.cap_mb, "native_memory_mb": l.native_memory_mb, "native_lane": l.native_lane, "source": l.source,
             })),
         })
+    }
+}
+
+fn wasm_slot(wasm: Wasm) -> usize {
+    match wasm {
+        Wasm::Yes => 0,
+        Wasm::Native => 1,
+        Wasm::No => 2,
+        Wasm::Unsure => 3,
+        Wasm::Skipped => 4,
     }
 }
 
@@ -2325,6 +2393,9 @@ struct Arguments {
     wasm_heap_ratio: Option<f64>,
     cache_hit_share: Option<f64>,
     cache_both: bool,
+    event: Option<String>,
+    inputs: Vec<String>,
+    steps: bool,
 }
 
 fn parse(args: &[String]) -> Result<Arguments, String> {
@@ -2377,6 +2448,9 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
                     _ => out.cache_hit_share = Some(number),
                 }
             }
+            "--event" => out.event = Some(value("--event")?),
+            "--input" => out.inputs.push(value("--input")?),
+            "--steps" => out.steps = true,
             "--skip-unrunnable" => out.skip_unrunnable = true,
             "--assume-runnable" => out.assume = true,
             "--no-called" => out.called = false,
@@ -2442,7 +2516,8 @@ fn plan_workflow(
     costs: &Costs,
     network: &dyn Network,
 ) -> Result<(Plan, bool), String> {
-    let workflow_options = workflow::options_near(path);
+    let event = Event::from_args(options.event.as_deref(), &options.inputs)?;
+    let workflow_options = workflow::options_with(path, event.as_ref());
     let mut workflow = workflow::read_file(path, &workflow_options)?;
     if options.called {
         workflow.include_called(&workflow_options);
@@ -2476,6 +2551,8 @@ fn plan_workflow(
     plan.dropped = dropped;
     plan.unused_costs = unused_costs;
     plan.reused_costs = reused_costs;
+    plan.skipped = report.skipped.len();
+    plan.run = crate::event::describe(&workflow.facts).unwrap_or_default();
     Ok((plan, connected))
 }
 
@@ -2534,6 +2611,7 @@ fn plan_command(options: &Arguments, command: &str, catalogue: &Catalogue, costs
         over_cap: lanes.as_ref().map(|l| l.over_cap(&commands)).unwrap_or_default(),
         peak_mb: lanes.as_ref().map_or(0, |l| l.largest_mb(&commands)),
         compile_s: None,
+        steps: Vec::new(),
     };
     let model = Model { job_cores: options.job_cores.unwrap_or(JOB_CORES), lanes, ..Model::default() };
     let scheduler = Scheduler {
@@ -2684,6 +2762,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         if options.explain {
             text.push_str("\n\n");
             text.push_str(&plan.explain(if options.all { usize::MAX } else { 40 }));
+        }
+        if options.steps {
+            text.push_str("\n\n");
+            text.push_str(&plan.steps_text(limit));
         }
         let silent = network.silent();
         if !silent.is_empty() {

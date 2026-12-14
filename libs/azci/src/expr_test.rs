@@ -226,3 +226,25 @@ fn the_names_of_every_part_of_a_text_are_listed_once_in_order() {
     assert!(references_in("no parts, $HOME and ${VAR}").is_empty());
     assert!(references_in("${{ unterminated").is_empty());
 }
+
+#[test]
+fn the_names_under_a_prefix_are_listed_and_can_be_forgotten() {
+    let mut context = Context::new();
+    context.set("github.event.inputs.Run_Mode", Value::Text("ci".to_string()));
+    context.set("github.event.inputs.other", Value::Bool(true));
+    context.set("inputs.run_mode", Value::Text("ci".to_string()));
+    context.set_null_under("inputs");
+    assert_eq!(
+        context.under("github.event.inputs"),
+        [("other".to_string(), Value::Bool(true)), ("run_mode".to_string(), Value::Text("ci".to_string()))]
+    );
+    // a prefix is a whole word: `github.event.input` is not the start of `github.event.inputs`
+    assert!(context.under("github.event.input").is_empty());
+    let without = context.without("inputs");
+    assert!(without.get("inputs.run_mode").is_unknown());
+    assert!(without.get("inputs.other").is_unknown(), "the rest of them are not null any more");
+    assert_eq!(without.get("github.event.inputs.run_mode"), Value::Text("ci".to_string()));
+    // the context it was made from still knows them
+    assert_eq!(context.get("inputs.run_mode"), Value::Text("ci".to_string()));
+    assert_eq!(context.get("inputs.other"), Value::Null);
+}

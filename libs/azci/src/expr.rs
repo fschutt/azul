@@ -190,6 +190,25 @@ impl Context {
         }
         known.unwrap_or_else(Value::unknown)
     }
+
+    /// The names that are set under `prefix` (`github.event.inputs`), each without the prefix, in lower case.
+    pub fn under(&self, prefix: &str) -> Vec<(String, Value)> {
+        let under = format!("{}.", prefix.to_ascii_lowercase());
+        self.names
+            .iter()
+            .filter_map(|(name, value)| name.strip_prefix(under.as_str()).map(|rest| (rest.to_string(), value.clone())))
+            .collect()
+    }
+
+    /// A copy that knows nothing under `prefix`: not its names, and not that the rest of them are null.
+    pub fn without(&self, prefix: &str) -> Context {
+        let prefix = prefix.to_ascii_lowercase();
+        let under = format!("{prefix}.");
+        let mut out = self.clone();
+        out.names.retain(|name, _| *name != prefix && !name.starts_with(under.as_str()));
+        out.null_under.retain(|name| *name != prefix && !name.starts_with(under.as_str()));
+        out
+    }
 }
 
 #[derive(Debug, PartialEq)]

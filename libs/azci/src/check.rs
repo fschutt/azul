@@ -21,12 +21,13 @@ use crate::{
     apt::{self, PackageUse},
     apt_index,
     catalogue::{Catalogue, State},
+    event::Event,
     expr::Tri,
     lanes::Reason,
     ready::{self, Ask, Demand, Readiness, Scope},
     shell::{self, Command, Kind, Shell},
     step_class::{self, Class, Context, Evidence, JobClass, Judgement, PathState},
-    workflow::{self, ActionKind, Arch, Job, Os, What, Workflow},
+    workflow::{self, ActionKind, Job, Os, Step, What, Workflow},
 };
 
 /// The groups of `ready_groups`, in the order they are shown.
@@ -101,6 +102,107 @@ pub struct Finding {
     pub via: Option<String>,
 }
 
+/// Whether a step can run in WASM, from what was found in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wasm {
+    /// Every program of the step has a tool of the store, and every action is done by AzCI or has tools.
+    Yes,
+    /// A program needs a node of that system that allows native steps.
+    Native,
+    /// A program has no build for WASM, or the step needs a machine of its own (a Windows machine, docker).
+    No,
+    /// Something in the step is made up when the run starts.
+    Unsure,
+    /// The `if:` of the step is false for the run.
+    Skipped,
+}
+
+impl Wasm {
+    pub fn name(self) -> &'static str {
+        match self {
+            Wasm::Yes => "wasm",
+            Wasm::Native => "native",
+            Wasm::No => "no",
+            Wasm::Unsure => "unsure",
+            Wasm::Skipped => "skipped",
+        }
+    }
+}
+
+/// One step of a job, and whether it can run in WASM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepWasm {
+    /// From 0.
+    pub step: usize,
+    pub label: String,
+    pub wasm: Wasm,
+    /// What stops it: the thing and the note of the worst finding. Empty for a step that can run.
+    pub why: String,
+}
+
+/// The longest label of a step.
+const LONGEST_LABEL: usize = 60;
+
+/// The name of a step, else the first line of its script, else the action it uses.
+fn step_label(step: &Step) -> String {
+    let text = if !step.name.is_empty() {
+        step.name.clone()
+    } else {
+        match &step.what {
+            What::Run { script, .. } => script.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("").to_string(),
+            What::Uses { action, .. } => format!("uses {action}"),
+            What::Nothing => String::new(),
+        }
+    };
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() > LONGEST_LABEL {
+        format!("{}...", text.chars().take(LONGEST_LABEL).collect::<String>())
+    } else {
+        text
+    }
+}
+
+/// Every step of every job that is not skipped, by the id of the job: whether it can run in WASM. The worst finding of a step
+/// decides; a step with no finding runs a program of the shell or something AzCI does itself.
+fn steps_wasm(workflow: &Workflow, findings: &[Finding]) -> BTreeMap<String, Vec<StepWasm>> {
+    let mut worst: BTreeMap<(&str, usize), &Finding> = BTreeMap::new();
+    for finding in findings {
+        let Some(step) = finding.step else { continue };
+        let entry = worst.entry((finding.cell.as_str(), step)).or_insert(finding);
+        if finding.verdict > entry.verdict {
+            *entry = finding;
+        }
+    }
+    let mut out = BTreeMap::new();
+    for job in workflow.jobs.iter().filter(|job| job.condition != Tri::False) {
+        let rows: Vec<StepWasm> = job
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| {
+                let found = worst.get(&(job.id.as_str(), index));
+                let wasm = if step.condition == Tri::False {
+                    Wasm::Skipped
+                } else {
+                    match found.map(|f| f.verdict) {
+                        None | Some(Verdict::Ok) | Some(Verdict::Patched) => Wasm::Yes,
+                        Some(Verdict::Unsure) => Wasm::Unsure,
+                        Some(Verdict::Native) => Wasm::Native,
+                        Some(Verdict::Missing) => Wasm::No,
+                    }
+                };
+                let why = match (wasm, found) {
+                    (Wasm::Native | Wasm::No | Wasm::Unsure, Some(f)) => format!("{}: {}", f.what, f.note),
+                    _ => String::new(),
+                };
+                StepWasm { step: index, label: step_label(step), wasm, why }
+            })
+            .collect();
+        out.insert(job.id.clone(), rows);
+    }
+    out
+}
+
 /// What the tool list says about one program: for a command that is not in a workflow.
 pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) {
     let checker = Checker {
@@ -163,6 +265,12 @@ pub struct Report {
     pub classes: Vec<JobClass>,
     /// By the key of the job: what it needs besides its programs (`ready.rs`).
     pub readiness: BTreeMap<String, Readiness>,
+    /// The keys of the jobs whose `if:` is false for the run, and of the jobs that need them: they are not read.
+    pub skipped: Vec<String>,
+    /// What the run is taken to be, as the end of "A run is judged as ...".
+    pub judged: String,
+    /// By the id of the job: each step, and whether it can run in WASM.
+    pub steps_wasm: BTreeMap<String, Vec<StepWasm>>,
 }
 
 enum Rule {
@@ -373,7 +481,7 @@ fn checkout_path_state(root: Option<&Path>, path: &str) -> PathState {
 /// What every job is, from the evidence of its commands: the highest class of its steps.
 fn classify_jobs(workflow: &Workflow, evidence: &[Evidence], verdicts: &BTreeMap<String, Verdict>) -> Vec<JobClass> {
     let mut out = Vec::new();
-    for job in workflow.defined() {
+    for job in workflow.defined().into_iter().filter(|job| job.condition != Tri::False) {
         let mine: Vec<&Evidence> = evidence.iter().filter(|e| e.job == job.key).collect();
         let mut steps: BTreeMap<Option<Class>, usize> = BTreeMap::new();
         let mut unknown: Vec<(usize, String, String)> = Vec::new();
@@ -432,7 +540,8 @@ fn classify_jobs(workflow: &Workflow, evidence: &[Evidence], verdicts: &BTreeMap
         let maybe_wasm = class == Some(Class::Runner) && !runners.is_empty() && runners.iter().all(|e| e.judgement.maybe_wasm);
         let crates: BTreeSet<String> = runners.iter().flat_map(|e| e.judgement.crates.iter().cloned()).collect();
         let cells: Vec<&Job> = workflow.jobs.iter().filter(|j| j.key == job.key).collect();
-        let guest_possible = cells.iter().any(|j| j.platform.os == Os::Linux && j.platform.arch == Arch::Arm64);
+        // a guest is a Linux machine of the architecture of its node: a Linux job of either architecture could use one
+        let guest_possible = cells.iter().any(|j| j.platform.os == Os::Linux);
         let os = match job.platform.os {
             Os::Linux => "linux",
             Os::Mac => "macos",
@@ -935,7 +1044,7 @@ impl Checker<'_> {
             );
         }
         self.artifacts = job.steps.iter().any(|s| matches!(&s.what, What::Uses { action, .. } if action.contains("download-artifact")));
-        self.scope = Scope::of(job);
+        self.scope = Scope::of_in(workflow, job);
         for text in job.env_open.values() {
             let text = self.scope.fill(text);
             self.text_demands(&site, &text);
@@ -987,19 +1096,27 @@ pub fn check(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>) ->
         demands: Vec::new(),
         scope: Scope::default(),
     };
-    for job in &workflow.jobs {
+    // a job whose `if:` is false for the run does not run: its steps are not read
+    for job in workflow.jobs.iter().filter(|job| job.condition != Tri::False) {
         checker.job(workflow, job);
     }
     let readiness = ready::judge(workflow, &checker.demands);
     let mut jobs: BTreeMap<String, Verdict> = BTreeMap::new();
-    for job in &workflow.jobs {
+    for job in workflow.jobs.iter().filter(|job| job.condition != Tri::False) {
         jobs.entry(job.key.clone()).or_insert(Verdict::Ok);
     }
+    let skipped: Vec<String> = workflow
+        .defined()
+        .into_iter()
+        .filter(|job| workflow.jobs.iter().filter(|cell| cell.key == job.key).all(|cell| cell.condition == Tri::False))
+        .map(|job| job.key.clone())
+        .collect();
     for finding in &checker.findings {
         let worst = jobs.entry(finding.job.clone()).or_insert(Verdict::Ok);
         *worst = (*worst).max(finding.verdict);
     }
     let classes = classify_jobs(workflow, &checker.evidence, &jobs);
+    let steps_wasm = steps_wasm(workflow, &checker.findings);
     Report {
         file: workflow.file.clone(),
         source: catalogue.source.clone(),
@@ -1014,6 +1131,9 @@ pub fn check(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>) ->
         apt_commands: checker.apt_commands,
         classes,
         readiness,
+        skipped,
+        judged: ready::judged_as(&workflow.facts),
+        steps_wasm,
     }
 }
 
@@ -1147,7 +1267,7 @@ impl Report {
         ));
         lines.push("ready: the tools are ok and nothing else is needed. cargo build and cargo test are not counted as network:".to_string());
         lines.push("the registry comes from the cargo home of the node. What a Python program opens is not read.".to_string());
-        lines.push(format!("A run is judged as a push: {}.", ready::ASSUMES.trim_start_matches("the run is a push: ")));
+        lines.push(format!("A run is judged as {}.", self.judged));
         lines.join("\n")
     }
 
@@ -1171,6 +1291,14 @@ impl Report {
             "{}: {} jobs ({} after the matrices), {} steps. Tools: {} ({} tools).",
             self.file, self.defined_jobs, self.expanded_jobs, self.steps, self.source, self.tools
         )];
+        if !self.skipped.is_empty() {
+            lines.push(format!(
+                "{} {} skipped by the `if` for this run (not read): {}",
+                self.skipped.len(),
+                if self.skipped.len() == 1 { "job is" } else { "jobs are" },
+                names_of(&self.skipped, 6)
+            ));
+        }
         lines.push(String::new());
         let rows = self.wanted();
         for verdict in Verdict::ALL {
@@ -1197,6 +1325,7 @@ impl Report {
         }
         lines.push(String::new());
         lines.extend(self.ready_summary(limit));
+        lines.extend(self.wasm_line());
         let patched: BTreeSet<&str> = self
             .findings
             .iter()
@@ -1240,7 +1369,7 @@ impl Report {
             "ready": self.ready_jobs(),
             "groups": self.ready_groups(),
             "jobs": by_job,
-            "assumes": format!("{}; cargo build and cargo test are not counted as network: the registry comes from the cargo home of the node; what a Python program opens is not read", ready::ASSUMES),
+            "assumes": format!("the run is {}; cargo build and cargo test are not counted as network: the registry comes from the cargo home of the node; what a Python program opens is not read", self.judged),
         })
     }
 
@@ -1295,6 +1424,52 @@ impl Report {
         json!(jobs)
     }
 
+    /// By the id of the job: each step with whether it can run in WASM, and why not.
+    fn steps_wasm_json(&self) -> Value {
+        let jobs: BTreeMap<&str, Vec<Value>> = self
+            .steps_wasm
+            .iter()
+            .map(|(id, steps)| {
+                let rows = steps
+                    .iter()
+                    .map(|s| json!({"step": s.step + 1, "label": s.label, "wasm": s.wasm.name(), "why": s.why}))
+                    .collect();
+                (id.as_str(), rows)
+            })
+            .collect();
+        json!(jobs)
+    }
+
+    /// How many steps of the jobs that are not skipped can run in WASM, and how many cannot.
+    pub fn wasm_counts(&self) -> BTreeMap<&'static str, usize> {
+        let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+        for steps in self.steps_wasm.values() {
+            for step in steps {
+                *counts.entry(step.wasm.name()).or_default() += 1;
+            }
+        }
+        counts
+    }
+
+    /// One line: how many steps of the jobs can run in WASM. `None` when there is no step.
+    pub fn wasm_line(&self) -> Option<String> {
+        let counts = self.wasm_counts();
+        let total: usize = counts.values().sum();
+        if total == 0 {
+            return None;
+        }
+        let of = |name: &str| counts.get(name).copied().unwrap_or(0);
+        Some(format!(
+            "steps: {} of {} can run in WASM, {} only on a node that allows native steps, {} cannot, {} are unsure, {} are skipped by their `if`",
+            of("wasm"),
+            total,
+            of("native"),
+            of("no"),
+            of("unsure"),
+            of("skipped")
+        ))
+    }
+
     pub fn json(&self) -> Value {
         let rows: Vec<Value> = self
             .wanted()
@@ -1319,8 +1494,19 @@ impl Report {
             "ok": self.used_ok().into_iter().map(|(w, n)| json!({"what": w, "steps": n})).collect::<Vec<_>>(),
             "classes": step_class::json_of(&self.classes),
             "ready": self.ready_json(),
+            "skipped": self.skipped,
+            "steps_wasm": self.steps_wasm_json(),
             "diagnostics": self.diagnostics,
         })
+    }
+}
+
+/// The first `most` of a list of names, and how many more there are.
+fn names_of(names: &[String], most: usize) -> String {
+    let shown: Vec<&str> = names.iter().take(most).map(String::as_str).collect();
+    match names.len().saturating_sub(most) {
+        0 => shown.join(", "),
+        more => format!("{}, and {more} more", shown.join(", ")),
     }
 }
 
@@ -1396,6 +1582,10 @@ struct Arguments {
     classes: bool,
     /// `--ready`: each job, and what it needs besides its tools.
     ready: bool,
+    /// `--event`: the run is this event (`workflow_dispatch`).
+    event: Option<String>,
+    /// `--input name=value`: what a dispatch was given.
+    inputs: Vec<String>,
 }
 
 fn parse(args: &[String]) -> Result<Arguments, String> {
@@ -1416,10 +1606,12 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         called: false,
         classes: false,
         ready: false,
+        event: None,
+        inputs: Vec::new(),
     };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        let mut value = |what: &str| args.next().cloned().ok_or_else(|| format!("{what} needs a file"));
+        let mut value = |what: &str| args.next().cloned().ok_or_else(|| format!("{what} needs a value"));
         match arg.as_str() {
             "--json" => out.json = true,
             "--wanted" => out.wanted = true,
@@ -1438,6 +1630,18 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
             "--called" => out.called = true,
             "--classes" => out.classes = true,
             "--ready" => out.ready = true,
+            "--event" => {
+                let name = value("--event")?;
+                out.forward.push(arg.clone());
+                out.forward.push(name.clone());
+                out.event = Some(name);
+            }
+            "--input" => {
+                let input = value("--input")?;
+                out.forward.push(arg.clone());
+                out.forward.push(input.clone());
+                out.inputs.push(input);
+            }
             // the options of `plan` that `--plan` passes on
             "--network" | "--costs" | "--savings" | "--job-cores" | "--model" => {
                 out.forward.push(arg.clone());
@@ -1558,9 +1762,10 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         }
         None => None,
     };
+    let event = Event::from_args(options.event.as_deref(), &options.inputs)?;
     let (mut code, mut documents) = (0u8, Vec::new());
     for file in &files {
-        let workflow_options = crate::workflow::options_near(file);
+        let workflow_options = crate::workflow::options_with(file, event.as_ref());
         let root = workflow_options.root.clone();
         let mut workflow = crate::workflow::read_file(file, &workflow_options)?;
         if options.called {

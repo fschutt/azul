@@ -245,12 +245,14 @@ fn a_job_without_a_known_cost_takes_the_median() {
 }
 
 #[test]
-fn a_job_whose_if_is_false_is_not_in_the_plan() {
+fn a_job_whose_if_is_false_is_not_in_the_plan_and_neither_is_a_job_that_needs_it() {
+    // c needs b and is skipped with it, as on GitHub; d names always(), so it runs, and its need of b is dropped
     let text = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  b:\n    if: false\n    needs: a\n    \
-                runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  c:\n    needs: b\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
+                runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  c:\n    needs: b\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  \
+                d:\n    needs: b\n    if: always()\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
     let jobs = flow_jobs(text, &Costs::default());
     let names: Vec<&str> = jobs.iter().map(|j| j.name.as_str()).collect();
-    assert_eq!(names, ["a", "c"]);
+    assert_eq!(names, ["a", "d"]);
     assert!(jobs[1].needs.is_empty());
 }
 
@@ -1260,4 +1262,119 @@ fn a_native_step_runs_only_where_the_system_and_the_architecture_are_the_jobs() 
         let plan = plan_of(unnamed, free, &format!("[[node]]\nname = \"n\"\narch = \"{arch}\"\nsame_os = true\n"), &Model::default());
         assert_eq!(plan.placed_count(), 1, "{arch}");
     }
+}
+
+const DISPATCH_FLOW: &str = "on:
+  workflow_dispatch:
+    inputs:
+      run_mode:
+        type: choice
+        options: [ci, deploy]
+        default: ci
+jobs:
+  build:
+    if: github.event.inputs.run_mode == 'ci'
+    runs-on: ubuntu-22.04
+    steps:
+      - run: cargo build
+  ship:
+    if: github.event.inputs.run_mode == 'deploy'
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Sign
+        run: codesign -s - x
+      - run: cargo build
+";
+
+/// The plan of `DISPATCH_FLOW` with the arguments of `azci plan` after the file name.
+fn plan_of_file(extra: &[&str]) -> Result<Plan, String> {
+    let folder = checkout().join(format!("target/azci-plan-event-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("f.yml");
+    fs::write(&file, DISPATCH_FLOW).unwrap();
+    let mut args = vec![file.display().to_string()];
+    args.extend(extra.iter().map(|s| s.to_string()));
+    let options = parse(&args)?;
+    let network = FakeNetwork::parse(NETWORK, "n.toml").unwrap();
+    plan_workflow(&file, &options, &catalogue(), &Costs::default(), &network).map(|(plan, _)| plan)
+}
+
+#[test]
+fn the_event_and_the_inputs_decide_which_jobs_are_in_the_plan() {
+    let names = |plan: &Plan| plan.jobs.iter().map(|j| j.name.clone()).collect::<Vec<_>>();
+    // no event: the reader knows nothing of the run, so both jobs are in, and nothing is said about a run
+    let none = plan_of_file(&[]).unwrap();
+    assert_eq!(names(&none), ["build", "ship"]);
+    assert_eq!((none.skipped, none.run.as_str()), (0, ""));
+    assert_eq!(none.run_line(), "");
+    assert!(none.json()["run"].is_null());
+    // a dispatch with the default of the file
+    let ci = plan_of_file(&["--event", "workflow_dispatch"]).unwrap();
+    assert_eq!(names(&ci), ["build"]);
+    assert_eq!((ci.skipped, ci.run.as_str()), (1, "workflow_dispatch with run_mode=ci"));
+    assert_eq!(ci.run_line(), "run: workflow_dispatch with run_mode=ci. 1 job is left out by its `if`.\n");
+    // an input alone is the input of a dispatch
+    let deploy = plan_of_file(&["--input", "run_mode=deploy"]).unwrap();
+    assert_eq!(names(&deploy), ["ship"]);
+    assert_eq!(deploy.run, "workflow_dispatch with run_mode=deploy");
+    let json = deploy.json();
+    assert_eq!(json["run"], "workflow_dispatch with run_mode=deploy");
+    assert_eq!(json["skipped_jobs"], 1);
+    // a push has no inputs, so no job is in
+    let push = plan_of_file(&["--event", "push"]).unwrap();
+    assert!(push.jobs.is_empty());
+    assert_eq!(push.run_line(), "run: push. 2 jobs are left out by their `if`.\n");
+}
+
+#[test]
+fn an_event_or_an_input_that_does_not_fit_is_an_error_that_names_it() {
+    let why = plan_of_file(&["--event", "push", "--input", "a=b"]).err().unwrap();
+    assert!(why.contains("--input belongs to --event workflow_dispatch"), "{why}");
+    let why = plan_of_file(&["--input", "nope=1"]).err().unwrap();
+    assert!(why.contains("f.yml: --input nope: the workflow has no such input (it has run_mode)"), "{why}");
+    let why = plan_of_file(&["--input", "run_mode=other"]).err().unwrap();
+    assert!(why.contains("--input run_mode=other: one of ci, deploy"), "{why}");
+    let why = plan_of_file(&["--event", "Push!"]).err().unwrap();
+    assert!(why.contains("--event"), "{why}");
+    assert!(plan_of_file(&["--event"]).is_err());
+    assert!(plan_of_file(&["--input"]).is_err());
+}
+
+#[test]
+fn every_job_of_the_plan_lists_its_steps_with_the_flag_of_check() {
+    let deploy = plan_of_file(&["--input", "run_mode=deploy", "--steps"]).unwrap();
+    let ship = &deploy.jobs[0];
+    assert_eq!(ship.steps.len(), 2);
+    assert_eq!((ship.steps[0].label.as_str(), ship.steps[0].wasm), ("Sign", check::Wasm::Native));
+    assert_eq!(ship.steps[1].wasm, check::Wasm::Yes);
+    assert_eq!(
+        deploy.steps_line(),
+        "steps: 1 of 2 can run in WASM, 1 only on a node that allows native steps, 0 cannot, 0 are unsure, 0 are skipped by their `if` (azci plan --steps lists them)\n"
+    );
+    let listing = deploy.steps_text(10);
+    assert!(listing.starts_with("ship\n"), "{listing}");
+    assert!(listing.contains("1 native   Sign  [codesign: "), "{listing}");
+    assert!(listing.contains("2 wasm     cargo build"), "{listing}");
+    // more jobs than the limit are counted, not listed
+    let all = plan_of_file(&[]).unwrap();
+    assert!(all.steps_text(1).ends_with("... and 1 more job (--all lists them)"), "{}", all.steps_text(1));
+    // the json has the steps of each job from 1
+    let json = deploy.json();
+    assert_eq!(json["jobs"][0]["steps"][0]["step"], 1);
+    assert_eq!(json["jobs"][0]["steps"][0]["wasm"], "native");
+    assert_eq!(json["jobs"][0]["steps"][1]["label"], "cargo build");
+    // the options are read
+    let options = parse(&["f.yml", "--steps", "--event", "push", "--input", "a=b"].map(String::from)).unwrap();
+    assert!(options.steps);
+    assert_eq!((options.event.as_deref(), options.inputs.as_slice()), (Some("push"), ["a=b".to_string()].as_slice()));
+}
+
+#[test]
+fn the_plan_counts_the_steps_of_all_its_jobs() {
+    let plan = plan_of(FLOW, COSTS, NETWORK, &Model::default());
+    // a, b, c and after_w run programs of the store; m has codesign; w has apt-get
+    assert_eq!(
+        plan.steps_line(),
+        "steps: 4 of 6 can run in WASM, 1 only on a node that allows native steps, 1 cannot, 0 are unsure, 0 are skipped by their `if` (azci plan --steps lists them)\n"
+    );
 }

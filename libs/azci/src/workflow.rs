@@ -11,14 +11,17 @@
 //! reader never panics on what it reads.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path, PathBuf},
 };
 
 use serde_yaml::Value as Yaml;
 
-use crate::expr::{self, Context, Tri, Value};
+use crate::{
+    event::Event,
+    expr::{self, Context, Tri, Value},
+};
 
 const LARGEST_FILE: u64 = 4 << 20;
 const DEEPEST_YAML: usize = 64;
@@ -176,6 +179,9 @@ pub struct Job {
     /// The job has an `if:`.
     pub conditional: bool,
     pub condition: Tri,
+    /// The `if:` names a status function (`always()`, `failure()`, `cancelled()`): the job is not skipped because a job it
+    /// needs was.
+    pub status_check: bool,
     /// The cell, as `name` and its value as text.
     pub matrix: Vec<(String, String)>,
     pub timeout_minutes: Option<u32>,
@@ -221,6 +227,9 @@ pub struct Workflow {
     /// Local actions by the path in `uses`.
     pub actions: BTreeMap<String, LocalAction>,
     pub diagnostics: Vec<String>,
+    /// What the file was read for: the event and, for a dispatch, every input with the value it has (given, or the default
+    /// of the file). Empty when the reader was told nothing about the run.
+    pub facts: Context,
 }
 
 /// What the reader is given besides the text.
@@ -242,6 +251,15 @@ pub fn options_near(file: &Path) -> Options {
         .find(|folder| folder.join(".github").is_dir())
         .map(Path::to_path_buf);
     Options { root, facts: Context::new() }
+}
+
+/// [`options_near`], told which run the file is read for. Without an event the reader knows nothing about the run.
+pub fn options_with(file: &Path, event: Option<&Event>) -> Options {
+    let mut options = options_near(file);
+    if let Some(event) = event {
+        options.facts = event.facts();
+    }
+    options
 }
 
 fn get<'a>(yaml: &'a Yaml, name: &str) -> Option<&'a Yaml> {
@@ -675,8 +693,113 @@ fn cell_name(cell: &Cell) -> String {
     values.join(", ")
 }
 
+/// The events a file lists under `on:`.
+fn events_of(yaml: &Yaml) -> Vec<String> {
+    match get(yaml, "on") {
+        Some(Yaml::Mapping(events)) => events.keys().filter_map(|k| k.as_str().map(String::from)).collect(),
+        other => texts(other),
+    }
+}
+
+/// One input of `on.workflow_dispatch.inputs`.
+struct DispatchInput {
+    name: String,
+    /// `string` when the file says nothing; also `boolean`, `choice`, `number` and `environment`.
+    kind: String,
+    options: Vec<String>,
+    default: Option<String>,
+    required: bool,
+}
+
+/// The inputs a dispatch of the file takes. `None`: `workflow_dispatch` does not start the file.
+fn dispatch_inputs(yaml: &Yaml) -> Option<Vec<DispatchInput>> {
+    let dispatch = match get(yaml, "on")? {
+        Yaml::Mapping(events) => events.get("workflow_dispatch")?,
+        Yaml::Sequence(events) => {
+            return events.iter().any(|e| e.as_str() == Some("workflow_dispatch")).then(Vec::new);
+        }
+        Yaml::String(event) => return (event == "workflow_dispatch").then(Vec::new),
+        _ => return None,
+    };
+    let mut out = Vec::new();
+    let declared = get(dispatch, "inputs").and_then(Yaml::as_mapping);
+    for (key, value) in declared.into_iter().flatten().take(crate::event::MOST_INPUTS) {
+        let Some(name) = key.as_str() else { continue };
+        out.push(DispatchInput {
+            name: name.to_string(),
+            kind: get(value, "type").and_then(text_of).unwrap_or_else(|| "string".to_string()),
+            options: texts(get(value, "options")),
+            default: get(value, "default").and_then(text_of),
+            required: get(value, "required").and_then(Yaml::as_bool).unwrap_or(false),
+        });
+    }
+    Some(out)
+}
+
+/// A dispatch of the file: the inputs it was given are checked against the file, and the others take the default of the
+/// file, as on GitHub (an empty text, or false for a boolean, when the file has none). `github.event.inputs.<name>` is
+/// always a text; `inputs.<name>` has the type of the input.
+fn complete_dispatch(inputs: &[DispatchInput], facts: &mut Context, file: &str, notes: &mut Vec<String>) -> Result<(), String> {
+    let given: BTreeMap<String, String> =
+        facts.under("github.event.inputs").into_iter().filter_map(|(name, value)| Some((name, value.text()?))).collect();
+    let has = |name: &str| inputs.iter().any(|input| input.name.eq_ignore_ascii_case(name));
+    if let Some(unknown) = given.keys().find(|name| !has(name.as_str())) {
+        let list: Vec<&str> = inputs.iter().map(|input| input.name.as_str()).collect();
+        let what = if list.is_empty() { "it has no inputs".to_string() } else { format!("it has {}", list.join(", ")) };
+        return Err(format!("{file}: --input {unknown}: the workflow has no such input ({what})"));
+    }
+    for input in inputs {
+        let lower = input.name.to_ascii_lowercase();
+        let was_given = given.contains_key(&lower);
+        let value = match (given.get(&lower), &input.default) {
+            (Some(value), _) => value.clone(),
+            (None, Some(default)) => default.clone(),
+            (None, None) => {
+                if input.required {
+                    notes.push(format!(
+                        "the input {0} has no default and was not given (--input {0}=...): it counts as empty",
+                        input.name
+                    ));
+                }
+                if input.kind == "boolean" { "false".to_string() } else { String::new() }
+            }
+        };
+        if was_given {
+            if input.kind == "boolean" && value != "true" && value != "false" {
+                return Err(format!("{file}: --input {}={value}: a boolean is true or false", input.name));
+            }
+            if input.kind == "choice" && !input.options.is_empty() && !input.options.contains(&value) {
+                return Err(format!("{file}: --input {}={value}: one of {}", input.name, input.options.join(", ")));
+            }
+            if input.kind == "number" && value.parse::<f64>().is_err() {
+                return Err(format!("{file}: --input {}={value}: a number", input.name));
+            }
+        }
+        facts.set(&format!("github.event.inputs.{lower}"), Value::Text(value.clone()));
+        let typed = match input.kind.as_str() {
+            "boolean" => Value::Bool(value == "true"),
+            "number" => value.parse::<f64>().map_or_else(|_| Value::Text(value.clone()), Value::Number),
+            _ => Value::Text(value),
+        };
+        facts.set(&format!("inputs.{lower}"), typed);
+    }
+    Ok(())
+}
+
+/// Whether an `if:` names a status function: `always()`, `failure()` or `cancelled()`.
+fn names_status(source: &str) -> bool {
+    let squeezed: String = source.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    ["always()", "failure()", "cancelled()"].iter().any(|function| squeezed.contains(*function))
+}
+
 /// Reads a workflow from its text. `file` is only a name for messages.
 pub fn read(text: &str, file: &str, options: &Options) -> Result<Workflow, String> {
+    read_inner(text, file, options, true)
+}
+
+/// `top`: the file is the one the run starts. A file that a job calls is read for the same run, but its `inputs.*` are what
+/// the calling job gives, not what the dispatch was given.
+fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Workflow, String> {
     if text.len() as u64 > LARGEST_FILE {
         return Err(format!("{file}: larger than {} MiB", LARGEST_FILE >> 20));
     }
@@ -691,7 +814,23 @@ pub fn read(text: &str, file: &str, options: &Options) -> Result<Workflow, Strin
         return Err(format!("{file}: {} jobs, more than {MOST_JOBS}", jobs.len()));
     }
     let mut reader = Reader { options, diagnostics: Vec::new(), actions: BTreeMap::new() };
-    let mut base = options.facts.clone();
+    let mut run_facts = options.facts.clone();
+    if top {
+        if let Value::Text(event) = run_facts.get("github.event_name") {
+            match dispatch_inputs(&yaml) {
+                Some(inputs) if event == "workflow_dispatch" => {
+                    let mut notes = Vec::new();
+                    complete_dispatch(&inputs, &mut run_facts, file, &mut notes)?;
+                    for note in notes {
+                        reader.note(note);
+                    }
+                }
+                _ if events_of(&yaml).contains(&event) => {}
+                _ => reader.note(format!("{event} does not start this file (on: {})", events_of(&yaml).join(", "))),
+            }
+        }
+    }
+    let mut base = run_facts.clone();
     let workflow_env_yaml = get(&yaml, "env");
     let workflow_env = env_of(workflow_env_yaml, &base);
     let workflow_env_open = env_open_of(workflow_env_yaml, &base);
@@ -702,12 +841,10 @@ pub fn read(text: &str, file: &str, options: &Options) -> Result<Workflow, Strin
         file: file.to_string(),
         env: workflow_env,
         defined_jobs: jobs.len(),
+        facts: run_facts,
         ..Workflow::default()
     };
-    out.events = match get(&yaml, "on") {
-        Some(Yaml::Mapping(events)) => events.keys().filter_map(|k| k.as_str().map(String::from)).collect(),
-        other => texts(other),
-    };
+    out.events = events_of(&yaml);
 
     // (key, needs as written) for each expanded job
     let mut needs: Vec<(usize, Vec<String>)> = Vec::new();
@@ -802,6 +939,7 @@ pub fn read(text: &str, file: &str, options: &Options) -> Result<Workflow, Strin
                 platform,
                 conditional: get(job, "if").is_some(),
                 condition,
+                status_check: get(job, "if").and_then(scalar_text).is_some_and(|source| names_status(&source)),
                 matrix: shown,
                 timeout_minutes: timeout,
                 max_parallel,
@@ -834,6 +972,7 @@ pub fn read(text: &str, file: &str, options: &Options) -> Result<Workflow, Strin
     }
     out.actions = reader.actions;
     out.diagnostics = reader.diagnostics;
+    out.settle();
     Ok(out)
 }
 
@@ -853,6 +992,10 @@ fn unique_id(jobs: &[Job], id: String) -> String {
 
 /// Reads the file at `path`. A file that is too large is refused before it is read.
 pub fn read_file(path: &Path, options: &Options) -> Result<Workflow, String> {
+    read_path(path, options, true)
+}
+
+fn read_path(path: &Path, options: &Options, top: bool) -> Result<Workflow, String> {
     let name = path.display().to_string();
     let size = fs::metadata(path).map_err(|e| format!("{name}: {e}"))?.len();
     if size > LARGEST_FILE {
@@ -860,7 +1003,7 @@ pub fn read_file(path: &Path, options: &Options) -> Result<Workflow, String> {
     }
     let text = fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
     let short = path.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned());
-    read(&text, &short, options)
+    read_inner(&text, &short, options, top)
 }
 
 /// The workflow files of a checkout, by name.
@@ -901,6 +1044,29 @@ impl Workflow {
     /// and is told in the diagnostics.
     pub fn include_called(&mut self, options: &Options) {
         self.include_called_at(options, 0);
+        self.settle();
+    }
+
+    /// A job whose `if:` is false is skipped, and so is every job that needs it, and so on, unless the `if:` of that job names
+    /// a status function (`always()`): GitHub does the same. A job whose `if:` is not known stays not known.
+    pub fn settle(&mut self) {
+        for _ in 0..=self.jobs.len() {
+            let skipped: BTreeSet<&str> =
+                self.jobs.iter().filter(|j| j.condition == Tri::False).map(|j| j.id.as_str()).collect();
+            let more: Vec<usize> = self
+                .jobs
+                .iter()
+                .enumerate()
+                .filter(|(_, j)| j.condition != Tri::False && !j.status_check && j.needs.iter().any(|n| skipped.contains(n.as_str())))
+                .map(|(i, _)| i)
+                .collect();
+            if more.is_empty() {
+                return;
+            }
+            for i in more {
+                self.jobs[i].condition = Tri::False;
+            }
+        }
     }
 
     fn include_called_at(&mut self, options: &Options, depth: usize) {
@@ -923,7 +1089,8 @@ impl Workflow {
             let relative = Path::new(path.trim_start_matches("./"));
             let inside = relative.components().all(|c| matches!(c, Component::Normal(_)));
             let read_it = if inside {
-                read_file(&root.join(relative), options)
+                let called = Options { root: options.root.clone(), facts: options.facts.without("inputs") };
+                read_path(&root.join(relative), &called, false)
             } else {
                 Err(format!("{path}: a called workflow must be a file inside the checkout"))
             };
@@ -982,7 +1149,7 @@ impl Workflow {
 
     /// The jobs by the key in the file, each once: the first of its cells.
     pub fn defined(&self) -> Vec<&Job> {
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = BTreeSet::new();
         self.jobs
             .iter()
             .filter(|job| seen.insert(job.key.as_str()))
