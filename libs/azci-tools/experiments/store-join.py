@@ -97,8 +97,8 @@ def main(argv):
             measured = [d for d in group if d["name"] in names]
             rest = len(group) - len(measured)
             print("  %d artifacts for %s: %s to %s" % (len(group), r[0], r[1], r[2]))
-            print("    measured: %s" % (r[4] or "nothing"))
-            print("    not measured: the other %d modules (reasoned from the patches not touching the compile path)" % rest)
+            print("    re-keyed by rule, measured on %d modules: %s" % (len(measured), r[4] or "nothing"))
+            print("    the other %d modules: re-keyed by rule, not compared (the patches stay outside the compile path)" % rest)
             print("    proof: %s" % r[3])
         return 0
     own = out / "ingest.json"

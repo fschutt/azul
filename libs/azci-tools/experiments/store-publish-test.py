@@ -290,8 +290,8 @@ def main():
           code == 0 and got == {"m0": now, "m1": old, "m2": "sha384:other", "m3": now} and "re-keyed: 2 artifacts (x86_64-unknown-linux-gnu)" in out, "%d %s %s" % (code, out, got))
     code, out = runpy(join, [str(folder), "--show"])
     check("store-join --show: the re-key says what was measured and how many modules were not (a repeated module is not counted twice)",
-          code == 0 and "RE-KEYED" in out and "2 artifacts for x86_64-unknown-linux-gnu" in out and "measured: m0 in run 1, sha256 equal" in out
-          and "not measured: the other 1 modules (reasoned from the patches not touching the compile path)" in out and "proof: run 1: the bytes are the same" in out, out)
+          code == 0 and "RE-KEYED" in out and "2 artifacts for x86_64-unknown-linux-gnu" in out and "re-keyed by rule, measured on 1 modules: m0 in run 1, sha256 equal" in out
+          and "the other 1 modules: re-keyed by rule, not compared (the patches stay outside the compile path)" in out and "proof: run 1: the bytes are the same" in out, out)
     stale = rk_folder("stale", [(old, "x86_64-unknown-linux-gnu", "x86-64-v3")])
     (rk / "stale.json").write_text(json.dumps({"rekey": [{"from": old, "to": "sha384:" + "11" * 48, "target": "x86_64-unknown-linux-gnu", "proof": "run 1"}]}))
     code, out = runpy(join, ["--rekey", str(rk / "stale.json"), "--tools-json", str(rk / "tools.json"), str(stale)])
