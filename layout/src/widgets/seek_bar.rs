@@ -1505,3 +1505,7 @@ mod seek_hover_tests {
         assert!(tc::find(&bar, HOVER_CLASS).is_some(), "the trough carries its hover tip");
     }
 }
+
+#[cfg(test)]
+#[path = "seek_bar_touch_test.rs"]
+mod seek_bar_touch_test;

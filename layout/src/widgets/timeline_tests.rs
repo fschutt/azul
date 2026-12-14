@@ -526,3 +526,130 @@ fn every_clip_tint_paints_its_own_block() {
         }
     }
 }
+
+// ---- the drag of a clip, fired through the handlers each clip registered ----
+
+/// The page of the timeline (snapping as asked) and its clips in document order: V1's pier and market, A1's voice.
+fn clip_page(log: &Log, snapping: bool) -> (StyledDom, Vec<NodeId>) {
+    let styled = StyledDom::create_from_dom(timeline(log).with_snapping(snapping).with_theme(UiTheme::Flat).dom());
+    let clips = nodes_with(&styled, CLIP_CLASS);
+    assert_eq!(clips.len(), 3);
+    (styled, clips)
+}
+
+/// `event` on `clip`, laid out 300 px wide, the pointer `at` px from its top left: what the handler changed.
+fn on_clip(
+    styled: &StyledDom,
+    clip: NodeId,
+    event: HoverEventFilter,
+    at: (f32, f32),
+) -> Vec<crate::callbacks::CallbackChange> {
+    rv::fire_sized(styled, id(clip), EventFilter::Hover(event), at, &[], &[(clip.index(), (300.0, 36.0))])
+        .expect("the clip registered a handler for the event")
+        .1
+}
+
+#[test]
+fn a_clip_dragged_sideways_is_moved_once_when_the_button_goes_up() {
+    let log = no_log();
+    let (styled, clips) = clip_page(&log, false);
+    let market = clips[1];
+    on_clip(&styled, market, HoverEventFilter::MouseDown, (50.0, 10.0));
+    let moved = on_clip(&styled, market, HoverEventFilter::MouseMove, (150.0, 10.0));
+    assert!(!moved.is_empty(), "the clip follows the pointer live");
+    assert_eq!(events(&log).len(), 1, "the app hears of the drag on the release only: {:?}", events(&log));
+    on_clip(&styled, market, HoverEventFilter::MouseUp, (150.0, 10.0));
+    let all = events(&log);
+    assert_eq!(all.len(), 2, "{all:?}");
+    let e = all[1];
+    assert_eq!((e.kind, e.clip_id, e.track), (TimelineEventKind::Move, 12, 0));
+    assert!(close(e.time, 3.0) && close(e.value, 0.0), "100 px at 100 px a second is a second: {e:?}");
+}
+
+#[test]
+fn a_clip_dragged_down_a_lane_is_moved_to_that_track() {
+    let log = no_log();
+    let (styled, clips) = clip_page(&log, false);
+    on_clip(&styled, clips[1], HoverEventFilter::MouseDown, (50.0, 10.0));
+    on_clip(&styled, clips[1], HoverEventFilter::MouseMove, (50.0, 54.0));
+    on_clip(&styled, clips[1], HoverEventFilter::MouseUp, (50.0, 54.0));
+    let e = last(&log);
+    assert_eq!((e.kind, e.clip_id, e.track), (TimelineEventKind::Move, 12, 0));
+    assert!(close(e.time, 2.0) && close(e.value, 1.0), "the same time, one lane down: {e:?}");
+}
+
+#[test]
+fn a_clip_dragged_near_a_neighbours_edge_lands_on_it_when_snapping_is_on() {
+    let log = no_log();
+    let (styled, clips) = clip_page(&log, true);
+    on_clip(&styled, clips[1], HoverEventFilter::MouseDown, (50.0, 10.0));
+    // 197 px is 1.97 s: the start at 3.97 s is 0.03 s from the end of the voice clip (4 s).
+    on_clip(&styled, clips[1], HoverEventFilter::MouseMove, (247.0, 10.0));
+    on_clip(&styled, clips[1], HoverEventFilter::MouseUp, (247.0, 10.0));
+    let e = last(&log);
+    assert_eq!((e.kind, e.clip_id), (TimelineEventKind::Move, 12));
+    assert!(close(e.time, 4.0), "{e:?}");
+}
+
+#[test]
+fn a_press_at_an_edge_trims_that_edge() {
+    let log = no_log();
+    let (styled, clips) = clip_page(&log, false);
+    // The market clip is 300 px wide here: its first 6 px trim the start, its last 6 px the end.
+    on_clip(&styled, clips[1], HoverEventFilter::MouseDown, (2.0, 10.0));
+    on_clip(&styled, clips[1], HoverEventFilter::MouseMove, (52.0, 10.0));
+    on_clip(&styled, clips[1], HoverEventFilter::MouseUp, (52.0, 10.0));
+    let e = last(&log);
+    assert_eq!((e.kind, e.edge), (TimelineEventKind::Trim, TimelineEdge::Start));
+    assert!(close(e.time, 2.5), "the start moves half a second in: {e:?}");
+
+    on_clip(&styled, clips[1], HoverEventFilter::MouseDown, (297.0, 10.0));
+    on_clip(&styled, clips[1], HoverEventFilter::MouseMove, (347.0, 10.0));
+    on_clip(&styled, clips[1], HoverEventFilter::MouseUp, (347.0, 10.0));
+    let e = last(&log);
+    assert_eq!((e.kind, e.edge), (TimelineEventKind::Trim, TimelineEdge::End));
+    assert!(close(e.time, 5.5), "the end moves half a second out: {e:?}");
+}
+
+#[test]
+fn a_press_that_hardly_moves_is_a_click_and_a_move_without_a_press_is_nobodys() {
+    let log = no_log();
+    let (styled, clips) = clip_page(&log, false);
+    let idle = on_clip(&styled, clips[1], HoverEventFilter::MouseMove, (150.0, 10.0));
+    assert!(idle.is_empty(), "no press, no drag");
+    on_clip(&styled, clips[1], HoverEventFilter::MouseDown, (50.0, 10.0));
+    let slop = on_clip(&styled, clips[1], HoverEventFilter::MouseMove, (51.0, 10.0));
+    assert!(slop.is_empty(), "a pixel is a shaky hand, not a drag");
+    on_clip(&styled, clips[1], HoverEventFilter::MouseUp, (51.0, 10.0));
+    let all = events(&log);
+    assert_eq!(all.len(), 1, "the press selected the clip, nothing else: {all:?}");
+    assert_eq!(all[0].kind, TimelineEventKind::Select);
+    on_clip(&styled, clips[1], HoverEventFilter::MouseUp, (51.0, 10.0));
+    assert_eq!(events(&log).len(), 1, "a release with no press is nobody's");
+}
+
+#[test]
+fn the_pointer_leaving_a_clip_with_the_button_up_ends_the_drag_and_with_the_button_down_does_not() {
+    let log = no_log();
+    let (styled, clips) = clip_page(&log, false);
+    let market = clips[1];
+    let leave = |down: bool| {
+        let at = (400.0, 10.0);
+        rv::fire_in(&styled, id(market), EventFilter::Hover(HoverEventFilter::MouseLeave), rv::mouse_at(at, down), at)
+            .expect("the clip registered a handler for the event");
+    };
+    on_clip(&styled, market, HoverEventFilter::MouseDown, (50.0, 10.0));
+    leave(true);
+    on_clip(&styled, market, HoverEventFilter::MouseMove, (150.0, 10.0));
+    on_clip(&styled, market, HoverEventFilter::MouseUp, (150.0, 10.0));
+    assert_eq!(last(&log).kind, TimelineEventKind::Move, "the button is down: the drag goes on");
+
+    on_clip(&styled, market, HoverEventFilter::MouseDown, (50.0, 10.0));
+    leave(false);
+    on_clip(&styled, market, HoverEventFilter::MouseMove, (150.0, 10.0));
+    on_clip(&styled, market, HoverEventFilter::MouseUp, (150.0, 10.0));
+    let all = events(&log);
+    assert_eq!(all.len(), 3, "a lost release ended the second drag: {all:?}");
+    assert_eq!(all[2].kind, TimelineEventKind::Select);
+}
+
