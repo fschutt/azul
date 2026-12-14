@@ -255,7 +255,7 @@ unsafe fn make_element(
         let _: () = msg_send![obj, setAccessibilityLabel: label];
     }
     if let Some(value) = crate::desktop::shell2::common::ios_logic::element_value(element) {
-        let value = ns_string(value);
+        let value = ns_string(&value);
         if !value.is_null() {
             let _: () = msg_send![obj, setAccessibilityValue: value];
         }

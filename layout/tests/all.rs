@@ -800,6 +800,8 @@ mod a_scrolled_virtual_view_is_repainted_where_its_content_moved;
 mod a_detected_pinch_has_no_padding;
 #[path = "a_mixed_box_is_told_to_the_phones_by_a_word.rs"]
 mod a_mixed_box_is_told_to_the_phones_by_a_word;
+#[path = "a_state_without_a_phone_flag_is_told_by_a_word.rs"]
+mod a_state_without_a_phone_flag_is_told_by_a_word;
 #[path = "flex_items_keep_the_size_their_container_gave_them.rs"]
 mod flex_items_keep_the_size_their_container_gave_them;
 #[path = "common/table_markup.rs"]

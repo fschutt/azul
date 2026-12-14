@@ -96,6 +96,8 @@ public final class AzulAccessibilityBridge extends View.AccessibilityDelegate {
     private static final int FLAG_SELECTED   = 1 << 8;
     // A box with some of what it covers checked: checkable, not checked, and the node's last field names the state.
     private static final int FLAG_CHECKED_MIXED = 1 << 9;
+    // The element holds protected content, a password.
+    private static final int FLAG_PASSWORD = 1 << 10;
 
     // Verb ids, Java -> Rust. Deliberately NOT the framework's ACTION_*
     // constants: translating here means neither side hard-codes the other
@@ -138,10 +140,10 @@ public final class AzulAccessibilityBridge extends View.AccessibilityDelegate {
 
             node.setPackageName(host.getContext().getPackageName());
             node.setClassName(f[2]);
-            // The word of a state the flags have no bit for (a mixed box), in the window's language. The 11th field; the host node
-            // has none.
+            // The phrase of the states the flags have no bit for (a mixed box, an expanded row, a read only field), in the
+            // window's language. The 11th field; the host node has none.
             String stateWord = f.length > 10 ? f[10] : "";
-            // Android 11 and later have a state description for it. Before, it follows the name, which every service reads.
+            // Android 11 and later have a state description for them. Before, it follows the name, which every service reads.
             boolean stateIsDescribed = !stateWord.isEmpty() && Build.VERSION.SDK_INT >= 30;
             String name = f[0];
             if (!stateWord.isEmpty() && !stateIsDescribed) {
@@ -182,6 +184,7 @@ public final class AzulAccessibilityBridge extends View.AccessibilityDelegate {
             // on every version.
             node.setChecked((flags & FLAG_CHECKED) != 0 && (flags & FLAG_CHECKED_MIXED) == 0);
             node.setEditable((flags & FLAG_EDITABLE) != 0);
+            node.setPassword((flags & FLAG_PASSWORD) != 0);
             node.setClickable((flags & FLAG_CLICKABLE) != 0);
             node.setScrollable((flags & FLAG_SCROLLABLE) != 0);
             node.setSelected((flags & FLAG_SELECTED) != 0);

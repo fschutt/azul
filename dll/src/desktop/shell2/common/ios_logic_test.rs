@@ -637,6 +637,7 @@ mod element_state {
             focusable: true,
             focused: false,
             editable: false,
+            protected: false,
             checked,
             selected: false,
             state_word: state_word.map(str::to_string),
@@ -648,14 +649,14 @@ mod element_state {
     fn a_ticked_box_is_selected_and_has_no_value() {
         let ticked = a_box(Some(A11yChecked::Checked), None, None);
         assert!(selected_trait(&ticked));
-        assert_eq!(element_value(&ticked), None);
+        assert_eq!(element_value(&ticked).as_deref(), None);
     }
 
     #[test]
     fn an_unticked_box_is_not_selected_and_has_no_value() {
         let unticked = a_box(Some(A11yChecked::Unchecked), None, None);
         assert!(!selected_trait(&unticked));
-        assert_eq!(element_value(&unticked), None);
+        assert_eq!(element_value(&unticked).as_deref(), None);
     }
 
     #[test]
@@ -670,12 +671,19 @@ mod element_state {
     fn a_mixed_box_is_not_selected_and_says_its_word_as_its_value() {
         let mixed = a_box(Some(A11yChecked::Mixed), None, Some("Partially checked"));
         assert!(!selected_trait(&mixed), "mixed is not ticked");
-        assert_eq!(element_value(&mixed), Some("Partially checked"));
+        assert_eq!(element_value(&mixed).as_deref(), Some("Partially checked"));
     }
 
     #[test]
-    fn what_an_element_holds_is_its_value_before_the_word_of_its_state() {
+    fn what_an_element_holds_is_its_value_and_the_phrase_of_its_states_comes_after_it() {
         let held = a_box(Some(A11yChecked::Mixed), Some("3 of 7"), Some("Partially checked"));
-        assert_eq!(element_value(&held), Some("3 of 7"));
+        assert_eq!(element_value(&held).as_deref(), Some("3 of 7, Partially checked"));
+        let field = a_box(None, Some("jan@example.com"), Some("Read only"));
+        assert_eq!(element_value(&field).as_deref(), Some("jan@example.com, Read only"), "a read only field says both");
+    }
+
+    #[test]
+    fn an_element_with_a_value_and_no_states_says_the_value_alone() {
+        assert_eq!(element_value(&a_box(None, Some("42"), None)).as_deref(), Some("42"));
     }
 }
