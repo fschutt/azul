@@ -30,6 +30,16 @@ echo "files outside lib/: $(git diff --name-only 5684dea91d HEAD 2>/dev/null | g
 (rustup toolchain install --profile minimal --no-self-update >/dev/null 2>&1; rustup component add clippy rustfmt >/dev/null 2>&1; rustup show active-toolchain 2>&1 | head -n 1)
 echo "=================== fmt"
 cargo fmt --all -- --check > "$T/log/fmt.log" 2>&1; code=$?; echo "RESULT | fmt | exit $code"; [ $code -eq 0 ] || show "$T/log/fmt.log"
+echo "=================== tests"
+for p in $PACKAGES; do
+  for f in ${TESTS:-""}; do
+    t0=$SECONDS
+    cargo test -p "$p" --lib --locked $f > "$T/log/test-$p-${f:-all}.log" 2>&1; code=$?
+    echo "RESULT | tests $p ${f:-all} | exit $code after $((SECONDS - t0)) s | $(grep -a -E '^test result' "$T/log/test-$p-${f:-all}.log" | head -n 1)"
+    grep -a -E '^test .* (ok|FAILED)$' "$T/log/test-$p-${f:-all}.log" | head -n 40 | cut -c1-160
+    [ $code -eq 0 ] || show "$T/log/test-$p-${f:-all}.log"
+  done
+done
 if [ "${FULL_LINT:-0}" = 1 ]; then
   # What docs/CONTRIBUTING.md asks for: `make lint` (the parts that apply to Rust files: formatting and lint-packages; the yaml, C and toml checks are for files this branch does not touch).
   echo "=================== make lint-formatting and make lint-packages (FULL_LINT=1, LLVM 23 installed as the CI lint job does)"
@@ -56,16 +66,6 @@ RUSTFLAGS="$FLAGS" cargo clippy "${PKG[@]}" --all-targets --locked --message-for
 FILES="$(git diff --name-only 5684dea91d HEAD 2>/dev/null | grep '\.rs$' | tr '\n' '|' | sed 's/|$//; s/\./\\./g')"
 echo "RESULT | clippy --all-targets | exit $code after $((SECONDS - t0)) s | errors: $(grep -a -c ': error' "$T/log/clippy-all.log") | errors in the files of the branch: $( [ -n "$FILES" ] && grep -a -c -E "^($FILES):.*error" "$T/log/clippy-all.log" || echo 0)"
 grep -a -E ': error' "$T/log/clippy-all.log" | cut -c1-220 | head -n 10
-echo "=================== tests"
-for p in $PACKAGES; do
-  for f in ${TESTS:-""}; do
-    t0=$SECONDS
-    cargo test -p "$p" --lib --locked $f > "$T/log/test-$p-${f:-all}.log" 2>&1; code=$?
-    echo "RESULT | tests $p ${f:-all} | exit $code after $((SECONDS - t0)) s | $(grep -a -E '^test result' "$T/log/test-$p-${f:-all}.log" | head -n 1)"
-    grep -a -E '^test .* (ok|FAILED)$' "$T/log/test-$p-${f:-all}.log" | head -n 40 | cut -c1-160
-    [ $code -eq 0 ] || show "$T/log/test-$p-${f:-all}.log"
-  done
-done
 echo "=================== checks (informational)"
 P1="${PACKAGES%% *}"
 rustup target add x86_64-pc-windows-msvc wasm32-unknown-unknown >/dev/null 2>&1
