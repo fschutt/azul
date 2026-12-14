@@ -11,7 +11,9 @@ use std::io::{Read, Write};
 use azul_core::tls::TrustRoots;
 
 use super::*;
-use crate::tls_testing::{pems, serve_tls_classical_only, serve_tls_hybrid, TestCa};
+use crate::tls_testing::{
+    pems, serve_tls_classical_only, serve_tls_classical_only_with, serve_tls_hybrid, Protocol, TestCa,
+};
 
 /// The code point of `SecP384r1MLKEM1024`.
 const SECP384R1_MLKEM1024: u16 = 0x11ED;
@@ -166,4 +168,52 @@ fn the_use_of_an_allowance_is_logged_and_a_wildcard_names_the_host() {
     assert_eq!(answer.status_code, 200);
     assert!(azul_core::diagnostics::any_contains("the loopback test server of the logging test"));
     assert!(azul_core::diagnostics::any_contains("127.0.0.1: classical key exchange groups are allowed"));
+}
+
+fn named(hosts: &[&str]) -> StringVec {
+    hosts.iter().map(|host| AzString::from((*host).to_string())).collect::<Vec<_>>().into()
+}
+
+#[test]
+fn a_redirect_off_the_named_hosts_is_refused_and_one_to_a_named_host_is_followed() {
+    let ca = TestCa::new("azul test root classical redirect");
+    // The second host knows the hybrid groups; it is reached under another name than the first.
+    let (port_b, _seen_b, _group_b) = serve_tls_hybrid(ca.server_for_loopback());
+    let location: &'static str = Box::leak(format!("https://localhost:{port_b}/landed").into_boxed_str());
+    let (port_a, _seen_a) =
+        serve_tls_classical_only_with(ca.server_for_loopback(), Protocol::Redirect(location));
+    let start = format!("https://127.0.0.1:{port_a}/start");
+    let reason = AzString::from("the first test host knows no hybrid group".to_string());
+
+    // Only the first host is named: the redirect to `localhost` is refused, and the text says so.
+    let config = HttpRequestConfig::default()
+        .with_timeout(10)
+        .with_trust_roots(pinned(&ca))
+        .with_tls_classical_hosts(named(&["127.0.0.1"]), reason.clone());
+    let refused = http_get_with_config(&start, &config).expect_err("the redirect leaves the named hosts");
+    let HttpError::TlsError(words) = &refused else {
+        panic!("a TLS error is expected, not {refused:?}");
+    };
+    let words = words.as_str();
+    assert!(words.contains("localhost") && words.contains("does not name"), "{words}");
+    assert!(words.contains("tls-no-post-quantum-group"), "{words}");
+
+    // The same through a pooled client.
+    let client = HttpClient::create(
+        HttpClientConfig::default()
+            .with_trust_roots(pinned(&ca))
+            .with_tls_classical_hosts(named(&["127.0.0.1"]), reason.clone()),
+    );
+    let pooled = HttpRequestConfig::default().with_timeout(10).with_client(client);
+    let refused = http_get_with_config(&start, &pooled).expect_err("the redirect leaves the named hosts");
+    assert!(matches!(&refused, HttpError::TlsError(words) if words.as_str().contains("does not name")), "{refused:?}");
+
+    // Both hosts are named: the redirect is followed.
+    let config = HttpRequestConfig::default()
+        .with_timeout(10)
+        .with_trust_roots(pinned(&ca))
+        .with_tls_classical_hosts(named(&["127.0.0.1", "localhost"]), reason);
+    let answer = http_get_with_config(&start, &config).expect("both hosts are named");
+    assert_eq!(answer.status_code, 200);
+    assert!(answer.final_url.as_str().ends_with("/landed"), "{}", answer.final_url.as_str());
 }
