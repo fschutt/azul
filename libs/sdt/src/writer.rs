@@ -19,7 +19,7 @@ use crate::{
     limits::{Limits, HARD_MANIFEST_BYTES},
     manifest::{self, Body, Context, Enc, FileRow, Manifest},
     meta::{self, KIND_BLOCK_TABLE, KIND_MANIFEST},
-    path::{check_path, content_type, fold, folder, secret_name},
+    path::{check_path, content_type, fold, secret_name},
     prelude::{encode_head, slot_info, Footer, Prelude, Slot, SlotKind, BLOCK_TAG_BYTES, DEFAULT_BLOCK_LOG2, FOOTER_BYTES, HEAD_BYTES, MAJOR, MAX_BLOCK_LOG2, MAX_SLOTS, MINOR, MIN_BLOCK_LOG2, SLOT_FOR_BRIDGE},
     source::Content,
     suite::{Suite, DIGEST_BYTES, KEY_BYTES, NONCE_BYTES},
@@ -139,16 +139,16 @@ fn flush(shared: &mut Vec<u8>, next_block: &mut u64, block_bytes: usize, emit: &
     Ok(())
 }
 
-/// Places the bodies in path order (section 2.6): a body of up to a quarter of a block goes into a
-/// shared block with the bodies of its own folder and never crosses a block boundary; a larger body starts
-/// at a block boundary and fills whole blocks, the last padded with zeros. `emit` gets every plain block,
-/// in order, exactly `B` bytes.
+/// Places the bodies in path order (section 2.6): a body of up to a quarter of a block goes into the shared
+/// block, back to back with the small bodies before it whatever their folder, and never crosses a block
+/// boundary; the shared block closes when the next small body does not fit or a large body comes. A larger
+/// body starts at a block boundary and fills whole blocks, the last padded with zeros. `emit` gets every
+/// plain block, in order, exactly `B` bytes.
 fn pack(inputs: &[Input], order: &[usize], suite: Suite, block_log2: u8, limits: &Limits, emit: &mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<Vec<Placed>> {
     let block_bytes = 1usize << block_log2;
     let small_most = block_bytes / 4;
     let mut placed = Vec::with_capacity(order.len());
     let mut shared: Vec<u8> = Vec::new();
-    let mut shared_folder: &str = "";
     let mut next_block = 0u64;
     for &index in order {
         let input = &inputs[index];
@@ -161,12 +161,8 @@ fn pack(inputs: &[Input], order: &[usize], suite: Suite, block_log2: u8, limits:
         if bytes.is_empty() {
             placed.push(Placed { input: index, sha256, block: 0, offset: 0, length: 0 });
         } else if bytes.len() <= small_most {
-            let dir = folder(&input.path);
-            if !shared.is_empty() && (shared_folder != dir || shared.len() + bytes.len() > block_bytes) {
+            if !shared.is_empty() && shared.len() + bytes.len() > block_bytes {
                 flush(&mut shared, &mut next_block, block_bytes, emit)?;
-            }
-            if shared.is_empty() {
-                shared_folder = dir;
             }
             placed.push(Placed { input: index, sha256, block: next_block, offset: shared.len() as u64, length });
             shared.extend_from_slice(&bytes);
