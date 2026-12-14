@@ -138,6 +138,17 @@ pub fn forward(node: &Node, args: &[String]) -> Result<u8, String> {
     Ok(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1))
 }
 
+/// Like `forward`, with what the node says going to stderr, so that stdout of `install --ssh --json` is one line.
+fn forward_to_stderr(node: &Node, args: &[String]) -> Result<u8, String> {
+    let status = node
+        .azci(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(std::io::stderr()))
+        .status()
+        .map_err(|e| format!("ssh: {e}"))?;
+    Ok(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1))
+}
+
 /// Sends `files` of the folder `from` to the node as a tar stream and starts a job with
 /// them. `secrets` are the job's, packed: they go over ssh's stdin, in front of the files,
 /// so the node needs no key. The result is the job's number on the node.
@@ -267,7 +278,7 @@ pub fn note_lost(store: &Store, name: &str, why: &str) {
 }
 
 /// `lost 4 min ago: unreachable`, when the node was ever lost.
-fn last_lost(store: &Store, name: &str) -> Option<String> {
+pub fn last_lost(store: &Store, name: &str) -> Option<String> {
     let text = fs::read_to_string(store.root.join("node-status").join(name)).ok()?;
     let (when, why) = text.trim_end().split_once('\t')?;
     Some(format!("lost {}: {why}", ago(now_ms().saturating_sub(when.parse().ok()?))))
@@ -387,6 +398,13 @@ pub(crate) fn find_binary(store: &Store, os: &str, cpu: &str) -> Result<PathBuf,
 }
 
 fn add(store: &Store, args: &[String]) -> Result<(), String> {
+    let node = add_node(store, args)?;
+    crate::say(&format!("Next: azci run --node {} -- 'ls'", node.name));
+    Ok(())
+}
+
+/// Installs AzCI on the machine, runs a smoke job there and keeps the node; says nothing about it on stdout.
+pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     #[cfg(not(feature = "lan"))]
     const USAGE: &str =
         "usage: azci node add <user@host[:port]> --key <file> [--name N] [--binary <file>]";
@@ -449,7 +467,7 @@ fn add(store: &Store, args: &[String]) -> Result<(), String> {
 
     eprintln!("[3/4] Wasmer on the node");
     // from the tool store of this machine; else the node fetches one itself
-    if !runtime::give(&node, store, os, cpu)? && forward(&node, &["setup".to_string()])? != 0 {
+    if !runtime::give(&node, store, os, cpu)? && forward_to_stderr(&node, &["setup".to_string()])? != 0 {
         return Err("setup failed on the node".to_string());
     }
 
@@ -459,8 +477,7 @@ fn add(store: &Store, args: &[String]) -> Result<(), String> {
     let nodes = store.root.join("nodes");
     fs::create_dir_all(&nodes).map_err(|e| e.to_string())?;
     fs::write(nodes.join(&node.name), node.to_text()).map_err(|e| e.to_string())?;
-    crate::say(&format!("node {} is ready: azci run --node {0} -- 'ls'", node.name));
-    Ok(())
+    Ok(node)
 }
 
 /// A job that prints a line, on the node: the program there starts, takes a job and answers.
@@ -470,7 +487,7 @@ pub(crate) fn smoke(store: &Store, node: &Node) -> Result<(), String> {
     fs::write(folder.join("hello.txt"), "hello from AzCI\n").map_err(|e| e.to_string())?;
     let spec = Spec { command: "cat hello.txt".to_string(), ..Spec::default() };
     let job = send(node, &spec, &[], &folder, &["hello.txt".to_string()])?;
-    let waited = forward(node, &["wait".to_string(), job.clone()])?;
+    let waited = forward_to_stderr(node, &["wait".to_string(), job.clone()])?;
     let log = output(&mut node.azci(&["log".to_string(), job.clone()]))?;
     if waited != 0 || !log.contains("hello from AzCI") {
         return Err(format!("the smoke job failed; its log:\n{log}"));

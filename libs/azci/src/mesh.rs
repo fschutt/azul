@@ -6,6 +6,7 @@
 //! with iroh (`net`, the feature `mesh`), and the settings both read (`settings`).
 
 pub mod settings;
+pub mod verbs;
 #[cfg(feature = "mesh")]
 pub mod net;
 

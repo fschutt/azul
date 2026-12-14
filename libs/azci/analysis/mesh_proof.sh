@@ -95,13 +95,13 @@ mac join --name mac --box "$ID" --at "127.0.0.1:$PORT" > "$SM/mac.log" 2>&1 &
 JOIN=$!
 for _ in $(seq 1 60); do box node requests 2>/dev/null | grep -q 'wants to join' && break; sleep 0.5; done
 box node requests > "$SM/requests.txt" 2>&1
-say "smoke: node requests: $(head -1 "$SM/requests.txt")"
+say "smoke: node requests: $(head -1 "$SM/requests.txt"); last line: $(tail -1 "$SM/requests.txt" | cut -c1-60)"
 say "smoke: the joiner shows: $(grep -e 'code:' -e 'fingerprint:' "$SM/mac.log" | tr -s ' ' | tr '\n' ' ')"
 say "smoke: node requests --json: $(box node requests --json | head -c 300)"
 sleep 2
 say "smoke: not accepted by itself: joined so far $(grep -c '^Joined' "$SM/mac.log")"
 box node accept mac > "$SM/accept.txt" 2>&1
-say "smoke: node accept exit $?: $(head -1 "$SM/accept.txt")"
+say "smoke: node accept exit $?: $(head -1 "$SM/accept.txt"); last line: $(tail -1 "$SM/accept.txt")"
 for _ in $(seq 1 40); do grep -q '^Joined' "$SM/mac.log" 2>/dev/null && break; sleep 0.5; done
 say "smoke: join: $(grep '^Joined' "$SM/mac.log" | head -1)"
 cap 60 "$W/azci" help > /dev/null 2>&1
@@ -112,9 +112,50 @@ say "smoke: mesh status: $(grep -e '^mesh:' "$SM/status.txt")"
 mac mesh set disk-max 20G > "$SM/set.txt" 2>&1
 say "smoke: set disk-max 20G: $(head -1 "$SM/set.txt"); status says: $(mac mesh status 2>&1 | grep '^disk maximum')"
 say "smoke: AZCI_CACHE_MAX_MB wins: $(AZCI_CACHE_MAX_MB=1000 AZCI_MESH_HOME="$SM/mac-mesh" AZCI_HOME="$SM/mac-azci" "$W/azci" mesh status 2>&1 | grep '^disk maximum')"
+
+# the words a program reads (--json, version 1) and the one verb set: list, remove, install --ssh. A line that is not JSON, or has a
+# wrong key, prints WRONG.
+jchk() {
+  local label=$1 expr=$2 line
+  line=$(tail -1)
+  python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); print("ok" if eval(sys.argv[2]) else "WRONG " + sys.argv[1][:300])' "$line" "$expr" 2>&1 | tail -1 | sed "s/^/MESHPROOF json $label: /"
+}
+mac mesh ls --json 2>&1 | jchk "mesh ls" 'd["v"]==1 and len(d["machines"])==2 and d["mesh"]["founder"]=="box" and d["machines"][1]["online"] is True'
+mac mesh status --json 2>&1 | jchk "mesh status" 'd["v"]==1 and d["mesh"]["members"]==2 and d["mesh"]["role"]=="member" and d["disk_max_mb"]==20480 and d["disk_max_source"]'
+mac mesh set disk-max 21G --json 2>&1 | jchk "mesh set" 'd["ok"] is True and d["key"]=="disk-max" and d["mb"]==21504'
+mac mesh set disk-max nonsense --json 2>&1 | jchk "mesh set error" 'd["ok"] is False and d["v"]==1 and d["error"]'
+box node requests --json 2>&1 | jchk "requests (none open)" 'd["v"]==1 and d["requests"]==[]'
+mac list --json 2>&1 | jchk "list (mesh only)" 'd["v"]==1 and len(d["machines"])==2 and d["mesh"]["founder"]=="box" and d["mesh_error"] is None'
+# a second machine joins with --json: the waiting lines on stderr, one line of JSON on stdout
+mkdir -p "$SM/ann-mesh" "$SM/ann-azci"
+ann() { AZCI_MESH_HOME="$SM/ann-mesh" AZCI_HOME="$SM/ann-azci" "$W/azci" "$@"; }
+ann join --json --name ann --box "$ID" --at "127.0.0.1:$PORT" > "$SM/ann.out" 2> "$SM/ann.err" &
+ANN=$!
+for _ in $(seq 1 60); do box node requests 2>/dev/null | grep -q 'ann' && break; sleep 0.5; done
+box node accept ann --json 2>&1 | jchk "accept" 'd["v"]==1 and d["ok"] is True and d["decision"]=="accept"'
+for _ in $(seq 1 40); do [ -s "$SM/ann.out" ] && break; sleep 0.5; done
+jchk "join" 'd["v"]==1 and d["ok"] is True and d["name"]=="ann" and d["founder"]=="box" and len(d["members"])==3' < "$SM/ann.out"
+say "smoke: join --json stdout lines: $(wc -l < "$SM/ann.out" | tr -d ' '), stderr says: $(head -2 "$SM/ann.err" | tr '\n' '|' | cut -c1-120)"
+box node refuse nobody --json 2>&1 | jchk "refuse unknown" 'd["v"]==1 and d["ok"] is False'
+# an ssh machine next to the mesh: a node file as `install --ssh` writes it (no ssh here), listed and removed
+mkdir -p "$SM/mac-azci/nodes"
+printf 'login=me@127.0.0.1\nport=22\nkey=/dev/null\n' > "$SM/mac-azci/nodes/vm"
+mac list --json 2>&1 | jchk "list (ssh and mesh)" 'd["v"]==1 and [m["kind"] for m in d["machines"]].count("ssh")==1 and [m["kind"] for m in d["machines"]].count("mesh")>=2'
+say "smoke: list: $(mac list 2>&1 | cut -c1-80 | tr '\n' '|')"
+say "smoke: node ls says: $(mac node ls 2>&1 | tr '\n' '|' | cut -c1-120)"
+mac remove vm --json 2>&1 | jchk "remove ssh" 'd["ok"] is True and d["kind"]=="ssh" and d["removed"]=="vm"'
+mac remove vm --json 2>&1 | jchk "remove twice" 'd["ok"] is False'
+mac install --ssh --json 2>&1 | jchk "install without target" 'd["ok"] is False'
+mac install --ssh nobody@127.0.0.1 --key "$SM/no-such-key" --json 2>/dev/null | jchk "install without key" 'd["ok"] is False and "key" in d["error"]'
+mac install --json 2>&1 | head -1 | sed 's/^/MESHPROOF install without --ssh (the old install): /' | cut -c1-160
+mac run --server vm -- true 2>&1 | head -1 | sed 's/^/MESHPROOF --server is read as --node: /' | cut -c1-160
+say "smoke: install claude still prints the skill: $(mac install claude 2>&1 | head -c 40 | tr '\n' ' ')"
+AZCI_MESH_HOME="$SM/box-mesh" AZCI_HOME="$SM/box-azci" cap 180 "$W/azci" remove ann --json 2>&1 | jchk "remove mesh member" 'd["ok"] is True and d["kind"]=="mesh" and d["removed"]=="ann" and d["epoch"]>=3'
+ann mesh forget --json 2>&1 | jchk "forget" 'd["v"]==1 and d["ok"] is True and d["forgot"] is True'
+say "smoke: help has the verbs: $(grep -c -e 'azci install --ssh' -e 'azci list' -e 'azci remove NAME' "$OUT/help.txt") of 3"
 echo quit > "$SM/box-in"
 sleep 1
-kill "$SERVE" "$HOLD" "$JOIN" 2>/dev/null
+kill "$SERVE" "$HOLD" "$JOIN" "$ANN" 2>/dev/null
 cp "$SM"/*.log "$SM"/*.txt "$OUT/" 2>/dev/null
 
 # the second server file, for an arm64 Linux machine: cross built with the gnu cross compiler as linker and as C compiler of
