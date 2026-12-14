@@ -293,8 +293,9 @@ fn fixed_files() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-/// The SHA-256 of the whole file of `vector_08`, and its root. Taken from run 48993005058 on ubuntu-22.04
-/// (x86_64); the same test then runs on macos-15 (aarch64) (CUT.md, "Tests").
+/// The SHA-256 of the whole file of `vector_08`, and its root. The first values came from run 48993005058 on
+/// ubuntu-22.04 (x86_64) and were checked on macos-15 (aarch64). The placement rule changed, so these came from run
+/// 49353721252 on ubuntu-22.04 (x86_64). They have not been run on another platform (CUT.md, "Tests").
 const VECTOR_08_FILE_SHA256: &str = "e62aa496128c3d1dbe4e4e1d5ef1cd06a844888322c635b3da7bd79810385916";
 const VECTOR_08_ROOT: &str = "ab48cada3056323fd9601a5211b69c7b7b570f24acf133e6e14cf8f3b47ba6a7";
 
