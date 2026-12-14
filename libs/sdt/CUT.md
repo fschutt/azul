@@ -43,6 +43,18 @@ change before the first real page is published; after that, a change is a new fo
 - The builder refuses the names `.env`, `*.pem`, `id_*` and `.git/` (as a whole path segment) unless the owner names the
   path (2.6, rule 3 of the brief).
 - Range reads by arithmetic (2.13): `read_range` reads only the stored blocks the range lies in.
+- A network of proxies (`src/network.rs`, `package.rs`): a page is sealed to 1 to 15 proxies and to the owner, one slot each, so
+  each proxy opens the same file with its own key. The epoch of the network is the epoch of the file key. A proxy that is
+  taken out of a network cannot derive the key of the next epoch.
+
+## Suite 1 is for tests
+
+The slots of this cut are of suite 1 (X25519, not post-quantum). Suite 1 stands for the tests, the vectors and the proof of
+the network. No page of the owner is packaged with it. The suite of the hardest strength comes before the first real page: it
+is the next step, it has its own new vectors, and the vectors of today keep reading byte for byte. Its slots are larger.
+A key slot of suite 3 (P-384 with ML-KEM-1024) holds an envelope of 1,765 bytes (read from `libs/crypto/src/seal.rs`), and the
+public key of a proxy is 1,665 bytes (read from `libs/crypto/src/kem.rs`). So the head is about 8 KiB for three slots and
+about 32 KiB for sixteen (computed, not measured).
 
 ## Out (refused with `sdt-not-in-cut`)
 

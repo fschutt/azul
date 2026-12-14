@@ -39,6 +39,67 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
   moves them into `sites/HOST/`, where HOST is the first name of the old certificate (or `localhost` when there was none).
   The move is one rename for each item and can be run again after it was cut short.
 
+## More than one proxy on a server
+
+A server runs one proxy with the names azproxy has always used: the service `azproxy.service`, the user `azproxy`, the
+state folder `/var/lib/azproxy` and the settings file `/etc/azproxy/azproxy.conf`. A second proxy on the same server is an
+instance:
+
+```text
+azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --instance two --port 8081
+```
+
+An instance has names of its own, made from its name: the service `azproxy-two.service`, the user `azproxy-two`, the state
+folder `/var/lib/azproxy-two` and the settings file `/etc/azproxy/azproxy-two.conf`. The program file
+`/usr/local/bin/azproxy` is the same for every proxy of the server. Installing a new program restarts the proxy that is
+installed. The others run the old program until they are installed again.
+
+* The name is from 1 to 24 lower case letters, digits and dashes. The first is a letter, the last is no dash, and two
+  dashes do not follow each other. The longest name is 24 characters because the user `azproxy-NAME` must fit the 32
+  characters of a user name.
+* The name goes into a unit name, a user name and paths. It is checked first, before anything is made from it. A name that
+  breaks the rule is refused with that sentence, and nothing is sent to the server.
+* `--port N` is needed with `--instance`: two proxies cannot listen on one port. The first proxy of a server has the port
+  8080.
+* On this computer the proxy is called `HOST-NAME` unless `--name` says otherwise, so it never takes the record of the
+  first proxy. A name that belongs to another proxy of the server is refused.
+* The record of the proxy gets a last line, `instance NAME`. Every command that works on the proxy reads it
+  (`connect`, `follow`, `push`, `cert`, `status`, `set`, `site remove`, `control-link`), so `--proxy NAME` is all that is
+  typed. Without `--instance` nothing changes: the names are the old ones, and the unit text is the same bytes.
+
+## Networks
+
+A network is a name for proxies that get the same pages. It is a file on the owner's computer, `networks/NAME` in the
+folder of azproxy, and AzDrive reads the same file:
+
+```text
+azproxy network create main one two
+azproxy deploy ./site --network main --site pages.example.org --out site.sdt
+azproxy status --network main
+```
+
+* One file, one key slot for each proxy. A page that is packaged for a network is sealed to the key of every proxy of it and
+  to the key of the owner. Each proxy opens the file with its own key. No key is shared: the secret half of the key of a
+  proxy stays on its server.
+* A network has at most 15 proxies. A file has 16 key slots and one is the owner's. The limit is the format's, not a
+  setting, and a sentence says so when it is passed.
+* The proxies do not talk to each other. Each one follows the same public link on its own, or gets the same file by push. A
+  new file reaches them within `poll-seconds` of each other, not at one moment. Each proxy switches at once and whole, so a
+  visitor sees one version at a time from one proxy. Two proxies may show two versions for up to that long.
+* The id of a site is kept for the network and the host (`network-sites/NAME@HOST`), so every proxy takes the file as the
+  same site.
+* `follow`, `push` and `status` with `--network NAME` do it for each proxy, one after the other. A proxy that fails is a
+  line on the error output and the others go on. The last line says how many did it, and the exit status is the one of the
+  first failure.
+* `network remove NAME PROXY` takes a proxy out and raises the epoch of the network. The next file of each site is sealed
+  under a new file key, which that proxy cannot derive. It keeps the files it has and still answers with them. Take the
+  site off it with `azproxy site remove HOST --proxy PROXY`.
+* `network add NAME PROXY` does not change the epoch. A file that was packaged before has no key slot for the new proxy, so
+  package the sites again.
+* The key slots of this version of the format are of suite 1 (X25519, not post-quantum). They are test fixtures: they stand
+  for the proof of the network. The suite of the hardest strength comes before a page of the owner is packaged (see
+  `libs/sdt/CUT.md`).
+
 ## A public link
 
 ```text
@@ -139,7 +200,7 @@ keyring does (its prompt, its entry) is untested until `azproxy package` runs wi
 
 `azproxy connect` keeps one file per proxy in the folder of azproxy on this computer (`proxies/NAME`). The lines are in a
 fixed order: `azproxy-record 1`, `login`, `ssh-port`, `key`, `bind`, `port`, `bridge-public`, `version`, then, when there
-are any, `object`, `drive` and `publisher`.
+are any, `object`, `drive`, `publisher` and `instance`.
 
 `object` is the file the proxy follows (or the address of a public link). `drive` says in which drive that object is:
 `bucket ENDPOINT NAME` for an S3 bucket (the endpoint in lower case, without a closing `/`), or `folder HOST PATH` for a
@@ -244,4 +305,5 @@ the restart.
 
 `cargo test -p azlin-azproxy` (and `--no-default-features` for the program that runs on a server). `smoke.sh` runs the
 whole flow against the sshd of a CI runner: install, package, connect, serve, update, HTTPS with a rotation, a public
-link through the simulator, a push, and a second site with its own page and certificate. Runners only.
+link through the simulator, a push, and a second site with its own page and certificate. `smoke-network.sh` runs a network
+of two proxies on one server (the first and an instance) with three sites against the same sshd. Runners only.
