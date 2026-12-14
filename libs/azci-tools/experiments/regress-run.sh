@@ -73,9 +73,11 @@ echo "=================== verdicts"
 cut -c1-300 "$T/verdicts.txt"
 echo "=================== the output of the cases that did not pass"
 grep -a -B1 -A28 -E 'last lines of the output' "$T/run.log" | head -n 400 | cut -c1-240
-# the exit code: 1 when a case is REGRESSION, FAIL, FAILS-ON-BOTH or INVALID in any role (known-gap, STILL-NEEDED, SKIP, ok and NEWS are not errors)
-if grep -a -q -E '^(VERDICT \| [^|]+ \| [^|]+ \| (REGRESSION|FAIL|FAILS-ON-BOTH)( |$)|INVALID)' "$T/verdicts.txt"; then
-  echo "RESULT | regress | at least one case is REGRESSION, FAIL, FAILS-ON-BOTH or INVALID"; exit 1
+# the exit code: 1 when a case is REGRESSION, FAIL or FAILS-ON-BOTH in the role patched or candidate, or INVALID in any role. The role stock is the
+# comparison, not the subject: a stock engine that fails a case that does not guard a patch (cargo-fetch-proxy, rustc-lto-false on x86, tool-rustc on Arm)
+# is the FAIL word in the table and no error. known-gap, STILL-NEEDED, SKIP, ok and NEWS are not errors either.
+if grep -a -q -E '^(VERDICT \| [^|]+ \| (patched|candidate) \| (REGRESSION|FAIL|FAILS-ON-BOTH)( |$)|INVALID)' "$T/verdicts.txt"; then
+  echo "RESULT | regress | at least one case is REGRESSION, FAIL or FAILS-ON-BOTH in the role patched or candidate, or INVALID"; exit 1
 fi
-echo "RESULT | regress | no case is REGRESSION, FAIL, FAILS-ON-BOTH or INVALID"
+echo "RESULT | regress | no case is REGRESSION, FAIL or FAILS-ON-BOTH in the role patched or candidate, and none is INVALID"
 exit 0

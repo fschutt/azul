@@ -94,7 +94,7 @@
       "cache_subdir": "compiled/cranelift-opts-rkyv-v25",
       "engines": {
         "x86_64-unknown-linux-gnu": { "size": 133265456, "sha384": "a9a11c67b36d2f359eb6311a764cb52be0abdd16b49bb28e46a342f97058d121be4f31c708b8fe828d0bf7e061099f1f", "built_in_run": 49031139167, "regress_run": 49034284109 },
-        "aarch64-unknown-linux-gnu": { "size": 75774576, "sha384": "b36085cdab4651749d9bc3f138be5cc58e5806d61c47e0c4425bf0c43c58d0086107f4fc877c824ee5e1d0c552fe9481", "built_in_run": 49030057482, "regress_run": 49281943639 }
+        "aarch64-unknown-linux-gnu": { "size": 75774576, "sha384": "b36085cdab4651749d9bc3f138be5cc58e5806d61c47e0c4425bf0c43c58d0086107f4fc877c824ee5e1d0c552fe9481", "built_in_run": 49030057482, "regress_run": 49283174579 }
       },
       "node_requires": "A node that loads LLVM artifacts needs libgcc 13 or newer (Ubuntu 24.04, Debian 13). On libgcc 12 the first load of the rustc artifact takes 38 s (measured: run 49027030598 on ubuntu-22.04-arm; 0.26 s on libgcc 14, run 49028234346; 99.36 percent of the samples in _Unwind_Find_FDE, run 49027549737). The libgcc mechanism is our reading of the source. x86 on libgcc 12 is not measured.",
       "smoke": { "script": "wasmer-bugs/smoke.sh", "expect": "wasmer smoke: ok" }
