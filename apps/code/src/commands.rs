@@ -678,6 +678,9 @@ pub fn command_of(key: VirtualKeyCode, m: KeyModifiers, has_file: bool) -> Optio
         K::Minus if m.ctrl && !shift => Action::Nav(NavCommand::NavigateBack),
         K::Slash if m.alt && has_file => Action::Nav(NavCommand::CompleteWord),
         K::Space if m.ctrl && !m.alt && !shift && has_file => Action::Nav(NavCommand::Complete),
+        // Option+Escape: the key AppKit completes with (Xcode and VSCode take it on a Mac too). A Mac's Ctrl+Space is the
+        // input source switch, which takes the chord before the app hears it, so this is the key the Mac menus show.
+        K::Escape if m.alt && !m.ctrl && !m.meta && !shift && has_file => Action::Nav(NavCommand::Complete),
         K::F8 if shift => Action::PreviousError,
         K::F8 => Action::NextError,
         K::Backslash if primary && has_file => Action::Pane(PaneCommand::SplitRight),

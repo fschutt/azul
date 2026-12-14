@@ -39,3 +39,10 @@ fn the_commands_that_act_on_the_file_in_front_are_the_ones_the_repository_page_h
         assert!(!acts_on_file(action), "{action:?}");
     }
 }
+
+#[test]
+fn a_mac_shows_the_completion_key_the_system_leaves_to_the_app() {
+    let shown = Action::Nav(NavCommand::Complete).keys();
+    assert_eq!(shown, if cfg!(target_os = "macos") { "Alt+Escape" } else { "Ctrl+Space" });
+    assert!(!cfg!(target_os = "macos") || !shown.contains("Space"), "Ctrl+Space is the input source switch of a Mac");
+}

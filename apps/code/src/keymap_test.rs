@@ -226,3 +226,11 @@ fn no_row_of_the_emacs_table_has_a_later_stroke_that_types() {
         assert!(normalize_chord(chord, meta, false).is_some(), "{chord} is a chord");
     }
 }
+
+#[test]
+fn the_mark_is_set_by_a_chord_no_system_owns_as_well_as_by_ctrl_space() {
+    let k = Keymap::new(Preset::Emacs, false, MetaKey::Command, &[]);
+    let mark: Vec<String> = k.bindings().into_iter().filter(|(_, c)| c == "set-mark").map(|(s, _)| s).collect();
+    assert_eq!(mark, ["Ctrl+Shift+Space", "Ctrl+Space"], "Emacs' key, and one for the Mac whose input source switch takes it");
+    assert_eq!(k.keys_of("set-mark"), "Ctrl+Space", "the shortcuts page shows Emacs' own");
+}
