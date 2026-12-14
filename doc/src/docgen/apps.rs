@@ -658,9 +658,11 @@ pub fn releases_link(package: &str) -> Result<String, String> {
 /// The links to the releases and the documentation of an app, under its main button.
 fn app_links_html(slug: &str) -> String {
     format!(
-        "<p class=\"app-links\"><a href=\"{}\">Releases</a> \
-         <a href=\"/apps/{slug}/docs\">Documentation</a></p>\n",
-        releases_href(slug)
+        "<p class=\"app-links\"><a href=\"{}\">{}</a> \
+         <a href=\"/apps/{slug}/docs\">{}</a></p>\n",
+        releases_href(slug),
+        l10n::en("apps-releases"),
+        l10n::en("apps-documentation")
     )
 }
 
@@ -670,7 +672,7 @@ fn downloads_section_html(version: &str, app: &App) -> String {
     if tiles.is_empty() {
         String::new()
     } else {
-        format!("<h2 id=\"downloads\">Downloads</h2>\n{tiles}")
+        format!("<h2 id=\"downloads\">{}</h2>\n{tiles}", l10n::en("apps-downloads"))
     }
 }
 
@@ -687,7 +689,8 @@ pub fn index_html(map: &SiteMap, manifest: &Manifest) -> String {
     let mut body = String::new();
     if let Some(suite) = map.suite_app().filter(|s| manifest.app(&s.package).is_some()) {
         body.push_str(&format!(
-            "<h2>Suite</h2>\n<ul class=\"app-list\">\n<li><a href=\"/apps/{}\">{}</a></li>\n</ul>\n",
+            "<h2>{}</h2>\n<ul class=\"app-list\">\n<li><a href=\"/apps/{}\">{}</a></li>\n</ul>\n",
+            l10n::en("apps-suite"),
             suite.slug,
             esc(&suite.name)
         ));
@@ -768,7 +771,7 @@ pub fn releases_html(
     let downloads = if downloads.is_empty() {
         String::new()
     } else {
-        format!("<h2>Downloads</h2>\n{downloads}")
+        format!("<h2>{}</h2>\n{downloads}", l10n::en("apps-downloads"))
     };
     // The way back to the page of the app is the first line under the title, in the row the page of the app has
     // for its links. Nothing trails the page. An app that is not linked has no link to its page.
