@@ -153,6 +153,50 @@ impl Store {
         self.state_dir().join("certificate.txt")
     }
 
+    /// The folder of the account key of the certificate authority (ACME), one for the whole proxy: `<proxy>/acme/`.
+    #[must_use]
+    pub fn acme_dir(&self) -> PathBuf {
+        self.keys.join("acme")
+    }
+
+    /// The account key (an ES256 key as PKCS#8 PEM, mode 0600) that the owner's computer wrote to every server of a network.
+    #[must_use]
+    pub fn acme_account_file(&self) -> PathBuf {
+        self.acme_dir().join("account.key")
+    }
+
+    /// The thumbprint of the account key (public text, one line): what the answer to a challenge is built with.
+    #[must_use]
+    pub fn acme_thumbprint_file(&self) -> PathBuf {
+        self.acme_dir().join("account.thumbprint")
+    }
+
+    /// What a site asks the authority for: its folder's `acme.txt`. A site that has the file is kept by ACME.
+    #[must_use]
+    pub fn acme_file(&self) -> PathBuf {
+        self.root.join("acme.txt")
+    }
+
+    /// What the last tries to get a certificate found: `state/acme.txt`.
+    #[must_use]
+    pub fn acme_state_file(&self) -> PathBuf {
+        self.state_dir().join("acme.txt")
+    }
+
+    /// The file that asks for a new certificate now (`azproxy acme-now`): the renewal loop takes it away when it has looked at it.
+    #[must_use]
+    pub fn acme_now_file(&self) -> PathBuf {
+        self.state_dir().join("acme-now")
+    }
+
+    /// The file that holds the first try back for a few minutes (`state/acme-hold`): `azproxy cert HOST --acme` puts it in place on every
+    /// server of a network before it puts the settings there, and takes it away from each when the settings are on all of them, so that no
+    /// authority asks a server that does not answer yet. Its text is the time (seconds since 1970, the server's own clock) it was made.
+    #[must_use]
+    pub fn acme_hold_file(&self) -> PathBuf {
+        self.state_dir().join("acme-hold")
+    }
+
     /// The folder of the certificate and its key.
     #[must_use]
     pub fn tls_dir(&self) -> PathBuf {

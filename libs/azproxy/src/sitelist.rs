@@ -69,6 +69,10 @@ pub struct CertificateInfo {
     pub days_left: u64,
     /// Whether it has ended already.
     pub ended: bool,
+    /// For a site that is kept by ACME: a few words about the renewal, and whether it is failing. `None` for a site whose certificate a
+    /// person puts in place.
+    pub renewal: Option<String>,
+    pub failing: bool,
 }
 
 impl CertificateInfo {
@@ -83,7 +87,9 @@ impl CertificateInfo {
         }
         let days = if self.days_left == 1 { "1 day".to_string() } else { format!("{} days", self.days_left) };
         let kept = if self.state == "kept-old" { " (a newer file was not taken)" } else { "" };
-        if self.days_left <= CERT_WARN_DAYS {
+        if let Some(renewal) = &self.renewal {
+            format!("certificate {days}{kept}, {renewal}")
+        } else if self.days_left <= CERT_WARN_DAYS {
             format!("certificate {days}{kept}: renew it")
         } else {
             format!("certificate {days}{kept}")
@@ -177,7 +183,16 @@ fn collect_site(store: &Store, host: &str, now: u64) -> SiteInfo {
     let previews = PreviewInfo { count: plan.grants.len(), open: plan.grants.iter().filter(|grant| grant.until > now).count(), last_end: plan.grants.iter().map(|grant| grant.until).max().unwrap_or(0) };
     let follows = store.place().ok().map(|place| place.object);
     let certificate = match CertStatus::load(store) {
-        Ok(Some(status)) => Some(CertificateInfo { state: status.state.word().to_string(), days_left: status.days_left(now), ended: status.not_after > 0 && status.not_after <= now }),
+        Ok(Some(status)) => {
+            let renewal = crate::acme_site::short_of_site(store, now);
+            Some(CertificateInfo {
+                state: status.state.word().to_string(),
+                days_left: status.days_left(now),
+                ended: status.not_after > 0 && status.not_after <= now,
+                failing: renewal.as_ref().is_some_and(|(_, failing)| *failing),
+                renewal: renewal.map(|(words, _)| words),
+            })
+        }
         Ok(None) => None,
         Err(failure) => {
             problems.push(format!("the certificate status is damaged: {}", failure.message));
@@ -228,7 +243,7 @@ impl SiteInfo {
             "bytes": self.bytes,
             "changed": self.changed,
             "follows": self.follows,
-            "certificate": self.certificate.as_ref().map(|one| json!({ "state": one.state, "days_left": one.days_left, "ended": one.ended })),
+            "certificate": self.certificate.as_ref().map(|one| json!({ "state": one.state, "days_left": one.days_left, "ended": one.ended, "renewal": one.renewal, "failing": one.failing })),
             "problem": self.problem,
         })
     }
@@ -254,7 +269,7 @@ impl SiteInfo {
             bytes: value.get("bytes")?.as_u64()?,
             changed: value.get("changed")?.as_u64()?,
             follows: value.get("follows").and_then(Value::as_str).map(str::to_string),
-            certificate: value.get("certificate").filter(|row| row.is_object()).and_then(|row| Some(CertificateInfo { state: row.get("state")?.as_str()?.to_string(), days_left: row.get("days_left")?.as_u64()?, ended: row.get("ended")?.as_bool()? })),
+            certificate: value.get("certificate").filter(|row| row.is_object()).and_then(|row| Some(CertificateInfo { state: row.get("state")?.as_str()?.to_string(), days_left: row.get("days_left")?.as_u64()?, ended: row.get("ended")?.as_bool()?, renewal: row.get("renewal").and_then(|text| text.as_str()).map(str::to_string), failing: row.get("failing").and_then(Value::as_bool).unwrap_or(false) })),
             problem: value.get("problem").and_then(Value::as_str).map(str::to_string),
         })
     }
@@ -804,7 +819,7 @@ impl Listing {
 
 /// Whether a row says something is wrong: a part that cannot be read, or a certificate near its end (or ended).
 fn needs_a_look(info: &SiteInfo) -> bool {
-    info.problem.is_some() || info.certificate.as_ref().is_some_and(|one| one.state != "none" && (one.ended || one.days_left <= CERT_WARN_DAYS))
+    info.problem.is_some() || info.certificate.as_ref().is_some_and(|one| one.state != "none" && (one.ended || one.failing || (one.renewal.is_none() && one.days_left <= CERT_WARN_DAYS)))
 }
 
 /// The first `max` characters of `text`, with `...` when it was longer.

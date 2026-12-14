@@ -7,7 +7,8 @@
 //! A listener has one of three modes ([`Mode`]): plain HTTP (on this computer's own address only), HTTPS
 //! (the handshake runs under the same time cap as the head of the request, and every answer says
 //! `Strict-Transport-Security`), or the redirect (plain HTTP on a public address, which answers every request with
-//! a 308 to the same address on HTTPS, for the hosts of the sites and for no other).
+//! a 308 to the same address on HTTPS, for the hosts of the sites and for no other; it also answers the challenge of a certificate
+//! authority, GET `/.well-known/acme-challenge/TOKEN`, for the hosts that have asked for a certificate by ACME).
 //!
 //! Which site answers is the table [`Sites`]: see its page for the rules by mode. A host that is no site is a 421, and
 //! a certificate of one site is never shown for another: the name of the handshake picks the certificate, and the
@@ -27,6 +28,7 @@ use std::{
 use azdrive_cli::tools::exit::Failure;
 
 use crate::{
+    acme_site::{self, Challenge, Responder},
     http,
     limits::Limits,
     rollout::{self, Chosen, Picture, Visit},
@@ -101,7 +103,7 @@ pub enum Mode {
     Tls { config: TlsConfig, certificates: Arc<Certificates> },
     /// Plain HTTP that sends every visitor to HTTPS: to port `https_port` of the same host, if the host is a site that
     /// has a certificate.
-    Redirect { https_port: u16, certificates: Arc<Certificates> },
+    Redirect { https_port: u16, certificates: Arc<Certificates>, acme: Option<Arc<Responder>> },
 }
 
 impl Mode {
@@ -218,7 +220,17 @@ fn read_head(wire: &mut Wire, limits: &Limits) -> Result<Vec<u8>, HeadError> {
 
 /// The answer of the redirect listener to a request that was understood: a 308 for the host of a site that has a
 /// certificate that names it, a 503 for a site that has none yet, a 421 for every other host.
-fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, request: &http::Request, now: u64) -> http::Response {
+fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: Option<&Responder>, request: &http::Request, now: u64) -> http::Response {
+    if let (Some(responder), http::Method::Get) = (acme, request.method) {
+        match acme_site::challenge(&request.path) {
+            Challenge::NotOne => {}
+            Challenge::Bad => return http::plain(404, "not found", now),
+            Challenge::Token(token) => {
+                let answer = request.host.as_deref().filter(|host| sites.get(host).is_some()).and_then(|host| responder.answer(host, token));
+                return answer.map_or_else(|| http::plain(404, "not found", now), |text| http::challenge_answer(&text, now));
+            }
+        }
+    }
     let Some(host) = request.host.as_deref().filter(|host| sites.get(host).is_some()) else {
         return http::plain(421, "this host is not served here", now);
     };
@@ -298,7 +310,7 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
                 let extras = http::extras(&head);
                 let visit = Visit { address, extras: &extras, secure: mode.is_tls() };
                 match mode {
-                    Mode::Redirect { https_port, certificates } => (redirect(sites, certificates, *https_port, &request, now), None),
+                    Mode::Redirect { https_port, certificates, acme } => (redirect(sites, certificates, *https_port, acme.as_deref(), &request, now), None),
                     Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, &visit, now),
                     Mode::Plain => plain_site(sites, &request, &visit, now),
                 }

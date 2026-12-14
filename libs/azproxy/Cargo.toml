@@ -22,6 +22,9 @@ install = ["dep:azlin-workspace-core"]
 # The owner's keys in the system keyring (`keychain.rs`), through the gate of azlin-storage-azul. It links libazul, so the
 # build for a server never has it, and the tests of this crate run without it (they use a keyring in memory).
 keyring = ["dep:azlin-storage-azul"]
+# `acme-test-roots`: the proxy trusts the roots in `<state>/acme/test-roots.pem` for its authority and no others: the way a test bed (Pebble) is reached in
+# `smoke-acme.sh`. The program of a server and the release builds never have it.
+acme-test-roots = ["azlin-drive-cli/acme-test-roots"]
 # The simulator of the public-link endpoint (`link_sim.rs`): always in the tests, and for the smoke on a runner.
 link-sim = []
 
