@@ -1027,7 +1027,8 @@ fn site_list(parsed: &Parsed, env: &Env, host: Option<&str>, out: &mut dyn Write
         }
     }
     let host = host.map(|host| host_of_site(command, host)).transpose()?;
-    let (listing, scope, network) = site_listing(parsed, env, host)?;
+    // The text of site show names the sites there are when the one asked for is not there, so it needs all of them.
+    let (listing, scope, network) = site_listing(parsed, env, if parsed.has("json") { host } else { None })?;
     let text = match (parsed.has("json"), host) {
         (true, _) => json_text(&with_network(listing.to_json(), network.as_deref())),
         (false, Some(host)) => listing.show_text(host, env.now, &scope)?,

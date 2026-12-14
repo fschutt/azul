@@ -351,7 +351,7 @@ fn list_says_there_is_nothing_or_one_line_for_each_proxy() {
     let home = Home::new(env.home.clone().unwrap());
     home.save_record(&crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: Some("a.sdt".to_string()), drive: None, publisher: None, instance: None }).unwrap();
     let (_, out, _) = go(&env, "list");
-    assert_eq!(out, "web              u@example.org:22  http://example.org:8080/  follows a.sdt\n");
+    assert_eq!(out, "web              u@example.org:22  http://example.org:8080/  follows a.sdt\nNext: azproxy status\n");
     assert_eq!(go(&Env { home: None, ..env.clone() }, "list").0, 78);
 }
 
@@ -928,9 +928,12 @@ fn another_word_for_a_command_works_and_says_the_word_to_type_and_server_is_anot
     }
     assert!(go(&env, "help").1.contains("Other words: ls is list"));
     // --server is --proxy, for every command that has --proxy.
-    let (code, _, err) = go(&env, "status --server nope");
-    assert_eq!(code, 2);
-    assert!(err.contains("azproxy install --ssh"), "{err}");
+    #[cfg(feature = "install")]
+    {
+        let (code, _, err) = go(&env, "status --server nope");
+        assert_eq!(code, 2);
+        assert!(err.contains("azproxy install --ssh"), "{err}");
+    }
     let direct = args::parse(help::find("rollout").unwrap(), &words("5 --site a.test --version 2 --server web")).unwrap();
     assert_eq!(direct.value("proxy"), Some("web"));
 }
