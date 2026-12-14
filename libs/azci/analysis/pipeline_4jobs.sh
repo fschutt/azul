@@ -73,6 +73,10 @@ mkdir -p "$W/nomaster"
 echo '{"format":1,"tools":[],"tables":{}}' > "$W/nomaster/index.json"
 export AZCI_HOME="$W/home" AZLIN_CI_RUNS="$W/runs" AZCI_MASTER_URL="$W/nomaster"
 
+# what the cost model of the planner says of the jobs: MODEL OUTPUT, kept for the calibration at the end
+"$AZCI" plan "$FILE" --json > "$OUT/plan.json" 2> "$OUT/plan.err"
+say "plan.json written: exit $?, $(wc -c < "$OUT/plan.json") bytes (the seconds in it are model output, not measured)"
+
 count() { local n; n=$(grep -c "	$2	" "$1/events.log" 2>/dev/null); echo "${n:-0}"; }
 
 # one <name> <job> <folder> <cache or -> <seconds> <kill by name: 1 or 0>: the job through azci, native, in the folder; the lines of its result
@@ -230,4 +234,6 @@ fi
 
 say "table of the steps (markdown; the column of GitHub is added from the file of pipeline_github.py by hand):"
 python3 -I "$HERE/pipeline_report.py" table "$OUT" | tee "$OUT/table.md"
+say "calibration of the plan against these passes (the plan column is MODEL OUTPUT, every other number is measured):"
+python3 -I "$HERE/pipeline_report.py" calibrate "$OUT" "$OUT/plan.json" | tee "$OUT/calibration.md"
 say "done after $((SECONDS - START)) s"

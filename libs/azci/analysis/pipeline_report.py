@@ -6,6 +6,9 @@
     python3 -I pipeline_report.py table <folder of the azci json files> [<pipeline-github.json>]
         a markdown table for each of the four jobs: the seconds of each step in each pass, and, when the json of
         `pipeline_github.py` is given, the median of GitHub for the same step
+    python3 -I pipeline_report.py calibrate <folder of the azci json files> <plan.json> [<pipeline-github.json>]
+        the seconds that `azci plan --json` gives for each of the four jobs (MODEL OUTPUT) beside the seconds measured in the passes
+        and the median of GitHub: how far the cost model is from the first real runs
 
 The files are named <pass>-<job>.json (the passes P, W, H, AC, AW and G). Every number is measured on the runner that wrote its file, or by
 GitHub for the column of GitHub, which says which runs it comes from. Nothing here is a model.
@@ -148,11 +151,66 @@ def table(folder, github):
         print("| job, seconds | " + " | ".join(totals) + gh_total + " |")
 
 
+def plan_seconds(path):
+    """job key -> the seconds the plan gives the job (model output). The file is one plan or a list of plans."""
+    try:
+        data = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+    plans = data if isinstance(data, list) else [data]
+    out = {}
+    for plan in plans:
+        for job in plan.get("jobs", []):
+            key = job.get("id")
+            if key in JOBS and job.get("seconds") is not None:
+                out[key] = (job["seconds"], job.get("known_cost"))
+    return out
+
+
+def measured(folder, key, job):
+    path = Path(folder) / f"{key}-{job}.json"
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    # a job that failed or did not run completely is no sample of how long it takes; one that was approximated or assumed is, with its word
+    result = data.get("result")
+    if result in ("failed", "did not run completely") or not data.get("wall_ms"):
+        return None
+    return data["wall_ms"] / 1000, result
+
+
+def calibrate(folder, plan_path, github):
+    plan = plan_seconds(plan_path)
+    _, gh_jobs = github_medians(github) if github else ({}, {})
+    print("| job | plan seconds (MODEL OUTPUT) | cost known | P plain, measured | H wrapper warm, measured | G guest, measured | GitHub median, measured | plan / GitHub | plan / P |")
+    print("|---|---|---|---|---|---|---|---|---|")
+    for job in JOBS:
+        model, known = plan.get(job, (None, None))
+        samples = {key: measured(folder, key, job) for key in ("P", "H", "G")}
+        p, h, g = (None if samples[k] is None else samples[k][0] for k in ("P", "H", "G"))
+        gh = gh_jobs.get(job, (None,))[0]
+        words = sorted({samples[k][1] for k in samples if samples[k] is not None and samples[k][1] != "passed"})
+
+        def cell(value, digits=0):
+            return "" if value is None else f"{value:.{digits}f}"
+
+        def ratio(a, b):
+            return "" if not a or not b else f"{a / b:.2f}"
+
+        note = f" ({'; '.join(words)})" if words else ""
+        print(f"| {job}{note} | {cell(model)} | {'' if known is None else known} | {cell(p)} | {cell(h)} | {cell(g)} | {cell(gh)} | {ratio(model, gh)} | {ratio(model, p)} |")
+    print("\nThe plan column is a model (the cost table of the planner); every other number is measured on the runner that wrote it, or by GitHub. "
+          "The error of the model is the ratio column; one run is one sample, so read it as a first calibration, not as a fit.")
+
+
 def main(argv):
     if len(argv) >= 8 and argv[0] == "job":
         job_lines(argv[1], argv[2], argv[3], argv[4], argv[5], argv[6], argv[7])
     elif len(argv) >= 2 and argv[0] == "table":
         table(argv[1], argv[2] if len(argv) > 2 else None)
+    elif len(argv) >= 3 and argv[0] == "calibrate":
+        calibrate(argv[1], argv[2], argv[3] if len(argv) > 3 else None)
     else:
         raise SystemExit(__doc__)
 
