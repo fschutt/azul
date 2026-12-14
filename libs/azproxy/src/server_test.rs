@@ -530,3 +530,71 @@ fn on_the_plain_listener_the_host_names_the_site_and_a_lone_site_answers_every_h
     assert!(talk(none.addr, b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n").starts_with("HTTP/1.1 503 "), "no site yet: the answer for no live version");
     none.finish();
 }
+
+/// The answer of a site over a socket that is in a rollout: the old version is live, `percent` of the buckets get the new one.
+fn rollout_running(dir: &TempDir, percent: u8) -> (Running, String) {
+    let old = Arc::new(decoded(dir, "old", 1, &[("index.html", b"<h1>old</h1>")]));
+    let new = Arc::new(decoded(dir, "new", 2, &[("index.html", b"<h1>new</h1>")]));
+    let tag = crate::rollout::tag_of(&new);
+    let shared = Arc::new(Shared::new(None));
+    shared.set_arc(Arc::clone(&old));
+    shared.set_picture(Picture { complete: true, host: "example.test".to_string(), split: Some(crate::rollout::Split { new, old, percent }), ..Picture::default() });
+    (Running::start(shared, Limits::default()), tag)
+}
+
+#[test]
+fn a_site_in_a_rollout_answers_by_the_bucket_of_the_cookie_and_is_private_to_a_cache() {
+    let dir = TempDir::new("azproxy-server");
+    let (running, tag) = rollout_running(&dir, 50);
+    let low = talk(running.addr, format!("GET / HTTP/1.1\r\nHost: x\r\nCookie: azp-bucket=0.{tag}\r\n\r\n").as_bytes());
+    assert!(low.starts_with("HTTP/1.1 200 OK\r\n") && low.ends_with("<h1>new</h1>"), "{low}");
+    assert!(low.contains("Vary: Cookie\r\n") && low.contains("Cache-Control: private"), "{low}");
+    assert!(!low.contains("Set-Cookie:"), "a visitor that holds its bucket gets no new cookie: {low}");
+    let high = talk(running.addr, format!("GET / HTTP/1.1\r\nCookie: a=b; azp-bucket=9999.{tag}\r\n\r\n").as_bytes());
+    assert!(high.ends_with("<h1>old</h1>"), "{high}");
+    // No cookie: the bucket is made of the address and the User-Agent, and the answer sets the cookie that keeps it.
+    let first = talk(running.addr, b"GET / HTTP/1.1\r\nUser-Agent: one visitor\r\n\r\n");
+    let cookie = first.lines().find_map(|line| line.strip_prefix("Set-Cookie: ")).unwrap_or_else(|| panic!("no cookie: {first}"));
+    assert!(cookie.starts_with("azp-bucket=") && cookie.contains(&format!(".{tag}; Max-Age=86400; Path=/; HttpOnly; SameSite=Lax")) && !cookie.contains("Secure"), "{cookie}");
+    let again = talk(running.addr, b"GET / HTTP/1.1\r\nUser-Agent: one visitor\r\n\r\n");
+    assert_eq!(first.rsplit("\r\n\r\n").next(), again.rsplit("\r\n\r\n").next(), "the same client gets the same version every time");
+    let head = talk(running.addr, format!("HEAD / HTTP/1.1\r\nCookie: azp-bucket=0.{tag}\r\n\r\n").as_bytes());
+    assert!(head.contains("Vary: Cookie\r\n") && head.ends_with("\r\n\r\n"), "{head}");
+    running.finish();
+}
+
+#[test]
+fn a_preview_link_is_a_302_with_a_cookie_and_the_cookie_shows_the_version_of_its_grant() {
+    let dir = TempDir::new("azproxy-server");
+    let live = Arc::new(decoded(&dir, "live", 1, &[("index.html", b"<h1>live</h1>")]));
+    let draft = Arc::new(decoded(&dir, "draft", 2, &[("index.html", b"<h1>draft</h1>")]));
+    let shared = Arc::new(Shared::new(None));
+    shared.set_arc(live);
+    let grant = crate::rollout::Preview { token: crate::plan::token_hash("example.test", "abc123"), until: 784_111_777 + 600, site: draft };
+    shared.set_picture(Picture { complete: true, host: "example.test".to_string(), previews: vec![grant], ..Picture::default() });
+    let running = Running::start(shared, Limits::default());
+    let link = talk(running.addr, b"GET /?azp-preview=abc123&x=1 HTTP/1.1\r\nHost: example.test\r\n\r\n");
+    assert!(link.starts_with("HTTP/1.1 302 Found\r\n"), "{link}");
+    assert!(link.contains("Location: /?x=1\r\n") && link.contains("Set-Cookie: azp-preview=abc123; Max-Age=600; Path=/; HttpOnly; SameSite=Lax\r\n") && link.contains("Cache-Control: no-store\r\n"), "{link}");
+    let seen = talk(running.addr, b"GET / HTTP/1.1\r\nCookie: azp-preview=abc123\r\n\r\n");
+    assert!(seen.starts_with("HTTP/1.1 200 OK\r\n") && seen.ends_with("<h1>draft</h1>") && seen.contains("Vary: Cookie\r\n"), "{seen}");
+    let other = talk(running.addr, b"GET /?azp-preview=wrong HTTP/1.1\r\n\r\n");
+    assert!(other.starts_with("HTTP/1.1 200 OK\r\n") && other.ends_with("<h1>live</h1>") && !other.contains("azp-preview"), "{other}");
+    running.finish();
+}
+
+#[test]
+fn a_staged_site_with_nothing_released_says_so_and_a_site_in_the_mode_auto_says_what_it_always_did() {
+    let staged = Arc::new(Shared::new(None));
+    staged.set_picture(Picture { complete: true, staged: true, ..Picture::default() });
+    let running = Running::start(staged, Limits::default());
+    let answer = talk(running.addr, b"GET / HTTP/1.1\r\n\r\n");
+    assert!(answer.starts_with("HTTP/1.1 503 ") && answer.contains("Retry-After: 30\r\n") && answer.contains("has no released version yet") && answer.contains("(mode staged)"), "{answer}");
+    let head = talk(running.addr, b"HEAD / HTTP/1.1\r\n\r\n");
+    assert!(head.starts_with("HTTP/1.1 503 ") && head.ends_with("\r\n\r\n"), "{head}");
+    running.finish();
+    let auto = Running::start(Arc::new(Shared::new(None)), Limits::default());
+    let answer = talk(auto.addr, b"GET / HTTP/1.1\r\n\r\n");
+    assert!(answer.starts_with("HTTP/1.1 503 ") && !answer.contains("released"), "{answer}");
+    auto.finish();
+}
