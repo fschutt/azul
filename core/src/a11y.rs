@@ -39,6 +39,10 @@ pub struct AccessibilityInfo {
     pub row_index: OptionUsize,
     /// 1-based column index in the full grid or table (`aria-colindex`, mapped to accesskit `column_index`).
     pub column_index: OptionUsize,
+    /// 1-based place of this item among the items of its list (`aria-posinset`, mapped to accesskit `position_in_set`, which counts from 0). A list that builds a window of its rows says the place in the WHOLE list here.
+    pub position_in_set: OptionUsize,
+    /// The number of items of this list (`aria-setsize`, mapped to accesskit `size_of_set`), declared on the list itself. A list that builds a window of its rows says how many rows it has in all.
+    pub size_of_set: OptionUsize,
     /// The element's role (e.g., link, static text, checkbox).
     pub role: AccessibilityRole,
     /// For live regions that update automatically (e.g., chat messages, timers).
@@ -114,6 +118,12 @@ impl AccessibilityInfo {
         if patch.column_index.is_some() {
             self.column_index = patch.column_index;
         }
+        if patch.position_in_set.is_some() {
+            self.position_in_set = patch.position_in_set;
+        }
+        if patch.size_of_set.is_some() {
+            self.size_of_set = patch.size_of_set;
+        }
         if !matches!(patch.role, AccessibilityRole::Unknown) {
             self.role = patch.role;
         }
@@ -167,6 +177,8 @@ impl Default for AccessibilityInfo {
             described_by: OptionDomNodeId::None,
             row_index: OptionUsize::None,
             column_index: OptionUsize::None,
+            position_in_set: OptionUsize::None,
+            size_of_set: OptionUsize::None,
             role: AccessibilityRole::Unknown,
             is_live_region: false,
         }
@@ -585,6 +597,8 @@ impl SmallAriaInfo {
             described_by: OptionDomNodeId::None,
             row_index: OptionUsize::None,
             column_index: OptionUsize::None,
+            position_in_set: OptionUsize::None,
+            size_of_set: OptionUsize::None,
         }
     }
 }
@@ -718,6 +732,8 @@ impl ProgressAriaInfo {
             described_by: OptionDomNodeId::None,
             row_index: OptionUsize::None,
             column_index: OptionUsize::None,
+            position_in_set: OptionUsize::None,
+            size_of_set: OptionUsize::None,
         }
     }
 }
@@ -854,6 +870,8 @@ impl MeterAriaInfo {
             described_by: OptionDomNodeId::None,
             row_index: OptionUsize::None,
             column_index: OptionUsize::None,
+            position_in_set: OptionUsize::None,
+            size_of_set: OptionUsize::None,
         }
     }
 }
@@ -979,6 +997,8 @@ impl DialogAriaInfo {
             described_by: OptionDomNodeId::None,
             row_index: OptionUsize::None,
             column_index: OptionUsize::None,
+            position_in_set: OptionUsize::None,
+            size_of_set: OptionUsize::None,
         }
     }
 }
