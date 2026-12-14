@@ -56,6 +56,11 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
         "The list is longer than shown. Type to narrow it.",
         "Die Liste ist l\u{00E4}nger als angezeigt. Tippen Sie, um sie einzugrenzen.",
     ),
+    // the node graph: the graph, a node's close button, and a port told as an input or an output
+    ("azul-graph-label", "Node graph", "Knotendiagramm"),
+    ("azul-graph-delete", "Delete the node", "Knoten l\u{00F6}schen"),
+    ("azul-graph-input", "Input", "Eingang"),
+    ("azul-graph-output", "Output", "Ausgang"),
     ("azul-preview-title", "Preview", "Vorschau"),
     ("azul-preview-resize", "Resize", "Gr\u{00F6}\u{00DF}e \u{00E4}ndern"),
     // the data table: a German word is a label, a noun or an infinitive, and needs no pronoun

@@ -15,8 +15,10 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use azul_core::{
+    a11y::{AccessibilityInfo, AccessibilityRole},
     callbacks::{CoreCallback, CoreCallbackData, Update},
-    dom::{Dom, EventFilter, HoverEventFilter, IdOrClass, IdOrClass::Class, IdOrClassVec},
+    dom::{Dom, EventFilter, HoverEventFilter, IdOrClass, IdOrClass::Class, IdOrClassVec, TabIndex},
+    events::FocusEventFilter,
     geom::{LogicalPosition, LogicalRect, LogicalSize, PhysicalSizeU32},
     gl::Texture,
     menu::{Menu, MenuItem, StringMenuItem},
@@ -1307,6 +1309,7 @@ impl NodeGraph {
             culled,
             graph_dragged: false,
             pan,
+            picked_port: None,
         });
         // A second handle on the dataset, borrowed shared until the DOM is
         // built: the nodes' datasets take clones of the first handle, and
@@ -1352,6 +1355,7 @@ impl NodeGraph {
             .into(),
         );
 
+        let mut first_node = true;
         let dom = Dom::create_div()
             .with_css_props(nodegraph_wrapper_props.into())
             .with_context_menu(context_menu)
@@ -1359,6 +1363,12 @@ impl NodeGraph {
                 vec![Dom::create_div()
                     .with_ids_and_classes(IdOrClassVec::from_const_slice(NODEGRAPH_CLASS))
                     .with_css_props(nodegraph_props.into())
+                    // The graph is a group of nodes: its name is the engine's word.
+                    .with_accessibility_info(AccessibilityInfo {
+                        role: AccessibilityRole::Grouping,
+                        accessibility_name: Some(AzString::tr("azul-graph-label")).into(),
+                        ..Default::default()
+                    })
                     .with_callbacks(
                         vec![
                             CoreCallbackData {
@@ -1412,6 +1422,9 @@ impl NodeGraph {
                                         backref: node_graph_local_dataset.clone(),
                                     };
 
+                                    // The first node with DOM holds the graph's one Tab stop; the arrow
+                                    // keys move it from node to node.
+                                    let stop = core::mem::take(&mut first_node);
                                     Some(render_node(
                                         node,
                                         offset_in_boxes(graph, pan),
@@ -1419,6 +1432,7 @@ impl NodeGraph {
                                         node_local_dataset,
                                         graph.scale_factor,
                                         node_marker(&marker_prefix, *node_id),
+                                        stop,
                                     ))
                                 })
                                 .collect::<Dom>()
@@ -1490,6 +1504,9 @@ struct NodeGraphLocalDataset {
     /// How this render carries the graph's offset ([`PanMode`]): what a pan
     /// and a node drag write, and what the end of a gesture hands back.
     pan: PanMode,
+    /// The port a key picked up (`last_input_or_output_clicked`), so its state can be told as
+    /// not picked up once it is connected or the pick is cancelled.
+    picked_port: Option<azul_core::dom::DomNodeId>,
 }
 
 struct ContextMenuEntryLocalDataset {
@@ -1539,6 +1556,7 @@ fn render_node(
     mut node_local_dataset: NodeLocalDataset,
     scale_factor: f32,
     visual_marker: AzString,
+    tab_stop: bool,
 ) -> Dom {
     use azul_core::dom::{
         CssPropertyWithConditions, CssPropertyWithConditionsVec, Dom, DomVec, IdOrClass,
@@ -2755,6 +2773,23 @@ fn render_node(
         })
         .collect::<Vec<_>>();
 
+    // What each port is wired to, told as the port's value.
+    let (inputs_wired, outputs_wired): (Vec<Option<AzString>>, Vec<Option<AzString>>) =
+        match node_local_dataset
+            .backref
+            .downcast_ref::<NodeGraphLocalDataset>()
+        {
+            Some(g) => (
+                (0..inputs.len())
+                    .map(|i| wired_to(&g.node_graph, &g.index, node, InputOrOutput::Input(i)))
+                    .collect(),
+                (0..outputs.len())
+                    .map(|o| wired_to(&g.node_graph, &g.index, node, InputOrOutput::Output(o)))
+                    .collect(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+
     // The body of the node: its constant properties and the room of its port rows. The dots stand
     // in absolutely placed wrappers, which give the body no height of their own: without this the
     // rows of the dots hang below the node's box (a row is `DIST_BETWEEN_NODES` of margin and a dot).
@@ -2780,11 +2815,24 @@ fn render_node(
     ].into())
     .with_children(vec![
         Dom::create_div()
+        // A node is a group a key can reach: one Tab stop for the graph (the first node), the
+        // arrow keys move it, Delete removes the node.
+        .with_tab_index(if tab_stop { TabIndex::Auto } else { TabIndex::NoKeyboardFocus })
+        .with_accessibility_info(AccessibilityInfo {
+            role: AccessibilityRole::Grouping,
+            accessibility_name: Some(node_info.node_type_name.clone()).into(),
+            ..Default::default()
+        })
         .with_callbacks(vec![
            CoreCallbackData {
                event: EventFilter::Hover(HoverEventFilter::LeftMouseDown),
                refany: node_local_dataset.clone(),
                callback: CoreCallback { cb: nodegraph_set_active_node as usize, ctx: OptionRefAny::None },
+           },
+           CoreCallbackData {
+               event: EventFilter::Focus(FocusEventFilter::VirtualKeyDown),
+               refany: node_local_dataset.clone(),
+               callback: CoreCallback { cb: nodegraph_node_key as usize, ctx: OptionRefAny::None },
            },
         ].into())
         .with_css_props({
@@ -2816,6 +2864,12 @@ fn render_node(
         .with_children(DomVec::from_vec(vec![
            crate::widgets::widget_p_with_text(AzString::from_const_str("X"))
                .with_css_props(CSS_MATCH_7395766480280098891)
+               // The button's name is what it does, not the letter it is drawn with.
+               .with_accessibility_info(AccessibilityInfo {
+                   role: AccessibilityRole::PushButton,
+                   accessibility_name: Some(AzString::tr("azul-graph-delete")).into(),
+                   ..Default::default()
+               })
                .with_callbacks(vec![
                    CoreCallbackData {
                        event: EventFilter::Hover(HoverEventFilter::Click),
@@ -2865,6 +2919,12 @@ fn render_node(
                                .enumerate()
                                .map(|(io_id, (input_label, input_color))| {
                                    use self::InputOrOutput::Input;
+                                   let port_name = input_label.clone();
+                                   let port = RefAny::new(NodeInputOutputLocalDataset {
+                                       io_id: Input(io_id),
+                                       backref: node_local_dataset.clone(),
+                                   });
+                                   let wired = inputs_wired.get(io_id).cloned().flatten();
 
                                    Dom::create_div()
                                        .with_css_props(CSS_MATCH_9863994880298313101)
@@ -2909,22 +2969,23 @@ fn render_node(
                                                    )
                                                })])),
                                            Dom::create_div()
+                                               .with_tab_index(TabIndex::Auto)
+                                               .with_accessibility_info(port_info(port_name, "azul-graph-input", wired))
                                                .with_callbacks(vec![
                                                    CoreCallbackData {
                                                        event: EventFilter::Hover(HoverEventFilter::LeftMouseUp),
-                                                       refany: RefAny::new(NodeInputOutputLocalDataset {
-                                                           io_id: Input(io_id),
-                                                           backref: node_local_dataset.clone(),
-                                                       }),
+                                                       refany: port.clone(),
                                                        callback: CoreCallback { cb: nodegraph_input_output_connect as usize, ctx: OptionRefAny::None },
                                                    },
                                                    CoreCallbackData {
                                                        event: EventFilter::Hover(HoverEventFilter::MiddleMouseUp),
-                                                       refany: RefAny::new(NodeInputOutputLocalDataset {
-                                                           io_id: Input(io_id),
-                                                           backref: node_local_dataset.clone(),
-                                                       }),
+                                                       refany: port.clone(),
                                                        callback: CoreCallback { cb: nodegraph_input_output_disconnect as usize, ctx: OptionRefAny::None },
+                                                   },
+                                                   CoreCallbackData {
+                                                       event: EventFilter::Focus(FocusEventFilter::VirtualKeyDown),
+                                                       refany: port,
+                                                       callback: CoreCallback { cb: nodegraph_port_key as usize, ctx: OptionRefAny::None },
                                                    },
                                                ].into())
                                                .with_css_props(CssPropertyWithConditionsVec::from_vec(vec![
@@ -3066,6 +3127,12 @@ fn render_node(
                                .enumerate()
                                .map(|(io_id, (output_label, output_color))| {
                                    use self::InputOrOutput::Output;
+                                   let port_name = output_label.clone();
+                                   let port = RefAny::new(NodeInputOutputLocalDataset {
+                                       io_id: Output(io_id),
+                                       backref: node_local_dataset.clone(),
+                                   });
+                                   let wired = outputs_wired.get(io_id).cloned().flatten();
                                    Dom::create_div()
                                        .with_css_props(CSS_MATCH_12400244273289328300)
                                        .with_ids_and_classes({
@@ -3079,22 +3146,23 @@ fn render_node(
                                        })
                                        .with_children(DomVec::from_vec(vec![
                                            Dom::create_div()
+                                               .with_tab_index(TabIndex::Auto)
+                                               .with_accessibility_info(port_info(port_name, "azul-graph-output", wired))
                                                .with_callbacks(vec![
                                                    CoreCallbackData {
                                                        event: EventFilter::Hover(HoverEventFilter::LeftMouseUp),
-                                                       refany: RefAny::new(NodeInputOutputLocalDataset {
-                                                           io_id: Output(io_id),
-                                                           backref: node_local_dataset.clone(),
-                                                       }),
+                                                       refany: port.clone(),
                                                        callback: CoreCallback { cb: nodegraph_input_output_connect as usize, ctx: OptionRefAny::None },
                                                    },
                                                    CoreCallbackData {
                                                        event: EventFilter::Hover(HoverEventFilter::MiddleMouseUp),
-                                                       refany: RefAny::new(NodeInputOutputLocalDataset {
-                                                           io_id: Output(io_id),
-                                                           backref: node_local_dataset.clone(),
-                                                       }),
+                                                       refany: port.clone(),
                                                        callback: CoreCallback { cb: nodegraph_input_output_disconnect as usize, ctx: OptionRefAny::None },
+                                                   },
+                                                   CoreCallbackData {
+                                                       event: EventFilter::Focus(FocusEventFilter::VirtualKeyDown),
+                                                       refany: port,
+                                                       callback: CoreCallback { cb: nodegraph_port_key as usize, ctx: OptionRefAny::None },
                                                    },
                                                ].into())
                                                .with_css_props(
@@ -4386,23 +4454,186 @@ extern "C" fn nodegraph_input_output_connect(mut refany: RefAny, mut info: Callb
         }
     }
 
-    let result = match backref.callbacks.on_node_connected.as_ref() {
-        Some(OnNodeConnected { callback, refany }) => {
-            let r = callback.invoke(
-                refany.clone(),
-                info,
-                input_node,
-                input_index,
-                output_node,
-                output_index,
-            );
-            backref.last_input_or_output_clicked = None;
-            r
-        }
-        None => Update::DoNothing,
+    let result = if let Some(OnNodeConnected { callback, refany }) = backref.callbacks.on_node_connected.as_ref() {
+        callback.invoke(
+            refany.clone(),
+            info,
+            input_node,
+            input_index,
+            output_node,
+            output_index,
+        )
+    } else {
+        // Connected, and nobody listens: the pick is over all the same.
+        Update::DoNothing
     };
+    backref.last_input_or_output_clicked = None;
 
     result
+}
+
+/// What a port declares: a button named by its data type, told as an input or an output (the
+/// engine's word `kind_key`), with the nodes it is wired to as its value, and not picked up.
+fn port_info(name: AzString, kind_key: &'static str, wired: Option<AzString>) -> AccessibilityInfo {
+    AccessibilityInfo {
+        role: AccessibilityRole::PushButton,
+        accessibility_name: Some(name).into(),
+        description: Some(AzString::tr(kind_key)).into(),
+        accessibility_value: wired.into(),
+        states: crate::widgets::roving::selection_states(false),
+        ..Default::default()
+    }
+}
+
+/// The most nodes a port's value names; a wire from an output may go to any number of inputs.
+const MAX_WIRED_NAMES: usize = 5;
+
+/// The names of the nodes the port `io` of `node` is wired to, as the port's value (`None` for a
+/// port that is not wired).
+fn wired_to(
+    graph: &NodeGraph,
+    index: &GraphIndex,
+    node: &NodeGraphNode,
+    io: InputOrOutput,
+) -> Option<AzString> {
+    let name_of = |id: NodeGraphNodeId| -> Option<String> {
+        let other = index.node(graph, id)?;
+        let kind = index.node_type(graph, other.node.node_type)?;
+        Some(kind.node_type_info.node_type_name.as_str().to_string())
+    };
+    let mut names: Vec<String> = Vec::new();
+    match io {
+        InputOrOutput::Input(i) => {
+            for wire in node.connect_in.iter().filter(|w| w.input_index == i) {
+                names.extend(wire.connects_to.iter().filter_map(|to| name_of(to.node_id)));
+            }
+        }
+        InputOrOutput::Output(o) => {
+            for wire in node.connect_out.iter().filter(|w| w.output_index == o) {
+                names.extend(wire.connects_to.iter().filter_map(|to| name_of(to.node_id)));
+            }
+        }
+    }
+    if names.is_empty() {
+        return None;
+    }
+    if names.len() > MAX_WIRED_NAMES {
+        names.truncate(MAX_WIRED_NAMES);
+        names.push("...".to_string());
+    }
+    Some(names.join(", ").into())
+}
+
+/// A key on a focused node: Delete removes it; the arrow keys, Home and End move the focus to
+/// another node of the graph. Tab goes on into its ports and fields.
+extern "C" fn nodegraph_node_key(refany: RefAny, mut info: CallbackInfo) -> Update {
+    use azul_core::window::VirtualKeyCode as K;
+
+    use crate::widgets::roving::{self, Step};
+
+    let Some(key) = roving::plain_key(&info.get_current_keyboard_state()) else {
+        return Update::DoNothing;
+    };
+    let step = match key {
+        K::Delete | K::Back => {
+            info.prevent_default();
+            return nodegraph_delete_node(refany, info);
+        }
+        K::Right | K::Down => Step::Next,
+        K::Left | K::Up => Step::Previous,
+        K::Home => Step::First,
+        K::End => Step::Last,
+        _ => return Update::DoNothing,
+    };
+    info.prevent_default();
+    let focused = info.get_hit_node();
+    let Some(holder) = info.get_parent(focused) else {
+        return Update::DoNothing;
+    };
+    let Some(container) = info.get_parent(holder) else {
+        return Update::DoNothing;
+    };
+    // The node boxes in the order they are drawn: the first child of each holder.
+    let mut boxes = Vec::new();
+    let mut next = info.get_first_child(container);
+    while let Some(h) = next {
+        boxes.extend(info.get_first_child(h));
+        next = info.get_next_sibling(h);
+    }
+    let Some(at) = boxes.iter().position(|b| *b == focused) else {
+        return Update::DoNothing;
+    };
+    if let Some(to) = roving::step_target(at, boxes.len(), step, false) {
+        if to != at {
+            roving::move_stop(&mut info, &boxes, to);
+        }
+    }
+    Update::DoNothing
+}
+
+/// Runs `f` on the graph behind a port's data.
+fn with_graph<R>(
+    port: &mut RefAny,
+    f: impl FnOnce(&mut NodeGraphLocalDataset) -> R,
+) -> Option<R> {
+    let mut port = port.downcast_mut::<NodeInputOutputLocalDataset>()?;
+    let mut node = port.backref.downcast_mut::<NodeLocalDataset>()?;
+    let mut graph = node.backref.downcast_mut::<NodeGraphLocalDataset>()?;
+    Some(f(&mut graph))
+}
+
+/// A key on a focused port. Enter or Space picks up an output and connects it to the input they
+/// are pressed on next (or the other way round), as the two clicks do; Escape lets go of the pick;
+/// Delete and Backspace cut the port's wires, as a middle click does.
+extern "C" fn nodegraph_port_key(mut refany: RefAny, mut info: CallbackInfo) -> Update {
+    use azul_core::window::VirtualKeyCode as K;
+
+    use crate::widgets::roving;
+
+    let Some(key) = roving::plain_key(&info.get_current_keyboard_state()) else {
+        return Update::DoNothing;
+    };
+    match key {
+        K::Return | K::Space => {
+            info.prevent_default();
+            // The port the press picks up is told as selected; the one picked before, as let go.
+            let hit = info.get_hit_node();
+            let (picked_before, picks_up) = with_graph(&mut refany, |g| {
+                if g.last_input_or_output_clicked.is_none() {
+                    g.picked_port = Some(hit);
+                    (None, true)
+                } else {
+                    (g.picked_port.take(), false)
+                }
+            })
+            .unwrap_or((None, false));
+            if let Some(before) = picked_before {
+                info.set_accessibility_state(before, roving::selection_states(false));
+            }
+            if picks_up {
+                info.set_accessibility_state(hit, roving::selection_states(true));
+            }
+            nodegraph_input_output_connect(refany, info)
+        }
+        K::Escape => {
+            let picked = with_graph(&mut refany, |g| {
+                g.last_input_or_output_clicked = None;
+                g.picked_port.take()
+            })
+            .flatten();
+            // Nothing picked up: Escape is not this port's.
+            if let Some(picked) = picked {
+                info.prevent_default();
+                info.set_accessibility_state(picked, roving::selection_states(false));
+            }
+            Update::DoNothing
+        }
+        K::Delete | K::Back => {
+            info.prevent_default();
+            nodegraph_input_output_disconnect(refany, info)
+        }
+        _ => Update::DoNothing,
+    }
 }
 
 extern "C" fn nodegraph_input_output_disconnect(mut refany: RefAny, info: CallbackInfo) -> Update {
@@ -4959,6 +5190,7 @@ mod autotest_generated {
             culled: None,
             graph_dragged: false,
             pan,
+            picked_port: None,
         })
     }
 
@@ -6052,6 +6284,7 @@ mod autotest_generated {
             node_dataset(g, id),
             scale,
             node_marker(&"azul-nodegraph-test".into(), id),
+            true,
         )
     }
 
@@ -6143,6 +6376,7 @@ mod autotest_generated {
             },
             1.0,
             node_marker(&"azul-nodegraph-test".into(), N1),
+            true,
         );
         let intact = render_one(&g, N1, (0.0, 0.0), 1.0);
 
@@ -6958,6 +7192,7 @@ mod autotest_generated {
             culled: Some(CulledDom::of(&away, &GraphIndex::of(&g), view)),
             graph_dragged: true,
             pan: PanMode::Containers,
+            picked_port: None,
         });
         let (update, changes) = moved(&culled, false, false);
         assert_eq!(update, Update::RefreshDom);
@@ -7210,6 +7445,7 @@ mod autotest_generated {
                 culled: built_at.map(|x| CulledDom::of(&at(x), &GraphIndex::of(&g), view)),
                 graph_dragged,
                 pan: PanMode::Containers,
+                picked_port: None,
             })
         };
         // Built 50 000 px to the right of the box (no node has DOM), panned
@@ -9267,3 +9503,7 @@ mod audit_a3_solver_tests {
 #[cfg(test)]
 #[path = "node_graph_layout_test.rs"]
 mod layout_tests;
+
+#[cfg(test)]
+#[path = "node_graph_a11y_test.rs"]
+mod a11y_tests;
