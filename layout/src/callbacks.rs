@@ -10122,11 +10122,13 @@ mod autotest_generated {
             resources::AppConfig,
             window::{AzStringPair, StringPairVec},
         };
-        let mut config = AppConfig::default();
-        config.fluent_locales = StringPairVec::from_vec(vec![
-            AzStringPair::create("en".into(), "greeting = Hello, { $name }!\n".into()),
-            AzStringPair::create("de".into(), "greeting = Hallo, { $name }!\n".into()),
-        ]);
+        let config = AppConfig {
+            fluent_locales: StringPairVec::from_vec(vec![
+                AzStringPair::create("en".into(), "greeting = Hello, { $name }!\n".into()),
+                AzStringPair::create("de".into(), "greeting = Hallo, { $name }!\n".into()),
+            ]),
+            ..AppConfig::default()
+        };
         let args = || {
             FluentArgKVVec::from_vec(vec![FluentArgKV {
                 key: "name".into(),
@@ -10194,13 +10196,15 @@ mod autotest_generated {
 
         // an app whose resources define another id, and one that defines this id
         let with = |resources: &[(&str, &str)], locale: &str| {
-            let mut config = AppConfig::default();
-            config.fluent_locales = StringPairVec::from_vec(
-                resources
-                    .iter()
-                    .map(|(tag, source)| AzStringPair::create((*tag).into(), (*source).into()))
-                    .collect(),
-            );
+            let config = AppConfig {
+                fluent_locales: StringPairVec::from_vec(
+                    resources
+                        .iter()
+                        .map(|(tag, source)| AzStringPair::create((*tag).into(), (*source).into()))
+                        .collect(),
+                ),
+                ..AppConfig::default()
+            };
             let mut lw =
                 LayoutWindow::new(FcFontCache::default()).expect("LayoutWindow::new failed");
             lw.set_app_localization(&config);

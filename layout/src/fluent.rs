@@ -120,8 +120,12 @@ impl FluentError {
 }
 
 /// Result of syntax checking a .fluent file
+///
+/// The `Errors` variant holds a list and `Ok` nothing, so the enum is as large as the list. It
+/// is an FFI type with a fixed layout, which a `Box` would change.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
+#[allow(variant_size_differences)]
 pub enum FluentSyntaxCheckResult {
     /// File is valid
     Ok,
@@ -302,7 +306,7 @@ impl FluentLocaleBundle {
                         // Through the f32's shortest decimal form: `f64::from`
                         // is exact in binary, so 0.1f32 would print as
                         // 0.10000000149011612.
-                        let widened = n.to_string().parse::<f64>().unwrap_or(f64::from(*n));
+                        let widened = n.to_string().parse::<f64>().unwrap_or_else(|_| f64::from(*n));
                         fa.set(arg.key.as_str().to_owned(), FluentValue::from(widened));
                     }
                     FmtValue::Double(n) => {
@@ -370,6 +374,9 @@ impl FluentLocaleBundle {
 }
 
 /// Inner data for `FluentLocalizerHandle`
+///
+/// Its `Debug` says how many languages are known and leaves the bundles out: they sit behind
+/// locks, and printing a localizer must not take them.
 pub struct FluentLocalizerInner {
     /// Bundles for each locale
     bundles: Mutex<BTreeMap<String, FluentLocaleBundle>>,
@@ -450,14 +457,22 @@ impl Clone for FluentLocalizerHandle {
     }
 }
 
+impl core::fmt::Debug for FluentLocalizerInner {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FluentLocalizerInner")
+            .field("known_languages", &self.known_languages.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Drop for FluentLocalizerHandle {
     fn drop(&mut self) {
         self.run_destructor = false;
         unsafe {
             let copies = (*self.copies).fetch_sub(1, AtomicOrdering::SeqCst);
             if copies == 1 {
-                let _ = Box::from_raw(self.ptr.cast_mut());
-                let _ = Box::from_raw(self.copies.cast_mut());
+                drop(Box::from_raw(self.ptr.cast_mut()));
+                drop(Box::from_raw(self.copies.cast_mut()));
             }
         }
     }
@@ -579,6 +594,7 @@ impl FluentLocalizerHandle {
     /// # Returns
     ///
     /// `true` if the line was written, `false` if this key was told before.
+    #[must_use]
     pub fn report_once(key: &str, message: &str) -> bool {
         use core::hash::{Hash, Hasher};
         let mut hasher = azul_core::hash::DefaultHasher::default();
@@ -1055,9 +1071,7 @@ impl FluentLocalizerHandle {
     pub fn has_message(&self, locale: &str, message_id: &str) -> bool {
         self.inner()
             .bundles
-            .lock()
-            .ok()
-            .is_some_and(|bundles| {
+            .lock().is_ok_and(|bundles| {
                 bundles
                     .get(locale)
                     .is_some_and(|b| b.has_message(message_id))
@@ -1113,6 +1127,7 @@ impl FluentLocalizerHandle {
                 report.missing_keys.insert(locale.to_string(), missing);
             }
         }
+        drop(bundles);
         
         if report.missing_keys.is_empty() {
             Ok(())
@@ -1141,8 +1156,7 @@ impl FluentLocalizerHandle {
             .bundles
             .lock()
             .ok()
-            .map(|bundles| bundles.keys().map(|k| AzString::from(k.clone())).collect())
-            .unwrap_or_default()
+            .map_or_default(|bundles| bundles.keys().map(|k| AzString::from(k.clone())).collect())
     }
 
     /// Get information about all loaded languages.
@@ -1152,7 +1166,7 @@ impl FluentLocalizerHandle {
             .bundles
             .lock()
             .ok()
-            .map(|bundles| {
+            .map_or_default(|bundles| {
                 bundles
                     .iter()
                     .map(|(locale, bundle)| {
@@ -1169,7 +1183,6 @@ impl FluentLocalizerHandle {
                     })
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     /// Clear all loaded resources for a specific locale.
@@ -1349,23 +1362,23 @@ pub(crate) fn translate_or_engine_word(
     localizer: &FluentLocalizerHandle,
     locale: &str,
     key: &str,
-    args: crate::fmt::FmtArgVec,
-) -> azul_css::corety::AzString {
+    args: FmtArgVec,
+) -> AzString {
     let said = localizer.translate(
-        azul_css::corety::AzString::from(locale),
-        azul_css::corety::AzString::from(key),
+        AzString::from(locale),
+        AzString::from(key),
         args.clone(),
     );
     if said.as_str() == key {
         if let Some(word) = crate::engine_words::engine_text(key, locale, &word_args_of(&args)) {
-            return azul_css::corety::AzString::from(word);
+            return AzString::from(word);
         }
     }
     said
 }
 
 /// The arguments of a message as the engine's words fill them (`crate::engine_words::engine_text`): the texts and the numbers.
-fn word_args_of(args: &crate::fmt::FmtArgVec) -> std::vec::Vec<(&str, crate::engine_words::WordArg<'_>)> {
+fn word_args_of(args: &FmtArgVec) -> std::vec::Vec<(&str, crate::engine_words::WordArg<'_>)> {
     use crate::{engine_words::WordArg, fmt::FmtValue};
 
     args.as_slice()
@@ -1393,7 +1406,7 @@ fn word_args_of(args: &crate::fmt::FmtArgVec) -> std::vec::Vec<(&str, crate::eng
         .collect()
 }
 
-#[inline(always)]
+#[inline]
 fn translate_node(
     node: &mut azul_core::dom::NodeData,
     localizer: &FluentLocalizerHandle,
@@ -1401,9 +1414,8 @@ fn translate_node(
     parent_args: Option<&azul_core::dom::FluentArgKVVec>,
 ) {
     let (key, fmt_args) = {
-        let text_box = match &node.node_type {
-            azul_core::dom::NodeType::Text(tb) => tb,
-            _ => return,
+        let azul_core::dom::NodeType::Text(text_box) = &node.node_type else {
+            return;
         };
 
         if !text_box.as_ref().is_localizable() {
@@ -1424,7 +1436,7 @@ fn translate_node(
     }
     // The key is gone from the text now; remember it, so a locale change can
     // translate this node again in place (`localize_styled_dom`).
-    node.set_localization_key(Some(azul_css::corety::AzString::from(key)));
+    node.set_localization_key(Some(AzString::from(key)));
 }
 
 /// Translate the localizable text of an already-built `StyledDom` into
@@ -1482,7 +1494,7 @@ pub fn localize_styled_dom(
             }
             _ => false,
         };
-        node.set_localization_key(Some(azul_css::corety::AzString::from(key)));
+        node.set_localization_key(Some(AzString::from(key)));
         if !unchanged {
             node.set_node_type(NodeType::Text(azul_css::css::BoxOrStatic::heap(translated)));
             changed = true;
@@ -1491,21 +1503,21 @@ pub fn localize_styled_dom(
     changed
 }
 
-#[inline(always)]
+#[inline]
 pub(crate) fn extract_fluent_args(
     args: Option<&azul_core::dom::FluentArgKVVec>,
-) -> crate::fmt::FmtArgVec {
+) -> FmtArgVec {
     let Some(args) = args else {
-        return crate::fmt::FmtArgVec::new();
+        return FmtArgVec::new();
     };
 
     let mut fmt_args_vec = std::vec::Vec::with_capacity(args.as_slice().len());
     
     for arg in args.as_slice() {
         let value = match &arg.value {
-            azul_core::dom::FluentArg::String(s) => crate::fmt::FmtValue::Str(s.clone()),
-            azul_core::dom::FluentArg::I32(i) => crate::fmt::FmtValue::Sint(*i),
-            azul_core::dom::FluentArg::F32(f) => crate::fmt::FmtValue::Float(*f),
+            azul_core::dom::FluentArg::String(s) => FmtValue::Str(s.clone()),
+            azul_core::dom::FluentArg::I32(i) => FmtValue::Sint(*i),
+            azul_core::dom::FluentArg::F32(f) => FmtValue::Float(*f),
         };
         
         fmt_args_vec.push(crate::fmt::FmtArg {
@@ -1514,7 +1526,7 @@ pub(crate) fn extract_fluent_args(
         });
     }
     
-    crate::fmt::FmtArgVec::from_vec(fmt_args_vec)
+    FmtArgVec::from_vec(fmt_args_vec)
 }
 
 /// Export all translations from a `FluentLocalizerHandle` to a ZIP archive.
@@ -1534,15 +1546,16 @@ pub fn export_to_zip(localizer: &FluentLocalizerHandle) -> Result<Vec<u8>, Strin
                 .enumerate()
                 .map(|(i, source)| {
                     let path = if bundle.sources.len() == 1 {
-                        format!("{}.fluent", locale)
+                        format!("{locale}.fluent")
                     } else {
-                        format!("{}/part_{}.fluent", locale, i)
+                        format!("{locale}/part_{i}.fluent")
                     };
                     ZipFileEntry::file(path, source.clone().into_bytes())
                 })
                 .collect::<Vec<_>>()
         })
         .collect();
+    drop(bundles);
 
     create_fluent_zip(entries)
 }
@@ -1588,7 +1601,7 @@ fn extract_locale_from_path(path: &str) -> Option<String> {
 fn less_specific_locales(locale: &str) -> impl Iterator<Item = &str> + '_ {
     let mut rest = locale;
     core::iter::from_fn(move || {
-        let cut = rest.rfind(|c: char| c == '-' || c == '_')?;
+        let cut = rest.rfind(['-', '_'])?;
         rest = &rest[..cut];
         if rest.is_empty() {
             None
@@ -1743,11 +1756,13 @@ greeting = Hello, { $name }!
             window::{AzStringPair, StringPairVec},
         };
 
-        let mut app_config = AppConfig::default();
-        app_config.fluent_locales = StringPairVec::from_vec(vec![
-            AzStringPair::create("en".into(), "greeting = Hello\nfarewell = Bye\n".into()),
-            AzStringPair::create("de".into(), "greeting = Hallo\n".into()),
-        ]);
+        let app_config = AppConfig {
+            fluent_locales: StringPairVec::from_vec(vec![
+                AzStringPair::create("en".into(), "greeting = Hello\nfarewell = Bye\n".into()),
+                AzStringPair::create("de".into(), "greeting = Hallo\n".into()),
+            ]),
+            ..AppConfig::default()
+        };
 
         let report = app_config.check_translations();
         assert_eq!(

@@ -2384,8 +2384,8 @@ fn translate_a11y_key(
     #[cfg(feature = "fluent")]
     if let Some(localizer) = localizer {
         let said = localizer.translate(
-            azul_css::AzString::from(language),
-            azul_css::AzString::from(key),
+            AzString::from(language),
+            AzString::from(key),
             crate::fluent::extract_fluent_args(args),
         );
         // an id that no message defines is answered by itself
@@ -27715,8 +27715,8 @@ impl LayoutWindow {
             locale,
             #[cfg(feature = "fluent")]
             localizer: self.fluent_localizer.clone().map(
-                |localizer| -> alloc::sync::Arc<dyn core::any::Any + Send + Sync> {
-                    alloc::sync::Arc::new(localizer)
+                |localizer| -> Arc<dyn core::any::Any + Send + Sync> {
+                    Arc::new(localizer)
                 },
             ),
             #[cfg(not(feature = "fluent"))]
