@@ -121,8 +121,8 @@ mkhome() { # <variant> <module names...>
     echo "RESULT | acmp | home $v | $n installed as $d.bin | sha256 $(sha256sum "$T/home-$v/$REL/$d.bin" | cut -c1-16)"
   done
 }
-stat_row() { # <label> <values...>: median min max
-  echo "$@" | tr ' ' '\n' | grep . | sort -n | awk '{v[NR] = $1} END{if (NR) printf "median %.2f s of %d (min %.2f, max %.2f)", v[int((NR + 1) / 2)], NR, v[1], v[NR]; else printf "no value"}'
+stat_row() { # <label> <values...>: median min max (the label is not a value; before 2026-12-14 it was counted as one: the median printed was the second smallest of five)
+  shift; echo "$@" | tr ' ' '\n' | grep . | sort -n | awk '{v[NR] = $1} END{if (NR) printf "median %.2f s of %d (min %.2f, max %.2f)", v[int((NR + 1) / 2)], NR, v[1], v[NR]; else printf "no value"}'
 }
 medv() { echo "$@" | tr ' ' '\n' | grep . | sort -n | awk '{v[NR] = $1} END{if (NR) printf "%.3f", v[int((NR + 1) / 2)]; else print "0"}'; }
 checkhome() { # <variant> <module name> : was the artifact kept?
