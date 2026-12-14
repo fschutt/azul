@@ -183,7 +183,7 @@ pub fn sync<W: PlatformWindow + ?Sized>(window: &mut W) -> bool {
         return false;
     };
     crate::plog_warn!("[webview] no web views in this window: {reason}");
-    let now = azul_core::task::Instant::from(std::time::Instant::now());
+    let now = azul_core::task::Instant::now();
     if let Some(lw) = window.get_layout_window_mut() {
         // Delivered with the other lifecycle events after the rebuild below,
         // which also puts the reason into every view's box.
@@ -277,7 +277,7 @@ fn deliver<W: PlatformWindow + ?Sized>(
     window: &mut W,
     report: &WebViewReport,
 ) -> ProcessEventResult {
-    let now = azul_core::task::Instant::from(std::time::Instant::now());
+    let now = azul_core::task::Instant::now();
     let event = window
         .get_layout_window_mut()
         .and_then(|lw| lw.webviews.begin_report(report, &now));
