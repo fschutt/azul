@@ -4720,6 +4720,8 @@ super::string_enum_arg!(azul_core::a11y::AccessibilityState {
     Protected => "protected",
     SortedAscending => "sorted_ascending",
     SortedDescending => "sorted_descending",
+    CheckedMixed => "checked_mixed",
+    Unselected => "unselected",
 });
 super::string_enum_arg!(azul_core::resources::AppLogLevel {
     Off => "off",

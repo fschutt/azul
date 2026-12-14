@@ -2164,7 +2164,7 @@ impl ShapeFinding {
             Self::NoValue => "sliders, progress bars or scroll bars with no `accessibility_value`",
             Self::NoCheckedState => {
                 "check boxes, radio buttons or switches that declare no CheckedTrue / \
-                 CheckedFalse / Selected state"
+                 CheckedFalse / CheckedMixed / Selected state"
             }
             Self::Anonymous => {
                 "nodes that declare accessibility but have neither an `accessibility_name` nor a \
@@ -2267,6 +2267,7 @@ fn shape_finding(
             s,
             AccessibilityState::CheckedTrue
                 | AccessibilityState::CheckedFalse
+                | AccessibilityState::CheckedMixed
                 | AccessibilityState::Selected
         )
     }) {

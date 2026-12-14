@@ -2736,6 +2736,10 @@ impl A11yManager {
                     AccessibilityState::CheckedFalse => {
                         builder.set_toggled(accesskit::Toggled::False);
                     }
+                    // A box that stands for several things of which some are ticked (`aria-checked="mixed"`): the header box of a table.
+                    AccessibilityState::CheckedMixed => {
+                        builder.set_toggled(accesskit::Toggled::Mixed);
+                    }
                     AccessibilityState::Expanded => {
                         builder.set_expanded(true);
                     }
@@ -2747,6 +2751,12 @@ impl A11yManager {
                     }
                     AccessibilityState::Selected => {
                         builder.set_selected(true);
+                    }
+                    // Can be selected and is not: `aria-selected="false"`, not the silence of an element that cannot be selected.
+                    AccessibilityState::Unselected => {
+                        if !info.states.as_ref().contains(&AccessibilityState::Selected) {
+                            builder.set_selected(false);
+                        }
                     }
                     AccessibilityState::Busy => {
                         builder.set_busy();

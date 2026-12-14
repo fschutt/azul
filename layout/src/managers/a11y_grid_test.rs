@@ -44,11 +44,36 @@ fn a_grid_that_takes_several_rows_says_so() {
 }
 
 #[test]
-fn a_selected_row_says_so_and_a_node_that_cannot_be_selected_says_nothing() {
+fn a_row_that_can_be_selected_says_whether_it_is() {
     let selected = built(AccessibilityRole::Row, vec![AccessibilityState::Selected]);
     assert_eq!(selected.is_selected(), Some(true));
+
+    let not_selected = built(AccessibilityRole::Row, vec![AccessibilityState::Unselected]);
+    assert_eq!(not_selected.is_selected(), Some(false), "heard as \"not selected\"");
+
+    let both = built(AccessibilityRole::Row, vec![AccessibilityState::Unselected, AccessibilityState::Selected]);
+    assert_eq!(both.is_selected(), Some(true), "selected wins, whichever comes first");
+    let both = built(AccessibilityRole::Row, vec![AccessibilityState::Selected, AccessibilityState::Unselected]);
+    assert_eq!(both.is_selected(), Some(true));
+}
+
+#[test]
+fn a_node_that_cannot_be_selected_says_nothing_of_it() {
     let row = built(AccessibilityRole::Row, Vec::new());
     assert_eq!(row.is_selected(), None);
     let cell = built(AccessibilityRole::GridCell, vec![AccessibilityState::Focusable]);
     assert_eq!(cell.is_selected(), None);
+}
+
+#[test]
+fn a_box_is_ticked_unticked_or_mixed() {
+    let toggled = |state| built(AccessibilityRole::CheckButton, vec![state]).toggled();
+    assert_eq!(toggled(AccessibilityState::CheckedTrue), Some(accesskit::Toggled::True));
+    assert_eq!(toggled(AccessibilityState::CheckedFalse), Some(accesskit::Toggled::False));
+    assert_eq!(
+        toggled(AccessibilityState::CheckedMixed),
+        Some(accesskit::Toggled::Mixed),
+        "the header's box when some rows are ticked: `aria-checked=\"mixed\"`"
+    );
+    assert_eq!(built(AccessibilityRole::CheckButton, Vec::new()).toggled(), None);
 }

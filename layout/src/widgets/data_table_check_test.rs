@@ -228,6 +228,111 @@ fn a_double_click_on_a_box_opens_and_edits_nothing() {
     assert!(double_click(&boxed(), Hit::Check(2)).is_none());
 }
 
+// ---- the box of the header ----
+
+/// `small()` with boxes, showing only the rows of `city` (Paris is every third row from 1: 333 of the 1000).
+fn boxed_in_city(city: &str) -> DataTable {
+    let t = boxed();
+    let mut view = DataTableView::create();
+    view.set_filter(3, DataTableSortKind::Text, azul_css::AzString::from(city));
+    let plan = plan_of(&view, t.columns.as_slice());
+    let view = order_now(&t, view, &plan);
+    t.with_view(view)
+}
+
+/// `t` after a click on the box of the header.
+fn header_ticked(t: &DataTable) -> DataTable {
+    let geo = geometry(t);
+    let event = press(t, &geo, Hit::HeaderCheck, false, false, (0.0, 0.0)).expect("a click on the header's box");
+    assert_eq!(event.kind, DataTableEventKind::Select, "the header's box ends in the Select event too");
+    t.clone().with_view(event.view)
+}
+
+#[test]
+fn the_header_checkbox_is_none_some_or_all_over_the_rows_shown() {
+    let t = boxed();
+    assert_eq!(header_check_state(&t), CheckState::Unticked);
+    let one = ticked(&t, 3, false, false);
+    assert_eq!(header_check_state(&one), CheckState::Partly, "one row of 1000");
+    let all = header_ticked(&one);
+    assert_eq!(header_check_state(&all), CheckState::Ticked);
+    assert_eq!(all.view.selection.len(), 1000);
+    let most = ticked(&all, 10, false, false);
+    assert_eq!(header_check_state(&most), CheckState::Partly, "every row but one");
+    // a click on "none" and a click on "some" select every row shown, a click on "all" none
+    assert_eq!(header_ticked(&t).view.selection.len(), 1000);
+    assert_eq!(header_ticked(&one).view.selection.len(), 1000);
+    assert_eq!(header_ticked(&most).view.selection.len(), 1000, "some is cleared by nothing: it ticks the rest");
+    assert_eq!(header_ticked(&all).view.selection.len(), 0);
+    // the table with no rows has nothing to tick
+    let empty = small().with_row_checkboxes(true).with_row_count(0);
+    assert_eq!(header_check_state(&empty), CheckState::Unticked);
+    assert!(press(&empty, &geometry(&empty), Hit::HeaderCheck, false, false, (0.0, 0.0)).is_none());
+}
+
+#[test]
+fn the_header_checkbox_selects_only_the_rows_a_filter_shows() {
+    let t = boxed_in_city("Paris");
+    assert_eq!(t.view.shown_count(t.row_count), 333);
+    assert_eq!(header_check_state(&t), CheckState::Unticked);
+    let all = header_ticked(&t);
+    assert_eq!(all.view.selection.len(), 333, "the rows the filter shows, not the 1000");
+    assert!(all.view.selection.keys.as_slice().iter().all(|k| k % 3 == 1), "all of them in Paris");
+    assert_eq!(header_check_state(&all), CheckState::Ticked, "all of the rows shown is all");
+    let one_less = ticked(&all, 0, false, false);
+    assert_eq!(header_check_state(&one_less), CheckState::Partly);
+    assert_eq!(header_ticked(&all).view.selection.len(), 0);
+    // a selection made before the filter keeps only the rows still shown, and the box says so
+    let mut view = DataTableView::create();
+    view.selection.select_keys(U64Vec::from_vec(vec![0, 1, 4]));
+    let before = boxed().with_view(view);
+    assert_eq!(header_check_state(&before), CheckState::Partly);
+    let mut view = before.view.clone();
+    view.set_filter(3, DataTableSortKind::Text, azul_css::AzString::from("Paris"));
+    let plan = plan_of(&view, before.columns.as_slice());
+    let filtered = before.clone().with_view(order_now(&before, view, &plan));
+    assert_eq!(keys(&filtered.view), vec![1, 4], "rows 1 and 4 are in Paris, row 0 is in Berlin");
+    assert_eq!(header_check_state(&filtered), CheckState::Partly);
+}
+
+#[test]
+fn the_header_checkbox_keeps_anchor_and_focus_when_it_clears() {
+    let t = ticked(&ticked(&boxed(), 2, false, false), 7, false, false);
+    let all = header_ticked(&t);
+    assert_eq!(all.view.selection.anchor.into_option(), Some(7), "select-all keeps the anchor ...");
+    assert_eq!(all.view.selection.focus.into_option(), Some(7), "... and the cursor");
+    let none = header_ticked(&all);
+    assert!(none.view.selection.keys.is_empty());
+    assert_eq!(none.view.selection.anchor.into_option(), Some(7), "clearing keeps the anchor");
+    assert_eq!(none.view.selection.focus.into_option(), Some(7), "and the cursor");
+    // with no cursor, select-all puts it on the first row shown
+    let from_nothing = header_ticked(&boxed());
+    assert_eq!(from_nothing.view.selection.focus.into_option(), Some(0));
+    assert_eq!(from_nothing.view.active_column, 0, "the cursor's column stays");
+}
+
+#[test]
+fn the_header_checkbox_follows_a_sorted_order_and_costs_no_row() {
+    let mut view = DataTableView::create();
+    view.click_sort(4, false);
+    view.click_sort(4, false);
+    let t = boxed();
+    let plan = plan_of(&view, t.columns.as_slice());
+    let t = t.clone().with_view(order_now(&t, view, &plan));
+    let all = header_ticked(&t);
+    assert_eq!(all.view.selection.len(), 1000);
+    assert_eq!(header_check_state(&all), CheckState::Ticked);
+    // half a million rows: the state is a count, not a walk, and a click is the select-all of a list
+    let big = small().with_row_checkboxes(true).with_row_count(500_000);
+    assert_eq!(header_check_state(&big), CheckState::Unticked);
+    let started = std::time::Instant::now();
+    let everything = header_ticked(&big);
+    assert_eq!(everything.view.selection.len(), 500_000);
+    assert_eq!(header_check_state(&everything), CheckState::Ticked);
+    assert_eq!(header_check_state(&header_ticked(&everything)), CheckState::Unticked);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
 // ---- what the build says ----
 
 /// The box node of the row at `position` in `dom` (the rows' DOM: the header row, the filter row, then the rows).
@@ -315,7 +420,8 @@ fn the_boxes_are_drawn_with_icons_in_both_themes() {
         let dom = content_dom(resolve(boxed().with_view(view.clone()).with_theme(theme)));
         let mut found = Vec::new();
         icons(&dom, &mut found);
-        for wanted in [CHECK_ON_ICON, CHECK_OFF_ICON] {
+        // a ticked row, an unticked row and a header that is mixed
+        for wanted in [CHECK_ON_ICON, CHECK_OFF_ICON, CHECK_PART_ICON] {
             assert!(found.iter().any(|n| n == wanted), "{theme:?}: no `{wanted}` among {found:?}");
         }
     }
@@ -325,7 +431,7 @@ fn the_boxes_are_drawn_with_icons_in_both_themes() {
 #[cfg(feature = "icons")]
 #[test]
 fn the_glyphs_of_the_boxes_are_in_the_bundled_icon_font() {
-    for wanted in [CHECK_ON_ICON, CHECK_OFF_ICON] {
+    for wanted in [CHECK_ON_ICON, CHECK_OFF_ICON, CHECK_PART_ICON] {
         assert!(
             material_icons::ALL_ICONS.iter().any(|i| material_icons::icon_to_html_name(i) == wanted),
             "`{wanted}` is no icon of the bundled font"
@@ -355,4 +461,44 @@ fn a_table_without_boxes_builds_none_and_one_with_them_builds_a_box_in_every_row
     let rows = geometry(&boxed()).rows.len();
     assert_eq!(nodes_with(rows_of(boxed()), CHECK_BOX_CLASS_NAME), rows, "a box in every row in view");
     assert_eq!(nodes_with(rows_of(boxed()), CHECK_CLASS_NAME), rows + 2, "and a cell in the header row and the filter row");
+}
+
+#[test]
+fn the_header_checkbox_is_a_check_button_that_can_be_mixed() {
+    let header_box = |t: DataTable| -> (AccessibilityRole, Option<String>, Vec<AccessibilityState>, String) {
+        let dom = rows_of(t);
+        let cell = &dom.children.as_ref()[0].children.as_ref()[0];
+        let cell_info = cell.root.get_accessibility_info().expect("the header cell");
+        assert_eq!(cell_info.role, AccessibilityRole::ColumnHeader, "the box is in a column header cell");
+        assert_eq!(cell_info.column_index.into_option(), Some(1));
+        let node = &cell.children.as_ref()[0];
+        let info = node.root.get_accessibility_info().expect("the box");
+        let mut found = Vec::new();
+        icons(node, &mut found);
+        (
+            info.role,
+            info.accessibility_name.as_ref().map(|n| n.as_str().to_string()),
+            info.states.as_ref().to_vec(),
+            found.join(","),
+        )
+    };
+    let none = header_box(boxed());
+    assert_eq!(none.0, AccessibilityRole::CheckButton);
+    assert_eq!(none.1.as_deref(), Some("Select all rows"));
+    assert_eq!(none.2, vec![AccessibilityState::CheckedFalse]);
+    assert_eq!(none.3, CHECK_OFF_ICON);
+    let some = header_box(ticked(&boxed(), 4, false, false));
+    assert_eq!(some.2, vec![AccessibilityState::CheckedMixed], "some of the rows: mixed");
+    assert_eq!(some.3, CHECK_PART_ICON);
+    let all = header_box(header_ticked(&boxed()));
+    assert_eq!(all.2, vec![AccessibilityState::CheckedTrue]);
+    assert_eq!(all.3, CHECK_ON_ICON);
+    assert_eq!(all.1.as_deref(), Some("Select all rows"), "the name does not change with the state");
+}
+
+#[test]
+fn the_boxes_say_their_words_from_one_place() {
+    assert_eq!(words::select_row(0), "Select row 1");
+    assert_eq!(words::select_row(41), "Select row 42");
+    assert_eq!(words::SELECT_ALL_ROWS, "Select all rows");
 }

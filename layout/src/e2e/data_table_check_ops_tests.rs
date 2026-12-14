@@ -206,3 +206,35 @@ fn the_default_action_of_a_box_node_ticks_its_row_as_a_screen_reader_does() {
         "the default action on a box is a click on it: it ticks, it ticks another, it unticks"
     );
 }
+
+#[test]
+fn a_click_on_the_header_box_ticks_every_row_and_a_second_click_none() {
+    let log: Log = Arc::new(Mutex::new(Vec::new()));
+    let header = serde_json::json!({ "op": "click", "x": BOX_X, "y": 15.0 });
+    let result = run(
+        "table_boxes_header",
+        page(table(&log).with_row_checkboxes(true)),
+        vec![tick(3), header.clone(), header.clone(), header],
+    );
+    assert_passes(&result);
+    let counts: Vec<usize> = selects(&log).iter().map(Vec::len).collect();
+    assert_eq!(
+        counts,
+        vec![1, 1000, 0, 1000],
+        "one row ticked, the box over a part ticks all 1000 rows, over all it clears, over none it ticks all again"
+    );
+    let cleared = &of_kind(&log, DataTableEventKind::Select)[2];
+    assert_eq!(cleared.view.selection.focus.into_option(), Some(3), "clearing keeps the cursor on the row it was on");
+}
+
+#[test]
+fn the_default_action_of_the_header_box_selects_all_rows_as_a_screen_reader_does() {
+    let log: Log = Arc::new(Mutex::new(Vec::new()));
+    let act = serde_json::json!({
+        "op": "accessibility_action", "dom_id": 1, "accessible_name": "Select all rows", "action": "default"
+    });
+    let result = run("table_boxes_header_action", page(table(&log).with_row_checkboxes(true)), vec![act.clone(), act]);
+    assert_passes(&result);
+    let counts: Vec<usize> = selects(&log).iter().map(Vec::len).collect();
+    assert_eq!(counts, vec![1000, 0]);
+}

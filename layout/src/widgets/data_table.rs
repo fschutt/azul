@@ -2731,10 +2731,12 @@ pub(crate) static DATA_TABLE_CHECK_BOX_BASE: &[CssPropertyWithConditions] = &[
     simple(CssProperty::const_cursor(StyleCursor::Pointer)),
 ];
 
-/// The glyph of a box that is ticked, and of one that is not (the icon font's names).
+/// The glyph of a box that is ticked, of one that is not and of the header's when some rows are ticked (the icon font's names).
 pub(crate) const CHECK_ON_ICON: &str = "check_box";
 /// See [`CHECK_ON_ICON`].
 pub(crate) const CHECK_OFF_ICON: &str = "check_box_outline_blank";
+/// See [`CHECK_ON_ICON`].
+pub(crate) const CHECK_PART_ICON: &str = "indeterminate_check_box";
 /// A box's glyph, px at the text size 1.
 pub(crate) const CHECK_ICON_PX: f32 = 20.0;
 
@@ -3129,20 +3131,26 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
             None => cell,
         }
     };
-    // A box in a cell: the glyph of its state, named for a screen reader and ticked or not; the click of its node is what toggles.
-    let check_box = |ticked: bool, name: String, hit: Hit, height: f32| -> Dom {
-        let glyph = if ticked { CHECK_ON_ICON } else { CHECK_OFF_ICON };
-        let mut p = part(DATA_TABLE_CHECK_BOX_BASE, if ticked { &look.check_on } else { &look.check });
+    // A box in a cell: the glyph of its state, named for a screen reader and ticked, mixed or not; the click of its node is what toggles.
+    let check_box = |state: CheckState, name: String, hit: Hit, height: f32| -> Dom {
+        let (glyph, said) = match state {
+            CheckState::Ticked => (CHECK_ON_ICON, AccessibilityState::CheckedTrue),
+            CheckState::Partly => (CHECK_PART_ICON, AccessibilityState::CheckedMixed),
+            CheckState::Unticked => (CHECK_OFF_ICON, AccessibilityState::CheckedFalse),
+        };
+        // a ticked box wears the accent: on the header's strip it is the sorted header's, in a selected row the row's own
+        let ink = match (state, hit) {
+            (CheckState::Unticked, _) => &look.check,
+            (_, Hit::HeaderCheck) => &look.header_sorted,
+            _ => &look.check_on,
+        };
+        let mut p = part(DATA_TABLE_CHECK_BOX_BASE, ink);
         p.push(px_height(height));
         let mut node = Dom::create_div()
             .with_ids_and_classes(IdOrClassVec::from_const_slice(CHECK_BOX_CLASS))
             .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
             .with_accessibility_info(AccessibilityInfo {
-                states: AccessibilityStateVec::from_vec(alloc::vec![if ticked {
-                    AccessibilityState::CheckedTrue
-                } else {
-                    AccessibilityState::CheckedFalse
-                }]),
+                states: AccessibilityStateVec::from_vec(alloc::vec![said]),
                 ..AccessibilityInfo::named(AzString::from(name), AccessibilityRole::CheckButton)
             })
             .with_child(
@@ -3165,7 +3173,7 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
 
     let mut children: Vec<Dom> = Vec::with_capacity(geo.rows.len() + 8);
 
-    // The header row: the box column's cell (the box of the header comes with the select-all), the titles, the sort state.
+    // The header row: the box column's cell with the box of the select-all, the titles, the sort state.
     let mut header_cells: Vec<Dom> = Vec::with_capacity(geo.columns.len() + 2);
     if place_of_columns > 0 {
         header_cells.push(check_cell(
@@ -3176,7 +3184,12 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
                 column_index: azul_css::corety::OptionUsize::Some(1),
                 ..Default::default()
             }),
-            None,
+            Some(check_box(
+                header_check_state(&table),
+                String::from(words::SELECT_ALL_ROWS),
+                Hit::HeaderCheck,
+                geo.header_height,
+            )),
         ));
     }
     for (i, c) in geo.columns.iter().enumerate() {
@@ -3307,7 +3320,8 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         }
         let mut row_cells: Vec<Dom> = Vec::with_capacity(geo.columns.len() + 2);
         if place_of_columns > 0 {
-            let inside = row.map(|_| check_box(selected, words::select_row(band.index), Hit::Check(band.index), band.size));
+            let state = if selected { CheckState::Ticked } else { CheckState::Unticked };
+            let inside = row.map(|_| check_box(state, words::select_row(band.index), Hit::Check(band.index), band.size));
             row_cells.push(check_cell(
                 band.size,
                 &look.cell,
@@ -3368,10 +3382,12 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         if geo.frozen_columns == geo.columns.len() && any_frozen {
             row_cells.push(freeze(band.size));
         }
-        let states = if selected {
-            alloc::vec![AccessibilityState::Selected]
-        } else {
-            Vec::new()
+        // A row of the app can be selected: it says it is, or that it is not (`aria-selected` true or false). A position with no row
+        // (past the end of a stale order) is nothing to select.
+        let states = match (row.is_some(), selected) {
+            (_, true) => alloc::vec![AccessibilityState::Selected],
+            (true, false) => alloc::vec![AccessibilityState::Unselected],
+            (false, false) => Vec::new(),
         };
         let mut row_dom = row_node(
             band.size,
@@ -4255,7 +4271,8 @@ pub(crate) fn press(
             };
             Some(DataTableEvent::create(DataTableEventKind::Drag, next))
         }
-        Hit::HeaderCheck | Hit::Nothing => None,
+        Hit::HeaderCheck => header_check_press(t),
+        Hit::Nothing => None,
     }
 }
 
@@ -4279,6 +4296,59 @@ pub(crate) fn check_press(t: &DataTable, position: u32, shift: bool, ctrl: bool)
     e.shift = shift;
     e.ctrl = ctrl;
     Some(e)
+}
+
+/// What the box of the header says of the rows shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CheckState {
+    /// None of the rows shown is selected.
+    Unticked,
+    /// Some of them are.
+    Partly,
+    /// Every one is.
+    Ticked,
+}
+
+/// The state of the header's box over the rows SHOWN (a filter's rows, not the app's). The selection is inside the rows shown (`with_order`
+/// keeps only those), so the count is the length of the selection; with no order (every row shown) it is the keys below `row_count`, found by
+/// a binary search because the keys are ascending. No row is touched: this is as cheap at 500,000 rows as at 5. While the rows are sorted the
+/// order shown is the previous one, and so is the state.
+pub(crate) fn header_check_state(t: &DataTable) -> CheckState {
+    let view = &t.view;
+    let shown = view.shown_count(t.row_count);
+    let keys = view.selection.keys.as_slice();
+    let selected = if view.ordered {
+        keys.len()
+    } else {
+        keys.partition_point(|k| *k < u64::from(t.row_count))
+    };
+    if selected == 0 || shown == 0 {
+        CheckState::Unticked
+    } else if selected >= shown as usize {
+        CheckState::Ticked
+    } else {
+        CheckState::Partly
+    }
+}
+
+/// What a click on the box of the header does (the pure half): none or some of the rows shown ticked, every row shown becomes the
+/// selection; every row ticked, the selection is empty. The anchor and the cursor stay where they are (`clear` and `select_all` leave
+/// them). A table that shows no row does nothing.
+pub(crate) fn header_check_press(t: &DataTable) -> Option<DataTableEvent> {
+    let view = &t.view;
+    if view.shown_count(t.row_count) == 0 {
+        return None;
+    }
+    let mut next = view.clone();
+    next.drag = DataTableDrag::default();
+    match header_check_state(t) {
+        CheckState::Ticked => next.selection.clear(),
+        CheckState::Unticked | CheckState::Partly => match order_keys(view) {
+            Some(order) => next.selection.select_all_in(order),
+            None => next.selection.select_all(u64::from(t.row_count)),
+        },
+    }
+    Some(DataTableEvent::create(DataTableEventKind::Select, next))
 }
 
 /// What a pointer move during a drag does (the pure half): `row` is the
