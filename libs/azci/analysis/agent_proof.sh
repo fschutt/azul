@@ -200,6 +200,62 @@ note "run --on-finish restart: exit $(code_of bad-action): $(head -n 1 "$OUT/bad
 block pending "$A" hooks pending
 note "hooks pending: $(grep -vc '^exit ' "$OUT/pending.txt") line(s): $(grep -v '^exit ' "$OUT/pending.txt" | head -n 3 | tr '\n' '|')"
 
+# the timers: the [agent] table of ci.toml in the AzCI folder (values out of range are brought right, one line each), the refusals before a
+# job starts, and the look and the wake of a job that runs, on the real binary with the real clock
+cat > "$H/ci.toml" <<'EOT'
+[agent]
+check_every = "10s"
+max_resumes = 500
+keepalive_every = "4m"
+quiet_hours = "25:00-07:00"
+max_wakes_per_hour = 0
+read_price = 0.1
+write_price = 1.25
+colour = "green"
+EOT
+block cfg-bad "$A" hooks config
+note "timers, hooks config over a ci.toml with 5 wrong values: exit $(code_of cfg-bad); diagnostics $(grep -c '^AzCI: ci.toml' "$OUT/cfg-bad.txt") (5 wanted)"
+grep '^AzCI: ci.toml' "$OUT/cfg-bad.txt" | cut -c1-200 | sed 's/^/AGENTPROOF   /'
+note "timers, the values that are used: $(grep -E '^  (check_every|max_resumes|max_wakes_per_hour|quiet_hours|cache_ttl) =' "$OUT/cfg-bad.txt" | sed 's/^  //' | tr '\n' ';')"
+note "timers, the keepalive line of hooks config: $(grep -E '^  (the cache time|a keepalive|keepalive)' "$OUT/cfg-bad.txt" | cut -c1-160)"
+jobs_before=$(ls "$H/jobs" | wc -l | tr -d ' ')
+CLAUDE_CODE_SESSION_ID=proof-session-31 block keep-5m "$A" run --on-finish resume --wake-after 4h --keepalive-every 4m -- 'echo hi'
+note "run --keepalive-every 4m with the cache time of 5m: exit $(code_of keep-5m) (2 wanted): $(grep -m1 'cache time' "$OUT/keep-5m.txt" | cut -c1-150)"
+CLAUDE_CODE_SESSION_ID=proof-session-31 block keep-late "$A" run --on-finish resume --wake-after 4h --keepalive-every 6m --force-keepalive -- 'echo hi'
+note "run --keepalive-every 6m (after the lapse of the cache), even with --force-keepalive: exit $(code_of keep-late) (2 wanted): $(grep -m1 'has lapsed' "$OUT/keep-late.txt" | cut -c1-150)"
+block wake-nosession "$A" run --wake-after 4h -- 'echo hi'
+note "run --wake-after 4h with no session: exit $(code_of wake-nosession) (2 wanted): $(grep -m1 'CLAUDE_CODE_SESSION_ID' "$OUT/wake-nosession.txt" | cut -c1-120)"
+note "timers, jobs made by the three refused runs: $(( $(ls "$H/jobs" | wc -l | tr -d ' ') - jobs_before )) (0 wanted)"
+: > "$H/ci.toml"
+block cfg-default "$A" hooks config
+note "timers, hooks config over an empty ci.toml: diagnostics $(grep -c '^AzCI: ci.toml' "$OUT/cfg-default.txt") (0 wanted); $(grep -E '^  (check_every|max_resumes|keepalive_every|max_wakes_per_hour|on_lost) =' "$OUT/cfg-default.txt" | sed 's/^  //' | tr '\n' ';')"
+# a job that runs 12 seconds: a look every 2 seconds that runs the script of on-check, the wake at 7 seconds, the end that wakes again
+LOOKOUT="$W/look-seen.txt"
+cat > "$W/on-look.sh" <<EOS
+#!/bin/sh
+echo "\$1 job \$2 :: \$AZCI_DIGEST" >> "$LOOKOUT"
+EOS
+chmod 755 "$W/on-look.sh"
+cat > "$W/fake-claude-30" <<EOS
+#!/bin/sh
+echo "\$@" >> "$W/claude-args-30.txt"
+EOS
+chmod 755 "$W/fake-claude-30"
+mkhook 30 running "session=proof-session-30" "on_check=exec:$W/on-look.sh" "on_finish=resume" "check_every_s=2" "wake_after_s=7" "max_resumes=3"
+AZCI_CLAUDE="$W/fake-claude-30" "$A" hook-run 30 > "$OUT/hook-run-30.txt" 2>&1 &
+SUP3=$!
+sleep 12
+looks=$(grep -c '^check job 30' "$LOOKOUT" 2>/dev/null)
+note "timers, job 30 after 12 s: the script of on-check ran ${looks:-0} time(s) (4 or more wanted); first line: $(head -n 1 "$LOOKOUT" 2>/dev/null | cut -c1-150)"
+note "timers, the wake at 7 s: claude was called $(wc -l < "$W/claude-args-30.txt" 2>/dev/null | tr -d ' ') time(s) (1 wanted): $(head -n 1 "$W/claude-args-30.txt" 2>/dev/null | cut -c1-200)"
+note "timers, files of the job: $(ls "$H/jobs/30/hooks" | tr '\n' ' '); pulse: $(tr '\n' ' ' < "$H/jobs/30/hooks/pulse" 2>/dev/null | sed 's/check=[0-9]*/check=T/')"
+note "timers, the process of hook-run 30 is $(kill -0 $SUP3 2>/dev/null && echo alive || echo gone) while the job runs (alive wanted)"
+endjob 30 passed
+n=0; while kill -0 $SUP3 2>/dev/null && [ $n -lt 40 ]; do n=$((n+1)); sleep 1; done
+sleep 2
+note "timers, the job 30 passed: hook-run ended after $n s; claude was called $(wc -l < "$W/claude-args-30.txt" 2>/dev/null | tr -d ' ') time(s) (2 wanted: the wake and the end); last: $(tail -n 1 "$W/claude-args-30.txt" 2>/dev/null | cut -c1-120)"
+note "timers, the end of job 30 is delivered once: $(grep -c '^result=' "$H/jobs/30/hooks/delivered" 2>/dev/null) record line(s)"
+
 # what is kept of the session: named by a digest, and no id in any file
 note "session folders: $(ls "$H/agent" | wc -l), names: $(ls "$H/agent" | tr '\n' ' ')"
 note "the session id is in a file of the store: $(grep -rl 'proof-session' "$H/agent" 2>/dev/null | wc -l) (0 wanted)"
@@ -210,7 +266,7 @@ cargo test --profile $PROFILE $COMMON --no-fail-fast > "$OUT/test.txt" 2>&1
 code=$?
 passed=$(grep -h '^test result:' "$OUT/test.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')
 note "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(errors "$OUT/test.txt")"
-for module in ${AGENT_MODULES:-agent follow mcp jobhook}; do
+for module in ${AGENT_MODULES:-agent agentcfg follow mcp jobhook}; do
   note "tests of $module: $(grep -c "^test $module::tests::.* ok$" "$OUT/test.txt") ok, $(grep -c "^test $module::tests::.* FAILED$" "$OUT/test.txt") failed"
 done
 grep -E "^test .* FAILED$" "$OUT/test.txt" | head -n 40 | sed 's/^/AGENTPROOF /'
