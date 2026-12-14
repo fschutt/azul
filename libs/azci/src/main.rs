@@ -30,6 +30,7 @@ mod export;
 mod follow;
 mod forge;
 mod github;
+mod ghwatch;
 mod hook;
 mod inventory;
 mod plan;
@@ -148,8 +149,14 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      says what it costs, and refuses it when it does not pay (--force-keepalive)
   azci hooks trust <script>          let a script of a repository (.azci/hooks/on-finish ...) run; `hooks pending`,
                                      `hooks config` shows [agent] of ci.toml
-  azci mcp [--tools]                 the tools azci_run, azci_wait, azci_log, azci_cancel for an agent, on stdin and
-                                     stdout (claude mcp add azci -- azci mcp). Watching a GitHub run is NOT available yet
+  azci watch-github RUN|URL [--repo OWNER/REPO] [--json] [--check-every T] [--then-resume ...]
+                                     watches one GitHub Actions run as a job: one conditional call every T (default
+                                     10m, from 1m to 1h; [agent] check_every), at most 30 an hour for a watch and
+                                     [agent] watch_looks_per_hour (120) for all of them, none while GitHub says under
+                                     500 calls are left. RUN is digits only; URL is exactly
+                                     https://github.com/OWNER/REPO/actions/runs/NUMBER. `wait` answers when the run ends
+  azci mcp [--tools]                 the tools azci_run, azci_wait, azci_log, azci_cancel and azci_watch_github for an agent,
+                                     on stdin and stdout (claude mcp add azci -- azci mcp)
   azci log <job> [-n N]              a job's output (the last N lines)
   azci cancel <job>                  stop a job
   azci files <job>                   the files of a job's work folder, also while it runs
@@ -546,7 +553,7 @@ fn command(args: &[String]) -> Result<u8, String> {
                 "job {}: {}\nengine: {}\ncommand: {}\nwork folder: {}",
                 job.number,
                 job.state().describe(),
-                job.spec().engine.name(),
+                engine_label(&job),
                 job.spec().command,
                 job.work().display()
             ));
@@ -597,6 +604,8 @@ fn command(args: &[String]) -> Result<u8, String> {
         }
         "mcp" => return mcp::command(&store, rest),
         "hooks" => return jobhook::command(&store, rest),
+        "watch-github" => return ghwatch::command(&store, rest),
+        "__watch-github" => return ghwatch::process(&store, rest),
         "hook-run" => return jobhook::hook_run(&store, rest),
         "log" => log(&store, rest)?,
         "cancel" => {
@@ -666,9 +675,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     let mut wanted = secrets::Wanted::default();
     let mut secret_bytes = 0;
     let (mut json, mut and_wait, mut timeout) = (false, false, None);
-    let mut hooks = jobhook::Hooks::default();
-    let mut job_timeout = None;
-    let mut timers = jobhook::Timers::default();
+    let mut flags = jobhook::Flags::default();
     let mut args = args.iter();
     loop {
         match args.next().map(String::as_str) {
@@ -691,43 +698,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
                     eprintln!("AzCI: {note}");
                 }
             }
-            Some("--on-finish") => hooks.on_finish = Some(jobhook::Action::parse(args.next().ok_or(USAGE)?)?),
-            Some("--on-fail") => hooks.on_fail = Some(jobhook::Action::parse(args.next().ok_or(USAGE)?)?),
-            Some("--on-any") => hooks.on_any = Some(jobhook::Action::parse(args.next().ok_or(USAGE)?)?),
-            Some("--then-resume") => {
-                hooks.on_finish = Some(jobhook::Action::Resume);
-                hooks.on_fail = Some(jobhook::Action::Resume);
-            }
-            Some("--on-check") => hooks.on_check = Some(jobhook::Action::parse(args.next().ok_or(USAGE)?)?),
-            Some(flag @ ("--check-every" | "--wake-after" | "--keepalive-every")) => {
-                let least = if flag == "--check-every" { agentcfg::LEAST_CHECK_S } else if flag == "--keepalive-every" { agentcfg::LEAST_KEEPALIVE_S } else { 1 };
-                let (seconds, note) = agentcfg::time_value(flag, args.next().ok_or(USAGE)?, least, agentcfg::MOST_TIME_S)?;
-                if let Some(note) = note {
-                    eprintln!("AzCI: {note}");
-                }
-                let time = Some(Duration::from_secs(seconds));
-                match flag {
-                    "--check-every" => timers.check_every = time,
-                    "--wake-after" => timers.wake_after = time.filter(|t| !t.is_zero()),
-                    _ => timers.keepalive_every = time.filter(|t| !t.is_zero()),
-                }
-            }
-            Some("--force-keepalive") => timers.force_keepalive = true,
-            Some("--max-resumes") => {
-                let wanted: i64 = args.next().and_then(|n| n.parse().ok()).ok_or(USAGE)?;
-                let (count, note) = agentcfg::count_value("--max-resumes", wanted, 1, agentcfg::MOST_RESUMES);
-                if let Some(note) = note {
-                    eprintln!("AzCI: {note}");
-                }
-                timers.max_resumes = Some(count);
-            }
-            Some("--job-timeout") => {
-                let (time, note) = follow::parse_timeout(args.next().ok_or(USAGE)?)?;
-                job_timeout = Some(time);
-                if let Some(note) = note {
-                    eprintln!("AzCI: {note}");
-                }
-            }
+            Some(flag) if flags.take(flag, &mut args, USAGE)? => {}
             Some("--tool") => tools.push(args.next().ok_or(USAGE)?.clone()),
             // of `__receive` only: the sender has put the file here
             Some("--tool-file") => {
@@ -751,7 +722,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     if spec.command.trim().is_empty() {
         return Err(USAGE.to_string());
     }
-    Ok(Run { spec, tools, wanted, secret_bytes, json, and_wait, timeout, hooks, job_timeout, timers })
+    Ok(Run { spec, tools, wanted, secret_bytes, json, and_wait, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers })
 }
 
 /// The values in these packs of secrets, longest first: what a record of the numbers must not hold.
@@ -929,12 +900,25 @@ fn list(store: &Store, caller: &agent::Caller) {
             job.number,
             state.status.name(),
             seconds(state.duration_ms()),
-            spec.engine.name(),
+            engine_label(&job),
             short(&spec.command)
         ));
     }
     if left > 0 {
         say(&format!("... and {left} older (azci status <job> shows one)"));
+    }
+    let (config, _notes) = agentcfg::Config::load(&store.root);
+    if let Some(line) = ghwatch::status_line(store, &config, job::now_ms()) {
+        say(&line);
+    }
+}
+
+/// What runs a job: the engine of Wasmer, or `github-watch` for a watch of a GitHub run, which runs nothing in an engine.
+fn engine_label(job: &Job) -> &'static str {
+    if ghwatch::is_watch(job) {
+        "github-watch"
+    } else {
+        job.spec().engine.name()
     }
 }
 

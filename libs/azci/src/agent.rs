@@ -68,7 +68,7 @@ pub fn hint_once(store: &Store, caller: &Caller, now: u64) -> Option<&'static st
 // the guard against polling
 
 /// `14:32` in UTC. A machine does not tell its time zone without a library, so the answer says UTC.
-fn clock(ms: u64) -> String {
+pub fn clock(ms: u64) -> String {
     let minutes = ms / 60_000 % 1440;
     format!("{:02}:{:02} UTC", minutes / 60, minutes % 60)
 }
@@ -76,6 +76,10 @@ fn clock(ms: u64) -> String {
 /// Where a running job is and when it should end, as one line: `job 7: running, step 3 of 9, estimated end 14:32 UTC.` The same
 /// line for the same state, so that the cache of the session is not broken by a line that changed for nothing.
 pub fn running_line(store: &Store, job: &Job, now: u64) -> String {
+    // a watch of a GitHub run has no steps and no earlier run to estimate from: it says what it watches and when it looks next
+    if let Some(line) = crate::ghwatch::running_line(job, now) {
+        return line;
+    }
     let steps = follow::read_steps(job).len();
     let place = match follow::read_total(job) {
         Some(total) => format!(", step {} of {total}", (steps + 1).min(total)),

@@ -254,6 +254,67 @@ impl Timers {
     }
 }
 
+/// What the flags of the hooks and the timers said, for every command that makes a job with a wish: `azci run` and `azci watch-github`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Flags {
+    pub hooks: Hooks,
+    pub job_timeout: Option<Duration>,
+    pub timers: Timers,
+}
+
+impl Flags {
+    /// Takes the value of `flag` from `rest` when `flag` is one of `--on-finish --on-fail --on-any --on-check --then-resume --job-timeout
+    /// --check-every --wake-after --keepalive-every --force-keepalive --max-resumes`: true when it was one. A wrong value is the error `usage`.
+    pub fn take<'a>(&mut self, flag: &str, rest: &mut impl Iterator<Item = &'a String>, usage: &str) -> Result<bool, String> {
+        let mut value = || rest.next().ok_or_else(|| usage.to_string());
+        match flag {
+            "--on-finish" => self.hooks.on_finish = Some(Action::parse(value()?)?),
+            "--on-fail" => self.hooks.on_fail = Some(Action::parse(value()?)?),
+            "--on-any" => self.hooks.on_any = Some(Action::parse(value()?)?),
+            "--then-resume" => {
+                self.hooks.on_finish = Some(Action::Resume);
+                self.hooks.on_fail = Some(Action::Resume);
+            }
+            "--on-check" => self.hooks.on_check = Some(Action::parse(value()?)?),
+            "--check-every" | "--wake-after" | "--keepalive-every" => {
+                let least = match flag {
+                    "--check-every" => agentcfg::LEAST_CHECK_S,
+                    "--keepalive-every" => agentcfg::LEAST_KEEPALIVE_S,
+                    _ => 1,
+                };
+                let (seconds, note) = agentcfg::time_value(flag, value()?, least, agentcfg::MOST_TIME_S)?;
+                if let Some(note) = note {
+                    eprintln!("AzCI: {note}");
+                }
+                let time = Some(Duration::from_secs(seconds));
+                match flag {
+                    "--check-every" => self.timers.check_every = time,
+                    "--wake-after" => self.timers.wake_after = time.filter(|t| !t.is_zero()),
+                    _ => self.timers.keepalive_every = time.filter(|t| !t.is_zero()),
+                }
+            }
+            "--force-keepalive" => self.timers.force_keepalive = true,
+            "--max-resumes" => {
+                let wanted: i64 = value()?.parse().map_err(|_| usage.to_string())?;
+                let (count, note) = agentcfg::count_value("--max-resumes", wanted, 1, agentcfg::MOST_RESUMES);
+                if let Some(note) = note {
+                    eprintln!("AzCI: {note}");
+                }
+                self.timers.max_resumes = Some(count);
+            }
+            "--job-timeout" => {
+                let (time, note) = follow::parse_timeout(value()?)?;
+                self.job_timeout = Some(time);
+                if let Some(note) = note {
+                    eprintln!("AzCI: {note}");
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
 /// The wish of a job that starts now, and the lines for the one who started it (what a keepalive costs).
 #[derive(Debug, PartialEq)]
 pub struct Planned {
@@ -412,7 +473,10 @@ pub fn digest_text(store: &Store, job: &Job, state: &State, event: Event) -> Str
         Event::Cancel => format!("azci job {n} was cancelled"),
         Event::Finish | Event::Fail | Event::Check | Event::Wake => format!("azci job {n}: {}", state.describe()),
     };
+    // a watch of a GitHub run says what it watched; the command it ran is no help
+    let watched = crate::ghwatch::summary(job).map(|s| format!(". {s}"));
     let (step, log) = match follow::digest(store, job, state) {
+        Some(d) if watched.is_some() => (String::new(), d.log_command()),
         Some(d) => {
             let step = match d.number {
                 Some(k) => format!(". It stopped at step {k}, {}", one_line(&d.step)),
@@ -422,7 +486,7 @@ pub fn digest_text(store: &Store, job: &Job, state: &State, event: Event) -> Str
         }
         None => (String::new(), format!("azci log {n}")),
     };
-    cut_text(&format!("{head}{step}. The whole log: {log}"))
+    cut_text(&format!("{head}{}{step}. The whole log: {log}", watched.unwrap_or_default()))
 }
 
 /// The last lines of the log of the failed step, for a script.
@@ -485,7 +549,7 @@ fn spawn_again(command: &mut Command) -> std::io::Result<std::process::Child> {
     }
 }
 
-fn detach(command: &mut Command) {
+pub(crate) fn detach(command: &mut Command) {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
     // DETACHED_PROCESS and CREATE_NEW_PROCESS_GROUP

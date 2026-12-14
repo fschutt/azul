@@ -942,3 +942,47 @@ fn the_config_shows_with_hooks_config_and_the_old_intent_without_timers_is_read(
     let old = Intent::parse("azci-hooks 1\non_finish=resume\nsession=s\ncwd=/w\nskips=0\nattempts=0\n").unwrap();
     assert_eq!((old.check_every_s, old.wake_after_s, old.keepalive_every_s, old.max_resumes), (0, None, None, 0));
 }
+
+#[test]
+fn the_flags_of_the_hooks_and_the_timers_are_taken_one_at_a_time_and_every_other_flag_is_left() {
+    let usage = "usage: x";
+    let take = |flags: &mut Flags, flag: &str, values: &[&str]| -> Result<bool, String> {
+        let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+        flags.take(flag, &mut values.iter(), usage)
+    };
+    let mut flags = Flags::default();
+    assert_eq!(take(&mut flags, "--on-finish", &["notify"]), Ok(true));
+    assert_eq!(flags.hooks.on_finish, Some(Action::Notify));
+    assert_eq!(take(&mut flags, "--then-resume", &[]), Ok(true));
+    assert_eq!((flags.hooks.on_finish.clone(), flags.hooks.on_fail.clone()), (Some(Action::Resume), Some(Action::Resume)));
+    assert_eq!(take(&mut flags, "--on-any", &["notify"]), Ok(true));
+    assert_eq!(take(&mut flags, "--on-check", &["notify"]), Ok(true));
+    assert_eq!((flags.hooks.on_any.clone(), flags.hooks.on_check.clone()), (Some(Action::Notify), Some(Action::Notify)));
+    assert_eq!(take(&mut flags, "--check-every", &["5m"]), Ok(true));
+    assert_eq!(flags.timers.check_every, Some(Duration::from_secs(300)));
+    assert_eq!(take(&mut flags, "--check-every", &["0"]), Ok(true));
+    assert_eq!(flags.timers.check_every, Some(Duration::ZERO), "0 is never, and the flag says it");
+    assert_eq!(take(&mut flags, "--wake-after", &["0"]), Ok(true));
+    assert_eq!(flags.timers.wake_after, None);
+    assert_eq!(take(&mut flags, "--wake-after", &["2h"]), Ok(true));
+    assert_eq!(flags.timers.wake_after, Some(Duration::from_secs(7200)));
+    assert_eq!(take(&mut flags, "--keepalive-every", &["30s"]), Ok(true));
+    assert_eq!(flags.timers.keepalive_every, Some(Duration::from_secs(agentcfg::LEAST_KEEPALIVE_S)), "a value out of range is brought into it");
+    assert_eq!(take(&mut flags, "--force-keepalive", &[]), Ok(true));
+    assert!(flags.timers.force_keepalive);
+    assert_eq!(take(&mut flags, "--max-resumes", &["99"]), Ok(true));
+    assert_eq!(flags.timers.max_resumes, Some(agentcfg::MOST_RESUMES));
+    assert_eq!(take(&mut flags, "--job-timeout", &["30m"]), Ok(true));
+    assert_eq!(flags.job_timeout, Some(Duration::from_secs(1800)));
+    // a flag that is none of these is not taken, and neither is its value
+    let before = flags.clone();
+    assert_eq!(take(&mut flags, "--tool", &["x"]), Ok(false));
+    assert_eq!(take(&mut flags, "--json", &[]), Ok(false));
+    assert_eq!(flags, before);
+    // a value that is missing or wrong is the usage line or the reason
+    assert_eq!(take(&mut flags, "--on-any", &[]), Err(usage.to_string()));
+    assert_eq!(take(&mut flags, "--max-resumes", &["many"]), Err(usage.to_string()));
+    assert!(take(&mut flags, "--on-any", &["later"]).unwrap_err().contains("is not an action"));
+    assert!(take(&mut flags, "--check-every", &["soon"]).unwrap_err().contains("is not a time"));
+    assert_eq!(flags, before, "a refusal changes nothing");
+}
