@@ -359,6 +359,7 @@ fn help() -> String {
     let text = lan::help(HELP);
     #[cfg(not(feature = "lan"))]
     let text = HELP.to_string();
+    let text = format!("{text}\n\n{}", mesh::verbs::HELP);
     #[cfg(feature = "mesh")]
     let text = format!("{text}\n\n{}", mesh::net::HELP);
     format!("{text}\n\n{}", secrets::USAGE)
@@ -425,7 +426,14 @@ fn command(args: &[String]) -> Result<u8, String> {
         "run" => return run(&store, rest),
         "mesh" | "join" | "requests" | "accept" | "refuse" => return mesh::command(&store, name, rest),
         "node" if rest.first().is_some_and(|a| matches!(a.as_str(), "requests" | "accept" | "refuse" | "ask")) => return mesh::command(&store, name, rest),
-        "node" => node::command(&store, rest)?,
+        "node" => {
+            if let Some(hint) = mesh::verbs::hint(rest) {
+                eprintln!("{hint}");
+            }
+            node::command(&store, rest)?
+        }
+        "install" if rest.iter().any(|a| a == "--ssh") => return mesh::verbs::install(&store, rest),
+        "list" | "remove" => return mesh::verbs::command(&store, name, rest),
         "native" => native::command(&store, rest)?,
         "secret" => secrets::command(rest)?,
         "tool" | "tools" => tools::command(rest)?,
@@ -659,13 +667,16 @@ fn lan_hint(store: &Store, job: &Job) {
     }
 }
 
-/// Takes every `--node <name>` out of the arguments (not out of the command after `--`).
+/// Takes every `--node <name>` (also `--server` and `--runner`; `secret` has its own `--runner`) out of the arguments
+/// (not out of the command after `--`).
 fn take_nodes(args: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
     let mut args = args.to_vec();
     let mut nodes = Vec::new();
+    let runner_is_node = args.first().is_none_or(|a| a != "secret");
     loop {
         let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
-        let Some(at) = args[..end].iter().position(|a| a == "--node") else {
+        let named = |a: &String| a == "--node" || a == "--server" || (runner_is_node && a == "--runner");
+        let Some(at) = args[..end].iter().position(named) else {
             return Ok((nodes, args));
         };
         if at + 1 >= end {
