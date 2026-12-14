@@ -484,3 +484,41 @@ fn the_skill_is_written_to_a_file_that_is_not_there_and_never_over_one_that_is()
     assert!(install(&[]).unwrap_err().contains("usage: azci install claude"));
     assert!(install(&words(&["claude", "--to"])).is_err());
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// the hook of `watch`
+
+#[test]
+fn watch_takes_a_hook_and_an_allowance_and_wait_takes_neither() {
+    let args = parse_watch(&words(&["5", "--hook", "my-agent --flag", "--allow", "cancel"])).unwrap();
+    assert_eq!((args.ids, args.hook.as_deref(), args.allow), (vec![5], Some("my-agent --flag"), vec!["cancel".to_string()]));
+    assert!(parse_watch(&words(&["5"])).unwrap().hook.is_none());
+    assert!(parse_watch(&words(&["--allow", "cancel"])).unwrap_err().contains("give --hook too"));
+    assert!(parse_watch(&words(&["--hook", "x", "--allow", "rerun"])).unwrap_err().contains("to nothing else"));
+    assert!(parse_watch(&words(&["--hook"])).unwrap_err().contains("usage: azci watch"));
+    assert!(parse_wait(&words(&["5", "--hook", "x"])).unwrap_err().contains("wait has no --hook"));
+    assert!(parse_wait(&words(&["5", "--allow", "cancel"])).unwrap_err().contains("wait has no --hook"));
+    assert!(WATCH_HELP.contains("--hook COMMAND") && WATCH_HELP.contains("--allow cancel"));
+}
+
+#[test]
+fn the_lines_a_hook_gives_follow_the_line_of_the_event_that_it_heard() {
+    let store = store("hook-lines");
+    let failed = job(&store, "cargo test", Status::Failed, Some(101), 5_000);
+    let mut lines = Vec::new();
+    let mut heard = Vec::new();
+    let ended = watch_jobs_with(
+        &[failed.clone()],
+        false,
+        None,
+        &mut |line: String| lines.push(line),
+        &mut |job: &Job, event: &Event| {
+            heard.push((job.number, matches!(event, Event::Failed { .. })));
+            vec!["hook: look at it".to_string()]
+        },
+    );
+    assert!(ended);
+    assert_eq!(heard, [(failed.number, true)]);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("failed") && lines[1] == "hook: look at it", "{lines:?}");
+}

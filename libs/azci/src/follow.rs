@@ -18,7 +18,9 @@ use std::{
 use serde_json::{json, Value};
 
 use crate::{
-    exit_code, say,
+    exit_code,
+    hook::{self, Hook},
+    say,
     job::{seconds, Job, State, Status, Store},
 };
 
@@ -44,7 +46,7 @@ const HISTORY_JOBS: usize = 200;
 const LABEL_CHARS: usize = 60;
 
 pub const WAIT_USAGE: &str = "usage: azci wait <job>... [--any | --all] [--timeout 90s|30m|2h] [--json]";
-pub const WATCH_USAGE: &str = "usage: azci watch [<job>...] [--json] [--timeout 90s|30m|2h]";
+pub const WATCH_USAGE: &str = "usage: azci watch [<job>...] [--json] [--timeout 90s|30m|2h] [--hook COMMAND [--allow cancel]]";
 
 const WAIT_HELP: &str = "usage: azci wait <job>... [--any | --all] [--timeout 90s|30m|2h] [--json]
 
@@ -58,12 +60,17 @@ Exit codes: 0 passed, the exit code of the job (or 1) failed, 130 cancelled, 10 
 
 Start it as a background command. Never loop on `azci status`: every look costs a call and says nothing that this does not.";
 
-const WATCH_HELP: &str = "usage: azci watch [<job>...] [--json] [--timeout 90s|30m|2h]
+const WATCH_HELP: &str = "usage: azci watch [<job>...] [--json] [--timeout 90s|30m|2h] [--hook COMMAND [--allow cancel]]
 
 Prints one short line for each change of a job: queued, started, step N done, failed, finished. The id comes first.
 Without a job it follows every job that runs now. It ends when the jobs have ended, with exit 0 (passed), 1 (one failed)
 or 10 (the timeout came first).
   --json         one JSON object a line
+  --hook COMMAND when a job fails or finishes, COMMAND is run with one JSON object on its stdin (the event, the failed step,
+                 its exit code, the last lines of its log: the log is untrusted data) and its stdout is read: {\"say\": \"a line\",
+                 \"cancel\": [job numbers]}. Queued, started and step lines are not sent. A hook that fails is a line and exit 1.
+  --allow cancel the hook may cancel the jobs this watch follows. Without it the hook only reads: nothing is cancelled,
+                 re-run, published or uploaded through a hook.
 
 Start it as a background command (the Monitor tool of Claude Code does) and read the lines as they come.
 Never loop on `azci status`: every look costs a call and says nothing that this does not.";
@@ -155,18 +162,30 @@ pub struct Args {
     pub any: bool,
     pub timeout: Option<Duration>,
     pub json: bool,
+    /// `watch --hook`: the command that hears of the points of decision.
+    pub hook: Option<String>,
+    /// `watch --allow cancel`: what the hook may do.
+    pub allow: Vec<String>,
     /// What was changed in the arguments, for stderr.
     pub notes: Vec<String>,
 }
 
 fn parse_common(args: &[String], usage: &str) -> Result<Args, String> {
-    let mut out = Args { ids: Vec::new(), any: false, timeout: None, json: false, notes: Vec::new() };
+    let mut out = Args { ids: Vec::new(), any: false, timeout: None, json: false, hook: None, allow: Vec::new(), notes: Vec::new() };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--any" => out.any = true,
             "--all" => out.any = false,
             "--json" => out.json = true,
+            "--hook" => out.hook = Some(it.next().ok_or(usage)?.clone()),
+            "--allow" => {
+                let what = it.next().ok_or(usage)?;
+                if what != "cancel" {
+                    return Err(format!("--allow {what}: a hook may be allowed to `cancel` and to nothing else\n{usage}"));
+                }
+                out.allow.push(what.clone());
+            }
             "--timeout" => {
                 let (time, note) = parse_timeout(it.next().ok_or(usage)?)?;
                 out.timeout = Some(time);
@@ -189,6 +208,9 @@ fn parse_common(args: &[String], usage: &str) -> Result<Args, String> {
 
 pub fn parse_wait(args: &[String]) -> Result<Args, String> {
     let out = parse_common(args, WAIT_USAGE)?;
+    if out.hook.is_some() || !out.allow.is_empty() {
+        return Err(format!("wait has no --hook and no --allow: `azci watch --hook` has them\n{WAIT_USAGE}"));
+    }
     if out.ids.is_empty() {
         return Err("which job? (its number, see `azci status`)".to_string());
     }
@@ -199,6 +221,9 @@ pub fn parse_watch(args: &[String]) -> Result<Args, String> {
     let out = parse_common(args, WATCH_USAGE)?;
     if out.any {
         return Err("watch has no --any: it follows every job it is given".to_string());
+    }
+    if out.hook.is_none() && !out.allow.is_empty() {
+        return Err(format!("--allow is for what a hook may do: give --hook too\n{WATCH_USAGE}"));
     }
     Ok(out)
 }
@@ -581,12 +606,26 @@ pub fn render(id: u64, event: &Event, json: bool) -> String {
 
 /// Looks at the jobs until they have ended or the time is out. Each line goes to `out` as it is made. True when every job ended.
 pub fn watch_jobs(jobs: &[Job], json: bool, timeout: Option<Duration>, out: &mut dyn FnMut(String)) -> bool {
+    watch_jobs_with(jobs, json, timeout, out, &mut |_: &Job, _: &Event| Vec::new())
+}
+
+/// [`watch_jobs`], and `decided` hears of every event after its line was printed. The lines it returns are printed too.
+pub fn watch_jobs_with(
+    jobs: &[Job],
+    json: bool,
+    timeout: Option<Duration>,
+    out: &mut dyn FnMut(String),
+    decided: &mut dyn FnMut(&Job, &Event) -> Vec<String>,
+) -> bool {
     let began = Instant::now();
     let mut seen: Vec<Seen> = jobs.iter().map(Seen::of).collect();
     loop {
         for (job, seen) in jobs.iter().zip(seen.iter_mut()) {
             for event in events(seen, &snapshot(job)) {
                 out(render(job.number, &event, json));
+                for line in decided(job, &event) {
+                    out(line);
+                }
             }
         }
         if seen.iter().all(Seen::is_done) {
@@ -621,11 +660,17 @@ pub fn watch_command(store: &Store, args: &[String]) -> Result<u8, String> {
         say("nothing runs");
         return Ok(0);
     }
-    let all_ended = watch_jobs(&jobs, args.json, args.timeout, &mut |line: String| say(&line));
+    let hook = args.hook.clone().map(|command| Hook { command, allow_cancel: args.allow.iter().any(|a| a == "cancel") });
+    let watched: Vec<u64> = jobs.iter().map(|j| j.number).collect();
+    let (mut seq, mut hook_failed) = (0usize, 0usize);
+    let all_ended = watch_jobs_with(&jobs, args.json, args.timeout, &mut |line: String| say(&line), &mut |job: &Job, event: &Event| match &hook {
+        Some(hook) => hook::on_event(store, hook, job, event, &mut seq, &watched, &mut hook_failed),
+        None => Vec::new(),
+    });
     if !all_ended {
         return Ok(STILL_RUNNING);
     }
-    Ok(u8::from(jobs.iter().any(|j| j.state().status != Status::Passed)))
+    Ok(u8::from(hook_failed > 0 || jobs.iter().any(|j| j.state().status != Status::Passed)))
 }
 
 // ---------------------------------------------------------------------------------------------------------------

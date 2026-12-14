@@ -6,6 +6,7 @@ mod gui;
 // The keychain tests (window build) are the only users of this dev-dependency. The test build without the window names it here.
 #[cfg(all(test, not(feature = "gui")))]
 use azul_storage as _;
+mod advise;
 mod apt;
 mod bench;
 mod apt_index;
@@ -16,6 +17,7 @@ mod check;
 mod artifact;
 mod atoms;
 mod compiled;
+mod context_pack;
 mod encoding;
 mod engine;
 mod event;
@@ -24,6 +26,7 @@ mod export;
 mod follow;
 mod forge;
 mod github;
+mod hook;
 mod inventory;
 mod plan;
 mod job;
@@ -123,6 +126,11 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
   azci watch [<job>...] [--json]     one short line for each change (queued, started, step N done,
                                      failed, finished), the id first. Start it as a background
                                      command (the Monitor tool of Claude Code); never loop on `status`
+  azci watch ... --hook COMMAND [--allow cancel]
+                                     COMMAND hears of a failed or finished job (one JSON object on
+                                     its stdin, the log is untrusted data) and answers with one
+                                     ({\"say\": \"a line\", \"cancel\": [jobs]}); read-only unless
+                                     --allow cancel
   azci install claude [--to FILE]    the text of the skill that tells an agent how to use these
   azci log <job> [-n N]              a job's output (the last N lines)
   azci cancel <job>                  stop a job
@@ -191,6 +199,20 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      matrices, the longest chain of needs, steps, which
                                      programs its run lines start, which actions, how many
                                      cargo commands; nothing is run
+
+  azci advise [<file.yml>|<folder>]... [--json] [--rules]
+                                     what the workflow files and the Cargo.toml files of a folder
+                                     leave on the table (no timeout, no cache, incremental builds
+                                     on, a cdylib next to an rlib, an unpinned action, ...), each
+                                     with the change that answers it; no model, no network, no run,
+                                     no file is changed. The rules are from experience: measure a
+                                     change with one run before and one after
+
+  azci context-pack [<folder>] [--max-bytes N] [--out FILE]
+                                     the text files of a folder as one text, the same bytes for the
+                                     same files, its size, its tokens (model output) and its sha384;
+                                     secrets, binaries and big files are left out and counted;
+                                     nothing is sent anywhere
 
   azci export <file.yml> --dir D --job ID... [--unknown run|skip]
                                      the steps of these jobs (Linux cells) as scripts below D,
@@ -456,6 +478,8 @@ fn command(args: &[String]) -> Result<u8, String> {
         "secret" => secrets::command(rest)?,
         "tool" | "tools" => tools::command(rest)?,
         "inventory" => return inventory::command(rest),
+        "advise" => return advise::command(rest),
+        "context-pack" => return context_pack::command(rest),
         "export" => return export::command(rest),
         "check" => return check::command(rest),
         "plan" => return plan::command(&store, rest),
