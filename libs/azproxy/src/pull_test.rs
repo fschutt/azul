@@ -359,10 +359,10 @@ mod instance {
     #[test]
     fn the_control_link_script_of_an_instance_runs_as_its_own_user_in_its_own_folder() {
         let script = link_script(&Instance::new(Some("two")).unwrap(), Some("https://drive.azlin.io/l/abcdefghijkl"));
-        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT=/var/lib/azproxy-two\n", "control-link 'https://drive.azlin.io/l/abcdefghijkl' --root \"$ROOT\""] {
+        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT='/var/lib/azproxy-two'\n", "control-link 'https://drive.azlin.io/l/abcdefghijkl' --root \"$ROOT\""] {
             assert!(script.contains(line), "{line:?}\n{script}");
         }
-        for never in ["u azproxy --", "u azproxy'", "ROOT=/var/lib/azproxy\n"] {
+        for never in ["u azproxy --", "u azproxy'", "ROOT='/var/lib/azproxy'\n"] {
             assert!(!script.contains(never), "{never:?}\n{script}");
         }
     }

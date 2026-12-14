@@ -72,7 +72,7 @@ fn a_proxy_without_a_record_makes_no_network_and_changes_none() {
 #[test]
 fn a_name_that_cannot_name_a_network_is_a_usage_failure() {
     let (_dir, home) = home_with(&["one"]);
-    for bad in ["", ".x", "-x", "a b", "a/b", "../x", "a@b"] {
+    for bad in ["", ".x", "x*", "a b", "a/b", "../x", "a@b", "a:b"] {
         let error = go(&home, &["create", bad, "one"]).0.unwrap_err();
         assert_eq!(error.exit, 64, "{bad:?}");
     }

@@ -334,7 +334,7 @@ fn two_sites_in_one_state_folder_are_told_apart_by_the_site_flag() {
 fn the_help_of_the_new_commands_is_there() {
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
-    assert!(go(&env, "help follow").1.starts_with("azproxy follow LINK (--proxy NAME | --root DIR)"));
+    assert!(go(&env, "help follow").1.starts_with("azproxy follow LINK (--proxy NAME | --network NAME | --root DIR)"));
     assert!(go(&env, "help push").1.starts_with("azproxy push FILE.sdt"));
     assert!(go(&env, "accept --help").1.starts_with("azproxy accept FILE"));
     let overview = go(&env, "help").1;

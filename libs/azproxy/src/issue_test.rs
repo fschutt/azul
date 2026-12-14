@@ -301,10 +301,10 @@ mod instance {
     fn the_apply_script_of_an_instance_uses_its_own_user_folder_and_service() {
         let two = Instance::new(Some("two")).unwrap();
         let script = apply_script("azproxy-records 1\n{\"v\":1}\nsig 00ff\n", &two, true, &mut SeqRng::new(&[0x11; 16])).unwrap();
-        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT=/var/lib/azproxy-two\n", "-o azproxy-two -g azproxy-two \"$ROOT/control\"", "$SUDO systemctl restart azproxy-two.service"] {
+        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT='/var/lib/azproxy-two'\n", "-o azproxy-two -g azproxy-two \"$ROOT/control\"", "$SUDO systemctl restart azproxy-two.service"] {
             assert!(script.contains(line), "{line:?}\n{script}");
         }
-        for never in ["azproxy.service", "u azproxy --", "u azproxy'", "ROOT=/var/lib/azproxy\n"] {
+        for never in ["azproxy.service", "u azproxy --", "u azproxy'", "ROOT='/var/lib/azproxy'\n"] {
             assert!(!script.contains(never), "{never:?}\n{script}");
         }
     }

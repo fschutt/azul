@@ -400,10 +400,10 @@ mod instance {
     #[test]
     fn the_script_of_an_instance_runs_accept_as_its_own_user_in_its_own_folder_with_its_own_settings() {
         let script = accept_script("/tmp/azlin-stage.azproxy-1", &two(), Some("pages.test"), &[]).unwrap();
-        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT=/var/lib/azproxy-two\n", "-o azproxy-two -g azproxy-two \"$ROOT/sites\"", "accept \"$ROOT/sites/$SITE/incoming/push.sdt\" --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
+        for line in ["AS='runuser -u azproxy-two --'", "AS='sudo -n -u azproxy-two'", "ROOT='/var/lib/azproxy-two'\n", "-o azproxy-two -g azproxy-two \"$ROOT/sites\"", "accept \"$ROOT/sites/$SITE/incoming/push.sdt\" --config /etc/azproxy/azproxy-two.conf --root \"$ROOT\" --site \"$SITE\""] {
             assert!(script.contains(line), "{line:?}\n{script}");
         }
-        for never in ["u azproxy --", "u azproxy'", "ROOT=/var/lib/azproxy\n", "azproxy.conf"] {
+        for never in ["u azproxy --", "u azproxy'", "ROOT='/var/lib/azproxy'\n", "azproxy.conf"] {
             assert!(!script.contains(never), "{never:?} is a name of the first proxy\n{script}");
         }
     }
@@ -419,6 +419,6 @@ mod instance {
         pin(&home.known_hosts(), &ssh.key).unwrap();
         push_remote(&ssh, &home, "web", Some("pages.test"), &file, &[], 1 << 28, &mut SeqRng::new(&[0x11; 16]), &mut Vec::new(), &mut Vec::new()).unwrap();
         let sent = &ssh.scripts()[1];
-        assert!(sent.contains("ROOT=/var/lib/azproxy-two\n") && sent.contains("runuser -u azproxy-two --") && sent.contains("--config /etc/azproxy/azproxy-two.conf"), "{sent}");
+        assert!(sent.contains("ROOT='/var/lib/azproxy-two'\n") && sent.contains("runuser -u azproxy-two --") && sent.contains("--config /etc/azproxy/azproxy-two.conf"), "{sent}");
     }
 }
