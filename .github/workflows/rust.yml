@@ -7838,13 +7838,15 @@ jobs:
       # The step above allows the style lints in azlin-storage. This one denies all of them in
       # azlin-storage and azlin-deliver, on their own code only and not on the crates of the
       # tree they use. Before it, 28 findings of azlin-storage and 2 of azlin-deliver stood in
-      # no gate.
+      # no gate. The second command is the feature set the tests run with: the encryption.
       - name: clippy (azlin-storage and azlin-deliver, every lint, no finding)
         shell: bash
         run: |
           set -o pipefail
           cargo clippy -p azlin-deliver -p azlin-storage --all-targets --no-deps \
             -- -D warnings 2>&1 | tee clippy-storage-deliver.txt
+          cargo clippy -p azlin-deliver -p azlin-storage --all-targets --no-deps \
+            --features azlin-storage/encryption -- -D warnings 2>&1 | tee -a clippy-storage-deliver.txt
 
       - name: clippy summary
         if: always()

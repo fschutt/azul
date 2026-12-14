@@ -82,6 +82,15 @@ fn a_step_lints_azlin_storage_and_azlin_deliver_with_every_default_lint() {
         !step.contains("-A clippy::all") && !step.contains("|| true"),
         "the step allows no lint:\n{step}"
     );
+    assert_eq!(
+        step.matches("cargo clippy -p azlin-deliver -p azlin-storage").count(),
+        2,
+        "the step lints the default features and the encryption:\n{step}"
+    );
+    assert!(
+        step.contains("--features azlin-storage/encryption"),
+        "one of the two commands turns the encryption on:\n{step}"
+    );
 }
 
 #[test]
