@@ -16,6 +16,8 @@
 #      the same fetch code as tools.azlin.io, with a test certificate), and shows that every kind of change is refused:
 #      a changed program, size, manifest, signature, check tool, key, program name; and every exit status.
 #   5. Runs install.ps1 the same way: on Linux with pwsh, on Windows with Windows PowerShell 5.1.
+#   6. azlin_sign: keygen looks at both paths first and leaves no secret behind; sign refuses a secret key file that
+#      others can read (Linux; Windows has no such mode) and an existing signature file.
 #
 # Last line: RESULT | install proof | pass, or FAIL with the number of failed checks.
 set -uo pipefail
@@ -223,6 +225,13 @@ section "test key, signed manifest, filled scripts (a test key only; the release
 run_case "azlin_sign keygen (test key)" 0 "made a key pair: suite 3" "$SIGN" keygen "$WORK/test.secret" "$WORK/test.pub"
 run_case "azlin_sign keygen (second key, for the wrong-key tests)" 0 "made a key pair: suite 3" "$SIGN" keygen "$WORK/other.secret" "$WORK/other.pub"
 run_case "azlin_sign keygen refuses to overwrite a key" 2 "exists" "$SIGN" keygen "$WORK/test.secret" "$WORK/test.pub"
+run_case "azlin_sign keygen refuses when only the public file exists" 2 "exists" "$SIGN" keygen "$WORK/new.secret" "$WORK/test.pub"
+check "azlin_sign keygen left no secret key file behind" test ! -e "$WORK/new.secret"
+run_case "azlin_sign keygen refuses one file for both" 2 "same file" "$SIGN" keygen "$WORK/same.key" "$WORK/same.key"
+check "azlin_sign keygen made no file for both" test ! -e "$WORK/same.key"
+if [ "$OS" = linux ]; then
+  check "azlin_sign keygen makes the secret key file mode 600" test "$(stat -c %a "$WORK/test.secret")" = 600
+fi
 check "the public key is 5,248 hex digits (suite 3)" test "$(tr -d ' \r\n' < "$WORK/test.pub" | wc -c | tr -d ' ')" = 5248
 cp "$VERIFY" "$WORK/fake-program"
 mkdir -p "$WORK/empty"
@@ -272,6 +281,16 @@ run_case "the signature of another manifest is refused" 1 "not verified" "$VERIF
 run_case "a key that is not hex is a bad argument" 2 "not hex" "$VERIFY" "zz" "$M" "$SIG"
 run_case "a missing file is a bad argument" 2 "os error 2" "$VERIFY" "$KEY" "$WORK/none" "$SIG"
 run_case "a wrong number of arguments is a bad argument" 2 "usage" "$VERIFY" "$KEY"
+run_case "azlin_sign sign refuses to overwrite a signature file" 2 "exists" "$SIGN" sign "$WORK/test.secret" "$M" "$SIG"
+if [ "$OS" = linux ]; then
+  cp "$WORK/test.secret" "$WORK/loose.secret"
+  chmod 644 "$WORK/loose.secret"
+  run_case "azlin_sign sign refuses a secret key file that others can read" 2 "chmod 600" "$SIGN" sign "$WORK/loose.secret" "$M" "$WORK/loose.sig"
+  check "azlin_sign sign made no signature for it" test ! -e "$WORK/loose.sig"
+  chmod 600 "$WORK/loose.secret"
+  run_case "azlin_sign sign takes the same file at mode 600" 0 "signed" "$SIGN" sign "$WORK/loose.secret" "$M" "$WORK/loose.sig"
+  run_case "the signature it made verifies" 0 "verified: suite 3" "$VERIFY" "$KEY" "$M" "$WORK/loose.sig"
+fi
 if grep -rqF "$(od -An -tx1 -N32 "$WORK/test.secret" | tr -d ' \n')" "$WORK"/out.* 2> /dev/null; then bad "an output file holds the start of the secret key"; else ok "no output so far holds the start of the secret key"; fi
 
 # ---- 4. install.sh ----
