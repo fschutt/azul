@@ -472,6 +472,23 @@ def check(jobs: dict[str, Job]) -> list[str]:
         will_run(jobs, GATED_MODES[0])
     except ValueError as e:
         problems.append(str(e))
+    # A job without a status function is skipped when a job it needs is skipped. A job behind the gate (the deploy, the registries)
+    # must not be lost that way: its own `if` holds in the mode, so it is meant to run.
+    for mode in GATED_MODES:
+        try:
+            runs = will_run(jobs, mode)
+            for job_id in sorted(behind):
+                if runs[job_id]:
+                    continue
+                own, status_function = evaluate(jobs[job_id].cond, mode)
+                if own and not status_function:
+                    idle = [n for n in jobs[job_id].needs if n in jobs and not runs[n]]
+                    problems.append(
+                        f"job `{job_id}` is behind `{GATE}` and meant to run in the mode `{mode}`, but it would be skipped: "
+                        f"it needs {', '.join('`' + n + '`' for n in idle)}, which does not run in that mode"
+                    )
+        except (UnknownExpression, ValueError):
+            pass
     return problems
 
 

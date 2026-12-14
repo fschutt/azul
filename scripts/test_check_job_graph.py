@@ -223,6 +223,13 @@ class Structure(unittest.TestCase):
         for mode in ("ci", "website", "deploy"):
             self.assertFalse(cjg.will_run(jobs, mode)["build_rust9x"], mode)
 
+    def test_a_deploy_that_waits_for_a_job_that_does_not_run_is_found(self):
+        old = "build_website_skeleton, docs_pdf"
+        text = REAL.replace(old, "build_website_skeleton, coverage, docs_pdf")
+        self.assertNotEqual(text, REAL)
+        problems = cjg.check(cjg.parse_jobs(text))
+        self.assertTrue(any("`deploy_pages`" in p and "`coverage`" in p and "skipped" in p for p in problems), problems)
+
 
 class Verdict(unittest.TestCase):
     def needs_of(self, jobs, overrides=None, mode="website"):
