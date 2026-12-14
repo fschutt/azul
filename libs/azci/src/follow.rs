@@ -628,12 +628,8 @@ pub fn render(id: u64, event: &Event, json: bool) -> String {
     }
 }
 
-/// Looks at the jobs until they have ended or the time is out. Each line goes to `out` as it is made. True when every job ended.
-pub fn watch_jobs(jobs: &[Job], json: bool, timeout: Option<Duration>, out: &mut dyn FnMut(String)) -> bool {
-    watch_jobs_with(jobs, json, timeout, out, &mut |_: &Job, _: &Event| Vec::new())
-}
-
-/// [`watch_jobs`], and `decided` hears of every event after its line was printed. The lines it returns are printed too.
+/// Looks at the jobs until they have ended or the time is out. Each line goes to `out` as it is made, and `decided` hears of every event after
+/// its line was printed; the lines it returns are printed too. True when every job ended.
 pub fn watch_jobs_with(
     jobs: &[Job],
     json: bool,

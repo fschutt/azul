@@ -9,6 +9,11 @@ fn store(name: &str) -> Store {
     Store { root }
 }
 
+/// `watch_jobs_with`, with nobody who decides.
+fn watch_jobs(jobs: &[Job], json: bool, timeout: Option<Duration>, out: &mut dyn FnMut(String)) -> bool {
+    watch_jobs_with(jobs, json, timeout, out, &mut |_: &Job, _: &Event| Vec::new())
+}
+
 /// A job that is in `status` (`ms` long, when it has ended).
 fn job(store: &Store, command: &str, status: Status, exit: Option<i32>, ms: u64) -> Job {
     let job = store.create(&Spec { command: command.to_string(), ..Spec::default() }).unwrap();

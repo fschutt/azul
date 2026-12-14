@@ -7,12 +7,7 @@
 //! Only the names of the markers are looked for. The one value that is read is the session id, and it is used for two small
 //! files of the store (`agent/<digest>/hinted` and `asks`), never printed and never sent anywhere.
 
-use std::{
-    fs,
-    io::Write,
-    path::PathBuf,
-    time::Duration,
-};
+use std::{fs, path::PathBuf, time::Duration};
 
 use crate::{
     follow,
