@@ -203,7 +203,8 @@ fn verify_counts_what_it_checked() {
 #[test]
 fn verify_checks_a_block_that_no_file_names() {
     let keys = keyset();
-    let bytes = quick(&keys, &[("/a/one.txt", b"one".to_vec()), ("/b/two.txt", b"two".to_vec())]);
+    // The second file is a large body, so it has a block of its own whatever the folders are.
+    let bytes = quick(&keys, &[("/a/one.txt", b"one".to_vec()), ("/b/two.txt", pseudo(300_000, 3))]);
     let text = manifest_text(&bytes, &keys);
     let cut = text.find(",{\"path\":\"/b/two.txt\"").unwrap();
     let forged = forge(&bytes, &keys, |_| format!("{}]}}}}", &text[..cut]).replace("\"counts\":{\"files\":2", "\"counts\":{\"files\":1"));
