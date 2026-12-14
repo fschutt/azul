@@ -170,7 +170,7 @@ terminal = [
   "[3/4] Wasmer on the node",
   "[4/4] a smoke job",
   "job 2: passed, 0.1 s",
-  "node example-node is ready: azci run --node example-node -- 'ls'",
+  "Next: azci run --node example-node -- 'ls'",
   "$ azci node ls",
   "example-node      user@example-node:2411",
   "$ azci plan --seconds 60 -- 'echo hello'",
