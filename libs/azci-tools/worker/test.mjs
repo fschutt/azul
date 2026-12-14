@@ -40,7 +40,7 @@ const index = await response.json();
 assert.equal(index.format, 1);
 assert.ok(index.tools.length > 0, "the store lists no tool");
 for (const row of index.tools) {
-  assert.ok(!("source" in row) && !("smoke" in row), `${row.name}: private columns are listed`);
+  assert.ok(row.source === "" && row.smoke === "", `${row.name}: private columns are listed (they are sent empty, the cache of the client needs the columns)`);
   for (const patch of JSON.parse(row.provenance).patches ?? []) {
     assert.ok(!("why" in patch), `${row.name}: the reason of a patch is listed`);
     assert.ok(patch.upstream && patch.sha384, `${row.name}: a patch lost its link or digest`);
@@ -51,7 +51,10 @@ for (const row of index.tools) {
 // chunks of the database. The Worker sends the stored bytes: they must be as many as the row says,
 // and decoded they must have the plain digest.
 const PART = 700_000;
-const objects = [...index.tools, ...(index.tables.artifacts ?? [])];
+// the shape of a folder store: a table is { schema, rows } (the client reads index.tables.artifacts.rows)
+assert.ok(Array.isArray(index.tables.artifacts?.rows), "tables.artifacts is not { schema, rows }");
+const artifactRows = index.tables.artifacts.rows;
+const objects = [...index.tools, ...artifactRows];
 for (const row of objects) {
   assert.ok(["identity", "zstd", "azc1"].includes(row.encoding), `${row.digest}: encoding ${row.encoding}`);
   assert.ok(row.stored_size > 0 && row.stored_size <= row.size, `${row.digest}: stored_size ${row.stored_size}`);
@@ -99,4 +102,4 @@ assert.equal(await status("/v1/index.json", { "if-none-match": '"other"' }), 200
 allowed = false;
 assert.equal(await status("/v1/index.json"), 429);
 
-console.log(`ok: ${index.tools.length} tool(s), ${(index.tables.artifacts ?? []).length} artifact(s); encodings ${[...pick.keys()].join(", ")}; each matches its digest`);
+console.log(`ok: ${index.tools.length} tool(s), ${artifactRows.length} artifact(s); encodings ${[...pick.keys()].join(", ")}; each matches its digest`);

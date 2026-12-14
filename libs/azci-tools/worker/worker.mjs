@@ -49,7 +49,8 @@ async function index(request, env, ctx) {
       env,
       "SELECT * FROM artifacts ORDER BY module, engine, patch_set, compiler, settings, target, cpu",
     );
-    const body = JSON.stringify({ format: 1, tools: rows.map(publicRow), tables: { artifacts } });
+    // The shape of a folder store, as `azci tool replicate` writes it and the client reads it: a table is { schema, rows }.
+    const body = JSON.stringify({ format: 1, tools: rows.map(publicRow), tables: { artifacts: { schema: null, rows: artifacts } } });
     response = new Response(body, {
       headers: {
         "content-type": "application/json",
@@ -74,8 +75,10 @@ async function sha256(text) {
 // What anyone may read about a tool. The reasons for a patch, the smoke test and how the
 // tool was built stay in the database. The patches, their digests and the upstream
 // links are all here, so a tool can be checked against its sources.
+// The columns source and smoke are there and empty: the cache of the client has them as NOT NULL, and a row
+// without them could not be copied into it.
 function publicRow(row) {
-  const { source, smoke, ...shown } = row;
+  const shown = { ...row, source: "", smoke: "" };
   shown.stored_size ??= shown.size;
   try {
     const provenance = JSON.parse(shown.provenance);
