@@ -22,7 +22,7 @@ echo "RESULT | rust | $(rustc --version) | $(cargo --version)"
 git clone -q --depth 2 --no-checkout "$FORK" "$T/src" 2>&1 | tail -n 2
 git -C "$T/src" fetch -q --depth 2 origin "$PR_SHA" 2>&1 | tail -n 2
 git -C "$T/src" checkout -q "$PR_SHA" 2>&1 | tail -n 2
-git -C "$T/src" submodule -q update --init --depth 1 lib/napi wasmer-test-files 2>&1 | tail -n 2
+git -C "$T/src" submodule -q update --init --depth 1 lib/napi wasmer-test-files tests/wast/spec 2>&1 | tail -n 2
 cd "$T/src" || exit 1
 echo "RESULT | ref | head $(git rev-parse HEAD) | parent $(git rev-parse HEAD^) | $([ "$(git rev-parse HEAD)" = "$PR_SHA" ] && echo same || echo DIFFERENT) | $([ "$(git rev-parse --short=7 HEAD^)" = 5684dea ] && echo 'parent is 5684dea (v7.6.0)' || echo 'parent is NOT 5684dea')"
 git log --format='%h %an <%ae> %s' -3 | cut -c1-200

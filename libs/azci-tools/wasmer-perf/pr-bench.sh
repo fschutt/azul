@@ -33,7 +33,7 @@ echo "=================== the two builds"
 git clone -q --no-checkout "$FORK" "$T/src" 2>&1 | tail -n 2
 git -C "$T/src" fetch -q origin "$PR_SHA" 2>&1 | tail -n 2
 git -C "$T/src" checkout -q "$BASE" 2>&1 | tail -n 2
-git -C "$T/src" submodule -q update --init --depth 1 lib/napi 2>&1 | tail -n 2
+git -C "$T/src" submodule -q update --init --depth 1 lib/napi tests/wast/spec 2>&1 | tail -n 2
 echo "RESULT | ref | stock $(git -C "$T/src" rev-parse HEAD) | branch $PR_SHA | parent of the branch $(git -C "$T/src" rev-parse "$PR_SHA^")"
 git -C "$T/src" diff --stat "$BASE" "$PR_SHA" | tail -n 6 | cut -c1-150
 (cd "$T/src" && rustup toolchain install --profile minimal --no-self-update >/dev/null 2>&1; echo "RESULT | rust | $(rustc --version)")
