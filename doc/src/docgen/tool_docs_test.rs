@@ -48,7 +48,7 @@ const BUILT_COMMANDS: &[&str] = &[
     "`azci install mcp --client", "`azci repos`", "`azci artifacts ",
 ];
 
-const CI_IDS: [&str; 9] = ["run", "watch", "plan", "workflows", "machines", "cache-and-tools", "secrets", "agents", "analysis"];
+const CI_IDS: [&str; 10] = ["install", "run", "watch", "plan", "workflows", "machines", "cache-and-tools", "secrets", "agents", "analysis"];
 
 const PROXY_IDS: [&str; 14] = [
     "start-from-a-template",
@@ -272,10 +272,12 @@ fn the_docs_light_the_tab_of_their_product_and_have_its_color() {
 
 // ---- the things that no page of these products may say ------------------------------------------------------
 
+/// The address of the store is allowed in the install lines of the two docs pages only: the test of those lines is
+/// `the_only_address_of_the_store_is_the_install_script_of_azci_and_azproxy` in product_page_test.rs, which reads every page.
 #[test]
 fn the_docs_say_nothing_that_the_pages_of_the_products_may_not() {
     const FORBIDDEN: &[&str] = &[
-        "tools.azlin.io", "azlin-ci-latest", "page-proxy-latest", "faster than", "slower", "windows", "bridge", "gitlab", "upstream",
+        "azlin-ci-latest", "page-proxy-latest", "faster than", "slower", "windows", "bridge", "gitlab", "upstream",
         "patches", "why we patched", "patch story", "optimises files", "optimizes files", "zstd", "minif", "sealed statement", "row-level",
         "postgres", "socket", "video meeting", "open a connection", "no open port", "join code", "lock-out",
     ];
@@ -288,7 +290,6 @@ fn the_docs_say_nothing_that_the_pages_of_the_products_may_not() {
         for private in ["srv1", "srv2", "mac-mini", "gh-ubuntu", "anna-laptop", "pixel8", "EUR", "$ 0", "m4p", "/Users/"] {
             assert!(!content.contains(private), "{path}: {private}");
         }
-        assert!(!html.contains("tools.azlin.io"), "{path}: not even in a link");
     }
 }
 

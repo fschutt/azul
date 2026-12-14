@@ -1242,6 +1242,80 @@ fn every_tile_has_its_file_and_its_rule_in_the_stylesheet() {
     assert!(dir.join("patterns/fleur.svg").exists());
 }
 
+// ---- the install script: the one address of the store a page may show ---------------------------------------------------
+
+/// The one-liner that installs azci, and the one that installs azproxy with the same script.
+const AZCI_ONE_LINER: &str = "curl -fsSL tools.azlin.io/ci.sh | sh";
+const AZPROXY_ONE_LINER: &str = "curl -fsSL tools.azlin.io/ci.sh | sh -s azproxy";
+
+/// The read-first form: download the script, look at it, run it. The last line takes the program name of azproxy as an argument on
+/// the pages of azproxy.
+const READ_FIRST_LINES: [&str; 3] = ["curl -fsSLo ci.sh tools.azlin.io/ci.sh", "less ci.sh", "sh ci.sh"];
+
+/// Every command line of the install that a page of WASM CI or Page Proxy shows, besides the program names the docs and pages already name.
+const INSTALL_LINES: [&str; 5] = [AZCI_ONE_LINER, AZPROXY_ONE_LINER, READ_FIRST_LINES[0], READ_FIRST_LINES[1], READ_FIRST_LINES[2]];
+
+/// Every page that the generators of these tests write: the product pages, the pages of the tools and the two docs pages, by path.
+fn every_page_written_by_the_generators() -> Vec<(String, String)> {
+    let map = map();
+    let mut all = pages(&map);
+    all.extend(crate::docgen::tool_pages::pages(&map).expect("the pages of the tools"));
+    all.extend(crate::docgen::tool_docs::pages(&map).expect("the docs pages"));
+    all
+}
+
+#[test]
+fn the_only_address_of_the_store_is_the_install_script_of_azci_and_azproxy() {
+    // the command lines that name the store, longest first, and the pages that may show each
+    let on_azci = ["ci", "ci/ctl", "ci/docs"];
+    let on_azproxy = ["pages/proxy", "pages/proxy/docs"];
+    let both: Vec<&str> = on_azci.iter().chain(on_azproxy.iter()).copied().collect();
+    let lines: [(&str, Vec<&str>); 3] = [
+        (AZPROXY_ONE_LINER, on_azproxy.to_vec()),
+        (AZCI_ONE_LINER, on_azci.to_vec()),
+        (READ_FIRST_LINES[0], both),
+    ];
+    assert!(AZCI_ONE_LINER.ends_with("tools.azlin.io/ci.sh | sh") && READ_FIRST_LINES[0].ends_with("tools.azlin.io/ci.sh"), "nothing after /ci.sh");
+    let all = every_page_written_by_the_generators();
+    for (path, html) in &all {
+        let mut rest = html.clone();
+        for (line, allowed) in &lines {
+            let line = esc(line);
+            if rest.contains(&line) {
+                assert!(allowed.contains(&path.as_str()), "{path}: shows `{line}`, which belongs to {allowed:?}");
+            }
+            rest = rest.replace(&line, "");
+        }
+        assert!(!rest.contains("tools.azlin.io"), "{path}: the address of the store is in more than the install lines");
+    }
+    // the five pages have the lines they show: the one-liner of the program first, then the read-first form
+    for (path, one_liner, last_line) in [
+        ("ci", AZCI_ONE_LINER, "sh ci.sh"),
+        ("ci/ctl", AZCI_ONE_LINER, "sh ci.sh"),
+        ("ci/docs", AZCI_ONE_LINER, "sh ci.sh"),
+        ("pages/proxy", AZPROXY_ONE_LINER, "sh ci.sh azproxy"),
+        ("pages/proxy/docs", AZPROXY_ONE_LINER, "sh ci.sh azproxy"),
+    ] {
+        let html = &all.iter().find(|(p, _)| p == path).unwrap_or_else(|| panic!("{path}")).1;
+        let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{path}: `{text}` is not on the page"));
+        assert!(at(one_liner) < at(READ_FIRST_LINES[0]), "{path}: the one-liner comes before the read-first form");
+        assert!(at(READ_FIRST_LINES[0]) < at(READ_FIRST_LINES[1]) && at(READ_FIRST_LINES[1]) < at(last_line), "{path}: download, read, run");
+    }
+    // the read-first form of azproxy names the program, the one of azci does not
+    for path in ["ci", "ci/ctl", "ci/docs"] {
+        let html = &all.iter().find(|(p, _)| p == path).unwrap().1;
+        assert!(!html.contains("sh ci.sh azproxy") && !html.contains("-s azproxy"), "{path}");
+    }
+    // the first command of the pages of WASM CI and of the page of Page Proxy is the one-liner
+    for (path, one_liner) in [("ci", AZCI_ONE_LINER), ("ci/ctl", AZCI_ONE_LINER), ("pages/proxy", AZPROXY_ONE_LINER)] {
+        let html = &all.iter().find(|(p, _)| p == path).unwrap().1;
+        let main = &html[html.find("<main").unwrap()..];
+        let first = main.find("<span class=\"command\">").expect("a command");
+        let command = &main[first + "<span class=\"command\">".len()..];
+        assert_eq!(&command[..command.find("</span>").unwrap()], esc(one_liner), "{path}: the first command on the page");
+    }
+}
+
 // ---- /ci: the flows, and no line about the outputs ------------------------------------------------------------------
 
 /// The boxes of /ci in the order of the flows a person goes through, each with the start of the command that its session shows. The
@@ -1308,12 +1382,16 @@ fn the_four_pages() -> Vec<(String, String)> {
 
 
 #[test]
-fn wasm_ci_has_the_ten_flows_in_order_each_with_its_command_and_nothing_else_before_the_drive_block() {
+fn wasm_ci_has_the_install_block_then_the_ten_flows_in_order_each_with_its_command_and_nothing_else_before_the_drive_block() {
     let data = data_of("ci");
     let names: Vec<&str> = data.features.iter().map(|f| f.name.as_str()).collect();
-    let mut want: Vec<&str> = CI_SECTIONS.iter().map(|(name, _)| *name).collect();
+    let mut want: Vec<&str> = vec!["Install with one command"];
+    want.extend(CI_SECTIONS.iter().map(|(name, _)| *name));
     want.push("Integrated with AzDrive");
-    assert_eq!(names, want, "the flows come in this order, then the block of AzDrive");
+    assert_eq!(names, want, "the install block, the flows in this order, then the block of AzDrive");
+    // the first command of the page is the one-liner, in the band; the block under the band holds the read-first form
+    assert_eq!(data.hero_terminal[0], format!("$ {AZCI_ONE_LINER}"), "the first command of the page installs azci");
+    assert_eq!(data.features[0].terminal, READ_FIRST_LINES.iter().map(|l| format!("$ {l}")).collect::<Vec<_>>());
     let html = written("ci");
     let mut at = 0;
     for (name, command) in CI_SECTIONS {
@@ -1399,7 +1477,10 @@ fn the_commands_on_ci_are_commands_of_the_program_and_none_has_an_os_flag() {
             assert!(AZCI_VERBS.contains(&verb), "`azci {rest}`: the program has no command `{verb}`");
             assert!(!line.contains("--os "), "`{line}`: the program has no --os flag");
         } else {
-            assert!(["echo ", "cat ", "git "].iter().any(|p| line.starts_with(p)), "`{line}` is no command of the program, and no shell line next to one");
+            assert!(
+                ["echo ", "cat ", "git "].iter().any(|p| line.starts_with(p)) || INSTALL_LINES.contains(&line),
+                "`{line}` is no command of the program, and no shell line next to one"
+            );
         }
     }
     assert!(azci > 20, "{azci} commands of the program are shown");
@@ -1475,9 +1556,10 @@ fn no_page_of_ci_or_pages_has_a_table_because_a_table_does_not_read_on_a_phone()
 
 #[test]
 fn the_four_pages_say_nothing_that_the_azci_session_forbids() {
-    // section 4 of the input: no speed claim, no story of the patches, no store address, no system that is not built, no name of a bridge
+    // section 4 of the input: no speed claim, no story of the patches, no system that is not built, no name of a bridge. The address of
+    // the store is allowed in the install lines only: see `the_only_address_of_the_store_is_the_install_script_of_azci_and_azproxy`
     const FORBIDDEN: &[&str] = &[
-        "tools.azlin.io", "azlin-ci-latest", "page-proxy-latest", "faster than", "slower", "windows", "bridge", "gitlab", "upstream",
+        "azlin-ci-latest", "page-proxy-latest", "faster than", "slower", "windows", "bridge", "gitlab", "upstream",
         "patches", "why we patched", "patch story", "optimises files", "optimizes files", "zstd", "minif", "sealed statement", "row-level",
         "postgres", "socket", "video meeting", "open a connection", "no open port", "join code", "lock-out",
     ];
@@ -1486,7 +1568,6 @@ fn the_four_pages_say_nothing_that_the_azci_session_forbids() {
         for word in FORBIDDEN {
             assert!(!text.contains(word), "{path}: the page says `{word}`");
         }
-        assert!(!html.contains("tools.azlin.io"), "{path}: not even in a link");
     }
     // the tag of a release is in the links of the boxes, which the deploy greys out until the release has its files, and nowhere else
     let all = crate::docgen::tool_pages::pages(&map()).unwrap();

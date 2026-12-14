@@ -34,6 +34,22 @@ In AzDrive, right-click a folder and choose Package as page. The file is publish
 
 ## Install the proxy
 
+The program `azproxy` runs on this computer. One command installs it:
+
+```
+curl -fsSL tools.azlin.io/ci.sh | sh -s azproxy
+```
+
+To read the script first, download it, look at it, and run it:
+
+```
+curl -fsSLo ci.sh tools.azlin.io/ci.sh
+less ci.sh
+sh ci.sh azproxy
+```
+
+The script is the one that installs azci, with the program name as its argument. It checks the size and the sha384 of the file, and stops with exit code 1 on a mismatch. It never uses sudo.
+
 A page is served in one of two modes. In link mode, the share link is the page. In proxy mode, a computer that runs Page Proxy serves it. `azproxy install` puts the proxy on a Linux server over ssh.
 
 ```

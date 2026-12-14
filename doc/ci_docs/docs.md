@@ -1,5 +1,31 @@
 # WASM CI documentation
 
+## Install
+
+`ci.sh` installs azci on this machine. One command downloads it and runs it:
+
+```
+curl -fsSL tools.azlin.io/ci.sh | sh
+```
+
+To read the script first, download it, look at it, and run it:
+
+```
+curl -fsSLo ci.sh tools.azlin.io/ci.sh
+less ci.sh
+sh ci.sh
+```
+
+The script picks the build for the CPU of this machine. It checks the size and the sha384 of the file. On a mismatch it stops with exit code 1 and changes nothing else. It never uses sudo, starts no service, does not change the shell profile and does not start azci.
+
+The file goes to `$HOME/.local/bin/azci`. A new file is renamed over the old one in the same folder, and the old one stays as `azci.prev`. Run as root, the script installs into the home of root and says so.
+
+The script covers Linux x86-64, Linux arm64 and macOS Apple Silicon. On any other system it says so and stops. It prints what it found, the build it chose with its address, the line `sha384 verified: <hex>`, the place of the file and how to put that folder on the PATH. It trusts TLS and the host, which serves both the script and the program.
+
+- `sh ci.sh --list`: Print every build in the list.
+- `AZCI_VERSION=<version>`: Install another version.
+- `AZCI_STORE_URL=<address>`: Take the files from another store.
+
 ## Run
 
 `azci help` prints the commands with their options. A job finds `CI`, `GITHUB_REPOSITORY`, `GITHUB_SHA`, `GITHUB_REF`, `GITHUB_ENV` and `GITHUB_OUTPUT` as on GitHub, and has no network.

@@ -77,7 +77,7 @@ release = { repo = "fschutt/azul", tag = "azlin-ci-latest", checksums = "SHA256S
 platforms = ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64"]
 files = { linux-x86_64 = "AzCI-linux-x86_64.tar.gz", linux-arm64 = "AzCI-linux-arm64.tar.gz", macos-arm64 = "AzCI-macos-arm64.tar.gz", macos-x86_64 = "AzCI-macos-x86_64.tar.gz" }
 install = """
-Download the file of your system. Azlin CI is one file with nothing else to install. On Linux, unpack it and put it on your path:
+To install by hand, download the file of your system. Azlin CI is one file with nothing else to install. On Linux, unpack it and put it on your path with sudo:
 
 ```bash
 tar -xzf AzCI-linux-x86_64.tar.gz
@@ -112,6 +112,26 @@ fits = """
 Azlin CI is the command line of [WASM CI](/ci). That page shows how a run spreads over your machines and where your secrets stay.
 """
 
+[[tool.feature]]
+name = "Install with one command"
+text = "The first command installs azci on this machine. To read the script first, type the three commands under it."
+items = [
+  "It picks the build for the CPU of this machine.",
+  "A wrong size or sha384 stops it with exit code 1, and nothing changes.",
+  "It never uses sudo, starts no service and leaves the shell profile alone.",
+  "The file goes to $HOME/.local/bin/azci. The old one stays as azci.prev.",
+  "It prints the chosen build, where the file is, and how to set PATH.",
+  "It covers Linux x86-64, Linux arm64 and macOS Apple Silicon.",
+  "On any other system it says so and stops.",
+  "It trusts TLS and the host, which serves the script and the program.",
+]
+terminal = [
+  "$ curl -fsSL tools.azlin.io/ci.sh | sh",
+  "$ curl -fsSLo ci.sh tools.azlin.io/ci.sh",
+  "$ less ci.sh",
+  "$ sh ci.sh",
+]
+
 [[tool]]
 path = "/pages/proxy"
 product = "pages"
@@ -123,6 +143,26 @@ platforms = ["linux-x86_64", "linux-arm64"]
 files = { linux-x86_64 = "AzPageProxy-linux-x86_64.tar.gz", linux-arm64 = "AzPageProxy-linux-arm64.tar.gz" }
 preview = "sharedot_mesh"
 docs = "/pages/proxy/docs"
+
+[[tool.feature]]
+name = "Install it locally"
+text = "One command installs azproxy on this computer. To read the script first, type the three commands under it."
+items = [
+  "It is the script that installs azci. The program name is its argument.",
+  "It picks the build for the CPU of this computer.",
+  "A wrong size or sha384 stops it with exit code 1, and nothing changes.",
+  "It never uses sudo, starts no service and leaves the shell profile alone.",
+  "It prints the chosen build, where the file is, and how to set PATH.",
+  "It covers Linux x86-64, Linux arm64 and macOS Apple Silicon.",
+  "On any other system it says so and stops.",
+  "It trusts TLS and the host, which serves the script and the program.",
+]
+terminal = [
+  "$ curl -fsSL tools.azlin.io/ci.sh | sh -s azproxy",
+  "$ curl -fsSLo ci.sh tools.azlin.io/ci.sh",
+  "$ less ci.sh",
+  "$ sh ci.sh azproxy",
+]
 
 [[tool]]
 path = "/apps/drive/server"

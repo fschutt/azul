@@ -9,8 +9,8 @@
 //! `Download <name>`).
 //!
 //! A tool may also have blocks of its own (`[[tool.feature]]`): the blocks of a product page, with the same
-//! limits and the same two columns, between the band and the boxes. The page of Page Proxy uses them for what
-//! the user sees in AzWorkspace.
+//! limits and the same two columns, between the band and the boxes. The pages of Azlin CI and Page Proxy have one
+//! each: the command that installs the program, with the form that reads the script first.
 //!
 //! The boxes show the real files. The address of a file comes from one function,
 //! [`downloads::release_asset_url`], so the day the downloads go through another host, one place changes.

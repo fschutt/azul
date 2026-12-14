@@ -861,15 +861,35 @@ fn the_page_of_azlin_ci_shows_the_command_with_no_os_flag_the_check_with_its_exi
     assert!(!tool.files.contains_key("windows-x86_64"));
     let html = written("/ci/ctl");
     assert!(!html.contains("Windows") && !html.contains("--os linux"), "{html}");
-    assert!(tool.features.is_empty(), "the sections of WASM CI are on its product page, not here");
+    // the one block of the page installs the program: the sections of WASM CI are on its product page, not here
+    assert_eq!(tool.features.len(), 1, "{:?}", tool.features.iter().map(|f| &f.name).collect::<Vec<_>>());
+    let install = &tool.features[0];
+    assert_eq!(install.name, "Install with one command");
+    assert_eq!(
+        install.terminal,
+        ["$ curl -fsSL tools.azlin.io/ci.sh | sh", "$ curl -fsSLo ci.sh tools.azlin.io/ci.sh", "$ less ci.sh", "$ sh ci.sh"],
+        "the one-liner first, then the read-first form"
+    );
+    // the manual download stays below it, with the sudo that it needs
+    assert!(tool.install.contains("sudo install azci /usr/local/bin/") && tool.install.contains("with sudo"), "{}", tool.install);
+    assert!(!install.items.iter().any(|i| i.contains("sudo") && !i.contains("never uses sudo")), "the one-liner never uses sudo: {:?}", install.items);
+    let band_end = html.find("</section>").unwrap();
+    assert!(html[band_end..].contains("<section class=\"feature-section\" aria-label=\"Install with one command\">"), "the install block is under the band");
+    assert!(html.find("Install with one command").unwrap() < html.find("<h2 id=\"downloads\">").unwrap(), "the one-liner comes before the downloads");
 }
 
 #[test]
-fn page_proxy_is_the_band_the_downloads_and_the_link_to_the_documentation_and_nothing_between() {
+fn page_proxy_is_the_band_the_install_block_the_downloads_and_the_link_to_the_documentation_and_nothing_else() {
     let tool = tool("/pages/proxy");
     assert!(tool.summary.starts_with("Page Proxy keeps your pages in memory and serves many sites from one computer."), "line 1: {}", tool.summary);
     assert_eq!(tool.docs.as_deref(), Some("/pages/proxy/docs"));
-    assert!(tool.features.is_empty(), "the blocks of Page Proxy are in the documentation");
+    // the first thing on the page is to install azproxy locally: the one-liner of the program, then the read-first form
+    assert_eq!(tool.features.len(), 1, "the one block of Page Proxy installs it; the rest is in the documentation");
+    assert_eq!(tool.features[0].name, "Install it locally");
+    assert_eq!(
+        tool.features[0].terminal,
+        ["$ curl -fsSL tools.azlin.io/ci.sh | sh -s azproxy", "$ curl -fsSLo ci.sh tools.azlin.io/ci.sh", "$ less ci.sh", "$ sh ci.sh azproxy"],
+    );
     let html = written("/pages/proxy");
     assert!(html.contains(&format!("<p class=\"hero-subtitle\">{}</p>", esc(&tool.summary))), "the summary is under the title");
     // the band has the Download button and the link to the documentation under it
@@ -879,16 +899,24 @@ fn page_proxy_is_the_band_the_downloads_and_the_link_to_the_documentation_and_no
         band.contains("href=\"#downloads\">Download</a></p>\n<p class=\"app-links\"><a href=\"/pages/proxy/docs\">Documentation</a></p>"),
         "{band}"
     );
-    // the next section of the page is the downloads: no block, no screen, no sentence between the band and them
+    // the next section of the page is the install block, and the one after it is the downloads: no other block, no screen, no sentence
     let rest = &html[band_end..];
-    let section_start = rest.find("<section").unwrap();
-    let section_end = section_start + rest[section_start..].find("</section>").unwrap();
-    assert!(rest[section_start..].starts_with("<section class=\"app-section\">\n<div class=\"container\">\n<h2 id=\"downloads\">Downloads</h2>"), "{}", &rest[section_start..section_start + 200]);
-    let between = &rest[..section_start];
-    assert!(!between.contains("feature-section") && !between.contains("<h2"), "nothing between the band and the downloads: {between}");
-    let after = &rest[section_end..];
+    let block_start = rest.find("<section").unwrap();
+    assert!(
+        rest[block_start..].starts_with("<section class=\"feature-section\" aria-label=\"Install it locally\">"),
+        "{}",
+        &rest[block_start..block_start + 200]
+    );
+    let block_end = block_start + rest[block_start..].find("</section>").unwrap() + "</section>".len();
+    let after_block = &rest[block_end..];
+    let section_start = after_block.find("<section").unwrap();
+    assert!(after_block[section_start..].starts_with("<section class=\"app-section\">\n<div class=\"container\">\n<h2 id=\"downloads\">Downloads</h2>"), "{}", &after_block[section_start..section_start + 200]);
+    let between = &after_block[..section_start];
+    assert!(!between.contains("feature-section") && !between.contains("<h2"), "nothing between the install block and the downloads: {between}");
+    let section_end = section_start + after_block[section_start..].find("</section>").unwrap();
+    let after = &after_block[section_end..];
     assert!(!after.contains("feature-section") && !after.contains("<h2 class=\"feature-title\">"), "nothing under the downloads either");
-    assert_eq!(main_of(&html).matches("<h2").count(), 1, "the one heading of the page, below the title, is `Downloads`");
+    assert_eq!(main_of(&html).matches("<h2").count(), 2, "the headings of the page, below the title, are the install block and `Downloads`");
     assert!(!html.contains("pf-caption") && !html.contains("role=\"region\" aria-label=\"Screen:"), "no screen on the page");
     // the downloads are the boxes of the two systems and the tile of the checksums
     assert_eq!(headings(downloads_block(&html)), and_checksums(&["Linux x86-64", "Linux arm64"]));
