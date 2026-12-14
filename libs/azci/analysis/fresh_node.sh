@@ -42,7 +42,7 @@ fi
 INGEST="$W/ingest"
 mkdir -p "$INGEST"
 start=$(now)
-AZCI_OUT="$INGEST" bash libs/azci-tools/ingest.sh coreutils tar awk 2>&1 | tail -n 25 | cut -c1-200 | sed 's/^/FRESH ingest: /'
+AZCI_OUT="$INGEST" bash libs/azci-tools/ingest.sh bash coreutils tar awk 2>&1 | tail -n 25 | cut -c1-200 | sed 's/^/FRESH ingest: /'
 echo "FRESH ingest took $(since "$start") s"
 WASMER=
 if [ -x "$INGEST/wasmer/bin/wasmer" ]; then WASMER="$INGEST/wasmer/bin/wasmer"; else WASMER=$(command -v wasmer || true); fi

@@ -91,7 +91,7 @@ if [ "$PART" = own ]; then
   INGEST="$PWD/target/ingest"
   mkdir -p "$INGEST"
   start=$(date +%s)
-  AZCI_OUT="$INGEST" bash libs/azci-tools/ingest.sh coreutils tar awk 2>&1 | tail -n 40 | cut -c1-200 | sed 's/^/J ingest: /'
+  AZCI_OUT="$INGEST" bash libs/azci-tools/ingest.sh bash coreutils tar awk 2>&1 | tail -n 40 | cut -c1-200 | sed 's/^/J ingest: /'
   echo "J ingest took $(( $(date +%s) - start )) s"
   ls -l "$INGEST/files" 2>/dev/null | awk 'NR > 1 {print "J ingested: " $5 " " $9}'
   STORE="$PWD/target/own-store.db"
