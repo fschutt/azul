@@ -101701,6 +101701,30 @@
                                         "tree is a drop target (every row accepts a drag over it)."
                                     ]
                                 },
+                                "on_scroll": {
+                                    "type": "OptionTreeViewOnNodeClick",
+                                    "doc": [
+                                        "Optional callback fired when a scroll settles, or a key aims at a row outside the window, with the index of the first row (in the order the rows are drawn, closed nodes' children not counted) the app should hand to the window (`with_window`)."
+                                    ]
+                                },
+                                "first_row": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "The first row of the window, counted in the order the rows are drawn (see `with_window`)."
+                                    ]
+                                },
+                                "window_rows": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "The number of rows the tree draws, from `first_row` on; 0 draws every row (see `with_window`)."
+                                    ]
+                                },
+                                "row_height": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "The height of a row in px, which the spacers of a window count in."
+                                    ]
+                                },
                                 "theme": {
                                     "type": "OptionUiTheme",
                                     "doc": [
@@ -101955,6 +101979,107 @@
                                     ]
                                 },
                                 "fn_body": "object.with_on_node_drop(data, callback)"
+                            },
+                            "set_window": {
+                                "doc": [
+                                    "The window: the tree draws `window_rows` rows from the row `first_row` on, counted in the order they are drawn (a closed node's children are not rows), each `row_height` px tall; 0 rows draws them all.",
+                                    "",
+                                    "The rows above and below the window are two spacers, so the tree scrolls over all its rows. The tree itself (the nodes and their state) is still the app's whole tree; only the rows in the window are built. When a scroll settles, or an arrow key aims at a row outside the window, `on_scroll` hears the index of the row the app should put in view, and the app hands the window around it and rebuilds. A screen reader hears the place of a row among all rows (`position_in_set`) and their number (`size_of_set`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "first_row": "usize"
+                                    },
+                                    {
+                                        "window_rows": "usize"
+                                    },
+                                    {
+                                        "row_height": "usize"
+                                    }
+                                ],
+                                "fn_body": "object.set_window(first_row, window_rows, row_height)"
+                            },
+                            "with_window": {
+                                "doc": [
+                                    "Builder method for `set_window`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "first_row": "usize"
+                                    },
+                                    {
+                                        "window_rows": "usize"
+                                    },
+                                    {
+                                        "row_height": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "TreeView"
+                                },
+                                "fn_body": "object.with_window(first_row, window_rows, row_height)"
+                            },
+                            "set_on_scroll": {
+                                "doc": [
+                                    "Sets the callback that hears the row to put in view when a scroll settles or a key aims outside the window."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "data": "RefAny"
+                                    },
+                                    {
+                                        "callback": "TreeViewOnNodeClickCallback"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "data": [
+                                        "Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`)."
+                                    ],
+                                    "callback": [
+                                        "Callback of type `TreeViewOnNodeClickCallback` invoked by `TreeView::set_on_scroll`; its index is a row of the window's order, not a node index."
+                                    ]
+                                },
+                                "fn_body": "object.set_on_scroll(data, callback)"
+                            },
+                            "with_on_scroll": {
+                                "doc": [
+                                    "Builder method: sets the scroll callback."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "data": "RefAny"
+                                    },
+                                    {
+                                        "callback": "TreeViewOnNodeClickCallback"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "data": [
+                                        "Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`)."
+                                    ],
+                                    "callback": [
+                                        "Callback of type `TreeViewOnNodeClickCallback` invoked by `TreeView::with_on_scroll`; its index is a row of the window's order, not a node index."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "TreeView",
+                                    "doc": [
+                                        "Updated `TreeView` with `on scroll` configured, allowing chained builder calls."
+                                    ]
+                                },
+                                "fn_body": "object.with_on_scroll(data, callback)"
                             }
                         },
                         "repr": "C"

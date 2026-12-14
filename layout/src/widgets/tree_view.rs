@@ -2,6 +2,16 @@
 //!
 //! Provides [`TreeView`] and [`TreeViewNode`] for building hierarchical
 //! tree structures with click callbacks and recursive DOM rendering.
+//!
+//! THOUSANDS OF ROWS: a tree builds every row an open node shows, so a node with ten thousand
+//! children is ten thousand rows. [`TreeView::with_window`] builds a window of them instead: the
+//! rows `first_row..` of the rows in the order they are drawn (a closed node's children are not
+//! rows), each `row_height` px tall, between a spacer for the rows above and one for the rows
+//! below, so the tree scrolls over all its rows. The tree the app hands in is still the whole
+//! tree, nodes and state; only the window's rows become nodes of the DOM. When a scroll settles,
+//! or an arrow key aims at a row outside the window, `on_scroll` hears the index of the row to put
+//! in view, and the app hands the window around it. A screen reader hears the place of a row
+//! among all rows and their number.
 
 use azul_core::{
     callbacks::{CoreCallback, CoreCallbackData, Update},
@@ -373,6 +383,14 @@ pub struct TreeView {
     /// Optional callback fired when a drag is dropped on a row; with it, the
     /// tree is a drop target (every row accepts a drag over it).
     pub on_node_drop: OptionTreeViewOnNodeDrop,
+    /// Optional callback fired when a scroll settles, or a key aims at a row outside the window, with the index of the first row (in the order the rows are drawn, closed nodes' children not counted) the app should hand to the window (`with_window`).
+    pub on_scroll: OptionTreeViewOnNodeClick,
+    /// The first row of the window, counted in the order the rows are drawn (see `with_window`).
+    pub first_row: usize,
+    /// The number of rows the tree draws, from `first_row` on; 0 draws every row (see `with_window`).
+    pub window_rows: usize,
+    /// The height of a row in px, which the spacers of a window count in.
+    pub row_height: usize,
     /// Widget theme pinned via `with_theme`, or `None` to follow the application theme (`AppConfig::with_theme` / `CallbackInfo::set_theme`, defaulting to `Flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
@@ -394,8 +412,62 @@ impl TreeView {
             on_node_click: None.into(),
             on_node_toggle: None.into(),
             on_node_drop: None.into(),
+            on_scroll: None.into(),
+            first_row: 0,
+            window_rows: 0,
+            row_height: DEFAULT_ROW_PX,
             theme: crate::widgets::themes::OptionUiTheme::None,
         }
+    }
+
+    /// The window: the tree draws `window_rows` rows from the row `first_row` on, counted in the order they are drawn (a closed node's children are not rows), each `row_height` px tall; 0 rows draws them all.
+    ///
+    /// The rows above and below the window are two spacers, so the tree scrolls over all its rows. The tree itself (the nodes and their state) is still the app's whole tree; only the rows in the window are built. When a scroll settles, or an arrow key aims at a row outside the window, `on_scroll` hears the index of the row the app should put in view, and the app hands the window around it and rebuilds. A screen reader hears the place of a row among all rows (`position_in_set`) and their number (`size_of_set`).
+    pub const fn set_window(&mut self, first_row: usize, window_rows: usize, row_height: usize) {
+        self.first_row = first_row;
+        self.window_rows = window_rows;
+        self.row_height = row_height;
+    }
+
+    /// Builder method for `set_window`.
+    #[must_use]
+    pub const fn with_window(mut self, first_row: usize, window_rows: usize, row_height: usize) -> Self {
+        self.set_window(first_row, window_rows, row_height);
+        self
+    }
+
+    /// Sets the callback that hears the row to put in view when a scroll settles or a key aims outside the window.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TreeViewOnNodeClickCallback` invoked by `TreeView::set_on_scroll`; its index is a row of the window's order, not a node index.
+    pub fn set_on_scroll<C: Into<TreeViewOnNodeClickCallback>>(&mut self, data: RefAny, callback: C) {
+        self.on_scroll = Some(TreeViewOnNodeClick {
+            callback: callback.into(),
+            refany: data,
+        })
+        .into();
+    }
+
+    /// Builder method: sets the scroll callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TreeViewOnNodeClickCallback` invoked by `TreeView::with_on_scroll`; its index is a row of the window's order, not a node index.
+    ///
+    /// # Returns
+    ///
+    /// Updated `TreeView` with `on scroll` configured, allowing chained builder calls.
+    #[must_use]
+    pub fn with_on_scroll<C: Into<TreeViewOnNodeClickCallback>>(
+        mut self,
+        data: RefAny,
+        callback: C,
+    ) -> Self {
+        self.set_on_scroll(data, callback);
+        self
     }
 
     /// Pin the widget theme: the tree keeps this look whatever the app theme
@@ -557,6 +629,23 @@ impl TreeView {
                 Class(AzString::from_const_str(marker)),
             ]),
         };
+        // The window: of the rows in the order they are drawn, `window_rows`
+        // from `first_row` on. The Tab stop is the selected row, or - when the
+        // window does not hold it - the window's nearest row.
+        let window = (self.window_rows > 0).then(|| {
+            let total = count_visible(&root);
+            let first = self.first_row.min(total.saturating_sub(1));
+            let end = first.saturating_add(self.window_rows).min(total);
+            let selected = first_selected_visible(&root, &mut 0).unwrap_or(0);
+            TreeWindow {
+                first,
+                end,
+                total,
+                row_px: self.row_height.max(1),
+                stop: selected.clamp(first, end.saturating_sub(1).max(first)),
+                on_scroll: self.on_scroll.clone(),
+            }
+        });
         let rows = RowContext {
             on_click: self.on_node_click,
             on_toggle: self.on_node_toggle,
@@ -564,21 +653,51 @@ impl TreeView {
             stop,
             look,
             badge,
+            window,
+            visible: core::cell::Cell::new(0),
         };
 
         let mut children = Vec::new();
         let mut index: usize = 0;
-        render_rows(&root, &rows, &mut index, &mut children);
+        render_rows(&root, &rows, &mut index, None, &mut children);
 
-        Dom::create_div()
+        let mut tree = Dom::create_div()
             .with_css_props(container)
             .with_ids_and_classes(classes)
             // The tree itself; its rows are the items (`render_rows`).
             .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                 role: azul_core::a11y::AccessibilityRole::Outline,
+                size_of_set: rows.window.as_ref().map(|w| w.total).into(),
                 ..Default::default()
-            })
-            .with_children(DomVec::from_vec(children))
+            });
+        if let Some(w) = &rows.window {
+            // The rows above and below the window are spacers, and the box
+            // hears a scroll that settles.
+            #[allow(clippy::cast_precision_loss)]
+            let spacer = |count: usize, which: &'static str| {
+                Dom::create_div()
+                    .with_css_props(CssPropertyWithConditionsVec::from_vec(vec![
+                        crate::widgets::themes::decl::px_height(count as f32 * w.row_px as f32),
+                        crate::widgets::themes::decl::no_shrink(),
+                        crate::widgets::themes::decl::grow(0),
+                    ]))
+                    .with_key((TREE_KEY, which))
+            };
+            children.insert(0, spacer(w.first, "top"));
+            children.push(spacer(w.total.saturating_sub(w.end), "bottom"));
+            tree = tree.with_callbacks(
+                vec![crate::widgets::list_view::scroll_settled_hook(
+                    on_tree_scroll_settled,
+                    RefAny::new(TreeScrollData {
+                        row_px: w.row_px,
+                        total: w.total,
+                        on_scroll: w.on_scroll.clone(),
+                    }),
+                )]
+                .into(),
+            );
+        }
+        tree.with_children(DomVec::from_vec(children))
     }
 }
 
@@ -662,6 +781,58 @@ struct RowContext {
     look: TreeViewLook,
     /// The style of a node's badge.
     badge: TreeViewBadgeLook,
+    /// The window of rows the tree builds, when it builds a window.
+    window: Option<TreeWindow>,
+    /// How many rows have been drawn or skipped so far, in drawing order.
+    visible: core::cell::Cell<usize>,
+}
+
+/// The key of a spacer or a row of a windowed tree: a row is the same row,
+/// with its focus, whichever window it is built in.
+const TREE_KEY: u8 = 0x54;
+
+/// The window a tree builds: the rows `first..end` of `total`, in the order the
+/// rows are drawn.
+struct TreeWindow {
+    first: usize,
+    end: usize,
+    total: usize,
+    /// A row's height in px.
+    row_px: usize,
+    /// The row that holds the tree's one Tab stop (a row of the window).
+    stop: usize,
+    on_scroll: OptionTreeViewOnNodeClick,
+}
+
+/// A row's height in px when the app names none.
+const DEFAULT_ROW_PX: usize = 24;
+
+/// The rows of the tree in the order they are drawn: the node and, when it
+/// is open, the rows of its children.
+fn count_visible(node: &TreeViewNode) -> usize {
+    1 + if node.is_expanded {
+        node.children.as_slice().iter().map(count_visible).sum()
+    } else {
+        0
+    }
+}
+
+/// The place, among the rows in the order they are drawn, of the first
+/// selected row a user can see.
+fn first_selected_visible(node: &TreeViewNode, position: &mut usize) -> Option<usize> {
+    let current = *position;
+    *position += 1;
+    if node.is_selected {
+        return Some(current);
+    }
+    if node.is_expanded {
+        for child in node.children.as_slice() {
+            if let Some(found) = first_selected_visible(child, position) {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
 /// The depth-first index of the first selected node a user can SEE (every
@@ -704,14 +875,22 @@ fn render_node(
         stop: *index,
         look: crate::widgets::themes::flat::tree_view_look(),
         badge: crate::widgets::themes::flat::tree_view_badge_look(),
+        window: None,
+        visible: core::cell::Cell::new(0),
     };
-    render_rows(node, &rows, index, out);
+    render_rows(node, &rows, index, None, out);
 }
 
-fn render_rows(node: &TreeViewNode, rows: &RowContext, index: &mut usize, out: &mut Vec<Dom>) {
-    let current_index = *index;
-    *index += 1;
-
+/// A row of the tree: the disclosure, the node's own icon, the label and the
+/// badge, with the handlers of a row. `visible` is its place among the rows in the
+/// order they are drawn.
+fn row_dom(
+    node: &TreeViewNode,
+    rows: &RowContext,
+    current_index: usize,
+    visible: usize,
+    parent: Option<usize>,
+) -> Dom {
     // A parent: it has children, loaded or still to load.
     let has_children = node.has_children();
     let children_loaded = !node.children.as_slice().is_empty();
@@ -722,6 +901,15 @@ fn render_rows(node: &TreeViewNode, rows: &RowContext, index: &mut usize, out: &
         (&look.row_selected, &look.icon_selected, &look.label_selected)
     } else {
         (&look.row, &look.icon, &look.label)
+    };
+    // A row of a window is exactly as tall as the spacers count it, and never
+    // grows or shrinks.
+    let row_style = match &rows.window {
+        Some(w) => crate::widgets::themes::theme_blocks::stack_parts(
+            row_style,
+            &CssPropertyWithConditionsVec::from_vec(windowed_row_extra(w.row_px)),
+        ),
+        None => row_style.clone(),
     };
 
     // Build the disclosure icon or spacer
@@ -793,12 +981,12 @@ fn render_rows(node: &TreeViewNode, rows: &RowContext, index: &mut usize, out: &
     // Build the row: one Tab stop per tree (the roving tabindex), the arrow
     // keys on every row, the click only when the app listens for it.
     let mut row = Dom::create_div()
-        .with_css_props(row_style.clone())
+        .with_css_props(row_style)
         .with_ids_and_classes(IdOrClassVec::from_const_slice(TREE_ROW_CLASS))
-        .with_tab_index(crate::widgets::roving::item_tab_index(
-            current_index,
-            rows.stop,
-        ))
+        .with_tab_index(match &rows.window {
+            Some(w) => crate::widgets::roving::item_tab_index(visible, w.stop),
+            None => crate::widgets::roving::item_tab_index(current_index, rows.stop),
+        })
         // An ITEM of the tree, saying whether it is open (a parent only) and
         // whether it is selected. The tree's shape lives in the app, which
         // rebuilds on every open, close and pick, so every build publishes it
@@ -806,6 +994,8 @@ fn render_rows(node: &TreeViewNode, rows: &RowContext, index: &mut usize, out: &
         .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
             role: azul_core::a11y::AccessibilityRole::OutlineItem,
             states: row_states(has_children, node.is_expanded, node.is_selected),
+            // The place among ALL the rows: the rows above the window are not built.
+            position_in_set: rows.window.as_ref().map(|_| visible + 1).into(),
             ..Default::default()
         })
         .with_children(DomVec::from_vec(parts));
@@ -838,6 +1028,13 @@ fn render_rows(node: &TreeViewNode, rows: &RowContext, index: &mut usize, out: &
             children_loaded,
             is_expanded: node.is_expanded,
             on_node_toggle: rows.on_toggle.clone(),
+            window: rows.window.as_ref().map(|w| TreeRowWindow {
+                first: w.first,
+                total: w.total,
+                row_px: w.row_px,
+                on_scroll: w.on_scroll.clone(),
+            }),
+            parent,
         }),
         callback: CoreCallback {
             cb: on_tree_row_key as usize,
@@ -884,8 +1081,51 @@ fn render_rows(node: &TreeViewNode, rows: &RowContext, index: &mut usize, out: &
         });
     }
     row = row.with_callbacks(callbacks.into());
+    if rows.window.is_some() {
+        row = row.with_key((TREE_KEY, current_index));
+    }
 
-    out.push(row);
+    row
+}
+
+/// A row of a window is exactly `row_px` tall and never grows or shrinks, so
+/// the spacers stand for as many px as the rows they replace.
+fn windowed_row_extra(row_px: usize) -> Vec<CssPropertyWithConditions> {
+    #[allow(clippy::cast_precision_loss)]
+    let px = row_px as f32;
+    vec![
+        crate::widgets::themes::decl::px_height(px),
+        crate::widgets::themes::decl::no_shrink(),
+        crate::widgets::themes::decl::grow(0),
+        CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
+        crate::widgets::themes::decl::overflow_y_hidden(),
+    ]
+}
+
+/// `parent` is the place of the node's parent row among the rows in the order they are drawn.
+fn render_rows(
+    node: &TreeViewNode,
+    rows: &RowContext,
+    index: &mut usize,
+    parent: Option<usize>,
+    out: &mut Vec<Dom>,
+) {
+    let current_index = *index;
+    *index += 1;
+    // This row's place among the rows in the order they are drawn: a row
+    // outside the window is counted and not built.
+    let visible = rows.visible.get();
+    rows.visible.set(visible + 1);
+    let built = rows
+        .window
+        .as_ref()
+        .is_none_or(|w| (w.first..w.end).contains(&visible));
+
+    let children_loaded = !node.children.as_slice().is_empty();
+    let look = &rows.look;
+    if built {
+        out.push(row_dom(node, rows, current_index, visible, parent));
+    }
 
     // Render the children if expanded - the LOADED ones: an open node whose
     // children the app has not listed yet draws no container at all (an
@@ -893,14 +1133,17 @@ fn render_rows(node: &TreeViewNode, rows: &RowContext, index: &mut usize, out: &
     if children_loaded && node.is_expanded {
         let mut child_doms = Vec::new();
         for child in node.children.as_slice() {
-            render_rows(child, rows, index, &mut child_doms);
+            render_rows(child, rows, index, Some(visible), &mut child_doms);
         }
 
-        let children_container = Dom::create_div()
-            .with_css_props(look.children.clone())
-            .with_children(DomVec::from_vec(child_doms));
+        // A window that holds none of the children draws no container.
+        if !child_doms.is_empty() {
+            let children_container = Dom::create_div()
+                .with_css_props(look.children.clone())
+                .with_children(DomVec::from_vec(child_doms));
 
-        out.push(children_container);
+            out.push(children_container);
+        }
     } else if children_loaded {
         // Still count collapsed children for correct depth-first indexing
         count_descendants(node.children.as_slice(), index);
@@ -982,6 +1225,46 @@ struct TreeRowData {
     children_loaded: bool,
     is_expanded: bool,
     on_node_toggle: OptionTreeViewOnNodeToggle,
+    /// The window the row was built in, when the tree builds a window.
+    window: Option<TreeRowWindow>,
+    /// The place of the parent row among all the rows, as the key Left reaches it when the
+    /// window does not hold it.
+    parent: Option<usize>,
+}
+
+/// What a row of a windowed tree knows of its window: where it starts, how
+/// many rows the tree has, and who hears of a row outside it.
+struct TreeRowWindow {
+    first: usize,
+    total: usize,
+    row_px: usize,
+    on_scroll: OptionTreeViewOnNodeClick,
+}
+
+/// The payload of the tree box that hears a settled scroll.
+struct TreeScrollData {
+    row_px: usize,
+    total: usize,
+    on_scroll: OptionTreeViewOnNodeClick,
+}
+
+/// A scroll over a windowed tree settled: the app hears the row at the top of
+/// the box.
+extern "C" fn on_tree_scroll_settled(mut data: RefAny, info: CallbackInfo) -> Update {
+    let (row_px, total, hook) = {
+        let Some(d) = data.downcast_ref::<TreeScrollData>() else {
+            return Update::DoNothing;
+        };
+        (d.row_px, d.total, d.on_scroll.clone())
+    };
+    let (offset, size) = crate::widgets::list_view::scroll_window_of(&info, info.get_hit_node());
+    #[allow(clippy::cast_precision_loss)]
+    let (first, _) =
+        crate::widgets::list_view::ListView::visible_row_range(offset.y, size.height, row_px as f32, total);
+    match hook.as_ref() {
+        Some(TreeViewOnNodeClick { refany, callback }) => callback.invoke(refany.clone(), info, first),
+        None => Update::DoNothing,
+    }
 }
 
 /// What a click on the disclosure arrow and a double-click on a parent row
@@ -1066,7 +1349,7 @@ extern "C" fn on_tree_row_key(mut data: RefAny, mut info: CallbackInfo) -> Updat
     ) {
         return Update::DoNothing;
     }
-    let (node_index, has_children, children_loaded, is_expanded, on_toggle) = {
+    let (node_index, has_children, children_loaded, is_expanded, on_toggle, window, parent) = {
         let Some(row) = data.downcast_ref::<TreeRowData>() else {
             return Update::DoNothing;
         };
@@ -1076,6 +1359,10 @@ extern "C" fn on_tree_row_key(mut data: RefAny, mut info: CallbackInfo) -> Updat
             row.children_loaded,
             row.is_expanded,
             row.on_node_toggle.clone(),
+            row.window
+                .as_ref()
+                .map(|w| (w.first, w.total, w.row_px, w.on_scroll.clone())),
+            row.parent,
         )
     };
 
@@ -1090,27 +1377,47 @@ extern "C" fn on_tree_row_key(mut data: RefAny, mut info: CallbackInfo) -> Updat
     };
 
     info.prevent_default();
+    // Of a window, the rows the tree did not build are rows too: a key steps
+    // over all of them, and aims at one that is not built when it goes past
+    // the window.
+    let windowed = window.is_some();
+    let (first, total, row_px, on_scroll) = window
+        .unwrap_or((0, rows.len(), 0, OptionTreeViewOnNodeClick::None));
+    let global = first + current;
     let open = has_children && is_expanded;
     let target = match key {
-        K::Up => current.checked_sub(1),
-        K::Down => Some(current + 1).filter(|t| *t < rows.len()),
+        K::Up => global.checked_sub(1),
+        K::Down => Some(global + 1).filter(|t| *t < total),
         K::Home => Some(0),
-        K::End => rows.len().checked_sub(1),
+        K::End => total.checked_sub(1),
         // An open parent's first child is the next visible row - once the
         // children are in the tree (an open node still loading shows none).
-        K::Right if open && children_loaded => Some(current + 1).filter(|t| *t < rows.len()),
+        K::Right if open && children_loaded => Some(global + 1).filter(|t| *t < total),
         K::Right if open => None,
         K::Right if has_children => return toggle(&on_toggle, info, node_index, true),
         K::Left if open => return toggle(&on_toggle, info, node_index, false),
+        K::Left if windowed => parent,
         K::Left => parent_row_of(&info, tree, focused)
-            .and_then(|parent| rows.iter().position(|n| *n == parent)),
+            .and_then(|parent| rows.iter().position(|n| *n == parent))
+            .map(|local| first + local),
         _ => None,
     };
-    let Some(target) = target.filter(|t| *t != current) else {
+    let Some(target) = target.filter(|t| *t != global) else {
         return Update::DoNothing;
     };
-    roving::move_stop(&mut info, &rows, target);
-    Update::DoNothing
+    if (first..first + rows.len()).contains(&target) {
+        roving::move_stop(&mut info, &rows, target - first);
+        return Update::DoNothing;
+    }
+    // The row is not built: the box shows it and the app hears of it, so it
+    // hands the window that holds it.
+    #[allow(clippy::cast_precision_loss)]
+    let y = target as f32 * row_px as f32;
+    info.scroll_to(tree.dom, tree.node, azul_core::geom::LogicalPosition::new(0.0, y));
+    match on_scroll.as_ref() {
+        Some(TreeViewOnNodeClick { refany, callback }) => callback.invoke(refany.clone(), info, target),
+        None => Update::DoNothing,
+    }
 }
 
 /// Asks the app to open (`expand`) or close node `node_index`.
@@ -3546,3 +3853,7 @@ mod drop_tests {
         assert!(rv::fire(&styled, row(&styled, "Work"), EventFilter::Hover(HoverEventFilter::Drop)).is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "tree_view_window_test.rs"]
+mod tree_view_window_test;
