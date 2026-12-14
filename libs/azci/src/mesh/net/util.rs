@@ -88,6 +88,11 @@ impl Home {
         self.dir.join("blobs")
     }
 
+    /// The releases of azci this machine holds for the others: one signed record for each target and the file by hash.
+    pub fn releases_dir(&self) -> PathBuf {
+        self.dir.join("releases")
+    }
+
     /// The nonces of the jobs a box has seen.
     pub fn nonces_file(&self) -> PathBuf {
         self.dir.join("nonces.log")

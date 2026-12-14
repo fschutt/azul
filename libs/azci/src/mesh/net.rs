@@ -37,6 +37,7 @@ pub mod exec;
 pub mod keys;
 pub mod limits;
 pub mod pair;
+pub mod release;
 pub mod serve;
 pub mod signed;
 pub mod util;

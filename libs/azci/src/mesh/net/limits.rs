@@ -70,3 +70,11 @@ pub const MAX_CANDIDATES: usize = 8;
 pub const LOG_POLL: Duration = Duration::from_millis(150);
 /// The longest a job may run on a box, in seconds. A longer job is cancelled and said so.
 pub const MAX_JOB_S: u64 = 6 * 3600;
+/// The largest file of a release of azci: a static program is 35 MB today.
+pub const MAX_RELEASE_BYTES: u64 = 256 << 20;
+/// A file smaller than this is no program of AzCI.
+pub const MIN_RELEASE_BYTES: u64 = 1 << 20;
+/// The signed record of a release, as text.
+pub const MAX_RELEASE_RECORD: usize = 64 << 10;
+/// The releases (one for each target) a member says it holds.
+pub const MAX_RELEASES: usize = 8;

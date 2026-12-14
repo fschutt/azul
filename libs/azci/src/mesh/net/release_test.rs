@@ -1,0 +1,267 @@
+use super::*;
+use crate::mesh::net::{
+    devices,
+    keys::{Identity, Owner},
+    scratch,
+};
+
+fn release(version: &str) -> Release {
+    Release { version: version.to_string(), target: "x86_64-unknown-linux-musl".to_string(), id: format!("sha384:{}", "ab".repeat(48)), size: 2 << 20, issued: 1_765_000_000 }
+}
+
+fn owner_keys(owner: &Owner) -> String {
+    hex(&owner.verify.to_bytes())
+}
+
+#[test]
+fn a_signed_record_opens_for_its_owner_and_for_nobody_else() {
+    let (owner, other) = (Owner::generate().unwrap(), Owner::generate().unwrap());
+    let envelope = release("0.1.1").sign(&owner).unwrap();
+    assert_eq!(Release::open(&envelope, &owner_keys(&owner)).unwrap(), release("0.1.1"));
+    assert!(Release::open(&envelope, &owner_keys(&other)).unwrap_err().contains("another owner"));
+}
+
+#[test]
+fn a_record_that_was_changed_does_not_open() {
+    let owner = Owner::generate().unwrap();
+    let mut envelope = release("0.1.1").sign(&owner).unwrap();
+    let body = unhex(envelope["body"].as_str().unwrap(), MAX_RELEASE_RECORD).unwrap();
+    let changed = String::from_utf8(body).unwrap().replace("0.1.1", "9.9.9");
+    envelope["body"] = json!(hex(changed.as_bytes()));
+    assert!(Release::open(&envelope, &owner_keys(&owner)).unwrap_err().contains("verify"));
+    let mut no_sig = release("0.1.1").sign(&owner).unwrap();
+    no_sig.as_object_mut().unwrap().remove("sig");
+    assert!(Release::open(&no_sig, &owner_keys(&owner)).is_err());
+    assert!(Release::open(&json!({"v": 2}), &owner_keys(&owner)).is_err());
+}
+
+#[test]
+fn a_record_with_a_size_or_a_name_out_of_range_is_refused_even_when_signed() {
+    let owner = Owner::generate().unwrap();
+    let keys = owner_keys(&owner);
+    let mut small = release("0.1.1");
+    small.size = 10;
+    assert!(Release::open(&small.sign(&owner).unwrap(), &keys).unwrap_err().contains("bytes"));
+    let mut huge = release("0.1.1");
+    huge.size = MAX_RELEASE_BYTES + 1;
+    assert!(Release::open(&huge.sign(&owner).unwrap(), &keys).is_err());
+    let mut id = release("0.1.1");
+    id.id = "sha384:abc".to_string();
+    assert!(Release::open(&id.sign(&owner).unwrap(), &keys).is_err());
+    let mut target = release("0.1.1");
+    target.target = "../etc".to_string();
+    assert!(Release::open(&target.sign(&owner).unwrap(), &keys).is_err());
+    assert!(Release::open(&release("v1").sign(&owner).unwrap(), &keys).is_err(), "a version starts with a digit");
+}
+
+#[test]
+fn versions_compare_by_their_numbers() {
+    assert!(newer("0.1.1", "0.1.0"));
+    assert!(newer("0.2.0", "0.1.9"));
+    assert!(newer("0.10.0", "0.9.0"), "numbers, not text");
+    assert!(newer("1", "0.9.9"));
+    assert!(!newer("0.1.0", "0.1.0"));
+    assert!(!newer("0.1", "0.1.0"), "a missing number is 0");
+    assert!(!newer("0.1.0", "0.1.1"));
+    assert!(newer("1.0.0", "1.0.0-rc1"), "a release is newer than its candidate");
+    assert!(!newer("1.0.0-rc1", "1.0.0"));
+}
+
+#[test]
+fn targets_and_versions_are_words_of_a_file_name() {
+    assert!(valid_target("x86_64-unknown-linux-musl"));
+    assert!(valid_target("aarch64-apple-darwin"));
+    for bad in ["", "ab", "X86", "a/b", "a b", "..", &"a".repeat(65)] {
+        assert!(!valid_target(bad), "{bad:?}");
+    }
+    assert!(valid_version("0.1.1"));
+    assert!(valid_version("1.0.0-rc1+7"));
+    for bad in ["", "v1", "1 2", "1/2", &"1".repeat(33)] {
+        assert!(!valid_version(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_machine_takes_the_file_of_its_system_and_cpu() {
+    assert!(target_fits("linux", "x86_64", "x86_64-unknown-linux-musl"));
+    assert!(target_fits("linux", "x86_64", "x86_64-unknown-linux-gnu"));
+    assert!(!target_fits("linux", "x86_64", "aarch64-unknown-linux-musl"));
+    assert!(target_fits("macos", "aarch64", "aarch64-apple-darwin"));
+    assert!(!target_fits("macos", "aarch64", "x86_64-apple-darwin"));
+    assert!(!target_fits("macos", "aarch64", "aarch64-unknown-linux-musl"));
+    assert!(target_fits("windows", "x86_64", "x86_64-pc-windows-msvc"));
+    assert!(!target_fits("freebsd", "x86_64", "x86_64-unknown-linux-musl"));
+}
+
+#[test]
+fn a_program_starts_like_one_for_its_target() {
+    assert!(program_magic_fits(b"\x7fELF", "x86_64-unknown-linux-musl"));
+    assert!(!program_magic_fits(b"\x7fELF", "aarch64-apple-darwin"));
+    assert!(program_magic_fits(&[0xcf, 0xfa, 0xed, 0xfe], "aarch64-apple-darwin"));
+    assert!(program_magic_fits(b"MZ\x90\x00", "x86_64-pc-windows-msvc"));
+    assert!(!program_magic_fits(b"#!/b", "x86_64-unknown-linux-musl"));
+    assert!(!program_magic_fits(b"\x7fELF", "riscv"));
+}
+
+#[test]
+fn a_file_of_a_package_manager_is_not_replaced() {
+    assert_eq!(owned_by(Path::new("/usr/bin/azci")), Some("the packages of the system"));
+    assert_eq!(owned_by(Path::new("/opt/homebrew/bin/azci")), Some("Homebrew"));
+    assert_eq!(owned_by(Path::new("/nix/store/abc-azci/bin/azci")), Some("Nix"));
+    assert_eq!(owned_by(Path::new("/snap/azci/current/azci")), Some("snap"));
+    assert_eq!(owned_by(Path::new("/home/me/.local/bin/azci")), None);
+    assert_eq!(owned_by(Path::new("/usr/local/bin/azci-not-a-link")), None);
+}
+
+/// A mesh of one with a founder, and a file that looks like a program of 2 MB.
+fn founded(name: &str) -> (Home, Owner, PathBuf) {
+    let home = Home::at(scratch(name));
+    let (owner, founder) = (Owner::generate().unwrap(), Identity::generate().unwrap());
+    devices::found(&home, &owner, &founder, "pc").unwrap();
+    let file = home.dir.join("azci-x86_64-unknown-linux-musl");
+    let mut bytes = b"\x7fELF".to_vec();
+    bytes.resize(2 << 20, 7);
+    fs::write(&file, bytes).unwrap();
+    (home, owner, file)
+}
+
+#[test]
+fn the_founder_publishes_and_every_record_is_found_again() {
+    let (home, owner, file) = founded("release-publish");
+    let keys = owner_keys(&owner);
+    let (envelope, published) = publish(&home, &owner, &file, "0.1.1", "x86_64-unknown-linux-musl").unwrap();
+    assert_eq!(published.size, 2 << 20);
+    assert!(blob_file(&home, &published.id).is_file(), "the file is kept by its hash");
+    let (again, held) = load(&home, &keys, "x86_64-unknown-linux-musl").unwrap().unwrap();
+    assert_eq!(held, published);
+    assert_eq!(again, envelope);
+    assert!(load(&home, &keys, "aarch64-apple-darwin").unwrap().is_none());
+    let said = summary(&home, &keys);
+    assert_eq!(said["x86_64-unknown-linux-musl"]["version"], "0.1.1");
+    assert_eq!(said["x86_64-unknown-linux-musl"]["id"], published.id.as_str());
+    assert!(load(&home, &owner_keys(&Owner::generate().unwrap()), "x86_64-unknown-linux-musl").is_err(), "another owner's key does not open it");
+}
+
+#[test]
+fn an_older_version_is_not_published_over_a_newer_one() {
+    let (home, owner, file) = founded("release-older");
+    publish(&home, &owner, &file, "0.2.0", "x86_64-unknown-linux-musl").unwrap();
+    assert!(publish(&home, &owner, &file, "0.1.9", "x86_64-unknown-linux-musl").unwrap_err().contains("older"));
+    assert!(publish(&home, &owner, &file, "0.2.0", "x86_64-unknown-linux-musl").is_ok(), "the same version again replaces the file");
+}
+
+#[test]
+fn a_file_that_is_no_program_or_not_the_size_of_one_is_not_published() {
+    let (home, owner, file) = founded("release-refuse");
+    let script = home.dir.join("script");
+    let mut bytes = b"#!/b".to_vec();
+    bytes.resize(2 << 20, b'x');
+    fs::write(&script, bytes).unwrap();
+    assert!(publish(&home, &owner, &script, "0.1.1", "x86_64-unknown-linux-musl").unwrap_err().contains("start like a program"));
+    let tiny = home.dir.join("tiny");
+    fs::write(&tiny, b"\x7fELF").unwrap();
+    assert!(publish(&home, &owner, &tiny, "0.1.1", "x86_64-unknown-linux-musl").is_err());
+    assert!(publish(&home, &owner, &file, "one", "x86_64-unknown-linux-musl").is_err());
+    assert!(publish(&home, &owner, &file, "0.1.1", "../x").is_err());
+    let stranger = Owner::generate().unwrap();
+    assert!(publish(&home, &stranger, &file, "0.1.1", "x86_64-unknown-linux-musl").unwrap_err().contains("owner key"));
+}
+
+#[test]
+fn a_record_that_is_taken_over_does_not_replace_a_newer_one() {
+    let (home, owner, file) = founded("release-keep");
+    let (_, newest) = publish(&home, &owner, &file, "0.3.0", "x86_64-unknown-linux-musl").unwrap();
+    let old = release("0.2.0");
+    let envelope = old.sign(&owner).unwrap();
+    assert_eq!(keep(&home, &envelope, &old, None), Ok(false));
+    let held = load(&home, &owner_keys(&owner), "x86_64-unknown-linux-musl").unwrap().unwrap().1;
+    assert_eq!(held, newest);
+    let newer_one = release("0.4.0");
+    assert_eq!(keep(&home, &newer_one.sign(&owner).unwrap(), &newer_one, None), Ok(true));
+    assert_eq!(load(&home, &owner_keys(&owner), "x86_64-unknown-linux-musl").unwrap().unwrap().1.version, "0.4.0");
+}
+
+#[cfg(unix)]
+mod swap {
+    use super::*;
+
+    /// A program that says `azci <version>` when it is asked its version.
+    fn program(dir: &Path, name: &str, says: &str) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/sh\necho \"azci {says}\"\n")).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_new_file_takes_the_place_and_the_old_one_stays_beside_it() {
+        let dir = scratch("release-install");
+        let exe = program(&dir, "azci", "0.1.0");
+        let new = program(&dir, "downloaded", "0.1.1");
+        let prev = install(&new, &exe, &release("0.1.1")).unwrap();
+        assert_eq!(prev, dir.join("azci.prev"));
+        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1"));
+        assert!(fs::read_to_string(&prev).unwrap().contains("0.1.0"));
+        assert!(!dir.join("azci.new").exists(), "the copy beside it is gone");
+        // and back
+        rollback(&exe).unwrap();
+        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
+        assert!(fs::read_to_string(dir.join("azci.prev")).unwrap().contains("0.1.1"));
+    }
+
+    #[test]
+    fn a_file_that_says_another_version_changes_nothing() {
+        let dir = scratch("release-wrong");
+        let exe = program(&dir, "azci", "0.1.0");
+        let new = program(&dir, "downloaded", "0.0.9");
+        let why = install(&new, &exe, &release("0.1.1")).unwrap_err();
+        assert!(why.contains("nothing was changed"), "{why}");
+        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
+        assert!(!dir.join("azci.new").exists());
+        assert!(!dir.join("azci.prev").exists());
+    }
+
+    #[test]
+    fn a_file_that_does_not_run_changes_nothing() {
+        let dir = scratch("release-broken");
+        let exe = program(&dir, "azci", "0.1.0");
+        let new = dir.join("downloaded");
+        fs::write(&new, b"not a program").unwrap();
+        assert!(install(&new, &exe, &release("0.1.1")).is_err());
+        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
+        assert!(!dir.join("azci.new").exists());
+    }
+
+    #[test]
+    fn there_is_nothing_to_go_back_to_without_a_previous_file() {
+        let dir = scratch("release-noprev");
+        let exe = program(&dir, "azci", "0.1.0");
+        assert!(rollback(&exe).is_err());
+        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
+    }
+}
+
+#[test]
+fn every_machine_is_compared_with_the_newest_release_of_its_target() {
+    let held = |version: &str| json!({"x86_64-unknown-linux-musl": {"version": version, "id": "sha384:x"}});
+    let machines = vec![
+        json!({"name": "box", "online": true, "this_machine": false, "azci": "0.1.1", "target": "x86_64-unknown-linux-musl", "releases": held("0.1.1")}),
+        json!({"name": "pc2", "online": true, "this_machine": false, "azci": "0.1.0", "target": "x86_64-unknown-linux-musl", "releases": {}}),
+        json!({"name": "mac", "online": true, "this_machine": true, "azci": "0.1.0", "target": "aarch64-apple-darwin", "releases": {}}),
+        json!({"name": "old", "online": true, "this_machine": false, "azci": "0.0.9"}),
+        json!({"name": "gone", "online": false, "this_machine": false, "why": "no answer within 8 seconds"}),
+    ];
+    let states = states(&machines);
+    let by = |name: &str| states.iter().find(|s| s["name"] == name).unwrap().clone();
+    assert_eq!(by("box")["state"], "current");
+    assert_eq!(by("pc2")["state"], "behind");
+    assert_eq!(by("pc2")["latest"], "0.1.1");
+    assert_eq!(by("pc2")["why"], "0.1.1 is held by box");
+    assert_eq!(by("mac")["state"], "no-release");
+    assert_eq!(by("mac")["this_machine"], true);
+    assert_eq!(by("old")["state"], "unknown");
+    assert_eq!(by("gone")["state"], "offline");
+    assert_eq!(by("gone")["why"], "no answer within 8 seconds");
+    assert!(by("gone")["azci"].is_null());
+}
