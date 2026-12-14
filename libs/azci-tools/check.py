@@ -174,6 +174,21 @@ for f in cases:
             unknown.setdefault(g, []).append(c["id"])
 print(f"cases: {len(cases)}; guards that are not in tools.json or patches.json (workarounds.toml?): "
       + (", ".join(f"{g} ({'/'.join(v)})" for g, v in sorted(unknown.items())) or "none"))
+# regress/COVERAGE.md: section 1 has one row for each entry of patches.json, and its heading says how many entries there are
+cov = (here / "regress" / "COVERAGE.md").read_text()
+head = re.search(r"^## 1\. The (\d+) entries of patches\.json$", cov, re.M)
+if not head:
+    fail("regress/COVERAGE.md: the heading of section 1 is not `## 1. The <n> entries of patches.json`")
+else:
+    table = re.split(r"^## ", cov[head.end():], maxsplit=1, flags=re.M)[0]
+    rows = set(re.findall(r"^\| ([\w-]+) \|", table, re.M)) - {"Entry"}
+    if int(head.group(1)) != len(ids):
+        fail(f"regress/COVERAGE.md: the heading of section 1 says {head.group(1)} entries, patches.json has {len(ids)}")
+    for one in sorted(ids - rows):
+        fail(f"regress/COVERAGE.md: section 1 has no row for the entry {one} of patches.json")
+    for one in sorted(rows - ids):
+        fail(f"regress/COVERAGE.md: section 1 has a row for {one}, which is not an entry of patches.json")
+    print(f"regress/COVERAGE.md: section 1 has a row for {len(ids & rows)} of the {len(ids)} entries of patches.json")
 # store-encoding.json: the encodings upload.py may write, per kind of object. A kind that is packed needs the run that measured it.
 kinds = {"webc", "wasm", "engine", "archive", "artifact"}  # the kinds upload.py kind_of gives, and "artifact" for the compiled modules
 policy = json.loads((here / "store-encoding.json").read_text())
