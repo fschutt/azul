@@ -652,7 +652,8 @@ fn the_main_page_of_an_app_carries_the_web_link_and_its_docs_its_releases_and_th
 /// are gone from the template, and the FAQ says that the apps are in beta.
 #[test]
 fn the_template_of_the_front_page_holds_no_hand_written_cards_and_no_coming_soon() {
-    let template = include_str!("../../templates/azlin-index.template.html");
+    // the words of the template are keys: the page as English reads them
+    let template = crate::l10n::fill(include_str!("../../templates/azlin-index.template.html"));
     assert_eq!(template.matches("<!-- APP_CARDS -->").count(), 1);
     for old in [
         "pill-soon",
@@ -810,7 +811,7 @@ fn the_card_of_the_front_page_shows_the_card_text_of_the_copy() {
     let c = copy();
     let html = cards(&|package| {
         if package == "AzWriter" {
-            crate::docgen::app_copy::card_html(Some(&c))
+            crate::docgen::app_copy::card_html(Some(&c), "writer")
         } else {
             String::new()
         }

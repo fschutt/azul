@@ -223,7 +223,7 @@ pub fn asset_tags() -> &'static str {
 pub fn popover_html(config: &Config, map: &SiteMap) -> String {
     format!(
         "<div class=\"fl-notify-pop\" id=\"notify-pop\" popover=\"manual\" role=\"dialog\" \
-         aria-label=\"{BUTTON}\" data-pagefind-ignore hidden>\n{form}\n</div>",
+         aria-label=\"{BUTTON}\" data-i18n-en data-pagefind-ignore hidden>\n{form}\n</div>",
         form = form_html(Placement::Popover, config, map)
     )
 }

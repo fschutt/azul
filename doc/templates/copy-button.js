@@ -1,6 +1,9 @@
   // The Copy buttons of the site, written once in the footer of every page (docgen::azlin_footer).
   (function () {
     'use strict';
+    /* i18n:begin */
+    function azT(key, english) { var i = window.AzulI18n; return i && i.t ? i.t(key, english) : english; }
+    /* i18n:end */
     function write(text, done) {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(done, function () {});
@@ -25,7 +28,7 @@
       var held = button._azCopy;
       if (held) clearTimeout(held.timer);
       else held = button._azCopy = { label: button.textContent, timer: 0 };
-      button.textContent = 'Copied!';
+      button.textContent = azT('shell-copied', 'Copied!');
       held.timer = setTimeout(function () {
         button.textContent = held.label;
         button._azCopy = null;
@@ -46,7 +49,7 @@
         var btn = document.createElement('button');
         btn.className = 'docs-copy-btn';
         btn.type = 'button';
-        btn.textContent = 'Copy';
+        btn.textContent = azT('shell-copy', 'Copy');
         btn.addEventListener('click', function () {
           var code = pre.querySelector('code');
           copy((code || pre).innerText, btn);

@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Azlin Workspace is a native productivity suite with Office, Meet, Calendar, Drive, and Mail, built on the open-source Azlin UI Toolkit. In beta.">
-    <title>Azlin - Native productivity suite</title>
+    <meta name="description" content="{{front-description}}">
+    <title>{{front-title}}</title>
     <!-- FAVICON -->
     <!-- THEME-BOOT -->
     <link rel="stylesheet" href="/flora.css">
@@ -18,8 +18,8 @@
     <section class="hero" aria-labelledby="hero-heading">
         <div class="container">
             <div class="hero-content">
-                <h1 id="hero-heading" tabindex="0" role="heading" aria-level="1">Fast, native productivity apps</h1>
-                <p class="hero-subtitle" tabindex="0" role="text">Azlin Workspace brings together Office, Meet, Calendar, Drive, and Mail in native apps built on the Azlin UI Toolkit across desktop and mobile.</p>
+                <h1 id="hero-heading" tabindex="0" role="heading" aria-level="1">{{front-hero-title}}</h1>
+                <p class="hero-subtitle" tabindex="0" role="text">{{front-hero-subtitle}}</p>
                 <div class="cta-buttons">
                     <!-- HERO_ACTIONS -->
                 </div>
@@ -29,9 +29,9 @@
     </section>
 
     <!-- SUITE_SECTION -->
-    <section class="features-section" id="apps" tabindex="0" role="region" aria-label="Discover the Azlin Apps">
+    <section class="features-section" id="apps" tabindex="0" role="region" aria-label="{{front-apps-label}}">
         <div class="container">
-            <h2 id="suite-heading">Discover the<br>Azlin Apps</h2>
+            <h2 id="suite-heading">{{front-apps-title}}</h2>
             <div class="features-grid grid-2x2" role="list">
 
         <!-- APP_CARDS -->
@@ -41,85 +41,85 @@
 
 
 
-    <section class="faq-section" tabindex="0" role="region" aria-labelledby="faq-heading" aria-label="Frequently Asked Questions" id="faq">
+    <section class="faq-section" tabindex="0" role="region" aria-labelledby="faq-heading" aria-label="{{front-faq-title}}" id="faq">
         <div class="container">
-            <h2 id="faq-heading">Frequently Asked Questions</h2>
+            <h2 id="faq-heading">{{front-faq-title}}</h2>
             <div class="faq-list" role="list">
 
         <div class="faq-item active" id="faq-item-0" role="article">
             <h3>
                 <button class="faq-question" onclick="this.parentElement.parentElement.classList.toggle('active'); this.setAttribute('aria-expanded', this.parentElement.parentElement.classList.contains('active'));" onkeydown="if(event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.click(); }" aria-expanded="false" aria-controls="faq-answer-0" aria-label="What is Azlin?">
-                    What is Azlin?
+                    {{front-faq-0-q}}
                 </button>
             </h3>
             <div class="faq-answer" id="faq-answer-0" role="region" tabindex="0">
-                <p>Azlin is a suite of native, privacy-first apps built on the open-source <a href="/ui/">Azlin UI Toolkit</a>. It centers on Azlin Workspace (Office, Meet, Calendar, Drive, Mail, and more), alongside the UI toolkit.</p>
+                <p>{{front-faq-0-a; toolkit=href="/ui/"}}</p>
             </div>
         </div>
 
         <div class="faq-item active" id="faq-item-1" role="article">
             <h3>
                 <button class="faq-question" onclick="this.parentElement.parentElement.classList.toggle('active'); this.setAttribute('aria-expanded', this.parentElement.parentElement.classList.contains('active'));" onkeydown="if(event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.click(); }" aria-expanded="false" aria-controls="faq-answer-1" aria-label="Is Azlin Workspace available now?">
-                    Is Azlin Workspace available now?
+                    {{front-faq-1-q}}
                 </button>
             </h3>
             <div class="faq-answer" id="faq-answer-1" role="region" tabindex="0">
-                <p>Azlin Workspace and its apps (Office, Meet, Calendar, Drive, Mail, and more) are in beta on the <a href="/apps">apps page</a>. The <a href="/ui/">Azlin UI Toolkit</a> they run on is already released, with documentation, examples, and API references under <a href="/ui/">UI</a>.</p>
+                <p>{{front-faq-1-a; apps=href="/apps"; toolkit=href="/ui/"; ui=href="/ui/"}}</p>
             </div>
         </div>
 
         <div class="faq-item active" id="faq-item-2" role="article">
             <h3>
                 <button class="faq-question" onclick="this.parentElement.parentElement.classList.toggle('active'); this.setAttribute('aria-expanded', this.parentElement.parentElement.classList.contains('active'));" onkeydown="if(event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.click(); }" aria-expanded="false" aria-controls="faq-answer-2" aria-label="What apps are in the suite?">
-                    What apps are in the suite?
+                    {{front-faq-2-q}}
                 </button>
             </h3>
             <div class="faq-answer" id="faq-answer-2" role="region" tabindex="0">
-                <p>Azlin Workspace includes Office (documents, spreadsheets, presentations), Meet (calls and meetings), Calendar, Drive (encrypted file sync and backup), Mail, and everyday utilities like notes, tasks, and contacts. All of them are native apps sharing one fast engine across desktop and mobile.</p>
+                <p>{{front-faq-2-a}}</p>
             </div>
         </div>
 
         <div class="faq-item active" id="faq-item-3" role="article">
             <h3>
                 <button class="faq-question" onclick="this.parentElement.parentElement.classList.toggle('active'); this.setAttribute('aria-expanded', this.parentElement.parentElement.classList.contains('active'));" onkeydown="if(event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.click(); }" aria-expanded="false" aria-controls="faq-answer-3" aria-label="What is the Azlin UI Toolkit?">
-                    What is the Azlin UI Toolkit?
+                    {{front-faq-3-q}}
                 </button>
             </h3>
             <div class="faq-answer" id="faq-answer-3" role="region" tabindex="0">
-                <p>The <a href="/ui/">Azlin UI Toolkit</a> is an MIT-licensed cross-platform GUI framework that renders interfaces on the GPU with Mozilla WebRender. It provides bindings for many languages and powers every Azlin app. <a href="/ui/">Read the docs →</a></p>
+                <p>{{front-faq-3-a; toolkit=href="/ui/"; docs=href="/ui/"}}</p>
             </div>
         </div>
 
         <div class="faq-item active" id="faq-item-4" role="article">
             <h3>
                 <button class="faq-question" onclick="this.parentElement.parentElement.classList.toggle('active'); this.setAttribute('aria-expanded', this.parentElement.parentElement.classList.contains('active'));" onkeydown="if(event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.click(); }" aria-expanded="false" aria-controls="faq-answer-4" aria-label="Which platforms are supported?">
-                    Which platforms are supported?
+                    {{front-faq-4-q}}
                 </button>
             </h3>
             <div class="faq-answer" id="faq-answer-4" role="region" tabindex="0">
-                <p>The toolkit targets Windows, macOS, and Linux on desktop, plus iOS and Android on mobile from one codebase. Azlin apps run on the same platforms.</p>
+                <p>{{front-faq-4-a}}</p>
             </div>
         </div>
 
         <div class="faq-item active" id="faq-item-5" role="article">
             <h3>
                 <button class="faq-question" onclick="this.parentElement.parentElement.classList.toggle('active'); this.setAttribute('aria-expanded', this.parentElement.parentElement.classList.contains('active'));" onkeydown="if(event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.click(); }" aria-expanded="false" aria-controls="faq-answer-5" aria-label="Are these just Electron / Web apps?">
-                    Are these just Electron / Web apps?
+                    {{front-faq-5-q}}
                 </button>
             </h3>
             <div class="faq-answer" id="faq-answer-5" role="region" tabindex="0">
-                <p>No. The Azlin UI Toolkit is a native shared library written in Rust since 2018. It implements the HTML and CSS layout subset needed for desktop and mobile interfaces, renders directly on the GPU without bundling a web browser, and also supports WebAssembly.</p>
+                <p>{{front-faq-5-a}}</p>
             </div>
         </div>
 
         <div class="faq-item active" id="faq-item-6" role="article">
             <h3>
                 <button class="faq-question" onclick="this.parentElement.parentElement.classList.toggle('active'); this.setAttribute('aria-expanded', this.parentElement.parentElement.classList.contains('active'));" onkeydown="if(event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.click(); }" aria-expanded="false" aria-controls="faq-answer-6" aria-label="Is it open source?">
-                    Is it open source?
+                    {{front-faq-6-q}}
                 </button>
             </h3>
             <div class="faq-answer" id="faq-answer-6" role="region" tabindex="0">
-                <p>The <a href="/ui/">Azlin UI Toolkit</a> is MIT-licensed open source software developed on <a href="https://github.com/fschutt/azul" target="_blank" rel="noopener noreferrer">GitHub</a>. The Azlin apps are built on top of it.</p>
+                <p>{{front-faq-6-a; toolkit=href="/ui/"; github=href="https://github.com/fschutt/azul" target="_blank" rel="noopener noreferrer"}}</p>
             </div>
         </div>
             </div>

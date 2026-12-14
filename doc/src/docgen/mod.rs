@@ -41,7 +41,10 @@ use std::{collections::BTreeMap, path::Path};
 
 use serde_derive::{Deserialize, Serialize};
 
-use crate::api::{ApiData, Language, LoadedExample};
+use crate::{
+    api::{ApiData, Language, LoadedExample},
+    l10n,
+};
 
 // Site path configuration. To rename azul.rs -> azlin.io, or relocate the docs
 // under a different sub-path, change SITE_ROOT / UI_PATH here: every asset URL,
@@ -1212,12 +1215,14 @@ pub fn get_theme_boot_script() -> &'static str {
 /// The lamp: a raised stone in the navbar that cycles light -> dark -> system.
 /// Rendered inside `.nav-right` so it sits next to the links on desktop and
 /// next to the hamburger on mobile.
-pub fn azlin_theme_toggle() -> &'static str {
-    r##"<button class="fl-lamp" type="button" aria-label="Switch between light and dark" title="Light / dark"
+pub fn azlin_theme_toggle() -> String {
+    r##"<button class="fl-lamp" type="button" aria-label="{LABEL}" title="{TITLE}"
           onclick="(function(b){var r=document.documentElement;var c=r.getAttribute('data-theme');var sysDark=window.matchMedia('(prefers-color-scheme: dark)').matches;var next=(c==='dark'||(!c&&sysDark))?'light':'dark';if((next==='dark')===sysDark){r.removeAttribute('data-theme');try{localStorage.removeItem('flora-theme');}catch(e){}}else{r.setAttribute('data-theme',next);try{localStorage.setItem('flora-theme',next);}catch(e){}}})(this)">
           <svg class="fl-lamp-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.2 8.2 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z"/></svg>
           <svg class="fl-lamp-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.4v2.2M12 19.4v2.2M2.4 12h2.2M19.4 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></svg>
         </button>"##
+        .replace("{LABEL}", &l10n::en("shell-lamp-label"))
+        .replace("{TITLE}", &l10n::en("shell-lamp-title"))
 }
 
 /// Head tags for docs pages: fonts (Calmet, Red Hat Mono), favicon, prism theme, search css, flora.css +
@@ -1270,8 +1275,8 @@ pub fn azlin_nav(active: &str) -> String {
         azlin_orb(map.product_of(active).map(|p| p.accent.as_str()))
     };
     format!(
-        r##"<a href="#main-content" class="skip-to-content">Skip to main content</a>
-  <nav class="navbar" aria-label="Main navigation">
+        r##"<a href="#main-content" class="skip-to-content">{skip}</a>
+  <nav class="navbar" aria-label="{main_nav}">
     <div class="container">
       {tabs}
       <div class="nav-right">
@@ -1284,7 +1289,9 @@ pub fn azlin_nav(active: &str) -> String {
   {notify_popover}
   <div class="nav-overlay" aria-hidden="true" onclick="document.body.classList.remove('nav-open')"></div>
   {drawer}
-  <script src="/site-nav.js" defer></script>"##
+  <script src="/site-nav.js" defer></script>"##,
+        skip = l10n::en("shell-skip"),
+        main_nav = l10n::en("shell-main-nav"),
     )
 }
 
@@ -1336,13 +1343,15 @@ fn orb_socket(home: &str, menu: &str) -> String {
     };
     let (home, menu) = (socket(home), socket(menu));
     format!(
-        r##"<a href="/" class="fl-orb fl-orb-home" aria-label="Go to the homepage">
+        r##"<a href="/" class="fl-orb fl-orb-home" aria-label="{home_label}">
 {home}
         </a>
-        <button class="fl-orb fl-orb-menu" type="button" aria-label="Open site navigation" aria-expanded="false" aria-controls="site-nav-panel"
+        <button class="fl-orb fl-orb-menu" type="button" aria-label="{menu_label}" aria-expanded="false" aria-controls="site-nav-panel"
           onclick="var o=document.body.classList.toggle('nav-open');this.setAttribute('aria-expanded',o);">
 {menu}
-        </button>"##
+        </button>"##,
+        home_label = l10n::en("shell-home"),
+        menu_label = l10n::en("shell-menu"),
     )
 }
 
@@ -1356,15 +1365,20 @@ fn orb_socket(home: &str, menu: &str) -> String {
 /// the widgets page and the example blocks. It says "Copied!" on every button of the site.
 pub fn azlin_footer() -> String {
     let copy_button = crate::live_templates::template!("copy-button.js");
+    let credit = l10n::rich(
+        "shell-footer",
+        &[("amdg", r#"href="https://en.wikipedia.org/wiki/Ad_maiorem_Dei_gloriam" target="_blank" rel="noopener noreferrer""#)],
+    );
     let mut footer = String::from(
         r#"<footer role="contentinfo" class="docs-footer">
     <div class="container">
-      <p><a href="https://en.wikipedia.org/wiki/Ad_maiorem_Dei_gloriam" target="_blank" rel="noopener noreferrer">A.M.D.G.</a> - Azlin Project 2026</p>
+      <p>{credit}</p>
     </div>
   </footer>
   <script>document.querySelectorAll('.mobile-menu a, .nav-links a').forEach(function(a){a.addEventListener('click',function(){document.body.classList.remove('nav-open');});});</script>
   <script>
-"#,
+"#
+        .replace("{credit}", &credit),
     );
     footer.push_str(&copy_button);
     footer.push_str("  </script>");
