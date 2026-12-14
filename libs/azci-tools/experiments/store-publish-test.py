@@ -124,6 +124,7 @@ def main():
     (tree / "libs" / "azci-tools" / "ingest.sh").write_text('echo "ingest.sh must not run" >> %s\n' % str(work / "ingest-ran.txt"))
     (tree / "azci-out").mkdir()
     (tree / "azci-out" / "ingest.json").write_text("{}")
+    (tree / "azci-out" / "dry-run-list.json").write_text("{}")
     s = exp / "store-publish.sh"
     gh_calls_before = calls.read_text()
     secrets = {"AZCI_TURSO_URL": "libsql://nowhere.invalid", "AZCI_TURSO_TOKEN": "tok"}
@@ -141,7 +142,7 @@ def main():
     check("write: no operation is refused", code == 2 and not record.exists(), "%d %s" % (code, out))
 
     # the three that are allowed run exactly upload.py with the arguments below, and nothing else
-    want = {"migrate": "--migrate", "upload": "azci-out", "recompress": "--recompress azci-out"}
+    want = {"migrate": "--migrate", "upload": "--list azci-out/dry-run-list.json azci-out", "recompress": "--recompress azci-out"}
     for op, args in want.items():
         if record.exists():
             record.write_text("")
@@ -153,6 +154,11 @@ def main():
     (tree / "azci-out" / "ingest.json").unlink()
     code, out = run(s, ["write", "upload"], env_extra=dict(secrets, GO=GO), path_front=fake, cwd=tree)
     check("write upload: no folder from the job ingest is an error", code == 1 and "azci-out/ingest.json is missing" in out, "%d %s" % (code, out))
+    (tree / "azci-out" / "ingest.json").write_text("{}")
+    (tree / "azci-out" / "dry-run-list.json").unlink()
+    record.write_text("")
+    code, out = run(s, ["write", "upload"], env_extra=dict(secrets, GO=GO), path_front=fake, cwd=tree)
+    check("write upload: without the list of the dry run it stops before upload.py", code == 1 and "dry-run-list.json is missing" in out and record.read_text() == "", "%d %s" % (code, out))
 
     # 7. prepare, end to end with a fake gh (run view, run download), a fake sudo and a fake ingest.sh: the files of the runs land in azci-out
     ptree = work / "ptree"
