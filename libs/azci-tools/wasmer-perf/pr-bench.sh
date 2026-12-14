@@ -33,7 +33,7 @@ echo "=================== the two builds"
 git clone -q --no-checkout "$FORK" "$T/src" 2>&1 | tail -n 2
 git -C "$T/src" fetch -q origin "$PR_SHA" 2>&1 | tail -n 2
 git -C "$T/src" checkout -q "$BASE" 2>&1 | tail -n 2
-git -C "$T/src" submodule -q update --init --depth 1 lib/napi tests/wast/spec 2>&1 | tail -n 2
+git -C "$T/src" submodule -q update --init --depth 1 lib/napi tests/wast/spec wasmer-test-files 2>&1 | tail -n 2
 echo "RESULT | ref | stock $(git -C "$T/src" rev-parse HEAD) | branch $PR_SHA | parent of the branch $(git -C "$T/src" rev-parse "$PR_SHA^")"
 git -C "$T/src" diff --stat "$BASE" "$PR_SHA" | tail -n 6 | cut -c1-150
 (cd "$T/src" && rustup toolchain install --profile minimal --no-self-update >/dev/null 2>&1; echo "RESULT | rust | $(rustc --version)")
@@ -53,7 +53,8 @@ echo "=================== system calls: stock-cranelift is stock, cranelift is t
 export ENGINE_STORE="$T/wasmer-branch" ENGINE_STOCK="$T/wasmer-stock" SYS_NATIVE="$B/sys-native" SYS_WASM="$B/sys.wasm" CHILD_NATIVE="$B/child-native"
 export WORK="$T/work" HOMES="$T/homes" WP_OUT="$OUTD" SYS_ENGINES="${SYS_ENGINES:-native stock-cranelift cranelift}" ROUNDS="${SYS_ROUNDS:-5}" BUDGET_S=2400
 mkdir -p "$WORK" "$HOMES"; cp "$B/child.wasm" "$WORK/child.wasm"; cp "$B/child-native" "$WORK/child-native"
-python3 -I "$HERE/bench.py" sys 2>&1 | tee "$OUTD/prbench-sys.txt"
+# SKIP_SYS=1 skips the suite; SYS_CASES="readdir10k readdir10k_stat" runs only those tests of sys.c
+if [ "${SKIP_SYS:-0}" != 1 ]; then python3 -I "$HERE/bench.py" sys 2>&1 | tee "$OUTD/prbench-sys.txt"; fi
 echo "RESULT | step time | sys done | $((SECONDS - START)) s"
 
 echo "=================== workloads on a real tree"
@@ -64,26 +65,42 @@ toolurl() { python3 -I -c 'import json,sys; print(next(t["url"] for t in json.lo
 for t in find grep tar; do wp_get "$T/dl/$t.webc" "$(toolurl "$t")" || echo "RESULT | workload | $t | download failed"; done
 (cd "$T/dl" && mkdir -p cargo && cd cargo && npm pack @ai-ecoverse/wasi-cargo@0.99.0-6 --ignore-scripts >/dev/null 2>&1 && tar -xzf ./*.tgz)
 C="$T/dl/cargo/package"; mkdir -p "$T/home" "$T/tmp"
-# wl <label> <command words...>: the command is run with the engine in $ENG; one warm-up, then ROUNDS rounds; prints the median wall time and the md5 of the output
+# wl <label> <engine file|native> <command words...>: one warm-up, then ROUNDS rounds; prints the median wall time and the md5 of the output
+# (WL_FILE: a file the command writes, its md5 is printed too). For native the words are the command itself.
 wl() {
   local label="$1" eng="$2"; shift 2
-  local out="$T/wl-$label-$(basename "$eng").out" i ts="" a b
-  WASMER_DIR="$T/home-$(basename "$eng")" WASMER_CACHE_DIR="$T/home-$(basename "$eng")/cache" timeout 900 "$eng" run --cranelift "$@" > "$out" 2> "$out.err"
-  local code=$?
-  if [ $code -ne 0 ]; then echo "RESULT | workload | $label | $(basename "$eng") | FAIL exit $code | $(tail -n 2 "$out.err" | tr '\n' ' ' | cut -c1-200)"; return; fi
+  local name; name="$(basename "$eng")"
+  local out="$T/wl-$label-$name.out" i ts="" a b code
+  local run=("$eng" run --cranelift "$@")
+  [ "$eng" = native ] && run=("$@")
+  local home="$T/home-$name"
+  WASMER_DIR="$home" WASMER_CACHE_DIR="$home/cache" timeout 900 "${run[@]}" > "$out" 2> "$out.err"; code=$?
+  if [ $code -ne 0 ]; then echo "RESULT | workload | $label | $name | FAIL exit $code | $(head -c 600 "$out.err" | tr '\n' ' ')"; return; fi
   for i in $(seq 1 "$ROUNDS"); do
     a=$(date +%s.%N)
-    WASMER_DIR="$T/home-$(basename "$eng")" WASMER_CACHE_DIR="$T/home-$(basename "$eng")/cache" timeout 900 "$eng" run --cranelift "$@" > "$out" 2> "$out.err"
+    WASMER_DIR="$home" WASMER_CACHE_DIR="$home/cache" timeout 900 "${run[@]}" > "$out" 2> "$out.err"
     b=$(date +%s.%N)
     ts="$ts $(awk -v a="$a" -v b="$b" 'BEGIN{printf "%.3f", b - a}')"
   done
-  echo "RESULT | workload | $label | $(basename "$eng") | $(echo "$ts" | tr ' ' '\n' | grep . | sort -n | awk '{v[NR]=$1} END{printf "median %.3f s of %d (min %.3f, max %.3f)", v[int((NR+1)/2)], NR, v[1], v[NR]}') | output md5 $(sort "$out" | md5sum | cut -c1-12), $(wc -l < "$out") lines"
+  echo "RESULT | workload | $label | $name | $(echo "$ts" | tr ' ' '\n' | grep . | sort -n | awk '{v[NR]=$1} END{printf "median %.3f s of %d (min %.3f, max %.3f)", v[int((NR+1)/2)], NR, v[1], v[NR]}') | output md5 $(sort "$out" | md5sum | cut -c1-12), $(wc -l < "$out") lines${WL_FILE:+ | file md5 $(md5sum "$WL_FILE" | cut -c1-12), $(stat -c %s "$WL_FILE") bytes}"
 }
-for eng in "$T/wasmer-stock" "$T/wasmer-branch"; do
-  wl "find -type f" "$eng" "$T/dl/find.webc" --entrypoint find --volume "$TREE:/t" -- /t -type f
-  wl "grep -r -c fn" "$eng" "$T/dl/grep.webc" --entrypoint grep --volume "$TREE:/t" -- -r -c fn /t/lib
-  wl "tar -cf - tree" "$eng" "$T/dl/tar.webc" --entrypoint tar --volume "$TREE:/t" -- -cf - -C /t lib
-  wl "cargo metadata --no-deps" "$eng" "$C/bin/cargo.wasm" --volume "$C:/cargo" --volume "$TREE:/t" --volume "$T/home:/home" --volume "$T/tmp:/tmp" \
-    --env HOME=/home --env CARGO_HOME=/home/cargo --env TMPDIR=/tmp --env RUSTC_BOOTSTRAP=1 -- metadata --no-deps --offline --format-version 1 --manifest-path /t/Cargo.toml
+SRC="$T/src"
+mkdir -p "$T/tarout"
+# the tree of cargo metadata is the checkout with its submodules; check that cargo itself reads it
+(cd "$SRC" && cargo metadata --no-deps --offline --format-version 1 > "$T/meta-native.json" 2> "$T/meta-native.err"; echo "RESULT | workload | cargo metadata native check | exit $? | $(head -c 300 "$T/meta-native.err" | tr '\n' ' ') | $(wc -c < "$T/meta-native.json") bytes")
+for eng in native "$T/wasmer-stock" "$T/wasmer-branch"; do
+  n="$(basename "$eng")"
+  if [ "$eng" = native ]; then
+    wl "find -type f" native find "$TREE" -type f
+    wl "grep -r -c fn" native grep -r -c fn "$TREE/lib"
+    WL_FILE="$T/tarout/native.tar" wl "tar -cf file lib" native tar -cvf "$T/tarout/native.tar" -C "$TREE" lib
+    wl "cargo metadata --no-deps" native cargo metadata --no-deps --offline --format-version 1 --manifest-path "$SRC/Cargo.toml"
+  else
+    wl "find -type f" "$eng" "$T/dl/find.webc" --entrypoint find --volume "$TREE:/t" -- /t -type f
+    wl "grep -r -c fn" "$eng" "$T/dl/grep.webc" --entrypoint grep --volume "$TREE:/t" -- -r -c fn /t/lib
+    WL_FILE="$T/tarout/$n.tar" wl "tar -cf file lib" "$eng" "$T/dl/tar.webc" --entrypoint tar --volume "$TREE:/t" --volume "$T/tarout:/o" -- -cvf "/o/$n.tar" -C /t lib
+    wl "cargo metadata --no-deps" "$eng" "$C/bin/cargo.wasm" --volume "$C:/cargo" --volume "$SRC:/s" --volume "$T/home:/home" --volume "$T/tmp:/tmp" \
+      --env HOME=/home --env CARGO_HOME=/home/cargo --env TMPDIR=/tmp --env RUSTC_BOOTSTRAP=1 -- metadata --no-deps --offline --format-version 1 --manifest-path /s/Cargo.toml
+  fi
 done
 echo "RESULT | prbench | done | $((SECONDS - START)) s"

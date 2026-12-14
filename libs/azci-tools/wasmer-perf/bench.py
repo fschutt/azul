@@ -175,15 +175,22 @@ def sysbench():
         if over_budget():
             result("sys", eng, "skipped", "budget")
             continue
-        if eng.startswith("native"):
-            argv, env = [E["SYS_NATIVE"], "all"], {"WORKDIR": work, "CHILD": E["CHILD_NATIVE"]}
-        else:
-            argv, env = engine_argv(eng, E["SYS_WASM"], ["all"], extra_wasm=["--volume", work + ":/work", "--env", "WORKDIR=/work", "--env", "CHILD=/work/child.wasm"])
-            if argv is None:
-                result("sys", eng, "skipped", "no engine for it")
-                continue
+        cases = E.get("SYS_CASES", "all").split()  # SYS_CASES="readdir10k readdir10k_stat" runs only these tests of sys.c, one process each
+        runs = []
+        for case in cases:
+            if eng.startswith("native"):
+                argv, env = [E["SYS_NATIVE"], case], {"WORKDIR": work, "CHILD": E["CHILD_NATIVE"]}
+            else:
+                argv, env = engine_argv(eng, E["SYS_WASM"], [case], extra_wasm=["--volume", work + ":/work", "--env", "WORKDIR=/work", "--env", "CHILD=/work/child.wasm"])
+                if argv is None:
+                    result("sys", eng, "skipped", "no engine for it")
+                    break
+            runs.append((argv, env))
+        if not runs:
+            continue
         samples = {}
         for rnd in range(ROUNDS):
+          for argv, env in runs:
             w, u, s, kb, rc, out, err = run_ru(argv, env, timeout=1200)
             if rc:
                 result("sys", eng, "round %d" % rnd, "exit %d" % rc, (err or out)[-200:].replace("\n", " "))
