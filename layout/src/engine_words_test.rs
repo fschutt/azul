@@ -4,7 +4,7 @@
 use super::*;
 
 /// The widgets whose sources name the keys of the table.
-const WIDGET_SOURCES: [&str; 8] = [
+const WIDGET_SOURCES: [&str; 9] = [
     include_str!("widgets/titlebar.rs"),
     include_str!("widgets/tab_content_toggle.rs"),
     include_str!("widgets/ribbon.rs"),
@@ -13,11 +13,12 @@ const WIDGET_SOURCES: [&str; 8] = [
     include_str!("widgets/action_sheet.rs"),
     include_str!("widgets/preview.rs"),
     include_str!("widgets/data_table.rs"),
+    include_str!("widgets/combobox.rs"),
 ];
 
 /// The prefixes of the keys the widgets above say (each widget family has its own: a source holds other `azul-` literals, the
 /// keys of nodes and the names of classes among them).
-const KEY_PREFIXES: [&str; 8] = [
+const KEY_PREFIXES: [&str; 9] = [
     "azul-csd-",
     "azul-tabs-content-",
     "azul-ribbon-reveal-",
@@ -26,6 +27,7 @@ const KEY_PREFIXES: [&str; 8] = [
     "azul-sheet-",
     "azul-preview-",
     "azul-table-",
+    "azul-combobox-",
 ];
 
 /// The keys a source says: its literals that begin with one of [`KEY_PREFIXES`] (a widget hands the key to the helper that makes

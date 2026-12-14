@@ -47,6 +47,17 @@
 //! field (parent window) cannot restyle the popup window's nodes; the shared
 //! state (`active_option_cleared`) carries only the decision across.
 //!
+//! LONG LISTS: the list is the popup window's own DOM, and every option in it
+//! is a few nodes, so a list of a hundred thousand options would take seconds to
+//! build and style. The combobox builds the first [`ComboBox::option_limit`]
+//! options (1,000 unless the app says [`ComboBox::with_max_options`]), says so
+//! in a last line of the list (a screen reader hears the same, and the place of
+//! each option in the whole list), and tells the developer once with a
+//! diagnostic. An app with a long list hands the combobox the options that
+//! match the typed text instead, from its `on_text_input` callback: the app owns
+//! the items, so the app narrows them. The state keeps every item and an
+//! option's index is its place in the list handed over.
+//!
 //! Key types: [`ComboBox`], [`ComboBoxState`], [`ComboBoxOnSelect`].
 
 use alloc::{string::String, vec::Vec};
@@ -95,6 +106,11 @@ use crate::{
     callbacks::{Callback, CallbackInfo},
     widgets::themes::{OptionUiTheme, UiTheme},
 };
+
+/// The most options a list builds unless the app says otherwise
+/// (`ComboBox::with_max_options`): a thousand rows fill a hundred screens, and
+/// the build stays far under a frame.
+pub const DEFAULT_MAX_OPTIONS: usize = 1_000;
 
 static COMBOBOX_WRAPPER_CLASS: &[IdOrClass] =
     &[Class(AzString::from_const_str("__azul-native-combobox"))];
@@ -281,6 +297,8 @@ pub struct ComboBox {
     pub accessibility_name: OptionString,
     /// Non-selectable status line shown at the bottom of the options list (for example, `"Searching..."` or `"No matches"`), or `None` for no status line.
     pub status: OptionString,
+    /// The most options built into the list; 0 means the default of 1,000. The list is a window of its own, and each option is a few nodes, so a list of a hundred thousand would take seconds to build. The options past the limit are left out with one diagnostic and a line in the list that says so; the app hands the matches of the typed text instead (`on_text_input`).
+    pub max_options: usize,
     /// Widget theme override, or `None` to follow the application theme (`AppConfig::with_theme`); changing this rebuilds the combobox skin.
     pub theme: OptionUiTheme,
 }
@@ -694,7 +712,31 @@ impl ComboBox {
             list_style: OptionCssPropertyWithConditionsVec::None,
             accessibility_name: OptionString::None,
             status: OptionString::None,
+            max_options: 0,
             theme: OptionUiTheme::None,
+        }
+    }
+
+    /// The most options built into the list (see `max_options`).
+    pub const fn set_max_options(&mut self, max_options: usize) {
+        self.max_options = max_options;
+    }
+
+    /// Builder method for `set_max_options`.
+    #[must_use]
+    pub const fn with_max_options(mut self, max_options: usize) -> Self {
+        self.set_max_options(max_options);
+        self
+    }
+
+    /// The most options the list builds: `max_options`, or the default of
+    /// [`DEFAULT_MAX_OPTIONS`] when it is 0.
+    #[must_use]
+    pub const fn option_limit(&self) -> usize {
+        if self.max_options == 0 {
+            DEFAULT_MAX_OPTIONS
+        } else {
+            self.max_options
         }
     }
 
@@ -1000,6 +1042,19 @@ impl ComboBox {
         let items = self.combo_state.items.clone();
         let details = self.combo_state.item_details.clone();
         let status = self.status.clone();
+        // The options built: the first `limit` of them. The rest is said, in the list and once to
+        // the developer; the state keeps every item, so an index is still an index.
+        let total = items.as_ref().len();
+        let limit = self.option_limit();
+        let capped = total > limit;
+        if capped {
+            azul_core::diagnostics::emit_once(0xc0b0_0001, || {
+                alloc::format!(
+                    "ComboBox: {} option(s) past the limit of {limit} were left out of the list; hand the matches of the typed text (on_text_input) or raise the limit (with_max_options)",
+                    total - limit
+                )
+            });
+        }
 
         // Resolved before `self.combo_state` is moved into the shared RefAny
         // below. A caller's style replaces the skin's part; the list's extras
@@ -1082,8 +1137,8 @@ impl ComboBox {
 
         // Build the option rows. Each carries a CLONE of the shared state so its
         // click handler can mutate selected/open and read the chosen label.
-        let mut option_doms: Vec<Dom> = Vec::with_capacity(items.as_ref().len() + 1);
-        for (i, option) in items.as_ref().iter().enumerate() {
+        let mut option_doms: Vec<Dom> = Vec::with_capacity(total.min(limit) + 2);
+        for (i, option) in items.as_ref().iter().take(limit).enumerate() {
             // An option with a detail is a box of two lines - the label, then
             // the detail, smaller and quieter (it inherits the row's ink, so
             // it follows every theme and mode); without one it is the label
@@ -1110,6 +1165,8 @@ impl ComboBox {
                     .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                         role: azul_core::a11y::AccessibilityRole::ListItem,
                         states: crate::widgets::roving::selection_states(false),
+                        // The list holds a window of the options: each one says its place in all.
+                        position_in_set: if capped { Some(i + 1).into() } else { None.into() },
                         ..Default::default()
                     })
                     .with_callbacks(
@@ -1129,11 +1186,14 @@ impl ComboBox {
         // matches"): after them, so an option's index is still its place
         // among its siblings; no option class, so the keys never make it
         // active; no click. A live region: it changes while the app looks.
-        if let Some(status) = status.into_option() {
+        // The app's line first, then the engine's word that the list is longer than it shows.
+        let more = capped.then(|| AzString::tr("azul-combobox-more-options"));
+        for line in [status.into_option(), more] {
+            let Some(line) = line else { continue };
             let mut style = quiet_line(12);
             style.extend(crate::widgets::themes::decl::padding(6, 10, 6, 10));
             option_doms.push(
-                crate::widgets::widget_p_with_text(status)
+                crate::widgets::widget_p_with_text(line)
                     .with_ids_and_classes(IdOrClassVec::from_const_slice(COMBOBOX_STATUS_CLASS))
                     .with_css_props(CssPropertyWithConditionsVec::from_vec(style))
                     .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
@@ -1158,6 +1218,7 @@ impl ComboBox {
             .with_css_props(list_style)
             .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                 role: azul_core::a11y::AccessibilityRole::List,
+                size_of_set: if capped { Some(total).into() } else { None.into() },
                 ..Default::default()
             })
             .with_callbacks(
@@ -4526,3 +4587,7 @@ mod theme_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "combobox_cap_test.rs"]
+mod combobox_cap_test;
