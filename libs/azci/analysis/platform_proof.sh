@@ -14,7 +14,7 @@ PHASE=${1:-headless}
 HERE="$PWD"
 OUT="$HERE/azci-out/platform"
 mkdir -p "$OUT"
-say() { echo "PLATPROOF $*"; }
+note() { echo "PLATPROOF $*"; }
 now() { date +%s; }
 cap() { local seconds=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout "$seconds" "$@"; else "$@"; fi; }
 export CARGO_TERM_COLOR=never
@@ -23,7 +23,7 @@ KIND=$(uname -s)
 EXE=azci
 case "$KIND" in MINGW* | MSYS* | CYGWIN*) KIND=Windows; EXE=azci.exe ;; esac
 HEAD_SHA=$(git -C "$HERE" rev-parse HEAD)
-say "machine $(uname -sm) $KIND $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo '?') cpus, $(rustc --version), commit $HEAD_SHA, phase $PHASE"
+note "machine $(uname -sm) $KIND $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo '?') cpus, $(rustc --version), commit $HEAD_SHA, phase $PHASE"
 
 build() { # build <name> <cargo args...>
   local name=$1 s code
@@ -31,28 +31,28 @@ build() { # build <name> <cargo args...>
   s=$(now)
   AZCI_COMMIT="$HEAD_SHA" cargo build --profile $PROFILE "$@" > "$OUT/build-$name.txt" 2>&1
   code=$?
-  say "build $name exit $code seconds $(( $(now) - s )) errors $(grep -c '^error' "$OUT/build-$name.txt") warnings in libs/azci/src $(grep -c -e '--> libs/azci/src/' "$OUT/build-$name.txt")"
+  note "build $name exit $code seconds $(( $(now) - s )) errors $(grep -c '^error' "$OUT/build-$name.txt") warnings in libs/azci/src $(grep -c -e '--> libs/azci/src/' "$OUT/build-$name.txt")"
   [ "$code" = 0 ] || { grep -E '^error' -A12 "$OUT/build-$name.txt" | head -n 80; return 1; }
 }
 
 if [ "$PHASE" = window ]; then
   build window -p azlin-azci || exit 1
-  say "version: $(target/$PROFILE/$EXE --version 2>&1 | head -n 1)"
-  say "size $(wc -c < "target/$PROFILE/$EXE") bytes"
+  note "version: $(target/$PROFILE/$EXE --version 2>&1 | head -n 1)"
+  note "size $(wc -c < "target/$PROFILE/$EXE") bytes"
   exit 0
 fi
 
 build headless -p azlin-azci --no-default-features --features metrics-db || exit 1
 AZCI="$HERE/target/$PROFILE/$EXE"
-say "version: $("$AZCI" --version 2>&1 | head -n 1)"
+note "version: $("$AZCI" --version 2>&1 | head -n 1)"
 "$AZCI" __facts > "$OUT/facts.txt" 2>&1
-say "facts: $(tr '\n' ' ' < "$OUT/facts.txt" | cut -c1-300)"
+note "facts: $(tr '\n' ' ' < "$OUT/facts.txt" | cut -c1-300)"
 
 s=$(now)
 cargo test --profile $PROFILE -p azlin-azci --no-default-features --features metrics-db --no-fail-fast > "$OUT/test.txt" 2>&1
 code=$?
 passed=$(grep -h '^test result:' "$OUT/test.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')
-say "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(grep -c '^error' "$OUT/test.txt")"
+note "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(grep -c '^error' "$OUT/test.txt")"
 grep -E '^test .* FAILED$' "$OUT/test.txt" | head -n 40 | sed 's/^/PLATPROOF /'
 grep -E '^error' -A12 "$OUT/test.txt" | head -n 60
 
@@ -61,11 +61,11 @@ for command in "inventory libs/azci/testdata/rust.yml.master" "check libs/azci/t
   name=$(echo "$command" | tr ' /' '__' | cut -c1-40)
   # shellcheck disable=SC2086
   cap 120 "$AZCI" $command > "$OUT/cmd-$name.txt" 2>&1
-  say "azci $command: exit $? ($(wc -l < "$OUT/cmd-$name.txt" | tr -d ' ') lines)"
+  note "azci $command: exit $? ($(wc -l < "$OUT/cmd-$name.txt" | tr -d ' ') lines)"
 done
 
 if [ "$KIND" = Windows ]; then
-  say "no Wasmer for Windows in the store of AzCI: the steps that need it did not run"
+  note "no Wasmer for Windows in the store of AzCI: the steps that need it did not run"
   exit 0
 fi
 
@@ -77,17 +77,17 @@ export AZCI_HOME="$W/home" AZLIN_CI_RUNS="$W/runs" AZCI_MASTER_URL="$W/nomaster"
 s=$(now)
 cap 600 "$AZCI" setup > "$OUT/setup.txt" 2>&1
 code=$?
-say "setup exit $code seconds $(( $(now) - s )): $(tail -n 3 "$OUT/setup.txt" | tr '\n' ' ' | cut -c1-300)"
+note "setup exit $code seconds $(( $(now) - s )): $(tail -n 3 "$OUT/setup.txt" | tr '\n' ' ' | cut -c1-300)"
 if [ "$code" != 0 ]; then
-  say "no Wasmer here: the steps that need it did not run"
+  note "no Wasmer here: the steps that need it did not run"
 else
   cap 1500 bash libs/azci/smoke.sh "$AZCI" > "$OUT/smoke.txt" 2>&1
-  say "smoke.sh exit $? ($(grep -c '^==' "$OUT/smoke.txt") sections); last lines: $(tail -n 3 "$OUT/smoke.txt" | tr '\n' ' ' | cut -c1-300)"
+  note "smoke.sh exit $? ($(grep -c '^==' "$OUT/smoke.txt") sections); last lines: $(tail -n 3 "$OUT/smoke.txt" | tr '\n' ' ' | cut -c1-300)"
   cap 1500 bash libs/azci/analysis/job_smoke.sh "$AZCI" > "$OUT/job-smoke.txt" 2>&1
-  say "job_smoke.sh exit $?"
+  note "job_smoke.sh exit $?"
   grep '^SMOKE' "$OUT/job-smoke.txt" | head -n 12 | sed 's/^/PLATPROOF /'
   cap 2400 bash libs/azci/analysis/regress_run.sh "$AZCI" > "$OUT/regress.txt" 2>&1
-  say "regress_run.sh exit $?"
+  note "regress_run.sh exit $?"
   grep -E '^RG (run exit|json exit|wasmer)' "$OUT/regress.txt" | sed 's/^/PLATPROOF /'
   grep -E '^RG run: ' "$OUT/regress.txt" | tail -n 8 | sed 's/^/PLATPROOF /'
   # a Mac as a node: an sshd of this runner on the loopback, the program of this build on it (the runner is thrown away after the run)
@@ -102,23 +102,23 @@ else
     printf '%s\n' "Port 2412" "ListenAddress 127.0.0.1" "HostKey $W/hostkey" "PidFile $W/sshd.pid" \
       "PasswordAuthentication no" "UsePAM no" "StrictModes no" > "$W/sshd_config"
     sudo -n /usr/sbin/sshd -f "$W/sshd_config" > "$OUT/mac-sshd.txt" 2>&1
-    say "sshd of the loopback exit $?"
+    note "sshd of the loopback exit $?"
     cap 900 "$AZCI" node add "$(id -un)@127.0.0.1:2412" --key "$W/key" --name mac --binary "$AZCI" > "$OUT/mac-node-add.txt" 2>&1
-    say "node add of a Mac exit $?: $(tail -n 3 "$OUT/mac-node-add.txt" | tr '\n' ' ' | cut -c1-400)"
+    note "node add of a Mac exit $?: $(tail -n 3 "$OUT/mac-node-add.txt" | tr '\n' ' ' | cut -c1-400)"
     cap 300 "$AZCI" run --node mac -- 'echo hello from a Mac node' > "$OUT/mac-run.txt" 2>&1
-    say "run --node mac exit $?: $(tail -n 3 "$OUT/mac-run.txt" | tr '\n' ' ' | cut -c1-300)"
+    note "run --node mac exit $?: $(tail -n 3 "$OUT/mac-run.txt" | tr '\n' ' ' | cut -c1-300)"
     cap 120 "$AZCI" node ls > "$OUT/mac-node-ls.txt" 2>&1
-    say "node ls exit $?: $(tr '\n' ' ' < "$OUT/mac-node-ls.txt" | sed 's/  */ /g' | cut -c1-300)"
+    note "node ls exit $?: $(tr '\n' ' ' < "$OUT/mac-node-ls.txt" | sed 's/  */ /g' | cut -c1-300)"
     cap 300 "$AZCI" node update mac --dry-run > "$OUT/mac-node-update.txt" 2>&1
-    say "node update --dry-run exit $?: $(tr '\n' ' ' < "$OUT/mac-node-update.txt" | sed 's/  */ /g' | cut -c1-300)"
+    note "node update --dry-run exit $?: $(tr '\n' ' ' < "$OUT/mac-node-update.txt" | sed 's/  */ /g' | cut -c1-300)"
   fi
 fi
 
 # the checks of the apps: a package of the workspace without a row in scripts/demo_apps.toml is an error of this script
 cap 300 python3 scripts/demo_apps.py check > "$OUT/demo-apps.txt" 2>&1
-say "demo_apps.py check exit $?: $(tail -n 3 "$OUT/demo-apps.txt" | tr '\n' ' ' | cut -c1-300)"
+note "demo_apps.py check exit $?: $(tail -n 3 "$OUT/demo-apps.txt" | tr '\n' ' ' | cut -c1-300)"
 # the source gate
 s=$(now)
 cap 1800 cargo test --profile $PROFILE -p azlin-srcgate --no-fail-fast > "$OUT/srcgate.txt" 2>&1
-say "srcgate tests exit $? seconds $(( $(now) - s )): $(grep -h '^test result:' "$OUT/srcgate.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')"
-say "done"
+note "srcgate tests exit $? seconds $(( $(now) - s )): $(grep -h '^test result:' "$OUT/srcgate.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')"
+note "done"

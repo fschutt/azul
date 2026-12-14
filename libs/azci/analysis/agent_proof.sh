@@ -11,24 +11,24 @@ W="${RUNNER_TEMP:-$HOME}/azci-agent"
 mkdir -p "$OUT"
 [ -e "$W/home" ] && { echo "AGENTPROOF refuses: $W/home exists"; exit 1; }
 mkdir -p "$W"
-say() { echo "AGENTPROOF $*"; }
+note() { echo "AGENTPROOF $*"; }
 now() { date +%s; }
 export CARGO_TERM_COLOR=never
 PROFILE=e2e-dll
 COMMON="-p azlin-azci --no-default-features --features metrics-db"
 errors() { grep -cE '^error(\[|: could not compile)' "$1"; }
-say "machine $(uname -sm) $(getconf _NPROCESSORS_ONLN 2>/dev/null) cpus, $(rustc --version), commit $(git -C "$HERE" rev-parse HEAD)"
+note "machine $(uname -sm) $(getconf _NPROCESSORS_ONLN 2>/dev/null) cpus, $(rustc --version), commit $(git -C "$HERE" rev-parse HEAD)"
 
 # the tests are compiled first: an error shows after minutes, not after the whole run
 s=$(now)
 cargo test --profile $PROFILE $COMMON --no-run > "$OUT/test-build.txt" 2>&1
 code=$?
-say "tests compiled: exit $code seconds $(( $(now) - s )) errors: $(errors "$OUT/test-build.txt")"
+note "tests compiled: exit $code seconds $(( $(now) - s )) errors: $(errors "$OUT/test-build.txt")"
 [ "$code" = 0 ] || { grep -E '^error' -A12 "$OUT/test-build.txt" | head -n 120; exit 1; }
 s=$(now)
 cargo build --profile $PROFILE $COMMON > "$OUT/build.txt" 2>&1
 code=$?
-say "build: exit $code seconds $(( $(now) - s )) errors: $(errors "$OUT/build.txt")"
+note "build: exit $code seconds $(( $(now) - s )) errors: $(errors "$OUT/build.txt")"
 [ "$code" = 0 ] || { tail -n 60 "$OUT/build.txt"; exit 1; }
 A="$W/azci"
 cp "target/$PROFILE/azci" "$A"
@@ -63,33 +63,33 @@ for n in $(seq 1 300); do echo "line $n"; done > "$H/jobs/1/log"
 
 # the table: a person sees all twelve jobs, an agent the running one and the newest nine, and a line for the rest
 block table-person "$A" status
-say "table for a person: $(lines_of table-person) lines (12 jobs and a head: 13)"
+note "table for a person: $(lines_of table-person) lines (12 jobs and a head: 13)"
 CLAUDECODE=1 block table-agent "$A" status
-say "table for an agent: $(lines_of table-agent) lines; last: $(grep -v '^exit ' "$OUT/table-agent.txt" | tail -n 1); first job: $(sed -n '2p' "$OUT/table-agent.txt" | awk '{print $1}')"
+note "table for an agent: $(lines_of table-agent) lines; last: $(grep -v '^exit ' "$OUT/table-agent.txt" | tail -n 1); first job: $(sed -n '2p' "$OUT/table-agent.txt" | awk '{print $1}')"
 CLAUDECODE=1 AZCI_AGENT=off block table-off "$A" status
-say "table with AZCI_AGENT=off: $(lines_of table-off) lines"
+note "table with AZCI_AGENT=off: $(lines_of table-off) lines"
 
 # the log: 300 lines for a person, the last 200 and the path for an agent
 block log-person "$A" log 1
-say "log for a person: $(lines_of log-person) lines"
+note "log for a person: $(lines_of log-person) lines"
 CLAUDECODE=1 block log-agent "$A" log 1
-say "log for an agent: $(lines_of log-agent) lines; first: $(head -n 1 "$OUT/log-agent.txt" | cut -c1-90)"
+note "log for an agent: $(lines_of log-agent) lines; first: $(head -n 1 "$OUT/log-agent.txt" | cut -c1-90)"
 
 # the guard: the third look at the running job, with one session id, is answered by the guard and exit 10
 for i in 1 2 3 4; do
   CLAUDE_CODE_SESSION_ID=proof-session block "status-$i" "$A" status 12
-  say "status 12, look $i by the agent session: exit $(code_of "status-$i"), $(lines_of "status-$i") lines"
+  note "status 12, look $i by the agent session: exit $(code_of "status-$i"), $(lines_of "status-$i") lines"
 done
-say "look 3 and look 4 are the same text: $(cmp -s <(grep -v '^exit ' "$OUT/status-3.txt") <(grep -v '^exit ' "$OUT/status-4.txt") && echo yes || echo no)"
-say "the guard text: $(grep -v '^exit ' "$OUT/status-3.txt" | tr '\n' '|')"
+note "look 3 and look 4 are the same text: $(cmp -s <(grep -v '^exit ' "$OUT/status-3.txt") <(grep -v '^exit ' "$OUT/status-4.txt") && echo yes || echo no)"
+note "the guard text: $(grep -v '^exit ' "$OUT/status-3.txt" | tr '\n' '|')"
 CLAUDE_CODE_SESSION_ID=another-session block status-other "$A" status 12
-say "status 12 by another session: exit $(code_of status-other), $(lines_of status-other) lines"
+note "status 12 by another session: exit $(code_of status-other), $(lines_of status-other) lines"
 for i in 1 2 3 4 5; do block "status-person-$i" "$A" status 12; done
-say "status 12 by a person, five looks: exits $(for i in 1 2 3 4 5; do printf '%s ' "$(code_of "status-person-$i")"; done), each $(lines_of status-person-1) lines"
+note "status 12 by a person, five looks: exits $(for i in 1 2 3 4 5; do printf '%s ' "$(code_of "status-person-$i")"; done), each $(lines_of status-person-1) lines"
 CLAUDE_CODE_SESSION_ID=proof-session block status-ended "$A" status 3
-say "status 3 (ended) by the agent session: exit $(code_of status-ended)"
+note "status 3 (ended) by the agent session: exit $(code_of status-ended)"
 CLAUDE_CODE_SESSION_ID=proof-session block wait-look "$A" wait 12 --timeout 5
-say "wait 12 --timeout 5 by the agent session after the looks: exit $(code_of wait-look), $(lines_of wait-look) lines, answered at once: $(head -n 1 "$OUT/wait-look.txt" | cut -c1-60)"
+note "wait 12 --timeout 5 by the agent session after the looks: exit $(code_of wait-look), $(lines_of wait-look) lines, answered at once: $(head -n 1 "$OUT/wait-look.txt" | cut -c1-60)"
 
 # `azci mcp` on a pipe: initialize, the list of the tools, a wait for an ended job, the tail of a log, a short wait for the running job
 # (twice it waits, the third is the guard), and a start of a job (it ends in the error of the tool when this runner has no engine)
@@ -109,7 +109,7 @@ send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":
   "$(call 10 azci_run '{"command":"echo hi"}')" > "$W/mcp-in.jsonl"
 s=$(now)
 AZCI_MASTER_URL="$W/nomaster" "$A" mcp < "$W/mcp-in.jsonl" > "$OUT/mcp.jsonl" 2> "$OUT/mcp.err"
-say "azci mcp over a pipe: exit $? seconds $(( $(now) - s )), $(wc -l < "$OUT/mcp.jsonl") answers for 11 messages (10 asks, 1 notification), stderr $(wc -c < "$OUT/mcp.err") bytes"
+note "azci mcp over a pipe: exit $? seconds $(( $(now) - s )), $(wc -l < "$OUT/mcp.jsonl") answers for 11 messages (10 asks, 1 notification), stderr $(wc -c < "$OUT/mcp.err") bytes"
 python3 -I - "$OUT/mcp.jsonl" <<'PY'
 import json, sys
 for line in open(sys.argv[1]):
@@ -151,18 +151,18 @@ seen() { if [ -f "$HOOKOUT" ]; then wc -l < "$HOOKOUT" | tr -d ' '; else echo 0;
 # 1. kill of both: a job ended while no process of azci was there; the next start of any command delivers it, once
 mkhook 20 passed "on_finish=exec:$W/on-end.sh" "on_fail=exec:$W/on-end.sh"
 block sweep-1 "$A" status 20
-say "hooks, sweep at the next start: script ran $(seen) time(s) (1 wanted); line: $(tail -n 1 "$HOOKOUT" 2>/dev/null | cut -c1-100)"
+note "hooks, sweep at the next start: script ran $(seen) time(s) (1 wanted); line: $(tail -n 1 "$HOOKOUT" 2>/dev/null | cut -c1-100)"
 block sweep-2 "$A" status 20
-say "hooks, the start after that: script ran $(seen) time(s) (still 1 wanted); delivered file: $([ -f "$H/jobs/20/hooks/delivered" ] && echo yes || echo no); pending marker: $([ -f "$H/hooks/pending/20" ] && echo left || echo gone)"
+note "hooks, the start after that: script ran $(seen) time(s) (still 1 wanted); delivered file: $([ -f "$H/jobs/20/hooks/delivered" ] && echo yes || echo no); pending marker: $([ -f "$H/hooks/pending/20" ] && echo left || echo gone)"
 # 2. the process of hook-run waits, and delivers when the job ends
 mkhook 21 running "on_finish=exec:$W/on-end.sh" "on_fail=exec:$W/on-end.sh"
 "$A" hook-run 21 > "$OUT/hook-run-21.txt" 2>&1 &
 SUP=$!
 sleep 3
-say "hooks, hook-run 21 while the job runs: script ran $(seen) time(s) (1 still), the process is $(kill -0 $SUP 2>/dev/null && echo alive || echo gone)"
+note "hooks, hook-run 21 while the job runs: script ran $(seen) time(s) (1 still), the process is $(kill -0 $SUP 2>/dev/null && echo alive || echo gone)"
 endjob 21 failed
 n=0; while kill -0 $SUP 2>/dev/null && [ $n -lt 40 ]; do n=$((n+1)); sleep 1; done
-say "hooks, the job 21 failed: the process of hook-run ended after $n s, script ran $(seen) time(s) (2 wanted); last line: $(tail -n 1 "$HOOKOUT" | cut -c1-110)"
+note "hooks, the job 21 failed: the process of hook-run ended after $n s, script ran $(seen) time(s) (2 wanted); last line: $(tail -n 1 "$HOOKOUT" | cut -c1-110)"
 # 3. SIGKILL of the process that waits: the sweep delivers
 mkhook 22 running "on_finish=exec:$W/on-end.sh" "on_fail=exec:$W/on-end.sh"
 "$A" hook-run 22 > /dev/null 2>&1 &
@@ -172,14 +172,14 @@ kill -9 $SUP2 2>/dev/null
 wait $SUP2 2>/dev/null
 endjob 22 passed
 sleep 1
-say "hooks, hook-run 22 killed with SIGKILL, job passed: script ran $(seen) time(s) (still 2)"
+note "hooks, hook-run 22 killed with SIGKILL, job passed: script ran $(seen) time(s) (still 2)"
 block sweep-3 "$A" status 22
-say "hooks, the next start of azci: script ran $(seen) time(s) (3 wanted)"
+note "hooks, the next start of azci: script ran $(seen) time(s) (3 wanted)"
 # 4. a job lost: its supervisor was silent for long
 mkhook 23 running "on_fail=exec:$W/on-end.sh"
 printf 1 > "$H/jobs/23/alive"   # as beat() writes it: no newline, the reader takes only digits
 block sweep-4 "$A" status 23
-say "hooks, lost job: script ran $(seen) time(s) (4 wanted); line: $(tail -n 1 "$HOOKOUT" | cut -c1-110)"
+note "hooks, lost job: script ran $(seen) time(s) (4 wanted); line: $(tail -n 1 "$HOOKOUT" | cut -c1-110)"
 # 5. resume: the program that is started is the one AZCI_CLAUDE names (a fake that writes its arguments), in the folder of the intent
 cat > "$W/fake-claude" <<EOS
 #!/bin/sh
@@ -190,29 +190,29 @@ chmod 755 "$W/fake-claude"
 mkhook 24 passed "on_finish=resume" "on_fail=resume" "session=proof-session-24"
 AZCI_CLAUDE="$W/fake-claude" block sweep-5 "$A" status 24
 sleep 2
-say "hooks, resume: claude was called with: $(head -n 1 "$W/claude-args.txt" 2>/dev/null | cut -c1-150); in: $(sed -n 2p "$W/claude-args.txt" 2>/dev/null)"
-say "hooks, the record of job 24: $(grep '^result=' "$H/jobs/24/hooks/delivered" | tr '\n' '|')"
+note "hooks, resume: claude was called with: $(head -n 1 "$W/claude-args.txt" 2>/dev/null | cut -c1-150); in: $(sed -n 2p "$W/claude-args.txt" 2>/dev/null)"
+note "hooks, the record of job 24: $(grep '^result=' "$H/jobs/24/hooks/delivered" | tr '\n' '|')"
 # 6. a resume with no session in the caller is refused before anything starts, and a hook needs a valid action
 block then-resume "$A" run --then-resume -- 'echo hi'
-say "run --then-resume with no session: exit $(code_of then-resume): $(head -n 1 "$OUT/then-resume.txt" | cut -c1-140)"
+note "run --then-resume with no session: exit $(code_of then-resume): $(head -n 1 "$OUT/then-resume.txt" | cut -c1-140)"
 CLAUDE_CODE_SESSION_ID=x block bad-action "$A" run --on-finish restart -- 'echo hi'
-say "run --on-finish restart: exit $(code_of bad-action): $(head -n 1 "$OUT/bad-action.txt" | cut -c1-100)"
+note "run --on-finish restart: exit $(code_of bad-action): $(head -n 1 "$OUT/bad-action.txt" | cut -c1-100)"
 block pending "$A" hooks pending
-say "hooks pending: $(grep -vc '^exit ' "$OUT/pending.txt") line(s): $(grep -v '^exit ' "$OUT/pending.txt" | head -n 3 | tr '\n' '|')"
+note "hooks pending: $(grep -vc '^exit ' "$OUT/pending.txt") line(s): $(grep -v '^exit ' "$OUT/pending.txt" | head -n 3 | tr '\n' '|')"
 
 # what is kept of the session: named by a digest, and no id in any file
-say "session folders: $(ls "$H/agent" | wc -l), names: $(ls "$H/agent" | tr '\n' ' ')"
-say "the session id is in a file of the store: $(grep -rl 'proof-session' "$H/agent" 2>/dev/null | wc -l) (0 wanted)"
+note "session folders: $(ls "$H/agent" | wc -l), names: $(ls "$H/agent" | tr '\n' ' ')"
+note "the session id is in a file of the store: $(grep -rl 'proof-session' "$H/agent" 2>/dev/null | wc -l) (0 wanted)"
 
 # the code: every test of the crate, and the count of the modules of the agent tips
 s=$(now)
 cargo test --profile $PROFILE $COMMON --no-fail-fast > "$OUT/test.txt" 2>&1
 code=$?
 passed=$(grep -h '^test result:' "$OUT/test.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')
-say "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(errors "$OUT/test.txt")"
+note "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(errors "$OUT/test.txt")"
 for module in ${AGENT_MODULES:-agent follow mcp jobhook}; do
-  say "tests of $module: $(grep -c "^test $module::tests::.* ok$" "$OUT/test.txt") ok, $(grep -c "^test $module::tests::.* FAILED$" "$OUT/test.txt") failed"
+  note "tests of $module: $(grep -c "^test $module::tests::.* ok$" "$OUT/test.txt") ok, $(grep -c "^test $module::tests::.* FAILED$" "$OUT/test.txt") failed"
 done
 grep -E "^test .* FAILED$" "$OUT/test.txt" | head -n 40 | sed 's/^/AGENTPROOF /'
 grep -E "^error" -A12 "$OUT/test.txt" | head -n 80
-say "done"
+note "done"
