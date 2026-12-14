@@ -100,6 +100,28 @@ struct Pool(HttpClient);
 unsafe impl Send for Pool {}
 unsafe impl Sync for Pool {}
 
+/// The services of the foreign pool whose hosts take no hybrid key exchange group: Microsoft's
+/// sign-in and its Graph (OneDrive), pCloud, and GitHub (a forge of AzCode, a feed). A client that
+/// offered only the hybrid groups was refused by each on 14 December 2026. The pool names them, no
+/// other host: any other server is reached with the hybrid groups only. `*.githubusercontent.com`
+/// is where GitHub's downloads redirect to; it takes a hybrid group, and is named because the
+/// allowance of a request holds for every redirect of it. The Azlin class names none: its hosts are
+/// our own.
+static FOREIGN_CLASSICAL_HOSTS: [&str; 6] = [
+    "login.microsoftonline.com",
+    "graph.microsoft.com",
+    "api.pcloud.com",
+    "github.com",
+    "*.github.com",
+    "*.githubusercontent.com",
+];
+
+/// Why the foreign pool names [`FOREIGN_CLASSICAL_HOSTS`]. It is written to the log on every
+/// connection that uses one.
+const FOREIGN_CLASSICAL_REASON: &str = "no hybrid key exchange group at these services: Microsoft sign-in and \
+    Graph (login.microsoftonline.com, graph.microsoft.com), pCloud (api.pcloud.com), GitHub (github.com, \
+    *.github.com; *.githubusercontent.com is where its downloads redirect to)";
+
 /// The pool of `class`: the Azlin class has its own, whose TLS trusts the pinned authorities; every
 /// other transport shares the foreign one, which follows the app's roots.
 fn pool(class: TrustClass) -> &'static Pool {
@@ -117,7 +139,14 @@ fn pool(class: TrustClass) -> &'static Pool {
         }),
         TrustClass::Foreign => FOREIGN.get_or_init(|| {
             Pool(HttpClient::create(
-                HttpClientConfig::create().with_dns_cache_secs(DNS_CACHE_SECS),
+                HttpClientConfig::create()
+                    .with_dns_cache_secs(DNS_CACHE_SECS)
+                    .with_tls_classical_hosts(
+                        StringVec::from_vec(
+                            FOREIGN_CLASSICAL_HOSTS.iter().map(|host| AzString::from(*host)).collect(),
+                        ),
+                        FOREIGN_CLASSICAL_REASON,
+                    ),
             ))
         }),
     }
@@ -274,10 +303,13 @@ mod tests {
 
     use azul::http::HttpMethod;
 
-    use super::{http_error_text, method_of, pinned_roots, AzulTransport};
+    use super::{
+        http_error_text, method_of, pinned_roots, AzulTransport, FOREIGN_CLASSICAL_HOSTS,
+        FOREIGN_CLASSICAL_REASON,
+    };
     use azul_storage::{
         transport::{is_dns_failure, DNS_FAILED},
-        trust::TrustClass,
+        trust::{self, TrustClass},
         CallLimits, HttpCall, Method, Transport,
     };
 
@@ -383,6 +415,23 @@ mod tests {
         ] {
             let why = foreign.send(&get(url)).unwrap_err();
             assert!(why.contains("Azlin host"), "{url}: {why}");
+        }
+    }
+
+    /// The foreign pool names the hosts of a few services for a classical key exchange group, with a
+    /// reason, and never an Azlin host or every host (`*`): the hosts of the Azlin service are our
+    /// own and take a hybrid group.
+    #[test]
+    fn the_foreign_pool_names_a_few_services_and_never_an_azlin_host_or_every_host() {
+        assert!(!FOREIGN_CLASSICAL_REASON.trim().is_empty());
+        assert!(FOREIGN_CLASSICAL_HOSTS.len() <= 64);
+        for host in FOREIGN_CLASSICAL_HOSTS {
+            let name = host.strip_prefix("*.").unwrap_or(host);
+            assert_ne!(host, "*");
+            assert!(name.contains('.'), "{host} names a service, not every host");
+            assert!(!trust::is_azlin_host(name), "{host} is an Azlin host");
+            let in_reason = FOREIGN_CLASSICAL_REASON.contains(name) || host.starts_with("*.");
+            assert!(in_reason, "{host} is not in the reason");
         }
     }
 
