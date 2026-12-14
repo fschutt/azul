@@ -5,6 +5,7 @@
 #   FULL_LINT=1 additionally runs `make lint-formatting` and `make lint-packages` (the whole workspace, as docs/CONTRIBUTING.md asks); it installs LLVM 23 first
 #   fmt        cargo fmt --all -- --check
 #   clippy     the command of `make lint-packages` (-D clippy::all and its RUSTFLAGS) for PACKAGES, then the same with --all-targets (the new tests are linted too)
+#   LINT_BASE=1 repeats a failing lint-packages on v7.6.0 (5684dea) to tell a failure of the branch from one of upstream; SKIP_TESTS=1 skips the tests
 #   tests      cargo test -p <package> --lib --locked <filter> for every package in PACKAGES and every filter in TESTS (empty: all of the lib tests)
 #   checks     cargo check for x86_64-pc-windows-msvc and wasm32-unknown-unknown of the first package, with its default features (informational)
 # Nothing is kept or uploaded. cargo-deny and the Tests gate of Wasmer's own CI fail on upstream main as well; they are not run here.
@@ -31,7 +32,7 @@ echo "files outside lib/: $(git diff --name-only 5684dea91d HEAD 2>/dev/null | g
 echo "=================== fmt"
 cargo fmt --all -- --check > "$T/log/fmt.log" 2>&1; code=$?; echo "RESULT | fmt | exit $code"; [ $code -eq 0 ] || show "$T/log/fmt.log"
 echo "=================== tests"
-for p in $PACKAGES; do
+for p in $([ "${SKIP_TESTS:-0}" = 1 ] && echo "" || echo "$PACKAGES"); do
   for f in ${TESTS:-""}; do
     t0=$SECONDS
     cargo test -p "$p" --lib --locked $f > "$T/log/test-$p-${f:-all}.log" 2>&1; code=$?
@@ -53,7 +54,16 @@ if [ "${FULL_LINT:-0}" = 1 ]; then
   t0=$SECONDS
   make lint-packages > "$T/log/lint-packages.log" 2>&1; code=$?
   echo "RESULT | make lint-packages | exit $code after $((SECONDS - t0)) s | errors: $(grep -a -c '^error' "$T/log/lint-packages.log") | warnings: $(grep -a -c '^warning' "$T/log/lint-packages.log")"
-  [ $code -eq 0 ] || show "$T/log/lint-packages.log"
+  [ $code -eq 0 ] || { show "$T/log/lint-packages.log"; echo "--- the build script or error that stopped it"; grep -a -n -E 'failed to run custom build command|^Error:|panicked at|^error' -B2 -A14 "$T/log/lint-packages.log" | cut -c1-220 | head -n 90; }
+  if [ $code -ne 0 ] && [ "${LINT_BASE:-0}" = 1 ]; then
+    # the same command on the parent (v7.6.0): does it fail there as well?
+    git checkout -q 5684dea91d 2>&1 | tail -n 1
+    t0=$SECONDS
+    make lint-packages > "$T/log/lint-packages-base.log" 2>&1; bcode=$?
+    echo "RESULT | make lint-packages on 5684dea (v7.6.0, no change of ours) | exit $bcode after $((SECONDS - t0)) s | errors: $(grep -a -c '^error' "$T/log/lint-packages-base.log")"
+    [ $bcode -eq 0 ] || grep -a -n -E 'failed to run custom build command|^Error:|panicked at|^error' -B2 -A14 "$T/log/lint-packages-base.log" | cut -c1-220 | head -n 60
+    git checkout -q "$PR_SHA" 2>&1 | tail -n 1
+  fi
 fi
 echo "=================== clippy as make lint-packages runs it"
 FLAGS="-D dead-code -D nonstandard-style -D unused-imports -D unused-mut -D unused-variables -D unused-unsafe -D unreachable-patterns -D bad-style -D improper-ctypes -D unused-allocation -D unused-comparisons -D while-true -D unconditional-recursion -D bare-trait-objects -D function_item_references -D clippy::uninlined_format_args"
