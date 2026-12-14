@@ -171,6 +171,9 @@ mod data_table_menu_ops_tests;
 // The data table's words in the language of the window: the names of a screen reader follow `set_system_language`.
 #[cfg(test)]
 mod data_table_words_ops_tests;
+// The data table under a real drag of the pointer: the engine's own `DragStart` between the press and the release.
+#[cfg(test)]
+mod data_table_pointer_drag_ops_tests;
 
 // The BottomSheet under a finger and under the keys: the touch ops, the sheet following the finger and settling on a detent, the
 // app told what a phone's app would be told, the layout at rest, through the real dispatcher on a headless window.

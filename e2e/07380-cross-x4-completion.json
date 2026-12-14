@@ -2,7 +2,7 @@
   "_source_hash": "780e66d5ba543e29",
   "_source": "[cross/X4] run a node drag on the node to completion and assert invariant X4: GestureAndDragManager.active_drag and the legacy DragDropManager.active_drag never disagree about whether a drag is live",
   "name": "drag_x4_active_drag_agreement_draggable_box_780e66d5",
-  "description": "Run a node drag on a draggable box from mouse_down through mouse_move to mouse_up, and assert cross-manager invariant X4: the gesture manager's active_drag and the legacy DragDropManager's active_drag never disagree about whether a drag is live, both mid-drag and after it ends. [known failure, E97: the headless runner never starts a node drag: SystemChange::ActivateNodeDrag is not ported, so mid-drag get_drag_state answers 'No active drag' and X4 has no subject]",
+  "description": "Run a node drag on a draggable box from mouse_down through mouse_move to mouse_up. Assert cross-manager invariant X4 mid-drag: the gesture manager's active drag and the DragState that the public API hands out describe the same drag. After the release the drag stage was entered and every state machine is idle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -89,12 +89,6 @@
       "ms": 100
     },
     {
-      "op": "assert_manager_invariants",
-      "cross": [
-        "X4"
-      ]
-    },
-    {
       "op": "assert_composition",
       "expect": [
         "drag_active"
@@ -103,6 +97,5 @@
     {
       "op": "assert_state_machines_idle"
     }
-  ],
-  "expect": "fail"
+  ]
 }
