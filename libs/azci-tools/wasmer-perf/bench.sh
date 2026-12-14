@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bench.sh: WASM against native on ONE runner, same machine, same minute. The host flags are printed first.
 #   scripts/remote.sh run <branch> ubuntu-24.04 'STORE_RUN=49031139167 PERF_RUN=<engine-build run> bash libs/azci-tools/wasmer-perf/bench.sh' --lineage wperf-bench --artifacts $'azci-out/wasmer-perf/*'
-#   Arm: ubuntu-24.04-arm with STORE_RUN=49030057482 (and REMOTE_WORKFLOW_REF=ci-wip/azci-tools while master's remote.yml lacks that runner).
+#   Arm: ubuntu-24.04-arm with STORE_RUN=49030057482.
 # STORE_RUN: the run that built the engine of the store (nine patches, Cranelift and Singlepass, stripped). PERF_RUN: a run of engine-build.sh (adds LLVM, symbols, knobs).
 # PARTS (default "compute sys startup profile"). ROUNDS (3), REPS (4). BUDGET_MIN (105): sections stop starting work after that.
 # Programs: progs/kernels.c, progs/sys.c, progs/hello.c, built with clang and gcc natively (-O2) and with wasixcc (-O2), same flags, -ffp-contract=off.
