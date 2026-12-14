@@ -4352,6 +4352,56 @@ mod autotest_generated {
     }
 
     #[test]
+    fn every_accessibility_state_is_told_or_named_as_not_told() {
+        // A state a widget sets and the bridge drops is a promise nobody keeps: `Selectable`,
+        // `Traversed`, `Multiselectable` and the accelerator were dropped for months. The match
+        // is exhaustive, so a state added to the enum does not compile until it is placed here.
+        use AccessibilityState::{
+            Busy, CheckedFalse, CheckedMixed, CheckedTrue, Collapsed, Default, Expanded, Focusable,
+            Focused, Linked, Multiselectable, Offscreen, Protected, Readonly, Selectable, Selected,
+            SortedAscending, SortedDescending, Traversed, Unavailable, Unselected,
+        };
+        let told = |s: AccessibilityState| match s {
+            Unavailable | Readonly | Traversed | CheckedTrue | CheckedFalse | CheckedMixed
+            | Expanded | Collapsed | Focusable | Selected | Unselected | Busy | Offscreen
+            | SortedAscending | SortedDescending | Multiselectable => Some(true),
+            // The tree tells the focus, AccessKit has no default property, the link role says
+            // it, `Selected` and `Unselected` say what `Selectable` would: each doc says so.
+            Focused | Default | Linked | Selectable => Some(false),
+            // Told by the role of a text input, not by this arm.
+            Protected => None,
+        };
+        let all = [
+            Unavailable, Selected, Focused, CheckedTrue, CheckedFalse, Readonly, Default,
+            Expanded, Collapsed, Busy, Offscreen, Focusable, Selectable, Linked, Traversed,
+            Multiselectable, Protected, SortedAscending, SortedDescending, CheckedMixed,
+            Unselected,
+        ];
+        let node_of = |states: Vec<AccessibilityState>| {
+            let mut a11y = info(AccessibilityRole::PageTab);
+            a11y.states = states.into();
+            A11yManager::build_node(
+                &NodeData::create_node(NodeType::Div),
+                &plain_hot(),
+                None,
+                Some(&a11y),
+                1.0,
+            )
+        };
+        let bare = node_of(Vec::new());
+        for state in all {
+            if let Some(told) = told(state) {
+                assert_eq!(
+                    node_of(vec![state]) != bare,
+                    told,
+                    "{state:?}: the bridge {} it",
+                    if told { "must tell" } else { "does not tell, and the docs say so:" }
+                );
+            }
+        }
+    }
+
+    #[test]
     fn build_node_collapsed_and_checked_false_are_distinct_from_absent() {
         let mut a11y = info(AccessibilityRole::CheckButton);
         a11y.states = vec![
