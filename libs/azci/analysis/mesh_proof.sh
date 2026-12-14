@@ -193,4 +193,14 @@ if [ "$MODE" = linux ] && [ "${MESH_AARCH64:-1}" = 1 ]; then
     grep -h -e '^error' -A8 "$OUT/build-musl-aarch64.txt" | head -60 | sed 's/^/MESHPROOF aarch64 build error: /'
   fi
 fi
+# the window build with the feature `mesh` (the panel of requests to join, the notification): compiled with its tests, not run. It
+# builds the dll, so the run that asks for it (MESH_WINDOW=1) is dispatched with --codegen.
+if [ "${MESH_WINDOW:-0}" = 1 ]; then
+  s=$(now)
+  cargo check --profile $PROFILE -p azlin-azci --features test-hooks,mesh --locked --tests > "$OUT/check-window.txt" 2>&1
+  code=$?
+  e=$(now)
+  echo "MESHPROOF window build (default features and mesh) cargo check --tests exit $code seconds $((e - s)) warnings in libs/azci/src: $(grep -c -e '--> libs/azci/src/' "$OUT/check-window.txt")"
+  grep -h -e '^error' -A8 "$OUT/check-window.txt" | head -100 | sed 's/^/MESHPROOF window error: /'
+fi
 say "done"
