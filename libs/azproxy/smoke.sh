@@ -272,4 +272,23 @@ has '1 applied, 0 refused' "$base/apply.log"
 sudo -n -u azproxy /usr/local/bin/azproxy apply /srv/azproxy-smoke/records.txt --root /var/lib/azproxy 2>&1 | tee "$base/apply2.log"
 has '0 applied, 1 already applied, 0 refused' "$base/apply2.log"
 has 'record-replayed' "$base/apply2.log"
-echo "ok: azproxy installed, connected, served two versions, updated itself, served https with a rotation, followed a public link, took a pushed file, served a second site, and took a signed settings record and a signed removal on $(id -un)@127.0.0.1"
+echo "== the version a build takes when --version is not given: the time now, and a later build is higher"
+printf '<h1>five</h1>' > "$base/site/index.html"
+before="$(date +%s)"
+"$azproxy" package "$base/site" --proxy here --site "$site" --out "$base/default1.sdt" | tee "$base/package8.log"
+after="$(date +%s)"
+first="$(sed -n 's/.*, version \([0-9][0-9]*\), root .*/\1/p' "$base/package8.log" | head -n 1)"
+test -n "$first" || { echo "FAIL: package printed no version"; exit 1; }
+{ [ "$first" -ge $((before - 2)) ] && [ "$first" -le $((after + 2)) ]; } || { echo "FAIL: the default version $first is not the time now ($before to $after)"; exit 1; }
+"$azproxy" push "$base/default1.sdt" --proxy here --site "$site" 2>&1 | tee "$base/push5.log"
+has "accepted: version $first is live" "$base/push5.log"
+[ "$(curl -s -H "Host: $site" "$url/")" = '<h1>five</h1>' ] || { echo "FAIL: $site does not answer the build of the default version"; exit 1; }
+sleep 2
+printf '<h1>six</h1>' > "$base/site/index.html"
+"$azproxy" package "$base/site" --proxy here --site "$site" --out "$base/default2.sdt" | tee "$base/package9.log"
+second="$(sed -n 's/.*, version \([0-9][0-9]*\), root .*/\1/p' "$base/package9.log" | head -n 1)"
+test -n "$second" && [ "$second" -gt "$first" ] || { echo "FAIL: the later build has version $second, not above $first"; exit 1; }
+"$azproxy" push "$base/default2.sdt" --proxy here --site "$site" 2>&1 | tee "$base/push6.log"
+has "accepted: version $second is live" "$base/push6.log"
+[ "$(curl -s -H "Host: $site" "$url/")" = '<h1>six</h1>' ] || { echo "FAIL: $site does not answer the later build"; exit 1; }
+echo "ok: azproxy installed, connected, served two versions, updated itself, served https with a rotation, followed a public link, took a pushed file, served a second site, and took a signed settings record and a signed removal, and took two builds made without --version on $(id -un)@127.0.0.1"
