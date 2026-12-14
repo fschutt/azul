@@ -199,6 +199,33 @@ fn vector_10_a_file_that_grows_moves_the_small_files_after_it_and_nothing_before
     assert_eq!(differing(&more), vec![2, 3, 4], "the shared blocks from the changed one to the last; the large bodies stay");
 }
 
+#[test]
+#[ignore = "prints the size of a container for seven shapes of site; run in release: cargo test --release -p azlin-sdt -- --ignored --nocapture sizes_of_seven"]
+fn sizes_of_seven_shapes_of_site_are_printed() {
+    let keys = keyset();
+    let flat = |files: usize| -> Vec<(String, Vec<u8>)> { (0..files).map(|file| (format!("/f{file}.html"), vec![b'a'; 1000])).collect() };
+    let tree = |folders: usize, files: usize| -> Vec<(String, Vec<u8>)> {
+        (0..folders).flat_map(|folder| (0..files).map(move |file| (format!("/d{folder}/f{file}.html"), vec![b'a'; 1000]))).collect()
+    };
+    let shapes: Vec<(&str, Vec<(String, Vec<u8>)>)> = vec![
+        ("3 files in one folder", flat(3)),
+        ("3 files in 3 folders", tree(3, 1)),
+        ("300 files in one folder", flat(300)),
+        ("300 files in 30 folders", tree(30, 10)),
+        ("300 files in 300 folders", tree(300, 1)),
+        ("600 files in 600 folders", tree(600, 1)),
+        ("one file of 64 MiB", vec![("/big.bin".to_string(), pseudo(64 << 20, 1))]),
+    ];
+    for (label, files) in shapes {
+        let plain: usize = files.iter().map(|(_, bytes)| bytes.len()).sum();
+        let started = std::time::Instant::now();
+        match make(&build(&keys), &keys, &owned_inputs(files), true, &Limits::default()) {
+            Ok((bytes, written)) => println!("SIZE {label}: plain bytes {plain}, file bytes {}, blocks {}, {} ms", bytes.len(), written.block_count, started.elapsed().as_millis()),
+            Err(error) => println!("SIZE {label}: plain bytes {plain}, refused: {error}"),
+        }
+    }
+}
+
 // 7. Three slots
 
 #[test]
