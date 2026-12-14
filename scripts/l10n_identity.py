@@ -18,6 +18,9 @@ What the normaliser takes out of the head site, and nothing else:
   - a block of the runtime in a stylesheet or a script, between `/* i18n:begin */` and `/* i18n:end */`
   - a call `azT('key', 'English')` of a script, which is its English text
   - the files of the runtime: `i18n.js` and the folder `i18n/`
+
+The folder `ui/release/` of a full build is not compared on either side: it holds what the machine built of the release, and
+that depends on the steps that ran before in that checkout.
 """
 import difflib
 import os
@@ -74,13 +77,28 @@ def first_difference(a, b):
     return "the lines are the same; the line ends or the last byte differ"
 
 
+def is_runtime(name):
+    return name == "i18n.js" or name.startswith("i18n/")
+
+
+def is_release_output(name):
+    """What the build machine made of the release (the packed bindings, the examples, the page that links them) depends on what
+    was built before in that checkout, not on the words of the site."""
+    return name.startswith("ui/release/")
+
+
 def compare(base, head, report, normalise_head=True):
+    """Compares the base with the head. With `normalise_head` the markers are taken out of both: a base that is a
+    commit after the markers came in has them too, and the base then proves what the head added to it."""
     a, b = files_of(base), files_of(head)
     lines, wrong = [], 0
-    extra = sorted(n for n in b if n not in a)
-    runtime = [n for n in extra if n == "i18n.js" or n.startswith("i18n/")]
+    runtime = sorted(n for n in set(a) | set(b) if is_runtime(n))
+    a = {n: p for n, p in a.items() if not is_release_output(n)}
+    b = {n: p for n, p in b.items() if not is_release_output(n)}
     if normalise_head:
-        extra = [n for n in extra if n not in runtime]
+        a = {n: p for n, p in a.items() if not is_runtime(n)}
+        b = {n: p for n, p in b.items() if not is_runtime(n)}
+    extra = sorted(n for n in b if n not in a)
     missing = sorted(n for n in a if n not in b)
     for n in missing:
         lines.append(f"MISSING in the head: {n}")
@@ -101,16 +119,18 @@ def compare(base, head, report, normalise_head=True):
             if ta is not None:
                 if normalise_head:
                     tb_norm = normalise(tb, n)
+                    ta_norm = normalise(ta, n)
                 else:
                     tb_norm = tb
-                if ta == tb_norm:
+                    ta_norm = ta
+                if ta_norm == tb_norm:
                     same += 1
-                    if n.endswith(".html") and len(rb) != len(ra):
-                        grown.append((n, len(ra), len(rb)))
+                    if n.endswith(".html") and len(rb) != len(ta_norm.encode("utf-8")):
+                        grown.append((n, len(ta_norm.encode("utf-8")), len(rb)))
                     continue
                 changed += 1
                 wrong += 1
-                lines.append(f"DIFFERS: {n}\n  {first_difference(ta, tb_norm)}")
+                lines.append(f"DIFFERS: {n}\n  {first_difference(ta_norm, tb_norm)}")
                 continue
         if ra == rb:
             same += 1
@@ -178,6 +198,13 @@ def selftest():
             f.write('<p data-i18n="k">Downloads</p>')
         if compare(os.path.join(d, "base"), os.path.join(d, "head"), os.path.join(d, "r2.txt")):
             wrong.append("a changed word is not found")
+        # a base that has markers already (a commit after the markers came in) is compared without them
+        with open(os.path.join(d, "base", "index.html"), "w") as f:
+            f.write('<p data-i18n="k">Download</p>')
+        with open(os.path.join(d, "head", "index.html"), "w") as f:
+            f.write('<p data-i18n="k" data-i18n-t="2">Download</p>')
+        if not compare(os.path.join(d, "base"), os.path.join(d, "head"), os.path.join(d, "r3.txt")):
+            wrong.append("a base with markers is not compared without them")
     if wrong:
         print("\n".join(wrong))
         return False
