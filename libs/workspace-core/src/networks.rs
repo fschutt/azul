@@ -105,19 +105,26 @@ pub struct Networks {
     pub counter: u64,
     /// Raised by every change.
     pub rev: u64,
+    /// A runner that wants to join is told to the person as a notification of the system. On by default.
+    #[serde(default = "yes")]
+    pub notify_requests: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for Networks {
     fn default() -> Networks {
-        Networks { list: Vec::new(), counter: 1, rev: 0 }
+        Networks { list: Vec::new(), counter: 1, rev: 0, notify_requests: true }
     }
 }
 
 impl Networks {
-    /// Whether nothing is saved: a file of a workspace without networks has no section for them.
+    /// Whether nothing is saved: a file of a workspace without networks (and with the setting as it comes) has no section for them.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.list.is_empty()
+        self.list.is_empty() && self.notify_requests
     }
 }
 
@@ -328,6 +335,14 @@ impl Workspace {
         self.networks.list.push(Network { id: id.clone(), name: name.to_string(), kind, members: Vec::new() });
         self.networks.rev += 1;
         Ok(Added { id, notes: Vec::new() })
+    }
+
+    /// Whether a runner that wants to join is told to the person as a notification of the system.
+    pub fn set_notify_requests(&mut self, on: bool) {
+        if self.networks.notify_requests != on {
+            self.networks.notify_requests = on;
+            self.networks.rev += 1;
+        }
     }
 
     /// The first network of a kind, made with the name `main` when there is none. The way a first server, or a first page, gets a

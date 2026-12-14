@@ -288,6 +288,27 @@ impl Workspace {
         self.servers.iter().find(|s| s.programs.iter().any(|r| r.program == program && r.name == name))
     }
 
+    /// The server takes one more role (a server may do several things). A role it has is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// The actor may not (`azworkspace-networks-not-allowed`); the server is not there (`azworkspace-model-unknown`); the
+    /// list of runners is full for a new runner (`azworkspace-limit-runners`).
+    pub fn add_server_role(&mut self, c: &PagesCtx<'_>, server: &str, role: ServerRole) -> Outcome<()> {
+        self.may_change_networks(c)?;
+        let has = self.server(server).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", server))?.roles.contains(&role);
+        if has {
+            return Ok(());
+        }
+        if role == ServerRole::Runner {
+            self.can_add_runner(c.limits)?;
+        }
+        if let Some(found) = self.server_mut(server) {
+            found.roles.push(role);
+        }
+        Ok(())
+    }
+
     /// What to put on a server for `program`: the login and the host key the person confirmed.
     ///
     /// # Errors

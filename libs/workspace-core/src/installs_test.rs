@@ -109,6 +109,24 @@ fn a_plan_needs_somebody_who_may_a_server_with_the_role_and_a_confirmed_host_key
 }
 
 #[test]
+fn a_server_takes_one_more_role_when_the_actor_may_and_the_list_has_room() {
+    let (mut ws, ids) = with_proxies();
+    let limits = Limits::default();
+    assert_eq!(refusal(ws.add_server_role(&ctx(BEN, &limits), &ids[0], ServerRole::Runner)).key, "azworkspace-networks-not-allowed");
+    assert_eq!(refusal(ws.add_server_role(&ctx(ANNA, &limits), "srv-99", ServerRole::Runner)).key, "azworkspace-model-unknown");
+    let before = ws.server(&ids[0]).expect("the server").roles.clone();
+    ws.add_server_role(&ctx(ANNA, &limits), &ids[0], ServerRole::Pages).expect("a role it has");
+    assert_eq!(ws.server(&ids[0]).expect("the server").roles, before, "a role it has is left as it is");
+    ws.add_server_role(&ctx(ANNA, &limits), &ids[0], ServerRole::Runner).expect("a new role");
+    assert!(ws.server(&ids[0]).expect("the server").roles.contains(&ServerRole::Runner));
+    assert!(ws.plan_install(&ctx(ANNA, &limits), &ids[0], Program::Azci).is_ok(), "the role opens the install of its program");
+    let full = Limits { runners: 1, ..Limits::default() };
+    let other = add(&mut ws, "Other", "198.51.100.170", vec![ServerRole::Pages]);
+    assert_eq!(refusal(ws.add_server_role(&ctx(ANNA, &full), &other, ServerRole::Runner)).key, "azworkspace-limit-runners");
+    assert!(!ws.server(&other).expect("the server").roles.contains(&ServerRole::Runner));
+}
+
+#[test]
 fn a_plan_has_the_login_the_host_key_the_name_and_whether_it_is_an_update() {
     let (mut ws, ids) = with_proxies();
     let limits = Limits::default();

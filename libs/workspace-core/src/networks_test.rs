@@ -328,6 +328,25 @@ fn a_network_saves_and_loads_and_an_old_file_has_none() {
 }
 
 #[test]
+fn the_notification_of_a_request_is_on_by_default_and_a_choice_to_turn_off_is_saved() {
+    let (mut ws, _) = with_proxies();
+    assert!(ws.networks.notify_requests, "on by default");
+    assert!(ws.networks.is_empty(), "the default is no section of the file");
+    let rev = ws.networks.rev;
+    ws.set_notify_requests(true);
+    assert_eq!(ws.networks.rev, rev, "nothing changed");
+    ws.set_notify_requests(false);
+    assert!(!ws.networks.notify_requests && ws.networks.rev > rev);
+    let text = serde_json::to_string(&ws).expect("the file");
+    assert!(text.contains("\"notify_requests\":false"), "the choice is in the file");
+    let back: Workspace = serde_json::from_str(&text).expect("read again");
+    assert!(!back.networks.notify_requests);
+    let old = serde_json::to_string(&Workspace::default()).expect("the file");
+    let loaded: Workspace = serde_json::from_str(&old).expect("an old file");
+    assert!(loaded.networks.notify_requests, "a file without the choice has it on");
+}
+
+#[test]
 fn the_label_of_a_machine_is_the_name_of_its_server() {
     let (ws, _) = with_proxies();
     assert_eq!(ws.proxy_label("proxy-2"), "proxy-2");
