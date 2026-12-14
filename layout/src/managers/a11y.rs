@@ -4852,6 +4852,57 @@ mod autotest_generated {
     }
 
     #[test]
+    fn the_ios_android_snapshot_tells_a_selected_row_and_not_the_others() {
+        // TalkBack and VoiceOver read `selected` from the snapshot: before it had the field,
+        // the selected row of a list was told as every other row.
+        use azul_core::{dom::Dom, styled_dom::StyledDom};
+
+        use crate::managers::{a11y_snapshot::A11ySnapshot, gpu_state::GpuStateManager};
+
+        let row = |name: &str, selected: bool| {
+            let mut a11y = AccessibilityInfo::named(name, AccessibilityRole::ListItem);
+            a11y.states = vec![if selected {
+                AccessibilityState::Selected
+            } else {
+                AccessibilityState::Unselected
+            }]
+            .into();
+            Dom::create_div().with_accessibility_info(a11y)
+        };
+        let mut layout_results = BTreeMap::new();
+        layout_results.insert(
+            DomId { inner: 0 },
+            layout_result_of(StyledDom::create_from_dom(
+                Dom::create_body()
+                    .with_child(row("first", false))
+                    .with_child(row("second", true)),
+            )),
+        );
+        let gpu = GpuStateManager::new(
+            azul_core::task::Duration::from_millis(0),
+            azul_core::task::Duration::from_millis(0),
+        );
+        let snapshot = A11ySnapshot::build(
+            &layout_results,
+            &ScrollManager::new(),
+            &gpu,
+            None,
+            "t",
+            LogicalSize::new(800.0, 600.0),
+            None,
+        );
+        let selected = |name: &str| {
+            snapshot
+                .elements
+                .iter()
+                .find(|e| e.label == name)
+                .map(|e| e.selected)
+        };
+        assert_eq!(selected("first"), Some(false), "an unselected row is not told as selected");
+        assert_eq!(selected("second"), Some(true), "the selected row is");
+    }
+
+    #[test]
     fn a_well_formed_multi_dom_tree_passes_through_the_guard_untouched() {
         // The consistency guard exists to neutralise MALFORMED input. On a
         // well-formed one — including the main window merged with a

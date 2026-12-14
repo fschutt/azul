@@ -99,6 +99,9 @@ pub struct A11yElement {
     pub editable: bool,
     /// `Some(true)` / `Some(false)` for checkable elements, `None` otherwise.
     pub checked: Option<bool>,
+    /// The element is selected (a row, a tab, an option): `TalkBack` says "selected" and
+    /// `VoiceOver` adds the selected trait.
+    pub selected: bool,
     /// Element is disabled and must not be activated.
     pub disabled: bool,
 }
@@ -241,9 +244,11 @@ impl A11ySnapshot {
 
                 let mut checked = None;
                 let mut disabled = false;
+                let mut selected = false;
                 if let Some(info) = node_data.get_accessibility_info() {
                     for state in info.states.as_ref() {
                         match state {
+                            AccessibilityState::Selected => selected = true,
                             AccessibilityState::CheckedTrue => checked = Some(true),
                             AccessibilityState::CheckedFalse => checked = Some(false),
                             // The snapshot has two checked states: a box with some of its things ticked is told as not checked,
@@ -281,6 +286,7 @@ impl A11ySnapshot {
                     focused: focused == Some((*dom_id, node_id)),
                     editable,
                     checked,
+                    selected,
                     disabled,
                 });
             }

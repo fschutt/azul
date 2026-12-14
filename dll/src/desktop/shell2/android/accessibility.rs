@@ -45,6 +45,7 @@ pub const FLAG_CHECKED: i32 = 1 << 4;
 pub const FLAG_EDITABLE: i32 = 1 << 5;
 pub const FLAG_CLICKABLE: i32 = 1 << 6;
 pub const FLAG_SCROLLABLE: i32 = 1 << 7;
+pub const FLAG_SELECTED: i32 = 1 << 8;
 
 // Verb IDs (Java -> Rust), already translated from Android constants by Java.
 
@@ -198,6 +199,9 @@ impl AndroidAccessibilityAdapter {
         }
         if element.editable {
             flags |= FLAG_EDITABLE;
+        }
+        if element.selected {
+            flags |= FLAG_SELECTED;
         }
         if actions & ACT_CLICK != 0 {
             flags |= FLAG_CLICKABLE;

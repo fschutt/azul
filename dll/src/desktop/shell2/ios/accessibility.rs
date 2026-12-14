@@ -329,7 +329,7 @@ fn traits_for(element: &azul_layout::managers::a11y_snapshot::A11yElement) -> u6
         if element.disabled {
             traits |= UIAccessibilityTraitNotEnabled;
         }
-        if element.checked == Some(true) {
+        if element.checked == Some(true) || element.selected {
             traits |= UIAccessibilityTraitSelected;
         }
 

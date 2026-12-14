@@ -92,6 +92,7 @@ public final class AzulAccessibilityBridge extends View.AccessibilityDelegate {
     private static final int FLAG_EDITABLE   = 1 << 5;
     private static final int FLAG_CLICKABLE  = 1 << 6;
     private static final int FLAG_SCROLLABLE = 1 << 7;
+    private static final int FLAG_SELECTED   = 1 << 8;
 
     // Verb ids, Java -> Rust. Deliberately NOT the framework's ACTION_*
     // constants: translating here means neither side hard-codes the other
@@ -166,6 +167,7 @@ public final class AzulAccessibilityBridge extends View.AccessibilityDelegate {
             node.setEditable((flags & FLAG_EDITABLE) != 0);
             node.setClickable((flags & FLAG_CLICKABLE) != 0);
             node.setScrollable((flags & FLAG_SCROLLABLE) != 0);
+            node.setSelected((flags & FLAG_SELECTED) != 0);
 
             // Only advertise what the engine will actually act on — an
             // advertised action that gets dropped tells the user something
