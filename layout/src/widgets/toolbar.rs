@@ -2042,3 +2042,7 @@ mod toolbar_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "toolbar_tooltip_test.rs"]
+mod toolbar_tooltip_test;

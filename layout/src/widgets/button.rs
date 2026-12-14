@@ -2889,3 +2889,7 @@ mod disabled_and_toggled_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "button_tooltip_test.rs"]
+mod button_tooltip_test;
