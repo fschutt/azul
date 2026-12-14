@@ -19,7 +19,7 @@ for r in "$A_RUN" "$B_RUN"; do
 done
 echo "=================== batch A: engine of run $A_RUN"
 RUNNER_TEMP="$BASE/batch-a" WASMER_RUN="$A_RUN" bash "$HERE/regress-run.sh" > "$BASE/batch-a.log" 2>&1; echo "batch A exit $?"
-grep -a -E '^VERDICT' "$BASE/batch-a.log" | cut -c1-200
+grep -a -E '^(VERDICT|INVALID)' "$BASE/batch-a.log" | cut -c1-200
 if [ "${B_OPT:-}" = 1 ]; then
   echo "=================== wasm-opt -O3 on the store rustc.wasm and cargo.wasm"
   TB="$BASE/batch-b"; mkdir -p "$TB/azci-regress/tools" "$BASE/opt"
@@ -45,9 +45,12 @@ PYX
 fi
 echo "=================== batch B: engine of run $B_RUN${B_OPT:+, wasm-opt modules}"
 RUNNER_TEMP="$BASE/batch-b" WASMER_RUN="$B_RUN" bash "$HERE/regress-run.sh" > "$BASE/batch-b.log" 2>&1; echo "batch B exit $?"
-grep -a -E '^VERDICT' "$BASE/batch-b.log" | cut -c1-200
+grep -a -E '^(VERDICT|INVALID)' "$BASE/batch-b.log" | cut -c1-200
 echo "--- the features file in the cache folder (case features-remembered): the line of the case in each batch"
 for b in a b; do find "$BASE/batch-$b" -name run.log -exec grep -a -h -E 'features file found|no features file' {} + 2>/dev/null | sed "s/^/batch $b: /" | cut -c1-300; done
+for b in a b; do
+  [ "$(grep -a -c -E '^VERDICT' "$BASE/batch-$b.log")" -gt 0 ] || { echo "RESULT | regress compare | FAILED: batch $b has no verdict line; its first lines:"; head -n 40 "$BASE/batch-$b.log" | cut -c1-240; exit 1; }
+done
 echo "=================== the cases whose verdict changed from A to B"
 python3 -I - "$BASE/batch-a.log" "$BASE/batch-b.log" <<'PYX'
 import re, sys

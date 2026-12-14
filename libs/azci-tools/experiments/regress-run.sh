@@ -13,6 +13,8 @@ get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -
 KEEP_TOKEN="${GH_TOKEN:-}"
 unset GH_TOKEN GITHUB_TOKEN
 echo "machine: $(uname -m), $(nproc) cpus, $(free -g | awk '/Mem/{print $2" GB"}'), $(python3 --version)"
+# the cases are read with tomllib (Python 3.11); ubuntu-22.04-arm has Python 3.10, where the same parser is the package tomli
+python3 -c 'import tomllib' 2>/dev/null || { sudo apt-get install -y -qq python3-tomli >/dev/null 2>&1; python3 -c 'import tomli' || { echo "INVALID | no tomllib and no tomli for $(python3 --version)"; exit 1; }; echo "python3-tomli installed: tomllib is not in $(python3 --version)"; }
 case "$(uname -m)" in aarch64 | arm64) ASSET=wasmer-linux-aarch64 ;; *) ASSET=wasmer-linux-amd64 ;; esac
 get "$T/stock.tar.gz" "https://github.com/wasmerio/wasmer/releases/download/v7.6.0/$ASSET.tar.gz"
 mkdir -p "$T/engines/stock" && tar -xzf "$T/stock.tar.gz" -C "$T/engines/stock"
@@ -41,7 +43,10 @@ ROLES="${ROLES:-patched stock}"
 : > "$T/verdicts.txt"
 for c in $CASES; do
   for r in $ROLES; do
+    before="$(wc -l < "$T/verdicts.txt")"
     python3 -I "$REGRESS/run_case.py" "$r" "$c" 2>&1 | tee -a "$T/run.log" | grep -a -E '^(VERDICT|INVALID)' >> "$T/verdicts.txt"
+    # a case script that died prints no verdict: that is an error, never silence
+    [ "$(wc -l < "$T/verdicts.txt")" -gt "$before" ] || echo "INVALID | $c | $r | the case script printed no verdict: $(tail -n 1 "$T/run.log" | cut -c1-200)" >> "$T/verdicts.txt"
     tail -n 1 "$T/verdicts.txt" | cut -c1-300
   done
 done

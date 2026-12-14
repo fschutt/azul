@@ -5,7 +5,11 @@ Checks: every .sh passes `bash -n`; every .py parses; tools.json and patches.jso
 sha384 equals the one in tools.json; every file that patches.json names under wasmer-bugs/ or experiments/ exists; the cases of tools match tools.json
 (gen_tool_cases.py --check); every `guards` id of a case is a patch of patches.json, a tool or patch of tools.json or a `learnings:` reference
 (an id that is none of them is only listed: workarounds.toml is another file, kept by the app agent). Exit 1 when a check fails."""
-import ast, hashlib, json, pathlib, re, subprocess, sys, tomllib
+import ast, hashlib, json, pathlib, re, subprocess, sys
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 (ubuntu-22.04-arm): the same parser under its older name, package python3-tomli
+    import tomli as tomllib
 
 here = pathlib.Path(__file__).resolve().parent
 repo = here.parent.parent

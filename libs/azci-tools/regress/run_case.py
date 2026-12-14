@@ -13,10 +13,13 @@ so is patched (--role changes it).
 
 For a case with engine_patch = true, stock and candidate give DROPPABLE (the case passes: the patch can go) or STILL-NEEDED.
 A case with a known_gap gives NEWS when it passes where it was known to fail. A case whose needs are not met gives SKIP and says why.
-The format of case.toml is in regress/case-format.toml. Needs Python 3.11 or newer (tomllib).
+The format of case.toml is in regress/case-format.toml. Needs Python 3.11 or newer (tomllib), or Python 3.10 with the package tomli.
 """
 import hashlib, json, os, pathlib, platform, re, shlex, shutil, signal, subprocess, sys, tarfile, time, urllib.request
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 (ubuntu-22.04-arm): the same parser under its older name, package python3-tomli
+    import tomli as tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent
 TOOLS_JSON = ROOT.parent / "tools.json"
