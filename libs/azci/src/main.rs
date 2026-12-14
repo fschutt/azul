@@ -68,6 +68,7 @@ mod stepwise;
 mod tool_use;
 mod trace_cmd;
 mod tools;
+mod update;
 mod workaround;
 mod workaround_cmd;
 mod workflow;
@@ -355,13 +356,20 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
 
   azci node add <user@host[:port]> --key <file> [--name N] [--binary <file>]
                                      install azci on a Linux machine over ssh
-  azci node ls                       the nodes, and why one was last lost
+  azci node ls                       the nodes, the azci each one runs, and why one was last lost
+  azci node update <name> | --all [--binary <file>] [--dry-run]
+                                     replace azci on a node: the sha384 is checked on both sides,
+                                     a smoke job runs, the old program stays as ~/.local/bin/azci.prev;
+                                     refused while a job runs there
+  azci node ignore-version <name> [--for DAYS | --forever | --clear]
+                                     stop the line that says a node runs another azci
   --node <name>                      with run, status, wait, log, files, get, cancel:
                                      do it on that node
 
 A job runs `bash -c <cmd>` in a copy of the files git tracks, at /work, without network.
 --use adds a Wasmer package, for example --use python/python.
 --engine: wasmer:cranelift (default), wasmer:singlepass, wasmer:llvm, wasmer:v8.
+AZCI_UPDATE_HINT=off: no line after the job number about nodes that run another azci (also `[update] hint = false` in ci.toml).
 AZCI_HOME: where the jobs are kept. AZCI_WASMER: the wasmer program to use.
 AZCI_TRACE_MOST_BYTES: the most bytes of the raw trace of a step (trace record, split --speculate); default 256 MB.
 
@@ -460,6 +468,8 @@ fn command(args: &[String]) -> Result<u8, String> {
         // what the cache of another machine calls over ssh: the request on stdin, the answer on stdout
         "__cache" => cache_cmd::serve_stdio(rest)?,
         "__facts" => say(plan::facts_text().trim_end()),
+        // how many jobs are preparing or running here: `node update` asks before it replaces the program
+        "__running" => say(&update::running_here(&store).to_string()),
         // what `run --node` calls on the node: on stdin the job's secrets, then its files
         // as a tar stream
         "__receive" => {
@@ -534,7 +544,7 @@ fn command(args: &[String]) -> Result<u8, String> {
         "regress" => return regress::command(&store, rest),
         "__supervise" => runner::supervise(&store, &job_named(&store, rest)?)?,
         "help" | "-h" | "--help" => say(&help()),
-        "-V" | "--version" => say(concat!("azci ", env!("CARGO_PKG_VERSION"))),
+        "-V" | "--version" => say(&format!("azci {}", update::build())),
         other => return Err(format!("unknown command {other:?}, see `azci help`")),
     }
     Ok(0)
@@ -658,10 +668,23 @@ fn run(store: &Store, args: &[String]) -> Result<u8, String> {
         say(&follow::estimate(store, &job, "here", plan::slots_here()).json());
     } else {
         say(&job.number.to_string());
+        update_hint(store);
         #[cfg(feature = "lan")]
         lan_hint(store, &job);
     }
     Ok(0)
+}
+
+/// After the number: the nodes that run another build of azci than this machine, from what was read of them before. Only for
+/// a person at a terminal; it sends nothing. `AZCI_UPDATE_HINT=off` turns it off.
+fn update_hint(store: &Store) {
+    use io::IsTerminal;
+    if !io::stderr().is_terminal() {
+        return;
+    }
+    if let Some(text) = update::hint(store, std::env::var("AZCI_UPDATE_HINT").ok().as_deref()) {
+        eprintln!("{text}");
+    }
 }
 
 /// After the number: when a machine of this network that runs AzCI would finish the job sooner, a line says so. Only for a
@@ -701,11 +724,14 @@ fn on_node(store: &Store, node: &node::Node, args: &[String]) -> Result<u8, Stri
             if run.json || run.and_wait {
                 return Err("--json and --and-wait are for a job on this machine: with --node, `azci run` prints the number, and `azci wait <job> --node NAME` waits".to_string());
             }
+            update::refresh(store, node, std::env::var("AZCI_UPDATE_HINT").ok().as_deref());
             run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
             tool_use::give(node, store, &run.spec.tools)?;
             // unsealed here: the node needs no key
             let secrets = secrets_of(&run.wanted, &node.name)?;
-            say(&node::run(node, &run.spec, &secrets)?);
+            let number = node::run(node, &run.spec, &secrets).map_err(|why| update::after_failure(store, &node.name, why))?;
+            say(&number);
+            update_hint(store);
         }
         Some("get") => say(&node::get(node, &args[1..])?.display().to_string()),
         Some("status" | "wait" | "log" | "files" | "cancel" | "metrics") => return node::forward(node, args),

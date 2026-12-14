@@ -89,7 +89,7 @@ impl Node {
     }
 
     /// `ssh … user@host <script>`
-    fn ssh(&self, script: &str) -> Command {
+    pub(crate) fn ssh(&self, script: &str) -> Command {
         self.ssh_with(&[], script)
     }
 
@@ -232,7 +232,7 @@ pub fn parse_ended(job: &str, answer: &str) -> Option<Outcome> {
 }
 
 /// An answer from a node that may be gone: what ssh complains about is not shown.
-fn ask(command: &mut Command) -> Option<String> {
+pub(crate) fn ask(command: &mut Command) -> Option<String> {
     let out = command.stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     out.status
         .success()
@@ -355,7 +355,7 @@ fn output(command: &mut Command) -> Result<String, String> {
 }
 
 /// The static binary for the node's CPU, next to this program or in `<root>/binaries`.
-fn find_binary(store: &Store, cpu: &str) -> Result<PathBuf, String> {
+pub(crate) fn find_binary(store: &Store, cpu: &str) -> Result<PathBuf, String> {
     let name = format!("azci-{cpu}-unknown-linux-musl");
     let beside = std::env::current_exe()
         .ok()
@@ -439,21 +439,27 @@ fn add(store: &Store, args: &[String]) -> Result<(), String> {
     }
 
     eprintln!("[4/4] a smoke job");
-    let folder = store.root.join("smoke");
-    fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    fs::write(folder.join("hello.txt"), "hello from AzCI\n").map_err(|e| e.to_string())?;
-    let spec = Spec { command: "cat hello.txt".to_string(), ..Spec::default() };
-    let job = send(&node, &spec, &[], &folder, &["hello.txt".to_string()])?;
-    let waited = forward(&node, &["wait".to_string(), job.clone()])?;
-    let log = output(&mut node.azci(&["log".to_string(), job.clone()]))?;
-    if waited != 0 || !log.contains("hello from AzCI") {
-        return Err(format!("the smoke job failed; its log:\n{log}"));
-    }
+    smoke(store, &node)?;
 
     let nodes = store.root.join("nodes");
     fs::create_dir_all(&nodes).map_err(|e| e.to_string())?;
     fs::write(nodes.join(&node.name), node.to_text()).map_err(|e| e.to_string())?;
     crate::say(&format!("node {} is ready: azci run --node {0} -- 'ls'", node.name));
+    Ok(())
+}
+
+/// A job that prints a line, on the node: the program there starts, takes a job and answers.
+pub(crate) fn smoke(store: &Store, node: &Node) -> Result<(), String> {
+    let folder = store.root.join("smoke");
+    fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    fs::write(folder.join("hello.txt"), "hello from AzCI\n").map_err(|e| e.to_string())?;
+    let spec = Spec { command: "cat hello.txt".to_string(), ..Spec::default() };
+    let job = send(node, &spec, &[], &folder, &["hello.txt".to_string()])?;
+    let waited = forward(node, &["wait".to_string(), job.clone()])?;
+    let log = output(&mut node.azci(&["log".to_string(), job.clone()]))?;
+    if waited != 0 || !log.contains("hello from AzCI") {
+        return Err(format!("the smoke job failed; its log:\n{log}"));
+    }
     Ok(())
 }
 
@@ -474,10 +480,14 @@ fn list(store: &Store) {
     if names.is_empty() {
         crate::say("no nodes yet");
     }
+    let seen = crate::update::load_seen(store).unwrap_or_default();
+    let ignores = crate::update::load_ignores(store).unwrap_or_default();
+    let (reference, now) = (crate::update::build(), now_ms());
     for name in names {
         if let Ok(node) = Node::load(store, &name) {
             let lost = last_lost(store, &name).map_or(String::new(), |l| format!("  {l}"));
-            crate::say(&format!("{name:<16}  {}:{}{lost}", node.login, node.port));
+            let version = crate::update::status_word(&seen, &ignores, &name, &reference, now);
+            crate::say(&format!("{name:<16}  {}:{}  {version}{lost}", node.login, node.port));
         }
     }
 }
@@ -490,14 +500,16 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             list(store);
             Ok(())
         }
+        Some("update") => crate::update::update_command(store, &args[1..]),
+        Some("ignore-version") => crate::update::ignore_command(store, &args[1..]),
         #[cfg(feature = "lan")]
         Some("discover") => crate::lan::discover(store, &args[1..]),
         #[cfg(feature = "lan")]
         Some("announce") => crate::lan::announce(store, &args[1..]),
         #[cfg(feature = "lan")]
-        _ => Err("usage: azci node add … | azci node ls | azci node discover | azci node announce".to_string()),
+        _ => Err("usage: azci node add … | azci node ls | azci node update … | azci node ignore-version … | azci node discover | azci node announce".to_string()),
         #[cfg(not(feature = "lan"))]
-        _ => Err("usage: azci node add … | azci node ls".to_string()),
+        _ => Err("usage: azci node add … | azci node ls | azci node update … | azci node ignore-version …".to_string()),
     }
 }
 

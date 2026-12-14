@@ -117,7 +117,7 @@ fn a_branch_of_a_day_ago_is_stale_and_a_branch_of_somebody_else_is_not() {
 fn the_command_of_the_runner_builds_azci_and_runs_the_job_natively_with_its_options() {
     let forward = vec!["--cell".to_string(), "macos-15".to_string(), "--keep-going".to_string()];
     let command = runner_command(".github/workflows/rust.yml", "no_std check", &forward, &["build".to_string(), "Apps / x".to_string()]);
-    assert!(command.starts_with("set -e; cargo build --profile e2e-dll -p azlin-azci --no-default-features --features metrics-db; "), "{command}");
+    assert!(command.starts_with("set -e; AZCI_COMMIT=$(git rev-parse HEAD) cargo build --profile e2e-dll -p azlin-azci --no-default-features --features metrics-db; "), "{command}");
     assert!(command.contains("export AZCI_HOME=\"$RUNNER_TEMP/azci-home\""), "{command}");
     assert!(
         command.ends_with(

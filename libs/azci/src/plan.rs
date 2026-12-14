@@ -465,16 +465,20 @@ impl RealNetwork {
             return out;
         }
         out.reports.push(local_report());
+        let mut read: Vec<(String, String)> = Vec::new();
         for name in names.iter().take(MOST_NODES) {
-            let report = node::Node::load(store, name)
-                .ok()
-                .and_then(|n| node::facts(&n))
-                .and_then(|text| parse_facts(name, &text));
-            match report {
-                Some(report) => out.reports.push(report),
-                None => out.silent.push(name.clone()),
+            let text = node::Node::load(store, name).ok().and_then(|n| node::facts(&n));
+            let report = text.as_deref().and_then(|text| parse_facts(name, text));
+            match (report, text) {
+                (Some(report), Some(text)) => {
+                    out.reports.push(report);
+                    read.push((name.clone(), text));
+                }
+                _ => out.silent.push(name.clone()),
             }
         }
+        // what the nodes said of their build is kept for the warning of `azci run`
+        crate::update::record(store, &read, crate::job::now_ms());
         out
     }
 }
@@ -558,12 +562,13 @@ pub fn local_report() -> NodeReport {
 pub fn facts_text() -> String {
     let report = local_report();
     format!(
-        "cores={}\nmemory_mb={}\nos={}\narch={}\ntools={}\n",
+        "cores={}\nmemory_mb={}\nos={}\narch={}\ntools={}\n{}",
         report.cores,
         report.memory_mb,
         os_name(report.os),
         arch_name(report.arch),
-        report.tools.iter().cloned().collect::<Vec<_>>().join(",")
+        report.tools.iter().cloned().collect::<Vec<_>>().join(","),
+        crate::update::facts_lines()
     )
 }
 

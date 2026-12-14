@@ -161,7 +161,7 @@ pub fn runner_command(file: &str, job: &str, forward: &[String], assumed: &[Stri
     }
     words.extend(["--collect".to_string(), format!("{OUT_DIR}/collect"), "--json-to".to_string(), format!("{OUT_DIR}/result.json")]);
     format!(
-        "set -e; cargo build --profile e2e-dll -p azlin-azci --no-default-features --features metrics-db; export AZCI_HOME=\"$RUNNER_TEMP/azci-home\"; mkdir -p {OUT_DIR}/collect; target/e2e-dll/azci {}",
+        "set -e; AZCI_COMMIT=$(git rev-parse HEAD) cargo build --profile e2e-dll -p azlin-azci --no-default-features --features metrics-db; export AZCI_HOME=\"$RUNNER_TEMP/azci-home\"; mkdir -p {OUT_DIR}/collect; target/e2e-dll/azci {}",
         words.join(" ")
     )
 }
