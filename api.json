@@ -147081,6 +147081,13 @@
                                     "doc": [
                                         "Enables dragging selected rows out of the table (`DragStart`): pressing a selected row preserves the selection until release, and dragging starts a row drag instead of extending selection."
                                     ]
+                                },
+                                "row_checkboxes": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "A column of boxes at the left that the table makes itself (not one of `columns`, and no data callback for it): a box in",
+                                        "a row toggles that row, the box in the header selects every row shown or none."
+                                    ]
                                 }
                             }
                         ],
@@ -147718,6 +147725,38 @@
                                     "type": "DataTable"
                                 },
                                 "fn_body": "object.with_rows_draggable(draggable)"
+                            },
+                            "set_row_checkboxes": {
+                                "doc": [
+                                    "Whether the table makes a column of boxes at its left: the row's box toggles the row, the header's box selects every row",
+                                    "shown or none. A box click is a `Select` event like a click on the row. The column is never scrolled away."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "checkboxes": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_row_checkboxes(checkboxes)"
+                            },
+                            "with_row_checkboxes": {
+                                "doc": [
+                                    "Builder method for `set_row_checkboxes`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "checkboxes": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "DataTable"
+                                },
+                                "fn_body": "object.with_row_checkboxes(checkboxes)"
                             },
                             "set_text_scale": {
                                 "doc": [

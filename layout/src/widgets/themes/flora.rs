@@ -10488,6 +10488,8 @@ pub(crate) fn data_table_look() -> crate::widgets::data_table::DataTableLook {
         track: decl::themed_fill(LIGHT_SUR, DARK_SUR).to_vec(),
         thumb,
         notice,
+        check: decl::themed_ink(LIGHT_SOFT1, DARK_SOFT1).to_vec(),
+        check_on: decl::themed_ink(LIGHT_ACC, DARK_ON_ACC).to_vec(),
         marker: Some(super::style_kit::FLORA_CLASS),
     }
 }
