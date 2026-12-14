@@ -397,16 +397,18 @@ fn previews_are_loaded_with_their_versions_and_wait_for_a_version_that_is_not_he
 #[test]
 fn versions_that_do_not_fit_the_memory_of_a_site_together_are_not_applied() {
     let bench = bench();
-    let many: Vec<(String, Vec<u8>)> = (0..40).map(|number| (format!("page-{number:03}.html"), b"x".to_vec())).collect();
-    let files: Vec<(&str, &[u8])> = many.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())).collect();
     let mut roots = Vec::new();
     for version in [1u64, 2] {
+        // The root names the content, not the version number: the two versions differ in their bytes.
+        let many: Vec<(String, Vec<u8>)> = (0..40).map(|number| (format!("page-{number:03}.html"), vec![b'a' + version as u8])).collect();
+        let files: Vec<(&str, &[u8])> = many.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())).collect();
         let (bytes, _) = container(&bench.keys, SITE, version, &files);
         let opened = open(bytes, &bench.keys);
         let root = opened.root();
         crate::site::decode(&opened, &bench.store.versions_dir().join(version_name(version, &root))).unwrap();
         roots.push(root);
     }
+    assert_ne!(roots[0], roots[1]);
     let limits = Limits { memory_mb: 1, sites: 256, ..Limits::default() };
     let shared = Shared::new(None);
     put_plan(&bench, &staged(Rollout { new: roots[1], old: Some(roots[0]), percent: 5, issued: NOW }));
