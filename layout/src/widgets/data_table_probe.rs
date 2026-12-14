@@ -178,6 +178,29 @@ fn probe_1_ctrl_drag_and_draggable_rows() {
     println!("PROBE 7d then a move to row 5: {:?}", mv.map(|e| e.kind));
 }
 
+#[test]
+fn probe_1_drag_up_past_the_top_edge() {
+    let mut t = small();
+    t.view.top = 100;
+    let geo = geometry(&t);
+    let down = press(&t, &geo, Hit::Cell(4, 0), false, false, (0.0, 0.0)).unwrap();
+    t.view = down.view;
+    let above = geo.body_top - 300.0;
+    let mut trace = Vec::new();
+    for step in 0..4 {
+        let g = geometry(&t);
+        let row = nearest_row(&g, above);
+        match drag_move(&t, &g, row, (0.0, 0.0)) {
+            Some(e) => {
+                t.view = e.view;
+                trace.push(format!("move {step}: target pos {row:?} -> top={} sel={}", t.view.top, t.view.selection.len()));
+            }
+            None => trace.push(format!("move {step}: target pos {row:?} -> nothing")),
+        }
+    }
+    println!("PROBE 2i drag up past the top edge (top=100, pressed at pos 4): {}", trace.join(" | "));
+}
+
 // ---- ask 1: right click ----
 
 #[test]
