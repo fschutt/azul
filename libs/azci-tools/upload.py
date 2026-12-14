@@ -34,10 +34,15 @@ An artifact (the output of `wasmer compile`) is a row in `artifacts`. Its key is
 target and the CPU baseline. A node uses it only when every part matches. OUT_DIR/artifacts.json
 lists the artifacts of a run (see artifact-llvm.sh).
 
-  upload.py [OUT_DIR]          send what ingest.sh proved (and the artifacts of artifacts.json)
+  upload.py --list FILE [OUT_DIR]  send what ingest.sh proved (and the artifacts of artifacts.json), and only what the list names: FILE is the list that
+                               `--dry-run --list FILE` wrote and the owner read. Every digest and size is compared with it before the first byte goes, and again
+                               when each object is sent. An object that is not in the list, one that is missing, and one with another digest or size stop the upload.
+                               Without --list an upload is refused.
+  upload.py --check-list FILE [OUT_DIR]  the same comparison and nothing else: no store, no secrets
   upload.py --migrate          bring the tables up to date
   upload.py --recompress       pack the rows that are stored as they are, as store-encoding.json says
-  upload.py --dry-run [OUT_DIR] list what would go into the store and the totals; sends nothing
+  upload.py --dry-run [--list FILE] [OUT_DIR]  list what would go into the store and the totals; sends nothing. --list writes the list as a file: for
+                               every object its key, plain size, sha384 of the plain bytes, stored size and encoding
   upload.py --folder DIR [OUT_DIR]  write the store as a folder instead: DIR/index.json and DIR/blobs/sha384-<hex>, with the same
                                objects, encodings and checks as an upload. AZCI_TOOLS=DIR makes AzCI use it. No database, no network
 
@@ -73,6 +78,7 @@ ENCODINGS = ("identity", "azc1", "zstd")
 VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 MOST_VARIABLES = 32  # of one tool
 NOT_UPLOADED = "Nothing is uploaded before the owner's go (open question T2). This is a dry run: no store is contacted."
+LIST_FORMAT = 1
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS tools (
         name TEXT NOT NULL, version TEXT NOT NULL, target TEXT NOT NULL DEFAULT 'wasm32-wasix',
@@ -374,13 +380,21 @@ def plain_bytes(kind_table, t, out):
     return (out / t["file"]).read_bytes()
 
 
-def dry_run(out):
-    """What would go into the store: one line per object, the totals, and nothing sent."""
+def object_key(table, t):
+    """The key of an object as the store has it, as a list of words: tools (name, version, target) or an artifact (the seven columns of its key)."""
+    if table == "artifacts":
+        return ["artifacts", *[t[k] for k in ARTIFACT_KEY]]
+    return ["tools", t["name"], t["version"], t.get("target", TARGET)]
+
+
+def dry_run(out, list_file=None):
+    """What would go into the store: one line per object, the totals, and nothing sent. With list_file the same list is written as a file (see check_list)."""
     print(NOT_UPLOADED)
     items = planned(out)
     work = out / "pack-work"
     total_plain = total_stored = 0
     sizes = {}
+    objects = []
     print(f"{'table':9} {'name / key':58} {'target':22} {'plain':>12} {'stored':>12} {'encoding':8} digest")
     for table, label, t, _extra, _kind, encoding in items:
         data = plain_bytes(table, t, out)
@@ -397,10 +411,62 @@ def dry_run(out):
         target = t.get("target", TARGET) if table == "tools" else t["target"]
         key = label if table == "tools" else "/".join(t[k][:19] if k in ("module", "patch_set") else t[k] for k in ARTIFACT_KEY)
         print(f"{table:9} {key[:58]:58} {target:22} {len(data):12d} {stored:12d} {encoding:8} {digest[:26]}")
+        objects.append({"key": object_key(table, t), "label": label, "target": target, "size": len(data), "digest": digest, "stored": stored, "encoding": encoding})
     chunks = sum(-(-n // CHUNK) for n, _ in sizes.values())
     print(f"{len(items)} objects, {len(sizes)} different; plain {total_plain} bytes, stored {total_stored} bytes "
           f"({100 * total_stored / max(total_plain, 1):.1f} percent), {chunks} chunk rows of {CHUNK // 1024} KiB")
+    if list_file:
+        text = json.dumps({"format": LIST_FORMAT, "plain_bytes": total_plain, "stored_bytes": total_stored, "objects": objects}, indent=1, sort_keys=True) + "\n"
+        pathlib.Path(list_file).write_text(text)
+        print(f"list file {list_file}: {len(objects)} objects, sha256 {hashlib.sha256(text.encode()).hexdigest()}")
     print(NOT_UPLOADED)
+
+
+def read_list(path):
+    """The list of a dry run as {key: object}. A file that is not a list, or that names one object twice, stops."""
+    try:
+        spec = json.loads(pathlib.Path(path).read_text())
+    except (OSError, ValueError) as e:
+        sys.exit(f"{path}: the list of the dry run cannot be read ({e}). Nothing was uploaded.")
+    if not isinstance(spec, dict) or spec.get("format") != LIST_FORMAT or not isinstance(spec.get("objects"), list):
+        sys.exit(f"{path} is not a list of format {LIST_FORMAT}. Nothing was uploaded.")
+    wanted = {}
+    for o in spec["objects"]:
+        if not isinstance(o, dict) or not isinstance(o.get("key"), list) or not isinstance(o.get("digest"), str) or not isinstance(o.get("size"), int):
+            sys.exit(f"{path}: an object of the list has no key, digest and size. Nothing was uploaded.")
+        key = tuple(o["key"])
+        if key in wanted:
+            sys.exit(f"{path}: {o.get('label', key)} is in the list twice. Nothing was uploaded.")
+        wanted[key] = o
+    return wanted
+
+
+def check_list(items, out, list_file):
+    """Compares the objects of OUT_DIR with the list that the owner read. Every difference is printed (the first 40), and any difference stops with
+    nothing sent: an object that is not in the list, one that is in the list and not in OUT_DIR, one with another digest and one with another size.
+    Returns {key: (digest, size)} of the objects, to check them again when each one is sent."""
+    wanted = read_list(list_file)
+    seen, problems = {}, []
+    for table, label, t, _extra, _kind, _encoding in items:
+        key = tuple(object_key(table, t))
+        data = plain_bytes(table, t, out)
+        digest = "sha384:" + hashlib.sha384(data).hexdigest()
+        seen[key] = (digest, len(data))
+        o = wanted.get(key)
+        if o is None:
+            problems.append(f"{label}: this object is not in the list")
+            continue
+        if o["digest"] != digest:
+            problems.append(f"{label}: its sha384 is {digest[:26]}..., the list has {o['digest'][:26]}...")
+        if o["size"] != len(data):
+            problems.append(f"{label}: it has {len(data)} bytes, the list has {o['size']}")
+    for key, o in wanted.items():
+        if key not in seen:
+            problems.append(f"{o.get('label', key)}: it is in the list and not in the files")
+    if problems:
+        print("\n".join("  " + line for line in problems[:40]) + (f"\n  ... and {len(problems) - 40} more" if len(problems) > 40 else ""))
+        sys.exit(f"The files are not the list that was read: {len(problems)} difference{'s' if len(problems) != 1 else ''}. Nothing was uploaded.")
+    return seen
 
 
 def export_folder(out, folder):
@@ -444,13 +510,16 @@ def export_folder(out, folder):
     print(f"folder {folder}: {len(tools)} tools, {len(artifacts)} artifacts, {len(written)} blobs, {total} bytes stored")
 
 
-def upload(db, out):
+def upload(db, out, list_file):
     items = planned(out)  # all are checked before one is sent
+    expected = check_list(items, out, list_file)  # every digest and size, before the first byte
     migrate(db)
     work = out / "pack-work"
     for table, label, t, extra, kind, encoding in items:
         data = plain_bytes(table, t, out)
         digest = "sha384:" + hashlib.sha384(data).hexdigest()
+        if expected[tuple(object_key(table, t))] != (digest, len(data)):
+            sys.exit(f"{label}: the bytes changed after the list was checked. Stopped.")
         if table == "artifacts":
             where = " WHERE " + " AND ".join(f"{k} = ?" for k in ARTIFACT_KEY)
             key = tuple(t[k] for k in ARTIFACT_KEY)
@@ -541,23 +610,40 @@ def recompress(db, out):
 
 def main():
     args = sys.argv[1:]
+    list_file = None
+    if "--list" in args:
+        i = args.index("--list")
+        if i + 1 >= len(args):
+            sys.exit(__doc__)
+        list_file = args[i + 1]
+        del args[i : i + 2]
     if args[:1] == ["--folder"]:
-        if not 2 <= len(args) <= 3:
+        if list_file or not 2 <= len(args) <= 3:
             sys.exit(__doc__)
         out = pathlib.Path(args[2]) if len(args) == 3 else REPO / "azci-out"
         if not (out / "ingest.json").is_file():
             sys.exit(f"{out}/ingest.json is missing: run ingest.sh first")
         export_folder(out, pathlib.Path(args[1]))
         return
-    mode = args.pop(0) if args and args[0] in ("--migrate", "--recompress", "--dry-run") else "upload"
-    if len(args) > 1:
+    mode = args.pop(0) if args and args[0] in ("--migrate", "--recompress", "--dry-run", "--check-list") else "upload"
+    if mode == "--check-list":
+        if not args or list_file:
+            sys.exit(__doc__)
+        list_file = args.pop(0)
+    if len(args) > 1 or (list_file and mode not in ("--dry-run", "--check-list", "upload")):
         sys.exit(__doc__)
     out = pathlib.Path(args[0]) if args else REPO / "azci-out"
-    if mode == "--dry-run":
+    if mode in ("--dry-run", "--check-list"):
         if not (out / "ingest.json").is_file():
             sys.exit(f"{out}/ingest.json is missing: run ingest.sh first")
-        dry_run(out)
+        if mode == "--check-list":
+            seen = check_list(planned(out), out, list_file)
+            print(f"the list is the files: {len(seen)} objects, every digest and size is the one of the list")
+            return
+        dry_run(out, list_file)
         return
+    if mode == "upload" and not list_file:
+        sys.exit("An upload needs --list <file>: the list of the dry run that the owner read. Nothing was uploaded.")
     local = os.environ.get("AZCI_SQLITE")
     url, token = os.environ.get("AZCI_TURSO_URL"), os.environ.get("AZCI_TURSO_TOKEN")
     if not local and not (url and token):
@@ -571,7 +657,7 @@ def main():
     elif mode == "--recompress":
         recompress(db, out)
     else:
-        upload(db, out)
+        upload(db, out, list_file)
 
 
 if __name__ == "__main__":

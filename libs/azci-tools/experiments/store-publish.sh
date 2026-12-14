@@ -10,15 +10,17 @@
 #                         INGEST_RUNS (the runs that built the patched Wasmer, one per architecture: the built_in_run of "engines" in tools.json), and joins
 #                         the lists into azci-out. The engine is NOT built in this job: a new build is not the same file (the build date is in it), and the
 #                         store must hold the bytes that the regress suite has run. A pinned engine that no run of INGEST_RUNS brings stops the job.
-#   list                  upload.py --dry-run azci-out: what would go into the store, plain size, stored size, encoding, digest, the totals. Sends nothing, contacts
-#                         no store, runs without the secrets; the first and the last line say that nothing is uploaded before the owner's go (question T2).
+#   list                  upload.py --dry-run --list azci-out/dry-run-list.json azci-out: what would go into the store, plain size, stored size, encoding, digest,
+#                         the totals, and the same list as a file with the full digest and the size of every object. Sends nothing, contacts no store, runs without
+#                         the secrets; the first and the last line say that nothing is uploaded before the owner's go (question T2).
 #   dry-run               prepare, then list (what the job `ingest` does for the mode dry-run)
 #   make-folder           store-folder.sh: builds azci, writes azci-store (index.json and blobs/) with upload.py --folder as store-encoding.json says, and reads it
 #                         back with azci. No secrets, no store: for a machine that cannot reach the store. Needs azci-out.
 #   folder                prepare, then make-folder (what the job `ingest` does for the mode folder)
 #   write migrate|upload|recompress
 #                         job `write`, the ONLY step with the secrets AZCI_TURSO_URL and AZCI_TURSO_TOKEN. It compares GO with "the owner said go (T2)" first,
-#                         then runs upload.py (--migrate, azci-out, --recompress). It does not run ingest.sh, no build, no foreign code, no `gh`.
+#                         then runs upload.py (--migrate, --list azci-out/dry-run-list.json azci-out, --recompress). An upload compares every digest and size with the
+#                         list before the first byte goes. It does not run ingest.sh, no build, no foreign code, no `gh`.
 #   scripts/remote.sh run <branch> ubuntu-24.04 'ARTIFACT_RUN="<run of artifact-llvm.sh on x86> <the same on Arm>" INGEST_RUNS="<built_in_run x86> <built_in_run Arm>" bash libs/azci-tools/experiments/store-publish.sh dry-run' --lineage azci-exp
 # A run id is typed by hand and used in a path: `set -f` stops the expansion of globs in the words below, and every id must be digits.
 set -uo pipefail
@@ -98,7 +100,7 @@ print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["ge
     python3 -I libs/azci-tools/experiments/store-join.py azci-out --exclusions libs/azci-tools/store-exclusions.json --rekey libs/azci-tools/store-rekey.json || exit 1
     [ "$MODE" = folder ] && exec bash "$HERE/store-folder.sh"
     [ "$MODE" = dry-run ] || exit 0
-    env -u AZCI_TURSO_URL -u AZCI_TURSO_TOKEN python3 libs/azci-tools/upload.py --dry-run azci-out
+    env -u AZCI_TURSO_URL -u AZCI_TURSO_TOKEN python3 libs/azci-tools/upload.py --dry-run --list azci-out/dry-run-list.json azci-out
     python3 -I libs/azci-tools/experiments/store-join.py azci-out --show
     ;;
   make-folder)
@@ -107,7 +109,7 @@ print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["ge
   list)
     [ -z "${AZCI_TURSO_URL:-}${AZCI_TURSO_TOKEN:-}" ] || { echo "the list runs without the secrets of the store" >&2; exit 3; }
     cd "$REPO" || exit 1
-    python3 libs/azci-tools/upload.py --dry-run azci-out
+    python3 libs/azci-tools/upload.py --dry-run --list azci-out/dry-run-list.json azci-out
     python3 -I libs/azci-tools/experiments/store-join.py azci-out --show
     ;;
   write)
@@ -122,7 +124,8 @@ print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["ge
       migrate) python3 libs/azci-tools/upload.py --migrate ;;
       upload)
         [ -f azci-out/ingest.json ] || { echo "azci-out/ingest.json is missing: the job ingest did not hand it over" >&2; exit 1; }
-        python3 libs/azci-tools/upload.py azci-out ;;
+        [ -f azci-out/dry-run-list.json ] || { echo "azci-out/dry-run-list.json is missing: the job ingest did not hand over the list of the dry run" >&2; exit 1; }
+        python3 libs/azci-tools/upload.py --list azci-out/dry-run-list.json azci-out ;;
       recompress) python3 libs/azci-tools/upload.py --recompress azci-out ;;
     esac
     ;;

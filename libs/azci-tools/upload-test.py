@@ -10,8 +10,10 @@
   - an object of encoding azc1 without an encoder stops with a message
   - --folder: the same objects as a folder (index.json and blobs/sha384-<hex>), each blob decodes to its digest, the artifacts are { schema, rows }
   - the patched Wasmer: bytes with the sha384 that tools.json pins for the target pass; other bytes, and a target without a pin, stop with a message
+  - the list: `--dry-run --list FILE` writes every object with its digest and size; an upload without --list is refused; an upload obeys the list and sends nothing
+    when one digest is wrong, one size is wrong, one object is missing from the list or from the files, or the files are another ingest of the same tools
 Leaves <work folder>/store.sqlite (the packed store) for the Worker test. Needs the program zstd."""
-import hashlib, json, os, pathlib, sqlite3, subprocess, sys
+import hashlib, json, os, pathlib, shutil, sqlite3, subprocess, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 UPLOAD = str(HERE / "upload.py")
@@ -27,6 +29,14 @@ def run(*args, env=None, expect=0):
     r = subprocess.run([sys.executable, UPLOAD, *args], capture_output=True, text=True, env=e)
     assert r.returncode == expect, f"upload.py {args}: exit {r.returncode}\n{r.stdout}\n{r.stderr}"
     return r.stdout
+
+
+def result(*args, env=None):
+    """(exit code, output) of upload.py, without asserting."""
+    e = {k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}
+    e.update(env or {})
+    r = subprocess.run([sys.executable, UPLOAD, *args], capture_output=True, text=True, env=e)
+    return r.returncode, r.stdout + r.stderr
 
 
 def rows(db, sql):
@@ -85,7 +95,9 @@ check(rows(old, "SELECT * FROM tools") == before and "added" not in out2, "a sec
 store = WORK / "store.sqlite"
 store.unlink(missing_ok=True)
 env = {"AZCI_SQLITE": str(store)}
-run(str(OUT), env={**env, "AZCI_POLICY": str(identity)})
+LIST = WORK / "list.json"
+run("--dry-run", "--list", str(LIST), str(OUT), env={"AZCI_POLICY": str(identity)})
+run("--list", str(LIST), str(OUT), env={**env, "AZCI_POLICY": str(identity)})
 check(rows(store, "SELECT COUNT(*) FROM tools WHERE encoding = 'identity'") == [[2]]
       and rows(store, "SELECT encoding FROM artifacts") == [["identity"]], "upload with the identity policy stores the bytes as they are")
 said = run("--recompress", str(OUT), env={**env, "AZCI_POLICY": str(packed)})
@@ -107,7 +119,7 @@ for digest, encoding, chunks, size in ((t["grep"][1], "zstd", t["grep"][5], t["g
 snapshot = rows(store, "SELECT * FROM tools") + rows(store, "SELECT * FROM artifacts") + rows(store, "SELECT digest, seq, length(data) FROM chunks")
 
 # 3. upload again
-again = run(str(OUT), env={**env, "AZCI_POLICY": str(packed)})
+again = run("--list", str(LIST), str(OUT), env={**env, "AZCI_POLICY": str(packed)})
 check(again.count("have ") == 3 and "sent " not in again, "a second upload finds all three rows (have)")
 check(snapshot == rows(store, "SELECT * FROM tools") + rows(store, "SELECT * FROM artifacts") + rows(store, "SELECT digest, seq, length(data) FROM chunks"),
       "and changes nothing")
@@ -140,6 +152,88 @@ for row in [*index["tools"], *index["tables"]["artifacts"]["rows"]]:
     plain = subprocess.run(["zstd", "-d", "-c"], input=blob, capture_output=True, check=True).stdout if row["encoding"] == "zstd" else blob
     check("sha384:" + hashlib.sha384(plain).hexdigest() == row["digest"] and len(plain) == row["size"], f"{row['digest'][:19]} decodes to its digest")
 check(not (folder / "index.json.part").exists(), "no half-written index is left")
+
+# 8. the list: what the owner read is what is sent
+listing = json.loads(LIST.read_text())
+check(listing["format"] == 1 and len(listing["objects"]) == 3, "the dry run writes a list with the three objects")
+by = {o["label"]: o for o in listing["objects"]}
+check(by["grep 3.12.0"]["digest"] == "sha384:" + hashlib.sha384(text).hexdigest() and by["grep 3.12.0"]["size"] == len(text)
+      and by["grep 3.12.0"]["key"] == ["tools", "grep", "3.12.0", "wasm32-wasix"], "an object in the list has its key, the sha384 of its plain bytes and its size")
+listed = run("--dry-run", "--list", str(WORK / "list2.json"), str(OUT), env={"AZCI_POLICY": str(packed)})
+lines = listed.strip().splitlines()
+check(lines[0] == SENTENCE and lines[-1] == SENTENCE and any(l.startswith("list file ") and "3 objects" in l and hashlib.sha256((WORK / "list2.json").read_bytes()).hexdigest() in l for l in lines),
+      "the dry run with --list still starts and ends with the sentence, and prints the sha256 of the list file")
+
+
+def fresh(name):
+    path = WORK / (name + ".sqlite")
+    path.unlink(missing_ok=True)
+    return path
+
+
+def nothing_sent(path):
+    """No table, so no row, no chunk: the upload stopped before it touched the store."""
+    return not path.exists() or rows(path, "SELECT name FROM sqlite_master") == []
+
+
+code, said = result(str(OUT), env={"AZCI_SQLITE": str(fresh("nolist"))})
+check(code != 0 and "needs --list" in said and nothing_sent(WORK / "nolist.sqlite"), "an upload without --list is refused and sends nothing")
+code, said = result("--list", str(LIST), str(OUT), env={"AZCI_SQLITE": str(fresh("good"))})
+check(code == 0 and said.count("sent ") == 3, "an upload with the list that matches sends the three objects")
+
+
+def with_list(name, edit):
+    """A copy of the list, changed by edit(objects), and the upload that obeys it: (exit code, output, the store)."""
+    spec = json.loads(LIST.read_text())
+    edit(spec["objects"])
+    path = WORK / (name + "-list.json")
+    path.write_text(json.dumps(spec))
+    store_path = fresh(name)
+    code, said = result("--list", str(path), str(OUT), env={"AZCI_SQLITE": str(store_path), "AZCI_TURSO_URL": "https://does-not-exist.invalid"})
+    return code, said, store_path
+
+
+def wrong_digest(objects):
+    objects[0]["digest"] = "sha384:" + "00" * 48
+
+
+def wrong_size(objects):
+    objects[1]["size"] += 1
+
+
+code, said, path = with_list("bad-digest", wrong_digest)
+check(code != 0 and "the list has sha384:0000" in said and "1 difference." in said and "Nothing was uploaded" in said and nothing_sent(path), "one wrong digest in the list: refused, named, nothing sent")
+code, said, path = with_list("bad-size", wrong_size)
+check(code != 0 and "bytes, the list has" in said and "1 difference." in said and nothing_sent(path), "one wrong size in the list: refused, named, nothing sent")
+code, said, path = with_list("bad-both", lambda o: (wrong_digest(o), wrong_size(o)))
+check(code != 0 and "2 differences" in said and "the list has sha384:0000" in said and "bytes, the list has" in said and nothing_sent(path), "a wrong digest and a wrong size: both are named")
+code, said, path = with_list("short", lambda o: o.pop())
+check(code != 0 and "this object is not in the list" in said and nothing_sent(path), "an object that the list does not name is refused")
+code, said, path = with_list("extra", lambda o: o.append({**o[0], "key": ["tools", "gone", "1", "wasm32-wasix"], "label": "gone 1"}))
+check(code != 0 and "gone 1: it is in the list and not in the files" in said and nothing_sent(path), "an object of the list that the files do not have is refused")
+code, said, path = with_list("twice", lambda o: o.append(dict(o[0])))
+check(code != 0 and "is in the list twice" in said and nothing_sent(path), "an object named twice in the list is refused")
+
+# the same tool, ingested again: other bytes, and ingest.json says so (as the package of rustc did between two runs)
+again = WORK / "out-again"
+shutil.copytree(OUT, again, dirs_exist_ok=True)
+(again / "files" / "grep.webc").write_bytes(text + b"another ingest")
+spec = json.loads((again / "ingest.json").read_text())
+spec["tools"][0]["sha256"] = hashlib.sha256(text + b"another ingest").hexdigest()
+(again / "ingest.json").write_text(json.dumps(spec))
+path = fresh("reingest")
+code, said = result("--list", str(LIST), str(again), env={"AZCI_SQLITE": str(path)})
+check(code != 0 and "grep 3.12.0: its sha384 is" in said and "bytes, the list has" in said and nothing_sent(path), "the same tool ingested again with other bytes is not the list: refused, nothing sent")
+code, said = result("--check-list", str(LIST), str(OUT))
+check(code == 0 and "the list is the files: 3 objects" in said, "--check-list says that the files are the list, with no store and no secrets")
+code, said = result("--check-list", str(LIST), str(again))
+check(code != 0 and "Nothing was uploaded" in said, "--check-list fails on the files of another ingest")
+code, said = result("--check-list", str(WORK / "no-such-list.json"), str(OUT))
+check(code != 0 and "cannot be read" in said, "--check-list without a file for the list is an error")
+junk = WORK / "junk-list.json"
+junk.write_text('{"format": 2, "objects": []}')
+code, said = result("--check-list", str(junk), str(OUT))
+check(code != 0 and "is not a list of format 1" in said, "a list of another format is refused")
 
 # 7. the engine: tools.json pins the sha384 of the patched Wasmer of each target
 engine = b"a native program " * 5000
