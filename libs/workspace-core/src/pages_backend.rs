@@ -1,0 +1,417 @@
+//! The seam between the pages of the company and the machines that serve them.
+//!
+//! [`PagesBackend`] is what the window asks of the machines: make a network match what the workspace says, read what
+//! each machine holds, deploy a version, set the mode of a site, give a share of the visitors to a staged version, make a
+//! preview, take the previews or the site away. It is the shape of the `azproxy` program (a library of it makes the real one, in
+//! the app); [`crate::pages_backend_fake`] has the stand-in that the tests and the sample run use. The model
+//! ([`crate::pages_net`]) decides what is asked; nothing here decides. Putting the proxy on a server is another seam
+//! ([`crate::installs`]).
+//!
+//! What crosses the seam is plain: names, numbers, addresses. The version of a machine is a number (`7`); the page's label
+//! is `v7` ([`crate::pages_net::version_label`]). A machine is named by the name its proxy has in the networks
+//! ([`crate::networks::MemberRow::proxy`]). The link of a preview is the one secret: it is a [`Zeroizing`] text that has no
+//! `Debug` output, that the window shows once, and that is never kept.
+//!
+//! A call that goes to every machine of a network says which took it and which did not ([`Delivery`]): a missed machine is a
+//! warning in the window, not a failure of the whole. What the machines said is put into the pages by
+//! [`Workspace::note_sites`]: the reports of each machine, the previews, the versions that came in from outside the window
+//! (a CI job deployed one), and, when every machine that answered says the same, what is live and what is rolling out.
+
+use std::fmt;
+
+use crate::{
+    admin_model::{Id, Workspace},
+    limits::Limits,
+    networks::{NetworkKind, NetworkSync},
+    pages::{Page, PageMode, PageVersion},
+    pages_net::{version_label, version_number, DeployPlan, DeploySource, ModePlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan},
+    secret_stores::Zeroizing,
+    words::Words,
+};
+
+/// Why a call to the machines did not work. The words say what happened and what to try; a text a machine or a program gave is
+/// kept for the log and never shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PagesError {
+    /// No machine of the network answered.
+    Unreachable,
+    /// The machines refused, for a reason that has its own words.
+    Refused(Words),
+    /// This build has no real backend for the call (the stand-in says so for what is not built).
+    NotBuilt(&'static str),
+    /// Anything else; the text is for the log.
+    Failed(String),
+}
+
+impl PagesError {
+    /// The words for the person.
+    #[must_use]
+    pub fn words(&self) -> Words {
+        match self {
+            PagesError::Unreachable => Words::new("azworkspace-pages-backend-unreachable"),
+            PagesError::Refused(words) => words.clone(),
+            PagesError::NotBuilt(what) => Words::new("azworkspace-pages-backend-not-built").arg("what", what),
+            PagesError::Failed(_) => Words::new("azworkspace-pages-backend-failed"),
+        }
+    }
+}
+
+impl fmt::Display for PagesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PagesError::Failed(text) => write!(f, "pages backend failed: {text}"),
+            other => write!(f, "{}", other.words()),
+        }
+    }
+}
+
+/// Which machines of a network took a call and which did not.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Delivery {
+    /// The machines (proxy names) that did it.
+    pub done: Vec<String>,
+    /// The machines that did not: down, or did not confirm.
+    pub missed: Vec<String>,
+}
+
+impl Delivery {
+    /// Every machine took it.
+    #[must_use]
+    pub fn complete(&self) -> bool {
+        self.missed.is_empty()
+    }
+
+    /// The deliveries of the networks of one action as one.
+    #[must_use]
+    pub fn merged(parts: &[Delivery]) -> Delivery {
+        let mut all = Delivery::default();
+        for part in parts {
+            for proxy in &part.done {
+                if !all.done.contains(proxy) {
+                    all.done.push(proxy.clone());
+                }
+            }
+            for proxy in &part.missed {
+                if !all.missed.contains(proxy) {
+                    all.missed.push(proxy.clone());
+                }
+            }
+        }
+        all.done.retain(|proxy| !all.missed.contains(proxy));
+        all
+    }
+
+    /// A sentence when some machine missed it. `name_of` gives the name to show for a machine by its proxy name.
+    #[must_use]
+    pub fn words(&self, name_of: &dyn Fn(&str) -> String) -> Option<Words> {
+        if self.missed.is_empty() {
+            return None;
+        }
+        let names: Vec<String> = self.missed.iter().map(|proxy| name_of(proxy)).collect();
+        Some(Words::new("azworkspace-pages-delivery-missed").arg("done", self.done.len()).arg("total", self.done.len() + self.missed.len()).arg("vms", names.join(", ")))
+    }
+}
+
+/// A preview that was made: the link opens the version in one browser, once the machines have it. The link is shown once and never
+/// kept. It has no `Debug` output.
+pub struct PreviewLink {
+    /// `https://<host>/?azp-preview=<token>`.
+    pub url: Zeroizing<String>,
+    /// When it ends (seconds since 1970).
+    pub until: u64,
+    /// Which machines hold the preview.
+    pub delivery: Delivery,
+}
+
+impl fmt::Debug for PreviewLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreviewLink").field("url", &"(secret)").field("until", &self.until).field("delivery", &self.delivery).finish()
+    }
+}
+
+/// What one machine holds of one site, in the numbers azproxy uses.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProxySite {
+    /// The machine: the name its proxy has in the networks.
+    pub proxy: String,
+    /// It answered. When not, the rest is empty.
+    pub reachable: bool,
+    /// The version it serves to everybody (or to the rest, while a rollout runs).
+    pub live: Option<u64>,
+    /// The versions it keeps and does not serve.
+    pub staged: Vec<u64>,
+    /// The version that gets a share of the visitors, and the percent.
+    pub rollout: Option<(u64, u8)>,
+    /// The previews in force: the version and the end (seconds since 1970).
+    pub previews: Vec<(u64, u64)>,
+    /// The size of what it holds, in bytes.
+    pub bytes: u64,
+    /// When it last changed (seconds since 1970).
+    pub changed: u64,
+}
+
+/// One site of a network, as every machine of the network holds it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SiteReport {
+    /// The address of the site.
+    pub host: String,
+    pub proxies: Vec<ProxySite>,
+}
+
+/// What the machines of one network said about their sites.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetworkRead {
+    /// The name of the network.
+    pub network: String,
+    pub sites: Vec<SiteReport>,
+}
+
+/// What the window asks of the machines. One handle is made at the start and shared; the real one reaches machines, the stand-in
+/// keeps a small world in memory.
+pub trait PagesBackend: Send + Sync {
+    /// Whether this is the stand-in: nothing here reaches a machine, and the window says so.
+    fn is_sample(&self) -> bool;
+
+    /// Makes the network on the machines match: it is made when it is not there, the members that are missing are added, the ones
+    /// that are not members any more are taken out.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Unreachable`] when no member answers.
+    fn sync_network(&self, sync: &NetworkSync) -> Result<Delivery, PagesError>;
+
+    /// The networks the machines' side has: their names and members.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Failed`] when the list cannot be read.
+    fn read_networks(&self) -> Result<Vec<NetworkSync>, PagesError>;
+
+    /// What every machine of the network holds: a report for each site.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Unreachable`] when no member answers.
+    fn read_sites(&self, network: &str) -> Result<Vec<SiteReport>, PagesError>;
+
+    /// Puts a new version on the machines.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Unreachable`] when no machine took it; a refusal with words (the folder holds no page).
+    fn deploy(&self, plan: &DeployPlan, source: &DeploySource) -> Result<Delivery, PagesError>;
+
+    /// New versions of the site wait on the machines, or go live at once.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Unreachable`] when no machine took it.
+    fn set_mode(&self, plan: &ModePlan) -> Result<Delivery, PagesError>;
+
+    /// Gives a share of the visitors to a version, or all of them.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Unreachable`] when no machine took it; a refusal with words (the version is not on the machines).
+    fn rollout(&self, plan: &RolloutPlan) -> Result<Delivery, PagesError>;
+
+    /// Makes a link that opens a version for `plan.minutes`.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Unreachable`] when no machine took it; a refusal with words (too many previews).
+    fn preview(&self, plan: &PreviewPlan) -> Result<PreviewLink, PagesError>;
+
+    /// Takes the previews of a site away.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Unreachable`] when no machine took it.
+    fn revoke_previews(&self, site: &SitePlan) -> Result<Delivery, PagesError>;
+
+    /// Takes the site away from the machines of the network.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Unreachable`] when no machine took it.
+    fn remove_site(&self, site: &SitePlan) -> Result<Delivery, PagesError>;
+}
+
+impl ProxySite {
+    /// What the model keeps of it.
+    #[must_use]
+    pub fn report(&self, at: u64) -> ProxyReport {
+        ProxyReport {
+            proxy: self.proxy.clone(),
+            reachable: self.reachable,
+            live: self.live.map(version_label),
+            staged: self.staged.iter().copied().map(version_label).collect(),
+            rollout: self.rollout.map(|(version, percent)| (version_label(version), percent)),
+            previews: u32::try_from(self.previews.len()).unwrap_or(u32::MAX),
+            at,
+        }
+    }
+}
+
+impl SiteReport {
+    /// The reports of the machines, for the model.
+    #[must_use]
+    pub fn reports(&self, at: u64) -> Vec<ProxyReport> {
+        self.proxies.iter().map(|p| p.report(at)).collect()
+    }
+
+    /// The previews in force at `now`, whatever machine holds them: one for each version, the one that lasts longest.
+    #[must_use]
+    pub fn previews(&self, now: u64) -> Vec<Preview> {
+        let mut found: Vec<Preview> = Vec::new();
+        for (version, until) in self.proxies.iter().filter(|p| p.reachable).flat_map(|p| p.previews.iter().copied()).filter(|(_, until)| *until > now) {
+            add_preview(&mut found, Preview { version: version_label(version), until });
+        }
+        found.sort_by(|a, b| a.until.cmp(&b.until).then_with(|| a.version.cmp(&b.version)));
+        found
+    }
+
+    /// The highest version number any machine that answered holds.
+    #[must_use]
+    pub fn newest(&self) -> Option<u64> {
+        self.proxies.iter().filter(|p| p.reachable).flat_map(|p| p.live.into_iter().chain(p.staged.iter().copied()).chain(p.rollout.map(|(v, _)| v))).max()
+    }
+}
+
+/// One preview for each version: the one that lasts longest.
+fn add_preview(found: &mut Vec<Preview>, preview: Preview) {
+    match found.iter_mut().find(|p| p.version == preview.version) {
+        Some(have) => have.until = have.until.max(preview.until),
+        None => found.push(preview),
+    }
+}
+
+impl Workspace {
+    /// What the machines of some networks said about their sites, at the time `at` (seconds since 1970): each Proxy page gets the
+    /// reports of its machines and the previews that are in force. A version the machines hold that the page has not seen (one
+    /// that was deployed from outside the window, by a CI job) is added to its list. When every machine that answered says the same
+    /// about what is live and what is rolling out, the page follows. Returns the addresses of the sites that no page of these
+    /// networks has.
+    pub fn note_sites(&mut self, reads: &[NetworkRead], at: u64, today: u32, limits: &Limits) -> Vec<String> {
+        let mut unlisted: Vec<String> = Vec::new();
+        for read in reads {
+            let net = self.networks.list.iter().find(|n| n.kind == NetworkKind::Pages && n.name == read.network).map(|n| n.id.clone());
+            for site in &read.sites {
+                let served = net.as_ref().is_some_and(|net| {
+                    self.pages.list.iter().any(|p| p.mode == PageMode::Proxy && p.networks.contains(net) && p.address.eq_ignore_ascii_case(&site.host))
+                });
+                if !served && !unlisted.contains(&site.host) {
+                    unlisted.push(site.host.clone());
+                }
+            }
+        }
+        let ids: Vec<Id> = self.pages.list.iter().filter(|p| p.mode == PageMode::Proxy && !p.networks.is_empty()).map(|p| p.id.clone()).collect();
+        let mut changed = false;
+        for id in ids {
+            let Some(found) = self.found_on_machines(&id, reads, at, limits) else { continue };
+            if let Some(page) = self.pages.get_mut(&id) {
+                changed |= adopt_versions(page, found.newest, today, limits);
+                changed |= follow_machines(page, &found.reports, today);
+            }
+            // the page is there: these cannot fail
+            let _ = self.note_page_reports(&id, found.reports, limits);
+            let _ = self.note_page_previews(&id, found.previews, limits);
+        }
+        if changed {
+            self.pages.rev += 1;
+        }
+        unlisted
+    }
+
+    /// What the networks that were read say about one page. None when none of them has its site.
+    fn found_on_machines(&self, id: &str, reads: &[NetworkRead], at: u64, limits: &Limits) -> Option<Found> {
+        let page = self.pages.get(id)?;
+        let names: Vec<String> = self.networks_of_page(page).iter().map(|n| n.name.clone()).collect();
+        let mine: Vec<&SiteReport> =
+            reads.iter().filter(|r| names.contains(&r.network)).filter_map(|r| r.sites.iter().find(|s| s.host.eq_ignore_ascii_case(&page.address))).collect();
+        if mine.is_empty() {
+            return None;
+        }
+        let fresh: Vec<ProxyReport> = mine.iter().flat_map(|s| s.reports(at)).collect();
+        let mut reports: Vec<ProxyReport> = page.reports.iter().filter(|r| !fresh.iter().any(|f| f.proxy == r.proxy)).cloned().collect();
+        reports.extend(fresh);
+        let mut previews: Vec<Preview> = Vec::new();
+        for preview in mine.iter().flat_map(|s| s.previews(at)) {
+            add_preview(&mut previews, preview);
+        }
+        if mine.len() < names.len() {
+            // a network that was not read keeps the previews the page knew
+            for preview in page.live_previews(at) {
+                add_preview(&mut previews, preview.clone());
+            }
+        }
+        previews.truncate(limits.page_previews);
+        Some(Found { newest: mine.iter().filter_map(|s| s.newest()).max(), reports, previews })
+    }
+}
+
+/// What the machines say about one page.
+struct Found {
+    newest: Option<u64>,
+    reports: Vec<ProxyReport>,
+    previews: Vec<Preview>,
+}
+
+/// Adds the versions up to `newest` that the page has not seen, waiting. Only the newest of them that the list holds are added, so
+/// that a number that makes no sense cannot make the list long. Whether anything was added.
+fn adopt_versions(page: &mut Page, newest: Option<u64>, today: u32, limits: &Limits) -> bool {
+    let Some(newest) = newest.map(|n| n.min(u64::from(u32::MAX) - 1)) else { return false };
+    let known = page.versions.iter().filter_map(|v| version_number(&v.label)).max().unwrap_or(0).max(u64::from(page.next_version).saturating_sub(1));
+    if newest <= known {
+        return false;
+    }
+    let first = (known + 1).max((newest + 1).saturating_sub(u64::try_from(limits.page_versions).unwrap_or(u64::MAX)));
+    for number in first..=newest {
+        page.versions.push(PageVersion { label: version_label(number), day: today });
+    }
+    page.next_version = u32::try_from(newest + 1).unwrap_or(u32::MAX);
+    while page.versions.len() > limits.page_versions {
+        match page.versions.iter().position(|v| Some(&v.label) != page.live.as_ref()) {
+            Some(at) => {
+                page.versions.remove(at);
+            }
+            None => break,
+        }
+    }
+    true
+}
+
+/// The page follows the machines when every machine that answered says the same: the live version, and the rollout (or none).
+/// Whether the page changed.
+fn follow_machines(page: &mut Page, reports: &[ProxyReport], today: u32) -> bool {
+    let heard: Vec<&ProxyReport> = reports.iter().filter(|r| r.reachable).collect();
+    let Some(first) = heard.first() else { return false };
+    let mut changed = false;
+    if heard.iter().all(|r| r.live == first.live) {
+        if let Some(live) = first.live.as_ref().filter(|label| page.versions.iter().any(|v| v.label == **label)) {
+            if page.live.as_ref() != Some(live) {
+                page.live = Some(live.clone());
+                changed = true;
+            }
+        }
+    }
+    if heard.iter().all(|r| r.rollout == first.rollout) {
+        match &first.rollout {
+            Some((label, percent)) if page.versions.iter().any(|v| v.label == *label) => {
+                let same = page.rollout.as_ref().is_some_and(|r| r.version == *label && r.percent == *percent);
+                if !same {
+                    let since = page.rollout.as_ref().filter(|r| r.version == *label).map_or(today, |r| r.since);
+                    page.rollout = Some(Rollout { version: label.clone(), percent: *percent, since });
+                    changed = true;
+                }
+            }
+            Some(_) => {}
+            None => changed |= page.rollout.take().is_some(),
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+#[path = "pages_backend_test.rs"]
+mod pages_backend_test;

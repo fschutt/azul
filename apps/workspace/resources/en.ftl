@@ -3237,6 +3237,13 @@ azworkspace-pages-agree-all = { $count ->
    *[other] All { $count } servers agree
 }
 azworkspace-pages-agree-differs = { $agree } of { $total } servers agree. These do not: { $vms }
+azworkspace-pages-delivery-missed = { $done } of { $total } servers took it. These did not: { $vms }
+azworkspace-pages-backend-unreachable = No server answered.
+azworkspace-pages-backend-not-built = { $what } is not built yet. What you see here is sample data.
+azworkspace-pages-backend-failed = The servers did not do it. The log has the reason.
+azworkspace-pages-backend-no-site = The servers do not have the site { $host }.
+azworkspace-pages-backend-no-version = The servers do not have version { $version }.
+azworkspace-pages-backend-previews-full = A site may have at most { $max } preview links at once. End one first.
 azworkspace-program-step-connect = Connect and check the host key
 azworkspace-program-step-copy = Copy the program to the server
 azworkspace-program-step-install = Set up the user, the folders and the service
@@ -3249,3 +3256,12 @@ azworkspace-program-not-built = { $what } is not built yet. What you see here is
 azworkspace-program-needs-role = The server needs the role for { $program } first.
 azworkspace-program-needs-host-key = Confirm the host key of { $vm } first.
 azworkspace-program-name-taken = Another server has a program called { $name } already.
+azworkspace-mesh-unreachable = The program does not answer.
+azworkspace-mesh-gone = The request is gone: it ended or was answered.
+azworkspace-mesh-code-differs = The code is not the one of the request. Nothing was accepted.
+azworkspace-mesh-not-built = { $what } is not built yet. What you see here is sample data.
+azworkspace-mesh-failed = The runners did not do it. The log has the reason.
+azworkspace-mesh-no-machine = There is no machine called { $name }.
+azworkspace-mesh-limit = Only the first { $max } entries are shown.
+azworkspace-mesh-notify-title = A runner wants to join
+azworkspace-mesh-notify-body = { $name } wants to join your runners.

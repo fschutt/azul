@@ -3237,6 +3237,13 @@ azworkspace-pages-agree-all = { $count ->
    *[other] Alle { $count } Server stimmen überein
 }
 azworkspace-pages-agree-differs = { $agree } von { $total } Servern stimmen überein. Diese nicht: { $vms }
+azworkspace-pages-delivery-missed = { $done } von { $total } Servern haben es übernommen. Diese nicht: { $vms }
+azworkspace-pages-backend-unreachable = Kein Server antwortet.
+azworkspace-pages-backend-not-built = { $what } ist noch nicht gebaut. Was hier zu sehen ist, sind Beispieldaten.
+azworkspace-pages-backend-failed = Die Server haben es nicht ausgeführt. Das Protokoll nennt den Grund.
+azworkspace-pages-backend-no-site = Die Server haben die Seite { $host } nicht.
+azworkspace-pages-backend-no-version = Die Server haben die Version { $version } nicht.
+azworkspace-pages-backend-previews-full = Eine Seite kann höchstens { $max } Vorschau-Links gleichzeitig haben. Zuerst einen beenden.
 azworkspace-program-step-connect = Verbinden und den Host-Schlüssel prüfen
 azworkspace-program-step-copy = Das Programm auf den Server kopieren
 azworkspace-program-step-install = Benutzer, Ordner und Dienst einrichten
@@ -3249,3 +3256,12 @@ azworkspace-program-not-built = { $what } ist noch nicht gebaut. Was hier zu seh
 azworkspace-program-needs-role = Der Server braucht zuerst die Rolle für { $program }.
 azworkspace-program-needs-host-key = Zuerst den Host-Schlüssel von { $vm } bestätigen.
 azworkspace-program-name-taken = Ein anderer Server hat schon ein Programm namens { $name }.
+azworkspace-mesh-unreachable = Das Programm antwortet nicht.
+azworkspace-mesh-gone = Die Anfrage ist erledigt: abgelaufen oder schon beantwortet.
+azworkspace-mesh-code-differs = Der Code ist nicht der Code der Anfrage. Es wurde nichts angenommen.
+azworkspace-mesh-not-built = { $what } ist noch nicht gebaut. Was hier zu sehen ist, sind Beispieldaten.
+azworkspace-mesh-failed = Die Runner haben es nicht ausgeführt. Das Protokoll nennt den Grund.
+azworkspace-mesh-no-machine = Es gibt keinen Rechner namens { $name }.
+azworkspace-mesh-limit = Nur die ersten { $max } Einträge werden angezeigt.
+azworkspace-mesh-notify-title = Ein Runner möchte beitreten
+azworkspace-mesh-notify-body = { $name } möchte Ihren Runnern beitreten.

@@ -70,9 +70,15 @@
 //! | [`pages`] | the pages: Link or Proxy, address, Pages VMs, versions, rolling back, pausing, the DNS lines of a Proxy page |
 //! | [`page_link`] | a pasted share link read into what the workspace keeps and the part that opens the page, which it does not |
 //! | [`pages_sample`] | a workspace with pages and Pages VMs, for the pictures and the tests of the screens |
+//! | [`networks_sample`] | a workspace with networks, programs on its servers, a staged version and a rollout, and the stand-in machines that match it |
 //! | [`networks`] | networks of machines (Pages VMs, runners) administered like teams: members, the name each program goes by, the pages a network hosts, what a network should be for the machines |
 //! | [`pages_net`] | what a Proxy page does on its networks: staged versions, rollout shares and their history, previews, what each machine reports and whether they agree, and the plans that go to the machines |
+//! | [`pages_backend`] | the seam to the machines that serve pages (azproxy): sync a network, read the sites, deploy, set the mode, roll out, preview; and what the machines said, put into the pages |
+//! | [`pages_backend_fake`] | the stand-in machines for the tests and the sample run, with a machine that lags or is down |
 //! | [`installs`] | putting azproxy or azci on a server over ssh: the plan, the four counted steps, the seam, and the command line the same thing is in a terminal |
+//! | [`installs_fake`] | the stand-in install for the tests and the sample run |
+//! | [`mesh`] | the machines of the azci mesh, requests to join, the update state, and when a request is worth a desktop notification |
+//! | [`mesh_fake`] | the stand-in mesh for the tests and the sample run |
 //! | [`cli_line`] | one command line, quoted for a shell: what a button of the window equals |
 //! | [`metrics`] | monitoring: the sources, the dashboards, the alerts, what the workspace file keeps of them |
 //!
@@ -106,8 +112,14 @@ pub mod move_dns;
 pub mod page_link;
 pub mod cli_line;
 pub mod installs;
+pub mod installs_fake;
+pub mod mesh;
+pub mod mesh_fake;
 pub mod networks;
+pub mod networks_sample;
 pub mod pages;
+pub mod pages_backend;
+pub mod pages_backend_fake;
 pub mod pages_net;
 pub mod pages_sample;
 pub mod provider_epik;

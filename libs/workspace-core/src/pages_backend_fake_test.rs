@@ -1,0 +1,245 @@
+use super::*;
+use crate::{
+    pages::PagesCtx,
+    pages_backend::NetworkRead,
+    pages_net::pages_net_test::{setup, staged},
+    limits::Limits,
+};
+
+const HOST: &str = "www.example.org";
+
+fn ctx(limits: &Limits) -> PagesCtx<'_> {
+    PagesCtx { actor: "anna@example.org", today: 20_833, limits }
+}
+
+fn names(delivery: &Delivery) -> (Vec<&str>, Vec<&str>) {
+    (delivery.done.iter().map(String::as_str).collect(), delivery.missed.iter().map(String::as_str).collect())
+}
+
+/// The setup workspace and the machines that mirror it: v1 to v3, v3 live, both machines up.
+fn world() -> (crate::admin_model::Workspace, FakePages, String) {
+    let (ws, _, _, page) = setup();
+    let fake = FakePages::new(1_000).mirror(&ws);
+    (ws, fake, page)
+}
+
+#[test]
+fn the_world_mirrors_the_workspace() {
+    let (_, fake, _) = world();
+    assert!(fake.is_sample());
+    let networks = fake.read_networks().expect("the networks");
+    assert_eq!(networks.len(), 1);
+    assert_eq!((networks[0].name.as_str(), networks[0].kind, networks[0].members.clone()), ("main", NetworkKind::Pages, vec!["proxy-1".to_string(), "proxy-2".to_string()]));
+    let sites = fake.read_sites("main").expect("the sites");
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].host, HOST);
+    assert_eq!(sites[0].proxies.len(), 2);
+    for proxy in &sites[0].proxies {
+        assert!(proxy.reachable);
+        assert_eq!((proxy.live, proxy.staged.clone(), proxy.rollout, proxy.bytes), (Some(3), Vec::new(), None, 43_000));
+    }
+    assert_eq!(fake.calls(), vec!["networks".to_string(), "sites main".to_string()]);
+}
+
+#[test]
+fn a_network_that_is_not_there_is_refused() {
+    let (_, fake, _) = world();
+    assert_eq!(fake.read_sites("nope"), Err(PagesError::Refused(Words::new("azworkspace-networks-unknown"))));
+}
+
+#[test]
+fn a_deploy_makes_the_version_live_unless_the_site_holds_versions_back() {
+    let (ws, fake, page) = world();
+    let limits = Limits::default();
+    let c = ctx(&limits);
+    let plan = ws.plan_page_deploy(&c, &page).expect("a plan").remove(0);
+    assert_eq!(plan.version, 4);
+    let delivery = fake.deploy(&plan, &DeploySource::Sdt("Site.sdt".to_string())).expect("deployed");
+    assert_eq!(names(&delivery), (vec!["proxy-1", "proxy-2"], Vec::new()));
+    assert!(delivery.complete());
+    assert_eq!(fake.site_on("proxy-1", HOST).map(|s| (s.live, s.staged)), Some((Some(4), Vec::new())));
+    let mode = ws.plan_page_mode(&c, &page, true).expect("a plan").remove(0);
+    fake.set_mode(&mode).expect("the mode");
+    let second = DeployPlan { version: 5, staged: true, ..plan };
+    fake.deploy(&second, &DeploySource::Folder("/home/me/site".to_string())).expect("deployed");
+    assert_eq!(fake.site_on("proxy-2", HOST).map(|s| (s.live, s.staged)), Some((Some(4), vec![5])), "the new version waits");
+    assert!(fake.calls().iter().any(|l| l == "deploy www.example.org v5 to main (folder)"));
+}
+
+#[test]
+fn the_mode_and_the_rollout_need_a_site_and_a_version_on_the_machines() {
+    let (ws, fake, page) = world();
+    let limits = Limits::default();
+    let c = ctx(&limits);
+    let mut mode = ws.plan_page_mode(&c, &page, true).expect("a plan").remove(0);
+    mode.site.host = "other.example.org".to_string();
+    assert_eq!(fake.set_mode(&mode), Err(PagesError::Refused(Words::new("azworkspace-pages-backend-no-site").arg("host", "other.example.org"))));
+    let mut rollout = ws.plan_page_rollout(&c, &page, "v2", 25).expect("a plan").remove(0);
+    rollout.new = 9;
+    assert_eq!(fake.rollout(&rollout), Err(PagesError::Refused(Words::new("azworkspace-pages-backend-no-version").arg("version", 9))));
+    assert!(fake.site_on("proxy-1", HOST).is_some_and(|s| s.rollout.is_none()));
+}
+
+#[test]
+fn a_rollout_gives_a_share_and_then_everybody() {
+    let (ws, fake, page) = staged_world();
+    let limits = Limits::default();
+    let c = ctx(&limits);
+    let plan = ws.plan_page_rollout(&c, &page, "v4", 25).expect("a plan").remove(0);
+    fake.rollout(&plan).expect("rolled out");
+    assert_eq!(fake.site_on("proxy-1", HOST).map(|s| (s.live, s.rollout)), Some((Some(3), Some((4, 25)))));
+    let all = ws.plan_page_rollout(&c, &page, "v4", 100).expect("a plan").remove(0);
+    fake.rollout(&all).expect("rolled out");
+    assert_eq!(fake.site_on("proxy-2", HOST).map(|s| (s.live, s.rollout)), Some((Some(4), None)));
+    assert_eq!(fake.calls(), vec!["rollout www.example.org v4 25% on main".to_string(), "rollout www.example.org v4 100% on main".to_string()]);
+}
+
+fn staged_world() -> (crate::admin_model::Workspace, FakePages, String) {
+    let (ws, _, _, page) = staged();
+    let fake = FakePages::new(1_000).mirror(&ws);
+    (ws, fake, page)
+}
+
+#[test]
+fn a_preview_is_a_made_up_link_for_a_time_and_the_calls_never_hold_it() {
+    let (ws, fake, page) = staged_world();
+    let limits = Limits::default();
+    let c = ctx(&limits);
+    let plan = ws.plan_page_preview(&c, &page, "v4", 30).expect("a plan").remove(0);
+    let link = fake.preview(&plan).expect("a link");
+    assert_eq!(link.url.as_str(), "https://www.example.org/?azp-preview=sample-0001");
+    assert_eq!(link.until, 1_000 + 30 * 60);
+    assert!(link.delivery.complete());
+    let second = fake.preview(&plan).expect("another link");
+    assert_ne!(link.url.as_str(), second.url.as_str());
+    assert_eq!(fake.site_on("proxy-1", HOST).map(|s| s.previews.len()), Some(2));
+    assert!(fake.calls().iter().all(|line| !line.contains("azp-preview") && !line.contains("sample-")));
+    assert!(!format!("{link:?}").contains("sample-0001"));
+}
+
+#[test]
+fn a_site_takes_eight_previews_and_an_ended_one_makes_room() {
+    let (ws, fake, page) = staged_world();
+    let limits = Limits::default();
+    let c = ctx(&limits);
+    let plan = ws.plan_page_preview(&c, &page, "v4", 10).expect("a plan").remove(0);
+    for _ in 0..MAX_PREVIEWS {
+        fake.preview(&plan).expect("a link");
+    }
+    let refused = fake.preview(&plan).expect_err("the ninth");
+    assert_eq!(refused, PagesError::Refused(Words::new("azworkspace-pages-backend-previews-full").arg("max", MAX_PREVIEWS)));
+    fake.set_now(1_000 + 10 * 60 + 1);
+    assert_eq!(fake.site_on("proxy-1", HOST).map(|s| s.previews.len()), Some(0), "they ended");
+    assert!(fake.preview(&plan).is_ok());
+}
+
+#[test]
+fn the_previews_of_a_site_can_be_taken_away() {
+    let (ws, fake, page) = staged_world();
+    let limits = Limits::default();
+    let c = ctx(&limits);
+    let plan = ws.plan_page_preview(&c, &page, "v4", 10).expect("a plan").remove(0);
+    fake.preview(&plan).expect("a link");
+    let site = ws.plan_page_sites(&c, &page).expect("a site").remove(0);
+    fake.revoke_previews(&site).expect("revoked");
+    assert_eq!(fake.site_on("proxy-2", HOST).map(|s| s.previews.len()), Some(0));
+}
+
+#[test]
+fn a_preview_of_a_version_the_machines_do_not_hold_is_refused() {
+    let (ws, fake, page) = staged_world();
+    let limits = Limits::default();
+    let c = ctx(&limits);
+    let mut plan = ws.plan_page_preview(&c, &page, "v4", 10).expect("a plan").remove(0);
+    plan.version = 8;
+    assert_eq!(fake.preview(&plan).expect_err("no such version"), PagesError::Refused(Words::new("azworkspace-pages-backend-no-version").arg("version", 8)));
+}
+
+#[test]
+fn a_machine_that_is_down_misses_the_call_and_the_others_take_it() {
+    let (ws, fake, page) = world();
+    let limits = Limits::default();
+    let c = ctx(&limits);
+    fake.set_health("proxy-2", Health::Down);
+    let plan = ws.plan_page_deploy(&c, &page).expect("a plan").remove(0);
+    let delivery = fake.deploy(&plan, &DeploySource::Sdt("Site.sdt".to_string())).expect("one took it");
+    assert_eq!(names(&delivery), (vec!["proxy-1"], vec!["proxy-2"]));
+    assert!(!delivery.complete());
+    let sites = fake.read_sites("main").expect("the sites");
+    let silent = sites[0].proxies.iter().find(|p| p.proxy == "proxy-2").expect("the machine");
+    assert!(!silent.reachable && silent.live.is_none());
+    fake.set_health("proxy-1", Health::Down);
+    assert_eq!(fake.deploy(&plan, &DeploySource::Sdt("Site.sdt".to_string())), Err(PagesError::Unreachable));
+    assert_eq!(fake.read_sites("main"), Err(PagesError::Unreachable));
+    fake.set_health("proxy-1", Health::Up);
+    fake.set_health("proxy-2", Health::Up);
+    assert!(fake.deploy(&plan, &DeploySource::Sdt("Site.sdt".to_string())).expect("both").complete());
+}
+
+#[test]
+fn a_machine_that_lags_answers_but_takes_no_change() {
+    let (ws, fake, page) = staged_world();
+    let limits = Limits::default();
+    let c = ctx(&limits);
+    let plan = ws.plan_page_rollout(&c, &page, "v4", 25).expect("a plan").remove(0);
+    fake.rollout(&plan).expect("rolled out");
+    fake.lag_behind("proxy-2", HOST);
+    let site = fake.site_on("proxy-2", HOST).expect("the site");
+    assert!(site.reachable && site.rollout.is_none(), "it has not got the rollout");
+    let more = ws.plan_page_rollout(&c, &page, "v4", 50).expect("a plan").remove(0);
+    let delivery = fake.rollout(&more).expect("one took it");
+    assert_eq!(names(&delivery), (vec!["proxy-1"], vec!["proxy-2"]));
+    assert_eq!(fake.site_on("proxy-1", HOST).and_then(|s| s.rollout), Some((4, 50)));
+    assert_eq!(fake.site_on("proxy-2", HOST).and_then(|s| s.rollout), None);
+}
+
+#[test]
+fn the_next_call_can_be_made_to_fail_once() {
+    let (_, fake, _) = world();
+    fake.fail_next(PagesError::Failed("boom".to_string()));
+    assert_eq!(fake.read_networks(), Err(PagesError::Failed("boom".to_string())));
+    assert!(fake.read_networks().is_ok());
+}
+
+#[test]
+fn a_site_that_is_taken_away_is_gone_from_every_machine() {
+    let (ws, fake, page) = world();
+    let limits = Limits::default();
+    let c = ctx(&limits);
+    let site = ws.plan_page_sites(&c, &page).expect("a site").remove(0);
+    let delivery = fake.remove_site(&site).expect("removed");
+    assert!(delivery.complete());
+    assert!(fake.site_on("proxy-1", HOST).is_none() && fake.site_on("proxy-2", HOST).is_none());
+    assert!(fake.read_sites("main").expect("the sites").is_empty());
+}
+
+#[test]
+fn a_network_is_made_and_its_machines_are_read_back() {
+    let (_, fake, _) = world();
+    let edge = NetworkSync { name: "edge".to_string(), kind: NetworkKind::Pages, members: vec!["proxy-3".to_string()] };
+    let delivery = fake.sync_network(&edge).expect("made");
+    assert_eq!(names(&delivery), (vec!["proxy-3"], Vec::new()));
+    let networks = fake.read_networks().expect("the networks");
+    assert_eq!(networks.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), vec!["edge", "main"]);
+    let none = NetworkSync { name: "empty".to_string(), kind: NetworkKind::Pages, members: Vec::new() };
+    assert_eq!(fake.sync_network(&none), Ok(Delivery::default()));
+    fake.set_health("proxy-3", Health::Down);
+    assert_eq!(fake.sync_network(&edge), Err(PagesError::Unreachable));
+}
+
+#[test]
+fn what_a_deploy_does_on_the_machines_is_what_the_page_takes_in_afterwards() {
+    let (mut ws, fake, page) = staged_world();
+    let limits = Limits::default();
+    let c = ctx(&limits);
+    let plan = ws.plan_page_deploy(&c, &page).expect("a plan").remove(0);
+    assert_eq!((plan.version, plan.staged), (5, true));
+    fake.deploy(&plan, &DeploySource::Sdt("Site.sdt".to_string())).expect("deployed");
+    let read = NetworkRead { network: "main".to_string(), sites: fake.read_sites("main").expect("the sites") };
+    ws.note_sites(&[read], 1_000, 20_833, &limits);
+    let now = ws.page(&page).expect("the page").clone();
+    assert_eq!(now.versions.last().map(|v| v.label.as_str()), Some("v5"), "the number the window said is the number the machines have");
+    assert_eq!((now.live.as_deref(), now.next_version), (Some("v3"), 6));
+    assert_eq!(now.staged_versions().len(), 2);
+    assert_eq!(ws.page_agreement(&now), crate::pages_net::Agreement::All { count: 2 });
+}

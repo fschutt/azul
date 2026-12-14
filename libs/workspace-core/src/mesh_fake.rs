@@ -1,0 +1,185 @@
+//! The stand-in mesh of [`crate::mesh`]: machines, requests and machines on the local network, in memory, for the tests and
+//! the sample run.
+//!
+//! [`FakeMesh`] answers the way the program does: a request is open until it ends, accepting it needs the code of the request
+//! and turns the machine into a member, refusing takes it away, passing it on marks it, an answered or ended request is gone. Updating a machine brings its
+//! version to the newest one the stand-in knows. Nothing is written anywhere and no network is used. The versions say `sample`.
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use crate::{
+    mesh::{clean_text, same_code, Found, JoinRequest, Machine, MachineState, MeshBackend, MeshError, UpdateState, NAME_CHARS},
+    words::Words,
+};
+
+/// The newest version the stand-in knows.
+pub const NEWEST: &str = "azci 0.1.0 (sample)";
+
+#[derive(Debug, Default)]
+struct State {
+    machines: Vec<Machine>,
+    requests: Vec<JoinRequest>,
+    found: Vec<Found>,
+    calls: Vec<String>,
+}
+
+/// The stand-in mesh. The state is behind one lock inside the struct; nothing is global.
+#[derive(Debug, Default)]
+pub struct FakeMesh {
+    state: Mutex<State>,
+}
+
+impl FakeMesh {
+    /// A mesh with nothing in it.
+    #[must_use]
+    pub fn new() -> FakeMesh {
+        FakeMesh::default()
+    }
+
+    /// With a machine.
+    #[must_use]
+    pub fn with_machine(self, machine: Machine) -> FakeMesh {
+        self.state().machines.push(machine);
+        self
+    }
+
+    /// With a request to join.
+    #[must_use]
+    pub fn with_request(self, request: JoinRequest) -> FakeMesh {
+        self.state().requests.push(request);
+        self
+    }
+
+    /// With a machine on the local network.
+    #[must_use]
+    pub fn with_found(self, found: Found) -> FakeMesh {
+        self.state().found.push(found);
+        self
+    }
+
+    /// A mesh for the pictures: three machines (one idle, one at work, one that did not answer and has an update), one request that
+    /// ends five minutes after `now`, and one machine on the local network.
+    #[must_use]
+    pub fn sample(now: u64) -> FakeMesh {
+        let machine = |name: &str, login: &str, version: &str, update: UpdateState, state: MachineState| Machine {
+            name: name.to_string(),
+            login: login.to_string(),
+            os: "Linux".to_string(),
+            arch: "x86-64".to_string(),
+            version: Some(version.to_string()),
+            update,
+            state,
+        };
+        FakeMesh::new()
+            .with_machine(machine("box1", "root@192.0.2.55", NEWEST, UpdateState::Current, MachineState::Idle))
+            .with_machine(machine("studio-mac", "this network", NEWEST, UpdateState::Current, MachineState::Running(1)))
+            .with_machine(machine("old-nuc", "root@10.0.0.9", "azci 0.0.9 (sample)", UpdateState::Available(NEWEST.to_string()), MachineState::Silent(8)))
+            .with_request(JoinRequest {
+                id: "req-1".to_string(),
+                name: "studio-laptop".to_string(),
+                code: "481 927".to_string(),
+                fingerprint: "7f3a 91bc".to_string(),
+                from: "192.0.2.77".to_string(),
+                os: "macOS".to_string(),
+                arch: "arm64".to_string(),
+                can_accept: true,
+                asked: false,
+                asked_at: now,
+                expires_at: now + 300,
+            })
+            .with_found(Found { name: "linux-box".to_string(), address: "192.0.2.88".to_string(), os: "Linux".to_string(), arch: "x86-64".to_string(), cores: 4, memory_mb: 8192, ssh_port: Some(22), addable: true })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The calls so far, one line each (the verb and the name; never a code).
+    #[must_use]
+    pub fn calls(&self) -> Vec<String> {
+        self.state().calls.clone()
+    }
+}
+
+impl MeshBackend for FakeMesh {
+    fn is_sample(&self) -> bool {
+        true
+    }
+
+    fn machines(&self) -> Result<Vec<Machine>, MeshError> {
+        Ok(self.state().machines.clone())
+    }
+
+    fn requests(&self, now: u64) -> Result<Vec<JoinRequest>, MeshError> {
+        Ok(self.state().requests.iter().filter(|r| r.open_at(now)).cloned().collect())
+    }
+
+    fn accept(&self, id: &str, code: &str) -> Result<(), MeshError> {
+        let mut state = self.state();
+        state.calls.push(format!("accept {id}"));
+        let at = state.requests.iter().position(|r| r.id == id).ok_or(MeshError::Gone)?;
+        if !same_code(&state.requests[at].code, code) {
+            return Err(MeshError::CodeDiffers);
+        }
+        let request = state.requests.remove(at);
+        state.machines.push(Machine {
+            name: clean_text(&request.name, NAME_CHARS),
+            login: clean_text(&request.from, NAME_CHARS),
+            os: clean_text(&request.os, NAME_CHARS),
+            arch: clean_text(&request.arch, NAME_CHARS),
+            version: Some(NEWEST.to_string()),
+            update: UpdateState::Current,
+            state: MachineState::Idle,
+        });
+        Ok(())
+    }
+
+    fn refuse(&self, id: &str) -> Result<(), MeshError> {
+        let mut state = self.state();
+        state.calls.push(format!("refuse {id}"));
+        let at = state.requests.iter().position(|r| r.id == id).ok_or(MeshError::Gone)?;
+        state.requests.remove(at);
+        Ok(())
+    }
+
+    fn ask(&self, id: &str) -> Result<(), MeshError> {
+        let mut state = self.state();
+        state.calls.push(format!("ask {id}"));
+        let request = state.requests.iter_mut().find(|r| r.id == id).ok_or(MeshError::Gone)?;
+        request.asked = true;
+        Ok(())
+    }
+
+    fn discover(&self, _wait_seconds: u32) -> Result<Vec<Found>, MeshError> {
+        let mut state = self.state();
+        state.calls.push("discover".to_string());
+        Ok(state.found.clone())
+    }
+
+    fn update(&self, name: &str) -> Result<(), MeshError> {
+        let mut state = self.state();
+        state.calls.push(format!("update {name}"));
+        let machine = state.machines.iter_mut().find(|m| m.name == name).ok_or_else(|| MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name)))?;
+        machine.version = Some(NEWEST.to_string());
+        machine.update = UpdateState::Current;
+        if matches!(machine.state, MachineState::Silent(_)) {
+            machine.state = MachineState::Idle;
+        }
+        Ok(())
+    }
+
+    fn remove(&self, name: &str) -> Result<(), MeshError> {
+        let mut state = self.state();
+        state.calls.push(format!("remove {name}"));
+        let before = state.machines.len();
+        state.machines.retain(|m| m.name != name);
+        if state.machines.len() == before {
+            return Err(MeshError::Refused(Words::new("azworkspace-mesh-no-machine").arg("name", name)));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "mesh_fake_test.rs"]
+mod mesh_fake_test;
