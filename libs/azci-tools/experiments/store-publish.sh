@@ -10,15 +10,22 @@
 #                         INGEST_RUNS (the runs that built the patched Wasmer, one per architecture: the built_in_run of "engines" in tools.json), and joins
 #                         the lists into azci-out. The engine is NOT built in this job: a new build is not the same file (the build date is in it), and the
 #                         store must hold the bytes that the regress suite has run. A pinned engine that no run of INGEST_RUNS brings stops the job.
-#   list                  upload.py --dry-run azci-out: what would go into the store, plain size, stored size, encoding, digest, the totals. Sends nothing, contacts
-#                         no store, runs without the secrets; the first and the last line say that nothing is uploaded before the owner's go (question T2).
+#   list                  upload.py --dry-run --list azci-out/dry-run-list.json azci-out: what would go into the store, plain size, stored size, encoding, digest,
+#                         the totals, and the same list as a file with the full digest and the size of every object. Writes azci-out/dry-run-meta.json (the run id,
+#                         the commit, the inputs). Sends nothing, contacts no store, runs without the secrets; the first and the last line say that nothing is
+#                         uploaded before the owner's go (question T2). The workflow keeps azci-out of a dry run as an artifact for 7 days: the upload takes it.
+#   fetch-dry-run <id>    job `ingest` of the mode upload, NO secrets. The first step, and it runs before the owner is asked to approve the job `write`. It checks the
+#                         dry run <id>: the workflow `tools store`, event workflow_dispatch, branch master, conclusion success, an artifact azci-out that has not expired.
+#                         It downloads azci-out of that run (it never runs ingest.sh and never builds), checks that azci-out/dry-run-meta.json is the one of that run,
+#                         and compares every object with azci-out/dry-run-list.json (upload.py --check-list). Any difference stops the job with a message.
 #   dry-run               prepare, then list (what the job `ingest` does for the mode dry-run)
 #   make-folder           store-folder.sh: builds azci, writes azci-store (index.json and blobs/) with upload.py --folder as store-encoding.json says, and reads it
 #                         back with azci. No secrets, no store: for a machine that cannot reach the store. Needs azci-out.
 #   folder                prepare, then make-folder (what the job `ingest` does for the mode folder)
 #   write migrate|upload|recompress
 #                         job `write`, the ONLY step with the secrets AZCI_TURSO_URL and AZCI_TURSO_TOKEN. It compares GO with "the owner said go (T2)" first,
-#                         then runs upload.py (--migrate, azci-out, --recompress). It does not run ingest.sh, no build, no foreign code, no `gh`.
+#                         then runs upload.py (--migrate, --list azci-out/dry-run-list.json azci-out, --recompress). An upload compares every digest and size with the
+#                         list before the first byte goes. It does not run ingest.sh, no build, no foreign code, no `gh`.
 #   scripts/remote.sh run <branch> ubuntu-24.04 'ARTIFACT_RUN="<run of artifact-llvm.sh on x86> <the same on Arm>" INGEST_RUNS="<built_in_run x86> <built_in_run Arm>" bash libs/azci-tools/experiments/store-publish.sh dry-run' --lineage azci-exp
 # A run id is typed by hand and used in a path: `set -f` stops the expansion of globs in the words below, and every id must be digits.
 set -uo pipefail
@@ -27,6 +34,18 @@ MODE="${1:-}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"
 GO_TEXT="the owner said go (T2)"
+GH_REPO="${AZCI_REPO:-fschutt/azul}"
+
+# write_meta: azci-out/dry-run-meta.json says which run made the list, so that an upload can tell a dry run from another run that has an azci-out
+write_meta() {
+  python3 -I -c '
+import json, os, subprocess, sys, time
+sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+meta = {"mode": "dry-run", "run_id": os.environ.get("GITHUB_RUN_ID", "local"), "sha": sha, "ref": os.environ.get("GITHUB_REF_NAME", ""),
+        "created": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), "artifact_run": os.environ.get("ARTIFACT_RUN", ""), "ingest_runs": os.environ.get("INGEST_RUNS", "")}
+open(sys.argv[1], "w").write(json.dumps(meta, indent=1, sort_keys=True) + "\n")
+' azci-out/dry-run-meta.json
+}
 
 check_ids() {
   local id
@@ -98,7 +117,8 @@ print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["ge
     python3 -I libs/azci-tools/experiments/store-join.py azci-out --exclusions libs/azci-tools/store-exclusions.json --rekey libs/azci-tools/store-rekey.json || exit 1
     [ "$MODE" = folder ] && exec bash "$HERE/store-folder.sh"
     [ "$MODE" = dry-run ] || exit 0
-    env -u AZCI_TURSO_URL -u AZCI_TURSO_TOKEN python3 libs/azci-tools/upload.py --dry-run azci-out
+    env -u AZCI_TURSO_URL -u AZCI_TURSO_TOKEN python3 libs/azci-tools/upload.py --dry-run --list azci-out/dry-run-list.json azci-out
+    write_meta
     python3 -I libs/azci-tools/experiments/store-join.py azci-out --show
     ;;
   make-folder)
@@ -107,8 +127,45 @@ print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["ge
   list)
     [ -z "${AZCI_TURSO_URL:-}${AZCI_TURSO_TOKEN:-}" ] || { echo "the list runs without the secrets of the store" >&2; exit 3; }
     cd "$REPO" || exit 1
-    python3 libs/azci-tools/upload.py --dry-run azci-out
+    python3 libs/azci-tools/upload.py --dry-run --list azci-out/dry-run-list.json azci-out
+    write_meta
     python3 -I libs/azci-tools/experiments/store-join.py azci-out --show
+    echo "This dry run is run ${GITHUB_RUN_ID:-local}. To upload exactly this list, the owner gives its number as the input dry_run of the mode upload (the files are kept 7 days)."
+    ;;
+  fetch-dry-run)
+    [ -z "${AZCI_TURSO_URL:-}${AZCI_TURSO_TOKEN:-}" ] || { echo "fetch-dry-run runs without the secrets of the store" >&2; exit 3; }
+    ID="${2:-}"
+    [ -n "$ID" ] || { echo "An upload needs the run id of the dry run whose list the owner read (the input dry_run). Nothing was uploaded." >&2; exit 2; }
+    check_ids "$ID" || exit 2
+    cd "$REPO" || exit 1
+    if [ -e azci-out ]; then echo "azci-out exists already: an upload takes the files of the dry run and nothing else" >&2; exit 1; fi
+    json="$(gh run view "$ID" --repo "$GH_REPO" --json conclusion,headBranch,headSha,workflowName,event 2>&1)" || { echo "run $ID: gh run view failed: $json" >&2; exit 1; }
+    echo "dry run $ID: $json"
+    printf '%s' "$json" | python3 -I -c '
+import json, sys
+run = json.load(sys.stdin)
+for key, want in (("workflowName", "tools store"), ("event", "workflow_dispatch"), ("headBranch", "master"), ("conclusion", "success")):
+    if run.get(key) != want:
+        sys.exit("Run %s is not a dry run that can be used: its %s is %r, it must be %r. Nothing was uploaded." % (sys.argv[1], key, run.get(key), want))
+' "$ID" || exit 1
+    art="$(gh api "repos/$GH_REPO/actions/runs/$ID/artifacts" --jq '.artifacts[] | select(.name == "azci-out") | [.expired, .expires_at] | @tsv' 2>&1)" || { echo "run $ID: the list of its artifacts failed: $art" >&2; exit 1; }
+    [ -n "$art" ] || { echo "Run $ID has no artifact azci-out: it is not a dry run of this workflow, or its files were kept 7 days and are gone. Run the dry run again and give its run id as dry_run. Nothing was uploaded." >&2; exit 1; }
+    case "$art" in
+      true*) echo "The files of run $ID expired on ${art#true}. A dry run keeps them 7 days. Run the dry run again and give its run id as dry_run. Nothing was uploaded." >&2; exit 1 ;;
+    esac
+    gh run download "$ID" --repo "$GH_REPO" -n azci-out -D azci-fetch > azci-fetch.log 2>&1 || { tail -n 3 azci-fetch.log >&2; echo "The files of run $ID cannot be downloaded. Nothing was uploaded." >&2; exit 1; }
+    found="$(find azci-fetch -name ingest.json | head -n 1)"
+    [ -n "$found" ] || { echo "Run $ID: its artifact azci-out holds no ingest.json. Nothing was uploaded." >&2; exit 1; }
+    mv "$(dirname "$found")" azci-out
+    [ -f azci-out/dry-run-list.json ] && [ -f azci-out/dry-run-meta.json ] || { echo "Run $ID: its artifact has no dry-run-list.json and dry-run-meta.json: it is not made by this workflow. Nothing was uploaded." >&2; exit 1; }
+    python3 -I -c '
+import json, sys
+meta = json.load(open(sys.argv[1]))
+if meta.get("mode") != "dry-run" or str(meta.get("run_id")) != sys.argv[2]:
+    sys.exit("The files in the artifact of run %s are those of run %s (mode %s). Nothing was uploaded." % (sys.argv[2], meta.get("run_id"), meta.get("mode")))
+print("dry run %s: commit %s, ref %s, %s" % (sys.argv[2], meta.get("sha"), meta.get("ref"), meta.get("created")))
+' azci-out/dry-run-meta.json "$ID" || exit 1
+    python3 libs/azci-tools/upload.py --check-list azci-out/dry-run-list.json azci-out || exit 1
     ;;
   write)
     OP="${2:-}"
@@ -122,12 +179,13 @@ print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["ge
       migrate) python3 libs/azci-tools/upload.py --migrate ;;
       upload)
         [ -f azci-out/ingest.json ] || { echo "azci-out/ingest.json is missing: the job ingest did not hand it over" >&2; exit 1; }
-        python3 libs/azci-tools/upload.py azci-out ;;
+        [ -f azci-out/dry-run-list.json ] || { echo "azci-out/dry-run-list.json is missing: the job ingest did not hand over the list of the dry run" >&2; exit 1; }
+        python3 libs/azci-tools/upload.py --list azci-out/dry-run-list.json azci-out ;;
       recompress) python3 libs/azci-tools/upload.py --recompress azci-out ;;
     esac
     ;;
   *)
-    echo "usage: store-publish.sh check-ids <id>... | check-runs <id>... | prepare | list | dry-run | make-folder | folder | write migrate|upload|recompress" >&2
+    echo "usage: store-publish.sh check-ids <id>... | check-runs <id>... | prepare | list | fetch-dry-run <id> | dry-run | make-folder | folder | write migrate|upload|recompress" >&2
     exit 2
     ;;
 esac
