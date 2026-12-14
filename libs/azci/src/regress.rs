@@ -845,7 +845,9 @@ pub struct Shelled {
     pub timed_out: bool,
 }
 
+/// Kills the process and what it started: its process group where there is one, its tree on Windows.
 fn kill_group(pid: u32) {
+    #[cfg(unix)]
     let _ = Command::new("bash")
         .arg("-c")
         .arg(format!("kill -KILL -- -{pid}"))
@@ -853,6 +855,28 @@ fn kill_group(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    #[cfg(not(any(unix, windows)))]
+    let _ = pid;
+}
+
+/// The number of the signal that ended a process, 0 where a system has none.
+fn signal_of(status: &std::process::ExitStatus) -> i64 {
+    #[cfg(unix)]
+    {
+        i64::from(std::os::unix::process::ExitStatusExt::signal(status).unwrap_or(0))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        0
+    }
 }
 
 /// `bash -c script` in `cwd`, its output appended to `log`. After `timeout_s` its whole process group is killed.
@@ -870,6 +894,7 @@ pub fn shell(script: &str, cwd: &Path, env: &[(String, String)], timeout_s: u64,
     for (name, value) in env {
         command.env(name, value);
     }
+    #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let began = Instant::now();
     let mut child = command.spawn().map_err(|e| format!("starting bash: {e}"))?;
@@ -887,7 +912,7 @@ pub fn shell(script: &str, cwd: &Path, env: &[(String, String)], timeout_s: u64,
     };
     let code = match status.code() {
         Some(c) => i64::from(c),
-        None => 128 + i64::from(std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0)),
+        None => 128 + signal_of(&status),
     };
     Ok(Shelled { code: if timed_out { 124 } else { code }, seconds: began.elapsed().as_secs_f64(), timed_out })
 }

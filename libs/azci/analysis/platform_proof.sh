@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# What AzCI does on another system or processor than the x86-64 Linux of the other proofs, on one CI runner. Runners only. Every number
+# and line it prints is measured on the runner that printed it; each line starts with PLATPROOF.
+#   bash libs/azci/analysis/platform_proof.sh <headless|window>
+# headless: the program without a window (what a node is): the build, every test of the crate, the version and the report of the machine, the
+#           setup of its Wasmer, the end-to-end smoke of jobs in a guest (smoke.sh), one job of a workflow natively and one in a guest
+#           (job_smoke.sh), the regress cases (regress_run.sh, Linux and macOS arm64), the checks of demo_apps.py. On Windows only what has no
+#           Wasmer: the build, the tests and the static commands.
+# window:   the program with its window (azul linked in): the build, and the version.
+# The output of each step is in azci-out/platform.
+set -u
+PHASE=${1:-headless}
+HERE="$PWD"
+OUT="$HERE/azci-out/platform"
+mkdir -p "$OUT"
+say() { echo "PLATPROOF $*"; }
+now() { date +%s; }
+cap() { local seconds=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout "$seconds" "$@"; else "$@"; fi; }
+export CARGO_TERM_COLOR=never
+PROFILE=e2e-dll
+KIND=$(uname -s)
+EXE=azci
+case "$KIND" in MINGW* | MSYS* | CYGWIN*) KIND=Windows; EXE=azci.exe ;; esac
+HEAD_SHA=$(git -C "$HERE" rev-parse HEAD)
+say "machine $(uname -sm) $KIND $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo '?') cpus, $(rustc --version), commit $HEAD_SHA, phase $PHASE"
+
+build() { # build <name> <cargo args...>
+  local name=$1 s code
+  shift
+  s=$(now)
+  AZCI_COMMIT="$HEAD_SHA" cargo build --profile $PROFILE "$@" > "$OUT/build-$name.txt" 2>&1
+  code=$?
+  say "build $name exit $code seconds $(( $(now) - s )) errors $(grep -c '^error' "$OUT/build-$name.txt") warnings in libs/azci/src $(grep -c -e '--> libs/azci/src/' "$OUT/build-$name.txt")"
+  [ "$code" = 0 ] || { grep -E '^error' -A12 "$OUT/build-$name.txt" | head -n 80; return 1; }
+}
+
+if [ "$PHASE" = window ]; then
+  build window -p azlin-azci || exit 1
+  say "version: $(target/$PROFILE/$EXE --version 2>&1 | head -n 1)"
+  say "size $(wc -c < "target/$PROFILE/$EXE") bytes"
+  exit 0
+fi
+
+build headless -p azlin-azci --no-default-features --features metrics-db || exit 1
+AZCI="$HERE/target/$PROFILE/$EXE"
+say "version: $("$AZCI" --version 2>&1 | head -n 1)"
+"$AZCI" __facts > "$OUT/facts.txt" 2>&1
+say "facts: $(tr '\n' ' ' < "$OUT/facts.txt" | cut -c1-300)"
+
+s=$(now)
+cargo test --profile $PROFILE -p azlin-azci --no-default-features --features metrics-db --no-fail-fast > "$OUT/test.txt" 2>&1
+code=$?
+passed=$(grep -h '^test result:' "$OUT/test.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')
+say "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(grep -c '^error' "$OUT/test.txt")"
+grep -E '^test .* FAILED$' "$OUT/test.txt" | head -n 40 | sed 's/^/PLATPROOF /'
+grep -E '^error' -A12 "$OUT/test.txt" | head -n 60
+
+# commands that need no engine
+for command in "inventory libs/azci/testdata/rust.yml.master" "check libs/azci/testdata/rust.yml.master" "plan -- cargo test" "help"; do
+  name=$(echo "$command" | tr ' /' '__' | cut -c1-40)
+  # shellcheck disable=SC2086
+  cap 120 "$AZCI" $command > "$OUT/cmd-$name.txt" 2>&1
+  say "azci $command: exit $? ($(wc -l < "$OUT/cmd-$name.txt" | tr -d ' ') lines)"
+done
+
+if [ "$KIND" = Windows ]; then
+  say "no Wasmer for Windows in the store of AzCI: the steps that need it did not run"
+  exit 0
+fi
+
+# Wasmer: its release for this system, or the message that says there is none
+W="${RUNNER_TEMP:-$HOME}/azci-platform"
+mkdir -p "$W/nomaster"
+echo '{"format":1,"tools":[],"tables":{}}' > "$W/nomaster/index.json"
+export AZCI_HOME="$W/home" AZLIN_CI_RUNS="$W/runs" AZCI_MASTER_URL="$W/nomaster"
+s=$(now)
+cap 600 "$AZCI" setup > "$OUT/setup.txt" 2>&1
+code=$?
+say "setup exit $code seconds $(( $(now) - s )): $(tail -n 3 "$OUT/setup.txt" | tr '\n' ' ' | cut -c1-300)"
+if [ "$code" != 0 ]; then
+  say "no Wasmer here: the steps that need it did not run"
+else
+  cap 1500 bash libs/azci/smoke.sh "$AZCI" > "$OUT/smoke.txt" 2>&1
+  say "smoke.sh exit $? ($(grep -c '^==' "$OUT/smoke.txt") sections); last lines: $(tail -n 3 "$OUT/smoke.txt" | tr '\n' ' ' | cut -c1-300)"
+  cap 1500 bash libs/azci/analysis/job_smoke.sh "$AZCI" > "$OUT/job-smoke.txt" 2>&1
+  say "job_smoke.sh exit $?"
+  grep '^SMOKE' "$OUT/job-smoke.txt" | head -n 12 | sed 's/^/PLATPROOF /'
+  cap 2400 bash libs/azci/analysis/regress_run.sh "$AZCI" > "$OUT/regress.txt" 2>&1
+  say "regress_run.sh exit $?"
+  grep -E '^RG (run exit|json exit|wasmer)' "$OUT/regress.txt" | sed 's/^/PLATPROOF /'
+  grep -E '^RG run: ' "$OUT/regress.txt" | tail -n 8 | sed 's/^/PLATPROOF /'
+fi
+
+# the checks of the apps: a package of the workspace without a row in scripts/demo_apps.toml is an error of this script
+cap 300 python3 scripts/demo_apps.py check > "$OUT/demo-apps.txt" 2>&1
+say "demo_apps.py check exit $?: $(tail -n 3 "$OUT/demo-apps.txt" | tr '\n' ' ' | cut -c1-300)"
+# the source gate
+s=$(now)
+cap 1800 cargo test --profile $PROFILE -p azlin-srcgate --no-fail-fast > "$OUT/srcgate.txt" 2>&1
+say "srcgate tests exit $? seconds $(( $(now) - s )): $(grep -h '^test result:' "$OUT/srcgate.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')"
+say "done"
