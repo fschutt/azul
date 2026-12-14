@@ -237,7 +237,9 @@ pub enum Protocol {
 
 /// A TLS server on a loopback port with `cert`: every connection completes the handshake (or
 /// not) and, when it did, its first line is read and answered `200 ok`. The port, and what
-/// each connection did.
+/// each connection did. It knows the hybrid groups and the classical ones, as a server of today
+/// that has been updated does: a client of the tree (hybrid groups only) reaches it. For a server
+/// that has no hybrid group use [`serve_tls_classical_only`].
 #[must_use]
 pub fn serve_tls(cert: ServerCert) -> (u16, mpsc::Receiver<Seen>) {
     serve_tls_with(cert, Protocol::Http)
@@ -250,7 +252,7 @@ pub fn serve_tls(cert: ServerCert) -> (u16, mpsc::Receiver<Seen>) {
 /// Panics if the test certificate fails to load or no loopback port can be bound.
 #[must_use]
 pub fn serve_tls_with(cert: ServerCert, protocol: Protocol) -> (u16, mpsc::Receiver<Seen>) {
-    serve(cert, protocol, rustls_rustcrypto::provider(), Reports::default())
+    serve(cert, protocol, rustls_rustcrypto::provider_hybrid(), Reports::default())
 }
 
 /// A server like [`serve_tls`] that knows classical key exchange groups only (X25519, P-256,
