@@ -1693,6 +1693,28 @@ fn glob_match(pattern: &str, name: &str) -> bool {
     true
 }
 
+/// The hosts of GitHub's releases and of its container registry. `github.com` and the hosts below it
+/// (`api.github.com`, `codeload.github.com`) and `ghcr.io` take no hybrid key exchange group: a
+/// client that offered only those got a handshake failure on 14 December 2026.
+/// `*.githubusercontent.com` is where their downloads redirect to. It takes a hybrid group, and is
+/// named only because the allowance of a request holds for every redirect of it.
+#[cfg(feature = "http")]
+static GITHUB_CLASSICAL_HOSTS: [&str; 4] =
+    ["github.com", "*.github.com", "ghcr.io", "*.githubusercontent.com"];
+
+/// Why the updater names [`GITHUB_CLASSICAL_HOSTS`]. It is written to the log on every connection that
+/// uses them.
+#[cfg(feature = "http")]
+const GITHUB_CLASSICAL_REASON: &str = "GitHub's release and registry hosts (github.com, *.github.com, ghcr.io) \
+    take no hybrid key exchange group; *.githubusercontent.com is where their downloads redirect to";
+
+/// `config` with the hosts of GitHub named for a classical group. Any other host of an update source
+/// is reached with the hybrid groups only.
+#[cfg(feature = "http")]
+fn naming_github(config: crate::http::HttpRequestConfig) -> crate::http::HttpRequestConfig {
+    config.with_classical_names(&GITHUB_CLASSICAL_HOSTS, GITHUB_CLASSICAL_REASON)
+}
+
 /// Media types a registry may answer a manifest request with.
 const OCI_MANIFEST_ACCEPT: &str = "application/vnd.oci.image.manifest.v1+json, \
                                    application/vnd.docker.distribution.manifest.v2+json, \
@@ -1712,7 +1734,9 @@ fn resolve_oci(
     oci: &OciRef,
     layer_selector: Option<&str>,
 ) -> Result<ResolvedRelease, String> {
-    let base = crate::http::HttpRequestConfig::new().with_header("Accept", OCI_MANIFEST_ACCEPT);
+    let base = naming_github(
+        crate::http::HttpRequestConfig::new().with_header("Accept", OCI_MANIFEST_ACCEPT),
+    );
     let mut response = crate::http::http_get_with_config(manifest_url, &base)
         .map_err(|e| format!("registry manifest fetch: {e:?}"))?;
 
@@ -1817,8 +1841,9 @@ pub fn resolve_release_candidates(
         )
         .map(|r| vec![r]);
     }
-    let config =
-        crate::http::HttpRequestConfig::new().with_header("Accept", "application/vnd.github+json");
+    let config = naming_github(
+        crate::http::HttpRequestConfig::new().with_header("Accept", "application/vnd.github+json"),
+    );
     let response = crate::http::http_get_with_config(&normalized.fetch_url, &config)
         .map_err(|e| format!("update source fetch: {e:?}"))?;
     if !(200..300).contains(&response.status_code) {
@@ -1839,8 +1864,9 @@ pub fn resolve_release_candidates(
 /// unsigned, which is the correct outcome.
 #[cfg(feature = "http")]
 pub fn hydrate_sidecars(resolved: &mut ResolvedRelease) {
-    let config =
-        crate::http::HttpRequestConfig::new().with_header("Accept", "application/vnd.github+json");
+    let config = naming_github(
+        crate::http::HttpRequestConfig::new().with_header("Accept", "application/vnd.github+json"),
+    );
     for sidecar in core::mem::take(&mut resolved.sidecars) {
         let Ok(r) = crate::http::http_get_with_config(&sidecar.url, &config) else {
             continue;
@@ -2953,15 +2979,19 @@ fn download_update_capped(
         .iter()
         .map(|pair| (pair.key.as_str(), pair.value.as_str()))
         .collect();
-    let transferred = crate::ranged_download::download(&crate::ranged_download::Request {
-        url: release.download_url.as_str(),
-        headers: &headers,
-        partial_path: &partial_path,
-        max_bytes,
-        what: "an update",
-        progress: &|_, _| {},
-        cancel: &|| false,
-    })
+    let transferred = crate::ranged_download::download_naming(
+        &crate::ranged_download::Request {
+            url: release.download_url.as_str(),
+            headers: &headers,
+            partial_path: &partial_path,
+            max_bytes,
+            what: "an update",
+            progress: &|_, _| {},
+            cancel: &|| false,
+        },
+        &GITHUB_CLASSICAL_HOSTS,
+        GITHUB_CLASSICAL_REASON,
+    )
     .map_err(|e| e.message())?;
     // Verify BEFORE the artifact gains its final (trusted-looking) name; a
     // mismatch discards the partial so the next attempt starts clean.
@@ -3960,6 +3990,34 @@ mod tests {
     }
 
     // ---- update sources ---------------------------------------------------
+
+    /// The hosts of GitHub take no hybrid key exchange group, so the updater names them (with the
+    /// reason, and the hosts its downloads redirect to). A registry or a host of the app's own is
+    /// not named: it is reached with the hybrid groups only.
+    #[cfg(feature = "http")]
+    #[test]
+    fn the_updater_names_the_hosts_of_github_and_no_others() {
+        let config = naming_github(crate::http::HttpRequestConfig::new());
+        assert!(!config.tls_classical_reason.as_str().is_empty());
+        let named = crate::http_tls::ClassicalHosts::named(
+            config.tls_classical_hosts.as_slice(),
+            config.tls_classical_reason.as_str(),
+            "the test",
+        )
+        .expect("the hosts of GitHub are named with a reason");
+        for host in [
+            "api.github.com",
+            "github.com",
+            "codeload.github.com",
+            "ghcr.io",
+            "objects.githubusercontent.com",
+        ] {
+            assert!(named.names(host), "{host} is named");
+        }
+        for host in ["registry-1.docker.io", "example.org", "githubusercontent.com.example.org"] {
+            assert!(!named.names(host), "{host} is not named");
+        }
+    }
 
     #[test]
     fn github_urls_in_every_spelling_normalize_to_the_api() {

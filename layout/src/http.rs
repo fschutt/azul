@@ -839,6 +839,17 @@ impl HttpRequestConfig {
         self
     }
 
+    /// The same as [`HttpRequestConfig::with_tls_classical_hosts`], for the code of this crate that
+    /// keeps the hosts of a service it names in a table of `&str`.
+    #[cfg(feature = "http")]
+    #[must_use]
+    pub(crate) fn with_classical_names(self, hosts: &[&str], reason: &str) -> Self {
+        self.with_tls_classical_hosts(
+            StringVec::from_vec(hosts.iter().map(|host| AzString::from(*host)).collect()),
+            AzString::from(reason),
+        )
+    }
+
     /// Set the seconds the request body may take to send (0 = only the overall
     /// timeout applies)
     ///

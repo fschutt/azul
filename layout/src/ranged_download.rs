@@ -134,6 +134,22 @@ pub(crate) fn parse_content_range(value: &str) -> Option<(u64, u64, Option<u64>)
 /// the rules of a ranged answer or the file would be larger than `max_bytes`, [`Error::Failed`] when the
 /// transport or the file system did.
 pub fn download(request: &Request<'_>) -> Result<Outcome, Error> {
+    download_naming(request, &[], "")
+}
+
+/// [`download`] from a service whose `classical_hosts` take no hybrid key exchange group: the hosts
+/// are named for a classical group, and `reason` is written to the log with every connection that
+/// uses one. A host that is not named is reached with the hybrid groups only, and so is a redirect to
+/// one.
+///
+/// # Errors
+///
+/// As [`download`].
+pub fn download_naming(
+    request: &Request<'_>,
+    classical_hosts: &[&str],
+    reason: &str,
+) -> Result<Outcome, Error> {
     let partial_path = request.partial_path;
     let max_bytes = request.max_bytes;
     let resumed_from = std::fs::metadata(partial_path).map_or(0, |m| m.len());
@@ -167,7 +183,8 @@ pub fn download(request: &Request<'_>) -> Result<Outcome, Error> {
             return Err(Error::Cancelled);
         }
         let mut config = crate::http::HttpRequestConfig::new()
-            .with_header("Range", format!("bytes={offset}-{}", offset + WINDOW - 1));
+            .with_header("Range", format!("bytes={offset}-{}", offset + WINDOW - 1))
+            .with_classical_names(classical_hosts, reason);
         for (name, value) in request.headers {
             config = config.with_header(*name, *value);
         }
