@@ -68,6 +68,17 @@ fn versions_compare_by_their_numbers() {
 }
 
 #[test]
+fn the_build_part_is_not_part_of_the_version() {
+    assert_eq!(base_version("0.1.0+gunknown"), "0.1.0");
+    assert_eq!(base_version("0.1.0"), "0.1.0");
+    assert_eq!(base_version("1.0.0-rc1+g1a2b3c4d5e6f"), "1.0.0-rc1");
+    assert_eq!(base_version(""), "");
+    assert!(valid_version("0.1.0+g1a2b3c4d5e6f"), "what --version says is a version");
+    assert!(!newer("0.1.0+gunknown", "0.1.0"), "the same numbers are not newer");
+    assert!(newer("0.1.1", "0.1.0+gunknown"));
+}
+
+#[test]
 fn targets_and_versions_are_words_of_a_file_name() {
     assert!(valid_target("x86_64-unknown-linux-musl"));
     assert!(valid_target("aarch64-apple-darwin"));
@@ -220,6 +231,32 @@ mod swap {
         assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
         assert!(!dir.join("azci.new").exists());
         assert!(!dir.join("azci.prev").exists());
+    }
+
+    #[test]
+    fn a_file_that_says_its_commit_after_the_version_is_the_version_of_the_record() {
+        let dir = scratch("release-commit");
+        let exe = program(&dir, "azci", "0.1.0+gunknown");
+        let new = program(&dir, "downloaded", "0.1.1+g1a2b3c4d5e6f");
+        assert_eq!(version_of(&new).unwrap(), "0.1.1");
+        install(&new, &exe, &release("0.1.1")).unwrap();
+        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.1+g1a2b3c4d5e6f"));
+        assert!(fs::read_to_string(dir.join("azci.prev")).unwrap().contains("0.1.0+gunknown"));
+    }
+
+    #[test]
+    fn a_file_with_another_version_and_a_commit_changes_nothing() {
+        let dir = scratch("release-commit-wrong");
+        let exe = program(&dir, "azci", "0.1.0+gunknown");
+        let new = program(&dir, "downloaded", "0.1.2+gunknown");
+        let why = install(&new, &exe, &release("0.1.1")).unwrap_err();
+        assert!(why.contains("nothing was changed"), "{why}");
+        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0+gunknown"));
+        assert!(!dir.join("azci.new").exists());
+        assert!(!dir.join("azci.prev").exists());
+        let said_nothing = program(&dir, "plain", "");
+        assert!(install(&said_nothing, &exe, &release("0.1.1")).is_err());
+        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0+gunknown"));
     }
 
     #[test]

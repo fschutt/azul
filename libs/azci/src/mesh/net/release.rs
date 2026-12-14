@@ -61,7 +61,14 @@ pub fn target_of_file_name(name: &str) -> Option<String> {
     name.strip_prefix("azci-").filter(|t| valid_target(t)).map(str::to_string)
 }
 
-/// What a program says with `--version` (`azci 0.1.1` is `0.1.1`). It is run, so it must be a file for this machine.
+/// The version without its build part: `0.1.1+g1a2b3c4d5e6f` is `0.1.1`. `azci --version` says the build (the commit) after a `+`, a record
+/// of a release names the version only.
+pub fn base_version(version: &str) -> &str {
+    version.split('+').next().unwrap_or("")
+}
+
+/// What a program says with `--version` (`azci 0.1.1` and `azci 0.1.1+g1a2b3c4d5e6f` are both `0.1.1`). It is run, so it must be a file
+/// for this machine.
 pub fn version_of(file: &Path) -> Result<String, String> {
     let out = Command::new(file)
         .arg("--version")
@@ -70,7 +77,7 @@ pub fn version_of(file: &Path) -> Result<String, String> {
         .output()
         .map_err(|e| format!("{} does not run here ({e}); make it executable, or name its version with --version", file.display()))?;
     let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    said.strip_prefix("azci ").filter(|v| valid_version(v)).map(str::to_string).ok_or_else(|| format!("{} says {said:?} to --version, not `azci <version>`", file.display()))
+    said.strip_prefix("azci ").filter(|v| valid_version(v)).map(|v| base_version(v).to_string()).ok_or_else(|| format!("{} says {said:?} to --version, not `azci <version>`", file.display()))
 }
 
 /// Whether `target` can be a name of a kind of machine and a part of a file name: 3 to 64 of `a-z 0-9 _ -`.
@@ -321,7 +328,8 @@ pub fn owned_by(exe: &Path) -> Option<&'static str> {
     OWNERS.iter().find(|(prefix, _)| text.starts_with(prefix)).map(|(_, who)| *who)
 }
 
-/// Swaps the program at `exe` for `file`: the file is copied beside it, run once with `--version` (which must say `azci <version>`),
+/// Swaps the program at `exe` for `file`: the file is copied beside it, run once with `--version` (which must say `azci <version>`,
+/// with or without the build part `+g<commit>` after the version),
 /// the running one becomes `<exe>.prev`, the new one takes its name. Any failure leaves `exe` as it was. The path of the old file is
 /// the result.
 pub fn install(file: &Path, exe: &Path, release: &Release) -> Result<PathBuf, String> {
@@ -353,7 +361,7 @@ pub fn install(file: &Path, exe: &Path, release: &Release) -> Result<PathBuf, St
             return Err(format!("the new file does not run here ({e}); nothing was changed"));
         }
     };
-    if said != format!("azci {}", release.version) {
+    if said.strip_prefix("azci ").map(base_version) != Some(base_version(&release.version)) {
         let _ = fs::remove_file(&new);
         return Err(format!("the new file says {said:?}, the record says azci {}; nothing was changed", release.version));
     }
