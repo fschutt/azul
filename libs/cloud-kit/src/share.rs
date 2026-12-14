@@ -75,7 +75,7 @@ pub fn public_link(
     if record.expires_at > 0 {
         let left = record.expires_at - now;
         if left <= 0 {
-            fail!("the credentials expired: azcloud refresh first");
+            fail!("the credentials expired: azdrive cloud refresh first");
         }
         if secs > left {
             secs = left;

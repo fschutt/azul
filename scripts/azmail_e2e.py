@@ -60,11 +60,11 @@ ports; with `--azlin-stack local` the running stack is used (`azctl dev up --pro
 azul-apps iso/: --azlin-token-url, else $AZLIN_TOKEN_URL, else the shared Azlin config's
 endpoints, else http://127.0.0.1:8081; --azlin-s3-url when the bundle's endpoint is not reachable
 from here). "We always encrypt": the drive is ENCRYPTED - scripts/azmail_seed_azlin.py signs it up
-with the azcloud command line (`signup` encrypts it as it makes it; --azcloud, else $AZCLOUD_BIN,
-else target/release/azcloud), puts the mailbox into mail/Inbox/ and mail/Spam/ through the
-encryption (`azcloud up`), gives AzMail a member token of its own (`azcloud invite`) and the
+with the azdrive command line (`azdrive cloud signup` encrypts it as it makes it; --azdrive-cli, else
+$AZDRIVE_CLI_BIN, else target/release/azdrive), puts the mailbox into mail/Inbox/ and mail/Spam/ through the
+encryption (`azdrive cloud up`), gives AzMail a member token of its own (`azdrive cloud invite`) and the
 drive key in its headless keyring (AZ_KEYRING_FILE); every check of the drive goes through the
-encryption too (`azcloud ls` / `down`), and the bucket holds only the encryption's keys at the end
+encryption too (`azdrive cloud ls` / `down`), and the bucket holds only the encryption's keys at the end
 (--azlin-plaintext: a plaintext drive like the ones made before encryption, plain S3 calls);
 AzMail starts with `--azlin-token-url` and AZLIN_CONFIG=off; the wizard's "Azlin drive" takes the
 drive id and the drive token (the token server field left empty: the switch's URL stands for
@@ -159,16 +159,15 @@ def main_repo():
         return REPO
 
 
-def find_azcloud(explicit):
-    exe = 'azcloud.exe' if os.name == 'nt' else 'azcloud'
-    for c in (explicit, os.environ.get('AZCLOUD_BIN'),
-              os.path.join(REPO, 'target', 'release', exe),
-              os.path.join(REPO, 'apps', 'cloud-api', 'target', 'release', exe)):
+def find_azdrive_cli(explicit):
+    exe = 'azdrive.exe' if os.name == 'nt' else 'azdrive'
+    for c in (explicit, os.environ.get('AZDRIVE_CLI_BIN'),
+              os.path.join(REPO, 'target', 'release', exe)):
         if c and os.path.isfile(c):
             return os.path.abspath(c)
-    raise SystemExit('no azcloud binary: cargo build --release --features test-hooks in '
-                     'apps/cloud-api (a shipped azcloud ignores AZLIN_TOKEN_URL) '
-                     '(or --azcloud PATH, or --azlin-plaintext)')
+    raise SystemExit('no azdrive binary: cargo build --release -p azlin-drive-cli --features '
+                     'test-hooks (a shipped azdrive cloud ignores AZLIN_TOKEN_URL) '
+                     '(or --azdrive-cli PATH, or --azlin-plaintext)')
 
 
 def find_binary(explicit):
@@ -1891,8 +1890,8 @@ class AzlinRun(Run):
                                                    big_mb=self.args.azlin_big_mb)
             else:
                 self.seed = azmail_seed_azlin.seed_encrypted(
-                    self.token_url, find_azcloud(self.args.azcloud),
-                    os.path.join(self.tmp, 'azcloud-state'), s3_url=self.s3_url,
+                    self.token_url, find_azdrive_cli(self.args.azdrive_cli),
+                    os.path.join(self.tmp, 'azdrive-cloud-state'), s3_url=self.s3_url,
                     big_mb=self.args.azlin_big_mb)
         except SystemExit as e:
             raise Failure(f'the seed failed: {e}') from None
@@ -2232,10 +2231,10 @@ def main():
                              'endpoint is not reachable from here')
     parser.add_argument('--azlin-plaintext', action='store_true',
                         help='the azlin phase on a plaintext drive like the ones made before '
-                             'encryption (plain S3 calls; no azcloud needed)')
-    parser.add_argument('--azcloud',
-                        help='the azcloud command line that seeds the encrypted drive (default: '
-                             '$AZCLOUD_BIN, else target/release/azcloud)')
+                             'encryption (plain S3 calls; no azdrive binary needed)')
+    parser.add_argument('--azdrive-cli',
+                        help='the azdrive command line that seeds the encrypted drive (default: '
+                             '$AZDRIVE_CLI_BIN, else target/release/azdrive)')
     parser.add_argument('--azlin-big-mb', type=int, default=7,
                         help='the azlin phase seeds a mail with an attachment of this many MiB '
                              '(0: none) and opens it')

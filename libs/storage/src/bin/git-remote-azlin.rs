@@ -12,9 +12,9 @@
 //!   `AZLIN_DRIVE_KEY_FILE` names (64 hex digits), never from the command line, where other
 //!   users of the computer could read it.
 //! - `drive://<drive id>` (empty: the current drive): an Azlin drive, in an S3 bucket. The
-//!   URL goes to `azcloud --drive <id> git-remote <remote> <url>` with git's input and output.
-//!   The azcloud command line holds the account's credentials and the drive key, signs the
-//!   S3 requests and sends them through its HTTPS transport. This binary links no HTTP client.
+//!   URL goes to `azdrive cloud --drive <id> git-remote <remote> <url>` with git's input and
+//!   output. The azdrive command line holds the account's credentials and the drive key, signs
+//!   the S3 requests and sends them through its HTTPS transport. This binary links no HTTP client.
 
 use std::{io, process::Command};
 
@@ -38,7 +38,7 @@ fn run() -> Result<(), String> {
         return serve_folder(path);
     }
     if let Some(drive) = url.strip_prefix("drive://") {
-        return hand_to_azcloud(remote, url, drive.trim_end_matches('/'));
+        return hand_to_azdrive(remote, url, drive.trim_end_matches('/'));
     }
     Err(format!(
         "a bucket in a folder (folder://<path>) or an Azlin drive (drive://<drive id>), not {url}"
@@ -64,9 +64,10 @@ fn serve_folder(path: &str) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-/// An Azlin drive: `azcloud git-remote` serves it, on this process's input and output.
-fn hand_to_azcloud(remote: &str, url: &str, drive: &str) -> Result<(), String> {
-    let mut command = Command::new("azcloud");
+/// An Azlin drive: `azdrive cloud git-remote` serves it, on this process's input and output.
+fn hand_to_azdrive(remote: &str, url: &str, drive: &str) -> Result<(), String> {
+    let mut command = Command::new("azdrive");
+    command.arg("cloud");
     if !drive.is_empty() {
         command.args(["--drive", drive]);
     }
@@ -75,14 +76,14 @@ fn hand_to_azcloud(remote: &str, url: &str, drive: &str) -> Result<(), String> {
         .status()
         .map_err(|e| {
             format!(
-                "an Azlin drive is reached through the azcloud command line (azcloud git-remote, \
-                 apps/cloud-api built with the feature `encryption`), which did not start: \
-                 {e}"
+                "an Azlin drive is reached through the azdrive command line (azdrive cloud \
+                 git-remote, azlin-drive-cli built with the feature `encryption`), which did not \
+                 start: {e}"
             )
         })?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("azcloud git-remote: {status}"))
+        Err(format!("azdrive cloud git-remote: {status}"))
     }
 }

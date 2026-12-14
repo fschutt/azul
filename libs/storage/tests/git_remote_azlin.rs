@@ -107,24 +107,24 @@ fn git_clones_a_drive_index_with_the_same_commits() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// An Azlin drive (`azlin::drive://<drive id>`) lives in an S3 bucket that the azcloud
+/// An Azlin drive (`azlin::drive://<drive id>`) lives in an S3 bucket that the azdrive
 /// command line reaches with the account's credentials and its HTTPS transport. The helper
-/// hands such a URL to `azcloud git-remote`, with git's input and output, and says so when
-/// there is no azcloud to hand it to.
+/// hands such a URL to `azdrive cloud git-remote`, with git's input and output, and says so when
+/// there is no azdrive to hand it to.
 #[cfg(unix)]
 #[test]
-fn an_azlin_drive_url_is_handed_to_azcloud_with_gits_input_and_output() {
+fn an_azlin_drive_url_is_handed_to_azdrive_cloud_with_gits_input_and_output() {
     use std::{
         io::Write,
         os::unix::fs::PermissionsExt,
         process::Stdio,
     };
 
-    let root = env::temp_dir().join(format!("azul-git-remote-azcloud-{}", std::process::id()));
+    let root = env::temp_dir().join(format!("azul-git-remote-azdrive-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    // A stand-in azcloud: its arguments, then what git wrote (shell builtins only).
-    let script = root.join("azcloud");
+    // A stand-in azdrive: its arguments, then what git wrote (shell builtins only).
+    let script = root.join("azdrive");
     std::fs::write(
         &script,
         "#!/bin/sh\necho \"$@\"\nwhile IFS= read -r line; do printf '%s\\n' \"$line\"; done\n",
@@ -150,7 +150,7 @@ fn an_azlin_drive_url_is_handed_to_azcloud_with_gits_input_and_output() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "--drive d_1 git-remote origin drive://d_1\ncapabilities\n"
+        "cloud --drive d_1 git-remote origin drive://d_1\ncapabilities\n"
     );
 
     std::fs::remove_file(&script).unwrap();
@@ -162,6 +162,6 @@ fn an_azlin_drive_url_is_handed_to_azcloud_with_gits_input_and_output() {
         .unwrap();
     assert!(!out.status.success());
     let text = String::from_utf8_lossy(&out.stderr);
-    assert!(text.contains("azcloud git-remote"), "{text}");
+    assert!(text.contains("azdrive cloud git-remote"), "{text}");
     let _ = std::fs::remove_dir_all(&root);
 }

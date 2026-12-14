@@ -4,7 +4,7 @@ tests. Each scenario starts the mock Azlin stack (scripts/azlin_mock_stack.py: t
 and the S3), a fault proxy in front of the S3 (scripts/azchaos.py: every bundle names the proxy
 as the drive's node) and one in front of the token server (AzDrive's --token-url: a lost or
 refused answer of the token server's), AzDrive (the laptop: the app under test, its folder paired through its view
-settings) and, where a second device is needed, the `azcloud` CLI (the desktop: the same sync
+settings) and, where a second device is needed, the `azdrive cloud` CLI (the desktop: the same sync
 engine, its own token family). Then it does to them what real life does and checks two things:
 
 - the EXPECTED OUTCOME of the scenario (below), and
@@ -84,12 +84,12 @@ Scenarios (`--only NAME,...`, `--list`):
 
 Usage (from the azul repository, after building libazul with the debug server and the test hooks
 - without them libazul ignores AZ_KEYRING_FILE and the run would use your own keychain -, AzDrive
-with its default features and the azcloud CLI):
+with its default features and the azdrive CLI):
 
     cargo build --release -p azul-dll --features build-dll,test-hooks
     AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p azlin-drive --features test-hooks
-    (cd apps/cloud-api && cargo build --release --features encryption,test-hooks)
-    python3 scripts/azdrive_chaos_e2e.py [--only NAME,...] [--bin AzDrive] [--azcloud PATH]
+    cargo build --release -p azlin-drive-cli --features test-hooks
+    python3 scripts/azdrive_chaos_e2e.py [--only NAME,...] [--bin AzDrive] [--azdrive-cli PATH]
         [--debug-port 8851] [--timeout 300] [--keep] [--big-gb 50] [--many 100000]
 
 Every scenario runs in a folder of its own under one temporary folder (deleted unless --keep);
@@ -642,7 +642,7 @@ def status_after_passes(laptop, drive_id, count=2, timeout=None):
 
 
 class Desktop:
-    """The `azcloud` CLI as another device (its own HOME, state folder and token family)."""
+    """The `azdrive cloud` CLI as another device (its own HOME, state folder and token family)."""
 
     def __init__(self, ctx, stack, name="desktop"):
         self.ctx = ctx
@@ -663,20 +663,20 @@ class Desktop:
         self.env = env
 
     def az(self, *args, check=True, timeout=900):
-        if not self.ctx.azcloud:
-            raise Skip("no azcloud binary (--azcloud, AZCLOUD_BIN or apps/cloud-api/"
-                       "target/release/azcloud)")
-        command = [self.ctx.azcloud, "--json", "--allow-plain-secrets"] + [str(a) for a in args]
+        if not self.ctx.azdrive_cli:
+            raise Skip("no azdrive binary (--azdrive-cli, AZDRIVE_CLI_BIN or "
+                       "target/release/azdrive)")
+        command = [self.ctx.azdrive_cli, "cloud", "--json", "--allow-plain-secrets"] + [str(a) for a in args]
         done = subprocess.run(command, env=self.env, capture_output=True, text=True,
                               timeout=timeout)
         try:
             out = json.loads(done.stdout) if done.stdout.strip() else {}
         except ValueError:
-            raise Failure("%s: azcloud %s printed no JSON:\n%s\n%s" % (
+            raise Failure("%s: azdrive cloud %s printed no JSON:\n%s\n%s" % (
                 self.name, " ".join(map(str, args)), done.stdout[-1500:], done.stderr[-1500:]))
         out["_exit"] = done.returncode
         if check and (done.returncode != 0 or out.get("ok") is False):
-            raise Failure("%s: azcloud %s failed: %s\n%s" % (
+            raise Failure("%s: azdrive cloud %s failed: %s\n%s" % (
                 self.name, " ".join(map(str, args)), out.get("error"), done.stderr[-1500:]))
         return out
 
@@ -760,7 +760,7 @@ class Ctx:
         self.args = args
         self.logs = logs
         self.binary = e2e.find_binary("AzDrive", args.bin, "AZDRIVE_BIN")
-        self.azcloud = find_azcloud(args.azcloud)
+        self.azdrive_cli = find_azdrive_cli(args.azdrive_cli)
 
     def folder(self, name):
         path = os.path.join(self.logs, name)
@@ -768,11 +768,10 @@ class Ctx:
         return path
 
 
-def find_azcloud(explicit):
-    candidates = [explicit, os.environ.get("AZCLOUD_BIN")]
+def find_azdrive_cli(explicit):
+    candidates = [explicit, os.environ.get("AZDRIVE_CLI_BIN")]
     for root in e2e.repo_roots():
-        candidates.append(os.path.join(root, "apps", "cloud-api", "target", "release",
-                                       "azcloud"))
+        candidates.append(os.path.join(root, "target", "release", "azdrive"))
     for candidate in candidates:
         if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
@@ -782,7 +781,7 @@ def find_azcloud(explicit):
 def plain_world(ctx, name, ttl=azlin_mock_stack.DEFAULT_TTL, laptop_env=None, poll=1,
                 desktop=False):
     """A stack, a plain drive, AzDrive paired with it: (stack, drive id, laptop, desktop) - the
-    laptop started and its first pass done. With `desktop` the azcloud CLI made the drive (the
+    laptop started and its first pass done. With `desktop` the azdrive CLI made the drive (the
     owner: a second device), else the token server did."""
     stack = Stack(ctx.folder(name), ttl=ttl)
     other = None
@@ -1707,7 +1706,7 @@ def iroh_lane(ctx):
 
 
 def encrypted_world(ctx, name, poll=1, laptop_env=None):
-    """A stack, an ENCRYPTED drive made by the azcloud CLI (the desktop: it keeps the drive key;
+    """A stack, an ENCRYPTED drive made by the azdrive CLI (the desktop: it keeps the drive key;
     its recovery code in a file), AzDrive paired with it and unlocked with that code: (stack,
     drive id, laptop, desktop, code) - the first pass done."""
     stack = Stack(ctx.folder(name))
@@ -2076,7 +2075,7 @@ def main(argv=None):
     parser.add_argument("--only", help="comma-separated scenario names")
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--bin", help="AzDrive (default: target/release/AzDrive)")
-    parser.add_argument("--azcloud", help="the azcloud CLI")
+    parser.add_argument("--azdrive-cli", help="the azdrive CLI (azdrive cloud)")
     parser.add_argument("--debug-port", type=int, default=8851)
     parser.add_argument("--timeout", type=int, default=300, help="seconds per wait")
     parser.add_argument("--keep", action="store_true", help="keep the run's folder")
@@ -2093,7 +2092,7 @@ def main(argv=None):
         parser.error("unknown scenarios: %s (--list)" % ", ".join(unknown))
     logs = tempfile.mkdtemp(prefix="azchaos-e2e-")
     ctx = Ctx(args, logs)
-    log("AzDrive %s, azcloud %s, logs in %s" % (ctx.binary, ctx.azcloud, logs))
+    log("AzDrive %s, azdrive cli %s, logs in %s" % (ctx.binary, ctx.azdrive_cli, logs))
     results = []
     for name, fn in SCENARIOS:
         if name not in chosen:

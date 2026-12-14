@@ -15,7 +15,7 @@
 //!        the drive is made and puts the code into it instead (`AZUL_BRIDGE_RECOVERY_CODE_FILE
 //!        <path>`); a file that cannot be written then does not lose the code: it is printed.
 //!   join --code-file FILE
-//!        Joins a drive with a code from `azcloud invite` (a token family of the bridge's own).
+//!        Joins a drive with a code from `azdrive cloud invite` (a token family of the bridge's own).
 //!   serve [--imap-port N] [--smtp-port N] [--dav-port N] [--pim-port N] [--folder DIR | --memory]
 //!         [--calendar-folder DIR] [--idle-poll SECS]
 //!        Serves IMAP, SMTP submission, WebDAV and CalDAV / CardDAV on 127.0.0.1 (port 0: any free
@@ -33,7 +33,7 @@
 //! ([`azul_appkit::anchors::TOKEN_SERVER`]) and ignores `--token-url`, `--s3-url`,
 //! `$AZLIN_TOKEN_URL` and the shared config's endpoints; only a TEST build (cargo feature
 //! `test-hooks`, the E2E stacks) takes the address from them, in that order (azlin-cloud-kit's
-//! settings, as the `azcloud` command line resolves it). The secrets
+//! settings, as the `azdrive cloud` command line resolves it). The secrets
 //! (`--keyring`): `os`, the OS keyring (a build with the `os-keyring` feature, the default
 //! there), or `file`, the state folder's 0600 file; `init` records the choice in `bridge.json`.
 

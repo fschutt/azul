@@ -17,7 +17,7 @@
 //!   (azlin-storage's `rotation`); [`Account::reencrypt`]: every file into a new object
 //!   afterwards (recommended after a compromise).
 //! - [`Account::serve_git_remote`]: git's remote helper over the drive index in the bucket
-//!   (`git clone azlin::drive://<drive id>`, through `azcloud git-remote`).
+//!   (`git clone azlin::drive://<drive id>`, through `azdrive cloud git-remote`).
 //! - [`Account::enable_worker_mail_drop`]: incoming mail for the encrypted drive through the
 //!   customer's mail Worker - the drive's hybrid drop key (suite 5), whose public record the
 //!   Worker seals to (set there with the customer's own Cloudflare token: [`crate::cloudflare`]).
@@ -335,7 +335,7 @@ impl Account {
     }
 
     /// git's remote helper over this drive's index (`git clone azlin::drive://<drive id>`:
-    /// azlin-storage's `git-remote-azlin` hands the URL to `azcloud git-remote`, which calls
+    /// azlin-storage's `git-remote-azlin` hands the URL to `azdrive cloud git-remote`, which calls
     /// this). It serves git's commands from `input` to `output` over the drive's metadata
     /// repository in its bucket (azlin-storage's `meta::git::serve_bucket`). The S3 requests
     /// are signed with the account's credentials (no refresh: call [`Account::ensure_fresh`]

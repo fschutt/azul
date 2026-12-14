@@ -62,6 +62,10 @@ const ROOTS: &[Root] = &[
         min_files: 1,
     },
     Root {
+        dir: "apps/drive-cli/src",
+        min_files: 50,
+    },
+    Root {
         dir: "apps/bridge/src",
         min_files: 15,
     },

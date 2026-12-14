@@ -71,6 +71,10 @@ const ROOTS: &[Root] = &[
         dir: "apps/cloud-api/src",
         min_files: 1,
     },
+    Root {
+        dir: "apps/drive-cli/src",
+        min_files: 50,
+    },
 ];
 
 /// Every call of `<type_name>::<function>(`.

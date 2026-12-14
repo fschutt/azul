@@ -1,7 +1,7 @@
 //! The bridge's drive: the user's Azlin drive through a device account of the bridge's own.
 //!
 //! The bridge is a device like any other (azlin-cloud-kit's [`Account`] in its state folder): it
-//! signs up (a development server) or joins a drive with a code from `azcloud invite` / AzDrive,
+//! signs up (a development server) or joins a drive with a code from `azdrive cloud invite` / AzDrive,
 //! and so holds its OWN token family - sharing AzMail's or AzDrive's drive token would make each
 //! refresh spend the other's token, and the token server revokes a family when a spent token
 //! comes back. The credentials are renewed under the state folder's lock six hours before they

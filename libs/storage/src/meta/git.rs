@@ -19,7 +19,7 @@
 //! [`serve_bucket`] is the helper's whole run over a bucket, and it is used in two places.
 //! The `git-remote-azlin` binary uses it for a bucket in a folder (`folder://<path>`). An
 //! Azlin drive (`drive://<drive id>`) lives in an S3 bucket, so the binary hands that URL to
-//! `azcloud git-remote`: the azcloud command line holds the account's credentials, signs the
+//! `azdrive cloud git-remote`: the azdrive command line holds the account's credentials, signs the
 //! S3 requests and sends them through its own HTTPS transport (azlin-cloud-kit's
 //! `Account::serve_git_remote`), with the drive key it keeps.
 
@@ -163,7 +163,7 @@ const HELPER_DEVICE: &str = "git-remote-azlin";
 
 /// The helper's whole run over the repository in `bucket`, opened with `sealer`: a bucket in
 /// a folder (`FolderBucket`) or an S3 bucket (`DriveBucket` over a signed S3 drive, as the
-/// azcloud command line has it). The copy is lazy: a `list` reads the head, and only a
+/// azdrive cloud command line has it). The copy is lazy: a `list` reads the head, and only a
 /// `fetch` reads the packs.
 pub fn serve_bucket<B: Bucket, S: Sealer>(
     bucket: B,

@@ -241,19 +241,19 @@ def seed(token_url, s3_url=None, name='AzMail seed', big_mb=0, now=None):
 
 
 class CliDrive:
-    """An ENCRYPTED drive through the azcloud command line (its state folder `state`): the
+    """An ENCRYPTED drive through the azdrive cloud command line (its state folder `state`): the
     files as the drive index names them, their bytes through the encryption - the same calls as
     azlin_client.Bucket's (head / get / keys / put), for checks "through the app"."""
 
-    def __init__(self, azcloud, state, token_url, s3_url=None):
-        self.azcloud = azcloud
+    def __init__(self, azdrive, state, token_url, s3_url=None):
+        self.azdrive = azdrive
         self.state = state
         self.token_url = token_url
         self.s3_url = s3_url
 
     def run(self, *args):
         import subprocess  # noqa: PLC0415
-        command = [self.azcloud, '--state-dir', self.state, '--token-url', self.token_url,
+        command = [self.azdrive, 'cloud', '--state-dir', self.state, '--token-url', self.token_url,
                    '--allow-plain-secrets']
         if self.s3_url:
             command += ['--s3-url', self.s3_url]
@@ -261,8 +261,8 @@ class CliDrive:
         done = subprocess.run(command + ['--json', *args], capture_output=True, text=True,
                               timeout=300, env=env)
         if done.returncode != 0:
-            raise SystemExit('azcloud %s failed (%d): %s' % (args[0], done.returncode,
-                                                            done.stderr.strip()[-600:]))
+            raise SystemExit('azdrive cloud %s failed (%d): %s' % (args[0], done.returncode,
+                                                                 done.stderr.strip()[-600:]))
         return json.loads(done.stdout)
 
     def keys(self, prefix=''):
@@ -276,7 +276,7 @@ class CliDrive:
 
     def get(self, key):
         import tempfile  # noqa: PLC0415
-        folder = tempfile.mkdtemp(prefix='azcloud-get-')
+        folder = tempfile.mkdtemp(prefix='azdrive-cloud-get-')
         path = os.path.join(folder, 'object')
         try:
             self.run('down', key, path)
@@ -298,19 +298,19 @@ class CliDrive:
             os.remove(path)
 
 
-def seed_encrypted(token_url, azcloud, state, s3_url=None, name='AzMail seed', big_mb=0,
+def seed_encrypted(token_url, azdrive, state, s3_url=None, name='AzMail seed', big_mb=0,
                    now=None):
-    """An ENCRYPTED drive ("we always encrypt"): `azcloud signup` makes it encrypted as it makes
+    """An ENCRYPTED drive ("we always encrypt"): `azdrive cloud signup` makes it encrypted as it makes
     it (the keys in the state folder `state`), its mailbox goes up through the encryption, and
-    a member token of its own for AzMail comes from `azcloud invite`. Returns what seed()
+    a member token of its own for AzMail comes from `azdrive cloud invite`. Returns what seed()
     returns, with the drive key's keyring entry (`drive_key_entry`: name and text) for AzMail's
     keyring and the drive as a CliDrive (`drive`)."""
-    drive = CliDrive(azcloud, state, token_url, s3_url)
+    drive = CliDrive(azdrive, state, token_url, s3_url)
     os.makedirs(state, exist_ok=True)
     signed = drive.run('signup', '--name', name, '--recovery-out',
                        os.path.join(state, 'recovery.txt'))
     if signed.get('encrypted') is not True:
-        raise SystemExit('azcloud signup made no encrypted drive: %s' % signed)
+        raise SystemExit('azdrive cloud signup made no encrypted drive: %s' % signed)
     drive_id = signed['drive']
     now = int(time.time() if now is None else now)
     seeded = []

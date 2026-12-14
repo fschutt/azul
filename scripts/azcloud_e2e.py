@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""End-to-end run of the `azcloud` CLI (apps/cloud-api) against a running local Azlin
+"""End-to-end run of the `azdrive cloud` CLI (apps/drive-cli) against a running local Azlin
 cluster: `azctl dev up --processes` (or `--vms`) of azul-apps/iso.
 
-    cd apps/cloud-api && cargo build --release --features test-hooks   # the azcloud binary
-    # (test-hooks: a shipped azcloud talks to the live token server and ignores --token-url,
+    cargo build --release -p azlin-drive-cli --features test-hooks   # the azdrive binary
+    # (test-hooks: a shipped azdrive cloud talks to the live token server and ignores --token-url,
     #  AZLIN_TOKEN_URL and the shared config's endpoints; this run points it at the local stack)
     AZLIN_TOKEN_URL=http://127.0.0.1:8081 python3 scripts/azcloud_e2e.py
 
@@ -11,14 +11,14 @@ What it checks, on two simulated machines A and B (each its own HOME, state fold
 .azlin folder and shared config, all under one temporary folder; the user's real ~/.azlin and
 data root are never read or written):
 
-  config     `azcloud config` names the token server's source (the environment here) and lists
+  config     `azdrive cloud config` names the token server's source (the environment here) and lists
              the built-in defaults still in use - the hard-coding report
   signup     a drive at the token server, encrypted as every signup's is: a file up and down
              through the encryption, sync and share refused with words (the command line does
              not take an encrypted drive through them), and `refresh`
              (POST /v1/drives/{id}/credentials) works. Every Azlin drive is encrypted: there is
              no plaintext one to run the checks below on (X-DELTA-AZDRIVE-KEYS-31)
-  files      a 1 MiB and a 50 MiB file up and down, compared by SHA-256 (and azcloud's BLAKE3)
+  files      a 1 MiB and a 50 MiB file up and down, compared by SHA-256 (and the BLAKE3 of azdrive cloud)
   sync       skipped: the folder sync of the command line does not take an encrypted drive
              (AzDrive's e2e covers the sync of a drive's folders); machine B joins (invite / join)
              in the Azlin step below
@@ -27,14 +27,16 @@ data root are never read or written):
              endpoints and keeps B's; concurrent edits converge; a clash keeps both versions
   transport  https forced; iroh forced and auto (when the node's iroh id is known: --iroh-node /
              --iroh-addr, or discovered from the dev state's node admin port like `azctl test
-             client --iroh`); a dead iroh address falls back to https and is remembered.
+             client --iroh`); a dead iroh address falls back to https and is remembered. The
+             azdrive cloud of today has no S3 over iroh (row CLOUD-IROH): the report says
+             `iroh_built: false` and the iroh part is skipped (--require-iroh fails instead).
              DNS down: the S3 endpoint is a name that never resolves (`.invalid`, as `azctl
              chaos --no-dns`): over https the transfer still completes at the nodes' addresses
              (the refresh's node list), over iroh it needs no DNS at all
 
 Nothing is hard-coded without a way around it: the token server is --token-url, else
 AZLIN_TOKEN_URL, else AZLIN_TOKEN_SERVER, else http://127.0.0.1:8081 (printed as a DEFAULT);
-the binary is --bin, else AZCLOUD_BIN, else apps/cloud-api/target/release/azcloud of this
+the binary is --bin, else AZDRIVE_CLI_BIN, else target/release/azdrive of this
 checkout or the main one. Exit code 0 when every step passed (skipped steps say why).
 """
 
@@ -85,17 +87,16 @@ def find_binary(explicit):
     candidates = []
     if explicit:
         candidates.append(explicit)
-    if os.environ.get("AZCLOUD_BIN"):
-        candidates.append(os.environ["AZCLOUD_BIN"])
+    if os.environ.get("AZDRIVE_CLI_BIN"):
+        candidates.append(os.environ["AZDRIVE_CLI_BIN"])
     for root in repo_roots():
         for sub in ("release", "debug"):
-            candidates.append(os.path.join(root, "apps", "cloud-api", "target", sub,
-                                           "azcloud"))
+            candidates.append(os.path.join(root, "target", sub, "azdrive"))
     for c in candidates:
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
             return c
-    raise Failure("no azcloud binary: `cd apps/cloud-api && cargo build --release --features test-hooks`, "
-                  "or pass --bin / AZCLOUD_BIN (tried %s)" % candidates)
+    raise Failure("no azdrive binary: `cargo build --release -p azlin-drive-cli --features test-hooks`, "
+                  "or pass --bin / AZDRIVE_CLI_BIN (tried %s)" % candidates)
 
 
 def token_url_of(args):
@@ -183,19 +184,19 @@ class Machine:
         self.env = env
 
     def az(self, *args, check=True, timeout=900):
-        cmd = [self.binary, "--json", "--allow-plain-secrets"] + [str(a) for a in args]
+        cmd = [self.binary, "cloud", "--json", "--allow-plain-secrets"] + [str(a) for a in args]
         started = time.time()
         r = subprocess.run(cmd, env=self.env, capture_output=True, text=True, timeout=timeout)
         took = time.time() - started
         try:
             out = json.loads(r.stdout) if r.stdout.strip() else {}
         except json.JSONDecodeError:
-            raise Failure("%s: azcloud %s printed no JSON:\n%s\n%s"
+            raise Failure("%s: azdrive cloud %s printed no JSON:\n%s\n%s"
                           % (self.name, " ".join(args), r.stdout[-2000:], r.stderr[-2000:]))
         out["_exit"] = r.returncode
         out["_seconds"] = round(took, 2)
         if check and (r.returncode != 0 or out.get("ok") is False):
-            raise Failure("%s: azcloud %s failed (exit %d): %s\n%s"
+            raise Failure("%s: azdrive cloud %s failed (exit %d): %s\n%s"
                           % (self.name, " ".join(args), r.returncode, out.get("error"),
                              r.stderr[-3000:]))
         return out
@@ -297,7 +298,7 @@ def iroh_target(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--bin", help="the azcloud binary (else AZCLOUD_BIN, else target/release)")
+    parser.add_argument("--bin", help="the azdrive binary (else AZDRIVE_CLI_BIN, else target/release)")
     parser.add_argument("--token-url", help="the token server (else AZLIN_TOKEN_URL)")
     parser.add_argument("--big-mib", type=int, default=50, help="the big file's size (50)")
     parser.add_argument("--iroh-node", help="the node's iroh id (else discovered)")
@@ -317,7 +318,7 @@ def main():
 
     binary = find_binary(args.bin)
     token_url, token_source = token_url_of(args)
-    print("azcloud      %s" % binary)
+    print("azdrive      %s" % binary)
     print("token server %s (%s)" % (token_url, token_source))
     try:
         tiers = http_json(token_url + "/v1/tiers")
@@ -327,7 +328,7 @@ def main():
               "first" % (token_url, e))
         return 1
 
-    base = tempfile.mkdtemp(prefix="azcloud-e2e-")
+    base = tempfile.mkdtemp(prefix="azdrive-cloud-e2e-")
     print("sandbox      %s" % base)
     a = Machine("A", base, binary, token_url)
     b = Machine("B", base, binary, token_url)
@@ -358,7 +359,7 @@ def main():
         # line and must say so instead of storing plaintext or handing out ciphertext. There is no
         # other kind of Azlin drive (`signup --plaintext` was refused by the parser since
         # 857e4a2c8): the checks after this one run on this drive.
-        enc = a.az("signup", "--name", "azcloud e2e encrypted", "--tier", "100GB")
+        enc = a.az("signup", "--name", "azdrive cloud e2e encrypted", "--tier", "100GB")
         expect(enc["drive"].startswith("d_"), "drive id %r" % enc["drive"])
         up_down(a, 64 * 1024, "e2e/encrypted.bin")
         work = os.path.join(a.work, "encrypted-src")
@@ -426,7 +427,7 @@ def main():
         # encrypted drive (cc332a97d): the step ran on a `--plaintext` drive that cannot be made
         # any more. What it checked - the second run uploads nothing, an edit/add/delete travels,
         # a second machine joins and gets the same tree - is AzDrive's sync e2e's now.
-        raise Skip("an Azlin drive is encrypted and `azcloud sync <folder>` refuses it")
+        raise Skip("an Azlin drive is encrypted and `azdrive cloud sync <folder>` refuses it")
         src = os.path.join(a.work, "sync-src")
         make_sync_folder(src)
         first = sync_report(a.az("sync", src, "--prefix", "e2e/sync/"))
@@ -572,6 +573,12 @@ def main():
         up, down = up_down(a, MIB, "e2e/no-dns-https.bin", "--transport", "https", *no_dns)
         expect(up["transport"] == "https" and down["transport"] == "https",
                "DNS down: not over https")
+        if not t.get("iroh_built"):
+            why = "azdrive cloud has no S3 over iroh in this build (row CLOUD-IROH)"
+            if args.require_iroh:
+                raise Failure("iroh: " + why)
+            raise Skip("https ok (and with DNS down, by the nodes' addresses); iroh skipped: "
+                       + why)
         target, why = iroh_target(args)
         if not target:
             if args.require_iroh:

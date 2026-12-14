@@ -178,7 +178,7 @@ pub fn decide(
         TransportPref::Iroh => {
             if !iroh_built {
                 return Err(String::from(
-                    "iroh was asked for, but this azcloud was built without the iroh feature",
+                    "iroh was asked for, but this program was built without the iroh feature",
                 ));
             }
             if target.is_none() {
@@ -189,7 +189,7 @@ pub fn decide(
         TransportPref::Auto => {
             if !iroh_built {
                 return Ok(Decision::Https(String::from(
-                    "this azcloud was built without the iroh feature",
+                    "this program was built without the iroh feature",
                 )));
             }
             if target.is_none() {

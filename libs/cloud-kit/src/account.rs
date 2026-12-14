@@ -567,11 +567,11 @@ impl Account {
         let file = AccountFile::load(&state.account_file())?;
         let record = file.get(drive).cloned().ok_or_else(|| match drive {
             Some(id) => CloudError::failed(format!(
-                "this device has no drive {id} (azcloud signup or join)"
+                "this device has no drive {id} (azdrive cloud signup or join)"
             )),
             None => CloudError::failed(
-                "this device has no drive yet: azcloud signup, or azcloud join --code-file <file> \
-                 with a code from `azcloud invite --out <file>` on a device that has one",
+                "this device has no drive yet: azdrive cloud signup, or azdrive cloud join --code-file <file> \
+                 with a code from `azdrive cloud invite --out <file>` on a device that has one",
             ),
         })?;
         Ok(Account {

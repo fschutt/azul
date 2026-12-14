@@ -93,9 +93,19 @@ const ALLOWED: &[Allow] = &[
         "`azcloud reencrypt --erase-old-versions --yes`: the user's own command records the answer",
     ),
     Allow::rule(
+        "apps/drive-cli/src/cloud/keys.rs",
+        CONFIRM_PURGE,
+        "`azdrive cloud reencrypt --erase-old-versions --yes`: the user's own command records the answer",
+    ),
+    Allow::rule(
         "apps/cloud-api/src/bin/azcloud.rs",
         ERASE_NAMED,
         "`azcloud reencrypt --erase-old-versions --yes`: the same command erases on it, after the pass",
+    ),
+    Allow::rule(
+        "apps/drive-cli/src/cloud/keys.rs",
+        ERASE_NAMED,
+        "`azdrive cloud reencrypt --erase-old-versions --yes`: the same command erases on it, after the pass",
     ),
     Allow::rule(
         "libs/cloud-kit/src/encryption.rs",
