@@ -809,6 +809,36 @@ mod tile_tests {
     }
 
     #[test]
+    fn a_click_and_a_double_click_reach_the_apps_callbacks_and_their_answer_is_kept() {
+        use azul_core::{
+            dom::{DomId, DomNodeId, NodeId},
+            styled_dom::{NodeHierarchyItemId, StyledDom},
+        };
+
+        use crate::widgets::roving::test_support as rv;
+
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let styled = StyledDom::create_from_dom(
+            home()
+                .with_on_click(RefAny::new(log.clone()), record_click as TileOnClickCallbackType)
+                .with_on_double_click(RefAny::new(log.clone()), record_open as TileOnClickCallbackType)
+                .with_theme(UiTheme::Flat)
+                .dom(),
+        );
+        let root = DomNodeId {
+            dom: DomId::ROOT_ID,
+            node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(0))),
+        };
+        let (update, _) = rv::fire(&styled, root, EventFilter::Hover(HoverEventFilter::DoubleClick))
+            .expect("the tile hears a double click");
+        assert_eq!(update, Update::RefreshDom, "the app's answer is the engine's");
+        let (update, _) = rv::fire(&styled, root, EventFilter::Hover(HoverEventFilter::Click))
+            .expect("the tile hears a click");
+        assert_eq!(update, Update::DoNothing);
+        assert_eq!(log.lock().expect("log").as_slice(), ["open", "click"]);
+    }
+
+    #[test]
     fn a_tile_without_a_theme_follows_the_app_theme() {
         checks::assert_follows_the_app_theme(
             "tile",

@@ -305,9 +305,9 @@ pub(crate) mod test_support {
 
     use azul_core::{
         callbacks::{FocusTarget, Update},
-        dom::{DomId, DomNodeId, EventFilter},
+        dom::{DomId, DomNodeId, EventFilter, FormattingContext, NodeId},
         events::FocusEventFilter,
-        geom::{LogicalRect, OptionLogicalPosition},
+        geom::{LogicalRect, LogicalSize, OptionLogicalPosition},
         gl::OptionGlContextPtr,
         hit_test::ScrollPosition,
         refany::OptionRefAny,
@@ -325,7 +325,11 @@ pub(crate) mod test_support {
             Callback, CallbackChange, CallbackInfo, CallbackInfoRefData, ExternalSystemCallbacks,
         },
         managers::focus_cursor::{resolve_focus_target, FocusResolution},
-        solver3::{display_list::DisplayList, layout_tree::LayoutTree},
+        solver3::{
+            display_list::DisplayList,
+            geometry::PackedBoxProps,
+            layout_tree::{LayoutNodeHot, LayoutNodeId, LayoutTree},
+        },
         window::{DomLayoutResult, LayoutWindow},
         window_state::FullWindowState,
     };
@@ -352,6 +356,33 @@ pub(crate) mod test_support {
             scroll_ids: HashMap::new(),
             scroll_id_to_node_id: HashMap::new(),
         }
+    }
+
+    /// `layout_result` with the nodes in `sizes` laid out: `(dom node, (width, height))`, so a
+    /// handler that asks for the size of the node it hit (`get_hit_node_rect`) gets it. Every
+    /// node sits at the origin.
+    fn layout_result_sized(styled_dom: StyledDom, sizes: &[(usize, (f32, f32))]) -> DomLayoutResult {
+        let mut result = layout_result(styled_dom);
+        let mut dom_to_layout = BTreeMap::new();
+        let mut nodes = Vec::new();
+        for (layout_index, (dom_node, (width, height))) in sizes.iter().enumerate() {
+            dom_to_layout.insert(NodeId::new(*dom_node), vec![LayoutNodeId::new(layout_index)]);
+            nodes.push(LayoutNodeHot {
+                box_props: PackedBoxProps::default(),
+                dom_node_id: Some(NodeId::new(*dom_node)),
+                used_size: Some(LogicalSize::new(*width, *height)),
+                formatting_context: FormattingContext::Flex,
+                parent: None,
+            });
+        }
+        let tree = Arc::make_mut(&mut result.layout_tree);
+        tree.nodes = nodes;
+        tree.dom_to_layout = dom_to_layout.into();
+        result.calculated_positions = sizes
+            .iter()
+            .map(|_| azul_core::geom::LogicalPosition::zero())
+            .collect();
+        result
     }
 
     /// The nodes `presses` Tab presses land on, one after the other, starting
@@ -422,6 +453,8 @@ pub(crate) mod test_support {
             EventFilter::Focus(FocusEventFilter::VirtualKeyDown),
             current_window_state,
             None,
+            None,
+            &[],
         )
     }
 
@@ -461,6 +494,8 @@ pub(crate) mod test_support {
             EventFilter::Window(azul_core::events::WindowEventFilter::VirtualKeyDown),
             current_window_state,
             None,
+            None,
+            &[],
         )
     }
 
@@ -474,7 +509,7 @@ pub(crate) mod test_support {
         target: DomNodeId,
         event: EventFilter,
     ) -> Option<(Update, Vec<CallbackChange>)> {
-        run(styled, target, event, FullWindowState::default(), None)
+        run(styled, target, event, FullWindowState::default(), None, None, &[])
     }
 
     /// `fire` with the pointer at `at` (logical px from the top left of the
@@ -495,7 +530,47 @@ pub(crate) mod test_support {
     ) -> Option<(Update, Vec<CallbackChange>)> {
         let mut current_window_state = FullWindowState::default();
         current_window_state.keyboard_state.pressed_virtual_keycodes = held.to_vec().into();
-        run(styled, target, event, current_window_state, Some(at))
+        run(styled, target, event, current_window_state, Some(at), None, &[])
+    }
+
+    /// `fire_at` on a page whose nodes in `sizes` are laid out (`(dom node, (width, height))`): the
+    /// real pointer handler of a widget that measures the node it hit, such as a slider, a seek
+    /// bar or a splitter.
+    ///
+    /// `None` when the node carries no handler for `event`.
+    pub(crate) fn fire_sized(
+        styled: &StyledDom,
+        target: DomNodeId,
+        event: EventFilter,
+        at: (f32, f32),
+        held: &[VirtualKeyCode],
+        sizes: &[(usize, (f32, f32))],
+    ) -> Option<(Update, Vec<CallbackChange>)> {
+        let mut current_window_state = FullWindowState::default();
+        current_window_state.keyboard_state.pressed_virtual_keycodes = held.to_vec().into();
+        run(styled, target, event, current_window_state, Some(at), None, sizes)
+    }
+
+    /// `fire` for a wheel: the `Scroll` handler of `target` with the pointer at
+    /// `at` and the wheel turned by `raw` (the device's delta: a negative y is
+    /// the wheel turned down, which scrolls the content forward).
+    ///
+    /// `None` when the node carries no handler for `Scroll`.
+    pub(crate) fn fire_wheel(
+        styled: &StyledDom,
+        target: DomNodeId,
+        at: (f32, f32),
+        raw: (f32, f32),
+    ) -> Option<(Update, Vec<CallbackChange>)> {
+        run(
+            styled,
+            target,
+            EventFilter::Hover(azul_core::events::HoverEventFilter::Scroll),
+            FullWindowState::default(),
+            Some(at),
+            Some(raw),
+            &[],
+        )
     }
 
     /// `press` and `fire`: the handler for `event` on `target`, run in a
@@ -507,6 +582,8 @@ pub(crate) mod test_support {
         event: EventFilter,
         current_window_state: FullWindowState,
         pointer: Option<(f32, f32)>,
+        wheel: Option<(f32, f32)>,
+        sizes: &[(usize, (f32, f32))],
     ) -> Option<(Update, Vec<CallbackChange>)> {
         let focused = target;
         let node_id = focused.node.into_crate_internal()?;
@@ -524,7 +601,9 @@ pub(crate) mod test_support {
             LayoutWindow::new(FcFontCache::default()).expect("LayoutWindow::new failed");
         layout_window
             .layout_results
-            .insert(DomId::ROOT_ID, layout_result(styled.clone()));
+            .insert(DomId::ROOT_ID, layout_result_sized(styled.clone(), sizes));
+        layout_window.scroll_manager.pending_wheel_event =
+            wheel.map(|(x, y)| azul_core::geom::LogicalPosition::new(x, y));
 
         let renderer_resources = RendererResources::default();
         let previous_window_state: Option<FullWindowState> = None;

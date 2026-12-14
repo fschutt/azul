@@ -3021,6 +3021,65 @@ mod icon_grid_tests {
         );
     }
 
+    /// The grid of six named items: two rows, the second holding two items, the rest of it empty
+    /// space where a rubber band can start.
+    fn small_grid(log: &Log) -> IconGrid {
+        IconGrid::create(6, 400.0, 300.0)
+            .with_data_source(RefAny::new(()), fruits as IconGridDataSourceCallbackType)
+            .with_on_event(RefAny::new(log.clone()), record as IconGridOnEventCallbackType)
+    }
+
+    #[test]
+    fn the_real_handlers_draw_a_rubber_band_and_select_what_it_covers() {
+        let (_, log) = fresh();
+        let styled = StyledDom::create_from_dom(small_grid(&log).with_theme(UiTheme::Flat).dom());
+        // One page, as the engine has it: what the press stored is what the move and the release read.
+        let fire = |event: HoverEventFilter, at: (f32, f32)| {
+            rv::fire_at(&styled, id(NodeId::new(0)), EventFilter::Hover(event), at, &[])
+                .expect("the grid registered a handler for the event");
+        };
+        fire(HoverEventFilter::LeftMouseDown, (250.0, 180.0));
+        fire(HoverEventFilter::MouseMove, (110.0, 10.0));
+        fire(HoverEventFilter::MouseUp, (110.0, 10.0));
+        // the band is gone: a move over the grid is nobody's
+        fire(HoverEventFilter::MouseMove, (10.0, 10.0));
+        assert_eq!(
+            log.lock().expect("log").as_slice(),
+            ["Select None []", "Drag None [1, 2, 5]", "Select None [1, 2, 5]"],
+            "a press on empty space, the move that draws the band, the release that keeps it"
+        );
+    }
+
+    #[test]
+    fn the_real_double_click_activates_an_item_and_empty_space_is_nobodys() {
+        let (asked, log) = fresh();
+        let g = grid(&asked, &log);
+        pointer(&g, HoverEventFilter::DoubleClick, middle_of(&g, 4), &[]);
+        assert_eq!(log.lock().expect("log").as_slice(), ["Activate Some(4) []"]);
+
+        let (_, log) = fresh();
+        pointer(&small_grid(&log), HoverEventFilter::DoubleClick, (250.0, 180.0), &[]);
+        assert!(log.lock().expect("log").is_empty(), "empty space is not an item");
+    }
+
+    #[test]
+    fn the_real_wheel_handler_scrolls_whole_rows_and_stops_at_the_top() {
+        let (asked, log) = fresh();
+        let styled = StyledDom::create_from_dom(grid(&asked, &log).with_theme(UiTheme::Flat).dom());
+        let wheel = |raw_y: f32| {
+            rv::fire_wheel(&styled, id(NodeId::new(0)), (50.0, 50.0), (0.0, raw_y))
+                .expect("the grid registered a wheel handler")
+        };
+        // at the top the wheel turned up has nothing to scroll
+        let (update, _) = wheel(208.0);
+        assert_eq!(update, Update::DoNothing);
+        // two rows of 104 px with the wheel turned down: the device's delta is negative
+        let (update, changes) = wheel(-208.0);
+        assert_eq!(update, Update::RefreshDom);
+        assert!(rv::prevented(&changes), "the grid is the scroll surface: the page does not scroll too");
+        assert_eq!(log.lock().expect("log").as_slice(), ["Scroll None []"]);
+    }
+
     #[test]
     fn only_the_items_in_view_are_asked_for_and_built() {
         let (asked, log) = fresh();

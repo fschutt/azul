@@ -4282,6 +4282,73 @@ mod cell_grid_tests {
         }
     }
 
+    /// The middle of a cell in view, px in the grid.
+    fn middle(g: &CellGrid, row: u32, column: u32) -> (f32, f32) {
+        let geo = geometry(g);
+        let c = geo.columns.iter().find(|b| b.index == column).expect("the column is in view");
+        let r = geo.rows.iter().find(|b| b.index == row).expect("the row is in view");
+        (c.start + c.size / 2.0, r.start + r.size / 2.0)
+    }
+
+    #[test]
+    fn the_real_mouse_handlers_select_drag_over_cells_and_a_double_click_edits() {
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let g = grid(&log);
+        let styled = StyledDom::create_from_dom(g.clone().with_theme(UiTheme::Flat).dom());
+        let node = id(nodes_with(&styled, GRID_CLASS_NAME)[0]);
+        // One page, as the engine has it: what a press stored is what the move and the release read.
+        let fire = |event: HoverEventFilter, at: (f32, f32), held: &[VirtualKeyCode]| {
+            rv::fire_at(&styled, node, EventFilter::Hover(event), at, held)
+                .expect("the grid registered a handler for the event");
+        };
+        let last = || log.lock().expect("log").last().cloned().expect("an event");
+
+        fire(HoverEventFilter::LeftMouseDown, middle(&g, 1, 1), &[]);
+        assert_eq!(last().view.active, at(1, 1), "a press selects the cell under the pointer");
+        fire(HoverEventFilter::MouseMove, middle(&g, 3, 2), &[]);
+        assert_eq!(
+            last().view.current_range(),
+            CellGridRange::spanning(at(1, 1), at(3, 2)),
+            "a move with the button down grows the range"
+        );
+        fire(HoverEventFilter::MouseUp, middle(&g, 3, 2), &[]);
+        assert_eq!(last().view.drag.kind, CellGridDragKind::None, "the release ends the drag");
+
+        let events = log.lock().expect("log").len();
+        fire(HoverEventFilter::MouseMove, middle(&g, 0, 0), &[]);
+        assert_eq!(log.lock().expect("log").len(), events, "a move with no button down is nobody's");
+
+        fire(HoverEventFilter::LeftMouseDown, middle(&g, 4, 2), &[VirtualKeyCode::LShift]);
+        assert_eq!(
+            last().view.current_range(),
+            CellGridRange::spanning(at(1, 1), at(4, 2)),
+            "Shift extends from the active cell"
+        );
+        fire(HoverEventFilter::MouseUp, middle(&g, 4, 2), &[]);
+
+        fire(HoverEventFilter::DoubleClick, middle(&g, 2, 1), &[]);
+        let edit = last();
+        assert_eq!(edit.kind, CellGridEventKind::EditStart, "a double click edits the cell");
+        assert!(edit.view.is_editing());
+    }
+
+    #[test]
+    fn the_real_wheel_handler_scrolls_rows_and_does_not_let_the_page_scroll() {
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let g = grid(&log);
+        let styled = StyledDom::create_from_dom(g.with_theme(UiTheme::Flat).dom());
+        let node = id(nodes_with(&styled, GRID_CLASS_NAME)[0]);
+        // five rows of wheel travel, the wheel turned down: the device's delta is negative
+        let (update, changes) = rv::fire_wheel(&styled, node, (50.0, 50.0), (0.0, -5.0 * WHEEL_PX_PER_ROW))
+            .expect("the grid registered a wheel handler");
+        assert_eq!(update, Update::RefreshDom);
+        assert!(rv::prevented(&changes), "the grid is the scroll surface: the page does not scroll too");
+        let events = log.lock().expect("log").clone();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, CellGridEventKind::Scroll);
+        assert_eq!(events[0].view.top_row, 5, "whole rows, 20 px of wheel to a row");
+    }
+
     #[test]
     fn the_control_key_with_space_selects_the_column_and_the_grid_takes_the_key() {
         let log: Log = Arc::new(Mutex::new(Vec::new()));

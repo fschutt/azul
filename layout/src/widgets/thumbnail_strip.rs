@@ -1494,6 +1494,16 @@ mod thumbnail_strip_tests {
         let (_, changes) = rv::fire(&styled, id(items[1]), EventFilter::Hover(HoverEventFilter::Drop))
             .expect("a drop target");
         assert_eq!(indicators(&changes), vec![(items[1], None)]);
+        // A drag that ends without a drop (cancelled, dropped elsewhere) takes the last line away.
+        rv::fire(&styled, id(items[0]), EventFilter::Hover(HoverEventFilter::DragStart)).expect("a drag source");
+        rv::fire(&styled, id(items[2]), EventFilter::Hover(HoverEventFilter::DragOver)).expect("a drop target");
+        let (_, changes) = rv::fire(&styled, id(items[0]), EventFilter::Hover(HoverEventFilter::DragEnd))
+            .expect("the dragged item hears the end of the drag");
+        assert_eq!(indicators(&changes), vec![(items[2], None)]);
+        // With no line shown there is nothing to take away.
+        let (_, changes) = rv::fire(&styled, id(items[0]), EventFilter::Hover(HoverEventFilter::DragEnd))
+            .expect("the dragged item hears the end of the drag");
+        assert!(indicators(&changes).is_empty());
     }
 
     #[test]

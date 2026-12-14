@@ -9415,6 +9415,93 @@ mod tests {
     }
 
     #[test]
+    fn the_real_tab_handlers_collapse_the_band_on_a_double_click_and_peek_while_it_is_collapsed() {
+        use azul_core::{
+            dom::{DomId, DomNodeId, NodeId},
+            styled_dom::{NodeHierarchyItemId, StyledDom},
+        };
+
+        use crate::{callbacks::CallbackChange, widgets::roving::test_support as rv};
+
+        let styled = StyledDom::create_from_dom(
+            Ribbon::new(tabs(3))
+                .with_tab_style(crate::widgets::tabs::TabStyle::Rectangular)
+                .dom(),
+        );
+        let with_class = |name: &str| -> Vec<NodeId> {
+            styled
+                .node_data
+                .as_ref()
+                .iter()
+                .enumerate()
+                .filter(|(_, nd)| {
+                    nd.get_ids_and_classes()
+                        .as_ref()
+                        .iter()
+                        .any(|c| matches!(c, IdOrClass::Class(s) if s.as_str() == name))
+                })
+                .map(|(i, _)| NodeId::new(i))
+                .collect()
+        };
+        let tab = with_class(RIBBON_TAB_CLASS)[0];
+        let content = with_class(RIBBON_CONTENT_CLASS)[0];
+        let at = DomNodeId {
+            dom: DomId::ROOT_ID,
+            node: NodeHierarchyItemId::from_crate_internal(Some(tab)),
+        };
+        // the `display` writes a handler made, as (node, display)
+        let displays = |changes: &[CallbackChange]| -> Vec<(NodeId, LayoutDisplay)> {
+            let mut out = Vec::new();
+            for change in changes {
+                if let CallbackChange::ChangeNodeCssProperties { node_id, properties, .. } = change {
+                    for p in properties.as_ref() {
+                        if let CssProperty::Display(v) = p {
+                            if let Some(d) = v.get_property() {
+                                out.push((*node_id, *d));
+                            }
+                        }
+                    }
+                }
+            }
+            out
+        };
+        let fire = |event: HoverEventFilter| {
+            rv::fire(&styled, at, EventFilter::Hover(event))
+                .expect("a collapsible ribbon's tab registered a handler for the event")
+                .1
+        };
+
+        assert!(
+            displays(&fire(HoverEventFilter::MouseEnter)).is_empty(),
+            "the band is open: hovering a tab peeks at nothing"
+        );
+        assert_eq!(
+            displays(&fire(HoverEventFilter::DoubleClick)),
+            [(content, LayoutDisplay::None)],
+            "a double click on a tab collapses the band"
+        );
+        assert_eq!(
+            displays(&fire(HoverEventFilter::MouseEnter)),
+            [(content, LayoutDisplay::Flex)],
+            "collapsed: hovering a tab peeks at the band"
+        );
+        assert_eq!(
+            displays(&fire(HoverEventFilter::MouseLeave)),
+            [(content, LayoutDisplay::None)],
+            "leaving the tab puts it away"
+        );
+        assert_eq!(
+            displays(&fire(HoverEventFilter::DoubleClick)),
+            [(content, LayoutDisplay::Flex)],
+            "a second double click opens the band again"
+        );
+        assert!(
+            displays(&fire(HoverEventFilter::MouseLeave)).is_empty(),
+            "the band is open: leaving a tab hides nothing"
+        );
+    }
+
+    #[test]
     fn inert_behavior_attaches_no_chrome_handlers() {
         let dom = Ribbon::new(tabs(2)).with_tab_style(crate::widgets::tabs::TabStyle::Rectangular)
             .with_behavior(RibbonBehavior::inert())

@@ -1275,6 +1275,83 @@ mod seek_bar_tests {
     }
 
     #[test]
+    fn the_real_pointer_handlers_scrub_the_bar_and_the_release_or_the_leave_ends_the_scrub() {
+        use std::sync::{Arc, Mutex};
+
+        use azul_core::{
+            dom::{DomId, DomNodeId, EventFilter, HoverEventFilter, IdOrClass::Class, NodeId},
+            styled_dom::{NodeHierarchyItemId, StyledDom},
+        };
+
+        use crate::widgets::roving::test_support as rv;
+
+        type Log = Arc<Mutex<Vec<(f64, bool)>>>;
+        extern "C" fn record(mut data: RefAny, _: CallbackInfo, state: SeekBarState) -> Update {
+            if let Some(log) = data.downcast_ref::<Log>() {
+                log.lock().expect("log").push((state.position_s, state.dragging));
+            }
+            Update::DoNothing
+        }
+
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let seek_bar = bar()
+            .with_on_seek(RefAny::new(log.clone()), record as SeekBarOnSeekCallbackType)
+            .with_theme(UiTheme::Flat);
+        let styled = StyledDom::create_from_dom(seek_bar.dom());
+        let track = styled
+            .node_data
+            .as_ref()
+            .iter()
+            .position(|nd| {
+                nd.get_ids_and_classes()
+                    .as_ref()
+                    .iter()
+                    .any(|c| matches!(c, Class(s) if s.as_str() == "__azul-native-seek-bar-track"))
+            })
+            .expect("the trough");
+        let node = DomNodeId {
+            dom: DomId::ROOT_ID,
+            node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(track))),
+        };
+        // The trough is 400 px wide and the bar 562 s long: a pixel is 1.405 s.
+        let fire = |event: HoverEventFilter, x: f32| {
+            rv::fire_sized(
+                &styled,
+                node,
+                EventFilter::Hover(event),
+                (x, 8.0),
+                &[],
+                &[(track, (400.0, 24.0))],
+            )
+            .expect("the trough registered a handler for the event");
+        };
+        let seen = || log.lock().expect("log").clone();
+
+        fire(HoverEventFilter::MouseDown, 100.0);
+        fire(HoverEventFilter::MouseMove, 200.0);
+        fire(HoverEventFilter::MouseUp, 200.0);
+        assert_eq!(
+            seen(),
+            [(140.5, true), (281.0, true), (281.0, false)],
+            "the press seeks, the move follows, the release reports the end of the scrub"
+        );
+        fire(HoverEventFilter::MouseMove, 300.0);
+        assert_eq!(seen().len(), 3, "a move with no scrub in progress seeks nowhere");
+
+        fire(HoverEventFilter::MouseDown, 50.0);
+        fire(HoverEventFilter::MouseLeave, 450.0);
+        assert_eq!(
+            &seen()[3..],
+            [(70.25, true), (70.25, false)],
+            "the pointer leaving the trough ends the scrub where it was"
+        );
+
+        fire(HoverEventFilter::TouchStart, 400.0);
+        fire(HoverEventFilter::TouchEnd, 400.0);
+        assert_eq!(&seen()[5..], [(562.0, true), (562.0, false)], "a finger scrubs like the mouse");
+    }
+
+    #[test]
     fn the_bar_is_the_time_played_the_trough_and_the_length() {
         for theme in checks::BOTH {
             let dom = bar().with_theme(theme).dom();

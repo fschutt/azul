@@ -421,6 +421,50 @@ fn a_press_on_a_clip_selects_it_and_a_double_click_opens_it() {
 }
 
 #[test]
+fn the_real_ruler_handlers_scrub_the_playhead_and_the_release_or_the_leave_ends_the_scrub() {
+    let log = no_log();
+    let styled = StyledDom::create_from_dom(timeline(&log).with_theme(UiTheme::Flat).dom());
+    let ruler = nodes_with(&styled, RULER_CLASS)[0];
+    // 100 px a second from 0 at 25 fps; the pointer is `x` px along the ruler
+    let fire = |event: HoverEventFilter, x: f32| {
+        rv::fire_at(&styled, id(ruler), EventFilter::Hover(event), (x, 4.0), &[])
+            .expect("the ruler registered a handler for the event");
+    };
+    let seeks = || -> Vec<f64> {
+        events(&log)
+            .iter()
+            .inspect(|e| assert_eq!(e.kind, TimelineEventKind::Seek))
+            .map(|e| e.time)
+            .collect()
+    };
+
+    fire(HoverEventFilter::MouseDown, 100.0);
+    fire(HoverEventFilter::MouseMove, 300.0);
+    fire(HoverEventFilter::MouseMove, 300.0);
+    fire(HoverEventFilter::MouseUp, 300.0);
+    fire(HoverEventFilter::MouseMove, 500.0);
+    assert_eq!(
+        seeks(),
+        [1.0, 3.0],
+        "the press jumps the playhead, the move follows it, the same place says nothing twice, \
+         and after the release a move is nobody's"
+    );
+
+    fire(HoverEventFilter::MouseDown, 5000.0);
+    assert_eq!(seeks()[2], 10.0, "past the end the playhead stops at the end of the sequence");
+    fire(HoverEventFilter::MouseUp, 5000.0);
+
+    fire(HoverEventFilter::MouseDown, 100.0);
+    fire(HoverEventFilter::MouseLeave, 100.0);
+    fire(HoverEventFilter::MouseMove, 300.0);
+    assert_eq!(
+        seeks().len(),
+        4,
+        "the pointer leaving with the button up ends the scrub: the move that follows seeks nowhere"
+    );
+}
+
+#[test]
 fn a_press_on_a_locked_track_selects_nothing() {
     let log = no_log();
     let mut t = tracks().into_library_owned_vec();
