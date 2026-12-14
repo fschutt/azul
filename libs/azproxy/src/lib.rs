@@ -36,6 +36,7 @@ pub mod http;
 pub mod install;
 pub mod issue;
 pub mod keychain;
+pub mod lan;
 pub mod limits;
 pub mod link;
 #[cfg(any(test, feature = "link-sim"))]
