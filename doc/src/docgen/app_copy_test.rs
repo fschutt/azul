@@ -335,14 +335,14 @@ fn a_changelog_needs_an_entry_and_a_date_is_a_day() {
 fn a_description_shows_its_intro_in_the_header_and_the_list_in_the_points_and_shows_no_planned_item() {
     let mut c = copy();
     c.description = lines(&["An intro.", "A second line.", "", "- one", "- two", "- Status: planned. Three.", "- Status: planned. Four."]);
-    let html = description_html(Some(&c));
+    let html = description_html(Some(&c), "docs");
     assert!(html.starts_with("<div class=\"app-copy app-description\">"), "{html}");
     assert!(html.contains("An intro.") && html.contains("A second line."), "{html}");
     assert!(!html.contains("<li>") && !html.contains("<ul"), "no bullet list in the header: {html}");
     let parts = description_parts(&c.description);
     assert_eq!(parts.intro, lines(&["An intro.", "A second line."]));
     assert_eq!(parts.features, lines(&["one", "two"]));
-    let points = points_html(Some(&c));
+    let points = points_html(Some(&c), "docs");
     assert_eq!(points.matches("<div class=\"app-point\">").count(), 2, "{points}");
     assert!(!points.contains("<li>") && !points.contains("Three.") && !points.contains("Four.") && !points.contains("lanned"), "{points}");
     assert!(!html.contains("Three.") && !html.contains("lanned"), "{html}");
@@ -350,27 +350,27 @@ fn a_description_shows_its_intro_in_the_header_and_the_list_in_the_points_and_sh
 #[test]
 fn the_card_and_the_docs_have_their_own_classes() {
     let c = copy();
-    assert!(card_html(Some(&c)).contains("app-card-text"));
+    assert!(card_html(Some(&c), "docs").contains("app-card-text"));
     assert!(docs_html(Some(&c)).contains("app-docs"));
     assert!(docs_html(Some(&c)).contains("<h2>Getting started</h2>"));
 }
 
 #[test]
 fn an_app_without_copy_renders_nothing() {
-    assert_eq!(card_html(None), "");
-    assert_eq!(description_html(None), "");
+    assert_eq!(card_html(None, "docs"), "");
+    assert_eq!(description_html(None, "docs"), "");
     assert_eq!(docs_html(None), "");
     assert_eq!(changelog_html(None, "0.2.0", "2026-12-05"), "");
     let mut empty = copy();
     empty.card.clear();
-    assert_eq!(card_html(Some(&empty)), "");
+    assert_eq!(card_html(Some(&empty), "docs"), "");
 }
 
 #[test]
 fn raw_html_in_the_lines_does_not_reach_the_page() {
     let mut c = copy();
     c.description = lines(&["<script>alert(1)</script>"]);
-    assert!(!description_html(Some(&c)).contains("<script>"));
+    assert!(!description_html(Some(&c), "docs").contains("<script>"));
 }
 
 #[test]
@@ -842,7 +842,7 @@ fn the_text_of_a_section_does_not_carry_html() {
 
 #[test]
 fn the_text_hook_gives_the_heading_and_the_text() {
-    let html = section_text_html(&section("Pages"));
+    let html = section_text_html("docs", 0, &section("Pages"));
     assert_eq!(html, "<h2>Pages</h2>\n<p>The text flows. It has headings.</p>\n");
 }
 
@@ -926,5 +926,5 @@ fn no_app_copy_in_api_json_has_a_planned_item_and_the_meeting_apps_promise_no_re
 
 /// The part of an app page that holds the points of the description.
 fn planned_free_page(copy: &AppCopy) -> String {
-    format!("{}{}", description_html(Some(copy)), points_html(Some(copy)))
+    format!("{}{}", description_html(Some(copy), "docs"), points_html(Some(copy), "docs"))
 }

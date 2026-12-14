@@ -6,7 +6,7 @@
 //! into features of the product page. The long material is on the docs page (`docs.rs`).
 
 use super::downloads::{self, Download, File, Settings};
-use crate::docgen::product_page::{Feature, Image};
+use crate::docgen::product_page::{self, Feature, Image};
 use serde_derive::Deserialize;
 
 /// The content file, compiled into the binary.
@@ -309,7 +309,9 @@ impl Content {
         self.showcase
             .blocks
             .iter()
-            .map(|b| Feature {
+            .enumerate()
+            .map(|(index, b)| Feature {
+                key: Some(product_page::feature_key(super::SERVER_PRODUCT, index)),
                 name: b.name.clone(),
                 text: b.text.clone(),
                 image: self.picture(&b.picture).map(|i| Image {

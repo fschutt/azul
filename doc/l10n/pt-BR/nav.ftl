@@ -1,5 +1,5 @@
-# The names of the navigation. `azul-doc l10n sync-mirrors` writes this file from doc/site_map.toml and the list of the
-# apps. The English is not edited here: change the site map and write the file again.
+# The names of the navigation, from doc/site_map.toml and the list of the apps.
+# `azul-doc l10n sync-mirrors` writes this file. The English is not edited here: change its source and write the file again.
 
 nav-product-workspace = Workspace
 nav-short-workspace = Workspace
@@ -7,7 +7,7 @@ nav-group-workspace-suite = Suíte
 nav-page-workspace = Visão geral
 nav-page-app-workspace = Workspace
 nav-page-workspace-apps = Apps
-nav-page-workspace-faq = Perguntas frequentes
+nav-page-workspace-faq = FAQ
 nav-page-blog = Blog
 nav-group-workspace-workspace = Workspace
 nav-page-app-drive = Drive

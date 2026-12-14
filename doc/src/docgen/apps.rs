@@ -27,12 +27,18 @@ use crate::dllgen::{
 };
 use crate::docgen::example_block::esc;
 use crate::docgen::docs_chrome::{self, Frame};
+use crate::l10n;
 
 /// The tag of a hidden demo page: no search engine lists it.
 pub static NOINDEX: &str = "<meta name=\"robots\" content=\"noindex\">";
 
 /// The main button at the top of the page of an app or of a tool. It goes to the list of downloads below.
-pub static DOWNLOAD_BUTTON: &str = "<a class=\"btn btn-primary app-main\" href=\"#downloads\">Download</a>";
+pub fn download_button() -> String {
+    format!(
+        "<a class=\"btn btn-primary app-main\" href=\"#downloads\">{}</a>",
+        l10n::en("apps-download")
+    )
+}
 
 /// The color set of the apps pages: they belong to the Workspace.
 static ACCENT: &str = "green";
@@ -316,8 +322,9 @@ pub fn screens_or_placeholders(root: &Path, slug: &str) -> Vec<Screen> {
 }
 
 /// The strip of screenshots of an app: the phone first, then the desktop, in one row that
-/// scrolls sideways. The scroller takes the focus, so the keyboard can scroll it.
-pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
+/// scrolls sideways. The scroller takes the focus, so the keyboard can scroll it. `name_html` is the name of the app as it
+/// stands in a text, already escaped.
+pub fn strip_html(name_html: &str, slug: &str, screens: &[Screen]) -> String {
     // A picture that only a feature section uses (`strip = false`) is not in the strip.
     let screens: Vec<&Screen> = screens.iter().filter(|s| s.strip).collect();
     if screens.is_empty() {
@@ -326,8 +333,7 @@ pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
     let mut ordered: Vec<&Screen> = screens.iter().copied().filter(|s| s.platform == "mobile").collect();
     ordered.extend(screens.iter().copied().filter(|s| s.platform != "mobile"));
     let mut out = format!(
-        "<div class=\"shots\" tabindex=\"0\" role=\"region\" aria-label=\"{}\">\n",
-        esc(name)
+        "<div class=\"shots\" tabindex=\"0\" role=\"region\" aria-label=\"{name_html}\">\n"
     );
     for s in ordered {
         let src = if s.file.starts_with('/') {
@@ -336,16 +342,15 @@ pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
             format!("/apps/{slug}/{}", s.file)
         };
         let alt = if is_placeholder(s) {
-            ""
+            String::new()
         } else if s.alt.is_empty() {
-            name
+            name_html.to_string()
         } else {
-            &s.alt
+            l10n::mirror(&app_copy::strip_alt_key(slug, &s.platform, &s.scene_key()), &s.alt)
         };
         out.push_str(&format!(
-            "<img class=\"shot\" src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
+            "<img class=\"shot\" src=\"{}\" alt=\"{alt}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
             esc(&src),
-            esc(alt),
             s.width,
             s.height
         ));
@@ -402,7 +407,10 @@ fn app_hero_html(name: &str, slug: &str, screens: &[Screen]) -> String {
 /// version of the app, or none. An app has one web link, the external one: the Docker commands of
 /// the release page are no button.
 fn app_buttons_html(slug: &str, web_link: &str) -> String {
-    format!("<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"/apps/{slug}\">Download</a>{web_link}</p>\n")
+    format!(
+        "<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"/apps/{slug}\">{}</a>{web_link}</p>\n",
+        l10n::en("apps-download")
+    )
 }
 
 /// The entries of the front page: for each app of `front_app` in the site map one card, with its
@@ -419,7 +427,7 @@ pub fn front_cards_html(
     web: &dyn Fn(&str) -> Option<String>,
 ) -> String {
     let beta = map.product("workspace").is_some_and(|p| p.status == "beta");
-    let marker = if beta { " <span class=\"pill\">Beta</span>" } else { "" };
+    let marker = if beta { format!(" <span class=\"pill\">{}</span>", l10n::en("apps-beta")) } else { String::new() };
     let mut out = String::new();
     for front in map.front_apps.iter().filter(|f| !f.suite) {
         // The card of an app that is not linked has no buttons: they would be its only links.
@@ -429,17 +437,13 @@ pub fn front_cards_html(
             .map(|href| app_copy::web_link_html(&front.name, &href))
             .unwrap_or_default();
         let buttons = if linked { app_buttons_html(&front.slug, &web_link) } else { String::new() };
+        let name = l10n::mirror(&app_copy::name_key(&front.slug), &front.name);
         out.push_str(&format!(
             "<div class=\"app-entry\">\n<article class=\"feature-card app-card\" aria-label=\"{name}\">\n\
              <h3>{name}{marker}</h3>\n{}{}{}</article>\n</div>\n",
             text(&front.package),
-            strip_html(
-                &front.name,
-                &front.slug,
-                &screens_or_placeholders(screens, &front.slug)
-            ),
+            strip_html(&name, &front.slug, &screens_or_placeholders(screens, &front.slug)),
             buttons,
-            name = esc(&front.name),
         ));
     }
     out
@@ -474,8 +478,9 @@ pub fn suite_section_html(
 /// buttons of the cards do ([`app_buttons_html`]).
 fn suite_title_html(suite: &FrontApp) -> String {
     format!(
-        "<h2 class=\"suite-title\">{name} <span class=\"pill\">Beta</span></h2>\n",
-        name = esc(&suite.name),
+        "<h2 class=\"suite-title\">{name} <span class=\"pill\">{beta}</span></h2>\n",
+        name = l10n::mirror(&app_copy::name_key(&suite.slug), &suite.name),
+        beta = l10n::en("apps-beta"),
     )
 }
 
@@ -498,10 +503,10 @@ pub fn suite_front_html(map: &SiteMap, manifest: &Manifest, screens: &Path, copy
         "<section class=\"app-section suite-section first-content-section\" aria-label=\"{name}\">\n<div class=\"container\">\n\
          {}{}{}{}</div>\n</section>\n",
         suite_title_html(suite),
-        app_copy::description_html(copy),
+        app_copy::description_html(copy, &suite.slug),
         app_buttons_html(&suite.slug, ""),
         app_copy::sections_html(copy, &suite.slug, &shots),
-        name = esc(&suite.name),
+        name = l10n::mirror(&app_copy::name_key(&suite.slug), &suite.name),
     )
 }
 
@@ -516,12 +521,12 @@ fn suite_section_with(suite: &FrontApp, app: &App, screens: &[Screen], version: 
         "<section class=\"app-section suite-section\" aria-label=\"{name}\">\n<div class=\"container\">\n\
          {}{}{}{}{}{}</div>\n</section>\n",
         suite_title_html(suite),
-        app_copy::description_html(copy),
+        app_copy::description_html(copy, &suite.slug),
         main_button_html(app, &web),
         app_links_html(&suite.slug),
         downloads_section_html(version, app),
         app_copy::sections_html(copy, &suite.slug, screens),
-        name = esc(&suite.name),
+        name = l10n::mirror(&app_copy::name_key(&suite.slug), &suite.name),
     )
 }
 
@@ -618,9 +623,9 @@ fn downloads_html(version: &str, app: &App) -> String {
 /// with no download, the link for an app with no web version, and the line for an app with neither.
 fn main_button_html(app: &App, web: &str) -> String {
     let button = if builds_of(app).is_empty() {
-        ""
+        String::new()
     } else {
-        DOWNLOAD_BUTTON
+        download_button()
     };
     if button.is_empty() && web.is_empty() {
         return String::new();
@@ -729,7 +734,7 @@ pub fn app_html(
     // points.
     let sections = app_copy::sections_html(copy, &slug, screens);
     let features = if sections.is_empty() {
-        format!("{}{}", strip_html(name, &slug, screens), app_copy::points_html(copy))
+        format!("{}{}", strip_html(&esc(name), &slug, screens), app_copy::points_html(copy, &slug))
     } else {
         sections
     };

@@ -25,6 +25,7 @@ use super::{
 use crate::{
     api::{AppCopy, AppSection, ChangelogEntry, Device, SectionShot},
     dllgen::demo_apps::Manifest,
+    l10n,
 };
 use crate::docgen::example_block::esc;
 
@@ -111,9 +112,87 @@ fn block(class: &str, lines: &[String]) -> String {
     )
 }
 
-/// The text on the card of the front page.
-pub fn card_html(copy: Option<&AppCopy>) -> String {
-    copy.map(|c| block("app-copy app-card-text", &c.card))
+/// One paragraph of the lines of a text, or a blank line between two.
+enum Para {
+    Blank,
+    Text { key: String, text: String },
+}
+
+/// Whether `text` is plain words: the Markdown renderer gives a paragraph with the words escaped and nothing else, so
+/// the words can be a key of the mirror.
+fn plain_paragraph(text: &str) -> bool {
+    markdown_html(&[text.to_string()]) == format!("<p>{}</p>\n", esc(text))
+}
+
+/// The paragraphs of `lines`, a paragraph being the lines up to a blank one, each with its key `<prefix>-<n>`. `None`
+/// when a paragraph is more than plain words (a list, a heading, a link): the block has no keys then and stays English.
+fn paragraphs(prefix: &str, lines: &[String]) -> Option<Vec<Para>> {
+    let mut out = Vec::new();
+    let mut run: Vec<&str> = Vec::new();
+    let flush = |run: &mut Vec<&str>, out: &mut Vec<Para>| -> bool {
+        if run.is_empty() {
+            return true;
+        }
+        let text = run.join("\n");
+        run.clear();
+        if !plain_paragraph(&text) {
+            return false;
+        }
+        let key = format!("{prefix}-{}", out.iter().filter(|p| matches!(p, Para::Text { .. })).count() + 1);
+        out.push(Para::Text { key, text });
+        true
+    };
+    for line in lines {
+        if line.trim().is_empty() {
+            if !flush(&mut run, &mut out) {
+                return None;
+            }
+            out.push(Para::Blank);
+        } else {
+            run.push(line);
+        }
+    }
+    flush(&mut run, &mut out).then_some(out)
+}
+
+/// The keys and the English of the paragraphs of `lines`, for `azul-doc l10n sync-mirrors`. Empty when the block stays English.
+pub fn block_entries(prefix: &str, lines: &[String]) -> Vec<(String, String)> {
+    paragraphs(prefix, lines)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| match p {
+            Para::Text { key, text } => Some((key, text)),
+            Para::Blank => None,
+        })
+        .collect()
+}
+
+/// [`markdown_html`] with the words of each plain paragraph as a key of the mirror (`<prefix>-<n>`). The tokens stand in the
+/// Markdown where the words stood, and the English that comes back is what the renderer wrote.
+fn mirrored_html(prefix: &str, lines: &[String]) -> String {
+    let Some(paras) = paragraphs(prefix, lines) else {
+        return markdown_html(lines);
+    };
+    let tokens: Vec<String> = paras
+        .iter()
+        .map(|p| match p {
+            Para::Blank => String::new(),
+            Para::Text { key, text } => l10n::mirror_md(key, text),
+        })
+        .collect();
+    markdown_html(&tokens)
+}
+
+fn mirrored_block(class: &str, prefix: &str, lines: &[String]) -> String {
+    if lines.iter().all(|l| l.trim().is_empty()) {
+        return String::new();
+    }
+    format!("<div class=\"{class}\">\n{}</div>\n", mirrored_html(prefix, lines))
+}
+
+/// The text on the card of the front page of the app `slug`.
+pub fn card_html(copy: Option<&AppCopy>, slug: &str) -> String {
+    copy.map(|c| mirrored_block("app-copy app-card-text", &format!("app-{slug}-card"), &c.card))
         .unwrap_or_default()
 }
 
@@ -159,13 +238,19 @@ pub fn intro_text(copy: Option<&AppCopy>) -> Option<String> {
 
 /// The short description on the page of the app: the lines of the description before its list. The
 /// list is not in the header. Its words are in the sections.
-pub fn description_html(copy: Option<&AppCopy>) -> String {
-    copy.map(|c| block("app-copy app-description", &description_parts(&c.description).intro))
-        .unwrap_or_default()
+pub fn description_html(copy: Option<&AppCopy>, slug: &str) -> String {
+    copy.map(|c| {
+        mirrored_block(
+            "app-copy app-description",
+            &format!("app-{slug}-intro"),
+            &description_parts(&c.description).intro,
+        )
+    })
+    .unwrap_or_default()
 }
 
 /// The list items of the description as cards, one sentence each, for an app that has no sections.
-pub fn points_html(copy: Option<&AppCopy>) -> String {
+pub fn points_html(copy: Option<&AppCopy>, slug: &str) -> String {
     let Some(copy) = copy else {
         return String::new();
     };
@@ -176,7 +261,13 @@ pub fn points_html(copy: Option<&AppCopy>) -> String {
     let cards: String = parts
         .features
         .iter()
-        .map(|f| format!("<div class=\"app-point\">\n{}</div>\n", markdown_html(std::slice::from_ref(f))))
+        .enumerate()
+        .map(|(n, f)| {
+            format!(
+                "<div class=\"app-point\">\n{}</div>\n",
+                mirrored_html(&format!("app-{slug}-point-{}", n + 1), std::slice::from_ref(f))
+            )
+        })
         .collect();
     format!("<div class=\"app-points\">\n{cards}</div>\n")
 }
@@ -296,13 +387,14 @@ pub fn web_address(map: &SiteMap, package: &str) -> String {
 /// The `Web` link of an app: an external link to its web version. The arrow is an icon that the
 /// screen reader skips, and the link says in its name and its tooltip that it leaves the site.
 pub fn web_link_html(name: &str, href: &str) -> String {
-    let label = esc(&format!("Open {name} on the web (external link)"));
+    let label = l10n::args("apps-web-open", &[("name", name)]);
     format!(
-        "<a class=\"app-web\" href=\"{}\" target=\"_blank\" rel=\"noopener\" aria-label=\"{label}\" title=\"{label}\">Web\
+        "<a class=\"app-web\" href=\"{}\" target=\"_blank\" rel=\"noopener\" aria-label=\"{label}\" title=\"{label}\">{}\
          <svg class=\"app-web-icon\" viewBox=\"0 0 16 16\" width=\"12\" height=\"12\" aria-hidden=\"true\" focusable=\"false\">\
          <path d=\"M5 3h8v8M13 3 3 13\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" \
          stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg></a>",
-        esc(href)
+        esc(href),
+        l10n::en("apps-web"),
     )
 }
 
@@ -328,6 +420,47 @@ struct ScreensScene {
     name: String,
     #[serde(default)]
     key: Option<String>,
+    /// What the picture shows: the alt text of the picture in the strip.
+    #[serde(default)]
+    alt: String,
+}
+
+/// The words of the front page that come from `api.json` and `scripts/site_screens.toml`, with their keys and their English,
+/// in the order the files give them. The cards of the apps with their strips, and the app of the suite with its description,
+/// its sections and the descriptions of its pictures. `copy_of` gives the copy of a package. `azul-doc l10n sync-mirrors`
+/// writes these into `doc/l10n/en/`.
+pub fn front_entries<'a>(map: &SiteMap, copy_of: &dyn Fn(&str) -> Option<&'a AppCopy>) -> Vec<(String, String)> {
+    let screens: ScreensFile = toml::from_str(SCREENS_TOML).unwrap_or_else(|e| panic!("scripts/site_screens.toml: {e}"));
+    let mut out = Vec::new();
+    for front in &map.front_apps {
+        let slug = &front.slug;
+        let copy = copy_of(&front.package);
+        out.push((name_key(slug), front.name.clone()));
+        if front.suite {
+            let Some(copy) = copy else { continue };
+            out.extend(block_entries(&format!("app-{slug}-intro"), &description_parts(&copy.description).intro));
+            for (index, section) in copy.sections.iter().enumerate() {
+                out.push((section_title_key(slug, index), section.title.clone()));
+                out.extend(block_entries(&section_text_prefix(slug, index), &section.text));
+                for (n, shot) in section.shots.iter().enumerate() {
+                    if !shot.alt.is_empty() {
+                        out.push((shot_alt_key(slug, index, n), shot.alt.clone()));
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(copy) = copy {
+            out.extend(block_entries(&format!("app-{slug}-card"), &copy.card));
+        }
+        for app in screens.app.iter().filter(|a| a.package == front.package) {
+            for scene in app.scene.iter().filter(|s| !s.alt.is_empty()) {
+                let key = scene.key.clone().filter(|k| !k.is_empty()).unwrap_or_else(|| key_of_name(&scene.name));
+                out.push((strip_alt_key(slug, &scene.platform, &key), scene.alt.clone()));
+            }
+        }
+    }
+    out
 }
 
 /// A scene that a section wants and the screenshot job does not have yet.
@@ -509,26 +642,54 @@ pub fn shot_source(slug: &str, shot: &SectionShot, screens: &[Screen]) -> (Strin
     }
 }
 
-/// The picture of a shot as an `<img>` of a feature section.
-fn shot_html(slug: &str, shot: &SectionShot, screens: &[Screen]) -> String {
+/// The picture of a shot as an `<img>` of a feature section. `key` is the key of its description.
+fn shot_html(slug: &str, key: &str, shot: &SectionShot, screens: &[Screen]) -> String {
     let platform = shot.device.name();
     let (src, width, height, alt) = shot_source(slug, shot, screens);
+    let alt = if alt.is_empty() { String::new() } else { l10n::mirror(key, &alt) };
     format!(
         "<img class=\"app-feature-shot app-feature-shot-{platform}\" src=\"{}\" alt=\"{}\" \
          width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
         esc(&src),
-        esc(&alt),
+        alt,
         width,
         height
     )
 }
 
+/// The key of the name of an app of the front page. The name is a brand: every language writes it as it is.
+pub fn name_key(slug: &str) -> String {
+    format!("app-{slug}-name")
+}
+
+/// The key of the description of a picture of the strip of an app: the scene `scene` of the screenshot job on `platform`.
+pub fn strip_alt_key(slug: &str, platform: &str, scene: &str) -> String {
+    let scene = key_of_name(scene);
+    let scene = if scene.is_empty() { "scene".to_string() } else { scene };
+    format!("app-{slug}-strip-{}-{scene}", key_of_name(platform))
+}
+
+/// The key of the title of the section `index` (counted from 0) of the app `slug`.
+pub fn section_title_key(slug: &str, index: usize) -> String {
+    format!("app-{slug}-s{}-title", index + 1)
+}
+
+/// The prefix of the keys of the text of the section `index` of the app `slug`.
+pub fn section_text_prefix(slug: &str, index: usize) -> String {
+    format!("app-{slug}-s{}-text", index + 1)
+}
+
+/// The key of the description of the picture `shot` (counted from 0) of the section `index` of the app `slug`.
+pub fn shot_alt_key(slug: &str, index: usize, shot: usize) -> String {
+    format!("app-{slug}-s{}-alt-{}", index + 1, shot + 1)
+}
+
 /// The heading and the text of a section: an `<h2>` and the Markdown of the lines.
-pub fn section_text_html(section: &AppSection) -> String {
+pub fn section_text_html(slug: &str, index: usize, section: &AppSection) -> String {
     format!(
         "<h2>{}</h2>\n{}",
-        esc(&section.title),
-        markdown_html(&section.text)
+        l10n::mirror(&section_title_key(slug, index), &section.title),
+        mirrored_html(&section_text_prefix(slug, index), &section.text)
     )
 }
 
@@ -538,15 +699,16 @@ fn section_html(slug: &str, index: usize, section: &AppSection, screens: &[Scree
     let pictures: Vec<String> = section
         .shots
         .iter()
-        .map(|shot| shot_html(slug, shot, screens))
+        .enumerate()
+        .map(|(n, shot)| shot_html(slug, &shot_alt_key(slug, index, n), shot, screens))
         .filter(|html| !html.is_empty())
         .collect();
     let plain = if pictures.is_empty() { " app-feature-plain" } else { "" };
     let mut out = format!(
         "<section class=\"app-feature app-feature-text-{side}{plain}\" aria-label=\"{}\">\n\
          <div class=\"app-feature-text\">\n{}",
-        esc(&section.title),
-        section_text_html(section)
+        l10n::mirror(&section_title_key(slug, index), &section.title),
+        section_text_html(slug, index, section)
     );
     if let Some(cta) = &section.cta {
         out.push_str(&format!(

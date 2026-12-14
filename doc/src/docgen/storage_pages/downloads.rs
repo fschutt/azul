@@ -16,7 +16,8 @@
 //!
 //! The name of the repository is written once, in `repo` of the data file. Everything else reads it from there.
 
-use crate::docgen::apps;
+use crate::docgen::{apps, product_page};
+use crate::l10n;
 use serde_derive::Deserialize;
 use crate::docgen::example_block::esc;
 
@@ -128,6 +129,9 @@ pub fn url(settings: &Settings, file: &str) -> String {
     release_asset_url(&settings.repo, &settings.tag, file)
 }
 
+/// The name of the group of the download buttons of the page of the Storage Server, for a reader of a screen.
+pub const DOWNLOADS_LABEL: &str = "Downloads";
+
 /// The button of one download: the first one is the accent stone, the others raised paper.
 fn button(settings: &Settings, d: &Download, primary: bool) -> String {
     let first = &d.files[0];
@@ -187,19 +191,20 @@ pub fn server_hero_buttons_html(
     let Some(primary) = downloads.first() else {
         return String::new();
     };
-    let mut out = String::from(
+    let mut out = format!(
         "<link rel=\"stylesheet\" href=\"/storage-pages.css\">\n\
-         <div class=\"app-actions sp-dl\" role=\"group\" aria-label=\"Downloads\">\n",
+         <div class=\"app-actions sp-dl\" role=\"group\" aria-label=\"{}\">\n",
+        l10n::mirror(&product_page::page_key(super::SERVER_PRODUCT, "downloads"), DOWNLOADS_LABEL)
     );
     out.push_str(&format!(
         "<a class=\"btn btn-primary\" href=\"{}\">{}</a>\n",
         esc(tool_href),
-        esc(&primary.label)
+        l10n::mirror(&product_page::page_key(super::SERVER_PRODUCT, "btn-1"), &primary.label)
     ));
     out.push_str(&format!(
         "<a class=\"btn btn-secondary\" href=\"{}\">{}</a>\n",
         esc(releases_href),
-        esc(releases_label)
+        l10n::mirror(&product_page::page_key(super::SERVER_PRODUCT, "btn-2"), releases_label)
     ));
     out.push_str("</div>\n");
     out

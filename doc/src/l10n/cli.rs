@@ -137,6 +137,17 @@ fn build(project_root: &Path, site: &Path) -> anyhow::Result<()> {
 /// A name as the value of a line of a file: a name that is a term is written as the term, a brace as a literal.
 fn ftl_value(text: &str, terms: &BTreeMap<String, String>) -> String {
     let mut out = text.replace('{', "{ \"{\" }").replace('}', "{ \"}\" }");
+    // a `<` that looks like the start of a tag is a literal, or the file would be refused
+    let chars: Vec<char> = out.chars().collect();
+    let mut escaped = String::with_capacity(out.len());
+    for (i, c) in chars.iter().enumerate() {
+        if *c == '<' && chars.get(i + 1).is_some_and(|n| n.is_ascii_alphabetic() || *n == '/') {
+            escaped.push_str("{ \"<\" }");
+        } else {
+            escaped.push(*c);
+        }
+    }
+    out = escaped;
     for (id, name) in terms {
         let mut written = String::new();
         let mut rest = out.as_str();
@@ -162,7 +173,41 @@ fn ftl_value(text: &str, terms: &BTreeMap<String, String>) -> String {
     out
 }
 
-/// `l10n sync-mirrors`: the names of the navigation, from the site map and the list of the apps.
+/// One entry of a file: `key = value`, a value of several lines as the first line after the `=` and the others indented.
+fn ftl_entry(key: &str, text: &str, terms: &BTreeMap<String, String>) -> String {
+    let lines: Vec<String> = text.split('\n').map(|line| ftl_value(line, terms)).collect();
+    format!("{key} = {}\n", lines.join("\n    "))
+}
+
+/// Writes `entries` as the file `doc/l10n/en/<area>.ftl`. Says whether the file changed.
+fn write_area(
+    doc_dir: &Path,
+    area: &str,
+    why: &str,
+    entries: &[(String, String)],
+    terms: &BTreeMap<String, String>,
+) -> anyhow::Result<()> {
+    let mut out = format!("# {why}\n# `azul-doc l10n sync-mirrors` writes this file. The English is not edited here: change its source and write the file again.\n\n");
+    let mut seen = BTreeSet::new();
+    for (key, text) in entries {
+        if seen.insert(key.clone()) {
+            out.push_str(&ftl_entry(key, text, terms));
+        }
+    }
+    let dest = doc_dir.join("l10n").join("en").join(format!("{area}.ftl"));
+    let before = fs::read_to_string(&dest).unwrap_or_default();
+    if before == out {
+        println!("l10n sync-mirrors: {area}: {} name(s), as it was", seen.len());
+    } else {
+        fs::write(&dest, out)?;
+        println!("l10n sync-mirrors: {area}: {} name(s) written to {}", seen.len(), dest.display());
+    }
+    Ok(())
+}
+
+/// `l10n sync-mirrors`: the words that other files own, from those files: the names of the navigation (the site map and
+/// the list of the apps), and the words of the front page that come from the apps' copy in `api.json` and the scenes of
+/// the screenshots.
 fn sync_mirrors(project_root: &Path) -> anyhow::Result<()> {
     let doc_dir = project_root.join("doc");
     // the data files are looked up from `doc/`, see live_templates
@@ -170,22 +215,43 @@ fn sync_mirrors(project_root: &Path) -> anyhow::Result<()> {
     crate::live_templates::enable();
     let english = Catalog::load_dir("en", &doc_dir.join("l10n").join("en")).context("doc/l10n/en")?;
     let map = crate::docgen::apps::site_map();
-    let entries = crate::docgen::site_nav::mirror_entries(&map);
-    let mut out = String::from(
-        "# The names of the navigation. `azul-doc l10n sync-mirrors` writes this file from doc/site_map.toml and the list of the\n\
-         # apps. The English is not edited here: change the site map and write the file again.\n\n",
-    );
-    for (key, text) in &entries {
-        out.push_str(&format!("{key} = {}\n", ftl_value(text, &english.terms)));
-    }
-    let dest = doc_dir.join("l10n").join("en").join("nav.ftl");
-    let before = fs::read_to_string(&dest).unwrap_or_default();
-    if before == out {
-        println!("l10n sync-mirrors: {} name(s), nav.ftl is as it was", entries.len());
-    } else {
-        fs::write(&dest, out)?;
-        println!("l10n sync-mirrors: {} name(s) written to {}", entries.len(), dest.display());
-    }
+    write_area(
+        &doc_dir,
+        "nav",
+        "The names of the navigation, from doc/site_map.toml and the list of the apps.",
+        &crate::docgen::site_nav::mirror_entries(&map),
+        &english.terms,
+    )?;
+    let api = crate::load_api_json(&project_root.join("api.json"))?;
+    let latest = api.get_latest_version_str().unwrap_or("0.0.0").to_string();
+    let no_copy = indexmap::IndexMap::new();
+    let copies = api.get_version(&latest).map(|v| &v.apps).unwrap_or(&no_copy);
+    let entries = crate::docgen::app_copy::front_entries(&map, &|package: &str| copies.get(package));
+    let suite_prefix = map.suite_app().map(|suite| format!("app-{}-", suite.slug));
+    let (suite, cards): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|(key, _)| suite_prefix.as_ref().is_some_and(|prefix| key.starts_with(prefix.as_str())));
+    write_area(
+        &doc_dir,
+        "appcards",
+        "The cards of the apps on the front page and the descriptions of their pictures, from the copy of the apps in api.json and scripts/site_screens.toml.",
+        &cards,
+        &english.terms,
+    )?;
+    write_area(
+        &doc_dir,
+        "app-workspace",
+        "The section of the app of the suite on the front page, from the copy of the app in api.json.",
+        &suite,
+        &english.terms,
+    )?;
+    write_area(
+        &doc_dir,
+        "products",
+        "The pages of the products, from doc/product_pages.toml, doc/page_headlines.toml and doc/page_cta.toml.",
+        &crate::docgen::product_page::mirror_entries(),
+        &english.terms,
+    )?;
     Ok(())
 }
 

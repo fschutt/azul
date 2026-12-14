@@ -49,9 +49,48 @@ pub struct Token {
     pub anchors: Vec<(String, String)>,
     /// The English text of a mirrored key, whose English is not in the files of `doc/l10n/en/`.
     pub english: Option<String>,
+    /// The English went through a Markdown renderer as part of the text of a line, so it is carried as hex digits
+    /// (`h` field), and it is escaped as that renderer escapes text: a double quote becomes `&quot;`.
+    pub quoted: bool,
 }
 
-/// The text of a token. A value must not hold a character of the private use area that the token uses.
+/// A value of a token as the scanner of the HTML may carry it: `%`, `<`, `>`, `"` and `'` are written as `%` and two hex digits, for
+/// a `<` in the words of a text would open a tag for the scanner, and a quote in the words of an attribute would end it.
+fn protect(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '%' | '<' | '>' | '"' | '\'' => out.push_str(&format!("%{:02X}", c as u32)),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// What [`protect`] wrote, as it was.
+fn unprotect(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        let code = rest.get(at + 1..at + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok()).filter(u8::is_ascii);
+        match code {
+            Some(byte) => {
+                out.push(char::from(byte));
+                rest = &rest[at + 3..];
+            }
+            None => {
+                out.push('%');
+                rest = &rest[at + 1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The text of a token. A value must not hold a character of the private use area that the token uses. A character that the scanner
+/// of the HTML would read as markup is written as `%` and two hex digits ([`protect`]).
 pub fn make_token(key: &str, vars: &[(&str, &str)], anchors: &[(&str, &str)], english: Option<&str>) -> String {
     let mut out = String::new();
     out.push(OPEN);
@@ -60,20 +99,61 @@ pub fn make_token(key: &str, vars: &[(&str, &str)], anchors: &[(&str, &str)], en
         out.extend([SEP, 'v']);
         out.push_str(name);
         out.push(EQ);
-        out.push_str(value);
+        out.push_str(&protect(value));
     }
     for (name, attrs) in anchors {
         out.extend([SEP, 'a']);
         out.push_str(name);
         out.push(EQ);
-        out.push_str(attrs);
+        out.push_str(&protect(attrs));
     }
     if let Some(english) = english {
         out.extend([SEP, 'e', EQ]);
-        out.push_str(english);
+        out.push_str(&protect(english));
     }
     out.push(CLOSE);
     out
+}
+
+/// The token of a mirrored key whose English passes through a Markdown renderer: the generator puts the token in the
+/// Markdown line in place of the words, and the renderer cannot change what it cannot read, so the English is hex.
+pub fn make_token_md(key: &str, english: &str) -> String {
+    let mut out = String::new();
+    out.push(OPEN);
+    out.push_str(key);
+    out.extend([SEP, 'h', EQ]);
+    for byte in english.bytes() {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out.push(CLOSE);
+    out
+}
+
+fn from_hex(hex: &str) -> Option<String> {
+    if hex.len() % 2 != 0 || !hex.is_ascii() {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect();
+    String::from_utf8(bytes?).ok()
+}
+
+/// What a token says when it stands alone in a paragraph and the paragraph is to get a drop cap: the key, the English as plain
+/// text, and whether the English was escaped by a Markdown renderer. `None` for a token with variables or links, a key that is
+/// not defined, or a message that is more than words: the drop cap then follows the rules of a paragraph that opens with a
+/// token, which has none.
+pub fn lone_token(body: &str) -> Option<(String, String, bool)> {
+    let token = parse_token(body).ok()?;
+    if !token.vars.is_empty() || !token.anchors.is_empty() {
+        return None;
+    }
+    if let Some(english) = token.english {
+        return Some((token.key, english, token.quoted));
+    }
+    let message = super::catalog::lookup_english(&token.key)?;
+    if !message.parts.iter().all(|part| matches!(part, Part::Text(_))) {
+        return None;
+    }
+    Some((token.key, super::message::plain_text(&message.parts), false))
 }
 
 /// The token whose text between the two ends is `body`.
@@ -88,6 +168,7 @@ pub fn parse_token(body: &str) -> Result<Token, String> {
         vars: Vec::new(),
         anchors: Vec::new(),
         english: None,
+        quoted: false,
     };
     for field in fields {
         let mut chars = field.chars();
@@ -97,9 +178,13 @@ pub fn parse_token(body: &str) -> Result<Token, String> {
             .split_once(EQ)
             .ok_or_else(|| format!("a field of {} has no value", token.key))?;
         match kind {
-            'v' => token.vars.push((name.to_string(), value.to_string())),
-            'a' => token.anchors.push((name.to_string(), value.to_string())),
-            'e' => token.english = Some(value.to_string()),
+            'v' => token.vars.push((name.to_string(), unprotect(value))),
+            'a' => token.anchors.push((name.to_string(), unprotect(value))),
+            'e' => token.english = Some(unprotect(value)),
+            'h' => {
+                token.english = Some(from_hex(value).ok_or_else(|| format!("the hex English of {} is not text", token.key))?);
+                token.quoted = true;
+            }
             other => return Err(format!("a field `{other}` of {} is unknown", token.key)),
         }
     }
@@ -186,7 +271,10 @@ pub fn render(
 /// The English of a token for a place.
 pub fn token_html(token: &Token, catalog: &Catalog, ctx: Ctx) -> Result<String, String> {
     if let Some(english) = &token.english {
-        return Ok(escape(english, ctx));
+        return Ok(match (token.quoted, ctx) {
+            (true, Ctx::Text) => esc(english),
+            _ => escape(english, ctx),
+        });
     }
     let message = catalog
         .message(&token.key)
@@ -362,10 +450,12 @@ pub fn resolve_page(src: &str, catalog: &Catalog) -> Resolved {
                 for attr in &attrs {
                     let Some(text) = &attr.value else { continue };
                     if attr.name == "data-i18n-dc" {
-                        if catalog.message(text).is_none() {
-                            problems.push(format!("<{name} data-i18n-dc=\"{text}\">: the key is not defined in doc/l10n/en/"));
+                        // a key of a mirror whose line is not written yet is a mirror with no English at hand
+                        if catalog.message(text).is_some() {
+                            used.keys.insert(text.clone());
+                        } else {
+                            used.mirrors.insert(text.clone(), String::new());
                         }
-                        used.keys.insert(text.clone());
                         continue;
                     }
                     if !text.contains(OPEN) {

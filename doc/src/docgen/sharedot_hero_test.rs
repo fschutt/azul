@@ -112,8 +112,9 @@ fn the_text_is_real_text_in_the_words_of_the_picture_and_the_title_says_the_stor
     let mut want: Vec<String> = WORDS.iter().map(|w| w.to_string()).collect();
     want.sort();
     assert_eq!(found, want);
-    assert!(svg.contains(&format!("viewBox=\"0 0 {VIEW_W} {VIEW_H}\" role=\"img\" aria-label=\"{ALT}\"><title>{ALT}</title>")), "{svg}");
-    assert!(ALT.split_whitespace().count() <= 45);
+    let alt = crate::l10n::plain_html(ALT_KEY, &[], &[]);
+    assert!(svg.contains(&format!("viewBox=\"0 0 {VIEW_W} {VIEW_H}\" role=\"img\" aria-label=\"{alt}\"><title>{alt}</title>")), "{svg}");
+    assert!(alt.split_whitespace().count() <= 45);
     assert!(svg.starts_with("<svg class=\"pages-hero-svg\" xmlns=\"http://www.w3.org/2000/svg\""));
 }
 

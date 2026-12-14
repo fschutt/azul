@@ -11,6 +11,8 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use crate::l10n;
+
 /// One example with the program of each language.
 #[derive(Debug, Clone)]
 pub struct Example {
@@ -65,7 +67,7 @@ pub fn code_column_html(tabs: &str, id: &str, code_html: &str, install_style: &s
     let code_html = tidy(code_html);
     format!(
         r#"        <div class="tab-bar example-toolbar">
-          <div class="lang-grid">
+          <div class="lang-grid" data-i18n-en>
             {tabs}
           </div>
           <div class="install-controls">
@@ -101,7 +103,8 @@ pub fn commands_output_column_html(commands: &[String], output: &str) -> String 
         let command = esc(command);
         rows.push_str(&format!(
             "          <div class=\"install-step\"><span class=\"command\">{command}</span>\
-             <button class=\"copy-btn\" type=\"button\" data-copy=\"{command}\">Copy</button></div>\n"
+             <button class=\"copy-btn\" type=\"button\" data-copy=\"{command}\">{copy_label}</button></div>\n",
+            copy_label = l10n::en("shell-copy")
         ));
     }
     let output = if output.trim().is_empty() {
@@ -143,10 +146,10 @@ pub fn terminal_column_html(lines: &[String]) -> String {
             esc(&output.join("\n"))
         )
     }
+    // `label` is what the panel is named: escaped words or the token of a key
     fn panel(label: &str, rows: &str) -> String {
         format!(
-            "        <div class=\"code-panel\" role=\"region\" aria-label=\"{}\">\n          <div class=\"install-commands\">\n{rows}          </div>\n        </div>\n",
-            esc(label)
+            "        <div class=\"code-panel\" role=\"region\" aria-label=\"{label}\">\n          <div class=\"install-commands\">\n{rows}          </div>\n        </div>\n"
         )
     }
     let mut panels = String::new();
@@ -161,10 +164,12 @@ pub fn terminal_column_html(lines: &[String]) -> String {
         }
         rows.push_str(&format!(
             "          <div class=\"install-step\"><span class=\"command\">{copy}</span>\
-             <button class=\"copy-btn\" type=\"button\" data-copy=\"{copy}\" aria-label=\"Copy: {copy}\">Copy</button></div>\n"
+             <button class=\"copy-btn\" type=\"button\" data-copy=\"{copy}\" aria-label=\"{copy_name}\">{copy_label}</button></div>\n",
+            copy_name = l10n::attr("terminal-copy-command", &[("command", command)]),
+            copy_label = l10n::en("shell-copy")
         ));
         rows.push_str(&output_row(output));
-        panels.push_str(&panel(&format!("Command: {command}"), &rows));
+        panels.push_str(&panel(&l10n::attr("terminal-command", &[("command", command)]), &rows));
     }
     format!("        <div class=\"term-stack\">\n{panels}        </div>")
 }

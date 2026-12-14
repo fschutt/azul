@@ -52,12 +52,15 @@ mod i18n_js_test;
 ///
 /// With the key unknown or the variables wrong: a test or a build finds that at once.
 pub fn plain_html(key: &str, vars: &[(&str, &str)], anchors: &[(&str, &str)]) -> String {
+    english_in(key, vars, anchors, resolve::Ctx::Bare)
+}
+
+fn english_in(key: &str, vars: &[(&str, &str)], anchors: &[(&str, &str)], ctx: resolve::Ctx) -> String {
     let message = catalog::lookup_english(key).unwrap_or_else(|| panic!("the key `{key}` is not defined in doc/l10n/en/"));
     let vars: Vec<(String, String)> = vars.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
     let anchors: Vec<(String, String)> = anchors.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
     let mut out = String::new();
-    resolve::render(&message.parts, &vars, &anchors, resolve::Ctx::Bare, &mut out)
-        .unwrap_or_else(|why| panic!("{key}: {why}"));
+    resolve::render(&message.parts, &vars, &anchors, ctx, &mut out).unwrap_or_else(|why| panic!("{key}: {why}"));
     out
 }
 
@@ -86,6 +89,15 @@ pub fn args(key: &str, vars: &[(&str, &str)]) -> String {
     full(key, vars, &[])
 }
 
+/// A key with variables for the value of an attribute (`aria-label`): the variables are escaped as an attribute needs it.
+pub fn attr(key: &str, vars: &[(&str, &str)]) -> String {
+    if cfg!(test) {
+        english_in(key, vars, &[], resolve::Ctx::Attr)
+    } else {
+        resolve::make_token(key, vars, &[], None)
+    }
+}
+
 /// A key with links: `anchors` are the attributes of each `<a n="name">`, for example `href="/ui/"`.
 pub fn rich(key: &str, anchors: &[(&str, &str)]) -> String {
     full(key, &[], anchors)
@@ -94,9 +106,21 @@ pub fn rich(key: &str, anchors: &[(&str, &str)]) -> String {
 /// A key whose English is in another file. `english` is plain text.
 pub fn mirror(key: &str, english: &str) -> String {
     if cfg!(test) {
-        resolve::escape(english, resolve::Ctx::Text)
+        // as the generators escaped these names before there were keys: a quote is escaped too
+        crate::docgen::example_block::esc(english)
     } else {
         resolve::make_token(key, &[], &[], Some(english))
+    }
+}
+
+/// A key whose English is in another file and passes through a Markdown renderer: the paragraph of a line of `api.json`. The
+/// generator puts this in the Markdown in place of the words. `english` is plain text and has no Markdown syntax in it.
+pub fn mirror_md(key: &str, english: &str) -> String {
+    if cfg!(test) {
+        // the renderer escapes it
+        english.to_string()
+    } else {
+        resolve::make_token_md(key, english)
     }
 }
 

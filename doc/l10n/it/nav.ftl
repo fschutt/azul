@@ -1,5 +1,5 @@
-# The names of the navigation. `azul-doc l10n sync-mirrors` writes this file from doc/site_map.toml and the list of the
-# apps. The English is not edited here: change the site map and write the file again.
+# The names of the navigation, from doc/site_map.toml and the list of the apps.
+# `azul-doc l10n sync-mirrors` writes this file. The English is not edited here: change its source and write the file again.
 
 nav-product-workspace = Workspace
 nav-short-workspace = Workspace
@@ -7,7 +7,7 @@ nav-group-workspace-suite = Suite
 nav-page-workspace = Panoramica
 nav-page-app-workspace = Workspace
 nav-page-workspace-apps = App
-nav-page-workspace-faq = Domande frequenti
+nav-page-workspace-faq = FAQ
 nav-page-blog = Blog
 nav-group-workspace-workspace = Workspace
 nav-page-app-drive = Drive
@@ -49,25 +49,25 @@ nav-page-releases = Versioni
 nav-page-donate = Dona
 nav-product-storage = Storage Server
 nav-short-storage = Storage
-nav-group-storage-about = Informazioni
+nav-group-storage-about = Info
 nav-page-storage = Panoramica
 nav-page-storage-releases = Versioni
 nav-page-storage-docs = Documentazione
 nav-page-storage-ctl = { -azlin } Control
 nav-product-sdk = Sync SDK
 nav-short-sdk = Sync
-nav-group-sdk-about = Informazioni
+nav-group-sdk-about = Info
 nav-page-sdk = Panoramica
 nav-page-sdk-docs = Documentazione
 nav-product-ci = WASM CI
 nav-short-ci = CI
-nav-group-ci-about = Informazioni
+nav-group-ci-about = Info
 nav-page-ci = Panoramica
 nav-page-ci-docs = Documentazione
 nav-page-ci-ctl = { -azlin } CI
 nav-product-pages = ShareDot Pages
 nav-short-pages = Pages
-nav-group-pages-about = Informazioni
+nav-group-pages-about = Info
 nav-page-pages = Panoramica
 nav-page-pages-proxy-docs = Documentazione
 nav-page-pages-proxy = Page Proxy
