@@ -93,15 +93,16 @@ cat > "$base/pebble.json" <<EOF
 EOF
 cp "$base/root.pem" "$AZPROXY_HOME/acme/test-roots.pem"
 
-"$challtestsrv" -http01 "" -https01 "" -tlsalpn01 "" -doh "" -dns01 127.0.0.1:8053 -management 127.0.0.1:8055 -defaultIPv4 127.0.0.1 -defaultIPv6 "" > "$base/challtestsrv.log" 2>&1 &
+"$challtestsrv" -http01 "" -https01 "" -tlsalpn01 "" -doh "" -dnsserver 127.0.0.1:8053 -management 127.0.0.1:8055 -defaultIPv4 127.0.0.1 -defaultIPv6 "" > "$base/challtestsrv.log" 2>&1 &
 dns_pid=$!
 PEBBLE_VA_NOSLEEP=1 PEBBLE_WFE_NONCEREJECT=0 PEBBLE_AUTHZREUSE=0 "$pebble" -config "$base/pebble.json" -dnsserver 127.0.0.1:8053 > "$base/pebble.log" 2>&1 &
 pebble_pid=$!
-py_pid=""
-trap 'kill "$dns_pid" "$pebble_pid" $py_pid 2>/dev/null || true' EXIT
+trap 'kill "$dns_pid" "$pebble_pid" 2>/dev/null || true; sudo pkill -f "http.server 80 --bind 127.0.0.1" 2>/dev/null || true' EXIT
 for _ in $(seq 1 60); do curl -s --cacert "$base/root.pem" -o /dev/null "$directory" && break; sleep 1; done
 curl -fsS --cacert "$base/root.pem" "$directory" > "$base/directory.json" || { echo "FAIL: Pebble does not answer"; cat "$base/pebble.log"; exit 1; }
 has termsOfService "$base/directory.json"
+for _ in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:8055/ && break; sleep 1; done
+curl -s -o /dev/null http://127.0.0.1:8055/ || { echo "FAIL: the DNS of the test bed does not answer"; cat "$base/challtestsrv.log"; exit 1; }
 curl -fsS -X POST -d "{\"host\":\"$host\",\"addresses\":[\"127.0.0.1\",\"127.0.0.2\"]}" http://127.0.0.1:8055/add-a
 curl -fsS -X POST -d "{\"host\":\"$lost\",\"addresses\":[\"127.0.0.9\"]}" http://127.0.0.1:8055/add-a
 curl -fsS --cacert "$base/root.pem" https://localhost:15000/roots/0 > "$base/pebble-issuer.pem"
@@ -143,14 +144,12 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.2/ | tee "$base/port80-t
 
 echo "== port 80 taken by another program: the server is named with the program"
 sudo systemctl stop azproxy.service azproxy-two.service
-python3 -m http.server 80 --bind 127.0.0.1 > "$base/python.log" 2>&1 &
-py_pid=$!
+sudo python3 -m http.server 80 --bind 127.0.0.1 > "$base/python.log" 2>&1 &
 for _ in $(seq 1 20); do curl -s -o /dev/null http://127.0.0.1/ && break; sleep 0.5; done
 if "$azproxy" cert "$host" --acme --network main --accept-terms --acme-directory "$directory" --wait 30 > "$base/taken.log" 2>&1; then echo "FAIL: a certificate was asked for with port 80 taken"; exit 1; fi
 has_i 'port 80 is taken by' "$base/taken.log"
 has 'nothing was changed on any of them' "$base/taken.log"
-kill "$py_pid"
-py_pid=""
+sudo pkill -f 'http.server 80 --bind 127.0.0.1' || true
 sudo systemctl start azproxy.service azproxy-two.service
 for _ in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1/ && curl -s -o /dev/null http://127.0.0.2/ && break; sleep 1; done
 
