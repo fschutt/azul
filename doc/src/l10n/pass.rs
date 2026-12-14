@@ -19,7 +19,7 @@ use std::{
 use anyhow::Context;
 
 use super::{
-    catalog::Catalog,
+    catalog::{Catalog, MIRROR_AREAS},
     json,
     langs::{self, Language, Languages},
     report,
@@ -50,10 +50,6 @@ pub fn brand_words(catalog: &Catalog) -> BTreeSet<String> {
 fn area_of(key: &str, english: &Catalog) -> Option<String> {
     english.message(key).map(|m| m.area.clone())
 }
-
-/// The areas whose keys are written by `azul-doc l10n sync-mirrors` from a file that owns the English (the site map). A
-/// key of such an area that no page uses any more is a note, not an error: a page was renamed in its own file.
-pub static MIRROR_AREAS: &[&str] = &["nav"];
 
 /// What the pass reads besides the site.
 pub struct Inputs {

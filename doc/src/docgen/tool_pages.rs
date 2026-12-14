@@ -30,7 +30,7 @@ use serde_derive::Deserialize;
 
 use super::{
     app_copy,
-    apps::{card_html, section, tile_html, unavailable_box_html, DOWNLOAD_BUTTON, NOINDEX, OS_FIRST},
+    apps::{card_html, section, tile_html, unavailable_box_html, download_button, NOINDEX, OS_FIRST},
     markdown_lines,
     product_page::{self, shell_with_head, top_html_with_media, Feature},
     site_map::SiteMap,
@@ -488,7 +488,7 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
         .as_ref()
         .map(|docs| format!("<p class=\"app-links\"><a href=\"{}\">Documentation</a></p>\n", esc(docs)))
         .unwrap_or_default();
-    let button = format!("<p class=\"app-actions\">{DOWNLOAD_BUTTON}</p>\n{docs_link}");
+    let button = format!("<p class=\"app-actions\">{}</p>\n{docs_link}", download_button());
     let preview = match &tool.preview {
         Some(kind) => preview_html(kind)?,
         None => String::new(),

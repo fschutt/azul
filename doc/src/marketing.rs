@@ -15,7 +15,7 @@ use std::{
     time::Instant,
 };
 
-use crate::{api, dllgen, docgen, live_templates, settings};
+use crate::{api, dllgen, docgen, l10n, live_templates, settings};
 
 /// What the local run leaves to the full site build. The command prints it after every run.
 pub const NOT_DONE: &[&str] = &[
@@ -111,7 +111,7 @@ pub fn run(
     let api_data = crate::load_api_json(&project_root.join("api.json"))?;
     let pages = write_site(&project_root, &site, &api_data, settings)?;
     // The keys of the generators become English text and the elements get their markers.
-    for line in crate::l10n::pass::run(&site, &project_root, false)?.lines {
+    for line in l10n::pass::run(&site, &project_root, false)?.lines {
         println!("[marketing] {line}");
     }
     // The pictures of the pages come from the finished site. A site without them leaves the
@@ -241,13 +241,14 @@ pub fn write_site(
                 .map(|href| docgen::app_copy::web_link_html(&suite.name, href))
                 .unwrap_or_default();
             format!(
-                "<a href=\"/apps/{}\" class=\"btn btn-primary btn-hero-primary\">Download</a>{web}",
-                suite.slug
+                "<a href=\"/apps/{}\" class=\"btn btn-primary btn-hero-primary\">{}</a>{web}",
+                suite.slug,
+                l10n::en("apps-download")
             )
         }
         None => String::from("<a href=\"#notify\" class=\"btn btn-primary btn-hero-primary\">Get notified</a>"),
     };
-    let page = crate::l10n::fill(&fs::read_to_string(templates_dir.join("azlin-index.template.html"))?)
+    let page = l10n::fill(&fs::read_to_string(templates_dir.join("azlin-index.template.html"))?)
         .replace("<!-- HERO_ACTIONS -->", &hero_actions)
         .replace(
             "<!-- APP_CARDS -->",
@@ -255,7 +256,14 @@ pub fn write_site(
                 &apps_map,
                 &screens,
                 &latest,
-                &|package: &str| docgen::app_copy::card_html(app_copy.get(package)),
+                &|package: &str| {
+                    let slug = apps_map
+                        .front_apps
+                        .iter()
+                        .find(|f| f.package == package)
+                        .map_or("", |f| f.slug.as_str());
+                    docgen::app_copy::card_html(app_copy.get(package), slug)
+                },
                 &|package: &str| app_copy.get(package).and_then(|c| c.web.clone()),
             ),
         )

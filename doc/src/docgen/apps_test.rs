@@ -810,7 +810,7 @@ fn the_card_of_the_front_page_shows_the_card_text_of_the_copy() {
     let c = copy();
     let html = cards(&|package| {
         if package == "AzWriter" {
-            crate::docgen::app_copy::card_html(Some(&c))
+            crate::docgen::app_copy::card_html(Some(&c), "writer")
         } else {
             String::new()
         }

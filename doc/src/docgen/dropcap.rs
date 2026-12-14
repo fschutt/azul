@@ -27,7 +27,11 @@
 //! The color is the one of the product of the page: `data-accent` names it, and `azul-docs.css` reads
 //! the tokens of the product. A page of no product keeps the red of `--fl-dropcap`.
 
-use super::apps;
+use super::{
+    apps,
+    example_block::{esc, escape_text},
+};
+use crate::l10n::resolve::{lone_token, CLOSE, OPEN};
 
 /// The lines of the initial on a phone and from [`WIDE_FROM_PX`].
 pub const LINES_PHONE: u32 = 2;
@@ -240,6 +244,37 @@ enum Outcome {
     NoParagraph,
 }
 
+/// The first paragraph is one token (a key the generator asked for, see `l10n`): the English of the key is written here, with the
+/// initial in it, and the paragraph says which key it is (`data-i18n-dc`), so that the script puts the initial of the translation
+/// in its place. `None` when the paragraph is not a token alone, and [`judge`] looks at it as before.
+fn place_token(html: &str, tag: &Tag, accent: Option<&str>) -> Option<Outcome> {
+    let start = tag.end + html[tag.end..].find(OPEN).filter(|at| html[tag.end..tag.end + at].trim().is_empty())?;
+    let close = start + html[start..].find(CLOSE)?;
+    let end = close + CLOSE.len_utf8();
+    let after = &html[end..];
+    if !after.trim_start().starts_with("</p>") {
+        return None;
+    }
+    let (key, english, quoted) = lone_token(&html[start + OPEN.len_utf8()..close])?;
+    let letter = english.chars().next()?;
+    if !letter.is_ascii_uppercase() {
+        return Some(Outcome::Refused);
+    }
+    let rest = &english[letter.len_utf8()..];
+    let rest = if quoted { esc(rest) } else { escape_text(rest) };
+    let accent_attribute = accent.map(|a| format!(" data-accent=\"{a}\"")).unwrap_or_default();
+    let mut out = String::with_capacity(html.len() + 160);
+    out.push_str(&html[..tag.start]);
+    out.push_str(&format!(
+        "<p class=\"{PARAGRAPH_CLASS} {}\"{accent_attribute} data-i18n-dc=\"{key}\">",
+        letter_class(letter)
+    ));
+    out.push_str(&html[tag.end..start]);
+    out.push_str(&format!("<span class=\"dropcap\">{letter}</span>{rest}"));
+    out.push_str(after);
+    Some(Outcome::Placed(out, letter))
+}
+
 /// Puts the initial in the first paragraph of `html`. `html` starts inside the element that holds the
 /// text, and the scan ends where that element ends.
 fn place(html: &str, accent: Option<&str>) -> Outcome {
@@ -258,6 +293,9 @@ fn place(html: &str, accent: Option<&str>) -> Outcome {
         }
         if tag.name == "p" {
             if stack.iter().all(|open| *open) && tag.attributes.trim().is_empty() {
+                if let Some(outcome) = place_token(html, &tag, accent) {
+                    return outcome;
+                }
                 match judge(html, &tag) {
                     Some(Scan::Place { letter_at, letter }) => {
                         let accent_attribute = accent

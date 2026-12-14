@@ -94,9 +94,21 @@ pub fn rich(key: &str, anchors: &[(&str, &str)]) -> String {
 /// A key whose English is in another file. `english` is plain text.
 pub fn mirror(key: &str, english: &str) -> String {
     if cfg!(test) {
-        resolve::escape(english, resolve::Ctx::Text)
+        // as the generators escaped these names before there were keys: a quote is escaped too
+        crate::docgen::example_block::esc(english)
     } else {
         resolve::make_token(key, &[], &[], Some(english))
+    }
+}
+
+/// A key whose English is in another file and passes through a Markdown renderer: the paragraph of a line of `api.json`. The
+/// generator puts this in the Markdown in place of the words. `english` is plain text and has no Markdown syntax in it.
+pub fn mirror_md(key: &str, english: &str) -> String {
+    if cfg!(test) {
+        // the renderer escapes it
+        english.to_string()
+    } else {
+        resolve::make_token_md(key, english)
     }
 }
 
