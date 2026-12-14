@@ -16,6 +16,8 @@ pub const DEFAULT_LANG: &str = "rust";
 /// One use case as the page shows it.
 #[derive(Debug, Clone)]
 pub struct Block {
+    /// The id of the use case, which its keys name.
+    pub id: String,
     pub name: String,
     /// The sentence under the name, empty for none.
     pub text: String,
@@ -58,6 +60,7 @@ pub fn blocks(snips: &Snippets, examples: &[Example], tabs: &str) -> Vec<Block> 
         .map(|case| {
             let example = examples.iter().find(|e| e.id == case.id);
             Block {
+                id: case.id.clone(),
                 name: case.title.clone(),
                 text: case.text.clone(),
                 // The SDK has no install lines yet, so the place of the lines stays hidden. A use
