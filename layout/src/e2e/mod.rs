@@ -150,6 +150,11 @@ mod display_ops_tests;
 #[cfg(test)]
 mod pointer_capture_ops_tests;
 
+// The data table under the real mouse and keyboard: a click, Shift / Ctrl click, a drag over rows, a right click and Ctrl+A reach its
+// handlers and tell the app the next selection, through the real dispatcher on a headless window.
+#[cfg(test)]
+mod data_table_mouse_ops_tests;
+
 // The BottomSheet under a finger and under the keys: the touch ops, the sheet following the finger and settling on a detent, the
 // app told what a phone's app would be told, the layout at rest, through the real dispatcher on a headless window.
 #[cfg(test)]
