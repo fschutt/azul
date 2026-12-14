@@ -908,21 +908,19 @@ fn render_rows(node: &TreeViewNode, rows: &RowContext, index: &mut usize, out: &
 }
 
 /// What a tree row announces: open or closed when it is a parent, then
-/// whether it is selected.
+/// whether it is selected or not (so a screen reader says "not selected").
 fn row_states(
     has_children: bool,
     is_expanded: bool,
     is_selected: bool,
 ) -> azul_core::a11y::AccessibilityStateVec {
-    use azul_core::a11y::AccessibilityState::{Collapsed, Expanded, Selected};
+    use azul_core::a11y::AccessibilityState::{Collapsed, Expanded, Selected, Unselected};
 
     let mut states = Vec::with_capacity(2);
     if has_children {
         states.push(if is_expanded { Expanded } else { Collapsed });
     }
-    if is_selected {
-        states.push(Selected);
-    }
+    states.push(if is_selected { Selected } else { Unselected });
     states.into()
 }
 
@@ -2868,7 +2866,7 @@ mod autotest_generated {
     fn tree_rows_say_whether_they_are_open_and_selected() {
         use azul_core::a11y::{
             AccessibilityRole::{Outline, OutlineItem},
-            AccessibilityState::{Collapsed, Expanded, Selected},
+            AccessibilityState::{Collapsed, Expanded, Selected, Unselected},
         };
 
         let styled = tree_page(TreeView::new(keyboard_tree()));
@@ -2878,11 +2876,11 @@ mod autotest_generated {
             "the tree itself is the outline",
         );
         for (label, states) in [
-            ("root", vec![Expanded]),
-            ("a", vec![Collapsed]),
+            ("root", vec![Expanded, Unselected]),
+            ("a", vec![Collapsed, Unselected]),
             ("b", vec![Selected]),
-            ("c", vec![Expanded]),
-            ("c1", Vec::new()),
+            ("c", vec![Expanded, Unselected]),
+            ("c1", vec![Unselected]),
         ] {
             assert_eq!(
                 rv::declared(&styled, row_labelled(&styled, label)),

@@ -891,13 +891,7 @@ pub(crate) fn build(wizard: WizardLayout, look: &WizardLayoutLook) -> Dom {
                     .with_ids_and_classes(classes_of(SIDE_STEP_CLASS))
                     .with_css_props(css)
                     .with_accessibility_info(AccessibilityInfo {
-                        states: if i == current_step {
-                            AccessibilityStateVec::from_vec(alloc::vec![
-                                AccessibilityState::Selected
-                            ])
-                        } else {
-                            AccessibilityStateVec::from_const_slice(&[])
-                        },
+                        states: crate::widgets::roving::selection_states(i == current_step),
                         ..AccessibilityInfo::named(label.clone(), AccessibilityRole::ListItem)
                     })
                     .with_children(DomVec::from_vec(alloc::vec![

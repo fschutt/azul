@@ -771,11 +771,7 @@ fn module_node(
         .with_css_props(css)
         .with_tab_index(roving::item_tab_index(index, stop))
         .with_accessibility_info(AccessibilityInfo {
-            states: if active {
-                AccessibilityStateVec::from_vec(alloc::vec![AccessibilityState::Selected])
-            } else {
-                AccessibilityStateVec::from_const_slice(&[])
-            },
+            states: roving::selection_states(active),
             ..AccessibilityInfo::named(label, AccessibilityRole::PageTab)
         })
         .with_callbacks(

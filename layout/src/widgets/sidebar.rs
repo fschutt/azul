@@ -2145,10 +2145,7 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
         has_children: row.has_children,
         expanded: row.expanded,
     });
-    let mut states: Vec<AccessibilityState> = Vec::new();
-    if row.selected {
-        states.push(AccessibilityState::Selected);
-    }
+    let mut states: Vec<AccessibilityState> = roving::selection_states(row.selected).into_library_owned_vec();
     if row.has_children {
         states.push(if row.expanded { AccessibilityState::Expanded } else { AccessibilityState::Collapsed });
     }
@@ -2355,11 +2352,7 @@ fn rail_button(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
     .with_accessibility_info(AccessibilityInfo {
         role: AccessibilityRole::PushButton,
         accessibility_name: azul_css::OptionString::Some(name.clone()),
-        states: AccessibilityStateVec::from_vec(if row.selected {
-            alloc::vec![AccessibilityState::Selected]
-        } else {
-            Vec::new()
-        }),
+        states: roving::selection_states(row.selected),
         ..Default::default()
     })
     .with_tab_index(roving::item_tab_index(index, ctx.stop));

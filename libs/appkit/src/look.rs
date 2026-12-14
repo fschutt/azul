@@ -225,12 +225,16 @@ pub fn category_list(
             .with_id(item.id.as_str())
             .with_css(css)
             .with_child(text(label(item.name)));
-        if index == chosen {
-            item_dom = item_dom.with_accessibility_info(AccessibilityInfo {
-                states: AccessibilityStateVec::from_vec(vec![AccessibilityState::Selected]),
-                ..AccessibilityInfo::default()
-            });
-        }
+        // The other categories are told as not selected.
+        let states = vec![if index == chosen {
+            AccessibilityState::Selected
+        } else {
+            AccessibilityState::Unselected
+        }];
+        item_dom = item_dom.with_accessibility_info(AccessibilityInfo {
+            states: AccessibilityStateVec::from_vec(states),
+            ..AccessibilityInfo::default()
+        });
         children.push(item_dom.clickable_as(
             item.name,
             AccessibilityRole::PageTab,

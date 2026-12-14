@@ -1082,11 +1082,7 @@ pub(crate) fn build(input: TokenInput, look: &TokenInputLook) -> Dom {
                     .with_accessibility_info(AccessibilityInfo {
                         role: AccessibilityRole::ListItem,
                         accessibility_name: Some(text.clone()).into(),
-                        states: if is_active {
-                            AccessibilityStateVec::from_vec(alloc::vec![AccessibilityState::Selected])
-                        } else {
-                            AccessibilityStateVec::from_const_slice(&[])
-                        },
+                        states: roving::selection_states(is_active),
                         ..Default::default()
                     })
                     .with_callback(
@@ -1952,6 +1948,16 @@ mod token_input_tests {
             .map(|i| i.states.as_ref().to_vec())
             .unwrap_or_default();
         assert!(states.contains(&AccessibilityState::Selected));
+        let other = options[0]
+            .root
+            .get_accessibility_info()
+            .map(|i| i.states.as_ref().to_vec())
+            .unwrap_or_default();
+        assert_eq!(
+            other,
+            vec![AccessibilityState::Unselected],
+            "an option that is not active is told as not selected"
+        );
         assert_ne!(options[0].root.get_style(), options[1].root.get_style(), "the highlight shows");
     }
 

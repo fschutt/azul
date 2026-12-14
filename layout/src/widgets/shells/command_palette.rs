@@ -693,11 +693,7 @@ fn row(
         .with_css_props(css)
         .with_tab_index(roving::item_tab_index(row_index, 0))
         .with_accessibility_info(AccessibilityInfo {
-            states: if selected {
-                AccessibilityStateVec::from_vec(alloc::vec![AccessibilityState::Selected])
-            } else {
-                AccessibilityStateVec::from_const_slice(&[])
-            },
+            states: roving::selection_states(selected),
             ..AccessibilityInfo::named(command.label.clone(), AccessibilityRole::ListItem)
         })
         .with_callbacks(

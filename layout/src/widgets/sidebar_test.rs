@@ -254,6 +254,16 @@ fn the_selected_row_is_marked_for_the_eye_and_for_a_screen_reader() {
     assert!(text_of(selected[0]).contains("Inbox"));
     let states = &selected[0].root.get_accessibility_info().expect("an a11y info").states;
     assert!(states.as_ref().contains(&AccessibilityState::Selected));
+    let others = all(&dom, SIDEBAR_ROW_CLASS);
+    assert!(others.len() > 1);
+    for row in others.iter().filter(|r| !has_class(r, SIDEBAR_SELECTED_CLASS)) {
+        let states = &row.root.get_accessibility_info().expect("an a11y info").states;
+        assert!(
+            states.as_ref().contains(&AccessibilityState::Unselected),
+            "a row that is not selected is told as not selected"
+        );
+        assert!(!states.as_ref().contains(&AccessibilityState::Selected));
+    }
 }
 
 #[test]

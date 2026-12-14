@@ -2022,11 +2022,7 @@ pub(crate) fn build(t: Timeline, look: &TimelineLook) -> Dom {
                 timecode(c.end(), fps),
                 name
             );
-            let states = if c.selected {
-                AccessibilityStateVec::from_vec(alloc::vec![AccessibilityState::Selected])
-            } else {
-                AccessibilityStateVec::from_const_slice(&[])
-            };
+            let states = crate::widgets::roving::selection_states(c.selected);
             clips.push(
                 Dom::create_div()
                     .with_ids_and_classes(classes(&names))

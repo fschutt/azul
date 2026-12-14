@@ -571,13 +571,7 @@ pub(crate) fn build(tile: Tile, look: &TileLook) -> Dom {
         // An ITEM of the tile view, selected or not; its NAME is its title.
         .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
             role: azul_core::a11y::AccessibilityRole::ListItem,
-            states: if is_selected {
-                azul_core::a11y::AccessibilityStateVec::from_vec(alloc::vec![
-                    azul_core::a11y::AccessibilityState::Selected,
-                ])
-            } else {
-                azul_core::a11y::AccessibilityStateVec::from_const_slice(&[])
-            },
+            states: crate::widgets::roving::selection_states(is_selected),
             ..Default::default()
         })
         .with_callbacks(callbacks.into())
@@ -763,7 +757,7 @@ mod tile_tests {
                 .map(|i| i.states.as_ref().to_vec())
                 .unwrap_or_default()
         };
-        assert!(states(&plain).is_empty());
+        assert_eq!(states(&plain), vec![AccessibilityState::Unselected]);
         assert_eq!(states(&picked), vec![AccessibilityState::Selected]);
         assert_ne!(
             plain.root.get_style(),

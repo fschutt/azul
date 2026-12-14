@@ -2783,10 +2783,6 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
                 grid.grid_dots,
                 shaded,
             ));
-            let mut states = Vec::new();
-            if selected {
-                states.push(AccessibilityState::Selected);
-            }
             let editing_here = view.is_editing() && at == view.active;
             let text = if editing_here {
                 // The editor overlay shows the edit; the cell under it is blank.
@@ -2808,7 +2804,7 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
                     .with_accessibility_info(AccessibilityInfo {
                         row_index: azul_css::corety::OptionUsize::Some(r.index as usize + 1),
                         column_index: azul_css::corety::OptionUsize::Some(c.index as usize + 1),
-                        states: AccessibilityStateVec::from_vec(states),
+                        states: crate::widgets::roving::selection_states(selected),
                         accessibility_value: value.into(),
                         ..AccessibilityInfo::named(CellGrid::cell_label(at), AccessibilityRole::GridCell)
                     })

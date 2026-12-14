@@ -155,6 +155,11 @@ fn an_icon_pill_keeps_the_name_of_its_tab_for_a_screen_reader() {
             "the label is the name"
         );
         assert_eq!(info.states.as_ref().contains(&AccessibilityState::Selected), i == 2);
+        assert_eq!(
+            info.states.as_ref().contains(&AccessibilityState::Unselected),
+            i != 2,
+            "a tab that is not selected is told as not selected, so a screen reader says so"
+        );
     }
 }
 

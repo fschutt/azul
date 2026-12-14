@@ -48622,7 +48622,8 @@
                                 },
                                 "Focused": {
                                     "doc": [
-                                        "The element has the keyboard focus."
+                                        "The element has the keyboard focus. A screen reader learns the focus",
+                                        "from the tree's focused node, so the bridge does not read this state."
                                     ]
                                 },
                                 "CheckedTrue": {
@@ -48642,7 +48643,8 @@
                                 },
                                 "Default": {
                                     "doc": [
-                                        "The element is the default action in a dialog or form."
+                                        "The element is the default action in a dialog or form. AccessKit has",
+                                        "no property for it, so the bridge does not tell it."
                                     ]
                                 },
                                 "Expanded": {
@@ -48672,17 +48674,19 @@
                                 },
                                 "Selectable": {
                                     "doc": [
-                                        "The element is a container whose children can be selected."
+                                        "The element can be selected. A screen reader is told by `Selected`",
+                                        "and `Unselected`, so the bridge does not read this state."
                                     ]
                                 },
                                 "Linked": {
                                     "doc": [
-                                        "The element is a hyperlink."
+                                        "The element is a hyperlink. The link role says it: the bridge reads",
+                                        "the role and does not read this state."
                                     ]
                                 },
                                 "Traversed": {
                                     "doc": [
-                                        "The element is a hyperlink that has been visited."
+                                        "The element is a hyperlink that has been visited (told as `visited`)."
                                     ]
                                 },
                                 "Multiselectable": {

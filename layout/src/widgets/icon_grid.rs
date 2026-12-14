@@ -1944,11 +1944,7 @@ pub(crate) fn build(grid: IconGrid, look: &IconGridLook, extras: &IconGridExtras
                 .with_accessibility_info(AccessibilityInfo {
                     role: AccessibilityRole::ListItem,
                     accessibility_name: Some(name).into(),
-                    states: if is_selected {
-                        AccessibilityStateVec::from_vec(alloc::vec![AccessibilityState::Selected])
-                    } else {
-                        AccessibilityStateVec::from_const_slice(&[])
-                    },
+                    states: crate::widgets::roving::selection_states(is_selected),
                     ..Default::default()
                 })
                 .with_callback(
@@ -2963,6 +2959,12 @@ mod icon_grid_tests {
         assert_eq!(item.role, AccessibilityRole::ListItem);
         assert_eq!(item.accessibility_name.as_ref().map(|n| n.as_str().to_string()), Some(String::from("File 1")));
         assert!(item.states.as_ref().contains(&AccessibilityState::Selected));
+        let unselected = items[0].root.get_accessibility_info().cloned().unwrap_or_default();
+        assert_eq!(
+            unselected.states.as_ref(),
+            &[AccessibilityState::Unselected],
+            "an item that is not selected is told as not selected"
+        );
         assert!(items[1].root.attributes().as_ref().contains(&AttributeType::Draggable(true)));
         assert!(theme_checks::find(items[1], THUMB_CLASS).is_some());
         assert!(theme_checks::find(items[1], LABEL_CLASS).is_some());

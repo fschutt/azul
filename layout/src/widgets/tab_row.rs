@@ -175,11 +175,7 @@ impl TabHeader {
                 .with_accessibility_info(AccessibilityInfo {
                     role: AccessibilityRole::PageTab,
                     accessibility_name: OptionString::Some(label.clone()),
-                    states: if selected {
-                        AccessibilityStateVec::from_vec(vec![AccessibilityState::Selected])
-                    } else {
-                        AccessibilityStateVec::from_const_slice(&[])
-                    },
+                    states: crate::widgets::roving::selection_states(selected),
                     ..Default::default()
                 });
             if on_click_is_some {

@@ -26,7 +26,7 @@
 use alloc::vec::Vec;
 
 use azul_core::{
-    a11y::AccessibilityState,
+    a11y::{AccessibilityState, AccessibilityStateVec},
     callbacks::FocusTarget,
     dom::{DomNodeId, TabIndex},
     window::{KeyboardState, VirtualKeyCode},
@@ -203,6 +203,32 @@ pub(crate) fn announce_chosen(
     }
 }
 
+/// The states of one item of a group that has a selection (a tab, a list
+/// row, an option, a tile): `Selected` for the chosen one, `Unselected` for
+/// the others. An item with no state at all would be told as one that cannot
+/// be selected, so the user would never hear which of the items the chosen
+/// one is not.
+#[must_use]
+pub(crate) fn selection_states(selected: bool) -> AccessibilityStateVec {
+    AccessibilityStateVec::from_vec(alloc::vec![if selected {
+        AccessibilityState::Selected
+    } else {
+        AccessibilityState::Unselected
+    }])
+}
+
+/// Announces LIVE which item of a selection group is the selected one
+/// ([`selection_states`] for every item): the same as [`announce_chosen`],
+/// for a group whose other items are told as not selected.
+pub(crate) fn announce_selected(info: &mut CallbackInfo, items: &[DomNodeId], chosen: usize) {
+    if chosen >= items.len() {
+        return;
+    }
+    for (i, item) in items.iter().enumerate() {
+        info.set_accessibility_state(*item, selection_states(i == chosen));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +238,18 @@ mod tests {
         assert_eq!(item_tab_index(2, 2), TabIndex::Auto);
         assert_eq!(item_tab_index(0, 2), TabIndex::NoKeyboardFocus);
         assert_eq!(item_tab_index(3, 2), TabIndex::NoKeyboardFocus);
+    }
+
+    #[test]
+    fn an_item_that_is_not_selected_is_unselected_so_it_is_told_as_not_selected() {
+        assert_eq!(
+            selection_states(false).as_ref(),
+            &[AccessibilityState::Unselected]
+        );
+        assert_eq!(
+            selection_states(true).as_ref(),
+            &[AccessibilityState::Selected]
+        );
     }
 
     #[test]

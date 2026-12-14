@@ -816,15 +816,7 @@ impl ListView {
                                     .with_accessibility_info(
                                         azul_core::a11y::AccessibilityInfo {
                                             role: azul_core::a11y::AccessibilityRole::ListItem,
-                                            states: if selected_row == Some(row_index) {
-                                                azul_core::a11y::AccessibilityStateVec::from_vec(
-                                                    vec![
-                                                        azul_core::a11y::AccessibilityState::Selected,
-                                                    ],
-                                                )
-                                            } else {
-                                                azul_core::a11y::AccessibilityStateVec::from_const_slice(&[])
-                                            },
+                                            states: crate::widgets::roving::selection_states(selected_row == Some(row_index)),
                                             ..Default::default()
                                         },
                                     )
@@ -964,13 +956,7 @@ extern "C" fn on_list_view_row_key(mut refany: RefAny, mut info: CallbackInfo) -
     // Selection follows focus: the target row is the selected one from now
     // on, announced live - the app's rebuild (if it rebuilds) publishes it
     // again from `selected_row`.
-    roving::announce_chosen(
-        &mut info,
-        &rows,
-        target,
-        azul_core::a11y::AccessibilityState::Selected,
-        None,
-    );
+    roving::announce_selected(&mut info, &rows, target);
     // The rows are the row container's children in order, so the target's
     // position IS its row index.
     match on_row_click.as_ref() {
@@ -2363,13 +2349,19 @@ mod roving_tabindex_tests {
 
     #[test]
     fn every_row_is_a_list_item_and_the_selected_one_says_so() {
-        use azul_core::a11y::{AccessibilityRole::ListItem, AccessibilityState::Selected};
+        use azul_core::a11y::{
+            AccessibilityRole::ListItem,
+            AccessibilityState::{Selected, Unselected},
+        };
 
         let styled = page(list(3, None).with_selected_row(Some(1_usize).into()));
         for i in 0..3 {
             assert_eq!(
                 rv::declared(&styled, row(i)),
-                Some((ListItem, if i == 1 { vec![Selected] } else { Vec::new() })),
+                Some((
+                    ListItem,
+                    if i == 1 { vec![Selected] } else { vec![Unselected] }
+                )),
                 "row {i}",
             );
         }
@@ -2377,7 +2369,7 @@ mod roving_tabindex_tests {
 
     #[test]
     fn an_arrow_announces_the_row_it_selects() {
-        use azul_core::a11y::AccessibilityState::Selected;
+        use azul_core::a11y::AccessibilityState::{Selected, Unselected};
 
         let log = RefAny::new(RowLog { seen: Vec::new() });
         let styled = page(list(3, Some(&log)));
@@ -2385,9 +2377,9 @@ mod roving_tabindex_tests {
         assert_eq!(
             rv::announced_states(&changes),
             vec![
-                (row(0), Vec::new()),
+                (row(0), vec![Unselected]),
                 (row(1), vec![Selected]),
-                (row(2), Vec::new()),
+                (row(2), vec![Unselected]),
             ],
         );
     }

@@ -735,11 +735,7 @@ impl TabOverview {
             accessibility_name: azul_css::OptionString::Some(item.name.clone()),
             ..Default::default()
         };
-        if current {
-            a11y.states = azul_core::a11y::AccessibilityStateVec::from_vec(alloc::vec![
-                azul_core::a11y::AccessibilityState::Selected
-            ]);
-        }
+        a11y.states = crate::widgets::roving::selection_states(current);
         Dom::create_div()
             .with_ids_and_classes(classes(&names))
             .with_css_props(CssPropertyWithConditionsVec::from_vec(self.row_style(i, current, pal)))

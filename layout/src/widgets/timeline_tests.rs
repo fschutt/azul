@@ -359,6 +359,14 @@ fn a_selected_clip_carries_its_class_and_state_and_every_clip_is_named() {
     assert_eq!(selected.len(), 1);
     let info = selected[0].root.get_accessibility_info().expect("a role");
     assert!(info.states.as_ref().contains(&AccessibilityState::Selected));
+    for c in clips.iter().filter(|c| !theme_checks::has_class(c, CLIP_SELECTED_CLASS)) {
+        let other = c.root.get_accessibility_info().expect("a role");
+        assert_eq!(
+            other.states.as_ref(),
+            &[AccessibilityState::Unselected],
+            "a clip that is not selected is told as not selected"
+        );
+    }
     for c in &clips {
         let name = c
             .root

@@ -390,10 +390,11 @@ fn result_row<S: BarHost>(app: &RefAny, i: usize, row: &ResultRow, selected: boo
     let row_px = if phone { ROW_PX_PHONE } else { ROW_PX_DESKTOP };
     let colors = if selected { "background: system:selection-background; color: system:selection-text;" } else { "" };
     let font = if phone { 16 } else { 13 };
-    let mut states = vec![];
-    if selected {
-        states.push(AccessibilityState::Selected);
-    }
+    let states = vec![if selected {
+        AccessibilityState::Selected
+    } else {
+        AccessibilityState::Unselected
+    }];
     let described = if row.detail.is_empty() { row.name.clone() } else { format!("{}, {}", row.name, row.detail) };
     let mut dom = Dom::create_div()
         .with_id(AzString::from(format!("{ROW_ID_PREFIX}{i}")))
@@ -491,10 +492,11 @@ fn row<S: BarHost>(app: &RefAny, i: usize, hit: &Hit, command: &Command, ctx: &C
     } else {
         Dom::create_icon(AzString::from(command.icon)).with_css("flex-grow: 0; flex-shrink: 0; font-size: 18px; margin-right: 10px;")
     };
-    let mut states = vec![];
-    if selected {
-        states.push(AccessibilityState::Selected);
-    }
+    let mut states = vec![if selected {
+        AccessibilityState::Selected
+    } else {
+        AccessibilityState::Unselected
+    }];
     if reason.is_some() {
         states.push(AccessibilityState::Unavailable);
     }

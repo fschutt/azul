@@ -1070,6 +1070,159 @@ pub struct VirtualKeyCodeCombo {
     pub keys: VirtualKeyCodeVec,
 }
 
+impl VirtualKeyCodeCombo {
+    /// The combination as a menu shows it: the key names joined by `+`
+    /// (`Ctrl+C`, `Shift+F10`). A key with no name shows as `?`. A screen
+    /// reader is told the same text as the node's keyboard shortcut.
+    ///
+    /// # Returns
+    ///
+    /// The text, empty for a combination of no keys.
+    #[must_use]
+    pub fn to_display_string(&self) -> AzString {
+        let names: alloc::vec::Vec<&str> = self
+            .keys
+            .as_slice()
+            .iter()
+            .map(|key| key_display_text(*key))
+            .collect();
+        AzString::from(names.join("+"))
+    }
+}
+
+/// How a menu writes one key of an accelerator.
+#[allow(clippy::too_many_lines)] // one arm for every key
+const fn key_display_text(key: VirtualKeyCode) -> &'static str {
+    use VirtualKeyCode as K;
+    match key {
+        K::Key1 => "1",
+        K::Key2 => "2",
+        K::Key3 => "3",
+        K::Key4 => "4",
+        K::Key5 => "5",
+        K::Key6 => "6",
+        K::Key7 => "7",
+        K::Key8 => "8",
+        K::Key9 => "9",
+        K::Key0 => "0",
+        K::A => "A",
+        K::B => "B",
+        K::C => "C",
+        K::D => "D",
+        K::E => "E",
+        K::F => "F",
+        K::G => "G",
+        K::H => "H",
+        K::I => "I",
+        K::J => "J",
+        K::K => "K",
+        K::L => "L",
+        K::M => "M",
+        K::N => "N",
+        K::O => "O",
+        K::P => "P",
+        K::Q => "Q",
+        K::R => "R",
+        K::S => "S",
+        K::T => "T",
+        K::U => "U",
+        K::V => "V",
+        K::W => "W",
+        K::X => "X",
+        K::Y => "Y",
+        K::Z => "Z",
+        K::Escape => "Esc",
+        K::Tab => "Tab",
+        K::Space => "Space",
+        K::Return => "Enter",
+        K::Back => "Backspace",
+        K::Delete => "Del",
+        K::Insert => "Ins",
+        K::Home => "Home",
+        K::End => "End",
+        K::PageUp => "Page Up",
+        K::PageDown => "Page Down",
+        K::Left => "Left",
+        K::Right => "Right",
+        K::Up => "Up",
+        K::Down => "Down",
+        K::F1 => "F1",
+        K::F2 => "F2",
+        K::F3 => "F3",
+        K::F4 => "F4",
+        K::F5 => "F5",
+        K::F6 => "F6",
+        K::F7 => "F7",
+        K::F8 => "F8",
+        K::F9 => "F9",
+        K::F10 => "F10",
+        K::F11 => "F11",
+        K::F12 => "F12",
+        K::F13 => "F13",
+        K::F14 => "F14",
+        K::F15 => "F15",
+        K::F16 => "F16",
+        K::F17 => "F17",
+        K::F18 => "F18",
+        K::F19 => "F19",
+        K::F20 => "F20",
+        K::F21 => "F21",
+        K::F22 => "F22",
+        K::F23 => "F23",
+        K::F24 => "F24",
+        K::LControl | K::RControl => "Ctrl",
+        K::LShift | K::RShift => "Shift",
+        K::LAlt | K::RAlt => "Alt",
+        K::LWin | K::RWin => "Super",
+        K::Numpad0 => "Num 0",
+        K::Numpad1 => "Num 1",
+        K::Numpad2 => "Num 2",
+        K::Numpad3 => "Num 3",
+        K::Numpad4 => "Num 4",
+        K::Numpad5 => "Num 5",
+        K::Numpad6 => "Num 6",
+        K::Numpad7 => "Num 7",
+        K::Numpad8 => "Num 8",
+        K::Numpad9 => "Num 9",
+        K::NumpadAdd => "Num +",
+        K::NumpadSubtract => "Num -",
+        K::NumpadMultiply => "Num *",
+        K::NumpadDivide => "Num /",
+        K::NumpadDecimal => "Num .",
+        K::NumpadComma => "Num ,",
+        K::NumpadEnter => "Num Enter",
+        K::NumpadEquals => "Num =",
+        K::Numlock => "Num Lock",
+        K::Scroll => "Scroll Lock",
+        K::Snapshot => "Print Screen",
+        K::Pause => "Pause",
+        K::Minus => "-",
+        K::Plus => "+",
+        K::Equals => "=",
+        K::LBracket => "[",
+        K::RBracket => "]",
+        K::Semicolon => ";",
+        K::Apostrophe => "'",
+        K::Grave => "`",
+        K::Backslash => "\\",
+        K::Slash => "/",
+        K::Period => ".",
+        K::Comma => ",",
+        K::Colon => ":",
+        K::At => "@",
+        K::Asterisk => "*",
+        K::Caret => "^",
+        K::Underline => "_",
+        K::Yen => "¥",
+        K::Copy => "Copy",
+        K::Paste => "Paste",
+        K::Cut => "Cut",
+        K::Compose => "Compose",
+        K::Capital => "Caps Lock",
+        _ => "?",
+    }
+}
+
 impl_option!(
     VirtualKeyCodeCombo,
     OptionVirtualKeyCodeCombo,

@@ -2722,6 +2722,12 @@ impl A11yManager {
 
         // === States from AccessibilityInfo ===
         if let Some(info) = a11y_info {
+            // The shortcut that does what the node does, as a menu writes it.
+            if let Some(combo) = info.accelerator.as_option() {
+                if !combo.keys.as_slice().is_empty() {
+                    builder.set_keyboard_shortcut(combo.to_display_string().as_str());
+                }
+            }
             for state in info.states.as_ref() {
                 match state {
                     AccessibilityState::Unavailable => {
@@ -2729,6 +2735,10 @@ impl A11yManager {
                     }
                     AccessibilityState::Readonly => {
                         builder.set_read_only();
+                    }
+                    // A link that has been followed: the screen reader says "visited".
+                    AccessibilityState::Traversed => {
+                        builder.set_visited();
                     }
                     AccessibilityState::CheckedTrue => {
                         builder.set_toggled(accesskit::Toggled::True);
@@ -4359,6 +4369,83 @@ mod autotest_generated {
         );
         assert_eq!(node.is_expanded(), Some(false));
         assert_eq!(node.toggled(), Some(Toggled::False));
+    }
+
+    #[test]
+    fn build_node_tells_an_item_that_is_unselected_as_not_selected() {
+        let node_of = |states: Vec<AccessibilityState>| {
+            let mut a11y = info(AccessibilityRole::PageTab);
+            a11y.states = states.into();
+            A11yManager::build_node(
+                &NodeData::create_node(NodeType::Div),
+                &plain_hot(),
+                None,
+                Some(&a11y),
+                1.0,
+            )
+        };
+        assert_eq!(
+            node_of(vec![AccessibilityState::Unselected]).is_selected(),
+            Some(false),
+            "unselected is told as not selected"
+        );
+        for order in [
+            vec![AccessibilityState::Unselected, AccessibilityState::Selected],
+            vec![AccessibilityState::Selected, AccessibilityState::Unselected],
+        ] {
+            assert_eq!(
+                node_of(order).is_selected(),
+                Some(true),
+                "selected wins whichever state comes first"
+            );
+        }
+        assert_eq!(
+            node_of(Vec::new()).is_selected(),
+            None,
+            "an item with no selection state is not told as one that can be selected"
+        );
+    }
+
+    #[test]
+    fn build_node_tells_a_visited_link() {
+        let mut a11y = info(AccessibilityRole::Link);
+        a11y.states = vec![AccessibilityState::Traversed].into();
+        let node = A11yManager::build_node(
+            &NodeData::create_node(NodeType::Div),
+            &plain_hot(),
+            None,
+            Some(&a11y),
+            1.0,
+        );
+        assert!(node.is_visited());
+    }
+
+    #[test]
+    fn build_node_tells_the_accelerator_as_the_keyboard_shortcut() {
+        use azul_core::window::{VirtualKeyCode, VirtualKeyCodeCombo, VirtualKeyCodeVec};
+
+        let mut a11y = info(AccessibilityRole::MenuItem);
+        a11y.accelerator = Some(VirtualKeyCodeCombo {
+            keys: VirtualKeyCodeVec::from_vec(vec![VirtualKeyCode::LControl, VirtualKeyCode::S]),
+        })
+        .into();
+        let node = A11yManager::build_node(
+            &NodeData::create_node(NodeType::Div),
+            &plain_hot(),
+            None,
+            Some(&a11y),
+            1.0,
+        );
+        assert_eq!(node.keyboard_shortcut(), Some("Ctrl+S"));
+
+        let none = A11yManager::build_node(
+            &NodeData::create_node(NodeType::Div),
+            &plain_hot(),
+            None,
+            Some(&info(AccessibilityRole::MenuItem)),
+            1.0,
+        );
+        assert_eq!(none.keyboard_shortcut(), None, "no accelerator, no shortcut");
     }
 
     #[test]

@@ -1189,3 +1189,39 @@ mod autotest_generated {
         );
     }
 }
+
+#[cfg(test)]
+mod accelerator_display_tests {
+    use super::*;
+
+    fn combo(keys: &[VirtualKeyCode]) -> VirtualKeyCodeCombo {
+        VirtualKeyCodeCombo {
+            keys: VirtualKeyCodeVec::from_vec(keys.to_vec()),
+        }
+    }
+
+    #[test]
+    fn a_combination_reads_as_its_key_names_joined_by_plus() {
+        assert_eq!(
+            combo(&[VirtualKeyCode::LControl, VirtualKeyCode::S])
+                .to_display_string()
+                .as_str(),
+            "Ctrl+S"
+        );
+        assert_eq!(
+            combo(&[
+                VirtualKeyCode::RControl,
+                VirtualKeyCode::LShift,
+                VirtualKeyCode::F10
+            ])
+            .to_display_string()
+            .as_str(),
+            "Ctrl+Shift+F10"
+        );
+        assert_eq!(
+            combo(&[VirtualKeyCode::Delete]).to_display_string().as_str(),
+            "Del"
+        );
+        assert_eq!(combo(&[]).to_display_string().as_str(), "");
+    }
+}

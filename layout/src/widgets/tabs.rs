@@ -2199,13 +2199,7 @@ impl TabHeader {
                         // comes from the tab's own text.
                         .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                             role: azul_core::a11y::AccessibilityRole::PageTab,
-                            states: if tab_is_active {
-                                azul_core::a11y::AccessibilityStateVec::from_vec(vec![
-                                    azul_core::a11y::AccessibilityState::Selected,
-                                ])
-                            } else {
-                                azul_core::a11y::AccessibilityStateVec::from_const_slice(&[])
-                            },
+                            states: crate::widgets::roving::selection_states(tab_is_active),
                             ..Default::default()
                         });
                     if on_click_is_some {
@@ -2784,11 +2778,7 @@ impl TabHeader {
                 .with_accessibility_info(AccessibilityInfo {
                     role: AccessibilityRole::PageTab,
                     accessibility_name: OptionString::Some(label.clone()),
-                    states: if selected {
-                        AccessibilityStateVec::from_vec(vec![AccessibilityState::Selected])
-                    } else {
-                        AccessibilityStateVec::from_const_slice(&[])
-                    },
+                    states: crate::widgets::roving::selection_states(selected),
                     ..Default::default()
                 });
             if on_click_is_some {
@@ -4426,13 +4416,7 @@ extern "C" fn on_tab_key(mut refany: RefAny, mut info: CallbackInfo) -> Update {
     roving::move_stop(&mut info, &tabs, target);
     // The activated tab is the selected one from now on - announced live,
     // before the app's rebuild (if it rebuilds at all) publishes it.
-    roving::announce_chosen(
-        &mut info,
-        &tabs,
-        target,
-        azul_core::a11y::AccessibilityState::Selected,
-        None,
-    );
+    roving::announce_selected(&mut info, &tabs, target);
 
     let Some(mut dataset) = refany.downcast_mut::<TabLocalDataset>() else {
         return Update::DoNothing;
@@ -6264,7 +6248,7 @@ mod autotest_generated {
 
     #[test]
     fn every_tab_is_a_page_tab_and_the_active_one_says_it_is_selected() {
-        use azul_core::a11y::{AccessibilityRole, AccessibilityState::Selected};
+        use azul_core::a11y::{AccessibilityRole, AccessibilityState::{Selected, Unselected}};
 
         for with_on_click in [true, false] {
             let user = RefAny::new(ClickLog::default());
@@ -6284,7 +6268,7 @@ mod autotest_generated {
                     rv::declared(&styled, page_tab(i)),
                     Some((
                         AccessibilityRole::PageTab,
-                        if i == 1 { vec![Selected] } else { Vec::new() }
+                        if i == 1 { vec![Selected] } else { vec![Unselected] }
                     )),
                     "on_click={with_on_click}: tab {i}",
                 );
@@ -6294,7 +6278,7 @@ mod autotest_generated {
 
     #[test]
     fn an_arrow_announces_the_tab_it_activates() {
-        use azul_core::a11y::AccessibilityState::Selected;
+        use azul_core::a11y::AccessibilityState::{Selected, Unselected};
 
         let user = RefAny::new(ClickLog::default());
         let styled = tab_page(three_tabs(0, &user));
@@ -6302,9 +6286,9 @@ mod autotest_generated {
         assert_eq!(
             rv::announced_states(&changes),
             vec![
-                (page_tab(0), Vec::new()),
+                (page_tab(0), vec![Unselected]),
                 (page_tab(1), vec![Selected]),
-                (page_tab(2), Vec::new()),
+                (page_tab(2), vec![Unselected]),
             ],
         );
     }

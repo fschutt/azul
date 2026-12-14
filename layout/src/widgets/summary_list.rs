@@ -1567,13 +1567,7 @@ extern "C" fn on_row_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     }
     let (target_index, target_id) = row_identity(&mut info, rows[target]).unwrap_or((0, 0));
     if !shift {
-        roving::announce_chosen(
-            &mut info,
-            &rows,
-            target,
-            azul_core::a11y::AccessibilityState::Selected,
-            None,
-        );
+        roving::announce_selected(&mut info, &rows, target);
     }
     let mut event = SummaryListEvent::create(SummaryListEventKind::Select, target_index, target_id);
     event.shift = shift;
@@ -2085,13 +2079,7 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
                         accessible_name
                     })
                     .into(),
-                    states: if selected {
-                        azul_core::a11y::AccessibilityStateVec::from_vec(alloc::vec![
-                            azul_core::a11y::AccessibilityState::Selected,
-                        ])
-                    } else {
-                        azul_core::a11y::AccessibilityStateVec::from_const_slice(&[])
-                    },
+                    states: roving::selection_states(selected),
                     ..Default::default()
                 })
                 .with_dataset(Some(data).into())
@@ -2328,6 +2316,12 @@ mod summary_list_tests {
         assert_eq!(
             info.states.as_ref(),
             &[azul_core::a11y::AccessibilityState::Selected]
+        );
+        let other = invoice.root.get_accessibility_info().expect("a role");
+        assert_eq!(
+            other.states.as_ref(),
+            &[azul_core::a11y::AccessibilityState::Unselected],
+            "a row that is not selected is told as not selected"
         );
         assert_ne!(
             welcome.root.get_style(),

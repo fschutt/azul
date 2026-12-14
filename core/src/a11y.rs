@@ -433,7 +433,8 @@ pub enum AccessibilityState {
     Unavailable,
     /// The element is selected.
     Selected,
-    /// The element has the keyboard focus.
+    /// The element has the keyboard focus. A screen reader learns the focus
+    /// from the tree's focused node, so the bridge does not read this state.
     Focused,
     /// The element is checked, toggled, or in an "on" state.
     CheckedTrue,
@@ -441,7 +442,8 @@ pub enum AccessibilityState {
     CheckedFalse,
     /// The element's content cannot be edited by the user.
     Readonly,
-    /// The element is the default action in a dialog or form.
+    /// The element is the default action in a dialog or form. AccessKit has
+    /// no property for it, so the bridge does not tell it.
     Default,
     /// The element is expanded, showing its child items.
     Expanded,
@@ -453,11 +455,13 @@ pub enum AccessibilityState {
     Offscreen,
     /// The element can accept keyboard focus.
     Focusable,
-    /// The element is a container whose children can be selected.
+    /// The element can be selected. A screen reader is told by `Selected`
+    /// and `Unselected`, so the bridge does not read this state.
     Selectable,
-    /// The element is a hyperlink.
+    /// The element is a hyperlink. The link role says it: the bridge reads
+    /// the role and does not read this state.
     Linked,
-    /// The element is a hyperlink that has been visited.
+    /// The element is a hyperlink that has been visited (told as `visited`).
     Traversed,
     /// The element allows multiple of its children to be selected at once.
     Multiselectable,

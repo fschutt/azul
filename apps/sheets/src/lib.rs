@@ -2493,7 +2493,7 @@ fn sheet_tabs(s: &AppState, app: &RefAny) -> Dom {
         let states = if active {
             AccessibilityStateVec::from_vec(vec![AccessibilityState::Selected])
         } else {
-            AccessibilityStateVec::from_vec(Vec::new())
+            AccessibilityStateVec::from_vec(vec![AccessibilityState::Unselected])
         };
         tabs.add_child(
             Dom::create_div()

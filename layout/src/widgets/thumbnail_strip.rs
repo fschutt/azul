@@ -824,11 +824,7 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
                 .with_accessibility_info(AccessibilityInfo {
                     role: AccessibilityRole::ListItem,
                     accessibility_name: Some(name).into(),
-                    states: if selected {
-                        AccessibilityStateVec::from_vec(alloc::vec![AccessibilityState::Selected])
-                    } else {
-                        AccessibilityStateVec::from_const_slice(&[])
-                    },
+                    states: roving::selection_states(selected),
                     ..Default::default()
                 })
                 .with_callbacks(callbacks.into())
@@ -1346,6 +1342,12 @@ mod thumbnail_strip_tests {
         assert_eq!(item.role, AccessibilityRole::ListItem);
         assert_eq!(item.accessibility_name.as_ref().map(|n| n.as_str().to_string()), Some(String::from("Slide 2")));
         assert!(item.states.as_ref().contains(&AccessibilityState::Selected));
+        let other = kids[1].root.get_accessibility_info().expect("a11y");
+        assert_eq!(
+            other.states.as_ref(),
+            &[AccessibilityState::Unselected],
+            "an item that is not selected is told as not selected"
+        );
         assert_ne!(kids[1].root.get_style(), kids[2].root.get_style(), "the selection shows");
     }
 

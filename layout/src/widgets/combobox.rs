@@ -1109,6 +1109,7 @@ impl ComboBox {
                     // Each option is an item within the popup list.
                     .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                         role: azul_core::a11y::AccessibilityRole::ListItem,
+                        states: crate::widgets::roving::selection_states(false),
                         ..Default::default()
                     })
                     .with_callbacks(
@@ -1616,13 +1617,7 @@ fn show_active_option(
             decl::fill(if is_active { fill } else { ColorU::TRANSPARENT }),
         );
     }
-    crate::widgets::roving::announce_chosen(
-        info,
-        options,
-        active,
-        azul_core::a11y::AccessibilityState::Selected,
-        None,
-    );
+    crate::widgets::roving::announce_selected(info, options, active);
 }
 
 /// Option click handler. The hit node is the clicked option's `<p>`; its index is
