@@ -131,6 +131,10 @@ mod data_table_mouse_test;
 #[path = "data_table_check_test.rs"]
 mod data_table_check_test;
 
+#[cfg(test)]
+#[path = "data_table_a11y_test.rs"]
+mod data_table_a11y_test;
+
 // ---- the types the app sees ----
 
 /// What a column holds: how it sorts and how its filter reads.
@@ -2760,6 +2764,15 @@ pub(crate) const CHECK_ICON_PX: f32 = 20.0;
 pub(crate) mod words {
     use alloc::string::String;
 
+    /// Where a row is among the rows shown, as the grid's value and the scroll bar of the rows say it: "Row 3 of 1,000"
+    /// (`position` 0 = the first row shown).
+    pub(crate) fn row_of(position: u32, shown: u32) -> String {
+        alloc::format!("Row {} of {}", super::grouped(position + 1), super::grouped(shown))
+    }
+    /// Where a column is among the columns, as the scroll bar of the columns says it: "Column 2 of 5" (`index` 0 = the first).
+    pub(crate) fn column_of(index: u32, columns: u32) -> String {
+        alloc::format!("Column {} of {}", super::grouped(index + 1), super::grouped(columns))
+    }
     /// What a screen reader calls the box of the row shown at `position` (0 = the first row shown).
     pub(crate) fn select_row(position: u32) -> String {
         alloc::format!("Select row {}", position + 1)
@@ -3084,7 +3097,7 @@ fn cursor_value(t: &DataTable, shown: u32) -> String {
         .into_option()
         .and_then(|r| t.view.position_of(r, t.row_count).into_option());
     match position {
-        Some(p) => alloc::format!("Row {} of {}, {column}", grouped(p + 1), grouped(shown)),
+        Some(p) => alloc::format!("{}, {column}", words::row_of(p, shown)),
         None => alloc::format!("{} rows", grouped(shown)),
     }
 }
@@ -3501,7 +3514,8 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
                 .with_child(text_line(AzString::from(text))),
         );
     }
-    let bar = |b: &ScrollBar, vertical: bool, name: &'static str| -> Dom {
+    // A scroll bar says where the view is, as a screen reader needs it: the first row (or column) in view among all of them.
+    let bar = |b: &ScrollBar, vertical: bool, name: &'static str, value: String| -> Dom {
         let (x, y, w, h) = b.track;
         let mut track = part(DATA_TABLE_OVERLAY_BASE, &look.track);
         track.extend(place(x, y, w, h));
@@ -3514,10 +3528,10 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         Dom::create_div()
             .with_ids_and_classes(IdOrClassVec::from_const_slice(TRACK_CLASS))
             .with_css_props(CssPropertyWithConditionsVec::from_vec(track))
-            .with_accessibility_info(AccessibilityInfo::named(
-                AzString::from_const_str(name),
-                AccessibilityRole::ScrollBar,
-            ))
+            .with_accessibility_info(AccessibilityInfo {
+                accessibility_value: Some(AzString::from(value)).into(),
+                ..AccessibilityInfo::named(AzString::from_const_str(name), AccessibilityRole::ScrollBar)
+            })
             .with_child(
                 Dom::create_div()
                     .with_ids_and_classes(IdOrClassVec::from_const_slice(THUMB_CLASS))
@@ -3525,10 +3539,11 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
             )
     };
     if let Some(v) = &geo.vbar {
-        children.push(bar(v, true, "Rows"));
+        children.push(bar(v, true, "Rows", words::row_of(geo.top, geo.shown)));
     }
     if let Some(h) = &geo.hbar {
-        children.push(bar(h, false, "Columns"));
+        let columns = u32::try_from(columns.len()).unwrap_or(u32::MAX);
+        children.push(bar(h, false, "Columns", words::column_of(geo.left, columns)));
     }
 
     // The rows' root, the DOM of the table's VirtualView: a column at the box the view really has
