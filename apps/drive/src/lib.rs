@@ -382,6 +382,8 @@ mod ui_sidebar;
 mod ui_view;
 /// The folder sync on worker threads, and what starts it.
 mod sync_jobs;
+/// The window's readings of the clock and the disk, fixed by a test build's script so that a picture is the same twice.
+mod outside;
 // The E2E commands a scenario drives the folder sync with (e2e/COMMANDS.md): registered only
 // when AZ_E2E or AZ_DEBUG is set.
 mod e2e;
@@ -1478,6 +1480,8 @@ pub(crate) struct DriveState {
     /// The paid checkouts' period tokens until each buys its drive a month: one 0600 file per
     /// drive in `period-tokens` beside the drives file.
     pub period_tokens: azcloud_kit::PeriodTokenStore,
+    /// What the window reads of the clock and the disk to show it: the real ones, or the fixed ones of a test build's script.
+    pub outside: outside::Outside,
     /// When each Azlin drive's period is looked at next (a day, an hour after a failure).
     pub redemptions: periods::Schedule,
     /// The drives' storage and token server problems as the user sees them.
@@ -2157,7 +2161,7 @@ pub(crate) fn start_find(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         show_hidden: s.settings.show_hidden,
         ignore_files: s.settings.search_ignore_files,
         subfolders: s.settings.search_subfolders,
-        refine: s.refines.to_refine(&chrono::Local::now()),
+        refine: s.refines.to_refine(&s.outside.local_now()),
     };
     s.find_serial += 1;
     let serial = s.find_serial;
@@ -2817,8 +2821,8 @@ pub(crate) fn refresh_disks(s: &mut DriveState) {
     let mut home = None;
     for slot in &s.slots {
         if let DriveLocation::Local { root } = &slot.entry.location {
-            if let Some(space) = FilePath::create(root.as_str()).disk_space().into_option() {
-                found.push((slot.entry.id.clone(), (space.total, space.free)));
+            if let Some(space) = s.outside.disk(root.as_str()) {
+                found.push((slot.entry.id.clone(), space));
             }
             if slot.entry.id == HOME_ID {
                 home = Some(PathBuf::from(root));
@@ -3406,6 +3410,10 @@ pub(crate) extern "C" fn on_job_done(
             if serial != s.list_serial {
                 return Update::DoNothing; // another folder or drive by now
             }
+            let mut batch = batch;
+            for entry in &mut batch {
+                entry.modified = s.outside.seen(entry.modified);
+            }
             scanned(&mut info, &handle, s, batch, done, error);
             // A new Azlin drive this run made and could not set up at once, or a setup of this
             // computer that stopped halfway, goes on now (`encryption::resume_wanted`); a drive that
@@ -3419,6 +3427,13 @@ pub(crate) extern "C" fn on_job_done(
             if serial != s.list_serial {
                 return Update::DoNothing;
             }
+            let stats: Vec<listing::Stat> = stats
+                .into_iter()
+                .map(|stat| listing::Stat {
+                    modified: s.outside.seen(stat.modified),
+                    ..stat
+                })
+                .collect();
             let mut changed = listing::apply_stats(&mut s.entries, &stats);
             if let Some(find) = s.find.as_mut() {
                 // The search's rows in view were asked for (a result's key is the drive's).
@@ -3866,12 +3881,17 @@ pub(crate) extern "C" fn on_job_done(
             searched,
             end,
         } => {
+            let outside = s.outside;
             let Some(find) = s.find.as_mut().filter(|f| f.serial == serial) else {
                 return Update::DoNothing; // an older search, or none open any more
             };
             // How many files were read counts in the ranking (BM25's corpus): before the merge.
             find.phase = phase;
             find.searched = searched;
+            let mut batch = batch;
+            for found in &mut batch {
+                found.entry.modified = outside.seen(found.entry.modified);
+            }
             find.merge(batch);
             let mut removed = false;
             if let Some(end) = end {
@@ -4503,6 +4523,7 @@ impl DriveState {
             claims: claims_clock::ClaimsClock::default(),
             in_flight: Vec::new(),
             period_tokens,
+            outside: outside::Outside::of_this_run(),
             redemptions: periods::Schedule::default(),
             problems: problems::Problems::default(),
             pending_lockdowns: HashMap::new(),

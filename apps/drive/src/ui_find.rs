@@ -462,6 +462,7 @@ fn snippet_cell(s: &DriveState, entry: &Entry, line: Option<&find::FoundLine>, q
                 entry,
                 Column::Type,
                 s.settings.show_extensions,
+                s.outside.now(),
             )))),
     }
 }

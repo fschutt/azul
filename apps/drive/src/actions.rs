@@ -610,7 +610,8 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
             let show_extensions = s.settings.show_extensions;
             let entries: Vec<browse::Entry> = s.visible_entries().into_iter().cloned().collect();
             let refs: Vec<&browse::Entry> = entries.iter().collect();
-            s.settings.columns.fit(&refs, show_extensions);
+            let now = s.outside.now();
+            s.settings.columns.fit(&refs, show_extensions, now);
             save_settings(info, app, s);
         }
         Action::Options => {

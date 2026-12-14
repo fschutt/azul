@@ -213,7 +213,7 @@ pub(crate) fn preview_pane(s: &DriveState, app: &RefAny, _dark: bool) -> Dom {
 /// Location, and where something syncs its state), and at the foot Open and Copy link.
 pub(crate) fn preview_info(s: &DriveState, app: &RefAny) -> Option<Dom> {
     let entry = s.preview_subject()?;
-    let kind = crate::model::cell_text(entry, browse::Column::Type, s.settings.show_extensions);
+    let kind = crate::model::cell_text(entry, browse::Column::Type, s.settings.show_extensions, s.outside.now());
     let row = |key: &str, value: String| {
         Dom::create_div()
             .with_css(look::PREVIEW_ROW)

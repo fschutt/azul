@@ -81,7 +81,7 @@ fn columns_can_be_added_resized_and_sized_to_fit() {
     columns.resize(Column::Size, 150.0);
     assert_eq!(columns.width(Column::Size), 150.0);
     let long = file("a-very-long-file-name-that-needs-room.txt", 1, 0);
-    columns.fit(&[&long], true);
+    columns.fit(&[&long], true, 0);
     assert!(
         columns.width(Column::Name) > 250.0,
         "{}",
@@ -175,14 +175,15 @@ fn the_cells_say_the_short_date_and_the_kind() {
     let _words = crate::l10n::in_english();
     // 12 October 2009, 17:50 UTC: the 12th or the 13th in a zone, whichever this computer is in.
     let old = file("lake-house.png", 1_600, 1_255_369_830);
-    let date = cell_text(&old, Column::Modified, true);
+    let now = Local::now().timestamp();
+    let date = cell_text(&old, Column::Modified, true, now);
     assert!(date.ends_with(" Oct 2009"), "{date}");
     assert!(!date.contains("2009-10"), "{date}");
-    assert_eq!(cell_text(&old, Column::Type, true), old.kind());
-    assert_eq!(cell_text(&old, Column::Name, true), "lake-house.png");
+    assert_eq!(cell_text(&old, Column::Type, true, now), old.kind());
+    assert_eq!(cell_text(&old, Column::Name, true, now), "lake-house.png");
     let unknown = Entry {
         modified: None,
         ..old
     };
-    assert_eq!(cell_text(&unknown, Column::Modified, true), "");
+    assert_eq!(cell_text(&unknown, Column::Modified, true, now), "");
 }

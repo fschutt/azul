@@ -21,6 +21,12 @@ if [ $# -gt 0 ]; then
 else
     files="redesign.json redesign_quick.json redesign_phone.json redesign_sizes.json redesign_phone_sizes.json redesign_diag.json redesign_diag_phone.json cmdbar.json cmdbar_phone.json cmdbar_text_size.json"
 fi
+# The window's clock and its disk are fixed, so that a picture is the same in every run (apps/drive/src/outside.rs; read by a
+# build with the cargo feature test-hooks only): 15 June 2026, 09:41 UTC, and a volume of 512 GB of which 320 GB are free. A
+# file that a run writes shows 09:41, a file dated in a file below names the year of the fixed clock.
+now=1781516460
+year=2026
+disk=512000000000,320000000000
 shots=${AZ_E2E_SHOT_DIR:-$PWD/demo-out/azdrive-shots}
 logs=${AZDRIVE_E2E_LOGS:-$PWD/demo-out/azdrive-e2e}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/azdrive-e2e-redesign.XXXXXX")
@@ -52,8 +58,7 @@ for file in $files; do
         columns*)
             # files of other days, for the Date modified column's short dates: one of this year (15 January), two of the
             # year before, one of today (the time alone); their names sort before the phone's file-NNN rows;
-            # touch -t reads YYYYMMDDhhmm
-            year=$(date +%Y)
+            # touch -t reads YYYYMMDDhhmm; the year is the fixed clock's
             last=$((year - 1))
             printf 'a,b\n1,2\n' > "$dir/home/budget.csv"
             printf 'rain all day\n' > "$dir/home/diary.txt"
@@ -68,6 +73,8 @@ for file in $files; do
     log=$logs/$stem.log
     status=0
     AZ_BACKEND=headless \
+    AZDRIVE_E2E_NOW="$now" \
+    AZDRIVE_E2E_DISK="$disk" \
     AZ_E2E="$here/e2e/$file" \
     AZ_E2E_SHOT_DIR="$shots/$stem" \
     AZLIN_DATA="$dir/data" \

@@ -572,6 +572,7 @@ fn every_field_of_the_state_is_on_one_of_the_three_lists() {
         presence: _,
         claims: _,
         in_flight: _,
+        outside: _,
         redemptions: _,
         problems: _,
         pending_lockdowns: _,

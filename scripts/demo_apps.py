@@ -101,6 +101,7 @@ def load(path=MANIFEST):
         app.setdefault("weight", 1)
         app.setdefault("docker", False)
         app.setdefault("features", [])
+        app.setdefault("e2e_features", [])   # the cargo features of the QA build only, besides `features` (AzDrive: test-hooks, its scripts' fixed clock and disk)
         app.setdefault("needs", [])
         app.setdefault("known_failing", {})
         app.setdefault("engine_ok", {})

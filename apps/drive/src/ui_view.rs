@@ -1047,7 +1047,7 @@ extern "C" fn on_column_edge_fit(mut data: RefAny, mut info: CallbackInfo) -> Up
         let entries: Vec<Entry> = s.visible_entries().into_iter().cloned().collect();
         let refs: Vec<&Entry> = entries.iter().collect();
         let mut fitted = s.settings.columns.clone();
-        fitted.fit(&refs, show_extensions);
+        fitted.fit(&refs, show_extensions, s.outside.now());
         let width = fitted.width(column);
         s.settings.columns.resize(column, width);
         save_settings(info, app, s);
@@ -1141,6 +1141,7 @@ fn details_row(s: &DriveState, app: &RefAny, entry: &Entry, alt: bool) -> Dom {
                     entry,
                     c.column,
                     s.settings.show_extensions,
+                    s.outside.now(),
                 ))),
                 "opacity: 0.8;",
             ),
@@ -1228,7 +1229,7 @@ pub(crate) fn size_text(s: &DriveState, entry: &Entry) -> String {
             .map(|n| browse::counted(*n, "item", "items"))
             .unwrap_or_default();
     }
-    model::cell_text(entry, Column::Size, s.settings.show_extensions)
+    model::cell_text(entry, Column::Size, s.settings.show_extensions, s.outside.now())
 }
 
 /// A cell of the icon layouts: the big icon over the name, in a box of the layout's fixed size
@@ -1437,7 +1438,7 @@ pub(crate) fn folder_model(s: &DriveState, width: f32) -> FolderModel<'_> {
             .collect();
         (visible, groups)
     } else if grouped {
-        let now = actions::now_secs() as i64;
+        let now = s.outside.now();
         let mut order = Vec::with_capacity(visible.len());
         let mut groups = Vec::new();
         for g in model::group_entries(&visible, s.view_grouping(), now) {
@@ -1516,7 +1517,7 @@ pub(crate) fn shown_order(s: &DriveState) -> Vec<&Entry> {
         return s.visible_entries();
     }
     let visible = s.visible_entries();
-    let now = actions::now_secs() as i64;
+    let now = s.outside.now();
     model::group_entries(&visible, s.view_grouping(), now)
         .into_iter()
         .flat_map(|g| g.entries)

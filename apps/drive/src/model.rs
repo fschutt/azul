@@ -693,14 +693,12 @@ impl Default for ColumnLayout {
 }
 
 /// What a cell of the Details layout says. The Date modified cell is the short date
-/// ([`browse::short_modified`]); the full stamp is its tooltip's.
+/// ([`browse::short_modified`]) as of `now` (the window's, seconds since 1970); the full stamp is its tooltip's.
 #[must_use]
-pub fn cell_text(entry: &Entry, column: Column, show_extensions: bool) -> String {
+pub fn cell_text(entry: &Entry, column: Column, show_extensions: bool, now: i64) -> String {
     match column {
         Column::Name => entry.display_name(show_extensions),
-        Column::Modified => {
-            browse::short_modified(entry.modified, Local::now().timestamp(), &Local)
-        }
+        Column::Modified => browse::short_modified(entry.modified, now, &Local),
         Column::Type => entry.kind(),
         Column::Size => browse::format_size(entry.size),
         Column::Path => entry.key.clone(),
@@ -762,15 +760,15 @@ impl ColumnLayout {
     }
 
     /// "Size all columns to fit": every column as wide as its widest text
-    /// (the header's too).
-    pub fn fit(&mut self, entries: &[&Entry], show_extensions: bool) {
+    /// (the header's too), the dates as of `now`.
+    pub fn fit(&mut self, entries: &[&Entry], show_extensions: bool, now: i64) {
         const CHAR_PX: f32 = 7.0;
         const PADDING_PX: f32 = 24.0;
         const ICON_PX: f32 = 24.0;
         for c in &mut self.columns {
             let longest = entries
                 .iter()
-                .map(|e| cell_text(e, c.column, show_extensions).chars().count())
+                .map(|e| cell_text(e, c.column, show_extensions, now).chars().count())
                 .max()
                 .unwrap_or(0)
                 .max(azul_appkit::l10n::t_label(c.column.label()).chars().count());

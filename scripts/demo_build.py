@@ -310,7 +310,7 @@ def desktop(args, job):
         cmd = ["cargo", "build", "--release", "-p", app["cargo_package"], "--bin", pkg, "--message-format=json-render-diagnostics"]
         if args.target:
             cmd += ["--target", args.target]
-        for f in app["features"]:
+        for f in app["features"] + (app["e2e_features"] if variant else []):
             cmd += ["--features", f]
         code, jpath, epath = job.run_cargo(cmd, env, tag)
         gate = None
