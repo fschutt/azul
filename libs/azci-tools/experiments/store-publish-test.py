@@ -8,6 +8,10 @@ What it proves:
   4. `write` compares GO with the exact text first (case, a trailing blank, an empty value: refused, before any other check),
      needs both secrets, and runs only upload.py (a copy of the script in a work tree with a fake upload.py that records its arguments);
      it never runs ingest.sh and never calls `gh`
+  4b. the dry run and the upload that takes its files (a fake `gh`, the real upload.py and store-join.py in a work tree): `list` writes the list and the meta file of
+     the run; `fetch-dry-run` refuses a bad id before any call of `gh`, a run that is not a successful dry run of this workflow on master, a missing or expired
+     artifact, an artifact of another run, deciding files that are not the ones of the dry run, and files that are not the list (one wrong digest, one wrong size,
+     both, an object that the list does not name, an object that the files do not have); `write upload` runs upload.py with the list and sends the objects
   5. the workflow .github/workflows/tools-store.yml (read as text): the secrets are named in one step, the last step of the job `write`; the job `ingest`
      has no environment and no secret; `write` has the environment, needs `ingest` and does not run for dry-run; the actions are pinned to a commit
   6. store-join.py: the artifact lists of two runs are one list; an entry with the same key as an earlier one is not listed twice; an entry that a rule of the
@@ -124,6 +128,7 @@ def main():
     (tree / "libs" / "azci-tools" / "ingest.sh").write_text('echo "ingest.sh must not run" >> %s\n' % str(work / "ingest-ran.txt"))
     (tree / "azci-out").mkdir()
     (tree / "azci-out" / "ingest.json").write_text("{}")
+    (tree / "azci-out" / "dry-run-list.json").write_text("{}")
     s = exp / "store-publish.sh"
     gh_calls_before = calls.read_text()
     secrets = {"AZCI_TURSO_URL": "libsql://nowhere.invalid", "AZCI_TURSO_TOKEN": "tok"}
@@ -141,7 +146,7 @@ def main():
     check("write: no operation is refused", code == 2 and not record.exists(), "%d %s" % (code, out))
 
     # the three that are allowed run exactly upload.py with the arguments below, and nothing else
-    want = {"migrate": "--migrate", "upload": "azci-out", "recompress": "--recompress azci-out"}
+    want = {"migrate": "--migrate", "upload": "--list azci-out/dry-run-list.json azci-out", "recompress": "--recompress azci-out"}
     for op, args in want.items():
         if record.exists():
             record.write_text("")
@@ -153,6 +158,11 @@ def main():
     (tree / "azci-out" / "ingest.json").unlink()
     code, out = run(s, ["write", "upload"], env_extra=dict(secrets, GO=GO), path_front=fake, cwd=tree)
     check("write upload: no folder from the job ingest is an error", code == 1 and "azci-out/ingest.json is missing" in out, "%d %s" % (code, out))
+    (tree / "azci-out" / "ingest.json").write_text("{}")
+    (tree / "azci-out" / "dry-run-list.json").unlink()
+    record.write_text("")
+    code, out = run(s, ["write", "upload"], env_extra=dict(secrets, GO=GO), path_front=fake, cwd=tree)
+    check("write upload: without the list of the dry run it stops before upload.py", code == 1 and "dry-run-list.json is missing" in out and record.read_text() == "", "%d %s" % (code, out))
 
     # 7. prepare, end to end with a fake gh (run view, run download), a fake sudo and a fake ingest.sh: the files of the runs land in azci-out
     ptree = work / "ptree"
@@ -311,6 +321,191 @@ def main():
     code, out = run(exp2 / "store-publish.sh", ["make-folder"], path_front=fake, cwd=tree2)
     check("make-folder: without azci-out/ingest.json it stops and builds nothing", code == 1 and "ingest.json is missing" in out and not (tree2 / "azci-store").exists() and not (tree2 / "azci-build.log").exists(), "%d %s" % (code, out))
 
+    # 4c. the dry run and the upload that takes its files. The real upload.py and store-join.py, a fake `gh` that serves the files of a run from a folder.
+    import hashlib
+    import sqlite3
+    ident = work / "policy-identity.json"
+    ident.write_text(json.dumps({"default": "identity", "kinds": {}}))
+    dtree = work / "dtree"
+    dlib = dtree / "libs" / "azci-tools"
+    (dlib / "experiments").mkdir(parents=True)
+    for name in ("store-publish.sh", "store-join.py"):
+        shutil.copy(HERE / name, dlib / "experiments" / name)
+    for name in ("upload.py", "tools.json", "store-encoding.json", "store-exclusions.json", "store-rekey.json"):
+        shutil.copy(HERE.parent / name, dlib / name)
+    contents = {"grep.webc": b"a module that compresses well " * 3000, "sed.wasm": os.urandom(70_000), "rustc.wasmu": b"compiled code of a function " * 4000}
+    (dtree / "azci-out" / "files").mkdir(parents=True)
+    for name, data in contents.items():
+        (dtree / "azci-out" / "files" / name).write_bytes(data)
+    (dtree / "azci-out" / "ingest.json").write_text(json.dumps({"tools": [
+        {"name": n, "version": v, "target": "wasm32-wasix", "ok": True, "file": "files/" + f, "source": "package", "smoke": "{}", "sha256": hashlib.sha256(contents[f]).hexdigest(),
+         "provenance": {"base": {"repo": "x", "ref": "y", "commit": None}, "patches": []}} for n, v, f in (("grep", "3.12.0", "grep.webc"), ("sed", "4.9.0", "sed.wasm"))]}))
+    (dtree / "azci-out" / "artifacts.json").write_text(json.dumps({"artifacts": [
+        {"module": "sha384:" + "ab" * 48, "engine": "7.6.0", "patch_set": "sha384:" + "cd" * 48, "compiler": "llvm-23.1", "settings": "a=b",
+         "target": "x86_64-unknown-linux-gnu", "cpu": "x86-64-v3", "file": "files/rustc.wasmu"}]}))
+    dry_env = {"AZCI_POLICY": str(ident), "GITHUB_RUN_ID": "555", "GITHUB_REF_NAME": "master", "ARTIFACT_RUN": "111", "INGEST_RUNS": "222 333"}
+    code, out = run(dlib / "experiments" / "store-publish.sh", ["list"], env_extra=dry_env, cwd=dtree)
+    check("list: the dry run lists the objects, says that nothing is uploaded, and names its run id for the upload",
+          code == 0 and "Nothing is uploaded before the owner's go" in out and "This dry run is run 555" in out and "input dry_run" in out and "7 days" in out, "%d %s" % (code, out))
+    listing = json.loads((dtree / "azci-out" / "dry-run-list.json").read_text())
+    meta = json.loads((dtree / "azci-out" / "dry-run-meta.json").read_text())
+    check("list: dry-run-list.json has the three objects, each with its key, the sha384 of its plain bytes and its size",
+          len(listing["objects"]) == 3 and all(o["digest"].startswith("sha384:") and o["size"] > 0 and o["key"] for o in listing["objects"]), str(listing)[:300])
+    check("list: dry-run-meta.json names the run, the mode and the six files that decide what is written, with their blob ids",
+          meta["mode"] == "dry-run" and meta["run_id"] == "555" and meta["artifact_run"] == "111" and meta["ingest_runs"] == "222 333" and len(meta["inputs"]) == 6
+          and all(len(v) == 40 for k, v in meta["inputs"].items() if v != "-") and "libs/azci-tools/upload.py" in meta["inputs"], str(meta))
+    dry_files = work / "dry-files"
+    shutil.move(str(dtree / "azci-out"), str(dry_files))
+
+    ghdir = work / "fetch-gh"
+    ghdir.mkdir()
+    (ghdir / "gh").write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "$*" >> "$GHDATA/calls.txt"\n'
+        'case "$1 $2" in\n'
+        '  "run view") f="$GHDATA/view-$3.json"; if [ -f "$f" ]; then cat "$f"; else echo "HTTP 404: Not Found" >&2; exit 1; fi ;;\n'
+        '  "run download") id="$3"; dir=""; while [ $# -gt 0 ]; do [ "$1" = -D ] && dir="$2"; shift; done\n'
+        '    [ -d "$GHDATA/files-$id" ] || { echo "no artifact" >&2; exit 1; }\n'
+        '    mkdir -p "$dir/nested" && cp -R "$GHDATA/files-$id/." "$dir/nested/" ;;\n'
+        '  api*) id="${2#*runs/}"; id="${id%%/*}"; f="$GHDATA/art-$id.txt"; [ -f "$f" ] && cat "$f" ;;\n'
+        '  *) echo "unexpected: $*" >&2; exit 1 ;;\n'
+        "esac\n"
+    )
+    (ghdir / "gh").chmod(0o755)
+    good_view = {"conclusion": "success", "event": "workflow_dispatch", "headBranch": "master", "headSha": "abc", "workflowName": "tools store"}
+
+    def scenario(name, view=None, art="false\t2026-12-21T00:00:00Z\n", files=True, edit=None, tree_edit=None, run_id="555"):
+        """A work tree with the scripts and a fake gh for the run `run_id`. edit(folder) changes the files that the artifact holds, tree_edit(tree) the files of the checkout."""
+        base = work / ("fetch-" + name)
+        data = base / "data"
+        data.mkdir(parents=True)
+        tree_n = base / "tree"
+        shutil.copytree(dtree, tree_n)
+        if view is not False:
+            (data / ("view-%s.json" % run_id)).write_text(json.dumps(dict(good_view, **(view or {}))))
+        if art is not None:
+            (data / ("art-%s.txt" % run_id)).write_text(art)
+        if files:
+            shutil.copytree(dry_files, data / ("files-%s" % run_id))
+            if edit:
+                edit(data / ("files-%s" % run_id))
+        if tree_edit:
+            tree_edit(tree_n)
+        env = dict(dry_env, GHDATA=str(data))
+        code, out = run(tree_n / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["fetch-dry-run", run_id], env_extra=env, path_front=ghdir, cwd=tree_n)
+        calls = (data / "calls.txt").read_text() if (data / "calls.txt").exists() else ""
+        return code, out, tree_n, calls
+
+    code, out, ok_tree, calls = scenario("ok")
+    check("fetch-dry-run: a successful dry run of this workflow on master, its files not expired: the files are downloaded (a nested folder is found) and are the list",
+          code == 0 and (ok_tree / "azci-out" / "ingest.json").is_file() and (ok_tree / "azci-out" / "dry-run-list.json").is_file() and "the list is the files: 3 objects" in out
+          and "dry run 555: commit" in out and "are those of the dry run" in out, "%d %s" % (code, out))
+    check("fetch-dry-run: it asks gh for the run, the artifacts and the download, and runs no ingest.sh", "run view 555" in calls and "api repos/fschutt/azul/actions/runs/555/artifacts" in calls and "run download 555" in calls
+          and not (ok_tree / "libs" / "azci-tools" / "ingest.sh").exists(), calls)
+
+    # a bad id stops before any call of gh
+    badtree = work / "fetch-bad"
+    (badtree / "data").mkdir(parents=True)
+    shutil.copytree(dtree, badtree / "tree")
+    for bad in ["../x", "*", "12 3", "5x5", "$(id)"]:
+        code, out = run(badtree / "tree" / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["fetch-dry-run", bad], env_extra={"GHDATA": str(badtree / "data")}, path_front=ghdir, cwd=badtree / "tree")
+        check("fetch-dry-run: %r is not a run id (status 2), and gh is not called" % bad, code == 2 and "not a run id" in out and not (badtree / "data" / "calls.txt").exists(), "%d %s" % (code, out))
+    code, out = run(badtree / "tree" / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["fetch-dry-run"], env_extra={"GHDATA": str(badtree / "data")}, path_front=ghdir, cwd=badtree / "tree")
+    check("fetch-dry-run: no id says what an upload needs, and gh is not called", code == 2 and "needs the run id of the dry run" in out and "Nothing was uploaded" in out and not (badtree / "data" / "calls.txt").exists(), "%d %s" % (code, out))
+    code, out = run(badtree / "tree" / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["fetch-dry-run", "555"], env_extra={"GHDATA": str(badtree / "data"), "AZCI_TURSO_TOKEN": "x"}, path_front=ghdir, cwd=badtree / "tree")
+    check("fetch-dry-run: it runs without the secrets and refuses to start with one", code == 3 and "secrets" in out, "%d %s" % (code, out))
+
+    # the run is not a dry run that can be used
+    for label, change, said in [
+        ("another-branch", {"headBranch": "ci-wip/x"}, "its headBranch is 'ci-wip/x', it must be 'master'"),
+        ("failed", {"conclusion": "failure"}, "its conclusion is 'failure', it must be 'success'"),
+        ("running", {"conclusion": ""}, "its conclusion is ''"),
+        ("other-workflow", {"workflowName": "remote"}, "its workflowName is 'remote', it must be 'tools store'"),
+        ("pushed", {"event": "push"}, "its event is 'push', it must be 'workflow_dispatch'"),
+    ]:
+        code, out, _, calls = scenario(label, view=change)
+        check("fetch-dry-run: a run whose %s: refused, nothing downloaded" % label.replace("-", " "),
+              code == 1 and said in out and "Nothing was uploaded" in out and "run download" not in calls, "%d %s" % (code, out))
+    code, out, _, calls = scenario("unknown", view=False)
+    check("fetch-dry-run: a run that does not exist is refused", code == 1 and "gh run view failed" in out and "run download" not in calls, "%d %s" % (code, out))
+    code, out, _, calls = scenario("no-artifact", art="")
+    check("fetch-dry-run: a run with no artifact azci-out says to run the dry run again", code == 1 and "has no artifact azci-out" in out and "Run the dry run again" in out and "Nothing was uploaded" in out and "run download" not in calls, "%d %s" % (code, out))
+    code, out, _, calls = scenario("expired", art="true\t2026-12-01T10:00:00Z\n")
+    check("fetch-dry-run: expired files: the run and the day are named, the dry run is to be run again, nothing is downloaded",
+          code == 1 and "The files of run 555 expired on 2026-12-01T10:00:00Z" in out and "keeps them 7 days" in out and "Run the dry run again" in out and "Nothing was uploaded" in out and "run download" not in calls, "%d %s" % (code, out))
+    code, out, _, calls = scenario("download-fails", files=False)
+    check("fetch-dry-run: a download that fails is an error, nothing is uploaded", code == 1 and "cannot be downloaded" in out and "Nothing was uploaded" in out, "%d %s" % (code, out))
+    code, out, _, calls = scenario("no-ingest", edit=lambda d: (d / "ingest.json").rename(d / "ingest.txt"))
+    check("fetch-dry-run: an artifact without ingest.json is refused", code == 1 and "holds no ingest.json" in out and "Nothing was uploaded" in out, "%d %s" % (code, out))
+    code, out, _, calls = scenario("no-list", edit=lambda d: (d / "dry-run-list.json").rename(d / "list.txt"))
+    check("fetch-dry-run: an artifact without the list is refused", code == 1 and "has no dry-run-list.json" in out and "Nothing was uploaded" in out, "%d %s" % (code, out))
+
+    def set_meta(**kv):
+        def edit(d):
+            m = json.loads((d / "dry-run-meta.json").read_text())
+            m.update(kv)
+            (d / "dry-run-meta.json").write_text(json.dumps(m))
+        return edit
+    code, out, _, _ = scenario("other-run", edit=set_meta(run_id="556"))
+    check("fetch-dry-run: files that another run made are refused", code == 1 and "are those of run 556" in out and "Nothing was uploaded" in out, "%d %s" % (code, out))
+    code, out, _, _ = scenario("not-a-dry-run", edit=set_meta(mode="folder"))
+    check("fetch-dry-run: files of another mode are refused", code == 1 and "(mode folder)" in out, "%d %s" % (code, out))
+    # master has moved: another commit is fine while the deciding files are the same, and refused when one of them changed
+    code, out, _, _ = scenario("moved", edit=set_meta(sha="0" * 40))
+    check("fetch-dry-run: another commit of master is fine when the deciding files are the same", code == 0 and "are those of the dry run" in out, "%d %s" % (code, out))
+    for name in ("store-encoding.json", "upload.py", "tools.json"):
+        code, out, _, _ = scenario("changed-" + name.replace(".", "-"), tree_edit=lambda t, n=name: (t / "libs" / "azci-tools" / n).write_text((t / "libs" / "azci-tools" / n).read_text() + "\n"))
+        check("fetch-dry-run: %s is not the file of the dry run: refused, named, nothing sent on" % name,
+              code == 1 and "does not have the files of dry run 555: libs/azci-tools/%s" % name in out and "Nothing was uploaded" in out, "%d %s" % (code, out))
+    code, out, _, _ = scenario("no-inputs", edit=set_meta(inputs={}))
+    check("fetch-dry-run: a meta file that records no deciding file is refused", code == 1 and "recorded none of the files that decide what is written" in out, "%d %s" % (code, out))
+
+    # the files are not the list
+    def edit_list(change):
+        def edit(d):
+            spec = json.loads((d / "dry-run-list.json").read_text())
+            change(spec["objects"])
+            (d / "dry-run-list.json").write_text(json.dumps(spec))
+        return edit
+
+    def wrong_digest(o):
+        o[0]["digest"] = "sha384:" + "00" * 48
+
+    def wrong_size(o):
+        o[1]["size"] += 1
+    code, out, t_digest, _ = scenario("wrong-digest", edit=edit_list(wrong_digest))
+    check("fetch-dry-run: one wrong digest: refused, named, nothing uploaded", code == 1 and "the list has sha384:0000" in out and "1 difference." in out and "Nothing was uploaded" in out, "%d %s" % (code, out))
+    code, out, _, _ = scenario("wrong-size", edit=edit_list(wrong_size))
+    check("fetch-dry-run: one wrong size: refused, named, nothing uploaded", code == 1 and "bytes, the list has" in out and "1 difference." in out and "Nothing was uploaded" in out, "%d %s" % (code, out))
+    code, out, _, _ = scenario("wrong-both", edit=edit_list(lambda o: (wrong_digest(o), wrong_size(o))))
+    check("fetch-dry-run: a wrong digest and a wrong size together: both are named", code == 1 and "2 differences" in out and "the list has sha384:0000" in out and "bytes, the list has" in out, "%d %s" % (code, out))
+    code, out, _, _ = scenario("missing-in-list", edit=edit_list(lambda o: o.pop()))
+    check("fetch-dry-run: an object that the list does not name: refused", code == 1 and "this object is not in the list" in out and "Nothing was uploaded" in out, "%d %s" % (code, out))
+    code, out, _, _ = scenario("missing-in-files", edit=edit_list(lambda o: o.append({**o[0], "key": ["tools", "gone", "1", "wasm32-wasix"], "label": "gone 1"})))
+    check("fetch-dry-run: an object of the list that the files do not have: refused", code == 1 and "gone 1: it is in the list and not in the files" in out and "Nothing was uploaded" in out, "%d %s" % (code, out))
+    code, out, _, _ = scenario("other-bytes", edit=lambda d: (d / "files" / "grep.webc").write_bytes(contents["grep.webc"] + b"x"))
+    check("fetch-dry-run: a tool file with other bytes than ingest.json says was tested is refused", code != 0 and "not the bytes that were tested" in out, "%d %s" % (code, out))
+    (ok_tree / "azci-out").rename(ok_tree / "azci-out-again")
+    code, out = run(ok_tree / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["fetch-dry-run", "555"], env_extra=dict(dry_env, GHDATA=str(work / "fetch-ok" / "data")), path_front=ghdir, cwd=ok_tree)
+    check("fetch-dry-run: it is fine to fetch again once azci-out is out of the way", code == 0, "%d %s" % (code, out))
+    code, out = run(ok_tree / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["fetch-dry-run", "555"], env_extra=dict(dry_env, GHDATA=str(work / "fetch-ok" / "data")), path_front=ghdir, cwd=ok_tree)
+    check("fetch-dry-run: an azci-out that exists already stops it (an upload takes the files of the dry run and nothing else)", code == 1 and "azci-out exists already" in out, "%d %s" % (code, out))
+
+    # the job write on the files that fetch-dry-run handed over: the real upload.py into a local store
+    store = work / "write-store.sqlite"
+    wenv = dict(secrets, GO=GO, AZCI_POLICY=str(ident), AZCI_SQLITE=str(store))
+    wscript = ok_tree / "libs" / "azci-tools" / "experiments" / "store-publish.sh"
+    spec = json.loads((ok_tree / "azci-out" / "dry-run-list.json").read_text())
+    spec["objects"][0]["digest"] = "sha384:" + "00" * 48
+    (ok_tree / "azci-out" / "dry-run-list.json").write_text(json.dumps(spec))
+    code, out = run(wscript, ["write", "upload"], env_extra=wenv, path_front=fake, cwd=ok_tree)
+    check("write upload: a list with one wrong digest stops upload.py before the store is touched", code != 0 and "Nothing was uploaded" in out and (not store.exists() or sqlite3.connect(store).execute("select count(*) from sqlite_master").fetchone()[0] == 0), "%d %s" % (code, out))
+    spec["objects"][0]["digest"] = json.loads((dry_files / "dry-run-list.json").read_text())["objects"][0]["digest"]
+    (ok_tree / "azci-out" / "dry-run-list.json").write_text(json.dumps(spec))
+    code, out = run(wscript, ["write", "upload"], env_extra=wenv, path_front=fake, cwd=ok_tree)
+    rows_in = sqlite3.connect(store).execute("select count(*) from tools").fetchone()[0] if store.exists() else -1
+    check("write upload: the list that matches sends the two tools and the artifact", code == 0 and out.count("sent ") == 3 and rows_in == 2, "%d rows %d %s" % (code, rows_in, out))
+
     # 5. the workflow
     wf = HERE.parent.parent.parent / ".github" / "workflows" / "tools-store.yml"
     if wf.is_file():
@@ -343,6 +538,30 @@ def main():
                     ref = l.split("uses:")[1].split("#")[0].strip()
                     check("workflow: pinned to a commit: " + ref.split("@")[0], len(ref.split("@")[-1]) == 40, ref)
             check("workflow: no gh and no ingest.sh in the job write", "gh " not in write.replace("github.", "") and "ingest.sh" not in "\n".join(l for l in write.splitlines() if not l.lstrip().startswith("#")))
+
+
+            def step(text, name):
+                """The lines of the step `- name: <name>` up to the next step."""
+                start = text.index("      - name: " + name)
+                rest = text[start + 10:]
+                end = rest.find("\n      - ")
+                return text[start:] if end < 0 else text[start:start + 10 + end]
+            fetch = step(ingest, "The files of the dry run, checked against its list")
+            check("workflow: dry_run is an input of type string", "      dry_run:" in head and "For upload: the run id of the dry run" in head)
+            check("workflow: the job ingest fetches the dry run for the mode upload only, with the run id from an env variable and not from the script text",
+                  "if: inputs.mode == 'upload'" in fetch and "DRY_RUN: ${{ inputs.dry_run }}" in fetch and 'store-publish.sh fetch-dry-run "$DRY_RUN"' in fetch and "GH_TOKEN: ${{ github.token }}" in fetch, fetch)
+            check("workflow: the fetch comes after the word go and before the hand-over to the job write, so it fails before the owner is asked to approve write",
+                  ingest.index("- name: The word go") < ingest.index("The files of the dry run, checked against its list") < ingest.index("- name: Hand azci-out to the job write")
+                  and "environment" not in ingest and "    needs: ingest" in write)
+            check("workflow: the mode upload does not ingest and does not list again", "inputs.mode == 'upload'" not in step(ingest, "Ingest and the files of the runs").split("run:")[0]
+                  and "inputs.mode == 'upload'" not in step(ingest, "The list").split("run:")[0], step(ingest, "Ingest and the files of the runs"))
+            check("workflow: the list is the dry run's", "if: inputs.mode == 'dry-run'" in step(ingest, "The list") and "ARTIFACT_RUN" in step(ingest, "The list"))
+            keep = step(ingest, "Keep the files of the dry run for the upload")
+            check("workflow: a dry run keeps azci-out as an artifact for 7 days, without the work folders", "if: inputs.mode == 'dry-run'" in keep and "name: azci-out" in keep and "retention-days: 7" in keep
+                  and "!azci-out/from-runs" in keep and "!azci-out/pack-work" in keep and "if-no-files-found: error" in keep, keep)
+            hand = step(ingest, "Hand azci-out to the job write")
+            check("workflow: the upload hands the checked files to write for 1 day", "if: inputs.mode == 'upload'" in hand and "name: azci-out" in hand and "retention-days: 1" in hand, hand)
+            check("workflow: the job write has no dry_run input, no fetch and no list of its own", "dry_run" not in write and "fetch-dry-run" not in write and "dry-run-list" not in "\n".join(l for l in write.splitlines() if not l.lstrip().startswith("#")))
     else:
         print("skip  the workflow is not in this checkout: " + str(wf))
 

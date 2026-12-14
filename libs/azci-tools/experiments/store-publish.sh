@@ -16,8 +16,10 @@
 #                         uploaded before the owner's go (question T2). The workflow keeps azci-out of a dry run as an artifact for 7 days: the upload takes it.
 #   fetch-dry-run <id>    job `ingest` of the mode upload, NO secrets. The first step, and it runs before the owner is asked to approve the job `write`. It checks the
 #                         dry run <id>: the workflow `tools store`, event workflow_dispatch, branch master, conclusion success, an artifact azci-out that has not expired.
-#                         It downloads azci-out of that run (it never runs ingest.sh and never builds), checks that azci-out/dry-run-meta.json is the one of that run,
-#                         and compares every object with azci-out/dry-run-list.json (upload.py --check-list). Any difference stops the job with a message.
+#                         It downloads azci-out of that run (it never runs ingest.sh and never builds), checks that azci-out/dry-run-meta.json is the one of that run
+#                         and that the files that decide what is written and how it is packed (upload.py, store-encoding.json, tools.json, store-exclusions.json,
+#                         store-rekey.json, store-join.py) are the same files as in the dry run (master may have moved, these files may not have), and compares every
+#                         object with azci-out/dry-run-list.json (upload.py --check-list). Any difference stops the job with a message.
 #   dry-run               prepare, then list (what the job `ingest` does for the mode dry-run)
 #   make-folder           store-folder.sh: builds azci, writes azci-store (index.json and blobs/) with upload.py --folder as store-encoding.json says, and reads it
 #                         back with azci. No secrets, no store: for a machine that cannot reach the store. Needs azci-out.
@@ -36,15 +38,35 @@ REPO="$(cd "$HERE/../../.." && pwd)"
 GO_TEXT="the owner said go (T2)"
 GH_REPO="${AZCI_REPO:-fschutt/azul}"
 
+# The files that decide which bytes are written and how they are packed. The dry run records their blob ids, and an upload on another commit
+# of master is allowed only when every one of them is the same file (master moves every day; these files move rarely).
+DECIDING="libs/azci-tools/upload.py libs/azci-tools/store-encoding.json libs/azci-tools/tools.json libs/azci-tools/store-exclusions.json libs/azci-tools/store-rekey.json libs/azci-tools/experiments/store-join.py"
+
+# blob_ids: "<path> <blob id>" for every deciding file; `-` for a file that does not exist
+blob_ids() {
+  local f
+  for f in $DECIDING; do
+    if [ -f "$f" ]; then echo "$f $(git hash-object "$f")"; else echo "$f -"; fi
+  done
+}
+
 # write_meta: azci-out/dry-run-meta.json says which run made the list, so that an upload can tell a dry run from another run that has an azci-out
 write_meta() {
-  python3 -I -c '
+  blob_ids | python3 -I -c '
 import json, os, subprocess, sys, time
-sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
+sha = head.stdout.strip() if head.returncode == 0 else ""
+inputs = dict(line.split() for line in sys.stdin.read().splitlines())
 meta = {"mode": "dry-run", "run_id": os.environ.get("GITHUB_RUN_ID", "local"), "sha": sha, "ref": os.environ.get("GITHUB_REF_NAME", ""),
-        "created": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), "artifact_run": os.environ.get("ARTIFACT_RUN", ""), "ingest_runs": os.environ.get("INGEST_RUNS", "")}
+        "created": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), "artifact_run": os.environ.get("ARTIFACT_RUN", ""), "ingest_runs": os.environ.get("INGEST_RUNS", ""),
+        "inputs": inputs}
 open(sys.argv[1], "w").write(json.dumps(meta, indent=1, sort_keys=True) + "\n")
 ' azci-out/dry-run-meta.json
+}
+
+# dry_run_hint: the line that tells the owner what to give to the mode upload
+dry_run_hint() {
+  echo "This dry run is run ${GITHUB_RUN_ID:-local}. To upload exactly this list, the owner gives that number as the input dry_run of the mode upload. The files of the dry run are kept 7 days."
 }
 
 check_ids() {
@@ -120,6 +142,7 @@ print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["ge
     env -u AZCI_TURSO_URL -u AZCI_TURSO_TOKEN python3 libs/azci-tools/upload.py --dry-run --list azci-out/dry-run-list.json azci-out
     write_meta
     python3 -I libs/azci-tools/experiments/store-join.py azci-out --show
+    dry_run_hint
     ;;
   make-folder)
     exec bash "$HERE/store-folder.sh"
@@ -130,7 +153,7 @@ print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["ge
     python3 libs/azci-tools/upload.py --dry-run --list azci-out/dry-run-list.json azci-out
     write_meta
     python3 -I libs/azci-tools/experiments/store-join.py azci-out --show
-    echo "This dry run is run ${GITHUB_RUN_ID:-local}. To upload exactly this list, the owner gives its number as the input dry_run of the mode upload (the files are kept 7 days)."
+    dry_run_hint
     ;;
   fetch-dry-run)
     [ -z "${AZCI_TURSO_URL:-}${AZCI_TURSO_TOKEN:-}" ] || { echo "fetch-dry-run runs without the secrets of the store" >&2; exit 3; }
@@ -151,7 +174,7 @@ for key, want in (("workflowName", "tools store"), ("event", "workflow_dispatch"
     art="$(gh api "repos/$GH_REPO/actions/runs/$ID/artifacts" --jq '.artifacts[] | select(.name == "azci-out") | [.expired, .expires_at] | @tsv' 2>&1)" || { echo "run $ID: the list of its artifacts failed: $art" >&2; exit 1; }
     [ -n "$art" ] || { echo "Run $ID has no artifact azci-out: it is not a dry run of this workflow, or its files were kept 7 days and are gone. Run the dry run again and give its run id as dry_run. Nothing was uploaded." >&2; exit 1; }
     case "$art" in
-      true*) echo "The files of run $ID expired on ${art#true}. A dry run keeps them 7 days. Run the dry run again and give its run id as dry_run. Nothing was uploaded." >&2; exit 1 ;;
+      true*) echo "The files of run $ID expired on $(printf '%s' "$art" | cut -f2). A dry run keeps them 7 days. Run the dry run again, read its list and give its run id as dry_run. Nothing was uploaded." >&2; exit 1 ;;
     esac
     gh run download "$ID" --repo "$GH_REPO" -n azci-out -D azci-fetch > azci-fetch.log 2>&1 || { tail -n 3 azci-fetch.log >&2; echo "The files of run $ID cannot be downloaded. Nothing was uploaded." >&2; exit 1; }
     found="$(find azci-fetch -name ingest.json | head -n 1)"
@@ -164,6 +187,19 @@ meta = json.load(open(sys.argv[1]))
 if meta.get("mode") != "dry-run" or str(meta.get("run_id")) != sys.argv[2]:
     sys.exit("The files in the artifact of run %s are those of run %s (mode %s). Nothing was uploaded." % (sys.argv[2], meta.get("run_id"), meta.get("mode")))
 print("dry run %s: commit %s, ref %s, %s" % (sys.argv[2], meta.get("sha"), meta.get("ref"), meta.get("created")))
+' azci-out/dry-run-meta.json "$ID" || exit 1
+    # master moves every day, so the commit may differ. The files that decide which bytes are written and how they are packed must be the same files.
+    blob_ids | python3 -I -c '
+import json, sys
+now = dict(line.split() for line in sys.stdin.read().splitlines())
+was = json.load(open(sys.argv[1])).get("inputs") or {}
+changed = sorted(f for f in now if was.get(f) != now[f])
+if not was:
+    sys.exit("Dry run %s recorded none of the files that decide what is written, so this run cannot tell whether it has them. Run the dry run again, read its list and give its run id. Nothing was uploaded." % sys.argv[2])
+if changed:
+    sys.exit("This run does not have the files of dry run %s: %s. The list that the owner read was made with other files. Run the dry run again, read its list and give its run id. Nothing was uploaded."
+             % (sys.argv[2], ", ".join(changed)))
+print("the files that decide what is written are those of the dry run: " + ", ".join(sorted(now)))
 ' azci-out/dry-run-meta.json "$ID" || exit 1
     python3 libs/azci-tools/upload.py --check-list azci-out/dry-run-list.json azci-out || exit 1
     ;;

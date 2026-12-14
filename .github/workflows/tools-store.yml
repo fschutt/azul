@@ -17,9 +17,10 @@ name: tools store
 #   upload      sends exactly the objects of the dry run `dry_run`: the run id of the dry run whose list the owner read. The dry run keeps its files as the
 #               artifact azci-out for 7 days. The mode upload never runs ingest.sh and never builds: it downloads those files and compares them with the list
 #               (dry-run-list.json, the digest and size of every object). A run that is not a successful dry run of this workflow on master, an artifact that
-#               has expired, an object with another digest or size, an object that is not in the list and one that is missing all stop the job. The word go and
-#               these checks run in the job ingest, so they fail before the owner is asked to approve the job write. When the files have expired, run the
-#               dry run again, read its list and give the new run id.
+#               has expired, an object with another digest or size, an object that is not in the list and one that is missing all stop the job. So does a change of
+#               upload.py, store-encoding.json, tools.json, store-exclusions.json, store-rekey.json or store-join.py since the dry run: master may have moved,
+#               these files may not have. The word go and these checks run in the job ingest, so they fail before the owner is asked to approve the job write.
+#               When the files have expired or a deciding file has changed, run the dry run again, read its list and give the new run id.
 #   recompress  packs the rows that are stored as they are
 # migrate, upload and recompress write to the store (Turso). They run only when `go` is exactly: the owner said go (T2)
 # The word is checked in ingest (an early stop, in bash: the comparison `==` of a workflow expression ignores the case) and again in write.
