@@ -3,6 +3,9 @@
 
 #[cfg(feature = "gui")]
 mod gui;
+// The keychain tests (window build) are the only users of this dev-dependency. The test build without the window names it here.
+#[cfg(all(test, not(feature = "gui")))]
+use azul_storage as _;
 mod apt;
 mod bench;
 mod apt_index;
@@ -11,6 +14,7 @@ mod cache_cmd;
 mod catalogue;
 mod check;
 mod artifact;
+mod compiled;
 mod encoding;
 mod expr;
 mod export;
@@ -93,6 +97,10 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      cargo and rustc also get HOME=/tmp and a 32 MiB stack
                                      With --store, a tool also gets the variables it reads
                                      from that store, such as GH_TOKEN for gh
+                                     A single program that the store has compiled for this
+                                     machine and for the Wasmer of the store (run and job
+                                     say so on the log) is put in the cache of Wasmer
+                                     before the job starts, so that it is not compiled here
   azci status [job]                  all jobs, or one
   azci run --json ...                prints one JSON line at once instead of the number: id, state,
                                      node, how many jobs run ahead of it, the estimate in minutes
@@ -119,11 +127,13 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      step's write runs again
 
   azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--cell VALUE] [--unknown run|skip]
-                                     [--keep-going] [--json] [--use PKG] [--tool NAME] [--engine E]
+                                     [--keep-going] [--json] [--use PKG] [--tool NAME] [--engine E] [--metrics-to PLACE]
                                      the steps of one job of a workflow. The jobs it waits for are
                                      assumed, not run; an artifact of such a job is taken from DIR/<name>;
                                      a step that publishes is never run. The result is not passed when
-                                     something was assumed or left out. --native: on a CI runner, in this folder
+                                     something was assumed or left out. --native: on a CI runner, in this folder.
+                                     When the steps came across workarounds, a record of them is made (here,
+                                     or in PLACE) that `azci explain <run>` reads
   azci trace record <steps.txt> --out DIR [--overhead] [--use PKG] [--tool NAME] [--engine E]
                                      run the steps one after the other in one guest folder and
                                      keep, per step, the files it read, wrote, listed and asked about
@@ -179,8 +189,9 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      (data, tool, toolchain, native-only) from the table
                                      apt-packages.toml (--apt-table <file> reads another).
                                      --deep reads the package and contents indexes of the
-                                     image (--image ubuntu-22.04 or ubuntu-24.04), keeps
-                                     them by digest next to the tool cache (AZCI_APT_CACHE
+                                     image (--image ubuntu-22.04 or ubuntu-24.04, and the
+                                     same with -arm for arm64), keeps them by digest next
+                                     to the tool cache (AZCI_APT_CACHE
                                      names another folder), and says what each package
                                      really holds: programs the store has a tool for,
                                      programs it has not (with the Debian source package),
@@ -203,7 +214,8 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      a network and the seconds each job took before (--costs).
                                      With no node added it says so, and shows what this
                                      machine alone could do. fake:<file> is a made-up network:
-                                     [[node]] entries with name, count, os, arch, cores,
+                                     [[node]] entries with name, count, os, arch (x64 or
+                                     arm64, a node must say which), cores,
                                      memory_gb, speed, link_mbps, tier, native, tools, pool
                                      (a name or a list), start_delay_s, queue_delay_s, same_os; [pool.x]
                                      slots shared by nodes; [busy] spans in which others
@@ -283,11 +295,11 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      the encoding
   azci tool artifact --module <sha384:hex> --engine <E> --compiler <C> --settings <S> [--patch-set <P>] --to <folder>
                                      the compiled module of the store for this machine (its
-                                     target and the best CPU baseline it has: x86-64-v3 or
-                                     armv8.2-a, then the generic one), as a file in the
-                                     folder, its sha384 checked. A machine never takes the
-                                     artifact of another target. No artifact: an error, and
-                                     the module is compiled here.
+                                     target and the CPU baseline it has: x86-64-v3 or
+                                     armv8-neon), as a file in the folder, its sha384
+                                     checked. A machine never takes the artifact of another
+                                     target. No artifact: an error, and the module is
+                                     compiled here.
   With a store of your own (AZCI_TOOLS=<one of these>) azci uses that one and no other.
 
   azci bench machine [--engine E]    what this machine is (processor, cores, memory, kernel, Wasmer,

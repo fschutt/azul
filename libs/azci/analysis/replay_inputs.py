@@ -43,14 +43,15 @@ def nodes(linux, windows, mac, limited, queue=None):
     delay = f"start_delay_s = {START_DELAY_S}\n" if limited else ""
     queue = queue or {}
     out = ""
-    for name, count, os_name, cores, memory, names in (
-        ("gh-linux", linux, "linux", 4, 16, ("gh",)),
-        ("gh-windows", windows, "windows", 4, 16, ("gh",)),
-        ("gh-mac", mac, "macos", 3, 7, ("gh", "gh-mac")),
+    # a hosted runner has the system and the architecture of its label: Apple silicon for macos-15, Intel for macos-15-intel;
+    # both Mac pools count against the same limit of the account (the pool gh-mac)
+    for name, count, os_name, arch, cores, memory, names in (
+        ("gh-linux", linux, "linux", "x64", 4, 16, ("gh",)),
+        ("gh-windows", windows, "windows", "x64", 4, 16, ("gh",)),
+        ("gh-mac", mac, "macos", "arm64", 3, 7, ("gh", "gh-mac")),
+        ("gh-mac-intel", mac, "macos", "x64", 4, 14, ("gh", "gh-mac")),
     ):
-        out += f'[[node]]\nname = "{name}"\ncount = {count}\nos = "{os_name}"\n'
-        if os_name == "macos":
-            out += 'arch = "arm64"\n'
+        out += f'[[node]]\nname = "{name}"\ncount = {count}\nos = "{os_name}"\narch = "{arch}"\n'
         wait = f"queue_delay_s = {queue[os_name]}\n" if queue.get(os_name) else ""
         out += f'cores = {cores}\nmemory_gb = {memory}\ntier = "cloud"\nnative = true\nsame_os = true\n{pool(*names)}{delay}{wait}\n'
     return out

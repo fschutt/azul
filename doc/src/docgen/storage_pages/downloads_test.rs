@@ -6,7 +6,6 @@ fn file(name: &str, file: &str) -> File {
     File {
         name: name.into(),
         file: file.into(),
-        about: format!("About {file}."),
     }
 }
 
@@ -111,7 +110,7 @@ fn one_function_builds_the_address_of_a_file_of_a_release() {
 }
 
 #[test]
-fn the_tiles_list_every_file_in_order_with_its_link_its_name_and_its_words() {
+fn the_tiles_list_every_file_in_order_with_its_link_and_its_name() {
     let s = settings();
     let downloads = vec![
         download("Download ISO", &[("ISO", "a.iso")]),
@@ -123,9 +122,9 @@ fn the_tiles_list_every_file_in_order_with_its_link_its_name_and_its_words() {
     let names = ["ISO", "App", "App for another system", "Notes", "SHA-256 checksums"];
     let mut at = 0;
     for (file, name) in order.iter().zip(names) {
-        // the tile of the apps: the heading, the name of the file, and the words that say what it is
+        // the tile of the apps: the heading and the name of the file
         let tile = format!(
-            "<a class=\"docs-card\" href=\"{}\"><h4>{name}</h4><p class=\"docs-card-file\">{file}</p><p class=\"docs-card-about\">About {file}.</p></a>\n",
+            "<a class=\"docs-card\" href=\"{}\"><h4>{name}</h4><p class=\"docs-card-file\">{file}</p></a>\n",
             url(&s, file)
         );
         let found = tiles[at..].find(&tile).unwrap_or_else(|| panic!("{file} is missing or out of order: {tiles}"));
@@ -142,24 +141,23 @@ fn the_tiles_list_every_file_in_order_with_its_link_its_name_and_its_words() {
 #[test]
 fn the_tile_of_a_file_is_the_tile_of_the_apps_made_by_the_one_builder() {
     use crate::docgen::apps::{card_html, tile_html};
-    // the tile of a platform build is the one builder with a system and no second line
+    // the tile of a platform build is the one builder with a system
     assert_eq!(
         tile_html("linux", "https://x/f.tgz", "Linux x86-64", "f.tgz"),
-        card_html(Some("linux"), "https://x/f.tgz", "Linux x86-64", "f.tgz", "")
+        card_html(Some("linux"), "https://x/f.tgz", "Linux x86-64", "f.tgz")
     );
     assert_eq!(
         tile_html("linux", "https://x/f.tgz", "Linux x86-64", "f.tgz"),
         "<a class=\"docs-card\" data-os=\"linux\" href=\"https://x/f.tgz\"><h4>Linux x86-64</h4><p class=\"docs-card-file\">f.tgz</p></a>\n"
     );
-    // a file of the Storage Server is the same tile without the system, and with its words when it has them
+    // a file of the Storage Server is the same tile without the system, and it has no second line
     let s = settings();
     let mut one = file("ISO", "a.iso");
-    assert_eq!(tile_of(&s, &one), card_html(None, &url(&s, "a.iso"), "ISO", "a.iso", "About a.iso."));
-    one.about.clear();
-    assert!(!tile_of(&s, &one).contains("docs-card-about"), "no words, no line");
-    // what the file says is text, never markup
-    one.about = "a <b> & c".into();
-    assert!(tile_of(&s, &one).contains("<p class=\"docs-card-about\">a &lt;b&gt; &amp; c</p>"));
+    assert_eq!(tile_of(&s, &one), card_html(None, &url(&s, "a.iso"), "ISO", "a.iso"));
+    assert!(!tile_of(&s, &one).contains("data-os") && !tile_of(&s, &one).contains("docs-card-about"));
+    // what the heading and the file say is text, never markup
+    one.name = "a <b> & c".into();
+    assert!(tile_of(&s, &one).contains("<h4>a &lt;b&gt; &amp; c</h4>"));
 }
 
 /// The exact shape of an anchor. scripts/test_prune_dead_release_links.py holds the same text: the deploy
@@ -208,19 +206,11 @@ fn mistakes_in_the_data_are_named() {
 }
 
 #[test]
-fn a_file_may_have_no_second_line_but_never_one_that_repeats_its_name_and_an_extra_file_is_checked_like_the_others() {
-    // no words: the name says it
-    let mut mute = download("A", &[("a", "a.iso")]);
-    mute.files[0].about.clear();
-    assert!(problems(&Some(settings()), &[mute], &[]).is_empty());
-    // words that say the name again: the tile would say it twice
-    let mut again = download("A", &[("AzCtl for Linux", "a.tgz")]);
-    again.files[0].about = "AzCtl for Linux on x86-64.".into();
-    let found = problems(&Some(settings()), &[again], &[]);
-    assert!(found[0].contains("repeat `azctl`") && found[0].contains("a.tgz"), "{found:?}");
-    assert_eq!(repeated_word("Kernel configuration of the ISO", "The configuration it was built with."), Some("configuration".into()));
-    assert_eq!(repeated_word("SHA-256 checksums", "The SHA-256 of every other file."), None, "words of three letters do not count");
-    assert_eq!(repeated_word("Inputs of the ISO", "THE ISO IS FREE SOFTWARE"), None);
+fn a_file_has_no_second_line_in_the_data_and_an_extra_file_is_checked_like_the_others() {
+    // the data has a name and a file for each file, and the table refuses a third key
+    let one: File = toml::from_str("name = \"ISO\"\nfile = \"a.iso\"").unwrap();
+    assert_eq!((one.name.as_str(), one.file.as_str()), ("ISO", "a.iso"));
+    assert!(toml::from_str::<File>("name = \"ISO\"\nfile = \"a.iso\"\nabout = \"The image.\"").is_err());
     let ok = vec![download("A", &[("a", "a.iso")])];
     let dup = vec![file("again", "a.iso")];
     assert!(problems(&Some(settings()), &ok, &dup)[0].contains("twice"));

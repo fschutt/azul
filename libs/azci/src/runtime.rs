@@ -34,7 +34,13 @@ pub fn target(os: &str, cpu: &str) -> Option<&'static str> {
 
 /// The official release file for this system and its SHA-256 (the digests of the release).
 fn release() -> Result<(&'static str, &'static str), String> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
+    release_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// [`release`] for a system. The release has a file for Apple silicon, for Linux on x86_64 and on aarch64 and for Windows, and
+/// none for an Intel Mac.
+fn release_for(os: &str, arch: &str) -> Result<(&'static str, &'static str), String> {
+    match (os, arch) {
         ("macos", "aarch64") => Ok((
             "wasmer-darwin-arm64.tar.gz",
             "d3f071b3c09cf0ba847d0a734ee8da50fe37d4c97d2cea36a7230cf93cbe227a",
@@ -46,6 +52,9 @@ fn release() -> Result<(&'static str, &'static str), String> {
         ("linux", "aarch64") => Ok((
             "wasmer-linux-aarch64.tar.gz",
             "e9371a45b30661c78810119b2a130f76762b52562f5a50881d1096e6eb3f0f10",
+        )),
+        ("macos", "x86_64") => Err(format!(
+            "Wasmer {WASMER_VERSION} has no release for an Intel Mac (it has darwin-arm64, linux-amd64, linux-aarch64 and windows): install a Wasmer for this machine and set AZCI_WASMER"
         )),
         (os, arch) => Err(format!(
             "no pinned Wasmer for {os} {arch}: install Wasmer and set AZCI_WASMER"
@@ -64,6 +73,26 @@ fn binary(store: &Store) -> PathBuf {
 /// One line for each patch of the Wasmer here, kept when it came from the tool store.
 fn patches_file(store: &Store) -> PathBuf {
     folder(store).join("patches")
+}
+
+/// The line among the patch lines of a build that is not a patch: the patch set of the engine, as the artifacts name it
+/// (`Provenance::patch_set`). It travels with the lines and is kept in a file of its own.
+const PATCH_SET_LINE: &str = "patch-set ";
+
+fn patch_set_file(store: &Store) -> PathBuf {
+    folder(store).join("patch-set")
+}
+
+/// The patch set of the Wasmer at `wasmer`, when it is the one AzCI took from the tool store and the record of the store
+/// had every patch with its digest. A Wasmer named in `AZCI_WASMER` or taken from the official release has none.
+pub fn patch_set_of(store: &Store, wasmer: &Path) -> Option<String> {
+    if wasmer != binary(store) {
+        return None;
+    }
+    let text = fs::read_to_string(patch_set_file(store)).ok()?;
+    let set = text.trim();
+    let whole = set.strip_prefix("sha384:").is_some_and(|hex| hex.len() == 96 && hex.chars().all(|c| c.is_ascii_hexdigit()));
+    whole.then(|| set.to_string())
 }
 
 fn runs(wasmer: &Path) -> bool {
@@ -123,9 +152,13 @@ fn of_store(store: &Store, setup: &Setup, target: &str) -> Result<Build, String>
         eprintln!("tools: {line}")
     })?
     .ok_or_else(|| format!("the tool store has no Wasmer {WASMER_VERSION} for {target}"))?;
+    let mut patches = brought.tool.warnings();
+    if let Some(set) = brought.tool.provenance.patch_set() {
+        patches.push(format!("{PATCH_SET_LINE}{set}"));
+    }
     Ok(Build {
         file: tools.join("blobs").join(brought.digest.replace(':', "-")),
-        patches: brought.tool.warnings(),
+        patches,
         digest: brought.digest,
     })
 }
@@ -152,8 +185,16 @@ fn install(store: &Store, file: &Path, patches: &[String]) -> Result<(), String>
         return Err("the Wasmer of the tool store does not run on this machine".to_string());
     }
     fs::create_dir_all(folder(store).join("bin")).map_err(failed)?;
-    let lines: String = patches.iter().map(|line| format!("{line}\n")).collect();
+    let (set, lines): (Vec<&String>, Vec<&String>) = patches.iter().partition(|line| line.starts_with(PATCH_SET_LINE));
+    let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
     fs::write(patches_file(store), lines).map_err(failed)?;
+    // the set of the Wasmer that was here before is not the set of this one
+    match set.first().and_then(|line| line.strip_prefix(PATCH_SET_LINE)) {
+        Some(set) => fs::write(patch_set_file(store), format!("{set}\n")).map_err(failed)?,
+        None => {
+            let _ = fs::remove_file(patch_set_file(store));
+        }
+    }
     fs::rename(&part, &own).map_err(failed)
 }
 
@@ -285,7 +326,7 @@ pub fn take(
 }
 
 fn send(node: &Node, build: &Build) -> Result<(), String> {
-    for line in &build.patches {
+    for line in build.patches.iter().filter(|line| !line.starts_with(PATCH_SET_LINE)) {
         eprintln!("{line}");
     }
     eprintln!("tools: sending Wasmer {WASMER_VERSION} to {}", node.name);

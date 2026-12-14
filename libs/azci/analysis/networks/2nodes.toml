@@ -11,6 +11,7 @@ tools = ["cargo", "rustc", "git", "python", "bash", "coreutils", "node"]
 [[node]]
 name = "srv1"
 os = "linux"
+arch = "x64"
 cores = 16
 memory_gb = 64
 tools = ["cargo", "rustc", "git", "bash", "coreutils"]

@@ -162,11 +162,9 @@ fn sdk_insert(name: &str) -> Result<String, String> {
             let snippets = sync_sdk::embedded()?;
             let mut out = String::from("<ul>\n");
             for case in &snippets.cases {
-                out.push_str(&format!(
-                    "<li><strong>{}.</strong> {}</li>\n",
-                    esc(&case.title),
-                    esc(&case.text)
-                ));
+                // the title, and the sentence after it for a use case that has one
+                let text = if case.text.is_empty() { String::new() } else { format!(" {}", esc(&case.text)) };
+                out.push_str(&format!("<li><strong>{}.</strong>{text}</li>\n", esc(&case.title)));
             }
             out.push_str("</ul>\n");
             Ok(out)
@@ -193,7 +191,6 @@ pub fn storage_releases_page(product: &Product, content: &Content, docs_href: &s
          <section class=\"app-section\">\n<div class=\"container\">\n\
          <p class=\"app-links\"><a href=\"/storage\">&larr; {}</a></p>\n\
          <h2>Downloads</h2>\n{tiles}\
-         <p>Check each download against its SHA-256 before using it.</p>\n\
          </div>\n</section>\n",
         esc(&product.name),
     );

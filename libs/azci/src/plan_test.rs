@@ -51,6 +51,7 @@ runs = [1]
 ";
 
 const NETWORK: &str = "[[node]]
+arch = \"x64\"
 name = \"srv\"
 count = 2
 cores = 8
@@ -104,22 +105,23 @@ fn a_network_file_makes_nodes_and_counts_them() {
 fn a_network_file_that_is_wrong_says_where() {
     for (text, part) in [
         ("", "no [[node]]"),
-        ("[[node]]\ncores = 4\n", "has no name"),
-        ("[[node]]\nname = \"a\"\nos = \"beos\"\n", "is not linux"),
+        ("[[node]]\narch = \"x64\"\ncores = 4\n", "has no name"),
+        ("[[node]]\narch = \"x64\"\nname = \"a\"\nos = \"beos\"\n", "is not linux"),
         ("[[node]]\nname = \"a\"\narch = \"mips\"\n", "is not x64"),
-        ("[[node]]\nname = \"a\"\ntier = \"far\"\n", "is not own"),
-        ("[[node]]\nname = \"a\"\nstate = \"asleep\"\n", "is not open"),
-        ("[[node]]\nname = \"a\"\ncount = 0\n", "count must be"),
-        ("[[node]]\nname = \"a\"\ncount = 100000\n", "count must be"),
-        ("[[node]]\nname = \"a\"\nspeed = 0.7\n", "far too slow"),
-        ("[[node]]\nname = \"a\"\nspeed = 1\n", "1000 is one core"),
-        ("[[node]]\nname = \"a\"\n[[node]]\nname = \"a\"\n", "two nodes are called a"),
-        ("[[node]]\nname = \"a\"\npool = \"p\"\n", "has no [pool.p]"),
-        ("[[node]]\nname = \"a\"\npool = [\"p\"]\n", "has no [pool.p]"),
-        ("[[node]]\nname = \"a\"\n[busy]\ng = [[0, 5]]\n", "names pool g"),
-        ("[[node]]\nname = \"a\"\n[pool.g]\nslots = 1\n[busy]\ng = [[9, 5]]\n", "from <= to"),
-        ("[[node]]\nname = \"a\"\n[pool.g]\nslots = 1\n[busy]\ng = [5]\n", "[from, to]"),
-        ("[[node]]\nname = \"a\"\n[pool.g]\nslots = 1\n[busy]\ng = 3\n", "not a list"),
+        ("[[node]]\nname = \"a\"\n", "node a: it has no arch: write arch = \"x64\" or arch = \"arm64\""),
+        ("[[node]]\narch = \"x64\"\nname = \"a\"\ntier = \"far\"\n", "is not own"),
+        ("[[node]]\narch = \"x64\"\nname = \"a\"\nstate = \"asleep\"\n", "is not open"),
+        ("[[node]]\narch = \"x64\"\nname = \"a\"\ncount = 0\n", "count must be"),
+        ("[[node]]\narch = \"x64\"\nname = \"a\"\ncount = 100000\n", "count must be"),
+        ("[[node]]\narch = \"x64\"\nname = \"a\"\nspeed = 0.7\n", "far too slow"),
+        ("[[node]]\narch = \"x64\"\nname = \"a\"\nspeed = 1\n", "1000 is one core"),
+        ("[[node]]\narch = \"x64\"\nname = \"a\"\n[[node]]\narch = \"x64\"\nname = \"a\"\n", "two nodes are called a"),
+        ("[[node]]\narch = \"x64\"\nname = \"a\"\npool = \"p\"\n", "has no [pool.p]"),
+        ("[[node]]\narch = \"x64\"\nname = \"a\"\npool = [\"p\"]\n", "has no [pool.p]"),
+        ("[[node]]\narch = \"x64\"\nname = \"a\"\n[busy]\ng = [[0, 5]]\n", "names pool g"),
+        ("[[node]]\narch = \"x64\"\nname = \"a\"\n[pool.g]\nslots = 1\n[busy]\ng = [[9, 5]]\n", "from <= to"),
+        ("[[node]]\narch = \"x64\"\nname = \"a\"\n[pool.g]\nslots = 1\n[busy]\ng = [5]\n", "[from, to]"),
+        ("[[node]]\narch = \"x64\"\nname = \"a\"\n[pool.g]\nslots = 1\n[busy]\ng = 3\n", "not a list"),
         ("[[node]\n", "n.toml"),
     ] {
         let why = FakeNetwork::parse(text, "n.toml").unwrap_err();
@@ -129,7 +131,7 @@ fn a_network_file_that_is_wrong_says_where() {
 
 #[test]
 fn a_network_file_that_is_too_large_is_refused() {
-    let big = format!("[[node]]\nname = \"a\"\n# {}\n", "x".repeat(LARGEST_FILE as usize));
+    let big = format!("[[node]]\narch = \"x64\"\nname = \"a\"\n# {}\n", "x".repeat(LARGEST_FILE as usize));
     assert!(FakeNetwork::parse(&big, "n.toml").unwrap_err().contains("larger than"));
 }
 
@@ -280,8 +282,8 @@ fn what_cannot_run_can_be_left_out() {
 
 #[test]
 fn a_native_step_needs_a_node_that_allows_it() {
-    let network = "[[node]]\nname = \"srv\"\ncores = 8\ntools = [\"cargo\", \"git\"]\n\
-                   [[node]]\nname = \"mac\"\nos = \"macos\"\ncores = 8\n";
+    let network = "[[node]]\narch = \"x64\"\nname = \"srv\"\ncores = 8\ntools = [\"cargo\", \"git\"]\n\
+                   [[node]]\narch = \"x64\"\nname = \"mac\"\nos = \"macos\"\ncores = 8\n";
     let plan = plan_of(FLOW, COSTS, network, &Model::default());
     let (_, why) = plan.unrunnable.iter().find(|(i, _)| plan.jobs[*i].name == "m").unwrap();
     assert!(why.iter().any(|r| r.contains("runs natively")), "{why:?}");
@@ -289,7 +291,7 @@ fn a_native_step_needs_a_node_that_allows_it() {
 
 #[test]
 fn the_faster_node_wins() {
-    let network = "[[node]]\nname = \"slow\"\ncores = 8\n[[node]]\nname = \"fast\"\ncores = 8\nspeed = 2000\n";
+    let network = "[[node]]\narch = \"x64\"\nname = \"slow\"\ncores = 8\n[[node]]\narch = \"x64\"\nname = \"fast\"\ncores = 8\nspeed = 2000\n";
     let plan = plan_of(
         "jobs:\n  c:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n",
         "[seconds]\n\"c\" = 50\n",
@@ -303,8 +305,8 @@ fn the_faster_node_wins() {
 
 #[test]
 fn the_choice_does_not_depend_on_the_order_of_the_nodes() {
-    let one = "[[node]]\nname = \"x\"\ncores = 8\n[[node]]\nname = \"y\"\ncores = 8\n";
-    let two = "[[node]]\nname = \"y\"\ncores = 8\n[[node]]\nname = \"x\"\ncores = 8\n";
+    let one = "[[node]]\narch = \"x64\"\nname = \"x\"\ncores = 8\n[[node]]\narch = \"x64\"\nname = \"y\"\ncores = 8\n";
+    let two = "[[node]]\narch = \"x64\"\nname = \"y\"\ncores = 8\n[[node]]\narch = \"x64\"\nname = \"x\"\ncores = 8\n";
     let text = "jobs:\n  c:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  d:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
     let costs = "[seconds]\n\"c\" = 50\n\"d\" = 50\n";
     let a = plan_of(text, costs, one, &Model::default());
@@ -320,7 +322,7 @@ fn the_choice_does_not_depend_on_the_order_of_the_nodes() {
 
 #[test]
 fn a_node_that_holds_the_tools_wins_over_one_that_must_fetch_them() {
-    let network = "[[node]]\nname = \"cold\"\ncores = 8\nlink_mbps = 100\n[[node]]\nname = \"warm\"\ncores = 8\nlink_mbps = 100\ntools = [\"cargo\"]\n";
+    let network = "[[node]]\narch = \"x64\"\nname = \"cold\"\ncores = 8\nlink_mbps = 100\n[[node]]\narch = \"x64\"\nname = \"warm\"\ncores = 8\nlink_mbps = 100\ntools = [\"cargo\"]\n";
     let text = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: cargo build\n";
     let plan = plan_of(text, "[seconds]\n\"a\" = 20\n", network, &Model::default());
     assert_eq!(node_of(&plan, "a"), "warm");
@@ -330,7 +332,7 @@ fn a_node_that_holds_the_tools_wins_over_one_that_must_fetch_them() {
 
 #[test]
 fn a_tool_is_fetched_once_for_the_jobs_of_a_node() {
-    let network = "[[node]]\nname = \"n\"\ncores = 4\nlink_mbps = 100\n";
+    let network = "[[node]]\narch = \"x64\"\nname = \"n\"\ncores = 4\nlink_mbps = 100\n";
     let text = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: cargo build\n  b:\n    needs: a\n    runs-on: ubuntu-22.04\n    steps:\n      - run: cargo test\n";
     let plan = plan_of(text, "[seconds]\n\"a\" = 100\n\"b\" = 100\n", network, &Model::default());
     let (a, b) = (plan.placed[0].as_ref().unwrap(), plan.placed[1].as_ref().unwrap());
@@ -343,28 +345,28 @@ fn a_tool_is_fetched_once_for_the_jobs_of_a_node() {
 #[test]
 fn the_cloud_is_for_overflow() {
     let text = "jobs:\n  c:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
-    let free = "[[node]]\nname = \"mine\"\ncores = 4\n[[node]]\nname = \"gh\"\ncores = 4\ntier = \"cloud\"\nspeed = 1500\n";
+    let free = "[[node]]\narch = \"x64\"\nname = \"mine\"\ncores = 4\n[[node]]\narch = \"x64\"\nname = \"gh\"\ncores = 4\ntier = \"cloud\"\nspeed = 1500\n";
     let plan = plan_of(text, "[seconds]\n\"c\" = 400\n", free, &Model::default());
     // the cloud node is faster, but not twice as fast: the own node is free and takes it
     assert_eq!(node_of(&plan, "c"), "mine");
-    let busy = "[[node]]\nname = \"mine\"\ncores = 4\nbusy_cores = 4\nfree_in_s = 1000\n[[node]]\nname = \"gh\"\ncores = 4\ntier = \"cloud\"\n";
+    let busy = "[[node]]\narch = \"x64\"\nname = \"mine\"\ncores = 4\nbusy_cores = 4\nfree_in_s = 1000\n[[node]]\narch = \"x64\"\nname = \"gh\"\ncores = 4\ntier = \"cloud\"\n";
     let plan = plan_of(text, "[seconds]\n\"c\" = 400\n", busy, &Model::default());
     assert_eq!(node_of(&plan, "c"), "gh");
     assert!(plan.placed[0].as_ref().unwrap().why.contains("overflow to the cloud"), "{}", plan.placed[0].as_ref().unwrap().why);
     assert_eq!(plan.makespan_s, 400);
     // with only the cloud, it is the only node, not overflow
-    let only = "[[node]]\nname = \"gh\"\ncores = 4\ntier = \"cloud\"\n";
+    let only = "[[node]]\narch = \"x64\"\nname = \"gh\"\ncores = 4\ntier = \"cloud\"\n";
     let plan = plan_of(text, "[seconds]\n\"c\" = 400\n", only, &Model::default());
     assert!(plan.placed[0].as_ref().unwrap().why.contains("the only node"));
 }
 
 #[test]
 fn a_closed_node_takes_nothing() {
-    let network = "[[node]]\nname = \"shut\"\ncores = 4\nstate = \"closed\"\n[[node]]\nname = \"open\"\ncores = 4\n";
+    let network = "[[node]]\narch = \"x64\"\nname = \"shut\"\ncores = 4\nstate = \"closed\"\n[[node]]\narch = \"x64\"\nname = \"open\"\ncores = 4\n";
     let text = "jobs:\n  c:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
     let plan = plan_of(text, "[seconds]\n\"c\" = 10\n", network, &Model::default());
     assert_eq!(node_of(&plan, "c"), "open");
-    let none = "[[node]]\nname = \"shut\"\ncores = 4\nstate = \"draining\"\n";
+    let none = "[[node]]\narch = \"x64\"\nname = \"shut\"\ncores = 4\nstate = \"draining\"\n";
     let plan = plan_of(text, "[seconds]\n\"c\" = 10\n", none, &Model::default());
     assert_eq!(plan.placed_count(), 0);
     assert!(plan.unrunnable[0].1[0].contains("draining"));
@@ -374,11 +376,11 @@ fn a_closed_node_takes_nothing() {
 fn a_pool_shares_its_slots_between_nodes() {
     let text = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  b:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  c:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
     let costs = "[seconds]\n\"a\" = 100\n\"b\" = 100\n\"c\" = 100\n";
-    let free = "[[node]]\nname = \"n\"\ncount = 4\ncores = 4\n";
+    let free = "[[node]]\narch = \"x64\"\nname = \"n\"\ncount = 4\ncores = 4\n";
     assert_eq!(plan_of(text, costs, free, &Model::default()).makespan_s, 100);
-    let pooled = "[[node]]\nname = \"n\"\ncount = 4\ncores = 4\npool = \"gh\"\n[pool.gh]\nslots = 1\n";
+    let pooled = "[[node]]\narch = \"x64\"\nname = \"n\"\ncount = 4\ncores = 4\npool = \"gh\"\n[pool.gh]\nslots = 1\n";
     assert_eq!(plan_of(text, costs, pooled, &Model::default()).makespan_s, 300);
-    let two = "[[node]]\nname = \"n\"\ncount = 4\ncores = 4\npool = \"gh\"\n[pool.gh]\nslots = 2\n";
+    let two = "[[node]]\narch = \"x64\"\nname = \"n\"\ncount = 4\ncores = 4\npool = \"gh\"\n[pool.gh]\nslots = 2\n";
     assert_eq!(plan_of(text, costs, two, &Model::default()).makespan_s, 200);
 }
 
@@ -386,8 +388,8 @@ fn a_pool_shares_its_slots_between_nodes() {
 fn a_node_with_cores_free_for_more_jobs_runs_them_side_by_side() {
     let text = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  b:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
     let costs = "[seconds]\n\"a\" = 100\n\"b\" = 100\n";
-    let one = "[[node]]\nname = \"n\"\ncores = 4\n";
-    let two = "[[node]]\nname = \"n\"\ncores = 8\n";
+    let one = "[[node]]\narch = \"x64\"\nname = \"n\"\ncores = 4\n";
+    let two = "[[node]]\narch = \"x64\"\nname = \"n\"\ncores = 8\n";
     assert_eq!(plan_of(text, costs, one, &Model::default()).makespan_s, 200);
     assert_eq!(plan_of(text, costs, two, &Model::default()).makespan_s, 100);
     let model = Model { job_cores: 8, ..Model::default() };
@@ -398,7 +400,7 @@ fn a_node_with_cores_free_for_more_jobs_runs_them_side_by_side() {
 fn setup_paid_once_per_node_is_a_switch_of_the_model() {
     let text = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  b:\n    needs: a\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
     let costs = "[seconds]\n\"a\" = 100\n\"b\" = 100\n[parts]\n\"a\" = [30, 0, 0]\n\"b\" = [30, 0, 0]\n";
-    let network = "[[node]]\nname = \"n\"\ncores = 4\n";
+    let network = "[[node]]\narch = \"x64\"\nname = \"n\"\ncores = 4\n";
     assert_eq!(plan_of(text, costs, network, &Model::default()).makespan_s, 200);
     let shared = Model { share_setup: true, ..Model::default() };
     // the second job finds the checkout and the toolchain there
@@ -409,7 +411,7 @@ fn setup_paid_once_per_node_is_a_switch_of_the_model() {
 fn inputs_sent_early_hide_behind_the_wait() {
     let text = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
     let costs = "[seconds]\n\"a\" = 100\n[parts]\n\"a\" = [0, 20, 0]\n";
-    let network = "[[node]]\nname = \"n\"\ncores = 4\nbusy_cores = 4\nfree_in_s = 50\n";
+    let network = "[[node]]\narch = \"x64\"\nname = \"n\"\ncores = 4\nbusy_cores = 4\nfree_in_s = 50\n";
     assert_eq!(plan_of(text, costs, network, &Model::default()).makespan_s, 150);
     let early = Model { prefetch: true, ..Model::default() };
     assert_eq!(plan_of(text, costs, network, &early).makespan_s, 130);
@@ -420,7 +422,7 @@ fn a_saving_of_a_cache_takes_seconds_off_the_run() {
     let text = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
     let costs = Costs::parse("[seconds]\n\"a\" = 100\n", "c.toml").unwrap();
     let savings = Costs::parse("[saved]\n\"a\" = 60\n", "s.toml").unwrap();
-    let network = FakeNetwork::parse("[[node]]\nname = \"n\"\ncores = 4\n", "n.toml").unwrap();
+    let network = FakeNetwork::parse("[[node]]\narch = \"x64\"\nname = \"n\"\ncores = 4\n", "n.toml").unwrap();
     let with = costs.clone().with_savings(&savings);
     let plan = schedule(flow_jobs(text, &with), network.reports(), &network.pools(), &Model::default(), &with);
     assert_eq!(plan.makespan_s, 40);
@@ -479,7 +481,7 @@ fn a_job_of_the_model_belongs_to_the_template_that_fits_it_best() {
 #[test]
 fn a_cycle_of_needs_is_blocked_not_a_hang() {
     let text = "jobs:\n  a:\n    needs: b\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  b:\n    needs: a\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  c:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
-    let plan = plan_of(text, "[seconds]\n\"a\" = 1\n\"b\" = 1\n\"c\" = 1\n", "[[node]]\nname = \"n\"\ncores = 4\n", &Model::default());
+    let plan = plan_of(text, "[seconds]\n\"a\" = 1\n\"b\" = 1\n\"c\" = 1\n", "[[node]]\narch = \"x64\"\nname = \"n\"\ncores = 4\n", &Model::default());
     assert_eq!(plan.placed_count(), 1);
     assert_eq!(plan.unrunnable.len(), 2);
     assert!(plan.unrunnable[0].1[0].contains("cycle"));
@@ -593,8 +595,9 @@ fn the_options_of_plan_are_read() {
 
 fn master_network() -> FakeNetwork {
     FakeNetwork::parse(
-        "[[node]]\nname = \"lin\"\ncount = 40\ncores = 4\n[[node]]\nname = \"mac\"\ncount = 8\nos = \"macos\"\narch = \"arm64\"\ncores = 4\nnative = true\n\
-         [[node]]\nname = \"win\"\ncount = 20\nos = \"windows\"\ncores = 4\nnative = true\n",
+        "[[node]]\narch = \"x64\"\nname = \"lin\"\ncount = 40\ncores = 4\n[[node]]\nname = \"mac\"\ncount = 8\nos = \"macos\"\narch = \"arm64\"\ncores = 4\nnative = true\n\
+         [[node]]\nname = \"mac-intel\"\ncount = 4\nos = \"macos\"\narch = \"x64\"\ncores = 4\nnative = true\n\
+         [[node]]\narch = \"x64\"\nname = \"win\"\ncount = 20\nos = \"windows\"\ncores = 4\nnative = true\n",
         "master-net.toml",
     )
     .unwrap()
@@ -638,8 +641,9 @@ fn fewer_nodes_take_longer() {
     let report = check::check(&flow, &catalogue, options.root.as_deref());
     let wall = |linux: u64| {
         let text = format!(
-            "[[node]]\nname = \"lin\"\ncount = {linux}\ncores = 4\n[[node]]\nname = \"mac\"\ncount = 8\nos = \"macos\"\narch = \"arm64\"\ncores = 4\nnative = true\n\
-             [[node]]\nname = \"win\"\ncount = 20\nos = \"windows\"\ncores = 4\nnative = true\n"
+            "[[node]]\narch = \"x64\"\nname = \"lin\"\ncount = {linux}\ncores = 4\n[[node]]\nname = \"mac\"\ncount = 8\nos = \"macos\"\narch = \"arm64\"\ncores = 4\nnative = true\n\
+             [[node]]\nname = \"mac-intel\"\ncount = 4\nos = \"macos\"\narch = \"x64\"\ncores = 4\nnative = true\n\
+             [[node]]\narch = \"x64\"\nname = \"win\"\ncount = 20\nos = \"windows\"\ncores = 4\nnative = true\n"
         );
         let network = FakeNetwork::parse(&text, "n.toml").unwrap();
         let jobs = jobs_of(&flow, &report, &catalogue, &costs, true);
@@ -669,7 +673,7 @@ const THREE: &str = "jobs:
 fn others_hold_slots_of_a_pool_for_a_while() {
     let costs = "[seconds]\n\"a\" = 100\n";
     let one = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
-    let free = "[[node]]\nname = \"n\"\ncount = 4\ncores = 4\npool = \"gh\"\n[pool.gh]\nslots = 2\n";
+    let free = "[[node]]\narch = \"x64\"\nname = \"n\"\ncount = 4\ncores = 4\npool = \"gh\"\n[pool.gh]\nslots = 2\n";
     assert_eq!(plan_of(one, costs, free, &Model::default()).makespan_s, 100);
     // one slot of two is held until second 150: no wait
     let half = format!("{free}[busy]\ngh = [[0, 150]]\n");
@@ -688,7 +692,7 @@ fn others_hold_slots_of_a_pool_for_a_while() {
 fn a_job_waits_for_a_gap_and_not_only_for_the_end_of_the_last_span() {
     let costs = "[seconds]\n\"a\" = 100\n\"b\" = 100\n\"c\" = 100\n";
     // one slot: held 0-50, free 50-60, held 60-300: the jobs start when it is free, not before
-    let network = "[[node]]\nname = \"n\"\ncount = 3\ncores = 4\npool = \"gh\"\n[pool.gh]\nslots = 1\n[busy]\ngh = [[0, 50], [60, 300]]\n";
+    let network = "[[node]]\narch = \"x64\"\nname = \"n\"\ncount = 3\ncores = 4\npool = \"gh\"\n[pool.gh]\nslots = 1\n[busy]\ngh = [[0, 50], [60, 300]]\n";
     let plan = plan_of(THREE, costs, network, &Model::default());
     // the first job takes the gap at 50. The others wait for the span that ends at 300: the
     // spans of others are fixed, so the slot is not free before it
@@ -700,9 +704,9 @@ fn a_job_waits_for_a_gap_and_not_only_for_the_end_of_the_last_span() {
 #[test]
 fn a_node_in_two_pools_needs_a_slot_in_both() {
     let costs = "[seconds]\n\"a\" = 100\n\"b\" = 100\n\"c\" = 100\n";
-    let network = "[[node]]\nname = \"n\"\ncount = 3\ncores = 4\npool = [\"all\", \"small\"]\n[pool.all]\nslots = 3\n[pool.small]\nslots = 1\n";
+    let network = "[[node]]\narch = \"x64\"\nname = \"n\"\ncount = 3\ncores = 4\npool = [\"all\", \"small\"]\n[pool.all]\nslots = 3\n[pool.small]\nslots = 1\n";
     assert_eq!(plan_of(THREE, costs, network, &Model::default()).makespan_s, 300);
-    let wide = "[[node]]\nname = \"n\"\ncount = 3\ncores = 4\npool = [\"all\", \"small\"]\n[pool.all]\nslots = 3\n[pool.small]\nslots = 3\n";
+    let wide = "[[node]]\narch = \"x64\"\nname = \"n\"\ncount = 3\ncores = 4\npool = [\"all\", \"small\"]\n[pool.all]\nslots = 3\n[pool.small]\nslots = 3\n";
     assert_eq!(plan_of(THREE, costs, wide, &Model::default()).makespan_s, 100);
     // the busy spans of the outer pool hold the job back although the inner one is free
     let held = format!("{wide}[busy]\nall = [[0, 40], [0, 40], [0, 40]]\n");
@@ -718,7 +722,7 @@ fn a_hosted_runner_takes_only_jobs_of_its_own_system() {
     assert_eq!(plan.placed_count(), 0);
     assert_eq!(plan.unrunnable[0].1, vec!["no node runs linux jobs".to_string()]);
     // a node of the system that is closed says so, and the system is not the reason
-    let closed = "[[node]]\nname = \"l\"\nos = \"linux\"\nsame_os = true\nstate = \"closed\"\n";
+    let closed = "[[node]]\narch = \"x64\"\nname = \"l\"\nos = \"linux\"\nsame_os = true\nstate = \"closed\"\n";
     let plan = plan_of(text, costs, closed, &Model::default());
     assert_eq!(plan.placed_count(), 0);
     assert!(plan.unrunnable[0].1[0].contains("l: it is closed"), "{:?}", plan.unrunnable);
@@ -730,7 +734,7 @@ fn a_hosted_runner_takes_only_jobs_of_its_own_system() {
 fn a_runner_that_starts_first_adds_its_delay_to_the_setup() {
     let text = "jobs:\n  c:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
     let costs = "[seconds]\n\"c\" = 50\n";
-    let network = "[[node]]\nname = \"n\"\ncores = 4\nstart_delay_s = 4\n";
+    let network = "[[node]]\narch = \"x64\"\nname = \"n\"\ncores = 4\nstart_delay_s = 4\n";
     let plan = plan_of(text, costs, network, &Model::default());
     assert_eq!(plan.makespan_s, 54);
     assert_eq!(plan.placed[0].as_ref().unwrap().setup_s, 4);
@@ -788,7 +792,7 @@ fn max_parallel_keeps_the_cells_of_a_job_in_a_line() {
       - run: echo ${{ matrix.t }}
 ";
     let costs = "[seconds]\n\"lib (x)\" = 100\n\"lib (y)\" = 100\n\"free (p)\" = 100\n\"free (q)\" = 100\n";
-    let network = "[[node]]\nname = \"n\"\ncount = 4\ncores = 4\n";
+    let network = "[[node]]\narch = \"x64\"\nname = \"n\"\ncount = 4\ncores = 4\n";
     let plan = plan_of(text, costs, network, &Model::default());
     assert_eq!(plan.placed_count(), 4);
     // the cells of `free` run together; those of `lib` one after the other
@@ -803,7 +807,7 @@ fn a_queue_delay_holds_no_slot() {
     let text = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  b:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
     let costs = "[seconds]\n\"a\" = 100\n\"b\" = 100\n";
     // one slot, a wait of 50 s before a job can take it: both wait together, then one after the other
-    let network = "[[node]]\nname = \"n\"\ncores = 4\nqueue_delay_s = 50\n";
+    let network = "[[node]]\narch = \"x64\"\nname = \"n\"\ncores = 4\nqueue_delay_s = 50\n";
     let plan = plan_of(text, costs, network, &Model::default());
     assert_eq!(plan.makespan_s, 50 + 100 + 100);
     let starts: Vec<u64> = plan.placed.iter().map(|p| p.as_ref().unwrap().start_s).collect();
@@ -833,11 +837,13 @@ const LANE_COSTS: &str = "[seconds]\n\"heavy\" = 1000\n\"light\" = 100\n\"after_
 
 /// A small node of an AzCI machine, a big one that allows the native lane, one that has no lockdown, and a hosted runner.
 const LANE_NETWORK: &str = "[[node]]
+arch = \"x64\"
 name = \"small\"
 cores = 4
 memory_gb = 8
 tools = [\"cargo\", \"git\", \"bash\", \"coreutils\"]
 [[node]]
+arch = \"x64\"
 name = \"big\"
 cores = 4
 memory_gb = 64
@@ -938,7 +944,7 @@ fn only_the_steps_that_compile_take_the_speed_ratio_longer() {
     assert_eq!(plan.compile_unknown(), 1);
     assert_eq!(run_of(&plan, "mixed"), 3400);
     // a node that runs the steps as they are takes neither the ratio nor the cache
-    let hosted = "[[node]]\nname = \"gh\"\ntier = \"cloud\"\ncores = 4\nmemory_gb = 16\ntools = [\"cargo\", \"git\", \"bash\", \"coreutils\"]\n";
+    let hosted = "[[node]]\narch = \"x64\"\nname = \"gh\"\ntier = \"cloud\"\ncores = 4\nmemory_gb = 16\ntools = [\"cargo\", \"git\", \"bash\", \"coreutils\"]\n";
     let all = lanes().with_cache(Some(1.0)).unwrap();
     assert_eq!(run_of(&plan_with(flow, costs, hosted, Some(all)), "mixed"), 1000);
 }
@@ -955,7 +961,7 @@ fn the_cache_of_both_sides_takes_the_share_from_a_hosted_runner_too() {
         run: cargo build -p azul-css
 ";
     let costs = "[seconds]\n\"mixed\" = 1000\n[steps.\"mixed\"]\n\"Checkout\" = 200\n\"Build\" = 800\n";
-    let hosted = "[[node]]\nname = \"gh\"\ntier = \"cloud\"\ncores = 4\nmemory_gb = 16\ntools = [\"cargo\", \"git\", \"bash\", \"coreutils\"]\n";
+    let hosted = "[[node]]\narch = \"x64\"\nname = \"gh\"\ntier = \"cloud\"\ncores = 4\nmemory_gb = 16\ntools = [\"cargo\", \"git\", \"bash\", \"coreutils\"]\n";
     let half = lanes().with_cache(Some(0.5)).unwrap();
     // as it is: a hosted runner has no cache of this kind
     assert_eq!(run_of(&plan_with(flow, costs, hosted, Some(half.clone())), "mixed"), 1000);
@@ -1034,7 +1040,7 @@ fn the_jobs_at_once_on_a_node_must_fit_in_its_memory() {
       - run: cargo test -p azul-layout --lib
 ";
     let costs = "[seconds]\n\"a\" = 100\n\"b\" = 100\n";
-    let node = |gb: u32| format!("[[node]]\nname = \"big\"\ncores = 8\nmemory_gb = {gb}\nnative = true\nlockdown = true\ntools = [\"cargo\", \"git\", \"bash\", \"coreutils\"]\n");
+    let node = |gb: u32| format!("[[node]]\narch = \"x64\"\nname = \"big\"\ncores = 8\nmemory_gb = {gb}\nnative = true\nlockdown = true\ntools = [\"cargo\", \"git\", \"bash\", \"coreutils\"]\n");
     // one azul_layout test build holds 3 * 809 + (7828 + 670) MB: two of them do not fit in 16 GB, and do in 32
     let small = plan_with(flow, costs, &node(16), Some(lanes()));
     let (a, b) = (small.placed[index(&small, "a")].as_ref().unwrap(), small.placed[index(&small, "b")].as_ref().unwrap());
@@ -1058,7 +1064,7 @@ fn a_job_that_does_not_fit_a_small_node_says_how_much_it_holds() {
     let flow = "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: cargo build -p azul-css\n";
     let costs = "[seconds]\n\"a\" = 10\n";
     // three processes of 139 + 670 MB and one of azul_css (990 MB of heap, a debug build) hold 4087 MB; a node of 4 GB has 3566 MB left after the shared part
-    let node = "[[node]]\nname = \"tiny\"\ncores = 4\nmemory_gb = 4\ntools = [\"cargo\", \"git\", \"bash\", \"coreutils\"]\n";
+    let node = "[[node]]\narch = \"x64\"\nname = \"tiny\"\ncores = 4\nmemory_gb = 4\ntools = [\"cargo\", \"git\", \"bash\", \"coreutils\"]\n";
     let plan = plan_with(flow, costs, node, Some(lanes()));
     assert_eq!(plan.unrunnable.len(), 1);
     assert!(plan.unrunnable[0].1.iter().any(|r| r.contains("hold 4087 MB at once, and the node has 3566 MB left")), "{:?}", plan.unrunnable);
@@ -1096,7 +1102,7 @@ fn the_native_lane_needs_memory_native_steps_and_the_lockdown() {
 
 #[test]
 fn a_hosted_runner_runs_everything_as_measured_and_takes_a_job_over_the_cap() {
-    let hosted = "[[node]]\nname = \"gh\"\ntier = \"cloud\"\ncores = 4\nmemory_gb = 16\ntools = [\"cargo\", \"git\", \"bash\", \"coreutils\"]\n";
+    let hosted = "[[node]]\narch = \"x64\"\nname = \"gh\"\ntier = \"cloud\"\ncores = 4\nmemory_gb = 16\ntools = [\"cargo\", \"git\", \"bash\", \"coreutils\"]\n";
     let network = FakeNetwork::parse(hosted, "net.toml").unwrap();
     assert_eq!(network.nodes[0].lane, Lane::Native, "a cloud node runs the steps as they are");
     let plan = lane_plan(hosted, Some(lanes()));
@@ -1105,9 +1111,9 @@ fn a_hosted_runner_runs_everything_as_measured_and_takes_a_job_over_the_cap() {
     assert_eq!(run_of(&plan, "light"), 100);
     assert_eq!(plan.native_lane_jobs(), 0, "that is no native lane of a wasm node");
     // a node can be told its lane in the file
-    let own_native = "[[node]]\nname = \"n\"\nlane = \"native\"\ncores = 4\ntools = [\"cargo\", \"git\", \"bash\", \"coreutils\"]\n";
+    let own_native = "[[node]]\narch = \"x64\"\nname = \"n\"\nlane = \"native\"\ncores = 4\ntools = [\"cargo\", \"git\", \"bash\", \"coreutils\"]\n";
     assert_eq!(FakeNetwork::parse(own_native, "n.toml").unwrap().nodes[0].lane, Lane::Native);
-    assert!(FakeNetwork::parse("[[node]]\nname = \"n\"\nlane = \"fast\"\n", "n.toml").unwrap_err().contains("is not wasm or native"));
+    assert!(FakeNetwork::parse("[[node]]\narch = \"x64\"\nname = \"n\"\nlane = \"fast\"\n", "n.toml").unwrap_err().contains("is not wasm or native"));
 }
 
 #[test]
@@ -1156,7 +1162,7 @@ fn jobs_that_are_ready_together_start_in_the_order_of_the_workflow_when_the_queu
       - run: git status
 ";
     let costs = "[seconds]\n\"short\" = 10\n\"long\" = 100\n\"after\" = 100\n";
-    let node = "[[node]]\nname = \"n\"\ncores = 4\ntools = [\"git\", \"bash\", \"coreutils\"]\n";
+    let node = "[[node]]\narch = \"x64\"\nname = \"n\"\ncores = 4\ntools = [\"git\", \"bash\", \"coreutils\"]\n";
     // by default the job with the longest chain behind it starts first
     let by_rank = plan_of(flow, costs, node, &Model::default());
     assert_eq!(by_rank.placed[index(&by_rank, "short")].as_ref().unwrap().start_s, 100);
@@ -1174,7 +1180,7 @@ fn jobs_that_are_ready_together_start_in_the_order_of_the_workflow_when_the_queu
 #[test]
 fn a_node_name_longer_than_its_column_keeps_the_columns_in_line() {
     let costs = Costs::parse(COSTS, "c.toml").unwrap();
-    let network = FakeNetwork::parse("[[node]]\nname = \"a-node-with-a-long-name\"\ncores = 8\n[[node]]\nname = \"b\"\ncores = 8\n", "n.toml").unwrap();
+    let network = FakeNetwork::parse("[[node]]\narch = \"x64\"\nname = \"a-node-with-a-long-name\"\ncores = 8\n[[node]]\narch = \"x64\"\nname = \"b\"\ncores = 8\n", "n.toml").unwrap();
     let plan = schedule(flow_jobs(FLOW, &costs), network.nodes.clone(), &BTreeMap::new(), &Model::default(), &costs);
     let text = plan.text(&View::of(&plan.nodes, &costs), 10);
     let header = text.lines().find(|l| l.starts_with("node ")).expect("header");
@@ -1182,5 +1188,76 @@ fn a_node_name_longer_than_its_column_keeps_the_columns_in_line() {
     for name in ["a-node-with-a-long-name", "b "] {
         let row = text.lines().find(|l| l.starts_with(name)).expect("row");
         assert!(row[column..].starts_with(|c: char| c.is_ascii_digit()), "{text}");
+    }
+}
+
+#[test]
+fn a_node_with_no_arch_is_an_error_that_names_the_file_the_node_and_the_choices() {
+    let why = FakeNetwork::parse("[[node]]\nname = \"laptop\"\nos = \"macos\"\n", "my-network.toml").unwrap_err();
+    assert_eq!(why, "my-network.toml: node laptop: it has no arch: write arch = \"x64\" or arch = \"arm64\"");
+    // both are taken, with the names the systems use
+    for (text, arch) in [("x64", Arch::X64), ("x86_64", Arch::X64), ("amd64", Arch::X64), ("arm64", Arch::Arm64), ("aarch64", Arch::Arm64)] {
+        let network = FakeNetwork::parse(&format!("[[node]]\nname = \"n\"\narch = \"{text}\"\n"), "n.toml").unwrap();
+        assert_eq!(network.nodes[0].arch, arch, "{text}");
+    }
+}
+
+const TWO_ARCHES: &str = "jobs:
+  x:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: git status
+  y:
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - run: git status
+";
+
+#[test]
+fn a_hosted_runner_takes_only_jobs_of_its_own_architecture_and_the_reason_names_it() {
+    let costs = "[seconds]\n\"x\" = 10\n\"y\" = 10\n";
+    let both = "[[node]]\nname = \"hx\"\nos = \"linux\"\narch = \"x64\"\nsame_os = true\n[[node]]\nname = \"ha\"\nos = \"linux\"\narch = \"arm64\"\nsame_os = true\n";
+    let plan = plan_of(TWO_ARCHES, costs, both, &Model::default());
+    assert_eq!((node_of(&plan, "x"), node_of(&plan, "y")), ("hx", "ha"));
+    // the other way round the nodes are listed: the same
+    let reversed = "[[node]]\nname = \"ha\"\nos = \"linux\"\narch = \"arm64\"\nsame_os = true\n[[node]]\nname = \"hx\"\nos = \"linux\"\narch = \"x64\"\nsame_os = true\n";
+    let plan = plan_of(TWO_ARCHES, costs, reversed, &Model::default());
+    assert_eq!((node_of(&plan, "x"), node_of(&plan, "y")), ("hx", "ha"));
+    // runners of one architecture only: the job of the other has no node, and the one reason says which
+    let only_x64 = "[[node]]\nname = \"hx\"\nos = \"linux\"\narch = \"x64\"\nsame_os = true\ncount = 2\n";
+    let plan = plan_of(TWO_ARCHES, costs, only_x64, &Model::default());
+    assert_eq!(plan.placed_count(), 1);
+    assert_eq!(plan.unrunnable[0].1, vec!["no node runs arm64 jobs".to_string()]);
+    let only_arm = "[[node]]\nname = \"ha\"\nos = \"linux\"\narch = \"arm64\"\nsame_os = true\n";
+    let plan = plan_of(TWO_ARCHES, costs, only_arm, &Model::default());
+    assert_eq!(plan.unrunnable[0].1, vec!["no node runs x64 jobs".to_string()]);
+    // one node of each kind, but the arm one is closed: the reason is the state of that node, with the architecture of the other
+    let mixed = "[[node]]\nname = \"hx\"\nos = \"linux\"\narch = \"x64\"\nsame_os = true\n[[node]]\nname = \"ha\"\nos = \"linux\"\narch = \"arm64\"\nsame_os = true\nstate = \"closed\"\n";
+    let plan = plan_of(TWO_ARCHES, costs, mixed, &Model::default());
+    let why = &plan.unrunnable[0].1;
+    assert!(why.iter().any(|line| line == "hx: it is x64 and the job runs on arm64"), "{why:?}");
+    assert!(why.iter().any(|line| line == "ha: it is closed"), "{why:?}");
+}
+
+#[test]
+fn a_native_step_runs_only_where_the_system_and_the_architecture_are_the_jobs() {
+    let flow = "jobs:\n  m:\n    runs-on: macos-15\n    steps:\n      - run: codesign -s - app\n  i:\n    runs-on: macos-15-intel\n    steps:\n      - run: codesign -s - app\n";
+    let costs = "[seconds]\n\"m\" = 30\n\"i\" = 30\n";
+    let own = |arch: &str| format!("[[node]]\nname = \"mac-{arch}\"\nos = \"macos\"\narch = \"{arch}\"\nnative = true\n");
+    let both = format!("{}{}", own("arm64"), own("x64"));
+    let plan = plan_of(flow, costs, &both, &Model::default());
+    assert_eq!((node_of(&plan, "m"), node_of(&plan, "i")), ("mac-arm64", "mac-x64"));
+    // the Mac of the owner is Apple silicon: an Intel job has no place on it, and the reason says why
+    let plan = plan_of(flow, costs, &own("arm64"), &Model::default());
+    assert_eq!(node_of(&plan, "m"), "mac-arm64");
+    let (job, why) = &plan.unrunnable[0];
+    assert_eq!(plan.jobs[*job].name, "i");
+    assert_eq!(why, &vec!["mac-arm64: a step runs natively: the job runs on x64 and this node is arm64".to_string()]);
+    // a job that names no architecture is taken by either
+    let unnamed = "jobs:\n  u:\n    runs-on: self-hosted\n    steps:\n      - run: git status\n";
+    let free = "[seconds]\n\"u\" = 5\n";
+    for arch in ["x64", "arm64"] {
+        let plan = plan_of(unnamed, free, &format!("[[node]]\nname = \"n\"\narch = \"{arch}\"\nsame_os = true\n"), &Model::default());
+        assert_eq!(plan.placed_count(), 1, "{arch}");
     }
 }

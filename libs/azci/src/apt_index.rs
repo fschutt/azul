@@ -38,20 +38,37 @@ const DEEPEST_META: usize = 3;
 /// The programs of a package named in a line.
 const MOST_NAMED: usize = 5;
 
-/// An image of GitHub Actions and the Ubuntu release it is made from.
+/// An image of GitHub Actions, the Ubuntu release it is made from and the architecture of its packages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Image {
     pub name: &'static str,
     pub codename: &'static str,
+    /// The name of the architecture in the archive: `amd64` or `arm64`.
+    pub arch: &'static str,
 }
 
-pub static IMAGES: [Image; 2] = [
-    Image { name: "ubuntu-22.04", codename: "jammy" },
-    Image { name: "ubuntu-24.04", codename: "noble" },
+impl Image {
+    /// The mirror that has the packages of this architecture.
+    pub fn mirror(&self) -> &'static str {
+        if self.arch == "arm64" {
+            MIRROR_ARM64
+        } else {
+            MIRROR
+        }
+    }
+}
+
+pub static IMAGES: [Image; 4] = [
+    Image { name: "ubuntu-22.04", codename: "jammy", arch: "amd64" },
+    Image { name: "ubuntu-24.04", codename: "noble", arch: "amd64" },
+    Image { name: "ubuntu-22.04-arm", codename: "jammy", arch: "arm64" },
+    Image { name: "ubuntu-24.04-arm", codename: "noble", arch: "arm64" },
 ];
 
-/// Where the indexes come from.
+/// Where the indexes of amd64 come from.
 pub static MIRROR: &str = "https://archive.ubuntu.com/ubuntu";
+/// Where the indexes of arm64 come from: the archive of amd64 does not have them.
+pub static MIRROR_ARM64: &str = "https://ports.ubuntu.com/ubuntu-ports";
 /// The pockets of a release that the image takes packages from, in the order later ones win.
 static POCKETS: [&str; 2] = ["", "-updates"];
 static AREAS: [&str; 2] = ["main", "universe"];
@@ -231,7 +248,7 @@ pub struct Closure {
 // ---------------------------------------------------------------------------------------
 // the contents index
 
-/// The path and the packages of one line of `Contents-amd64`:
+/// The path and the packages of one line of `Contents-<arch>`:
 /// `usr/bin/curl                web/curl`.
 fn contents_line(line: &str) -> Option<(&str, Vec<&str>)> {
     let (path, who) = line.rsplit_once([' ', '\t'])?;
@@ -794,18 +811,24 @@ pub struct Mirror {
 
 /// Downloads (or finds in `folder`) the package and contents indexes of the image, by digest.
 pub fn load_mirror(image: Image, folder: &Path, say: &mut dyn FnMut(String)) -> Result<Mirror, String> {
+    load_mirror_from(image.mirror(), image, folder, say)
+}
+
+/// [`load_mirror`] from the mirror at `mirror`: a web address, or a `file://` folder.
+fn load_mirror_from(mirror: &str, image: Image, folder: &Path, say: &mut dyn FnMut(String)) -> Result<Mirror, String> {
     fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let (mut packages, mut contents, mut releases) = (Vec::new(), Vec::new(), Vec::new());
     for pocket in POCKETS {
         let dist = format!("{}{pocket}", image.codename);
-        let release_file = folder.join(format!("Release-{dist}"));
-        download(&format!("{MIRROR}/dists/{dist}/Release"), &release_file)?;
+        let release_file = folder.join(format!("Release-{dist}-{}", image.arch));
+        download(&format!("{mirror}/dists/{dist}/Release"), &release_file)?;
         let text = fs::read_to_string(&release_file).map_err(|e| format!("{}: {e}", release_file.display()))?;
         releases.push(crate::runtime::sha256(&release_file)?);
         let digests = release_digests(&text);
-        let base = format!("{MIRROR}/dists/{dist}");
-        let mut wanted: Vec<(String, bool)> = AREAS.iter().map(|a| (format!("{a}/binary-amd64/Packages.gz"), false)).collect();
-        wanted.push(("Contents-amd64.gz".to_string(), true));
+        let base = format!("{mirror}/dists/{dist}");
+        let mut wanted: Vec<(String, bool)> =
+            AREAS.iter().map(|a| (format!("{a}/binary-{}/Packages.gz", image.arch), false)).collect();
+        wanted.push((format!("Contents-{}.gz", image.arch), true));
         for (path, is_contents) in wanted {
             let Some(digest) = digests.get(&path) else {
                 say(format!("{dist}: the Release file does not list {path}"));

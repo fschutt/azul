@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use crate::{
     check,
     export::{self, Unknown},
+    metrics_cmd, metrics_flow,
     expr::Tri,
     follow::{self, StepLine},
     job::{seconds, Spec, Store},
@@ -37,7 +38,7 @@ use crate::{
     step_class::{self, Class, Context as ClassContext, PathState},
     stepwise::{tail_of, Workspace},
     tool_use, workaround,
-    workflow::{self, Job, What, Workflow},
+    workflow::{self, Arch, Job, What, Workflow},
 };
 
 /// The folder of the files this command writes in the folder the steps run in.
@@ -93,6 +94,8 @@ pub struct Planned {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
+    /// The architecture `RUNNER_ARCH` says in the steps.
+    pub arch: Arch,
     pub job_env: Vec<(String, String)>,
     pub steps: Vec<Planned>,
     /// Lines for what could not be resolved.
@@ -301,7 +304,7 @@ pub fn plan(workflow: &Workflow, job: &Job, unknown: Unknown, root: &Path) -> Re
         };
         steps.push(Planned { number, label, raw: raw_index, guess, act });
     }
-    Ok(Plan { job_env, steps, unresolved })
+    Ok(Plan { arch: export::runner_arch(job), job_env, steps, unresolved })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -437,12 +440,12 @@ impl Exec for NativeExec {
 
 /// The text of the script that runs one step: the variables of the job, what the earlier steps carried on, the variables of the
 /// step, its folder and its shell. The step's own script is a file next to it.
-fn wrapper_text(job_env: &[(String, String)], number: usize, interpreter: &str, env: &[(String, String)], dir: Option<&str>) -> String {
+fn wrapper_text(arch: Arch, job_env: &[(String, String)], number: usize, interpreter: &str, env: &[(String, String)], dir: Option<&str>) -> String {
     let mut text = String::from("#!/usr/bin/env bash\n");
     // the files are in the folder of the job, so that the steps after this one find what it wrote there
     text.push_str("export GITHUB_ENV=\"$PWD/.azci-github-env\" GITHUB_PATH=\"$PWD/.azci-github-path\" GITHUB_OUTPUT=\"$PWD/.azci-github-output\"\n");
     text.push_str(": >> \"$GITHUB_ENV\"; : >> \"$GITHUB_PATH\"; : >> \"$GITHUB_OUTPUT\"\n");
-    text.push_str(&export::prelude());
+    text.push_str(&export::prelude(arch));
     text.push_str("AZCI_ROOT=\"$PWD\"\n");
     for (key, value) in job_env {
         text.push_str(&format!("export {key}={}\n", export::quote(value)));
@@ -903,7 +906,7 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, planned: &Planned, report: &mut 
     let work = exec.work();
     let number = planned.number;
     let written = fs::write(work.join(WORK).join(format!("script.{number}.sh")), format!("{script}\n"))
-        .and_then(|_| fs::write(work.join(WORK).join(format!("step.{number}.sh")), wrapper_text(&plan.job_env, number, interpreter, env, dir)));
+        .and_then(|_| fs::write(work.join(WORK).join(format!("step.{number}.sh")), wrapper_text(plan.arch, &plan.job_env, number, interpreter, env, dir)));
     if let Err(why) = written {
         report.state = StepState::NotRun;
         report.reason = format!("the script could not be written: {why}");
@@ -1080,19 +1083,59 @@ pub fn json(report: &Report) -> Value {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E]";
+const USAGE: &str = "usage: azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--cell VALUE] [--unknown run|skip] [--keep-going] [--step-limit SECONDS] [--json] [--json-to FILE] [--use PKG]... [--tool NAME]... [--engine E] [--metrics-to PLACE]";
+
+/// The workarounds that the steps of a run came across, as `(step, id, value)` of the record of a run. The value is 0 when
+/// the entry keeps the result the same, 1 when it approximates, 2 when it is not available yet. A step that did not run
+/// came across none.
+fn used_workarounds(report: &Report, plan: &Plan, job: &Job, found: &[workaround::Found]) -> Vec<(usize, String, i64)> {
+    let mut used = Vec::new();
+    for step in report.steps.iter().filter(|s| matches!(s.state, StepState::Passed | StepState::Failed)) {
+        let raw = plan.steps.iter().find(|p| p.number == step.number).and_then(|p| p.raw);
+        for entry in found.iter().filter(|f| f.cell == job.id && Some(f.step) == raw) {
+            let value = if !entry.available {
+                2
+            } else if entry.keeps == workaround::Keeps::Same {
+                0
+            } else {
+                1
+            };
+            used.push((step.number, entry.id.clone(), value));
+        }
+    }
+    used
+}
+
+/// Puts the workarounds of a run in a record of its own, which `azci explain <run>` reads, and says which. A job that came
+/// across none makes no record. The id of the run, if one was made.
+fn record_workarounds(store: &Store, root: &Path, places: Option<&str>, used: &[(usize, String, i64)]) -> Result<Option<String>, String> {
+    if used.is_empty() {
+        return Ok(None);
+    }
+    let Some(recorder) = metrics_cmd::start(store, Some(root), places, Vec::new())? else {
+        return Ok(None);
+    };
+    for (step, id, value) in used {
+        recorder.workaround(metrics_flow::LOCAL, *step, id, *value);
+    }
+    let _ = recorder.finish();
+    crate::say(&format!("run {}: {} workaround records of the steps: azci explain {}", recorder.run, used.len(), recorder.run));
+    Ok(Some(recorder.run.clone()))
+}
 
 /// `azci job <file.yml> <job> [options]`
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let (mut file, mut job_name, mut cell) = (None, None, None);
     let (mut native, mut as_json, mut unknown) = (false, false, Unknown::Skip);
     let mut json_to: Option<PathBuf> = None;
+    let mut metrics_to: Option<String> = None;
     let mut options = Options::default();
     let mut like = Spec::default();
     let mut tool_names = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "--metrics-to" => metrics_to = Some(it.next().ok_or(USAGE)?.clone()),
             "--assume" => {
                 let text = it.next().ok_or(USAGE)?;
                 let (job, dir) = text.split_once('=').ok_or("--assume takes JOB=DIR")?;
@@ -1179,6 +1222,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         exec.workspace.finish(!report.failed());
         report
     };
+    record_workarounds(store, &root, metrics_to.as_deref(), &used_workarounds(&report, &plan, job, &found))?;
     if let Some(file) = &json_to {
         let text = serde_json::to_string_pretty(&json(&report)).map_err(|e| e.to_string())?;
         fs::write(file, text).map_err(|e| format!("{}: {e}", file.display()))?;

@@ -62,7 +62,7 @@ impl Used {
     }
 
     /// `sha384-<hex>`
-    fn file_name(&self) -> String {
+    pub(crate) fn file_name(&self) -> String {
         self.digest.replace(':', "-")
     }
 }
@@ -71,7 +71,8 @@ fn folder(store: &Store) -> PathBuf {
     store.root.join("tools")
 }
 
-fn blob(store: &Store, used: &Used) -> PathBuf {
+/// The file of the tool on this machine: its plain bytes.
+pub(crate) fn blob(store: &Store, used: &Used) -> PathBuf {
     folder(store).join("blobs").join(used.file_name())
 }
 

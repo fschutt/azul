@@ -31,42 +31,11 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 
-JNA_VERSION = "5.14.0"
-
-
-class Skip(Exception):
-    """The tool of the language is not on this machine."""
-
-
-class Failed(Exception):
-    """The snippets do not build; the message says which and why."""
-
-
-def run(cmd, cwd=None, env=None, timeout=3600, check=False):
-    start = time.time()
-    proc = subprocess.run(
-        cmd, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout
-    )
-    log(f"    $ {' '.join(cmd)[:160]}  ({time.time() - start:.0f}s, exit {proc.returncode})")
-    if check and proc.returncode != 0:
-        raise Failed(tail(proc.stdout + proc.stderr, 40))
-    return proc
-
-
-def log(msg):
-    print(msg, flush=True)
-
-
-def tail(text, n):
-    return "\n".join(text.strip().splitlines()[-n:])
-
-
-def need(tool, probe="--version"):
-    if shutil.which(tool) is None:
-        raise Skip(f"no `{tool}` on this machine")
-    return tool
+from snippet_toolchains import (
+    Ctx, Failed, Skip, blame, c_compiler, csharp_project, fortran_binding, fpc_command, jna_jar, lib_env, link, log, need,
+    ocaml_build, ocaml_project, pascal_binding, read, run, stem, tail, write, write_ret,
+)
 
 
 def snippets_of(ctx, lang, ext):
@@ -76,44 +45,6 @@ def snippets_of(ctx, lang, ext):
     return files
 
 
-def stem(path):
-    return os.path.splitext(os.path.basename(path))[0]
-
-
-def read(path):
-    with open(path, encoding="utf-8") as f:
-        return f.read()
-
-
-def write(path, text):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
-
-
-def write_ret(path, text):
-    write(path, text)
-    return path
-
-
-def link(src, dst):
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    if os.path.lexists(dst):
-        os.remove(dst)
-    os.symlink(os.path.abspath(src), dst)
-
-
-def blame(errors, files, pattern):
-    """Which of `files` the error lines of a compiler name (by file stem)."""
-    names = {stem(f): f for f in files}
-    hit = {}
-    for line in errors.splitlines():
-        m = re.search(pattern, line)
-        if m and m.group(1) in names:
-            hit.setdefault(m.group(1), []).append(line.strip())
-    return hit
-
-
 def report_failures(lang, hit, total, fallback):
     if hit:
         parts = []
@@ -121,17 +52,6 @@ def report_failures(lang, hit, total, fallback):
             parts.append(f"{name}: {lines[0]}")
         raise Failed(f"{len(hit)} of {total} snippets fail:\n" + "\n".join(parts[:12]))
     raise Failed(fallback)
-
-
-
-
-def lib_env(ctx, **extra):
-    """The environment of a run: libazul on the loader path."""
-    env = dict(os.environ)
-    old = env.get("LD_LIBRARY_PATH", "")
-    env["LD_LIBRARY_PATH"] = ctx.lib + (":" + old if old else "")
-    env.update(extra)
-    return env
 
 
 def finish_run(lang, p, total):
@@ -186,31 +106,7 @@ public static class Check
 def check_csharp(ctx):
     need("dotnet")
     files = snippets_of(ctx, "csharp", "cs")
-    proj = os.path.join(ctx.work, "csharp")
-    link(os.path.join(ctx.codegen, "Azul.cs"), os.path.join(proj, "Azul.cs"))
-    version = run(["dotnet", "--version"]).stdout.strip()
-    major = version.split(".")[0]
-    write(
-        os.path.join(proj, "Check.csproj"),
-        f"""<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <StartupObject>Check</StartupObject>
-    <TargetFramework>net{major}.0</TargetFramework>
-    <Nullable>enable</Nullable>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-    <NoWarn>CS0108;CS0114;CS0169;CS0219;CS0649;CS8981;CS1591;CS0660;CS0661;CS8618;CS8600;CS8601;CS8602;CS8603;CS8604;CS8625</NoWarn>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
-  </PropertyGroup>
-  <ItemGroup>
-    <Compile Include="Azul.cs" />
-    <Compile Include="snippets/*.cs" />
-    <Compile Include="Check.cs" />
-  </ItemGroup>
-</Project>
-""",
-    )
+    proj, version = csharp_project(ctx, "snippets")
     write(os.path.join(proj, "Check.cs"), CS_HARNESS)
     for f in files:
         # one namespace per widget: every snippet is `AzulUi.Ui`
@@ -230,20 +126,6 @@ def check_csharp(ctx):
         finish_run("csharp", r, len(files))
         built += f"; all {len(files)} build their Dom against libazul"
     return built
-
-
-def jna_jar(ctx):
-    jar = os.path.join(ctx.work, f"jna-{JNA_VERSION}.jar")
-    if not os.path.exists(jar):
-        need("curl")
-        run(
-            [
-                "curl", "-sSLf", "-o", jar,
-                f"https://repo1.maven.org/maven2/net/java/dev/jna/jna/{JNA_VERSION}/jna-{JNA_VERSION}.jar",
-            ],
-            check=True,
-        )
-    return jar
 
 
 JAVA_HARNESS = """package com.azul;
@@ -469,25 +351,10 @@ def ocaml_errors(outp, files):
 def check_ocaml(ctx):
     need("ocamlfind")
     files = snippets_of(ctx, "ocaml", "ml")
-    proj = os.path.join(ctx.work, "ocaml")
-    lib = os.path.join(proj, "azul")
-    os.makedirs(lib, exist_ok=True)
-    for name in os.listdir(os.path.join(ctx.codegen, "ocaml")):
-        if name in ("dune", "dune-project", "hello_world.ml") or name.endswith(".opam"):
-            continue
-        link(os.path.join(ctx.codegen, "ocaml", name), os.path.join(lib, name))
-    # The generated dune file asks for dune 3 and the library `ctypes-foreign`; Ubuntu has dune 2.9
-    # and calls it `ctypes.foreign`. Only the build file changes, no source.
-    dune = read(os.path.join(ctx.codegen, "ocaml", "dune"))
-    dune = dune.split("(executable")[0].replace("ctypes-foreign", "ctypes.foreign")
-    dune = dune.replace("(modules (:standard \\ hello_world))", "")
-    write(os.path.join(lib, "dune"), dune)
+    proj = ocaml_project(ctx, "snippets")
     for f in files:
         write(os.path.join(proj, "snippets", f"ui_{stem(f).lower()}.ml"), read(f))
-    write(os.path.join(proj, "dune-project"), "(lang dune 2.9)\n")
-    write(os.path.join(proj, "snippets", "dune"),
-          "(library (name snippets) (libraries azul) (flags (:standard -w -a)))\n")
-    p = run(["dune", "build", "--root", ".", "./snippets"], cwd=proj, timeout=2400)
+    p = ocaml_build(proj, "snippets")
     if p.returncode != 0:
         outp = p.stdout + p.stderr
         hit = ocaml_errors(outp, files) or blame(outp, files, r"snippets[/\\]ui_(\w+)\.ml")
@@ -498,24 +365,14 @@ def check_ocaml(ctx):
 def check_pascal(ctx):
     need("fpc")
     files = snippets_of(ctx, "pascal", "pas")
-    proj = os.path.join(ctx.work, "pascal")
-    link(os.path.join(ctx.codegen, "azul.pas"), os.path.join(proj, "azul.pas"))
-    out = os.path.join(proj, "out")
-    os.makedirs(out, exist_ok=True)
-    # -Aas: fpc 3.2 gives every routine of azul.pas a section of its own (about 112,000) and its own
-    # ELF writer cannot number more than 65,279 of them; GNU as writes the object file instead.
-    first = run(["fpc", "-Mobjfpc", "-Sh", "-Aas", "-Fu" + proj, "-FU" + out, "-vewn",
-                 os.path.join(proj, "azul.pas")], cwd=proj, timeout=3000)
-    if first.returncode != 0:
-        raise Failed("azul.pas does not compile:\n" + tail(first.stdout + first.stderr, 30))
+    proj, out = pascal_binding(ctx)
     bad = {}
     for f in files:
         name = f"Ui{stem(f)}"
         text = read(f).replace("unit Ui;", f"unit {name};", 1)
         path = os.path.join(proj, f"{name}.pas")
         write(path, text)
-        p = run(["fpc", "-Mobjfpc", "-Sh", "-Aas", "-Fu" + proj, "-FU" + out, "-vewn", path],
-                cwd=proj, timeout=900)
+        p = run(fpc_command(proj, out, path), cwd=proj, timeout=900)
         if p.returncode != 0:
             bad[stem(f)] = [l for l in (p.stdout + p.stderr).splitlines() if "Error" in l or "Fatal" in l][:3]
     if bad:
@@ -678,13 +535,6 @@ def check_python(ctx):
     return f"{len(files)} snippets parse with `py_compile`"
 
 
-def c_compiler():
-    cc = shutil.which("gcc") or shutil.which("clang")
-    if cc is None:
-        raise Skip("no `gcc` or `clang` on this machine")
-    return cc
-
-
 def include_units(ctx, lang, ext, compiler, flags, error_pattern):
     """Compiles the header snippets of `lang` with `-fsyntax-only`.
 
@@ -742,15 +592,7 @@ def check_fortran(ctx):
     gf = need("gfortran")
     files = snippets_of(ctx, "fortran", "f90")
     sample = [f for f in files if stem(f) in FORTRAN_SAMPLE]
-    fdir = os.path.join(ctx.codegen, "fortran")
-    sources = [os.path.join(fdir, n) for n in read(os.path.join(fdir, "sources.txt")).split()]
-    mods = os.path.join(ctx.work, "fortran", "mod")
-    os.makedirs(mods, exist_ok=True)
-    flags = ["-ffree-line-length-none", "-J", mods]
-    # `-fsyntax-only` still writes the `.mod` file of every module: the snippets `use azul`.
-    p = run([gf, "-fsyntax-only"] + flags + sources, timeout=3000)
-    if p.returncode != 0:
-        raise Failed("the Fortran binding does not compile:\n" + tail(p.stderr, 30))
+    flags = fortran_binding(ctx, gf)
     bad = {}
     for f in sample:
         p = run([gf, "-fsyntax-only"] + flags + [f], timeout=900)
@@ -803,14 +645,6 @@ CHECKS = {
     "fortran": check_fortran,
     "d": check_d,
 }
-
-
-class Ctx:
-    def __init__(self, snippets, codegen, work, lib):
-        self.snippets = os.path.abspath(snippets)
-        self.codegen = os.path.abspath(codegen)
-        self.work = os.path.abspath(work)
-        self.lib = os.path.abspath(lib) if lib else None
 
 
 def main():

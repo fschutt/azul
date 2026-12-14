@@ -16,76 +16,43 @@ import math
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tilelib  # noqa: E402
+
 out = sys.argv[1]
 os.makedirs(out, exist_ok=True)
 
-INK = "#c6b279"      # the gold of the bands' figure
-BODY_A = float(os.environ.get("BODY_A", "0.10"))        # strength of the ink (round 8, the tiles in doc/templates/patterns)
-LIGHT_A = float(os.environ.get("LIGHT_A", "0.08"))
-SHADE_A = float(os.environ.get("SHADE_A", "0.10"))
-RIM = float(os.environ.get("RIM", "0.6"))
+# The stamp is that of tilelib, in the design units of this script (an 88 unit tile is shown at 72 px). The strengths are written as
+# numbers here, not as the text of the environment variable: "0.1" and not "0.10", as in the tiles of doc/templates/patterns.
+BODY_A = float(tilelib.BODY_A)
+LIGHT_A = float(tilelib.LIGHT_A)
+SHADE_A = float(tilelib.SHADE_A)
+RIM = tilelib.RIM_DESIGN
 GRAIN_A = os.environ.get("GRAIN_A", "0.5")
 
 
 def f(v):
-    return ("%.2f" % v).rstrip("0").rstrip(".")
+    """A number of a tile of this script: two decimals at most, and a small negative number is "-0"."""
+    return tilelib.num(v, signed_zero=True)
 
 
 # ------------------------------------------------------------------------------------------------ strokes
-def tendril(x, y, th, L, keys, n=56):
-    """Points of a curve whose curvature is given by keys (fraction along it, curvature in 1/unit), linear in between."""
-    pts = [(x, y)]
-    ds = L / n
-    for i in range(n):
-        s = (i + 0.5) / n
-        k = keys[-1][1]
-        for (s0, k0), (s1, k1) in zip(keys, keys[1:]):
-            if s0 <= s <= s1:
-                k = k0 + (k1 - k0) * (s - s0) / max(s1 - s0, 1e-9)
-                break
-        th += k * ds
-        x += ds * math.cos(th)
-        y += ds * math.sin(th)
-        pts.append((x, y))
-    return pts
+tendril = tilelib.tendril
 
 
-def ribbon(pts, wmax, head=0.18, tail_pow=0.9, tail_to=0.0):
+def path_of(poly):
+    """A polygon as the path of this script's tiles: `M x,y L x,y ... Z`."""
+    return tilelib.poly_d([poly], sep=" L", signed_zero=True)
+
+
+def ribbon(pts, wmax, head=0.18, tail_pow=0.9):
     """A filled stroke along pts: swells to wmax over the first `head`, thins towards the end."""
-    n = len(pts) - 1
-    left, right = [], []
-    for i, (x, y) in enumerate(pts):
-        a = pts[max(i - 1, 0)]
-        b = pts[min(i + 1, n)]
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        d = math.hypot(dx, dy) or 1.0
-        nx, ny = -dy / d, dx / d
-        s = i / n
-        w = wmax * math.sin(min(s / head, 1.0) * math.pi / 2) * max(1.0 - s, 0.0) ** tail_pow
-        w = max(w, tail_to)
-        left.append((x + nx * w / 2, y + ny * w / 2))
-        right.append((x - nx * w / 2, y - ny * w / 2))
-    poly = left + right[::-1]
-    return "M" + " L".join("%s,%s" % (f(a), f(b)) for a, b in poly) + "Z"
+    return path_of(tilelib.ribbon(pts, wmax, head, tail_pow, fix_winding=False))
 
 
 def leaf(x, y, th, L, w, bend=0.0):
-    pts = tendril(x, y, th, L, [(0, bend), (1, bend * 1.6)], n=20)
-    # a leaf is widest in the middle: a symmetric profile
-    n = len(pts) - 1
-    left, right = [], []
-    for i, (px, py) in enumerate(pts):
-        a = pts[max(i - 1, 0)]
-        b = pts[min(i + 1, n)]
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        d = math.hypot(dx, dy) or 1.0
-        nx, ny = -dy / d, dx / d
-        s = i / n
-        ww = w * math.sin(math.pi * s) ** 0.8
-        left.append((px + nx * ww / 2, py + ny * ww / 2))
-        right.append((px - nx * ww / 2, py - ny * ww / 2))
-    poly = left + right[::-1]
-    return "M" + " L".join("%s,%s" % (f(a), f(b)) for a, b in poly) + "Z"
+    """A leaf is widest in the middle: a symmetric profile."""
+    return path_of(tilelib.leaf(x, y, th, L, w, bend, fix_winding=False))
 
 
 def dot(x, y, r):
@@ -166,27 +133,12 @@ def fleuron():
 
 
 def stamp_filter(T):
-    return (
-        '<filter id="st" filterUnits="userSpaceOnUse" x="%d" y="%d" width="%d" height="%d" color-interpolation-filters="sRGB">'
-        '<feOffset in="SourceAlpha" dx="@R@" dy="@R@" result="down"/>'
-        '<feOffset in="SourceAlpha" dx="-@R@" dy="-@R@" result="up"/>'
-        '<feComposite in="SourceAlpha" in2="down" operator="out" result="tl"/>'      # top-left rim
-        '<feComposite in="SourceAlpha" in2="up" operator="out" result="br"/>'        # bottom-right rim
-        '<feFlood flood-color="#000" flood-opacity="%s"/><feComposite in2="tl" operator="in" result="shade0"/>'
-        '<feGaussianBlur in="shade0" stdDeviation="0.35" result="shade"/>'
-        '<feFlood flood-color="#fff" flood-opacity="%s"/><feComposite in2="br" operator="in" result="light0"/>'
-        '<feGaussianBlur in="light0" stdDeviation="0.35" result="light"/>'
-        '<feFlood flood-color="%s" flood-opacity="%s"/><feComposite in2="SourceAlpha" operator="in" result="body"/>'
-        '<feMerge><feMergeNode in="body"/><feMergeNode in="shade"/><feMergeNode in="light"/></feMerge>'
-        '</filter>' % (-T, -T, 3 * T, 3 * T, SHADE_A, LIGHT_A, INK, BODY_A)).replace('@R@', str(RIM))
+    return tilelib.stamp_filter_svg(-T, -T, 3 * T, 3 * T, str(RIM), "0.35", str(SHADE_A), str(LIGHT_A), tilelib.INK, str(BODY_A))
 
 
 def tile_svg(T, cell_content, name):
     """cell_content: SVG for one tile (drawn in 0..T). Nine copies go inside the filter, the viewBox is the middle one."""
-    body = '<defs><g id="cell" fill="#fff">%s</g>%s</defs>' % (cell_content, stamp_filter(T))
-    uses = "".join('<use href="#cell" x="%d" y="%d"/>' % (i * T, j * T) for i in (-1, 0, 1) for j in (-1, 0, 1))
-    s = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d">%s<g filter="url(#st)">%s</g></svg>\n'
-         % (T, T, T, T, body, uses))
+    s = tilelib.tile_svg(T, T, "", cell_content, stamp_filter(T))
     open(os.path.join(out, name), "w").write(s)
 
 

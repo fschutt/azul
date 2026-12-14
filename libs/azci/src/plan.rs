@@ -134,7 +134,7 @@ pub struct NodeReport {
     /// Seconds a ready job waits before it can have a slot, without holding one: the queue of a
     /// provider whose runners are not there at once.
     pub queue_delay_s: u64,
-    /// It runs only jobs of its own system: a hosted runner has the system of its label.
+    /// It runs only jobs of its own system and architecture: a hosted runner has those of its label.
     pub same_os: bool,
 }
 
@@ -286,7 +286,7 @@ impl FakeNetwork {
     /// name = "srv"        # with count = 3: srv-1, srv-2, srv-3
     /// count = 3
     /// os = "linux"        # linux | macos | windows
-    /// arch = "x64"        # x64 | arm64
+    /// arch = "x64"        # x64 | arm64; a node says which, there is no default
     /// cores = 16
     /// memory_gb = 32
     /// speed = 1000        # 1000 is a core of a GitHub runner
@@ -301,7 +301,7 @@ impl FakeNetwork {
     /// pool = "github"     # or ["github", "github-mac"]: every pool needs a free slot
     /// start_delay_s = 4   # a cloud runner starts first
     /// queue_delay_s = 600 # a job waits this long for a runner, holding no slot
-    /// same_os = true      # a hosted runner takes only the jobs of its own system
+    /// same_os = true      # a hosted runner takes only the jobs of its own system and architecture
     ///
     /// [pool.github]       # nodes with pool = "github" share these slots
     /// slots = 20
@@ -332,7 +332,7 @@ impl FakeNetwork {
                 Some(text) => os_of(&text).ok_or_else(|| format!("{label}: node {name}: os {text:?} is not linux, macos or windows"))?,
             };
             let arch = match text_of(entry, "arch") {
-                None => Arch::X64,
+                None => return Err(format!("{label}: node {name}: it has no arch: write arch = \"x64\" or arch = \"arm64\"")),
                 Some(text) => arch_of(&text).ok_or_else(|| format!("{label}: node {name}: arch {text:?} is not x64 or arm64"))?,
             };
             let tier = match text_of(entry, "tier") {
@@ -490,7 +490,7 @@ fn this_os() -> Os {
     }
 }
 
-fn this_arch() -> Arch {
+pub(crate) fn this_arch() -> Arch {
     match std::env::consts::ARCH {
         "x86_64" => Arch::X64,
         "aarch64" => Arch::Arm64,
@@ -810,7 +810,9 @@ pub struct PlanJob {
     /// Seconds from the start of this job to the end of the longest chain behind it.
     pub rank: u64,
     pub os: Os,
-    /// A step runs natively: only a node of that system that allows it can take the job.
+    /// The architecture its `runs-on` names (`Unknown` when it names none).
+    pub arch: Arch,
+    /// A step runs natively: only a node of that system and architecture that allows it can take the job.
     pub native: bool,
     /// Why no node can run it, if so.
     pub blocked: Vec<String>,
@@ -1013,6 +1015,7 @@ pub fn jobs_and_drops(
                 level: 1,
                 rank: 0,
                 os: job.platform.os,
+                arch: job.platform.arch,
                 native,
                 blocked: blocked.clone(),
                 max_parallel: job.max_parallel,
@@ -1338,6 +1341,11 @@ struct Scheduler<'a> {
     groups: BTreeMap<String, PoolState>,
 }
 
+/// Whether the architecture of a node is the one the job runs on. A job that names none runs on any.
+fn arch_fits(job: &PlanJob, node: &NodeReport) -> bool {
+    job.arch == Arch::Unknown || job.arch == node.arch
+}
+
 impl Scheduler<'_> {
     fn why_not(&self, job: &PlanJob, node: &NodeReport) -> Option<String> {
         match node.state {
@@ -1348,8 +1356,14 @@ impl Scheduler<'_> {
         if node.same_os && job.os != Os::Unknown && job.os != node.os {
             return Some(format!("it runs only {} jobs", os_name(node.os)));
         }
+        if node.same_os && !arch_fits(job, node) {
+            return Some(format!("it is {} and the job runs on {}", arch_name(node.arch), arch_name(job.arch)));
+        }
         if job.native && !(node.native && node.os == job.os) {
             return Some(format!("a step runs natively: only a {} node that allows it can take the job", os_name(job.os)));
+        }
+        if job.native && !arch_fits(job, node) {
+            return Some(format!("a step runs natively: the job runs on {} and this node is {}", arch_name(job.arch), arch_name(node.arch)));
         }
         if let Some(lanes) = &self.model.lanes {
             if node.lane == Lane::Wasm && !job.native && !job.over_cap.is_empty() {
@@ -1357,10 +1371,19 @@ impl Scheduler<'_> {
                 if !lanes.native_lane {
                     return Some(format!("{} is over the {} MB of a wasm step, and the native lane is off", crates.join(", "), lanes.cap_mb));
                 }
-                let fits = node.native && node.lockdown && node.memory_mb >= lanes.native_memory_mb && (job.os == Os::Unknown || node.os == job.os);
+                let fits = node.native
+                    && node.lockdown
+                    && node.memory_mb >= lanes.native_memory_mb
+                    && (job.os == Os::Unknown || node.os == job.os)
+                    && arch_fits(job, node);
                 if !fits {
+                    let arch = if arch_fits(job, node) {
+                        String::new()
+                    } else {
+                        format!(" (and the job runs on {}, this node is {})", arch_name(job.arch), arch_name(node.arch))
+                    };
                     return Some(format!(
-                        "{} is over the {} MB of a wasm step: it needs the native lane, a node with {} MB that allows native steps and has the lockdown",
+                        "{} is over the {} MB of a wasm step: it needs the native lane, a node with {} MB that allows native steps and has the lockdown{arch}",
                         crates.join(", "),
                         lanes.cap_mb,
                         lanes.native_memory_mb
@@ -1625,8 +1648,11 @@ pub fn schedule(
         if reasons.is_empty() && !nodes.iter().any(|node| scheduler.why_not(job, node).is_none()) {
             // every node takes only jobs of its own system, and none has the system of this job: one reason for all of them
             let by_system = job.os != Os::Unknown && nodes.iter().all(|node| node.same_os && node.os != job.os);
+            let by_arch = job.arch != Arch::Unknown && nodes.iter().all(|node| node.same_os && node.arch != job.arch);
             let mut why: Vec<String> = if by_system {
                 vec![format!("no node runs {} jobs", os_name(job.os))]
+            } else if by_arch {
+                vec![format!("no node runs {} jobs", arch_name(job.arch))]
             } else {
                 nodes.iter().filter_map(|node| scheduler.why_not(job, node).map(|r| format!("{}: {r}", node.name))).take(3).collect()
             };
@@ -2489,6 +2515,7 @@ fn plan_command(options: &Arguments, command: &str, catalogue: &Catalogue, costs
         level: 1,
         rank: hit.seconds,
         os: this_os(),
+        arch: this_arch(),
         native,
         blocked: blocked.clone(),
         max_parallel: None,

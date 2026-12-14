@@ -66,7 +66,7 @@ fn the_sdk_page_has_a_block_for_every_use_case_and_tabs_with_a_panel_only_where_
     let real = sdk::real_examples();
     for case in &snippets.cases {
         assert!(part.contains(&esc(&case.title)), "{}", case.id);
-        assert!(part.contains(&esc(&case.text)), "{}", case.id);
+        assert!(case.text.is_empty() || part.contains(&esc(&case.text)), "{}", case.id);
         let has_program = real.iter().any(|e| e.id == case.id);
         assert_eq!(
             part.contains(&format!("id=\"example-code-{}\"", case.id)),
@@ -92,7 +92,7 @@ fn a_use_case_without_a_real_example_has_no_code_box_and_no_label() {
         sdk_page_with(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[], &[]).unwrap();
     for case in &snippets.cases {
         assert!(html.contains(&esc(&case.title)), "{}", case.id);
-        assert!(html.contains(&esc(&case.text)), "{}", case.id);
+        assert!(case.text.is_empty() || html.contains(&esc(&case.text)), "{}", case.id);
     }
     assert!(!html.contains("Status:"), "no label on a use case");
     assert!(!html.contains("id=\"example-code-"), "no panel");
@@ -159,7 +159,12 @@ fn every_use_case_is_the_words_and_a_code_box_in_one_card_of_the_two_column_maso
             .map(|at| previous + at)
             .unwrap_or_else(|| panic!("{}: no article, or articles out of order", case.id));
         let article = &part[start..start + part[start..].find("</article>").unwrap()];
-        assert!(article.contains(&esc(&case.text)), "{}", case.id);
+        // the sentence under the title for a use case that has one, and no empty description for one that has none
+        if case.text.is_empty() {
+            assert!(!article.contains("class=\"description\"") && !article.contains("<p></p>"), "{}: {article}", case.id);
+        } else {
+            assert!(article.contains(&format!("<div class=\"description\">\n<p>{}</p>\n</div>", esc(&case.text))), "{}", case.id);
+        }
         assert!(real.iter().any(|e| e.id == case.id), "{}: no example", case.id);
         assert!(article.contains("feature-code"), "{}", case.id);
         assert!(article.contains("<pre>"), "{}: no code box", case.id);
@@ -306,7 +311,7 @@ fn the_sdk_page_shows_the_plans_of_storage_azlin_io_in_the_hero_two_big_sizes_an
         );
         assert!(price_box.contains(&cell), "the plan {size}: {price_box}");
     }
-    assert!(price_box.contains("EUR per month"), "{price_box}");
+    assert!(price_box.contains("<span class=\"sdk-price-meta\">€ / mo</span>"), "{price_box}");
     assert!(!price_box.contains("/ yr") && !price_box.contains("by the year"), "no yearly prices: {price_box}");
     // The two big sizes are greyed out with an asterisk and say "on request" where the others show a price.
     assert_eq!(price_box.matches("sdk-price-off").count(), 2, "{price_box}");
@@ -322,7 +327,7 @@ fn the_sdk_page_shows_the_plans_of_storage_azlin_io_in_the_hero_two_big_sizes_an
         price_box.contains("<p class=\"sdk-price-note\">* uses 80% tape storage, on request only</p>"),
         "the asterisk has its note: {price_box}"
     );
-    assert!(!price_box.contains("EUR 1"), "the currency is named once, in the head: {price_box}");
+    assert!(!price_box.contains("EUR") && price_box.matches('€').count() == 1, "the currency is named once, in the head, as the sign: {price_box}");
     // Tape is named in the note of the big sizes and nowhere else; the rest of the storage is no business of the customer.
     let lower = price_box.to_lowercase();
     assert_eq!(lower.matches("tape").count(), 1, "{price_box}");

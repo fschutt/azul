@@ -124,7 +124,7 @@ detail with `CallbackInfo::get_pen_state` (or `get_pen_pressure` /
 `get_pen_tilt`). `PenState` carries position, pressure, tilt, the contact +
 eraser flags, the barrel button, and the extended axes (tangential pressure,
 barrel roll). The platform backend populates it through the gesture manager;
-`examples/azul-paint` uses exactly this to draw pressure-modulated,
+`apps/paint` uses exactly this to draw pressure-modulated,
 barrel-roll-oriented strokes.
 
 ```rust

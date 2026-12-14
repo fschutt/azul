@@ -13,7 +13,7 @@ tracked_files:
   - core/src/resources.rs
   - core/src/callbacks.rs
   - layout/src/callbacks.rs
-  - examples/azul-paint/src/lib.rs
+  - apps/paint/src/lib.rs
 default-search-keys:
   - ImageRef
   - RenderImageCallback

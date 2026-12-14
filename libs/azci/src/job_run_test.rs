@@ -411,6 +411,19 @@ fn plan_of_first(workflow: &Workflow) -> Plan {
 }
 
 #[test]
+fn the_wrapper_of_a_step_says_the_architecture_of_the_runner_the_job_names() {
+    let flow = of("jobs:\n  x:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: uname -m\n  a:\n    runs-on: ubuntu-22.04-arm\n    steps:\n      - run: uname -m\n");
+    let (x64, arm) = (plan_of_first(&flow), plan(&flow, &flow.jobs[1], Unknown::Skip, Path::new("/there-is-none")).unwrap());
+    assert_eq!((x64.arch, arm.arch), (Arch::X64, Arch::Arm64));
+    let (x64_text, arm_text) = (
+        wrapper_text(x64.arch, &x64.job_env, 1, "bash", &[], None),
+        wrapper_text(arm.arch, &arm.job_env, 1, "bash", &[], None),
+    );
+    assert!(x64_text.contains("RUNNER_ARCH=X64 "), "{x64_text}");
+    assert!(arm_text.contains("RUNNER_ARCH=ARM64 "), "{arm_text}");
+}
+
+#[test]
 fn a_step_that_reads_the_cache_hit_of_a_cache_step_reads_a_miss() {
     let text = "
 jobs:
@@ -436,4 +449,71 @@ jobs:
     // an output nobody gave stays as written, and is said
     assert!(script(2).contains("${{ steps.other.outputs.value }}"));
     assert_eq!(plan.unresolved.len(), 1, "{:?}", plan.unresolved);
+}
+
+fn came_across(step: usize, id: &str, keeps: workaround::Keeps, available: bool) -> workaround::Found {
+    workaround::Found {
+        job: "build".to_string(),
+        cell: "build".to_string(),
+        step,
+        id: id.to_string(),
+        keeps,
+        available,
+        to_confirm: false,
+        why: Vec::new(),
+        applied: workaround::Applied::default(),
+    }
+}
+
+#[test]
+fn the_workarounds_of_the_record_are_those_of_the_steps_that_ran_in_this_job() {
+    let (workflow, plan) = planned(Unknown::Skip);
+    let job = job_of(&workflow, "build");
+    let make = scratch("used-dirs");
+    fs::create_dir_all(make.join("tool-bin")).unwrap();
+    fs::write(make.join("tool-bin").join("tool"), "binary").unwrap();
+    let options = Options { assume: vec![("lint".to_string(), make)], ..Options::default() };
+    let mut other_cell = came_across(3, "another-cell", workaround::Keeps::Same, true);
+    other_cell.cell = "lint".to_string();
+    let found = vec![
+        came_across(3, "apt-from-store", workaround::Keeps::Same, true),
+        came_across(3, "rustc-wrapper-cache", workaround::Keeps::Approximate, true),
+        came_across(3, "rustc-readonly-check", workaround::Keeps::Same, false),
+        // the step that publishes is never run, the step with an unknown `if` is left out
+        came_across(4, "of-a-step-that-never-runs", workaround::Keeps::Same, true),
+        came_across(5, "of-a-step-that-is-left-out", workaround::Keeps::Same, true),
+        other_cell,
+    ];
+    let mut native = Fake::new("used-work", Place::Native, Vec::new());
+    let report = run(&plan, job, &ready::uploads(&workflow), &mut native, &options, &found);
+    assert_eq!(state_of(&report, "Run it"), StepState::Passed);
+    assert_eq!(
+        used_workarounds(&report, &plan, job, &found),
+        vec![
+            (4, "apt-from-store".to_string(), 0),
+            (4, "rustc-wrapper-cache".to_string(), 1),
+            (4, "rustc-readonly-check".to_string(), 2),
+        ]
+    );
+    assert!(used_workarounds(&report, &plan, job, &[]).is_empty());
+}
+
+#[cfg(feature = "metrics-db")]
+#[test]
+fn a_job_that_came_across_workarounds_makes_a_record_that_explain_reads_and_one_that_did_not_makes_none() {
+    // a folder of this process: a run of the tests that came before, with another build, left its records
+    let root = scratch(&format!("record-{}", std::process::id()));
+    let runs = root.join("runs");
+    let store = Store { root: root.join("store") };
+    let places = runs.display().to_string();
+    assert_eq!(record_workarounds(&store, &root, Some(&places), &[]).unwrap(), None);
+    assert!(!runs.exists(), "no record for a job without workarounds");
+    let used = vec![(4, "apt-from-store".to_string(), 0), (4, "rustc-wrapper-cache".to_string(), 1)];
+    let run = record_workarounds(&store, &root, Some(&places), &used).unwrap().expect("a run is made");
+    let args = vec![run.clone(), "--runs".to_string(), places.clone()];
+    let text = crate::workaround_cmd::explain_text(&store, &args).unwrap();
+    assert!(text.starts_with(&format!("run {run}: ran with 2 workarounds (1 same, 1 approximated)\n")), "{text}");
+    assert!(text.contains("step 4 on this machine:"), "{text}");
+    assert!(text.contains("apt-from-store (same): "), "{text}");
+    assert!(text.contains("rustc-wrapper-cache (approximate): "), "{text}");
 }

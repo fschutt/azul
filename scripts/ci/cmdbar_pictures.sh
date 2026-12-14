@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # cmdbar_pictures.sh: the scenarios and the pictures of the shared search / command bar in AzDrive: the desktop QA build of AzDrive
 # (the shipped library plus the debug server and the e2e executor, scripts/ci/desktop_e2e_build.sh) and the scenario files
-# apps/drive/e2e/cmdbar*.json (a desktop window, the phone's form at 412 x 915, the system's text size 2.0), plus the two
+# apps/drive/e2e/cmdbar*.json (a desktop window, the phone's form at 412 x 915, the system's text size 2.0), plus the three
 # redesign files that type into the bar. Every take_screenshot lands numbered in capture order in demo-out/cmdbar-shots/<file stem>.
 #
 #   scripts/remote.sh run <ref> ubuntu-22.04 'bash scripts/ci/cmdbar_pictures.sh' --codegen --artifacts 'demo-out/cmdbar-shots/**
@@ -29,7 +29,7 @@ bin=demo-out/apps/AzDrive-e2e-linux
 step scenarios env AZ_E2E_SHOT_DIR="$PWD/demo-out/cmdbar-shots" AZDRIVE_E2E_LOGS="$PWD/demo-out/cmdbar-logs" \
   sh apps/drive/scripts/e2e_redesign.sh "$bin" cmdbar.json cmdbar_phone.json cmdbar_text_size.json cmdbar_enter.json cmdbar_enter_phone.json cmdbar_popup.json cmdbar_popup_phone.json cmdbar_results.json cmdbar_results_phone.json cmdbar_escape.json cmdbar_escape_phone.json
 step redesign env AZ_E2E_SHOT_DIR="$PWD/demo-out/cmdbar-shots" AZDRIVE_E2E_LOGS="$PWD/demo-out/cmdbar-logs" \
-  sh apps/drive/scripts/e2e_redesign.sh "$bin" redesign.json redesign_sizes.json
+  sh apps/drive/scripts/e2e_redesign.sh "$bin" redesign.json redesign_sizes.json redesign_quick.json
 
 echo
 bad=0

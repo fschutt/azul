@@ -678,12 +678,17 @@ fn a_tool_that_is_packed_after_it_was_copied_is_copied_again_in_its_new_form() {
     let packed = Item { encoding: Encoding::Zstd, ..item };
     let (second, again) = store_of(&folder.join("second"), &[packed]);
     assert_eq!(digests, again);
+    // the database drops the chunks of the old form, and says so; the folder had one file for the digest all along
+    assert_eq!(
+        copy(&second, &mine, &[]).unwrap(),
+        ["copied tool 1 (wasm32-wasix)", "dropped 3 chunks of the old form of tool 1 (wasm32-wasix)"]
+    );
+    assert_eq!(copy(&second, &shelf, &[]).unwrap(), ["copied tool 1 (wasm32-wasix)"]);
     for store in [&mine, &shelf] {
-        assert_eq!(copy(&second, store, &[]).unwrap(), ["copied tool 1 (wasm32-wasix)"]);
         assert_eq!(copy(&second, store, &[]).unwrap(), ["have tool 1 (wasm32-wasix)"]);
     }
     let keys = sql(&folder.join("mine.db"), &["SELECT DISTINCT digest FROM chunks"]);
-    assert!(keys.contains(&format!("zstd:{}", digests[0])), "{keys:?}");
+    assert_eq!(keys, [format!("zstd:{}", digests[0])]);
     let kept = fs::read(blob_of(&folder.join("shelf"), &digests[0])).unwrap();
     assert_eq!(kept, fs::read(blob_of(&root_of(&second), &digests[0])).unwrap());
 }
@@ -762,7 +767,7 @@ fn want_of(key: &Value) -> Want<'_> {
         module: text("module"),
         engine: text("engine"),
         patch_set: text("patch_set"),
-        compiler: text("compiler"),
+        compiler: Compiler::Exactly(text("compiler")),
         settings: text("settings"),
     }
 }
@@ -812,7 +817,7 @@ fn machine(target: &'static str, words: &str) -> Machine {
     Machine::new(target, &flags(words)).unwrap()
 }
 
-const V3: &str = "cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave";
+const V3: &str = "sse2 pni ssse3 sse4_1 sse4_2 popcnt avx avx2 bmi1 bmi2 fma abm";
 const V2: &str = "cx16 lahf_lm popcnt sse4_1 sse4_2 ssse3";
 
 fn files_in(folder: &Path) -> Vec<String> {
@@ -832,8 +837,8 @@ fn a_node_takes_the_artifact_of_its_own_target_and_cpu_and_no_other() {
         &[
             (X86, "x86-64-v3", 11, Encoding::Zstd),
             (X86, "x86-64", 12, Encoding::Azc1),
-            (ARM, "armv8.2-a", 13, Encoding::Identity),
-            (ARM, "armv8-a", 14, Encoding::Zstd),
+            (ARM, "armv8-neon", 13, Encoding::Identity),
+            (ARM, "armv8.2-a", 14, Encoding::Zstd),
         ],
     );
     let setup = own_setup(&folder, &master);
@@ -846,10 +851,9 @@ fn a_node_takes_the_artifact_of_its_own_target_and_cpu_and_no_other() {
     // each machine gets its own bytes, plain whatever the store keeps, and no file of another
     let cases = [
         ("x86-v3", machine(X86, V3), "x86-64-v3", 0),
-        ("x86-v2", machine(X86, V2), "x86-64", 1),
-        ("x86-unknown", machine(X86, ""), "x86-64", 1),
-        ("arm-v82", machine(ARM, "asimd crc32 atomics asimdrdm"), "armv8.2-a", 2),
-        ("arm-old", machine(ARM, "asimd"), "armv8-a", 3),
+        ("arm-v82", machine(ARM, "asimd crc32 atomics asimdrdm"), "armv8-neon", 2),
+        ("arm-old", machine(ARM, "asimd"), "armv8-neon", 2),
+        ("arm-silent", machine(ARM, ""), "armv8-neon", 2),
     ];
     for (name, machine, cpu, which) in cases {
         let (to, found) = bring(name, &machine);
@@ -857,6 +861,12 @@ fn a_node_takes_the_artifact_of_its_own_target_and_cpu_and_no_other() {
         assert_eq!(found.cpu, cpu, "{name}");
         assert_eq!(fs::read(&found.file).unwrap(), plains[which], "{name}");
         assert_eq!(files_in(&to).len(), 1, "{name}: {:?}", files_in(&to));
+    }
+    // an x86 machine that is not a v3 one, or that does not say, takes none: the store has a row of x86-64 and nobody takes it
+    for (name, machine) in [("x86-v2", machine(X86, V2)), ("x86-unknown", machine(X86, ""))] {
+        let (to, found) = bring(name, &machine);
+        assert!(found.is_none(), "{name}");
+        assert!(files_in(&to).is_empty(), "{name}");
     }
     // Apple silicon: the store has nothing for its target, so nothing is laid out
     let (to, found) = bring("mac", &machine("aarch64-apple-darwin", ""));
@@ -920,7 +930,7 @@ fn the_cache_takes_only_the_artifact_that_is_taken() {
     let (master, _) = store_of(&folder, &three());
     let plains = add_artifacts(
         &master,
-        &[(X86, "x86-64-v3", 31, Encoding::Zstd), (ARM, "armv8.2-a", 32, Encoding::Azc1)],
+        &[(X86, "x86-64-v3", 31, Encoding::Zstd), (ARM, "armv8-neon", 32, Encoding::Azc1)],
     );
     let setup = Setup {
         own: None,
@@ -946,7 +956,7 @@ fn the_cache_takes_only_the_artifact_that_is_taken() {
     assert_eq!(fs::read(&found.file).unwrap(), plains[0]);
     // an arm node that asks the same cache has nothing there and no master to ask
     let arm = folder.join("arm");
-    let none = bring_artifact(&offline, &Programs, &want_of(&key), &machine(ARM, "asimd crc32 atomics asimdrdm"), &arm, &mut |_| {});
+    let none = bring_artifact(&offline, &Programs, &want_of(&key), &machine(ARM, "asimd"), &arm, &mut |_| {});
     assert!(none.unwrap().is_none());
     assert!(files_in(&arm).is_empty());
 }
@@ -962,4 +972,127 @@ fn a_web_store_that_cannot_be_written_does_not_say_where_it_is() {
     assert!(!why.contains("127.0.0.1") && !why.contains("/v1"), "{why}");
     assert!(web.names_an_address());
     assert!(!master.names_an_address());
+}
+
+/// SHA-384 of "abc", of nothing and of a million "a", as the standard gives them.
+const ABC: &str = "sha384:cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7";
+const EMPTY: &str = "sha384:38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b";
+const MILLION_A: &str = "sha384:9d0e1809716474cb086e834e310a4a1ced149e9c00f248527972cec5704c2a5b07b8b3dc38ecc4ebae97ddd87f3d8985";
+
+fn digest_in_pieces(data: &[u8], piece: usize) -> String {
+    sha384(|sink| {
+        for part in data.chunks(piece) {
+            sink.write_all(part).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+    .unwrap()
+}
+
+#[test]
+fn sha384_gives_the_digests_of_the_standard_in_pieces_of_any_size() {
+    assert_eq!(digest_in_pieces(b"abc", 1), ABC);
+    assert_eq!(digest_in_pieces(b"", 1), EMPTY);
+    assert_eq!(digest_in_pieces(b"hello world", 5), DIGEST);
+    // the pieces fall inside, on and across the blocks of 128 bytes
+    let million = vec![b'a'; 1_000_000];
+    for piece in [1, 127, 128, 129, 4093, 1_000_000] {
+        assert_eq!(digest_in_pieces(&million, piece), MILLION_A, "pieces of {piece}");
+    }
+}
+
+#[test]
+fn the_digest_of_a_file_is_that_of_its_bytes_and_a_missing_file_is_an_error() {
+    let folder = folder("digest-file");
+    let plain = payload(5);
+    fs::write(folder.join("plain"), &plain).unwrap();
+    assert_eq!(sha384_of(&folder.join("plain")).unwrap(), digest_in_pieces(&plain, 8192));
+    let why = sha384_of(&folder.join("not-there")).unwrap_err();
+    assert!(why.contains("not-there"), "{why}");
+}
+
+#[test]
+fn a_stream_is_hashed_as_it_is_unpacked_and_one_that_is_cut_off_has_no_digest() {
+    let folder = folder("digest-stream");
+    let plain = payload(9);
+    let want = digest_in_pieces(&plain, 1000);
+    for (n, encoding) in [Encoding::Identity, Encoding::Zstd, Encoding::Azc1].into_iter().enumerate() {
+        let file = folder.join(format!("stored-{n}"));
+        fs::write(&file, stored_form(&plain, encoding)).unwrap();
+        assert_eq!(plain_digest(&file, encoding).unwrap(), want, "encoding {n}");
+    }
+    let packed = stored_form(&plain, Encoding::Zstd);
+    fs::write(folder.join("cut"), &packed[..packed.len() / 2]).unwrap();
+    let why = plain_digest(&folder.join("cut"), Encoding::Zstd).unwrap_err();
+    assert!(why.contains(NOT_WHOLE), "{why}");
+}
+
+#[test]
+fn the_content_role_is_the_sha384_that_the_stores_name() {
+    assert_eq!(HashRole::Content.alg(), HashAlg::Sha384);
+    let digest = digest_in_pieces(b"x", 1);
+    assert_eq!(digest.len(), "sha384:".len() + 96);
+    assert!(checked(&digest).is_ok());
+}
+
+fn chunks_of(db: &Path, key: &str) -> String {
+    sql(db, &[&format!("SELECT count(*) FROM chunks WHERE digest = '{key}'")]).remove(0)
+}
+
+#[test]
+fn the_chunks_of_a_form_that_another_tool_still_asks_for_stay() {
+    let folder = folder("repack-shared");
+    // two tools with the same bytes, both kept as they are: one blob in the database
+    let (a, b) = (Item { name: "a", seed: 7, encoding: Encoding::Identity }, Item { name: "b", seed: 7, encoding: Encoding::Identity });
+    let (first, digests) = store_of(&folder.join("first"), &[a, b]);
+    let db = folder.join("mine.db");
+    let mine = database(db.clone());
+    copy(&first, &mine, &[]).unwrap();
+    assert_eq!(digests[0], digests[1]);
+    let (plain_key, zstd_key) = (digests[0].clone(), format!("zstd:{}", digests[0]));
+    assert_eq!(chunks_of(&db, &plain_key), "3");
+    // `a` is packed: `b` still asks for the plain form, so nothing is dropped
+    let (second, _) = store_of(&folder.join("second"), &[Item { encoding: Encoding::Zstd, ..a }]);
+    assert_eq!(copy(&second, &mine, &[]).unwrap(), ["copied a 1 (wasm32-wasix)"]);
+    assert_eq!((chunks_of(&db, &plain_key).as_str(), chunks_of(&db, &zstd_key).as_str()), ("3", "3"));
+    // `b` is packed too: now the plain form goes
+    let (third, _) = store_of(&folder.join("third"), &[Item { encoding: Encoding::Zstd, ..b }]);
+    let said = copy(&third, &mine, &[]).unwrap();
+    assert_eq!(said, ["copied b 1 (wasm32-wasix), 3 of 3 chunks were there already", "dropped 3 chunks of the old form of b 1 (wasm32-wasix)"]);
+    assert_eq!((chunks_of(&db, &plain_key).as_str(), chunks_of(&db, &zstd_key).as_str()), ("0", "3"));
+    // and both tools can still be read in their packed form
+    assert_eq!(sql(&db, &["SELECT count(*) FROM tools WHERE encoding = 'zstd'"]), ["2"]);
+}
+
+/// The table of artifacts as upload.py makes it, on one line: a row of the same key replaces the row before it.
+const ARTIFACTS_SCHEMA: &str = "CREATE TABLE artifacts (module TEXT NOT NULL, engine TEXT NOT NULL, patch_set TEXT NOT NULL, \
+     compiler TEXT NOT NULL, settings TEXT NOT NULL, target TEXT NOT NULL, cpu TEXT NOT NULL, digest TEXT NOT NULL, \
+     size INTEGER NOT NULL, stored_size INTEGER NOT NULL, encoding TEXT NOT NULL DEFAULT 'identity', chunks INTEGER NOT NULL, \
+     PRIMARY KEY (module, engine, patch_set, compiler, settings, target, cpu))";
+
+#[test]
+fn the_chunks_of_an_artifact_that_was_replaced_go_and_those_of_the_one_that_stays_do_not() {
+    let folder = folder("artifact-replaced");
+    let (first, _) = store_of(&folder.join("first"), &three());
+    let old = add_artifact(&first, 11);
+    change_index(&first, |index| index["tables"]["artifacts"]["schema"] = json!(ARTIFACTS_SCHEMA));
+    let db = folder.join("mine.db");
+    let mine = database(db.clone());
+    copy(&first, &mine, &[]).unwrap();
+    let old_key = format!("zstd:{old}");
+    assert_eq!(chunks_of(&db, &old_key), "2");
+    // the same module compiled again: the same key, another blob
+    let (second, _) = store_of(&folder.join("second"), &three());
+    let new = add_artifact(&second, 12);
+    change_index(&second, |index| index["tables"]["artifacts"]["schema"] = json!(ARTIFACTS_SCHEMA));
+    assert_ne!(old, new);
+    let said = copy(&second, &mine, &[]).unwrap();
+    assert!(said.contains(&"dropped 2 chunks of artifacts that were replaced".to_string()), "{said:?}");
+    assert_eq!(chunks_of(&db, &old_key), "0");
+    assert_eq!(chunks_of(&db, &format!("zstd:{new}")), "2");
+    assert_eq!(sql(&db, &["SELECT count(*) FROM artifacts"]), ["1"]);
+    // the same store again: nothing to drop, nothing said about it
+    let again = copy(&second, &mine, &[]).unwrap();
+    assert!(!again.iter().any(|line| line.starts_with("dropped")), "{again:?}");
+    assert_eq!(chunks_of(&db, &format!("zstd:{new}")), "2");
 }

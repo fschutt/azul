@@ -10,11 +10,11 @@ topic_only: false
 short_desc: Test an app's purchase flow end to end on one computer, with no provider account
 prerequisites: [hello-world]
 tracked_files:
-  - examples/azul-pay-sandbox/src/lib.rs
-  - examples/azul-pay-sandbox/src/guard.rs
-  - examples/azul-pay-sandbox/src/main.rs
-  - examples/azul-pay-sandbox/README.md
-  - examples/azul-pay-methods/src/lib.rs
+  - apps/pay-sandbox/src/lib.rs
+  - apps/pay-sandbox/src/guard.rs
+  - apps/pay-sandbox/src/main.rs
+  - apps/pay-sandbox/README.md
+  - libs/pay-methods/src/lib.rs
 ---
 
 # Testing Purchases
@@ -34,7 +34,7 @@ a released app changes, because nothing of the sandbox is linked into it.
 ## Running it
 
 ```sh
-cargo run -p azul-pay-sandbox -- --port 8784 \
+cargo run -p azlin-pay-sandbox -- --port 8784 \
     --webhook-url 'http://127.0.0.1:8081/v1/webhook/{provider}'
 ```
 
@@ -58,8 +58,8 @@ its unit tests.
 4. The sandbox posts the signed webhook to the backend, which approves the order.
 
 The full list of test data, the local methods and the dev switches is in
-`examples/azul-pay-sandbox/README.md`. Which methods exist in which country, and which providers
-carry them, is the registry `azul-pay-methods` (`data/methods.toml`), which an app's backend and
+`apps/pay-sandbox/README.md`. Which methods exist in which country, and which providers
+carry them, is the registry `azlin-pay-methods` (`data/methods.toml`), which an app's backend and
 its payment buttons can read too.
 
 ## What it refuses

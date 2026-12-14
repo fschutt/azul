@@ -1480,7 +1480,7 @@ fn deep_apt(
     image: Option<&str>,
 ) -> Result<apt_index::DeepSummary, String> {
     let label = image.unwrap_or("ubuntu-22.04");
-    let image = apt_index::image_of(label).ok_or_else(|| format!("--image {label}: use ubuntu-22.04 or ubuntu-24.04"))?;
+    let image = apt_index::image_of(label).ok_or_else(|| format!("--image {label}: use ubuntu-22.04, ubuntu-24.04, ubuntu-22.04-arm or ubuntu-24.04-arm"))?;
     let folder = apt_folder()?;
     let mirror = apt_index::load_mirror(image, &folder, &mut |line| crate::say(&format!("apt: {line}")))?;
     let index = apt_index::read_packages(&mirror.packages)?;

@@ -6,7 +6,8 @@
 .wg-side select:focus-visible,
 .wg-card a:focus-visible,
 .wg-copy:focus-visible,
-.wg-pre:focus-visible {
+.wg-pre:focus-visible,
+.wg-nav a:focus-visible {
     outline: 2px solid var(--fl-acc);
     outline-offset: 2px;
 }
@@ -145,7 +146,6 @@
     border-left: 2px solid var(--fl-bd);
 }
 .wg-nav a:hover { border-left-color: var(--fl-acc); }
-.wg-nav a:focus-visible { outline: 2px solid var(--fl-acc); outline-offset: 2px; }
 .wg-group { margin: 0 0 40px; }
 @media (max-width: 900px) {
     .wg-layout { grid-template-columns: minmax(0, 1fr); }

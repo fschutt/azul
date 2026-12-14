@@ -429,13 +429,18 @@ fn the_responsive_app_hero_stylesheet_is_loaded_and_sizes_the_pair() {
     for rule in [
         "display: flex",
         "align-items: flex-end",
-        ".hero-devices-pair .hero-devices-img-mobile { flex: 489 1 0; }",
-        ".hero-devices-pair .hero-devices-img-desktop { flex: 1600 1 0; }",
+        ".hero-devices-pair .hero-devices-img-mobile { flex: var(--fl-shot-mobile); }",
+        ".hero-devices-pair .hero-devices-img-desktop { flex: var(--fl-shot-desktop); }",
         "@media (max-width: 520px)",
         ".hero-devices-pair .hero-devices-img-mobile:not(:only-child) { display: none; }",
     ] {
         assert!(css.contains(rule), "apps.css lost `{rule}`");
     }
+    // the share of the two pictures is written once, in flora.css, and the pair of the feature sections reads it too
+    assert!(FLORA.contains("--fl-shot-mobile: 489 1 0;"), "flora.css lost the share of the phone picture");
+    assert!(FLORA.contains("--fl-shot-desktop: 1600 1 0;"), "flora.css lost the share of the desktop picture");
+    assert!(FLORA.contains(".app-feature-shots-pair .app-feature-shot-mobile { flex: var(--fl-shot-mobile); }"));
+    assert!(FLORA.contains(".app-feature-shots-pair .app-feature-shot-desktop { flex: var(--fl-shot-desktop); }"));
 }
 
 #[test]

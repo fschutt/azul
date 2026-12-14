@@ -4,11 +4,13 @@
 # jobs of the account at once (G) and the number of them on macOS (M). On a runner, after building AzCI:
 #   bash libs/azci/analysis/calibrate.sh > cal.log; python3 -I libs/azci/analysis/calibrate_table.py libs/azci/analysis/replay cal.log
 # One CAL line for each run, order, G and M: the makespan of the plan in seconds.
+# AZCI_BIN, AZCI_REPLAY and AZCI_CALIBRATE name another program, another folder of replays and another work folder: with two
+# trees of the repository built next to each other, the two logs can be compared line by line.
 set -u
-B=target/e2e-dll/azci
+B=${AZCI_BIN:-target/e2e-dll/azci}
 M=libs/azci/testdata/tools.json.sample
-R=libs/azci/analysis/replay
-T=target/calibrate
+R=${AZCI_REPLAY:-libs/azci/analysis/replay}
+T=${AZCI_CALIBRATE:-target/calibrate}
 mkdir -p "$T"
 for id in $(ls "$R"); do
   [ -f "$R/$id/run.json" ] || continue

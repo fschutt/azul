@@ -11,7 +11,7 @@ short_desc: A slippy map widget with pan/zoom, tap-to-pin hooks, and lat/lon pro
 prerequisites: [widgets, events/callbacks]
 tracked_files:
   - layout/src/widgets/map.rs
-  - examples/azul-maps/src/main.rs
+  - apps/maps/src/main.rs
 last_generated_rev: 47525d4250000000000000000000000000000000
 generated_at: 2026-05-21T00:00:00Z
 default-search-keys:
@@ -107,7 +107,7 @@ let coord = MapWidget::latlon_at_px(viewport, px, container_size);
 
 `container_size` is the map node's pixel size (e.g. from
 `CallbackInfo::get_hit_node_rect().size`). Re-projecting each layout makes your
-pins track the map as it pans and zooms. `examples/azul-maps` uses exactly this
+pins track the map as it pans and zooms. `apps/maps` uses exactly this
 to render dropped pins + a coordinate readout.
 
 ## Sharing connections and threads
