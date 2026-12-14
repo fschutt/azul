@@ -2,6 +2,7 @@
 # wasmer-pr.sh: the proof for one branch of the fork https://github.com/fschutt/wasmer.git on ONE runner.
 #   scripts/remote.sh run <branch> ubuntu-24.04 'PR_SHA=<full sha> PACKAGES="wasmer-compiler" TESTS="unwind" bash libs/azci-tools/wasmer-perf/wasmer-pr.sh' --lineage wperf-pr
 # It checks out the exact sha, lists its files against v7.6.0 (5684dea), then
+#   FULL_LINT=1 additionally runs `make lint-formatting` and `make lint-packages` (the whole workspace, as docs/CONTRIBUTING.md asks); it installs LLVM 23 first
 #   fmt        cargo fmt --all -- --check
 #   clippy     the command of `make lint-packages` (-D clippy::all and its RUSTFLAGS) for PACKAGES, then the same with --all-targets (the new tests are linted too)
 #   tests      cargo test -p <package> --lib --locked <filter> for every package in PACKAGES and every filter in TESTS (empty: all of the lib tests)
@@ -29,6 +30,21 @@ echo "files outside lib/: $(git diff --name-only 5684dea91d HEAD 2>/dev/null | g
 (rustup toolchain install --profile minimal --no-self-update >/dev/null 2>&1; rustup component add clippy rustfmt >/dev/null 2>&1; rustup show active-toolchain 2>&1 | head -n 1)
 echo "=================== fmt"
 cargo fmt --all -- --check > "$T/log/fmt.log" 2>&1; code=$?; echo "RESULT | fmt | exit $code"; [ $code -eq 0 ] || show "$T/log/fmt.log"
+if [ "${FULL_LINT:-0}" = 1 ]; then
+  # What docs/CONTRIBUTING.md asks for: `make lint` (the parts that apply to Rust files: formatting and lint-packages; the yaml, C and toml checks are for files this branch does not touch).
+  echo "=================== make lint-formatting and make lint-packages (FULL_LINT=1, LLVM 23 installed as the CI lint job does)"
+  wp_get "$T/dl/llvm.sh" https://apt.llvm.org/llvm.sh
+  sudo bash "$T/dl/llvm.sh" 23 > "$T/log/llvm-sh.log" 2>&1; echo "llvm.sh exit $?"
+  sudo apt-get install -y -qq llvm-23-dev libpolly-23-dev libzstd-dev zlib1g-dev libxml2-dev libffi-dev libedit-dev >> "$T/log/llvm-sh.log" 2>&1
+  export LLVM_SYS_231_PREFIX=/usr/lib/llvm-23
+  t0=$SECONDS
+  make lint-formatting > "$T/log/lint-formatting.log" 2>&1; code=$?
+  echo "RESULT | make lint-formatting | exit $code after $((SECONDS - t0)) s"; [ $code -eq 0 ] || show "$T/log/lint-formatting.log"
+  t0=$SECONDS
+  make lint-packages > "$T/log/lint-packages.log" 2>&1; code=$?
+  echo "RESULT | make lint-packages | exit $code after $((SECONDS - t0)) s | errors: $(grep -a -c '^error' "$T/log/lint-packages.log") | warnings: $(grep -a -c '^warning' "$T/log/lint-packages.log")"
+  [ $code -eq 0 ] || show "$T/log/lint-packages.log"
+fi
 echo "=================== clippy as make lint-packages runs it"
 FLAGS="-D dead-code -D nonstandard-style -D unused-imports -D unused-mut -D unused-variables -D unused-unsafe -D unreachable-patterns -D bad-style -D improper-ctypes -D unused-allocation -D unused-comparisons -D while-true -D unconditional-recursion -D bare-trait-objects -D function_item_references -D clippy::uninlined_format_args"
 PKG=(); for p in $PACKAGES; do PKG+=(-p "$p"); done
