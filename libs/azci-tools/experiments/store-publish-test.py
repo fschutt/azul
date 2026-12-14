@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""store-publish-test.py <work folder>: tests of experiments/store-publish.sh without a network and without a store.
+
+What it proves:
+  1. a run id is digits and nothing else: `../x`, `*`, an empty word, `123abc`, a list with one bad word, all fail with status 2
+  2. `gh run view` is asked for every id, and a run that did not end with conclusion success is refused (fake `gh` in front of the path)
+  3. `prepare` and `list` refuse to start when a secret of the store is in the environment
+  4. `write` compares GO with the exact text first (case, a trailing blank, an empty value: refused, before any other check),
+     needs both secrets, and runs only upload.py (a copy of the script in a work tree with a fake upload.py that records its arguments);
+     it never runs ingest.sh and never calls `gh`
+  5. the workflow .github/workflows/tools-store.yml (read as text): the secrets are named in one step, the last step of the job `write`; the job `ingest`
+     has no environment and no secret; `write` has the environment, needs `ingest` and does not run for dry-run; the actions are pinned to a commit
+  6. store-join.py: the artifact lists of two runs are one list; an entry with the same key as an earlier one is not listed twice; an entry that a rule of the
+     exclusions file matches goes to excluded.json with the reason and is printed by `--show`; the exclusions file of the repository holds no rule now (the Arm LLVM artifacts are in the upload)
+Run: python3 -I libs/azci-tools/experiments/store-publish-test.py <work folder>
+"""
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+SCRIPT = HERE / "store-publish.sh"
+GO = "the owner said go (T2)"
+failures = []
+
+
+def check(name, ok, detail=""):
+    print(("ok    " if ok else "FAIL  ") + name + ("" if ok else "  " + detail))
+    if not ok:
+        failures.append(name)
+
+
+def run(script, args, env_extra=None, path_front=None, cwd=None, drop=()):
+    env = {k: v for k, v in os.environ.items() if k not in ("AZCI_TURSO_URL", "AZCI_TURSO_TOKEN", "GO", "ARTIFACT_RUN", "INGEST_RUNS") and k not in drop}
+    if path_front:
+        env["PATH"] = str(path_front) + os.pathsep + env["PATH"]
+    env.update(env_extra or {})
+    p = subprocess.run(["bash", str(script)] + args, env=env, cwd=cwd, capture_output=True, text=True, timeout=60)
+    return p.returncode, p.stdout + p.stderr
+
+
+def runpy(script, args):
+    p = subprocess.run([sys.executable, "-I", str(script)] + args, capture_output=True, text=True, timeout=60)
+    return p.returncode, p.stdout + p.stderr
+
+
+def main():
+    if len(sys.argv) != 2:
+        print(__doc__)
+        return 2
+    work = pathlib.Path(sys.argv[1]).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    if any(work.iterdir()):
+        print("the work folder is not empty: " + str(work))
+        return 2
+
+    # 1. run ids
+    good = "49018810775"
+    code, out = run(SCRIPT, ["check-ids", good])
+    check("check-ids: a good id", code == 0 and out.strip() == "ok", out)
+    code, out = run(SCRIPT, ["check-ids", good, "49021326363"])
+    check("check-ids: two good ids", code == 0, out)
+    code, out = run(SCRIPT, ["check-ids"])
+    check("check-ids: an empty list is fine", code == 0, out)
+    for bad in ["../x", "*", "", "123abc", "-1", "12 34 ../x", "1;ls", "$(id)", "12/34", "١٢٣"]:
+        code, out = run(SCRIPT, ["check-ids", bad])
+        check("check-ids: refuses %r" % bad, code == 2 and "not a run id" in out, "%d %s" % (code, out))
+    code, out = run(SCRIPT, ["check-ids", good, "../x"])
+    check("check-ids: a list with one bad word", code == 2 and "not a run id: ../x" in out, "%d %s" % (code, out))
+    # the folder with a file `1` in it: a glob must not turn into the file name
+    glob_dir = work / "globdir"
+    glob_dir.mkdir()
+    (glob_dir / "1").write_text("")
+    code, out = run(SCRIPT, ["check-ids", "*"], cwd=glob_dir)
+    check("check-ids: a glob is not expanded", code == 2 and "not a run id: *" in out, "%d %s" % (code, out))
+
+    # 2. check-runs with a fake gh
+    fake = work / "fakebin"
+    fake.mkdir()
+    calls = work / "gh-calls.txt"
+    (fake / "gh").write_text(
+        "#!/usr/bin/env bash\n"
+        'echo "$*" >> "%s"\n'
+        'id="$3"\n'
+        'case "$id" in\n'
+        '  111) echo \'{"conclusion":"success","event":"workflow_dispatch","headSha":"aaaa","workflowName":"remote"}\' ;;\n'
+        '  222) echo \'{"conclusion":"failure","event":"workflow_dispatch","headSha":"bbbb","workflowName":"remote"}\' ;;\n'
+        '  333) echo \'{"conclusion":"","event":"workflow_dispatch","headSha":"cccc","workflowName":"remote"}\' ;;\n'
+        '  *) echo "HTTP 404: Not Found" >&2; exit 1 ;;\n'
+        "esac\n" % calls
+    )
+    (fake / "gh").chmod(0o755)
+    code, out = run(SCRIPT, ["check-runs", "111"], path_front=fake)
+    check("check-runs: a successful run", code == 0 and "run 111:" in out and "aaaa" in out, "%d %s" % (code, out))
+    code, out = run(SCRIPT, ["check-runs", "111", "222"], path_front=fake)
+    check("check-runs: a failed run is refused", code == 1 and "did not end with conclusion success" in out, "%d %s" % (code, out))
+    code, out = run(SCRIPT, ["check-runs", "333"], path_front=fake)
+    check("check-runs: a run that is not finished is refused", code == 1, "%d %s" % (code, out))
+    code, out = run(SCRIPT, ["check-runs", "999"], path_front=fake)
+    check("check-runs: an unknown run is refused", code == 1 and "gh run view failed" in out, "%d %s" % (code, out))
+    calls.write_text("")
+    code, out = run(SCRIPT, ["check-runs", "111", "../x"], path_front=fake)
+    check("check-runs: a bad id stops before any call of gh", code == 2 and calls.read_text() == "", "%d %s calls=%r" % (code, out, calls.read_text()))
+
+    # 3. the steps with foreign code refuse the secrets
+    for mode in ["prepare", "dry-run", "list"]:
+        code, out = run(SCRIPT, [mode], env_extra={"AZCI_TURSO_TOKEN": "x"}, path_front=fake)
+        check("%s: refuses to start with a secret in the environment" % mode, code == 3 and "secrets" in out, "%d %s" % (code, out))
+        code, out = run(SCRIPT, [mode], env_extra={"AZCI_TURSO_URL": "x"}, path_front=fake)
+        check("%s: refuses with the address of the store" % mode, code == 3, "%d %s" % (code, out))
+
+    # 4. write: a copy of the script in a work tree, with a fake upload.py and a gh that must not be called
+    tree = work / "tree"
+    exp = tree / "libs" / "azci-tools" / "experiments"
+    exp.mkdir(parents=True)
+    shutil.copy(SCRIPT, exp / "store-publish.sh")
+    record = work / "upload-args.txt"
+    (tree / "libs" / "azci-tools" / "upload.py").write_text(
+        "import sys\nopen(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n" % str(record)
+    )
+    (tree / "libs" / "azci-tools" / "ingest.sh").write_text('echo "ingest.sh must not run" >> %s\n' % str(work / "ingest-ran.txt"))
+    (tree / "azci-out").mkdir()
+    (tree / "azci-out" / "ingest.json").write_text("{}")
+    s = exp / "store-publish.sh"
+    gh_calls_before = calls.read_text()
+    secrets = {"AZCI_TURSO_URL": "libsql://nowhere.invalid", "AZCI_TURSO_TOKEN": "tok"}
+    for op in ["migrate", "upload", "recompress"]:
+        for go in ["", "go", "GO", "yes", GO.upper(), GO + " ", " " + GO, "the owner said go (t2)"]:
+            code, out = run(s, ["write", op], env_extra=dict(secrets, GO=go), path_front=fake)
+            check("write %s: GO=%r is refused" % (op, go), code == 3 and "Nothing was done" in out and not record.exists(), "%d %s" % (code, out))
+        code, out = run(s, ["write", op], env_extra={"GO": GO, "AZCI_TURSO_URL": "x"}, path_front=fake)
+        check("write %s: needs both secrets (token missing)" % op, code == 3 and not record.exists(), "%d %s" % (code, out))
+        code, out = run(s, ["write", op], env_extra={"GO": GO, "AZCI_TURSO_TOKEN": "x"}, path_front=fake)
+        check("write %s: needs both secrets (address missing)" % op, code == 3 and not record.exists(), "%d %s" % (code, out))
+    code, out = run(s, ["write", "delete"], env_extra=dict(secrets, GO=GO), path_front=fake)
+    check("write: an unknown operation is refused", code == 2 and not record.exists(), "%d %s" % (code, out))
+    code, out = run(s, ["write"], env_extra=dict(secrets, GO=GO), path_front=fake)
+    check("write: no operation is refused", code == 2 and not record.exists(), "%d %s" % (code, out))
+
+    # the three that are allowed run exactly upload.py with the arguments below, and nothing else
+    want = {"migrate": "--migrate", "upload": "azci-out", "recompress": "--recompress azci-out"}
+    for op, args in want.items():
+        if record.exists():
+            record.write_text("")
+        code, out = run(s, ["write", op], env_extra=dict(secrets, GO=GO), path_front=fake, cwd=tree)
+        got = record.read_text().strip() if record.exists() else ""
+        check("write %s: with the exact go and both secrets runs upload.py %s" % (op, args), code == 0 and got == args, "%d %r %s" % (code, got, out))
+    check("write: ingest.sh never ran", not (work / "ingest-ran.txt").exists())
+    check("write: gh was never called", calls.read_text() == gh_calls_before, calls.read_text())
+    (tree / "azci-out" / "ingest.json").unlink()
+    code, out = run(s, ["write", "upload"], env_extra=dict(secrets, GO=GO), path_front=fake, cwd=tree)
+    check("write upload: no folder from the job ingest is an error", code == 1 and "azci-out/ingest.json is missing" in out, "%d %s" % (code, out))
+
+    # 7. prepare, end to end with a fake gh (run view, run download), a fake sudo and a fake ingest.sh: the files of the runs land in azci-out
+    ptree = work / "ptree"
+    pexp = ptree / "libs" / "azci-tools" / "experiments"
+    pexp.mkdir(parents=True)
+    for name in ("store-publish.sh", "store-join.py"):
+        shutil.copy(HERE / name, pexp / name)
+    (ptree / "libs" / "azci-tools" / "store-exclusions.json").write_text(json.dumps({"exclude": []}))
+    pin = lambda run: {"size": 1, "sha384": "0" * 96, "built_in_run": run, "regress_run": 1000000001}
+    (ptree / "libs" / "azci-tools" / "tools.json").write_text(json.dumps({"tools": [
+        {"name": "wasmer", "version": "7.6.0", "get": "build", "patches": [], "engines": {"x86_64-unknown-linux-gnu": pin(333), "aarch64-unknown-linux-gnu": pin(222)}},
+        {"name": "own", "version": "1", "get": "build"},
+        {"name": "foo", "version": "1", "get": "package"},
+        {"name": "later", "version": "1", "get": "no"},
+    ]}))
+    (ptree / "libs" / "azci-tools" / "ingest.sh").write_text(
+        'echo "$@" > "$PWD/ingest-args.txt"\n'
+        'mkdir -p azci-out/files; echo "bytes of a tool" > azci-out/files/own-tool.wasm\n'
+        'echo \'{"tools": [{"name": "own", "version": "1", "target": "wasm32-wasix", "ok": true, "file": "files/own-tool.wasm"}]}\' > azci-out/ingest.json\n'
+        'echo \'== foo 1 (build)\'; echo \'error: a compile error\'; echo \'{"name": "foo", "ok": false}\'; exit 1\n'
+    )
+    pbin = work / "pbin"
+    pbin.mkdir()
+    (pbin / "sudo").write_text("#!/usr/bin/env bash\nexit 0\n")
+    (pbin / "sudo").chmod(0o755)
+    (pbin / "gh").write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$2" = view ]; then echo \'{"conclusion":"success","event":"workflow_dispatch","headSha":"abc","workflowName":"remote"}\'; exit 0; fi\n'
+        'id="$3"; dir=""; while [ $# -gt 0 ]; do [ "$1" = -D ] && dir="$2"; shift; done\n'
+        'mkdir -p "$dir/azci-out/artifacts" "$dir/azci-out/files"\n'
+        'case "$id" in\n'
+        '  111) echo bytes-x86 > "$dir/azci-out/artifacts/rustc.x86-64-v3.llvm.wasmu"\n'
+        '       echo \'{"artifacts": [{"module": "sha384:aa", "engine": "7.6.0", "patch_set": "sha384:ps", "compiler": "llvm-23.1.8", "settings": "a=b", "target": "t", "cpu": "x86-64-v3", "file": "artifacts/rustc.x86-64-v3.llvm.wasmu", "name": "rustc"}]}\' > "$dir/azci-out/artifacts.json" ;;\n'
+        '  222) echo bytes-arm > "$dir/azci-out/files/wasmer-7.6.0-aarch64"\n'
+        '       echo \'{"tools": [{"name": "wasmer", "version": "7.6.0", "target": "aarch64-unknown-linux-gnu", "ok": true, "file": "files/wasmer-7.6.0-aarch64"}]}\' > "$dir/azci-out/ingest.json" ;;\n'
+        '  333) echo bytes-x86 > "$dir/azci-out/files/wasmer-7.6.0-x86_64"\n'
+        '       echo \'{"tools": [{"name": "wasmer", "version": "7.6.0", "target": "x86_64-unknown-linux-gnu", "ok": true, "file": "files/wasmer-7.6.0-x86_64"}]}\' > "$dir/azci-out/ingest.json" ;;\n'
+        "esac\n"
+    )
+    (pbin / "gh").chmod(0o755)
+    # the pinned engine of x86 comes from no run: the join stops and names the run (333) that built it
+    code, out = run(ptree / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["prepare"], env_extra={"ARTIFACT_RUN": "111", "INGEST_RUNS": "222"}, path_front=pbin, cwd=ptree)
+    check("prepare: a pinned engine that no run brings stops the job and names its run", code == 1 and "no patched Wasmer for x86_64-unknown-linux-gnu" in out and "pins the engine of run 333" in out, "%d %s" % (code, out))
+    code, out = run(ptree / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["prepare"], env_extra={"ARTIFACT_RUN": "111", "INGEST_RUNS": "222 333"}, path_front=pbin, cwd=ptree)
+    check("prepare: ingest.sh is asked for every tool but wasmer and the ones that are not got", (ptree / "ingest-args.txt").read_text().split() == ["own", "foo"], (ptree / "ingest-args.txt").read_text() if (ptree / "ingest-args.txt").exists() else out)
+    check("prepare: both engines come from their runs", (ptree / "azci-out" / "files" / "wasmer-7.6.0-x86_64").exists() and "from another run: wasmer 7.6.0 x86_64-unknown-linux-gnu" in out and "no patched Wasmer" not in out, out)
+    check("prepare: the artifact of the run 111 is copied (a glob is off in the script)", (ptree / "azci-out" / "artifacts" / "rustc.x86-64-v3.llvm.wasmu").read_text().strip() == "bytes-x86" if (ptree / "azci-out" / "artifacts" / "rustc.x86-64-v3.llvm.wasmu").exists() else False, out)
+    check("prepare: the tool file of the run 222 is copied", (ptree / "azci-out" / "files" / "wasmer-7.6.0-aarch64").exists(), out)
+    check("prepare: the tool of the other run is in ingest.json, the own tool stays", sorted(t["name"] for t in json.loads((ptree / "azci-out" / "ingest.json").read_text())["tools"]) == ["own", "wasmer", "wasmer"], out)
+    check("prepare: artifacts.json lists the artifact", [a["name"] for a in json.loads((ptree / "azci-out" / "artifacts.json").read_text())["artifacts"]] == ["rustc"], out)
+    check("prepare: the record of a tool that failed is printed with the lines before it", "error: a compile error" in out and '"ok": false' in out and "ingest.sh exit 1" in out, out)
+
+    # 6. store-join.py
+    join = HERE / "store-join.py"
+    jd = work / "join" / "azci-out"
+    for rid, arts in {
+        "11": [("rustc", "x86-64-v3", "llvm-23.1.8", "sha384:aa"), ("gunzip", "x86-64-v3", "llvm-23.1.8", "sha384:bb"), ("zcat", "x86-64-v3", "llvm-23.1.8", "sha384:bb")],
+        "22": [("rustc", "armv8-neon", "llvm-23.1.8", "sha384:aa"), ("gunzip", "armv8-neon", "llvm-23.1.8", "sha384:bb"), ("gunzip", "armv8-neon", "cranelift-1", "sha384:bb")],
+    }.items():
+        d = jd / "from-runs" / rid / "azci-out"
+        d.mkdir(parents=True)
+        (d / "artifacts.json").write_text(
+            json.dumps({"artifacts": [{"module": m, "engine": "7.6.0", "patch_set": "sha384:ps", "compiler": c, "settings": "a=b", "target": "t-" + cpu, "cpu": cpu,
+                                       "file": "artifacts/%s.%s.wasmu" % (n, cpu), "name": n} for n, cpu, c, m in arts]})
+        )
+    rules = work / "join" / "rules.json"
+    rules.write_text(json.dumps({"exclude": [{"match": {"cpu": "armv8-neon", "compiler": "llvm-"}, "reason": "slow on Arm"}]}))
+    plain = work / "join" / "tools.json"  # no pinned engine: the engine check of the join has nothing to ask
+    plain.write_text(json.dumps({"tools": [{"name": "wasmer", "patches": []}]}))
+    code, out = runpy(join, ["--exclusions", str(rules), "--tools-json", str(plain), str(jd)])
+    listed = json.loads((jd / "artifacts.json").read_text())["artifacts"]
+    names = sorted((a["name"], a["cpu"], a["compiler"]) for a in listed)
+    check("store-join: two lists are one, a repeated key is listed once, the Arm LLVM entries are out",
+          code == 0 and names == [("gunzip", "armv8-neon", "cranelift-1"), ("gunzip", "x86-64-v3", "llvm-23.1.8"), ("rustc", "x86-64-v3", "llvm-23.1.8")], "%d %s %s" % (code, out, names))
+    check("store-join: a repeated key is said", "same key as gunzip, not listed again: zcat" in out, out)
+    excluded = json.loads((jd / "excluded.json").read_text())["excluded"]
+    check("store-join: excluded.json names the two Arm LLVM artifacts with the reason", sorted(e["name"] for e in excluded) == ["gunzip", "rustc"] and all(e["reason"] == "slow on Arm" for e in excluded), str(excluded))
+    code, out = runpy(join, [str(jd), "--show"])
+    check("store-join --show: the exclusions are printed by name with the reason", code == 0 and "NOT IN THIS UPLOAD" in out and "excluded: rustc" in out and "reason: slow on Arm" in out, out)
+    code, out = runpy(join, ["--exclusions", str(work / "join" / "no-such-file.json"), "--tools-json", str(plain), str(jd)])
+    check("store-join: without rules nothing is excluded", code == 0 and len(json.loads((jd / "artifacts.json").read_text())["artifacts"]) == 5, out)
+    pinned = work / "join" / "pinned.json"
+    pin = lambda run: {"size": 1, "sha384": "0" * 96, "built_in_run": run, "regress_run": 1000000001}
+    pinned.write_text(json.dumps({"tools": [{"name": "wasmer", "patches": [], "engines": {"x86_64-unknown-linux-gnu": pin(7), "aarch64-unknown-linux-gnu": pin(8)}}]}))
+    eng = work / "join" / "engines" / "azci-out"
+    (eng / "from-runs" / "7" / "azci-out").mkdir(parents=True)
+    (eng / "from-runs" / "7" / "azci-out" / "ingest.json").write_text(json.dumps({"tools": [{"name": "wasmer", "version": "7.6.0", "target": "x86_64-unknown-linux-gnu", "ok": True}]}))
+    code, out = runpy(join, ["--tools-json", str(pinned), str(eng)])
+    check("store-join: one pinned engine has no wasmer row: status 1, the run that built the other one is named", code == 1 and "no patched Wasmer for aarch64-unknown-linux-gnu" in out and "run 8" in out and "x86_64-unknown-linux-gnu: " not in out, "%d %s" % (code, out))
+    (eng / "from-runs" / "8" / "azci-out").mkdir(parents=True)
+    (eng / "from-runs" / "8" / "azci-out" / "ingest.json").write_text(json.dumps({"tools": [{"name": "wasmer", "version": "7.6.0", "target": "aarch64-unknown-linux-gnu", "ok": False}]}))
+    code, out = runpy(join, ["--tools-json", str(pinned), str(eng)])
+    check("store-join: a wasmer row that is not ok does not count as the engine", code == 1 and "no patched Wasmer for aarch64-unknown-linux-gnu" in out, "%d %s" % (code, out))
+    (eng / "from-runs" / "8" / "azci-out" / "ingest.json").write_text(json.dumps({"tools": [{"name": "wasmer", "version": "7.6.0", "target": "aarch64-unknown-linux-gnu", "ok": True}]}))
+    code, out = runpy(join, ["--tools-json", str(pinned), str(eng)])
+    check("store-join: both pinned engines are there: the join goes on", code == 0 and len(json.loads((eng / "ingest.json").read_text())["tools"]) == 2, "%d %s" % (code, out))
+    # the re-key rules: an artifact of the old patch set gets the key of tools.json now, per target, only when the rule's "to" is that key
+    import hashlib
+    rk = work / "rekey"
+    shas = ["aa" * 48, "bb" * 48]
+    (rk).mkdir()
+    (rk / "tools.json").write_text(json.dumps({"tools": [{"name": "wasmer", "patches": [{"sha384": h} for h in shas]}, {"name": "other", "patches": [{"sha384": "cc" * 48}]}]}))
+    now = "sha384:" + hashlib.sha384("".join(h + "\n" for h in shas).encode()).hexdigest()
+    old = "sha384:" + "00" * 48
+
+    def rk_folder(name, patch_sets):
+        d = rk / name / "from-runs" / "1" / "azci-out"
+        d.mkdir(parents=True)
+        (d / "artifacts.json").write_text(json.dumps({"artifacts": [
+            {"module": "sha384:m%d" % i, "engine": "7.6.0", "patch_set": ps, "compiler": "llvm-23.1.8", "settings": "a=b", "target": tg, "cpu": cpu,
+             "file": "artifacts/m%d.wasmu" % i, "name": "m%d" % i} for i, (ps, tg, cpu) in enumerate(patch_sets)]}))
+        return rk / name
+
+    folder = rk_folder("ok", [(old, "x86_64-unknown-linux-gnu", "x86-64-v3"), (old, "aarch64-unknown-linux-gnu", "armv8-neon"), ("sha384:other", "x86_64-unknown-linux-gnu", "x86-64-v3"),
+                              (old, "x86_64-unknown-linux-gnu", "x86-64-v3"), (old, "x86_64-unknown-linux-gnu", "x86-64-v3")])
+    fa = json.loads((folder / "from-runs" / "1" / "azci-out" / "artifacts.json").read_text())
+    fa["artifacts"][4]["module"] = fa["artifacts"][3]["module"]  # m4 is the same wasm file as m3: one artifact, as gzip, gunzip and zcat
+    (folder / "from-runs" / "1" / "azci-out" / "artifacts.json").write_text(json.dumps(fa))
+    rule = {"rekey": [{"from": old, "to": now, "target": "x86_64-unknown-linux-gnu", "proof": "run 1: the bytes are the same",
+                       "measured": {"names": ["m0"], "text": "m0 in run 1, sha256 equal"}}]}
+    (rk / "rule.json").write_text(json.dumps(rule))
+    code, out = runpy(join, ["--rekey", str(rk / "rule.json"), "--tools-json", str(rk / "tools.json"), str(folder)])
+    got = {a["name"]: a["patch_set"] for a in json.loads((folder / "artifacts.json").read_text())["artifacts"]}
+    check("store-join --rekey: the x86 artifact of the old set gets the key of tools.json, the Arm one and the unknown one stay",
+          code == 0 and got == {"m0": now, "m1": old, "m2": "sha384:other", "m3": now} and "re-keyed: 2 artifacts (x86_64-unknown-linux-gnu)" in out, "%d %s %s" % (code, out, got))
+    code, out = runpy(join, [str(folder), "--show"])
+    check("store-join --show: the re-key says what was measured and how many modules were not (a repeated module is not counted twice)",
+          code == 0 and "RE-KEYED" in out and "2 artifacts for x86_64-unknown-linux-gnu" in out and "measured: m0 in run 1, sha256 equal" in out
+          and "not measured: the other 1 modules (reasoned from the patches not touching the compile path)" in out and "proof: run 1: the bytes are the same" in out, out)
+    stale = rk_folder("stale", [(old, "x86_64-unknown-linux-gnu", "x86-64-v3")])
+    (rk / "stale.json").write_text(json.dumps({"rekey": [{"from": old, "to": "sha384:" + "11" * 48, "target": "x86_64-unknown-linux-gnu", "proof": "run 1"}]}))
+    code, out = runpy(join, ["--rekey", str(rk / "stale.json"), "--tools-json", str(rk / "tools.json"), str(stale)])
+    check("store-join --rekey: a rule whose key is not the key of tools.json stops the join (status 1) and changes nothing",
+          code == 1 and "re-key refused" in out and not (stale / "artifacts.json").exists(), "%d %s" % (code, out))
+    nomatch = rk_folder("nomatch", [("sha384:" + "22" * 48, "x86_64-unknown-linux-gnu", "x86-64-v3")])
+    code, out = runpy(join, ["--rekey", str(rk / "rule.json"), "--tools-json", str(rk / "tools.json"), str(nomatch)])
+    check("store-join --rekey: an artifact that no rule names keeps its key", code == 0 and json.loads((nomatch / "artifacts.json").read_text())["artifacts"][0]["patch_set"] == "sha384:" + "22" * 48, out)
+    code, out = runpy(join, ["--rekey", str(rk / "no-such-rules.json"), "--tools-json", str(rk / "tools.json"), str(rk_folder("norule", [(old, "x86_64-unknown-linux-gnu", "x86-64-v3")]))])
+    check("store-join --rekey: without a rule file nothing is changed", code == 0 and "re-keyed" not in out, out)
+    realrk = json.loads((HERE.parent / "store-rekey.json").read_text())["rekey"]
+    tj = json.loads((HERE.parent / "tools.json").read_text())
+    real_now = "sha384:" + hashlib.sha384("".join(p["sha384"] + "\n" for t in tj["tools"] if t["name"] == "wasmer" for p in t["patches"]).encode()).hexdigest()
+    check("store-rekey.json: every rule has from, to, target and a proof, and every `to` is the patch_set of tools.json now (a changed patch file needs a new proof)",
+          all(r.get("from", "").startswith("sha384:") and r.get("target") and len(r.get("proof", "")) > 40 and r.get("to") == real_now
+              and r.get("measured", {}).get("names") and len(r["measured"].get("text", "")) > 40 for r in realrk) and len(realrk) >= 1, "%s now %s" % ([r.get("to") for r in realrk], real_now))
+    real = json.loads((HERE.parent / "store-exclusions.json").read_text())["exclude"]
+    check("store-exclusions.json: no rule now (the Arm LLVM artifacts are in), and every rule that is added has a match and a reason",
+          isinstance(real, list) and all(r.get("match") and len(r.get("reason", "")) > 40 for r in real) and real == [], str(real))
+
+    # 5. the workflow
+    wf = HERE.parent.parent.parent / ".github" / "workflows" / "tools-store.yml"
+    if wf.is_file():
+        text = wf.read_text()
+        lines = text.splitlines()
+        jobs = [i for i, l in enumerate(lines) if l.startswith("  ") and not l.startswith("   ") and l.strip().endswith(":") and i > lines.index("jobs:")]
+        names = [lines[i].strip().rstrip(":") for i in jobs]
+        check("workflow: the jobs are ingest and write", names == ["ingest", "write"], str(names))
+        if names == ["ingest", "write"]:
+            ingest = "\n".join(lines[jobs[0]:jobs[1]])
+            write = "\n".join(lines[jobs[1]:])
+            head = "\n".join(lines[: jobs[0]])
+            code_lines = [l for l in lines if not l.lstrip().startswith("#")]
+            used = [l for l in code_lines if "secrets." in l]
+            check("workflow: the two secrets are named once each", len(used) == 2 and any("WASIX_TOOL_STORE_URL" in l for l in used) and any("WASIX_TOOL_STORE_APIKEY" in l for l in used), str(used))
+            check("workflow: no secret in the job ingest, nor in the head", "secrets." not in "\n".join(l for l in ingest.splitlines() if not l.lstrip().startswith("#")) and "secrets." not in "\n".join(l for l in head.splitlines() if not l.lstrip().startswith("#")))
+            last_step = write[write.rindex("      - name:"):]
+            check("workflow: the secrets are in the last step of write, whose run line is store-publish.sh write", last_step.count("secrets.") == 2 and 'store-publish.sh write "$MODE"' in last_step, last_step)
+            check("workflow: nothing but that step names a secret", write.count("secrets.") == 2)
+            check("workflow: write has the environment tools-store", "    environment: tools-store" in write and "environment:" not in ingest)
+            check("workflow: write needs ingest and does not run for dry-run", "    needs: ingest" in write and "if: inputs.mode != 'dry-run'" in write)
+            check("workflow: concurrency, one at a time, no cancel", "group: tools-store" in head and "cancel-in-progress: false" in head)
+            check("workflow: ingest and write do not interpolate inputs into a script", not any(("${{ inputs." in l and "run:" in l) for l in lines))
+            for l in lines:
+                if "uses:" in l:
+                    ref = l.split("uses:")[1].split("#")[0].strip()
+                    check("workflow: pinned to a commit: " + ref.split("@")[0], len(ref.split("@")[-1]) == 40, ref)
+            check("workflow: no gh and no ingest.sh in the job write", "gh " not in write.replace("github.", "") and "ingest.sh" not in "\n".join(l for l in write.splitlines() if not l.lstrip().startswith("#")))
+    else:
+        print("skip  the workflow is not in this checkout: " + str(wf))
+
+    print()
+    if failures:
+        print("store-publish-test: %d failed: %s" % (len(failures), ", ".join(failures)))
+        return 1
+    print("store-publish-test: all passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

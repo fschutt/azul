@@ -1,0 +1,134 @@
+name: tools store
+
+# The steps of the tool store on a runner: libs/azci-tools/experiments/store-publish.sh. Two jobs.
+#
+#   ingest   runs ingest.sh (it runs foreign code), downloads the files of the runs `artifact_run` and `ingest_runs`, lists what would go into
+#            the store (names, plain size, stored size, encoding, totals). No secrets, no environment. The only job for the mode dry-run.
+#   write    needs ingest; not for the mode dry-run. The ONLY job with the secrets of the store. It takes the folder azci-out from ingest and runs
+#            store-publish.sh write <mode>: the exact word go, then upload.py. No ingest.sh, no build, no foreign code, no `gh`.
+#
+#   dry-run     lists what would go into the store and the totals; sends nothing and contacts no store
+#   migrate     brings the tables and columns of the store up to date
+#   upload      sends the tools and artifacts that passed (the files come from ingest)
+#   recompress  packs the rows that are stored as they are
+# migrate, upload and recompress write to the store (Turso). They run only when `go` is exactly: the owner said go (T2)
+# The word is checked in ingest (an early stop, in bash: the comparison `==` of a workflow expression ignores the case) and again in write.
+#
+# The secrets WASIX_TOOL_STORE_URL and WASIX_TOOL_STORE_APIKEY live in the environment `tools-store`, not in the secrets of the repository.
+# Steps for the owner: Settings, Environments, tools-store: deployment branches master only; the owner as required reviewer; both secrets stored there.
+# A run of the job write waits until the owner has approved it. This file is on master before that; a run from another branch cannot reach the secrets.
+#
+# What the step with the secrets does not do: ingest.sh, a build, a program of a foreign project, `gh run download`, a download of a tool.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'What to do'
+        type: choice
+        options:
+          - dry-run
+          - migrate
+          - upload
+          - recompress
+        default: dry-run
+      go:
+        description: 'For migrate, upload and recompress: exactly "the owner said go (T2)"'
+        type: string
+        default: ''
+      artifact_run:
+        description: 'Run ids of artifact-llvm.sh (one per architecture, separated by spaces) whose artifacts go with the tools'
+        type: string
+        default: ''
+      ingest_runs:
+        description: 'Run ids of the runs that built the patched Wasmer, one per architecture (built_in_run of engines in tools.json), separated by spaces'
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tools-store
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The word go
+        if: inputs.mode != 'dry-run'
+        env:
+          MODE: ${{ inputs.mode }}
+          GO: ${{ inputs.go }}
+        run: |
+          if [ "$GO" != "the owner said go (T2)" ]; then
+            echo "Nothing was done: $MODE writes to the store and needs go to be exactly: the owner said go (T2)"
+            exit 1
+          fi
+
+      - name: Ingest and the files of the runs
+        if: inputs.mode == 'dry-run' || inputs.mode == 'upload'
+        env:
+          ARTIFACT_RUN: ${{ inputs.artifact_run }}
+          INGEST_RUNS: ${{ inputs.ingest_runs }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash libs/azci-tools/experiments/store-publish.sh prepare
+
+      - name: The list
+        if: inputs.mode == 'dry-run' || inputs.mode == 'upload'
+        run: bash libs/azci-tools/experiments/store-publish.sh list
+
+      - name: Hand azci-out to the job write
+        if: inputs.mode == 'upload'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: azci-out
+          path: |
+            azci-out
+            !azci-out/from-runs
+            !azci-out/pack-work
+            !azci-out/tmp
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  write:
+    needs: ingest
+    if: inputs.mode != 'dry-run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    environment: tools-store
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The folder azci-out from the job ingest
+        if: inputs.mode == 'upload'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: azci-out
+          path: azci-out
+
+      - name: zstd
+        if: inputs.mode != 'migrate'
+        run: command -v zstd >/dev/null || sudo apt-get install -y -qq zstd
+
+      - name: The store
+        env:
+          MODE: ${{ inputs.mode }}
+          GO: ${{ inputs.go }}
+          AZCI_TURSO_URL: ${{ secrets.WASIX_TOOL_STORE_URL }}
+          AZCI_TURSO_TOKEN: ${{ secrets.WASIX_TOOL_STORE_APIKEY }}
+        run: bash libs/azci-tools/experiments/store-publish.sh write "$MODE"
