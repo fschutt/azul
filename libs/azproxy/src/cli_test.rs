@@ -503,6 +503,166 @@ mod cert {
     }
 }
 
+mod cert_acme {
+    use super::*;
+    use crate::{
+        acme,
+        acme_site::Settings,
+        config::{Config, Https},
+        home::Home,
+        tls::Policy,
+    };
+
+    #[test]
+    fn the_flags_for_a_certificate_authority_are_refused_without_acme_and_nothing_is_written() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        let root = dir.path().join("lib");
+        for flag in ["--staging", "--accept-terms", "--new-account", "--renew", "--email me@example.test", "--wait 5", "--acme-directory https://ca.test/dir", "--dns-hook ./hook", "--dns-wait 5", "--network main"] {
+            let (code, out, err) = go(&env, &format!("cert --root {} --cert /nonexistent --key /nonexistent {flag}", root.display()));
+            let name = flag.split(' ').next().unwrap();
+            assert_eq!(code, 64, "{flag}: {err}");
+            assert!(out.is_empty() && err.contains(&format!("cert: {name} goes with --acme")) && err.lines().count() == 1, "{flag}: {out:?} {err:?}");
+        }
+        assert!(!root.exists() && !dir.path().join("home").exists(), "nothing was made");
+    }
+
+    #[test]
+    fn a_command_for_a_certificate_authority_that_does_not_say_what_it_is_for_is_refused_before_any_server_is_asked() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        let root = dir.path().join("lib");
+        let root = root.display();
+        for (line, says) in [
+            (format!("cert example.test --acme --root {root} --cert c"), "not both"),
+            (format!("cert example.test --acme --root {root} --key k"), "not both"),
+            ("cert --acme --network main".to_string(), "say the host"),
+            ("cert example.test --acme".to_string(), "say which servers"),
+            ("cert example.test --acme --proxy a --network b".to_string(), "only one of them"),
+            (format!("cert example.test --acme --root {root} --network b"), "only one of them"),
+            ("cert example.test --acme --network main --site other.test".to_string(), "the host is example.test and --site says other.test"),
+            ("cert example.test --acme --network main --dns-wait 5".to_string(), "--dns-wait goes with --dns-hook"),
+            ("cert example.test --acme --network main --wait 0".to_string(), "--wait is from 1 to"),
+            ("cert example.test --acme --network main --wait 901".to_string(), "--wait is from 1 to"),
+            ("cert example.test --acme --network main --wait soon".to_string(), "--wait is from 1 to"),
+        ] {
+            let (code, out, err) = go(&env, &line);
+            assert_eq!(code, 64, "{line}: {err}");
+            assert!(out.is_empty() && err.starts_with("azproxy: ") && err.contains(says), "{line}: {out:?} {err:?}");
+        }
+        assert!(!dir.path().join("home").join("acme").exists(), "no account key was made");
+    }
+
+    #[test]
+    fn the_host_is_the_word_after_cert_or_the_flag_site_and_not_both_when_they_differ() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        // The same host twice is one host: the command goes on to the next check (here: no servers).
+        let (code, _, err) = go(&env, "cert example.test --acme --site example.test");
+        assert_eq!(code, 64);
+        assert!(err.contains("say which servers"), "{err}");
+        let (code, _, err) = go(&env, "cert --acme --site example.test");
+        assert_eq!(code, 64);
+        assert!(err.contains("say which servers"), "the flag alone is the host too: {err}");
+    }
+
+    fn config_with_https(dir: &TempDir, redirect_port: Option<u16>) -> std::path::PathBuf {
+        let config = Config { root: dir.path().join("lib"), https: Some(Https { bind: "0.0.0.0".to_string(), port: 443, redirect_port, policy: Policy::Hybrid }), ..Config::default() };
+        let path = dir.path().join("azproxy.conf");
+        std::fs::write(&path, config.to_text()).unwrap();
+        path
+    }
+
+    fn account(dir: &TempDir, directory: &str) -> (std::path::PathBuf, String) {
+        let home = Home::new(dir.path().join("keys"));
+        let (key, _) = acme::account_key(&home, "main", directory, &mut OsRng, false).unwrap();
+        (acme::account_file(&home, "main", directory).unwrap(), acme::thumbprint(&key))
+    }
+
+    fn settings_file(dir: &TempDir, directory: &str) -> std::path::PathBuf {
+        let path = dir.path().join("acme.txt");
+        std::fs::write(&path, Settings { directory: directory.to_string(), contact: None, terms: None }.to_text()).unwrap();
+        path
+    }
+
+    #[test]
+    fn acme_check_prints_what_this_server_would_answer_and_writes_nothing() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        let (key, thumbprint) = account(&dir, acme::LETS_ENCRYPT_STAGING);
+        let settings = settings_file(&dir, acme::LETS_ENCRYPT_STAGING);
+        let config = config_with_https(&dir, Some(80));
+        let line = format!("acme-check --config {} --site example.test --key-file {} --settings-file {}", config.display(), key.display(), settings.display());
+        let (code, out, err) = go(&env, &line);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(out, format!("AZ-ACME-THUMBPRINT={thumbprint}\nAZ-ACME-HTTPS=on\nAZ-ACME-REDIRECT=80\nAZ-ACME-DIRECTORY=acme-staging-v02.api.letsencrypt.org\n"));
+        assert!(!dir.path().join("lib").exists(), "the state folder was not made: nothing is written");
+        let without = config_with_https(&dir, None);
+        let (_, out, _) = go(&env, &line.replace(&config.display().to_string(), &without.display().to_string()));
+        assert!(out.contains("AZ-ACME-HTTPS=on\nAZ-ACME-REDIRECT=none\n"), "{out}");
+        let plain = dir.path().join("plain.conf");
+        std::fs::write(&plain, Config::default().to_text()).unwrap();
+        let (_, out, _) = go(&env, &line.replace(&config.display().to_string(), &plain.display().to_string()));
+        assert!(out.contains("AZ-ACME-HTTPS=off\nAZ-ACME-REDIRECT=none\n"), "{out}");
+    }
+
+    #[test]
+    fn acme_check_refuses_a_key_that_others_can_read_a_host_that_is_none_and_settings_that_are_not_settings() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        let (key, _) = account(&dir, acme::LETS_ENCRYPT_STAGING);
+        let settings = settings_file(&dir, acme::LETS_ENCRYPT_STAGING);
+        let config = config_with_https(&dir, Some(80));
+        let good = format!("acme-check --config {} --site example.test --key-file {} --settings-file {}", config.display(), key.display(), settings.display());
+        assert_eq!(go(&env, &good).0, 0);
+        for (line, code) in [
+            (good.replace("--site example.test", "--site Example.Test"), 64),
+            (good.replace("--site example.test", ""), 64),
+            (good.replace(&format!("--key-file {}", key.display()), ""), 64),
+            (good.replace(&format!("--settings-file {}", settings.display()), ""), 64),
+        ] {
+            let (found, out, err) = go(&env, &line);
+            assert_eq!(found, code, "{line}: {err}");
+            assert!(out.is_empty() && err.starts_with("azproxy: "), "{line}: {out:?} {err:?}");
+        }
+        let broken = dir.path().join("broken.txt");
+        std::fs::write(&broken, "not settings\n").unwrap();
+        let (code, out, err) = go(&env, &good.replace(&settings.display().to_string(), &broken.display().to_string()));
+        assert!(code != 0 && out.is_empty() && err.starts_with("azproxy: "), "{code} {out:?} {err:?}");
+        let words = dir.path().join("words.key");
+        azdrive_cli::tools::perm::write_file(&words, b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n", 0o600, true).unwrap();
+        let (code, out, err) = go(&env, &good.replace(&key.display().to_string(), &words.display().to_string()));
+        assert!(code != 0 && out.is_empty() && !err.contains("AAAA"), "{code} {out:?} {err:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let (code, out, err) = go(&env, &good);
+            assert!(code != 0 && out.is_empty() && err.starts_with("azproxy: "), "a key that others can read is not used: {code} {out:?} {err:?}");
+        }
+    }
+
+    #[test]
+    fn the_line_for_a_server_that_still_holds_the_key_names_the_command_that_makes_a_new_account() {
+        let line = acme_key_left("web", "azproxy cert HOST --acme --new-account");
+        assert!(line.starts_with("Next: azproxy cert HOST --acme --new-account   (") && line.contains("is still on web;") && line.ends_with(")\n"), "{line}");
+        assert_eq!(line.lines().count(), 1);
+    }
+
+    #[test]
+    fn the_help_of_cert_says_what_is_the_way_in_and_what_nothing_renews() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        let (code, text, _) = go(&env, "help cert");
+        assert_eq!(code, 0);
+        for word in ["--acme", "--accept-terms", "--staging", "--new-account", "--email", "waiting for the CA's weekly limit", "nothing renews it by itself", "RFC 9773", "https://letsencrypt.org/docs/rate-limits/"] {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+        assert!(!text.contains("Planned") && !text.contains("planned"), "{text}");
+        assert_eq!(go(&env, "cert --help").1, text);
+    }
+}
+
 #[test]
 fn trust_and_apply_take_a_signed_removal_once_and_the_settings_reach_the_next_start() {
     use crate::records::{bundle_text, fingerprint, generate_control_key, public_text, sign, Body, PageState, Record};

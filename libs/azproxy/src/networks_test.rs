@@ -121,6 +121,7 @@ fn taking_a_proxy_out_raises_the_epoch_and_says_what_it_does_not_do() {
     assert_eq!(result.unwrap(), 0);
     assert!(out.starts_with("network main: took out two. 2 proxies now, epoch 1.\n"), "{out}");
     assert!(out.contains("It keeps the files it has and still answers with them") && out.contains("azproxy site remove HOST --proxy NAME"), "{out}");
+    assert!(!out.contains("--new-account"), "a computer that has asked no authority for anything has no account key to give up: {out}");
     let network = home.network("main").unwrap();
     assert_eq!((network.epoch, network.members), (1, vec!["one".to_string(), "three".to_string()]));
     let error = go(&home, &["remove", "main", "two"]).0.unwrap_err();
@@ -132,6 +133,18 @@ fn taking_a_proxy_out_raises_the_epoch_and_says_what_it_does_not_do() {
     go(&home, &["remove", "main", "one", "three"]).0.unwrap();
     let network = home.network("main").unwrap();
     assert_eq!((network.epoch, network.members.len()), (3, 0));
+}
+
+#[test]
+fn a_proxy_that_is_taken_out_still_holds_the_account_key_and_the_next_line_says_how_to_make_it_good_for_nothing() {
+    let (_dir, home) = home_with(&["one", "two", "three"]);
+    go(&home, &["create", "main", "one", "two", "three"]).0.unwrap();
+    std::fs::create_dir_all(crate::acme::acme_dir(&home)).unwrap();
+    let (result, out) = go(&home, &["remove", "main", "two", "three"]);
+    assert_eq!(result.unwrap(), 0);
+    let last = out.lines().last().unwrap();
+    assert!(last.starts_with("Next: azproxy cert HOST --acme --network main --new-account"), "{out}");
+    assert!(last.contains("the account key of the certificate authority is still on two, three"), "{out}");
 }
 
 #[test]

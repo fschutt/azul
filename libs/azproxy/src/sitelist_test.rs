@@ -264,6 +264,64 @@ fn the_words_for_a_certificate_say_when_to_renew_with_one_number_for_everything(
 }
 
 #[test]
+fn a_site_that_is_kept_by_acme_says_how_its_renewal_goes_instead_of_asking_for_a_hand() {
+    let with = |days_left: u64, renewal: &str, failing: bool| CertificateInfo { state: "serving".to_string(), days_left, ended: false, renewal: Some(renewal.to_string()), failing }.words();
+    assert_eq!(with(61, "renews by itself", false), "certificate 61 days, renews by itself");
+    assert_eq!(with(CERT_WARN_DAYS, "renews by itself", false), format!("certificate {CERT_WARN_DAYS} days, renews by itself"), "no \"renew it\" for a certificate that renews itself");
+    assert_eq!(with(5, "WARNING: renewal failed 2 times", true), "certificate 5 days, WARNING: renewal failed 2 times");
+    assert_eq!(with(1, "waiting for the CA's weekly limit", false), "certificate 1 day, waiting for the CA's weekly limit");
+    let kept = CertificateInfo { state: "kept-old".to_string(), days_left: 40, ended: false, renewal: Some("renews by itself".to_string()), failing: false };
+    assert_eq!(kept.words(), "certificate 40 days (a newer file was not taken), renews by itself");
+    let none = CertificateInfo { state: "none".to_string(), days_left: 0, ended: false, renewal: Some("asking for the first certificate".to_string()), failing: false };
+    assert_eq!(none.words(), "no certificate yet");
+}
+
+#[test]
+fn a_row_needs_a_look_for_a_renewal_that_fails_and_not_for_a_certificate_that_renews_itself_near_its_end() {
+    let row = |days_left: u64, ended: bool, renewal: Option<&str>, failing: bool| {
+        let mut one = info("a.test", Some(1));
+        one.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left, ended, renewal: renewal.map(str::to_string), failing });
+        needs_a_look(&one)
+    };
+    assert!(!row(61, false, None, false));
+    assert!(row(CERT_WARN_DAYS, false, None, false), "a certificate that a person renews and that is near its end");
+    assert!(!row(CERT_WARN_DAYS, false, Some("renews by itself"), false), "one that renews by itself is not");
+    assert!(row(CERT_WARN_DAYS + 20, false, Some("URGENT: renewal failed 4 times"), true), "a failing renewal is a look, far from the end too");
+    assert!(row(0, true, Some("renews by itself"), false), "a certificate that ended is a look whoever renews it");
+}
+
+#[test]
+fn the_renewal_is_in_the_json_of_a_row_and_a_row_of_an_older_server_without_it_is_read() {
+    let mut one = info("a.test", Some(7));
+    one.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 40, ended: false, renewal: Some("WARNING: renewal failed 1 time".to_string()), failing: true });
+    let json = one.to_json();
+    assert_eq!((json["certificate"]["renewal"].as_str(), json["certificate"]["failing"].as_bool()), (Some("WARNING: renewal failed 1 time"), Some(true)));
+    assert_eq!(SiteInfo::from_json(&json), Some(one));
+    let old = serde_json::json!({ "host": "a.test", "mode": "auto", "live": null, "staged": [], "older": [], "rollout": null, "previews": { "count": 0, "open": 0, "last_end": 0 }, "bytes": 1, "changed": 2, "follows": null, "certificate": { "state": "serving", "days_left": 9, "ended": false }, "problem": null });
+    let read = SiteInfo::from_json(&old).expect("the row of a server before ACME is read");
+    assert_eq!(read.certificate, Some(CertificateInfo { state: "serving".to_string(), days_left: 9, ended: false, renewal: None, failing: false }));
+}
+
+#[test]
+fn a_site_with_an_acme_file_is_listed_with_the_words_of_its_renewal() {
+    let bench = bench();
+    crate::certs::CertStatus { checked: NOW, state: crate::certs::State::Serving, sha256: None, not_after: NOW + 40 * 86_400, names: vec!["a.test".to_string()], policy: crate::tls::Policy::Hybrid, hybrid: 0, classical: 0, note: String::new() }.save(&bench.store).unwrap();
+    let plain = collect(&bench.proxy, NOW, None).unwrap();
+    assert_eq!((plain[0].certificate.as_ref().unwrap().renewal.clone(), plain[0].certificate.as_ref().unwrap().failing), (None, false), "no acme.txt, no words");
+    let settings = crate::acme_site::Settings { directory: crate::acme::LETS_ENCRYPT.to_string(), contact: None, terms: None };
+    azdrive_cli::tools::perm::write_file(&bench.store.acme_file(), settings.to_text().as_bytes(), 0o600, true).unwrap();
+    let asking = collect(&bench.proxy, NOW, None).unwrap();
+    let words = asking[0].certificate.as_ref().unwrap();
+    assert_eq!((words.renewal.as_deref(), words.failing), (Some("asking for the first certificate"), false));
+    let state = crate::acme_site::State { outcome: crate::acme_site::Outcome::Failed, tried: NOW - 10, failures: 3, since: NOW - 100, next: NOW + 100, said: "the authority said no".to_string(), ..crate::acme_site::State::never() };
+    state.save(&bench.store).unwrap();
+    let failing = collect(&bench.proxy, NOW, None).unwrap();
+    let words = failing[0].certificate.as_ref().unwrap();
+    assert_eq!((words.renewal.as_deref(), words.failing), (Some("URGENT: no certificate, 3 times failed"), true));
+    assert!(needs_a_look(&failing[0]));
+}
+
+#[test]
 fn the_listing_as_json_has_every_server_and_for_each_host_whether_they_agree_and_what_to_type_next() {
     let listing = Listing { proxies: vec![proxy("one", vec![info("a.test", Some(7))]), proxy("two", vec![info("a.test", Some(6))]), down("three", "down")] };
     let json = listing.to_json();
