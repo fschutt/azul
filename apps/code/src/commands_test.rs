@@ -98,3 +98,21 @@ fn a_view_shown_by_a_command_opens_the_drawer_on_a_phone_and_the_side_bar_on_a_d
     assert!(st.phone.drawer, "a phone has the drawer");
     assert!(!st.phone.editing, "the drawer leaves the editor: no key row over it");
 }
+
+/// A Mac's Ctrl+Space is the system's input source switch, which takes the chord before the app hears it: Complete has
+/// the key AppKit completes with, Option+Escape, as well, and the Mac's menus show that one.
+#[test]
+fn complete_has_a_key_the_macs_input_source_switch_does_not_take() {
+    use VirtualKeyCode as K;
+    let complete = Some(Action::Nav(NavCommand::Complete));
+    let held = |alt, ctrl, meta, shift| KeyModifiers { shift, ctrl, alt, meta };
+    assert_eq!(command_of(K::Escape, held(true, false, false, false), true), complete);
+    assert_eq!(command_of(K::Escape, held(true, false, false, false), false), None, "no file, nothing to complete");
+    assert_eq!(command_of(K::Escape, held(false, false, false, false), true), None, "Escape alone is the window's");
+    assert_eq!(command_of(K::Escape, held(true, false, false, true), true), None);
+    assert_eq!(command_of(K::Escape, held(true, true, false, false), true), None, "Ctrl+Alt+Escape is no one's of ours");
+    assert_eq!(command_of(K::Escape, held(true, false, true, false), true), None, "Cmd+Option+Escape is Force Quit");
+    // where the system leaves the chord to the app, it still completes
+    assert_eq!(command_of(K::Space, held(false, true, false, false), true), complete);
+    assert_eq!(command_of(K::Space, held(false, false, true, false), true), None, "Cmd+Space is Spotlight");
+}

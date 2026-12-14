@@ -314,7 +314,15 @@ impl Action {
             Action::Nav(NavCommand::GoToSymbol) => "Mod+T",
             Action::Nav(NavCommand::NavigateBack) => "Ctrl+-",
             Action::Nav(NavCommand::CompleteWord) => "Alt+/",
-            Action::Nav(NavCommand::Complete) => "Ctrl+Space",
+            // A Mac's Ctrl+Space is the system's input source switch: the Mac shows AppKit's completion key. Ctrl+Space still
+            // completes there, for a Mac that has freed it.
+            Action::Nav(NavCommand::Complete) => {
+                if cfg!(target_os = "macos") {
+                    "Alt+Escape"
+                } else {
+                    "Ctrl+Space"
+                }
+            }
             Action::Nav(NavCommand::ShowHover) => "Mod+K Mod+I",
             Action::Nav(NavCommand::ItemStart | NavCommand::ItemEnd | NavCommand::TestAtCaret | NavCommand::TestPackage) => "",
             Action::Pane(PaneCommand::SplitRight) => "Mod+\\",

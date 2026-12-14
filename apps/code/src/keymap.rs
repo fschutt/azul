@@ -316,6 +316,8 @@ pub static EMACS: &[(&str, &str)] = &[
     ("Ctrl+Shift+P", "blank-line-up"),
     ("Ctrl+Shift+N", "blank-line-down"),
     ("Ctrl+Space", "set-mark"),
+    // The same, for the Mac whose Ctrl+Space is the input source switch (and the desktop whose input method takes it).
+    ("Ctrl+Shift+Space", "set-mark"),
     ("Meta+;", "exchange-mark"),
     ("Meta+A", "select-all"),
     // Editing.

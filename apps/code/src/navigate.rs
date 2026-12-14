@@ -539,7 +539,7 @@ pub fn completion_rows(st: &AppState, word: &str) -> Vec<popup::Item> {
     items
 }
 
-/// Complete (`Ctrl+Space`): the names that fit the caret in a list at the word, to pick with the arrows and Tab or
+/// Complete (`Ctrl+Space`, `Option+Escape` on a Mac): the names that fit the caret in a list at the word, to pick with the arrows and Tab or
 /// Return, or a click. What is typed after narrows it.
 pub fn complete_list(st: &mut AppState, info: &mut CallbackInfo) {
     let Some(caret) = caret_of(st) else {
