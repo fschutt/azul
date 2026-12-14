@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # arm-rustc.sh: why does the wasm rustc crash under Wasmer 7.6.0 on aarch64 Linux (Cranelift: SIGSEGV after the compile)?
-# Run on the Arm runner (the option ubuntu-22.04-arm of remote.yml; dispatch with gh workflow run):
-#   gh workflow run remote.yml --repo fschutt/azul --ref ci-wip/azci-tools -f ref=ci-wip/azci-tools -f os=ubuntu-22.04-arm -f command='bash libs/azci-tools/experiments/arm-rustc.sh' -f tag=<tag> -f codegen=false -f artifacts=$'azci-out/arm/*'
+# Run on the Arm runner:
+#   scripts/remote.sh run <branch> ubuntu-22.04-arm 'bash libs/azci-tools/experiments/arm-rustc.sh' --lineage azci-exp --artifacts $'azci-out/arm/*'
 # Steps: (1) the stock Wasmer 7.6.0 aarch64 release runs rustc.wasm under strace and gdb: fault address, pc, the executable mappings;
 #        (2) the Wasmer of this repository (all patches of tools.json) is built with ingest.sh, its smoke test runs;
 #        (3) the same rustc.wasm runs on it, Cranelift and Singlepass.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # singlepass-arm.sh: the store's rustc.wasm ends with exit 101 under the Singlepass compiler on aarch64 Linux (4 s, 2 GB; it runs on x86).
 # What does the message say? The stock Wasmer 7.6.0 release for aarch64 is enough, it has Singlepass.
-#   gh workflow run remote.yml --repo fschutt/azul --ref ci-wip/azci-tools -f ref=ci-wip/azci-tools -f os=ubuntu-22.04-arm -f command='bash libs/azci-tools/experiments/singlepass-arm.sh' -f tag=<tag> -f codegen=false -f artifacts=''
+#   scripts/remote.sh run <branch> ubuntu-22.04-arm 'bash libs/azci-tools/experiments/singlepass-arm.sh' --lineage azci-exp
 # Only the engine and the store tool run. The output is capped before it is written.
 set -uo pipefail
 T="${RUNNER_TEMP:-$HOME}/azci-singlepass-arm"
