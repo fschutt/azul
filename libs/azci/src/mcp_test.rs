@@ -27,6 +27,37 @@ impl Starter for Fake {
     fn start(&self, _: &str) -> Result<Value, String> {
         self.0.clone()
     }
+
+    fn watch(&self, _: &str, _: Option<&str>) -> Result<Value, String> {
+        Err("this fake starts no watch".to_string())
+    }
+}
+
+/// Answers a watch with what it was told and writes down what it was asked.
+struct FakeWatch {
+    answer: Result<Value, String>,
+    asked: std::cell::RefCell<Vec<(String, Option<String>)>>,
+}
+
+impl FakeWatch {
+    fn new(answer: Result<Value, String>) -> FakeWatch {
+        FakeWatch { answer, asked: std::cell::RefCell::new(Vec::new()) }
+    }
+}
+
+impl Starter for FakeWatch {
+    fn start(&self, _: &str) -> Result<Value, String> {
+        Err("this fake starts no job".to_string())
+    }
+
+    fn watch(&self, run: &str, repo: Option<&str>) -> Result<Value, String> {
+        self.asked.borrow_mut().push((run.to_string(), repo.map(str::to_string)));
+        self.answer.clone()
+    }
+}
+
+fn watched() -> Value {
+    json!({"id": 12, "text": "job 12 watches run 5 of o/r: in_progress.\nA look every 10m, the next at 14:32 UTC (1 of at most 30 an hour for this watch, 1 of 120 for all watches)."})
 }
 
 fn estimate() -> Value {
@@ -91,7 +122,7 @@ fn initialize_tools_list_and_a_call_go_over_a_pipe() {
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "azci");
     assert_eq!(answers[0]["result"]["capabilities"]["tools"]["listChanged"], false);
     let names: Vec<&str> = answers[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["azci_run", "azci_wait", "azci_log", "azci_cancel"]);
+    assert_eq!(names, ["azci_run", "azci_wait", "azci_log", "azci_cancel", "azci_watch_github"]);
     assert_eq!(answers[2]["id"], "three");
     assert_eq!(text_of(&answers[2]), "job 12 started on here.\nestimate: 20.0 min, the median of 3 earlier passed runs of this command.\nnext: azci_wait with jobs [12]");
     assert!(!is_error(&answers[2]));
@@ -113,31 +144,73 @@ fn a_version_that_is_not_known_gets_the_newest_one() {
 }
 
 #[test]
-fn the_server_says_that_watching_a_github_run_is_not_there_yet() {
+fn the_server_has_a_tool_for_watching_a_github_run_and_says_how_to_use_it() {
     let store = store("github");
     let starter = Fake(Ok(estimate()));
     let server = Server::new(&store, &starter);
     let a = ask(&server, &[json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}), json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})]);
     let instructions = a[0]["result"]["instructions"].as_str().unwrap();
-    assert!(instructions.contains("Watching a GitHub run is NOT available yet"), "{instructions}");
-    assert!(instructions.contains("there is no tool for it"), "{instructions}");
-    // and there is none: no tool, and no name that looks like one
-    let tools = a[1]["result"]["tools"].to_string();
-    assert!(!tools.to_lowercase().contains("github"), "{tools}");
-    // a call of it is an error of the protocol, not a made-up answer
-    let a = call(&server, "azci_watch_github", json!({"run_id": 5}));
-    assert_eq!(a["error"]["code"], -32602);
-    assert!(a["error"]["message"].as_str().unwrap().contains("no tool azci_watch_github"));
-    // the text that helps and the skill say it too
-    assert!(HELP.contains("Watching a GitHub run is NOT available yet"));
-    assert!(crate::follow::SKILL.contains("Watching a GitHub run is NOT available yet"));
+    assert!(instructions.contains("azci_watch_github once, then azci_wait on its job"), "{instructions}");
+    assert!(!instructions.contains("NOT available"), "{instructions}");
+    let tools = a[1]["result"]["tools"].as_array().unwrap();
+    let watch = tools.iter().find(|t| t["name"] == "azci_watch_github").expect("the tool is listed");
+    assert_eq!(watch["inputSchema"]["required"], json!(["run"]));
+    assert!(watch["inputSchema"]["properties"]["repo"].is_object());
+    // the text that helps and the skill say the same
+    assert!(!HELP.contains("NOT available yet") && HELP.contains("azci_watch_github"));
+    assert!(!crate::follow::SKILL.contains("NOT available yet") && crate::follow::SKILL.contains("azci_watch_github"));
 }
 
 #[test]
-fn the_tools_are_four_sentences_and_cost_under_the_budget() {
+fn a_watch_is_started_with_the_run_and_the_repository_and_the_answer_says_what_to_call_next() {
+    let store = store("watch");
+    let starter = FakeWatch::new(Ok(watched()));
+    let server = Server::new(&store, &starter);
+    let a = call(&server, "azci_watch_github", json!({"run": "5", "repo": "o/r"}));
+    assert!(!is_error(&a), "{a}");
+    let text = text_of(&a);
+    assert!(text.starts_with("job 12 watches run 5 of o/r: in_progress."), "{text}");
+    assert!(text.ends_with("next: azci_wait with jobs [12]"), "{text}");
+    // a number is as good as its text, the repository is not needed for an address, spaces around are not part of it
+    let a = call(&server, "azci_watch_github", json!({"run": 77}));
+    assert!(!is_error(&a), "{a}");
+    let a = call(&server, "azci_watch_github", json!({"run": " https://github.com/o/r/actions/runs/5 ", "repo": null}));
+    assert!(!is_error(&a), "{a}");
+    assert_eq!(
+        *starter.asked.borrow(),
+        vec![
+            ("5".to_string(), Some("o/r".to_string())),
+            ("77".to_string(), None),
+            ("https://github.com/o/r/actions/runs/5".to_string(), None)
+        ]
+    );
+}
+
+#[test]
+fn a_watch_that_is_asked_for_wrongly_or_refused_is_an_error_and_starts_nothing() {
+    let store = store("watch-bad");
+    let starter = FakeWatch::new(Err("a run number needs --repo OWNER/REPO. Accepted: ...".to_string()));
+    let server = Server::new(&store, &starter);
+    for args in [json!({}), json!({"run": ""}), json!({"run": "  "}), json!({"run": -3}), json!({"run": 1.5}), json!({"run": ["5"]}), json!({"run": "5", "repo": 7}), json!({"run": "5", "repo": ""})] {
+        let a = call(&server, "azci_watch_github", args.clone());
+        assert!(is_error(&a), "{args}: {a}");
+    }
+    let long = "9".repeat(MOST_RUN_BYTES + 1);
+    assert!(is_error(&call(&server, "azci_watch_github", json!({"run": long}))));
+    assert!(is_error(&call(&server, "azci_watch_github", json!({"run": "5", "repo": long}))));
+    assert!(starter.asked.borrow().is_empty(), "no refusal of the server reached the starter");
+    // what the program refuses is told as it said it
+    let a = call(&server, "azci_watch_github", json!({"run": "5"}));
+    assert!(is_error(&a));
+    assert!(text_of(&a).contains("Accepted:"), "{a}");
+    assert_eq!(starter.asked.borrow().len(), 1);
+}
+
+#[test]
+fn the_tools_are_five_sentences_and_cost_under_the_budget() {
     let list = tools_json();
     let tools = list.as_array().unwrap();
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 5);
     for tool in tools {
         let description = tool["description"].as_str().unwrap();
         assert!(!description.contains('\n') && !description.contains(". "), "one sentence: {description}");

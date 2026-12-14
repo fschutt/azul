@@ -2,12 +2,13 @@
 //! It has no window and no dependency of its own: the protocol, the caps and the count of the tokens are in `azlin-agent-kit`, the same for
 //! every program; what is azci's is the table of tools and what each of them does.
 //!
-//! The descriptions of the tools are input tokens on every request of the session, so there are four, of one sentence each, and
+//! The descriptions of the tools are input tokens on every request of the session, so there are five, of one sentence each, and
 //! a test keeps the whole list under 400 tokens. A big answer is never put into a message: it is a path and the command that reads it.
 //! The server writes nothing to stdout but answers; a job it starts is started by a child of this program, whose output is read here.
 //!
-//! Watching a GitHub run is NOT available yet. There is no tool for it, and the text the server gives a client says so, so that an
-//! agent does not look for one.
+//! Watching a GitHub run is `azci_watch_github`: the child (`azci watch-github`) makes ONE look, starts a watch job whose own process
+//! looks every ten minutes and not oftener, and the tool returns at once. A tool call never loops on GitHub and never waits for it: the
+//! agent calls `azci_wait` on the job, which only reads files of the store.
 
 use std::{
     fs,
@@ -33,12 +34,14 @@ const DEFAULT_TAIL: u64 = 40;
 const MOST_TAIL: u64 = 200;
 /// The longest command a job is started with.
 const MOST_COMMAND_BYTES: usize = 20_000;
+/// The longest run or repository of a watch: an address of a run is far shorter.
+const MOST_RUN_BYTES: usize = 300;
 /// A log of more than this is not counted line by line.
 const MOST_COUNTED_LOG: u64 = 64 << 20;
-/// What the client is told about the server. It says what is not built, so that no agent looks for it.
-pub const INSTRUCTIONS: &str = "AzCI runs commands as background jobs: start one with azci_run, call azci_wait once, do not poll. Watching a GitHub run is NOT available yet: there is no tool for it, do not look for one.";
+/// What the client is told about the server: how its tools are used together.
+pub const INSTRUCTIONS: &str = "AzCI runs commands as background jobs: start one with azci_run, call azci_wait once, do not poll. For a GitHub Actions run call azci_watch_github once, then azci_wait on its job: never poll GitHub.";
 
-static TOOLS: [Tool; 4] = [
+static TOOLS: [Tool; 5] = [
     Tool {
         name: "azci_run",
         description: "Starts a shell command as a background job and returns its number and an estimate at once.",
@@ -59,6 +62,11 @@ static TOOLS: [Tool; 4] = [
         description: "Stops a job.",
         schema: r#"{"type":"object","properties":{"job":{"type":"integer"}},"required":["job"]}"#,
     },
+    Tool {
+        name: "azci_watch_github",
+        description: "Watches a GitHub Actions run (number and repo, or URL) with few calls and returns a job for azci_wait.",
+        schema: r#"{"type":"object","properties":{"run":{"type":"string"},"repo":{"type":"string"}},"required":["run"]}"#,
+    },
 ];
 
 /// What the kit tells a client about azci, and where it says the rest of a cut text is.
@@ -73,29 +81,49 @@ pub static SPEC: Spec = Spec {
 /// Starts a job. The server asks it for the command, and the answer is the estimate `azci run --json` prints.
 pub trait Starter {
     fn start(&self, command: &str) -> Result<Value, String>;
+    /// Starts the watch of a GitHub run: `azci watch-github --json`, which makes one look and answers with one JSON object.
+    fn watch(&self, run: &str, repo: Option<&str>) -> Result<Value, String>;
 }
 
 /// Starts the job with a child of this program: `azci run --json -- <command>`. The child answers on a pipe, so that nothing it
 /// prints reaches the stdout of the server, and it is not an agent: it keeps the hint of the session for the agent's own shell.
 pub struct Child;
 
-impl Starter for Child {
-    fn start(&self, command: &str) -> Result<Value, String> {
+impl Child {
+    /// Runs `azci <args>` and reads the one JSON object it prints. The environment says the caller is not an agent: the hint is for the
+    /// shell of the agent, and the hooks of a session are not the business of a tool.
+    fn ask(args: &[&str]) -> Result<Value, String> {
         let me = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
         let out = Command::new(me)
-            .args(["run", "--json", "--", command])
+            .args(args)
             .env("AZCI_AGENT", "off")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()
-            .map_err(|e| format!("starting the job: {e}"))?;
+            .map_err(|e| format!("starting azci: {e}"))?;
         if !out.status.success() {
             let why = String::from_utf8_lossy(&out.stderr);
             let why: String = why.trim().chars().take(400).collect();
-            return Err(if why.is_empty() { format!("azci run ended with {}", out.status) } else { why });
+            return Err(if why.is_empty() { format!("azci ended with {}", out.status) } else { why });
         }
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("azci run printed no estimate: {e}"))
+        serde_json::from_slice(&out.stdout).map_err(|e| format!("azci printed no answer: {e}"))
+    }
+}
+
+impl Starter for Child {
+    fn start(&self, command: &str) -> Result<Value, String> {
+        Child::ask(&["run", "--json", "--", command])
+    }
+
+    fn watch(&self, run: &str, repo: Option<&str>) -> Result<Value, String> {
+        // the run goes after `--`: a text that begins with a dash is a run to refuse, never a flag
+        let mut args = vec!["watch-github", "--json"];
+        if let Some(repo) = repo {
+            args.extend(["--repo", repo]);
+        }
+        args.extend(["--", run]);
+        Child::ask(&args)
     }
 }
 
@@ -131,6 +159,26 @@ impl<'a> Server<'a> {
         }
         match self.starter.start(command) {
             Ok(estimate) => Reply::Text(started_text(&estimate)),
+            Err(why) => Reply::Failed(why),
+        }
+    }
+
+    fn watch(&self, args: &Value) -> Reply {
+        let run = match args.get("run") {
+            Some(Value::String(text)) if !text.trim().is_empty() => text.trim().to_string(),
+            Some(Value::Number(n)) if n.is_u64() => n.to_string(),
+            _ => return Reply::Failed("azci_watch_github needs run: the number of the run, or its address (https://github.com/OWNER/REPO/actions/runs/NUMBER)".to_string()),
+        };
+        let repo = match args.get("repo") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) if !text.trim().is_empty() => Some(text.trim().to_string()),
+            Some(_) => return Reply::Failed("repo is OWNER/REPO, a string".to_string()),
+        };
+        if run.len() > MOST_RUN_BYTES || repo.as_ref().is_some_and(|r| r.len() > MOST_RUN_BYTES) {
+            return Reply::Failed(format!("run and repo are at most {MOST_RUN_BYTES} bytes: give the number of the run, or its address"));
+        }
+        match self.starter.watch(&run, repo.as_deref()) {
+            Ok(started) => Reply::Text(watch_text(&started)),
             Err(why) => Reply::Failed(why),
         }
     }
@@ -256,6 +304,7 @@ impl Handler for Server<'_> {
             "azci_run" => self.run(args),
             "azci_wait" => self.wait(args, now),
             "azci_log" => self.log(args),
+            "azci_watch_github" => self.watch(args),
             _ => self.cancel(args),
         }
     }
@@ -281,6 +330,13 @@ fn started_text(estimate: &Value) -> String {
         None => "estimate: none, no earlier passed run of this command.".to_string(),
     };
     format!("job {id} {state} on {node}{queue}.\n{eta}\nnext: azci_wait with jobs [{id}]")
+}
+
+/// What `azci watch-github --json` printed: its own sentences, and the call that comes next.
+fn watch_text(started: &Value) -> String {
+    let id = started.get("id").and_then(Value::as_u64).unwrap_or(0);
+    let text = started.get("text").and_then(Value::as_str).unwrap_or("the watch was started");
+    format!("{text}\nnext: azci_wait with jobs [{id}]")
 }
 
 /// A list of whole numbers.
@@ -324,9 +380,9 @@ const USAGE: &str = "usage: azci mcp [--tools]";
 
 const HELP: &str = "usage: azci mcp [--tools]
 
-Speaks the Model Context Protocol on stdin and stdout, for an agent that starts it: the tools azci_run, azci_wait, azci_log and
-azci_cancel. It has no window. Register it with Claude Code: claude mcp add azci -- azci mcp
-Watching a GitHub run is NOT available yet: there is no tool for it.
+Speaks the Model Context Protocol on stdin and stdout, for an agent that starts it: the tools azci_run, azci_wait, azci_log,
+azci_cancel and azci_watch_github (one look at a GitHub Actions run, then a job that looks every ten minutes by itself: call azci_wait on
+it). It has no window. Register it with Claude Code: claude mcp add azci -- azci mcp
   --tools    print the tools and what they cost a session, and end";
 
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
