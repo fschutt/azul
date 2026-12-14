@@ -20,13 +20,18 @@ pub const LEAST_KEEPALIVE_S: u64 = 60;
 /// A time of a job or of a session is at most a day.
 pub const MOST_TIME_S: u64 = 24 * 3600;
 pub const MOST_WAKES_PER_HOUR: u32 = 60;
+/// The looks of all the watches of GitHub runs in one hour (`azci watch-github`), when the table says nothing: a look is one call of the
+/// login of `gh`, which has 5000 an hour for every program that uses it.
+pub const DEFAULT_WATCH_LOOKS_PER_HOUR: u32 = 120;
+/// A table cannot give the watches more than an eighth of the 5000 calls an hour of the login.
+pub const MOST_WATCH_LOOKS_PER_HOUR: u32 = 600;
 /// A price is at most this, in the unit of the owner.
 pub const MOST_PRICE: f64 = 1000.0;
 /// The cache time that is the default of the API, and the longer one.
 pub const CACHE_5M: Duration = Duration::from_secs(300);
 pub const CACHE_1H: Duration = Duration::from_secs(3600);
 
-static KEYS: [&str; 11] = [
+static KEYS: [&str; 12] = [
     "job_timeout",
     "max_resumes",
     "wake_after",
@@ -37,6 +42,7 @@ static KEYS: [&str; 11] = [
     "write_price",
     "quiet_hours",
     "max_wakes_per_hour",
+    "watch_looks_per_hour",
     "on_lost",
 ];
 
@@ -102,6 +108,8 @@ pub struct Config {
     pub quiet: Option<Quiet>,
     /// Sessions that azci starts (wakes and keepalives, all jobs) in one hour at most.
     pub max_wakes_per_hour: u32,
+    /// Looks at GitHub runs in one hour at most, all the watches together (one call of `gh` each).
+    pub watch_looks_per_hour: u32,
     pub on_lost: OnLost,
 }
 
@@ -116,6 +124,7 @@ pub static DEFAULTS: Config = Config {
     write_price: None,
     quiet: None,
     max_wakes_per_hour: 6,
+    watch_looks_per_hour: DEFAULT_WATCH_LOOKS_PER_HOUR,
     on_lost: OnLost::Resume,
 };
 
@@ -256,6 +265,16 @@ impl Config {
                 None => say(&mut notes, "max_wakes_per_hour is not a whole number".to_string()),
             }
         }
+        if let Some(value) = agent.get("watch_looks_per_hour") {
+            match value.as_integer() {
+                Some(n) => {
+                    let (used, note) = count_value("watch_looks_per_hour", n, 1, MOST_WATCH_LOOKS_PER_HOUR);
+                    self.watch_looks_per_hour = used;
+                    note.into_iter().for_each(|n| say(&mut notes, n));
+                }
+                None => say(&mut notes, "watch_looks_per_hour is not a whole number".to_string()),
+            }
+        }
         for (key, into) in [("read_price", &mut self.read_price), ("write_price", &mut self.write_price)] {
             let Some(value) = agent.get(key) else { continue };
             let price = match value {
@@ -307,6 +326,7 @@ impl Config {
             format!("write_price = {}", show_price(self.write_price)),
             format!("quiet_hours = {}", self.quiet.map_or_else(|| "off".to_string(), |q| q.text())),
             format!("max_wakes_per_hour = {}", self.max_wakes_per_hour),
+            format!("watch_looks_per_hour = {}", self.watch_looks_per_hour),
             format!("on_lost = {}", if self.on_lost == OnLost::Notify { "notify" } else { "resume" }),
         ]
     }

@@ -20,6 +20,7 @@ fn the_defaults_wake_a_session_three_times_look_every_ten_minutes_and_keep_nothi
     assert_eq!(config.cache_ttl, CACHE_5M);
     assert_eq!((config.read_price, config.write_price), (None, None), "no price is built in");
     assert_eq!(config.max_wakes_per_hour, 6);
+    assert_eq!(config.watch_looks_per_hour, 120, "the looks of all the watches of GitHub runs in an hour");
     assert_eq!(config.on_lost, OnLost::Resume);
 }
 
@@ -209,6 +210,21 @@ fn without_prices_or_a_known_wait_the_break_even_cannot_be_computed_and_nothing_
     let why = keepalive_check(&priced, every, None, false).unwrap_err();
     assert!(why.contains("--wake-after or --job-timeout"), "{why}");
     assert!(keepalive_check(&priced, every, None, true).unwrap().starts_with("WARNING"));
+}
+
+#[test]
+fn the_looks_of_the_watches_are_set_by_a_whole_number_and_kept_in_range() {
+    let (config, notes) = applied("[agent]\nwatch_looks_per_hour = 40\n");
+    assert_eq!((config.watch_looks_per_hour, notes.len()), (40, 0));
+    let (config, notes) = applied("[agent]\nwatch_looks_per_hour = 100000\n");
+    assert_eq!(config.watch_looks_per_hour, MOST_WATCH_LOOKS_PER_HOUR);
+    assert!(notes.iter().any(|n| n.contains("watch_looks_per_hour = 100000 is out of range (1 to 600), it is taken as 600")), "{notes:?}");
+    let (config, notes) = applied("[agent]\nwatch_looks_per_hour = 0\n");
+    assert_eq!(config.watch_looks_per_hour, 1);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let (config, notes) = applied("[agent]\nwatch_looks_per_hour = \"many\"\n");
+    assert_eq!(config.watch_looks_per_hour, DEFAULT_WATCH_LOOKS_PER_HOUR);
+    assert!(notes.iter().any(|n| n.contains("watch_looks_per_hour is not a whole number")), "{notes:?}");
 }
 
 #[test]
