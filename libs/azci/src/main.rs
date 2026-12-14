@@ -7,6 +7,7 @@ mod gui;
 #[cfg(all(test, not(feature = "gui")))]
 use azul_storage as _;
 mod apt;
+mod agent;
 mod bench;
 mod apt_index;
 mod cache;
@@ -346,6 +347,7 @@ A job runs `bash -c <cmd>` in a copy of the files git tracks, at /work, without 
 --use adds a Wasmer package, for example --use python/python.
 --engine: wasmer:cranelift (default), wasmer:singlepass, wasmer:llvm, wasmer:v8.
 AZCI_HOME: where the jobs are kept. AZCI_WASMER: the wasmer program to use.
+AZCI_AGENT=off: answer as to a person even when the caller is an agent (Claude Code sets CLAUDECODE). AZCI_AGENT=on: the other way.
 AZCI_TRACE_MOST_BYTES: the most bytes of the raw trace of a step (trace record, split --speculate); default 256 MB.
 
 SECRETS of a job: --secret NAME, once for each one it needs. It gets those and no others,
@@ -447,9 +449,13 @@ fn command(args: &[String]) -> Result<u8, String> {
             let job = runner::start(&store, &run.spec, &secrets, runner::unpack_stdin)?;
             say(&job.number.to_string());
         }
-        "status" if rest.is_empty() => list(&store),
+        "status" if rest.is_empty() => list(&store, &agent::caller()),
         "status" => {
             let job = job_named(&store, rest)?;
+            if let Some(text) = agent::poll_guard(&store, &agent::caller(), &job, job::now_ms()) {
+                say(&text);
+                return Ok(follow::STILL_RUNNING);
+            }
             say(&format!(
                 "job {}: {}\nengine: {}\ncommand: {}\nwork folder: {}",
                 job.number,
@@ -458,6 +464,9 @@ fn command(args: &[String]) -> Result<u8, String> {
                 job.spec().command,
                 job.work().display()
             ));
+            if let Some(total) = follow::read_total(&job) {
+                say(&format!("steps ended: {} of {total}", follow::read_steps(&job).len()));
+            }
         }
         // what `split --node` calls on a node
         "__wait" => {
@@ -629,6 +638,9 @@ fn run(store: &Store, args: &[String]) -> Result<u8, String> {
     let job = runner::start(store, &run.spec, &secrets, |work| {
         runner::copy_checkout(&checkout, work)
     })?;
+    if let Some(hint) = agent::hint_once(store, &agent::caller(), job::now_ms()) {
+        eprintln!("{hint}");
+    }
     if run.and_wait {
         return Ok(follow::and_wait(store, job, run.json, run.timeout));
     }
@@ -702,12 +714,20 @@ fn short(command: &str) -> String {
     short
 }
 
-fn list(store: &Store) {
-    let jobs = store.jobs();
+fn list(store: &Store, caller: &agent::Caller) {
+    let mut jobs = store.jobs();
     if jobs.is_empty() {
         say("no jobs yet");
         return;
     }
+    // an agent pays for every line: the jobs that run, then the newest, and a line that says how many are left
+    let left = if caller.is_agent() {
+        let (shown, left) = agent::pick_jobs(jobs);
+        jobs = shown;
+        left
+    } else {
+        0
+    };
     say(" job  status          time  engine             command");
     for job in jobs {
         let state = job.state();
@@ -720,6 +740,9 @@ fn list(store: &Store) {
             spec.engine.name(),
             short(&spec.command)
         ));
+    }
+    if left > 0 {
+        say(&format!("... and {left} older (azci status <job> shows one)"));
     }
 }
 
@@ -739,6 +762,10 @@ fn exit_code(state: &State) -> u8 {
 fn log(store: &Store, args: &[String]) -> Result<(), String> {
     let job = job_named(store, args)?;
     match &args[1..] {
+        [] if agent::caller().is_agent() => {
+            let text = fs::read_to_string(job.log_path()).map_err(|e| e.to_string())?;
+            let _ = write!(io::stdout(), "{}", agent::log_for_agent(&text, &job.log_path().display().to_string()));
+        }
         [] => {
             let mut file = fs::File::open(job.log_path()).map_err(|e| e.to_string())?;
             let _ = io::copy(&mut file, &mut io::stdout());

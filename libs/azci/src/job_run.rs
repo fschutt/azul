@@ -340,6 +340,8 @@ pub trait Exec {
     fn work(&self) -> PathBuf;
     /// Runs `command` (a shell command line) in the folder, at most `limit_s` seconds.
     fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String>;
+    /// The job has `total` steps and is about to start the first: whoever follows the job may be told how far it is.
+    fn begin(&mut self, _total: usize) {}
     /// A step has ended (also one that was left out): whoever follows the job may be told.
     fn progress(&mut self, _report: &StepReport) {}
 }
@@ -367,6 +369,10 @@ impl Exec for GuestExec<'_> {
         let exit = run.exit.or(run.passed.then_some(0));
         self.last = Some((run.number, exit));
         Ok(Ran { exit, ms: run.wall_ms, tail: run.tail })
+    }
+
+    fn begin(&mut self, total: usize) {
+        let _ = follow::write_total(&self.workspace.job, total);
     }
 
     fn progress(&mut self, report: &StepReport) {
@@ -807,6 +813,7 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
     let mut steps: Vec<StepReport> = Vec::new();
     // set when a step that had to run did not: the steps after it would run on files that are not there
     let mut stopped: Option<String> = None;
+    exec.begin(plan.steps.len());
     for planned in &plan.steps {
         let halted = stopped.clone();
         let mut report = StepReport {
