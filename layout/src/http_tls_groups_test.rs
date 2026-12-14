@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 use azul_core::tls::TrustRoots;
 
 use super::*;
-use crate::tls_testing::{pems, serve_tls, serve_tls_hybrid, TestCa};
+use crate::tls_testing::{pems, serve_tls_classical_only, serve_tls_hybrid, TestCa};
 
 /// The code point of `SecP384r1MLKEM1024`.
 const SECP384R1_MLKEM1024: u16 = 0x11ED;
@@ -65,12 +65,57 @@ fn the_rustls_configuration_for_a_starttls_client_settles_on_it_as_well() {
 }
 
 #[test]
-fn a_server_without_hybrid_groups_is_still_reached() {
+fn a_server_without_hybrid_groups_is_refused_and_the_diagnostic_names_the_host_and_the_groups() {
     let ca = TestCa::new("azul test root classical server");
-    let (port, seen) = serve_tls(ca.server_for_loopback());
+    let (port, seen) = serve_tls_classical_only(ca.server_for_loopback());
     let config = HttpRequestConfig::default().with_timeout(10).with_trust_roots(pinned(&ca));
-    let answer = http_get_with_config(&format!("https://127.0.0.1:{port}/classical"), &config)
-        .expect("the client falls back to a classical group");
+    let refused = http_get_with_config(&format!("https://127.0.0.1:{port}/classical"), &config)
+        .expect_err("a host with no hybrid group is refused");
+    let HttpError::TlsError(words) = &refused else {
+        panic!("a TLS error is expected, not {refused:?}");
+    };
+    let words = words.as_str();
+    assert!(words.contains("127.0.0.1"), "the host: {words}");
+    assert!(words.contains("SecP384r1MLKEM1024") && words.contains("X25519MLKEM768"), "the groups: {words}");
+    assert!(words.contains("tls-no-post-quantum-group"), "the code: {words}");
+    // The handshake failed on the server's side, and no request was read.
+    assert!(seen.recv().expect("seen").is_err());
+}
+
+#[test]
+fn a_pooled_client_refuses_a_server_without_hybrid_groups_too() {
+    let ca = TestCa::new("azul test root classical pooled");
+    let (port, _seen) = serve_tls_classical_only(ca.server_for_loopback());
+    let client = HttpClient::create(HttpClientConfig::default().with_trust_roots(pinned(&ca)));
+    let config = HttpRequestConfig::default().with_timeout(10).with_client(client);
+    let refused = http_get_with_config(&format!("https://127.0.0.1:{port}/pooled"), &config)
+        .expect_err("a host with no hybrid group is refused");
+    let HttpError::TlsError(words) = &refused else {
+        panic!("a TLS error is expected, not {refused:?}");
+    };
+    assert!(words.as_str().contains("127.0.0.1") && words.as_str().contains("X25519MLKEM768"), "{words:?}");
+}
+
+#[test]
+fn a_server_without_hybrid_groups_is_reached_when_the_caller_names_it_and_says_why() {
+    let ca = TestCa::new("azul test root classical allowed");
+    let (port, seen) = serve_tls_classical_only(ca.server_for_loopback());
+    let hosts: StringVec = vec![AzString::from("127.0.0.1".to_string())].into();
+    let reason = AzString::from("the loopback test server has no hybrid group".to_string());
+    let config = HttpRequestConfig::default()
+        .with_timeout(10)
+        .with_trust_roots(pinned(&ca))
+        .with_tls_classical_hosts(hosts.clone(), reason.clone());
+    let answer = http_get_with_config(&format!("https://127.0.0.1:{port}/allowed"), &config)
+        .expect("the host is named, so the classical groups are offered to it");
     assert_eq!(answer.status_code, 200);
-    assert_eq!(seen.recv().expect("seen").as_deref(), Ok("GET /classical HTTP/1.1"));
+    assert_eq!(seen.recv().expect("seen").as_deref(), Ok("GET /allowed HTTP/1.1"));
+    // The same through a pooled client.
+    let client = HttpClient::create(
+        HttpClientConfig::default().with_trust_roots(pinned(&ca)).with_tls_classical_hosts(hosts, reason),
+    );
+    let config = HttpRequestConfig::default().with_timeout(10).with_client(client);
+    let answer = http_get_with_config(&format!("https://127.0.0.1:{port}/pooled"), &config)
+        .expect("the pooled client reaches it too");
+    assert_eq!(answer.status_code, 200);
 }

@@ -253,6 +253,28 @@ pub fn serve_tls_with(cert: ServerCert, protocol: Protocol) -> (u16, mpsc::Recei
     serve(cert, protocol, rustls_rustcrypto::provider(), Reports::default())
 }
 
+/// A server like [`serve_tls`] that knows classical key exchange groups only (X25519, P-256,
+/// P-384), as most servers of today do. A client that offers the post-quantum hybrid groups only
+/// is refused by it with a handshake failure.
+///
+/// # Panics
+///
+/// As [`serve_tls_with`].
+#[must_use]
+pub fn serve_tls_classical_only(cert: ServerCert) -> (u16, mpsc::Receiver<Seen>) {
+    serve_tls_classical_only_with(cert, Protocol::Http)
+}
+
+/// [`serve_tls_classical_only`] for a server that drives `protocol` around the handshake.
+///
+/// # Panics
+///
+/// As [`serve_tls_with`].
+#[must_use]
+pub fn serve_tls_classical_only_with(cert: ServerCert, protocol: Protocol) -> (u16, mpsc::Receiver<Seen>) {
+    serve(cert, protocol, rustls_rustcrypto::provider(), Reports::default())
+}
+
 /// A server like [`serve_tls`], on the provider with the hybrid groups first.
 ///
 /// It returns the port, what each connection did, and for each connection the code point of the

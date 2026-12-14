@@ -523,6 +523,31 @@ mod tests {
         assert_eq!(only_b.send(&call).expect("trusted").status, 200);
     }
 
+    /// The bridge talks to the Azlin service only, and the service has the post-quantum groups: a
+    /// host without them is refused, with the host and the groups named, and never reached
+    /// with a classical group.
+    #[test]
+    fn a_host_without_hybrid_groups_is_refused_with_the_host_and_the_groups() {
+        use azul_core::tls_testing::{serve_tls_classical_only, TestCa};
+        let ca = TestCa::new("azul test root bridge classical");
+        let (port, seen) = serve_tls_classical_only(ca.server_for_loopback());
+        let call = HttpCall {
+            method: Method::Get,
+            url: format!("https://127.0.0.1:{port}/bucket"),
+            headers: Vec::new(),
+            body: Vec::new(),
+            content_type: String::new(),
+            limits: azul_storage::CallLimits::json(),
+        };
+        let transport = UreqTransport::trusting(std::slice::from_ref(&ca.cert_pem)).expect("the root");
+        let Err(refused) = transport.send(&call) else {
+            panic!("a host with no hybrid group is refused");
+        };
+        assert!(refused.contains("127.0.0.1"), "the host: {refused}");
+        assert!(refused.contains("SecP384r1MLKEM1024") && refused.contains("X25519MLKEM768"), "the groups: {refused}");
+        assert!(seen.recv().expect("seen").is_err(), "no request was read");
+    }
+
     /// Every request of the bridge sets its own timeouts, which makes ureq build a TLS
     /// configuration for it. A host that knows `X25519MLKEM768` only is sent a `HelloRetryRequest`
     /// by the first request; the next ones start with the group the host took.
