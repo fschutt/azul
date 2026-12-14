@@ -585,8 +585,7 @@ pub(crate) mod test_support {
         wheel: Option<(f32, f32)>,
         sizes: &[(usize, (f32, f32))],
     ) -> Option<(Update, Vec<CallbackChange>)> {
-        let focused = target;
-        let node_id = focused.node.into_crate_internal()?;
+        let node_id = target.node.into_crate_internal()?;
         let (core_cb, data) = styled
             .node_data
             .as_container()
@@ -596,7 +595,62 @@ pub(crate) mod test_support {
             .iter()
             .find(|cb| cb.event == event)
             .map(|cb| (cb.callback.clone(), cb.refany.clone()))?;
+        Some(with_info(
+            styled,
+            target,
+            current_window_state,
+            pointer,
+            wheel,
+            sizes,
+            |info| Callback::from_core(core_cb).invoke(data, info),
+        ))
+    }
 
+    /// One tick of a timer a handler started: `tick` runs with the timer's `data` in a window
+    /// whose cursor is at `cursor` and whose left button is `left_down`, on a page whose nodes in
+    /// `sizes` are laid out.
+    pub(crate) fn tick_timer(
+        styled: &StyledDom,
+        data: azul_core::refany::RefAny,
+        tick: crate::timer::TimerCallbackType,
+        cursor: (f32, f32),
+        left_down: bool,
+        sizes: &[(usize, (f32, f32))],
+    ) -> (azul_core::callbacks::TimerCallbackReturn, Vec<CallbackChange>) {
+        let mut state = FullWindowState::default();
+        state.mouse_state.cursor_position = azul_core::window::CursorPosition::InWindow(
+            azul_core::geom::LogicalPosition::new(cursor.0, cursor.1),
+        );
+        state.mouse_state.left_down = left_down;
+        let target = DomNodeId {
+            dom: DomId::ROOT_ID,
+            node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(0))),
+        };
+        with_info(styled, target, state, Some(cursor), None, sizes, |info| {
+            tick(
+                data,
+                crate::timer::TimerCallbackInfo::create(
+                    info,
+                    azul_core::dom::OptionDomNodeId::None,
+                    azul_core::task::Instant::Tick(azul_core::task::SystemTick::new(0)),
+                    0,
+                    false,
+                ),
+            )
+        })
+    }
+
+    /// Runs `f` with a `CallbackInfo` over `styled` (the nodes in `sizes` laid out), hitting
+    /// `target`, and returns its value with everything it pushed onto the change log.
+    fn with_info<R>(
+        styled: &StyledDom,
+        target: DomNodeId,
+        current_window_state: FullWindowState,
+        pointer: Option<(f32, f32)>,
+        wheel: Option<(f32, f32)>,
+        sizes: &[(usize, (f32, f32))],
+        f: impl FnOnce(CallbackInfo) -> R,
+    ) -> (R, Vec<CallbackChange>) {
         let mut layout_window =
             LayoutWindow::new(FcFontCache::default()).expect("LayoutWindow::new failed");
         layout_window
@@ -635,10 +689,22 @@ pub(crate) mod test_support {
                 .map(|(x, y)| azul_core::geom::LogicalPosition::new(x, y))
                 .into()
         };
-        let info = CallbackInfo::new(&ref_data, &changes, focused, at(), at());
-        let update = Callback::from_core(core_cb).invoke(data, info);
+        let info = CallbackInfo::new(&ref_data, &changes, target, at(), at());
+        let out = f(info);
         let recorded = core::mem::take(&mut *changes.lock().expect("change log poisoned"));
-        Some((update, recorded))
+        (out, recorded)
+    }
+
+    /// The timer the callback started: its data and its tick (the last `AddTimer`).
+    pub(crate) fn started_timer(
+        changes: &[CallbackChange],
+    ) -> Option<(azul_core::refany::RefAny, crate::timer::TimerCallbackType)> {
+        changes.iter().rev().find_map(|c| match c {
+            CallbackChange::AddTimer { timer, .. } => {
+                Some((timer.refany.clone(), timer.callback.cb))
+            }
+            _ => None,
+        })
     }
 
     /// The node the callback asked to focus (the last `FocusTarget::Id`).

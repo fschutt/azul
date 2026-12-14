@@ -29,9 +29,10 @@
 //! toggles, Shift extends from the anchor); a press on an item that is
 //! already selected keeps the selection until the release, so the whole
 //! selection can be dragged out; a press on empty space starts a rubber
-//! band that selects the items it crosses (Ctrl adds them) and, dragged
-//! past the top or bottom edge, scrolls the rows under it (a row for every
-//! pointer move: a pointer at rest scrolls nothing); a double-click
+//! band that selects the items it crosses (Ctrl adds them) and, held
+//! past the top or bottom edge, scrolls the rows under it (a row or more
+//! every 60 ms, as many as the pointer is cell heights beyond the edge; a
+//! pointer at rest scrolls too, and the scrolling stops with the button); a double-click
 //! activates; a right click reports a context menu (an item that is not
 //! selected is selected first, an item that is keeps the whole selection;
 //! a long press with a finger reports the same). DRAG OUT goes through the engine's drag and drop: every item is
@@ -64,11 +65,12 @@ use alloc::{string::String, vec::Vec};
 
 use azul_core::{
     a11y::{AccessibilityInfo, AccessibilityRole, AccessibilityState, AccessibilityStateVec},
-    callbacks::{CoreCallbackData, Update},
-    dom::{AttributeType, Dom, DomVec, EventFilter, HoverEventFilter, IdOrClass::Class, IdOrClassVec, TabIndex},
+    callbacks::{CoreCallbackData, TimerCallbackReturn, Update},
+    dom::{AttributeType, Dom, DomNodeId, DomVec, EventFilter, HoverEventFilter, IdOrClass::Class, IdOrClassVec, TabIndex},
     events::FocusEventFilter,
-    refany::RefAny,
+    refany::{OptionRefAny, RefAny},
     resources::{ImageRef, OptionImageRef},
+    task::{Duration, SystemTimeDiff, TerminateTimer, TimerId},
     window::VirtualKeyCode,
 };
 use azul_css::{
@@ -88,6 +90,7 @@ use azul_css::{
 
 use crate::{
     callbacks::CallbackInfo,
+    timer::{Timer, TimerCallback, TimerCallbackInfo},
     widgets::{
         data_table::ScrollBar,
         list_selection::ListSelection,
@@ -2036,6 +2039,8 @@ pub(crate) fn build(grid: IconGrid, look: &IconGridLook, extras: &IconGridExtras
             ..Default::default()
         })
         .with_callbacks(grid_callbacks(&shared).into())
+        // The latest view for the timer of a rubber band held beyond an edge.
+        .with_dataset(OptionRefAny::Some(shared.clone()))
         .with_component_css(focus_ring_sheet(&look.item_focused))
         .with_children(DomVec::from_vec(children))
 }
@@ -2300,8 +2305,62 @@ extern "C" fn on_grid_mouse_down(mut data: RefAny, mut info: CallbackInfo) -> Up
     if matches!(event.view.drag.kind, IconGridDragKind::Marquee | IconGridDragKind::Thumb) {
         let node = info.get_hit_node();
         info.capture_pointer(node);
+        if event.view.drag.kind == IconGridDragKind::Marquee {
+            start_edge_scroll(&mut info, node);
+        }
     }
     deliver(&mut data, &g, info, event)
+}
+
+/// How often a rubber band held beyond an edge scrolls a row, in ms.
+const EDGE_SCROLL_MS: u64 = 60;
+
+/// What the timer of a rubber band knows: the grid's node. The grid's latest view is the
+/// dataset of that node (the app rebuilds the grid on every event).
+struct EdgeScroll {
+    node: DomNodeId,
+}
+
+/// Starts the timer that scrolls under a rubber band while the pointer is beyond an edge.
+fn start_edge_scroll(info: &mut CallbackInfo, node: DomNodeId) {
+    let timer = Timer::create(
+        RefAny::new(EdgeScroll { node }),
+        TimerCallback::create(edge_scroll_tick),
+        info.get_system_time_fn(),
+    )
+    .with_interval(Duration::System(SystemTimeDiff::from_millis(EDGE_SCROLL_MS)));
+    info.add_timer(TimerId::unique(), timer);
+}
+
+/// One tick: with the button down and the pointer above or below the grid, the band scrolls its
+/// rows (a pointer at rest scrolls too); the timer ends with the band.
+extern "C" fn edge_scroll_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let Some(node) = data.downcast_ref::<EdgeScroll>().map(|d| d.node) else {
+        return TimerCallbackReturn::terminate_unchanged();
+    };
+    let ci = info.get_callback_info_mut();
+    let Some(mut shared) = ci.get_dataset(node) else {
+        return TimerCallbackReturn::terminate_unchanged();
+    };
+    let Some((g, geo)) = shared_of(&mut shared) else {
+        return TimerCallbackReturn::terminate_unchanged();
+    };
+    if g.view.drag.kind != IconGridDragKind::Marquee || !ci.get_current_mouse_state().left_down {
+        return TimerCallbackReturn::terminate_unchanged();
+    }
+    let (Some(rect), Some(cursor)) = (ci.get_node_rect(node), ci.get_cursor_position()) else {
+        return TimerCallbackReturn::continue_unchanged();
+    };
+    let (x, y) = (cursor.x - rect.origin.x, cursor.y - rect.origin.y);
+    if (0.0..=geo.height).contains(&y) {
+        // inside the grid the moves of the pointer draw the band
+        return TimerCallbackReturn::continue_unchanged();
+    }
+    let Some(event) = drag_move(&g, &geo, x, y, cursor.y) else {
+        return TimerCallbackReturn::continue_unchanged();
+    };
+    let update = deliver(&mut shared, &g, *ci, event);
+    TimerCallbackReturn::create(update, TerminateTimer::Continue)
 }
 
 /// A move while the rubber band or the thumb is held.
@@ -2316,6 +2375,13 @@ extern "C" fn on_grid_mouse_move(mut data: RefAny, info: CallbackInfo) -> Update
         return Update::DoNothing;
     };
     let window_y = info.get_cursor_position().map_or(y, |p| p.y);
+    // Beyond an edge the timer scrolls (a pointer at rest scrolls too): a move draws the band
+    // as far as the grid shows and no further.
+    let y = if g.view.drag.kind == IconGridDragKind::Marquee {
+        y.clamp(0.0, geo.height)
+    } else {
+        y
+    };
     let Some(event) = drag_move(&g, &geo, x, y, window_y) else {
         return Update::DoNothing;
     };
@@ -3078,6 +3144,74 @@ mod icon_grid_tests {
         assert_eq!(update, Update::RefreshDom);
         assert!(rv::prevented(&changes), "the grid is the scroll surface: the page does not scroll too");
         assert_eq!(log.lock().expect("log").as_slice(), ["Scroll None []"]);
+    }
+
+    #[test]
+    fn a_rubber_band_held_below_the_grid_scrolls_a_row_a_tick_with_the_pointer_at_rest() {
+        let (asked, log) = fresh();
+        let g = grid(&asked, &log);
+        let below = (10.0, geometry(&g).height + 10.0);
+        let styled = StyledDom::create_from_dom(g.with_theme(UiTheme::Flat).dom());
+        let fire = |event: HoverEventFilter, at: (f32, f32)| {
+            rv::fire_at(&styled, id(NodeId::new(0)), EventFilter::Hover(event), at, &[])
+                .expect("the grid registered a handler for the event")
+                .1
+        };
+        // The band starts on empty space at the right edge of the cells, and starts the timer.
+        let timer = rv::started_timer(&fire(HoverEventFilter::LeftMouseDown, (386.0, 10.0)))
+            .expect("a press that starts a band starts the timer that scrolls it");
+        // The pointer moves below the grid: the band reaches the last row in view and no further.
+        fire(HoverEventFilter::MouseMove, below);
+        let after_move = log.lock().expect("log").len();
+        // The pointer rests below the grid and the button stays down: every tick is a row.
+        for _ in 0..3 {
+            let (tick, _) =
+                rv::tick_timer(&styled, timer.0.clone(), timer.1, below, true, &[(0, (400.0, 300.0))]);
+            assert_eq!(tick.should_terminate, TerminateTimer::Continue);
+        }
+        let log = log.lock().expect("log");
+        assert!(
+            log.len() >= after_move + 3,
+            "three ticks, three events beyond the move: {log:?}"
+        );
+        assert!(
+            log.last().is_some_and(|l| l.starts_with("Drag")),
+            "the ticks report the band as a drag: {log:?}"
+        );
+        assert_ne!(
+            log.get(after_move - 1),
+            log.last(),
+            "the rows moved under the pointer and the band took in more of them: {log:?}"
+        );
+    }
+
+    #[test]
+    fn the_edge_timer_stops_with_the_button_and_does_nothing_inside_the_grid() {
+        let (asked, log) = fresh();
+        let g = grid(&asked, &log);
+        let height = geometry(&g).height;
+        let styled = StyledDom::create_from_dom(g.with_theme(UiTheme::Flat).dom());
+        let root = id(NodeId::new(0));
+        let press = rv::fire_at(
+            &styled,
+            root,
+            EventFilter::Hover(HoverEventFilter::LeftMouseDown),
+            (386.0, 10.0),
+            &[],
+        )
+        .expect("the grid registered a handler for the event")
+        .1;
+        let (data, cb) = rv::started_timer(&press).expect("the band started its timer");
+        let seen = log.lock().expect("log").len();
+        // With the pointer inside the grid the moves draw the band: the tick has nothing to add.
+        let sizes = [(0, (400.0, 300.0))];
+        let (inside, _) = rv::tick_timer(&styled, data.clone(), cb, (10.0, height / 2.0), true, &sizes);
+        assert_eq!(inside.should_terminate, TerminateTimer::Continue, "the band is still held");
+        assert_eq!(log.lock().expect("log").len(), seen, "no event from a tick inside the grid");
+        // The button is up (released outside the window, say): the timer ends and sends nothing.
+        let (released, _) = rv::tick_timer(&styled, data, cb, (10.0, height + 40.0), false, &sizes);
+        assert_eq!(released.should_terminate, TerminateTimer::Terminate, "no button, no timer");
+        assert_eq!(log.lock().expect("log").len(), seen, "a tick without the button scrolls nothing");
     }
 
     #[test]

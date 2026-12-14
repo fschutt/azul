@@ -42,7 +42,10 @@
 //!
 //! POINTER: the grid hit-tests itself (one set of handlers on the grid, none
 //! per cell): a press selects a cell (Shift extends, Ctrl adds a range), a
-//! drag selects a range, a press on a header selects the column or row, on
+//! drag selects a range (held beyond an edge it scrolls the grid, every 60 ms
+//! a row or a column or more, as many as the pointer is bands beyond the
+//! edge, and a pointer at rest scrolls too; a fill and a formula's reference
+//! drag scroll the same way), a press on a header selects the column or row, on
 //! the corner everything; the edge of a header resizes the column or row
 //! (a double-click there auto-fits); the fill handle at the corner of the
 //! selection fills; a double-click edits.
@@ -53,10 +56,11 @@
 use alloc::{string::String, vec::Vec};
 
 use azul_core::{
-    callbacks::{CoreCallbackData, Update},
-    dom::{Dom, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClass::Class, IdOrClassVec},
+    callbacks::{CoreCallbackData, TimerCallbackReturn, Update},
+    dom::{Dom, DomNodeId, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClass::Class, IdOrClassVec},
     events::FocusEventFilter,
-    refany::RefAny,
+    refany::{OptionRefAny, RefAny},
+    task::{Duration, SystemTimeDiff, TerminateTimer, TimerId},
     window::VirtualKeyCode,
 };
 use azul_css::{
@@ -68,6 +72,7 @@ use azul_css::{
 };
 
 use crate::callbacks::{Callback, CallbackInfo};
+use crate::timer::{Timer, TimerCallback, TimerCallbackInfo};
 use crate::widgets::themes::decl::{
     px_height, px_left, px_min_width, px_top, px_width, simple,
 };
@@ -2312,12 +2317,17 @@ fn apply_resize_preview(grid: &mut CellGrid) {
     }
 }
 
-/// Lays the grid out and asks the callbacks for the cells in view.
-pub(crate) fn resolve(mut grid: CellGrid) -> CellGridResolved {
-    apply_resize_preview(&mut grid);
+/// Applies a resize in progress and the freeze line to `grid`'s view, and lays the grid out.
+fn lay_out(grid: &mut CellGrid) -> Geometry {
+    apply_resize_preview(grid);
     grid.view.top_row = grid.view.top_row.max(grid.frozen_rows);
     grid.view.left_column = grid.view.left_column.max(grid.frozen_columns);
-    let geo = geometry(&grid);
+    geometry(grid)
+}
+
+/// Lays the grid out and asks the callbacks for the cells in view.
+pub(crate) fn resolve(mut grid: CellGrid) -> CellGridResolved {
+    let geo = lay_out(&mut grid);
     let cells = geo
         .rows
         .iter()
@@ -2999,6 +3009,8 @@ pub(crate) fn build(resolved: CellGridResolved, look: &CellGridLook) -> Dom {
         .with_tab_index(azul_core::dom::TabIndex::Auto)
         .with_accessibility_info(a11y)
         .with_callbacks(grid_callbacks(&shared).into())
+        // The latest view for the timer of a drag held beyond an edge.
+        .with_dataset(OptionRefAny::Some(shared.clone()))
         .with_children(DomVec::from_vec(children))
 }
 
@@ -3098,10 +3110,13 @@ fn shared_of(data: &mut RefAny) -> Option<(CellGrid, Geometry)> {
     Some((s.grid.clone(), s.geo.clone()))
 }
 
-/// Records `view` as the grid's view in the payload (a drag's progress).
+/// Records `view` as the grid's view in the payload (a drag's progress), with the rows and
+/// columns in view that it shows: the next move names the cell under the pointer in them.
 fn store_view(data: &mut RefAny, view: &CellGridView) {
     if let Some(mut s) = data.downcast_mut::<GridShared>() {
         s.grid.view = view.clone();
+        let mut laid = s.grid.clone();
+        s.geo = lay_out(&mut laid);
     }
 }
 
@@ -3692,9 +3707,121 @@ extern "C" fn on_grid_mouse_down(mut data: RefAny, mut info: CallbackInfo) -> Up
     if event.view.drag.kind != CellGridDragKind::None {
         let node = info.get_hit_node();
         info.capture_pointer(node);
+        if scrolls_at_the_edges(event.view.drag.kind) {
+            start_edge_scroll(&mut info, node);
+        }
     }
     store_view(&mut data, &event.view);
     fire(&grid, info, event)
+}
+
+/// Whether a drag of this kind scrolls the grid while the pointer is beyond an edge (a range
+/// select, a fill and a formula's reference do; a resize does not).
+const fn scrolls_at_the_edges(kind: CellGridDragKind) -> bool {
+    matches!(
+        kind,
+        CellGridDragKind::Select | CellGridDragKind::Fill | CellGridDragKind::Point
+    )
+}
+
+/// How often a drag held beyond an edge scrolls, in ms.
+const EDGE_SCROLL_MS: u64 = 60;
+
+/// The most rows (or columns) one tick scrolls, however far the pointer is beyond the edge.
+const EDGE_SCROLL_MAX_STEP: i64 = 10;
+
+/// What the timer of a drag knows: the grid's node. The grid's latest view is the dataset of
+/// that node (the app rebuilds the grid on every event).
+struct EdgeScroll {
+    node: DomNodeId,
+}
+
+/// Starts the timer that scrolls under a drag while the pointer is beyond an edge.
+fn start_edge_scroll(info: &mut CallbackInfo, node: DomNodeId) {
+    let timer = Timer::create(
+        RefAny::new(EdgeScroll { node }),
+        TimerCallback::create(edge_scroll_tick),
+        info.get_system_time_fn(),
+    )
+    .with_interval(Duration::System(SystemTimeDiff::from_millis(EDGE_SCROLL_MS)));
+    info.add_timer(TimerId::unique(), timer);
+}
+
+/// Where the scrolled rows and columns begin: the frozen ones never scroll away.
+fn scroll_origin(geo: &Geometry) -> (f32, f32) {
+    (
+        geo.columns.get(geo.frozen_columns).map_or(geo.header_width, |b| b.start),
+        geo.rows.get(geo.frozen_rows).map_or(geo.header_height, |b| b.start),
+    )
+}
+
+/// The `(rows, columns)` a drag at (`x`, `y`) in the grid scrolls: negative up and left, a
+/// band for every band's size the pointer is beyond the edge (at least one), none while it is
+/// inside.
+#[allow(clippy::cast_possible_truncation)] // a few bands, capped
+pub(crate) fn edge_steps(grid: &CellGrid, geo: &Geometry, x: f32, y: f32) -> (i64, i64) {
+    let zoom = zoom_of(grid);
+    let along = |p: f32, first: f32, end: f32, size: f32| -> i64 {
+        let beyond = if p < first {
+            -(((first - p) / size).ceil().max(1.0) as i64)
+        } else if p > end {
+            ((p - end) / size).ceil().max(1.0) as i64
+        } else {
+            0
+        };
+        beyond.clamp(-EDGE_SCROLL_MAX_STEP, EDGE_SCROLL_MAX_STEP)
+    };
+    let (left, top) = scroll_origin(geo);
+    (
+        along(y, top, grid.viewport_height, (grid.default_row_height * zoom).max(1.0)),
+        along(x, left, grid.viewport_width, (grid.default_column_width * zoom).max(1.0)),
+    )
+}
+
+/// One tick: with the button down and the pointer beyond an edge, the drag scrolls and its
+/// target moves with the rows (a pointer at rest scrolls too); the timer ends with the drag.
+extern "C" fn edge_scroll_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let Some(node) = data.downcast_ref::<EdgeScroll>().map(|d| d.node) else {
+        return TimerCallbackReturn::terminate_unchanged();
+    };
+    let ci = info.get_callback_info_mut();
+    let Some(mut shared) = ci.get_dataset(node) else {
+        return TimerCallbackReturn::terminate_unchanged();
+    };
+    let Some((mut grid, geo)) = shared_of(&mut shared) else {
+        return TimerCallbackReturn::terminate_unchanged();
+    };
+    if !scrolls_at_the_edges(grid.view.drag.kind) || !ci.get_current_mouse_state().left_down {
+        return TimerCallbackReturn::terminate_unchanged();
+    }
+    let (Some(rect), Some(cursor)) = (ci.get_node_rect(node), ci.get_cursor_position()) else {
+        return TimerCallbackReturn::continue_unchanged();
+    };
+    let (x, y) = (cursor.x - rect.origin.x, cursor.y - rect.origin.y);
+    let (rows, columns) = edge_steps(&grid, &geo, x, y);
+    if rows == 0 && columns == 0 {
+        // inside the grid the moves of the pointer move the target
+        return TimerCallbackReturn::continue_unchanged();
+    }
+    let scrolled = scroll_by(&grid.view, &bounds_of(&grid, &geo), rows, columns);
+    if scrolled == grid.view {
+        return TimerCallbackReturn::continue_unchanged();
+    }
+    grid.view = scrolled;
+    let geo = lay_out(&mut grid.clone());
+    let (left, top) = scroll_origin(&geo);
+    let cell = nearest_cell(
+        &geo,
+        x.clamp(left, grid.viewport_width.max(left)),
+        y.clamp(top, grid.viewport_height.max(top)),
+    );
+    // The target moves to the cell under the pointer; a drag whose target stays still
+    // reports the scroll alone.
+    let event = drag_move(&grid, cell, (cursor.x, cursor.y))
+        .unwrap_or_else(|| CellGridEvent::create(CellGridEventKind::Scroll, grid.view.clone()));
+    store_view(&mut shared, &event.view);
+    let update = fire(&grid, *ci, event);
+    TimerCallbackReturn::create(update, TerminateTimer::Continue)
 }
 
 /// What a pointer move during a drag does (the pure half): `cell` is the
@@ -4330,6 +4457,141 @@ mod cell_grid_tests {
         let edit = last();
         assert_eq!(edit.kind, CellGridEventKind::EditStart, "a double click edits the cell");
         assert!(edit.view.is_editing());
+    }
+
+    #[test]
+    fn a_range_drag_held_beyond_an_edge_scrolls_every_tick_with_the_pointer_at_rest() {
+        use azul_core::task::TerminateTimer;
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        // 10 rows down the sheet, 4 columns across: there is room to scroll both ways.
+        let view = CellGridView {
+            top_row: 10,
+            left_column: 4,
+            ..CellGridView::default()
+        };
+        let g = grid(&log).with_view(view);
+        let styled = StyledDom::create_from_dom(g.clone().with_theme(UiTheme::Flat).dom());
+        let root = nodes_with(&styled, GRID_CLASS_NAME)[0];
+        let sizes = [(root.index(), (g.viewport_width, g.viewport_height))];
+        let last = || log.lock().expect("log").last().cloned().expect("an event");
+        let start = middle(&g, 12, 6);
+        let press = rv::fire_at(
+            &styled,
+            id(root),
+            EventFilter::Hover(HoverEventFilter::LeftMouseDown),
+            start,
+            &[],
+        )
+        .expect("the grid registered a handler for the event")
+        .1;
+        let (data, tick) = rv::started_timer(&press).expect("a range drag starts the timer that scrolls it");
+        let first = last();
+        assert_eq!(first.view.active, at(12, 6));
+
+        // The pointer rests below the grid and the button stays down: the rows go by under it.
+        let below = (start.0, g.viewport_height + 30.0);
+        let mut top = 10;
+        let mut reach = first.view.current_range().last.row;
+        for n in 1..=3 {
+            let (back, _) = rv::tick_timer(&styled, data.clone(), tick, below, true, &sizes);
+            assert_eq!(back.should_terminate, TerminateTimer::Continue, "tick {n}: the drag is held");
+            let e = last();
+            assert!(e.view.top_row > top, "tick {n}: the grid scrolled down: {} then {}", top, e.view.top_row);
+            assert!(e.view.current_range().last.row > reach, "tick {n}: the range took in the new rows");
+            assert_eq!(e.view.current_range().first, at(12, 6), "tick {n}: the range keeps its anchor");
+            top = e.view.top_row;
+            reach = e.view.current_range().last.row;
+        }
+
+        // Past the top edge it scrolls back up, past the right edge on to the right.
+        let above = (start.0, -20.0);
+        let _ = rv::tick_timer(&styled, data.clone(), tick, above, true, &sizes);
+        assert!(last().view.top_row < top, "past the top edge the grid scrolls back up");
+        let left_before = last().view.left_column;
+        let beside = (g.viewport_width + 20.0, start.1);
+        let _ = rv::tick_timer(&styled, data.clone(), tick, beside, true, &sizes);
+        assert!(last().view.left_column > left_before, "past the right edge the grid scrolls on to the right");
+    }
+
+    #[test]
+    fn the_edge_timer_stops_with_the_button_and_does_nothing_inside_the_grid() {
+        use azul_core::task::TerminateTimer;
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let g = grid(&log);
+        let styled = StyledDom::create_from_dom(g.clone().with_theme(UiTheme::Flat).dom());
+        let root = nodes_with(&styled, GRID_CLASS_NAME)[0];
+        let sizes = [(root.index(), (g.viewport_width, g.viewport_height))];
+        let press = rv::fire_at(
+            &styled,
+            id(root),
+            EventFilter::Hover(HoverEventFilter::LeftMouseDown),
+            middle(&g, 1, 1),
+            &[],
+        )
+        .expect("the grid registered a handler for the event")
+        .1;
+        let (data, tick) = rv::started_timer(&press).expect("the drag started its timer");
+        let seen = log.lock().expect("log").len();
+        let (inside, _) = rv::tick_timer(&styled, data.clone(), tick, middle(&g, 3, 3), true, &sizes);
+        assert_eq!(inside.should_terminate, TerminateTimer::Continue);
+        assert_eq!(log.lock().expect("log").len(), seen, "inside the grid the moves are the drag's, not the timer's");
+        let (released, _) = rv::tick_timer(&styled, data.clone(), tick, (10.0, g.viewport_height + 50.0), false, &sizes);
+        assert_eq!(released.should_terminate, TerminateTimer::Terminate, "no button, no timer");
+        assert_eq!(log.lock().expect("log").len(), seen, "a tick without the button scrolls nothing");
+        // The release ends the drag: a late tick (the button is up for the engine too) ends it.
+        rv::fire_at(&styled, id(root), EventFilter::Hover(HoverEventFilter::MouseUp), middle(&g, 3, 3), &[])
+            .expect("the grid registered a handler for the event");
+        let (late, _) = rv::tick_timer(&styled, data, tick, (10.0, g.viewport_height + 50.0), true, &sizes);
+        assert_eq!(late.should_terminate, TerminateTimer::Terminate, "no drag, no timer");
+    }
+
+    #[test]
+    fn a_resize_drag_does_not_scroll() {
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let g = grid(&log);
+        let geo = geometry(&g);
+        let styled = StyledDom::create_from_dom(g.clone().with_theme(UiTheme::Flat).dom());
+        let root = nodes_with(&styled, GRID_CLASS_NAME)[0];
+        // the right edge of the first column header
+        let edge = geo.columns[0].end();
+        let press = rv::fire_at(
+            &styled,
+            id(root),
+            EventFilter::Hover(HoverEventFilter::LeftMouseDown),
+            (edge, geo.header_height / 2.0),
+            &[],
+        )
+        .expect("the grid registered a handler for the event")
+        .1;
+        assert_eq!(
+            log.lock().expect("log").last().map(|e| e.view.drag.kind),
+            Some(CellGridDragKind::ResizeColumn),
+            "a press on a header's edge starts a resize"
+        );
+        assert!(rv::started_timer(&press).is_none(), "a resize scrolls nothing");
+    }
+
+    #[test]
+    fn edge_steps_are_a_band_for_every_band_beyond_the_edge_and_capped() {
+        let g = small();
+        let geo = geometry(&g);
+        let row = g.default_row_height;
+        let column = g.default_column_width;
+        let (left, top) = scroll_origin(&geo);
+        assert_eq!(edge_steps(&g, &geo, left + 10.0, top + 10.0), (0, 0), "inside: nothing");
+        assert_eq!(edge_steps(&g, &geo, 10.0 + left, g.viewport_height + 1.0), (1, 0), "just below: one row");
+        assert_eq!(
+            edge_steps(&g, &geo, 10.0 + left, g.viewport_height + row * 2.5),
+            (3, 0),
+            "two and a half rows below: three"
+        );
+        assert_eq!(edge_steps(&g, &geo, 10.0 + left, top - 1.0), (-1, 0), "just above: one row back");
+        assert_eq!(edge_steps(&g, &geo, g.viewport_width + column, 10.0 + top), (0, 1), "a column to the right");
+        assert_eq!(
+            edge_steps(&g, &geo, 10.0 + left, g.viewport_height + row * 500.0),
+            (EDGE_SCROLL_MAX_STEP, 0),
+            "far beyond the edge it is no faster than the cap"
+        );
     }
 
     #[test]
