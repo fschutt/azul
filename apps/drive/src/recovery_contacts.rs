@@ -3,11 +3,12 @@
 //!
 //! - THE OWNER, Options > Drives > the drive's recovery: "Trusted contacts: Add..." - the code
 //!   typed from the kit (checked against the drive's recovery key), three people, each with the
-//!   contact key their AzDrive showed them or none (then their share is printed). The shares
+//!   contact key FILE their AzDrive made (its path, or "Choose...") or none (then their share is
+//!   printed). The contact key is a suite 4 key, about 23 KB, so it travels as a file. The shares
 //!   made: a sealed one to copy and send by any channel, a printed one to print, save as PDF
 //!   or put on a USB stick (a page like the kit). A share handed over counts.
 //! - A CONTACT, Options > Drives > "Shares you hold for others": "Be someone's trusted contact"
-//!   makes a key for that person (kept in the keyring) and shows it to send; "Take a share"
+//!   makes a key for that person (kept in the keyring) and saves it as a file to send; "Take a share"
 //!   keeps a sealed share that came (in the settings, sealed; the key opens it); "Help with a
 //!   recovery" takes a request, shows its SAFETY NUMBER to compare with the owner in person or
 //!   by phone - against scams that fake a friend - and only then answers with the share sealed
@@ -21,11 +22,13 @@
 //!   recovery code" opens the drive with it.
 //!
 //! On stdout, for scripts (never a secret): `AZDRIVE_CONTACTS_SHARED <drive id> <n>` (shares
-//! made), `AZDRIVE_CONTACT_KEY` (a key made), `AZDRIVE_SHARE_TAKEN <n>`, `AZDRIVE_SHARE_ANSWERED`,
+//! made), `AZDRIVE_CONTACT_KEY` (a key made), `AZDRIVE_CONTACT_KEY_SAVED <bytes>` (its file saved), `AZDRIVE_SHARE_TAKEN <n>`, `AZDRIVE_SHARE_ANSWERED`,
 //! `AZDRIVE_CONTACTS_REQUEST <drive id>`, `AZDRIVE_CONTACTS_RECOVERED <drive id>`.
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType},
+    dialog::{FileDialog, FileOpenResult},
+    option::{OptionFileTypeList, OptionString},
     prelude::*,
     str::String as AzString,
     widgets::{ButtonType, OnTextInputReturn, TextInputState, TextInputValid},
@@ -33,9 +36,10 @@ use azul::{
 use azul_appkit::l10n::{t, t_args, t_label, Arg, Phrase, Text};
 use azul_storage::{keyring::Asking, crypto::{
         contacts::{
-            contact_from_text, contact_is_of_before_suite_3, contact_text, open_share, read_share,
-            request_from_text, request_is_of_before_suite_3, request_text, safety_number,
-            seal_reply, seal_share, share_recipient, CodeShare, ContactPublic, SHARES,
+            contact_key_file, open_share, read_contact_key_file, read_share, request_from_text,
+            request_is_of_before_suite_3, request_text, safety_number, seal_reply, seal_share,
+            share_recipient, CodeShare, ContactPublic, KeyFileError, CONTACT_PREFIX,
+            KEY_FILE_EXTENSION, SHARES,
         },
         device::{forget_request_key, load_contact_key, new_contact_key, request_key},
         keys::{MemberKey, RecoveryCode},
@@ -59,7 +63,7 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct Person {
     pub name: String,
-    /// Their contact key's text; empty: their share is printed.
+    /// The path of their contact key file; empty: their share is printed.
     pub key: String,
 }
 
@@ -89,8 +93,8 @@ pub(crate) enum Page {
         shares: Vec<Made>,
         note: String,
     },
-    /// A contact: the key just made for an owner, to send to them.
-    Key { text: String },
+    /// A contact: the key just made for an owner, as a file to save and send to them.
+    Key { name: String, file: Vec<u8> },
     /// A contact: a sealed share to keep (`answer` false) or a request to answer, pasted.
     Paste {
         answer: bool,
@@ -140,24 +144,64 @@ pub(crate) fn plan_shares(people: &[Person]) -> Result<Vec<Option<ContactPublic>
             return Err(t_args("azdrive-contacts-no-name", &[("n", Arg::from(i + 1))]));
         }
         let key = person.key.trim();
-        let key = if key.is_empty() {
-            None
-        } else {
-            Some(contact_from_text(key).ok_or_else(|| {
-                let words = if contact_is_of_before_suite_3(key) {
-                    "azdrive-contacts-old-key"
-                } else {
-                    "azdrive-contacts-bad-key"
-                };
-                t_args(words, &[("name", Arg::from(name))])
-            })?)
-        };
+        let key = if key.is_empty() { None } else { Some(contact_key_of(name, key)?) };
         if key.is_some() && keys.contains(&key) {
             return Err(t_args("azdrive-contacts-key-twice", &[("name", Arg::from(name))]));
         }
         keys.push(key);
     }
     Ok(keys)
+}
+
+/// The contact key a person's field names: the path of the key file their AzDrive made. A path a
+/// file manager copied may be in quotes. A text `azlin-contact:...` is the key of a version
+/// before, which travelled as text: no share is sealed to it.
+fn contact_key_of(name: &str, field: &str) -> Result<ContactPublic, String> {
+    let field = field.trim_matches('"');
+    if field.starts_with(CONTACT_PREFIX) {
+        return Err(t_args("azdrive-contacts-old-key", &[("name", Arg::from(name))]));
+    }
+    read_contact_key_file(std::path::Path::new(field)).map_err(|why| key_file_words(name, &why))
+}
+
+/// What is said of a key file that was refused: the cause in the words of the window's language,
+/// with the numbers of the case.
+fn key_file_words(name: &str, why: &KeyFileError) -> String {
+    let name = Arg::from(name);
+    match why {
+        KeyFileError::TooLarge { len, cap } => t_args(
+            "azdrive-contacts-file-too-large",
+            &[("name", name), ("len", Arg::from(*len)), ("cap", Arg::from(*cap))],
+        ),
+        KeyFileError::Truncated { have, want } => t_args(
+            "azdrive-contacts-file-truncated",
+            &[("name", name), ("have", Arg::from(*have)), ("want", Arg::from(*want))],
+        ),
+        KeyFileError::NotAKeyFile => t_args("azdrive-contacts-file-not-a-key", &[("name", name)]),
+        KeyFileError::NewerVersion { found, newest } => t_args(
+            "azdrive-contacts-file-newer",
+            &[
+                ("name", name),
+                ("found", Arg::from(u32::from(*found))),
+                ("newest", Arg::from(u32::from(*newest))),
+            ],
+        ),
+        KeyFileError::OtherSuite { found } => t_args(
+            "azdrive-contacts-file-other-suite",
+            &[("name", name), ("found", Arg::from(u32::from(*found)))],
+        ),
+        KeyFileError::Damaged(_) => t_args("azdrive-contacts-file-damaged", &[("name", name)]),
+        KeyFileError::Io(why) => {
+            t_args("azdrive-contacts-file-unreadable", &[("name", name), ("why", Arg::from(why.as_str()))])
+        }
+    }
+}
+
+/// The name a contact key file is saved under: the key's id, so a contact with several owners
+/// keeps them apart.
+fn key_file_name(key: &ContactPublic) -> String {
+    let id: String = key.id().chars().take(8).collect();
+    format!("azlin-contact-{id}.{KEY_FILE_EXTENSION}")
 }
 
 /// The recovery code two shares give back: replies opened with the request's key, printed
@@ -451,12 +495,26 @@ fn small(text: &str) -> Dom {
     line(text).with_css("font-size: 12px; opacity: 0.75;")
 }
 
+/// The most characters of a text the page shows. A sealed share to a suite 4 key is about 47,000
+/// characters: the page shows its start and its length, and the Copy button copies all of it.
+const SHOWN_CHARS: usize = 240;
+
+/// `text` as the page shows it: all of it, or its first [`SHOWN_CHARS`] characters and its length.
+fn shown(text: &str) -> String {
+    let total = text.chars().count();
+    if total <= SHOWN_CHARS {
+        return text.to_string();
+    }
+    let start: String = text.chars().take(SHOWN_CHARS).collect();
+    t_args("azdrive-contacts-text-cut", &[("start", Arg::from(start)), ("total", Arg::from(total))])
+}
+
 /// A text to copy, with its Copy button.
 fn copy_row(app: &RefAny, text: &str, id: AzString) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; margin-top: 6px;")
         .with_child(
-            Dom::create_span_with_text(AzString::from(text))
+            Dom::create_span_with_text(AzString::from(shown(text)))
                 .with_css(
                     "font-family: monospace; font-size: 11px; flex-grow: 1; overflow-wrap: \
                      anywhere;",
@@ -512,6 +570,79 @@ extern "C" fn on_copy(mut data: RefAny, mut info: CallbackInfo) -> Update {
     })
 }
 
+/// "Choose...": the system's dialog picks the contact's key file and fills the person's field.
+struct PickRef {
+    app: RefAny,
+    slot: usize,
+}
+
+extern "C" fn on_choose_key(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let Some((app, slot)) = data
+        .downcast_ref::<PickRef>()
+        .map(|r| (r.app.clone(), r.slot))
+    else {
+        return Update::DoNothing;
+    };
+    let _request = FileDialog::open_file(
+        azul_appkit::l10n::label("azdrive-contacts-choose-title"),
+        OptionString::None,
+        OptionFileTypeList::None,
+        RefAny::new(PickRef { app, slot }),
+        on_key_picked,
+    );
+    Update::DoNothing
+}
+
+extern "C" fn on_key_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
+    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
+        return Update::DoNothing;
+    };
+    let Some(path) = picked.path.into_option() else {
+        return Update::DoNothing; // cancelled
+    };
+    let text = path.inner.as_str().to_string();
+    let Some((mut app, slot)) = data
+        .downcast_ref::<PickRef>()
+        .map(|r| (r.app.clone(), r.slot))
+    else {
+        return Update::DoNothing;
+    };
+    with_state(&mut app, &mut info, |_info, _app, s| {
+        if let Some(Popup::Encryption(Dialog::Contacts(Page::Add { people, error, .. }))) =
+            s.popup.as_mut()
+        {
+            if let Some(person) = people.get_mut(slot) {
+                person.key = text;
+            }
+            error.clear();
+        }
+    })
+}
+
+/// "Save the key file...": the system's save dialog. The key is public, so the dialog writes the
+/// file as it does any file.
+extern "C" fn on_save_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let made = {
+        let Some(s) = data.downcast_ref::<DriveState>() else {
+            return Update::DoNothing;
+        };
+        let Some(Popup::Encryption(Dialog::Contacts(Page::Key { name, file }))) = s.popup.as_ref()
+        else {
+            return Update::DoNothing;
+        };
+        (name.clone(), file.clone())
+    };
+    let (name, file) = made;
+    let len = file.len();
+    let note: Text = if FileDialog::save_bytes(name.as_str(), "application/octet-stream", file) {
+        println!("AZDRIVE_CONTACT_KEY_SAVED {len}");
+        Phrase::new("azdrive-contacts-key-saved").arg("name", name.as_str()).into()
+    } else {
+        Text::key("azdrive-contacts-key-not-saved")
+    };
+    with_state(&mut data, &mut info, |_info, _app, s| s.info(note))
+}
+
 /// The dialog's title and content.
 pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String, Dom) {
     let name_of = |drive_id: &str| s.drive_name(&crate::browse::Place::folder(drive_id, ""));
@@ -559,6 +690,19 @@ pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String
                                 Some(ids::contacts_key(i)),
                             )
                             .with_css("flex-grow: 1;"),
+                        )
+                        .with_child(
+                            Button::create(azul_appkit::l10n::label("azdrive-contacts-choose"))
+                                .with_on_click(
+                                    RefAny::new(PickRef {
+                                        app: app.clone(),
+                                        slot: i,
+                                    }),
+                                    on_choose_key as ButtonOnClickCallbackType,
+                                )
+                                .dom()
+                                .with_css("margin-left: 6px;")
+                                .with_id(ids::contacts_choose(i)),
                         ),
                 );
             }
@@ -624,17 +768,20 @@ pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String
                 body,
             )
         }
-        Page::Key { text } => (
+        Page::Key { name, file } => (
             t("azdrive-contacts-key-title"),
             column(vec![
                 line("azdrive-contacts-key-what"),
-                copy_row(app, text, ids::CONTACT_KEY_TEXT),
-                buttons(vec![typed_button(
-                    "azdrive-button-close",
-                    ButtonType::Primary,
-                    app,
-                    crate::ui_dialogs::on_cancel_popup,
-                )]),
+                small(&t_args(
+                    "azdrive-contacts-key-file",
+                    &[("name", Arg::from(name.as_str())), ("size", Arg::from(file.len()))],
+                ))
+                .with_id(ids::CONTACT_KEY_TEXT),
+                buttons(vec![
+                    button("azdrive-button-close", app, crate::ui_dialogs::on_cancel_popup),
+                    typed_button("azdrive-contacts-key-save", ButtonType::Primary, app, on_save_key)
+                        .with_id(ids::CONTACT_KEY_SAVE),
+                ]),
             ]),
         ),
         Page::Paste {
@@ -1071,7 +1218,8 @@ pub(crate) enum ContactsJob {
 
 /// What a task of the trusted contacts found.
 pub(crate) enum ContactsDone {
-    NewKey(Result<(String, String), String>),
+    /// The key's id, the file's name and the file.
+    NewKey(Result<(String, String, Vec<u8>), String>),
     Taken {
         text: String,
         result: Result<(String, String, u8), String>,
@@ -1127,8 +1275,11 @@ pub(crate) fn run(job: ContactsJob, keyrings: &crate::keyrings::Keyrings) -> Con
     match job {
         ContactsJob::NewKey => ContactsDone::NewKey(
             new_contact_key(&keyring)
-                .map(|key| (key.id(), contact_text(&key)))
-                .map_err(|e| e.to_string()),
+                .map_err(|e| e.to_string())
+                .and_then(|key| {
+                    let file = contact_key_file(&key).map_err(|e| e.to_string())?;
+                    Ok((key.id(), key_file_name(&key), file))
+                }),
         ),
         ContactsJob::Take { text } => {
             let result = (|| -> Result<(String, String, u8), String> {
@@ -1219,14 +1370,14 @@ pub(crate) fn on_done(
     done: ContactsDone,
 ) {
     match done {
-        ContactsDone::NewKey(Ok((key_id, text))) => {
+        ContactsDone::NewKey(Ok((key_id, name, file))) => {
             println!("AZDRIVE_CONTACT_KEY");
             s.settings.recovery.held.push(HeldShare {
                 key_id,
                 made: now_unix(),
                 ..HeldShare::default()
             });
-            open(s, Page::Key { text });
+            open(s, Page::Key { name, file });
             save_settings(info, app, s);
         }
         ContactsDone::NewKey(Err(why)) => {
@@ -1451,6 +1602,12 @@ extern "C" fn on_help(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 #[cfg(test)]
 mod tests {
+    use azul_storage::{
+        crypto::contacts::{contact_key_from_file, max_key_file_bytes, write_contact_key_file},
+        keyring::MemoryKeyring,
+        testing::TempDir,
+    };
+
     use super::*;
 
     fn person(name: &str, key: &str) -> Person {
@@ -1460,14 +1617,26 @@ mod tests {
         }
     }
 
+    /// The file of `key` in `dir`, as a person's field holds it: the path.
+    fn key_file(dir: &TempDir, name: &str, key: &ContactPublic) -> String {
+        let path = dir.0.join(name);
+        write_contact_key_file(&path, key).unwrap();
+        path.display().to_string()
+    }
+
     #[test]
-    fn the_three_people_are_named_and_each_key_is_a_contact_key_of_its_own() {
+    fn the_three_people_are_named_and_each_key_is_a_contact_key_file_of_its_own() {
         let _words = crate::l10n::in_english();
-        let ada = ContactPublic::of_key(&MemberKey::generate().unwrap()).unwrap();
-        let grace = ContactPublic::of_key(&MemberKey::generate().unwrap()).unwrap();
+        let dir = TempDir::new("azdrive-contact-key-files");
+        let keyring = MemoryKeyring::new();
+        let ada = new_contact_key(&keyring).unwrap();
+        let grace = new_contact_key(&keyring).unwrap();
+        let ada_file = key_file(&dir, "ada.azlin-contact-key", &ada);
+        let grace_file = key_file(&dir, "grace.azlin-contact-key", &grace);
+        // A path a file manager copied may be in quotes.
         let people = [
-            person("Ada", &contact_text(&ada)),
-            person("Grace", &format!("  {}  ", contact_text(&grace))),
+            person("Ada", &ada_file),
+            person("Grace", &format!("  \"{grace_file}\"  ")),
             person("Linus", ""),
         ];
         assert_eq!(
@@ -1477,27 +1646,48 @@ mod tests {
         );
         let unnamed = [person("Ada", ""), person(" ", ""), person("Linus", "")];
         assert!(plan_shares(&unnamed).unwrap_err().contains("Person 2"));
-        let bad = [
-            person("Ada", "azlin-contact:12"),
-            person("B", ""),
-            person("C", ""),
-        ];
-        assert!(plan_shares(&bad).unwrap_err().contains("Ada"));
-        // The text of a contact key from before suite 3 (an X25519 key, 64 hex digits) is told as an
-        // old key, not as a bad one.
-        let old = [
-            person("Ada", &format!("azlin-contact:{}", "ab".repeat(32))),
-            person("B", ""),
-            person("C", ""),
-        ];
-        let words = plan_shares(&old).unwrap_err();
-        assert!(words.contains("Ada") && words.contains("older AzDrive"), "{words}");
-        let twice = [
-            person("Ada", &contact_text(&ada)),
-            person("Grace", &contact_text(&ada)),
-            person("Linus", ""),
-        ];
+        let twice = [person("Ada", &ada_file), person("Grace", &ada_file), person("Linus", "")];
         assert!(plan_shares(&twice).unwrap_err().contains("Grace"));
+        let only = |key: &str| [person("Ada", key), person("B", ""), person("C", "")];
+        // No such file, a file that is cut short and a file over the cap are each told, with the
+        // person's name.
+        let missing = dir.0.join("nothing-here").display().to_string();
+        let words = plan_shares(&only(&missing)).unwrap_err();
+        assert!(words.contains("Ada") && words.contains("could not be read"), "{words}");
+        let short = dir.0.join("short.azlin-contact-key");
+        std::fs::write(&short, b"hello").unwrap();
+        let words = plan_shares(&only(&short.display().to_string())).unwrap_err();
+        assert!(words.contains("Ada") && words.contains("cut short"), "{words}");
+        let big = dir.0.join("big.azlin-contact-key");
+        std::fs::write(&big, vec![0u8; max_key_file_bytes() + 1]).unwrap();
+        let words = plan_shares(&only(&big.display().to_string())).unwrap_err();
+        assert!(words.contains("Ada") && words.contains("at most"), "{words}");
+        // The text of a contact key of a version before (a suite 3 key, or an X25519 key of 64 hex
+        // digits) is told as an old key, not as a bad one.
+        let old = format!("azlin-contact:{}", "ab".repeat(32));
+        let words = plan_shares(&only(&old)).unwrap_err();
+        assert!(words.contains("Ada") && words.contains("older AzDrive"), "{words}");
+    }
+
+    #[test]
+    fn a_key_made_for_an_owner_is_saved_as_a_file_that_the_owner_reads_back() {
+        let keyring = MemoryKeyring::new();
+        let key = new_contact_key(&keyring).unwrap();
+        let name = key_file_name(&key);
+        assert!(name.starts_with("azlin-contact-") && name.ends_with(".azlin-contact-key"), "{name}");
+        let file = contact_key_file(&key).unwrap();
+        assert!(file.len() <= max_key_file_bytes());
+        assert_eq!(contact_key_from_file(&file).unwrap(), key);
+    }
+
+    #[test]
+    fn a_text_longer_than_the_page_shows_is_cut_and_says_how_long_it_is() {
+        let _words = crate::l10n::in_english();
+        assert_eq!(shown("short"), "short");
+        let long = "ab".repeat(10 * SHOWN_CHARS);
+        let cut = shown(&long);
+        assert!(cut.len() < long.len() / 4, "{} characters shown", cut.len());
+        assert!(cut.contains(&(20 * SHOWN_CHARS).to_string()), "{cut}");
     }
 
     #[test]

@@ -526,10 +526,16 @@ pub fn contacts_key(slot: usize) -> AzString {
 pub fn contacts_share(row: usize) -> AzString {
     AzString::from(format!("__azdrive_contacts_share_{row}"))
 }
+/// The "Choose..." button of a person's key file.
+#[must_use]
+pub fn contacts_choose(slot: usize) -> AzString {
+    AzString::from(format!("__azdrive_contacts_choose_{slot}"))
+}
 pub const CONTACTS_DONE: AzString = AzString::from_const_str("__azdrive_contacts_done");
 /// A contact's side: the key made, the text pasted and Continue, the safety number, an answer
 /// for a held share (by its place in the list), the reply.
 pub const CONTACT_KEY_TEXT: AzString = AzString::from_const_str("__azdrive_contact_key_text");
+pub const CONTACT_KEY_SAVE: AzString = AzString::from_const_str("__azdrive_contact_key_save");
 pub const CONTACT_PASTE: AzString = AzString::from_const_str("__azdrive_contact_paste");
 pub const CONTACT_PASTE_OK: AzString = AzString::from_const_str("__azdrive_contact_paste_ok");
 pub const SAFETY_NUMBER: AzString = AzString::from_const_str("__azdrive_safety_number");
