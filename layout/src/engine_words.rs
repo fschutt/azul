@@ -90,6 +90,8 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
     ("azul-a11y-sorted-ascending", "Sorted ascending", "Aufsteigend sortiert"),
     ("azul-a11y-sorted-descending", "Sorted descending", "Absteigend sortiert"),
     ("azul-a11y-multiselectable", "Multiple selection", "Mehrfachauswahl"),
+    // the place of an item in a long list that builds a window of its rows
+    ("azul-a11y-position-in-set", "{position} of {total}", "{position} von {total}"),
 ];
 
 /// The engine's word for `key` in `language` (a BCP 47 tag: `de-DE`): German for a `de` language, English for every other one;

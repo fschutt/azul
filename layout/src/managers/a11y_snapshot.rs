@@ -103,9 +103,10 @@ pub struct A11yElement {
     pub checked: Option<A11yChecked>,
     /// What a screen reader says of the states the platforms' own flags cannot carry, in the window's language: a box with some of what it
     /// covers ticked (`CheckedMixed`), an expanded or collapsed row, a read only or busy or protected element, the direction a column is
-    /// sorted in, a list that takes more than one choice ([`state_phrase`]), the words joined with commas; `None` for an element with none
-    /// of them. Android has a checked flag and no third state before its API 36, and no flag for the others, iOS has no checked trait
-    /// at all: both say this phrase as the element's state (Android's `stateDescription`, iOS's `accessibilityValue`).
+    /// sorted in, a list that takes more than one choice, the place of an item in a long list that builds a window of its rows
+    /// ([`state_phrase`]), the words joined with commas; `None` for an element with none of them. Android has a checked flag and no
+    /// third state before its API 36, and no flag for the others, iOS has no checked trait at all: both say this phrase as the
+    /// element's state (Android's `stateDescription`, iOS's `accessibilityValue`).
     pub state_word: Option<String>,
     /// The element is selected (a row, a tab, an option): `TalkBack` says "selected" and
     /// `VoiceOver` adds the selected trait.
@@ -142,25 +143,67 @@ static STATE_WORD_KEYS: [(AccessibilityState, &str); 9] = [
     (AccessibilityState::Multiselectable, "azul-a11y-multiselectable"),
 ];
 
+/// The key of the word that says the place of an item in its list: a template with `{position}` and `{total}` in it, which the
+/// words fill from the arguments of the same names.
+pub const POSITION_WORD_KEY: &str = "azul-a11y-position-in-set";
+
 /// What a screen reader says of `states` (and of `checked`, for a mixed box) beside the flags of the platform: the word `say` gives for
-/// the key of each state in [`STATE_WORD_KEYS`], joined with commas. `None` when none of them is there.
+/// the key of each state in [`STATE_WORD_KEYS`], then the place of the item in its list (`place`: its position and the size of the list,
+/// [`POSITION_WORD_KEY`]), joined with commas. `None` when none of them is there.
 ///
 /// A mixed box counts by `checked`, not by the list: a box declared both ticked and mixed is the one `checked` says it is.
 #[must_use]
 pub fn state_phrase(
     states: &[AccessibilityState],
     checked: Option<A11yChecked>,
-    say: &dyn Fn(&str) -> String,
+    place: Option<(usize, usize)>,
+    say: &dyn Fn(&str, Option<&azul_core::dom::FluentArgKVVec>) -> String,
 ) -> Option<String> {
-    let words: Vec<String> = STATE_WORD_KEYS
+    let mut words: Vec<String> = STATE_WORD_KEYS
         .iter()
         .filter(|(state, _)| match state {
             AccessibilityState::CheckedMixed => checked == Some(A11yChecked::Mixed),
             other => states.contains(other),
         })
-        .map(|(_, key)| say(key))
+        .map(|(_, key)| say(key, None))
         .collect();
+    if let Some((position, total)) = place {
+        let args = azul_core::dom::FluentArgKVVec::from_vec(vec![place_arg("position", position), place_arg("total", total)]);
+        words.push(say(POSITION_WORD_KEY, Some(&args)));
+    }
     (!words.is_empty()).then(|| words.join(", "))
+}
+
+/// A number of the place of an item as the argument of its word: the language of the window groups its digits.
+fn place_arg(name: &'static str, number: usize) -> azul_core::dom::FluentArgKV {
+    azul_core::dom::FluentArgKV {
+        key: azul_css::AzString::from_const_str(name),
+        value: azul_core::dom::FluentArg::I32(i32::try_from(number).unwrap_or(i32::MAX)),
+    }
+}
+
+/// The size of the list an item stands in: the `size_of_set` of the nearest ancestor that declares one. A list that builds a window of its
+/// rows declares it on itself; an item declares its own place (`position_in_set`).
+fn size_of_set_above(
+    node_data: &[NodeData],
+    node_hierarchy: &[azul_core::styled_dom::NodeHierarchyItem],
+    dom_idx: usize,
+) -> Option<usize> {
+    let mut current = node_hierarchy.get(dom_idx)?.parent_id();
+    // Bounded: a corrupt hierarchy must not hang the thread that asks for the tree.
+    for _ in 0..64 {
+        let parent = current?;
+        let index = parent.index();
+        if let Some(size) = node_data
+            .get(index)
+            .and_then(NodeData::get_accessibility_info)
+            .and_then(|info| info.size_of_set.into_option())
+        {
+            return Some(size);
+        }
+        current = node_hierarchy.get(index)?.parent_id();
+    }
+    None
 }
 
 impl A11yElement {
@@ -339,12 +382,20 @@ impl A11ySnapshot {
                 }
                 // The words of the states the platforms have no flag for, said as the window says its words: the app's own message of
                 // the id, else the engine's (`engine_words`).
-                let say = |key: &str| match translate {
-                    Some(say) => (say.0)(key, None),
-                    None => crate::engine_words::engine_word(key, "")
-                        .map_or_else(|| key.to_string(), str::to_string),
+                let say = |key: &str, args: Option<&azul_core::dom::FluentArgKVVec>| match translate {
+                    Some(say) => (say.0)(key, args),
+                    None => crate::engine_words::engine_text(key, "", &crate::engine_words::word_args(args))
+                        .unwrap_or_else(|| key.to_string()),
                 };
-                let state_word = state_phrase(declared_states, checked, &say);
+                // The place of an item in the whole list it stands in (a list that builds a window of its rows): its own position
+                // and the size its list declares.
+                let place = node_data
+                    .get_accessibility_info()
+                    .and_then(|info| info.position_in_set.into_option())
+                    .and_then(|position| {
+                        size_of_set_above(node_data_slice, node_hierarchy, dom_idx).map(|total| (position, total))
+                    });
+                let state_word = state_phrase(declared_states, checked, place, &say);
                 // A field the app marked read only takes no typing, and a protected one gives its text to nobody: the platform's own
                 // flag says it, and the text (the engine's own mask, or an app's plain text) stays out of the list.
                 let editable = editable && !declared_states.contains(&AccessibilityState::Readonly);
