@@ -13,6 +13,8 @@ use azul::{
     css::{EventFilter, FocusEventFilter},
     dom::{Dom, DomId, VirtualKeyCode},
     image::ImageRef,
+    menu::{Menu, MenuItem, MenuItemIcon, MenuItemState, StringMenuItem},
+    option::OptionMenuItemIcon,
     str::String as AzString,
     svg::{CssPath, CssPathSelector},
     widgets::{
@@ -27,7 +29,7 @@ use azul::{
 use azul_appkit::l10n::{t, t_args, Arg};
 
 use crate::{
-    app::{command, AppState, Command, OpenDeck, Play, TransitionFrom, View},
+    app::{command, AppState, Command, OpenDeck, Play, TransitionFrom, View, NEW_SLIDE_LAYOUT},
     commands::{self, on_command},
     editor::Editor,
     limits,
@@ -88,6 +90,8 @@ pub fn strip(app: &RefAny, d: &OpenDeck, layout: ThumbnailStripLayout, width: f3
 
 /// The rail's and the sorter's events.
 pub extern "C" fn on_strip_event(mut data: RefAny, mut info: CallbackInfo, event: ThumbnailStripEvent) -> Update {
+    // the handle the menu's entries run their commands through
+    let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
@@ -98,6 +102,7 @@ pub extern "C" fn on_strip_event(mut data: RefAny, mut info: CallbackInfo, event
     }
     commands::sync_editing(st, &mut info);
     let sorter = st.view == View::Sorter;
+    let frozen = st.is_frozen();
     let Some(ed) = st.open.get_mut(st.active).map(|d| &mut d.editor) else {
         return Update::DoNothing;
     };
@@ -124,15 +129,65 @@ pub extern "C" fn on_strip_event(mut data: RefAny, mut info: CallbackInfo, event
         ThumbnailStripEventKind::SelectAll => ed.rail_select_all(),
         // The rail of the slides is not windowed, so no scroll of it is ever sent.
         ThumbnailStripEventKind::Scroll => return Update::DoNothing,
-        // A slide outside the selection is chosen first, as a click chooses it; AzShow has no
-        // slide menu yet, so the right click ends there.
+        // A slide outside the selection is chosen first, as a click chooses it, and the menu of the selection opens.
         ThumbnailStripEventKind::ContextMenu => {
             if !ed.rail.contains(event.index as u64) {
                 ed.rail_select(event.index, false, false);
             }
+            info.open_menu(slide_menu(&app, &slide_menu_entries(ed, frozen)));
         }
     }
     Update::RefreshDom
+}
+
+/// One entry of the slide menu: the key of its label, what it runs and how it stands.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SlideMenuEntry {
+    pub label: &'static str,
+    pub command: Command,
+    /// The command cannot run now: the entry is greyed.
+    pub greyed: bool,
+    /// A check mark, on or off; `None` for an entry that is no switch.
+    pub checked: Option<bool>,
+    /// A line between this entry and the one before it.
+    pub rule: bool,
+}
+
+/// The entries of the menu of the slides the rail has selected (a right click, a press and hold, the Menu key or Shift+F10 on a
+/// slide): the commands of the Home tab's Slides group that act on slides, in the order PowerPoint's thumbnail menu has them. A deck that
+/// is still opening can be read and not changed (`crate::opening`); a deck with the most slides it can hold cannot get another one.
+#[must_use]
+pub(crate) fn slide_menu_entries(ed: &Editor, frozen: bool) -> Vec<SlideMenuEntry> {
+    let slides = ed.deck.slides.len();
+    let picked = ed.selected_slides().len().max(1);
+    let entry = |label, command, greyed, checked, rule| SlideMenuEntry { label, command, greyed, checked, rule };
+    vec![
+        entry("azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT), frozen || !limits::can_add_slides(slides, 1), None, false),
+        entry("azshow-slide-duplicate", Command::DuplicateSlides, frozen || !limits::can_add_slides(slides, picked), None, false),
+        entry("azshow-slide-delete", Command::DeleteSlides, frozen || slides <= 1, None, false),
+        entry("azshow-slide-add-section", Command::AddSection, frozen, None, true),
+        entry("azshow-slide-reset", Command::ResetSlide, frozen, None, false),
+        entry("azshow-hide-slide", Command::ToggleHidden, frozen, Some(ed.slide().hidden), false),
+    ]
+}
+
+/// `entries` as a menu: each runs its command as the ribbon's button does.
+fn slide_menu(app: &RefAny, entries: &[SlideMenuEntry]) -> Menu {
+    let mut items = Vec::with_capacity(entries.len() + 1);
+    for e in entries {
+        if e.rule {
+            items.push(MenuItem::Separator);
+        }
+        let mut item = StringMenuItem::create(s(e.label)).with_callback(command(app, e.command.clone()), on_command);
+        if e.greyed {
+            item.menu_item_state = MenuItemState::Greyed;
+        }
+        if let Some(on) = e.checked {
+            item.icon = OptionMenuItemIcon::Some(MenuItemIcon::Checkbox(on));
+        }
+        items.push(MenuItem::String(item));
+    }
+    Menu::create(items)
 }
 
 // ==== The canvas ====
@@ -888,3 +943,7 @@ mod tests {
         assert_eq!(next_cell(&[2, 0, 1], 0, 1, false), Some((2, 0)), "an empty row is skipped");
     }
 }
+
+#[cfg(test)]
+#[path = "views_menu_test.rs"]
+mod views_menu_test;
