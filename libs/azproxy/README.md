@@ -182,7 +182,8 @@ The tests and the smoke test run against the simulator, not against `drive.azlin
   address for it is refused. A public address is the HTTPS listener, and the redirect listener, which answers every
   request with a 308 to the same address on HTTPS for a host that the certificate names, and 421 for any other host.
 * Every HTTPS answer says `Strict-Transport-Security: max-age=15552000`.
-* A certificate is a file today: `azproxy cert --proxy NAME --site HOST --cert FILE --key FILE`. The pair is checked on this computer
+* A certificate is a file you give it (`azproxy cert --proxy NAME --site HOST --cert FILE --key FILE`, or `--network NAME` for every
+  proxy of a network), or one that a certificate authority issues over ACME (`--acme`, below). Either way the pair is checked on this computer
   and again on the server, with the server's clock: the key must sign and the certificate's public key must check the
   signature, the certificate must be valid now and name a host, and the sizes must be inside the caps. A pair that does
   not load is never written. It is kept in `sites/HOST/tls/bundle.pem` of the state folder, mode 0600.
@@ -190,6 +191,48 @@ The tests and the smoke test run against the simulator, not against `drive.azlin
   handshake on; connections that are open keep theirs. A file that does not load leaves the old certificate serving, and
   `azproxy status` says why, how many days are left, and how many handshakes had a hybrid and how many a classical key
   exchange.
+
+### A certificate from a certificate authority (ACME)
+
+```
+azproxy cert --network main --site pages.example.org --acme --dns-hook ./set-txt.sh --email me@example.org --agree-terms
+```
+
+This computer asks the authority (Let's Encrypt, unless `--acme-directory URL` says another; the words `letsencrypt` and
+`letsencrypt-staging` are short for its two services) for a certificate for the host `--site` names, proves the host with the
+DNS-01 challenge of RFC 8555, and sends the pair to every proxy of the network (or to `--proxy NAME`, or to a state folder with
+`--root DIR`) the way a certificate from a file goes. The proxies do nothing different: they see a bundle that passes the checks.
+
+* **The proof.** The authority gives a token. This program puts `SHA-256(token + "." + thumbprint of the account key)` as base64url in a text record
+  `_acme-challenge.HOST`, and it does that by running your own program: `COMMAND present HOST VALUE` before the authority is told to
+  look, `COMMAND cleanup HOST VALUE` after, whether the proof worked or not. `COMMAND` is started as it is, without a shell; HOST was
+  checked to be a host name (lower case letters, digits, `-` and `.`, with a dot, not an address) and VALUE is text this program made. It
+  has 120 seconds; it is stopped and the failure says so when it does not end. `--dns-wait SECONDS` (30 by default, 900 at most) is the
+  time between the end of `present` and the authority's look, for a zone that shows a new record late. A host whose zone you cannot
+  change by a program is not served by this: only DNS-01 is built (so a wildcard name is not asked for).
+* **Terms.** An authority that has terms of service stops the command until you add `--agree-terms`; the failure prints their address.
+  `--email ADDRESS` is the contact of the account.
+* **The keys.** The account key is an ES256 key (ECDSA on P-256 with SHA-256), because the authority fixes it: RFC 8555 names no other
+  algorithm that every authority takes. It is made once for each authority and kept in `<home>/acme/account-AUTHORITY.key`. The key
+  of the certificate is another ES256 key, made new for each certificate (a certificate for browsers is classical, whatever else the
+  proxy keeps). Both come from `azlin-crypto` (the suite `compat-acme-es256`, 0x8006), which also fixes the nonce of a signature with
+  RFC 6979. Key files are PEM text (PKCS#8), mode 0600 in a folder of mode 0700; a key file that others can read is not used. No key is
+  printed or logged, in any failure either. The chain and the key of the last certificate are kept in
+  `<home>/acme/certificate-HOST.pem` (mode 0600), so that a run that did not reach every proxy can be run again.
+* **Again.** A certificate that was asked for before and has 30 days or more left is put on the proxies again and the authority is not
+  asked (`--renew` asks anyway). One that has fewer days left, or none that fits, is asked for as new. A certificate that would not
+  serve (it names another host, the key is not its key, it has run out) is not kept.
+* **The way to the authority.** HTTPS with the hybrid post-quantum key exchange groups first, like every request of this program. An
+  authority that takes none of them is refused with its name and the groups; `--acme-classical` then allows a classical group for that
+  one host (logged at each use). `--acme-trust FILE` trusts the root certificates in FILE instead of the usual roots, for a test
+  authority of your own.
+* **Not built.** Renewal without a person (run the command again before the certificate runs out; `azproxy status` says the days left),
+  other challenges, wildcards, more than one name in a certificate, revocation, change of the account key, external account binding.
+
+The tests use an authority that is made in them (`acme_test.rs`: it checks the JWS of every request, the nonces, the account, the
+terms, the record in its zone and the certificate request), and `smoke-acme.sh` uses Pebble, the test authority of the Let's Encrypt
+project, with its DNS server for the record, on a CI runner. Pebble is downloaded there and checked against its SHA-256. A real
+authority is never asked by a test.
 
 ### The TLS provider is not audited
 
@@ -333,7 +376,7 @@ the restart.
 
 * The rest of the control plane (the pull of a control link, and uninstall), and an
   optimisation of the pages.
-* Certificates from a certificate authority over ACME (a certificate is a file you give it).
+* The renewal of an ACME certificate by itself (a person runs `cert --acme` again), other challenges than DNS-01, wildcards, revocation.
 * The certificate and key in the secrets store (`libs/azlin-secrets`); today they are a 0600 file in the state folder.
 * The pinned publisher and the exchange of keys at install: the proxy takes the first publisher it sees unless one is
   pinned.
@@ -346,8 +389,9 @@ whole flow against the sshd of a CI runner: install, package, connect, serve, up
 link through the simulator, a push, and a second site with its own page and certificate. `smoke-network.sh` runs a network
 of two proxies on one server (the first and an instance) with three sites against the same sshd. Runners only.
 `smoke-rollout.sh` runs a rollout over two proxies (staged mode, shares of 5 and 50 percent, a preview, counted versions, `rollout` and
-`rollback` without numbers) and `smoke-verbs.sh` the verbs of the list (`update`, `discover`, `announce`, `remove`). Also runners
-only.
+`rollback` without numbers) and `smoke-verbs.sh` the verbs of the list (`update`, `discover`, `announce`, `remove`).
+`smoke-acme.sh` asks Pebble (the test authority of Let's Encrypt, downloaded there and checked against its SHA-256) for a certificate
+with a DNS-01 proof, puts it on two proxies, and checks it with a client that trusts the root of Pebble. Also runners only.
 
 To try azproxy on a Linux computer of your own, `azproxy-on-host.sh USER@HOST [KEY-FILE]` installs it, deploys a page twice,
 rolls the second version out and back, and takes azproxy off again. The computer is changed for real, so use a new virtual

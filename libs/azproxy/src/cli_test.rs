@@ -501,6 +501,62 @@ mod cert {
         assert_eq!(code, 65);
         assert!(err.contains("ran out"), "{err}");
     }
+
+    #[test]
+    fn the_flags_of_acme_go_with_acme_and_a_request_that_cannot_be_made_is_refused_before_anything_is_written() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        let root = dir.path().join("lib");
+        let r = root.display();
+        let cases = [
+            (format!("cert --root {r} --cert x --dns-hook ./hook.sh"), "--dns-hook goes with --acme"),
+            (format!("cert --root {r} --cert x --renew"), "--renew goes with --acme"),
+            (format!("cert --root {r} --cert x --acme-trust y"), "--acme-trust goes with --acme"),
+            (format!("cert --root {r} --acme --site a.test --cert x"), "--cert (and --key) or --acme, not both"),
+            (format!("cert --root {r} --acme --dns-hook ./hook.sh"), "say the host the certificate is for: --site HOST"),
+            ("cert --acme --site a.test --dns-hook ./hook.sh".to_string(), "say which proxy"),
+            (format!("cert --root {r} --proxy x --acme --site a.test --dns-hook ./hook.sh"), "only one of them"),
+            (format!("cert --root {r} --acme --site a.test --dns-hook ./hook.sh --dns-wait 901"), "--dns-wait is from 0 to 900 seconds"),
+            (format!("cert --root {r} --acme --site a.test --dns-hook ./hook.sh --dns-wait soon"), "--dns-wait is from 0 to 900 seconds"),
+            (format!("cert --root {r} --acme --site a.test --dns-hook ./hook.sh --acme-directory http://ca.test/dir"), "must be an https address"),
+            (format!("cert --root {r} --acme --site a.test --dns-hook ./hook.sh --email nobody"), "is not an address for --email"),
+            (format!("cert --root {r} --acme --site localhost --dns-hook ./hook.sh"), "is not a host name for a certificate"),
+            (format!("cert --root {r} --acme --site a.test"), "--dns-hook COMMAND"),
+        ];
+        for (line, said) in cases {
+            let (code, out, err) = go(&env, &line);
+            assert_eq!(code, 64, "{line}: {err}");
+            assert!(out.is_empty() && err.contains(said) && err.lines().count() == 1, "{line}: {out:?} {err:?}");
+        }
+        assert!(!dir.path().join("home").join("acme").exists(), "no key is made for a request that cannot be made");
+        assert!(!root.exists(), "nothing was put in the state folder");
+    }
+
+    #[test]
+    fn a_file_of_trust_that_holds_no_certificate_or_is_not_there_is_refused() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        let root = dir.path().join("lib");
+        let words_file = dir.path().join("trust.pem");
+        std::fs::write(&words_file, "words, no certificate\n").unwrap();
+        let (code, _, err) = go(&env, &format!("cert --root {} --acme --site a.test --dns-hook ./hook.sh --acme-trust {}", root.display(), words_file.display()));
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("the trust file holds no certificate"), "{err}");
+        let (code, _, err) = go(&env, &format!("cert --root {} --acme --site a.test --dns-hook ./hook.sh --acme-trust {}", root.display(), dir.path().join("nothing.pem").display()));
+        assert!(code == 2 || code == 78 || code == 74, "{code}: {err}");
+        assert!(!dir.path().join("home").join("acme").exists());
+    }
+
+    #[test]
+    fn the_help_of_cert_says_how_a_certificate_is_asked_for_and_which_keys_are_made() {
+        let dir = TempDir::new("azproxy-cli");
+        let env = env(&dir);
+        let (code, out, _) = go(&env, "help cert");
+        assert_eq!(code, 0);
+        for said in ["--acme", "--dns-hook COMMAND", "COMMAND present HOST VALUE", "COMMAND cleanup HOST VALUE", "no shell", "ES256", "mode 0600", "--agree-terms", "--network NAME", "does not renew by itself"] {
+            assert!(out.contains(said), "{said}: {out}");
+        }
+    }
 }
 
 #[test]

@@ -15,6 +15,7 @@ use azdrive_cli::{
 };
 
 use crate::{
+    acme,
     args::{self, Parsed},
     builds, certs, clock, commands,
     config::{valid_bind, Config},
@@ -444,14 +445,78 @@ fn bundle_of(parsed: &Parsed, limits: &Limits) -> Result<Vec<u8>, Failure> {
     Ok(bytes)
 }
 
+/// The flags that only mean something with `--acme`.
+static ACME_ONLY_FLAGS: [&str; 8] = ["dns-hook", "dns-wait", "acme-directory", "email", "agree-terms", "renew", "acme-trust", "acme-classical"];
+
+/// The bytes of a file of trust (PEM text of root certificates) at most.
+const TRUST_FILE_MAX: u64 = 1024 * 1024;
+
+/// Where a certificate goes.
+enum CertTarget<'a> {
+    Root(&'a str),
+    Proxy(&'a str),
+    Network(&'a str),
+}
+
+fn cert_target<'a>(parsed: &'a Parsed) -> Result<CertTarget<'a>, Failure> {
+    match (parsed.value("proxy"), parsed.value("network"), parsed.value("root")) {
+        (Some(name), None, None) => Ok(CertTarget::Proxy(name)),
+        (None, Some(name), None) => Ok(CertTarget::Network(name)),
+        (None, None, Some(root)) => Ok(CertTarget::Root(root)),
+        (None, None, None) => Err(Failure::usage("cert: say which proxy: --proxy NAME (installed from this computer), --network NAME (every proxy of a network) or --root DIR (running on this computer)")),
+        _ => Err(Failure::usage("cert: give --proxy, --network or --root, only one of them")),
+    }
+}
+
+/// The certificate that `--acme` asks for (or the saved one that is still good), as chain and key in one text.
+fn acme_bundle(parsed: &Parsed, env: &Env, limits: &Limits, err: &mut dyn Write) -> Result<Vec<u8>, Failure> {
+    let host = parsed.value("site").ok_or_else(|| Failure::usage("cert --acme: say the host the certificate is for: --site HOST"))?;
+    let directory = match parsed.value("acme-directory") {
+        None | Some("letsencrypt") => acme::LETS_ENCRYPT.to_string(),
+        Some("letsencrypt-staging") => acme::LETS_ENCRYPT_STAGING.to_string(),
+        Some(url) => url.to_string(),
+    };
+    let dns_wait = match parsed.value("dns-wait") {
+        None => acme::DNS_WAIT_DEFAULT,
+        Some(text) => text.parse::<u64>().ok().filter(|seconds| *seconds <= acme::DNS_WAIT_MAX).ok_or_else(|| Failure::usage(format!("cert: --dns-wait is from 0 to {} seconds", acme::DNS_WAIT_MAX)))?,
+    };
+    let trust = match parsed.value("acme-trust") {
+        None => None,
+        Some(file) => Some(azdrive_cli::tools::perm::read_capped(Path::new(file), TRUST_FILE_MAX)?),
+    };
+    let settings = acme::Settings { directory, email: parsed.value("email").map(str::to_string), agree_terms: parsed.has("agree-terms"), dns_wait };
+    let request = acme::Request { host, settings, renew: parsed.has("renew"), limits, now: env.now };
+    let home = home_of(env)?;
+    let mut hook = parsed.value("dns-hook").map(acme::CommandHook::new);
+    let dns = hook.as_mut().map(|hook| hook as &mut dyn acme::DnsHook);
+    // The transport is made only when the authority is to be asked: a saved certificate needs no connection.
+    let transport = UreqTransport::for_acme(trust.as_deref(), parsed.has("acme-classical").then_some(request.settings.directory.as_str()), env.now)
+        .map_err(|why| Failure::new(exit::REFUSED, "acme-transport", format!("cert: {why}")))?;
+    let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
+    let obtained = acme::obtain(&home, &request, &transport, dns, &mut azul_crypto::rng::OsRng, &sleep, err)?;
+    Ok(obtained.bundle)
+}
+
 fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
-    let bytes = bundle_of(parsed, &limits)?;
-    match (parsed.value("proxy"), parsed.value("root")) {
-        (Some(_), Some(_)) => Err(Failure::usage("cert: give --proxy or --root, not both")),
-        (None, None) => Err(Failure::usage("cert: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
-        (None, Some(root)) => {
+    let acme = parsed.has("acme");
+    for flag in ACME_ONLY_FLAGS {
+        if !acme && parsed.has(flag) {
+            return Err(Failure::usage(format!("cert: --{flag} goes with --acme: it is for a certificate that is asked for from a certificate authority. Try: azproxy help cert")));
+        }
+    }
+    if acme && (parsed.has("cert") || parsed.has("key")) {
+        return Err(Failure::usage("cert: give --cert (and --key) or --acme, not both"));
+    }
+    let bytes = if acme {
+        cert_target(parsed)?;
+        acme_bundle(parsed, env, &limits, err)?
+    } else {
+        bundle_of(parsed, &limits)?
+    };
+    match cert_target(parsed)? {
+        CertTarget::Root(root) => {
             let proxy = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
             // A site is only made for a certificate that names it.
             certs::check(&bytes, &limits, Policy::Hybrid, env.now, parsed.value("site"))?;
@@ -460,9 +525,15 @@ fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
             say(out, &format!("certificate for {}: {} days left\nin place: {}; the proxy takes it at its next look\nNext: azproxy status --root {}\n", loaded.facts.names.join(", "), loaded.days_left(env.now), store.bundle_file().display(), proxy.root().display()))?;
             Ok(exit::OK)
         }
-        (Some(name), None) => {
+        CertTarget::Proxy(name) => {
             let loaded = certs::check(&bytes, &limits, Policy::Hybrid, env.now, parsed.value("site"))?;
             cert_proxy(name, parsed.value("site"), &bytes, &loaded, env, out, err)
+        }
+        CertTarget::Network(name) => {
+            let site = parsed.value("site").ok_or_else(|| Failure::usage("cert: with --network say the site: --site HOST"))?;
+            let loaded = certs::check(&bytes, &limits, Policy::Hybrid, env.now, Some(site))?;
+            let net = networks::members_of(&home_of(env)?, name)?;
+            Ok(networks::for_each(&net, "proxies took the certificate", out, err, &mut |member, out, err| cert_proxy(member, Some(site), &bytes, &loaded, env, out, err)))
         }
     }
 }
