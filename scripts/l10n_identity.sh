@@ -36,11 +36,18 @@ fi
 # one target folder for both: the crates of the registry are built once
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$here/target}"
 build() {
+  rm -f "$CARGO_TARGET_DIR/release/azul-doc"
   (cd "$1" && cargo build -r -p azul-doc)
   cp "$CARGO_TARGET_DIR/release/azul-doc" "$2"
 }
-build "$tree" "$out/azul-doc-base"
+# Both builds write target/release/azul-doc, and cargo does not write the file again for a build that is already fresh. So the file
+# is removed before each build, and the two binaries are compared at the end: they must not be the same.
 build "$here" "$out/azul-doc-head"
+build "$tree" "$out/azul-doc-base"
+if cmp -s "$out/azul-doc-head" "$out/azul-doc-base"; then
+  echo "the binary of the head and of the base are the same file: the build of one of them did not run"
+  exit 2
+fi
 
 # `marketing` reads the files of the checkout it is given, and writes into a folder
 site() { # <binary> <checkout> <site-folder>
