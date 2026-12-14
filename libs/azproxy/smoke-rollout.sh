@@ -296,10 +296,25 @@ echo "== 100 percent: everybody gets version 2"
 "$azproxy" rollout 100 --site s.test --version 2 --network main 2>&1 | tee "$base/rollout100.log"
 wait_both s.test '<h1>s one</h1>' '<h1>s two</h1>' 60
 status_has 'everyone gets version 2 (100%' s.test 30
-for port in "$port1" "$port2"; do
-  for number in 1 2 3 4 5 6 7 8 9 10; do
-    [ "$(curl -s -A "visitor-$number" -H 'Host: s.test' "http://127.0.0.1:$port/")" = '<h1>s two</h1>' ] || { echo "FAIL: a visitor did not get version 2 at 100 percent"; exit 1; }
+# the first answer of wait_both can come from a visitor that was in the half of 50 percent already, so ten visitors are
+# asked again and again for up to 30 seconds (the proxy takes new records at its next look) and all must agree
+all_visitors_get() { # port, host, body, seconds
+  local start now number got
+  start="$(date +%s)"
+  while :; do
+    got=''
+    for number in 1 2 3 4 5 6 7 8 9 10; do
+      got="$(curl -s -A "visitor-$number" -H "Host: $2" "http://127.0.0.1:$1/")"
+      [ "$got" = "$3" ] || break
+    done
+    [ "$got" = "$3" ] && return 0
+    now="$(date +%s)"
+    if [ $((now - start)) -ge "$4" ]; then echo "FAIL: visitor-$number of $2 on port $1 got \"$got\" and not \"$3\" after $4 seconds"; return 1; fi
+    sleep 2
   done
+}
+for port in "$port1" "$port2"; do
+  all_visitors_get "$port" s.test '<h1>s two</h1>' 30 || { echo "FAIL: a visitor did not get version 2 at 100 percent"; exit 1; }
 done
 
 echo "== 0 percent: the way back, everybody gets version 1 again"
