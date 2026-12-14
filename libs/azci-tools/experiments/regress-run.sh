@@ -13,6 +13,8 @@ get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A azci-ingest -
 KEEP_TOKEN="${GH_TOKEN:-}"
 unset GH_TOKEN GITHUB_TOKEN
 echo "machine: $(uname -m), $(nproc) cpus, $(free -g | awk '/Mem/{print $2" GB"}'), $(python3 --version)"
+# the cases are read with tomllib (Python 3.11); ubuntu-22.04-arm has Python 3.10, where the same parser is the package tomli
+python3 -c 'import tomllib' 2>/dev/null || { sudo apt-get install -y -qq python3-tomli >/dev/null 2>&1; python3 -c 'import tomli' || { echo "INVALID | no tomllib and no tomli for $(python3 --version)"; exit 1; }; echo "python3-tomli installed: tomllib is not in $(python3 --version)"; }
 case "$(uname -m)" in aarch64 | arm64) ASSET=wasmer-linux-aarch64 ;; *) ASSET=wasmer-linux-amd64 ;; esac
 get "$T/stock.tar.gz" "https://github.com/wasmerio/wasmer/releases/download/v7.6.0/$ASSET.tar.gz"
 mkdir -p "$T/engines/stock" && tar -xzf "$T/stock.tar.gz" -C "$T/engines/stock"
@@ -41,17 +43,41 @@ ROLES="${ROLES:-patched stock}"
 : > "$T/verdicts.txt"
 for c in $CASES; do
   for r in $ROLES; do
+    before="$(wc -l < "$T/verdicts.txt")"
     python3 -I "$REGRESS/run_case.py" "$r" "$c" 2>&1 | tee -a "$T/run.log" | grep -a -E '^(VERDICT|INVALID)' >> "$T/verdicts.txt"
+    # a case script that died prints no verdict: that is an error, never silence
+    [ "$(wc -l < "$T/verdicts.txt")" -gt "$before" ] || echo "INVALID | $c | $r | the case script printed no verdict: $(tail -n 1 "$T/run.log" | cut -c1-200)" >> "$T/verdicts.txt"
     tail -n 1 "$T/verdicts.txt" | cut -c1-300
   done
 done
+# FAILS-ON-BOTH: the patched engine fails a case and the stock engine fails it too (STILL-NEEDED or FAIL). REGRESSION says the patch broke something that
+# stock does; that is not what happened here, and STILL-NEEDED would claim the patch fixes the case. Both lines get the word FAILS-ON-BOTH.
+python3 -I - "$T/verdicts.txt" <<'PYX'
+import sys
+path = sys.argv[1]
+lines = open(path, errors="replace").read().splitlines()
+words = {}
+for l in lines:
+    f = [x.strip() for x in l.split("|")]
+    if f[0] == "VERDICT" and len(f) > 3:
+        words[(f[1], f[2])] = f[3]
+out = []
+for l in lines:
+    f = [x.strip() for x in l.split("|")]
+    if f[0] == "VERDICT" and len(f) > 3 and words.get((f[1], "patched")) == "REGRESSION" and words.get((f[1], "stock")) in ("STILL-NEEDED", "FAIL") and f[2] in ("patched", "stock"):
+        l = l.replace(f"| {f[3]} |", "| FAILS-ON-BOTH |", 1)
+    out.append(l)
+open(path, "w").write("\n".join(out) + ("\n" if out else ""))
+PYX
 echo "=================== verdicts"
 cut -c1-300 "$T/verdicts.txt"
 echo "=================== the output of the cases that did not pass"
 grep -a -B1 -A28 -E 'last lines of the output' "$T/run.log" | head -n 400 | cut -c1-240
-# the exit code: 1 when a case is REGRESSION, FAIL or INVALID in any role (known-gap, STILL-NEEDED, SKIP, ok and NEWS are not errors)
-if grep -a -q -E '^(VERDICT \| [^|]+ \| [^|]+ \| (REGRESSION|FAIL)\b|INVALID)' "$T/verdicts.txt"; then
-  echo "RESULT | regress | at least one case is REGRESSION, FAIL or INVALID"; exit 1
+# the exit code: 1 when a case is REGRESSION, FAIL or FAILS-ON-BOTH in the role patched or candidate, or INVALID in any role. The role stock is the
+# comparison, not the subject: a stock engine that fails a case that does not guard a patch (cargo-fetch-proxy, rustc-lto-false on x86, tool-rustc on Arm)
+# is the FAIL word in the table and no error. known-gap, STILL-NEEDED, SKIP, ok and NEWS are not errors either.
+if grep -a -q -E '^(VERDICT \| [^|]+ \| (patched|candidate) \| (REGRESSION|FAIL|FAILS-ON-BOTH)( |$)|INVALID)' "$T/verdicts.txt"; then
+  echo "RESULT | regress | at least one case is REGRESSION, FAIL or FAILS-ON-BOTH in the role patched or candidate, or INVALID"; exit 1
 fi
-echo "RESULT | regress | no case is REGRESSION, FAIL or INVALID"
+echo "RESULT | regress | no case is REGRESSION, FAIL or FAILS-ON-BOTH in the role patched or candidate, and none is INVALID"
 exit 0

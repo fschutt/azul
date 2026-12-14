@@ -7,16 +7,19 @@
 AZCI_ENGINE_PATCHED, AZCI_ENGINE_STOCK and AZCI_ENGINE_CANDIDATE. The role of a binary that is not named
 so is patched (--role changes it).
 
-  patched    our build. A failing case is a REGRESSION.
+  patched    our build. A failing case is a REGRESSION (regress-run.sh gives both lines FAILS-ON-BOTH when stock fails the case too).
   stock      the Wasmer release we have patches for, without them.
   candidate  the new Wasmer we want to move to, without our patches (a build that carries them is run with --role patched).
 
 For a case with engine_patch = true, stock and candidate give DROPPABLE (the case passes: the patch can go) or STILL-NEEDED.
 A case with a known_gap gives NEWS when it passes where it was known to fail. A case whose needs are not met gives SKIP and says why.
-The format of case.toml is in regress/case-format.toml. Needs Python 3.11 or newer (tomllib).
+The format of case.toml is in regress/case-format.toml. Needs Python 3.11 or newer (tomllib), or Python 3.10 with the package tomli.
 """
 import hashlib, json, os, pathlib, platform, re, shlex, shutil, signal, subprocess, sys, tarfile, time, urllib.request
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 (ubuntu-22.04-arm): the same parser under its older name, package python3-tomli
+    import tomli as tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent
 TOOLS_JSON = ROOT.parent / "tools.json"
@@ -112,18 +115,24 @@ def download(url, dest, digest=None, algo="sha256"):
         raise Skip(f"download of {url}: {algo} is {h.hexdigest()}, tools.json says {digest}")
 
 
+def platform_key():
+    """The key of tools.json for this machine (wasmer.<key>_url, wasixcc.<key>_url): linux_amd64, linux_aarch64, darwin_arm64; None for another machine."""
+    return {("linux", "x86_64"): "linux_amd64", ("linux", "aarch64"): "linux_aarch64", ("macos", "aarch64"): "darwin_arm64"}.get((os_name(), arch()))
+
+
 def fetch_tool(name, tools_dir):
     """The path of a tool: a .webc file, the folder of an npm package, or (wasixcc) its bin folder.
     Raises Skip when this machine cannot have it."""
     tools_dir.mkdir(parents=True, exist_ok=True)
     if name == "wasixcc":
-        if arch() != "x86_64" or os_name() != "linux":
-            raise Skip("wasixcc is pinned for x86-64 Linux only")
+        key = platform_key()
+        pin = json.loads(TOOLS_JSON.read_text())["wasixcc"]
+        if not key or key + "_url" not in pin:
+            raise Skip(f"wasixcc is not pinned for {os_name()} {arch()} (tools.json has {', '.join(k[:-4] for k in pin if k.endswith('_url'))})")
         bin_dir = tools_dir / "wasixcc-bin"
         if not (bin_dir / "wasixcc").exists():
-            pin = json.loads(TOOLS_JSON.read_text())["wasixcc"]
             tgz = tools_dir / "wasixcc.tar.gz"
-            download(pin["linux_amd64_url"], tgz, pin["linux_amd64_sha256"])
+            download(pin[key + "_url"], tgz, pin[key + "_sha256"])
             dl = tools_dir / "wasixcc-dl"
             dl.mkdir(exist_ok=True)
             with tarfile.open(tgz) as t:
@@ -137,8 +146,8 @@ def fetch_tool(name, tools_dir):
                 raise Skip("wasixccenv download-all failed: " + (r.stderr or r.stdout).strip().splitlines()[-1][:160])
         return bin_dir
     if name == "wasix-toolchain":
-        if arch() != "x86_64" or os_name() != "linux":
-            raise Skip("the WASIX toolchain of the cases is set up for x86-64 Linux only")
+        if os_name() != "linux" or arch() not in ("x86_64", "aarch64"):
+            raise Skip(f"the WASIX toolchain of the cases is set up for Linux on x86_64 and aarch64, not {os_name()} {arch()}")
         env_sh = tools_dir / "wasix" / "env.sh"
         if not env_sh.exists():
             bin_dir = fetch_tool("wasixcc", tools_dir)
