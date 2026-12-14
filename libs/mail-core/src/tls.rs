@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 
+use azlin_tls::{ClientTls, TlsRefusal};
 use lettre::transport::smtp::client::TlsParameters;
 use rustls::client::Resumption;
 use rustls::pki_types::{pem::PemObject, CertificateDer};
@@ -39,11 +40,21 @@ pub const TLS_MEMORY_HOSTS: usize = 64;
 /// Signed-in submission goes through lettre, which builds its own rustls configuration and takes
 /// no store. For it the memory keeps the lettre parameters of each outgoing server
 /// ([`TlsMemory::submission_parameters`]), built once for the roots they were made for.
+///
+/// The memory also carries the TLS policy of the account's connections ([`ClientTls`]): the hybrid
+/// key exchange groups for every host, and a classical group only for a host the account names
+/// ([`TlsMemory::with_policy`]). A host that takes no hybrid group is refused, with its name and
+/// the groups in the error ([`refusal_of`]).
 #[derive(Clone)]
 pub struct TlsMemory {
     sessions: Arc<RememberingSessions>,
     submission: Arc<Mutex<Vec<Submission>>>,
+    tls: ClientTls,
 }
+
+/// The host name a connection takes when the server is not known before it (direct delivery to the
+/// recipient's mail server): only an allowance for every host (`*`) applies to it.
+pub const ANY_HOST: &str = "*";
 
 /// The lettre parameters of one outgoing server, and what they were made from.
 struct Submission {
@@ -68,7 +79,23 @@ impl TlsMemory {
                 RememberingSessions::kx_only(TLS_MEMORY_HOSTS, lifetime).with_notice(Arc::new(say)),
             ),
             submission: Arc::new(Mutex::new(Vec::new())),
+            tls: ClientTls::strict(),
         }
+    }
+
+    /// The same memory with the TLS policy `tls`: the hosts it names (`ClientTls::allowing`, with a
+    /// reason, from the account's settings) are reached with a classical group too. The memory is
+    /// shared with the copies made before.
+    #[must_use]
+    pub fn with_policy(mut self, tls: ClientTls) -> Self {
+        self.tls = tls;
+        self
+    }
+
+    /// The TLS policy of the connections made with this memory.
+    #[must_use]
+    pub fn tls(&self) -> &ClientTls {
+        &self.tls
     }
 
     /// How many hosts it remembers now.
@@ -223,9 +250,9 @@ pub fn root_store(
 }
 
 /// A rustls client configuration trusting [`root_store`], with the pure-Rust crypto provider
-/// (the one azul's HTTP client uses): what the IMAP sync and micromail's STARTTLS take. It has
-/// the memory rustls gives every configuration, which ends with the configuration: use
-/// [`client_config_remembering`] where a [`TlsMemory`] is at hand.
+/// (the one azul's HTTP client uses) and the hybrid key exchange groups only: what the IMAP sync
+/// and micromail's STARTTLS take. It has the memory rustls gives every configuration, which ends
+/// with the configuration: use [`client_config_remembering`] where a [`TlsMemory`] is at hand.
 ///
 /// # Errors
 ///
@@ -234,37 +261,67 @@ pub fn client_config(
     roots: Option<&[String]>,
     extra_ca: Option<&Path>,
 ) -> Result<Arc<rustls::ClientConfig>, String> {
-    Ok(Arc::new(configuration(roots, extra_ca)?))
+    Ok(Arc::new(configuration(
+        roots,
+        extra_ca,
+        Arc::new(azlin_tls::strict_provider()),
+    )?))
 }
 
-/// [`client_config`] whose key exchange memory is `memory`: the next configuration made with it
-/// starts the handshake with the group each host took in the last connection, whichever
-/// configuration that connection used.
+/// [`client_config`] for the connection to `host`, whose key exchange memory is `memory`: the
+/// next configuration made with it starts the handshake with the group each host took in the last
+/// connection, whichever configuration that connection used. The groups are the hybrid ones, and
+/// the classical groups of an allowance of the memory's policy that names `host` (logged on every
+/// use). Pass [`ANY_HOST`] where the server is not known before the connection.
 ///
 /// # Errors
 ///
 /// As [`root_store`].
 pub fn client_config_remembering(
+    host: &str,
     roots: Option<&[String]>,
     extra_ca: Option<&Path>,
     memory: &TlsMemory,
 ) -> Result<Arc<rustls::ClientConfig>, String> {
-    let mut config = configuration(roots, extra_ca)?;
+    let mut config = configuration(roots, extra_ca, memory.tls.provider_for(host))?;
     config.resumption = Resumption::store(memory.sessions.clone());
     Ok(Arc::new(config))
+}
+
+/// The refusal of `host`, when `error` (an `io::Error` of a stream, a lettre error: anything with
+/// a rustls error in its chain) says that the host took none of the hybrid groups and `memory`'s
+/// policy has no allowance for it. Its text names the host, the groups and the setting.
+#[must_use]
+pub fn refusal_of(
+    memory: &TlsMemory,
+    host: &str,
+    error: &(dyn std::error::Error + 'static),
+) -> Option<TlsRefusal> {
+    memory.tls.explain_chain(host, error)
+}
+
+/// The words for `error` of a connection to `host`: the refusal when the host took none of the
+/// hybrid groups ([`refusal_of`]), else the error as it is.
+#[must_use]
+pub fn describe_error(
+    memory: &TlsMemory,
+    host: &str,
+    error: &(dyn std::error::Error + 'static),
+) -> String {
+    memory.tls.describe(host, error)
 }
 
 fn configuration(
     roots: Option<&[String]>,
     extra_ca: Option<&Path>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
 ) -> Result<rustls::ClientConfig, String> {
     let store = root_store(roots, extra_ca)?;
-    let config =
-        rustls::ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider_hybrid()))
-            .with_safe_default_protocol_versions()
-            .map_err(|e| e.to_string())?
-            .with_root_certificates(store)
-            .with_no_client_auth();
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(store)
+        .with_no_client_auth();
     Ok(config)
 }
 

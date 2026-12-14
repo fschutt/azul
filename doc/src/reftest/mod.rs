@@ -44,18 +44,36 @@ pub mod regression;
 pub mod rewrite_source;
 pub mod telegram;
 
-/// Create a ureq Agent with pure-Rust TLS (rustls + rustls-rustcrypto)
+/// Create a ureq Agent with pure-Rust TLS (rustls + rustls-rustcrypto).
+///
+/// The agent offers the hybrid key exchange groups, and a classical group too for the hosts the
+/// tool names: a developer tool that calls the public APIs of other companies (Telegram, Google,
+/// Anthropic), whose servers it does not choose. The allowance is named here, with its reason, for
+/// every host, and is logged on every use. It is no part of an app.
 pub fn make_https_agent() -> ureq::Agent {
-    let tls_config = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls_rustcrypto::provider_hybrid()))
-        .build();
-
-    ureq::Agent::config_builder()
-        .tls_config(tls_config)
-        .timeout_global(Some(std::time::Duration::from_secs(600)))
-        .build()
-        .new_agent()
+    let tls = azlin_tls::ClientTls::strict()
+        .allowing(
+            "*",
+            "a developer tool that calls the public APIs of other companies (Telegram, Google, Anthropic)",
+            "azul-doc reftest",
+            azlin_tls::unix_now(),
+        )
+        .unwrap_or_else(|why| {
+            eprintln!("[tls] the allowance of the reftest tools was not made ({why}): hybrid groups only");
+            azlin_tls::ClientTls::strict()
+        });
+    let agents = azlin_tls::agents::Agents::new(tls, |provider| {
+        let tls_config = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::Rustls)
+            .unversioned_rustls_crypto_provider(provider)
+            .build();
+        ureq::Agent::config_builder()
+            .tls_config(tls_config)
+            .timeout_global(Some(std::time::Duration::from_secs(600)))
+            .build()
+            .new_agent()
+    });
+    agents.agent_for_host("api.telegram.org").clone()
 }
 
 pub const WIDTH: u32 = 1920;

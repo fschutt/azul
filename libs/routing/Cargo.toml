@@ -26,11 +26,12 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 # The download of the tiles (feature `http`): exactly the ureq and rustls azul-layout's `http`
 # builds (the pure-Rust RustCrypto provider, the Mozilla roots), so no crate enters Cargo.lock.
 ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
-rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5", features = ["ureq"], optional = true }
+# The TLS client policy: the hybrid groups for every host, a classical group only for a host the caller names.
+azlin-tls = { path = "../tls", features = ["ureq"], optional = true }
 
 [features]
 default = []
-http = ["dep:ureq", "dep:rustls-rustcrypto"]
+http = ["dep:ureq", "dep:azlin-tls"]
 
 [dev-dependencies]
 # Throwaway roots and a loopback TLS server (azul-core's tls_testing) for the trust tests of
