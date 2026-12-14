@@ -195,6 +195,9 @@ pub struct Server {
     /// What the last look found, and when (seconds since 1970; 0: never).
     pub checks: Vec<Check>,
     pub checked_at: u64,
+    /// The programs of the pages and the runners (azproxy, azci) that were put on the server, one record each. Old files have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<crate::installs::ProgramRecord>,
 }
 
 /// What the user gives to add a server.
@@ -513,6 +516,9 @@ pub struct Workspace {
     /// The pages the company publishes, how each is served, and their versions. Old files have none.
     #[serde(default)]
     pub pages: Pages,
+    /// The networks of machines (Pages VMs, runners) and who is in them. Old files have none. Left out of the file while there are none.
+    #[serde(default, skip_serializing_if = "crate::networks::Networks::is_empty")]
+    pub networks: crate::networks::Networks,
     pub onboarding: Onboarding,
     /// What the user gave for the steps that copy mail to the drive (bucket, region, drop key). Old files have none.
     #[serde(default, skip_serializing_if = "crate::drive_setup::DriveSetup::is_empty")]
@@ -532,7 +538,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default() }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default() }
     }
 }
 
@@ -627,6 +633,7 @@ impl Workspace {
             install: Install::default(),
             checks: Vec::new(),
             checked_at: 0,
+            programs: Vec::new(),
         });
         Ok(Added { id, notes })
     }

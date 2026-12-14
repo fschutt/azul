@@ -3201,3 +3201,51 @@ azworkspace-kept-delete-lead = Das Geheimnis wird mit allen Versionen gelöscht.
 azworkspace-kept-delete-runners = Diese Runner dürfen es jetzt sehen: { $runners }. Der Name wird aus ihren Listen entfernt.
 azworkspace-kept-delete-other-scope = Ein Geheimnis desselben Namens in einem anderen Geltungsbereich bleibt, deshalb sehen die Runner den Namen weiterhin.
 azworkspace-kept-delete-go = Geheimnis löschen
+
+# Netze, die Programme auf einem Server, das Netz der Runner.
+azworkspace-networks-kind-pages = Pages-Netz
+azworkspace-networks-kind-runners = Runner-Netz
+azworkspace-networks-not-allowed = Nur Admins und Inhaber des Arbeitsbereichs dürfen die Netze ändern.
+azworkspace-networks-name-empty = Einen Namen für das Netz eingeben.
+azworkspace-networks-name-invalid = Ein Netzname hat höchstens { $max } Buchstaben, Ziffern, Punkte, Bindestriche oder Unterstriche und beginnt nicht mit einem Punkt oder Bindestrich.
+azworkspace-networks-exists = Ein Netz namens { $name } gibt es schon.
+azworkspace-networks-limit = Es kann höchstens { $max } Netze geben.
+azworkspace-networks-unknown = Netz nicht gefunden.
+azworkspace-networks-in-use = { $count ->
+    [one] Das Netz liefert noch eine Seite aus. Zuerst die Seite verschieben.
+   *[other] Das Netz liefert noch { $count } Seiten aus. Zuerst diese verschieben.
+}
+azworkspace-networks-limit-members = Ein Netz nimmt höchstens { $max } Server auf.
+azworkspace-networks-member-needs-program = { $program } ist auf diesem Server noch nicht installiert. Zuerst installieren.
+azworkspace-pages-limit-networks = Eine Seite darf von höchstens { $max } Netzen ausgeliefert werden.
+azworkspace-pages-network-needs-proxy = Nur eine Seite, die von den eigenen Servern ausgeliefert wird, kann ein Netz haben.
+azworkspace-pages-vm-from-network = Die Server dieser Seite ergeben sich aus ihren Netzen. Stattdessen die Netze ändern.
+azworkspace-pages-rollout-needs-proxy = Nur eine Seite, die von den eigenen Servern ausgeliefert wird, hat Versionen zum Ausrollen.
+azworkspace-pages-rollout-needs-network = Die Seite zuerst in ein Netz mit einem Server legen.
+azworkspace-pages-rollout-percent = Ein Rollout erreicht 1 bis 100 Prozent der Besucher.
+azworkspace-pages-rollout-no-live = Noch ist keine Version aktiv. Die erste auf 100 Prozent ausrollen.
+azworkspace-pages-rollout-same = Diese Version ist schon die aktive.
+azworkspace-pages-preview-minutes = Eine Vorschau dauert zwischen { $least } und { $most } Minuten.
+azworkspace-pages-state-differs = { $count ->
+    [one] Ein Server stimmt mit den anderen nicht überein
+   *[other] { $count } Server stimmen mit den anderen nicht überein
+}
+azworkspace-pages-state-rollout = { $version } geht an { $percent } Prozent der Besucher
+azworkspace-pages-agree-unknown = Noch nicht gefragt, ob die Server übereinstimmen
+azworkspace-pages-agree-all = { $count ->
+    [one] Der Server ist wie vorgesehen
+   *[other] Alle { $count } Server stimmen überein
+}
+azworkspace-pages-agree-differs = { $agree } von { $total } Servern stimmen überein. Diese nicht: { $vms }
+azworkspace-program-step-connect = Verbinden und den Host-Schlüssel prüfen
+azworkspace-program-step-copy = Das Programm auf den Server kopieren
+azworkspace-program-step-install = Benutzer, Ordner und Dienst einrichten
+azworkspace-program-step-check = Prüfen, ob es antwortet
+azworkspace-program-failed = Die Installation wurde abgebrochen. Das Protokoll nennt den Grund.
+azworkspace-program-failed-at = Die Installation wurde bei Schritt { $step } von { $of } abgebrochen. Das Protokoll nennt den Grund.
+azworkspace-program-unreachable = Der Server antwortet nicht.
+azworkspace-program-host-key-changed = Der Host-Schlüssel des Servers ist nicht der bestätigte. Prüfen, ob es noch der eigene Server ist.
+azworkspace-program-not-built = { $what } ist noch nicht gebaut. Was hier zu sehen ist, sind Beispieldaten.
+azworkspace-program-needs-role = Der Server braucht zuerst die Rolle für { $program }.
+azworkspace-program-needs-host-key = Zuerst den Host-Schlüssel von { $vm } bestätigen.
+azworkspace-program-name-taken = Ein anderer Server hat schon ein Programm namens { $name }.

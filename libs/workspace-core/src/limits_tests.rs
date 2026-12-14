@@ -16,6 +16,12 @@ fn the_defaults_are_the_documented_realistic_caps() {
 }
 
 #[test]
+fn the_caps_of_networks_follow_what_azproxy_takes() {
+    let limits = Limits::default();
+    assert_eq!((limits.network_vms, limits.page_previews, limits.networks), (15, 8, 32));
+}
+
+#[test]
 fn no_cap_is_zero() {
     let limits = Limits::default();
     for cap in [
@@ -39,6 +45,13 @@ fn no_cap_is_zero() {
         limits.teams,
         limits.grants,
         limits.saved_file_bytes,
+        limits.networks,
+        limits.network_vms,
+        limits.page_networks,
+        limits.page_previews,
+        limits.rollout_history,
+        limits.machines,
+        limits.join_requests,
     ] {
         assert!(cap > 0);
     }

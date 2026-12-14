@@ -21,7 +21,9 @@ use crate::{
     checks::{Check, Level},
     dns_writer::Wanted,
     limits::{cap_text, Limits},
+    networks::{heal_page_networks, NetworkKind},
     page_link::{parse_share_link, public_name, ShareLink, SharePart},
+    pages_net::{Preview, ProxyReport, Rollout, RolloutEvent},
     words::{Outcome, Words},
 };
 
@@ -94,6 +96,21 @@ pub struct Page {
     pub checks: Vec<Check>,
     /// When it was looked at (seconds since 1970; 0: never).
     pub checked_at: u64,
+    /// The networks that serve it (a Proxy page): its machines are theirs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub networks: Vec<Id>,
+    /// The share of the visitors that gets a staged version, while the others keep the live one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollout: Option<Rollout>,
+    /// What was rolled out and when, the oldest first: what a watcher of a release reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<RolloutEvent>,
+    /// The preview links in force: the version and the end of each, never the link.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previews: Vec<Preview>,
+    /// What each machine reported at the last look, one report each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reports: Vec<ProxyReport>,
 }
 
 /// The pages' side of the workspace.
@@ -119,7 +136,7 @@ impl Pages {
         self.list.iter().find(|p| p.id == id)
     }
 
-    fn get_mut(&mut self, id: &str) -> Option<&mut Page> {
+    pub(crate) fn get_mut(&mut self, id: &str) -> Option<&mut Page> {
         self.list.iter_mut().find(|p| p.id == id)
     }
 
@@ -161,6 +178,15 @@ pub struct PageRow {
     pub level: Level,
     /// The state in words.
     pub state: Words,
+    /// The names of the networks that serve it (a Proxy page).
+    pub networks: Vec<String>,
+    /// The versions that wait after the live one.
+    pub staged: Vec<String>,
+    /// The share of the visitors that gets a staged version: its label and the percent.
+    pub rollout: Option<(String, u8)>,
+    /// Whether every machine of the network says the same, in words, and how bad it is when not.
+    pub agree: Words,
+    pub agree_level: Level,
 }
 
 /// One line of the list of Pages VMs.
@@ -184,6 +210,15 @@ fn limit(key: &str, max: usize) -> Words {
 
 fn lower(text: &str) -> String {
     text.trim().to_lowercase()
+}
+
+/// How a machine answers: the worst thing its last look found, or that it has not been heard from.
+pub(crate) fn server_report_state(server: &Server) -> (Level, Words) {
+    match server.checks.iter().max_by_key(|c| c.level) {
+        None => (Level::Warn, Words::new("azworkspace-pages-vm-state-unknown")),
+        Some(check) if check.level == Level::Ok => (Level::Ok, Words::new("azworkspace-pages-vm-state-ok")),
+        Some(check) => (check.level, check.words.clone()),
+    }
 }
 
 /// The name of a file for a page: a name and no path, ending in `.sdt`.
@@ -261,6 +296,9 @@ impl Workspace {
                 if let Some(quiet) = vms.iter().find(|s| server_level(s) == Level::Warn) {
                     return (Level::Warn, Words::new("azworkspace-pages-state-vm-quiet").arg("vm", &quiet.name));
                 }
+                if let crate::pages_net::Agreement::Differs { odd, .. } = self.page_agreement(page) {
+                    return (Level::Warn, Words::new("azworkspace-pages-state-differs").arg("count", odd.len()));
+                }
             }
         }
         if let Some(check) = page.checks.iter().max_by_key(|c| c.level).filter(|c| c.level > Level::Ok) {
@@ -268,6 +306,9 @@ impl Workspace {
         }
         if page.live.is_none() {
             return (Level::Warn, Words::new("azworkspace-pages-state-no-version"));
+        }
+        if let Some(rollout) = &page.rollout {
+            return (Level::Ok, Words::new("azworkspace-pages-state-rollout").arg("version", &rollout.version).arg("percent", rollout.percent));
         }
         let ok = match page.mode {
             PageMode::Link => "azworkspace-pages-state-link-ok",
@@ -284,6 +325,7 @@ impl Workspace {
             .iter()
             .map(|page| {
                 let (level, state) = self.page_state(page, today);
+                let (agree, agree_level) = self.page_agreement(page).words(&|proxy| self.proxy_label(proxy));
                 PageRow {
                     id: page.id.clone(),
                     name: page.name.clone(),
@@ -296,6 +338,11 @@ impl Workspace {
                     link: page.link.clone(),
                     level,
                     state,
+                    networks: self.networks_of_page(page).iter().map(|n| n.name.clone()).collect(),
+                    staged: page.staged_versions().iter().map(|v| v.label.clone()).collect(),
+                    rollout: page.rollout.as_ref().map(|r| (r.version.clone(), r.percent)),
+                    agree,
+                    agree_level,
                 }
             })
             .collect()
@@ -307,19 +354,14 @@ impl Workspace {
         self.pages_vm_servers()
             .into_iter()
             .map(|server| {
-                let worst = server.checks.iter().max_by_key(|c| c.level);
-                let (level, state) = match worst {
-                    None => (Level::Warn, Words::new("azworkspace-pages-vm-state-unknown")),
-                    Some(check) if check.level == Level::Ok => (Level::Ok, Words::new("azworkspace-pages-vm-state-ok")),
-                    Some(check) => (check.level, check.words.clone()),
-                };
+                let (level, state) = server_report_state(server);
                 PagesVmRow {
                     id: server.id.clone(),
                     name: server.name.clone(),
                     host: server.host.clone(),
                     level,
                     state,
-                    version: server.install.version.clone(),
+                    version: server.programs.iter().find(|r| r.program == crate::installs::Program::Azproxy).map(|r| r.version.clone()).or_else(|| server.install.version.clone()),
                     pages: self.pages.list.iter().filter(|p| p.mode == PageMode::Proxy && p.vms.contains(&server.id)).count(),
                 }
             })
@@ -382,7 +424,7 @@ impl Workspace {
         Ok(Wanted::page(&zone, &page.address, &ips))
     }
 
-    fn may_change_pages(&self, c: &PagesCtx<'_>) -> Outcome<()> {
+    pub(crate) fn may_change_pages(&self, c: &PagesCtx<'_>) -> Outcome<()> {
         let person = self.person(c.actor).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", c.actor))?;
         if person.role.allows(Action::ManageServers) {
             Ok(())
@@ -391,7 +433,7 @@ impl Workspace {
         }
     }
 
-    fn the_page(&mut self, id: &str) -> Outcome<&mut Page> {
+    pub(crate) fn the_page(&mut self, id: &str) -> Outcome<&mut Page> {
         self.pages.get_mut(id).ok_or_else(|| Words::new("azworkspace-pages-unknown"))
     }
 
@@ -438,6 +480,11 @@ impl Workspace {
             cert_until: None,
             checks: Vec::new(),
             checked_at: 0,
+            networks: Vec::new(),
+            rollout: None,
+            history: Vec::new(),
+            previews: Vec::new(),
+            reports: Vec::new(),
         });
         self.pages.rev += 1;
         Ok(Added { id, notes: cut.into_iter().collect() })
@@ -486,6 +533,10 @@ impl Workspace {
                 page.address.clear();
                 page.vms.clear();
                 page.cert_until = None;
+                page.networks.clear();
+                page.rollout = None;
+                page.previews.clear();
+                page.reports.clear();
             }
             PageMode::Proxy => {
                 if page.link.take().is_some() {
@@ -531,6 +582,9 @@ impl Workspace {
         self.may_change_pages(c)?;
         if self.pages.get(id).ok_or_else(|| Words::new("azworkspace-pages-unknown"))?.mode != PageMode::Proxy {
             return Err(Words::new("azworkspace-pages-vm-needs-proxy"));
+        }
+        if self.pages.get(id).is_some_and(|p| !p.networks.is_empty()) {
+            return Err(Words::new("azworkspace-pages-vm-from-network"));
         }
         if on && !self.pages_vm_servers().iter().any(|s| s.id == vm) {
             return Err(Words::new("azworkspace-pages-vm-not-a-vm"));
@@ -627,6 +681,7 @@ impl Workspace {
         }
         page.follow_newest = page.versions.last().is_some_and(|v| v.label == label);
         page.live = Some(label.to_string());
+        page.rollout = None;
         self.pages.rev += 1;
         Ok(())
     }
@@ -639,6 +694,12 @@ impl Workspace {
     pub fn roll_back_page(&mut self, c: &PagesCtx<'_>, id: &str) -> Outcome<String> {
         self.may_change_pages(c)?;
         let page = self.the_page(id)?;
+        if page.rollout.take().is_some() {
+            // the visitors go back to the live version: nothing older is needed
+            let live = page.live.clone().ok_or_else(|| Words::new("azworkspace-pages-no-older"))?;
+            self.pages.rev += 1;
+            return Ok(live);
+        }
         let at = page.live.as_ref().and_then(|live| page.versions.iter().position(|v| v.label == *live));
         let older = at.and_then(|at| at.checked_sub(1)).and_then(|at| page.versions.get(at)).ok_or_else(|| Words::new("azworkspace-pages-no-older"))?;
         let label = older.label.clone();
@@ -661,7 +722,7 @@ impl Workspace {
         let label = format!("v{}", page.next_version);
         page.next_version += 1;
         page.versions.push(PageVersion { label: label.clone(), day: today });
-        if page.follow_newest {
+        if page.follow_newest && page.rollout.is_none() {
             page.live = Some(label.clone());
         }
         while page.versions.len() > limits.page_versions {
@@ -672,6 +733,11 @@ impl Workspace {
                 None => break,
             }
         }
+        let kept: Vec<String> = page.versions.iter().map(|v| v.label.clone()).collect();
+        if page.rollout.as_ref().is_some_and(|r| !kept.contains(&r.version)) {
+            page.rollout = None;
+        }
+        page.previews.retain(|p| kept.contains(&p.version));
         self.pages.rev += 1;
         Ok(label)
     }
@@ -713,8 +779,9 @@ impl Workspace {
 
     // ---- when the machines change ----
 
-    /// A server is gone: the pages do not name it any more.
+    /// A server is gone: the networks and the pages do not name it any more.
     pub(crate) fn forget_server_in_pages(&mut self, server: &str) {
+        self.forget_server_in_networks(server);
         let mut changed = false;
         for page in &mut self.pages.list {
             let before = page.vms.len();
@@ -744,14 +811,20 @@ impl Workspace {
             }
         });
         dropped += before - self.pages.list.len();
+        dropped += self.heal_networks(limits);
+        let known: Vec<Id> = self.networks.list.iter().filter(|n| n.kind == NetworkKind::Pages).map(|n| n.id.clone()).collect();
         for page in &mut self.pages.list {
+            dropped += heal_page_networks(page, &known, limits);
+            let networked = !page.networks.is_empty();
             let vms = page.vms.len();
             let mut once: Vec<Id> = Vec::new();
             page.vms.retain(|v| vm_ids.contains(v) && !once.contains(v) && {
                 once.push(v.clone());
                 true
             });
-            page.vms.truncate(limits.page_vms);
+            if !networked {
+                page.vms.truncate(limits.page_vms);
+            }
             dropped += vms - page.vms.len();
             match page.mode {
                 PageMode::Link => {
@@ -769,6 +842,24 @@ impl Workspace {
                 page.live = page.versions.last().map(|v| v.label.clone());
                 dropped += 1;
             }
+            if page.rollout.as_ref().is_some_and(|r| page.live.is_none() || !page.versions.iter().any(|v| v.label == r.version)) {
+                page.rollout = None;
+                dropped += 1;
+            }
+            let previews = page.previews.len();
+            page.previews.retain(|p| page.versions.iter().any(|v| v.label == p.version));
+            page.previews.truncate(limits.page_previews);
+            dropped += previews - page.previews.len();
+            let surplus = page.history.len().saturating_sub(limits.rollout_history);
+            page.history.drain(..surplus);
+        }
+        // the machines and the reports of a page that has networks are the networks'; a page without has no reports
+        self.resync_pages();
+        for page in &mut self.pages.list {
+            if page.networks.is_empty() {
+                page.reports.clear();
+            }
+            page.reports.truncate(limits.network_vms.saturating_mul(limits.page_networks));
         }
         let mut notes = Vec::new();
         if dropped > 0 {

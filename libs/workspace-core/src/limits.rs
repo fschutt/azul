@@ -74,6 +74,20 @@ pub struct Limits {
     pub page_vms: usize,
     /// Versions of one page the list keeps: 50.
     pub page_versions: usize,
+    /// Networks of machines in one workspace (Pages VMs or runners): 32.
+    pub networks: usize,
+    /// Machines in one network: 15 (the most a network of azproxy takes).
+    pub network_vms: usize,
+    /// Networks that serve one page: 4.
+    pub page_networks: usize,
+    /// Preview links in force on one page: 8 (the most a site of azproxy takes).
+    pub page_previews: usize,
+    /// Steps of the rollout history of one page the list keeps: 50.
+    pub rollout_history: usize,
+    /// Machines of the mesh the window lists: 200.
+    pub machines: usize,
+    /// Requests to join the mesh the window lists: 32.
+    pub join_requests: usize,
     /// The name of a page's file, in characters (the longest name most file systems take): 255.
     pub file_chars: usize,
     /// A share link, in characters: 4096.
@@ -117,6 +131,13 @@ impl Default for Limits {
             store_token_chars: 8192,
             page_vms: 8,
             page_versions: 50,
+            networks: 32,
+            network_vms: 15,
+            page_networks: 4,
+            page_previews: 8,
+            rollout_history: 50,
+            machines: 200,
+            join_requests: 32,
             file_chars: 255,
             link_chars: 4096,
             saved_file_bytes: 16 * 1024 * 1024,

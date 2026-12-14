@@ -70,6 +70,10 @@
 //! | [`pages`] | the pages: Link or Proxy, address, Pages VMs, versions, rolling back, pausing, the DNS lines of a Proxy page |
 //! | [`page_link`] | a pasted share link read into what the workspace keeps and the part that opens the page, which it does not |
 //! | [`pages_sample`] | a workspace with pages and Pages VMs, for the pictures and the tests of the screens |
+//! | [`networks`] | networks of machines (Pages VMs, runners) administered like teams: members, the name each program goes by, the pages a network hosts, what a network should be for the machines |
+//! | [`pages_net`] | what a Proxy page does on its networks: staged versions, rollout shares and their history, previews, what each machine reports and whether they agree, and the plans that go to the machines |
+//! | [`installs`] | putting azproxy or azci on a server over ssh: the plan, the four counted steps, the seam, and the command line the same thing is in a terminal |
+//! | [`cli_line`] | one command line, quoted for a shell: what a button of the window equals |
 //! | [`metrics`] | monitoring: the sources, the dashboards, the alerts, what the workspace file keeps of them |
 //!
 //! No global state: every owner is a struct. No network and no server in the unit tests: each
@@ -100,7 +104,11 @@ pub mod key_store;
 pub mod limits;
 pub mod move_dns;
 pub mod page_link;
+pub mod cli_line;
+pub mod installs;
+pub mod networks;
 pub mod pages;
+pub mod pages_net;
 pub mod pages_sample;
 pub mod provider_epik;
 pub mod metrics;

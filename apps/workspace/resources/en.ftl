@@ -3201,3 +3201,51 @@ azworkspace-kept-delete-lead = The secret is deleted with all its versions. It i
 azworkspace-kept-delete-runners = These runners may see it now: { $runners }. The name leaves their lists.
 azworkspace-kept-delete-other-scope = A secret of the same name in another scope stays, so the runners keep seeing the name.
 azworkspace-kept-delete-go = Delete the secret
+
+# Networks, the programs on a server, the mesh of runners.
+azworkspace-networks-kind-pages = Pages network
+azworkspace-networks-kind-runners = Runner mesh
+azworkspace-networks-not-allowed = Only admins and owners of the workspace may change the networks.
+azworkspace-networks-name-empty = Enter a name for the network.
+azworkspace-networks-name-invalid = A network name has at most { $max } letters, digits, dots, dashes or underscores, and does not start with a dot or a dash.
+azworkspace-networks-exists = A network called { $name } is there already.
+azworkspace-networks-limit = There can be at most { $max } networks.
+azworkspace-networks-unknown = Network not found.
+azworkspace-networks-in-use = { $count ->
+    [one] The network still serves one page. Move the page first.
+   *[other] The network still serves { $count } pages. Move them first.
+}
+azworkspace-networks-limit-members = A network takes at most { $max } servers.
+azworkspace-networks-member-needs-program = { $program } is not on this server yet. Install it first.
+azworkspace-pages-limit-networks = A page may be served by at most { $max } networks.
+azworkspace-pages-network-needs-proxy = Only a page that your own servers serve can have a network.
+azworkspace-pages-vm-from-network = The servers of this page come from its networks. Change the networks instead.
+azworkspace-pages-rollout-needs-proxy = Only a page that your own servers serve has versions to roll out.
+azworkspace-pages-rollout-needs-network = Put the page in a network with a server first.
+azworkspace-pages-rollout-percent = A rollout reaches 1 to 100 percent of the visitors.
+azworkspace-pages-rollout-no-live = No version is live yet. Roll the first one out to 100 percent.
+azworkspace-pages-rollout-same = This version is the live one already.
+azworkspace-pages-preview-minutes = A preview lasts between { $least } and { $most } minutes.
+azworkspace-pages-state-differs = { $count ->
+    [one] One server does not agree with the others
+   *[other] { $count } servers do not agree with the others
+}
+azworkspace-pages-state-rollout = { $version } goes to { $percent } percent of the visitors
+azworkspace-pages-agree-unknown = Not asked yet whether the servers agree
+azworkspace-pages-agree-all = { $count ->
+    [one] The server is as it should be
+   *[other] All { $count } servers agree
+}
+azworkspace-pages-agree-differs = { $agree } of { $total } servers agree. These do not: { $vms }
+azworkspace-program-step-connect = Connect and check the host key
+azworkspace-program-step-copy = Copy the program to the server
+azworkspace-program-step-install = Set up the user, the folders and the service
+azworkspace-program-step-check = Check that it answers
+azworkspace-program-failed = The install stopped. The log has the reason.
+azworkspace-program-failed-at = The install stopped at step { $step } of { $of }. The log has the reason.
+azworkspace-program-unreachable = The server does not answer.
+azworkspace-program-host-key-changed = The host key of the server is not the one you confirmed. Check that it is still your server.
+azworkspace-program-not-built = { $what } is not built yet. What you see here is sample data.
+azworkspace-program-needs-role = The server needs the role for { $program } first.
+azworkspace-program-needs-host-key = Confirm the host key of { $vm } first.
+azworkspace-program-name-taken = Another server has a program called { $name } already.
