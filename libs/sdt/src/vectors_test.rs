@@ -303,6 +303,8 @@ fn fixed_files() -> Vec<(&'static str, Vec<u8>)> {
 /// 49353721252 on ubuntu-22.04 (x86_64). They have not been run on another platform (CUT.md, "Tests").
 const VECTOR_08_FILE_SHA256: &str = "e62aa496128c3d1dbe4e4e1d5ef1cd06a844888322c635b3da7bd79810385916";
 const VECTOR_08_ROOT: &str = "ab48cada3056323fd9601a5211b69c7b7b570f24acf133e6e14cf8f3b47ba6a7";
+/// The whole file of vector 8 under suite 3 (measured by run 49384352733, Linux x86-64): the slots and the footer differ from suite 1.
+const VECTOR_08_V3_FILE_SHA256: &str = "aa0ffed101db6576902767f03e0e9074b768bd5774e0972741ccdeee88848cff";
 
 #[test]
 fn vector_08_fixed_inputs_give_the_same_bytes_on_every_platform() {
@@ -325,10 +327,8 @@ fn vector_08_v3_fixed_inputs_give_the_same_bytes_under_suite_three_and_the_same_
     let file_hash = hex(&Suite::V3.digest(&[&bytes]));
     let container = open_bridge(bytes, &keys).unwrap();
     let root = hex(&container.root());
-    // The value of the whole file is printed for the commit that pins it (the first run of a runner that has this code).
-    println!("VECTOR_08_V3 file {file_hash} root {root}");
     // The blocks are made of SHA-256 and AES-256-GCM in both suites, so the tree and its root are those of vector 8.
-    assert_eq!(root.as_str(), VECTOR_08_ROOT);
+    assert_eq!((file_hash.as_str(), root.as_str()), (VECTOR_08_V3_FILE_SHA256, VECTOR_08_ROOT), "pin these two values");
 }
 
 // 9. The same tree with a new container id

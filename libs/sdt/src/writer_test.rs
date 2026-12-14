@@ -416,11 +416,12 @@ fn the_same_page_under_suite_three_is_a_larger_file_with_the_same_blocks() {
     let (v1, v3) = (keyset(), keyset_v3());
     let files = [("/index.html", b"<p>i</p>".to_vec())];
     let (old, new) = (quick(&v1, &files), quick(&v3, &files));
-    assert_eq!(old.len() % 4096, 0);
     assert!(new.len() > old.len(), "the slots and the footer of suite 3 are larger: {} and {} bytes", new.len(), old.len());
     let (old_prelude, _) = crate::prelude::decode_head(&old).unwrap();
     let (new_prelude, _) = crate::prelude::decode_head(&new).unwrap();
     assert_eq!((old_prelude.suite, new_prelude.suite), (1, 3));
+    // two slots of suite 3 still fit the first 4096 bytes: the head is as long as the head of suite 1
+    assert_eq!((crate::prelude::head_len(&old).unwrap(), crate::prelude::head_len(&new).unwrap()), (4096, 4096));
     // the page is split into the same blocks: only the slots and the footer differ
     assert_eq!((old_prelude.block_count, old_prelude.block_log2), (new_prelude.block_count, new_prelude.block_log2));
 }
