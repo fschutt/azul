@@ -1,4 +1,22 @@
 //! Native list view widget with column headers, row selection, and sorting indicators.
+//!
+//! THOUSANDS OF ROWS: the list is virtualised on request. The app hands the WINDOW of rows it
+//! rendered ([`ListView::rows`], starting at [`ListView::first_row`] of [`ListView::total_rows`],
+//! each [`ListView::row_height`] px tall); the list draws a spacer for the rows above the window
+//! and one for the rows below it, so the box scrolls over the whole list and its scroll bar is the
+//! whole list's. A window of 100,000 rows is as many nodes as the rows handed in (a few dozen),
+//! built in a millisecond, whichever rows they are. When a scroll settles the list tells the app
+//! which rows are in view ([`ListViewState::first_visible_row`]), and the app rebuilds with those
+//! rows and a margin around them. A list handed all of its rows is not windowed and is built as it
+//! always was.
+//!
+//! KEYBOARD (WAI-ARIA APG listbox): the rows are ONE Tab stop - the selected row, or the first row
+//! of the window. Up and Down move to the neighbouring row and hold at the ends of the whole list,
+//! Home and End jump to its first and last row. A selection follows the focus and is reported
+//! through `on_row_click`. A key that aims at a row the window does not hold scrolls the box to
+//! that row and reports it the same way, so the app hands the window that holds it. A screen
+//! reader hears the place of a row in the whole list (`position_in_set`) and the size of the
+//! list (`size_of_set`).
 
 use alloc::vec::Vec;
 
@@ -148,6 +166,77 @@ fn stacked(
         &base,
         &CssPropertyWithConditionsVec::from_vec(extra.to_vec()),
     )
+}
+
+/// The key of a row of a windowed list: a row is the same row, with its focus
+/// and its hover, whichever window it is built in.
+const ROW_KEY: u8 = 0x4c;
+
+/// A windowed list is a column that may shrink below its content: its rows box
+/// is the one that scrolls.
+static WINDOWED_LIST: &[CssPropertyWithConditions] = &[
+    CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
+    CssPropertyWithConditions::simple(CssProperty::const_flex_direction(
+        LayoutFlexDirection::Column,
+    )),
+    CssPropertyWithConditions::simple(CssProperty::const_min_height(LayoutMinHeight::const_px(0))),
+];
+
+/// The rows box of a windowed list: it takes the room the list has left under
+/// the header and scrolls the rows, the spacers included.
+static WINDOWED_ROWS_BOX: &[CssPropertyWithConditions] = &[
+    CssPropertyWithConditions::simple(CssProperty::const_flex_grow(LayoutFlexGrow::const_new(1))),
+    CssPropertyWithConditions::simple(CssProperty::const_min_height(LayoutMinHeight::const_px(0))),
+    CssPropertyWithConditions::simple(CssProperty::const_overflow_y(LayoutOverflow::Auto)),
+];
+
+/// A row of a windowed list is exactly `row_px` tall and never grows or
+/// shrinks, so the spacers stand for as many px as the rows they replace.
+fn windowed_row_extra(row_px: usize) -> [CssPropertyWithConditions; 5] {
+    #[allow(clippy::cast_precision_loss)]
+    let px = row_px as f32;
+    [
+        decl::px_height(px),
+        decl::no_shrink(),
+        decl::grow(0),
+        CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
+        decl::overflow_y_hidden(),
+    ]
+}
+
+/// The heights in px of the spacers above and below a window of `rows_len`
+/// rows that starts at `first_row` in a list of `total_rows` rows of `row_px`
+/// each: the rows they stand for, the app's `scroll_offset` on top, and - when
+/// the app names the height of the whole content - whatever is left of it
+/// under the window.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+fn spacer_heights(
+    first_row: usize,
+    rows_len: usize,
+    total_rows: usize,
+    row_px: usize,
+    extra_top_px: f32,
+    built_px: f32,
+    content_px: Option<f32>,
+) -> (f32, f32) {
+    let top = first_row as f32 * row_px as f32 + extra_top_px;
+    let bottom = match content_px {
+        Some(content) => (content - top - built_px).max(0.0),
+        None => total_rows.saturating_sub(first_row.saturating_add(rows_len)) as f32 * row_px as f32,
+    };
+    (top, bottom)
+}
+
+/// A spacer `px` tall: the rows above or below the window of a windowed list.
+fn window_spacer(px: f32, which: &'static str) -> Dom {
+    Dom::create_div()
+        .with_css_props(CssPropertyWithConditionsVec::from_vec(vec![
+            decl::px_height(px),
+            decl::no_shrink(),
+            decl::grow(0),
+        ]))
+        .with_key((ROW_KEY, which))
 }
 
 /// The class every row carries: how the arrow-key handler finds the rows.
@@ -323,6 +412,12 @@ pub struct ListViewState {
     pub current_scroll_position: LogicalPosition,
     /// Current height of the row container
     pub current_content_height: LogicalSize,
+    /// Index in the whole list of the first row in view: at build time the first row the list drew, after a scroll the row at the top edge of the box.
+    pub first_visible_row: usize,
+    /// Index in the whole list one past the last row in view: at build time one past the last row the list drew, after a scroll the first row below the box.
+    pub end_visible_row: usize,
+    /// The number of rows of the whole list: the rows handed in unless the list is windowed (`ListView::with_window`).
+    pub total_rows: usize,
 }
 
 /// List view, optionally able to lazy-load data
@@ -358,6 +453,12 @@ pub struct ListView {
     ///
     /// Up, Down, Home, and End keys move selection and report the new row through `on_row_click` to be persisted on rebuild.
     pub selected_row: OptionUsize,
+    /// Index in the whole list of the first row of `rows` (0 unless the list is windowed, see `with_window`).
+    pub first_row: usize,
+    /// The number of rows of the whole list; 0 means that `rows` are all of them. A windowed list draws spacers for the rows it was not handed, so the scroll bar and the position stay those of the whole list.
+    pub total_rows: usize,
+    /// The height of a row in px; the spacers of a windowed list are as many of these as the rows they stand for. A row that knows its own `height` keeps it.
+    pub row_height: usize,
     /// Widget theme override (`with_theme`), or `None` to follow the application theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`).
     pub theme: OptionUiTheme,
 }
@@ -377,10 +478,17 @@ impl Default for ListView {
             on_column_click: None.into(),
             on_row_click: None.into(),
             selected_row: None.into(),
+            first_row: 0,
+            total_rows: 0,
+            row_height: DEFAULT_ROW_PX,
             theme: OptionUiTheme::None,
         }
     }
 }
+
+/// A row's height in px when the app names none: what the spacers of a
+/// windowed list count in.
+const DEFAULT_ROW_PX: usize = 24;
 
 /// Row of the `ListView`
 #[derive(Debug, Clone)]
@@ -516,6 +624,22 @@ impl ListView {
     /// Sets the selected row index that holds the list's single Tab stop (defaults to the first row when `None` or out of range).
     pub const fn set_selected_row(&mut self, selected_row: OptionUsize) {
         self.selected_row = selected_row;
+    }
+
+    /// The window: `rows` are rows `first_row..` of a list of `total_rows`, each `row_height` px tall.
+    ///
+    /// The list draws a spacer for the rows above the window and one for the rows below it, so the scroll box has the size of the whole list whichever window is drawn. When a scroll settles, `on_lazy_load_scroll` tells the app which rows are in view (`ListViewState::first_visible_row`, `end_visible_row`); the app hands the next window and rebuilds. Hand the rows in view and a margin around them, and move the window before the selection leaves it: a key that aims at a row outside the window reports it through `on_row_click` and scrolls the box to it.
+    pub const fn set_window(&mut self, first_row: usize, total_rows: usize, row_height: usize) {
+        self.first_row = first_row;
+        self.total_rows = total_rows;
+        self.row_height = row_height;
+    }
+
+    /// Builder method for `set_window`.
+    #[must_use]
+    pub const fn with_window(mut self, first_row: usize, total_rows: usize, row_height: usize) -> Self {
+        self.set_window(first_row, total_rows, row_height);
+        self
     }
 
     /// Pin the widget theme: the list keeps this look whatever the app theme
@@ -692,28 +816,45 @@ impl ListView {
     }
 
     /// [`Self::dom`] before the layout defaults of its root move below the app's css.
+    #[allow(clippy::too_many_lines)]
     fn dom_with_defaults(self) -> Dom {
         let look = look_for(self.theme);
+        let rows_len = self.rows.as_ref().len();
+        // The window: the rows handed in are rows `first_row..` of the whole list.
+        let first_row = self.first_row;
+        let total_rows = self.total_rows.max(first_row.saturating_add(rows_len));
+        let row_px = self.row_height.max(1);
+        let extra_top_px = self.scroll_offset.to_pixels_internal(16.0, 16.0).max(0.0);
+        let windowed = first_row > 0
+            || total_rows > first_row.saturating_add(rows_len)
+            || extra_top_px > 0.0
+            || self.content_height.is_some();
         // Snapshot the state handed to row/column click callbacks. Runtime-only
         // fields (scroll position / content height) aren't known at build time,
         // so they default to zero; columns/sorted_by/row-count/scroll-offset are.
         let state = ListViewState {
             columns: self.columns.clone(),
             sorted_by: self.sorted_by,
-            current_row_count: self.rows.as_ref().len(),
+            current_row_count: rows_len,
             scroll_offset: self.scroll_offset,
             current_scroll_position: LogicalPosition::zero(),
             current_content_height: LogicalSize::zero(),
+            first_visible_row: first_row,
+            end_visible_row: first_row.saturating_add(rows_len),
+            total_rows,
         };
         let on_column_click = self.on_column_click.clone();
         let on_row_click = self.on_row_click.clone();
         let on_lazy_load_scroll = self.on_lazy_load_scroll.clone();
         // WAI-ARIA listbox: the rows are ONE Tab stop - the selected row, or
-        // the first when none is. The arrow keys move within them.
+        // the first when none is. The arrow keys move within them. A window
+        // that does not hold the selected row puts the stop on its nearest
+        // row, so the list can still be tabbed into.
         let row_stop = crate::widgets::roving::stop_index(
             self.selected_row.into_option(),
-            self.rows.as_ref().len(),
-        );
+            total_rows,
+        )
+        .clamp(first_row, first_row.saturating_add(rows_len.saturating_sub(1)));
         // The row the list announces as selected.
         let selected_row = self.selected_row.into_option();
 
@@ -723,7 +864,11 @@ impl ListView {
         let sorted_title_style = stacked(title_style.clone(), &look.title_sorted);
         // A row is plain or a stripe (every other one), the selection over
         // either: the four styles, stacked once rather than per row.
-        let row_style = part(ROW_BASE, &look.row);
+        let mut row_style = part(ROW_BASE, &look.row);
+        if windowed {
+            // The spacers count in rows of one height: a row of a window keeps it.
+            row_style = stacked(row_style, &windowed_row_extra(row_px));
+        }
         let stripe_style = stacked(row_style.clone(), &look.row_alternate);
         let selected_style = stacked(row_style.clone(), &look.row_selected);
         let selected_stripe_style = stacked(stripe_style.clone(), &look.row_selected);
@@ -734,8 +879,156 @@ impl ListView {
             list_classes.push(Class(AzString::from_const_str(marker)));
         }
 
+        // The spacers: the rows above and below the window, in px.
+        #[allow(clippy::cast_precision_loss)]
+        let (top_px, bottom_px) = {
+            let built_px: f32 = self
+                .rows
+                .as_ref()
+                .iter()
+                .map(|row| match row.height.into_option() {
+                    Some(h) => h.to_pixels_internal(16.0, 16.0).max(0.0),
+                    None => row_px as f32,
+                })
+                .sum();
+            spacer_heights(
+                first_row,
+                rows_len,
+                total_rows,
+                row_px,
+                extra_top_px,
+                built_px,
+                self.content_height
+                    .into_option()
+                    .map(|h| h.to_pixels_internal(16.0, 16.0)),
+            )
+        };
+
+        let mut rows_box = Dom::create_div()
+            .with_css_props(CssPropertyWithConditionsVec::from_const_slice(ROWS_BASE))
+            .with_ids_and_classes(ROW_CONTAINER_CLASS);
+        if windowed {
+            // The rows box is the scroll box of the whole list: the rows in
+            // view and their neighbours, between two spacers. A screen reader
+            // is told how many rows the list has in all.
+            rows_box = rows_box
+                .with_css_props(CssPropertyWithConditionsVec::from_vec(decl::on_base(
+                    ROWS_BASE,
+                    WINDOWED_ROWS_BOX,
+                )))
+                .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
+                    role: azul_core::a11y::AccessibilityRole::List,
+                    size_of_set: Some(total_rows).into(),
+                    ..Default::default()
+                });
+        }
+
+        let mut children: Vec<Dom> = Vec::with_capacity(rows_len + 2);
+        if windowed {
+            children.push(window_spacer(top_px, "top"));
+        }
+        for (local_index, row) in self.rows.into_iter().enumerate() {
+            let row_index = first_row + local_index;
+            let style = match (row_index % 2 == 1, selected_row == Some(row_index)) {
+                (false, false) => &row_style,
+                (true, false) => &stripe_style,
+                (false, true) => &selected_style,
+                (true, true) => &selected_stripe_style,
+            };
+            let style = match row.height.into_option() {
+                Some(h) if windowed => {
+                    stacked(style.clone(), &[decl::px_height(h.to_pixels_internal(16.0, 16.0))])
+                }
+                _ => style.clone(),
+            };
+            let mut row_dom = Dom::create_div()
+                .with_css_props(style)
+                .with_ids_and_classes(ROW_CLASS)
+                .with_tab_index(crate::widgets::roving::item_tab_index(
+                    row_index, row_stop,
+                ))
+                // An ITEM of the list, so a reader can say
+                // "3 of 12", and whether it is the selected
+                // one. The NAME comes from the row's own text.
+                .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
+                    role: azul_core::a11y::AccessibilityRole::ListItem,
+                    states: crate::widgets::roving::selection_states(
+                        selected_row == Some(row_index),
+                    ),
+                    // The place in the WHOLE list: the rows above the window are not built.
+                    position_in_set: if windowed {
+                        Some(row_index + 1).into()
+                    } else {
+                        None.into()
+                    },
+                    ..Default::default()
+                })
+                .with_children(
+                    row.cells
+                        .as_ref()
+                        .iter()
+                        .map(|cell| {
+                            Dom::create_div()
+                                .with_css_props(cell_style.clone())
+                                .with_ids_and_classes(CELL_CLASS)
+                                .with_child(cell.clone())
+                        })
+                        .collect::<Vec<_>>()
+                        .into(),
+                );
+            if windowed {
+                // A row is the same row whichever window it is built in, so the
+                // focus and the hover stay with it when the window slides.
+                row_dom = row_dom.with_key((ROW_KEY, row_index));
+            }
+            let row_data = RefAny::new(RowClickData {
+                row_index,
+                first_row,
+                total_rows,
+                row_px,
+                windowed,
+                state: state.clone(),
+                on_row_click: on_row_click.clone(),
+            });
+            // The arrow keys work on every list (focus moves
+            // even when nobody listens for the selection);
+            // the click is wired only when the app set a hook.
+            let key = CoreCallbackData {
+                event: EventFilter::Focus(azul_core::events::FocusEventFilter::VirtualKeyDown),
+                refany: row_data.clone(),
+                callback: CoreCallback {
+                    cb: on_list_view_row_key as usize,
+                    ctx: OptionRefAny::None,
+                },
+            };
+            children.push(match &on_row_click {
+                OptionListViewOnRowClick::Some(_) => row_dom.with_callbacks(
+                    vec![
+                        CoreCallbackData {
+                            event: EventFilter::Hover(HoverEventFilter::Click),
+                            refany: row_data,
+                            callback: CoreCallback {
+                                cb: on_list_view_row_click as usize,
+                                ctx: OptionRefAny::None,
+                            },
+                        },
+                        key,
+                    ]
+                    .into(),
+                ),
+                OptionListViewOnRowClick::None => row_dom.with_callbacks(vec![key].into()),
+            });
+        }
+        if windowed {
+            children.push(window_spacer(bottom_px, "bottom"));
+        }
+
         Dom::create_div()
-            .with_css_props(part(LIST_BASE, &look.list))
+            .with_css_props(if windowed {
+                stacked(part(LIST_BASE, &look.list), WINDOWED_LIST)
+            } else {
+                part(LIST_BASE, &look.list)
+            })
             .with_ids_and_classes(IdOrClassVec::from_vec(list_classes))
             .with_children(DomVec::from_vec(vec![
                 // header
@@ -786,94 +1079,8 @@ impl ListView {
                             .into(),
                     ),
                 // rows
-                lazy_rows(
-                    on_lazy_load_scroll,
-                    &state,
-                    Dom::create_div()
-                        .with_css_props(CssPropertyWithConditionsVec::from_const_slice(ROWS_BASE))
-                        .with_ids_and_classes(ROW_CONTAINER_CLASS),
-                )
-                .with_children(
-                        self.rows
-                            .into_iter()
-                            .enumerate()
-                            .map(|(row_index, row)| {
-                                let style = match (row_index % 2 == 1, selected_row == Some(row_index)) {
-                                    (false, false) => &row_style,
-                                    (true, false) => &stripe_style,
-                                    (false, true) => &selected_style,
-                                    (true, true) => &selected_stripe_style,
-                                };
-                                let row_dom = Dom::create_div()
-                                    .with_css_props(style.clone())
-                                    .with_ids_and_classes(ROW_CLASS)
-                                    .with_tab_index(crate::widgets::roving::item_tab_index(
-                                        row_index, row_stop,
-                                    ))
-                                    // An ITEM of the list, so a reader can say
-                                    // "3 of 12", and whether it is the selected
-                                    // one. The NAME comes from the row's own text.
-                                    .with_accessibility_info(
-                                        azul_core::a11y::AccessibilityInfo {
-                                            role: azul_core::a11y::AccessibilityRole::ListItem,
-                                            states: crate::widgets::roving::selection_states(selected_row == Some(row_index)),
-                                            ..Default::default()
-                                        },
-                                    )
-                                    .with_children(
-                                        row.cells
-                                            .as_ref()
-                                            .iter()
-                                            .map(|cell| {
-                                                Dom::create_div()
-                                                    .with_css_props(cell_style.clone())
-                                                    .with_ids_and_classes(CELL_CLASS)
-                                                    .with_child(cell.clone())
-                                            })
-                                            .collect::<Vec<_>>()
-                                            .into(),
-                                    );
-                                let row_data = RefAny::new(RowClickData {
-                                    row_index,
-                                    state: state.clone(),
-                                    on_row_click: on_row_click.clone(),
-                                });
-                                // The arrow keys work on every list (focus moves
-                                // even when nobody listens for the selection);
-                                // the click is wired only when the app set a hook.
-                                let key = CoreCallbackData {
-                                    event: EventFilter::Focus(
-                                        azul_core::events::FocusEventFilter::VirtualKeyDown,
-                                    ),
-                                    refany: row_data.clone(),
-                                    callback: CoreCallback {
-                                        cb: on_list_view_row_key as usize,
-                                        ctx: OptionRefAny::None,
-                                    },
-                                };
-                                match &on_row_click {
-                                    OptionListViewOnRowClick::Some(_) => row_dom.with_callbacks(
-                                        vec![
-                                            CoreCallbackData {
-                                                event: EventFilter::Hover(HoverEventFilter::Click),
-                                                refany: row_data,
-                                                callback: CoreCallback {
-                                                    cb: on_list_view_row_click as usize,
-                                                    ctx: OptionRefAny::None,
-                                                },
-                                            },
-                                            key,
-                                        ]
-                                        .into(),
-                                    ),
-                                    OptionListViewOnRowClick::None => {
-                                        row_dom.with_callbacks(vec![key].into())
-                                    }
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                            .into(),
-                    ),
+                lazy_rows(on_lazy_load_scroll, &state, row_px, rows_box)
+                    .with_children(DomVec::from_vec(children)),
             ]))
     }
 }
@@ -881,7 +1088,16 @@ impl ListView {
 /// Per-row data carried to the internal `MouseUp` handler (the row index plus a
 /// snapshot of the list state and the app's `on_row_click` hook).
 struct RowClickData {
+    /// The row's place in the whole list.
     row_index: usize,
+    /// The place in the whole list of the first row that was built.
+    first_row: usize,
+    /// The number of rows of the whole list.
+    total_rows: usize,
+    /// A row's height in px (the window's unit).
+    row_px: usize,
+    /// Whether the list builds a window of its rows.
+    windowed: bool,
     state: ListViewState,
     on_row_click: OptionListViewOnRowClick,
 }
@@ -936,29 +1152,47 @@ extern "C" fn on_list_view_row_key(mut refany: RefAny, mut info: CallbackInfo) -
     let Some(current) = rows.iter().position(|n| *n == focused) else {
         return Update::DoNothing;
     };
-    let Some(target) = roving::step_target(current, rows.len(), step, false) else {
-        return Update::DoNothing;
-    };
-    let (state, on_row_click) = {
+    let (state, on_row_click, window) = {
         let Some(data) = refany.downcast_ref::<RowClickData>() else {
             return Update::DoNothing;
         };
-        (data.state.clone(), data.on_row_click.clone())
+        (
+            data.state.clone(),
+            data.on_row_click.clone(),
+            data.windowed.then_some((data.first_row, data.total_rows, data.row_px)),
+        )
+    };
+
+    // Of a window, the rows the list was not handed are rows too: the key
+    // steps over the whole list, and a row it aims at that is not built is
+    // asked of the app (which hands the window that holds it).
+    let (first_row, total_rows, row_px) = window.unwrap_or((0, rows.len(), 0));
+    let Some(target) = roving::step_target(first_row + current, total_rows, step, false) else {
+        return Update::DoNothing;
     };
 
     info.prevent_default();
-    if target == current {
+    if target == first_row + current {
         // Already at that end: the key is the list's, but nothing moves.
         return Update::DoNothing;
     }
-    // Moved BEFORE the app hears the selection, so a focus it asks for wins.
-    roving::move_stop(&mut info, &rows, target);
-    // Selection follows focus: the target row is the selected one from now
-    // on, announced live - the app's rebuild (if it rebuilds) publishes it
-    // again from `selected_row`.
-    roving::announce_selected(&mut info, &rows, target);
+    if (first_row..first_row + rows.len()).contains(&target) {
+        let local = target - first_row;
+        // Moved BEFORE the app hears the selection, so a focus it asks for wins.
+        roving::move_stop(&mut info, &rows, local);
+        // Selection follows focus: the target row is the selected one from now
+        // on, announced live - the app's rebuild (if it rebuilds) publishes it
+        // again from `selected_row`.
+        roving::announce_selected(&mut info, &rows, local);
+    } else {
+        // The box shows the row the app is about to hand: its place in the
+        // whole list is its index times the row height.
+        #[allow(clippy::cast_precision_loss)]
+        let y = target as f32 * row_px as f32;
+        info.scroll_to(container.dom, container.node, LogicalPosition::new(0.0, y));
+    }
     // The rows are the row container's children in order, so the target's
-    // position IS its row index.
+    // index IS the row index the app hears.
     match on_row_click.as_ref() {
         Some(ListViewOnRowClick {
             refany: user_data,
@@ -1027,13 +1261,19 @@ pub(crate) fn scroll_window_of(
 
 /// The row box `rows`, listening for a settled scroll when the list has a
 /// lazy-load hook.
-fn lazy_rows(hook: OptionListViewOnLazyLoadScroll, state: &ListViewState, rows: Dom) -> Dom {
+fn lazy_rows(
+    hook: OptionListViewOnLazyLoadScroll,
+    state: &ListViewState,
+    row_px: usize,
+    rows: Dom,
+) -> Dom {
     match hook.into_option() {
         Some(on_lazy_load_scroll) => rows.with_callbacks(
             vec![scroll_settled_hook(
                 on_list_view_scroll_settled,
                 RefAny::new(LazyLoadData {
                     state: state.clone(),
+                    row_px,
                     on_lazy_load_scroll,
                 }),
             )]
@@ -1043,25 +1283,31 @@ fn lazy_rows(hook: OptionListViewOnLazyLoadScroll, state: &ListViewState, rows: 
     }
 }
 
-/// The row box's payload: the list state at build time plus the app's
-/// lazy-load hook.
+/// The row box's payload: the list state at build time, a row's height in px
+/// plus the app's lazy-load hook.
 struct LazyLoadData {
     state: ListViewState,
+    row_px: usize,
     on_lazy_load_scroll: ListViewOnLazyLoadScroll,
 }
 
 /// A scroll over the row box settled: hand the app the state with the live
-/// scroll position and box size filled in.
+/// scroll position and box size filled in, and the rows that are in view.
 extern "C" fn on_list_view_scroll_settled(mut refany: RefAny, info: CallbackInfo) -> Update {
-    let (mut state, hook) = {
+    let (mut state, hook, row_px) = {
         let Some(data) = refany.downcast_ref::<LazyLoadData>() else {
             return Update::DoNothing;
         };
-        (data.state.clone(), data.on_lazy_load_scroll.clone())
+        (data.state.clone(), data.on_lazy_load_scroll.clone(), data.row_px)
     };
     let (offset, size) = scroll_window_of(&info, info.get_hit_node());
     state.current_scroll_position = offset;
     state.current_content_height = size;
+    #[allow(clippy::cast_precision_loss)]
+    let (first, end) =
+        ListView::visible_row_range(offset.y, size.height, row_px as f32, state.total_rows);
+    state.first_visible_row = first;
+    state.end_visible_row = end;
     let ListViewOnLazyLoadScroll {
         refany: user_data,
         callback,
@@ -1948,6 +2194,10 @@ mod autotest_generated {
         // ... and a RowClickData payload is not mistaken for a ColumnClickData.
         let mut row_payload = RefAny::new(RowClickData {
             row_index: 0,
+            first_row: 0,
+            total_rows: 0,
+            row_px: 24,
+            windowed: false,
             state: ListViewState {
                 columns: StringVec::from_const_slice(&[]),
                 sorted_by: None.into(),
@@ -1955,6 +2205,9 @@ mod autotest_generated {
                 scroll_offset: PixelValueNoPercent::zero(),
                 current_scroll_position: LogicalPosition::zero(),
                 current_content_height: LogicalSize::zero(),
+                first_visible_row: 0,
+                end_visible_row: 0,
+                total_rows: 0,
             },
             on_row_click: None.into(),
         });
@@ -2789,3 +3042,9 @@ mod theme_tests {
         }
     }
 }
+
+// A window of a long list: the rows handed in and two spacers, the place of a row in the whole list,
+// the keys that aim outside the window.
+#[cfg(test)]
+#[path = "list_view_window_test.rs"]
+mod list_view_window_test;

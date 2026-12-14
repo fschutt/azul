@@ -99793,6 +99793,24 @@
                                         "Up, Down, Home, and End keys move selection and report the new row through `on_row_click` to be persisted on rebuild."
                                     ]
                                 },
+                                "first_row": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Index in the whole list of the first row of `rows` (0 unless the list is windowed, see `with_window`)."
+                                    ]
+                                },
+                                "total_rows": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "The number of rows of the whole list; 0 means that `rows` are all of them. A windowed list draws spacers for the rows it was not handed, so the scroll bar and the position stay those of the whole list."
+                                    ]
+                                },
+                                "row_height": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "The height of a row in px; the spacers of a windowed list are as many of these as the rows they stand for. A row that knows its own `height` keeps it."
+                                    ]
+                                },
                                 "theme": {
                                     "type": "OptionUiTheme",
                                     "doc": [
@@ -100190,6 +100208,49 @@
                                 },
                                 "fn_body": "object.with_selected_row(selected_row)"
                             },
+                            "set_window": {
+                                "doc": [
+                                    "The window: `rows` are rows `first_row..` of a list of `total_rows`, each `row_height` px tall. The list draws a spacer for the rows above the window and one for the rows below it, so the scroll box has the size of the whole list whichever window is drawn. When a scroll settles, `on_lazy_load_scroll` tells the app which rows are in view (`ListViewState::first_visible_row`, `end_visible_row`); the app hands the next window and rebuilds. Hand the rows in view and a margin around them, and move the window before the selection leaves it: a key that aims at a row outside the window reports it through `on_row_click` and scrolls the box to it."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "first_row": "usize"
+                                    },
+                                    {
+                                        "total_rows": "usize"
+                                    },
+                                    {
+                                        "row_height": "usize"
+                                    }
+                                ],
+                                "fn_body": "object.set_window(first_row, total_rows, row_height)"
+                            },
+                            "with_window": {
+                                "doc": [
+                                    "Builder method for `set_window`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "first_row": "usize"
+                                    },
+                                    {
+                                        "total_rows": "usize"
+                                    },
+                                    {
+                                        "row_height": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ListView"
+                                },
+                                "fn_body": "object.with_window(first_row, total_rows, row_height)"
+                            },
                             "with_on_lazy_load_scroll": {
                                 "doc": [
                                     "Builder form of `set_on_lazy_load_scroll`."
@@ -100451,6 +100512,24 @@
                                     "type": "LogicalSize",
                                     "doc": [
                                         "Current height of the row container"
+                                    ]
+                                },
+                                "first_visible_row": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Index in the whole list of the first row in view: at build time the first row the list drew, after a scroll the row at the top edge of the box."
+                                    ]
+                                },
+                                "end_visible_row": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Index in the whole list one past the last row in view: at build time one past the last row the list drew, after a scroll the first row below the box."
+                                    ]
+                                },
+                                "total_rows": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "The number of rows of the whole list: the rows handed in unless the list is windowed (`ListView::with_window`)."
                                     ]
                                 }
                             }
