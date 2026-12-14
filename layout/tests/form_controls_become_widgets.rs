@@ -1784,7 +1784,7 @@ mod form_reset {
         };
         let _ = with_info(lw, dom_node(root), |info| {
             hook.callback
-                .invoke(hook.refany.clone(), info, CheckBoxState { checked: true })
+                .invoke(hook.refany.clone(), info, CheckBoxState { checked: true, mixed: false })
         });
     }
 
@@ -1932,7 +1932,7 @@ mod form_data {
         };
         let _ = with_info(lw, dom_node(root), |info| {
             hook.callback
-                .invoke(hook.refany.clone(), info, CheckBoxState { checked: true })
+                .invoke(hook.refany.clone(), info, CheckBoxState { checked: true, mixed: false })
         });
     }
 
@@ -2253,7 +2253,7 @@ mod xml_mount {
         };
         let _ = with_info(lw, dom_node(root), |info| {
             hook.callback
-                .invoke(hook.refany.clone(), info, CheckBoxState { checked: true })
+                .invoke(hook.refany.clone(), info, CheckBoxState { checked: true, mixed: false })
         });
     }
 

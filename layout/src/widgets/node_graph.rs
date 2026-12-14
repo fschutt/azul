@@ -7874,7 +7874,7 @@ mod autotest_generated {
         });
         for checked in [true, false, true] {
             let _ = fire(|info| {
-                nodegraph_on_checkbox_value_changed(fd.clone(), info, CheckBoxState { checked })
+                nodegraph_on_checkbox_value_changed(fd.clone(), info, CheckBoxState { checked, mixed: false })
             });
         }
         log_of(&log, |l| assert_eq!(l.bool_values, vec![true, false, true]));
@@ -8078,7 +8078,7 @@ mod autotest_generated {
             }),
         });
         let _ = fire(|info| {
-            nodegraph_on_checkbox_value_changed(fd.clone(), info, CheckBoxState { checked: true })
+            nodegraph_on_checkbox_value_changed(fd.clone(), info, CheckBoxState { checked: true, mixed: false })
         });
         log_of(&log, |l| {
             assert_eq!(l.edited, vec![(N1.inner, usize::MAX, TYPE_A.inner)]);

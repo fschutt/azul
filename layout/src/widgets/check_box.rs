@@ -1,5 +1,11 @@
 //! Checkbox widget with toggle callback support and default native-like styling.
 //!
+//! A box can be MIXED ([`CheckBox::with_mixed`]): neither checked nor unchecked, as the box of a group is
+//! when some of its members are checked. It is drawn as a dash, a screen reader hears "mixed", and a click
+//! checks it (`on_toggle` hears `checked: true, mixed: false`). The app derives the mixed state from its
+//! model and builds the box with it; a box does not become mixed by a click. A caller's own mark style
+//! (`content_style`) draws a mixed box with its mark half-way, since the dash is the theme's.
+//!
 //! Key types: [`CheckBox`], [`CheckBoxState`], [`CheckBoxOnToggle`].
 
 use azul_core::{
@@ -32,6 +38,10 @@ pub static CHECKBOX_CONTAINER_CLASS: &[IdOrClass] = &[Class(AzString::from_const
 ))];
 pub static CHECKBOX_CONTENT_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-checkbox-content",
+))];
+/// The dash a box built MIXED holds after its mark (the mark is hidden then).
+pub static CHECKBOX_MIXED_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
+    "__azul-native-checkbox-mixed",
 ))];
 
 /// Callback function type invoked when the checkbox is toggled.
@@ -94,12 +104,16 @@ pub struct CheckBoxStateWrapper {
     pub on_toggle: OptionCheckBoxOnToggle,
 }
 
-/// The checked/unchecked state of a `CheckBox`.
+/// The checked/unchecked/mixed state of a `CheckBox`.
 #[derive(Copy, Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct CheckBoxState {
     /// Whether the checkbox is currently checked (`true`) or unchecked (`false`).
     pub checked: bool,
+    /// Whether the checkbox is MIXED: neither checked nor unchecked, as the box of a group is when
+    /// some of its members are checked (a dash). A screen reader hears "mixed". A click on a mixed
+    /// box checks it, so the state `on_toggle` hears is `checked: true, mixed: false`.
+    pub mixed: bool,
 }
 
 static BACKGROUND_COLOR: ColorU = ColorU {
@@ -207,6 +221,18 @@ pub static DEFAULT_CHECKBOX_CONTENT_STYLE_CHECKED: &[CssPropertyWithConditions] 
     CssPropertyWithConditions::simple(CssProperty::const_opacity(StyleOpacity::const_new(100))),
 ];
 
+/// The dash of a mixed box in the flat theme: 8 px wide, 2 px tall, in the middle of the 12 px
+/// padding box the mark fills. The box holds it only while it is built mixed.
+pub static DEFAULT_CHECKBOX_MIXED_STYLE: &[CssPropertyWithConditions] = &[
+    CssPropertyWithConditions::simple(CssProperty::const_position(LayoutPosition::Absolute)),
+    CssPropertyWithConditions::simple(CssProperty::const_left(LayoutLeft::const_px(2))),
+    CssPropertyWithConditions::simple(CssProperty::const_top(LayoutTop::const_px(5))),
+    CssPropertyWithConditions::simple(CssProperty::const_width(LayoutWidth::const_px(8))),
+    CssPropertyWithConditions::simple(CssProperty::const_height(LayoutHeight::const_px(2))),
+    CssPropertyWithConditions::simple(CssProperty::const_background_content(FILL_COLOR_BACKGROUND)),
+    CssPropertyWithConditions::simple(CssProperty::const_opacity(StyleOpacity::const_new(100))),
+];
+
 pub static DEFAULT_CHECKBOX_CONTENT_STYLE_UNCHECKED: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_width(LayoutWidth::const_px(8))),
     CssPropertyWithConditions::simple(CssProperty::const_height(LayoutHeight::const_px(8))),
@@ -236,7 +262,10 @@ impl CheckBox {
         Self {
             theme: OptionUiTheme::None,
             check_box_state: CheckBoxStateWrapper {
-                inner: CheckBoxState { checked },
+                inner: CheckBoxState {
+                    checked,
+                    mixed: false,
+                },
                 ..Default::default()
             },
             // No opinion: the theme resolves these. Pre-filling them here
@@ -246,6 +275,31 @@ impl CheckBox {
             container_style: OptionCssPropertyWithConditionsVec::None,
             content_style: OptionCssPropertyWithConditionsVec::None,
             accessibility_name: OptionString::None,
+        }
+    }
+
+    /// A mixed box: neither checked nor unchecked (see `CheckBoxState::mixed`).
+    pub const fn set_mixed(&mut self, mixed: bool) {
+        self.check_box_state.inner.mixed = mixed;
+    }
+
+    /// Builder method for `set_mixed`.
+    #[must_use]
+    pub const fn with_mixed(mut self, mixed: bool) -> Self {
+        self.set_mixed(mixed);
+        self
+    }
+
+    /// What a screen reader hears of the state: mixed, checked or not checked.
+    #[must_use]
+    pub(crate) const fn announced_states(state: CheckBoxState) -> azul_core::a11y::AccessibilityStateVec {
+        use azul_core::a11y::{AccessibilityState, AccessibilityStateVec};
+        if state.mixed {
+            AccessibilityStateVec::from_const_slice(&[AccessibilityState::CheckedMixed])
+        } else if state.checked {
+            AccessibilityStateVec::from_const_slice(&[AccessibilityState::CheckedTrue])
+        } else {
+            AccessibilityStateVec::from_const_slice(&[AccessibilityState::CheckedFalse])
         }
     }
 
@@ -271,7 +325,7 @@ impl CheckBox {
     #[must_use]
     pub fn resolved_content_style(&self) -> CssPropertyWithConditionsVec {
         self.content_style.clone().into_option().unwrap_or_else(|| {
-            if self.check_box_state.inner.checked {
+            if self.check_box_state.inner.checked && !self.check_box_state.inner.mixed {
                 CssPropertyWithConditionsVec::from_const_slice(
                     DEFAULT_CHECKBOX_CONTENT_STYLE_CHECKED,
                 )
@@ -384,7 +438,9 @@ pub mod input {
             return Update::DoNothing;
         };
 
-        check_box.inner.checked = !check_box.inner.checked;
+        // A mixed box becomes checked (the box of a group selects all of it); any other toggles.
+        check_box.inner.checked = check_box.inner.mixed || !check_box.inner.checked;
+        check_box.inner.mixed = false;
 
         let result = {
             // rustc doesn't understand the borrowing lifetime here
@@ -406,12 +462,13 @@ pub mod input {
         // the build-time CheckedTrue/False would go stale on the first click.
         info.set_accessibility_state(
             info.get_hit_node(),
-            azul_core::a11y::AccessibilityStateVec::from_const_slice(if check_box.inner.checked {
-                &[azul_core::a11y::AccessibilityState::CheckedTrue]
-            } else {
-                &[azul_core::a11y::AccessibilityState::CheckedFalse]
-            }),
+            super::CheckBox::announced_states(check_box.inner),
         );
+
+        // The dash of a box that was built mixed goes: the box is checked or not now.
+        if let Some(dash) = info.get_next_sibling(checkbox_content_id) {
+            info.set_css_property(dash, CssProperty::const_opacity(StyleOpacity::const_new(0)));
+        }
 
         if check_box.inner.checked {
             info.set_css_property(
@@ -1709,3 +1766,7 @@ pub(crate) mod app_theme_tests {
         ]
     };
 }
+
+#[cfg(test)]
+#[path = "check_box_mixed_test.rs"]
+mod check_box_mixed_test;

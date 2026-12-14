@@ -2347,6 +2347,20 @@ fn check_tick() -> Dom {
     Dom::create_div().with_css_props(CssPropertyWithConditionsVec::from_vec(v))
 }
 
+/// The dash in a mixed box: one stroke of the paper ink, 8 px wide and 2 px tall.
+#[must_use]
+fn check_dash() -> Dom {
+    use super::decl;
+    let v = alloc::vec![
+        decl::px_width(8.0),
+        decl::px_height(2.0),
+        CssPropertyWithConditions::simple(CssProperty::const_background_content(
+            StyleBackgroundContentVec::from_vec(alloc::vec![StyleBackgroundContent::Color(LIGHT_ON_ACC)]),
+        )),
+    ];
+    Dom::create_div().with_css_props(CssPropertyWithConditionsVec::from_vec(v))
+}
+
 /// The knob of a flora switch and the thumb of a flora slider: a bead of
 /// paper, `radial-gradient(circle at 35% 30%, #FDFAF1, #CFC4AD)`.
 #[must_use]
@@ -2448,6 +2462,13 @@ pub fn check_box(cb: CheckBox) -> Dom {
         ));
     }
 
+    let state_now = cb.check_box_state.inner;
+    // A mixed box built with the caller's own mark shows that mark half-way.
+    if state_now.mixed && !owns_mark {
+        content_style.push(CssPropertyWithConditions::simple(CssProperty::const_opacity(
+            StyleOpacity::const_new(50),
+        )));
+    }
     let mut mark = Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from(
             crate::widgets::check_box::CHECKBOX_CONTENT_CLASS,
@@ -2455,6 +2476,22 @@ pub fn check_box(cb: CheckBox) -> Dom {
         .with_css_props(CssPropertyWithConditionsVec::from_vec(content_style));
     if owns_mark {
         mark = mark.with_child(check_tick());
+    }
+    let mut parts = vec![mark];
+    // A mixed box holds a second stone, over the hidden first, with a dash for the tick.
+    if state_now.mixed && owns_mark {
+        let mut stone_style = check_mark_skin();
+        stone_style.push(CssPropertyWithConditions::simple(CssProperty::const_opacity(
+            StyleOpacity::const_new(100),
+        )));
+        parts.push(
+            Dom::create_div()
+                .with_ids_and_classes(IdOrClassVec::from(
+                    crate::widgets::check_box::CHECKBOX_MIXED_CLASS,
+                ))
+                .with_css_props(CssPropertyWithConditionsVec::from_vec(stone_style))
+                .with_child(check_dash()),
+        );
     }
 
     Dom::create_div()
@@ -2477,14 +2514,10 @@ pub fn check_box(cb: CheckBox) -> Dom {
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::CheckButton,
             accessibility_name: cb_name,
-            states: azul_core::a11y::AccessibilityStateVec::from_const_slice(if checked_now {
-                &[azul_core::a11y::AccessibilityState::CheckedTrue]
-            } else {
-                &[azul_core::a11y::AccessibilityState::CheckedFalse]
-            }),
+            states: CheckBox::announced_states(state_now),
             ..Default::default()
         })
-        .with_children(vec![mark].into())
+        .with_children(parts.into())
 }
 
 use crate::widgets::text_input::{
