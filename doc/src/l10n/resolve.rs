@@ -54,7 +54,43 @@ pub struct Token {
     pub quoted: bool,
 }
 
-/// The text of a token. A value must not hold a character of the private use area that the token uses.
+/// A value of a token as the scanner of the HTML may carry it: `%`, `<`, `>`, `"` and `'` are written as `%` and two hex digits, for
+/// a `<` in the words of a text would open a tag for the scanner, and a quote in the words of an attribute would end it.
+fn protect(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '%' | '<' | '>' | '"' | '\'' => out.push_str(&format!("%{:02X}", c as u32)),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// What [`protect`] wrote, as it was.
+fn unprotect(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        let code = rest.get(at + 1..at + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok()).filter(u8::is_ascii);
+        match code {
+            Some(byte) => {
+                out.push(char::from(byte));
+                rest = &rest[at + 3..];
+            }
+            None => {
+                out.push('%');
+                rest = &rest[at + 1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The text of a token. A value must not hold a character of the private use area that the token uses. A character that the scanner
+/// of the HTML would read as markup is written as `%` and two hex digits ([`protect`]).
 pub fn make_token(key: &str, vars: &[(&str, &str)], anchors: &[(&str, &str)], english: Option<&str>) -> String {
     let mut out = String::new();
     out.push(OPEN);
@@ -63,17 +99,17 @@ pub fn make_token(key: &str, vars: &[(&str, &str)], anchors: &[(&str, &str)], en
         out.extend([SEP, 'v']);
         out.push_str(name);
         out.push(EQ);
-        out.push_str(value);
+        out.push_str(&protect(value));
     }
     for (name, attrs) in anchors {
         out.extend([SEP, 'a']);
         out.push_str(name);
         out.push(EQ);
-        out.push_str(attrs);
+        out.push_str(&protect(attrs));
     }
     if let Some(english) = english {
         out.extend([SEP, 'e', EQ]);
-        out.push_str(english);
+        out.push_str(&protect(english));
     }
     out.push(CLOSE);
     out
@@ -142,9 +178,9 @@ pub fn parse_token(body: &str) -> Result<Token, String> {
             .split_once(EQ)
             .ok_or_else(|| format!("a field of {} has no value", token.key))?;
         match kind {
-            'v' => token.vars.push((name.to_string(), value.to_string())),
-            'a' => token.anchors.push((name.to_string(), value.to_string())),
-            'e' => token.english = Some(value.to_string()),
+            'v' => token.vars.push((name.to_string(), unprotect(value))),
+            'a' => token.anchors.push((name.to_string(), unprotect(value))),
+            'e' => token.english = Some(unprotect(value)),
             'h' => {
                 token.english = Some(from_hex(value).ok_or_else(|| format!("the hex English of {} is not text", token.key))?);
                 token.quoted = true;

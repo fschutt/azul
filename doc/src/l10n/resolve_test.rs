@@ -159,6 +159,24 @@ fn a_token_that_stands_alone_gives_its_english_for_a_drop_cap() {
 }
 
 #[test]
+fn a_value_with_markup_goes_through_the_scanner_of_the_html() {
+    // the English of a mirror, a value and the attributes of an anchor hold what an HTML scanner would read as markup
+    let inner = |t: &str| t.strip_prefix(OPEN).and_then(|t| t.strip_suffix(CLOSE)).unwrap().to_string();
+    let english = "--network fake:<file> reads \"a\" file & 50%2F of 'x'";
+    let attrs = "href=\"/ui/\"";
+    let text = make_token("app-x-card", &[("command", "a \"b\" <c>")], &[("docs", attrs)], Some(english));
+    assert!(!text.contains(['<', '>', '"', '\'']), "{text:?}");
+    let token = parse_token(&inner(&text)).unwrap();
+    assert_eq!(token.english.as_deref(), Some(english));
+    assert_eq!(token.vars, vec![("command".to_string(), "a \"b\" <c>".to_string())]);
+    assert_eq!(token.anchors, vec![("docs".to_string(), attrs.to_string())]);
+    // a page whose text holds such a token is resolved
+    let r = resolved(&format!("<p>{text}</p>"));
+    assert!(r.problems.is_empty(), "{:?}", r.problems);
+    assert!(r.html.contains("fake:&lt;file&gt; reads"), "{}", r.html);
+}
+
+#[test]
 fn a_page_without_keys_is_not_changed() {
     let page = "<!DOCTYPE html><html lang=\"en\"><body><p class=\"a\">Text &amp; more</p><script>var a = '<b>';</script></body></html>";
     let r = resolved(page);
@@ -171,8 +189,11 @@ fn a_dropcap_marker_of_the_generator_counts_as_a_use() {
     let r = resolved("<p class=\"dropcap-kanzlei dc-S\" data-i18n-dc=\"shell-skip\"><span class=\"dropcap\">S</span>kip</p>");
     assert!(r.problems.is_empty(), "{:?}", r.problems);
     assert!(r.used.keys.contains("shell-skip"));
-    let wrong = resolved("<p data-i18n-dc=\"shell-nothing\">x</p>");
-    assert!(wrong.problems.iter().any(|p| p.contains("shell-nothing")), "{:?}", wrong.problems);
+    // a key that the files do not define is a mirror whose line is not written yet: the pass says so for an offered page
+    let unwritten = resolved("<p data-i18n-dc=\"shell-nothing\">x</p>");
+    assert!(unwritten.problems.is_empty(), "{:?}", unwritten.problems);
+    assert!(unwritten.used.mirrors.contains_key("shell-nothing"));
+    assert!(!unwritten.used.keys.contains("shell-nothing"));
 }
 
 #[test]
