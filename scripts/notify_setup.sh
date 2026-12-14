@@ -46,7 +46,7 @@ full_access=0
 worker_url=""
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
-say() { printf '\n== %s\n' "$*"; }
+step() { printf '\n== %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
@@ -91,20 +91,20 @@ fi
 if [ -z "$installed" ] || ! version_at_least "$installed" "$WRANGLER_MIN"; then
   need npx "Install Node.js, or update Wrangler to $WRANGLER_MIN or newer."
   WR=(npx --yes "wrangler@$WRANGLER_PIN")
-  say "Wrangler ${installed:-missing} is older than $WRANGLER_MIN: using wrangler@$WRANGLER_PIN through npx"
+  step "Wrangler ${installed:-missing} is older than $WRANGLER_MIN: using wrangler@$WRANGLER_PIN through npx"
 fi
 
 # ---- the logins --------------------------------------------------------------------------------
 
 if [ "$dry" -eq 0 ]; then
-  say "Checking the logins"
+  step "Checking the logins"
   if turso auth whoami 2>&1 | grep -qi 'not logged in'; then die "not logged in to Turso. Run: turso auth login"; fi
   "${WR[@]}" whoami >/dev/null 2>&1 || die "not logged in to Cloudflare. Run: wrangler login"
 fi
 
 # ---- the products ------------------------------------------------------------------------------
 
-say "Reading the products of doc/site_map.toml"
+step "Reading the products of doc/site_map.toml"
 # The reads below use plain regular expressions, so that any Python 3 will do (tomllib needs 3.11).
 PRODUCTS="$(python3 - "$SITE_MAP" <<'PY'
 import re, sys
@@ -129,7 +129,7 @@ FIRST_ORIGIN="${ORIGINS%%,*}"
 
 # ---- the database ------------------------------------------------------------------------------
 
-say "Database $DB_NAME"
+step "Database $DB_NAME"
 if [ "$dry" -eq 1 ] || ! turso db show "$DB_NAME" >/dev/null 2>&1; then
   run turso db create "$DB_NAME"
 else
@@ -148,7 +148,7 @@ printf '%s' "$DB_URL" | grep -Eq '^(libsql|https)://[A-Za-z0-9.-]+$' || die "the
 
 # ---- the Worker --------------------------------------------------------------------------------
 
-say "Worker $WORKER_NAME"
+step "Worker $WORKER_NAME"
 # Wrangler's own state folder (ignored by git) holds the record of the deploy. It is emptied, never removed.
 mkdir -p "$WORKER_DIR/.wrangler"
 deploy_log="$WORKER_DIR/.wrangler/deploy-output.ndjson"
@@ -169,7 +169,7 @@ fi
 [ -n "$worker_url" ] || die "the deploy wrote no workers.dev address. It may have worked. Run again with --url <address>"
 printf '%s' "$worker_url" | grep -Eq '^https://[A-Za-z0-9.-]+$' || die "the Worker address is not an https origin: $worker_url"
 
-say "Secrets of the Worker"
+step "Secrets of the Worker"
 have_token=0
 if [ "$dry" -eq 0 ]; then
   names="$(cd "$WORKER_DIR" && "${WR[@]}" secret list --name "$WORKER_NAME" --format json 2>/dev/null || true)"
@@ -198,7 +198,7 @@ fi
 
 # ---- the test ----------------------------------------------------------------------------------
 
-say "Testing the Worker at $worker_url"
+step "Testing the Worker at $worker_url"
 echo "  + OPTIONS $worker_url/subscribe with Origin $FIRST_ORIGIN"
 echo "  + POST a signup for $CHECK_EMAIL, look for the row, delete it"
 if [ "$dry" -eq 0 ]; then
@@ -223,7 +223,7 @@ fi
 
 # ---- the site ----------------------------------------------------------------------------------
 
-say "Writing the address of the Worker into doc/notify.toml"
+step "Writing the address of the Worker into doc/notify.toml"
 echo "  worker_url = \"$worker_url\""
 if [ "$dry" -eq 0 ]; then
   python3 - "$NOTIFY_TOML" "$worker_url" <<'PY'
