@@ -609,7 +609,10 @@ impl Program {
         let mut head = [0u8; 20];
         fs::File::open(file).and_then(|mut f| f.read_exact(&mut head)).map_err(failed)?;
         let (os, arch) = system_of(&head).map_err(|why| format!("{}: {why}", file.display()))?;
-        Ok(Program { file: file.to_path_buf(), sha384: digest(file)?, bytes, arch, os })
+        // the digest of the stores is `sha384:<hex>`; sha384sum on the node says the hex only
+        let made = digest(file)?;
+        let sha384 = made.strip_prefix("sha384:").unwrap_or(&made).to_ascii_lowercase();
+        Ok(Program { file: file.to_path_buf(), sha384, bytes, arch, os })
     }
 }
 

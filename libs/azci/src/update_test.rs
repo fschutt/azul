@@ -426,6 +426,16 @@ fn the_system_of_a_report_names_linux_or_a_mac() {
 }
 
 #[test]
+fn the_digest_of_a_program_is_the_hex_the_node_makes() {
+    let store = scratch("program-digest");
+    let file = store.root.join("azci-x86_64");
+    fs::write(&file, elf(0x3e)).unwrap();
+    let program = Program::read(&file, &|_| Ok(format!("sha384:{}", "AB".repeat(48)))).unwrap();
+    assert_eq!(program.sha384, "ab".repeat(48));
+    assert_eq!(hex_of(&format!("{}  azci.new\n", program.sha384)).as_deref(), Some(program.sha384.as_str()));
+}
+
+#[test]
 fn a_program_of_a_mac_is_read_with_its_system() {
     let store = scratch("program-mac");
     let file = store.root.join("azci-aarch64-apple-darwin");
