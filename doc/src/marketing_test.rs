@@ -238,7 +238,8 @@ fn a_relative_folder_is_relative_to_where_the_command_was_started() {
 
 #[test]
 fn the_home_template_has_the_hero_actions_marker_and_the_suite_section_above_the_apps() {
-    let template = include_str!("../templates/azlin-index.template.html");
+    // the words of the template are keys: the page as English reads them
+    let template = crate::l10n::fill(include_str!("../templates/azlin-index.template.html"));
     assert_eq!(template.matches("<!-- HERO_ACTIONS -->").count(), 1);
     assert_eq!(template.matches("<!-- SUITE_SECTION -->").count(), 1);
     assert!(template.find("class=\"hero\"").unwrap() < template.find("<!-- HERO_ACTIONS -->").unwrap());
