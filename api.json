@@ -128410,6 +128410,19 @@
                                         "A row was pressed and held (a phone's long press): `index` and `id` name it; the app opens",
                                         "its quick-action sheet."
                                     ]
+                                },
+                                "ContextMenu": {
+                                    "doc": [
+                                        "A row was right-clicked, or the Menu key or Shift+F10 was pressed on it: `index` and `id`",
+                                        "name it. The app opens its menu for the selection, and selects the row first when it is",
+                                        "not in the selection. Reported through the `on_select` hook."
+                                    ]
+                                },
+                                "SelectAll": {
+                                    "doc": [
+                                        "Ctrl+A (Cmd+A) was pressed: the app selects every row (`ListSelection::select_all` with",
+                                        "`total_rows`). Reported through the `on_select` hook."
+                                    ]
                                 }
                             }
                         ],
@@ -128478,14 +128491,14 @@
                                 "id": {
                                     "type": "u64",
                                     "doc": [
-                                        "The row's id (`Select`, `Open`, `Flag`, `Delete`, `LongPress`); 0 otherwise."
+                                        "The row's id (`Select`, `Open`, `Flag`, `Delete`, `LongPress`, `ContextMenu`, `SelectAll`); 0 otherwise."
                                     ]
                                 },
                                 "index": {
                                     "type": "usize",
                                     "doc": [
                                         "The row's index in the whole list (`Select`, `Open`, `Flag`,",
-                                        "`Delete`, `LongPress`), the first row in view (`Scroll`), the scope (`Scope`); 0",
+                                        "`Delete`, `LongPress`, `ContextMenu`, `SelectAll`), the first row in view (`Scroll`), the scope (`Scope`); 0",
                                         "otherwise."
                                     ]
                                 },

@@ -19,6 +19,7 @@ use azul::{
         ShellNavigationPaneEventKind,
     },
     str::String as AzString,
+    vec::U64Vec,
     widgets::*,
 };
 
@@ -396,6 +397,24 @@ extern "C" fn on_list(mut data: RefAny, _: CallbackInfo, event: SummaryListEvent
                 format!("Zeilen {}..{} sichtbar", event.index, event.end)
             }
             SummaryListEventKind::LongPress => format!("Nachricht {} lange gedrueckt", event.id),
+            SummaryListEventKind::ContextMenu => {
+                if !m.selection.contains(event.index as u64) {
+                    m.selection = m.selection.clone().apply(event.index as u64, false, false);
+                }
+                format!("Kontextmenue fuer Zeile {} (id {})", event.index, event.id)
+            }
+            SummaryListEventKind::SelectAll => {
+                let messages: Vec<u64> = m
+                    .rows()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| matches!(row.kind, SummaryRowKind::Message))
+                    .map(|(i, _)| i as u64)
+                    .collect();
+                let count = messages.len();
+                m.selection.select_keys(U64Vec::from_vec(messages));
+                format!("Alle {count} Nachrichten ausgewaehlt")
+            }
         }
         .as_str()
         .into();

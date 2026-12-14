@@ -2327,16 +2327,32 @@ extern "C" fn on_list_event(mut data: RefAny, mut info: CallbackInfo, event: Sum
                 if !ui_frame::phone_now(s) {
                     return Update::DoNothing;
                 }
-                s.selection = azul::widgets::ListSelection::create().apply(index as u64, false, false);
-                s.scroll.chose(index);
-                stop_pictures(s, &mut info);
-                let flags = s.open_message(uid);
-                show_own_pictures(s, &mut info, &app);
-                crate::fetch_if_needed(s, &mut info, app.clone());
-                if let Some(flags) = flags {
-                    crate::save_flags(s, &mut info, app.clone(), flags);
-                }
+                choose_row(s, &mut info, &app, index, uid);
                 s.sheet = Some(uid);
+            }
+            SummaryListEventKind::ContextMenu => {
+                // a right click, the Menu key or Shift+F10: a row outside the selection is
+                // chosen first, a row inside it keeps the whole selection for the menu
+                let index = event.index;
+                let Some(uid) = s.entry_of_row(index).map(|e| e.uid) else {
+                    return Update::DoNothing;
+                };
+                if !s.selection.contains(index as u64) {
+                    choose_row(s, &mut info, &app, index, uid);
+                }
+                open_context_menu(&mut info, row_menu(&app));
+                return Update::RefreshDom;
+            }
+            SummaryListEventKind::SelectAll => {
+                // every message row; the date headings are not messages
+                let keys = s
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| matches!(row, ListRow::Message(_)))
+                    .map(|(index, _)| index as u64)
+                    .collect::<Vec<_>>();
+                s.selection.select_keys(keys);
             }
             SummaryListEventKind::Flag => {
                 let Some(entry) = s.entry_of_row(event.index).cloned() else {
@@ -2391,6 +2407,39 @@ extern "C" fn on_list_event(mut data: RefAny, mut info: CallbackInfo, event: Sum
         Update::RefreshDom
     })
     .unwrap_or(Update::DoNothing)
+}
+
+/// Chooses row `index` (message `uid`) the way a tap does: it alone is selected, held until the
+/// list is scrolled on, and its message is opened with its pictures and its download.
+fn choose_row(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, index: usize, uid: u32) {
+    s.selection = azul::widgets::ListSelection::create().apply(index as u64, false, false);
+    s.scroll.chose(index);
+    stop_pictures(s, info);
+    let flags = s.open_message(uid);
+    show_own_pictures(s, info, app);
+    crate::fetch_if_needed(s, info, app.clone());
+    if let Some(flags) = flags {
+        crate::save_flags(s, info, app.clone(), flags);
+    }
+}
+
+/// The menu of a message row: the commands of the ribbon's Respond, Delete and Move groups.
+fn row_menu(app: &RefAny) -> Vec<MenuItem> {
+    vec![
+        menu_item(app, "azmail-cmd-reply", Action::Reply),
+        menu_item(app, "azmail-cmd-reply-all", Action::ReplyAll),
+        menu_item(app, "azmail-cmd-forward", Action::Forward),
+        MenuItem::Separator,
+        menu_item(app, "azmail-menu-flag", Action::ToggleFlag),
+        menu_item(app, "azmail-cmd-archive", Action::Archive),
+        menu_item(app, "azmail-cmd-junk", Action::Junk),
+        menu_item(app, "azmail-cmd-delete", Action::Delete),
+    ]
+}
+
+/// Opens `items` where the pointer is (a right click) or, with no pointer, where the engine puts it.
+fn open_context_menu(info: &mut CallbackInfo, items: Vec<MenuItem>) {
+    info.open_menu(Menu::create(items));
 }
 
 /// Shows message `uid` in the Preview WITHOUT marking it read (the phone's list was scrolled and the

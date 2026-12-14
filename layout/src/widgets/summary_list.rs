@@ -42,7 +42,11 @@
 //! list (asking the app for a window it has not rendered), PageUp / PageDown
 //! by a box's worth of rows; a plain move selects (Shift extends, Ctrl moves
 //! focus alone). Enter opens the row, Delete deletes it, the flag button
-//! flags it.
+//! flags it, Ctrl+A (Cmd+A) asks the app to select every row, and a right
+//! click, the Menu key or Shift+F10 asks it for the row's menu. The two are
+//! kinds of the `on_select` hook ([`SummaryListEventKind::SelectAll`],
+//! [`SummaryListEventKind::ContextMenu`]); the app selects the row first when
+//! it is not in the selection. A finger's press-and-hold is the long press.
 //!
 //! Key types: [`SummaryList`], [`SummaryRow`], [`SummaryListEvent`];
 //! the selection is a [`crate::widgets::list_selection::ListSelection`].
@@ -206,6 +210,13 @@ pub enum SummaryListEventKind {
     /// A row was pressed and held (a phone's long press): `index` and `id` name it; the app opens
     /// its quick-action sheet.
     LongPress,
+    /// A row was right-clicked, or the Menu key or Shift+F10 was pressed on it: `index` and `id`
+    /// name it. The app opens its menu for the selection, and selects the row first when it is
+    /// not in the selection. Reported through the `on_select` hook.
+    ContextMenu,
+    /// Ctrl+A (Cmd+A) was pressed: the app selects every row (`ListSelection::select_all` with
+    /// `total_rows`). Reported through the `on_select` hook.
+    SelectAll,
 }
 
 /// One action in the list: what, on which row, with what.
@@ -214,10 +225,10 @@ pub enum SummaryListEventKind {
 pub struct SummaryListEvent {
     /// The search text (`Search`) or the sort field (`Sort`); empty otherwise.
     pub text: AzString,
-    /// The row's id (`Select`, `Open`, `Flag`, `Delete`, `LongPress`); 0 otherwise.
+    /// The row's id (`Select`, `Open`, `Flag`, `Delete`, `LongPress`, `ContextMenu`, `SelectAll`); 0 otherwise.
     pub id: u64,
     /// The row's index in the whole list (`Select`, `Open`, `Flag`,
-    /// `Delete`, `LongPress`), the first row in view (`Scroll`), the scope (`Scope`); 0
+    /// `Delete`, `LongPress`, `ContextMenu`, `SelectAll`), the first row in view (`Scroll`), the scope (`Scope`); 0
     /// otherwise.
     pub index: usize,
     /// One past the last row in view (`Scroll`); 0 otherwise.
@@ -1393,6 +1404,25 @@ extern "C" fn on_row_double_click(mut data: RefAny, info: CallbackInfo) -> Updat
     )
 }
 
+/// A right click on a row: the app opens its menu (`ContextMenu`, through the
+/// `on_select` hook).
+extern "C" fn on_row_right_click(mut data: RefAny, info: CallbackInfo) -> Update {
+    let (index, id, mut shared) = {
+        let Some(row) = data.downcast_ref::<RowData>() else {
+            return Update::DoNothing;
+        };
+        (row.index, row.id, row.shared.clone())
+    };
+    let Some(shared) = shared.downcast_ref::<ListShared>() else {
+        return Update::DoNothing;
+    };
+    let ks = info.get_current_keyboard_state();
+    let mut event = SummaryListEvent::create(SummaryListEventKind::ContextMenu, index, id);
+    event.shift = ks.shift_down();
+    event.ctrl = ks.primary_down();
+    fire(&shared.on_select, info, event)
+}
+
 /// A press-and-hold on a row: the app opens its quick-action sheet.
 extern "C" fn on_row_long_press(mut data: RefAny, info: CallbackInfo) -> Update {
     let (index, id, mut shared) = {
@@ -1492,6 +1522,30 @@ extern "C" fn on_row_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
                 &on_delete,
                 info,
                 SummaryListEvent::create(SummaryListEventKind::Delete, index, id),
+            );
+        }
+        K::A if ctrl => {
+            info.prevent_default();
+            return fire(
+                &on_select,
+                info,
+                SummaryListEvent::create(SummaryListEventKind::SelectAll, index, id),
+            );
+        }
+        K::Apps => {
+            info.prevent_default();
+            return fire(
+                &on_select,
+                info,
+                SummaryListEvent::create(SummaryListEventKind::ContextMenu, index, id),
+            );
+        }
+        K::F10 if shift => {
+            info.prevent_default();
+            return fire(
+                &on_select,
+                info,
+                SummaryListEvent::create(SummaryListEventKind::ContextMenu, index, id),
             );
         }
         K::Up | K::Down | K::Home | K::End | K::PageUp | K::PageDown => {}
@@ -2059,6 +2113,11 @@ pub(crate) fn build(list: SummaryList, look: &SummaryListLook) -> Dom {
                 data.clone()
             ),
             click(
+                EventFilter::Hover(HoverEventFilter::RightMouseUp),
+                on_row_right_click,
+                data.clone()
+            ),
+            click(
                 EventFilter::Focus(FocusEventFilter::VirtualKeyDown),
                 on_row_key,
                 data.clone()
@@ -2461,6 +2520,41 @@ mod summary_list_tests {
         let (update, _) = rv::fire(&bare, id(bare_rows[1]), EventFilter::Hover(HoverEventFilter::LongPress))
             .expect("the row listens anyway");
         assert_eq!(update, Update::DoNothing);
+    }
+
+    #[test]
+    fn a_right_click_or_the_menu_key_asks_for_a_row_menu_and_ctrl_a_for_every_row() {
+        use azul_core::window::VirtualKeyCode as K;
+
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let styled = StyledDom::create_from_dom(list(&log).with_theme(UiTheme::Flat).dom());
+        let rows = summary_rows(&styled);
+        let (primary, _) = rv::command_keys();
+        let right = EventFilter::Hover(HoverEventFilter::RightMouseUp);
+        rv::fire(&styled, id(rows[1]), right).expect("a row takes the right click");
+        rv::fire_at(&styled, id(rows[1]), right, (5.0, 5.0), &[primary])
+            .expect("a row takes the right click");
+        rv::press(&styled, id(rows[0]), K::Apps, &[]).expect("a key handler");
+        rv::press(&styled, id(rows[0]), K::F10, &[K::LShift]).expect("a key handler");
+        // F10 alone is the app's menu bar, not the list's
+        let (update, _) = rv::press(&styled, id(rows[0]), K::F10, &[]).expect("a key handler");
+        assert_eq!(update, Update::DoNothing);
+        rv::press(&styled, id(rows[0]), K::A, &[primary]).expect("a key handler");
+        // a plain A is a letter, typed into a search box, not a command
+        let (update, _) = rv::press(&styled, id(rows[0]), K::A, &[]).expect("a key handler");
+        assert_eq!(update, Update::DoNothing);
+        let events = log.lock().expect("log").clone();
+        assert_eq!(
+            events.iter().map(|e| (e.0, e.1, e.2, e.3, e.4)).collect::<Vec<_>>(),
+            vec![
+                (SummaryListEventKind::ContextMenu, 2, 12, false, false),
+                (SummaryListEventKind::ContextMenu, 2, 12, false, true),
+                (SummaryListEventKind::ContextMenu, 1, 11, false, false),
+                (SummaryListEventKind::ContextMenu, 1, 11, false, false),
+                (SummaryListEventKind::SelectAll, 1, 11, false, false),
+            ],
+            "the right click names its row and its modifiers; the keys name the focused row; Ctrl+A is the whole list"
+        );
     }
 
     #[test]
