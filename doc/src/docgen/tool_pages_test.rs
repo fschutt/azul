@@ -867,7 +867,13 @@ fn the_page_of_azlin_ci_shows_the_command_with_no_os_flag_the_check_with_its_exi
     assert_eq!(install.name, "Install with one command");
     assert_eq!(
         install.terminal,
-        ["$ curl -fsSL tools.azlin.io/ci.sh | sh", "$ curl -fsSLo ci.sh tools.azlin.io/ci.sh", "$ less ci.sh", "$ sh ci.sh"],
+        [
+            "$ curl -fsSL ci.azlin.io/install.sh | bash",
+            "$ irm ci.azlin.io/install.sh | iex",
+            "$ curl -fsSLo install.sh ci.azlin.io/install.sh",
+            "$ less install.sh",
+            "$ bash install.sh",
+        ],
         "the one-liner first, then the read-first form"
     );
     // the manual download stays below it, with the sudo that it needs
@@ -888,7 +894,13 @@ fn page_proxy_is_the_band_the_install_block_the_downloads_and_the_link_to_the_do
     assert_eq!(tool.features[0].name, "Install it locally");
     assert_eq!(
         tool.features[0].terminal,
-        ["$ curl -fsSL tools.azlin.io/ci.sh | sh -s azproxy", "$ curl -fsSLo ci.sh tools.azlin.io/ci.sh", "$ less ci.sh", "$ sh ci.sh azproxy"],
+        [
+            "$ curl -fsSL proxy.azlin.io/install.sh | bash",
+            "$ irm proxy.azlin.io/install.sh | iex",
+            "$ curl -fsSLo install.sh proxy.azlin.io/install.sh",
+            "$ less install.sh",
+            "$ bash install.sh",
+        ],
     );
     let html = written("/pages/proxy");
     assert!(html.contains(&format!("<p class=\"hero-subtitle\">{}</p>", esc(&tool.summary))), "the summary is under the title");
