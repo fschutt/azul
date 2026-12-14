@@ -108,6 +108,10 @@ use crate::widgets::{
 #[path = "data_table_tests.rs"]
 mod data_table_tests;
 
+#[cfg(test)]
+#[path = "data_table_mouse_test.rs"]
+mod data_table_mouse_test;
+
 // ---- the types the app sees ----
 
 /// What a column holds: how it sorts and how its filter reads.
