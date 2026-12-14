@@ -2988,3 +2988,7 @@ mod base_and_skin_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "slider_pointer_test.rs"]
+mod slider_pointer_test;
