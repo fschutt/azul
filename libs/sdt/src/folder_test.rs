@@ -85,3 +85,57 @@ fn a_secret_name_is_left_to_the_writer_to_refuse() {
     let found = inputs(dir.path(), &Limits::default()).unwrap();
     assert_eq!(paths(&found), ["/.env"]);
 }
+
+const APP: &[u8] = br#"{"app": {"shell": "/app.html", "state": {"persist": "none"}}, "runtimes": [{"id": "m", "src": "/m.wasm", "load": "idle"}]}"#;
+
+#[test]
+fn the_declaration_file_is_read_and_left_out_at_the_top_of_the_folder_and_only_there() {
+    let dir = TempDir::new("sdt-folder");
+    put(dir.path(), "index.html", b"x");
+    put(dir.path(), "app.html", b"a");
+    put(dir.path(), "m.wasm", b"\0asm");
+    put(dir.path(), "docs/.sdt-app.json", b"{}");
+    put(dir.path(), ".sdt-app.json", APP);
+    let found = inputs(dir.path(), &Limits::default()).unwrap();
+    assert_eq!(paths(&found), ["/app.html", "/docs/.sdt-app.json", "/index.html", "/m.wasm"]);
+    let declared = declaration(dir.path()).unwrap();
+    assert_eq!(declared.app.unwrap().shell, "/app.html");
+    assert_eq!((declared.runtimes[0].id.as_str(), declared.runtimes[0].size), ("m", 0));
+}
+
+#[test]
+fn a_folder_without_the_file_declares_nothing() {
+    let dir = TempDir::new("sdt-folder");
+    put(dir.path(), "index.html", b"x");
+    assert!(declaration(dir.path()).unwrap().is_empty());
+    put(dir.path(), ".sdt-app.json", b"{}");
+    assert!(declaration(dir.path()).unwrap().is_empty());
+}
+
+#[test]
+fn a_declaration_that_cannot_be_built_is_refused_with_its_file_in_the_sentence() {
+    let dir = TempDir::new("sdt-folder");
+    for (text, word) in [("{", ""), ("[]", "must be an object"), (r#"{"app": {"shell": "x"}}"#, "app.shell"), (r#"{"apps": {}}"#, "apps")] {
+        put(dir.path(), ".sdt-app.json", text.as_bytes());
+        let error = declaration(dir.path()).unwrap_err();
+        assert_eq!(error.code, "sdt-input-declaration", "{text}: {error}");
+        assert!(error.detail.starts_with(".sdt-app.json: ") && error.detail.contains(word), "{text}: {}", error.detail);
+    }
+    put(dir.path(), ".sdt-app.json", &vec![b' '; 70_000]);
+    let error = declaration(dir.path()).unwrap_err();
+    assert!(error.detail.contains("65536"), "{}", error.detail);
+}
+
+#[test]
+fn a_declaration_that_is_a_folder_or_a_link_is_refused() {
+    let dir = TempDir::new("sdt-folder");
+    fs::create_dir_all(dir.path().join(".sdt-app.json")).unwrap();
+    assert!(declaration(dir.path()).unwrap_err().detail.contains("plain file"));
+    #[cfg(unix)]
+    {
+        let other = TempDir::new("sdt-folder");
+        put(other.path(), "real.json", b"{}");
+        std::os::unix::fs::symlink(other.path().join("real.json"), other.path().join(".sdt-app.json")).unwrap();
+        assert!(declaration(other.path()).unwrap_err().detail.contains("plain file"));
+    }
+}

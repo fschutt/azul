@@ -14,6 +14,7 @@ use std::io::{Seek, SeekFrom, Write};
 
 use azul_crypto::rng::Rng;
 use crate::{
+    app::{self, Declared},
     error::{Result, SdtError},
     json,
     limits::{Limits, HARD_MANIFEST_BYTES},
@@ -64,6 +65,9 @@ pub struct Build {
     pub recipients: Vec<Recipient>,
     /// The paths the owner names although they look like secrets (`.env`, `*.pem`, `id_*`, `.git/`).
     pub allow: Vec<String>,
+    /// `sdt.app`, `sdt.runtimes` and `sdt.requires`. The sizes of the runtimes are counted here, whatever
+    /// the caller put in them; the files of the runtimes are written `hot`.
+    pub declared: Declared,
 }
 
 impl Build {
@@ -86,6 +90,7 @@ impl Build {
             index: Vec::new(),
             recipients: Vec::new(),
             allow: Vec::new(),
+            declared: Declared::default(),
         }
     }
 }
@@ -281,7 +286,7 @@ pub fn write<W: Write + Seek>(out: &mut W, build: &Build, keys: &Keys<'_>, input
         Ok(())
     })?;
     let block_count = u32::try_from(plain_hashes.len()).map_err(|_| SdtError::too_large("container-bytes", "the number of blocks", plain_hashes.len() as u64, u64::from(u32::MAX)))?;
-    let rows: Vec<FileRow> = placed
+    let mut rows: Vec<FileRow> = placed
         .iter()
         .map(|place| {
             let path = inputs[place.input].path.clone();
@@ -295,6 +300,14 @@ pub fn write<W: Write + Seek>(out: &mut W, build: &Build, keys: &Keys<'_>, input
             }
         })
         .collect();
+    let mut declared = build.declared.clone();
+    for runtime in &mut declared.runtimes {
+        runtime.size = rows.iter().find(|row| row.path == runtime.src).and_then(FileRow::identity).map_or(0, |body| body.length);
+    }
+    app::check(&declared, &rows).map_err(|problem| SdtError::input(problem.code, problem.detail))?;
+    for row in &mut rows {
+        row.hot = declared.runtimes.iter().any(|runtime| runtime.src == row.path);
+    }
     let has = |wanted: &str| rows.iter().any(|row| row.path == wanted);
     let manifest = Manifest {
         name: build.name.clone(),
@@ -314,6 +327,7 @@ pub fn write<W: Write + Seek>(out: &mut W, build: &Build, keys: &Keys<'_>, input
         block_count,
         epoch: build.epoch,
         icons: Vec::new(),
+        declared,
         files: rows,
     };
     let text = json::to_text(&manifest.to_json());

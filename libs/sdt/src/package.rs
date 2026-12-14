@@ -82,12 +82,15 @@ pub struct Packaged {
 /// # Errors
 ///
 /// `sdt-input-folder`, `sdt-folder-link`, `sdt-folder-kind` and `sdt-folder-name` for a folder that is not
-/// one or holds what a page cannot hold, `sdt-too-large` for a cap that is passed (the sentence names the
+/// one or holds what a page cannot hold, `sdt-input-declaration` for an app file (`.sdt-app.json`) that says
+/// what cannot be built, `sdt-reject-closure`, `sdt-reject-runtime` and `sdt-reject-requires` for an app whose
+/// shell or runtimes do not fit its files, `sdt-too-large` for a cap that is passed (the sentence names the
 /// setting), `sdt-secret-name` for a path that looks like a secret and is not named, `sdt-input-name` for a
 /// name that is not from 1 to 256 bytes, `sdt-io` for the disk.
 pub fn package(request: &Request<'_>, owner: &OwnerKeys, limits: &Limits, rng: &mut dyn Rng) -> Result<Packaged> {
     check_proxies(&request.proxies, owner.suite)?;
     let inputs = folder::inputs(request.folder, limits)?;
+    let declared = folder::declaration(request.folder)?;
     let name = request.name.map(str::to_string).or_else(|| request.folder.file_name().map(|name| name.to_string_lossy().to_string())).filter(|name| !name.is_empty()).unwrap_or_else(|| request.fallback_name.to_string());
     let mut container_id = [0u8; 16];
     rng.fill(&mut container_id).map_err(|_| SdtError::input("sdt-rng", "the random source failed"))?;
@@ -97,6 +100,7 @@ pub fn package(request: &Request<'_>, owner: &OwnerKeys, limits: &Limits, rng: &
     build.recipients = request.proxies.iter().map(|public| Recipient { public: public.clone(), for_bridge: true }).chain([Recipient { public: owner.slot_public(), for_bridge: false }]).collect();
     build.epoch = request.epoch;
     build.allow = request.allow.clone();
+    build.declared = declared;
     if let Some(block_log2) = request.block_log2 {
         build.block_log2 = block_log2;
     }
