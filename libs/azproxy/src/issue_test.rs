@@ -295,7 +295,6 @@ mod remote {
 mod instance {
     use azul_crypto::rng::testing::SeqRng;
 
-    use super::*;
     use crate::{issue::remote_issue::apply_script, unit::Instance};
 
     #[test]

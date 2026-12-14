@@ -354,7 +354,6 @@ mod remote {
 
 #[cfg(feature = "install")]
 mod instance {
-    use super::*;
     use crate::{pull::remote_link::link_script, unit::Instance};
 
     #[test]

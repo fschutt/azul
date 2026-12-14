@@ -56,6 +56,11 @@ wait_both() { # host, old, want, seconds
   done
   echo "SKEW $host: the first proxy answered \"$want\" after $t1 s, the second after $t2 s"
 }
+# A proxy looks at the folders of its sites once a second. A proxy that has one site answers every host with that site, so
+# a host that was just made must be in the table before it is asked for.
+settle() {
+  sleep 3
+}
 # a proxy that is not asked to change answers what it answered
 same_on_both() { # host, body
   local got1 got2
@@ -174,6 +179,7 @@ pk_b="$(pk_of "$base/package-b1.log")"
 for _ in $(seq 1 40); do curl -s -o /dev/null "http://127.0.0.1:$link_b/l/bcdefghijklm" && break; sleep 0.5; done
 "$azproxy" follow "http://127.0.0.1:$link_b/l/bcdefghijklm$pk_b" --network main --site b.test 2>&1 | tee "$base/follow-b.log"
 has 'network main: 2 of 2 proxies followed the link' "$base/follow-b.log"
+settle
 wait_both b.test '' '<h1>b one</h1>' 120
 same_on_both a.test '<h1>a two</h1>'
 
@@ -182,6 +188,7 @@ printf '<h1>c one</h1>' > "$base/c/index.html"
 "$azproxy" deploy "$base/c" --network main --site c.test --out "$base/c1.sdt" --version 1 2>&1 | tee "$base/deploy-c1.log"
 has 'for the network main (2 proxies, epoch 0)' "$base/deploy-c1.log"
 has 'network main: 2 of 2 proxies took the file' "$base/deploy-c1.log"
+settle
 wait_both c.test '' '<h1>c one</h1>' 60
 same_on_both a.test '<h1>a two</h1>'
 same_on_both b.test '<h1>b one</h1>'
