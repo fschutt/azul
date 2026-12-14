@@ -1,6 +1,7 @@
 //! The key exchange group an HTTPS request ends with. The client offers the post-quantum hybrid
 //! groups first, so against a server that has them the handshake settles on `SecP384r1MLKEM1024`
-//! (0x11ED). A server without them is still reached with a classical group.
+//! (0x11ED). A server without them is refused, with a diagnostic that names the host and the
+//! groups; it is reached with a classical group only when the caller names it, with the reason.
 //!
 //! The server is the loopback stand-in of `tls_testing`, built on the same provider and so on the
 //! same groups. It reports the group of every handshake from its own side.
@@ -118,4 +119,51 @@ fn a_server_without_hybrid_groups_is_reached_when_the_caller_names_it_and_says_w
     let answer = http_get_with_config(&format!("https://127.0.0.1:{port}/pooled"), &config)
         .expect("the pooled client reaches it too");
     assert_eq!(answer.status_code, 200);
+}
+
+#[test]
+fn a_host_the_caller_does_not_name_is_refused_though_another_is_named() {
+    let ca = TestCa::new("azul test root classical other host");
+    let (port, _seen) = serve_tls_classical_only(ca.server_for_loopback());
+    let hosts: StringVec = vec![AzString::from("somewhere-else.example".to_string())].into();
+    let reason = AzString::from("another host knows no hybrid group".to_string());
+    let config = HttpRequestConfig::default()
+        .with_timeout(10)
+        .with_trust_roots(pinned(&ca))
+        .with_tls_classical_hosts(hosts, reason);
+    let refused = http_get_with_config(&format!("https://127.0.0.1:{port}/not-named"), &config)
+        .expect_err("the allowance is for another host");
+    assert!(matches!(&refused, HttpError::TlsError(words) if words.as_str().contains("tls-no-post-quantum-group")), "{refused:?}");
+}
+
+#[test]
+fn a_list_of_hosts_without_a_reason_is_not_taken() {
+    let ca = TestCa::new("azul test root classical no reason");
+    let (port, _seen) = serve_tls_classical_only(ca.server_for_loopback());
+    let hosts: StringVec = vec![AzString::from("127.0.0.1".to_string())].into();
+    let config = HttpRequestConfig::default()
+        .with_timeout(10)
+        .with_trust_roots(pinned(&ca))
+        .with_tls_classical_hosts(hosts, AzString::from(String::new()));
+    let refused = http_get_with_config(&format!("https://127.0.0.1:{port}/no-reason"), &config)
+        .expect_err("an allowance nobody explained is no allowance");
+    assert!(matches!(&refused, HttpError::TlsError(words) if words.as_str().contains("tls-no-post-quantum-group")), "{refused:?}");
+    assert!(azul_core::diagnostics::any_contains("HttpRequestConfig::with_tls_classical_hosts names 1 host(s) without a reason"));
+}
+
+#[test]
+fn the_use_of_an_allowance_is_logged_and_a_wildcard_names_the_host() {
+    let ca = TestCa::new("azul test root classical logged");
+    let (port, _seen) = serve_tls_classical_only(ca.server_for_loopback());
+    let hosts: StringVec = vec![AzString::from("*".to_string())].into();
+    let reason = AzString::from("the loopback test server of the logging test".to_string());
+    let config = HttpRequestConfig::default()
+        .with_timeout(10)
+        .with_trust_roots(pinned(&ca))
+        .with_tls_classical_hosts(hosts, reason);
+    let answer = http_get_with_config(&format!("https://127.0.0.1:{port}/logged"), &config)
+        .expect("every host is named");
+    assert_eq!(answer.status_code, 200);
+    assert!(azul_core::diagnostics::any_contains("the loopback test server of the logging test"));
+    assert!(azul_core::diagnostics::any_contains("127.0.0.1: classical key exchange groups are allowed"));
 }
