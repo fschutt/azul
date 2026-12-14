@@ -46,9 +46,16 @@ const MOST_COUNT: u64 = 256;
 /// `speed` of a node below this is refused: a ratio written as 0.7 is read as 1, a thousandth of a runner core.
 const LEAST_SPEED: u64 = 10;
 /// A job asks for this many cores unless `--job-cores` says otherwise: the size of a GitHub runner.
-const JOB_CORES: u32 = 4;
+pub(crate) const JOB_CORES: u32 = 4;
 /// Cloud nodes are used as overflow when the best own node would take longer than this.
 const SPILL_AFTER_S: u64 = 60;
+
+/// Whether a candidate that is held back is worth using: the best own node would take longer than `SPILL_AFTER_S` and more than
+/// twice as long as the candidate. The cloud is chosen by it, and a machine of the network that is not in the mesh yet is suggested by it.
+pub(crate) fn spills(own_s: u64, other_s: u64) -> bool {
+    own_s > 2 * other_s && own_s > SPILL_AFTER_S
+}
+
 /// What a tool weighs when the cost file does not say.
 const TOOL_MB: u64 = 40;
 /// The link the durations of the cost model were measured on: a GitHub runner.
@@ -244,7 +251,7 @@ fn words_of(table: &toml::Table, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn os_of(text: &str) -> Option<Os> {
+pub(crate) fn os_of(text: &str) -> Option<Os> {
     match text {
         "linux" => Some(Os::Linux),
         "macos" => Some(Os::Mac),
@@ -253,7 +260,7 @@ fn os_of(text: &str) -> Option<Os> {
     }
 }
 
-fn arch_of(text: &str) -> Option<Arch> {
+pub(crate) fn arch_of(text: &str) -> Option<Arch> {
     match text {
         "x64" | "x86_64" | "amd64" => Some(Arch::X64),
         "arm64" | "aarch64" => Some(Arch::Arm64),
@@ -261,7 +268,7 @@ fn arch_of(text: &str) -> Option<Arch> {
     }
 }
 
-fn os_name(os: Os) -> &'static str {
+pub(crate) fn os_name(os: Os) -> &'static str {
     match os {
         Os::Linux => "linux",
         Os::Mac => "macos",
@@ -270,7 +277,7 @@ fn os_name(os: Os) -> &'static str {
     }
 }
 
-fn arch_name(arch: Arch) -> &'static str {
+pub(crate) fn arch_name(arch: Arch) -> &'static str {
     match arch {
         Arch::X64 => "x64",
         Arch::Arm64 => "arm64",
@@ -481,7 +488,7 @@ impl Network for RealNetwork {
     }
 }
 
-fn this_os() -> Os {
+pub(crate) fn this_os() -> Os {
     match std::env::consts::OS {
         "linux" => Os::Linux,
         "macos" => Os::Mac,
@@ -1573,7 +1580,7 @@ fn choose(nodes: &[NodeReport], candidates: &[Terms]) -> Option<(usize, String)>
     let best_cloud = candidates.iter().filter(|t| nodes[t.node].tier.rank() == 1).map(|t| t.eta).min();
     let (use_cloud, spilled) = match (best_own, best_cloud) {
         (None, Some(_)) => (true, false),
-        (Some(own), Some(cloud)) if own > 2 * cloud && own > SPILL_AFTER_S => (true, true),
+        (Some(own), Some(cloud)) if spills(own, cloud) => (true, true),
         _ => (false, false),
     };
     let wanted = u8::from(use_cloud);
