@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # common.sh: helpers of the Wasmer performance scripts. Source it.
 #   . "$HERE/common.sh"; wp_setup <name>
-# The patches of tools.json and the pins (Wasmer, wasixcc) come from the tools branch at the pinned commit TOOLS_SHA, fetched into $TB.
-# 92618a1263 (branch ci-wip/azci-tools-land3) lower-cases the cache file name in the experiment scripts. It changes no patch and no pin, so the engine builds at de154cbd04 stay valid.
+# The patches of tools.json and the pins (Wasmer, wasixcc) come from libs/azci-tools at the pinned commit TOOLS_SHA of master, fetched into $TB.
+# TOOLS_SHA is 856ed4ecd3. tools.json, pins.sh, patches.json and wasmer-bugs/ are the same bytes there as at 92618a1263, the pin of the runs of 14 Dec 2026, so no engine build changes.
+# A later change of one of them on master changes no script here until this sha moves.
 # Nothing here uploads anything. Output of a script: lines "RESULT | ..." and the files below azci-out/wasmer-perf.
-TOOLS_SHA="${TOOLS_SHA:-92618a12637bd0d611b36938c2199de0d686667a}"
+TOOLS_SHA="${TOOLS_SHA:-856ed4ecd3b6fed27ac26ff40b26d707600a4731}"
 
 # The token of the runner (ephemeral, contents: read and actions: read of a public repository) is kept in a shell variable that is not exported, because the scripts
 # unset GH_TOKEN and GITHUB_TOKEN before they run foreign code. wp_wasixcc hands it to the one command `wasixccenv download-all`, as an environment variable of that
@@ -33,7 +34,7 @@ wp_setup() {
   wp_machine
 }
 
-# wp_tools_branch: the tools branch at TOOLS_SHA, only libs/azci-tools and scripts, in $TB
+# wp_tools_branch: master at TOOLS_SHA, only libs/azci-tools and scripts, in $TB
 wp_tools_branch() {
   TB="$T/tb"
   [ -d "$TB/libs/azci-tools" ] && return 0
