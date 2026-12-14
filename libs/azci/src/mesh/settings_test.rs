@@ -61,3 +61,11 @@ fn a_setting_is_written_into_its_table_and_nothing_else_changes() {
     assert_eq!(parse(&inside, "t").disk_max_mb, Some(512));
     assert!(with_value("", "mesh", "relay", "\"\"").parse::<toml::Table>().is_ok());
 }
+
+#[test]
+fn the_notification_is_on_unless_the_file_says_no() {
+    assert!(Settings::default().notifications_on());
+    assert!(parse("[mesh]\nnotify = true\n", "ci.toml").notifications_on());
+    assert!(!parse("[mesh]\nnotify = false\n", "ci.toml").notifications_on());
+    assert!(parse("[mesh]\nnotify = \"no\"\n", "ci.toml").notifications_on(), "a value that is no boolean is ignored");
+}

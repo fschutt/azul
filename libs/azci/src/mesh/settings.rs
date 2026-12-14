@@ -7,6 +7,7 @@
 //! [mesh]
 //! relay = "https://..."   # a relay of your own; absent: none (no public relay is ever asked)
 //! request_minutes = 10    # how long a request to join stays open (1 to 60)
+//! notify = true           # the window tells the system when a machine wants to join (false: the panel only)
 //! ```
 //!
 //! The disk maximum stays the environment variable `AZCI_CACHE_MAX_MB` first (`cache::default_limit` asks it before
@@ -32,6 +33,8 @@ pub struct Settings {
     pub disk_max_mb: Option<u64>,
     pub relay: Option<String>,
     pub request_minutes: Option<u64>,
+    /// `[mesh] notify`: false keeps the window from posting a system notification when a machine wants to join.
+    pub notify: Option<bool>,
 }
 
 /// The file: `ci.toml` in the AzCI folder.
@@ -62,6 +65,11 @@ pub fn parse(text: &str, name: &str) -> Settings {
             Some(_) => eprintln!("AzCI: {name}: [mesh] request_minutes must be a whole number of minutes above 0, ignored"),
             None => {}
         }
+        match mesh.get("notify").map(toml::Value::as_bool) {
+            Some(Some(on)) => settings.notify = Some(on),
+            Some(None) => eprintln!("AzCI: {name}: [mesh] notify must be true or false, ignored"),
+            None => {}
+        }
         if let Some(relay) = mesh.get("relay").and_then(toml::Value::as_str) {
             if relay.is_empty() {
                 // `relay = ""` is how `azci mesh set relay off` says no relay
@@ -76,6 +84,11 @@ pub fn parse(text: &str, name: &str) -> Settings {
 }
 
 impl Settings {
+    /// Whether the window posts a notification when a machine wants to join (on unless the file says false).
+    pub fn notifications_on(&self) -> bool {
+        self.notify.unwrap_or(true)
+    }
+
     /// How long a request to join stays open, in minutes: the setting brought into 1 to [`REQUEST_MAX_MINUTES`] (and said
     /// on stderr when it was brought), else [`REQUEST_MINUTES`].
     pub fn request_minutes(&self) -> u64 {
