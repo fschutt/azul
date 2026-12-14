@@ -1,0 +1,284 @@
+[
+  {
+    "name": "zz_probe_data_grid",
+    "description": "probe",
+    "only_on": [
+      "linux"
+    ],
+    "config": {
+      "continue_on_failure": true
+    },
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280.0,
+        "height": 800.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait",
+        "ms": 500,
+        "real": true
+      },
+      {
+        "op": "tick_ms",
+        "ms": 300
+      },
+      {
+        "op": "wait",
+        "ms": 500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azerp_reset"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azerp_load-sample"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "assert_text",
+        "selector": "#__azerp_preview-title",
+        "expected": "ThinkPad X1 Carbon"
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azerp_table",
+        "property": "x",
+        "expected": -1.0,
+        "tolerance": 0.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azerp_table",
+        "property": "y",
+        "expected": -1.0,
+        "tolerance": 0.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azerp_table",
+        "property": "width",
+        "expected": -1.0,
+        "tolerance": 0.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azerp_table",
+        "property": "height",
+        "expected": -1.0,
+        "tolerance": 0.0
+      },
+      {
+        "op": "list_doms"
+      },
+      {
+        "op": "print_response"
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-row",
+        "property": "x",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-row",
+        "property": "y",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-row",
+        "property": "width",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-row",
+        "property": "height",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-header",
+        "property": "x",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-header",
+        "property": "y",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-header",
+        "property": "width",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-header",
+        "property": "height",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-filter",
+        "property": "x",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-filter",
+        "property": "y",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-filter",
+        "property": "width",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-filter",
+        "property": "height",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-cell",
+        "property": "x",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-cell",
+        "property": "y",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-cell",
+        "property": "width",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      },
+      {
+        "op": "assert_layout",
+        "selector": ".__azul-native-data-table-cell",
+        "property": "height",
+        "expected": -1.0,
+        "tolerance": 0.0,
+        "dom_id": 1
+      }
+    ]
+  }
+]
