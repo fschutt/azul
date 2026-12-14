@@ -1,0 +1,297 @@
+{
+  "name": "data_table_boxes_drag_and_right_click",
+  "description": "A data table of 1000 rows with its column of boxes, mounted from a scenario (mount's data_tables): a click on a box ticks its row, a second box adds, Shift+click ticks the range from the anchor, the box of the header goes from some to all to none, a drag from one row to another selects the rows between, and a right click keeps the whole selection when it is on a selected row and selects the one row it is on otherwise. What the table told its app after each of them is the text of the element named by status.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 360,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"orders\"></div>",
+        "<p id=\"status\">idle</p>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#orders { width: 400px; height: 300px; }",
+        "#status { height: 20px; margin: 0; font-size: 14px; }"
+      ],
+      "data_tables": [
+        {
+          "selector": "#orders",
+          "rows": 1000,
+          "columns": [
+            "Name",
+            "City",
+            "Code"
+          ],
+          "row_checkboxes": true,
+          "status": "status"
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_text",
+      "selector": "#status",
+      "expected": "idle"
+    },
+    {
+      "op": "click",
+      "x": 22,
+      "y": 121
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#status",
+      "expected": "Select count=1 keys=[2]"
+    },
+    {
+      "op": "click",
+      "x": 22,
+      "y": 199
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#status",
+      "expected": "Select count=2 keys=[2,5]"
+    },
+    {
+      "op": "key_down",
+      "key": "shift",
+      "modifiers": {
+        "shift": false
+      }
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "click",
+      "x": 22,
+      "y": 251
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#status",
+      "expected": "Select count=4 keys=[2,5,6,7]"
+    },
+    {
+      "op": "key_up",
+      "key": "shift"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "click",
+      "x": 22,
+      "y": 15
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#status",
+      "expected": "Select count=1000 keys=[0,1,2,3,4,5,6,7,...]"
+    },
+    {
+      "op": "click",
+      "x": 22,
+      "y": 15
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#status",
+      "expected": "Select count=0 keys=[]"
+    },
+    {
+      "op": "click",
+      "x": 22,
+      "y": 147
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#status",
+      "expected": "Select count=1 keys=[3]"
+    },
+    {
+      "op": "click",
+      "x": 22,
+      "y": 15
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#status",
+      "expected": "Select count=1000 keys=[0,1,2,3,4,5,6,7,...]"
+    },
+    {
+      "op": "click",
+      "x": 22,
+      "y": 15
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#status",
+      "expected": "Select count=0 keys=[]"
+    },
+    {
+      "op": "mouse_move",
+      "x": 100,
+      "y": 121
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_down",
+      "x": 100,
+      "y": 121
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 100,
+      "y": 173
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 100,
+      "y": 225
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_up",
+      "x": 100,
+      "y": 225
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#status",
+      "expected": "Drag count=5 keys=[2,3,4,5,6]"
+    },
+    {
+      "op": "click",
+      "x": 100,
+      "y": 173,
+      "button": "right"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#status",
+      "expected": "ContextMenu count=5 keys=[2,3,4,5,6]"
+    },
+    {
+      "op": "click",
+      "x": 100,
+      "y": 277,
+      "button": "right"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_text",
+      "selector": "#status",
+      "expected": "ContextMenu count=1 keys=[8]"
+    }
+  ]
+}

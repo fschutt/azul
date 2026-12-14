@@ -541,3 +541,17 @@ fn a_mount_whose_table_cannot_land_fails_at_the_mount() {
         assert!(error.contains(want), "wanted {want:?}, got: {error}");
     }
 }
+
+/// The scenario of the repository, `e2e/data-table-boxes-drag-and-right-click.json` (what the release gate runs): the boxes, the
+/// header box, a drag and a right click reach the table the mount made, and the text of its status element says what the table told.
+#[test]
+fn the_scenario_of_the_boxes_the_drag_and_the_right_click_passes() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("e2e")
+        .join("data-table-boxes-drag-and-right-click.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut test: E2eTest = serde_json::from_str(&text).expect("a scenario");
+    test.config.continue_on_failure = true;
+    assert_passes(&run_e2e_test(&test));
+}
