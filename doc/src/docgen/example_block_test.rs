@@ -30,7 +30,8 @@ fn the_column_is_the_one_the_ui_page_always_had() {
         .replace("$$INSTALL_DISPLAY$$", "display:none;")
         .replace("$$EXAMPLE_ID$$", "hello-world")
         .replace("$$EXAMPLE_CODE$$", "CODE");
-    let new = code_column_html("TABS", "hello-world", "CODE", "display:none;");
+    // The names of the languages stay as they are in every language of the site: the marker of the words says so.
+    let new = code_column_html("TABS", "hello-world", "CODE", "display:none;").replace(" data-i18n-en", "");
     assert_eq!(new, old.trim_end_matches('\n'));
 }
 

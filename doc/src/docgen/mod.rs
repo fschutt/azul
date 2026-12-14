@@ -296,7 +296,7 @@ pub(crate) fn render_language_picker_widget(
 /// [`generate_language_tabs_html`], or of [`language_button_html`]).
 pub(crate) fn language_picker_html(tabs: &str, extra_class: &str, trailing_html: &str) -> String {
     format!(
-        "<div class=\"tab-bar{extra_class}\">\n  <div class=\"lang-grid\">\n    \
+        "<div class=\"tab-bar{extra_class}\">\n  <div class=\"lang-grid\" data-i18n-en>\n    \
          {tabs}\n  </div>{trailing_html}\n</div>"
     )
 }
