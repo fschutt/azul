@@ -14,6 +14,7 @@ const WIDGET_SOURCES: [&str; 9] = [
     include_str!("widgets/preview.rs"),
     include_str!("widgets/data_table.rs"),
     include_str!("widgets/combobox.rs"),
+    include_str!("widgets/node_graph.rs"),
 ];
 
 /// The prefixes of the keys the widgets above say (each widget family has its own: a source holds other `azul-` literals, the
@@ -28,6 +29,7 @@ const KEY_PREFIXES: [&str; 9] = [
     "azul-preview-",
     "azul-table-",
     "azul-combobox-",
+    "azul-graph-",
 ];
 
 /// The keys a source says: its literals that begin with one of [`KEY_PREFIXES`] (a widget hands the key to the helper that makes
