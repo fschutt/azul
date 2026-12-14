@@ -425,3 +425,63 @@ fn the_same_page_under_suite_three_is_a_larger_file_with_the_same_blocks() {
     // the page is split into the same blocks: only the slots and the footer differ
     assert_eq!((old_prelude.block_count, old_prelude.block_log2), (new_prelude.block_count, new_prelude.block_log2));
 }
+
+fn app_build(keys: &Keyset) -> Build {
+    use crate::app::{App, Declared, Load, Network, Persist, Runtime};
+    let mut build = build(keys);
+    build.declared = Declared {
+        app: Some(App { shell: "/app.html".to_string(), persist: Persist::Opfs, quota_mb: 512, network: Network::Hosts(vec!["api.example.org".to_string()]) }),
+        // the size is counted by the writer, whatever the caller puts here
+        runtimes: vec![Runtime { id: "php".to_string(), src: "/runtime/php.wasm".to_string(), size: 99, load: Load::Interaction, requires: vec!["wasm".to_string()] }],
+        requires: vec!["opfs".to_string()],
+    };
+    build
+}
+
+#[test]
+fn an_app_is_written_with_its_runtime_counted_and_hot_and_reads_back() {
+    for keys in both() {
+        let files = inputs(&[("/app.html", b"<p>shell</p>".to_vec()), ("/index.html", b"i".to_vec()), ("/runtime/php.wasm", pseudo(300_000, 9))]);
+        let (bytes, _) = make(&app_build(&keys), &keys, &files, true, &Limits::default()).unwrap();
+        let container = open_bridge(bytes, &keys).unwrap();
+        let manifest = container.manifest();
+        let app = manifest.declared.app.as_ref().unwrap();
+        assert_eq!((app.shell.as_str(), app.quota_mb), ("/app.html", 512));
+        assert_eq!(manifest.declared.requires, ["opfs"]);
+        assert_eq!(manifest.declared.runtimes[0].size, 300_000, "the writer counts the size of the file");
+        let hot: Vec<&str> = manifest.files.iter().filter(|row| row.hot).map(|row| row.path.as_str()).collect();
+        assert_eq!(hot, ["/runtime/php.wasm"], "the runtime file is the hot one");
+        let wasm = manifest.files.iter().find(|row| row.path == "/runtime/php.wasm").unwrap();
+        assert_eq!(wasm.content_type, "application/wasm");
+    }
+}
+
+#[test]
+fn a_plain_site_has_no_crit_and_an_app_names_what_a_reader_must_understand() {
+    let keys = keyset();
+    let files = [("/app.html", b"s".to_vec()), ("/runtime/php.wasm", b"\0asm".to_vec())];
+    let (plain, _) = make(&build(&keys), &keys, &inputs(&files), true, &Limits::default()).unwrap();
+    let text = |bytes: Vec<u8>| crate::json::to_text(&open_bridge(bytes, &keys).unwrap().manifest().to_json());
+    assert!(!text(plain).contains("crit"));
+    let (app, _) = make(&app_build(&keys), &keys, &inputs(&files), true, &Limits::default()).unwrap();
+    assert!(text(app).contains("\"crit\":[\"app\",\"requires\",\"runtimes\"]"));
+}
+
+#[test]
+fn an_app_whose_shell_or_runtime_is_no_file_is_refused_before_it_is_written() {
+    let keys = keyset();
+    let go = |names: &[&str], change: &dyn Fn(&mut Build)| {
+        let files: Vec<(&str, Vec<u8>)> = names.iter().map(|name| (*name, b"x".to_vec())).collect();
+        let mut build = app_build(&keys);
+        change(&mut build);
+        make(&build, &keys, &inputs(&files), true, &Limits::default()).unwrap_err()
+    };
+    let missing_shell = go(&["/runtime/php.wasm"], &|_| {});
+    assert_eq!((missing_shell.kind, missing_shell.code), (Kind::Input, "sdt-reject-closure"));
+    assert!(missing_shell.detail.contains("/app.html"), "{}", missing_shell.detail);
+    let missing_runtime = go(&["/app.html"], &|_| {});
+    assert_eq!(missing_runtime.code, "sdt-reject-closure");
+    assert!(missing_runtime.detail.contains("/runtime/php.wasm"), "{}", missing_runtime.detail);
+    let words = go(&["/app.html", "/runtime/php.wasm"], &|b| b.declared.requires.clear());
+    assert_eq!(words.code, "sdt-reject-requires");
+}

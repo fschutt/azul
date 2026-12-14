@@ -3,8 +3,9 @@
 //!
 //! This cut writes and reads: the identity of the site and of the build, `scope` and `start_url`, the
 //! front page (`entry`), the 404 page (`not_found`), the directory index names, the epoch of the file
-//! key, the counts, and `files` with rows of kind `file`. Everything else the specification names is
-//! refused with `sdt-not-in-cut` (routes, urls, runtimes, app, requires, serviceworker, headers,
+//! key, the counts, `files` with rows of kind `file`, and the three members of an application (`app`,
+//! `runtimes`, `requires`; see [`crate::app`]). Everything else the specification names is
+//! refused with `sdt-not-in-cut` (routes, urls, serviceworker, headers,
 //! redirects, negotiate, paged `files`, the kinds alias, redirect and gone, a status other than 200, a
 //! body other than `identity`, a `trailing_slash` other than `keep`), and a critical name this build does not implement is refused by
 //! rule 20. A member that is neither is ignored, as the specification says.
@@ -12,6 +13,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
+    app::{self, Declared},
     error::{Result, SdtError},
     json::{Json, MAX_INT},
     limits::Limits,
@@ -22,9 +24,9 @@ use crate::{
 /// The format number of the manifest.
 pub const FORMAT: u64 = 1;
 /// The members of `sdt` that, named in `crit`, this build implements.
-pub static UNDERSTOOD: [&str; 5] = ["files", "entry", "not_found", "trailing_slash", "index"];
+pub static UNDERSTOOD: [&str; 8] = ["files", "entry", "not_found", "trailing_slash", "index", "app", "runtimes", "requires"];
 /// Members of `sdt` that the specification has and this cut refuses.
-static REFUSED: [&str; 10] = ["routes", "urls", "runtimes", "app", "requires", "serviceworker", "headers", "redirects", "negotiate", "pages"];
+static REFUSED: [&str; 7] = ["routes", "urls", "serviceworker", "headers", "redirects", "negotiate", "pages"];
 /// The most index names and the most bodies of an entry.
 const MAX_INDEX_NAMES: usize = 8;
 const MAX_BODIES: usize = 8;
@@ -106,6 +108,8 @@ pub struct Manifest {
     pub block_count: u32,
     pub epoch: u32,
     pub icons: Vec<String>,
+    /// `sdt.app`, `sdt.runtimes` and `sdt.requires`: empty for a plain site.
+    pub declared: Declared,
     pub files: Vec<FileRow>,
 }
 
@@ -142,6 +146,11 @@ impl Manifest {
         if let Some(not_found) = &self.not_found {
             sdt.push(("not_found".to_string(), s(not_found)));
         }
+        let critical = self.declared.critical();
+        if !critical.is_empty() {
+            sdt.push(("crit".to_string(), Json::Arr(critical.into_iter().map(s).collect())));
+        }
+        sdt.extend(self.declared.members());
         sdt.push(("trailing_slash".to_string(), s("keep")));
         sdt.push(("index".to_string(), Json::Arr(self.index.iter().map(|name| s(name)).collect())));
         sdt.push(("block_log2".to_string(), Json::Int(u64::from(self.block_log2))));
@@ -314,6 +323,18 @@ pub fn from_json(json: &Json, context: &Context, limits: &Limits) -> Result<Mani
     };
     let entry = optional_path("entry")?;
     let not_found = optional_path("not_found")?;
+    let member = |detail: String| SdtError::reject(15, "sdt-reject-member", detail);
+    let mut declared = Declared::default();
+    if let Some(value) = sdt.get("requires") {
+        declared.requires = app::parse_words(value, "requires", &app::REQUIRES).map_err(member)?;
+    }
+    if let Some(value) = sdt.get("runtimes") {
+        declared.runtimes = app::parse_runtimes(value, true).map_err(member)?;
+    }
+    if let Some(value) = sdt.get("app") {
+        declared.app = Some(app::parse_app(value).map_err(member)?);
+    }
+    app::check(&declared, &files).map_err(|problem| SdtError::reject(problem.rule, problem.code, problem.detail))?;
     let mut icons = Vec::new();
     if let Some(list) = json.get("icons") {
         for icon in list.as_arr().filter(|l| l.len() <= 16).ok_or_else(|| SdtError::reject(15, "sdt-reject-member", "icons must be a list of at most 16"))? {
@@ -341,6 +362,7 @@ pub fn from_json(json: &Json, context: &Context, limits: &Limits) -> Result<Mani
         block_count: context.block_count,
         epoch,
         icons,
+        declared,
         files,
     })
 }

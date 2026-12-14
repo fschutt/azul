@@ -4,8 +4,10 @@
 //!
 //! The walk follows nothing: a link, a socket or any file that is not a plain file is refused with its path
 //! (a page built from a link could leave the folder). The folder file `.DS_Store` of macOS is left out; it is
-//! never part of a page. A name that is not UTF-8 is refused. The walk stops at the caps of [`Limits`] (the
-//! number of files and the length of a path) and says which one, before it reads any file.
+//! never part of a page, and neither is the declaration file of an app at the top of the folder
+//! ([`DECLARATION_FILE`], read by [`declaration`]). A name that is not UTF-8 is refused. The walk stops at the
+//! caps of [`Limits`] (the number of files and the length of a path) and says which one, before it reads any
+//! file.
 
 use std::{
     fs,
@@ -13,7 +15,9 @@ use std::{
 };
 
 use crate::{
+    app::{Declared, DECLARATION_BYTES, DECLARATION_FILE},
     error::{Result, SdtError},
+    json,
     limits::Limits,
     source::DiskFile,
     writer::Input,
@@ -56,7 +60,7 @@ pub fn inputs(root: &Path, limits: &Limits) -> Result<Vec<Input>> {
             } else if kind.is_dir() {
                 pending.push((disk, path));
             } else if kind.is_file() {
-                if LEFT_OUT.contains(&name.as_str()) {
+                if LEFT_OUT.contains(&name.as_str()) || (prefix.is_empty() && name == DECLARATION_FILE) {
                     continue;
                 }
                 if found.len() >= limits.entries {
@@ -70,6 +74,34 @@ pub fn inputs(root: &Path, limits: &Limits) -> Result<Vec<Input>> {
     }
     found.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(found)
+}
+
+/// What the folder declares about an app: the members `app`, `runtimes` and `requires` of the file
+/// [`DECLARATION_FILE`] at its top (see [`crate::app`]). A folder without the file declares nothing and is a
+/// site.
+///
+/// # Errors
+///
+/// `sdt-io` when the file cannot be read, `sdt-input-declaration` when it is a link or a folder, is over
+/// [`DECLARATION_BYTES`], is no strict JSON, or says something that cannot be built (the sentence names the
+/// member).
+pub fn declaration(root: &Path) -> Result<Declared> {
+    let path = root.join(DECLARATION_FILE);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Declared::default()),
+        Err(error) => return Err(SdtError::io(format!("{} cannot be read: {error}", path.display()))),
+    };
+    let refuse = |detail: String| SdtError::input("sdt-input-declaration", format!("{DECLARATION_FILE}: {detail}"));
+    if !meta.is_file() {
+        return Err(refuse("it must be a plain file, not a link or a folder".to_string()));
+    }
+    if meta.len() > DECLARATION_BYTES as u64 {
+        return Err(refuse(format!("it is {} bytes, the most is {DECLARATION_BYTES}", meta.len())));
+    }
+    let bytes = fs::read(&path).map_err(|error| SdtError::io(format!("{} cannot be read: {error}", path.display())))?;
+    let parsed = json::parse(&bytes, DECLARATION_BYTES).map_err(|error| refuse(error.detail))?;
+    crate::app::declared_from_json(&parsed).map_err(refuse)
 }
 
 #[cfg(test)]
