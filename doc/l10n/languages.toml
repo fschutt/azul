@@ -26,40 +26,40 @@ plural = ["one", "other"]
 code = "de"
 native = "Deutsch"
 dir = "ltr"
-status = "draft"
+status = "released"
 plural = ["one", "other"]
 
 [[language]]
 code = "fr"
 native = "Français"
 dir = "ltr"
-status = "draft"
+status = "released"
 plural = ["one", "other"]
 
 [[language]]
 code = "pt-BR"
 native = "Português (Brasil)"
 dir = "ltr"
-status = "draft"
+status = "released"
 plural = ["one", "other"]
 
 [[language]]
 code = "es"
 native = "Español"
 dir = "ltr"
-status = "draft"
+status = "released"
 plural = ["one", "other"]
 
 [[language]]
 code = "it"
 native = "Italiano"
 dir = "ltr"
-status = "draft"
+status = "released"
 plural = ["one", "other"]
 
 [[language]]
 code = "pl"
 native = "Polski"
 dir = "ltr"
-status = "draft"
+status = "released"
 plural = ["one", "few", "many", "other"]

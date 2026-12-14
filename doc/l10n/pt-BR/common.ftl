@@ -2,7 +2,6 @@
 
 terminal-copy-command = Copiar: { $command }
 terminal-command = Comando: { $command }
-terminal-screen = Tela: { $label }
 pages-hero-developer = Desenvolvedor
 pages-hero-site-file = Wordpress.sdt
 pages-hero-proxy = Proxy

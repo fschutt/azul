@@ -2,7 +2,6 @@
 
 terminal-copy-command = Copy: { $command }
 terminal-command = Command: { $command }
-terminal-screen = Screen: { $label }
 
 ## The words of the picture on the page of ShareDot Pages.
 
