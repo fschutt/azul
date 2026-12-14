@@ -97,8 +97,13 @@ pub struct A11yElement {
     pub focused: bool,
     /// Text can be edited in place.
     pub editable: bool,
-    /// `Some(true)` / `Some(false)` for checkable elements, `None` otherwise.
-    pub checked: Option<bool>,
+    /// What a checkable element is: `None` for an element that is not one.
+    pub checked: Option<A11yChecked>,
+    /// What a screen reader says of the state the platforms' own flags cannot carry, in the window's language: the word of a mixed box
+    /// (`AccessibilityState::CheckedMixed`: some of what it covers is ticked), `None` for any other. Android has a checked flag and no
+    /// third state before its API 36, iOS has no checked trait at all: both say this word as the element's state (Android's
+    /// `stateDescription`, iOS's `accessibilityValue`).
+    pub state_word: Option<String>,
     /// The element is selected (a row, a tab, an option): `TalkBack` says "selected" and
     /// `VoiceOver` adds the selected trait.
     pub selected: bool,
@@ -106,7 +111,33 @@ pub struct A11yElement {
     pub disabled: bool,
 }
 
+/// The key of the word a mixed box is told by (`engine_words`).
+pub const MIXED_WORD_KEY: &str = "azul-a11y-checked-mixed";
+
+/// How a checkable element is checked: the three states of a box that covers other boxes (the header box of a table).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum A11yChecked {
+    /// Not checked.
+    Unchecked,
+    /// Checked.
+    Checked,
+    /// Some of what the box covers is checked and some is not.
+    Mixed,
+}
+
 impl A11yElement {
+    /// Is this element checked? A mixed box is not.
+    #[must_use]
+    pub fn is_checked(&self) -> bool {
+        self.checked == Some(A11yChecked::Checked)
+    }
+
+    /// Is this element a box with some of what it covers checked?
+    #[must_use]
+    pub fn is_mixed(&self) -> bool {
+        self.checked == Some(A11yChecked::Mixed)
+    }
+
     /// Does this element accept `action`?
     #[must_use]
     pub fn supports(&self, action: &AccessibilityAction) -> bool {
@@ -249,11 +280,10 @@ impl A11ySnapshot {
                     for state in info.states.as_ref() {
                         match state {
                             AccessibilityState::Selected => selected = true,
-                            AccessibilityState::CheckedTrue => checked = Some(true),
-                            AccessibilityState::CheckedFalse => checked = Some(false),
-                            // The snapshot has two checked states: a box with some of its things ticked is told as not checked,
-                            // as far as the Android and iOS bridges go. AccessKit's tree (desktop) says "mixed".
-                            AccessibilityState::CheckedMixed => checked = Some(false),
+                            AccessibilityState::CheckedTrue => checked = Some(A11yChecked::Checked),
+                            AccessibilityState::CheckedFalse => checked = Some(A11yChecked::Unchecked),
+                            // AccessKit's tree (desktop) says "mixed" too: a box with some of what it covers ticked.
+                            AccessibilityState::CheckedMixed => checked = Some(A11yChecked::Mixed),
                             AccessibilityState::Unavailable => disabled = true,
                             _ => {}
                         }
@@ -261,12 +291,19 @@ impl A11ySnapshot {
                 }
                 for attr in node_data.attributes().as_ref() {
                     match attr {
-                        AttributeType::CheckedTrue => checked = Some(true),
-                        AttributeType::CheckedFalse => checked = Some(false),
+                        AttributeType::CheckedTrue => checked = Some(A11yChecked::Checked),
+                        AttributeType::CheckedFalse => checked = Some(A11yChecked::Unchecked),
                         AttributeType::Disabled => disabled = true,
                         _ => {}
                     }
                 }
+                // The word of a state the platforms have no flag for, said as the window says its words: the app's own message of the
+                // id, else the engine's (`engine_words`).
+                let state_word = (checked == Some(A11yChecked::Mixed)).then(|| match translate {
+                    Some(say) => (say.0)(MIXED_WORD_KEY, None),
+                    None => crate::engine_words::engine_word(MIXED_WORD_KEY, "")
+                        .map_or_else(|| MIXED_WORD_KEY.to_string(), str::to_string),
+                });
 
                 let actions = supported_actions(node_data, scroll_manager, *dom_id, node_id);
 
@@ -287,6 +324,7 @@ impl A11ySnapshot {
                     editable,
                     checked,
                     selected,
+                    state_word,
                     disabled,
                 });
             }
