@@ -8,6 +8,7 @@
 //! None of these pages carries a status label: the beta bar of the product is the status.
 
 use crate::docgen::example_block::esc;
+use crate::l10n;
 
 pub mod docs;
 pub mod downloads;
@@ -55,6 +56,63 @@ static SDK_BIG_PLANS: &[(&str, &str)] = &[("100 TB", "on request"), ("200 TB", "
 
 /// The note under the plans that the asterisk of the big sizes points to.
 const SDK_BIG_PLANS_NOTE: &str = "* uses 80% tape storage, on request only";
+
+/// The name of the box of the plans, for a reader of a screen.
+const SDK_PRICE_LABEL: &str = "storage.azlin.io plans and prices";
+
+/// The unit under the head of the box of the plans.
+const SDK_PRICE_UNIT: &str = "€ / mo";
+
+/// The name of the section of the use cases, for a reader of a screen.
+const SDK_USE_CASES_LABEL: &str = "Use cases";
+
+/// The words of the button of the Sync SDK page that leads to its docs page.
+const SDK_DOCS_BUTTON: &str = "Documentation";
+
+/// The words of the second button of the Storage Server page, the one that leads to the releases of the ISO.
+pub const ISO_RELEASES_LABEL: &str = "ISO Releases";
+
+/// The key of a text of the page of the Sync SDK.
+fn sdk_key(what: &str) -> String {
+    product_page::page_key(SDK_PRODUCT, what)
+}
+
+/// The key of the title or of the sentence of a use case of the Sync SDK.
+fn use_case_key(id: &str, what: &str) -> String {
+    product_page::page_key(SDK_PRODUCT, &format!("uc-{id}-{what}"))
+}
+
+/// The words of the Storage Server page and of the Sync SDK page with their keys, as `azul-doc l10n sync-mirrors` writes them
+/// to `doc/l10n/en/products.ftl`. The pages of the docs, the releases and the tools are not here: they are English.
+pub fn mirror_entries() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Ok(content) = server::Content::parse(&server::content_text()) {
+        out.push((product_page::page_key(SERVER_PRODUCT, "intro"), content.hero.text.clone()));
+        if let Some(first) = content.download.first() {
+            out.push((product_page::page_key(SERVER_PRODUCT, "btn-1"), first.label.clone()));
+        }
+        out.push((product_page::page_key(SERVER_PRODUCT, "btn-2"), ISO_RELEASES_LABEL.to_string()));
+        out.push((product_page::page_key(SERVER_PRODUCT, "downloads"), downloads::DOWNLOADS_LABEL.to_string()));
+        for (index, feature) in content.showcase_features(&|_| String::new()).iter().enumerate() {
+            product_page::feature_entries(&product_page::feature_key(SERVER_PRODUCT, index), feature, &mut out);
+        }
+    }
+    out.push((sdk_key("btn-1"), SDK_DOCS_BUTTON.to_string()));
+    out.push((sdk_key("price-label"), SDK_PRICE_LABEL.to_string()));
+    out.push((sdk_key("price-unit"), SDK_PRICE_UNIT.to_string()));
+    out.push((sdk_key("price-on-request"), SDK_BIG_PLANS[0].1.to_string()));
+    out.push((sdk_key("price-note"), SDK_BIG_PLANS_NOTE.to_string()));
+    out.push((sdk_key("use-cases"), SDK_USE_CASES_LABEL.to_string()));
+    if let Ok(snippets) = sync_sdk::embedded() {
+        for case in &snippets.cases {
+            out.push((use_case_key(&case.id, "name"), case.title.clone()));
+            if !case.text.is_empty() {
+                out.push((use_case_key(&case.id, "text"), case.text.clone()));
+            }
+        }
+    }
+    out
+}
 
 /// The ids of the language tabs of the UI Framework page, the dialects of a group included.
 ///
@@ -112,15 +170,17 @@ pub fn sdk_use_cases_html(snippets: &Snippets, examples: &[Example], tabs: &str)
         let text = if block.text.is_empty() {
             String::new()
         } else {
-            format!("<div class=\"description\">\n<p>{}</p>\n</div>\n", esc(&block.text))
+            format!(
+                "<div class=\"description\">\n<p>{}</p>\n</div>\n",
+                l10n::mirror(&use_case_key(&block.id, "text"), &block.text)
+            )
         };
+        let name = l10n::mirror(&use_case_key(&block.id, "name"), &block.name);
         cells.push_str(&format!(
-            "<article class=\"sdk-use-case\" aria-label=\"{label}\">\n\
+            "<article class=\"sdk-use-case\" aria-label=\"{name}\">\n\
              <div class=\"feature-intro\">\n\
              <h2 class=\"feature-title\">{name}</h2>\n\
              {text}</div>\n",
-            label = esc(&block.name),
-            name = esc(&block.name),
         ));
         if let Some(code) = block.code {
             cells.push_str(&format!("<div class=\"feature-code\">\n{code}\n</div>\n"));
@@ -128,9 +188,10 @@ pub fn sdk_use_cases_html(snippets: &Snippets, examples: &[Example], tabs: &str)
         cells.push_str("</article>\n");
     }
     format!(
-        "<section class=\"pf-section sdk-use-cases\" aria-label=\"Use cases\">\n\
+        "<section class=\"pf-section sdk-use-cases\" aria-label=\"{label}\">\n\
          <div class=\"container\">\n<div class=\"sdk-use-case-grid masonry\">\n{cells}</div>\n\
-         </div>\n</section>\n"
+         </div>\n</section>\n",
+        label = l10n::mirror(&sdk_key("use-cases"), SDK_USE_CASES_LABEL),
     )
 }
 
@@ -180,21 +241,23 @@ pub fn sdk_pricing_box_html() -> String {
              <span class=\"sdk-price-mo\">{}</span>\
              </div>\n",
             esc(size),
-            esc(monthly),
+            l10n::mirror(&sdk_key("price-on-request"), monthly),
         ));
     }
     format!(
-        "<aside class=\"sdk-price-box\" aria-label=\"storage.azlin.io plans and prices\">\n\
+        "<aside class=\"sdk-price-box\" aria-label=\"{label}\">\n\
          <div class=\"sdk-price-head\">\
-         <span class=\"sdk-price-host\">storage.azlin.io</span>\
-         <span class=\"sdk-price-meta\">€ / mo</span>\
+         <span class=\"sdk-price-host\" data-i18n-en>storage.azlin.io</span>\
+         <span class=\"sdk-price-meta\">{unit}</span>\
          </div>\n\
          <div class=\"sdk-price-section\">\
          <div class=\"sdk-price-grid\">\n{cells}</div>\n\
          <p class=\"sdk-price-note\">{note}</p>\
          </div>\n\
          </aside>\n",
-        note = esc(SDK_BIG_PLANS_NOTE),
+        note = l10n::mirror(&sdk_key("price-note"), SDK_BIG_PLANS_NOTE),
+        label = l10n::mirror(&sdk_key("price-label"), SDK_PRICE_LABEL),
+        unit = l10n::mirror(&sdk_key("price-unit"), SDK_PRICE_UNIT),
     )
 }
 
@@ -216,16 +279,17 @@ pub fn sdk_page_full(
     let docs_button = docs::href_of(product, docs::SDK_DOCS_PAGE)
         .map(|href| {
             format!(
-                "<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"{}\">Documentation</a></p>\n",
-                esc(&href)
+                "<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"{}\">{}</a></p>\n",
+                esc(&href),
+                l10n::mirror(&sdk_key("btn-1"), SDK_DOCS_BUTTON)
             )
         })
         .unwrap_or_default();
     let main = format!(
         "{hero}{about}{blocks}{picker}\n{script}\n{prism}\n{closing}",
-        hero = product_page::top_html_with_media(
-            product_page::heading_of(&product.name, headline),
-            intro,
+        hero = product_page::top_html_with_media_html(
+            &product_page::headline_html(product, headline),
+            intro.map(|intro| product_page::intro_token(&product.id, intro)).as_deref(),
             &docs_button,
             "",
             &sdk_pricing_box_html(),
@@ -239,8 +303,8 @@ pub fn sdk_page_full(
         prism = super::get_prism_script(),
         closing = product_page::closing_band_slot(&product.id),
     );
-    Ok(product_page::shell_with_head(
-        &format!("{} - Azlin", product.name),
+    Ok(product_page::shell_with_head_html(
+        &product_page::page_title_html(product),
         &product.accent,
         &product.id,
         &main,
@@ -256,12 +320,12 @@ fn server_hero_html(product: &Product, content: &server::Content, releases_path:
         &content.downloads,
         &content.download,
         &tool_path,
-        "ISO Releases",
+        ISO_RELEASES_LABEL,
         releases_path,
     );
-    product_page::top_html_with_media(
-        product_page::heading_of(&product.name, product_page::headline_of(&product.id).as_deref()),
-        Some(&content.hero.text),
+    product_page::top_html_with_media_html(
+        &product_page::headline_html(product, product_page::headline_of(&product.id).as_deref()),
+        Some(product_page::intro_token(&product.id, &content.hero.text).as_str()),
         &buttons,
         "",
         &product_page::hero_picture_slot(&product.id),
@@ -280,8 +344,8 @@ pub fn server_page(product: &Product, content: &server::Content, releases_path: 
         closing = product_page::closing_band_slot(&product.id),
         blocks = product_page::feature_sections_html(&features, "AzCtl"),
     );
-    product_page::shell_with_head(
-        &format!("{} - Azlin", product.name),
+    product_page::shell_with_head_html(
+        &product_page::page_title_html(product),
         &product.accent,
         &product.id,
         &main,
@@ -299,7 +363,10 @@ pub fn extend(
     let snippets = sync_sdk::embedded()?;
     let content = server::Content::parse(&server::content_text())?;
     let sdk_data = product_page::embedded().into_iter().find(|page| page.product == SDK_PRODUCT);
-    let about: Vec<Feature> = sdk_data.as_ref().map(|page| page.features.clone()).unwrap_or_default();
+    let mut about: Vec<Feature> = sdk_data.as_ref().map(|page| page.features.clone()).unwrap_or_default();
+    for (index, feature) in about.iter_mut().enumerate() {
+        feature.key = Some(product_page::feature_key(SDK_PRODUCT, index));
+    }
     let headline: Option<String> = product_page::headline_of(SDK_PRODUCT);
     let intro: Option<String> = sdk_data.and_then(|page| page.intro);
     let mut mine: Vec<(String, String)> = Vec::new();

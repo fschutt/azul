@@ -462,7 +462,7 @@ fn feature_text(feature: &Feature, what: &str, english: &str) -> String {
 }
 
 /// The English of the words of one block, with their keys.
-fn feature_entries(base: &str, feature: &Feature, out: &mut Vec<(String, String)>) {
+pub(crate) fn feature_entries(base: &str, feature: &Feature, out: &mut Vec<(String, String)>) {
     out.push((format!("{base}-name"), feature.name.clone()));
     out.push((format!("{base}-text"), feature.text.clone()));
     if let Some(flag) = &feature.flag {
@@ -518,6 +518,7 @@ pub fn mirror_entries() -> Vec<(String, String)> {
         }
     }
     out.extend(super::hero_devices::mirror_entries());
+    out.extend(super::storage_pages::mirror_entries());
     out
 }
 
@@ -764,7 +765,7 @@ pub fn top_html_with_media(title: &str, intro: Option<&str>, main: &str, web: &s
 }
 
 /// [`top_html_with_media`] for a title and an intro that are already HTML (the token of a key, for example).
-fn top_html_with_media_html(title_html: &str, intro_html: Option<&str>, main: &str, web: &str, media: &str) -> String {
+pub(crate) fn top_html_with_media_html(title_html: &str, intro_html: Option<&str>, main: &str, web: &str, media: &str) -> String {
     hero_with_media_html(
         title_html,
         &format!("{}{main}{web}", intro_html.map(intro_words_html).unwrap_or_default()),
@@ -883,13 +884,8 @@ pub fn page_html_with_hero_media(
     } else {
         hero_picture_slot(&product.id)
     };
-    // The headline and the intro are words of the data files, so they carry a key. The name of the product is the title of a
-    // page that has no headline.
-    let title = match headline.map(str::trim).filter(|h| !h.is_empty()) {
-        Some(headline) => l10n::mirror(&page_key(&product.id, "headline"), headline),
-        None => esc(&product.name),
-    };
-    let intro = intro.map(|intro| l10n::mirror(&page_key(&product.id, "intro"), intro));
+    let title = headline_html(product, headline);
+    let intro = intro.map(|intro| intro_token(&product.id, intro));
     let main = format!(
         "{}{blocks}{closing}",
         top_html_with_media_html(&title, intro.as_deref(), &buttons_html(&product.id, buttons), "", &hero_media),
@@ -898,8 +894,22 @@ pub fn page_html_with_hero_media(
     shell_with_head_html(&page_title_html(product), &product.accent, &product.id, &main, "")
 }
 
+/// The title in the band at the top of the page of a product: the headline with its key, or the name of the product when the page
+/// has no headline. The headline and the intro are words of the data files, so they carry a key.
+pub(crate) fn headline_html(product: &Product, headline: Option<&str>) -> String {
+    match headline.map(str::trim).filter(|h| !h.is_empty()) {
+        Some(headline) => l10n::mirror(&page_key(&product.id, "headline"), headline),
+        None => esc(&product.name),
+    }
+}
+
+/// The sentences under the title of the page of a product, as the token of their key.
+pub(crate) fn intro_token(product: &str, intro: &str) -> String {
+    l10n::mirror(&page_key(product, "intro"), intro)
+}
+
 /// The title of the page of a product, as the tab shows it: `<name> - Azlin`, with the key of the title.
-fn page_title_html(product: &Product) -> String {
+pub(crate) fn page_title_html(product: &Product) -> String {
     l10n::mirror(&page_key(&product.id, "title"), &page_title(product))
 }
 
@@ -961,7 +971,7 @@ pub fn shell_with_head(title: &str, accent: &str, page_id: &str, main: &str, ext
 }
 
 /// [`shell_with_head`] with a title that is already HTML: escaped words or the token of a key.
-fn shell_with_head_html(title_html: &str, accent: &str, page_id: &str, main: &str, extra_head: &str) -> String {
+pub(crate) fn shell_with_head_html(title_html: &str, accent: &str, page_id: &str, main: &str, extra_head: &str) -> String {
     // The page shell, with markers for the parts this module fills in.
     let template = crate::live_templates::template!("product.template.html");
     // The editorial feature sections, two-column blocks and terminal panels take their layout from
