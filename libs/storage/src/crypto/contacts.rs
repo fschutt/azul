@@ -306,6 +306,12 @@ struct BoxContent {
 pub struct ContactPublic(KemPublic);
 
 impl ContactPublic {
+    /// The suite of the key.
+    #[must_use]
+    pub fn suite(&self) -> SuiteId {
+        self.0.suite
+    }
+
     /// The public half of `key`. `None` for a key with no suite 3 part (an old keyring entry that
     /// has the X25519 key of before only).
     #[must_use]
@@ -645,9 +651,20 @@ pub fn read_share(text: &str, request: &MemberKey) -> Result<CodeShare, CryptoEr
         .ok_or_else(|| damaged("neither a reply nor a printed share (S1-..., S2-... or S3-...)"))
 }
 
+#[path = "contacts_file.rs"]
+mod file;
+pub use file::{
+    contact_key_file, contact_key_from_file, max_key_file_bytes, read_contact_key_file,
+    write_contact_key_file, KeyFileError, KEY_FILE_EXTENSION,
+};
+
 #[cfg(test)]
 #[path = "contacts_box_test.rs"]
 mod contacts_box_test;
+
+#[cfg(test)]
+#[path = "contacts_file_test.rs"]
+mod contacts_file_test;
 
 #[cfg(test)]
 #[path = "contacts_strong_test.rs"]
