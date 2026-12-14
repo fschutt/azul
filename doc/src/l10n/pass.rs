@@ -27,8 +27,9 @@ use super::{
     tree,
 };
 
-/// The most a page that is offered may download for its dictionaries, gzip, in one language.
-pub static DICTIONARY_BUDGET_GZ: usize = 12 * 1024;
+/// The most a page that is offered may download for its dictionaries, gzip, in one language. The dictionaries are files of their
+/// own (`/i18n/<code>/<area>.json`): the page of a reader of English does not fetch them.
+pub static DICTIONARY_BUDGET_GZ: usize = 16 * 1024;
 
 /// What a run did, as lines for the log.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
