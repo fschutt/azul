@@ -705,6 +705,8 @@ pub mod media_controls;
 /// with selections, the keys and the pointer of a code editor; the app
 /// owns the text (edits come back as replacements). See `code_view.rs`.
 pub mod code_view;
+#[cfg(test)]
+mod widget_probe;
 
 /// Every shipped widget's `dom()` with reasonable defaults, for lints that
 /// must hold across the whole widget set (the label-convention test below and
