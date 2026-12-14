@@ -268,7 +268,15 @@ fn the_sampler_writes_the_samples_of_a_running_process_into_the_ring() {
     let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
     let channel = Channel::new(Ring::open(&dir.join("ring"), DEFAULT_RING_BYTES, Vec::new()));
     let sampler = Sampler::start(child.id(), &dir, Duration::from_millis(250), channel.clone());
-    thread::sleep(Duration::from_millis(1400));
+    // on a loaded machine the sampler gets its turns late: wait for the third sample, at most 30 s
+    let count = |dir: &Path| {
+        let text = fs::read_to_string(dir.join("ring")).unwrap_or_default();
+        text.lines().filter_map(parse_line).filter(|(_, r)| matches!(r, Record::Sample(_))).count()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while count(&dir) < 3 && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(50));
+    }
     sampler.finish();
     channel.event(Kind::Exit, 0);
     let _ = child.kill();
