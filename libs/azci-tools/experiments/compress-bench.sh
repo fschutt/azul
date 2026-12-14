@@ -69,6 +69,8 @@ if [ -d "$REPO/libs/compress" ]; then
 else echo "RESULT | azc1 | libs/compress is not in this checkout"; fi
 echo "=================== compression (the small files first)"
 export BENCH_TMP="$T/tmp"
+# The programs of the table: zstd and xz on every object. brotli 11 (one thread, about 0.5 MB/s) and zstd 22 run on a sample below.
+export CODECS="${CODECS:-zstd3 zstd19 xz9e}"
 args=()
 for f in "$O"/*; do [ "$(stat -L -c %s "$f")" -lt 200000000 ] && args+=("$(basename "$f")=$f"); done
 python3 -I "$HERE/compress-bench.py" "${args[@]}" ${EXTRA:-}
@@ -76,10 +78,15 @@ echo "=================== compression (the big artifacts)"
 big=()
 for f in "$O"/*; do [ "$(stat -L -c %s "$f")" -ge 200000000 ] && big+=("$(basename "$f")=$f"); done
 [ ${#big[@]} -gt 0 ] && python3 -I "$HERE/compress-bench.py" "${big[@]}"
+echo "=================== brotli 11 and zstd 22 on a sample (one of each kind, one artifact of each architecture)"
+sample=()
+for n in rustc.wasm python.webc wasmer-x86_64-patched wasmer-aarch64-release; do [ -e "$O/$n" ] && sample+=("$n=$O/$n"); done
+for f in $(find -L "$O" -maxdepth 1 -name "*-artifact" -size -120000k -size +20000k | sort | head -n 2); do sample+=("$(basename "$f")=$f"); done
+[ ${#sample[@]} -gt 0 ] && CODECS="brotli11 zstd22" python3 -I "$HERE/compress-bench.py" "${sample[@]}"
 echo "=================== what the store writes: azci tool pack (the writer of upload.py), one line per object and setting"
 # The sizes of the table above come from the zstd program and from libs/compress. A store is written by `azci tool pack` (azc1: segments of 16 MiB; zstd: one frame, window 2^27),
 # and read by the decoder of azci (encoding.rs, the same decoders as the bench above). So the rule for the kinds of the store is taken from this section.
-# KIND is the kind of upload.py: webc, wasm, engine, archive, artifact. The sample of artifacts: the 3 largest and the 2 smallest of each run, not all of them.
+# KIND is the kind of upload.py: webc, wasm, engine, archive, artifact. The sample of artifacts: the 4 largest and the 2 smallest of all runs together, not all of them.
 (cd "$REPO" && cargo build --release -p azlin-azci --no-default-features > "$T/azci-build.log" 2>&1; echo "azci build: cargo exit $?"; grep -a -m3 '^error' "$T/azci-build.log" | cut -c1-200)
 AZ="$(find "${CARGO_TARGET_DIR:-$REPO/target}" -path '*release/azci' -type f -perm -u+x 2>/dev/null | head -n 1)"
 if [ -x "${AZ:-}" ]; then
@@ -98,7 +105,7 @@ if [ -x "${AZ:-}" ]; then
   for n in "${samples[@]}"; do
     k="$(kind_of "$n")"
     if [ "$k" = artifact ]; then
-      case " $art_small_list " in *" $n "*) ;; *) art_big=$((art_big + 1)); [ "$art_big" -gt 6 ] && continue ;; esac
+      case " $art_small_list " in *" $n "*) ;; *) art_big=$((art_big + 1)); [ "$art_big" -gt 4 ] && continue ;; esac
     fi
     for setting in "zstd 19" "zstd 3" "azc1 19" "azc1 3"; do
       read -r enc lvl <<< "$setting"
