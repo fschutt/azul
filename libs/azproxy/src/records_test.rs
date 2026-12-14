@@ -1,6 +1,7 @@
 use azul_crypto::rng::OsRng;
 
 use super::*;
+use crate::plan::{HASH_BYTES, MAX_GRANTS, MAX_GRANT_SECONDS};
 
 const PROXY: &str = "00112233445566778899aabbccddeeff";
 
@@ -169,4 +170,112 @@ fn the_fingerprint_of_a_proxy_is_32_digits_and_differs_from_proxy_to_proxy() {
     assert_eq!(one, fingerprint(&[1; 32]));
     assert_ne!(one, fingerprint(&[2; 32]));
     assert!(Record::from_line(&Record { proxy: one, ..limits(1) }.to_line()).is_ok(), "a fingerprint is what a record names");
+}
+
+fn rollout(seq: u64, new: [u8; 32], old: Option<[u8; 32]>, percent: u8) -> Record {
+    Record { proxy: PROXY.to_string(), seq, issued: 1_800_000_000, body: Body::Rollout { host: "a.example.org".to_string(), new, old, percent } }
+}
+
+fn preview(seq: u64, until: &[u64]) -> Record {
+    let grants = until.iter().map(|until| PreviewGrant { root: [1; 32], token: [7; HASH_BYTES], until: *until }).collect();
+    Record { proxy: PROXY.to_string(), seq, issued: 1_800_000_000, body: Body::Preview { host: "a.example.org".to_string(), grants } }
+}
+
+#[test]
+fn a_staged_page_a_rollout_and_a_preview_read_back_as_they_were_made_and_their_bytes_are_fixed() {
+    let staged = page(4, "a.example.org", PageState::Staged);
+    assert_eq!(Record::from_line(&staged.to_line()).unwrap(), staged);
+    assert_eq!(staged.to_line(), format!("{{\"v\":1,\"kind\":\"page\",\"proxy\":\"{PROXY}\",\"seq\":4,\"issued\":1800000000,\"host\":\"a.example.org\",\"state\":\"staged\"}}"));
+    let split = rollout(3, [0xaa; 32], Some([0xbb; 32]), 5);
+    assert_eq!(Record::from_line(&split.to_line()).unwrap(), split);
+    assert_eq!(
+        split.to_line(),
+        format!("{{\"v\":1,\"kind\":\"rollout\",\"proxy\":\"{PROXY}\",\"seq\":3,\"issued\":1800000000,\"host\":\"a.example.org\",\"new\":\"{}\",\"old\":\"{}\",\"percent\":5}}", "aa".repeat(32), "bb".repeat(32)),
+        "the bytes of a record are fixed: they are what is signed"
+    );
+    // The first release of a site has no old version, and says it with an empty one.
+    let first = rollout(1, [0xaa; 32], None, 100);
+    assert_eq!(Record::from_line(&first.to_line()).unwrap(), first);
+    assert!(first.to_line().contains("\"old\":\"\",\"percent\":100"), "{}", first.to_line());
+    let grants = preview(2, &[1_800_003_600, 1_800_007_200]);
+    assert_eq!(Record::from_line(&grants.to_line()).unwrap(), grants);
+    assert_eq!(
+        preview(2, &[1_800_003_600]).to_line(),
+        format!(
+            "{{\"v\":1,\"kind\":\"preview\",\"proxy\":\"{PROXY}\",\"seq\":2,\"issued\":1800000000,\"host\":\"a.example.org\",\"grants\":[{{\"root\":\"{}\",\"token\":\"{}\",\"until\":1800003600}}]}}",
+            "01".repeat(32),
+            "07".repeat(48)
+        )
+    );
+    let none = preview(3, &[]);
+    assert_eq!(Record::from_line(&none.to_line()).unwrap(), none);
+    assert!(none.to_line().ends_with("\"grants\":[]}"), "{}", none.to_line());
+}
+
+#[test]
+fn a_rollout_that_is_not_a_rollout_is_refused_with_its_reason() {
+    let good = rollout(3, [0xaa; 32], Some([0xbb; 32]), 5).to_line();
+    let (aa, bb) = ("aa".repeat(32), "bb".repeat(32));
+    for (line, code) in [
+        (good.replace(&format!("\"old\":\"{bb}\""), &format!("\"old\":\"{aa}\"")), "record-malformed"),
+        (good.replace("\"percent\":5", "\"percent\":101"), "record-malformed"),
+        (good.replace("\"percent\":5", "\"percent\":\"5\""), "record-malformed"),
+        (good.replace(&format!("\"old\":\"{bb}\""), "\"old\":\"\""), "record-malformed"),
+        (good.replace(&aa, &"AA".repeat(32)), "record-malformed"),
+        (good.replace(&aa, &"aa".repeat(31)), "record-malformed"),
+        (good.replace(&format!(",\"old\":\"{bb}\""), ""), "record-malformed"),
+        (good.replace("}", ",\"extra\":1}"), "record-malformed"),
+        (good.replace("a.example.org", "A.Example.org"), "record-malformed"),
+    ] {
+        assert_eq!(Record::from_line(&line).unwrap_err().code, code, "{line}");
+    }
+    // 100 percent with an old version is a release that names what it replaces, and 0 percent is the way back.
+    for percent in [0, 100] {
+        let line = rollout(3, [0xaa; 32], Some([0xbb; 32]), percent).to_line();
+        assert!(Record::from_line(&line).is_ok(), "{line}");
+    }
+}
+
+#[test]
+fn a_preview_that_is_not_a_preview_is_refused_with_its_reason() {
+    let good = preview(2, &[1_800_003_600]).to_line();
+    let (root, token) = ("01".repeat(32), "07".repeat(48));
+    let too_many = preview(2, &[1_800_003_600; MAX_GRANTS + 1]).to_line();
+    let too_short = preview(2, &[1_800_000_059]).to_line();
+    let too_long = preview(2, &[1_800_000_000 + MAX_GRANT_SECONDS + 1]).to_line();
+    for (line, code) in [
+        (too_many, "record-malformed"),
+        (too_short, "record-malformed"),
+        (too_long, "record-malformed"),
+        (good.replace(&token, &"07".repeat(47)), "record-malformed"),
+        (good.replace(&root, &"zz".repeat(32)), "record-malformed"),
+        (good.replace(",\"until\":1800003600", ""), "record-malformed"),
+        (good.replace("\"until\":1800003600", "\"until\":1800003600,\"extra\":1"), "record-malformed"),
+        (good.replace("\"grants\":[", "\"grants\":[1,"), "record-malformed"),
+        (good.replace("\"grants\"", "\"grant\""), "record-malformed"),
+    ] {
+        assert_eq!(Record::from_line(&line).unwrap_err().code, code, "{line}");
+    }
+    // The shortest and the longest grant are allowed, and the most grants.
+    assert!(Record::from_line(&preview(2, &[1_800_000_060]).to_line()).is_ok());
+    assert!(Record::from_line(&preview(2, &[1_800_000_000 + MAX_GRANT_SECONDS]).to_line()).is_ok());
+    assert!(Record::from_line(&preview(2, &[1_800_003_600; MAX_GRANTS]).to_line()).is_ok());
+}
+
+#[test]
+fn a_rollout_and_a_preview_have_counters_of_their_own() {
+    assert_eq!(rollout(1, [1; 32], None, 100).counter(), "rollout:a.example.org");
+    assert_eq!(preview(1, &[]).counter(), "preview:a.example.org");
+    assert_eq!(page(1, "a.example.org", PageState::Staged).counter(), "page:a.example.org");
+    assert_eq!((rollout(1, [1; 32], None, 100).kind(), preview(1, &[]).kind()), ("rollout", "preview"));
+}
+
+#[test]
+fn a_signed_rollout_opens_with_the_owner_key_and_nothing_else() {
+    let (owner, secret) = keys();
+    let record = rollout(9, [0xaa; 32], Some([0xbb; 32]), 50);
+    let entry = sign(&secret, &record, 1_800_000_000, &mut OsRng).unwrap();
+    assert_eq!(open(&owner, 1_800_000_000, &entry).unwrap(), record);
+    let changed = Entry { line: entry.line.replace("\"percent\":50", "\"percent\":51"), ..entry };
+    assert_eq!(open(&owner, 1_800_000_000, &changed).unwrap_err().code, "record-signature");
 }

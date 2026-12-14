@@ -324,7 +324,9 @@ impl Puller<'_> {
                 }
                 note.push_str(&format!(", {refused} refused"));
                 let state = if refused == 0 { PullState::Ok } else { PullState::Refused };
-                self.looked(Pull { checked: now, state, etag: Some(etag), note }, report.lines, report.restart)
+                // A record for a site that is not here yet waits: the same bundle is taken again at the next look.
+                let kept = if report.waiting > 0 { known } else { Some(etag) };
+                self.looked(Pull { checked: now, state, etag: kept, note }, report.lines, report.restart)
             }
             // Nobody is trusted yet: the same bundle must be taken when a key comes, so its ETag is not kept.
             Err(failure) if failure.code == "no-owner-control-key" => self.looked(Pull { checked: now, state: PullState::Refused, etag: known, note: failure.message }, Vec::new(), false),

@@ -4,7 +4,7 @@
 //!
 //! * `owner.pub`: the public control key of the owner, the only key a record is taken from. It is set once (by
 //!   `azproxy trust`, later by the key exchange of the install) and changed only on purpose.
-//! * `seen.txt`: the highest `seq` applied for each counter (`proxy`, and `page:HOST` for each site). A record whose `seq`
+//! * `seen.txt`: the highest `seq` applied for each counter (`proxy`, and `page:HOST`, `rollout:HOST` and `preview:HOST` for each site). A record whose `seq`
 //!   is not above it is refused, so a record cannot be played again. A file that is damaged stops every record: it is
 //!   never made new silently, because that would let old records in again.
 //! * `limits.txt`: the settings of the last `proxy` record. They are read when the proxy starts, over the built-in
@@ -23,7 +23,8 @@ use azul_crypto::sig::VerifyKeys;
 
 use crate::{
     limits::Limits,
-    records::{self, Body, Entry, PageState, Record, Refusal, MAX_SKEW_SECONDS},
+    plan::{Grant, Mode, Plan, Rollout},
+    records::{self, Body, Entry, PageState, PreviewGrant, Record, Refusal, MAX_SKEW_SECONDS},
     store::Store,
 };
 
@@ -34,7 +35,7 @@ pub const LIMITS_HEADER: &str = "azproxy-limits 1";
 /// What `apply` says when settings were written: the sentence a person reads, and the words the owner's side looks for to
 /// restart the service.
 pub const RESTART_HINT: &str = "sudo systemctl restart azproxy";
-/// The most counters the proxy remembers: one for the proxy and one for each site.
+/// The most counters the proxy remembers: one for the proxy and three for each site.
 pub const MAX_SEEN: usize = 4096;
 /// The most bytes of the files of this folder that are read.
 const MAX_FILE_BYTES: u64 = 256 * 1024;
@@ -198,6 +199,9 @@ pub struct Report {
     /// Of the refused records, the ones whose counter is not above the one applied: the same record again, or an older one.
     /// A bundle that is made again with the records of before holds such records, and they are not an error.
     pub replayed: usize,
+    /// Of the refused records, the ones that are for a site this proxy does not have yet. They wait: a bundle that is read
+    /// again later (the link is looked at again) applies them when the site is there.
+    pub waiting: usize,
     /// The settings changed: they are read when the proxy starts again.
     pub restart: bool,
 }
@@ -237,6 +241,7 @@ pub fn apply(store: &Store, bundle: &str, now: u64) -> Result<Report, Failure> {
             Err(refusal) => {
                 report.refused += 1;
                 report.replayed += usize::from(refusal.code == "record-replayed");
+                report.waiting += usize::from(refusal.code == "record-wait");
                 report.lines.push(format!("refused: {refusal}"));
             }
         }
@@ -269,10 +274,81 @@ fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, en
     let apply_failed = |failure: Failure| Refusal::new("record-apply", failure.message);
     let (said, restart) = match &record.body {
         Body::Page { host, state: PageState::Removed } => (remove_site(store, host, now).map_err(apply_failed)?, false),
-        Body::Page { state, .. } => return Err(Refusal::new("record-unsupported", format!("the page state {} is not built yet: only removed is", state.word()))),
+        Body::Page { host, state: PageState::Live } => (set_mode(store, host, Mode::Auto)?, false),
+        Body::Page { host, state: PageState::Staged } => (set_mode(store, host, Mode::Staged)?, false),
+        Body::Page { state, .. } => return Err(Refusal::new("record-unsupported", format!("the page state {} is not built yet: only live, staged and removed are", state.word()))),
         Body::Proxy { limits } => (write_limits(store, limits).map_err(apply_failed)?, true),
+        Body::Rollout { host, new, old, percent } => (set_rollout(store, host, &Rollout { new: *new, old: *old, percent: *percent, issued: record.issued })?, false),
+        Body::Preview { host, grants } => (set_grants(store, host, grants, now)?, false),
     };
     Ok((record, said, restart))
+}
+
+/// The store of the site `host`, which must be there. A record for a site that is not there yet waits: nothing is changed and no
+/// counter is taken, so the same record is applied when the site has come.
+fn site_of(store: &Store, host: &str) -> Result<Store, Refusal> {
+    let site = store.site(host).map_err(|failure| Refusal::new("record-apply", failure.message))?;
+    if site.root().is_dir() {
+        Ok(site)
+    } else {
+        Err(Refusal::new("record-wait", format!("this proxy has no site {host} yet: follow it first (azproxy follow LINK --site {host}); a bundle of a control link is read again at the next look")))
+    }
+}
+
+/// A failure of a change of the plan as the refusal of the record: the words `record-mode` stay, everything else is `record-apply`.
+fn refusal_of(failure: Failure) -> Refusal {
+    Refusal::new(if failure.code == "record-mode" { "record-mode" } else { "record-apply" }, failure.message)
+}
+
+/// Sets the mode of a site. The mode auto is refused while a share of the visitors gets a new version: finish that first.
+fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
+    let site = site_of(store, host)?;
+    Plan::update(&site, |plan| {
+        if mode == Mode::Auto {
+            if let Some(rollout) = plan.rollout.as_ref().filter(|rollout| rollout.percent != 0 && rollout.percent != 100) {
+                return Err(Failure::new(exit::REFUSED, "record-mode", format!("{}% of the visitors of {host} get a new version: finish the rollout first (azproxy rollout 100 or azproxy rollout 0), then set the mode auto", rollout.percent)));
+            }
+            plan.rollout = None;
+        }
+        plan.mode = mode;
+        Ok(())
+    })
+    .map_err(refusal_of)?;
+    Ok(match mode {
+        Mode::Auto => format!("site {host} takes a new verified version at once (mode auto)"),
+        Mode::Staged => format!("site {host} keeps a new verified version until a rollout names it (mode staged)"),
+    })
+}
+
+/// Sets the share of the visitors that gets a new version. Only a site in the mode staged takes one.
+fn set_rollout(store: &Store, host: &str, rollout: &Rollout) -> Result<String, Refusal> {
+    let site = site_of(store, host)?;
+    Plan::update(&site, |plan| {
+        if plan.mode != Mode::Staged {
+            return Err(Failure::new(exit::REFUSED, "record-mode", format!("{host} takes new versions at once (mode auto). Set the mode staged first: azproxy site mode {host} staged")));
+        }
+        plan.rollout = Some(rollout.clone());
+        Ok(())
+    })
+    .map_err(refusal_of)?;
+    Ok(match (rollout.percent, rollout.old) {
+        (100, _) => format!("site {host}: everyone gets the new version (100%)"),
+        (percent, _) => format!("site {host}: {percent}% of the visitors get the new version"),
+    })
+}
+
+/// Replaces the preview grants of a site. A grant that is over already is refused: the owner's clock and this one are far apart.
+fn set_grants(store: &Store, host: &str, grants: &[PreviewGrant], now: u64) -> Result<String, Refusal> {
+    let site = site_of(store, host)?;
+    if let Some(over) = grants.iter().find(|grant| grant.until <= now) {
+        return Err(Refusal::new("record-expired", format!("a grant of this record ended {} seconds ago by the clock of this proxy", now - over.until)));
+    }
+    Plan::update(&site, |plan| {
+        plan.grants = grants.iter().map(|grant| Grant { root: grant.root, token: grant.token, until: grant.until }).collect();
+        Ok(())
+    })
+    .map_err(refusal_of)?;
+    Ok(if grants.is_empty() { format!("site {host}: every preview grant is taken back") } else { format!("site {host}: {} preview grants", grants.len()) })
 }
 
 /// Takes a site away: its folder moves to `sites/.removed/HOST-TIME`, and the proxy stops serving it within a second.

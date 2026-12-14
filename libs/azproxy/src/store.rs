@@ -180,6 +180,18 @@ impl Store {
         self.state_dir().join("current")
     }
 
+    /// What the owner wants for the versions of this site: the mode, the rollout and the preview grants ([`crate::plan`]).
+    #[must_use]
+    pub fn plan_file(&self) -> PathBuf {
+        self.state_dir().join("plan.txt")
+    }
+
+    /// The file that is locked while the plan is changed.
+    #[must_use]
+    pub fn plan_lock_file(&self) -> PathBuf {
+        self.state_dir().join("plan.lock")
+    }
+
     #[must_use]
     pub fn incoming_dir(&self) -> PathBuf {
         self.root.join("incoming")
@@ -287,8 +299,23 @@ impl Store {
         names
     }
 
+    /// The folder of the decoded version with this root, `None` when there is none.
+    #[must_use]
+    pub fn version_dir(&self, root: &[u8; 32]) -> Option<PathBuf> {
+        let tail = format!("-{}", hex(root));
+        self.versions().into_iter().find(|name| name.ends_with(&tail)).map(|name| self.versions_dir().join(name))
+    }
+
+    /// The number of the decoded version with this root, `None` when there is none.
+    #[must_use]
+    pub fn version_number(&self, root: &[u8; 32]) -> Option<u64> {
+        let dir = self.version_dir(root)?;
+        dir.file_name()?.to_str()?.split_once('-')?.0.parse().ok()
+    }
+
     /// Removes the versions past the newest `keep`, never the live one and never the one `state/current` names (another
-    /// process may have put that one in place), and every half-decoded folder that is older than [`PARTIAL_GRACE`]
+    /// process may have put that one in place), never one that the plan of the site names (the two versions of a rollout and
+    /// the ones a preview shows), and every half-decoded folder that is older than [`PARTIAL_GRACE`]
     /// (what a run that stopped left; a younger one may be a decode that is still running in another process). Only
     /// folders of this store's `versions` are touched.
     pub fn prune(&self, keep: usize, live: &str) {
@@ -298,9 +325,12 @@ impl Store {
     /// [`Store::prune`] with the age a half-decoded folder must have to be removed.
     pub fn prune_with(&self, keep: usize, live: &str, grace: Duration) {
         let named = self.current().ok().flatten().and_then(|dir| dir.file_name().map(|name| name.to_string_lossy().to_string()));
+        // A plan that cannot be read may name any version: none is removed then.
+        let planned: Option<Vec<String>> = crate::plan::Plan::load(self).ok().map(|plan| plan.roots().iter().map(|root| format!("-{}", hex(root))).collect());
         let names = self.versions();
-        let surplus = names.len().saturating_sub(keep.max(1));
-        for name in names.iter().take(surplus).filter(|name| name.as_str() != live && Some(name.as_str()) != named.as_deref()) {
+        let surplus = if planned.is_some() { names.len().saturating_sub(keep.max(1)) } else { 0 };
+        let planned = planned.unwrap_or_default();
+        for name in names.iter().take(surplus).filter(|name| name.as_str() != live && Some(name.as_str()) != named.as_deref() && !planned.iter().any(|tail| name.ends_with(tail.as_str()))) {
             let _ = fs::remove_dir_all(self.versions_dir().join(name));
         }
         for entry in fs::read_dir(self.versions_dir()).into_iter().flatten().flatten() {

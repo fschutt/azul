@@ -4,7 +4,8 @@ use azul_storage::testing::TempDir;
 use super::*;
 use crate::{
     commands,
-    records::{bundle_text, generate_control_key, public_text, sign},
+    plan::{token_hash, Mode, Plan},
+    records::{bundle_text, generate_control_key, public_text, sign, PreviewGrant},
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -108,7 +109,7 @@ fn a_record_that_fails_a_check_changes_nothing_takes_no_counter_and_does_not_sto
     make_site(&bench, "b.example.org");
     let other_proxy = Record { proxy: "ff".repeat(16), ..removal(&bench, 1, "a.example.org") };
     let future = Record { issued: NOW + MAX_SKEW_SECONDS + 1, ..removal(&bench, 1, "a.example.org") };
-    let live = Record { body: Body::Page { host: "a.example.org".to_string(), state: PageState::Live }, ..removal(&bench, 1, "a.example.org") };
+    let live = Record { body: Body::Page { host: "a.example.org".to_string(), state: PageState::Paused }, ..removal(&bench, 1, "a.example.org") };
     let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
     let forged = sign(&stranger, &removal(&bench, 1, "a.example.org"), NOW, &mut OsRng).unwrap();
     let mut entries: Vec<Entry> = [&other_proxy, &future, &live].iter().map(|record| sign(&bench.secret, record, NOW, &mut OsRng).unwrap()).collect();
@@ -228,4 +229,130 @@ fn a_removed_site_does_not_come_back_by_itself_and_the_folder_of_the_dead_is_no_
     assert!(!bench.store.site_names().iter().any(|name| name.starts_with('.')), "the folder .removed is not a site");
     assert!(bench.store.sites_dir().join(".removed").is_dir());
     let _ = &bench.dir;
+}
+
+fn page_state(bench: &Bench, seq: u64, host: &str, state: PageState) -> Record {
+    Record { proxy: bench.proxy.clone(), seq, issued: NOW, body: Body::Page { host: host.to_string(), state } }
+}
+
+fn rollout(bench: &Bench, seq: u64, host: &str, percent: u8) -> Record {
+    Record { proxy: bench.proxy.clone(), seq, issued: NOW, body: Body::Rollout { host: host.to_string(), new: [2; 32], old: Some([1; 32]), percent } }
+}
+
+fn preview(bench: &Bench, seq: u64, host: &str, until: &[u64]) -> Record {
+    let grants = until.iter().enumerate().map(|(at, until)| PreviewGrant { root: [at as u8 + 1; 32], token: token_hash(host, &format!("token{at}")), until: *until }).collect();
+    Record { proxy: bench.proxy.clone(), seq, issued: NOW, body: Body::Preview { host: host.to_string(), grants } }
+}
+
+#[test]
+fn the_mode_of_a_site_is_staged_or_auto_and_is_kept_in_its_plan() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    let site = bench.store.site("a.example.org").unwrap();
+    assert_eq!(Plan::load(&site).unwrap(), Plan::default(), "a site that was never told has the mode auto");
+    let staged = apply(&bench.store, &bundle(&bench, &[page_state(&bench, 1, "a.example.org", PageState::Staged)]), NOW).unwrap();
+    assert_eq!((staged.applied, staged.refused), (1, 0), "{:?}", staged.lines);
+    assert!(staged.lines[0].contains("keeps a new verified version until a rollout names it"), "{:?}", staged.lines);
+    assert_eq!(Plan::load(&site).unwrap().mode, Mode::Staged);
+    let auto = apply(&bench.store, &bundle(&bench, &[page_state(&bench, 2, "a.example.org", PageState::Live)]), NOW).unwrap();
+    assert_eq!(auto.applied, 1, "{:?}", auto.lines);
+    assert_eq!(Plan::load(&site).unwrap().mode, Mode::Auto);
+    assert_eq!(Seen::load(&bench.store).unwrap().get("page:a.example.org"), 2);
+}
+
+#[test]
+fn a_rollout_is_for_a_site_in_the_mode_staged_and_a_refused_one_takes_no_counter() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    let site = bench.store.site("a.example.org").unwrap();
+    let refused = apply(&bench.store, &bundle(&bench, &[rollout(&bench, 1, "a.example.org", 5)]), NOW).unwrap();
+    assert_eq!((refused.applied, refused.refused), (0, 1), "{:?}", refused.lines);
+    assert!(refused.lines[0].contains("record-mode") && refused.lines[0].contains("azproxy site mode a.example.org staged"), "{:?}", refused.lines);
+    assert_eq!(Seen::load(&bench.store).unwrap().get("rollout:a.example.org"), 0, "a refused record takes no counter");
+    assert_eq!(Plan::load(&site).unwrap().rollout, None);
+    assert_eq!(apply(&bench.store, &bundle(&bench, &[page_state(&bench, 1, "a.example.org", PageState::Staged)]), NOW).unwrap().applied, 1);
+    let taken = apply(&bench.store, &bundle(&bench, &[rollout(&bench, 1, "a.example.org", 5)]), NOW).unwrap();
+    assert_eq!((taken.applied, taken.refused), (1, 0), "{:?}", taken.lines);
+    let plan = Plan::load(&site).unwrap();
+    let kept = plan.rollout.unwrap();
+    assert_eq!((kept.new, kept.old, kept.percent, kept.issued), ([2; 32], Some([1; 32]), 5, NOW));
+    let raised = apply(&bench.store, &bundle(&bench, &[rollout(&bench, 2, "a.example.org", 50)]), NOW).unwrap();
+    assert_eq!(raised.applied, 1, "{:?}", raised.lines);
+    assert_eq!(Plan::load(&site).unwrap().rollout.unwrap().percent, 50);
+    let again = apply(&bench.store, &bundle(&bench, &[rollout(&bench, 2, "a.example.org", 60)]), NOW).unwrap();
+    assert_eq!((again.applied, again.replayed), (0, 1), "a counter is used once: {:?}", again.lines);
+}
+
+#[test]
+fn the_mode_auto_is_refused_while_a_share_of_the_visitors_gets_a_new_version() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    let site = bench.store.site("a.example.org").unwrap();
+    let records = [page_state(&bench, 1, "a.example.org", PageState::Staged), rollout(&bench, 1, "a.example.org", 5)];
+    assert_eq!(apply(&bench.store, &bundle(&bench, &records), NOW).unwrap().applied, 2);
+    let refused = apply(&bench.store, &bundle(&bench, &[page_state(&bench, 2, "a.example.org", PageState::Live)]), NOW).unwrap();
+    assert_eq!((refused.applied, refused.refused), (0, 1), "{:?}", refused.lines);
+    assert!(refused.lines[0].contains("record-mode") && refused.lines[0].contains("5% of the visitors"), "{:?}", refused.lines);
+    assert_eq!(Plan::load(&site).unwrap().mode, Mode::Staged);
+    // At 100 the rollout is finished, and the mode auto clears it.
+    assert_eq!(apply(&bench.store, &bundle(&bench, &[rollout(&bench, 2, "a.example.org", 100)]), NOW).unwrap().applied, 1);
+    assert_eq!(apply(&bench.store, &bundle(&bench, &[page_state(&bench, 3, "a.example.org", PageState::Live)]), NOW).unwrap().applied, 1);
+    assert_eq!(Plan::load(&site).unwrap(), Plan::default());
+}
+
+#[test]
+fn a_record_for_a_site_that_is_not_there_waits_and_is_applied_when_the_site_has_come() {
+    let bench = trusting();
+    let text = bundle(&bench, &[page_state(&bench, 1, "late.example.org", PageState::Staged)]);
+    let first = apply(&bench.store, &text, NOW).unwrap();
+    assert_eq!((first.applied, first.refused, first.waiting, first.replayed), (0, 1, 1, 0), "{:?}", first.lines);
+    assert!(first.lines[0].contains("record-wait") && first.lines[0].contains("azproxy follow"), "{:?}", first.lines);
+    assert!(bench.store.site_names().is_empty(), "a record makes no site");
+    assert_eq!(Seen::load(&bench.store).unwrap().get("page:late.example.org"), 0, "nothing was taken: the same bundle is applied later");
+    make_site(&bench, "late.example.org");
+    let second = apply(&bench.store, &text, NOW).unwrap();
+    assert_eq!((second.applied, second.refused, second.waiting), (1, 0, 0), "{:?}", second.lines);
+    assert_eq!(Plan::load(&bench.store.site("late.example.org").unwrap()).unwrap().mode, Mode::Staged);
+}
+
+#[test]
+fn preview_grants_replace_each_other_and_none_takes_them_all_back() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    let site = bench.store.site("a.example.org").unwrap();
+    let two = apply(&bench.store, &bundle(&bench, &[preview(&bench, 1, "a.example.org", &[NOW + 600, NOW + 7200])]), NOW).unwrap();
+    assert_eq!(two.applied, 1, "{:?}", two.lines);
+    assert!(two.lines[0].contains("2 preview grants"), "{:?}", two.lines);
+    let plan = Plan::load(&site).unwrap();
+    assert_eq!(plan.grants.len(), 2);
+    assert_eq!((plan.grants[0].root, plan.grants[0].until), ([1; 32], NOW + 600));
+    assert_eq!(plan.grants[0].token, token_hash("a.example.org", "token0"));
+    assert_ne!(plan.grants[0].token, token_hash("b.example.org", "token0"), "a token of one site does not match on another");
+    assert_eq!(apply(&bench.store, &bundle(&bench, &[preview(&bench, 2, "a.example.org", &[NOW + 600])]), NOW).unwrap().applied, 1);
+    assert_eq!(Plan::load(&site).unwrap().grants.len(), 1, "a record replaces every grant");
+    let none = apply(&bench.store, &bundle(&bench, &[preview(&bench, 3, "a.example.org", &[])]), NOW).unwrap();
+    assert!(none.lines[0].contains("every preview grant is taken back"), "{:?}", none.lines);
+    assert!(Plan::load(&site).unwrap().grants.is_empty());
+}
+
+#[test]
+fn a_grant_that_is_over_by_the_clock_of_the_proxy_is_refused() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    let late = NOW + 4000;
+    let refused = apply(&bench.store, &bundle(&bench, &[preview(&bench, 1, "a.example.org", &[NOW + 3600])]), late).unwrap();
+    assert_eq!((refused.applied, refused.refused), (0, 1), "{:?}", refused.lines);
+    assert!(refused.lines[0].contains("record-expired"), "{:?}", refused.lines);
+    assert!(Plan::load(&bench.store.site("a.example.org").unwrap()).unwrap().grants.is_empty());
+}
+
+#[test]
+fn a_rollout_and_a_preview_for_one_site_have_counters_of_their_own() {
+    let bench = trusting();
+    make_site(&bench, "a.example.org");
+    let records = [page_state(&bench, 5, "a.example.org", PageState::Staged), rollout(&bench, 1, "a.example.org", 5), preview(&bench, 1, "a.example.org", &[NOW + 600])];
+    let report = apply(&bench.store, &bundle(&bench, &records), NOW).unwrap();
+    assert_eq!((report.applied, report.refused), (3, 0), "{:?}", report.lines);
+    let seen = Seen::load(&bench.store).unwrap();
+    assert_eq!((seen.get("page:a.example.org"), seen.get("rollout:a.example.org"), seen.get("preview:a.example.org")), (5, 1, 1));
 }

@@ -42,6 +42,7 @@ pub mod link_sim;
 pub mod migrate;
 pub mod networks;
 pub mod package;
+pub mod plan;
 pub mod place;
 pub mod pull;
 pub mod push;

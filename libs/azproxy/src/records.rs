@@ -17,14 +17,18 @@
 //!
 //! This module only reads, writes and checks the text. What a proxy does with a record is in [`crate::control`].
 //!
+//! The kinds are `page` (the state of a site: `live` is the mode auto, `staged` the mode staged, `removed` takes the site
+//! away), `proxy` (the settings), `rollout` (the share of the visitors that gets a new version) and `preview` (the browsers
+//! that may see a version before it is live).
+//!
 //! What is not here yet: sealing a record to the key of the proxy (a public link would show ciphertext only), the
-//! kind `keys` (a new owner key signed by the old one), and the page states `live` and `paused`.
+//! kind `keys` (a new owner key signed by the old one), and the page state `paused`.
 
 use std::fmt;
 
 use azlin_sdt::{
     json::{self, Json},
-    text::hex,
+    text::{hex, unhex},
 };
 use azul_crypto::{
     registry::SUITE_STRONG_1024,
@@ -32,6 +36,8 @@ use azul_crypto::{
     Policy, Rng,
 };
 use zeroize::Zeroizing;
+
+use crate::plan::{HASH_BYTES, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS};
 
 /// The first line of a bundle.
 pub const BUNDLE_HEADER: &str = "azproxy-records 1";
@@ -88,10 +94,22 @@ pub fn fingerprint(proxy_public: &[u8]) -> String {
     hex(&azul_crypto::hash::blake3_256(proxy_public)[..16])
 }
 
+/// A host name of a record.
+fn host_of(host: &str) -> Result<String, Refusal> {
+    if crate::store::valid_site_name(host) {
+        Ok(host.to_string())
+    } else {
+        Err(Refusal::malformed(format!("{host:?} is no host name: lower case letters, digits, - and .")))
+    }
+}
+
 /// What a `page` record says about the site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageState {
+    /// The mode auto: a new verified file goes live at once.
     Live,
+    /// The mode staged: a new verified file is kept, and goes live when a rollout names it.
+    Staged,
     Paused,
     Removed,
 }
@@ -101,6 +119,7 @@ impl PageState {
     pub fn word(self) -> &'static str {
         match self {
             PageState::Live => "live",
+            PageState::Staged => "staged",
             PageState::Paused => "paused",
             PageState::Removed => "removed",
         }
@@ -114,6 +133,20 @@ pub enum Body {
     Page { host: String, state: PageState },
     /// Settings of the proxy: names of [`crate::limits::SETTINGS`] (or of the container) and their values.
     Proxy { limits: Vec<(String, u64)> },
+    /// The share of the visitors of a site that gets the version `new`; the rest gets `old`. `old` is `None` only at 100
+    /// percent (the first release of a site).
+    Rollout { host: String, new: [u8; 32], old: Option<[u8; 32]>, percent: u8 },
+    /// The browsers that may see a version of a site before it is live. The grants replace all grants of the site; no grant
+    /// takes them all back.
+    Preview { host: String, grants: Vec<PreviewGrant> },
+}
+
+/// One browser that may see one version: the hash of its token (never the token) and the time the grant ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewGrant {
+    pub root: [u8; 32],
+    pub token: [u8; HASH_BYTES],
+    pub until: u64,
 }
 
 /// One record, as the owner issues it.
@@ -135,16 +168,20 @@ impl Record {
         match self.body {
             Body::Page { .. } => "page",
             Body::Proxy { .. } => "proxy",
+            Body::Rollout { .. } => "rollout",
+            Body::Preview { .. } => "preview",
         }
     }
 
-    /// What the counter of this record counts by: `proxy`, or `page:HOST`. Two sites have two counters, so a bundle that
-    /// has a record for each of them is taken whole.
+    /// What the counter of this record counts by: `proxy`, `page:HOST`, `rollout:HOST` or `preview:HOST`. Two sites have two
+    /// counters, so a bundle that has a record for each of them is taken whole.
     #[must_use]
     pub fn counter(&self) -> String {
         match &self.body {
             Body::Page { host, .. } => format!("page:{host}"),
             Body::Proxy { .. } => "proxy".to_string(),
+            Body::Rollout { host, .. } => format!("rollout:{host}"),
+            Body::Preview { host, .. } => format!("preview:{host}"),
         }
     }
 
@@ -165,6 +202,17 @@ impl Record {
             }
             Body::Proxy { limits } => {
                 members.push(("limits".to_string(), Json::Obj(limits.iter().map(|(name, value)| (name.clone(), Json::Int(*value))).collect())));
+            }
+            Body::Rollout { host, new, old, percent } => {
+                members.push(("host".to_string(), Json::Str(host.clone())));
+                members.push(("new".to_string(), Json::Str(hex(new))));
+                members.push(("old".to_string(), Json::Str(old.map_or_else(String::new, |old| hex(&old)))));
+                members.push(("percent".to_string(), Json::Int(u64::from(*percent))));
+            }
+            Body::Preview { host, grants } => {
+                members.push(("host".to_string(), Json::Str(host.clone())));
+                let list = grants.iter().map(|grant| Json::Obj(vec![("root".to_string(), Json::Str(hex(&grant.root))), ("token".to_string(), Json::Str(hex(&grant.token))), ("until".to_string(), Json::Int(grant.until))])).collect();
+                members.push(("grants".to_string(), Json::Arr(list)));
             }
         }
         json::to_text(&Json::Obj(members))
@@ -203,9 +251,10 @@ impl Record {
                 }
                 let state = match text("state")? {
                     "live" => PageState::Live,
+                    "staged" => PageState::Staged,
                     "paused" => PageState::Paused,
                     "removed" => PageState::Removed,
-                    other => return Err(Refusal::malformed(format!("the state {other:?} of a page is live, paused or removed"))),
+                    other => return Err(Refusal::malformed(format!("the state {other:?} of a page is live, staged, paused or removed"))),
                 };
                 Body::Page { host, state }
             }
@@ -224,11 +273,52 @@ impl Record {
                 }
                 Body::Proxy { limits }
             }
-            other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page and proxy"))),
+            "rollout" => {
+                let host = host_of(text("host")?)?;
+                let root = |name: &str| unhex::<32>(text(name).unwrap_or("")).ok_or_else(|| Refusal::malformed(format!("the member {name:?} of a rollout is a root: 64 hexadecimal digits")));
+                let new = root("new")?;
+                let old = match text("old")? {
+                    "" => None,
+                    _ => Some(root("old")?),
+                };
+                let percent = u8::try_from(int("percent")?).ok().filter(|percent| *percent <= 100).ok_or_else(|| Refusal::malformed("the share of a rollout is a whole number from 0 to 100"))?;
+                if old == Some(new) {
+                    return Err(Refusal::malformed("the new and the old version of a rollout are the same"));
+                }
+                if old.is_none() && percent != 100 {
+                    return Err(Refusal::malformed("a rollout with no old version is at 100 percent: the first release of a site"));
+                }
+                Body::Rollout { host, new, old, percent }
+            }
+            "preview" => {
+                let host = host_of(text("host")?)?;
+                let list = value.get("grants").and_then(Json::as_arr).ok_or_else(|| Refusal::malformed("a preview record has a list \"grants\""))?;
+                if list.len() > MAX_GRANTS {
+                    return Err(Refusal::malformed(format!("a preview record has at most {MAX_GRANTS} grants")));
+                }
+                let mut grants = Vec::with_capacity(list.len());
+                for item in list {
+                    let members = item.as_obj().ok_or_else(|| Refusal::malformed("a grant is an object"))?;
+                    if members.len() != 3 || members.iter().any(|(name, _)| !matches!(name.as_str(), "root" | "token" | "until")) {
+                        return Err(Refusal::malformed("a grant has a root, a token and an end, and nothing else"));
+                    }
+                    let root = item.get("root").and_then(Json::as_str).and_then(unhex::<32>).ok_or_else(|| Refusal::malformed("the root of a grant is 64 hexadecimal digits"))?;
+                    let token = item.get("token").and_then(Json::as_str).and_then(unhex::<HASH_BYTES>).ok_or_else(|| Refusal::malformed("the token of a grant is the hash of a token: 96 hexadecimal digits"))?;
+                    let until = item.get("until").and_then(Json::as_int).ok_or_else(|| Refusal::malformed("the end of a grant is a whole number"))?;
+                    if until < issued.saturating_add(MIN_GRANT_SECONDS) || until > issued.saturating_add(MAX_GRANT_SECONDS) {
+                        return Err(Refusal::malformed(format!("a grant lasts from {MIN_GRANT_SECONDS} seconds (1 minute) to {MAX_GRANT_SECONDS} seconds (7 days)")));
+                    }
+                    grants.push(PreviewGrant { root, token, until });
+                }
+                Body::Preview { host, grants }
+            }
+            other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page, proxy, rollout and preview"))),
         };
         let known: &[&str] = match body {
             Body::Page { .. } => &["v", "kind", "proxy", "seq", "issued", "host", "state"],
             Body::Proxy { .. } => &["v", "kind", "proxy", "seq", "issued", "limits"],
+            Body::Rollout { .. } => &["v", "kind", "proxy", "seq", "issued", "host", "new", "old", "percent"],
+            Body::Preview { .. } => &["v", "kind", "proxy", "seq", "issued", "host", "grants"],
         };
         if let Some((name, _)) = members.iter().find(|(name, _)| !known.contains(&name.as_str())) {
             return Err(Refusal::malformed(format!("the record has a member {name:?} that its kind does not have")));
