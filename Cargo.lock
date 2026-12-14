@@ -858,6 +858,7 @@ dependencies = [
  "azlin-pim",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-tls",
  "azul-core",
  "azul-dll",
  "base64 0.22.1",
@@ -866,7 +867,6 @@ dependencies = [
  "getrandom 0.2.17",
  "md-5 0.11.0",
  "roxmltree 0.21.2",
- "rustls-rustcrypto-azul",
  "serde",
  "serde_json",
  "ureq",
@@ -1193,8 +1193,8 @@ dependencies = [
  "azlin-drop",
  "azlin-metrics",
  "azlin-storage",
+ "azlin-tls",
  "azul-core",
- "rustls-rustcrypto-azul",
  "serde",
  "serde_json",
  "ureq",
@@ -1485,6 +1485,7 @@ dependencies = [
  "azlin-drop",
  "azlin-pim",
  "azlin-storage",
+ "azlin-tls",
  "azlin-workspace-core",
  "azul-core",
  "base64 0.22.1",
@@ -1834,10 +1835,10 @@ dependencies = [
 name = "azlin-routing"
 version = "0.1.0"
 dependencies = [
+ "azlin-tls",
  "azul-core",
  "chrono",
  "flate2",
- "rustls-rustcrypto-azul",
  "serde_json",
  "ureq",
 ]
@@ -2100,6 +2101,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-tls"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azul-core",
+ "rustls",
+ "rustls-rustcrypto-azul",
+ "ureq",
+]
+
+[[package]]
 name = "azlin-videocut"
 version = "0.1.0"
 dependencies = [
@@ -2339,6 +2351,7 @@ version = "0.0.8"
 dependencies = [
  "anyhow",
  "azlin-crypto",
+ "azlin-tls",
  "azul-core",
  "azul-css",
  "azul-layout",
@@ -2367,7 +2380,6 @@ dependencies = [
  "regex",
  "rust-fontconfig",
  "rustls",
- "rustls-rustcrypto-azul",
  "serde",
  "serde_derive",
  "serde_json",

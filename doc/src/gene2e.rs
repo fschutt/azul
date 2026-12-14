@@ -4718,18 +4718,36 @@ enum ClaudeBackend<'a> {
 
 /// Build an HTTPS client matching [`crate::reftest::make_https_agent`] with HTTP errors
 /// returned as readable responses so Anthropic API error messages and retry headers can be inspected.
+///
+/// The agent offers the hybrid key exchange groups, and a classical group too for the Anthropic API
+/// host only: it is the vendor's server, which this developer tool does not choose. The allowance is
+/// named here, with its reason, and is logged on every use.
 fn make_anthropic_agent() -> ureq::Agent {
-    let tls_config = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls_rustcrypto::provider_hybrid()))
-        .build();
-
-    ureq::Agent::config_builder()
-        .tls_config(tls_config)
-        .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_secs(600)))
-        .build()
-        .new_agent()
+    const HOST: &str = "api.anthropic.com";
+    let tls = azlin_tls::ClientTls::strict()
+        .allowing(
+            HOST,
+            "the Anthropic API is the vendor's server: a developer tool cannot ask for a hybrid group",
+            "azul-doc gene2e",
+            azlin_tls::unix_now(),
+        )
+        .unwrap_or_else(|why| {
+            eprintln!("[tls] the allowance for {HOST} was not made ({why}): hybrid groups only");
+            azlin_tls::ClientTls::strict()
+        });
+    let agents = azlin_tls::agents::Agents::new(tls, |provider| {
+        let tls_config = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::Rustls)
+            .unversioned_rustls_crypto_provider(provider)
+            .build();
+        ureq::Agent::config_builder()
+            .tls_config(tls_config)
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(600)))
+            .build()
+            .new_agent()
+    });
+    agents.agent_for_host(HOST).clone()
 }
 
 /// Map `claude` CLI aliases (`opus`, `sonnet`, `haiku`) to Anthropic Messages API model IDs.

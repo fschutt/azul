@@ -8,9 +8,14 @@
 //! its ML-KEM crate is not audited either; ring, the other provider in the tree's lock, has classical groups only and
 //! is not built by any program of ours.
 //!
+//! Since D1-2 (2026-12-14) a client of ours does not fall back to a classical group: `azlin-tls` is the one place in
+//! apps and libs that builds the provider for a client, and a host without a hybrid group is refused unless the
+//! caller named it, with a reason. A program that calls the provider itself, instead of `azlin-tls`, is a finding
+//! here: it would make its own policy.
+//!
 //! The counts are exact: one more call is a new site, one fewer a stale count. Comments, strings and test items are
-//! not read. The roots are apps, libs and examples, and the three engine crates that call the provider (core, layout
-//! and doc); no other directory of the repository calls it.
+//! not read. The roots are apps, libs and examples, and the three engine crates core, layout and doc (doc calls
+//! `azlin-tls` now and builds no provider); no other directory of the repository calls it.
 
 use std::path::{Path, PathBuf};
 
@@ -56,50 +61,25 @@ const ALLOWED: &[Allow] = &[
          `azproxy status` counts the handshakes of each kind, for each site",
     ),
     Allow::exactly(
-        "apps/drive-cli/src/transport.rs",
+        "libs/tls/src/lib.rs",
         BUILT,
-        1,
-        "the HTTPS client of the drive (S3 over ureq): hybrid groups first, classical after, because the object \
-         stores of today answer classical",
-    ),
-    Allow::exactly(
-        "apps/drive-cli/src/tools/ping.rs",
-        BUILT,
-        1,
-        "the same client for the reachability check of the drive",
-    ),
-    Allow::exactly(
-        "apps/bridge/src/transport.rs",
-        BUILT,
-        1,
-        "the HTTPS client of the bridge app, the same as the drive's: hybrid groups first, classical after",
-    ),
-    Allow::exactly(
-        "libs/mail-core/src/submit.rs",
-        BUILT,
-        1,
-        "the default provider of the mail submission path, installed once",
-    ),
-    Allow::exactly(
-        "libs/mail-core/src/tls.rs",
-        BUILT,
-        1,
-        "the client configuration of the mail connections (IMAP, SMTP): hybrid first, with the memory of the servers \
-         that did not take it",
-    ),
-    Allow::exactly(
-        "libs/routing/src/source.rs",
-        BUILT,
-        1,
-        "the HTTPS client that fetches the routing data: hybrid first, classical after",
+        2,
+        "`azlin-tls`, the one place in apps and libs where a client builds the TLS provider (D1-2, 2026-12-14). \
+         `strict_provider` is `provider_post_quantum_only`: the hybrid groups only, TLS 1.3 only, so a host that has \
+         no hybrid group is refused with a diagnostic that names the host and the groups, and there is no fallback. \
+         `ClientTls::relaxed_provider_at` is `provider_hybrid`: the hybrid groups first and the classical ones after \
+         them, and it is handed out only for a host or rule the caller named with a reason (a `PeerRule`), on every \
+         use logged, never for a host of ours. The drive, the bridge, the mail client, the routing client and the \
+         developer tools call these two functions and build no provider themselves",
     ),
     Allow::exactly(
         "core/src/tls_testing.rs",
         BUILT,
-        4,
+        5,
         "the loopback TLS server of the trust tests (feature `tls-testing`, never part of an app): the classical \
-         provider for `serve_tls_with` and for the key of a throwaway certificate, the hybrid provider for \
-         `serve_tls_hybrid`, and the hybrid provider cut down to one key exchange group for \
+         provider for `serve_tls_classical_only_with` (the host with no hybrid group) and for the key of a throwaway \
+         certificate; the hybrid provider for `serve_tls_with` (a server of today that has been updated) and for \
+         `serve_tls_hybrid`; and the hybrid provider cut down to one key exchange group for \
          `serve_tls_group_only_with`, so a test can say which group a client takes",
     ),
     Allow::exactly(
@@ -109,20 +89,6 @@ const ALLOWED: &[Allow] = &[
         "the HTTPS clients of azul (feature `http`): `agent_config_trusting` is the ureq agent of every request, \
          `rustls_client_config` the rustls client configuration of the crash report's STARTTLS; both have the hybrid \
          groups first and a classical group after",
-    ),
-    Allow::exactly(
-        "doc/src/gene2e.rs",
-        BUILT,
-        1,
-        "the HTTPS client of the end-to-end test generator (`gene2e`) for the Anthropic API: a developer tool, not \
-         part of an app; hybrid groups first, like `make_https_agent` of the reftests",
-    ),
-    Allow::exactly(
-        "doc/src/reftest/mod.rs",
-        BUILT,
-        1,
-        "`make_https_agent`, the HTTPS client of the reftest tools (debug, regression and telegram report): a \
-         developer tool, not part of an app; hybrid groups first",
     ),
 ];
 

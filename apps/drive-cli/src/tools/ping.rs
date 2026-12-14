@@ -3,7 +3,9 @@
 //! the environment or the config file (mode 0600), never from a flag, and never printed: an error
 //! message that holds it has it taken out. A ping that does not go through never fails a backup.
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
+
+use azlin_tls::{agents::Agents, ClientTls};
 
 /// How long a ping may take.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
@@ -61,7 +63,7 @@ pub fn valid_url(url: &str) -> bool {
 /// The real thing: ureq with rustls and the pure-Rust provider, as the drive uses.
 #[derive(Clone, Debug)]
 pub struct UreqPinger {
-    agent: ureq::Agent,
+    agents: Agents,
 }
 
 impl Default for UreqPinger {
@@ -76,27 +78,37 @@ impl UreqPinger {
         UreqPinger::with_root_certs(ureq::tls::RootCerts::WebPki)
     }
 
-    /// A pinger that trusts `roots` (a test's throw-away root, or the Mozilla roots).
+    /// A pinger that trusts `roots` (a test's throw-away root, or the Mozilla roots), with the
+    /// hybrid groups for every host.
     #[must_use]
     pub fn with_root_certs(roots: ureq::tls::RootCerts) -> UreqPinger {
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider_hybrid()))
-            .root_certs(roots)
-            .build();
-        let config = ureq::Agent::config_builder()
-            .tls_config(tls)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_global(Some(TIMEOUT))
-            .build();
-        // One TLS configuration for the agent, and the group each host took.
-        let agent = ureq::Agent::with_parts(
-            config,
-            rustls_rustcrypto::ureq_connector::connector(crate::transport::TLS_MEMORY_HOSTS),
-            ureq::unversioned::resolver::DefaultResolver::default(),
-        );
-        UreqPinger { agent }
+        UreqPinger::with_policy(roots, ClientTls::strict())
+    }
+
+    /// A pinger that trusts `roots` and reaches the hosts `tls` names with a classical group too
+    /// (`ClientTls::allowing`: the host, why, who set it).
+    #[must_use]
+    pub fn with_policy(roots: ureq::tls::RootCerts, tls: ClientTls) -> UreqPinger {
+        // One TLS configuration for each agent, and the group each host took.
+        let agents = Agents::new(tls, |provider| {
+            let tls = ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::Rustls)
+                .unversioned_rustls_crypto_provider(provider)
+                .root_certs(roots.clone())
+                .build();
+            let config = ureq::Agent::config_builder()
+                .tls_config(tls)
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .timeout_global(Some(TIMEOUT))
+                .build();
+            ureq::Agent::with_parts(
+                config,
+                azlin_tls::agents::connector(crate::transport::TLS_MEMORY_HOSTS),
+                ureq::unversioned::resolver::DefaultResolver::default(),
+            )
+        });
+        UreqPinger { agents }
     }
 }
 
@@ -108,11 +120,11 @@ impl Pinger for UreqPinger {
         }
         let body = body.get(..end).unwrap_or("");
         let response = if body.is_empty() {
-            self.agent.get(url).call()
+            self.agents.for_url(url).get(url).call()
         } else {
-            self.agent.post(url).send(body.as_bytes())
+            self.agents.for_url(url).post(url).send(body.as_bytes())
         }
-        .map_err(|e| without(&e.to_string(), url))?;
+        .map_err(|e| without(&self.agents.describe(url, &e), url))?;
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
             Ok(())

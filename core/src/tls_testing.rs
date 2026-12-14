@@ -233,11 +233,17 @@ pub enum Protocol {
     /// SMTP STARTTLS upgrade: sends plaintext `220`/EHLO preamble, upgrades to TLS,
     /// answers post-upgrade EHLO, and returns `Ok("starttls")`.
     SmtpStartTls,
+    /// HTTP: the request line is read and answered `302 Found` with this `Location` (a full
+    /// URL, for a test of what a client does on a redirect to another host).
+    Redirect(&'static str),
 }
 
 /// A TLS server on a loopback port with `cert`: every connection completes the handshake (or
-/// not) and, when it did, its first line is read and answered `200 ok`. The port, and what
-/// each connection did.
+/// not) and, when it did, its first line is read and answered `200 ok`.
+///
+/// It returns the port, and what each connection did. It knows the hybrid groups and the classical
+/// ones, as a server of today that has been updated does: a client of the tree (hybrid groups
+/// only) reaches it. For a server that has no hybrid group use [`serve_tls_classical_only`].
 #[must_use]
 pub fn serve_tls(cert: ServerCert) -> (u16, mpsc::Receiver<Seen>) {
     serve_tls_with(cert, Protocol::Http)
@@ -250,12 +256,14 @@ pub fn serve_tls(cert: ServerCert) -> (u16, mpsc::Receiver<Seen>) {
 /// Panics if the test certificate fails to load or no loopback port can be bound.
 #[must_use]
 pub fn serve_tls_with(cert: ServerCert, protocol: Protocol) -> (u16, mpsc::Receiver<Seen>) {
-    serve(cert, protocol, rustls_rustcrypto::provider(), Reports::default())
+    serve(cert, protocol, rustls_rustcrypto::provider_hybrid(), Reports::default())
 }
 
 /// A server like [`serve_tls`] that knows classical key exchange groups only (X25519, P-256,
-/// P-384), as most servers of today do. A client that offers the post-quantum hybrid groups only
-/// is refused by it with a handshake failure.
+/// P-384), as most servers of today do.
+///
+/// A client that offers the post-quantum hybrid groups only is refused by it with a handshake
+/// failure.
 ///
 /// # Panics
 ///
@@ -414,7 +422,12 @@ fn answer(
         let _ = retries.send(retried);
     }
     match protocol {
-        Protocol::Http => answer_http(&mut tls, seen),
+        Protocol::Http => answer_http(&mut tls, seen, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"),
+        Protocol::Redirect(location) => answer_http(
+            &mut tls,
+            seen,
+            &format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+        ),
         Protocol::Greeting(greeting) => {
             drop(seen.send(Ok("handshake".to_string())));
             drop(tls.write_all(greeting.as_bytes()));
@@ -457,10 +470,11 @@ fn smtp_until_starttls(stream: &mut TcpStream) -> Option<()> {
     }
 }
 
-/// The request line of an HTTP request, reported, and a `200 ok` for it.
+/// The request line of an HTTP request, reported, and `reply` for it.
 fn answer_http(
     tls: &mut rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
     seen: &mpsc::Sender<Seen>,
+    reply: &str,
 ) {
     let mut line = String::new();
     let mut reader = BufReader::new(&mut *tls);
@@ -479,5 +493,5 @@ fn answer_http(
             break;
         }
     }
-    drop(tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"));
+    drop(tls.write_all(reply.as_bytes()));
 }

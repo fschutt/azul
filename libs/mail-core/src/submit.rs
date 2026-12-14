@@ -142,12 +142,14 @@ pub fn submit_remembering(
         None,
     )
     .map_err(|e| {
+        // A host that took none of the hybrid groups is told with its name and the groups.
+        let words = crate::tls::describe_error(memory, &target.host, &e);
         if e.is_tls() {
             SubmitFailure::Waits(format!(
-                "{server}: the encrypted connection could not be set up ({e})"
+                "{server}: the encrypted connection could not be set up ({words})"
             ))
         } else {
-            SubmitFailure::Unreachable(format!("could not connect to {server} ({e})"))
+            SubmitFailure::Unreachable(format!("could not connect to {server} ({words})"))
         }
     })?;
     if target.security == SubmitSecurity::StartTls {
@@ -159,12 +161,13 @@ pub fn submit_remembering(
             )));
         };
         connection.starttls(tls, &hello).map_err(|e| {
+            let words = crate::tls::describe_error(memory, &target.host, &e);
             if e.is_tls() || e.is_permanent() {
                 SubmitFailure::Waits(format!(
-                    "{server}: the encrypted connection could not be set up ({e})"
+                    "{server}: the encrypted connection could not be set up ({words})"
                 ))
             } else {
-                SubmitFailure::Unreachable(format!("{server}: STARTTLS failed ({e})"))
+                SubmitFailure::Unreachable(format!("{server}: STARTTLS failed ({words})"))
             }
         })?;
     }
@@ -175,12 +178,15 @@ pub fn submit_remembering(
 }
 
 /// Installs the pure-Rust RustCrypto provider as rustls's process default once (lettre's
-/// `rustls-no-provider` asks for one; AzMail's IMAP connection uses the same provider).
+/// `rustls-no-provider` asks for one; AzMail's IMAP connection uses the same provider). It has the
+/// hybrid key exchange groups only: lettre builds its own rustls configuration from the process
+/// default and takes no provider of its own, so signed-in submission cannot take a classical group
+/// for one host (row CRYPTO-1e), and [`tls_parameters`] says so when a policy would need one.
 fn install_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         // Another part of the process may have installed one first: that one is used.
-        let _ = rustls_rustcrypto::provider_hybrid().install_default();
+        let _ = azlin_tls::strict_provider().install_default();
     });
 }
 
@@ -188,6 +194,15 @@ fn install_crypto_provider() {
 /// certificate the settings name. The parameters come from `memory` when it made them for the
 /// same roots before.
 fn tls_parameters(target: &SubmitTarget, memory: &TlsMemory) -> Result<TlsParameters, String> {
+    if !memory.tls().is_strict_for(&target.host, azlin_tls::unix_now()) {
+        // The process-wide provider has the hybrid groups only (see `install_crypto_provider`).
+        return Err(format!(
+            "{}: the policy allows a classical key exchange group for this host, and signed-in \
+             submission cannot take one for a single host (lettre builds its configuration from \
+             the process default): the connection is not made",
+            target.host
+        ));
+    }
     install_crypto_provider();
     let extra_ca = match &target.extra_ca_file {
         Some(path) => Some(

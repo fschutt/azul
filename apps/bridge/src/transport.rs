@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 
+use azlin_tls::agents::Agents;
 use azul_storage::{transport::DNS_FAILED, HttpCall, HttpReply, Method, Transport};
 use ureq::unversioned::{
     resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
@@ -118,20 +119,23 @@ impl Resolver for FallbackResolver {
     }
 }
 
-/// A transport error in words; a lookup that failed starts with [`DNS_FAILED`].
-fn error_text(e: &ureq::Error) -> String {
+/// A transport error in words; a lookup that failed starts with [`DNS_FAILED`]. A host that took
+/// none of the hybrid groups is told with its name and the groups ([`Agents::describe`]).
+fn error_text(agents: &Agents, url: &str, e: &ureq::Error) -> String {
     match e {
         ureq::Error::Other(inner) if inner.downcast_ref::<DnsFailure>().is_some() => {
             inner.to_string()
         }
-        other => other.to_string(),
+        other => agents.describe(url, other),
     }
 }
 
 /// azlin-storage's [`Transport`] over ureq.
 #[derive(Debug, Clone)]
 pub struct UreqTransport {
-    agent: ureq::Agent,
+    /// The hybrid groups only, for every host: the bridge talks to the Azlin service, which has
+    /// them, and no host of it gets a classical group (there is no allowance to name).
+    agents: Agents,
     /// Where a host is reached when its name does not resolve (the failover's addresses).
     fallback: Fallback,
     /// It trusts the Mozilla roots as they are ([`UreqTransport::new`]), not a set of its own.
@@ -183,32 +187,35 @@ impl UreqTransport {
     /// A transport trusting `roots` ([`root_certs`]).
     #[must_use]
     pub fn with_root_certs(roots: ureq::tls::RootCerts) -> UreqTransport {
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider_hybrid()))
-            .root_certs(roots)
-            .build();
-        let config = ureq::Agent::config_builder()
-            .tls_config(tls)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_global(Some(TIMEOUT))
-            .timeout_resolve(Some(DNS_LOOKUP_TIMEOUT))
-            .build();
         let fallback = Fallback::default();
-        // The connector keeps one TLS configuration and the group each host took, so a host
-        // without the first hybrid group costs its retry once (every request sets timeouts, and
-        // ureq builds a configuration for each such request).
-        let agent = ureq::Agent::with_parts(
-            config,
-            rustls_rustcrypto::ureq_connector::connector(TLS_MEMORY_HOSTS),
-            FallbackResolver {
-                inner: DefaultResolver::default(),
-                fallback: fallback.clone(),
-            },
-        );
+        // The hybrid groups only, for every host. One agent for the transport: the connector
+        // keeps one TLS configuration and the group each host took, so a host without the first
+        // hybrid group costs its retry once (every request sets timeouts, and ureq builds a
+        // configuration for each such request).
+        let agents = Agents::strict(|provider| {
+            let tls = ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::Rustls)
+                .unversioned_rustls_crypto_provider(provider)
+                .root_certs(roots.clone())
+                .build();
+            let config = ureq::Agent::config_builder()
+                .tls_config(tls)
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .timeout_global(Some(TIMEOUT))
+                .timeout_resolve(Some(DNS_LOOKUP_TIMEOUT))
+                .build();
+            ureq::Agent::with_parts(
+                config,
+                azlin_tls::agents::connector(TLS_MEMORY_HOSTS),
+                FallbackResolver {
+                    inner: DefaultResolver::default(),
+                    fallback: fallback.clone(),
+                },
+            )
+        });
         UreqTransport {
-            agent,
+            agents,
             fallback,
             public_roots: false,
             test_build: azul_storage::trust::test_build(),
@@ -240,9 +247,9 @@ impl Transport for UreqTransport {
         let response = match call.method {
             Method::Get | Method::Head | Method::Delete => {
                 let mut request = match call.method {
-                    Method::Get => self.agent.get(url),
-                    Method::Head => self.agent.head(url),
-                    _ => self.agent.delete(url),
+                    Method::Get => self.agents.for_url(url).get(url),
+                    Method::Head => self.agents.for_url(url).head(url),
+                    _ => self.agents.for_url(url).delete(url),
                 }
                 .config()
                 .timeout_global(Some(budget.overall))
@@ -255,9 +262,9 @@ impl Transport for UreqTransport {
             }
             Method::Put | Method::Post | Method::Patch => {
                 let mut request = match call.method {
-                    Method::Put => self.agent.put(url),
-                    Method::Post => self.agent.post(url),
-                    _ => self.agent.patch(url),
+                    Method::Put => self.agents.for_url(url).put(url),
+                    Method::Post => self.agents.for_url(url).post(url),
+                    _ => self.agents.for_url(url).patch(url),
                 }
                 .config()
                 .timeout_global(Some(budget.overall))
@@ -279,7 +286,7 @@ impl Transport for UreqTransport {
                 ))
             }
         }
-        .map_err(|e| error_text(&e))?;
+        .map_err(|e| error_text(&self.agents, url, &e))?;
         let status = response.status().as_u16();
         let headers: Vec<(String, String)> = response
             .headers()

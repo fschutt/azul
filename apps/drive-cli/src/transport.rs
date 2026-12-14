@@ -2,9 +2,15 @@
 //! RustCrypto provider (exactly the HTTP client azul-layout builds for the apps, without
 //! libazul), trusting the Mozilla roots. A signed request must not go anywhere else, so
 //! redirects are not followed, and every status comes back as an answer.
+//!
+//! The client offers the hybrid key exchange groups only. A host that takes none of them is
+//! refused with its name and the groups in the error, and is never reached with a classical group
+//! by itself. A host that cannot do better is reached only when the caller names it
+//! ([`UreqTransport::with_policy`], `azlin_tls::ClientTls::allowing`).
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
+use azlin_tls::{agents::Agents, ClientTls};
 use azul_storage::{HttpCall, HttpReply, Method, Transport};
 
 /// A request (and its answer's body) may take this long at most.
@@ -20,7 +26,7 @@ pub const TLS_MEMORY_HOSTS: usize = 64;
 /// azlin-storage's [`Transport`] over ureq.
 #[derive(Debug, Clone)]
 pub struct UreqTransport {
-    agent: ureq::Agent,
+    agents: Agents,
 }
 
 impl Default for UreqTransport {
@@ -36,30 +42,40 @@ impl UreqTransport {
         UreqTransport::with_root_certs(ureq::tls::RootCerts::WebPki)
     }
 
-    /// A transport that trusts `roots` (a test's throw-away root, or the Mozilla roots).
+    /// A transport that trusts `roots` (a test's throw-away root, or the Mozilla roots), with the
+    /// hybrid groups for every host.
     #[must_use]
     pub fn with_root_certs(roots: ureq::tls::RootCerts) -> UreqTransport {
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider_hybrid()))
-            .root_certs(roots)
-            .build();
-        let config = ureq::Agent::config_builder()
-            .tls_config(tls)
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_global(Some(TIMEOUT))
-            .timeout_resolve(Some(DNS_LOOKUP_TIMEOUT))
-            .build();
+        UreqTransport::with_policy(roots, ClientTls::strict())
+    }
+
+    /// A transport that trusts `roots` and reaches the hosts `tls` names with a classical group
+    /// too (`ClientTls::allowing`: the host, why, who set it).
+    #[must_use]
+    pub fn with_policy(roots: ureq::tls::RootCerts, tls: ClientTls) -> UreqTransport {
         // The connector keeps one TLS configuration and the group each host took, so a host
         // without the first hybrid group costs its retry once (every request sets timeouts, and
         // ureq builds a configuration for each such request).
-        let agent = ureq::Agent::with_parts(
-            config,
-            rustls_rustcrypto::ureq_connector::connector(TLS_MEMORY_HOSTS),
-            ureq::unversioned::resolver::DefaultResolver::default(),
-        );
-        UreqTransport { agent }
+        let agents = Agents::new(tls, |provider| {
+            let tls = ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::Rustls)
+                .unversioned_rustls_crypto_provider(provider)
+                .root_certs(roots.clone())
+                .build();
+            let config = ureq::Agent::config_builder()
+                .tls_config(tls)
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .timeout_global(Some(TIMEOUT))
+                .timeout_resolve(Some(DNS_LOOKUP_TIMEOUT))
+                .build();
+            ureq::Agent::with_parts(
+                config,
+                azlin_tls::agents::connector(TLS_MEMORY_HOSTS),
+                ureq::unversioned::resolver::DefaultResolver::default(),
+            )
+        });
+        UreqTransport { agents }
     }
 }
 
@@ -72,9 +88,9 @@ impl Transport for UreqTransport {
         let response = match call.method {
             Method::Get | Method::Head | Method::Delete => {
                 let mut request = match call.method {
-                    Method::Get => self.agent.get(url),
-                    Method::Head => self.agent.head(url),
-                    _ => self.agent.delete(url),
+                    Method::Get => self.agents.for_url(url).get(url),
+                    Method::Head => self.agents.for_url(url).head(url),
+                    _ => self.agents.for_url(url).delete(url),
                 }
                 .config()
                 .timeout_global(Some(budget.overall))
@@ -87,9 +103,9 @@ impl Transport for UreqTransport {
             }
             Method::Put | Method::Post | Method::Patch => {
                 let mut request = match call.method {
-                    Method::Put => self.agent.put(url),
-                    Method::Post => self.agent.post(url),
-                    _ => self.agent.patch(url),
+                    Method::Put => self.agents.for_url(url).put(url),
+                    Method::Post => self.agents.for_url(url).post(url),
+                    _ => self.agents.for_url(url).patch(url),
                 }
                 .config()
                 .timeout_global(Some(budget.overall))
@@ -106,7 +122,7 @@ impl Transport for UreqTransport {
             }
             other => return Err(format!("azdrive does not send {} requests", other.as_str())),
         }
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| self.agents.describe(url, &e))?;
         let status = response.status().as_u16();
         let headers: Vec<(String, String)> = response
             .headers()
