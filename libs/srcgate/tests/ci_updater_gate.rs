@@ -7,6 +7,9 @@
 //! green. This reads `.github/workflows/rust.yml` and fails when the step that runs azul-layout's
 //! tests does not pass `azul-layout/updater`, or when the module is no longer behind that feature
 //! (the premise of the check).
+//!
+//! The same holds for the Fluent localizer (`azul-layout/fluent`, layout/src/fluent.rs): its tests ran in
+//! no job until 2026-12-15, and one of them was red from the day it was written.
 
 use azul_srcgate::workspace;
 
@@ -73,6 +76,52 @@ fn the_updater_and_its_tests_are_behind_the_feature_the_ci_passes() {
     assert!(
         manifest.lines().any(|line| line.starts_with("updater = [")),
         "layout/Cargo.toml has no `updater` feature"
+    );
+}
+
+/// The features of the first `--features` list of a command.
+fn feature_list(command: &str) -> Vec<&str> {
+    command
+        .split("--features")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .map(|list| list.split(',').collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_ci_runs_the_layout_tests_with_the_fluent_feature() {
+    let workflow = read(".github/workflows/rust.yml");
+    let command = command_from(
+        &workflow,
+        "cargo test -p azul-css -p azul-core -p azul-layout",
+    )
+    .expect("the CI has a step that runs azul-layout's tests");
+    let features = feature_list(&command);
+    assert!(
+        features.contains(&"azul-layout/fluent"),
+        "the Fluent localizer's tests are not run by the CI: --features {features:?}"
+    );
+}
+
+/// The premise: the Fluent module and its tests exist behind that feature.
+#[test]
+fn the_fluent_module_and_its_tests_are_behind_the_feature_the_ci_passes() {
+    let lib = read("layout/src/lib.rs");
+    let gated = lib.lines().zip(lib.lines().skip(1)).any(|(attr, item)| {
+        attr.trim() == "#[cfg(feature = \"fluent\")]" && item.trim() == "pub mod fluent;"
+    });
+    assert!(
+        gated,
+        "layout/src/lib.rs no longer gates `pub mod fluent;` by the feature `fluent`"
+    );
+    let fluent = read("layout/src/fluent.rs");
+    let tests = fluent.matches("#[test]").count();
+    assert!(tests >= 30, "the Fluent module lost its tests: {tests}");
+    let manifest = read("layout/Cargo.toml");
+    assert!(
+        manifest.lines().any(|line| line.starts_with("fluent = [")),
+        "layout/Cargo.toml has no `fluent` feature"
     );
 }
 

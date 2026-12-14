@@ -472,7 +472,9 @@ stage_doc_check() {
 # nowhere in CI and nowhere here either.
 # `azul-layout/updater` (which turns on `http`) is in the CI's list as well; the clippy stage lints the
 # SAME list, so that the code the tests compile is linted too.
-CI_TEST_FEATURES=azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater
+# `azul-layout/fluent` joined on 2026-12-15: the 40 tests of layout/src/fluent.rs ran in no job, and one of
+# them had been red since it was written.
+CI_TEST_FEATURES=azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/updater,azul-layout/fluent
 
 # The packages CI's test_lib job names. `webrender` joined on 2026-08-20 — it is
 # a workspace member (a path dependency of azul-dll, which is how cargo made it
