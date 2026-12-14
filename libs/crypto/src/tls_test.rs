@@ -86,3 +86,69 @@ fn the_marks_of_a_negotiated_group() {
         assert!(!is_post_quantum(code), "{code:#06x}");
     }
 }
+
+#[test]
+fn a_rule_peer_is_a_host_a_domain_below_a_name_or_every_host_and_nothing_else() {
+    assert!(peer_matches("api.example", "api.example"));
+    assert!(peer_matches("API.Example", "api.example."), "case and a trailing dot of the host are no part of a name");
+    assert!(!peer_matches("api.example", "other.example"));
+    assert!(peer_matches("*.example", "a.example"));
+    assert!(peer_matches("*.example", "a.b.example"));
+    assert!(!peer_matches("*.example", "example"), "a domain below a name is not the name");
+    assert!(!peer_matches("*.example", "notexample"));
+    assert!(!peer_matches("*.example", ".example"));
+    assert!(!peer_matches("*.example", "a.example.evil"));
+    assert!(peer_matches("*", "anything.example"));
+    for pattern in ["", "a*.example", "*.", "*.*.example", "*example"] {
+        assert!(!peer_matches(pattern, "a.example"), "{pattern:?}");
+    }
+    assert!(!peer_matches("*", ""), "no host, no match");
+    // A name that is not ASCII is compared, never cut in the middle of a character.
+    assert!(!peer_matches("*.example", "\u{e9}\u{e9}\u{e9}"));
+    assert!(peer_matches("*.b\u{fc}cher.example", "a.b\u{fc}cher.example"));
+}
+
+#[test]
+fn a_rule_for_a_domain_allows_the_classical_groups_of_every_host_below_it_and_no_other() {
+    let policy = Policy::strongest().at(NOW).with_peer_rule(rule("*.old.example", &[], &["x25519"]));
+    assert!(tls_groups(&policy, "mail.old.example").allows(X25519));
+    assert!(tls_groups(&policy, "mail.old.example").rule_use.is_some());
+    assert!(tls_groups(&policy, "old.example").post_quantum_only());
+    assert!(tls_groups(&policy, "mail.new.example").post_quantum_only());
+    let every = Policy::strongest().at(NOW).with_peer_rule(rule("*", &[], &["x25519"]));
+    assert!(tls_groups(&every, "anyone.example").allows(X25519));
+}
+
+#[test]
+fn the_refusal_names_the_peer_the_groups_and_the_setting() {
+    let offered = tls_groups(&Policy::strongest().at(NOW), "old.example");
+    let refusal = TlsRefusal::new("old.example", &offered, "tls-classical-hosts");
+    assert_eq!(refusal.code(), "tls-no-post-quantum-group");
+    assert_eq!(refusal.missing, vec![SECP384R1_MLKEM1024, X25519_MLKEM768]);
+    let words = refusal.to_string();
+    for needed in [
+        "tls-no-post-quantum-group",
+        "old.example",
+        "SecP384r1MLKEM1024 0x11ed",
+        "X25519MLKEM768 0x11ec",
+        "tls-classical-hosts",
+        "does not fall back",
+    ] {
+        assert!(words.contains(needed), "{needed}: {words}");
+    }
+    // A list with a classical group in it does not make the classical group a missing one.
+    let with_rule = tls_groups(
+        &Policy::strongest().at(NOW).with_peer_rule(rule("old.example", &[], &["x25519"])),
+        "old.example",
+    );
+    assert_eq!(TlsRefusal::new("old.example", &with_rule, "s").missing, vec![SECP384R1_MLKEM1024, X25519_MLKEM768]);
+}
+
+#[test]
+fn the_names_of_the_groups_are_the_registrys() {
+    assert_eq!(group_name(SECP384R1_MLKEM1024), Some("SecP384r1MLKEM1024"));
+    assert_eq!(group_name(X25519_MLKEM768), Some("X25519MLKEM768"));
+    assert_eq!(group_name(X25519), Some("x25519"));
+    assert_eq!(group_name(0), None);
+    assert_eq!(HYBRID_GROUPS, [SECP384R1_MLKEM1024, X25519_MLKEM768]);
+}
