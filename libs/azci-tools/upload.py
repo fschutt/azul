@@ -171,7 +171,7 @@ def contents(t, out):
     path = out / t["file"]
     if path.is_file():
         return path.read_bytes()
-    spec = json.loads((pathlib.Path(__file__).parent / "tools.json").read_text())
+    spec = tools_spec()
     url = next((p.get("url") for p in spec["tools"] if p["name"] == t["name"]), None)
     if t["source"] != "package" or not url:
         sys.exit(f"{path} is missing")
@@ -183,7 +183,7 @@ def contents(t, out):
 def variables(name):
     """What tools.json says the tool takes secrets from, as JSON text for the column env.
     None when tools.json does not know the tool."""
-    spec = json.loads((pathlib.Path(__file__).parent / "tools.json").read_text())
+    spec = tools_spec()
     tool = next((t for t in spec["tools"] if t["name"] == name), None)
     if tool is None:
         return None
@@ -342,11 +342,32 @@ def planned(out):
     return items
 
 
+def tools_spec():
+    """tools.json (AZCI_TOOLS_JSON names another file, for the tests)."""
+    return json.loads(pathlib.Path(os.environ.get("AZCI_TOOLS_JSON") or HERE / "tools.json").read_text())
+
+
+def check_engine(t, data):
+    """The patched Wasmer is the one engine that is built, tested by the regress suite and then stored. tools.json pins the sha384 of the engine of
+    each target ("engines"). Bytes of another build are not stored: the store would hold an engine that no regress run has seen."""
+    if t["name"] != "wasmer" or t["source"] != "build":
+        return
+    target = t.get("target", TARGET)
+    pinned = next((p for p in tools_spec()["tools"] if p["name"] == "wasmer"), {}).get("engines", {}).get(target)
+    if pinned is None:
+        sys.exit(f"wasmer {t['version']} for {target}: tools.json pins no engine for this target (engines). Nothing was uploaded.")
+    got = hashlib.sha384(data).hexdigest()
+    if got != pinned["sha384"]:
+        sys.exit(f"wasmer {t['version']} for {target}: the engine has sha384 {got[:16]}..., tools.json pins {pinned['sha384'][:16]}... "
+                 f"(built in run {pinned['built_in_run']}, regress run {pinned['regress_run']}). This is not the engine that was tested. Nothing was uploaded.")
+
+
 def plain_bytes(kind_table, t, out):
     if kind_table == "tools":
         data = contents(t, out)
         if hashlib.sha256(data).hexdigest() != t["sha256"]:
             sys.exit(f"{t['name']} {t['version']}: these are not the bytes that were tested (sha256 differs)")
+        check_engine(t, data)
         return data
     return (out / t["file"]).read_bytes()
 

@@ -8,6 +8,7 @@
   - --dry-run: the first and the last line are the same sentence (nothing is uploaded before the owner's go, question T2), it contacts no store
     (the Turso address is a name that does not exist) and writes nothing
   - an object of encoding azc1 without an encoder stops with a message
+  - the patched Wasmer: bytes with the sha384 that tools.json pins for the target pass; other bytes, and a target without a pin, stop with a message
 Leaves <work folder>/store.sqlite (the packed store) for the Worker test. Needs the program zstd."""
 import hashlib, json, os, pathlib, sqlite3, subprocess, sys
 
@@ -125,4 +126,27 @@ azc.write_text(json.dumps({"default": "identity", "kinds": {"webc": "azc1"}}))
 r = subprocess.run([sys.executable, UPLOAD, "--dry-run", str(OUT)], capture_output=True, text=True,
                    env={**{k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}, "AZCI_POLICY": str(azc), "PATH": "/usr/bin:/bin"})
 check(r.returncode != 0 and "no encoder for azc1" in r.stderr, "azc1 without the azci encoder stops with a message")
+# 6. the engine: tools.json pins the sha384 of the patched Wasmer of each target
+engine = b"a native program " * 5000
+(OUT / "files" / "wasmer-7.6.0-x86_64-unknown-linux-gnu").write_bytes(engine)
+pin = WORK / "tools-pin.json"
+pin.write_text(json.dumps({"tools": [{"name": "wasmer", "engines": {"x86_64-unknown-linux-gnu": {
+    "size": len(engine), "sha384": hashlib.sha384(engine).hexdigest(), "built_in_run": 1111111111, "regress_run": 2222222222}}}]}))
+row = {"name": "wasmer", "version": "7.6.0", "target": "x86_64-unknown-linux-gnu", "ok": True, "file": "files/wasmer-7.6.0-x86_64-unknown-linux-gnu",
+       "source": "build", "smoke": "{}", "sha256": hashlib.sha256(engine).hexdigest(), "provenance": {"base": {"repo": "x", "ref": "y", "commit": None}, "patches": []}}
+eng = WORK / "out-engine"
+(eng / "files").mkdir(parents=True, exist_ok=True)
+(eng / "files" / row["file"].split("/")[1]).write_bytes(engine)
+(eng / "ingest.json").write_text(json.dumps({"tools": [row]}))
+pinned = {"AZCI_TOOLS_JSON": str(pin), "AZCI_POLICY": str(identity)}
+check("wasmer 7.6.0" in run("--dry-run", str(eng), env=pinned), "the engine with the pinned sha384 is listed")
+(eng / "files" / row["file"].split("/")[1]).write_bytes(engine + b"x")
+(eng / "ingest.json").write_text(json.dumps({"tools": [{**row, "sha256": hashlib.sha256(engine + b"x").hexdigest()}]}))
+r = subprocess.run([sys.executable, UPLOAD, "--dry-run", str(eng)], capture_output=True, text=True,
+                   env={**{k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}, **pinned})
+check(r.returncode != 0 and "This is not the engine that was tested" in r.stderr and "1111111111" in r.stderr, "another build of the engine is refused and names the runs")
+(eng / "ingest.json").write_text(json.dumps({"tools": [{**row, "target": "aarch64-unknown-linux-gnu", "sha256": hashlib.sha256(engine + b"x").hexdigest()}]}))
+r = subprocess.run([sys.executable, UPLOAD, "--dry-run", str(eng)], capture_output=True, text=True,
+                   env={**{k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}, **pinned})
+check(r.returncode != 0 and "pins no engine for this target" in r.stderr, "an engine for a target without a pin is refused")
 print("upload-test: all passed")

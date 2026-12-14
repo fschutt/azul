@@ -70,6 +70,24 @@ for section in ("wasmer", "wasixcc"):
         if k.endswith("_url") and k[:-4] + "_sha256" not in pins:
             fail(f"tools.json {section}: {k} has no sha256")
 print("tools.json: wasmer and wasixcc have a pin with a sha256 for linux_amd64, linux_aarch64 and darwin_arm64")
+# the engines: the sha384 of the patched Wasmer of each target that the store holds (upload.py refuses other bytes). The regress run must be a run id.
+hexdigits = "0123456789abcdef"
+wasmer = next(t for t in tools["tools"] if t["name"] == "wasmer")
+engines = wasmer.get("engines", {})
+if not engines:
+    fail("tools.json wasmer: engines is missing (the sha384 of the patched engine of each target)")
+for target, e in engines.items():
+    if set(e) != {"size", "sha384", "built_in_run", "regress_run"}:
+        fail(f"tools.json wasmer engines {target}: needs exactly size, sha384, built_in_run and regress_run")
+        continue
+    if len(e["sha384"]) != 96 or any(c not in hexdigits for c in e["sha384"]):
+        fail(f"tools.json wasmer engines {target}: sha384 is not 96 lower-case hex characters")
+    if not isinstance(e["size"], int) or e["size"] < 1_000_000:
+        fail(f"tools.json wasmer engines {target}: size is not a byte count")
+    for k in ("built_in_run", "regress_run"):
+        if not isinstance(e[k], int) or e[k] < 1_000_000_000:
+            fail(f"tools.json wasmer engines {target}: {k} is not a run id")
+print(f"tools.json: the patched wasmer has a pinned sha384 for {len(engines)} targets ({', '.join(sorted(engines))})")
 ids = {p["id"] for p in patches["patches"]}
 for p in patches["patches"]:
     for key in ("engine_patch", "repro"):
