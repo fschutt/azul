@@ -10,7 +10,7 @@
 //! the time of the next try; `azproxy status` shows it. The old certificate keeps serving whatever happens here.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
@@ -39,16 +39,32 @@ pub const HOLD_SECONDS: u64 = 600;
 /// How a transport to the authority at a directory is made (at the time `now`): a function, so that a test hands in a fake authority.
 pub type Connect<'a> = &'a (dyn Fn(&str, u64) -> Result<Box<dyn Transport>, String> + Sync);
 
+/// The file of the roots of a test bed in `dir` (the folder `acme` of a state folder, or of the owner's computer): `Some` in a program built
+/// with the feature `acme-test-roots`, `None` in every other. The name of the file is in no other program: a program for a server has no
+/// way to be told to trust another root, and `smoke-acme.sh` looks for the name in the release binary.
+#[cfg(feature = "acme-test-roots")]
+#[must_use]
+pub fn test_roots_file(dir: &Path) -> Option<PathBuf> {
+    Some(dir.join("test-roots.pem"))
+}
+
+/// See the other one: a program without the feature has no file of test roots.
+#[cfg(not(feature = "acme-test-roots"))]
+#[must_use]
+pub fn test_roots_file(_dir: &Path) -> Option<PathBuf> {
+    None
+}
+
 /// The transport to a real authority: the Mozilla roots, a classical key exchange group for the one host of the directory
-/// ([`UreqTransport::for_acme`]). In a program built with the feature `acme-test-roots`, the file `<state>/acme/test-roots.pem` makes
-/// the roots of a test bed the only ones that are trusted; a program for a server has no such feature.
+/// ([`UreqTransport::for_acme`]). In a program built with the feature `acme-test-roots`, a file of roots ([`test_roots_file`]) that is there
+/// makes the roots of a test bed the only ones that are trusted; a program for a server has no such feature, and `roots_file` is `None`.
 ///
 /// # Errors
 ///
 /// A sentence for a directory that is no address, or a file of roots that is none.
-pub fn connect_real(directory: &str, now: u64, roots_file: &Path) -> Result<Box<dyn Transport>, String> {
+pub fn connect_real(directory: &str, now: u64, roots_file: Option<&Path>) -> Result<Box<dyn Transport>, String> {
     #[cfg(feature = "acme-test-roots")]
-    if roots_file.is_file() {
+    if let Some(roots_file) = roots_file.filter(|path| path.is_file()) {
         let pem = std::fs::read(roots_file).map_err(|error| format!("{} cannot be read: {error}", roots_file.display()))?;
         return UreqTransport::for_acme_test_root(&pem, directory, now).map(|transport| Box::new(transport) as Box<dyn Transport>);
     }

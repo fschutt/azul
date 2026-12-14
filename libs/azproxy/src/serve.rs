@@ -267,9 +267,9 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
         if config.https.is_some() {
             scope.spawn({
                 let (flag, tx) = (Arc::clone(&control_stop), tx.clone());
-                let roots = store.acme_dir().join("test-roots.pem");
+                let roots = acme_serve::test_roots_file(&store.acme_dir());
                 move || {
-                    let connect = move |directory: &str, now: u64| acme_serve::connect_real(directory, now, &roots);
+                    let connect = move |directory: &str, now: u64| acme_serve::connect_real(directory, now, roots.as_deref());
                     let sleep = |seconds: u64| thread::sleep(Duration::from_secs(seconds));
                     Renewer { proxy: store, limits, connect: &connect, sleep: &sleep }.run(clock, &flag, &mut |line| {
                         let _ = tx.send(format!("acme: {line}"));

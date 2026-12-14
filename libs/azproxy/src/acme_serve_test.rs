@@ -407,6 +407,16 @@ fn the_loop_runs_a_pass_and_stops_when_it_is_told_to() {
 
 #[test]
 fn the_transport_to_a_real_authority_is_made_for_an_address_and_not_for_words() {
-    assert!(connect_real("https://acme-v02.api.letsencrypt.org/directory", NOW, std::path::Path::new("/nonexistent/test-roots.pem")).is_ok());
-    assert!(connect_real("no address", NOW, std::path::Path::new("/nonexistent/test-roots.pem")).is_err());
+    assert!(connect_real("https://acme-v02.api.letsencrypt.org/directory", NOW, None).is_ok());
+    assert!(connect_real("no address", NOW, None).is_err());
+    assert!(connect_real("https://acme-v02.api.letsencrypt.org/directory", NOW, Some(std::path::Path::new("/nonexistent/roots.pem"))).is_ok(), "a file that is not there is no root");
+}
+
+#[test]
+fn the_file_of_test_roots_is_named_only_in_a_build_with_the_feature() {
+    let named = test_roots_file(std::path::Path::new("/state/acme"));
+    assert_eq!(named.is_some(), cfg!(feature = "acme-test-roots"));
+    if let Some(path) = named {
+        assert_eq!(path.parent(), Some(std::path::Path::new("/state/acme")));
+    }
 }

@@ -482,10 +482,10 @@ fn wait_of(parsed: &Parsed, flag: &str, default: u64, least: u64, most: u64) -> 
 }
 
 /// The transport to the authority of a directory, from this computer: the usual roots, and the classical group for the one host of the
-/// directory (the program that is built for a test bed trusts the roots in `<home>/acme/test-roots.pem` when that file is there).
+/// directory (a program that is built for a test bed trusts the roots in the file of test roots of `<home>/acme` when it is there).
 fn acme_connect(home: &Home, now: u64) -> impl Fn(&str) -> Result<Box<dyn azul_storage::Transport>, String> {
-    let roots = acme::acme_dir(home).join("test-roots.pem");
-    move |directory: &str| crate::acme_serve::connect_real(directory, now, &roots)
+    let roots = crate::acme_serve::test_roots_file(&acme::acme_dir(home));
+    move |directory: &str| crate::acme_serve::connect_real(directory, now, roots.as_deref())
 }
 
 fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
