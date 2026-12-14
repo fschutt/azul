@@ -11,6 +11,19 @@
   "exec-cache (NEW FILE)",
   "host-fs-direct-io (NEW, last)"
  ],
+ "crates": {
+  "spawn-open-fd": "wasmer-wasix",
+  "host-hard-link": "virtual-fs, wasmer-wasix",
+  "arm64-far-call": "wasmer-compiler-cranelift, wasmer-compiler (lib/compiler/src/engine/link.rs only, the linker that runs at load time); AArch64 only",
+  "napi-thread-env-ids": "wasmer-napi (lib/napi, a repository of its own)",
+  "napi-busy-thread": "wasmer-napi (lib/napi, a repository of its own)",
+  "readdir-cache": "virtual-fs, wasmer-wasix",
+  "features-remembered": "wasmer-cli",
+  "exit-wakes-waiters": "wasmer-wasix",
+  "exec-cache": "virtual-fs, wasmer-wasix",
+  "host-fs-direct-io": "virtual-fs"
+ },
+ "crates_note": "Read from the files of each patch. No patch touches wasmer-compiler-llvm, wasmer-vm or wasmer-types, and none touches the code-generating part of wasmer-compiler. arm64-far-call is the only one in a compiler crate: Cranelift emits direct calls everywhere except on AArch64 (use_direct_calls is true for every other target, so x86-64 output is the same code as before), and link.rs changes the check of the Arm64Call relocation when a module is loaded.",
  "tools_json_patches": [
   {
    "file": "libs/azci-tools/wasmer-bugs/host-hard-link.patch",
