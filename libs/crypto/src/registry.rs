@@ -115,9 +115,13 @@ pub const SUITE_COMPAT_TLS_X25519MLKEM768: SuiteId = SuiteId(0x8003);
 pub const SUITE_COMPAT_DKIM_RSA: SuiteId = SuiteId(0x8004);
 /// `compat-domainconnect-rs256`: the Domain Connect signature (`a=RS256`).
 pub const SUITE_COMPAT_DOMAINCONNECT_RS256: SuiteId = SuiteId(0x8005);
+/// `compat-acme-es256`, "protocol-forced classical (RFC 8555)": the ES256 account key and certificate request of an ACME client.
+/// The certificate authority fixes ES256 (or RS256), so this step is classical and outside the post-quantum default. It has no key
+/// exchange and no signature set: no suite of the default or of the roots reaches it, and nothing else of a page changes.
+pub const SUITE_COMPAT_ACME_ES256: SuiteId = SuiteId(0x8006);
 
 /// The registry. Ids are never reused.
-pub static SUITES: [Suite; 10] = [
+pub static SUITES: [Suite; 11] = [
     Suite {
         id: SUITE_CLASSIC,
         name: "classic-v2",
@@ -248,6 +252,20 @@ pub static SUITES: [Suite; 10] = [
     Suite {
         id: SUITE_COMPAT_DOMAINCONNECT_RS256,
         name: "compat-domainconnect-rs256",
+        strength: 1,
+        status: Status::Accepted,
+        deprecate_after: None,
+        successor: None,
+        root_only: false,
+        compat: true,
+        kem: &[],
+        sig: &[],
+        aead: XCHACHA20_POLY1305,
+        labels: SealLabels { salt: b"", info: b"" },
+    },
+    Suite {
+        id: SUITE_COMPAT_ACME_ES256,
+        name: "compat-acme-es256",
         strength: 1,
         status: Status::Accepted,
         deprecate_after: None,
