@@ -1963,7 +1963,7 @@ mod autotest_generated {
     }
 
     #[test]
-    fn dom_survives_a_large_column_and_row_count() {
+    fn dom_builds_every_cell_of_a_64_by_64_table() {
         const N_COLS: usize = 64;
         const N_ROWS: usize = 64;
         let rcb: ListViewOnRowClickCallbackType = noop_row_cb;

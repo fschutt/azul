@@ -345,7 +345,7 @@ fn a_guide_of_a_chart_with_values_that_are_not_numbers_still_lies_where_it_says(
 }
 
 #[test]
-fn a_guide_costs_the_same_beside_a_series_of_half_a_million_points() {
+fn a_guide_is_one_element_and_the_series_beside_it_is_decimated_at_half_a_million_points() {
     let points: Vec<ChartPoint> = (0..500_000).map(|i| ChartPoint::create(f64::from(i), (f64::from(i) * 0.01).sin())).collect();
     let chart = Chart::create(ChartKind::Line, 800.0, 300.0)
         .with_added_series(ChartSeries::create(AzString::from("Signal"), ChartPointVec::from_vec(points)))

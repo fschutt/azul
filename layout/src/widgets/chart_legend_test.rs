@@ -332,7 +332,7 @@ fn every_kind_of_chart_builds_with_every_series_hidden() {
 }
 
 #[test]
-fn a_hidden_series_of_half_a_million_points_is_not_walked_for_drawing() {
+fn a_hidden_series_of_half_a_million_points_is_not_drawn_and_sets_no_axis() {
     let points: Vec<ChartPoint> = (0..500_000).map(|i| ChartPoint::create(f64::from(i), f64::from(i % 97))).collect();
     let chart = Chart::create(ChartKind::Line, 800.0, 300.0)
         .with_added_series(ChartSeries::create(AzString::from("Big"), ChartPointVec::from_vec(points)).with_hidden(true))
