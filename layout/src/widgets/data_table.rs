@@ -67,15 +67,30 @@
 //! (Shift+Up / Down extend the row selection, Ctrl / Cmd+Up / Down move the
 //! cursor alone), Page Up / Down by a screen, Home / End to the first / last
 //! column, Ctrl+Home / Ctrl+End to the first / last row, Ctrl+A selects
-//! every row shown, Ctrl+Space toggles the cursor's row, Ctrl+F edits the
-//! filter of the cursor's column, Ctrl+C copies the selected rows
-//! (tab-separated text and an HTML table).
+//! every row shown, Ctrl+Space toggles the cursor's row (Space alone does in
+//! a table with boxes), Ctrl+F edits the filter of the cursor's column,
+//! Ctrl+C copies the selected rows (tab-separated text and an HTML table).
+//!
+//! A COLUMN OF BOXES ([`DataTable::with_row_checkboxes`]): the table makes
+//! a column of its own at the left, 44 px wide and never scrolled away. The
+//! box of a row toggles the row and keeps the others; Shift adds the rows
+//! from the anchor to it. The box in the header selects every row shown, or
+//! none when every one is selected, and is half-filled while some are. A
+//! click on a box is a `Select` event like a click on the row, and starts no
+//! drag. The column is no data column: the cursor never rests on it, and
+//! the data columns' indices in [`DataTableCellRef`] are the same with and
+//! without it.
 //!
 //! ACCESSIBILITY: the table is a `Grid` (its value says where the cursor
-//! is), the header a `Row` of `ColumnHeader`s carrying the sort state
-//! (`aria-sort`: [`azul_core::a11y::AccessibilityState::SortedAscending`] /
-//! `SortedDescending`), every row a `Row` with its index in the WHOLE table,
-//! every cell a `GridCell` named by its column title, its text its value.
+//! is, and that it takes several rows), the header a `Row` of
+//! `ColumnHeader`s carrying the sort state (`aria-sort`:
+//! [`azul_core::a11y::AccessibilityState::SortedAscending`] /
+//! `SortedDescending`), every row a `Row` with its index in the WHOLE table
+//! that says whether it is selected (`aria-selected` true or false), every
+//! cell a `GridCell` named by its column title, its text its value. A box is
+//! a `CheckButton` named "Select row N" (the header's "Select all rows"),
+//! ticked, unticked or mixed; a screen reader's default action on it is a
+//! click.
 //!
 //! Key types: [`DataTable`], [`DataTableColumn`], [`DataTableView`],
 //! [`DataTableEvent`], [`DataTableCell`], [`DataTableFilter`].
