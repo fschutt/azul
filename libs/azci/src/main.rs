@@ -14,6 +14,7 @@ mod cache_cmd;
 mod catalogue;
 mod check;
 mod artifact;
+mod atoms;
 mod compiled;
 mod encoding;
 mod expr;

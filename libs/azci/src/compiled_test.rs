@@ -5,6 +5,7 @@ use serde_json::json;
 use super::*;
 use crate::{
     artifact::SETTINGS,
+    atoms::tests::{package_of, two_atoms, FIRST_KEY, FIRST_SHA384, SECOND_KEY, SECOND_SHA384},
     location::{Folder, Location},
 };
 
@@ -39,32 +40,46 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// A program of one module, and a store with its compiled module for each of `rows`.
     fn new(name: &str, rows: &[(&str, &str, &str)]) -> Fixture {
+        let used = Used { name: "program".to_string(), digest: MODULE_SHA384.to_string(), package: false };
+        Fixture::make(name, used, MODULE, &[(MODULE_SHA384, ARTIFACT)], rows)
+    }
+
+    /// A package with this file as the tool `pair`, and a store with the compiled module of each of `modules` (the sha384 of
+    /// an atom and the bytes of what the engine compiled of it) for the baseline of the tests.
+    fn package(name: &str, webc: &[u8], modules: &[(&str, &[u8])]) -> Fixture {
+        let digest = replicate::sha384(|sink| sink.write_all(webc).map_err(|e| e.to_string())).unwrap();
+        let used = Used { name: "pair".to_string(), digest, package: true };
+        Fixture::make(name, used, webc, modules, &[(X86, "x86-64-v3", "llvm-23.1.8")])
+    }
+
+    fn make(name: &str, used: Used, tool: &[u8], modules: &[(&str, &[u8])], rows: &[(&str, &str, &str)]) -> Fixture {
         let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target")
             .join(format!("azci-compiled-{name}-{}", std::process::id()));
         let store = Store { root: folder.join("home") };
-        let used = Used { name: "program".to_string(), digest: MODULE_SHA384.to_string(), package: false };
         let blob = tool_use::blob(&store, &used);
         fs::create_dir_all(blob.parent().unwrap()).unwrap();
-        fs::write(&blob, MODULE).unwrap();
+        fs::write(&blob, tool).unwrap();
         let shelf = folder.join("store");
         fs::create_dir_all(shelf.join("blobs")).unwrap();
-        let source = folder.join("artifact.src");
-        fs::write(&source, ARTIFACT).unwrap();
-        let artifact_digest = replicate::sha384_of(&source).unwrap();
-        fs::write(shelf.join("blobs").join(artifact_digest.replace(':', "-")), ARTIFACT).unwrap();
-        let rows: Vec<_> = rows
-            .iter()
-            .map(|(target, cpu, compiler)| {
-                json!({
-                    "module": MODULE_SHA384, "engine": WASMER_VERSION, "patch_set": patch_set(), "compiler": compiler,
+        let mut table = Vec::new();
+        let mut artifact_digest = String::new();
+        for (module, compiled) in modules {
+            let source = folder.join("artifact.src");
+            fs::write(&source, compiled).unwrap();
+            artifact_digest = replicate::sha384_of(&source).unwrap();
+            fs::write(shelf.join("blobs").join(artifact_digest.replace(':', "-")), compiled).unwrap();
+            for (target, cpu, compiler) in rows {
+                table.push(json!({
+                    "module": module, "engine": WASMER_VERSION, "patch_set": patch_set(), "compiler": compiler,
                     "settings": SETTINGS, "target": target, "cpu": cpu, "digest": artifact_digest,
-                    "size": ARTIFACT.len(), "chunks": 1
-                })
-            })
-            .collect();
-        let index = json!({"format": 1, "tools": [], "tables": {"artifacts": {"schema": null, "rows": rows}}});
+                    "size": compiled.len(), "chunks": 1
+                }));
+            }
+        }
+        let index = json!({"format": 1, "tools": [], "tables": {"artifacts": {"schema": null, "rows": table}}});
         fs::write(shelf.join("index.json"), index.to_string()).unwrap();
         Fixture { cache: folder.join("wasmer-cache"), folder, store, used, shelf, artifact_digest }
     }
@@ -88,7 +103,12 @@ impl Fixture {
     }
 
     fn file(&self) -> PathBuf {
-        self.cache.join("compiled").join("cranelift-opts-rkyv-v25").join(format!("{MODULE_SHA256}.bin"))
+        self.file_of(MODULE_SHA256)
+    }
+
+    /// The file of the engine for the module with this sha256.
+    fn file_of(&self, sha256: &str) -> PathBuf {
+        self.cache.join("compiled").join("cranelift-opts-rkyv-v25").join(format!("{sha256}.bin"))
     }
 }
 
@@ -131,7 +151,7 @@ fn a_compiled_module_of_the_store_is_put_where_the_engine_looks_and_a_file_that_
     let nobody = Setup { own: None, master: None, ..fixture.setup(true) };
     let (done, said) = fixture.put(&nobody, &machine);
     done.unwrap();
-    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(said, ["program: the cache of Wasmer has it"]);
     assert_eq!(fs::read(fixture.file()).unwrap(), b"another file that the engine wrote");
 }
 
@@ -184,7 +204,7 @@ fn a_cpu_with_avx_and_not_the_rest_of_x86_64_v3_gets_no_file_and_a_file_that_is_
     fs::write(fixture.file(), b"the engine's own compile").unwrap();
     let (done, said) = fixture.put(&setup, &sandy);
     done.unwrap();
-    assert!(said.is_empty());
+    assert_eq!(said, ["program: the cache of Wasmer has it"]);
     assert_eq!(fs::read(fixture.file()).unwrap(), b"the engine's own compile");
 }
 
@@ -226,15 +246,140 @@ fn a_store_of_the_users_that_fails_is_an_error_and_the_master_that_fails_is_said
 }
 
 #[test]
-fn a_package_is_not_looked_up_and_a_wasmer_without_a_patch_set_is_said() {
+fn a_wasmer_without_a_patch_set_is_said_for_a_program_and_for_a_package_and_another_engine_gets_none() {
     let fixture = Fixture::new("skip", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
-    let mut said = Vec::new();
     let package = Used { package: true, ..fixture.used.clone() };
-    put(&fixture.store, Path::new("/wasmer"), &package, &mut |line| said.push(line)).unwrap();
-    assert!(said.is_empty(), "{said:?}");
-    // a Wasmer that is not the one of the store: nobody is asked
-    put(&fixture.store, Path::new("/wasmer"), &fixture.used, &mut |line| said.push(line)).unwrap();
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].starts_with("program: no compiled module is looked up: this Wasmer is not a build of the tool store"), "{}", said[0]);
+    for used in [&fixture.used, &package] {
+        // a Wasmer that is not the one of the store: nobody is asked
+        let mut said = Vec::new();
+        put(&fixture.store, Path::new("/wasmer"), Engine::Cranelift, used, &mut |line| said.push(line)).unwrap();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("program: no compiled module is looked up: this Wasmer is not a build of the tool store"), "{}", said[0]);
+        // the folder is the one of Cranelift: a job on another engine gets no file
+        for engine in [Engine::Singlepass, Engine::Llvm] {
+            let mut said = Vec::new();
+            put(&fixture.store, Path::new("/wasmer"), engine, used, &mut |line| said.push(line)).unwrap();
+            let line = format!(
+                "program: no compiled module is looked up: the modules of the store are those of Cranelift, and this job runs on {}",
+                engine.name()
+            );
+            assert_eq!(said, [line]);
+        }
+    }
     assert!(!fixture.file().exists());
+}
+
+/// What the engine compiled of the two atoms of `testdata/two-atoms.webc`, in the bytes of the tests.
+const FIRST_COMPILED: &[u8] = b"what the engine compiled of the first atom";
+const SECOND_COMPILED: &[u8] = b"what the engine compiled of the second atom";
+
+/// The package of two atoms, and a store that has the compiled module of the atoms in `with`.
+fn pair(name: &str, with: &[&str]) -> Fixture {
+    let webc = fs::read(two_atoms()).unwrap();
+    let modules: Vec<(&str, &[u8])> = [("first", FIRST_SHA384, FIRST_COMPILED), ("second", SECOND_SHA384, SECOND_COMPILED)]
+        .into_iter()
+        .filter(|(atom, ..)| with.contains(atom))
+        .map(|(_, digest, compiled)| (digest, compiled))
+        .collect();
+    Fixture::package(name, &webc, &modules)
+}
+
+fn x86() -> Machine {
+    Machine::new(X86, &flags(V3)).unwrap()
+}
+
+fn placed(atom: &str) -> String {
+    format!("pair:{atom}: the compiled module for {X86} (x86-64-v3) is in the cache of Wasmer")
+}
+
+fn none(atom: &str) -> String {
+    format!("pair:{atom}: the store has no compiled module for {X86}: it is compiled here")
+}
+
+#[test]
+fn a_package_gets_the_compiled_module_of_each_atom_the_store_has_and_the_others_are_said() {
+    let fixture = pair("atoms", &["first"]);
+    let (done, said) = fixture.put(&fixture.setup(true), &x86());
+    done.unwrap();
+    assert_eq!(fs::read(fixture.file_of(FIRST_KEY)).unwrap(), FIRST_COMPILED);
+    assert!(!fixture.file_of(SECOND_KEY).exists());
+    assert_eq!(said, [placed("first"), none("second")]);
+    // the atoms are kept next to the file, and no program is asked for the sha256 of a package
+    assert!(fixture.store.root.join("tools/atoms").join(fixture.used.file_name()).is_file());
+    assert!(!fixture.store.root.join("tools/sha256").exists());
+    // no temporary file is left in the folder of the engine
+    assert_eq!(fs::read_dir(fixture.file_of(FIRST_KEY).parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
+fn both_atoms_are_put_when_the_store_has_both() {
+    let fixture = pair("both", &["first", "second"]);
+    let (done, said) = fixture.put(&fixture.setup(true), &x86());
+    done.unwrap();
+    assert_eq!(fs::read(fixture.file_of(FIRST_KEY)).unwrap(), FIRST_COMPILED);
+    assert_eq!(fs::read(fixture.file_of(SECOND_KEY)).unwrap(), SECOND_COMPILED);
+    assert_eq!(said, [placed("first"), placed("second")]);
+}
+
+#[test]
+fn a_file_that_is_there_stays_for_an_atom_and_is_said() {
+    let fixture = pair("atom-stays", &["first", "second"]);
+    fs::create_dir_all(fixture.file_of(FIRST_KEY).parent().unwrap()).unwrap();
+    fs::write(fixture.file_of(FIRST_KEY), b"the engine's own compile").unwrap();
+    let (done, said) = fixture.put(&fixture.setup(true), &x86());
+    done.unwrap();
+    assert_eq!(fs::read(fixture.file_of(FIRST_KEY)).unwrap(), b"the engine's own compile");
+    assert_eq!(fs::read(fixture.file_of(SECOND_KEY)).unwrap(), SECOND_COMPILED);
+    assert_eq!(said, ["pair:first: the cache of Wasmer has it".to_string(), placed("second")]);
+    // the next start has both files and asks nobody
+    let nobody = Setup { own: None, master: None, ..fixture.setup(true) };
+    let (done, said) = fixture.put(&nobody, &x86());
+    done.unwrap();
+    assert_eq!(said, ["pair:first: the cache of Wasmer has it", "pair:second: the cache of Wasmer has it"]);
+}
+
+#[test]
+fn the_atoms_of_a_package_are_read_once_and_the_lines_stay_the_same() {
+    let fixture = pair("once", &[]);
+    let (done, first) = fixture.put(&fixture.setup(true), &x86());
+    done.unwrap();
+    assert_eq!(first, [none("first"), none("second")]);
+    // the file of the package is not read a second time
+    fs::write(tool_use::blob(&fixture.store, &fixture.used), b"not a package any more").unwrap();
+    let (done, second) = fixture.put(&fixture.setup(true), &x86());
+    done.unwrap();
+    assert_eq!(second, first);
+}
+
+#[test]
+fn a_package_that_cannot_be_read_is_said_and_the_job_goes_on() {
+    let fixture = Fixture::package("unreadable", b"this is not a package", &[]);
+    let (done, said) = fixture.put(&fixture.setup(true), &x86());
+    done.unwrap();
+    assert_eq!(said, ["pair: no compiled module is looked up: the file is not a package (webc)"]);
+    assert!(!fixture.store.root.join("tools/atoms").exists());
+}
+
+#[test]
+fn two_atoms_of_one_module_are_put_once() {
+    let module = b"\0asm the same module twice".to_vec();
+    let webc = package_of(&[("a", module.clone()), ("b", module.clone())]);
+    let digest = replicate::sha384(|sink| sink.write_all(&module).map_err(|e| e.to_string())).unwrap();
+    let key = azul_crypto::vectors::encode_hex(&azul_crypto::compat::sha256(&module)).to_ascii_uppercase();
+    let fixture = Fixture::package("twin", &webc, &[(digest.as_str(), ARTIFACT)]);
+    let (done, said) = fixture.put(&fixture.setup(true), &x86());
+    done.unwrap();
+    assert_eq!(fs::read(fixture.file_of(&key)).unwrap(), ARTIFACT);
+    assert_eq!(said, [placed("a"), "pair:b: the cache of Wasmer has it".to_string()]);
+    assert_eq!(fs::read_dir(fixture.file_of(&key).parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_store_of_the_users_that_fails_is_an_error_for_an_atom_too() {
+    let fixture = pair("atom-fails", &["first"]);
+    let blob = fixture.shelf.join("blobs").join(fixture.artifact_digest.replace(':', "-"));
+    fs::write(blob, b"not what the engine compiled").unwrap();
+    let why = fixture.put(&fixture.setup(true), &x86()).0.unwrap_err();
+    assert!(why.starts_with("pair:first: the compiled module: "), "{why}");
+    assert!(!fixture.file_of(FIRST_KEY).exists());
 }

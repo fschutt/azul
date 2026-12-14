@@ -368,7 +368,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                 spec.packages.push(package.display().to_string());
             }
             // the module as the store has it compiled for this machine, where Wasmer looks before it compiles
-            compiled::put(store, &wasmer, used, &mut |line| eprintln!("tools: {line}"))?;
+            compiled::put(store, &wasmer, spec.engine, used, &mut |line| eprintln!("tools: {line}"))?;
         }
         if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
             channel.event(Kind::ToolEnd, 0);

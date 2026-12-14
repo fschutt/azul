@@ -6,6 +6,9 @@
 //! the module in upper case. A file that is there is loaded as it is. A file that cannot be loaded, for example because the
 //! CPU lacks a feature the artifact was compiled for, is replaced by the engine with its own compile of the module (run
 //! 49296382484). So a wrong file costs the artifact and not the run, and nothing in the output says so.
+//!
+//! A program that is one module has one such file. A package has one for each of its atoms (`atoms.rs`): Wasmer names the file
+//! of an atom by the signature that the manifest gives it, and the store keys the compiled module by the sha384 of the atom.
 
 use std::{
     fs,
@@ -16,7 +19,8 @@ use azlin_secrets::Programs;
 
 use crate::{
     artifact::{Compiler, Machine, Want, COMPILER_FAMILY, SETTINGS},
-    job::Store,
+    atoms,
+    job::{Engine, Store},
     replicate::{self, Setup},
     runtime::{self, WASMER_VERSION},
     tool_use::{self, Used},
@@ -94,14 +98,16 @@ struct Place<'a> {
     patch_set: &'a str,
 }
 
-fn put_in(on: &Place, used: &Used, say: &mut dyn FnMut(String)) -> Result<(), String> {
-    let sha256 = module_sha256(on.store, used)?;
-    let to = module_file(on.cache, &sha256);
+/// One module: the file of the engine is named by `sha256` and the store keys the compiled module by `digest` (`sha384:`).
+/// `label` stands before what is said of it.
+fn put_module(on: &Place, label: &str, sha256: &str, digest: &str, say: &mut dyn FnMut(String)) -> Result<(), String> {
+    let to = module_file(on.cache, sha256);
     if to.exists() {
+        say(format!("{label}: the cache of Wasmer has it"));
         return Ok(());
     }
     let want = Want {
-        module: &used.digest,
+        module: digest,
         engine: WASMER_VERSION,
         patch_set: on.patch_set,
         compiler: Compiler::Newest(COMPILER_FAMILY),
@@ -112,29 +118,62 @@ fn put_in(on: &Place, used: &Used, say: &mut dyn FnMut(String)) -> Result<(), St
     match brought {
         Ok(Some(found)) => {
             if place(&found.file, &to)? {
-                say(format!("{}: the compiled module for {} ({}) is in the cache of Wasmer", used.name, on.machine.target, found.cpu));
+                say(format!("{label}: the compiled module for {} ({}) is in the cache of Wasmer", on.machine.target, found.cpu));
             }
             Ok(())
         }
         Ok(None) => {
-            say(format!("{}: the store has no compiled module for {}: it is compiled here", used.name, on.machine.target));
+            say(format!("{label}: the store has no compiled module for {}: it is compiled here", on.machine.target));
             Ok(())
         }
         // a store of the user's own that fails is an error, the master that cannot be reached is said and the module compiled
-        Err(why) if on.setup.own.is_some() => Err(format!("{}: the compiled module: {why}", used.name)),
+        Err(why) if on.setup.own.is_some() => Err(format!("{label}: the compiled module: {why}")),
         Err(why) => {
-            say(format!("{}: no compiled module ({why}): it is compiled here", used.name));
+            say(format!("{label}: no compiled module ({why}): it is compiled here"));
             Ok(())
         }
     }
 }
 
+/// Each atom of a package, labelled `<tool>:<atom>`. A package that cannot be read is said, and its modules are compiled here.
+fn put_package(on: &Place, used: &Used, say: &mut dyn FnMut(String)) -> Result<(), String> {
+    let package = match atoms::of(on.store, used) {
+        Ok(package) => package,
+        Err(why) => {
+            say(format!("{}: no compiled module is looked up: {why}", used.name));
+            return Ok(());
+        }
+    };
+    let label = |atom: &str| if atom.is_empty() { used.name.clone() } else { format!("{}:{atom}", used.name) };
+    for (atom, why) in &package.left_out {
+        say(format!("{}: {why}", label(atom)));
+    }
+    for atom in &package.atoms {
+        put_module(on, &label(&atom.name), &atom.key, &atom.digest, say)?;
+    }
+    Ok(())
+}
+
+fn put_in(on: &Place, used: &Used, say: &mut dyn FnMut(String)) -> Result<(), String> {
+    if used.package {
+        return put_package(on, used, say);
+    }
+    let sha256 = module_sha256(on.store, used)?;
+    put_module(on, &used.name, &sha256, &used.digest, say)
+}
+
 /// Puts the compiled module of a program of the tool store into the cache of the Wasmer at `wasmer`, if the store has one
 /// for this machine and this engine, and none is there yet. The file of the engine is looked up by the digest of the
 /// module, the patch set of the engine, the compiler family, the settings, the target and the CPU baseline of this machine.
-/// A program that is a package is not looked up. Each thing said is one line for the log of the job.
-pub fn put(store: &Store, wasmer: &Path, used: &Used, say: &mut dyn FnMut(String)) -> Result<(), String> {
-    if used.package {
+/// A program that is a package is looked up atom by atom. The folder is the one of Cranelift, so a job that runs on another
+/// engine gets none. Each thing said is one line for the log of the job.
+pub fn put(store: &Store, wasmer: &Path, engine: Engine, used: &Used, say: &mut dyn FnMut(String)) -> Result<(), String> {
+    if engine != Engine::Cranelift {
+        say(format!(
+            "{}: no compiled module is looked up: the modules of the store are those of Cranelift, and this job runs on {}",
+            used.name,
+            engine.name()
+        ));
         return Ok(());
     }
     let Some(patch_set) = runtime::patch_set_of(store, wasmer) else {
