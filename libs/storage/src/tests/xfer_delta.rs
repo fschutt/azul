@@ -876,7 +876,7 @@ fn x_delta_azdrive_files_32_only_the_names_below_the_target_folder_are_checked()
 fn x_delta_sync2_7_a_move_off_a_tagless_source_looks_and_deletes_in_groups() {
     use crate::s3::VERSIONED_GROUP;
     const FILES: usize = 40;
-    assert!(FILES > 2 * VERSIONED_GROUP, "the move spans three groups");
+    const { assert!(FILES > 2 * VERSIONED_GROUP, "the move spans three groups") };
     let tmp = TempDir::new("dx-sync2-7");
     let target = LocalDrive::without_manifest(tmp.path().join("other"));
     let names: Vec<String> = (0..FILES).map(|i| format!("f{i:02}.txt")).collect();

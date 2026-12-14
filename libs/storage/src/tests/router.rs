@@ -61,14 +61,15 @@ impl Router for InOrder {
     }
 }
 
-fn routed(
-    dead: Vec<&'static str>,
-) -> (
+/// The drive of a routed test, its router, the bucket behind it and the calls the bucket saw.
+type RoutedFixture = (
     S3Drive,
     Arc<InOrder>,
     Arc<FakeBucket>,
     Arc<Mutex<Vec<HttpCall>>>,
-) {
+);
+
+fn routed(dead: Vec<&'static str>) -> RoutedFixture {
     let s3 = FakeBucket::new();
     let calls = Arc::new(Mutex::new(Vec::new()));
     let router = Arc::new(InOrder {

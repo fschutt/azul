@@ -454,10 +454,10 @@ fn x_delta_azdrive_keys_32_the_copies_of_a_removed_drive_go_and_the_users_own_wo
         Scratch::note_made(&folder, name).unwrap();
         folder
     };
-    let copy = make(&mine, "docs/a.txt\0v1\05", "a.txt");
-    let edited = make(&mine, "docs/b.txt\0v1\05", "b.txt");
+    let copy = make(&mine, "docs/a.txt\0v1\x005", "a.txt");
+    let edited = make(&mine, "docs/b.txt\0v1\x005", "b.txt");
     std::fs::write(edited.join("b (edited).txt"), b"the user's words").unwrap();
-    let theirs = make(&other, "docs/c.txt\0v1\05", "c.txt");
+    let theirs = make(&other, "docs/c.txt\0v1\x005", "c.txt");
 
     let store = ScratchFootprint::new("open copies", mine.clone());
     assert_eq!(store.residue("d_1").unwrap().len(), 2);

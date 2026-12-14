@@ -908,7 +908,7 @@ fn x_delta_struct3_8_a_drive_filed_as_no_wrapper_holds_no_drive_below_it() {
             if found != name {
                 continue;
             }
-            let text = std::fs::read_to_string(&path)
+            let text = std::fs::read_to_string(path)
                 .unwrap_or_else(|e| panic!("{name}: {} cannot be read ({e})", path.display()));
             if let Some(held) = holds_a_drive(&text, name) {
                 panic!(

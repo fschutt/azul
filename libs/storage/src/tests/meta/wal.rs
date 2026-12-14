@@ -343,7 +343,7 @@ fn the_bucket_holds_no_name_no_path_and_no_git_id_in_plaintext() {
         b"sha256".to_vec(),
         root_id.to_hex().into_bytes(),
         root_id.0.to_vec(),
-        blob.to_hex()[..12].as_bytes().to_vec(),
+        blob.to_hex().as_bytes()[..12].to_vec(),
         blob.0[..12].to_vec(),
     ];
     let all = bucket.objects();
