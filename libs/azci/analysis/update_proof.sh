@@ -138,6 +138,40 @@ say "a job on the updated node: $(grep -c 'the new program runs a job' "$OUT/smo
 block all 300 "$A" node update --all --dry-run
 say "update --all --dry-run exit $(code_of all)"
 
+# G21: why the lane model scaled nothing for the demos replay (run 48315972528): the plan of its jobs with and without the model, and what each job
+# gave the model (compile_s: the seconds of its steps that compile Rust, null when no step of the job is a cargo command that compiles)
+R=libs/azci/analysis/replay/48315972528
+sha=$(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))['sha'])" "$R/run.json" 2>/dev/null)
+mkdir -p "$W/replay"
+if [ -n "$sha" ] && git fetch -q --depth=1 origin "$sha" 2>/dev/null && git archive "$sha" .github | tar -x -C "$W/replay"; then
+  python3 -I libs/azci/analysis/whatif_network.py "$R/account.toml" 4 "$W/own4.toml" 8 1000 1000 lockdown
+  for mode in off lanes; do
+    flags=""; [ "$mode" = lanes ] && flags="--lanes builtin"
+    # shellcheck disable=SC2086
+    "$A" plan "$W/replay/.github/workflows/rust.yml" --manifest libs/azci/testdata/tools.json.sample --costs "$R/costs.toml" \
+      --network "fake:$W/own4.toml" --assume-runnable --json $flags > "$OUT/lanes-demos-$mode.json" 2> "$OUT/lanes-demos-$mode.err"
+    say "G21 plan $mode: exit $? $(wc -c < "$OUT/lanes-demos-$mode.json") bytes of json"
+  done
+  "$A" plan "$W/replay/.github/workflows/rust.yml" --manifest libs/azci/testdata/tools.json.sample --costs "$R/costs.toml" \
+    --network "fake:$W/own4.toml" --assume-runnable --lanes builtin > "$OUT/lanes-demos-text.txt" 2>&1
+  grep '^lanes:' "$OUT/lanes-demos-text.txt" | cut -c1-330 | sed 's/^/UPDPROOF G21 /'
+  python3 -I - "$OUT/lanes-demos-off.json" "$OUT/lanes-demos-lanes.json" <<'PY'
+import json, sys
+off, on = (json.load(open(f)) for f in sys.argv[1:3])
+jobs = on["jobs"]
+placed = [j for j in jobs if j["placed"]]
+with_compile = [j for j in placed if j.get("compile_s") is not None]
+print(f"UPDPROOF G21 jobs {len(jobs)}, placed {len(placed)}, with compile seconds {len(with_compile)}, makespan off {off['makespan_s']} s, with lanes {on['makespan_s']} s, summed off {off['summed_s']} s, with lanes {on['summed_s']} s")
+by_name = {j["name"]: j for j in off["jobs"]}
+changed = [j for j in placed if j["placed"]["run_s"] != (by_name[j["name"]]["placed"] or {}).get("run_s")]
+print(f"UPDPROOF G21 jobs whose run seconds the model changed: {len(changed)}")
+for j in placed[:40]:
+    print(f"UPDPROOF G21   {j['name'][:46]:<46} seconds {j['seconds']:>5} compile_s {j.get('compile_s')} steps {len(j.get('steps', []))}")
+PY
+else
+  say "G21: the commit $sha could not be fetched"
+fi
+
 # the code of the forge and of this change: every test of the crate (the rewritten test of the plan among them)
 s=$(now)
 cargo test --profile $PROFILE $COMMON --no-fail-fast > "$OUT/test.txt" 2>&1
