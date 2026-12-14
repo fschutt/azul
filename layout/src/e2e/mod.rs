@@ -79,8 +79,8 @@ pub use virtual_renderer::VirtualRenderer;
 // list of N rows backed by a deterministic, windowed callback (E2E-M1).
 mod mount_views;
 pub use mount_views::{
-    apply_mount_views, apply_views, rows_window, MountView, MOUNT_VIEW_MAX_ROWS,
-    MOUNT_VIEW_MAX_ROW_HEIGHT,
+    apply_mount_views, apply_tables, apply_views, rows_window, MountTable, MountView, MOUNT_TABLE_MAX_COLUMNS,
+    MOUNT_TABLE_MAX_ROWS, MOUNT_VIEW_MAX_ROWS, MOUNT_VIEW_MAX_ROW_HEIGHT,
 };
 
 // The engine's own ops of the keyring and the biometric stand-in (`standin_user`, `keyring`,

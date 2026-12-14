@@ -32,7 +32,7 @@ use core::{
 #[cfg(feature = "std")]
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
-use super::mount_views::{apply_views, MountView};
+use super::mount_views::{apply_tables, apply_views, MountTable, MountView};
 use crate::solver3::layout_tree::LayoutNodeId;
 
 const ROOT_DOM_ID: azul_core::dom::DomId = azul_core::dom::DomId { inner: 0 };
@@ -4059,6 +4059,12 @@ pub enum DebugEvent {
         /// `<div>`s. See [`MountView`].
         #[serde(default)]
         virtual_views: Vec<MountView>,
+        /// Data tables, as `virtual_views` makes lists: each entry turns the ONE EMPTY element its `selector` names into a
+        /// `DataTable` of `rows` rows (`columns` titles, `row_checkboxes` for the column of boxes). A scenario has no app, so the
+        /// host keeps the table's view as an app does, and writes what each event did (`Select count=3 keys=[2,3,4]`) into the
+        /// text of the element its `status` names, for `assert_text`. See [`MountTable`].
+        #[serde(default)]
+        data_tables: Vec<MountTable>,
     },
     /// Remove the `mount` override: the next DOM regeneration goes back to the
     /// app's own `layout_callback`.
@@ -5796,6 +5802,8 @@ pub struct E2eScratch {
     /// document the mount parses ([`apply_mount_views`]): the first, and a
     /// re-parse after a theme switch.
     mount_views: Vec<MountView>,
+    /// The data tables of the last `mount` ([`MountTable`]), put into the document with the views.
+    mount_tables: Vec<MountTable>,
     /// Per-step composition history for cross-invariant X8.
     ///
     /// Reset by `e2e_reset_composition_trace` at each step boundary and appended
@@ -6136,11 +6144,11 @@ fn finish_builder_op(
             let needs_update = match reply.remount {
                 super::builder::Remount::Keep => false,
                 super::builder::Remount::Mount(xml) => {
-                    remount_document(callback_info, Some(xml), Vec::new());
+                    remount_document(callback_info, Some(xml), Vec::new(), Vec::new());
                     true
                 }
                 super::builder::Remount::Unmount => {
-                    remount_document(callback_info, None, Vec::new());
+                    remount_document(callback_info, None, Vec::new(), Vec::new());
                     true
                 }
             };
@@ -6167,7 +6175,7 @@ fn remount_builder_if_active(
     };
     match xml {
         Some(xml) => {
-            remount_document(callback_info, Some(xml), Vec::new());
+            remount_document(callback_info, Some(xml), Vec::new(), Vec::new());
             true
         }
         None => false,
@@ -15732,6 +15740,29 @@ pub fn e2e_set_mount_views(
         .mount_views = views;
 }
 
+/// Keep the data tables a `mount` asked for with the window that mounts them (empty: none). Read back by
+/// [`apply_mount_views`] next to the views.
+#[cfg(feature = "std")]
+pub fn e2e_set_mount_tables(layout_window: &azul_layout::window::LayoutWindow, tables: Vec<MountTable>) {
+    layout_window
+        .e2e_scratch
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .mount_tables = tables;
+}
+
+/// The data tables of the last `mount` of this window ([`e2e_set_mount_tables`]).
+#[cfg(feature = "std")]
+#[must_use]
+pub fn e2e_mount_tables(layout_window: &azul_layout::window::LayoutWindow) -> Vec<MountTable> {
+    layout_window
+        .e2e_scratch
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .mount_tables
+        .clone()
+}
+
 /// The virtual views of the last `mount` of this window ([`e2e_set_mount_views`]).
 #[cfg(feature = "std")]
 #[must_use]
@@ -15756,8 +15787,10 @@ fn remount_document(
     callback_info: &mut azul_layout::callbacks::CallbackInfo,
     xml: Option<String>,
     views: Vec<MountView>,
+    tables: Vec<MountTable>,
 ) {
     e2e_set_mount_views(callback_info.get_layout_window(), views);
+    e2e_set_mount_tables(callback_info.get_layout_window(), tables);
     callback_info.push_change(azul_layout::callbacks::CallbackChange::RemountDom {
         xml: xml.map(Into::into),
     });
@@ -15781,6 +15814,24 @@ pub fn check_mount_views(
     let mut dry_run = azul_layout::xml::parse_xml_to_styled_dom(&xml)
         .map_err(|e| format!("mount: XML parse error: {e:?}"))?;
     apply_views(&mut dry_run, views)
+}
+
+/// Whether a `mount` of this markup with these `data_tables` can land (the dry run of [`check_mount_views`], for the tables).
+///
+/// # Errors
+///
+/// The refusal the `mount` op would answer with.
+#[cfg(feature = "std")]
+pub fn check_mount_tables(
+    html: &TextLines,
+    css: &TextLines,
+    collapse_whitespace: bool,
+    tables: &[MountTable],
+) -> Result<(), String> {
+    let xml = build_mount_document(html, css, collapse_whitespace);
+    let mut dry_run = azul_layout::xml::parse_xml_to_styled_dom(&xml)
+        .map_err(|e| format!("mount: XML parse error: {e:?}"))?;
+    apply_tables(&mut dry_run, tables)
 }
 
 // ---- assert_damage_sound ---------------------------------------------------
@@ -20701,6 +20752,7 @@ fn serve_debug_event(
             css,
             collapse_whitespace,
             virtual_views,
+            data_tables,
         } => {
             if html.is_empty() {
                 send_err(request, "mount: 'html' is empty".to_string());
@@ -20718,12 +20770,17 @@ fn serve_debug_event(
                             send_err(request, why);
                             return needs_update;
                         }
+                        // The same for the data tables, on the document the views landed on.
+                        if let Err(why) = apply_tables(&mut dry_run, data_tables) {
+                            send_err(request, why);
+                            return needs_update;
+                        }
                         // Route the document through the SAME change pipeline
                         // every other op uses; the shell applies it to
                         // `LayoutWindow::e2e_mount` and `regenerate_layout`
                         // reads it back (and puts the views into what it
                         // parses). No process-global sink.
-                        remount_document(callback_info, Some(xml), virtual_views.clone());
+                        remount_document(callback_info, Some(xml), virtual_views.clone(), data_tables.clone());
                         needs_update = true; // → Update::RefreshDom → regenerate_layout
                         send_ok(request, None, None);
                     }
@@ -20735,7 +20792,7 @@ fn serve_debug_event(
         }
 
         DebugEvent::Unmount => {
-            remount_document(callback_info, None, Vec::new());
+            remount_document(callback_info, None, Vec::new(), Vec::new());
             needs_update = true;
             send_ok(request, None, None);
         }

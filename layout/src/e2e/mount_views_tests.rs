@@ -12,8 +12,8 @@
 use azul_core::{dom::IdOrClass, styled_dom::StyledDom};
 
 use super::{
-    apply_views, rows_window, run_e2e_test, E2eTest, E2eTestResult, MountView, TextLines,
-    MOUNT_VIEW_MAX_ROWS,
+    apply_tables, apply_views, rows_window, run_e2e_test, E2eTest, E2eTestResult, MountTable,
+    MountView, TextLines, MOUNT_TABLE_MAX_COLUMNS, MOUNT_TABLE_MAX_ROWS, MOUNT_VIEW_MAX_ROWS,
 };
 
 // ---------------------------------------------------------------------------
@@ -428,4 +428,116 @@ fn e2e_m1_the_views_are_kept_with_the_window_and_put_into_the_document_it_parses
         !next.node_data.as_container()[host].is_virtual_view_node(),
         "the next mount asked for none"
     );
+}
+
+// ---------------------------------------------------------------------------
+// A mounted data table
+// ---------------------------------------------------------------------------
+
+fn table(selector: &str) -> MountTable {
+    MountTable {
+        selector: selector.to_string(),
+        rows: 1000,
+        columns: vec!["Name".to_string(), "City".to_string()],
+        row_checkboxes: true,
+        status: String::new(),
+    }
+}
+
+/// The element named is a VirtualView afterwards and keeps its id; the others are what they were.
+#[test]
+fn a_table_takes_the_place_of_the_empty_element_its_selector_names() {
+    let mut dom = document();
+    let host = azul_core::id::NodeId::new(2);
+    apply_tables(&mut dom, &[table("#list")]).expect("the table lands");
+    let nodes = dom.node_data.as_container();
+    assert!(nodes[host].is_virtual_view_node(), "#list is a table host now");
+    assert!(nodes[host].has_id("list"), "its id is still there");
+    assert!(!nodes[azul_core::id::NodeId::new(3)].is_virtual_view_node());
+}
+
+/// A table that cannot land is refused by name, with its number and what is wrong.
+#[test]
+fn a_table_that_cannot_land_is_refused_by_name() {
+    let broken = |change: &dyn Fn(&mut MountTable)| {
+        let mut t = table("#list");
+        change(&mut t);
+        t
+    };
+    for (bad, want) in [
+        (broken(&|t| t.selector = String::new()), "data_tables[0] has an empty `selector`"),
+        (broken(&|t| t.selector = "#nope".to_string()), "it matches 0"),
+        (broken(&|t| t.selector = "div".to_string()), "it matches 2"),
+        (broken(&|t| t.selector = "#other".to_string()), "the element has content"),
+        (broken(&|t| t.rows = 0), "rows is 0"),
+        (
+            broken(&|t| t.rows = MOUNT_TABLE_MAX_ROWS + 1),
+            "which is not a whole number from 1 to 1000000",
+        ),
+        (broken(&|t| t.columns = Vec::new()), "columns has 0 titles"),
+        (
+            broken(&|t| t.columns = vec!["x".to_string(); MOUNT_TABLE_MAX_COLUMNS + 1]),
+            "columns has 33 titles",
+        ),
+        (broken(&|t| t.columns = vec![" ".to_string()]), "a column has an empty title"),
+        (
+            broken(&|t| t.status = "missing".to_string()),
+            "`status` names the element 'missing', which the mounted document does not have",
+        ),
+    ] {
+        let error = apply_tables(&mut document(), std::slice::from_ref(&bad))
+            .expect_err(&format!("{bad:?} cannot land"));
+        assert!(
+            error.contains("data_tables[0]") && error.contains(want),
+            "wanted {want:?}, got: {error}"
+        );
+    }
+}
+
+/// The tables are kept with the window that mounted them and put into every document the host parses, as the views are.
+#[test]
+fn the_tables_are_kept_with_the_window_and_put_into_the_document_it_parses() {
+    use super::{apply_mount_views, e2e_mount_tables, e2e_set_mount_tables};
+
+    let lw = crate::window::LayoutWindow::new(rust_fontconfig::FcFontCache::default())
+        .expect("a layout window");
+    let host = azul_core::id::NodeId::new(2);
+    assert!(e2e_mount_tables(&lw).is_empty(), "a fresh window has none");
+
+    e2e_set_mount_tables(&lw, vec![table("#list")]);
+    for _ in 0..2 {
+        let mut parsed = document();
+        apply_mount_views(&lw, &mut parsed);
+        assert!(parsed.node_data.as_container()[host].is_virtual_view_node());
+    }
+    e2e_set_mount_tables(&lw, Vec::new());
+    let mut next = document();
+    apply_mount_views(&lw, &mut next);
+    assert!(!next.node_data.as_container()[host].is_virtual_view_node(), "the next mount asked for none");
+}
+
+/// A `mount` whose table cannot land fails at the mount, naming the table; a field a table does not have is refused by name.
+#[test]
+fn a_mount_whose_table_cannot_land_fails_at_the_mount() {
+    let mount = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut m = serde_json::json!({
+            "op": "mount",
+            "html": ["<div id=\"orders\"></div>"],
+            "css": ["#orders { width: 400px; height: 300px; }"],
+            "data_tables": [{ "selector": "#orders", "rows": 10 }],
+        });
+        change(&mut m);
+        m
+    };
+    for (m, want) in [
+        (mount(&|m| m["data_tables"][0]["selector"] = serde_json::json!("#missing")), "data_tables[0] ('#missing')"),
+        (mount(&|m| m["data_tables"][0]["status"] = serde_json::json!("gone")), "which the mounted document does not have"),
+        (mount(&|m| m["data_tables"][0]["row_count"] = serde_json::json!(5)), "row_count"),
+    ] {
+        let result = run("mount_table_refused", vec![m]);
+        let step = result.steps.iter().find(|s| s.op == "mount").expect("the mount step ran");
+        assert_eq!(step.status, "fail", "{}", failures(&result));
+        let error = step.error.clone().unwrap_or_default();
+        assert!(error.contains(want), "wanted {want:?}, got: {error}");
+    }
 }

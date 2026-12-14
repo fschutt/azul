@@ -1610,6 +1610,17 @@ invalidation path completely broken. Only the ops listed above exist; use nothin
    `virtual_scroll_size_height` is the whole document (rows x row_height), its
    `scroll_size_height` the rows it has built (a few dozen x row_height, never the 5000) and
    `was_invoked` says its callback ran.
+   A DATA TABLE is a key of the `mount` too, `data_tables`, and takes the place of one EMPTY element
+   the same way (sized in the `css`, refused at its step when the selector matches none or several or
+   the element has content). The table has no app: the mount keeps its view as an app does, and writes
+   what each event did into the text of the element `status` names, as `Select count=3 keys=[2,3,4]`
+   (the kind of the event, how many rows are selected, the first of them), which `assert_text` reads:
+       {{"op":"mount","collapse_whitespace":true,
+         "html":["<div class=\"orders\"></div>","<p id=\"status\">idle</p>"],
+         "css":[".orders {{ width:400px; height:300px; }}"],
+         "data_tables":[{{"selector":".orders","rows":1000,"columns":["Name","City"],
+                         "row_checkboxes":true,"status":"status"}}]}}
+   The table's header is 30 px, its filter row 26 px and a row 26 px, the boxes are in the first 44 px.
    FONTS: for any text, use only the built-in mock fonts — `Azul Mock Mono`
    (0.5em advance) or `Azul Mock Wide` (1.0em advance). They are registered
    automatically, always resolve, and need no @font-face. If a case needs N
@@ -2503,6 +2514,7 @@ pub fn validate(schema: &Schema, json: &str) -> Result<()> {
             css,
             collapse_whitespace,
             virtual_views,
+            data_tables,
         }) = &event
         {
             if html.is_empty() {
@@ -2520,6 +2532,11 @@ pub fn validate(schema: &Schema, json: &str) -> Result<()> {
             // refusal the `mount` op would answer with.
             if !virtual_views.is_empty() {
                 azul_layout::e2e::check_mount_views(html, css, *collapse_whitespace, virtual_views)
+                    .map_err(|e| anyhow::anyhow!("step {i}: {e}"))?;
+            }
+            // The same for the data tables: the empty element, the sizes, the `status` element.
+            if !data_tables.is_empty() {
+                azul_layout::e2e::check_mount_tables(html, css, *collapse_whitespace, data_tables)
                     .map_err(|e| anyhow::anyhow!("step {i}: {e}"))?;
             }
             dom.mount(i, nodes);
@@ -5074,6 +5091,7 @@ mod tests {
                 ("css".into(), false),
                 ("collapse_whitespace".into(), false),
                 ("virtual_views".into(), false),
+                ("data_tables".into(), false),
             ]
         );
     }

@@ -16,22 +16,41 @@
 //! what it materialized, so a scenario can scroll through 5000 rows and watch
 //! how few nodes exist.
 //!
+//! `mount` also takes `data_tables`: the one empty element a `selector` names becomes a
+//! data table (`widgets::data_table`) of `rows` rows. A scenario has no app to
+//! hold the table's view, so the host does what an app does: it keeps the view
+//! of the last event, builds the table from it again, and - when the entry names
+//! a `status` element - writes what happened (`Select count=3 keys=[2,3,4]`)
+//! into the text of that element, which `assert_text` reads.
+//!
 //! The views are kept with the window ([`super::e2e_set_mount_views`]) and put
 //! into every document the mount parses - the first one, and a re-parse after a
 //! theme switch - by [`apply_mount_views`], which both hosts call right after
 //! they parse the mounted XML: the in-process runner and the dll's shells.
 
 use azul_core::{
-    callbacks::{VirtualViewCallback, VirtualViewCallbackInfo, VirtualViewReturn},
-    dom::{Dom, IdOrClass, NodeData},
+    callbacks::{Update, VirtualViewCallback, VirtualViewCallbackInfo, VirtualViewReturn},
+    dom::{Dom, DomId, DomNodeId, IdOrClass, NodeData},
     geom::{LogicalPosition, LogicalRect, LogicalSize},
     id::NodeId,
     refany::RefAny,
-    styled_dom::StyledDom,
+    styled_dom::{NodeHierarchyItemId, StyledDom},
 };
+use azul_css::AzString;
 
 use super::TextLines;
-use crate::window::LayoutWindow;
+use crate::{
+    callbacks::CallbackInfo,
+    widgets::{
+        data_table::{
+            DataTable, DataTableCell, DataTableCellRef, DataTableColumn, DataTableColumnVec,
+            DataTableDataSourceCallbackType, DataTableEvent, DataTableOnEventCallbackType,
+            DataTableSortKind, DataTableView,
+        },
+        themes::UiTheme,
+    },
+    window::LayoutWindow,
+};
 
 /// The most rows one view may have: the row index is a `usize`, but a document of
 /// ten million rows of 24 px is 240 million px and the scroll offsets are `f32`.
@@ -285,6 +304,201 @@ pub fn apply_views(styled_dom: &mut StyledDom, views: &[MountView]) -> Result<()
     Ok(())
 }
 
+/// The most rows a mounted table may have.
+pub const MOUNT_TABLE_MAX_ROWS: u32 = 1_000_000;
+
+/// The most columns a mounted table may have.
+pub const MOUNT_TABLE_MAX_COLUMNS: usize = 32;
+
+/// How many selected rows the status line lists before it says `...`.
+const STATUS_KEYS: usize = 8;
+
+/// The columns of a mounted table that names none.
+fn default_table_columns() -> Vec<String> {
+    vec!["Name".to_string(), "City".to_string(), "Code".to_string()]
+}
+
+/// One data table of a `mount`: the empty element `selector` names becomes a table of `rows` rows.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MountTable {
+    /// CSS selector of the EMPTY element that becomes the table (`#orders`); it must match exactly one element of the mounted
+    /// document. Give the element its size in the mount's CSS (`#orders { width: 400px; height: 300px; }`): the table fills it.
+    pub selector: String,
+    /// How many rows the table has (1 to [`MOUNT_TABLE_MAX_ROWS`]).
+    pub rows: u32,
+    /// The titles of the columns, 1 to [`MOUNT_TABLE_MAX_COLUMNS`] of them (default `Name`, `City`, `Code`). Every column holds
+    /// text: row `r` of a column titled `T` says `T-r`.
+    #[serde(default = "default_table_columns")]
+    pub columns: Vec<String>,
+    /// Whether the table has its column of boxes (`DataTable::with_row_checkboxes`).
+    #[serde(default)]
+    pub row_checkboxes: bool,
+    /// The `id` of an element of the mounted document whose text says what the table was told last: the kind of the event, how
+    /// many rows are selected and the first of them, as `Select count=3 keys=[2,3,4]`. Empty: nothing is written.
+    #[serde(default)]
+    pub status: String,
+}
+
+/// What the host of a mounted table keeps: the entry, and the view of the last event (what an app keeps in its model).
+struct E2eTableHost {
+    spec: MountTable,
+    view: DataTableView,
+}
+
+/// The data of a mounted table: row `row` of the column titled `T` says `T-row`.
+extern "C" fn e2e_table_cells(mut data: RefAny, at: DataTableCellRef) -> DataTableCell {
+    let Some(titles) = data.downcast_ref::<Vec<String>>() else {
+        return DataTableCell::empty();
+    };
+    let title = titles.get(at.column as usize).map_or("", String::as_str);
+    DataTableCell::create_text(AzString::from(format!("{title}-{}", at.row)))
+}
+
+/// What the status line says about `event`: its kind, and the rows selected after it.
+fn status_line(event: &DataTableEvent) -> String {
+    let keys = event.view.selection.keys.as_slice();
+    let listed: Vec<String> = keys.iter().take(STATUS_KEYS).map(ToString::to_string).collect();
+    let more = if keys.len() > STATUS_KEYS { ",..." } else { "" };
+    format!("{:?} count={} keys=[{}{more}]", event.kind, keys.len(), listed.join(","))
+}
+
+/// Writes `line` as the text of the element `id` of the document.
+fn write_status(info: &mut CallbackInfo, id: &str, line: &str) {
+    let dom = DomId::ROOT_ID;
+    let Some(element) = info.get_node_id_by_id_attribute(dom, id) else {
+        return;
+    };
+    // the text is the element's first child; an element that has none is written to itself
+    let node = info.get_first_child_node(dom, element).unwrap_or(element);
+    info.change_node_text(
+        DomNodeId {
+            dom,
+            node: NodeHierarchyItemId::from_crate_internal(Some(node)),
+        },
+        AzString::from(line),
+    );
+}
+
+/// What the app does with the table's events: keeps the view, says what happened, and asks for the table to be built again.
+extern "C" fn on_e2e_table_event(mut data: RefAny, mut info: CallbackInfo, event: DataTableEvent) -> Update {
+    let status = {
+        let Some(mut host) = data.downcast_mut::<E2eTableHost>() else {
+            return Update::DoNothing;
+        };
+        host.view = event.view.clone();
+        (!host.spec.status.is_empty()).then(|| host.spec.status.clone())
+    };
+    if let Some(id) = status {
+        write_status(&mut info, &id, &status_line(&event));
+    }
+    Update::RefreshDom
+}
+
+/// The callback of a mounted table: the table of the entry, in the box the view has, with the view of the last event.
+extern "C" fn render_e2e_table(mut data: RefAny, info: VirtualViewCallbackInfo) -> VirtualViewReturn {
+    let (spec, view) = {
+        let Some(host) = data.downcast_ref::<E2eTableHost>() else {
+            return VirtualViewReturn::default();
+        };
+        (host.spec.clone(), host.view.clone())
+    };
+    let size = info.bounds.logical_size;
+    let (width, height) = (size.width.max(0.0), size.height.max(0.0));
+    let columns = DataTableColumnVec::from_vec(
+        spec.columns
+            .iter()
+            .map(|title| DataTableColumn::create(AzString::from(title.as_str()), 120.0, DataTableSortKind::Text))
+            .collect(),
+    );
+    let source: DataTableDataSourceCallbackType = e2e_table_cells;
+    let on_event: DataTableOnEventCallbackType = on_e2e_table_event;
+    let table = DataTable::create(columns, spec.rows)
+        .with_viewport(width, height)
+        .with_data_source(RefAny::new(spec.columns.clone()), source)
+        .with_on_event(data.clone(), on_event)
+        .with_view(view)
+        .with_row_checkboxes(spec.row_checkboxes)
+        .with_theme(UiTheme::Flat)
+        .with_accessibility_name(AzString::from("Table"));
+    let root = Dom::create_div()
+        .with_css(&format!("display: flex; flex-direction: column; width: {width}px; height: {height}px;"))
+        .with_child(table.dom());
+    let rect = LogicalRect::new(LogicalPosition::zero(), LogicalSize::new(width, height));
+    VirtualViewReturn::with_dom(root, rect, rect)
+}
+
+/// Check `tables` and put each into `styled_dom`: the empty element its selector names becomes a `VirtualView` that builds the
+/// table (its ids, classes, attributes and style stay).
+///
+/// # Errors
+///
+/// A message naming the table (`data_tables[N]`) and what is wrong: a count out of range, a title that is empty, a selector that
+/// is not CSS, matches no element or several, or names an element that has children, or a `status` that names no element.
+pub fn apply_tables(styled_dom: &mut StyledDom, tables: &[MountTable]) -> Result<(), String> {
+    for (n, table) in tables.iter().enumerate() {
+        let what = format!("mount: data_tables[{n}] ('{}')", table.selector);
+        if table.selector.trim().is_empty() {
+            return Err(format!("mount: data_tables[{n}] has an empty `selector`"));
+        }
+        if table.rows == 0 || table.rows > MOUNT_TABLE_MAX_ROWS {
+            return Err(format!(
+                "{what}: rows is {}, which is not a whole number from 1 to {MOUNT_TABLE_MAX_ROWS}",
+                table.rows
+            ));
+        }
+        if table.columns.is_empty() || table.columns.len() > MOUNT_TABLE_MAX_COLUMNS {
+            return Err(format!(
+                "{what}: columns has {} titles, which is not from 1 to {MOUNT_TABLE_MAX_COLUMNS}",
+                table.columns.len()
+            ));
+        }
+        if table.columns.iter().any(|title| title.trim().is_empty()) {
+            return Err(format!("{what}: a column has an empty title"));
+        }
+        if !table.status.is_empty()
+            && !styled_dom
+                .node_data
+                .as_ref()
+                .iter()
+                .any(|node| node.has_id(table.status.as_str()))
+        {
+            return Err(format!(
+                "{what}: `status` names the element '{}', which the mounted document does not have",
+                table.status
+            ));
+        }
+        let css_path = azul_css::parser2::parse_css_path(&table.selector)
+            .map_err(|e| format!("{what}: not a valid CSS selector ({e:?})"))?;
+        let nodes = matching_elements(styled_dom, &css_path);
+        let [node] = nodes.as_slice() else {
+            return Err(format!(
+                "{what}: the selector must match exactly one element of the mounted document, it matches {}",
+                nodes.len()
+            ));
+        };
+        let node = *node;
+        if styled_dom.node_hierarchy.as_container()[node].last_child_id().is_some() {
+            return Err(format!(
+                "{what}: the element has content - the table replaces it, so it has to be empty (`<div id=\"orders\"></div>`)"
+            ));
+        }
+        let data = RefAny::new(E2eTableHost {
+            spec: table.clone(),
+            view: DataTableView::create(),
+        });
+        let mut container = styled_dom.node_data.as_container_mut();
+        let old = &container[node];
+        let mut host = NodeData::create_virtual_view(data, VirtualViewCallback::create(render_e2e_table));
+        host.set_ids_and_classes(old.get_ids_and_classes());
+        host.set_attributes(old.get_attributes());
+        host.set_style(old.get_style().clone());
+        host.flags = old.flags;
+        container[node] = host;
+    }
+    Ok(())
+}
+
 /// Put the virtual views the last `mount` asked for into the document a host just
 /// parsed from the mounted XML. Called by the in-process runner and by the dll's
 /// shells after they parse it, so every document the mount produces - the first,
@@ -295,14 +509,16 @@ pub fn apply_views(styled_dom: &mut StyledDom, views: &[MountView]) -> Result<()
 /// did: it is logged and the document is left as parsed.
 pub fn apply_mount_views(layout_window: &LayoutWindow, styled_dom: &mut StyledDom) {
     let views = super::e2e_mount_views(layout_window);
-    if views.is_empty() {
+    let tables = super::e2e_mount_tables(layout_window);
+    if views.is_empty() && tables.is_empty() {
         return;
     }
-    if let Err(why) = apply_views(styled_dom, &views) {
+    let landed = apply_views(styled_dom, &views).and_then(|()| apply_tables(styled_dom, &tables));
+    if let Err(why) = landed {
         super::log(
             super::LogLevel::Error,
             super::LogCategory::DebugServer,
-            format!("[E2E] the mounted document no longer takes its virtual views: {why}"),
+            format!("[E2E] the mounted document no longer takes its virtual views and tables: {why}"),
             None,
         );
     }
