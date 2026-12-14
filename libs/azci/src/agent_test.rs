@@ -311,4 +311,5 @@ fn the_skill_tells_the_limits_of_the_cache_and_the_guard() {
         assert!(skill.to_lowercase().contains(&words.to_lowercase()), "{words}");
     }
     assert!(HINT.contains("BACKGROUND") && HINT.contains("Never poll"));
+    assert!(HINT.contains("--on-finish resume") && HINT.contains("END YOUR TURN and do not poll"));
 }
