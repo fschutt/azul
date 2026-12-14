@@ -1441,12 +1441,32 @@ fn compare_rows(plan: &QueryPlan, keys: &[ColumnKeys], a: usize, b: usize) -> co
 /// sort keys (stable: rows with equal keys keep the app's order; blanks
 /// last in either direction).
 pub(crate) fn compute_order(row_count: u32, plan: &QueryPlan, keys: &[ColumnKeys]) -> Vec<u32> {
+    order_rows(row_count, plan, keys, || {}, || {})
+}
+
+/// [`compute_order`], calling `on_filter_check` before each filter check of a row and `on_compare` before each comparison of the
+/// sort. The tests count the work with them: a pass over the rows and `n log n` comparisons are what the order may cost.
+fn order_rows(
+    row_count: u32,
+    plan: &QueryPlan,
+    keys: &[ColumnKeys],
+    mut on_filter_check: impl FnMut(),
+    mut on_compare: impl FnMut(),
+) -> Vec<u32> {
     let mut rows: Vec<u32> = (0..row_count)
-        .filter(|r| plan.filters.iter().all(|f| f.passes(keys, *r as usize)))
+        .filter(|r| {
+            plan.filters.iter().all(|f| {
+                on_filter_check();
+                f.passes(keys, *r as usize)
+            })
+        })
         .collect();
     if !plan.sort.is_empty() {
         // `sort_by` is stable: equal keys keep the app's order.
-        rows.sort_by(|a, b| compare_rows(plan, keys, *a as usize, *b as usize));
+        rows.sort_by(|a, b| {
+            on_compare();
+            compare_rows(plan, keys, *a as usize, *b as usize)
+        });
     }
     rows
 }

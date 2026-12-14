@@ -379,13 +379,12 @@ fn the_selection_keeps_only_the_rows_a_filter_still_shows() {
     assert_eq!(v.selection.keys.as_slice(), &[1, 4]);
 }
 
-/// The brief's yardstick: half a million rows, sorted by a number column
-/// and filtered by a text column, in one pass of the job's thread half -
-/// timed loosely (a debug build on a slow runner is far below the bound).
-/// Timed on the host's wall clock, which wasm32 does not have.
-#[cfg(not(target_arch = "wasm32"))]
+/// The brief's yardstick: half a million rows, sorted by a number column and filtered by a text column, in one pass of the job's
+/// thread half. It counts the work and does not time it, so a loaded runner cannot fail it: the filter looks at each row once, and
+/// the sort of the rows that stay makes at most twice `n log2 n` comparisons (the room is the sort's own constant; a quadratic sort
+/// would need some 10^10).
 #[test]
-fn half_a_million_rows_sort_and_filter_in_well_under_the_bound() {
+fn half_a_million_rows_are_filtered_in_one_pass_and_sorted_in_n_log_n_comparisons() {
     let rows: u32 = 500_000;
     let mut v = DataTableView::create();
     v.click_sort(1, false);
@@ -393,6 +392,7 @@ fn half_a_million_rows_sort_and_filter_in_well_under_the_bound() {
     v.set_filter(3, DataTableSortKind::Text, AzString::from("rom"));
     let table = small().with_row_count(rows).with_view(v);
     let plan = plan_of(&table.view, table.columns.as_slice());
+    assert_eq!(plan.filters.len(), 1, "one filter");
     // The keys as the job's slices would have read them (no callback here:
     // the thread half sorts plain keys).
     let keys = vec![
@@ -405,13 +405,23 @@ fn half_a_million_rows_sort_and_filter_in_well_under_the_bound() {
             values: Vec::new(),
         },
     ];
-    let started = std::time::Instant::now();
-    let order = compute_order(rows, &plan, &keys);
-    let took = started.elapsed();
+    let (mut filter_checks, mut comparisons) = (0_u64, 0_u64);
+    let order = order_rows(rows, &plan, &keys, || filter_checks += 1, || comparisons += 1);
     assert_eq!(order.len(), (0..rows).filter(|r| r % 3 == 2).count(), "only Rome");
     let values: Vec<f64> = order.iter().map(|r| fixtures::amount(*r)).filter(|x| !x.is_nan()).collect();
     assert!(values.windows(2).all(|w| w[0] >= w[1]), "descending");
-    assert!(took.as_secs() < 20, "500k rows took {took:?}");
+
+    assert_eq!(filter_checks, u64::from(rows), "the one filter looks at each row once: one pass");
+    let kept = u64::try_from(order.len()).expect("fewer rows than a u64 counts");
+    let ceil_log2 = u64::from(u64::BITS - (kept - 1).leading_zeros());
+    assert!(comparisons >= kept - 1, "a sort looks at every row it orders: {comparisons} comparisons for {kept} rows");
+    assert!(
+        comparisons <= 2 * kept * ceil_log2,
+        "{comparisons} comparisons for {kept} rows: more than twice n log2 n ({})",
+        2 * kept * ceil_log2
+    );
+    // The same call without hooks is what the job runs.
+    assert_eq!(compute_order(rows, &plan, &keys), order);
 }
 
 // ---- the window of rows, the looks, the accessibility tree ----
