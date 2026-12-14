@@ -1,0 +1,113 @@
+A thread that was busy in JavaScript held a lock that every other thread needs, so
+the parent of a busy worker stood still. And terminate() could not reach a worker.
+Ours, not sent upstream. Applies to wasmer v7.6.0 after napi-thread-env-ids.patch.
+
+--- a/lib/napi/src/env.rs
++++ b/lib/napi/src/env.rs
+@@ -63,6 +63,14 @@
+ // Every WASIX thread has its own FunctionEnv, while the guest's native globals
+ // are shared between threads and keyed by env ID. So IDs must be unique.
+ static NEXT_NAPI_ENV_ID: AtomicU32 = AtomicU32::new(1);
++
++/// Which environment has which ID. Each instance only maps its own environments.
++static NAPI_ENVS_BY_ID: std::sync::Mutex<std::collections::BTreeMap<u32, usize>> =
++    std::sync::Mutex::new(std::collections::BTreeMap::new());
++
++fn napi_envs_by_id() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<u32, usize>> {
++    NAPI_ENVS_BY_ID.lock().expect("poisoned N-API env IDs")
++}
+ 
+ fn next_napi_env_id() -> u32 {
+     loop {
+@@ -382,6 +390,7 @@
+ 
+     pub(crate) fn register_napi_env(&mut self, env: SnapiEnv) -> (u32, u32) {
+         let env_id = next_napi_env_id();
++        napi_envs_by_id().insert(env_id, env as usize);
+ 
+         let scope_id = self.next_napi_scope_id.max(1);
+         self.next_napi_scope_id = scope_id.saturating_add(1);
+@@ -474,6 +483,7 @@
+             self.budget.release_env(handle.ceiling);
+         }
+         self.napi_envs.remove(&env_id);
++        napi_envs_by_id().remove(&env_id);
+         #[cfg(all(target_arch = "wasm32", feature = "js"))]
+         unsafe {
+             snapi_bridge_swap_active_callback_ctx(env, std::ptr::null_mut());
+@@ -486,6 +496,25 @@
+         let (env_id, env) = self.begin_unregister_napi_scope(scope_id)?;
+         self.finish_unregister_napi_env(env_id, env);
+         Some(env)
++    }
++
++    /// Stops the JavaScript of an environment that another thread of this app owns.
++    /// This is how a parent ends a busy worker. V8 allows the call from any thread.
++    pub(crate) fn terminate_thread_env(&self, guest_env: i32) -> i32 {
++        let found = u32::try_from(guest_env)
++            .ok()
++            .and_then(|id| napi_envs_by_id().get(&id).copied());
++        // Holding the registry lock keeps the environment alive during the call.
++        let registry = self
++            .env_registry
++            .lock()
++            .expect("poisoned N-API env registry");
++        match found {
++            Some(env) if registry.contains(&env) => unsafe {
++                crate::snapi::snapi_bridge_unofficial_terminate_execution(env as SnapiEnv)
++            },
++            _ => 1, // napi_invalid_arg
++        }
+     }
+ 
+     pub(crate) fn resolve_napi_env(&self, guest_env: i32) -> SnapiEnv {
+--- a/lib/napi/src/guest/napi.rs
++++ b/lib/napi/src/guest/napi.rs
+@@ -598,6 +598,9 @@
+ 
+ fn guest_unofficial_napi_terminate_execution(env: FunctionEnvMut<NapiEnv>, napi_env: i32) -> i32 {
+     let env_handle = snapi_env(&env, napi_env);
++    if env_handle.is_null() {
++        return env.data().terminate_thread_env(napi_env);
++    }
+     unsafe { snapi_bridge_unofficial_terminate_execution(env_handle) }
+ }
+ 
+--- a/lib/napi/src/napi_bridge_init.cc
++++ b/lib/napi/src/napi_bridge_init.cc
+@@ -3090,7 +3090,7 @@
+   auto* bridge_state = RequireEnvState(env_state);
+   if (bridge_state == nullptr) return napi_invalid_arg;
+   napi_env env = bridge_state->env;
+-  std::lock_guard<std::recursive_mutex> lock(g_mu);
++  // No g_mu: JavaScript runs below, and every thread needs g_mu for each call.
+   uint32_t state = unofficial_napi_event_loop_checkpoint_state_none;
+   const int status = unofficial_napi_event_loop_checkpoint(
+       env,
+@@ -3766,7 +3766,7 @@
+   auto* bridge_state = RequireEnvState(env_state);
+   if (bridge_state == nullptr) return napi_invalid_arg;
+   napi_env env = bridge_state->env;
+-  std::lock_guard<std::recursive_mutex> lock(g_mu);
++  // No g_mu: JavaScript runs below, and every thread needs g_mu for each call.
+   napi_value sandbox_or_null = sandbox_or_null_id == 0 ? nullptr : LoadValue(*bridge_state, sandbox_or_null_id);
+   napi_value source_text = source_text_id == 0 ? nullptr : LoadValue(*bridge_state, source_text_id);
+   unofficial_napi_bytecode source_bytecode =
+@@ -4083,7 +4083,7 @@
+   auto* bridge_state = RequireEnvState(env_state);
+   if (bridge_state == nullptr) return napi_invalid_arg;
+   napi_env env = bridge_state->env;
+-  std::lock_guard<std::recursive_mutex> lock(g_mu);
++  // No g_mu: JavaScript runs below, and every thread needs g_mu for each call.
+   unofficial_napi_module module = LoadModuleWrapHandle(*bridge_state, handle_id);
+   if (module == nullptr) return napi_invalid_arg;
+   napi_value result = nullptr;
+@@ -4102,7 +4102,7 @@
+   auto* bridge_state = RequireEnvState(env_state);
+   if (bridge_state == nullptr) return napi_invalid_arg;
+   napi_env env = bridge_state->env;
+-  std::lock_guard<std::recursive_mutex> lock(g_mu);
++  // No g_mu: JavaScript runs below, and every thread needs g_mu for each call.
+   unofficial_napi_module module = LoadModuleWrapHandle(*bridge_state, handle_id);
+   if (module == nullptr) return napi_invalid_arg;
+   napi_value filename = filename_id == 0 ? nullptr : LoadValue(*bridge_state, filename_id);

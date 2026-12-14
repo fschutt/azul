@@ -1,0 +1,71 @@
+A new thread numbered its N-API environments from 1 again, so a Worker took over the
+main thread's state inside the guest, and trapped.
+Ours, not sent upstream. Applies to wasmer v7.6.0 (lib/napi at 008ace0215).
+
+diff --git a/lib/napi/src/env.rs b/lib/napi/src/env.rs
+--- a/lib/napi/src/env.rs
++++ b/lib/napi/src/env.rs
+@@ -1,10 +1,7 @@
+ use std::collections::{HashMap, HashSet};
+ use std::ffi::c_void;
+ use std::sync::Arc;
+-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+-
+-#[cfg(all(target_arch = "wasm32", feature = "js"))]
+-use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
++use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+ 
+ #[cfg(all(target_arch = "wasm32", feature = "js"))]
+ use wasmer::TypedFunction;
+@@ -63,15 +60,13 @@
+     pub(crate) copied: bool,
+ }
+ 
+-// FunctionEnv is cloned for WASIX workers, while Edge's guest-side native
+-// globals are shared. Keep JS-backend env IDs unique across those clones.
+-#[cfg(all(target_arch = "wasm32", feature = "js"))]
++// Every WASIX thread has its own FunctionEnv, while the guest's native globals
++// are shared between threads and keyed by env ID. So IDs must be unique.
+ static NEXT_NAPI_ENV_ID: AtomicU32 = AtomicU32::new(1);
+ 
+-#[cfg(all(target_arch = "wasm32", feature = "js"))]
+-fn next_js_napi_env_id() -> u32 {
++fn next_napi_env_id() -> u32 {
+     loop {
+-        let id = NEXT_NAPI_ENV_ID.fetch_add(1, AtomicOrdering::Relaxed);
++        let id = NEXT_NAPI_ENV_ID.fetch_add(1, Ordering::Relaxed);
+         if id != 0 {
+             return id;
+         }
+@@ -129,7 +124,6 @@
+     /// unconditional store growth. See `guest::callback::call_guest_callback`.
+     pub(crate) func_cache: HashMap<u32, Function>,
+     pub(crate) default_napi_env_id: Option<u32>,
+-    pub(crate) next_napi_env_id: u32,
+     pub(crate) next_napi_scope_id: u32,
+     pub(crate) napi_envs: HashMap<u32, usize>,
+     pub(crate) napi_state_to_guest_env: HashMap<usize, u32>,
+@@ -187,7 +181,6 @@
+             table: None,
+             func_cache: HashMap::new(),
+             default_napi_env_id: None,
+-            next_napi_env_id: 0,
+             next_napi_scope_id: 0,
+             napi_envs: HashMap::new(),
+             napi_state_to_guest_env: HashMap::new(),
+@@ -388,14 +381,7 @@
+     }
+ 
+     pub(crate) fn register_napi_env(&mut self, env: SnapiEnv) -> (u32, u32) {
+-        #[cfg(not(all(target_arch = "wasm32", feature = "js")))]
+-        let env_id = {
+-            let env_id = self.next_napi_env_id.max(1);
+-            self.next_napi_env_id = env_id.saturating_add(1);
+-            env_id
+-        };
+-        #[cfg(all(target_arch = "wasm32", feature = "js"))]
+-        let env_id = next_js_napi_env_id();
++        let env_id = next_napi_env_id();
+ 
+         let scope_id = self.next_napi_scope_id.max(1);
+         self.next_napi_scope_id = scope_id.saturating_add(1);

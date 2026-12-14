@@ -1,0 +1,110 @@
+Cranelift on AArch64 crashed on calls over 128 MB. Position-independent code and
+native artifacts keep direct calls.
+wasmerio/wasmer#7238 at b7650cb310, without its tests. Applies to wasmer v7.6.0 (5684dea91d).
+
+diff --git a/lib/compiler-cranelift/src/compiler.rs b/lib/compiler-cranelift/src/compiler.rs
+index 4303ea8dc4e..9cde367dda4 100644
+--- a/lib/compiler-cranelift/src/compiler.rs
++++ b/lib/compiler-cranelift/src/compiler.rs
+@@ -196,6 +196,8 @@ impl CraneliftCompiler {
+             }
+         };
+ 
++        let direct_calls = self.config.use_direct_calls(target);
++
+         // The `compile_function` closure is used for both the sequential and
+         // parallel compilation paths to avoid code duplication.
+         let compile_function = |func_translator: &mut FuncTranslator,
+@@ -216,6 +218,7 @@ impl CraneliftCompiler {
+                 memory_styles,
+                 table_styles,
+             )?;
++            func_env.direct_calls = direct_calls;
+             context.func.name = match get_function_name(&mut context.func, func_index) {
+                 ExternalName::User(nameref) => {
+                     if context.func.params.user_named_funcs().is_valid(nameref) {
+diff --git a/lib/compiler-cranelift/src/config.rs b/lib/compiler-cranelift/src/config.rs
+index 49ea812f707..03d8c727c1d 100644
+--- a/lib/compiler-cranelift/src/config.rs
++++ b/lib/compiler-cranelift/src/config.rs
+@@ -245,6 +245,17 @@ impl Cranelift {
+         builder.finish(self.flags(target))
+     }
+ 
++    /// Whether compiled code calls functions with direct jumps.
++    ///
++    /// AArch64 direct jumps only reach 128 MB, which large modules exceed.
++    /// Position-independent code and native artifacts still use them, because
++    /// their linkers do not support the relocations that indirect calls need.
++    pub(crate) fn use_direct_calls(&self, target: &Target) -> bool {
++        self.enable_pic
++            || self.experimental_artifact
++            || !matches!(target.triple().architecture, Architecture::Aarch64(_))
++    }
++
+     /// Generates the flags for the compiler
+     pub fn flags(&self, target: &Target) -> settings::Flags {
+         let mut flags = settings::builder();
+@@ -263,10 +274,12 @@ impl Cranelift {
+             flags.enable("is_pic").expect("should be a valid flag");
+         }
+ 
+-        // These trampolines are always reachable through short jumps.
+-        flags
+-            .enable("use_colocated_libcalls")
+-            .expect("should be a valid flag");
++        // Libcall trampolines are called the same way as functions.
++        if self.use_direct_calls(target) {
++            flags
++                .enable("use_colocated_libcalls")
++                .expect("should be a valid flag");
++        }
+ 
+         if matches!(target.triple().operating_system, OperatingSystem::Windows) {
+             // For macOS and Linux we rely on the precise `ReturnAbi` calling conventions.
+diff --git a/lib/compiler-cranelift/src/func_environ.rs b/lib/compiler-cranelift/src/func_environ.rs
+index e979bc1cb4e..3e69813d4f2 100644
+--- a/lib/compiler-cranelift/src/func_environ.rs
++++ b/lib/compiler-cranelift/src/func_environ.rs
+@@ -93,6 +93,9 @@ pub struct FuncEnvironment<'module_environment> {
+     /// Target architecture used for native ABI classification.
+     architecture: Architecture,
+ 
++    /// Whether to call other functions with direct jumps.
++    pub(crate) direct_calls: bool,
++
+     /// Results of the function currently being translated.
+     return_types: Vec<WasmerType>,
+ 
+@@ -211,6 +214,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
+         Ok(Self {
+             target_config,
+             architecture,
++            direct_calls: true,
+             return_types: Vec::new(),
+             module,
+             signatures,
+@@ -1683,7 +1687,8 @@ impl FuncEnvironment<'_> {
+         Ok(func.import_function(ir::ExtFuncData {
+             name,
+             signature,
+-            colocated: true,
++            // A colocated function is called with a direct jump.
++            colocated: self.direct_calls,
+             patchable: false,
+         }))
+     }
+diff --git a/lib/compiler/src/engine/link.rs b/lib/compiler/src/engine/link.rs
+index 105a38db72d..1d3f7effa66 100644
+--- a/lib/compiler/src/engine/link.rs
++++ b/lib/compiler/src/engine/link.rs
+@@ -114,7 +114,8 @@ fn apply_relocation(
+         },
+         RelocationKind::Arm64Call => unsafe {
+             let (reloc_address, reloc_delta) = r.for_address(body, target_func_address as u64);
+-            if (reloc_delta as i64).abs() >= 0x1000_0000 {
++            // An AArch64 `bl` instruction can only jump 128 MB forward or backward.
++            if !(-0x800_0000..0x800_0000).contains(&(reloc_delta as i64)) {
+                 panic!(
+                     "Relocation to big for {:?} for {:?} with {:x}, current val {:x}",
+                     r.kind(),

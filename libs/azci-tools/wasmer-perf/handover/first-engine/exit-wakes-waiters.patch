@@ -1,0 +1,103 @@
+A thread that was still waiting on an atomic (futex, condition variable) when the main thread of its
+process ended was never stopped. The thread kept its stack and the whole linear memory of the process alive
+for as long as the parent process lived, so a parent that starts many children grew by the memory of every
+child. When a process ends, the atomic waits on its memory now fail, which makes the
+waiting threads trap and end. A vfork child starts on the memory of its parent: that memory is marked as
+inherited, and the end of the child leaves it alone until the child runs a module of its own.
+Ours; applies to wasmer v7.6.0 (5684dea91d).
+
+diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs
+index 692193f..802ac82 100644
+--- a/lib/wasix/src/os/task/process.rs
++++ b/lib/wasix/src/os/task/process.rs
+@@ -183,6 +183,9 @@ pub struct WasiProcessInner {
+     pub cleanup_started: bool,
+     /// Shared process memory.
+     pub memory: Option<MemoryOps>,
++    /// Whether `memory` belongs to another process. A vfork child starts out
++    /// on the memory of its parent until it runs a module of its own.
++    pub memory_inherited: bool,
+     /// The snapshot memory significantly reduce the amount of
+     /// duplicate entries in the journal for memory that has not changed
+     #[cfg(feature = "journal")]
+@@ -438,6 +441,7 @@ impl WasiProcess {
+                 wakers: Default::default(),
+                 cleanup_started: false,
+                 memory: Default::default(),
++                memory_inherited: false,
+                 waiting: waiting.clone(),
+                 #[cfg(feature = "journal")]
+                 snapshot_on: Default::default(),
+@@ -621,6 +625,34 @@ impl WasiProcess {
+     pub fn register_memory(&self, memory: impl Into<MemoryOps>) {
+         let mut inner = self.inner.0.lock().unwrap();
+         inner.memory = Some(memory.into());
++        inner.memory_inherited = false;
++    }
++
++    /// Registers the shared memory of the parent for a vfork child. The child
++    /// runs on that memory until it runs a module of its own.
++    pub fn inherit_memory(&self, memory: impl Into<MemoryOps>) {
++        let mut inner = self.inner.0.lock().unwrap();
++        inner.memory = Some(memory.into());
++        inner.memory_inherited = true;
++    }
++
++    /// Fails every atomic wait on the shared memory of this process.
++    /// A thread blocked in a wait then traps and ends.
++    /// A memory that belongs to the parent of a vfork child is left alone.
++    pub fn disable_atomics(&self) {
++        let inner = self.inner.0.lock().unwrap();
++        if inner.memory_inherited {
++            return;
++        }
++        if let Some(memory) = &inner.memory {
++            if let Err(err) = memory.disable_atomics() {
++                tracing::trace!(
++                    pid=%inner.pid,
++                    error = &err as &dyn std::error::Error,
++                    "failed to disable atomics"
++                );
++            }
++        }
+     }
+ 
+     /// Takes a snapshot of the process and disables journaling returning
+diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs
+index 7a41ba1..4556c64 100644
+--- a/lib/wasix/src/state/env.rs
++++ b/lib/wasix/src/state/env.rs
+@@ -1377,6 +1377,7 @@ impl WasiEnv {
+                     // make waiters observe a successful exit.
+                     process.terminate(process_exit_code);
+                     process.signal_process(Signal::Sigquit);
++                    process.disable_atomics();
+                 }
+             })
+         } else {
+diff --git a/lib/wasix/src/syscalls/wasix/proc_fork.rs b/lib/wasix/src/syscalls/wasix/proc_fork.rs
+index 1c392c5..30434c8 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_fork.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_fork.rs
+@@ -112,7 +112,7 @@ pub fn proc_fork<M: MemorySize>(
+             // so that the process can continue to prepare for the real fork as
+             // if it had actually forked
+             if let Some(memory) = ctx.data().process.lock().memory.clone() {
+-                child_env.process.register_memory(memory);
++                child_env.process.inherit_memory(memory);
+             }
+             child_env.swap_inner(ctx.data_mut());
+             std::mem::swap(ctx.data_mut(), &mut child_env);
+diff --git a/lib/wasix/src/syscalls/wasix/proc_fork_env.rs b/lib/wasix/src/syscalls/wasix/proc_fork_env.rs
+index 6247965..582c486 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_fork_env.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_fork_env.rs
+@@ -52,7 +52,7 @@ pub fn proc_fork_env<M: MemorySize>(
+         }
+     };
+     if let Some(memory) = env.process.lock().memory.clone() {
+-        child_env.process.register_memory(memory);
++        child_env.process.inherit_memory(memory);
+     }
+ 
+     // Write the child's PID to the provided pointer
