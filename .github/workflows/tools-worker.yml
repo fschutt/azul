@@ -2,8 +2,12 @@ name: tools worker
 
 # Tests and deploys https://tools.azlin.io, the tool store of AzCI.
 #
-# The Worker only reads the store. It has a read-only token of its own, in the repository secrets TOOL_STORE_READ_URL and TOOL_STORE_READ_TOKEN.
-# They do not exist yet: the owner makes the token (T4). Until then this workflow tests and deploys nothing.
+# The job runs in the environment tools-worker. The owner makes it (T4) and lets only master deploy to it.
+# A secret of an environment reaches only a job that names the environment.
+# The environment holds the secrets CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, TOOL_STORE_READ_URL and TOOL_STORE_READ_TOKEN.
+# The Cloudflare token has the scope Workers Scripts edit, for one account.
+# The Worker only reads the store. It has a read-only token of its own.
+# Until the owner has filled the environment, this workflow tests and deploys nothing.
 # WASIX_TOOL_STORE_URL and WASIX_TOOL_STORE_APIKEY are read-write. They live only in the environment tools-store, for the job write of tools-store.yml.
 # This file never reads them.
 on:
@@ -15,8 +19,9 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    environment: tools-worker
     env:
-      HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+      HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
       HAS_READ_TOKEN: ${{ secrets.TOOL_STORE_READ_TOKEN != '' }}
     defaults:
       run:
@@ -35,6 +40,7 @@ jobs:
         if: env.HAS_CLOUDFLARE == 'true' && env.HAS_READ_TOKEN == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TOOL_STORE_URL: ${{ secrets.TOOL_STORE_READ_URL }}
           TOOL_STORE_TOKEN: ${{ secrets.TOOL_STORE_READ_TOKEN }}
         run: |
@@ -46,5 +52,5 @@ jobs:
       - name: Not deployed
         if: env.HAS_CLOUDFLARE != 'true' || env.HAS_READ_TOKEN != 'true'
         run: |
-          echo "::warning::Not deployed. It needs the secret CLOUDFLARE_API_TOKEN (set=${{ env.HAS_CLOUDFLARE }}) and the read-only secrets TOOL_STORE_READ_URL and TOOL_STORE_READ_TOKEN (set=${{ env.HAS_READ_TOKEN }})."
+          echo "::warning::Not deployed. It needs the secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (set=${{ env.HAS_CLOUDFLARE }}) and the read-only secrets TOOL_STORE_READ_URL and TOOL_STORE_READ_TOKEN (set=${{ env.HAS_READ_TOKEN }}), all in the environment tools-worker."
           echo "Without the read-only secrets the Worker is not tested against the store either."
