@@ -256,11 +256,14 @@ fn handshake_with(host: &str, port: u16, starttls: bool, memory: &TlsMemory) -> 
 
 /// Asks the servers of the account presets, from a machine on the internet, whether they take a
 /// hybrid key exchange group: the IMAP servers over TLS, the outgoing servers after STARTTLS. Each
-/// answer is a line that starts with `PROBE`. It talks to the internet, so it is ignored: run it
-/// by hand, or as a step of a run, with
-/// `cargo test -p azlin-mail-core --lib -- --ignored --nocapture probe_the_preset_servers`.
+/// answer is a line that starts with `PROBE`. It talks to the internet, so it is ignored unless the
+/// cargo feature `real-network-tests` is on: run it by hand, or as a step of a run, with
+/// `cargo test -p azlin-mail-core --lib --features real-network-tests -- --nocapture probe_the_preset_servers`.
 #[test]
-#[ignore = "talks to the internet"]
+#[cfg_attr(
+    not(feature = "real-network-tests"),
+    ignore = "talks to the internet: switch it on with `cargo test -p azlin-mail-core --lib --features real-network-tests`"
+)]
 fn probe_the_preset_servers_for_a_hybrid_group() {
     // The policy is strict for every host, the named ones too: this asks what the server takes.
     let memory = TlsMemory::new().with_policy(azlin_tls::ClientTls::strict());

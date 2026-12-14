@@ -54,6 +54,10 @@ webpki-roots = "1.0"
 # The tests against a real mail server (Dovecot, aiosmtpd: scripts/ci/mail_server_job.sh), which a person with those
 # servers switches on: `cargo test --features real-server`. Without it they are ignored, and say why.
 real-server = []
+# Off by default: the one test of src/tls_test.rs that connects to the public mail servers of the account presets, to see
+# which of them take a hybrid key exchange group. A person with a network, or a step of a run, switches it on:
+# `cargo test -p azlin-mail-core --lib --features real-network-tests -- --nocapture probe_the_preset_servers`.
+real-network-tests = []
 # "We always encrypt and compress" (AzMail and the bridge turn it on through their own
 # `encryption`; they depend on this crate without its defaults).
 default = ["encryption"]
