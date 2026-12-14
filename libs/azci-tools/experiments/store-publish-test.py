@@ -539,6 +539,29 @@ def main():
                     check("workflow: pinned to a commit: " + ref.split("@")[0], len(ref.split("@")[-1]) == 40, ref)
             check("workflow: no gh and no ingest.sh in the job write", "gh " not in write.replace("github.", "") and "ingest.sh" not in "\n".join(l for l in write.splitlines() if not l.lstrip().startswith("#")))
 
+
+            def step(text, name):
+                """The lines of the step `- name: <name>` up to the next step."""
+                start = text.index("      - name: " + name)
+                rest = text[start + 10:]
+                end = rest.find("\n      - ")
+                return text[start:] if end < 0 else text[start:start + 10 + end]
+            fetch = step(ingest, "The files of the dry run, checked against its list")
+            check("workflow: dry_run is an input of type string", "      dry_run:" in head and "For upload: the run id of the dry run" in head)
+            check("workflow: the job ingest fetches the dry run for the mode upload only, with the run id from an env variable and not from the script text",
+                  "if: inputs.mode == 'upload'" in fetch and "DRY_RUN: ${{ inputs.dry_run }}" in fetch and 'store-publish.sh fetch-dry-run "$DRY_RUN"' in fetch and "GH_TOKEN: ${{ github.token }}" in fetch, fetch)
+            check("workflow: the fetch comes after the word go and before the hand-over to the job write, so it fails before the owner is asked to approve write",
+                  ingest.index("- name: The word go") < ingest.index("The files of the dry run, checked against its list") < ingest.index("- name: Hand azci-out to the job write")
+                  and "environment" not in ingest and "    needs: ingest" in write)
+            check("workflow: the mode upload does not ingest and does not list again", "inputs.mode == 'upload'" not in step(ingest, "Ingest and the files of the runs").split("run:")[0]
+                  and "inputs.mode == 'upload'" not in step(ingest, "The list").split("run:")[0], step(ingest, "Ingest and the files of the runs"))
+            check("workflow: the list is the dry run's", "if: inputs.mode == 'dry-run'" in step(ingest, "The list") and "ARTIFACT_RUN" in step(ingest, "The list"))
+            keep = step(ingest, "Keep the files of the dry run for the upload")
+            check("workflow: a dry run keeps azci-out as an artifact for 7 days, without the work folders", "if: inputs.mode == 'dry-run'" in keep and "name: azci-out" in keep and "retention-days: 7" in keep
+                  and "!azci-out/from-runs" in keep and "!azci-out/pack-work" in keep and "if-no-files-found: error" in keep, keep)
+            hand = step(ingest, "Hand azci-out to the job write")
+            check("workflow: the upload hands the checked files to write for 1 day", "if: inputs.mode == 'upload'" in hand and "name: azci-out" in hand and "retention-days: 1" in hand, hand)
+            check("workflow: the job write has no dry_run input, no fetch and no list of its own", "dry_run" not in write and "fetch-dry-run" not in write and "dry-run-list" not in "\n".join(l for l in write.splitlines() if not l.lstrip().startswith("#")))
     else:
         print("skip  the workflow is not in this checkout: " + str(wf))
 

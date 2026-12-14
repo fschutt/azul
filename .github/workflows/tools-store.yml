@@ -2,17 +2,25 @@ name: tools store
 
 # The steps of the tool store on a runner: libs/azci-tools/experiments/store-publish.sh. Two jobs.
 #
-#   ingest   runs ingest.sh (it runs foreign code), downloads the files of the runs `artifact_run` and `ingest_runs`, lists what would go into
-#            the store (names, plain size, stored size, encoding, totals). No secrets, no environment. The only job for the modes dry-run and folder.
-#   write    needs ingest; not for the mode dry-run. The ONLY job with the secrets of the store. It takes the folder azci-out from ingest and runs
-#            store-publish.sh write <mode>: the exact word go, then upload.py. No ingest.sh, no build, no foreign code, no `gh`.
+#   ingest   For dry-run and folder: runs ingest.sh (it runs foreign code), downloads the files of the runs `artifact_run` and `ingest_runs`, lists what
+#            would go into the store (names, plain size, stored size, encoding, totals). For upload: takes the files of the dry run `dry_run` and checks
+#            them against its list (below). No secrets, no environment. The only job for the modes dry-run and folder.
+#   write    needs ingest; not for the modes dry-run and folder. The ONLY job with the secrets of the store. It takes the folder azci-out from ingest and runs
+#            store-publish.sh write <mode>: the exact word go, then upload.py. For upload, upload.py checks every digest and size against the list of the
+#            dry run before the first byte is sent. No ingest.sh, no build, no foreign code, no `gh`.
 #
 #   dry-run     lists what would go into the store and the totals; sends nothing and contacts no store
 #   folder      writes the store as a folder (index.json and blobs/), packed as store-encoding.json says, reads it back with azci and hands it over as the
 #               artifact azci-store, and the azci that did it as the artifact azci-bin (seven days). For a machine that cannot reach the store: the owner downloads it and sets AZCI_TOOLS=<folder>.
 #               No secrets, no store, nothing is uploaded.
 #   migrate     brings the tables and columns of the store up to date
-#   upload      sends the tools and artifacts that passed (the files come from ingest)
+#   upload      sends exactly the objects of the dry run `dry_run`: the run id of the dry run whose list the owner read. The dry run keeps its files as the
+#               artifact azci-out for 7 days. The mode upload never runs ingest.sh and never builds: it downloads those files and compares them with the list
+#               (dry-run-list.json, the digest and size of every object). A run that is not a successful dry run of this workflow on master, an artifact that
+#               has expired, an object with another digest or size, an object that is not in the list and one that is missing all stop the job. So does a change of
+#               upload.py, store-encoding.json, tools.json, store-exclusions.json, store-rekey.json or store-join.py since the dry run: master may have moved,
+#               these files may not have. The word go and these checks run in the job ingest, so they fail before the owner is asked to approve the job write.
+#               When the files have expired or a deciding file has changed, run the dry run again, read its list and give the new run id.
 #   recompress  packs the rows that are stored as they are
 # migrate, upload and recompress write to the store (Turso). They run only when `go` is exactly: the owner said go (T2)
 # The word is checked in ingest (an early stop, in bash: the comparison `==` of a workflow expression ignores the case) and again in write.
@@ -48,6 +56,10 @@ on:
         description: 'Run ids of the runs that built the patched Wasmer, one per architecture (built_in_run of engines in tools.json), separated by spaces'
         type: string
         default: ''
+      dry_run:
+        description: 'For upload: the run id of the dry run whose list the owner read (its files are kept 7 days)'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -79,8 +91,15 @@ jobs:
             exit 1
           fi
 
+      - name: The files of the dry run, checked against its list
+        if: inputs.mode == 'upload'
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash libs/azci-tools/experiments/store-publish.sh fetch-dry-run "$DRY_RUN"
+
       - name: Ingest and the files of the runs
-        if: inputs.mode == 'dry-run' || inputs.mode == 'upload' || inputs.mode == 'folder'
+        if: inputs.mode == 'dry-run' || inputs.mode == 'folder'
         env:
           ARTIFACT_RUN: ${{ inputs.artifact_run }}
           INGEST_RUNS: ${{ inputs.ingest_runs }}
@@ -88,7 +107,10 @@ jobs:
         run: bash libs/azci-tools/experiments/store-publish.sh prepare
 
       - name: The list
-        if: inputs.mode == 'dry-run' || inputs.mode == 'upload'
+        if: inputs.mode == 'dry-run'
+        env:
+          ARTIFACT_RUN: ${{ inputs.artifact_run }}
+          INGEST_RUNS: ${{ inputs.ingest_runs }}
         run: bash libs/azci-tools/experiments/store-publish.sh list
 
       - name: The folder store, written and read back
@@ -113,6 +135,20 @@ jobs:
           path: azci-bin
           if-no-files-found: error
           retention-days: 7
+
+      - name: Keep the files of the dry run for the upload
+        if: inputs.mode == 'dry-run'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: azci-out
+          path: |
+            azci-out
+            !azci-out/from-runs
+            !azci-out/pack-work
+            !azci-out/tmp
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
       - name: Hand azci-out to the job write
         if: inputs.mode == 'upload'
