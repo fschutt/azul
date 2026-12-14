@@ -146,11 +146,20 @@ fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     let proxy = parsed.value("proxy").ok_or_else(|| Failure::usage("package: say which proxy the file is for: --proxy NAME"))?;
     let target = parsed.value("out").ok_or_else(|| Failure::usage("package: say where the file goes: --out FILE"))?;
     let version = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
+    let block_log2 = parsed
+        .value("block-log2")
+        .map(|text| {
+            text.parse::<u8>()
+                .ok()
+                .filter(|log2| (azlin_sdt::prelude::MIN_BLOCK_LOG2..=azlin_sdt::prelude::MAX_BLOCK_LOG2).contains(log2))
+                .ok_or_else(|| Failure::usage("--block-log2 is a whole number from 18 to 22: 18 is 256 KiB, 22 is 4 MiB, and 20 (1 MiB) is the default"))
+        })
+        .transpose()?;
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
     let allow: Vec<String> = parsed.values("allow").iter().map(|path| if path.starts_with('/') { (*path).to_string() } else { format!("/{path}") }).collect();
     let home = home_of(env)?;
-    let request = Request { folder: Path::new(folder), out: Path::new(target), proxy, site: parsed.value("site"), version, name: parsed.value("name"), allow, now: env.now };
+    let request = Request { folder: Path::new(folder), out: Path::new(target), proxy, site: parsed.value("site"), version, name: parsed.value("name"), allow, block_log2, now: env.now };
     let made = package::package(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
     for note in &made.notes {
         let _ = writeln!(err, "azproxy: {note}");

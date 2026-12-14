@@ -45,6 +45,8 @@ pub struct Request<'a> {
     pub fallback_name: &'a str,
     /// The paths that look like secrets and are named on purpose.
     pub allow: Vec<String>,
+    /// The size of a block as a power of two, from 18 to 22 (256 KiB to 4 MiB). `None`: 20, 1 MiB.
+    pub block_log2: Option<u8>,
     /// Seconds since 1970 now.
     pub now: u64,
     /// Who made the file (`azproxy 0.1.0`): written into the file.
@@ -81,6 +83,9 @@ pub fn package(request: &Request<'_>, owner: &OwnerKeys, limits: &Limits, rng: &
     build.generator = request.generator.to_string();
     build.recipients = vec![Recipient { public: request.proxy_public, for_bridge: true }, Recipient { public: owner.slot_public(), for_bridge: false }];
     build.allow = request.allow.clone();
+    if let Some(block_log2) = request.block_log2 {
+        build.block_log2 = block_log2;
+    }
     let part = part_of(request.out);
     let io = |path: &Path, error: &std::io::Error| SdtError::io(format!("{}: {error}", path.display()));
     let written = (|| {

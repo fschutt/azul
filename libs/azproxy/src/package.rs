@@ -28,6 +28,8 @@ pub struct Request<'a> {
     pub name: Option<&'a str>,
     /// The paths that look like secrets and are named on purpose.
     pub allow: Vec<String>,
+    /// The size of a block as a power of two, from 18 to 22. `None`: 20, 1 MiB.
+    pub block_log2: Option<u8>,
     /// Seconds since 1970 now.
     pub now: u64,
 }
@@ -73,6 +75,7 @@ pub fn package(home: &Home, request: &Request<'_>, limits: &SdtLimits, rng: &mut
         name: request.name,
         fallback_name: request.proxy,
         allow: request.allow.clone(),
+        block_log2: request.block_log2,
         now: request.now,
         generator: &generator,
     };

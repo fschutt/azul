@@ -355,6 +355,7 @@ pub(crate) fn package(plan: &Plan, owner: &dyn KeyringStore, now: u64, rng: &mut
         name: None,
         fallback_name: &plan.target.name,
         allow: Vec::new(),
+        block_log2: None,
         now,
         generator: &generator,
     };
