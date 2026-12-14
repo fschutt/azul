@@ -233,6 +233,9 @@ pub enum Protocol {
     /// SMTP STARTTLS upgrade: sends plaintext `220`/EHLO preamble, upgrades to TLS,
     /// answers post-upgrade EHLO, and returns `Ok("starttls")`.
     SmtpStartTls,
+    /// HTTP: the request line is read and answered `302 Found` with this `Location` (a full
+    /// URL, for a test of what a client does on a redirect to another host).
+    Redirect(&'static str),
 }
 
 /// A TLS server on a loopback port with `cert`: every connection completes the handshake (or
@@ -416,7 +419,12 @@ fn answer(
         let _ = retries.send(retried);
     }
     match protocol {
-        Protocol::Http => answer_http(&mut tls, seen),
+        Protocol::Http => answer_http(&mut tls, seen, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"),
+        Protocol::Redirect(location) => answer_http(
+            &mut tls,
+            seen,
+            &format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+        ),
         Protocol::Greeting(greeting) => {
             drop(seen.send(Ok("handshake".to_string())));
             drop(tls.write_all(greeting.as_bytes()));
@@ -459,10 +467,11 @@ fn smtp_until_starttls(stream: &mut TcpStream) -> Option<()> {
     }
 }
 
-/// The request line of an HTTP request, reported, and a `200 ok` for it.
+/// The request line of an HTTP request, reported, and `reply` for it.
 fn answer_http(
     tls: &mut rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
     seen: &mpsc::Sender<Seen>,
+    reply: &str,
 ) {
     let mut line = String::new();
     let mut reader = BufReader::new(&mut *tls);
@@ -481,5 +490,5 @@ fn answer_http(
             break;
         }
     }
-    drop(tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"));
+    drop(tls.write_all(reply.as_bytes()));
 }

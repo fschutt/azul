@@ -209,7 +209,7 @@ fn relaxed_provider(groups: &TlsGroups) -> CryptoProvider {
 }
 
 /// The rustls error `error` is, or holds when it is an `io::Error` made of one.
-fn rustls_error_in(error: &(dyn std::error::Error + 'static)) -> Option<&rustls::Error> {
+fn rustls_error_in<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a rustls::Error> {
     if let Some(found) = error.downcast_ref::<rustls::Error>() {
         return Some(found);
     }
