@@ -513,3 +513,64 @@ fn lan_finds_a_name_that_only_an_announcer_knows_and_says_so_when_nobody_does() 
     assert_eq!((missing.exit, missing.code.as_str()), (2, "lan-not-found"));
     assert!(missing.message.contains("azproxy announce"), "{}", missing.message);
 }
+
+#[test]
+fn the_four_steps_are_handed_to_the_caller_as_they_happen_and_the_result_is_a_value() {
+    let bench = bench(answers("changed"));
+    let mut events: Vec<Event> = Vec::new();
+    let mut out = Vec::new();
+    let installed = run_with(&bench.ssh, &bench.home, &bench.args, None, &mut |_| false, &mut OsRng, &mut |event| events.push(event.clone()), &mut out).unwrap();
+    let steps: Vec<(u8, u8)> = events.iter().filter_map(|event| if let Event::Step { step, of, .. } = event { Some((*step, *of)) } else { None }).collect();
+    assert_eq!(steps, [(1, 4), (2, 4), (3, 4), (4, 4)]);
+    assert_eq!(events[0].line(), "[1/4] connected to deploy@example.org:22, host key ".to_string() + &bench.ssh.key.fingerprint);
+    assert_eq!(installed.name, "example.org");
+    assert!(String::from_utf8(out).unwrap().ends_with(&format!("Next: {}\n", installed.next)));
+    assert_eq!(Event::Note("the owner key moved".to_string()).line(), "azproxy: the owner key moved");
+}
+
+#[test]
+fn a_key_in_the_key_store_needs_no_file_and_is_kept_in_the_record_as_a_reference() {
+    let mut bench = bench(answers("changed"));
+    bench.args.key = crate::sshkey::store_key("azlin-workspace-ssh-main-3f9a");
+    let (result, _, _) = go(&bench);
+    result.unwrap();
+    let text = std::fs::read_to_string(bench.home.proxies_dir().join("example.org")).unwrap();
+    assert!(text.contains("\nkey store:azlin-workspace-ssh-main-3f9a\n"), "{text}");
+    assert!(!text.contains("PRIVATE"), "no key in the record");
+    assert_eq!(bench.home.record("example.org").unwrap().key, crate::sshkey::store_key("azlin-workspace-ssh-main-3f9a"));
+    // a name that cannot be one is refused before the server is asked anything
+    let mut bad = self::bench(answers("changed"));
+    bad.args.key = std::path::PathBuf::from("store:bad name");
+    assert_eq!(go(&bad).0.unwrap_err().exit, 64);
+    assert!(bad.ssh.scripts().is_empty());
+}
+
+#[test]
+fn the_firewall_is_named_when_https_is_on_and_a_port_is_not_listed() {
+    let mut replies = answers("changed");
+    replies[2] = output(0, "SERVICE=active\nBIND=0.0.0.0\nPORT=8080\nHTTP=503\nHTTPS=on\nCERTIFICATE=none\nFIREWALL=ufw\nFIREWALL_CLOSED= 443 80\n", "");
+    let mut bench = bench(replies);
+    bench.args.https_bind = Some("0.0.0.0".to_string());
+    let (result, out, _) = go(&bench);
+    let installed = result.unwrap();
+    assert_eq!(installed.firewall.as_deref(), Some("the firewall of the server (ufw) does not list port 443 and 80: if visitors cannot connect, open them: sudo ufw allow 443/tcp && sudo ufw allow 80/tcp"));
+    assert!(out.contains("the firewall of the server (ufw)") && out.lines().last().unwrap().starts_with("Next: "), "{out}");
+    assert_eq!(installed.to_json()["firewall"], installed.firewall.clone().unwrap());
+    // HTTPS is off: the ports of visitors do not matter
+    let mut replies = answers("changed");
+    replies[2] = output(0, "SERVICE=active\nBIND=127.0.0.1\nPORT=8080\nHTTP=503\nHTTPS=off\nFIREWALL=ufw\nFIREWALL_CLOSED= 443 80\n", "");
+    assert_eq!(go(&self::bench(replies)).0.unwrap().firewall, None);
+}
+
+#[test]
+fn the_sentence_about_the_firewall_names_the_command_of_the_firewall_that_is_on() {
+    assert_eq!(firewall_sentence(Some("none"), Some("")), None);
+    assert_eq!(firewall_sentence(Some("ufw"), Some("")), None);
+    assert_eq!(firewall_sentence(Some("ufw"), None), None);
+    assert_eq!(firewall_sentence(None, Some(" 443")), None);
+    assert_eq!(firewall_sentence(Some("ufw"), Some(" 22 9999")), None, "only the two ports of visitors count");
+    assert_eq!(firewall_sentence(Some("ufw"), Some(" 80")).as_deref(), Some("the firewall of the server (ufw) does not list port 80: if visitors cannot connect, open it: sudo ufw allow 80/tcp"));
+    let sentence = firewall_sentence(Some("firewalld"), Some(" 443 80")).unwrap();
+    assert!(sentence.contains("(firewalld)") && sentence.contains("sudo firewall-cmd --permanent --add-port=443/tcp && sudo firewall-cmd --permanent --add-port=80/tcp && sudo firewall-cmd --reload"), "{sentence}");
+    assert_eq!(firewall_sentence(Some("pf"), Some(" 443")), None);
+}

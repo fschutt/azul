@@ -133,6 +133,9 @@ impl ProxyRecord {
         split_login(&login).map_err(|_| bad("login"))?;
         let ssh_port: u16 = lines.line("ssh-port")?.parse().ok().filter(|port| *port != 0).ok_or_else(|| bad("ssh-port"))?;
         let key = PathBuf::from(lines.line("key")?);
+        if crate::sshkey::store_name(&key).is_some_and(|name| !crate::sshkey::valid_store_name(name)) {
+            return Err(bad("key"));
+        }
         let bind = lines.line("bind")?.to_string();
         if !crate::config::valid_bind(&bind) {
             return Err(bad("bind"));

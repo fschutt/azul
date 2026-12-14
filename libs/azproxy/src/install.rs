@@ -50,6 +50,8 @@ pub const BINARY_MAX: u64 = 256 * 1024 * 1024;
 pub struct InstallArgs {
     /// `USER@HOST` or `USER@HOST:PORT`.
     pub ssh: String,
+    /// The key that signs in: a file, or `store:NAME` for a key that the transport reads from the key store of an app (see
+    /// [`crate::sshkey`]).
     pub key: PathBuf,
     pub name: Option<String>,
     pub binary: Option<PathBuf>,
@@ -113,6 +115,8 @@ pub struct Installed {
     pub wants_certificate: bool,
     /// What the proxy follows, when it is connected.
     pub follows: Option<String>,
+    /// A sentence when HTTPS is on and the firewall of the server does not list the ports 443 or 80.
+    pub firewall: Option<String>,
     /// The command to type next.
     pub next: String,
 }
@@ -134,6 +138,9 @@ impl Installed {
         } else if let Some(object) = &self.follows {
             text.push_str(&format!("it follows {object}\n"));
         }
+        if let Some(firewall) = &self.firewall {
+            text.push_str(&format!("{firewall}\n"));
+        }
         text.push_str(&format!("Next: {}\n", self.next));
         text
     }
@@ -153,6 +160,7 @@ impl Installed {
             "control": self.control.word(),
             "wants_certificate": self.wants_certificate,
             "follows": self.follows,
+            "firewall": self.firewall,
             "next": self.next,
         })
     }
@@ -489,6 +497,26 @@ echo "PORT=$PORT"
 echo "HTTP=$CODE"
 if grep -q '^https-bind ' {config}; then echo 'HTTPS=on'; else echo 'HTTPS=off'; fi
 if $SUDO find {root} -maxdepth 4 -name bundle.pem -path '*/tls/*' 2>/dev/null | grep -q .; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
+FIREWALL=none
+CLOSED=''
+if command -v ufw > /dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q '^Status: active'; then
+  FIREWALL=ufw
+  for P in 443 80; do
+    $SUDO ufw status 2>/dev/null | grep -Eq "^$P(/tcp)?[[:space:]]+ALLOW" || CLOSED="$CLOSED $P"
+  done
+elif command -v firewall-cmd > /dev/null 2>&1 && [ "$($SUDO firewall-cmd --state 2>/dev/null || true)" = running ]; then
+  FIREWALL=firewalld
+  PORTS=$($SUDO firewall-cmd --list-ports 2>/dev/null || true)
+  SERVICES=$($SUDO firewall-cmd --list-services 2>/dev/null || true)
+  for P in 443 80; do
+    if [ "$P" = 443 ]; then NAMED=https; else NAMED=http; fi
+    case " $PORTS " in *" $P/tcp "*) continue ;; esac
+    case " $SERVICES " in *" $NAMED "*) continue ;; esac
+    CLOSED="$CLOSED $P"
+  done
+fi
+echo "FIREWALL=$FIREWALL"
+echo "FIREWALL_CLOSED=$CLOSED"
 if [ "$(systemctl is-active {service} 2>/dev/null || true)" != active ]; then
   $SUDO journalctl -u {service} -n 12 --no-pager 2>&1 | sed 's/^/LOG=/' || true
 fi
@@ -496,15 +524,81 @@ fi
     )
 }
 
+/// The sentence about the firewall of the server: `ufw` or `firewalld` is on and does not list the port of HTTPS (443) or of the
+/// redirect (80). `None` when there is no such firewall or both ports are listed. The ports may be open by a rule that is
+/// not named for them (an application profile), so the sentence says what to do if visitors cannot connect.
+fn firewall_sentence(which: Option<&str>, closed: Option<&str>) -> Option<String> {
+    let ports: Vec<&str> = closed?.split_whitespace().filter(|port| matches!(*port, "443" | "80")).collect();
+    if ports.is_empty() {
+        return None;
+    }
+    let list = ports.join(" and ");
+    let allow = match which? {
+        "ufw" => ports.iter().map(|port| format!("sudo ufw allow {port}/tcp")).collect::<Vec<_>>().join(" && "),
+        "firewalld" => format!("{} && sudo firewall-cmd --reload", ports.iter().map(|port| format!("sudo firewall-cmd --permanent --add-port={port}/tcp")).collect::<Vec<_>>().join(" && ")),
+        _ => return None,
+    };
+    Some(format!("the firewall of the server ({}) does not list port {list}: if visitors cannot connect, open {}: {allow}", which?, if ports.len() == 1 { "it" } else { "them" }))
+}
+
+/// What the install says while it runs: one of its four steps, or a note that the person should read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// Step `step` of `of` has begun: `text` says what it does.
+    Step { step: u8, of: u8, text: String },
+    /// Something to read that is not a step (the owner key moved into the keyring).
+    Note(String),
+}
+
+impl Event {
+    fn step(step: u8, text: String) -> Event {
+        Event::Step { step, of: 4, text }
+    }
+
+    /// The line the command prints for it: `[1/4] connected to ...`, or `azproxy: ...`.
+    #[must_use]
+    pub fn line(&self) -> String {
+        match self {
+            Event::Step { step, of, text } => format!("[{step}/{of}] {text}"),
+            Event::Note(note) => format!("azproxy: {note}"),
+        }
+    }
+}
+
 /// What the command does, with the transport, the home, the answer to "is this your server" and the random
 /// source handed in. Progress goes to `err`, the result to `out` and, as values, to the caller.
+///
+/// # Errors
+///
+/// As [`run_with`].
+#[allow(clippy::too_many_arguments)]
+pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Option<&Path>, ask: &mut dyn FnMut(&HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Installed, Failure> {
+    run_with(
+        ssh,
+        home,
+        args,
+        beside,
+        ask,
+        rng,
+        &mut |event| {
+            let _ = writeln!(err, "{}", event.line());
+        },
+        out,
+    )
+}
+
+/// [`run`] with the progress handed to `on` as it happens (a program with a screen shows the four steps live) instead of
+/// written to a stream. The result is also written to `out`; a caller that wants only the value passes `std::io::sink()`.
+///
+/// `args.key` is a key file, or `store:NAME` (see [`crate::sshkey`]) for a key that `ssh` reads from a key store: such a key is
+/// not looked for as a file here, and a transport that reads files refuses it in a sentence at its first call.
 ///
 /// # Errors
 ///
 /// The failure of the first step that did not work; what was done before stays (the command is safe to run
 /// again).
 #[allow(clippy::too_many_arguments)]
-pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Option<&Path>, ask: &mut dyn FnMut(&HostKey) -> bool, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Installed, Failure> {
+pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Option<&Path>, ask: &mut dyn FnMut(&HostKey) -> bool, rng: &mut dyn Rng, on: &mut dyn FnMut(&Event), out: &mut dyn Write) -> Result<Installed, Failure> {
     // The name of an instance is checked first: no name of a unit, a user or a path is made from it before that.
     let instance = Instance::new(args.instance.as_deref())?;
     if instance.name().is_some() && args.port.is_none() {
@@ -516,10 +610,17 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
     if !valid_name(&name) {
         return Err(Failure::usage(format!("{name:?} cannot name a proxy: use letters, digits, . _ - (at most {NAME_MAX}); name it with --name")));
     }
-    let key = std::path::absolute(&args.key).map_err(|error| Failure::io(&args.key.display().to_string(), &error))?;
-    if !key.is_file() {
-        return Err(Failure::new(exit::REFUSED, "no-key", format!("there is no key file {}", key.display())));
-    }
+    let key = match crate::sshkey::store_name(&args.key) {
+        Some(name) if crate::sshkey::valid_store_name(name) => args.key.clone(),
+        Some(_) => return Err(Failure::usage("--key store:NAME: the name of a key in the key store is letters, digits, . _ - (at most 200)")),
+        None => {
+            let key = std::path::absolute(&args.key).map_err(|error| Failure::io(&args.key.display().to_string(), &error))?;
+            if !key.is_file() {
+                return Err(Failure::new(exit::REFUSED, "no-key", format!("there is no key file {}", key.display())));
+            }
+            key
+        }
+    };
     let bind = args.bind.clone().unwrap_or_else(|| DEFAULT_BIND.to_string());
     if !valid_bind(&bind) {
         return Err(Failure::usage(format!("--bind {bind:?} is not an IP address (127.0.0.1 is this computer)")));
@@ -539,10 +640,6 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
             return Err(Failure::new(exit::REFUSED, "name-taken", format!("the name {name:?} is {what} of {login}; give this one another name with --name")));
         }
     }
-    let say = |err: &mut dyn Write, line: String| {
-        let _ = writeln!(err, "{line}");
-    };
-
     let target = Target { host: host.to_string(), port: ssh_port, user: user.to_string(), key_path: key, known_hosts: home.known_hosts() };
     let remote = Remote::new(ssh, target);
     remote.validate()?;
@@ -551,11 +648,11 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
     // command here.
     let held = home.control_keys(true)?;
     for note in &held.notes {
-        let _ = writeln!(err, "azproxy: {note}");
+        on(&Event::Note(note.clone()));
     }
     let control_public = crate::records::public_text(&held.keys.verify_keys());
     let fingerprint = trust_host(ssh, home, host, ssh_port, args.host_key.as_deref(), ask)?;
-    say(err, format!("[1/4] connected to {login}:{ssh_port}, host key {fingerprint}"));
+    on(&Event::step(1, format!("connected to {login}:{ssh_port}, host key {fingerprint}")));
     let stage = format!("/tmp/azlin-stage.azproxy-{}", hex_token(rng, 8)?);
     let facts = parse_probe(&remote.run_ok(&probe_script(&stage), SCRIPT_SECONDS, "asking the server what it is")?)?;
 
@@ -566,17 +663,17 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
         return Err(Failure::new(exit::REFUSED, "wrong-cpu", format!("{} is built for {built_for} and the server is {}: build it for the server", binary.display(), facts.arch)));
     }
     let sha256 = hex(&Suite::V1.digest(&[&bytes]));
-    say(err, format!("[2/4] copying {} ({built_for}, {:.1} MiB) to the server", binary.display(), bytes.len() as f64 / (1024.0 * 1024.0)));
+    on(&Event::step(2, format!("copying {} ({built_for}, {:.1} MiB) to the server", binary.display(), bytes.len() as f64 / (1024.0 * 1024.0))));
     remote.copy(&binary, &format!("{stage}/azproxy"))?;
 
-    say(err, "[3/4] installing: the user, the folders, the program, the key of the proxy, the service".to_string());
+    on(&Event::step(3, "installing: the user, the folders, the program, the key of the proxy, the service".to_string()));
     let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some(), https.as_deref(), &control_public, &instance), SCRIPT_SECONDS, "installing")?;
     let bridge_public = pick_key(&installed, "BRIDGE_PUBLIC").and_then(|text| public_from_text(&text).ok()).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the public key of the proxy"))?;
     let version = pick(&installed, "VERSION").unwrap_or_default();
     let changed = state(&installed) == StepState::Changed;
 
     let service = instance.service();
-    say(err, format!("[4/4] checking that {service} is active and answers"));
+    on(&Event::step(4, format!("checking that {service} is active and answers")));
     let checked = remote.run(&check_script(&instance), SCRIPT_SECONDS)?;
     let active = pick(&checked, "SERVICE").unwrap_or_default();
     let listening_on = pick(&checked, "PORT").and_then(|text| text.parse::<u16>().ok()).unwrap_or(port);
@@ -595,6 +692,8 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
     };
     let follows = home.record(&name).ok().and_then(|known| known.object);
     let wants_certificate = pick(&checked, "HTTPS").is_some_and(|word| word == "on") && pick(&checked, "CERTIFICATE").is_none_or(|word| word == "none");
+    let https_on = pick(&checked, "HTTPS").is_some_and(|word| word == "on");
+    let firewall = if https_on { firewall_sentence(pick(&checked, "FIREWALL").as_deref(), pick(&checked, "FIREWALL_CLOSED").as_deref()) } else { None };
     let next = if wants_certificate {
         format!("azproxy cert --proxy {name} --site HOST --cert FILE --key FILE")
     } else if follows.is_some() {
@@ -602,7 +701,7 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
     } else {
         format!("azproxy follow LINK --proxy {name} --site HOST")
     };
-    let report = Installed { name, login, ssh_port, instance: instance.name().map(str::to_string), version, changed, port: listening_on, http, control, wants_certificate, follows, next };
+    let report = Installed { name, login, ssh_port, instance: instance.name().map(str::to_string), version, changed, port: listening_on, http, control, wants_certificate, follows, firewall, next };
     let _ = out.write_all(report.to_text().as_bytes());
     Ok(report)
 }
