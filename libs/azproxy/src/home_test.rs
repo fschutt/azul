@@ -3,7 +3,7 @@ use azul_storage::testing::TempDir;
 use super::*;
 
 fn record() -> ProxyRecord {
-    ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 2222, key: PathBuf::from("/home/me/.ssh/id_ed25519"), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy 0.1.0".to_string(), object: None, publisher: None }
+    ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 2222, key: PathBuf::from("/home/me/.ssh/id_ed25519"), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [4; 32], version: "azproxy 0.1.0".to_string(), object: None, drive: None, publisher: None }
 }
 
 #[test]
@@ -37,10 +37,16 @@ fn a_record_round_trips_with_and_without_its_optional_lines() {
     let mut full = record();
     assert_eq!(ProxyRecord::parse("web", &full.to_text()).unwrap(), ProxyRecord { version: "azproxy_0.1.0".to_string(), ..full.clone() });
     full.object = Some("pages/site.sdt".to_string());
+    full.drive = Some("bucket https://s3.example.org pages".to_string());
     full.publisher = Some([6; 32]);
     let back = ProxyRecord::parse("web", &full.to_text()).unwrap();
-    assert_eq!((back.object.as_deref(), back.publisher), (Some("pages/site.sdt"), Some([6; 32])));
+    assert_eq!((back.object.as_deref(), back.drive.as_deref(), back.publisher), (Some("pages/site.sdt"), Some("bucket https://s3.example.org pages"), Some([6; 32])));
     assert_eq!(full.address(), "example.org:8080");
+    let good = full.to_text();
+    for bad in ["drive nonsense", "drive bucket https://s3.example.org", "drive folder localhost"] {
+        let text = good.replace("drive bucket https://s3.example.org pages", bad);
+        assert!(ProxyRecord::parse("web", &text).is_err(), "{bad}");
+    }
 }
 
 #[test]
@@ -85,6 +91,25 @@ fn records_are_saved_listed_and_read_back_and_an_unknown_name_says_what_to_run()
     assert_eq!(home.record("web").unwrap().ssh_port, 2222);
     assert_eq!(home.record("../web").unwrap_err().exit, 2);
     assert_eq!(home.save_record(&ProxyRecord { name: "bad name".to_string(), ..record() }).unwrap_err().exit, 64);
+}
+
+#[test]
+fn a_record_azproxy_writes_is_read_by_the_reader_that_azdrive_uses() {
+    use azul_crypto::rng::testing::SeqRng;
+    let dir = TempDir::new("azproxy-home");
+    let home = Home::new(dir.path());
+    let mut full = record();
+    full.object = Some("pages/site.sdt".to_string());
+    full.drive = Some(azlin_sdt::proxy::folder_drive("example.org", "/srv/pages"));
+    full.publisher = Some([6; 32]);
+    for written in [record(), full] {
+        home.save_record(&written).unwrap();
+        let read = azlin_sdt::proxy::load(dir.path(), "web").unwrap();
+        assert_eq!((read.login.as_str(), read.bridge_public, read.object.as_deref(), read.drive.as_deref(), read.publisher, read.address()), (written.login.as_str(), written.bridge_public, written.object.as_deref(), written.drive.as_deref(), written.publisher, written.address()));
+    }
+    assert_eq!(azlin_sdt::proxy::proxies(dir.path()), home.names());
+    let id = home.site_id("web", Some("a.test"), &mut SeqRng::counting(1, 16)).unwrap();
+    assert_eq!(azlin_sdt::proxy::site_id(dir.path(), "web", Some("a.test"), &mut SeqRng::counting(9, 16)).unwrap(), id, "the id the command line made is the one the shared function finds");
 }
 
 #[test]

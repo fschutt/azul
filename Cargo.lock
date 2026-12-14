@@ -836,6 +836,7 @@ dependencies = [
  "azlin-drive-cli",
  "azlin-sdt",
  "azlin-storage",
+ "azlin-storage-azul",
  "azlin-workspace-core",
  "rustls",
  "rustls-rustcrypto-azul",

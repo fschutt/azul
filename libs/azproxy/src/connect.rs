@@ -27,6 +27,9 @@ pub struct Bundle {
     pub place: Place,
     /// `drive.json` with the credentials in it; a secret.
     pub drive_json: Option<Zeroizing<String>>,
+    /// The identity of the bucket a drive link names (`azlin_sdt::proxy::bucket_drive`). The identity of a folder of the
+    /// server is made where the login of the proxy is known ([`remote_connect::connect_remote`]).
+    pub drive: Option<String>,
 }
 
 /// The raw credentials a link names, from the link or from the credentials file.
@@ -83,15 +86,17 @@ pub fn prepare(place_file: &Path, server_drive_file: &Path, now: u64, publisher:
     if publisher.is_some() {
         place.publisher = publisher;
     }
-    let drive_json = match &place.source {
+    let (drive_json, drive) = match &place.source {
         Source::Link(path) => {
             let json = link_json(path, now)?;
+            let link = session::read_link(path)?;
+            let drive = azlin_sdt::proxy::bucket_drive(&link.endpoint, &link.bucket);
             place.source = Source::Link(server_drive_file.to_path_buf());
-            Some(json)
+            (Some(json), Some(drive))
         }
-        Source::Folder(_) | Source::Url(_) => None,
+        Source::Folder(_) | Source::Url(_) => (None, None),
     };
-    Ok(Bundle { place, drive_json })
+    Ok(Bundle { place, drive_json, drive })
 }
 
 /// The bundle for a public link: a place that follows it, pinned to the key in the link.
@@ -101,7 +106,7 @@ pub fn prepare(place_file: &Path, server_drive_file: &Path, now: u64, publisher:
 /// A usage failure (64) with the sentence that says what is wrong with the link.
 pub fn link_bundle(text: &str) -> Result<Bundle, Failure> {
     let (link, publisher) = crate::link::parse_pinned(text).map_err(|why| Failure::usage(format!("follow: {why}")))?;
-    Ok(Bundle { place: Place { source: Source::Url(link), object: String::new(), publisher: Some(publisher) }, drive_json: None })
+    Ok(Bundle { place: Place { source: Source::Url(link), object: String::new(), publisher: Some(publisher) }, drive_json: None, drive: None })
 }
 
 /// Writes the files into the state folder of a proxy on this computer.
@@ -259,6 +264,12 @@ pub(crate) mod remote_connect {
             crate::place::Source::Url(link) => link.endpoint(),
             _ => bundle.place.object.clone(),
         });
+        // The drive the object is in: what a program that puts the file there checks against its own drives.
+        record.drive = match &bundle.place.source {
+            crate::place::Source::Folder(path) => Some(azlin_sdt::proxy::folder_drive(host, &path.display().to_string())),
+            crate::place::Source::Link(_) => bundle.drive.clone(),
+            crate::place::Source::Url(_) => None,
+        };
         record.publisher = bundle.place.publisher;
         home.save_record(&record)?;
         let served = picked_site(&output, site);

@@ -6,8 +6,9 @@
 //! 1. connect: the host key is confirmed (or checked against the one that was), the server is asked what it is.
 //! 2. copy: the program goes to a private folder in `/tmp`; its CPU is checked against the server's, and its
 //!    SHA-256 is compared on the server after the copy.
-//! 3. install: the user `azproxy`, the folders, the program, the key of the proxy, the unit; the service is
-//!    started, or restarted when the program, the unit or the settings changed.
+//! 3. install: the user `azproxy`, the folders, the program, the key of the proxy, the public control key of this
+//!    computer (so that `site remove` and `set` are taken), the unit; the service is started, or restarted when the
+//!    program, the unit or the settings changed.
 //! 4. check: the service is active and answers on its port.
 
 use std::{
@@ -198,9 +199,10 @@ pub fn find_binary(explicit: Option<&Path>, beside: Option<&Path>, triple: &str)
 /// The second script: everything that is not a copy. `stage` holds the program; `sha256` is what it must
 /// hash to; `force_config` rewrites the settings with `bind` and `port` (when `--port` or `--bind` was given); `https`
 /// is the lines of the settings that turn HTTPS on (when `--https-bind` was given); without it a rewrite keeps the HTTPS
-/// lines the settings have.
+/// lines the settings have. `control_public` is the text of the public control key of the owner: the proxy takes it as
+/// the only key it takes records from, unless it has another one (then the script says `CONTROL=other` and changes nothing).
 #[must_use]
-pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_config: bool, https: Option<&str>) -> String {
+pub fn install_script(stage: &str, sha256: &str, bind: &str, port: u16, force_config: bool, https: Option<&str>, control_public: &str) -> String {
     format!(
         r#"set -eu
 if [ "$(id -u)" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi
@@ -255,6 +257,16 @@ if ! $SUDO test -f "$CONF" || [ "$FORCE" = 1 ]; then
   fi
 fi
 KEYS=$($SUDO "$BIN" keygen --root "$ROOT")
+cat > "$STAGE/owner-control.pub" <<'AZPROXY_CONTROL_KEY_END'
+{control}AZPROXY_CONTROL_KEY_END
+CONTROL_RC=0
+CONTROL_OUT=$($SUDO "$BIN" trust "$STAGE/owner-control.pub" --root "$ROOT" 2>&1) || CONTROL_RC=$?
+case "$CONTROL_RC:$CONTROL_OUT" in
+  0:*"nothing changed"*) echo 'CONTROL=unchanged' ;;
+  0:*) echo 'CONTROL=set'; CHANGED=1 ;;
+  2:*) echo 'CONTROL=other' ;;
+  *) echo 'AZ-ERROR=trust' >&2; exit 43 ;;
+esac
 $SUDO chown -R {USER}:{USER} "$ROOT"
 printf '%s\n' "$KEYS" | grep '^BRIDGE_PUBLIC='
 case "$KEYS" in *AZ-STATE=changed*) CHANGED=1 ;; esac
@@ -283,6 +295,7 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
         https = sh_quote(https.unwrap_or("")),
         https_given = u8::from(https.is_some()),
         poll = Config::default().poll_seconds,
+        control = if control_public.ends_with('\n') { control_public.to_string() } else { format!("{control_public}\n") },
     )
 }
 
@@ -360,6 +373,13 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
     let remote = Remote::new(ssh, target);
     remote.validate()?;
     perm::make_private_dir(home.dir())?;
+    // The control key of this computer is taken before anything is changed on the server: a keyring that is declined stops the
+    // command here.
+    let held = home.control_keys(true)?;
+    for note in &held.notes {
+        let _ = writeln!(err, "azproxy: {note}");
+    }
+    let control_public = crate::records::public_text(&held.keys.verify_keys());
     let fingerprint = trust_host(ssh, home, host, ssh_port, args.host_key.as_deref(), ask)?;
     say(err, format!("[1/4] connected to {login}:{ssh_port}, host key {fingerprint}"));
     let stage = format!("/tmp/azlin-stage.azproxy-{}", hex_token(rng, 8)?);
@@ -376,7 +396,7 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
     remote.copy(&binary, &format!("{stage}/azproxy"))?;
 
     say(err, "[3/4] installing: the user, the folders, the program, the key of the proxy, the service".to_string());
-    let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some(), https.as_deref()), SCRIPT_SECONDS, "installing")?;
+    let installed = remote.run_ok(&install_script(&stage, &sha256, &bind, port, args.port.is_some() || args.bind.is_some() || https.is_some(), https.as_deref(), &control_public), SCRIPT_SECONDS, "installing")?;
     let bridge_public = pick(&installed, "BRIDGE_PUBLIC").and_then(|text| unhex::<32>(&text)).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "installing: the server did not say the public key of the proxy"))?;
     let version = pick(&installed, "VERSION").unwrap_or_default();
     let changed = state(&installed) == StepState::Changed;
@@ -390,11 +410,20 @@ pub fn run(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside: Opti
         let log: Vec<&str> = checked.stdout.lines().filter_map(|line| line.strip_prefix("LOG=")).collect();
         return Err(Failure::new(exit::FAILED, "not-running", format!("{SERVICE} is {active:?} and {} on its port{}", if http.is_empty() { "does not answer" } else { "answers" }, if log.is_empty() { String::new() } else { format!(". Its log:\n{}", log.join("\n")) })));
     }
-    let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), publisher: home.record(&name).ok().and_then(|known| known.publisher) };
+    let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher) };
     home.save_record(&configured)?;
 
     let _ = writeln!(out, "{version} is installed on {login} as {name:?} ({})", if changed { "changed" } else { "unchanged: it was as wanted" });
     let _ = writeln!(out, "it answers on port {listening_on} (HTTP {http}{})", match http.as_str() { "503" => ": no page yet", "421" => ": the proxy has several sites and the check names none", _ => "" });
+    match pick(&installed, "CONTROL").as_deref() {
+        Some("set") => {
+            let _ = writeln!(out, "it takes records signed by the control key of this computer from now on (azproxy site remove, azproxy set)");
+        }
+        Some("other") => {
+            let _ = writeln!(out, "it takes records from another owner key already, so azproxy site remove and azproxy set from this computer are refused. To change the owner on purpose, run on the server: azproxy trust KEYFILE --replace (KEYFILE: azproxy control-key > owner-control.pub)");
+        }
+        _ => {}
+    }
     let kept = home.record(&name).ok().and_then(|known| known.object);
     let wants_certificate = pick(&checked, "HTTPS").is_some_and(|word| word == "on") && pick(&checked, "CERTIFICATE").is_none_or(|word| word == "none");
     if wants_certificate {

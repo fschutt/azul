@@ -39,18 +39,20 @@ fn a_target_is_user_host_and_an_optional_port() {
     }
 }
 
+const CONTROL: &str = "azproxy-control-public 1\nsuite 3\nkey 00ff\n";
+
 #[test]
 fn the_scripts_are_valid_shell() {
     assert!(parses(&probe_script("/tmp/azlin-stage.azproxy-0011223344556677")));
-    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "0.0.0.0", 8080, false, None)));
-    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 80, true, None)));
-    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 8080, true, Some("https-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"))));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "0.0.0.0", 8080, false, None, CONTROL)));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 80, true, None, CONTROL)));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 8080, true, Some("https-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"), CONTROL)));
     assert!(parses(&check_script()));
 }
 
 #[test]
 fn the_install_script_checks_the_hash_before_it_changes_anything_and_keeps_what_is_as_wanted() {
-    let script = install_script("/tmp/azlin-stage.azproxy-00", &"cd".repeat(32), "0.0.0.0", 8080, false, None);
+    let script = install_script("/tmp/azlin-stage.azproxy-00", &"cd".repeat(32), "0.0.0.0", 8080, false, None, CONTROL);
     let hash_at = script.find("AZ-ERROR=checksum").unwrap();
     let first_change = script.find("useradd").unwrap();
     assert!(hash_at < first_change, "the hash is checked before the first change");
@@ -58,7 +60,7 @@ fn the_install_script_checks_the_hash_before_it_changes_anything_and_keeps_what_
     for line in [want.as_str(), "BIND='0.0.0.0'", "PORT=8080", "FORCE=0", "AZ-ERROR=binary-does-not-run", "cmp -s", "systemctl restart azproxy.service"] {
         assert!(script.contains(line), "{line}");
     }
-    assert!(install_script("/tmp/x", "ab", "0.0.0.0", 1, true, None).contains("FORCE=1"));
+    assert!(install_script("/tmp/x", "ab", "0.0.0.0", 1, true, None, CONTROL).contains("FORCE=1"));
     // The poll interval of a new settings file is the default of the program, not a number of its own.
     assert!(script.contains(&format!("POLL={}\n", Config::default().poll_seconds)), "{script}");
 }
@@ -158,12 +160,13 @@ fn an_install_goes_through_four_steps_and_ends_with_the_next_command() {
 #[test]
 fn an_install_that_finds_everything_as_wanted_says_so_and_keeps_what_was_connected() {
     let bench = bench(answers("unchanged"));
-    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [0xab; 32], version: "old".to_string(), object: Some("pages/site.sdt".to_string()), publisher: Some([7; 32]) }).unwrap();
+    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: [0xab; 32], version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]) }).unwrap();
     let (result, out, _) = go(&bench);
     result.unwrap();
     assert!(out.contains("(unchanged: it was as wanted)"), "{out}");
     let record = bench.home.record("example.org").unwrap();
     assert_eq!((record.object.as_deref(), record.publisher), (Some("pages/site.sdt"), Some([7; 32])));
+    assert_eq!(record.drive.as_deref(), Some("folder example.org /srv/drive"), "the drive of the object is kept with the object");
     assert_eq!(record.version, "azproxy_0.1.0");
 }
 
@@ -275,6 +278,52 @@ fn an_install_with_https_rewrites_the_settings_and_asks_for_a_certificate_next()
 
 #[test]
 fn an_install_without_an_https_flag_keeps_the_https_lines_the_server_has() {
-    let script = install_script("/tmp/x", "ab", "127.0.0.1", 9000, true, None);
+    let script = install_script("/tmp/x", "ab", "127.0.0.1", 9000, true, None, CONTROL);
     assert!(script.contains("HTTPS_GIVEN=0") && script.contains("/^https-bind /,$p"), "{script}");
+}
+
+#[test]
+fn the_install_script_gives_the_proxy_the_public_control_key_before_it_hands_the_folder_to_the_user() {
+    let script = install_script("/tmp/x", "ab", "0.0.0.0", 8080, false, None, CONTROL);
+    assert!(script.contains("<<'AZPROXY_CONTROL_KEY_END'\nazproxy-control-public 1\nsuite 3\nkey 00ff\nAZPROXY_CONTROL_KEY_END\n"), "{script}");
+    let keygen = script.find("keygen --root").unwrap();
+    let trust = script.find("trust \"$STAGE/owner-control.pub\" --root \"$ROOT\"").unwrap();
+    let chown = script.find("chown -R").unwrap();
+    assert!(keygen < trust && trust < chown, "the folder of the key is made by the user of the proxy: {script}");
+    for word in ["CONTROL=set", "CONTROL=unchanged", "CONTROL=other", "AZ-ERROR=trust"] {
+        assert!(script.contains(word), "{word}");
+    }
+    assert!(!install_script("/tmp/x", "ab", "0.0.0.0", 8080, false, None, "azproxy-control-public 1\nsuite 3\nkey 00ff").contains("key 00ffAZPROXY"), "the text ends with a line end");
+}
+
+#[test]
+fn an_install_makes_the_control_key_of_this_computer_and_says_whether_the_proxy_took_it() {
+    for (said, want, absent) in [("set", "it takes records signed by the control key of this computer from now on", "--replace"), ("other", "it takes records from another owner key already", "from now on"), ("unchanged", "", "from now on")] {
+        let mut replies = answers("changed");
+        replies[1] = output(0, &format!("BRIDGE_PUBLIC={}\nCONTROL={said}\nVERSION=azproxy 0.1.0\nAZ-STATE=changed\n", "ab".repeat(32)), "");
+        let bench = bench(replies);
+        let (result, out, err) = go(&bench);
+        result.unwrap();
+        assert!(out.contains(want) && !out.contains(absent), "{said}: {out}");
+        assert!(bench.home.control_key_file().is_file(), "the key is made on this computer");
+        let public = crate::records::public_text(&bench.home.control_keys(false).unwrap().keys.verify_keys());
+        assert!(bench.ssh.scripts()[1].contains(&public), "the public half is in the script");
+        let secret = std::fs::read_to_string(bench.home.control_key_file()).unwrap();
+        let seed = secret.lines().nth(2).unwrap().trim_start_matches("seed ");
+        assert!(bench.ssh.scripts().iter().all(|script| !script.contains(seed)), "the secret half is in no script");
+        assert!(!err.contains(seed) && !out.contains(seed));
+    }
+}
+
+#[test]
+fn a_keyring_that_is_closed_stops_the_install_before_anything_is_sent() {
+    use std::sync::Arc;
+
+    use azul_storage::keyring::{GatedKeyring, KeyringGate, MemoryKeyring};
+
+    let mut bench = bench(answers("changed"));
+    bench.home = Home::new(bench.dir.path().join("home")).with_keychain(crate::keychain::Keychain::in_keyring(Arc::new(GatedKeyring::new(MemoryKeyring::new(), KeyringGate::closed()))));
+    let (result, out, _) = go(&bench);
+    assert_eq!(result.unwrap_err().code, "keyring-closed");
+    assert!(out.is_empty() && bench.ssh.scripts().is_empty() && bench.ssh.copies().is_empty(), "nothing was sent: {:?}", bench.ssh.scripts());
 }

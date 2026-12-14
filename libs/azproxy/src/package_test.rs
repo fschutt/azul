@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use azlin_sdt::{BridgeKey, Container, OpenOptions, Suite};
 use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
@@ -16,7 +18,7 @@ fn bench() -> Bench {
     let dir = TempDir::new("azproxy-package");
     let home = Home::new(dir.path().join("home"));
     let bridge = BridgeKey::generate(Suite::V1, &mut OsRng).unwrap();
-    home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, publisher: None }).unwrap();
+    home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None }).unwrap();
     std::fs::create_dir_all(dir.path().join("site/docs")).unwrap();
     std::fs::write(dir.path().join("site/index.html"), b"<h1>front</h1>").unwrap();
     std::fs::write(dir.path().join("site/docs/a.txt"), b"a").unwrap();

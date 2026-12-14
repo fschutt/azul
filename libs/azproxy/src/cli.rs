@@ -19,11 +19,14 @@ use crate::{
     certs, clock, commands,
     config::{valid_bind, Config},
     connect::{self, connect_local, prepare},
-    help,
+    control, help,
     home::Home,
+    issue,
+    keychain::Keychain,
     limits::Limits,
     package::{self, Request},
-    push,
+    pull, push,
+    records::{self, Body, PageState},
     runner::Runner,
     serve,
     server::{Clock, Shared},
@@ -39,6 +42,8 @@ use crate::{
 pub struct Env {
     /// The folder of the owner's records and keys, when the computer has one.
     pub home: Option<PathBuf>,
+    /// Where the owner's keys are kept: the keyring of the computer, or a file in `home`.
+    pub keychain: Keychain,
     /// The folder of this program (the programs for the servers are looked for there).
     pub exe_dir: Option<PathBuf>,
     /// Seconds since 1970 now.
@@ -51,7 +56,7 @@ fn no_ssh() -> Failure {
 }
 
 fn home_of(env: &Env) -> Result<Home, Failure> {
-    env.home.clone().map(Home::new).ok_or_else(|| Failure::config("no-home", "there is no folder for the records of azproxy: set AZPROXY_HOME, or HOME"))
+    env.home.clone().map(|dir| Home::new(dir).with_keychain(env.keychain.clone())).ok_or_else(|| Failure::config("no-home", "there is no folder for the records of azproxy: set AZPROXY_HOME, or HOME"))
 }
 
 fn root_of(parsed: &Parsed, config: &Config) -> Result<PathBuf, Failure> {
@@ -88,6 +93,8 @@ fn resolve(parsed: &Parsed) -> Result<(Config, Store), Failure> {
 
 fn limits_of(parsed: &Parsed, config: &Config) -> Result<Limits, Failure> {
     let mut limits = Limits { poll_seconds: config.poll_seconds, ..Limits::default() };
+    // The settings of the owner's last record come over the settings file and under the flags of the person at the server.
+    control::load_limits(&Store::new(config.root.clone()), &mut limits)?;
     limits.set_all(&parsed.values("limit"))?;
     Ok(limits)
 }
@@ -134,7 +141,7 @@ fn probe_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
     Ok(exit::OK)
 }
 
-fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let folder = parsed.positionals.first().ok_or_else(|| Failure::usage("package: the folder is needed. Try: azproxy help package"))?;
     let proxy = parsed.value("proxy").ok_or_else(|| Failure::usage("package: say which proxy the file is for: --proxy NAME"))?;
     let target = parsed.value("out").ok_or_else(|| Failure::usage("package: say where the file goes: --out FILE"))?;
@@ -145,6 +152,9 @@ fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i3
     let home = home_of(env)?;
     let request = Request { folder: Path::new(folder), out: Path::new(target), proxy, site: parsed.value("site"), version, name: parsed.value("name"), allow, now: env.now };
     let made = package::package(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
+    for note in &made.notes {
+        let _ = writeln!(err, "azproxy: {note}");
+    }
     let next = match home.record(proxy)?.object {
         Some(object) if object.starts_with("http") => format!("Next: publish {target} at the link {object}, or: azproxy push {target} --proxy {proxy}"),
         Some(object) => format!("Next: put {target} at {object} in the place of {proxy}"),
@@ -280,7 +290,13 @@ fn connect_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         return Err(Failure::usage("connect: give --pin-owner or --publisher, not both"));
     }
     let publisher = match (parsed.has("pin-owner"), parsed.value("publisher")) {
-        (true, _) => Some(home_of(env)?.owner_keys(false)?.signer_public()),
+        (true, _) => {
+            let owner = home_of(env)?.owner_keys(false)?;
+            for note in &owner.notes {
+                let _ = writeln!(err, "azproxy: {note}");
+            }
+            Some(owner.signer_public())
+        }
         (false, Some(text)) => Some(connect::parse_publisher(text)?),
         (false, None) => None,
     };
@@ -384,6 +400,205 @@ fn accept_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
     Ok(exit::OK)
 }
 
+fn trust_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
+    let file = parsed.positionals.first().ok_or_else(|| Failure::usage("trust: the file with the public control key is needed. Try: azproxy help trust"))?;
+    let (_, store) = resolve(parsed)?;
+    let text = Store::read_text(Path::new(file))?;
+    let said = match control::trust(&store, &text, parsed.has("replace"))? {
+        control::Trusted::Set => "this proxy takes records signed by that owner key from now on",
+        control::Trusted::Unchanged => "this proxy takes records from that owner key already: nothing changed",
+        control::Trusted::Replaced => "the owner key is replaced: this proxy takes records signed by the new key only",
+    };
+    say(out, &format!("{said}\n"))?;
+    Ok(exit::OK)
+}
+
+fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
+    let file = parsed.positionals.first().ok_or_else(|| Failure::usage("apply: the file of records is needed. Try: azproxy help apply"))?;
+    let (_, store) = resolve(parsed)?;
+    let bundle = control::read_bundle(Path::new(file))?;
+    let report = control::apply(&store, &bundle, env.now)?;
+    print_report(&report, out)
+}
+
+/// What `apply` says about a bundle: a line for each record, the counts, and the restart when settings were written.
+fn print_report(report: &control::Report, out: &mut dyn Write) -> Result<i32, Failure> {
+    for line in &report.lines {
+        say(out, &format!("{line}\n"))?;
+    }
+    // A record that was applied before is not an error: a bundle that is made again holds the records of before.
+    let refused = report.refused - report.replayed;
+    if report.replayed == 0 {
+        say(out, &format!("{} applied, {refused} refused\n", report.applied))?;
+    } else {
+        say(out, &format!("{} applied, {} already applied, {refused} refused\n", report.applied, report.replayed))?;
+    }
+    if report.restart {
+        say(out, &format!("the settings are read when the proxy starts again: {}\n", control::RESTART_HINT))?;
+    }
+    Ok(if refused == 0 { exit::OK } else { exit::REFUSED })
+}
+
+/// The control key of this computer: its public half is printed, and the key is made when there is none.
+fn control_key_command(env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let held = home_of(env)?.control_keys(true)?;
+    for note in &held.notes {
+        let _ = writeln!(err, "azproxy: {note}");
+    }
+    say(out, &records::public_text(&held.keys.verify_keys()))?;
+    Ok(exit::OK)
+}
+
+/// The proxy the records are for: its fingerprint, how to call it, and its folder when it runs on this computer.
+struct Aim {
+    fingerprint: String,
+    label: String,
+    root: Option<Store>,
+    proxy: Option<String>,
+}
+
+fn aim_of(command: &str, parsed: &Parsed, home: &Home) -> Result<Aim, Failure> {
+    match (parsed.value("proxy"), parsed.value("root")) {
+        (Some(_), Some(_)) => Err(Failure::usage(format!("{command}: give --proxy or --root, not both"))),
+        (None, None) => Err(Failure::usage(format!("{command}: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)"))),
+        (Some(name), None) => {
+            let record = home.record(name)?;
+            Ok(Aim { fingerprint: records::fingerprint(&record.bridge_public), label: name.to_string(), root: None, proxy: Some(name.to_string()) })
+        }
+        (None, Some(root)) => {
+            let store = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            Ok(Aim { fingerprint: control::proxy_fingerprint(&store)?, label: store.root().display().to_string(), root: Some(store), proxy: None })
+        }
+    }
+}
+
+/// Signs `bodies` for the proxy of `aim` and puts the bundle where the flags say: in a file (`--out`), in the proxy of this
+/// computer (`--root`), or in the proxy of a server (`--proxy`, over ssh).
+fn send_records(parsed: &Parsed, env: &Env, aim: &Aim, home: &Home, bodies: Vec<Body>, restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let held = home.control_keys(false)?;
+    for note in &held.notes {
+        let _ = writeln!(err, "azproxy: {note}");
+    }
+    let count = bodies.len();
+    let bundle = issue::issue(&held.keys, &aim.fingerprint, &home.issued_file(&aim.fingerprint), bodies, env.now, &mut azul_crypto::rng::OsRng)?;
+    if let Some(file) = parsed.value("out") {
+        // A file that is there holds the records of before: the new ones are added, so that a link that serves the file carries
+        // what a proxy that was offline missed.
+        let (text, total) = if Path::new(file).is_file() {
+            let before = String::from_utf8(azdrive_cli::tools::perm::read_capped(Path::new(file), records::MAX_BUNDLE_BYTES as u64 + 1)?).map_err(|_| Failure::new(exit::REFUSED, "out-not-a-bundle", format!("{file} is there and is not text: give another name, or move it away")))?;
+            issue::merge(&before, &bundle, &aim.fingerprint)?
+        } else {
+            (bundle, count)
+        };
+        azdrive_cli::tools::perm::write_file(Path::new(file), text.as_bytes(), 0o644, true)?;
+        say(out, &format!("signed {count} record{} for {}, and wrote them to {file} ({total} in the file now)\nNext: publish the file at the control link of the proxy, or on the server, as the user the proxy runs as: azproxy apply {file}\n", if count == 1 { "" } else { "s" }, aim.label))?;
+        return Ok(exit::OK);
+    }
+    if let Some(store) = &aim.root {
+        let report = control::apply(store, &bundle, env.now)?;
+        return print_report(&report, out);
+    }
+    match &aim.proxy {
+        Some(name) => deliver_records(name, &bundle, restart, home, out, err),
+        None => Err(Failure::usage("say which proxy: --proxy NAME or --root DIR")),
+    }
+}
+
+#[cfg(feature = "install")]
+fn deliver_records(name: &str, bundle: &str, restart: bool, home: &Home, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    issue::deliver(&ssh, home, name, bundle, restart, &mut azul_crypto::rng::OsRng, out, err)?;
+    Ok(exit::OK)
+}
+
+#[cfg(not(feature = "install"))]
+fn deliver_records(_name: &str, _bundle: &str, _restart: bool, _home: &Home, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    Err(no_ssh())
+}
+
+/// Asks a question on the terminal: yes only for `y` or `yes`; no when there is no terminal to ask on.
+fn ask_on_terminal(question: &str) -> bool {
+    use std::io::{BufRead, IsTerminal};
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return false;
+    }
+    eprint!("{question} [y/N] ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer).is_ok() && matches!(answer.trim(), "y" | "Y" | "yes" | "Yes")
+}
+
+fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let mut words = parsed.positionals.iter().map(String::as_str);
+    match words.next() {
+        Some("remove") => {}
+        Some(other) => return Err(Failure::usage(format!("site: {other:?} is not something it does. Try: azproxy help site"))),
+        None => return Err(Failure::usage("site: say what to do: site remove HOST. Try: azproxy help site")),
+    }
+    let host = words.next().ok_or_else(|| Failure::usage("site remove: the host of the site is needed. Try: azproxy help site"))?;
+    if !crate::store::valid_site_name(host) {
+        return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));
+    }
+    let home = home_of(env)?;
+    let aim = aim_of("site remove", parsed, &home)?;
+    if !parsed.has("yes") && parsed.value("out").is_none() {
+        let question = format!("Take the site {host} away from {}? Its folder is kept in sites/.removed there; nothing is deleted.", aim.label);
+        if !ask(&question) {
+            return Err(Failure::new(exit::REFUSED, "not-confirmed", "nothing was changed: it was not confirmed. Run it again and answer y, or give --yes (needed when there is no terminal to ask on)"));
+        }
+    }
+    send_records(parsed, env, &aim, &home, vec![Body::Page { host: host.to_string(), state: PageState::Removed }], false, out, err)
+}
+
+fn set_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
+    let settings = issue::settings_of(&words)?;
+    let home = home_of(env)?;
+    let aim = aim_of("set", parsed, &home)?;
+    send_records(parsed, env, &aim, &home, vec![Body::Proxy { limits: settings }], !parsed.has("no-restart"), out, err)
+}
+
+fn control_link_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let remove = parsed.has("remove");
+    let link = match (parsed.positionals.first(), remove) {
+        (Some(_), true) => return Err(Failure::usage("control-link: give a link or --remove, not both")),
+        (None, false) => return Err(Failure::usage("control-link: the link is needed, or --remove. Try: azproxy help control-link")),
+        (link, _) => link.map(String::as_str),
+    };
+    match (parsed.value("proxy"), parsed.value("root")) {
+        (Some(_), Some(_)) => Err(Failure::usage("control-link: give --proxy or --root, not both")),
+        (None, None) => Err(Failure::usage("control-link: say which proxy: --proxy NAME (installed from this computer) or --root DIR (running on this computer)")),
+        (None, Some(root)) => {
+            let store = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+            match link {
+                Some(text) => {
+                    let found = pull::set_link(&store, text)?;
+                    say(out, &format!("this proxy takes records from the bundle at {}\nNext: azproxy status --root {}\n", found.endpoint(), store.root().display()))?;
+                }
+                None if pull::clear_link(&store)? => say(out, "this proxy follows no control link now; what it applied stays applied\n")?,
+                None => say(out, "this proxy followed no control link\n")?,
+            }
+            Ok(exit::OK)
+        }
+        (Some(name), None) => control_link_proxy(name, link, env, out, err),
+    }
+}
+
+#[cfg(feature = "install")]
+fn control_link_proxy(name: &str, link: Option<&str>, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    // The link is read here first, so that the server is sent a link that is known to be one.
+    let endpoint = link.map(|text| pull::check_link(text).map(|found| found.endpoint())).transpose()?;
+    let home = home_of(env)?;
+    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    pull::link_remote(&ssh, &home, name, endpoint.as_deref(), out, err)?;
+    Ok(exit::OK)
+}
+
+#[cfg(not(feature = "install"))]
+fn control_link_proxy(_name: &str, _link: Option<&str>, _env: &Env, _out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    Err(no_ssh())
+}
+
 fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     if let Some(name) = parsed.value("proxy") {
         return status_proxy(name, parsed.value("site"), env, out);
@@ -455,7 +670,13 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "follow" => follow_command(&parsed, env, out, err),
         "push" => push_command(&parsed, env, out, err),
         "accept" => accept_command(&parsed, env, out),
-        "package" => package_command(&parsed, env, out),
+        "trust" => trust_command(&parsed, out),
+        "apply" => apply_command(&parsed, env, out),
+        "control-key" => control_key_command(env, out, err),
+        "control-link" => control_link_command(&parsed, env, out, err),
+        "site" => site_command(&parsed, env, &mut ask_on_terminal, out, err),
+        "set" => set_command(&parsed, env, out, err),
+        "package" => package_command(&parsed, env, out, err),
         "cert" => cert_command(&parsed, env, out, err),
         "cert-check" => cert_check_command(&parsed, env, out),
         "serve" => serve_command(&parsed, err),

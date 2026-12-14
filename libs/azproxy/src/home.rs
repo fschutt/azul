@@ -4,7 +4,8 @@
 //! ```text
 //! <home>/proxies/<name>   a record, text, mode 0600
 //! <home>/known_hosts      the host keys that were confirmed (the SSH layer of the Workspace app)
-//! <home>/owner.key        the owner's keys (mode 0600): made when the first page is packaged
+//! <home>/owner.key        the owner's keys (mode 0600), only on a computer without a keyring: made when the
+//!                         first page is packaged (with a keyring they are an entry of it, see `keychain`)
 //! <home>/sites/<name>     the id of the site that a proxy serves (the same in every version of it)
 //! ```
 //!
@@ -19,27 +20,29 @@ use azdrive_cli::tools::{
     exit::{self, Failure},
     perm,
 };
-use azlin_sdt::{keys::MAX_KEY_FILE_BYTES, text::hex, text::unhex, OwnerKeys, Suite};
-use azul_crypto::rng::OsRng;
+use azlin_sdt::{
+    text::{hex, unhex},
+    Kind, SdtError,
+};
 
-use crate::strict::Lines;
+use crate::{
+    keychain::{Held, Keychain},
+    strict::Lines,
+};
 
-pub const RECORD_HEADER: &str = "azproxy-record 1";
-pub const SITE_HEADER: &str = "azproxy-site-id 1";
-/// The longest name of a proxy.
-pub const NAME_MAX: usize = 32;
+// The names and the folder of the records are the ones AzDrive reads too (`azlin_sdt::proxy`).
+pub use azlin_sdt::proxy::{home_dir, valid_name, NAME_MAX, RECORD_HEADER, SITE_HEADER};
 
-/// Whether `name` can name a proxy: letters, digits, `.`, `_`, `-`; not first a dot or a dash.
-#[must_use]
-pub fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= NAME_MAX && !name.starts_with(['.', '-']) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
-
-/// The folder for the state of azproxy on this computer.
-#[must_use]
-pub fn home_dir(azproxy_home: Option<&str>, xdg_config_home: Option<&str>, user_home: Option<&str>) -> Option<PathBuf> {
-    let present = |value: Option<&str>| value.filter(|text| !text.is_empty()).map(PathBuf::from);
-    present(azproxy_home).or_else(|| present(xdg_config_home).map(|dir| dir.join("azproxy"))).or_else(|| present(user_home).map(|dir| dir.join(".config").join("azproxy")))
+/// The failure for an error of the shared reader of these files: a name that is none is a usage failure, a file that is
+/// damaged a config failure, the disk 74.
+fn proxy_failure(error: &SdtError) -> Failure {
+    match (error.kind, error.code) {
+        (_, "sdt-name" | "sdt-site-name") => Failure::usage(error.detail.clone()),
+        (_, "sdt-site-file") => Failure::config("site-id", error.detail.clone()),
+        (Kind::Io, _) => Failure::new(exit::IO, "io", error.detail.clone()),
+        (_, "sdt-rng") => Failure::new(exit::FAILED, "entropy", "the random source of this computer did not answer"),
+        _ => Failure::new(exit::FAILED, error.code, error.detail.clone()),
+    }
 }
 
 /// Whether `text` can be the user or the host of a login: what `ssh` takes without quoting.
@@ -75,6 +78,9 @@ pub struct ProxyRecord {
     pub version: String,
     /// What the proxy follows, once it is connected: an object of a drive, or the address of a public link.
     pub object: Option<String>,
+    /// The drive that object is in (`azlin_sdt::proxy::bucket_drive`, `folder_drive`), when the proxy follows a drive. A program
+    /// that puts a file there compares it with its own drives, so a file never goes to a drive that only has the same name.
+    pub drive: Option<String>,
     /// The public key that must sign what the proxy takes, when the owner pinned it.
     pub publisher: Option<[u8; 32]>,
 }
@@ -94,6 +100,9 @@ impl ProxyRecord {
         );
         if let Some(object) = &self.object {
             text.push_str(&format!("object {object}\n"));
+        }
+        if let Some(drive) = &self.drive {
+            text.push_str(&format!("drive {drive}\n"));
         }
         if let Some(publisher) = &self.publisher {
             text.push_str(&format!("publisher {}\n", hex(publisher)));
@@ -127,9 +136,10 @@ impl ProxyRecord {
                 crate::place::check_object(object)?;
             }
         }
+        let drive = lines.optional("drive")?.map(|text| if azlin_sdt::proxy::valid_drive(text) { Ok(text.to_string()) } else { Err(bad("drive")) }).transpose()?;
         let publisher = lines.optional("publisher")?.map(|text| unhex::<32>(text).ok_or_else(|| bad("publisher"))).transpose()?;
         lines.end()?;
-        Ok(ProxyRecord { name: name.to_string(), login, ssh_port, key, bind, port, bridge_public, version, object, publisher })
+        Ok(ProxyRecord { name: name.to_string(), login, ssh_port, key, bind, port, bridge_public, version, object, drive, publisher })
     }
 
     /// The address the proxy answers on from outside, as `host:port`.
@@ -144,12 +154,20 @@ impl ProxyRecord {
 #[derive(Clone, Debug)]
 pub struct Home {
     dir: PathBuf,
+    keychain: Keychain,
 }
 
 impl Home {
     #[must_use]
     pub fn new(dir: impl Into<PathBuf>) -> Home {
-        Home { dir: dir.into() }
+        Home { dir: dir.into(), keychain: Keychain::files() }
+    }
+
+    /// This folder with the keychain that holds the owner's keys.
+    #[must_use]
+    pub fn with_keychain(mut self, keychain: Keychain) -> Home {
+        self.keychain = keychain;
+        self
     }
 
     #[must_use]
@@ -165,6 +183,27 @@ impl Home {
     #[must_use]
     pub fn known_hosts(&self) -> PathBuf {
         self.dir.join("known_hosts")
+    }
+
+    #[must_use]
+    pub fn control_key_file(&self) -> PathBuf {
+        self.dir.join("control.key")
+    }
+
+    /// The file of the counters this computer issued for the proxy with this fingerprint.
+    #[must_use]
+    pub fn issued_file(&self, proxy: &str) -> PathBuf {
+        self.dir.join("issued").join(format!("{proxy}.txt"))
+    }
+
+    /// The control key that signs records, from the keyring of this computer when it has one, else from the file `control.key`
+    /// ([`crate::keychain`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Keychain::control_keys`].
+    pub fn control_keys(&self, create: bool) -> Result<crate::keychain::HeldControl, Failure> {
+        self.keychain.control_keys(self, create)
     }
 
     #[must_use]
@@ -185,28 +224,7 @@ impl Home {
     /// A usage failure (64) for a name that cannot be one or a site that is no host name, (78) for a file that is damaged,
     /// (74) for the disk.
     pub fn site_id(&self, name: &str, site: Option<&str>, rng: &mut dyn azul_crypto::Rng) -> Result<[u8; 16], Failure> {
-        if !valid_name(name) {
-            return Err(Failure::usage(format!("{name:?} cannot name a proxy")));
-        }
-        let file = match site {
-            None => name.to_string(),
-            Some(host) if crate::store::valid_site_name(host) && host.len() + name.len() < 250 => format!("{name}@{host}"),
-            Some(host) => return Err(Failure::usage(format!("{host:?} is not a host name that fits: lower case letters, digits, - and . (for example pages.example.org), not more than {} characters with the name of the proxy", 249 - name.len()))),
-        };
-        let path = self.sites_dir().join(file);
-        if path.is_file() {
-            let bytes = perm::read_capped(&path, crate::strict::MAX_BYTES as u64)?;
-            let text = String::from_utf8(bytes).map_err(|_| Failure::config("site-id", format!("{} is not text", path.display())))?;
-            let mut lines = Lines::new("a site id", &text, SITE_HEADER)?;
-            let id = unhex::<16>(lines.line("id")?).ok_or_else(|| Failure::config("site-id", format!("{} has no id of 32 hexadecimal digits", path.display())))?;
-            lines.end()?;
-            return Ok(id);
-        }
-        let mut id = [0u8; 16];
-        rng.fill(&mut id).map_err(|_| Failure::new(exit::FAILED, "entropy", "the random source of this computer did not answer"))?;
-        perm::make_private_dir(&self.sites_dir())?;
-        perm::write_file(&path, format!("{SITE_HEADER}\nid {}\n", hex(&id)).as_bytes(), 0o600, false)?;
-        Ok(id)
+        azlin_sdt::proxy::site_id(&self.dir, name, site, rng).map_err(|error| proxy_failure(&error))
     }
 
     /// Writes (or replaces) a record.
@@ -249,26 +267,15 @@ impl Home {
         names
     }
 
-    /// The owner's keys. With `create` they are made when there are none.
+    /// The owner's keys. With `create` they are made when there are none. They are in the keyring of this
+    /// computer when it has one, else in the file `owner.key` ([`crate::keychain`]).
     ///
     /// # Errors
     ///
-    /// A failure (2) when there are none and `create` is false, (78) for a file that is open to others or is
-    /// no key file, (74) for the disk.
-    pub fn owner_keys(&self, create: bool) -> Result<OwnerKeys, Failure> {
-        let path = self.owner_key_file();
-        if !path.is_file() {
-            if !create {
-                return Err(Failure::new(exit::REFUSED, "no-owner-key", format!("there is no owner key at {}: it is made when the first page is packaged", path.display())));
-            }
-            let keys = OwnerKeys::generate(Suite::V1, &mut OsRng).map_err(|error| Failure::new(exit::FAILED, "entropy", error.detail))?;
-            perm::write_file(&path, keys.to_text().as_bytes(), 0o600, false)?;
-            return Ok(keys);
-        }
-        let bytes = perm::read_capped(&path, MAX_KEY_FILE_BYTES as u64)?;
-        perm::check_private(&path, "it holds the keys of the owner")?;
-        let text = String::from_utf8(bytes).map_err(|_| Failure::config("owner-key", format!("{} is not text", path.display())))?;
-        OwnerKeys::from_text(&text).map_err(|error| Failure::config("owner-key", format!("{}: {}", path.display(), error.detail)))
+    /// A failure (2) when there are none and `create` is false, (77) when the person declined the keyring's
+    /// prompt, (78) when the keys are damaged or a file is open to others, (1) or (74) for the keyring and the disk.
+    pub fn owner_keys(&self, create: bool) -> Result<Held, Failure> {
+        self.keychain.owner_keys(self, create)
     }
 }
 

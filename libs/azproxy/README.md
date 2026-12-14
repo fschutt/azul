@@ -109,14 +109,135 @@ server configs: one that knows the hybrid groups only, one that knows the classi
 hybrid group gets a classical group, and `azproxy status` counts those. `install --tls-require-post-quantum` refuses such
 a browser.
 
+## The owner's key
+
+The keys that sign a page and open it again are one entry of the system keyring: service `io.azlin.azproxy`, item
+`owner-key`, the text of the key file (versioned by its first line and its suite number). AzDrive reads the same
+entry. The entry is there in a build with the cargo feature `keyring`; that feature links libazul, so the build for a
+server never has it, and it is not on by default. Without it, or on a computer whose system says it has no keyring,
+the keys are the file `owner.key` in the folder of azproxy (mode 0600), as before.
+
+Only `package` and `connect --pin-owner` reach for the key. The program makes its keyring at start behind a gate that
+is open for those two commands and closed for every other one, and it calls nothing until a command needs the key.
+A file of the first version moves into the keyring once: the keys are put there, read back and compared, and only then
+is the file removed, with one line on the error output. A keyring that does not give the keys back leaves the file. A
+keyring and a file that hold different keys stop the command and change nothing.
+
+The build for the owner is `cargo build -p azlin-azproxy --release --features keyring`. The build for a server stays
+`--no-default-features` (`libs/deliver/build-server-binaries.sh` does that). `keyring` is not a default feature: a default
+feature would link libazul into `cargo test -p azlin-azproxy` of the workflow `server-tools.yml`, and that runner has none.
+
+The feature has been compiled on a runner (`cargo check --features keyring`). Its two tests (`keychain_test.rs`, behind
+`#[cfg(feature = "keyring")]`) run in one runner step only: `cargo build -p azul-dll --features build-dll` (with the
+generated code), then `AZ_LINK_PATH=<folder of libazul> cargo test -p azlin-azproxy --features keyring --lib keychain`.
+That step does not use the system keyring. It makes the keyring of the system and never asks it: no entry is read or
+written. It also shows that a command that needs no key gets the keyring behind a closed gate, which turns every call away
+before the system is asked. The other tests use a keyring in memory, which is not the system keyring. What the system
+keyring does (its prompt, its entry) is untested until `azproxy package` runs with this build on a computer that has one.
+
+## The record of a proxy
+
+`azproxy connect` keeps one file per proxy in the folder of azproxy on this computer (`proxies/NAME`). The lines are in a
+fixed order: `azproxy-record 1`, `login`, `ssh-port`, `key`, `bind`, `port`, `bridge-public`, `version`, then, when there
+are any, `object`, `drive` and `publisher`.
+
+`object` is the file the proxy follows (or the address of a public link). `drive` says in which drive that object is:
+`bucket ENDPOINT NAME` for an S3 bucket (the endpoint in lower case, without a closing `/`), or `folder HOST PATH` for a
+folder (`localhost` for any address of the computer the program runs on). The line makes a wrong drive impossible to use
+by accident. A program that puts a file there compares the line with its own drives. `/deploy` of AzDrive puts the page into
+the drive of AzDrive that has this identity and into no drive that only has the same name. It names the drive it used in its
+message. It refuses, and puts nothing anywhere, when the record has no `drive` line (written before the line existed:
+connect again), when AzDrive has no such drive (a folder of the server is not a folder of this computer), and when the
+only such drive is encrypted (a proxy reads plain files). A bucket without the encryption gets an upload of the one file.
+
+The record belongs to a proxy, not to a site: the last `connect` for a proxy wins. When several proxies are installed,
+`/deploy NAME` names one.
+
+## Signed records (the first part of the control plane)
+
+After the install the owner changes a proxy with signed records, not with ssh. This part reads, checks and applies a
+bundle of them. It does not fetch anything yet.
+
+A record is one line of strict JSON, signed with the owner's control key (suite 3: Ed25519 and ML-DSA-87 together, through
+the signature role of `azlin-crypto`). A bundle is the file `azproxy-records 1`, then each record followed by its line
+`sig HEX`. The signature covers the bytes of the line, and a line that is not written in the one way a record is written
+is refused. Every record names the proxy it is for (the fingerprint of the key of the proxy), a counter `seq` and the
+time it was issued.
+
+* `azproxy trust KEYFILE` (on the server) sets the one owner key a proxy takes records from. Another key is refused unless
+  `--replace` is given.
+* `azproxy apply FILE` (on the server) checks each record: the signature, the proxy, the counter and the date (at most a
+  day ahead). A record that fails a check changes nothing, takes no counter, and the others go on. Exit status 0 when
+  every record was applied or was applied before, 2 when one was refused.
+* A `page` record with state `removed` moves the folder of the site to `sites/.removed/HOST-TIME`. Nothing is deleted.
+  The proxy stops serving the site within a second. A site that is not there is taken away already.
+* A `proxy` record writes the settings of `limits.txt`. They are read when the proxy starts again: over the built-in
+  settings and the settings file, under the `--limit` flags of the person at the server. Each setting is checked the way a
+  flag is, and a record with one bad setting is refused whole. The next `proxy` record replaces the settings, it does not
+  add to them.
+
+The counters are kept in `control/seen.txt`. There is one for the proxy and one for each site, so a bundle with a record
+for each of two sites is taken whole (the design said one counter for each kind; that would refuse the second site).
+A damaged counter file stops every record. A new empty file would take old records again, so the program never makes one.
+
+### The owner's side
+
+The owner makes the records on the computer that installed the proxy.
+
+* `azproxy control-key` prints the public half of the control key, and makes the key at the first run. The secret half is
+  an entry of the keyring (service `io.azlin.azproxy`, item `control-key`) in a build with the `keyring` feature, and the
+  file `control.key` (mode 0600) in the folder of azproxy otherwise, or when the system has no keyring. It is never
+  printed. `azproxy install` makes the key if there is none and gives the public half to the proxy, which takes it as the
+  only key it takes records from. A proxy that has another owner key keeps it, and `install` says so; to change the owner
+  on purpose, run `azproxy trust KEYFILE --replace` on the server.
+* `azproxy site remove HOST (--proxy NAME | --root DIR) [--out FILE] [--yes]` signs a removal and sends it. It asks once
+  before it does anything, and not at all with `--yes`. Without a terminal and without `--yes` it does nothing.
+* `azproxy set NAME=VALUE... (--proxy NAME | --root DIR) [--out FILE] [--no-restart]` signs the settings and sends them.
+  Each value is checked here as the proxy checks it, and again on the server. The record holds the settings whole: a
+  setting that is not named is at its built-in value. After the settings are applied the service is restarted, unless
+  `--no-restart` is given.
+* `--proxy NAME` sends the bundle over ssh (the host key is checked first, as for every command). The bundle travels in the
+  script on the standard input, so it is in no argument list and no file is made on either computer. The script runs
+  `azproxy apply` as the user the proxy runs as. `--root DIR` applies it to a proxy of this computer. `--out FILE` writes
+  the bundle and sends nothing: give the file to the server by any means and run `azproxy apply FILE` there.
+* The counter of a record is the time now, or one above the last one issued for the same counter, whichever is more. The
+  last ones are in `issued/FINGERPRINT.txt` in the folder of azproxy, written before the bundle leaves.
+
+### The pull of a control link
+
+The owner publishes a bundle at a public link, the same kind of link a page has. The proxy follows it:
+
+* `azproxy control-link LINK (--proxy NAME | --root DIR)` ties the proxy to the link (`--remove` unties it). The link has no
+  `#pk`: records are taken from the owner key the proxy was given.
+* The proxy asks the link every `poll-seconds` with the ETag of the last bundle (an answer 304 costs one small request),
+  with the same fetch code as the page link, and hands a new bundle to `apply`. The wait doubles up to `backoff-seconds`
+  while the link cannot be reached. The bundle is at most 256 KiB; a bundle that is bigger is refused with its size.
+* A record that was applied before is no error: a bundle that is made again holds the records of before. `apply` says
+  "already applied" for them and its exit status stays 0.
+* `--out FILE` of `site remove` and `set` adds the new records to the file that is there (the oldest go when the file
+  is full), so that a proxy that was offline takes what it missed. A file of records is for one proxy.
+* New settings are read when the proxy starts. A bundle that changes them ends the running proxy with status 75, and
+  the service manager starts it again (the unit has `Restart=on-failure` and waits 5 seconds). A proxy that was started
+  without a service manager has to be started again by hand.
+* `azproxy status` has a line `control` with the link and how the last look went. A bundle that was refused as a whole is
+  not asked for again until it changes, except when the proxy has no owner key yet: the key that comes later must take it.
+
+What is rough: the records at a public link are not sealed (the settings in them can be read by anyone with the link); a
+record dated more than a day ahead of the clock of the proxy is refused and the bundle is not asked for again until it
+changes; there is no signed status that goes back to the owner.
+
+Not built yet: sealing a record to the key of the proxy, the record kind `keys`, the page states `live` and `paused`, a key
+export for the control key (the backup of the owner key has the same gap), and a check that the proxy is healthy after
+the restart.
+
 ## What is not here yet
 
-* The control plane (records of what is installed, limits as settings from the owner's side, uninstall), the exchange of
-  keys at install, and an optimisation of the pages.
+* The rest of the control plane (the pull of a control link, and uninstall), and an
+  optimisation of the pages.
 * Certificates from a certificate authority over ACME (a certificate is a file you give it).
 * The certificate and key in the secrets store (`libs/azlin-secrets`); today they are a 0600 file in the state folder.
-* The key of the owner in the keyring, the pinned publisher and the exchange of keys at install: the owner key is a file
-  on the owner's computer, and the proxy takes the first publisher it sees unless one is pinned.
+* The pinned publisher and the exchange of keys at install: the proxy takes the first publisher it sees unless one is
+  pinned.
 * A signed self-update.
 
 ## Tests

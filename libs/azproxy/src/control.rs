@@ -1,0 +1,344 @@
+//! What a proxy does with signed records ([`crate::records`]).
+//!
+//! The proxy keeps three files in `<root>/control/`:
+//!
+//! * `owner.pub`: the public control key of the owner, the only key a record is taken from. It is set once (by
+//!   `azproxy trust`, later by the key exchange of the install) and changed only on purpose.
+//! * `seen.txt`: the highest `seq` applied for each counter (`proxy`, and `page:HOST` for each site). A record whose `seq`
+//!   is not above it is refused, so a record cannot be played again. A file that is damaged stops every record: it is
+//!   never made new silently, because that would let old records in again.
+//! * `limits.txt`: the settings of the last `proxy` record. They are read when the proxy starts, over the built-in
+//!   settings and the settings file, and under the `--limit` flags of the person at the server.
+//!
+//! A record is applied whole or not at all. A refused record changes nothing, takes no `seq`, and is a line in the
+//! report, never a crash. The records of one bundle are taken in order and do not stop each other.
+
+use std::{collections::BTreeMap, fs, path::PathBuf};
+
+use azdrive_cli::tools::{
+    exit::{self, Failure},
+    perm,
+};
+use azul_crypto::sig::VerifyKeys;
+
+use crate::{
+    limits::Limits,
+    records::{self, Body, Entry, PageState, Record, Refusal, MAX_SKEW_SECONDS},
+    store::Store,
+};
+
+/// The first line of `control/seen.txt`.
+pub const SEEN_HEADER: &str = "azproxy-seen 1";
+/// The first line of `control/limits.txt`.
+pub const LIMITS_HEADER: &str = "azproxy-limits 1";
+/// What `apply` says when settings were written: the sentence a person reads, and the words the owner's side looks for to
+/// restart the service.
+pub const RESTART_HINT: &str = "sudo systemctl restart azproxy";
+/// The most counters the proxy remembers: one for the proxy and one for each site.
+pub const MAX_SEEN: usize = 4096;
+/// The most bytes of the files of this folder that are read.
+const MAX_FILE_BYTES: u64 = 256 * 1024;
+
+pub(crate) fn dir(store: &Store) -> PathBuf {
+    store.root().join("control")
+}
+
+fn owner_file(store: &Store) -> PathBuf {
+    dir(store).join("owner.pub")
+}
+
+fn seen_file(store: &Store) -> PathBuf {
+    dir(store).join("seen.txt")
+}
+
+fn limits_file(store: &Store) -> PathBuf {
+    dir(store).join("limits.txt")
+}
+
+/// Whether the proxy has an owner key to take records from.
+#[must_use]
+pub fn has_owner(store: &Store) -> bool {
+    owner_file(store).is_file()
+}
+
+/// What `trust` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trusted {
+    /// The key is set now.
+    Set,
+    /// The same key was set already.
+    Unchanged,
+    /// Another key was set, and it is replaced (`replace` was given).
+    Replaced,
+}
+
+/// Makes `text` (the public control key of the owner) the key records are taken from.
+///
+/// # Errors
+///
+/// A usage failure (64) for text that is no such key, a refusal (2) for a proxy that trusts another key already (unless
+/// `replace`), an IO failure (74).
+pub fn trust(store: &Store, text: &str, replace: bool) -> Result<Trusted, Failure> {
+    let new = records::public_from_text(text).map_err(|refusal| Failure::usage(format!("trust: {refusal}")))?;
+    let file = owner_file(store);
+    let state = match read_trusted(store)? {
+        Some(old) if old.to_bytes() == new.to_bytes() => return Ok(Trusted::Unchanged),
+        Some(_) if !replace => {
+            return Err(Failure::new(
+                exit::REFUSED,
+                "owner-key-set",
+                "this proxy takes records from another owner key already. To change it on purpose, run trust again with --replace",
+            ))
+        }
+        Some(_) => Trusted::Replaced,
+        None => Trusted::Set,
+    };
+    perm::make_private_dir(&dir(store))?;
+    perm::write_file(&file, records::public_text(&new).as_bytes(), 0o600, true)?;
+    Ok(state)
+}
+
+fn read_trusted(store: &Store) -> Result<Option<VerifyKeys>, Failure> {
+    let file = owner_file(store);
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let bytes = perm::read_capped(&file, MAX_FILE_BYTES)?;
+    let text = String::from_utf8(bytes).map_err(|_| Failure::config("owner-key-damaged", format!("{} is not text", file.display())))?;
+    records::public_from_text(&text).map(Some).map_err(|refusal| Failure::config("owner-key-damaged", format!("{}: {refusal}", file.display())))
+}
+
+/// The counters of the records that were applied, and the highest `seq` of each.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    counters: BTreeMap<String, u64>,
+}
+
+impl Seen {
+    /// The highest `seq` applied for `counter`, or 0.
+    #[must_use]
+    pub fn get(&self, counter: &str) -> u64 {
+        self.counters.get(counter).copied().unwrap_or(0)
+    }
+
+    /// Notes that `seq` was applied for `counter`.
+    pub fn set(&mut self, counter: &str, seq: u64) {
+        self.counters.insert(counter.to_string(), seq);
+    }
+
+    /// Reads the file of the proxy. No file is no counter yet.
+    ///
+    /// # Errors
+    ///
+    /// A config failure (78) for a file that is damaged: it is not read as empty.
+    pub fn load(store: &Store) -> Result<Seen, Failure> {
+        Seen::load_file(&seen_file(store))
+    }
+
+    /// Writes the file of the proxy.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn save(&self, store: &Store) -> Result<(), Failure> {
+        perm::make_private_dir(&dir(store))?;
+        self.save_file(&seen_file(store))
+    }
+
+    /// Reads a file of counters at `file` (the owner keeps one for the counters it has issued).
+    ///
+    /// # Errors
+    ///
+    /// As [`Seen::load`].
+    pub fn load_file(file: &std::path::Path) -> Result<Seen, Failure> {
+        if !file.is_file() {
+            return Ok(Seen::default());
+        }
+        let bytes = perm::read_capped(file, MAX_FILE_BYTES)?;
+        let damaged = |why: String| Failure::config("seen-damaged", format!("{} is damaged ({why}). Records are refused until you look at it: it holds what was applied, and a new empty file would take old records again", file.display()));
+        let text = String::from_utf8(bytes).map_err(|_| damaged("not text".to_string()))?;
+        let mut lines = text.lines();
+        if lines.next() != Some(SEEN_HEADER) {
+            return Err(damaged(format!("the first line is not {SEEN_HEADER:?}")));
+        }
+        let mut seen = Seen::default();
+        for line in lines {
+            let (counter, number) = line.rsplit_once(' ').ok_or_else(|| damaged(format!("the line {line:?} is not \"COUNTER NUMBER\"")))?;
+            let number: u64 = number.parse().map_err(|_| damaged(format!("{number:?} is no number")))?;
+            if seen.counters.len() >= MAX_SEEN || seen.counters.insert(counter.to_string(), number).is_some() {
+                return Err(damaged(format!("the counter {counter:?} is there twice, or there are too many")));
+            }
+        }
+        Ok(seen)
+    }
+
+    /// Writes the counters to `file` (its folder must be there).
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn save_file(&self, file: &std::path::Path) -> Result<(), Failure> {
+        let mut text = format!("{SEEN_HEADER}\n");
+        for (counter, number) in &self.counters {
+            text.push_str(&format!("{counter} {number}\n"));
+        }
+        perm::write_file(file, text.as_bytes(), 0o600, true)
+    }
+}
+
+/// What a bundle did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// One line for each record, in order.
+    pub lines: Vec<String>,
+    /// The records that were applied.
+    pub applied: usize,
+    /// The records that were refused, the `replayed` ones included.
+    pub refused: usize,
+    /// Of the refused records, the ones whose counter is not above the one applied: the same record again, or an older one.
+    /// A bundle that is made again with the records of before holds such records, and they are not an error.
+    pub replayed: usize,
+    /// The settings changed: they are read when the proxy starts again.
+    pub restart: bool,
+}
+
+/// The text of a bundle file, capped at the size of a bundle (a bundle that is longer is refused by [`apply`] with its own sentence).
+///
+/// # Errors
+///
+/// An IO failure (74), a config failure (78) for a file that is not text.
+pub fn read_bundle(path: &std::path::Path) -> Result<String, Failure> {
+    let bytes = perm::read_capped(path, records::MAX_BUNDLE_BYTES as u64 + 1)?;
+    String::from_utf8(bytes).map_err(|_| Failure::config("bundle-not-text", format!("{} is not text", path.display())))
+}
+
+/// Checks and applies the records of a bundle.
+///
+/// # Errors
+///
+/// A refusal (2) for a proxy that trusts no owner key yet, or a bundle that is none; a config failure (78) for a
+/// damaged `seen.txt` or key file; an IO failure (74). A record that is refused is not an error: it is a line of the
+/// report.
+pub fn apply(store: &Store, bundle: &str, now: u64) -> Result<Report, Failure> {
+    let owner = read_trusted(store)?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this proxy trusts no owner key yet: run azproxy trust with the public control key of the owner"))?;
+    let proxy = proxy_fingerprint(store)?;
+    let entries = records::parse_bundle(bundle).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
+    let mut seen = Seen::load(store)?;
+    let mut report = Report::default();
+    for entry in &entries {
+        match one(store, &owner, &proxy, &seen, now, entry) {
+            Ok((record, said, restart)) => {
+                seen.set(&record.counter(), record.seq);
+                seen.save(store)?;
+                report.applied += 1;
+                report.restart |= restart;
+                report.lines.push(format!("applied {} seq {}: {said}", record.kind(), record.seq));
+            }
+            Err(refusal) => {
+                report.refused += 1;
+                report.replayed += usize::from(refusal.code == "record-replayed");
+                report.lines.push(format!("refused: {refusal}"));
+            }
+        }
+    }
+    Ok(report)
+}
+
+/// The fingerprint of the proxy of `store`: what a record for it names.
+///
+/// # Errors
+///
+/// A failure when the proxy has no key yet or the key file is damaged.
+pub fn proxy_fingerprint(store: &Store) -> Result<String, Failure> {
+    Ok(records::fingerprint(&store.bridge_key()?.slot_public()))
+}
+
+/// One record: its checks, and what it does. Nothing is changed unless every check passes.
+fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, entry: &Entry) -> Result<(Record, String, bool), Refusal> {
+    let record = records::open(owner, now, entry)?;
+    if record.proxy != proxy {
+        return Err(Refusal::new("record-proxy", "this record is made for another proxy"));
+    }
+    if record.issued > now.saturating_add(MAX_SKEW_SECONDS) {
+        return Err(Refusal::new("record-future", format!("this record is dated {} seconds ahead of the clock of this proxy (the most is {MAX_SKEW_SECONDS})", record.issued - now)));
+    }
+    let have = seen.get(&record.counter());
+    if record.seq <= have {
+        return Err(Refusal::new("record-replayed", format!("seq {} is not above {have}, which was applied already", record.seq)));
+    }
+    let apply_failed = |failure: Failure| Refusal::new("record-apply", failure.message);
+    let (said, restart) = match &record.body {
+        Body::Page { host, state: PageState::Removed } => (remove_site(store, host, now).map_err(apply_failed)?, false),
+        Body::Page { state, .. } => return Err(Refusal::new("record-unsupported", format!("the page state {} is not built yet: only removed is", state.word()))),
+        Body::Proxy { limits } => (write_limits(store, limits).map_err(apply_failed)?, true),
+    };
+    Ok((record, said, restart))
+}
+
+/// Takes a site away: its folder moves to `sites/.removed/HOST-TIME`, and the proxy stops serving it within a second.
+/// Nothing is deleted. A site that is not there is taken away already.
+fn remove_site(store: &Store, host: &str, now: u64) -> Result<String, Failure> {
+    let from = store.site(host)?.root().to_path_buf();
+    if !from.is_dir() {
+        return Ok(format!("site {host} was not there"));
+    }
+    let graveyard = store.sites_dir().join(".removed");
+    perm::make_private_dir(&graveyard)?;
+    let mut to = graveyard.join(format!("{host}-{now}"));
+    let mut number = 1;
+    while to.exists() {
+        number += 1;
+        if number > 1000 {
+            return Err(Failure::new(exit::REFUSED, "graveyard-full", format!("{} holds 1000 folders of {host} from the same second", graveyard.display())));
+        }
+        to = graveyard.join(format!("{host}-{now}-{number}"));
+    }
+    fs::rename(&from, &to).map_err(|error| Failure::io(&from.display().to_string(), &error))?;
+    Ok(format!("site {host} taken away; its folder is kept as {}", to.display()))
+}
+
+/// Writes the settings of a `proxy` record, after every one of them was checked the way `--limit` is.
+fn write_limits(store: &Store, limits: &[(String, u64)]) -> Result<String, Failure> {
+    let mut check = Limits::default();
+    for (name, value) in limits {
+        check.set(name, &value.to_string()).map_err(|failure| Failure::usage(failure.message.replace("--limit ", "")))?;
+    }
+    check.check()?;
+    let mut text = format!("{LIMITS_HEADER}\n");
+    let mut sorted: Vec<&(String, u64)> = limits.iter().collect();
+    sorted.sort();
+    for (name, value) in sorted {
+        text.push_str(&format!("{name} {value}\n"));
+    }
+    perm::make_private_dir(&dir(store))?;
+    perm::write_file(&limits_file(store), text.as_bytes(), 0o600, true)?;
+    Ok(format!("{} settings written; they take effect when the proxy starts again", limits.len()))
+}
+
+/// Puts the settings of the last `proxy` record over `limits`. No file leaves `limits` as it is.
+///
+/// # Errors
+///
+/// A config failure (78) for a file that is damaged or holds a setting this program does not know.
+pub fn load_limits(store: &Store, limits: &mut Limits) -> Result<(), Failure> {
+    let file = limits_file(store);
+    if !file.is_file() {
+        return Ok(());
+    }
+    let bytes = perm::read_capped(&file, MAX_FILE_BYTES)?;
+    let damaged = |why: String| Failure::config("limits-damaged", format!("{} is damaged ({why})", file.display()));
+    let text = String::from_utf8(bytes).map_err(|_| damaged("not text".to_string()))?;
+    let mut lines = text.lines();
+    if lines.next() != Some(LIMITS_HEADER) {
+        return Err(damaged(format!("the first line is not {LIMITS_HEADER:?}")));
+    }
+    for line in lines {
+        let (name, value) = line.split_once(' ').ok_or_else(|| damaged(format!("the line {line:?} is not \"NAME VALUE\"")))?;
+        limits.set(name, value).map_err(|failure| damaged(failure.message))?;
+    }
+    limits.check().map_err(|failure| damaged(failure.message))
+}
+
+#[cfg(test)]
+#[path = "control_test.rs"]
+mod tests;

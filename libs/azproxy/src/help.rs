@@ -57,6 +57,36 @@ static PUSH_FLAGS: [Flag; 4] = [
 
 static ACCEPT_FLAGS: [Flag; 4] = [CONFIG_FLAG, ROOT_FLAG, SITE_FLAG, LIMIT_FLAG];
 
+static TRUST_FLAGS: [Flag; 3] = [
+    CONFIG_FLAG,
+    ROOT_FLAG,
+    Flag { name: "replace", value: None, help: "replace the owner key this proxy takes records from (without it a proxy that has one refuses another)" },
+];
+
+static APPLY_FLAGS: [Flag; 2] = [CONFIG_FLAG, ROOT_FLAG];
+
+const OUT_FLAG: Flag = Flag { name: "out", value: Some("FILE"), help: "write the signed records to this file and send nothing; it is replaced when it is there" };
+
+static SITE_REMOVE_FLAGS: [Flag; 4] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "the proxy installed from this computer; the records go to it over ssh" },
+    Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer; the records are applied to it (run as the user the proxy runs as)" },
+    OUT_FLAG,
+    Flag { name: "yes", value: None, help: "do not ask; needed when there is no terminal to ask on" },
+];
+
+static CONTROL_LINK_FLAGS: [Flag; 3] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "the proxy installed from this computer; it is told over ssh" },
+    Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer (run as the user the proxy runs as)" },
+    Flag { name: "remove", value: None, help: "the proxy follows no control link from now on" },
+];
+
+static SET_FLAGS: [Flag; 4] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "the proxy installed from this computer; the records go to it over ssh" },
+    Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer; the records are applied to it (run as the user the proxy runs as)" },
+    OUT_FLAG,
+    Flag { name: "no-restart", value: None, help: "write the settings and leave the running proxy as it is (it reads them when it starts again)" },
+];
+
 static PACKAGE_FLAGS: [Flag; 7] = [
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy the file is for (made by install); the file is sealed to its key (required)" },
     Flag { name: "site", value: Some("HOST"), help: "the site of the proxy the page is for, when the proxy has more than one; each site has its own id" },
@@ -91,12 +121,12 @@ static PROBE_FLAGS: [Flag; 3] = [
 
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 17] = [
+pub static COMMANDS: [Command; 23] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
         usage: "install --ssh USER@HOST[:PORT] --key FILE [--name NAME] [--binary FILE] [--port N] [--bind ADDRESS] [--https-bind ADDRESS [--https-port N] [--redirect-port N] [--tls-require-post-quantum]] [--host-key SHA256:...]",
-        details: "Four steps. Connect: the host key is confirmed first and checked on every later run. Copy: the program goes to a private folder. Install: the user azproxy, its folders, the program, the key of the proxy and a systemd service. Check: the service is active and answers.\n\nYou can run it again and again. What is as wanted is left alone. A program that changed is replaced and the service is restarted. The settings are kept unless --port, --bind or an HTTPS flag is given. The user needs root, or sudo without a password.\n\nHTTPS is on when --https-bind is given. The proxy then listens on that address for HTTPS (port 443) and on port 80 for a redirect to HTTPS. Plain HTTP is never served on a public address. Put a certificate in place with azproxy cert. Until then the HTTPS port refuses handshakes and the redirect answers 503.\n\nA visitor whose browser lists a post-quantum key exchange gets one. Any other visitor gets a classical key exchange. With --tls-require-post-quantum that visitor gets no answer.\n\nThe program for the server is a static Linux binary. Build it with --no-default-features and a musl target. The error says the exact command when it is not found.",
+        details: "Four steps. Connect: the host key is confirmed first and checked on every later run. Copy: the program goes to a private folder. Install: the user azproxy, its folders, the program, the key of the proxy, the public control key of this computer (made at the first run, see azproxy help control-key) and a systemd service. A proxy that takes records from another owner key already keeps it, and the command says so. Check: the service is active and answers.\n\nYou can run it again and again. What is as wanted is left alone. A program that changed is replaced and the service is restarted. The settings are kept unless --port, --bind or an HTTPS flag is given. The user needs root, or sudo without a password.\n\nHTTPS is on when --https-bind is given. The proxy then listens on that address for HTTPS (port 443) and on port 80 for a redirect to HTTPS. Plain HTTP is never served on a public address. Put a certificate in place with azproxy cert. Until then the HTTPS port refuses handshakes and the redirect answers 503.\n\nA visitor whose browser lists a post-quantum key exchange gets one. Any other visitor gets a classical key exchange. With --tls-require-post-quantum that visitor gets no answer.\n\nThe program for the server is a static Linux binary. Build it with --no-default-features and a musl target. The error says the exact command when it is not found.",
         flags: &INSTALL_FLAGS,
         positionals: 0,
         examples: &["azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --binary target/x86_64-unknown-linux-musl/release/azproxy", "azproxy install --ssh root@pages.example.org --key ~/.ssh/id_ed25519 --name pages --https-bind 0.0.0.0"],
@@ -129,10 +159,64 @@ pub static COMMANDS: [Command; 17] = [
         examples: &["sudo -u azproxy azproxy accept /tmp/site.sdt"],
     },
     Command {
+        name: "trust",
+        summary: "set the owner key a proxy takes signed records from (run on the server)",
+        usage: "trust KEYFILE [--config FILE] [--root DIR] [--replace]",
+        details: "KEYFILE is the public control key of the owner (a text file that starts with azproxy-control-public 1). The proxy keeps it in control/owner.pub and takes records signed by it, and by nothing else. A proxy that has a key refuses another one unless you give --replace: changing the owner is done on purpose, at the server.",
+        flags: &TRUST_FLAGS,
+        positionals: 1,
+        examples: &["sudo -u azproxy azproxy trust /tmp/owner-control.pub"],
+    },
+    Command {
+        name: "apply",
+        summary: "apply a bundle of signed records from the owner (run on the server)",
+        usage: "apply FILE [--config FILE] [--root DIR]",
+        details: "FILE is a bundle of records (azproxy-records 1), each with the signature of the owner's control key. Every record is checked: the signature, that it is made for this proxy, that its counter is above the last one applied, and that its date is not more than a day ahead. A record that fails a check changes nothing and the others go on. A page record with state removed moves the folder of the site to sites/.removed/ (nothing is deleted). A proxy record writes the settings that are read when the proxy starts again, over the settings file and under --limit. Exit status: 0 when every record was applied or was applied before, 2 when one was refused.",
+        flags: &APPLY_FLAGS,
+        positionals: 1,
+        examples: &["sudo -u azproxy azproxy apply /tmp/records.txt"],
+    },
+    Command {
+        name: "control-key",
+        summary: "print the public control key of this computer (made at the first run)",
+        usage: "control-key",
+        details: "The control key signs the records that change a running proxy: the removal of a site and the settings. It is a key of suite 3 (Ed25519 and ML-DSA-87 together). Its secret half is an entry of the keyring of this computer (service io.azlin.azproxy, item control-key) in a build that has the keyring feature, and the file control.key (mode 0600) in the folder of azproxy otherwise, or when the system has no keyring. It is never printed.\n\nThis prints the public half: a text of three lines. Give it to the proxy once, on the server, with azproxy trust. Redirect it to a file: azproxy control-key > owner-control.pub",
+        flags: &[],
+        positionals: 0,
+        examples: &["azproxy control-key > owner-control.pub"],
+    },
+    Command {
+        name: "site",
+        summary: "take a site away from a proxy (signed with the control key)",
+        usage: "site remove HOST (--proxy NAME | --root DIR) [--out FILE] [--yes]",
+        details: "Signs a record that says the site HOST is removed, for the one proxy named, and sends it. The proxy checks the signature against the owner key it was given (azproxy trust), that the record is for it, and that its counter is above the last one. It then moves the folder of the site to sites/.removed/HOST-TIME and stops serving the host within a second. Nothing is deleted: the folder, with its versions and its certificate, stays there until you remove it by hand.\n\nIt asks once before it does anything, and not at all with --yes. With --out the signed records are written to a file and nothing is sent: give the file to the server by any means and run azproxy apply there.",
+        flags: &SITE_REMOVE_FLAGS,
+        positionals: 2,
+        examples: &["azproxy site remove old.example.org --proxy pages"],
+    },
+    Command {
+        name: "set",
+        summary: "change the settings of a proxy (signed with the control key)",
+        usage: "set NAME=VALUE... (--proxy NAME | --root DIR) [--out FILE] [--no-restart]",
+        details: "Signs a record with the settings, for the one proxy named, and sends it. The names are the ones of azproxy help limits. Every value is checked here the way the proxy checks it, and again on the server. The record holds the settings of the proxy whole: a setting that is not in it is at its built-in value, so give every one that you want to keep changed.\n\nThe proxy reads the settings when it starts. After they are applied the service is restarted (a second without an answer), unless you give --no-restart. The settings of the file /etc/azproxy/azproxy.conf and the flags of the service are under them; the --limit flags of a run at the server are over them.",
+        flags: &SET_FLAGS,
+        positionals: 64,
+        examples: &["azproxy set poll-seconds=30 sites=4 --proxy pages"],
+    },
+    Command {
+        name: "control-link",
+        summary: "tie a proxy to the public link where the owner publishes records",
+        usage: "control-link (LINK | --remove) (--proxy NAME | --root DIR)",
+        details: "The owner publishes a bundle of signed records at a public link, the same kind of link a page has: https://drive.azlin.io/l/abcdefghijkl. The proxy asks it every poll-seconds with the tag of the last bundle it took (the answer 304 costs one small request), checks every record, and applies the ones that are new. The link needs no #pk: the key a record is taken from is the owner key the proxy was given (azproxy trust, or install). Anyone who can write at the link can only offer records that the control key of the owner must have signed.\n\nA record that was applied before is no error: a bundle that is made again holds the records of before. New settings are read when the proxy starts. A bundle that changes them ends the running proxy with status 75, and the service manager starts it again (5 seconds). A link that is gone or does not answer changes nothing that was applied. azproxy status says how the last look went.\n\nThe bundle is a file of at most 256 KiB. Make it with --out of azproxy site remove and azproxy set: a file that is there already gets the new records added (the oldest go when it is full), so that a proxy that was offline takes what it missed. The records at a public link are not sealed: the settings in them can be read by anyone who has the link.",
+        flags: &CONTROL_LINK_FLAGS,
+        positionals: 1,
+        examples: &["azproxy control-link https://drive.azlin.io/l/abcdefghijkl --proxy pages"],
+    },
+    Command {
         name: "connect",
         summary: "tie a proxy to a place on a drive (tests, and drive links)",
         usage: "connect PLACE-FILE (--proxy NAME | --root DIR) [--site HOST] [--pin-owner] [--publisher HEX]",
-        details: "The place file is text:\n\n  azproxy-place 1\n  link /home/me/.config/azdrive/drive.json\n  object pages/site.sdt\n  follow latest\n\n`link` is the drive link file of AzDrive and azdrive (a `folder /path` stands in for a drive that is a folder on the server). `follow latest` is the one rule this version has: the proxy takes the newest file at `object` that it can verify. A line `publisher HEX` makes the proxy refuse a file signed by any other key.\n\nThe link and its credentials are read on this computer and sent over ssh with the place; nothing secret is in an argument list. Credentials that end (a 12-hour key) end the proxy's reading too: connect again to renew them.\n\nThe proxy looks at once and says what it found: a version is live, the place has no file yet, or the file was refused and why.",
+        details: "The place file is text:\n\n  azproxy-place 1\n  link /home/me/.config/azdrive/drive.json\n  object pages/site.sdt\n  follow latest\n\n`link` is the drive link file of AzDrive and azdrive (a `folder /path` stands in for a drive that is a folder on the server). `follow latest` is the one rule this version has: the proxy takes the newest file at `object` that it can verify. A line `publisher HEX` makes the proxy refuse a file signed by any other key.\n\nThe link and its credentials are read on this computer and sent over ssh with the place; nothing secret is in an argument list. Credentials that end (a 12-hour key) end the proxy's reading too: connect again to renew them.\n\nThe record of the proxy on this computer keeps which drive the object is in (a `drive` line: `bucket ENDPOINT NAME`, or `folder HOST PATH` for a folder), so a program that puts the file there, such as `/deploy` of AzDrive, uses that drive and no other.\n\nThe proxy looks at once and says what it found: a version is live, the place has no file yet, or the file was refused and why.",
         flags: &CONNECT_FLAGS,
         positionals: 1,
         examples: &["azproxy connect my-place.txt --proxy pages"],
@@ -141,7 +225,7 @@ pub static COMMANDS: [Command; 17] = [
         name: "package",
         summary: "make the .sdt file of a folder for a proxy",
         usage: "package FOLDER --proxy NAME [--site HOST] --out FILE [--version N] [--name TEXT] [--allow PATH] [--limit NAME=VALUE]",
-        details: "Reads every file under FOLDER (links are refused; .DS_Store is left out) and writes one file: sealed to the key of the proxy, so only it reads it, sealed to your own key, so you can read it back, and signed by your key. The first time it makes your key (a file in the folder of azproxy on this computer) and the id of the page; both stay the same for every later build. A file that looks like a secret (.env, *.pem, id_*, .git/) is refused unless it is named with --allow. It prints the key that signed it: a link to the page ends with #pk= and that key. Publish the file at a public link (AzDrive: Package as page), and the proxy that follows the link takes it at its next look when its version is higher than the live one. Or put it on a proxy by hand with azproxy push.",
+        details: "Reads every file under FOLDER (links are refused; .DS_Store is left out) and writes one file: sealed to the key of the proxy, so only it reads it, sealed to your own key, so you can read it back, and signed by your key. The first time it makes your key and the id of the page; both stay the same for every later build. Your key is an entry of the keyring of this computer (service io.azlin.azproxy, item owner-key) in a build that has the keyring feature, and the file owner.key in the folder of azproxy otherwise, or when the system has no keyring. A file of an earlier version moves into the keyring once, and one line on the error output says so. A file that looks like a secret (.env, *.pem, id_*, .git/) is refused unless it is named with --allow. It prints the key that signed it: a link to the page ends with #pk= and that key. Publish the file at a public link (AzDrive: Package as page), and the proxy that follows the link takes it at its next look when its version is higher than the live one. Or put it on a proxy by hand with azproxy push.",
         flags: &PACKAGE_FLAGS,
         positionals: 1,
         examples: &["azproxy package ./site --proxy pages --out ./drive/pages/site.sdt"],
@@ -205,7 +289,7 @@ pub static LEFT_OUT: &str = "Not in this version:\n  certificates from a certifi
 pub fn overview() -> String {
     let mut text = format!("azproxy {}: serves the newest verified .sdt file of a drive as static pages\n\nUsage: azproxy COMMAND [OPTIONS]\n\nCommands:\n", env!("CARGO_PKG_VERSION"));
     for command in &COMMANDS {
-        text.push_str(&format!("  {:<10} {}\n", command.name, command.summary));
+        text.push_str(&format!("  {:<12} {}\n", command.name, command.summary));
     }
     text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE [--https-bind 0.0.0.0]\n  azproxy cert --proxy NAME --site HOST --cert FILE --key FILE   (for HTTPS)\n  azproxy package FOLDER --proxy NAME --out FILE\n  azproxy follow LINK --proxy NAME --site HOST   (or: azproxy push FILE --proxy NAME)\n\nSites:\n  One proxy serves many sites, each by its host. A site has its own folder:\n  /var/lib/azproxy/sites/HOST/ (place, versions, certificate). The key of the\n  proxy, bridge.key, stays in /var/lib/azproxy/ for all sites.\n\n");
     text.push_str(LEFT_OUT);

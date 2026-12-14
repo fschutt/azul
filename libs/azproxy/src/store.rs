@@ -56,7 +56,7 @@ pub fn version_name(version: u64, root: &[u8; 32]) -> String {
 /// Whether `name` can be the name of a site: a host name in lower case, without a port.
 #[must_use]
 pub fn valid_site_name(name: &str) -> bool {
-    !name.starts_with('[') && crate::link::valid_host(name)
+    azlin_sdt::proxy::valid_host(name)
 }
 
 /// Whether `name` is a folder of a decoded version.

@@ -130,6 +130,17 @@ impl Limits {
         self.check()
     }
 
+    /// The seconds to wait after `failures` looks in a row that could not reach the place: `poll-seconds`, then twice that,
+    /// doubling up to `backoff-seconds`; `poll-seconds` again after the first look that works.
+    #[must_use]
+    pub fn wait_seconds(&self, failures: u32) -> u64 {
+        if failures == 0 {
+            return self.poll_seconds;
+        }
+        let longest = self.backoff_seconds.max(self.poll_seconds);
+        self.poll_seconds.saturating_mul(1u64 << (failures - 1).min(20)).min(longest)
+    }
+
     /// The memory one site may hold, in bytes: the total divided by the most sites there can be, so that the shares
     /// of all sites together are never more than the total, whatever number of sites there are.
     #[must_use]
@@ -173,6 +184,23 @@ impl Limits {
             self.sites as u64,
             self.memory_mb,
         ]
+    }
+
+    /// The value of a setting by its name: a setting of azproxy, or a cap of the container (in bytes or entries). `None` for a name
+    /// that is none.
+    #[must_use]
+    pub fn value_of(&self, name: &str) -> Option<u64> {
+        if let Some(at) = SETTINGS.iter().position(|setting| setting.name == name) {
+            return Some(self.values()[at]);
+        }
+        match name {
+            "container-bytes" => Some(self.sdt.container_bytes),
+            "entries" => Some(self.sdt.entries as u64),
+            "path-bytes" => Some(self.sdt.path_bytes as u64),
+            "entry-bytes" => Some(self.sdt.entry_bytes),
+            "manifest-bytes" => Some(self.sdt.manifest_bytes as u64),
+            _ => None,
+        }
     }
 
     /// The caps as lines for the help text: the name, the value now, the range, what it caps.

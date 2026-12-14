@@ -191,6 +191,11 @@ pub fn status(proxy: &Store, config: &Config, limits: &Limits, now: u64, only: O
     } else if names.is_empty() {
         say(out, "site          none yet: run azproxy follow LINK --site HOST")?;
     }
+    if only.is_none() {
+        for line in crate::pull::describe(proxy, now) {
+            say(out, &line)?;
+        }
+    }
     for host in names.iter().filter(|name| only.is_none_or(|only| only == name.as_str())) {
         site_lines(&proxy.site(host)?, config, host, now, out)?;
     }

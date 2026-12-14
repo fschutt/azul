@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `install --ssh`, `package`, `connect`, `follow`, `push`, `cert` and `serve` against the sshd of a CI runner: it edits
+# `install --ssh`, `package`, `connect`, `follow`, `push`, `cert`, `serve`, and the signed records (`control-key`, `set`, `site remove`) against the sshd of a CI runner: it edits
 # ~/.ssh, adds a user and a service, and opens a port. Runners only. The proxy serves the site smoke.test; a second
 # site, two.test, joins at the end.
 #   bash libs/azproxy/smoke.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features)> <link_sim example>
@@ -232,4 +232,44 @@ has 'site          two.test' "$base/status.log"
 has "site          $site" "$base/status.log"
 "$azproxy" status --proxy here --site two.test | tee "$base/status2.log"
 has 'serving, version 1' "$base/status2.log"
-echo "ok: azproxy installed, connected, served two versions, updated itself, served https with a rotation, followed a public link, took a pushed file and served a second site on $(id -un)@127.0.0.1"
+echo "== control plane: the server takes the public control key, a settings record and a removal come over ssh"
+"$azproxy" control-key > "$base/owner-control.pub" 2> "$base/control-key.err"
+test "$(head -n 1 "$base/owner-control.pub")" = 'azproxy-control-public 1' || { echo "FAIL: control-key printed no public key"; exit 1; }
+test ! -s "$base/control-key.err" || { echo "FAIL: control-key said something on the error output:"; cat "$base/control-key.err"; exit 1; }
+test "$("$azproxy" control-key)" = "$(cat "$base/owner-control.pub")" || { echo "FAIL: control-key made another key the second time"; exit 1; }
+cp "$base/owner-control.pub" /srv/azproxy-smoke/owner-control.pub
+chmod 644 /srv/azproxy-smoke/owner-control.pub
+sudo -n -u azproxy /usr/local/bin/azproxy trust /srv/azproxy-smoke/owner-control.pub --root /var/lib/azproxy 2>&1 | tee "$base/trust.log"
+has 'nothing changed' "$base/trust.log"
+has 'control key of this computer from now on' "$base/install.log"
+if "$azproxy" set poll-seconds=1 --proxy here > "$base/set0.log" 2>&1; then echo "FAIL: a setting below its range was sent"; exit 1; fi
+has 'from 5 to' "$base/set0.log"
+"$azproxy" set poll-seconds=30 --proxy here 2>&1 | tee "$base/set.log"
+has 'applied proxy seq' "$base/set.log"
+has 'the proxy was restarted and reads the new settings' "$base/set.log"
+sudo grep -qx 'poll-seconds 30' /var/lib/azproxy/control/limits.txt || { echo "FAIL: the settings of the record are not in limits.txt"; exit 1; }
+for _ in $(seq 1 60); do curl -s -o /dev/null "$url/" && break; sleep 1; done
+[ "$(curl -s -H "Host: $site" "$url/")" = '<h1>four</h1>' ] || { echo "FAIL: $site does not answer its page after the restart"; exit 1; }
+"$azproxy" site remove two.test --proxy here --yes 2>&1 | tee "$base/remove.log"
+has 'site two.test taken away' "$base/remove.log"
+# One site is left, and the plain listener of this computer gives a request that names no site the only site (so that curl on
+# 127.0.0.1 works), so a 421 cannot show the removal. The proxy says in its journal that it stopped serving the host.
+for _ in $(seq 1 30); do
+  sudo journalctl -u azproxy.service --no-pager -n 300 2>/dev/null | grep -q 'two.test: the folder of the site is gone' && break
+  sleep 1
+done
+sudo journalctl -u azproxy.service --no-pager -n 300 2>/dev/null | grep -q 'two.test: the folder of the site is gone' || { echo "FAIL: the proxy did not say that it stopped serving two.test after its removal"; sudo journalctl -u azproxy.service --no-pager -n 20 2>/dev/null | cut -c1-200; exit 1; }
+[ "$(curl -s -H "Host: $site" "$url/")" = '<h1>four</h1>' ] || { echo "FAIL: $site lost its page when two.test was removed"; exit 1; }
+sudo ls /var/lib/azproxy/sites/.removed | grep -q '^two.test-' || { echo "FAIL: the folder of two.test was not kept in sites/.removed"; exit 1; }
+"$azproxy" site remove two.test --proxy here --yes 2>&1 | tee "$base/remove2.log"
+has 'was not there' "$base/remove2.log"
+"$azproxy" site remove two.test --proxy here --out "$base/records.txt" 2>&1 | tee "$base/remove3.log"
+has 'signed 1 record' "$base/remove3.log"
+cp "$base/records.txt" /srv/azproxy-smoke/records.txt
+chmod 644 /srv/azproxy-smoke/records.txt
+sudo -n -u azproxy /usr/local/bin/azproxy apply /srv/azproxy-smoke/records.txt --root /var/lib/azproxy 2>&1 | tee "$base/apply.log"
+has '1 applied, 0 refused' "$base/apply.log"
+sudo -n -u azproxy /usr/local/bin/azproxy apply /srv/azproxy-smoke/records.txt --root /var/lib/azproxy 2>&1 | tee "$base/apply2.log"
+has '0 applied, 1 already applied, 0 refused' "$base/apply2.log"
+has 'record-replayed' "$base/apply2.log"
+echo "ok: azproxy installed, connected, served two versions, updated itself, served https with a rotation, followed a public link, took a pushed file, served a second site, and took a signed settings record and a signed removal on $(id -un)@127.0.0.1"

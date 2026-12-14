@@ -131,6 +131,10 @@ fn a_site_name_is_a_host_name_in_lower_case_and_nothing_else() {
     for bad in ["", ".", "..", "a..b", "-a", "a-", ".a", "a.", "A.test", "a b", "a/b", "../a", "a:80", "[::1]", "ä.test", &"a".repeat(254)] {
         assert!(!valid_site_name(bad), "{bad:?}");
     }
+    // the host of a public link is read by the same rule (apart from the one address in brackets), so a site and a link agree
+    for name in ["pages.example.org", "a", "A.test", "a..b", "-a", "a:80", "", "localhost", "ä.test"] {
+        assert_eq!(valid_site_name(name), crate::link::valid_host(name), "{name:?}");
+    }
 }
 
 #[test]

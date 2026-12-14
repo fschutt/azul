@@ -97,7 +97,9 @@ const ALLOWED: &[Allow] = &[
         BUILT,
         "Keyrings::new: AzDrive's two keyrings (the person's, which opens the gate, and the background \
          one, which never does) over the gate of DriveState; nothing is asked until a job or a click \
-         opens it (`lifecycle.rs`)",
+         opens it (`lifecycle.rs`). A third, `azlin_keyring_of` for the service io.azlin.azproxy, holds \
+         the owner's key of the pages: only Package as page and /deploy use it, and their job opens the gate \
+         first (`KeyringUse::Person`)",
     ),
     Allow::rule(
         "apps/workspace/src/ws.rs",
@@ -149,6 +151,16 @@ const ALLOWED: &[Allow] = &[
          the gate is open from the start, because the whole run is one explicit action. Keyrings::closed makes \
          the window's with `AppKeyrings::closed_in`: the gate stays closed until the person acts, and no window \
          action reaches for a secret yet",
+    ),
+    Allow::rule(
+        "libs/azproxy/src/keychain.rs",
+        BUILT,
+        "Keychain::for_command makes the keyring of the owner's keys with `AppKeyrings::opened_in`: the command \
+         the person typed (package, connect) is one explicit action, so its gate is open from the start. \
+         Keychain::closed makes it with `AppKeyrings::closed_in` for every other command: its gate stays \
+         closed and a call it should not make is turned away before the system is asked. Both are behind the \
+         cargo feature `keyring`, which the build for a server never has; nothing is asked of the keyring at \
+         the start of the program, only when a command reaches for the owner's keys",
     ),
     // ---- keyrings asked by hand: behind a gate, or from a click of the person ----
     Allow::rule(

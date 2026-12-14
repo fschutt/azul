@@ -1,15 +1,13 @@
 //! `azproxy package`: a folder of files as one `.sdt` file for a proxy. It is sealed to the proxy's key (so only
 //! that proxy reads it), to the owner's key (so the owner can read it back), and signed by the owner; the site
-//! id of the proxy stays the same in every version, and the version rises with every build. AzDrive's
-//! `Package as page` and `/deploy` use the same function.
+//! id of the proxy stays the same in every version, and the version rises with every build. The file is made by
+//! `azlin_sdt::package::package`, which AzDrive's `Package as page` and `/deploy` call too; this function finds the
+//! record, the site id and the owner's keys of this computer and hands them in.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
 use azdrive_cli::tools::exit::{self, Failure};
-use azlin_sdt::{folder, write, Build, Kind, Keys, Limits as SdtLimits, Recipient, SdtError};
+use azlin_sdt::{package as sdt, Kind, Limits as SdtLimits, SdtError};
 use azul_crypto::Rng;
 
 use crate::home::Home;
@@ -44,6 +42,8 @@ pub struct Packaged {
     pub root: [u8; 32],
     /// The public key that signed it: a link to the page ends with `#pk=` and these digits.
     pub publisher: [u8; 32],
+    /// What was done on the way that the person should read (the owner key moved into the keyring).
+    pub notes: Vec<String>,
 }
 
 /// The failure for an error of the container crate: what the person can change is a refusal (2), the disk is 74.
@@ -52,7 +52,8 @@ fn failure(error: &SdtError) -> Failure {
     Failure::new(exit, error.code, error.to_string())
 }
 
-/// Packages `request.folder` for the proxy.
+/// Packages `request.folder` for the proxy. The record, the site id and the owner's keys are the ones of this
+/// computer; the file is made by [`azlin_sdt::package::package`], which AzDrive calls too.
 ///
 /// # Errors
 ///
@@ -62,37 +63,21 @@ pub fn package(home: &Home, request: &Request<'_>, limits: &SdtLimits, rng: &mut
     let record = home.record(request.proxy)?;
     let owner = home.owner_keys(true)?;
     let site_id = home.site_id(request.proxy, request.site, rng)?;
-    let inputs = folder::inputs(request.folder, limits).map_err(|error| failure(&error))?;
-    let name = request.name.map(str::to_string).or_else(|| request.folder.file_name().map(|name| name.to_string_lossy().to_string())).filter(|name| !name.is_empty()).unwrap_or_else(|| request.proxy.to_string());
-    let mut container_id = [0u8; 16];
-    rng.fill(&mut container_id).map_err(|_| Failure::new(exit::FAILED, "entropy", "the random source of this computer did not answer"))?;
-    let version = request.version.unwrap_or(request.now);
-    let mut build = Build::new(&name, site_id, container_id, version, request.now);
-    build.generator = format!("azproxy {}", env!("CARGO_PKG_VERSION"));
-    build.recipients = vec![Recipient { public: record.bridge_public, for_bridge: true }, Recipient { public: owner.slot_public(), for_bridge: false }];
-    build.allow = request.allow.clone();
-    let part = part_of(request.out);
-    let io = |path: &Path, error: &std::io::Error| Failure::io(&path.display().to_string(), error);
-    let written = (|| {
-        let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).open(&part).map_err(|error| io(&part, &error))?;
-        let secrets = Keys { root: &*owner.root, signer: Some(&*owner.signing_seed) };
-        let written = write(&mut file, &build, &secrets, &inputs, limits, rng).map_err(|error| failure(&error))?;
-        file.sync_all().map_err(|error| io(&part, &error))?;
-        fs::rename(&part, request.out).map_err(|error| io(request.out, &error))?;
-        Ok::<_, Failure>(written)
-    })();
-    match written {
-        Ok(written) => Ok(Packaged { files: written.files, bytes: written.size_total, version: written.version, site_id: written.site_id, root: written.root, publisher: owner.signer_public() }),
-        Err(failure) => {
-            let _ = fs::remove_file(&part);
-            Err(failure)
-        }
-    }
-}
-
-fn part_of(out: &Path) -> PathBuf {
-    let name = out.file_name().map_or_else(|| "page".to_string(), |name| name.to_string_lossy().to_string());
-    out.with_file_name(format!(".{name}.part-{}", std::process::id()))
+    let generator = format!("azproxy {}", env!("CARGO_PKG_VERSION"));
+    let asked = sdt::Request {
+        folder: request.folder,
+        out: request.out,
+        proxy_public: record.bridge_public,
+        site_id,
+        version: request.version,
+        name: request.name,
+        fallback_name: request.proxy,
+        allow: request.allow.clone(),
+        now: request.now,
+        generator: &generator,
+    };
+    let made = sdt::package(&asked, &owner.keys, limits, rng).map_err(|error| failure(&error))?;
+    Ok(Packaged { files: made.files, bytes: made.bytes, version: made.version, site_id: made.site_id, root: made.root, publisher: made.publisher, notes: owner.notes })
 }
 
 #[cfg(test)]
