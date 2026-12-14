@@ -67,7 +67,7 @@ cachestem() { find "$LEARN/$REL" -maxdepth 1 -type f -iname "$1.bin" -printf '%f
 declare -A DIGEST ARTF
 for n in rustc cargo clang:clang-16; do
   read -r d f < <(art_file "$n")
-  ARTF[$n]="$ADIR/$(basename "${f:-none}")"
+  ARTF[$n]="$ADIR/${f:-none}"
   if [ -z "$d" ]; then DIGEST[$n]=""; echo "RESULT | acmp | $n | no stored artifact"; continue; fi
   st="$(cachestem "$d")"
   if [ -n "$st" ]; then DIGEST[$n]="$st"
