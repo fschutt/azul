@@ -145,11 +145,16 @@ fn the_data_is_checked() {
     // a tool page has its entry under its product, or names the page it belongs to: not both and not none
     has(with("lights = \"ci\"\n", ""), "has its entry under its product");
     has(with("\"/ci/more\"", "\"/ci/ctl\""), "one of the two");
-    // a tool with a documentation page: the page is one of the site map, the tool has no blocks, and the three parts may be left out
+    // a tool with a documentation page: the page is one of the site map, the tool has at most one block (the install block), and the
+    // three parts may be left out
     has(with("fits = \"It fits.\"", "fits = \"It fits.\"\ndocs = \"/ci/nowhere\""), "which is no page of the site map");
+    assert!(broken(&with("fits = \"It fits.\"", "fits = \"It fits.\"\ndocs = \"/ci/docs\"\n[[tool.feature]]\nname = \"A\"\ntext = \"One.\"")).is_empty());
     has(
-        with("fits = \"It fits.\"", "fits = \"It fits.\"\ndocs = \"/ci/docs\"\n[[tool.feature]]\nname = \"A\"\ntext = \"One.\""),
-        "no blocks between its band and its downloads",
+        with(
+            "fits = \"It fits.\"",
+            "fits = \"It fits.\"\ndocs = \"/ci/docs\"\n[[tool.feature]]\nname = \"A\"\ntext = \"One.\"\n[[tool.feature]]\nname = \"B\"\ntext = \"Two.\"",
+        ),
+        "at most one block between its band and its downloads",
     );
     assert!(broken(&with("install = \"Install it.\"\nuse = \"Use it.\"\nfits = \"It fits.\"", "docs = \"/ci/docs\"")).is_empty());
     has(with("fits = \"It fits.\"", ""), "`fits` is empty");

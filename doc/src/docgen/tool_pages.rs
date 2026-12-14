@@ -132,7 +132,7 @@ pub struct Tool {
     #[serde(default)]
     pub fits: String,
     /// The path of the documentation page of the tool, a page of the site map. The band links it under the main button, and the
-    /// page has nothing between the band and the downloads.
+    /// page has at most one block between the band and the downloads: the one that installs the program.
     #[serde(default)]
     pub docs: Option<String>,
     /// The release of a tool with `source = "release"`.
@@ -285,8 +285,8 @@ pub fn validate(tools: &[Tool], map: &SiteMap) -> Vec<String> {
             if !public.contains(docs.as_str()) {
                 problems.push(format!("{what}: `docs` is `{docs}`, which is no page of the site map"));
             }
-            if !tool.features.is_empty() {
-                problems.push(format!("{what}: a tool with a `docs` page has no blocks between its band and its downloads"));
+            if tool.features.len() > 1 {
+                problems.push(format!("{what}: a tool with a `docs` page has at most one block between its band and its downloads, the one that installs it"));
             }
         }
         let copy = [&tool.summary, &tool.install, &tool.usage, &tool.fits];
