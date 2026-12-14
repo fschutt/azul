@@ -28,8 +28,8 @@
         "#n1 { width: 200px; height: 30px; background: lightblue; }",
         ".node { height: 30px; }",
         ".child { margin-left: 20px; }",
-        ".twisty { display: inline-block; width: 14px; }",
-        ".lbl { color: black; }"
+        ".twisty { display: inline-block; width: 14px; user-select: none; }",
+        ".lbl { color: black; user-select: none; }"
       ]
     },
     {

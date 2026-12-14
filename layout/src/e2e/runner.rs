@@ -61,6 +61,10 @@ use super::{
 use crate::{cpu_backend::CpuBackend, solver3::layout_tree::LayoutNodeId};
 use azul_css::system::DarkLightMode;
 
+// The drag of the primary pointer: the gesture samples a scripted press, move and release feed, and what a `DragStart` activates.
+#[path = "runner_drag.rs"]
+mod runner_drag;
+
 // ── Headless window scaffolding ──────────────────────────────────────────────
 
 // The flags (`resize_pending`, `dpi_pending`, ...) are independent notes the host leaves for the next service pass.
@@ -410,32 +414,36 @@ impl Runner {
         input_id: azul_layout::managers::hover::InputPointId,
         position: LogicalPosition,
     ) {
-        let focused_node = self.layout_window.focus_manager.get_focused_node().copied();
-        let hit_test = {
-            let scroll_manager = &self.layout_window.scroll_manager;
-            let gpu = &self.layout_window.gpu_state_manager;
-            let resolve = |d: DomId, n: NodeId| {
-                scroll_manager.get_current_offset(d, n)
-            };
-            let resolve_tf = |d: DomId, n: NodeId| {
-                gpu.painted_transform_of(d, n)
-            };
-            let hits = self
-                .cpu_hit_tester
-                .hit_test_scrolled(position, &resolve, &resolve_tf);
-            azul_layout::headless::convert_cpu_hit_test_to_full(
-                &self.cpu_hit_tester,
-                &hits,
-                focused_node,
-                &self.layout_window.layout_results,
-                position,
-                &resolve,
-                &resolve_tf,
-            )
-        };
+        let hit_test = self.full_hit_test_at(position);
         self.layout_window
             .hover_manager
             .push_hit_test(input_id, hit_test);
+    }
+
+    /// What lies under `position`, with the scroll offsets and the painted transforms of now: the answer of
+    /// `PlatformWindow::perform_hit_test`, which publishes nothing.
+    fn full_hit_test_at(&self, position: LogicalPosition) -> azul_core::hit_test::FullHitTest {
+        let focused_node = self.layout_window.focus_manager.get_focused_node().copied();
+        let scroll_manager = &self.layout_window.scroll_manager;
+        let gpu = &self.layout_window.gpu_state_manager;
+        let resolve = |d: DomId, n: NodeId| {
+            scroll_manager.get_current_offset(d, n)
+        };
+        let resolve_tf = |d: DomId, n: NodeId| {
+            gpu.painted_transform_of(d, n)
+        };
+        let hits = self
+            .cpu_hit_tester
+            .hit_test_scrolled(position, &resolve, &resolve_tf);
+        azul_layout::headless::convert_cpu_hit_test_to_full(
+            &self.cpu_hit_tester,
+            &hits,
+            focused_node,
+            &self.layout_window.layout_results,
+            position,
+            &resolve,
+            &resolve_tf,
+        )
     }
 
     /// Publish one hit test per live touch point and drive the gesture
@@ -1625,6 +1633,11 @@ impl Runner {
         );
         result = result.max(changes_result);
 
+        // ── 3a. THE DRAG A POINTER STARTED OR ENDED ───────────────────────
+        // After the callbacks, as the dll's "Auto-activate node drag" block: a `DragStart` activates the drag (a draggable node, else a
+        // window drag), a `DragEnd` lets it go.
+        result = result.max(self.apply_drag_events(&synthetic_events));
+
         // The wheel delta has now been delivered; clear it so no later pass
         // re-fires a stale Scroll event.
         //
@@ -2541,6 +2554,8 @@ impl Runner {
                 let size_changed = self.window_state.size.dimensions != old.size.dimensions;
                 let dpi_changed = self.window_state.size.dpi != old.size.dpi;
                 let mouse_state_changed = self.window_state.mouse_state != old.mouse_state;
+                // For the gesture sessions below (`record_scripted_pointer_sample`): was a button down before this change.
+                let pointer_was_down = old.mouse_state.left_down || old.mouse_state.right_down || old.mouse_state.middle_down;
                 // The other cursors (9b-ii-c): the dll's arm makes the same
                 // distinction, or a seat op would neither hit-test nor diff.
                 let seats_changed = self.window_state.pointer_seats != old.pointer_seats;
@@ -2607,6 +2622,11 @@ impl Runner {
                     if let Some(pos) = self.window_state.mouse_state.cursor_position.get_position()
                     {
                         self.update_hit_test_at(pos);
+                    }
+                    // A press, move or release the scrollbar did not take is an input session's, as a device's is: the
+                    // gesture manager sees it, and a move past the threshold becomes a `DragStart`.
+                    if !pointer_to_scrollbar {
+                        self.record_scripted_pointer_sample(pointer_was_down);
                     }
                 }
                 // Same idea for touch, one hit test PER FINGER — see
@@ -3417,6 +3437,9 @@ impl Runner {
                             now,
                         )
                     };
+                    // The gesture sessions below (`record_scripted_pointer_sample`).
+                    let mouse_state_changed = old.mouse_state != queued_state.mouse_state;
+                    let pointer_was_down = old.mouse_state.left_down || old.mouse_state.right_down || old.mouse_state.middle_down;
                     self.previous_window_state = Some(old.clone());
 
                     // The DLL copies exactly these fields (not the whole
@@ -3472,6 +3495,11 @@ impl Runner {
                             }
                             CursorPosition::Uninitialized => {}
                         }
+                    }
+
+                    // As in `ModifyWindowState`: an input session's press / move / release, as a device's is.
+                    if mouse_state_changed && !pointer_to_scrollbar {
+                        self.record_scripted_pointer_sample(pointer_was_down);
                     }
 
                     result = result.max(self.process_window_events(0));
@@ -8926,6 +8954,11 @@ mod frame_timings_tests;
 #[cfg(test)]
 #[path = "data_table_frame_tests.rs"]
 mod data_table_frame_tests;
+
+// ==== a press, a move past the threshold and a release are a drag (`DragStart` .. `DragEnd`, `Drop`) ====
+#[cfg(test)]
+#[path = "drag_events_tests.rs"]
+mod drag_events_tests;
 
 // A11: a resize in the runner hands the layout tree over instead of copying it (A3-window's note on
 // `relayout_only`). Needs A3-window's `TREE_COPIES` (bdc770f51, `solver3::cache`) merged first.
