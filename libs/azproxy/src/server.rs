@@ -344,8 +344,22 @@ impl Server {
     ///
     /// As [`Server::bind`].
     pub fn bind_mode(bind: &str, port: u16, mode: Mode, sites: Arc<Sites>, limits: Limits, clock: Clock) -> Result<Server, Failure> {
+        Server::bind_exposed(bind, port, mode, crate::config::Exposure::ThisComputer, sites, limits, clock)
+    }
+
+    /// [`Server::bind_mode`] with the exposure the plain listener may have (`azproxy serve --file --lan`): a listener that is
+    /// TLS or a redirect is checked as before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Server::bind`], and a refusal (2) for an address the exposure does not allow.
+    pub fn bind_exposed(bind: &str, port: u16, mode: Mode, exposure: crate::config::Exposure, sites: Arc<Sites>, limits: Limits, clock: Clock) -> Result<Server, Failure> {
         let ip: IpAddr = bind.parse().map_err(|_| Failure::config("bind", format!("{bind:?} is not an IP address (127.0.0.1 is this computer)")))?;
-        crate::config::check_bind(bind, !matches!(mode, Mode::Plain))?;
+        if matches!(mode, Mode::Plain) {
+            crate::config::check_exposed_bind(bind, exposure)?;
+        } else {
+            crate::config::check_bind(bind, true)?;
+        }
         let listener = TcpListener::bind(SocketAddr::new(ip, port)).map_err(|error| {
             let hint = match error.kind() {
                 std::io::ErrorKind::AddrInUse => " (another program listens there: choose another port)",

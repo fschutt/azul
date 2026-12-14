@@ -43,7 +43,7 @@ wait_both() { # host, old, want, seconds
     if [ "$got1" = "$want" ] && [ "$got2" = "$want" ]; then return 0; fi
     if [ $((now - start)) -ge "$seconds" ]; then
       echo "FAIL: $host did not answer \"$want\" on both proxies in $seconds seconds (first: \"$got1\", second: \"$got2\")"
-      "$azproxy" status --network main || true
+      "$azproxy" status --long --network main || true
       return 1
     fi
     sleep 1
@@ -64,7 +64,7 @@ status_has() { # text, host, seconds
   local start now
   start="$(date +%s)"
   while :; do
-    "$azproxy" status --network main --site "$2" > "$base/status-wait.log" 2>&1 || true
+    "$azproxy" status --long --network main --site "$2" > "$base/status-wait.log" 2>&1 || true
     if [ "$(grep -cF -- "$1" "$base/status-wait.log")" = 2 ]; then return 0; fi
     now="$(date +%s)"
     if [ $((now - start)) -ge "$3" ]; then echo "FAIL: not both proxies say \"$1\" for $2:"; cat "$base/status-wait.log"; return 1; fi
@@ -304,12 +304,34 @@ echo "== the mode auto again: the rollout is cleared and a new file is live at o
 has 'one: applied page seq' "$base/auto.log"
 has 'two: applied page seq' "$base/auto.log"
 settle
-"$azproxy" status --network main --site s.test 2>&1 | tee "$base/status-auto.log"
+"$azproxy" status --long --network main --site s.test 2>&1 | tee "$base/status-auto.log"
 hasnt 'mode          staged' "$base/status-auto.log"
 hasnt 'rollout       ' "$base/status-auto.log"
 printf '<h1>s four</h1>' > "$base/s/index.html"
 "$azproxy" deploy "$base/s" --network main --site s.test --out "$base/s4.sdt" --version 4 2>&1 | tee "$base/deploy-s4.log"
 wait_both s.test '<h1>s one</h1>' '<h1>s four</h1>' 60
+
+echo "== site list, site show and status: the two proxies agree, and the last line says what to type"
+settle
+"$azproxy" site list --network main 2>&1 | tee "$base/site-list.log"
+has 's.test   network main   live v4' "$base/site-list.log"
+has 'all 2 servers agree' "$base/site-list.log"
+test "$(tail -n 1 "$base/site-list.log" | cut -c1-6)" = 'Next: ' || { echo "FAIL: the last line of site list is not Next:"; exit 1; }
+"$azproxy" site show s.test --network main 2>&1 | tee "$base/site-show.log"
+has 'live       v4 (root ' "$base/site-show.log"
+has 'server one' "$base/site-show.log"
+has 'server two' "$base/site-show.log"
+"$azproxy" status --network main 2>&1 | tee "$base/status-short.log"
+has 'network main: 2 servers, 1 site' "$base/status-short.log"
+has 'All 2 servers are ok.' "$base/status-short.log"
+"$azproxy" status --network main --json > "$base/status-main.json"
+python3 - "$base/status-main.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["network"] == "main" and len(d["proxies"]) == 2 and all(p["reachable"] for p in d["proxies"]), d
+assert [s["host"] for s in d["sites"]] == ["s.test"] and all(s["agree"] for s in d["sites"]), d
+assert all(p["sites"][0]["live"]["version"] == 4 for p in d["proxies"]), d
+PY
 
 echo "== a site in the mode auto takes no rollout, and the sentence says what to do"
 printf '<h1>u one</h1>' > "$base/u/index.html"

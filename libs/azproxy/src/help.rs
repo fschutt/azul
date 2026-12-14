@@ -78,12 +78,13 @@ const RECORDS_PROXY_FLAG: Flag = Flag { name: "proxy", value: Some("NAME"), help
 const RECORDS_ROOT_FLAG: Flag = Flag { name: "root", value: Some("DIR"), help: "the state folder of a proxy that runs on this computer; the records are applied to it (run as the user the proxy runs as)" };
 const RECORDS_NETWORK_FLAG: Flag = Flag { name: "network", value: Some("NAME"), help: "every proxy of this network (azproxy help network): one record for each of them, sent one after the other over ssh; with --out, one file for each, named after the proxy (records.txt becomes records.NAME.txt)" };
 
-static SITE_FLAGS: [Flag; 5] = [
+static SITE_FLAGS: [Flag; 6] = [
     RECORDS_PROXY_FLAG,
     RECORDS_ROOT_FLAG,
     RECORDS_NETWORK_FLAG,
     OUT_FLAG,
     Flag { name: "yes", value: None, help: "do not ask; needed when there is no terminal to ask on (site remove)" },
+    JSON_FLAG,
 ];
 
 static ROLLOUT_FLAGS: [Flag; 7] = [
@@ -132,22 +133,27 @@ static PACKAGE_FLAGS: [Flag; 9] = [
     LIMIT_FLAG,
 ];
 
-static SERVE_FLAGS: [Flag; 5] = [
+static SERVE_FLAGS: [Flag; 8] = [
     CONFIG_FLAG,
     ROOT_FLAG,
     Flag { name: "bind", value: Some("ADDRESS"), help: "listen on this address, whatever the settings say (127.0.0.1 or ::1: this computer only)" },
-    Flag { name: "port", value: Some("N"), help: "listen on this port, whatever the settings say" },
+    Flag { name: "port", value: Some("N"), help: "listen on this port, whatever the settings say (with --file the default is 8080)" },
     LIMIT_FLAG,
+    Flag { name: "file", value: Some("PATH"), help: "serve a page from this computer for a look, with a throw-away key: PATH is a folder, or a .sdt file sealed to that key (not for a server)" },
+    Flag { name: "lan", value: None, help: "with --file: listen on the address of this computer on the local network, so another device there can open it (plain HTTP, for debugging)" },
+    Flag { name: "public", value: None, help: "with --file: allow a public address (with --bind). Plain HTTP on the internet is for debugging only" },
 ];
 
 static SYNC_FLAGS: [Flag; 4] = [CONFIG_FLAG, ROOT_FLAG, SITE_FLAG, LIMIT_FLAG];
 
-static STATUS_FLAGS: [Flag; 5] = [
-    Flag { name: "proxy", value: Some("NAME"), help: "ask the proxy installed on a server (over ssh) instead of this computer" },
+static STATUS_FLAGS: [Flag; 7] = [
+    Flag { name: "proxy", value: Some("NAME"), help: "ask the proxy installed on a server (over ssh); the same as giving its name" },
     Flag { name: "network", value: Some("NAME"), help: "ask every proxy of this network (over ssh), one after the other" },
     CONFIG_FLAG,
     ROOT_FLAG,
     Flag { name: "site", value: Some("HOST"), help: "say only this site (default: every site)" },
+    Flag { name: "long", value: None, help: "print the whole status of the proxy on each server, as the server prints it (needs a server name or --network)" },
+    JSON_FLAG,
 ];
 
 static DEPLOY_FLAGS: [Flag; 9] = [
@@ -179,7 +185,8 @@ const JSON_FLAG: Flag = Flag { name: "json", value: None, help: "print the resul
 
 static LIST_FLAGS: [Flag; 1] = [JSON_FLAG];
 
-static REMOVE_FLAGS: [Flag; 3] = [
+static REMOVE_FLAGS: [Flag; 4] = [
+    Flag { name: "uninstall", value: None, help: "also delete azproxy from the server: the service, its settings, its folder with the keys and the pages, its user, and the program when no other proxy there uses it" },
     Flag { name: "forget", value: None, help: "do not ask the server: only take it out of your list (the machine is gone or cannot be reached; if it is still on, the proxy keeps running there)" },
     Flag { name: "yes", value: None, help: "do not ask; needed when there is no terminal to ask on" },
     JSON_FLAG,
@@ -281,12 +288,12 @@ pub static COMMANDS: [Command; 31] = [
     },
     Command {
         name: "site",
-        summary: "take a site away from a proxy, or set its mode (signed with the control key)",
-        usage: "site (remove HOST | mode HOST (staged | auto)) (--proxy NAME | --network NAME | --root DIR) [--out FILE] [--yes]",
-        details: "Signs a record for the proxy named (for each proxy of a network, with --network) and sends it. The proxy checks the signature against the owner key it was given (azproxy trust), that the record is for it, and that its counter is above the last one.\n\nsite remove HOST says the site HOST is removed. The proxy moves the folder of the site to sites/.removed/HOST-TIME and stops serving the host within a second. Nothing is deleted: the folder, with its versions and its certificate, stays there until you remove it by hand. It asks once before it does anything, and not at all with --yes.\n\nsite mode HOST staged keeps every new file that the proxy verifies and makes none of them live. Which visitors see which version is then said by azproxy rollout. The first version of a site is held back the same way: a visitor sees a 503 with the words that no version is released, until a rollout releases one. site mode HOST auto is the mode a site has when nothing was said: a new verified file goes live at once. It is refused while a share of the visitors gets a new version: finish that with azproxy rollout 100 or azproxy rollout 0.\n\nWith --out the signed records are written to a file and nothing is sent: give the file to the server by any means and run azproxy apply there.",
+        summary: "what the proxies have for each site; take a site away, or set its mode",
+        usage: "site (list | show HOST | remove HOST | mode HOST (staged | auto)) [--proxy NAME | --network NAME | --root DIR] [--out FILE] [--yes] [--json]",
+        details: "site list says, for each proxy and each site, the live version, the versions kept and not live, the mode, the rollout, the preview links in force (how many, when the last ends), the size and when it changed, and then one line: all N proxies agree, or which one differs and how. site show HOST says the same for one site, with the root of each version. Without --proxy, --network or --root it asks every proxy installed from this computer, one after the other, over ssh; a proxy that cannot be asked is a line with the reason. With --root it reads the folder of a proxy that runs on this computer (run as the user the proxy runs as). With --json the whole answer is one object.\n\nsite remove and site mode sign a record for the proxy named (for each proxy of a network, with --network) and send it. The proxy checks the signature against the owner key it was given (azproxy trust), that the record is for it, and that its counter is above the last one.\n\nsite remove HOST says the site HOST is removed. The proxy moves the folder of the site to sites/.removed/HOST-TIME and stops serving the host within a second. Nothing is deleted: the folder, with its versions and its certificate, stays there until you remove it by hand. It asks once before it does anything, and not at all with --yes.\n\nsite mode HOST staged keeps every new file that the proxy verifies and makes none of them live. Which visitors see which version is then said by azproxy rollout. The first version of a site is held back the same way: a visitor sees a 503 with the words that no version is released, until a rollout releases one. site mode HOST auto is the mode a site has when nothing was said: a new verified file goes live at once. It is refused while a share of the visitors gets a new version: finish that with azproxy rollout 100 or azproxy rollout 0.\n\nWith --out the signed records are written to a file and nothing is sent: give the file to the server by any means and run azproxy apply there.",
         flags: &SITE_FLAGS,
         positionals: 3,
-        examples: &["azproxy site remove old.example.org --proxy pages", "azproxy site mode pages.example.org staged --network main"],
+        examples: &["azproxy site list --network main", "azproxy site show pages.example.org", "azproxy site remove old.example.org --proxy pages", "azproxy site mode pages.example.org staged --network main"],
     },
     Command {
         name: "rollout",
@@ -354,11 +361,11 @@ pub static COMMANDS: [Command; 31] = [
     Command {
         name: "serve",
         summary: "run the proxy: answer requests and follow the place (what the service runs)",
-        usage: "serve [--config FILE] [--root DIR] [--bind ADDRESS] [--port N] [--limit NAME=VALUE]",
-        details: "Answers GET, HEAD and OPTIONS for the files of the newest verified version of each site. It decodes each version once and runs no code. The old version keeps answering until the new one is verified. Every poll-seconds it looks at the place of each site again. It re-reads the place file and the key each time, so connect needs no restart.\n\nOne proxy serves many sites, each by its host. Every site has its own folder, /var/lib/azproxy/sites/HOST/ (the place, the versions and the certificate). The key of the proxy, bridge.key, stays in /var/lib/azproxy/ and is shared by all sites. A request is answered by the site its Host names. A host that is no site gets 421. A site has its own thread: a link that is down or a file that is refused for one site changes nothing for the others. The settings sites and memory-mb cap the number of sites and the memory all their page indexes may take together. A folder in sites/ that appears is started within a second, and one that goes is stopped. A proxy of the first version keeps its files in the folder itself; they are moved into sites/HOST/ at the start, where HOST is the first name of its certificate.\n\nThe plain listener (--bind, --port) is on this computer's own address only. When the settings say HTTPS (install --https-bind), the proxy also answers HTTPS on the public address. On the redirect port it sends every request to the same address on HTTPS.\n\nA file that is refused (not for this key, not signed by the publisher, an older version, another site, damaged) is a line in `azproxy status`. It is never a crash.\n\nHTTPS is TLS 1.3 only. The proxy reads the first message of the browser. A browser that lists a post-quantum hybrid group gets one (P-384 with ML-KEM-1024, or X25519 with ML-KEM-768), even if it lists a classical group first. Any other browser gets a classical group. With the setting tls-require-post-quantum that browser gets no answer. `azproxy status` counts the handshakes of each kind.\n\nThe provider (rustls-rustcrypto-azul) is not audited, and its ML-KEM code is not audited either. ring, the other provider in this code base, has classical groups only and is not used.",
+        usage: "serve [--config FILE] [--root DIR] [--bind ADDRESS] [--port N] [--limit NAME=VALUE] | serve --file PATH [--lan] [--port N] [--bind ADDRESS] [--public]",
+        details: "Answers GET, HEAD and OPTIONS for the files of the newest verified version of each site. It decodes each version once and runs no code. The old version keeps answering until the new one is verified. Every poll-seconds it looks at the place of each site again. It re-reads the place file and the key each time, so connect needs no restart.\n\nOne proxy serves many sites, each by its host. Every site has its own folder, /var/lib/azproxy/sites/HOST/ (the place, the versions and the certificate). The key of the proxy, bridge.key, stays in /var/lib/azproxy/ and is shared by all sites. A request is answered by the site its Host names. A host that is no site gets 421. A site has its own thread: a link that is down or a file that is refused for one site changes nothing for the others. The settings sites and memory-mb cap the number of sites and the memory all their page indexes may take together. A folder in sites/ that appears is started within a second, and one that goes is stopped. A proxy of the first version keeps its files in the folder itself; they are moved into sites/HOST/ at the start, where HOST is the first name of its certificate.\n\nThe plain listener (--bind, --port) is on this computer's own address only. When the settings say HTTPS (install --https-bind), the proxy also answers HTTPS on the public address. On the redirect port it sends every request to the same address on HTTPS.\n\nA file that is refused (not for this key, not signed by the publisher, an older version, another site, damaged) is a line in `azproxy status`. It is never a crash.\n\nHTTPS is TLS 1.3 only. The proxy reads the first message of the browser. A browser that lists a post-quantum hybrid group gets one (P-384 with ML-KEM-1024, or X25519 with ML-KEM-768), even if it lists a classical group first. Any other browser gets a classical group. With the setting tls-require-post-quantum that browser gets no answer. `azproxy status` counts the handshakes of each kind.\n\nThe provider (rustls-rustcrypto-azul) is not audited, and its ML-KEM code is not audited either. ring, the other provider in this code base, has classical groups only and is not used.\n\nserve --file PATH is a page served from this computer for a look, with no server: it makes a throw-away key of this computer (kept in the folder of azproxy), packs the folder PATH for it (or takes a .sdt file that is sealed to it), and serves it as the site local. It prints the address and says plainly that it is for debugging. By default only this computer can open it. With --lan it listens on the address of this computer on the local network, so a phone or another computer there can open the address it prints, over plain HTTP. An address that is neither this computer's nor a local network's is refused unless you give --bind with it and --public. Stop it with Ctrl-C.\n\nTo reach it from outside your home network your router has to send the port (and for a certificate, 80 and 443) from the internet to this computer: open the page of your router, find Port forwarding, and add the port. azproxy does not change your router, and a page served this way is plain text on the way: use install --ssh and deploy for a page that others are to read.",
         flags: &SERVE_FLAGS,
         positionals: 0,
-        examples: &["azproxy serve --root ./state --port 8080 --bind 127.0.0.1"],
+        examples: &["azproxy serve --root ./state --port 8080 --bind 127.0.0.1", "azproxy serve --file ./site --lan"],
     },
     Command {
         name: "sync",
@@ -371,22 +378,22 @@ pub static COMMANDS: [Command; 31] = [
     },
     Command {
         name: "status",
-        summary: "what the proxy is doing now",
-        usage: "status [--proxy NAME | --network NAME | --root DIR] [--config FILE] [--site HOST]",
-        details: "Prints the state of the proxy: where it listens, how many sites it has and the memory they may take, and for every site what it follows, whether a version is live, its certificate and the note of the last look. If the server of a link says why it refused (a plan limit, a link that is not for you yet), those words are printed, shortened. They are only shown: the proxy acts on the status code. It prints no key and no credential. --site HOST prints one site. With --proxy it asks the proxy installed on a server, over ssh. With --network it asks every proxy of the network, one after the other, and says which answered.",
+        summary: "one line for each server: does it answer, and which version of each site it serves",
+        usage: "status [NAME] [--network NAME] [--site HOST] [--long] [--json] | status (--root DIR | --config FILE) [--site HOST]",
+        details: "On the computer you installed servers from, status asks each server over ssh (one after the other, a server that does not answer is a line that says so) and prints one line for each: its name, its address, whether it is ok, and the live version of each site, then one sentence about how they stand, then what to type next. With a name, or --network, it asks only those. The exit status is 75 when a server did not answer. --site HOST keeps one site. With --json the whole answer is one object, the same as azproxy site list --json.\n\nWith --long it prints the whole status of the proxy on each server, as the server prints it: where it listens, how many sites it has and the memory they may take, and for every site what it follows, whether a version is live, its certificate and the note of the last look. If the server of a link says why it refused (a plan limit, a link that is not for you yet), those words are printed, shortened. They are only shown: the proxy acts on the status code. It prints no key and no credential.\n\nOn a server, where nothing was installed from (or with --root or --config, for the proxy that runs on this computer), status prints that long text for the proxy there.",
         flags: &STATUS_FLAGS,
-        positionals: 0,
-        examples: &["azproxy status --proxy pages"],
+        positionals: 1,
+        examples: &["azproxy status", "azproxy status --long web1", "azproxy status --network main --json"],
     },
     Command { name: "list", summary: "the proxies installed from this computer", usage: "list [--json]", details: "One line for each proxy: its name, its login, its address, what it follows and the networks it is in. With --json one object, {\"machines\": [...]}, with a row for each proxy.", flags: &LIST_FLAGS, positionals: 0, examples: &["azproxy list", "azproxy list --json"] },
     Command {
         name: "remove",
-        summary: "stop the proxy on a server and take it out of your list (nothing is deleted)",
-        usage: "remove NAME [--forget] [--yes] [--json]",
-        details: "Stops the service of the proxy over ssh and keeps it from starting at boot, then moves the record of this computer to removed-proxies/ in the folder of azproxy (nothing is deleted there either). On the server stay the user, the folder with the keys and the pages, the settings and the program; the answer lists them, so you can delete them if you want the machine clean.\n\nA proxy that is a member of a network is not removed: take it out first with azproxy network remove NETWORK NAME, so that the next page is not sealed for its key. With --forget the server is not asked: for a machine that is gone.",
+        summary: "stop the proxy on a server and take it out of your list (--uninstall: delete it)",
+        usage: "remove NAME [--uninstall | --forget] [--yes] [--json]",
+        details: "Stops the service of the proxy over ssh and keeps it from starting at boot, then moves the record of this computer to removed-proxies/ in the folder of azproxy (nothing is deleted there either). On the server stay the user, the folder with the keys and the pages, the settings and the program; the answer lists them, so you can delete them if you want the machine clean.\n\nWith --uninstall the server is cleaned too: the service, its settings, its folder with the keys and the pages, and its user are deleted, and the program when no other proxy on that server uses it. That cannot be undone: it asks once, and not at all with --yes.\n\nA proxy that is a member of a network is not removed: take it out first with azproxy network remove NETWORK NAME, so that the next page is not sealed for its key. With --forget the server is not asked: for a machine that is gone.",
         flags: &REMOVE_FLAGS,
         positionals: 1,
-        examples: &["azproxy remove pages", "azproxy remove old-box --forget --yes"],
+        examples: &["azproxy remove pages", "azproxy remove pages --uninstall", "azproxy remove old-box --forget --yes"],
     },
     Command {
         name: "update",
@@ -439,10 +446,20 @@ pub fn overview() -> String {
     for command in &COMMANDS {
         text.push_str(&format!("  {:<12} {}\n", command.name, command.summary));
     }
+    text.push_str("\nOther words: ls is list, rm is remove, upgrade is update, and --server is --proxy.\n");
     text.push_str("\nThe first run, in this order:\n  azproxy install --ssh USER@HOST --key FILE [--https-bind 0.0.0.0]\n  azproxy cert --proxy NAME --site HOST --cert FILE --key FILE   (for HTTPS)\n  azproxy package FOLDER --proxy NAME --out FILE\n  azproxy follow LINK --proxy NAME --site HOST   (or: azproxy push FILE --proxy NAME)\n\nSites:\n  One proxy serves many sites, each by its host. A site has its own folder:\n  /var/lib/azproxy/sites/HOST/ (place, versions, certificate). The key of the\n  proxy, bridge.key, stays in /var/lib/azproxy/ for all sites.\n\n");
     text.push_str(LEFT_OUT);
     text.push_str("\n\nRun: azproxy help COMMAND   (azproxy help limits for the caps)\n");
     text
+}
+
+/// Other words for a command: the word, and the command it stands for. The other word works and says in one line which one to type.
+pub static ALIASES: [(&str, &str); 3] = [("ls", "list"), ("rm", "remove"), ("upgrade", "update")];
+
+/// The command another word stands for.
+#[must_use]
+pub fn alias_of(word: &str) -> Option<&'static Command> {
+    ALIASES.iter().find(|(alias, _)| *alias == word).and_then(|(_, command)| find(command))
 }
 
 /// The text of `azproxy help COMMAND`.

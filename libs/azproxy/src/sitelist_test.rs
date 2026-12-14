@@ -1,0 +1,385 @@
+use azul_storage::testing::TempDir;
+
+use super::*;
+use crate::{
+    fixtures::{container, keyset, open, Keyset, SITE},
+    plan::{Grant, Rollout, HASH_BYTES},
+    store::version_name,
+};
+
+const NOW: u64 = 1_800_000_000;
+
+struct Bench {
+    _dir: TempDir,
+    proxy: Store,
+    store: Store,
+    keys: Keyset,
+}
+
+fn bench() -> Bench {
+    let dir = TempDir::new("azproxy-sitelist");
+    let proxy = Store::new(dir.path());
+    let store = proxy.ensure_site("a.test").unwrap();
+    Bench { _dir: dir, proxy, store, keys: keyset() }
+}
+
+/// Decodes a version with one page into the versions folder of the site, and gives its root.
+fn add(bench: &Bench, version: u64, page: &str) -> [u8; 32] {
+    let (bytes, _) = container(&bench.keys, SITE, version, &[("index.html", page.as_bytes())]);
+    let opened = open(bytes, &bench.keys);
+    let root = opened.root();
+    crate::site::decode(&opened, &bench.store.versions_dir().join(version_name(version, &root))).unwrap();
+    root
+}
+
+fn info(host: &str, live: Option<u64>) -> SiteInfo {
+    let version = |number: u64| VersionRef { version: number, root: format!("{number:064x}") };
+    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: live.map(version), staged: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 2048, changed: NOW - 120, follows: None, certificate: None, problem: None }
+}
+
+fn down(name: &str, why: &str) -> ProxySites {
+    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Err(why.to_string()) }
+}
+
+fn proxy(name: &str, sites: Vec<SiteInfo>) -> ProxySites {
+    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(sites) }
+}
+
+#[test]
+fn a_site_is_read_from_its_folder_with_the_versions_the_plan_and_the_size() {
+    let bench = bench();
+    let one = add(&bench, 1, "<h1>one</h1>");
+    let two = add(&bench, 2, "<h1>two</h1>");
+    let three = add(&bench, 3, "<h1>three</h1>");
+    bench.store.set_current(&version_name(1, &one)).unwrap();
+    let plan = Plan { mode: Mode::Staged, rollout: Some(Rollout { new: three, old: Some(one), percent: 5, issued: NOW }), grants: vec![Grant { root: two, token: [0u8; HASH_BYTES], until: NOW + 3600 }, Grant { root: three, token: [1u8; HASH_BYTES], until: NOW - 10 }] };
+    plan.save(&bench.store).unwrap();
+    crate::certs::CertStatus { checked: NOW, state: crate::certs::State::Serving, sha256: None, not_after: NOW + 61 * 86_400 + 5, names: vec!["a.test".to_string()], policy: crate::tls::Policy::Hybrid, hybrid: 0, classical: 0, note: String::new() }.save(&bench.store).unwrap();
+    let infos = collect(&bench.proxy, NOW, None).unwrap();
+    assert_eq!(infos.len(), 1);
+    let info = &infos[0];
+    assert_eq!((info.host.as_str(), info.mode.as_str()), ("a.test", "staged"));
+    assert_eq!(info.live, Some(VersionRef { version: 1, root: hex(&one) }));
+    assert_eq!(info.staged.iter().map(|one| one.version).collect::<Vec<_>>(), [2, 3]);
+    let rollout = info.rollout.as_ref().unwrap();
+    assert_eq!((rollout.percent, rollout.new_version, rollout.old_version), (5, Some(3), Some(1)));
+    assert_eq!(info.previews, PreviewInfo { count: 2, open: 1, last_end: NOW + 3600 });
+    assert_eq!(info.certificate, Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false }));
+    assert_eq!(info.bytes, "<h1>one</h1>".len() as u64);
+    assert!(info.changed > 0 && info.problem.is_none(), "{info:?}");
+    assert_eq!(collect(&bench.proxy, NOW, Some("a.test")).unwrap(), infos);
+    let missing = collect(&bench.proxy, NOW, Some("b.test")).unwrap_err();
+    assert_eq!(missing.exit, 64);
+    assert!(missing.message.contains("a.test"), "{}", missing.message);
+}
+
+#[test]
+fn a_site_with_nothing_live_and_a_plan_that_is_damaged_are_rows_not_failures() {
+    let bench = bench();
+    add(&bench, 4, "x");
+    let info = &collect(&bench.proxy, NOW, None).unwrap()[0];
+    assert!(info.live.is_none() && info.bytes == 0 && info.changed == 0, "{info:?}");
+    assert_eq!(info.staged.len(), 1, "with nothing live every kept version is a staged one");
+    std::fs::create_dir_all(bench.store.state_dir()).unwrap();
+    std::fs::write(bench.store.plan_file(), "not a plan").unwrap();
+    let damaged = &collect(&bench.proxy, NOW, None).unwrap()[0];
+    assert!(damaged.problem.as_deref().is_some_and(|why| why.contains("plan file is damaged")), "{damaged:?}");
+    assert!(damaged.row_words().contains("PROBLEM"), "{}", damaged.row_words());
+}
+
+#[test]
+fn a_row_goes_to_json_and_back_and_a_row_that_is_none_is_refused() {
+    let mut full = info("a.test", Some(7));
+    full.mode = "staged".to_string();
+    full.staged = vec![VersionRef { version: 8, root: "ab".repeat(32) }];
+    full.rollout = Some(RolloutInfo { percent: 5, new_version: Some(8), new_root: "ab".repeat(32), old_version: None, old_root: Some("cd".repeat(32)) });
+    full.previews = PreviewInfo { count: 2, open: 1, last_end: NOW + 60 };
+    full.follows = Some("pages/site.sdt".to_string());
+    full.certificate = Some(CertificateInfo { state: "kept-old".to_string(), days_left: 3, ended: false });
+    for one in [full, info("b.test", None)] {
+        assert_eq!(SiteInfo::from_json(&one.to_json()), Some(one.clone()), "{one:?}");
+    }
+    for bad in [json!({}), json!({ "host": "a" }), json!({ "host": "a", "mode": "auto", "staged": 1 })] {
+        assert_eq!(SiteInfo::from_json(&bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn what_a_server_prints_is_read_back_and_a_proxy_that_says_it_failed_is_a_failure() {
+    let bench = bench();
+    let one = add(&bench, 1, "<h1>one</h1>");
+    bench.store.set_current(&version_name(1, &one)).unwrap();
+    let listing = list_root(&bench.proxy, NOW, None).unwrap();
+    let read = read_server_json(&listing.to_json().to_string()).unwrap();
+    assert_eq!(read, listing.proxies[0].sites.clone().unwrap());
+    for bad in ["", "[]", "{\"proxies\":[]}", "{\"proxies\":[{\"name\":\"x\"}]}", "{\"proxies\":[{\"name\":\"x\",\"sites\":[{}]}]}"] {
+        assert_eq!(read_server_json(bad).unwrap_err().code, "site-list", "{bad}");
+    }
+    let said = read_server_json("{\"proxies\":[{\"name\":\"x\",\"sites\":null,\"error\":\"disk\"}]}").unwrap_err();
+    assert!(said.message.contains("disk"), "{}", said.message);
+}
+
+#[test]
+fn servers_that_hold_the_same_state_agree_and_the_one_that_differs_is_named_with_how() {
+    let same = Listing { proxies: vec![proxy("one", vec![info("a.test", Some(7))]), proxy("two", vec![info("a.test", Some(7))]), proxy("three", vec![info("a.test", Some(7))])] };
+    assert_eq!(same.agreement("a.test"), "all 3 servers agree");
+    let mut behind = same.clone();
+    behind.proxies[1].sites = Ok(vec![info("a.test", Some(6))]);
+    assert_eq!(behind.agreement("a.test"), "the servers do not agree: two v6 live where the others have v7 live");
+    let mut missing = same.clone();
+    missing.proxies[2].sites = Ok(Vec::new());
+    assert_eq!(missing.agreement("a.test"), "the servers do not agree: three has no such site");
+    let mut away = same.clone();
+    away.proxies[0].sites = Err("ssh to x failed".to_string());
+    assert_eq!(away.agreement("a.test"), "all 2 servers agree; 1 could not be asked: one");
+    let mut staged = same.clone();
+    staged.proxies[0].sites = Ok(vec![SiteInfo { mode: "staged".to_string(), ..info("a.test", Some(7)) }]);
+    assert_eq!(staged.agreement("a.test"), "the servers do not agree: one mode staged where the others have auto");
+    let mut times = same.clone();
+    times.proxies[0].sites = Ok(vec![SiteInfo { bytes: 1, changed: 5, certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 9, ended: false }), ..info("a.test", Some(7)) }]);
+    assert_eq!(times.agreement("a.test"), "all 3 servers agree", "the size, the time and the certificate are shown and not compared");
+    let alone = Listing { proxies: vec![proxy("one", vec![info("a.test", Some(7))])] };
+    assert_eq!(alone.agreement("a.test"), "one server answered");
+    assert_eq!(Listing { proxies: Vec::new() }.agreement("a.test"), "no server that answered has this site");
+}
+
+#[test]
+fn a_rollout_on_one_server_only_is_a_difference_and_the_words_name_the_versions() {
+    let mut rolling = info("a.test", Some(7));
+    rolling.rollout = Some(RolloutInfo { percent: 5, new_version: Some(8), new_root: "08".repeat(32), old_version: Some(7), old_root: Some("07".repeat(32)) });
+    let listing = Listing { proxies: vec![proxy("one", vec![rolling.clone()]), proxy("two", vec![rolling]), proxy("three", vec![info("a.test", Some(7))])] };
+    assert_eq!(listing.agreement("a.test"), "the servers do not agree: three no rollout where the others have a rollout of 5% to v8 (the rest v7)");
+}
+
+fn rolling(percent: u8) -> SiteInfo {
+    let mut site = info("a.test", Some(7));
+    site.mode = "staged".to_string();
+    site.staged = vec![VersionRef { version: 8, root: format!("{:064x}", 8) }];
+    site.rollout = Some(RolloutInfo { percent, new_version: Some(8), new_root: format!("{:064x}", 8), old_version: Some(7), old_root: Some(format!("{:064x}", 7)) });
+    site.previews = PreviewInfo { count: 2, open: 2, last_end: NOW + 600 };
+    site.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false });
+    site
+}
+
+#[test]
+fn the_list_is_one_block_for_each_site_with_a_line_for_each_server_and_ends_with_what_to_type() {
+    let listing = Listing { proxies: vec![proxy("web1", vec![rolling(5)]), proxy("web2", vec![rolling(5)])] };
+    assert_eq!(
+        listing.text(Some("main"), " --network main"),
+        "a.test   network main   live v7   staged v8 at 5%   2 previews open\n  web1   ok        v7   v8 at 5%   certificate 61 days\n  web2   ok        v7   v8 at 5%   certificate 61 days\nall 2 servers agree\nNext: azproxy rollout 25 --site a.test --version 8 --old 7 --network main   (to undo: rollout 0)\n"
+    );
+    assert_eq!(Listing { proxies: Vec::new() }.text(None, ""), "no site on the servers that answered\nNext: azproxy deploy FOLDER --site HOST\n");
+}
+
+#[test]
+fn a_server_that_differs_that_is_down_or_that_has_a_problem_says_so_in_its_line_and_in_the_next_line() {
+    let mut behind = rolling(5);
+    behind.rollout = None;
+    behind.staged = Vec::new();
+    let listing = Listing { proxies: vec![proxy("web1", vec![rolling(5)]), proxy("web2", vec![behind]), down("web3", "ssh to h failed")] };
+    let text = listing.text(None, " --network main");
+    assert!(text.starts_with("a.test   live v7   staged v8 at 5%   2 previews open\n"), "{text}");
+    assert!(text.contains("\n  web1   ok        v7   v8 at 5%   certificate 61 days\n") && text.contains("\n  web2   differs   v7   certificate 61 days\n"), "{text}");
+    assert!(text.contains("\n  web3   DOWN      ssh to h failed\n"), "{text}");
+    assert!(text.contains("\nthe servers do not agree: web2 ") && text.ends_with("\nNext: azproxy status --long web3\n"), "{text}");
+    let mut hurt = info("a.test", Some(7));
+    hurt.problem = Some("the plan file is damaged: x".to_string());
+    let text = Listing { proxies: vec![proxy("web1", vec![hurt])] }.text(None, "");
+    assert!(text.contains("  web1   PROBLEM   v7   PROBLEM: the plan file is damaged: x\n"), "{text}");
+    let behind_only = Listing { proxies: vec![proxy("web1", vec![info("a.test", Some(7))]), proxy("web2", vec![info("a.test", Some(6))])] };
+    assert!(behind_only.text(None, " --network main").ends_with("Next: azproxy deploy FOLDER --site a.test --network main   (the same version again; a server that is behind takes it)\n"));
+}
+
+#[test]
+fn what_to_type_next_follows_where_the_site_stands() {
+    let one = |site: SiteInfo| Listing { proxies: vec![proxy("web1", vec![site])] };
+    assert_eq!(one(info("a.test", Some(7))).next_line(None, " --proxy web1"), "Next: azproxy deploy FOLDER --site a.test --proxy web1   (a new version)");
+    assert_eq!(one(info("a.test", None)).next_line(None, ""), "Next: azproxy deploy FOLDER --site a.test   (a new version)");
+    let mut staged = info("a.test", Some(7));
+    staged.staged = vec![VersionRef { version: 8, root: format!("{:064x}", 8) }];
+    assert_eq!(one(staged.clone()).next_line(None, ""), "Next: azproxy rollout 5 --site a.test --version 8 --old 7");
+    staged.live = None;
+    assert_eq!(one(staged).next_line(Some("a.test"), ""), "Next: azproxy rollout 5 --site a.test --version 8");
+    for (percent, step) in [(5, 25), (25, 50), (50, 100), (99, 100)] {
+        assert!(one(rolling(percent)).next_line(None, "").starts_with(&format!("Next: azproxy rollout {step} --site a.test --version 8 --old 7")), "{percent}");
+    }
+    let mut done = rolling(100);
+    done.staged = Vec::new();
+    assert_eq!(one(done).next_line(None, ""), "Next: azproxy deploy FOLDER --site a.test   (a new version)");
+}
+
+#[test]
+fn show_says_every_version_with_its_root_and_an_unknown_site_names_the_known_ones() {
+    let mut live = info("a.test", Some(7));
+    live.staged = vec![VersionRef { version: 8, root: format!("{:064x}", 8) }];
+    live.follows = Some("pages/site.sdt".to_string());
+    let listing = Listing { proxies: vec![proxy("one", vec![live]), proxy("two", Vec::new())] };
+    let text = listing.show_text("a.test", NOW, "").unwrap();
+    assert!(text.starts_with("a.test\nserver one\n  mode       auto\n  live       v7 (root 0000"), "{text}");
+    assert!(text.contains("  staged     v8 (root ") && text.contains("  size       2.0 KiB\n") && text.contains("  changed    2 min ago\n") && text.contains("  follows    pages/site.sdt\n"), "{text}");
+    assert!(text.contains("server two\n  no such site\n") && text.contains("\nthe servers do not agree: two has no such site\nNext: "), "{text}");
+    assert!(text.lines().last().unwrap().starts_with("Next: "), "{text}");
+    let unknown = listing.show_text("b.test", NOW, "").unwrap_err();
+    assert_eq!((unknown.exit, unknown.code.as_str()), (2, "unknown-site"));
+    assert!(unknown.message.contains("a.test"), "{}", unknown.message);
+}
+
+#[test]
+fn the_status_is_one_line_for_each_server_and_one_sentence_about_how_it_stands() {
+    let mut web1 = info("pages.example.org", Some(3));
+    web1.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false });
+    let all_ok = Listing { proxies: vec![proxy("web1", vec![web1.clone()]), proxy("web2", vec![web1.clone()])] };
+    assert_eq!(
+        all_ok.status_text(Some("main"), " --network main"),
+        "network main: 2 servers, 1 site\n  web1   web1.example.org   ok       pages.example.org v3\n  web2   web2.example.org   ok       pages.example.org v3\nAll 2 servers are ok.\nNext: azproxy site list\n"
+    );
+    let one_down = Listing { proxies: vec![proxy("web1", vec![web1.clone()]), down("web2", "did not answer in 10 s")] };
+    assert_eq!(
+        one_down.status_text(None, ""),
+        "2 servers, 1 site\n  web1   web1.example.org   ok       pages.example.org v3\n  web2   web2.example.org   DOWN     did not answer in 10 s\n1 of 2 servers is down. Visitors can still load pages.example.org from web1.\nNext: azproxy status --long web2\n"
+    );
+    let mut near = web1.clone();
+    near.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 12, ended: false });
+    assert_eq!(
+        Listing { proxies: vec![proxy("web1", vec![near])] }.status_text(None, ""),
+        "1 server, 1 site\n  web1   web1.example.org   PROBLEM  pages.example.org v3\nweb1 needs a look.\nNext: azproxy status --long web1\n"
+    );
+    let nothing = Listing { proxies: Vec::new() };
+    assert_eq!(nothing.status_text(None, ""), "0 servers, 0 sites\nNext: azproxy install --ssh USER@HOST\n");
+    let empty = Listing { proxies: vec![proxy("web1", Vec::new())] };
+    assert_eq!(empty.status_text(None, " --proxy web1"), "1 server, 0 sites\n  web1   web1.example.org   ok       no site yet\nThe server is ok.\nNext: azproxy deploy FOLDER --site HOST --proxy web1\n");
+}
+
+#[test]
+fn the_words_for_a_certificate_say_when_to_renew_with_one_number_for_everything() {
+    let words = |state: &str, days_left: u64, ended: bool| CertificateInfo { state: state.to_string(), days_left, ended }.words();
+    assert_eq!(words("serving", 61, false), "certificate 61 days");
+    assert_eq!(words("serving", CERT_WARN_DAYS + 1, false), format!("certificate {} days", CERT_WARN_DAYS + 1));
+    assert_eq!(words("serving", CERT_WARN_DAYS, false), format!("certificate {CERT_WARN_DAYS} days: renew it"));
+    assert_eq!(words("serving", 1, false), "certificate 1 day: renew it");
+    assert_eq!(words("serving", 0, true), "certificate ended: renew it");
+    assert_eq!(words("none", 0, false), "no certificate yet");
+    assert_eq!(words("kept-old", 40, false), "certificate 40 days (a newer file was not taken)");
+}
+
+#[test]
+fn the_listing_as_json_has_every_server_and_for_each_host_whether_they_agree_and_what_to_type_next() {
+    let listing = Listing { proxies: vec![proxy("one", vec![info("a.test", Some(7))]), proxy("two", vec![info("a.test", Some(6))]), down("three", "down")] };
+    let json = listing.to_json();
+    assert_eq!(json["proxies"].as_array().map(Vec::len), Some(3));
+    assert_eq!((json["proxies"][0]["sites"][0]["host"].as_str(), json["proxies"][2]["error"].as_str()), (Some("a.test"), Some("down")));
+    assert_eq!((json["proxies"][0]["reachable"].as_bool(), json["proxies"][2]["reachable"].as_bool(), json["proxies"][0]["address"].as_str()), (Some(true), Some(false), Some("one.example.org")));
+    assert!(json["proxies"][2]["sites"].is_null());
+    assert_eq!((json["sites"][0]["host"].as_str(), json["sites"][0]["agree"].as_bool()), (Some("a.test"), Some(false)));
+    assert!(json["sites"][0]["summary"].as_str().is_some_and(|text| text.starts_with("the servers do not agree")), "{json}");
+    assert_eq!(json["next"].as_str(), Some("Next: azproxy status --long three"));
+}
+
+#[test]
+fn a_size_is_said_in_the_unit_a_person_reads() {
+    assert_eq!(bytes_text(0), "0 B");
+    assert_eq!(bytes_text(1023), "1023 B");
+    assert_eq!(bytes_text(1024), "1.0 KiB");
+    assert_eq!(bytes_text(1024 * 1024 - 1), "1024.0 KiB");
+    assert_eq!(bytes_text(3 * 1024 * 1024 / 2), "1.5 MiB");
+}
+
+#[cfg(feature = "install")]
+mod remote {
+    use azworkspace_core::ssh::pin;
+
+    use super::*;
+    use crate::{
+        home::{Home, ProxyRecord},
+        scripted::{output, Scripted},
+        unit::Instance,
+    };
+
+    fn home_of_two() -> (TempDir, Home) {
+        let dir = TempDir::new("azproxy-sitelist-home");
+        let home = Home::new(dir.path().join("home"));
+        for name in ["one", "two"] {
+            home.save_record(&ProxyRecord { name: name.to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![name.len() as u8; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
+        }
+        let mut network = azlin_sdt::network::Network::new("main").unwrap();
+        network.add("one").unwrap();
+        network.add("two").unwrap();
+        home.save_network(&network).unwrap();
+        (dir, home)
+    }
+
+    /// What a proxy prints for its sites, as the script of the owner's computer reads it.
+    fn answer(sites: Vec<SiteInfo>) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::Output> {
+        let listing = Listing { proxies: vec![proxy("x", sites)] };
+        output(0, &format!("AZ-RC=0\nAZ-JSON={}\n", listing.to_json()), "")
+    }
+
+    /// `sh -n`: the shell reads the script and says whether it parses, and runs none of it.
+    fn parses(script: &str) {
+        use std::{
+            io::Write as _,
+            process::{Command, Stdio},
+        };
+        let mut child = Command::new("sh").arg("-n").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}\n{script}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn the_script_asks_the_proxy_as_its_own_user_for_a_json_line_and_names_the_site_only_when_asked() {
+        for instance in [Instance::default(), Instance::new(Some("two")).unwrap()] {
+            for site in [None, Some("a.test")] {
+                let script = list_script(&instance, site);
+                parses(&script);
+                assert!(script.contains(&format!("runuser -u {} --", instance.user())) && script.contains(&format!("sudo -n -u {}", instance.user())), "{script}");
+                assert!(script.contains("site list --root \"$ROOT\" --json") && script.contains("AZ-ERROR=not-installed") && script.contains("AZ-JSON="), "{script}");
+                assert_eq!(script.contains("--site 'a.test'") || script.contains("--site a.test"), site.is_some(), "{script}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_network_is_asked_one_proxy_after_the_other_and_one_that_cannot_answer_is_a_row_with_the_reason() {
+        let (_dir, home) = home_of_two();
+        let ssh = Scripted::new(1).answering(vec![answer(vec![info("a.test", Some(7))])]);
+        pin(&home.known_hosts(), &ssh.key).unwrap();
+        let found = listing(&ssh, &home, &Scope::Network("main".to_string()), None, NOW).unwrap();
+        assert_eq!(found.proxies.iter().map(|proxy| proxy.proxy.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+        assert_eq!(found.proxies[0].sites, Ok(vec![info("a.test", Some(7))]));
+        assert!(found.proxies[1].sites.as_ref().is_err_and(|why| !why.is_empty()), "{:?}", found.proxies[1]);
+        assert_eq!(ssh.scripts().len(), 2);
+        assert!(found.text(None, "").contains("\n  two   DOWN      "), "{}", found.text(None, ""));
+        assert_eq!(found.proxies.iter().map(|proxy| proxy.address.as_str()).collect::<Vec<_>>(), ["example.org", "example.org"]);
+    }
+
+    #[test]
+    fn a_proxy_that_says_it_failed_or_is_not_installed_is_a_row_and_a_name_that_is_none_is_refused_first() {
+        let (_dir, home) = home_of_two();
+        let ssh = Scripted::new(1).answering(vec![output(0, "AZ-RC=78\nAZ-JSON=azproxy: the plan file is damaged\n", ""), output(40, "", "AZ-ERROR=not-installed\n")]);
+        pin(&home.known_hosts(), &ssh.key).unwrap();
+        let found = listing(&ssh, &home, &Scope::All, None, NOW).unwrap();
+        assert!(found.proxies[0].sites.as_ref().is_err_and(|why| why.contains("plan file is damaged")), "{:?}", found.proxies[0]);
+        assert!(found.proxies[1].sites.as_ref().is_err_and(|why| why.contains("not installed")), "{:?}", found.proxies[1]);
+        let none = Scripted::new(1);
+        assert_eq!(listing(&none, &home, &Scope::Proxy("nope".to_string()), None, NOW).unwrap_err().exit, 2);
+        assert_eq!(listing(&none, &home, &Scope::Network("nope".to_string()), None, NOW).unwrap_err().exit, 2);
+        assert_eq!(listing(&none, &home, &Scope::All, Some("A B"), NOW).unwrap_err().exit, 64);
+        let other = TempDir::new("azproxy-sitelist-empty");
+        let empty = Home::new(other.path().join("home"));
+        assert_eq!(listing(&none, &empty, &Scope::All, None, NOW).unwrap_err().code, "no-proxies");
+        assert!(none.scripts().is_empty());
+    }
+
+    #[test]
+    fn a_root_on_this_computer_needs_no_server() {
+        let bench = bench();
+        let one = add(&bench, 1, "<h1>one</h1>");
+        bench.store.set_current(&version_name(1, &one)).unwrap();
+        let (_dir, home) = home_of_two();
+        let none = Scripted::new(1);
+        let found = listing(&none, &home, &Scope::Root(bench.proxy.root().to_path_buf()), Some("a.test"), NOW).unwrap();
+        assert_eq!(found.hosts(), ["a.test"]);
+        assert!(none.scripts().is_empty());
+    }
+}

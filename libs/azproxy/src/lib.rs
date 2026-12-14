@@ -42,6 +42,7 @@ pub mod limits;
 pub mod link;
 #[cfg(any(test, feature = "link-sim"))]
 pub mod link_sim;
+pub mod localserve;
 pub mod machines;
 pub mod migrate;
 pub mod networks;
@@ -60,6 +61,7 @@ pub mod runner;
 pub mod serve;
 pub mod server;
 pub mod site;
+pub mod sitelist;
 pub mod sites;
 pub mod status;
 pub mod store;

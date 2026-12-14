@@ -49,7 +49,7 @@ wait_both() { # host, old, want, seconds
     if [ -n "$t1" ] && [ -n "$t2" ]; then break; fi
     if [ $((now - start)) -ge "$seconds" ]; then
       echo "FAIL: $host did not answer \"$want\" on both proxies in $seconds seconds (first: \"$got1\", second: \"$got2\")"
-      "$azproxy" status --network main || true
+      "$azproxy" status --long --network main || true
       return 1
     fi
     sleep 1
@@ -143,7 +143,7 @@ for proxy in one two; do
 done
 sudo grep -qx 'poll-seconds 5' /var/lib/azproxy/control/limits.txt || { echo "FAIL: the first proxy did not take the setting"; exit 1; }
 sudo grep -qx 'poll-seconds 5' /var/lib/azproxy-two/control/limits.txt || { echo "FAIL: the instance did not take the setting"; exit 1; }
-"$azproxy" status --network main 2>&1 | tee "$base/status0.log"
+"$azproxy" status --long --network main 2>&1 | tee "$base/status0.log"
 has '== one ==' "$base/status0.log"
 has '== two ==' "$base/status0.log"
 has 'network main: 2 of 2 proxies answered' "$base/status0.log"
@@ -169,7 +169,7 @@ echo "== a new version of a.test reaches both proxies, each by its own look at t
 printf '<h1>a two</h1>' > "$base/a/index.html"
 "$azproxy" package "$base/a" --network main --site a.test --out "$base/linka/a.sdt" --version 2 2>&1 | tee "$base/package-a2.log"
 wait_both a.test '<h1>a one</h1>' '<h1>a two</h1>' 90
-"$azproxy" status --network main --site a.test 2>&1 | tee "$base/status-a.log"
+"$azproxy" status --long --network main --site a.test 2>&1 | tee "$base/status-a.log"
 test "$(grep -c 'serving, version 2' "$base/status-a.log")" = 2 || { echo "FAIL: not both proxies say version 2"; cat "$base/status-a.log"; exit 1; }
 
 echo "== site b.test: another public link, the same two proxies"
@@ -192,7 +192,7 @@ settle
 wait_both c.test '' '<h1>c one</h1>' 60
 same_on_both a.test '<h1>a two</h1>'
 same_on_both b.test '<h1>b one</h1>'
-"$azproxy" status --network main 2>&1 | tee "$base/status1.log"
+"$azproxy" status --long --network main 2>&1 | tee "$base/status1.log"
 test "$(grep -c 'sites         3' "$base/status1.log")" = 2 || { echo "FAIL: not both proxies serve three sites"; cat "$base/status1.log"; exit 1; }
 for host in a.test b.test c.test; do
   test "$(grep -c "site          $host" "$base/status1.log")" = 2 || { echo "FAIL: $host is not on both proxies"; exit 1; }
@@ -240,9 +240,9 @@ has 'sdt-key-no-slot' "$base/push-two.log"
 
 echo "== the old smoke still stands: the first proxy answers for the old names"
 test "$(systemctl is-active azproxy.service)" = active
-"$azproxy" status --proxy one | tee "$base/status-one.log"
+"$azproxy" status --long --proxy one | tee "$base/status-one.log"
 has 'sites         3' "$base/status-one.log"
-"$azproxy" status --proxy two | tee "$base/status-two.log"
+"$azproxy" status --long --proxy two | tee "$base/status-two.log"
 has 'sites         3' "$base/status-two.log"
 has "listens on    127.0.0.1:$port2 (plain HTTP" "$base/status-two.log"
 has 'folder        /var/lib/azproxy-two' "$base/status-two.log"

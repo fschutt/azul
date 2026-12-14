@@ -69,6 +69,28 @@ has '"ok": true' "$base/update.json"
 test "$(active azproxy.service)" = active
 test "$(active azproxy-two.service)" = active
 
+echo "== status: one line for each server, one sentence, and what to type next"
+"$azproxy" status > "$base/status.log" 2>&1 || { cat "$base/status.log"; exit 1; }
+cat "$base/status.log"
+has '2 servers, 0 sites' "$base/status.log"
+has 'no site yet' "$base/status.log"
+has 'All 2 servers are ok.' "$base/status.log"
+test "$(tail -n 1 "$base/status.log")" = "Next: azproxy deploy FOLDER --site HOST"
+"$azproxy" status --json > "$base/status.json" 2>/dev/null || { cat "$base/status.json"; exit 1; }
+python3 - "$base/status.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert [p["name"] for p in d["proxies"]] == ["one", "two"], d
+assert all(p["reachable"] and p["address"] == "127.0.0.1" for p in d["proxies"]), d
+assert d["sites"] == [] and d["network"] is None and d["next"].startswith("Next: "), d
+PY
+"$azproxy" status --long one > "$base/status-long.log" 2>&1 || { cat "$base/status-long.log"; exit 1; }
+has 'listens on' "$base/status-long.log"
+"$azproxy" site list > "$base/site-list0.log" 2>&1 || { cat "$base/site-list0.log"; exit 1; }
+has 'no site on the servers that answered' "$base/site-list0.log"
+"$azproxy" ls > "$base/ls.log" 2> "$base/ls.err"
+has 'another word for list' "$base/ls.err"
+
 echo "== discover and announce on this network"
 "$azproxy" announce --name runner-box --ssh-port 22 --port "$port1" --seconds 25 > "$base/announce.log" 2>&1 &
 announcer=$!
@@ -103,11 +125,19 @@ test "$(systemctl is-enabled azproxy-two.service 2>/dev/null || true)" != enable
 test "$(active azproxy.service)" = active
 sudo test -d /var/lib/azproxy-two
 sudo test -f /etc/azproxy/azproxy-two.conf
-"$azproxy" remove one --yes --json > "$base/remove1.json" 2>&1 || { cat "$base/remove1.json"; exit 1; }
+"$azproxy" remove one --yes --uninstall --json > "$base/remove1.json" 2>&1 || { cat "$base/remove1.json"; exit 1; }
 cat "$base/remove1.json"
 has '"stopped": "stopped"' "$base/remove1.json"
+has '"uninstalled": true' "$base/remove1.json"
 test "$(active azproxy.service)" != active
+if sudo test -e /var/lib/azproxy; then echo "FAIL: the folder of the proxy is still there after --uninstall"; exit 1; fi
+if sudo test -e /etc/azproxy/azproxy.conf; then echo "FAIL: the settings are still there after --uninstall"; exit 1; fi
+if sudo test -e /etc/systemd/system/azproxy.service; then echo "FAIL: the unit is still there after --uninstall"; exit 1; fi
+if id azproxy >/dev/null 2>&1; then echo "FAIL: the user is still there after --uninstall"; exit 1; fi
+# the program stays: the proxy that was only stopped on this server uses it
 sudo test -x /usr/local/bin/azproxy
+has 'another proxy of this server uses it' "$base/remove1.json"
+sudo test -d /var/lib/azproxy-two
 "$azproxy" list | tee "$base/list-after.log"
 has 'no proxies yet' "$base/list-after.log"
 ls "$AZPROXY_HOME/removed-proxies" | tee "$base/removed.log"
@@ -115,4 +145,4 @@ has 'one-' "$base/removed.log"
 has 'two-' "$base/removed.log"
 if "$azproxy" remove one --yes > "$base/remove-again.log" 2>&1; then echo "FAIL: a proxy that was removed was removed again"; exit 1; fi
 has 'there is no proxy' "$base/remove-again.log"
-echo "ok: install without --key and with --lan, list --json, update, discover and announce, remove"
+echo "ok: install without --key and with --lan, list --json, status (short, json and long), update, discover and announce, remove, and remove --uninstall"

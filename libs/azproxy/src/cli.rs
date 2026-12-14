@@ -31,8 +31,9 @@ use crate::{
     pull, push, random,
     records::{self, Body, PageState, PreviewGrant},
     runner::Runner,
-    serve,
+    localserve, serve,
     server::{Clock, Shared},
+    sitelist,
     sites::pick_site,
     status::State,
     store::Store,
@@ -129,7 +130,15 @@ fn sync_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
     })
 }
 
-fn serve_command(parsed: &Parsed, err: &mut dyn Write) -> Result<i32, Failure> {
+fn serve_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    if parsed.has("file") {
+        return serve_file(parsed, env, out, err, &AtomicBool::new(false));
+    }
+    for flag in ["lan", "public"] {
+        if parsed.has(flag) {
+            return Err(Failure::usage(format!("serve: --{flag} is for a page served from a file: azproxy serve --file PATH --{flag}. Try: azproxy help serve")));
+        }
+    }
     let (config, store) = resolve(parsed)?;
     let limits = limits_of(parsed, &config)?;
     let clock: Clock = Arc::new(clock::now);
@@ -139,6 +148,34 @@ fn serve_command(parsed: &Parsed, err: &mut dyn Write) -> Result<i32, Failure> {
         let _ = writeln!(err, "azproxy: {line}");
     };
     serve::serve(&store, &config, &limits, &opener, &UreqTransport::new(), &clock, &stop, &mut log)?;
+    Ok(exit::OK)
+}
+
+/// `serve --file PATH [--lan] [--port N] [--bind ADDRESS] [--public]`: a page served from this computer for a look, with a throwaway key.
+fn serve_file(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write, stop: &AtomicBool) -> Result<i32, Failure> {
+    let source = parsed.value("file").unwrap_or_default();
+    for flag in ["config", "root", "limit"] {
+        if parsed.has(flag) {
+            return Err(Failure::usage(format!("serve --file: --{flag} does not apply: a page served from a file has a state folder of its own. Try: azproxy help serve")));
+        }
+    }
+    let port = match parsed.value("port") {
+        None => localserve::DEFAULT_PORT,
+        Some(text) => text.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| Failure::usage("--port is from 1 to 65535"))?,
+    };
+    let lan = parsed.has("lan");
+    let found = if lan && parsed.value("bind").is_none() { localserve::lan_address() } else { None };
+    let (bind, exposure) = localserve::choose_bind(lan, parsed.has("public"), parsed.value("bind"), found)?;
+    let home = home_of(env)?;
+    let prepared = localserve::prepare(&home, Path::new(source), &bind, exposure, port, env.now, &mut azul_crypto::rng::OsRng)?;
+    say(out, &localserve::banner(source, &prepared, port))?;
+    let _ = out.flush();
+    let clock: Clock = Arc::new(clock::now);
+    let opener = S3Opener::default();
+    let mut log = |line: &str| {
+        let _ = writeln!(err, "azproxy: {line}");
+    };
+    serve::serve(&prepared.store, &prepared.config, &prepared.limits, &opener, &UreqTransport::new(), &clock, stop, &mut log)?;
     Ok(exit::OK)
 }
 
@@ -363,7 +400,7 @@ fn announce_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut d
     let done = lan::announce(&lan::AnnounceSettings::lan(seconds), &me, &AtomicBool::new(false), &mut |line| {
         let _ = writeln!(err, "azproxy: {line}");
     })?;
-    say(out, &format!("answered {} of {} questions\n", done.answers, done.questions))?;
+    say(out, &format!("answered {} of {} questions\nNext: azproxy discover   (on another computer of this network)\n", done.answers, done.questions))?;
     Ok(exit::OK)
 }
 
@@ -372,12 +409,21 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
     let [name] = parsed.positionals.as_slice() else {
         return Err(Failure::usage("remove: say which proxy: azproxy remove NAME (azproxy list shows them). Try: azproxy help remove"));
     };
+    let how = match (parsed.has("forget"), parsed.has("uninstall")) {
+        (true, true) => return Err(Failure::usage("remove: --uninstall deletes on the server and --forget does not ask the server: give one of them")),
+        (true, false) => machines::How::Forget,
+        (false, true) => machines::How::Uninstall,
+        (false, false) => machines::How::Stop,
+    };
     let home = home_of(env)?;
     let record = home.record(name)?;
     machines::check_not_in_network(&home, name)?;
     if !parsed.has("yes") {
-        let question = if parsed.has("forget") {
+        let question = if how == machines::How::Forget {
             format!("Take {name} out of your list without asking {}? If the machine is on, the proxy keeps running there.", record.login)
+        } else if how == machines::How::Uninstall {
+            let instance = record.server()?;
+            format!("Delete azproxy on {}: {}, its settings, its folder {} with the keys and the pages on it, and its user? This cannot be undone.", record.login, instance.service(), instance.root())
         } else {
             format!("Stop {} on {} and take {name} out of your list? Nothing is deleted on the server or here.", record.server()?.service(), record.login)
         };
@@ -386,7 +432,7 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         }
     }
     let ssh = azworkspace_core::ssh::OpenSsh::default();
-    let removed = machines::remove(&ssh, &home, name, parsed.has("forget"), env.now)?;
+    let removed = machines::remove(&ssh, &home, name, how, env.now)?;
     say(out, &if parsed.has("json") { json_text(&removed.to_json()) } else { removed.to_text() })?;
     Ok(exit::OK)
 }
@@ -419,7 +465,7 @@ fn update_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
             .collect();
         say(out, &json_text(&serde_json::json!({ "updated": rows })))?;
     } else if done.len() > 1 {
-        say(out, &format!("updated {} of {}{}\n", done.len() - failed.len(), done.len(), if failed.is_empty() { String::new() } else { format!("; it did not work for {}", failed.join(", ")) }))?;
+        say(out, &format!("updated {} of {}{}\nNext: azproxy status\n", done.len() - failed.len(), done.len(), if failed.is_empty() { String::new() } else { format!("; it did not work for {}", failed.join(", ")) }))?;
     }
     Ok(done.iter().find_map(|one| one.result.as_ref().err()).map_or(exit::OK, |failure| failure.exit))
 }
@@ -730,10 +776,35 @@ fn member_file(file: &str, member: &str) -> String {
     }
 }
 
+/// What `--proxy`, `--network` or `--root` said, as the next command would say it (` --network main`).
+fn scope_words(parsed: &Parsed) -> String {
+    match (parsed.value("network"), parsed.value("proxy"), parsed.value("root")) {
+        (Some(network), _, _) => format!(" --network {network}"),
+        (None, Some(proxy), _) => format!(" --proxy {proxy}"),
+        (None, None, Some(root)) => format!(" --root {root}"),
+        (None, None, None) => String::new(),
+    }
+}
+
+/// The last line of a command: what to type next.
+fn next_line(out: &mut dyn Write, what: &str) -> Result<(), Failure> {
+    say(out, &format!("Next: {what}\n"))
+}
+
 /// Signs `bodies` for each proxy of `aims`, one after the other, and puts the bundles where the flags say. A proxy that fails
-/// does not stop the others: its failure is a line on `err`, and the status is the one of the first failure.
+/// does not stop the others: its failure is a line on `err`, and the status is the one of the first failure. When the records
+/// were delivered (not written to a file), the last line is `Next: azproxy site list`, for the same servers.
 #[allow(clippy::too_many_arguments)]
 fn send_records_all(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodies: &[Body], restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let status = send_records_each(parsed, env, aims, home, bodies, restart, out, err)?;
+    if parsed.value("out").is_none() {
+        next_line(out, &format!("azproxy site list{}", scope_words(parsed)))?;
+    }
+    Ok(status)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_records_each(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodies: &[Body], restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     if let [aim] = aims {
         return send_records_to(parsed.value("out"), env, aim, home, bodies.to_vec(), restart, out, err);
     }
@@ -827,11 +898,66 @@ fn ask_on_terminal(question: &str) -> bool {
 fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
     match words.as_slice() {
+        ["list"] => site_list(parsed, env, None, out),
+        ["show", host] => site_list(parsed, env, Some(*host), out),
+        ["list", ..] => Err(Failure::usage("site list: it takes no host; to see one site: azproxy site show HOST")),
+        ["show", ..] => Err(Failure::usage("site show: say the host of one site: azproxy site show HOST. Try: azproxy help site")),
         ["remove", rest @ ..] => site_remove(parsed, env, rest, ask, out, err),
         ["mode", rest @ ..] => site_mode(parsed, env, rest, out, err),
-        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: remove or mode. Try: azproxy help site"))),
-        [] => Err(Failure::usage("site: say what to do: site remove HOST, or site mode HOST staged. Try: azproxy help site")),
+        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove or mode. Try: azproxy help site"))),
+        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, or site mode HOST staged. Try: azproxy help site")),
     }
+}
+
+/// `site list` and `site show HOST`: what the proxies have, side by side.
+fn site_list(parsed: &Parsed, env: &Env, host: Option<&str>, out: &mut dyn Write) -> Result<i32, Failure> {
+    let command = if host.is_some() { "site show" } else { "site list" };
+    for flag in ["out", "yes"] {
+        if parsed.has(flag) {
+            return Err(Failure::usage(format!("{command}: --{flag} does not apply to it. Try: azproxy help site")));
+        }
+    }
+    let host = host.map(|host| host_of_site(command, host)).transpose()?;
+    let (listing, scope, network) = site_listing(parsed, env, host)?;
+    let text = match (parsed.has("json"), host) {
+        (true, _) => json_text(&with_network(listing.to_json(), network.as_deref())),
+        (false, Some(host)) => listing.show_text(host, env.now, &scope)?,
+        (false, None) => listing.text(network.as_deref(), &scope),
+    };
+    say(out, &text)?;
+    Ok(if listing.proxies.iter().any(|proxy| proxy.sites.is_err()) { exit::TRY_LATER } else { exit::OK })
+}
+
+/// The listing, the words that say which servers the next command is for (` --network main`), and the network they share.
+fn site_listing(parsed: &Parsed, env: &Env, site: Option<&str>) -> Result<(sitelist::Listing, String, Option<String>), Failure> {
+    if let Some(root) = parsed.value("root") {
+        if parsed.has("proxy") || parsed.has("network") {
+            return Err(Failure::usage("site list: give --proxy, --network or --root, only one of them"));
+        }
+        let store = Store::new(std::path::absolute(root).map_err(|error| Failure::io(root, &error))?);
+        return Ok((sitelist::list_root(&store, env.now, site)?, format!(" --root {root}"), None));
+    }
+    site_listing_remote(parsed, env, site)
+}
+
+#[cfg(feature = "install")]
+fn site_listing_remote(parsed: &Parsed, env: &Env, site: Option<&str>) -> Result<(sitelist::Listing, String, Option<String>), Failure> {
+    let scope = match (parsed.value("proxy"), parsed.value("network")) {
+        (None, None) => sitelist::Scope::All,
+        (Some(proxy), None) => sitelist::Scope::Proxy(proxy.to_string()),
+        (None, Some(network)) => sitelist::Scope::Network(network.to_string()),
+        (Some(_), Some(_)) => return Err(Failure::usage("site list: give --proxy, --network or --root, only one of them")),
+    };
+    let home = home_of(env)?;
+    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let listing = sitelist::listing(&ssh, &home, &scope, site, env.now)?;
+    let (flags, network) = sitelist::scope_words(&home, &scope, &listing);
+    Ok((listing, flags, network))
+}
+
+#[cfg(not(feature = "install"))]
+fn site_listing_remote(_parsed: &Parsed, _env: &Env, _site: Option<&str>) -> Result<(sitelist::Listing, String, Option<String>), Failure> {
+    Err(no_ssh())
 }
 
 /// The host a command that signs records for a site names, checked.
@@ -944,7 +1070,7 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         }
     }
     let aims = aims_of("preview", parsed, &home)?;
-    let status = send_records_all(parsed, env, &aims, &home, &[Body::Preview { host: host.to_string(), grants }], false, out, err)?;
+    let status = send_records_each(parsed, env, &aims, &home, &[Body::Preview { host: host.to_string(), grants }], false, out, err)?;
     if links.is_empty() {
         say(out, &format!("every preview link of {host} is taken back; a browser that holds a cookie of one goes back to the ordinary rule\n"))?;
     } else {
@@ -952,6 +1078,9 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
             say(out, &format!("{what}: {link}\n"))?;
         }
         say(out, &format!("Open each link once in the browser that is to see that version. The links work for {minutes} minutes once the proxies have the records. They are shown here only: nothing keeps a copy of the tokens. This run replaced every earlier grant of {host}.\n"))?;
+    }
+    if parsed.value("out").is_none() {
+        next_line(out, &format!("azproxy site list{}", scope_words(parsed)))?;
     }
     Ok(status)
 }
@@ -961,7 +1090,11 @@ fn set_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Wr
     let settings = issue::settings_of(&words)?;
     let home = home_of(env)?;
     let aim = aim_of("set", parsed, &home)?;
-    send_records(parsed, env, &aim, &home, vec![Body::Proxy { limits: settings }], !parsed.has("no-restart"), out, err)
+    let status = send_records(parsed, env, &aim, &home, vec![Body::Proxy { limits: settings }], !parsed.has("no-restart"), out, err)?;
+    if parsed.value("out").is_none() {
+        next_line(out, &format!("azproxy status{}", scope_words(parsed)))?;
+    }
+    Ok(status)
 }
 
 fn control_link_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
@@ -1006,25 +1139,85 @@ fn control_link_proxy(_name: &str, _link: Option<&str>, _env: &Env, _out: &mut d
 }
 
 fn status_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    if let Some(network) = parsed.value("network") {
-        if parsed.value("proxy").is_some() || parsed.value("root").is_some() || parsed.value("config").is_some() {
-            return Err(Failure::usage("status: give --proxy, --network or --root, only one of them"));
+    let named = match (parsed.positionals.first().map(String::as_str), parsed.value("proxy")) {
+        (Some(_), Some(_)) => return Err(Failure::usage("status: name the server once: status NAME, or --proxy NAME")),
+        (Some(name), None) | (None, Some(name)) => Some(name),
+        (None, None) => None,
+    };
+    let network = parsed.value("network");
+    let local = parsed.has("root") || parsed.has("config");
+    if [named.is_some(), network.is_some(), local].iter().filter(|given| **given).count() > 1 {
+        return Err(Failure::usage("status: give --proxy, --network or --root, only one of them"));
+    }
+    if parsed.has("long") && parsed.has("json") {
+        return Err(Failure::usage("status: --json is for the short status; --long is the text of each server as it prints it"));
+    }
+    // On a server, where nothing was installed from, the status is the one of the proxy that runs there.
+    if local || (named.is_none() && network.is_none() && !has_servers(env)) {
+        let (config, store) = resolve(parsed)?;
+        let limits = limits_of(parsed, &config)?;
+        if parsed.has("json") {
+            let listing = sitelist::list_root(&store, env.now, parsed.value("site"))?;
+            say(out, &json_text(&listing.to_json()))?;
+        } else {
+            commands::status(&store, &config, &limits, env.now, parsed.value("site"), out)?;
         }
-        need_ssh()?;
-        let net = networks::members_of(&home_of(env)?, network)?;
+        return Ok(exit::OK);
+    }
+    need_ssh()?;
+    if parsed.has("long") {
         let site = parsed.value("site");
-        return Ok(networks::for_each(&net, "proxies answered", out, err, &mut |name, out, _| {
-            say(out, &format!("== {name} ==\n"))?;
-            status_proxy(name, site, env, out)
-        }));
+        return match (named, network) {
+            (Some(name), None) => status_proxy(name, site, env, out),
+            (None, Some(network)) => {
+                let net = networks::members_of(&home_of(env)?, network)?;
+                Ok(networks::for_each(&net, "proxies answered", out, err, &mut |name, out, _| {
+                    say(out, &format!("== {name} ==\n"))?;
+                    status_proxy(name, site, env, out)
+                }))
+            }
+            _ => Err(Failure::usage("status --long: say which server: azproxy status --long NAME, or --network NAME")),
+        };
     }
-    if let Some(name) = parsed.value("proxy") {
-        return status_proxy(name, parsed.value("site"), env, out);
-    }
-    let (config, store) = resolve(parsed)?;
-    let limits = limits_of(parsed, &config)?;
-    commands::status(&store, &config, &limits, env.now, parsed.value("site"), out)?;
-    Ok(exit::OK)
+    status_overview(parsed, env, named, network, out)
+}
+
+/// Whether this computer has installed azproxy on a server (so `status` asks them, not a proxy that runs here).
+#[cfg(feature = "install")]
+fn has_servers(env: &Env) -> bool {
+    env.home.as_ref().is_some_and(|dir| !Home::new(dir.clone()).names().is_empty())
+}
+
+#[cfg(not(feature = "install"))]
+fn has_servers(_env: &Env) -> bool {
+    false
+}
+
+/// `status`: one line for each server, and one sentence about how they stand.
+#[cfg(feature = "install")]
+fn status_overview(parsed: &Parsed, env: &Env, named: Option<&str>, network: Option<&str>, out: &mut dyn Write) -> Result<i32, Failure> {
+    let scope = match (named, network) {
+        (Some(name), _) => sitelist::Scope::Proxy(name.to_string()),
+        (None, Some(network)) => sitelist::Scope::Network(network.to_string()),
+        (None, None) => sitelist::Scope::All,
+    };
+    let home = home_of(env)?;
+    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let listing = sitelist::listing(&ssh, &home, &scope, parsed.value("site"), env.now)?;
+    let (flags, shared) = sitelist::scope_words(&home, &scope, &listing);
+    say(out, &if parsed.has("json") { json_text(&with_network(listing.to_json(), shared.as_deref())) } else { listing.status_text(shared.as_deref(), &flags) })?;
+    Ok(if listing.proxies.iter().any(|proxy| proxy.sites.is_err()) { exit::TRY_LATER } else { exit::OK })
+}
+
+#[cfg(not(feature = "install"))]
+fn status_overview(_parsed: &Parsed, _env: &Env, _named: Option<&str>, _network: Option<&str>, _out: &mut dyn Write) -> Result<i32, Failure> {
+    Err(no_ssh())
+}
+
+/// The JSON of a listing with the network its servers share (`null` for none).
+fn with_network(mut value: serde_json::Value, network: Option<&str>) -> serde_json::Value {
+    value["network"] = serde_json::json!(network);
+    value
 }
 
 #[cfg(feature = "install")]
@@ -1077,7 +1270,14 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         }
         _ => {}
     }
-    let command = help::find(first).ok_or_else(|| Failure::usage(format!("there is no command {first:?}. Run: azproxy help")))?;
+    let command = match (help::find(first), help::alias_of(first)) {
+        (Some(command), _) => command,
+        (None, Some(command)) => {
+            let _ = writeln!(err, "azproxy: {first} is another word for {}: type azproxy {} next time", command.name, command.name);
+            command
+        }
+        (None, None) => return Err(Failure::usage(format!("there is no command {first:?}. Run: azproxy help"))),
+    };
     if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
         say(out, &help::command_help(command))?;
         return Ok(exit::OK);
@@ -1100,7 +1300,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "package" => package_command(&parsed, env, out, err),
         "cert" => cert_command(&parsed, env, out, err),
         "cert-check" => cert_check_command(&parsed, env, out),
-        "serve" => serve_command(&parsed, err),
+        "serve" => serve_command(&parsed, env, out, err),
         "sync" => sync_command(&parsed, env, out, err),
         "status" => status_command(&parsed, env, out, err),
         "network" => networks::run(&parsed, &home_of(env)?, out),

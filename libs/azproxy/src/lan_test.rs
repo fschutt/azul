@@ -119,7 +119,7 @@ fn the_default_settings_ask_the_group_and_the_broadcast_address_on_the_port_of_t
 
 #[test]
 fn what_discover_found_is_printed_as_lines_with_the_next_command_and_as_json() {
-    assert_eq!(found_text(&[], 3), "nobody answered in 3 seconds. On the other machine run: azproxy announce\n");
+    assert_eq!(found_text(&[], 3), "nobody answered in 3 seconds\nNext: on the other machine run: azproxy announce\n");
     let found = vec![Found { address: "192.168.1.20".parse().unwrap(), announcement: me("pi") }, Found { address: "10.0.0.5".parse().unwrap(), announcement: Announcement { port: 0, ssh_port: 2222, ..me("studio") } }];
     let text = found_text(&found, 3);
     let lines: Vec<&str> = text.lines().collect();

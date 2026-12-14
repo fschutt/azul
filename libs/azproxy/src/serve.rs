@@ -34,7 +34,7 @@ use azul_storage::Transport;
 
 use crate::{
     certs::Keeper,
-    config::Config,
+    config::{Config, Exposure},
     limits::Limits,
     migrate,
     pull::Puller,
@@ -207,9 +207,13 @@ pub fn start(store: &Store, config: &Config, limits: &Limits, clock: &Clock, log
         log("no site yet: run azproxy follow LINK --site HOST");
     }
     let mut servers = Vec::new();
-    let plain = Server::bind(&config.bind, config.port, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?;
+    let plain = Server::bind_exposed(&config.bind, config.port, Mode::Plain, config.exposure, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?;
     let addr = plain.addr();
-    log(&format!("listening on http://{addr}/ (this computer only)"));
+    log(&match config.exposure {
+        Exposure::ThisComputer => format!("listening on http://{addr}/ (this computer only)"),
+        Exposure::LocalNetwork => format!("listening on http://{addr}/ (the local network: plain HTTP, for debugging)"),
+        Exposure::Public => format!("listening on http://{addr}/ (a PUBLIC address: plain HTTP, for debugging)"),
+    });
     servers.push(plain);
     let (mut https_addr, mut redirect_addr) = (None, None);
     if let (Some(https), Some(certificates)) = (&config.https, &fleet.certificates) {

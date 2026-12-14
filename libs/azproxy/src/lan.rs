@@ -210,7 +210,7 @@ pub fn discover(settings: &DiscoverSettings) -> Result<Vec<Found>, Failure> {
 #[must_use]
 pub fn found_text(found: &[Found], seconds: u64) -> String {
     if found.is_empty() {
-        return format!("nobody answered in {seconds} seconds. On the other machine run: azproxy announce\n");
+        return format!("nobody answered in {seconds} seconds\nNext: on the other machine run: azproxy announce\n");
     }
     let mut text = String::new();
     for one in found {

@@ -32,13 +32,13 @@ fn home_with(names: &[(&str, &str)]) -> (TempDir, Home) {
 #[test]
 fn the_list_has_one_row_for_each_record_with_its_networks_and_a_row_for_a_record_that_is_damaged() {
     let (_dir, home) = home_with(&[("one", "u@one.example.org"), ("two", "u@two.example.org")]);
-    assert_eq!(list_text(&list(&home)), "one              u@one.example.org:22  http://one.example.org:8080/  not connected\ntwo              u@two.example.org:22  http://two.example.org:8080/  not connected\n");
+    assert_eq!(list_text(&list(&home)), "one              u@one.example.org:22  http://one.example.org:8080/  not connected\ntwo              u@two.example.org:22  http://two.example.org:8080/  not connected\nNext: azproxy status\n");
     let mut network = Network::new("main").unwrap();
     network.add("two").unwrap();
     home.save_network(&network).unwrap();
     let machines = list(&home);
     assert_eq!((machines[0].networks.clone(), machines[1].networks.clone()), (Vec::<String>::new(), vec!["main".to_string()]));
-    assert!(list_text(&machines).ends_with("not connected  in main\n"), "{}", list_text(&machines));
+    assert!(list_text(&machines).ends_with("not connected  in main\nNext: azproxy status\n"), "{}", list_text(&machines));
     assert_eq!(machines[1].version, "azproxy 0.1.0");
     std::fs::write(home.proxies_dir().join("broken"), "not a record").unwrap();
     let with_broken = list(&home);
@@ -50,7 +50,7 @@ fn the_list_has_one_row_for_each_record_with_its_networks_and_a_row_for_a_record
 #[test]
 fn an_empty_list_says_how_to_make_the_first_one_and_the_json_has_the_same_rows() {
     let (_dir, home) = home_with(&[]);
-    assert_eq!(list_text(&list(&home)), "no proxies yet. Install one: azproxy install --ssh USER@HOST\n");
+    assert_eq!(list_text(&list(&home)), "no proxies yet\nNext: azproxy install --ssh USER@HOST --name web1\n");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&list_json(&[])).unwrap(), serde_json::json!({ "machines": [] }));
     let (_dir, home) = home_with(&[("one", "u@one.example.org")]);
     let json: serde_json::Value = serde_json::from_str(&list_json(&list(&home))).unwrap();
@@ -89,7 +89,7 @@ mod remote {
     #[test]
     fn the_remove_script_stops_and_disables_the_service_and_deletes_nothing() {
         for instance in [Instance::default(), Instance::new(Some("two")).unwrap()] {
-            let script = remove_script(&instance);
+            let script = remove_script(&instance, false);
             parses(&script);
             assert!(script.contains(&format!("systemctl disable --now {}", instance.service())), "{script}");
             assert!(!script.contains("rm ") && !script.contains("userdel") && !script.contains("rm -"), "{script}");
@@ -98,11 +98,43 @@ mod remote {
     }
 
     #[test]
+    fn the_uninstall_script_deletes_only_what_is_of_the_instance_and_the_program_only_when_none_is_left() {
+        for instance in [Instance::default(), Instance::new(Some("two")).unwrap()] {
+            let script = remove_script(&instance, true);
+            parses(&script);
+            assert!(script.contains(&format!("systemctl disable --now {}", instance.service())), "{script}");
+            for line in [format!("rm -f /etc/systemd/system/{}", instance.service()), format!("rm -f {}", instance.config_path()), format!("userdel {}", instance.user()), format!("rm -rf -- {}", instance.root())] {
+                assert!(script.contains(&line), "{line}: {script}");
+            }
+            assert!(script.contains("case ") && script.contains("/var/lib/azproxy|/var/lib/azproxy-[a-z]*)"), "the folder is deleted only when it is one of azproxy's: {script}");
+            assert!(script.contains("ls /etc/systemd/system/azproxy*.service") && script.contains("PROGRAM=kept") && script.contains("PROGRAM=removed"), "{script}");
+            assert!(script.find("PROGRAM=kept").unwrap() < script.find("rm -f /usr/local/bin/azproxy").unwrap(), "{script}");
+        }
+    }
+
+    #[test]
+    fn an_uninstalled_proxy_says_what_was_deleted_and_what_stays_because_another_proxy_uses_it() {
+        let (_dir, home) = home_with(&[("one", "u@example.org"), ("two", "u@example.org")]);
+        let ssh = Scripted::new(1).answering(vec![output(0, "SERVICE=stopped\nPROGRAM=removed\n", ""), output(0, "SERVICE=stopped\nPROGRAM=kept\n", "")]);
+        pinned(&home, &ssh);
+        let gone = remove(&ssh, &home, "one", How::Uninstall, 7).unwrap();
+        assert!(gone.uninstalled && gone.left_on_server.is_empty(), "{gone:?}");
+        let text = gone.to_text();
+        assert!(text.starts_with("azproxy.service on u@example.org is stopped and deleted: its settings, its folder with the keys and the pages, and its user\n") && !text.contains("left on the server") && text.ends_with("Next: azproxy list\n"), "{text}");
+        assert_eq!(gone.to_json()["uninstalled"], true);
+        assert!(ssh.scripts()[0].contains("userdel azproxy"), "{}", ssh.scripts()[0]);
+        let shared = remove(&ssh, &home, "two", How::Uninstall, 8).unwrap();
+        assert_eq!(shared.left_on_server.len(), 1);
+        assert!(shared.left_on_server[0].contains("another proxy of this server uses it") && shared.to_text().contains("left on the server: the program "), "{shared:?}");
+        assert!(home.names().is_empty(), "both records were moved");
+    }
+
+    #[test]
     fn a_removed_proxy_is_stopped_and_its_record_is_moved_not_deleted() {
         let (_dir, home) = home_with(&[("one", "u@example.org")]);
         let ssh = Scripted::new(1).answering(vec![output(0, "SERVICE=stopped\n", "")]);
         pinned(&home, &ssh);
-        let removed = remove(&ssh, &home, "one", false, 1_800_000_000).unwrap();
+        let removed = remove(&ssh, &home, "one", How::Stop, 1_800_000_000).unwrap();
         assert_eq!((removed.stopped, removed.service.as_str(), removed.login.as_str()), (Stopped::Stopped, "azproxy.service", "u@example.org"));
         assert!(home.names().is_empty() && removed.record.is_file(), "{removed:?}");
         assert!(removed.record.ends_with("removed-proxies/one-1800000000"), "{:?}", removed.record);
@@ -114,7 +146,7 @@ mod remote {
         // The record is still readable where it was moved to.
         let kept = std::fs::read_to_string(&removed.record).unwrap();
         assert!(kept.contains("login u@example.org"), "{kept}");
-        assert_eq!(remove(&ssh, &home, "one", false, 1).unwrap_err().code, "unknown-proxy");
+        assert_eq!(remove(&ssh, &home, "one", How::Stop, 1).unwrap_err().code, "unknown-proxy");
     }
 
     #[test]
@@ -125,7 +157,7 @@ mod remote {
         home.save_network(&network).unwrap();
         let ssh = Scripted::new(1);
         pinned(&home, &ssh);
-        let refused = remove(&ssh, &home, "one", false, 1).unwrap_err();
+        let refused = remove(&ssh, &home, "one", How::Stop, 1).unwrap_err();
         assert_eq!((refused.exit, refused.code.as_str()), (2, "in-network"));
         assert!(refused.message.contains("azproxy network remove main one"), "{}", refused.message);
         assert!(ssh.scripts().is_empty() && home.names() == ["one"], "nothing was asked and nothing was moved");
@@ -135,13 +167,13 @@ mod remote {
     fn forget_asks_no_server_and_a_service_that_is_not_there_is_said() {
         let (_dir, home) = home_with(&[("gone", "u@example.org"), ("bare", "u@example.org")]);
         let ssh = Scripted::new(1).answering(vec![output(0, "SERVICE=none\n", "")]);
-        let forgotten = remove(&ssh, &home, "gone", true, 5).unwrap();
+        let forgotten = remove(&ssh, &home, "gone", How::Forget, 5).unwrap();
         assert_eq!(forgotten.stopped, Stopped::NotAsked);
         assert!(ssh.scripts().is_empty(), "the server is not asked");
         assert!(forgotten.to_text().contains("was not asked"), "{}", forgotten.to_text());
         assert!(!forgotten.to_text().contains("left on the server"), "nothing is said about a machine that was not asked");
         pinned(&home, &ssh);
-        let bare = remove(&ssh, &home, "bare", false, 6).unwrap();
+        let bare = remove(&ssh, &home, "bare", How::Stop, 6).unwrap();
         assert_eq!(bare.stopped, Stopped::NotThere);
         assert!(bare.to_text().contains("there was nothing to stop"), "{}", bare.to_text());
     }
@@ -151,11 +183,11 @@ mod remote {
         let (_dir, home) = home_with(&[("one", "u@example.org")]);
         let ssh = Scripted::new(1).answering(vec![output(42, "", "AZ-ERROR=stop\n")]);
         pinned(&home, &ssh);
-        let failed = remove(&ssh, &home, "one", false, 1).unwrap_err();
+        let failed = remove(&ssh, &home, "one", How::Stop, 1).unwrap_err();
         assert_eq!(failed.code, "stop-failed");
         assert_eq!(home.names(), ["one"]);
         let ssh = Scripted::new(1).answering(vec![output(41, "", "AZ-ERROR=no-sudo\n")]);
-        assert_eq!(remove(&ssh, &home, "one", false, 1).unwrap_err().code, "no-sudo");
+        assert_eq!(remove(&ssh, &home, "one", How::Stop, 1).unwrap_err().code, "no-sudo");
     }
 
     fn answers(changed: &str) -> Vec<azworkspace_core::words::Outcome<azworkspace_core::ssh::Output>> {

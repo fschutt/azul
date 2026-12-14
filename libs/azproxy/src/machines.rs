@@ -85,7 +85,7 @@ pub fn list(home: &Home) -> Vec<Machine> {
 #[must_use]
 pub fn list_text(machines: &[Machine]) -> String {
     if machines.is_empty() {
-        return "no proxies yet. Install one: azproxy install --ssh USER@HOST\n".to_string();
+        return "no proxies yet\nNext: azproxy install --ssh USER@HOST --name web1\n".to_string();
     }
     let mut text = String::new();
     for machine in machines {
@@ -97,6 +97,7 @@ pub fn list_text(machines: &[Machine]) -> String {
         let networks = if machine.networks.is_empty() { String::new() } else { format!("  in {}", machine.networks.join(", ")) };
         text.push_str(&format!("{:<16} {}:{}  http://{}/  {follows}{networks}\n", machine.name, machine.login, machine.ssh_port, machine.address));
     }
+    text.push_str("Next: azproxy status\n");
     text
 }
 
@@ -123,7 +124,7 @@ pub fn list_json(machines: &[Machine]) -> String {
 }
 
 #[cfg(feature = "install")]
-pub use remote_part::{remove, remove_script, update, Removed, Stopped, Updated};
+pub use remote_part::{remove, remove_script, update, How, Removed, Stopped, Updated};
 
 #[cfg(feature = "install")]
 mod remote_part {
@@ -142,6 +143,18 @@ mod remote_part {
         remote::{pick, Remote, SCRIPT_SECONDS},
         unit::{Instance, BINARY_PATH},
     };
+
+    /// How far `remove` goes.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum How {
+        /// Stop the service and keep everything on the server (the default).
+        Stop,
+        /// Do not ask the server: the machine is gone.
+        Forget,
+        /// Stop the service and delete it from the server: the unit, the settings, the state folder with its keys and pages, the
+        /// user, and the program when no other proxy of the server uses it.
+        Uninstall,
+    }
 
     /// What happened to the service.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +191,8 @@ mod remote_part {
         pub record: PathBuf,
         /// What stays on the server.
         pub left_on_server: Vec<String>,
+        /// Whether the proxy was deleted from the server (`--uninstall`).
+        pub uninstalled: bool,
     }
 
     impl Removed {
@@ -185,6 +200,7 @@ mod remote_part {
         #[must_use]
         pub fn to_text(&self) -> String {
             let first = match self.stopped {
+                Stopped::Stopped if self.uninstalled => format!("{} on {} is stopped and deleted: its settings, its folder with the keys and the pages, and its user\n", self.service, self.login),
                 Stopped::Stopped => format!("{} on {} is stopped and will not start again\n", self.service, self.login),
                 Stopped::NotThere => format!("{} is not on {}: there was nothing to stop\n", self.service, self.login),
                 Stopped::NotAsked => format!("{} was not asked: {} may still run if the machine is there\n", self.login, self.service),
@@ -206,16 +222,19 @@ mod remote_part {
                 "service": self.service,
                 "stopped": self.stopped.word(),
                 "record": self.record.display().to_string(),
+                "uninstalled": self.uninstalled,
                 "left_on_server": self.left_on_server,
             })
         }
     }
 
-    /// The script that stops the service of the instance and keeps it from starting at boot. It deletes nothing.
+    /// The script that stops the service of the instance and keeps it from starting at boot. It deletes nothing, unless
+    /// `uninstall` is set: then it also deletes the unit, the settings, the state folder (the keys and the pages), the user, and
+    /// the program when no other unit of azproxy is left on the server. It says `PROGRAM=removed` or `PROGRAM=kept`.
     #[must_use]
-    pub fn remove_script(instance: &Instance) -> String {
-        let service = instance.service();
-        format!(
+    pub fn remove_script(instance: &Instance, uninstall: bool) -> String {
+        let (service, user, root, config) = (instance.service(), instance.user(), instance.root(), instance.config_path());
+        let mut script = format!(
             "set -u\n\
              if [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n\
              if [ -n \"$SUDO\" ] && ! sudo -n true 2>/dev/null; then echo 'AZ-ERROR=no-sudo' >&2; exit 41; fi\n\
@@ -224,22 +243,36 @@ mod remote_part {
              else\n\
                echo 'SERVICE=none'\n\
              fi\n"
-        )
+        );
+        if uninstall {
+            script.push_str(&format!(
+                "$SUDO rm -f /etc/systemd/system/{service}\n\
+                 $SUDO systemctl daemon-reload >/dev/null 2>&1 || true\n\
+                 $SUDO rm -f {config}\n\
+                 $SUDO rmdir /etc/azproxy >/dev/null 2>&1 || true\n\
+                 case {root} in /var/lib/azproxy|/var/lib/azproxy-[a-z]*) $SUDO rm -rf -- {root};; esac\n\
+                 $SUDO userdel {user} >/dev/null 2>&1 || true\n\
+                 if ls /etc/systemd/system/azproxy*.service >/dev/null 2>&1; then echo 'PROGRAM=kept'; else $SUDO rm -f {BINARY_PATH}; echo 'PROGRAM=removed'; fi\n"
+            ));
+        }
+        script
     }
 
-    /// Stops the service of the proxy `name` on its server and takes it out of the list of this computer. With `forget` the
-    /// server is not asked (the machine is gone). Nothing is deleted on either side.
+    /// Stops the service of the proxy `name` on its server and takes it out of the list of this computer. With [`How::Forget`]
+    /// the server is not asked (the machine is gone). Nothing is deleted on the server unless [`How::Uninstall`] says so; the
+    /// record of this computer is always kept, in `removed-proxies`.
     ///
     /// # Errors
     ///
     /// A failure (2) for a proxy this computer does not know or that is a member of a network (`in-network`: the sentence names
     /// the command that takes it out), a connection that does not work, a host key that is not the confirmed one, a service
     /// that cannot be stopped; (74) for the disk.
-    pub fn remove(ssh: &dyn SshTransport, home: &Home, name: &str, forget: bool, now: u64) -> Result<Removed, Failure> {
+    pub fn remove(ssh: &dyn SshTransport, home: &Home, name: &str, how: How, now: u64) -> Result<Removed, Failure> {
         let record = home.record(name)?;
         super::check_not_in_network(home, name)?;
         let instance = record.server()?;
-        let stopped = if forget {
+        let mut program_kept = true;
+        let stopped = if how == How::Forget {
             Stopped::NotAsked
         } else {
             let (user, host) = split_login(&record.login)?;
@@ -248,7 +281,8 @@ mod remote_part {
             remote.validate()?;
             let mut never = |_: &HostKey| false;
             crate::remote::trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
-            let output = remote.run_ok(&remove_script(&instance), SCRIPT_SECONDS, "stopping the service")?;
+            let output = remote.run_ok(&remove_script(&instance, how == How::Uninstall), SCRIPT_SECONDS, "stopping the service")?;
+            program_kept = pick(&output, "PROGRAM").as_deref() != Some("removed");
             if pick(&output, "SERVICE").as_deref() == Some("stopped") {
                 Stopped::Stopped
             } else {
@@ -256,8 +290,13 @@ mod remote_part {
             }
         };
         let moved = home.retire_record(name, now)?;
-        let left_on_server = vec![format!("the user {}", instance.user()), format!("the folder {} (its keys and pages)", instance.root()), format!("the settings {}", instance.config_path()), format!("the program {BINARY_PATH}")];
-        Ok(Removed { name: name.to_string(), login: record.login, service: instance.service(), stopped, record: moved, left_on_server })
+        let uninstalled = how == How::Uninstall;
+        let left_on_server = if uninstalled {
+            if program_kept { vec![format!("the program {BINARY_PATH} (another proxy of this server uses it)")] } else { Vec::new() }
+        } else {
+            vec![format!("the user {}", instance.user()), format!("the folder {} (its keys and pages)", instance.root()), format!("the settings {}", instance.config_path()), format!("the program {BINARY_PATH}")]
+        };
+        Ok(Removed { name: name.to_string(), login: record.login, service: instance.service(), stopped, record: moved, left_on_server, uninstalled })
     }
 
     /// What `update` did for one proxy.

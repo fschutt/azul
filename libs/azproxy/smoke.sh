@@ -49,7 +49,7 @@ wait_for() {
     sleep 1
   done
   echo "FAIL: / did not answer \"$want\" in $seconds seconds (last: \"$body\")"
-  "$azproxy" status --proxy here || true
+  "$azproxy" status --long --proxy here || true
   return 1
 }
 
@@ -88,14 +88,14 @@ expect_code /docs 301
 expect_body /docs/ 'docs page'
 curl -sI "$url/" | tee "$base/head.log"
 grep -i '^x-content-type-options: nosniff' "$base/head.log" || { echo "FAIL: no nosniff header"; exit 1; }
-"$azproxy" status --proxy here | tee "$base/status.log"
+"$azproxy" status --long --proxy here | tee "$base/status.log"
 has 'serving, version 1' "$base/status.log"
 
 echo "== a file that is no page is refused and the old page keeps answering"
 printf 'this is not a page' > "$drive/pages/site.sdt"
 touch -d '+1 minute' "$drive/pages/site.sdt"
 for _ in $(seq 1 120); do
-  "$azproxy" status --proxy here > "$base/status.log" || true
+  "$azproxy" status --long --proxy here > "$base/status.log" || true
   grep -F 'refused' "$base/status.log" && break
   expect_body / '<h1>one</h1>'
   sleep 1
@@ -108,7 +108,7 @@ printf '<h1>two</h1>' > "$base/site/index.html"
 "$azproxy" package "$base/site" --proxy here --site "$site" --out "$drive/pages/site.sdt" --version 2 | tee "$base/package.log"
 touch -d '+2 minutes' "$drive/pages/site.sdt"
 wait_for '<h1>two</h1>' 120
-"$azproxy" status --proxy here | tee "$base/status.log"
+"$azproxy" status --long --proxy here | tee "$base/status.log"
 has 'serving, version 2' "$base/status.log"
 
 echo "== install again: a changed program updates, the connection stays"
@@ -119,7 +119,7 @@ has '(changed)' "$base/install2.log"
 "$azproxy" list | tee "$base/list.log"
 has 'follows pages/site.sdt' "$base/list.log"
 wait_for '<h1>two</h1>' 60
-"$azproxy" status --proxy here | tee "$base/status.log"
+"$azproxy" status --long --proxy here | tee "$base/status.log"
 has 'serving, version 2' "$base/status.log"
 
 echo "== install the same program again: nothing changes, nothing restarts"
@@ -154,7 +154,7 @@ moved="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Host: smoke.
 [ "$moved" = "308 https://smoke.test:$https_port/docs/?a=1" ] || { echo "FAIL: the redirect is \"$moved\""; exit 1; }
 other="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.test' "http://127.0.0.1:$redirect_port/")"
 [ "$other" = 421 ] || { echo "FAIL: a host that is not the certificate's answered $other, expected 421"; exit 1; }
-"$azproxy" status --proxy here | tee "$base/status.log"
+"$azproxy" status --long --proxy here | tee "$base/status.log"
 has 'certificate   serving' "$base/status.log"
 has 'handshakes' "$base/status.log"
 
@@ -185,7 +185,7 @@ has "follows http://127.0.0.1:$link_port/l/abcdefghijkl" "$base/list.log"
 # the next look is one small request with the tag: the link answers 304
 for _ in $(seq 1 150); do grep -qF 'status: 304' "$base/link-sim.log" && break; sleep 1; done
 has 'status: 304' "$base/link-sim.log"
-"$azproxy" status --proxy here | tee "$base/status.log"
+"$azproxy" status --long --proxy here | tee "$base/status.log"
 has 'serving, version 3' "$base/status.log"
 
 echo "== push: a file by hand goes live at once; an older one is refused with the reason"
@@ -200,7 +200,7 @@ printf '<h1>one</h1>' > "$base/site/index.html"
 if "$azproxy" push "$base/push1.sdt" --proxy here --site "$site" > "$base/push2.log" 2>&1; then echo "FAIL: an older file was taken"; exit 1; fi
 has 'an older version is refused' "$base/push2.log"
 expect_body / '<h1>four</h1>'
-"$azproxy" status --proxy here | tee "$base/status.log"
+"$azproxy" status --long --proxy here | tee "$base/status.log"
 has 'version 4' "$base/status.log"
 
 echo "== a second site: its own page, a certificate only for the host it names, and a 421 for every other host"
@@ -226,11 +226,11 @@ got="$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: nobody.test' "$url/")"
 over="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$base/two.pem" --resolve "smoke.test:$https_port:127.0.0.1" -H 'Host: two.test' "https://smoke.test:$https_port/")"
 [ "$over" = 421 ] || { echo "FAIL: a request for two.test over the certificate of smoke.test answered $over, expected 421"; exit 1; }
 if curl -s -o /dev/null --cacert "$base/two.pem" --resolve "two.test:$https_port:127.0.0.1" "https://two.test:$https_port/"; then echo "FAIL: https answered for a site that has no certificate"; exit 1; fi
-"$azproxy" status --proxy here | tee "$base/status.log"
+"$azproxy" status --long --proxy here | tee "$base/status.log"
 has 'sites         2' "$base/status.log"
 has 'site          two.test' "$base/status.log"
 has "site          $site" "$base/status.log"
-"$azproxy" status --proxy here --site two.test | tee "$base/status2.log"
+"$azproxy" status --long --proxy here --site two.test | tee "$base/status2.log"
 has 'serving, version 1' "$base/status2.log"
 echo "== control plane: the server takes the public control key, a settings record and a removal come over ssh"
 "$azproxy" control-key > "$base/owner-control.pub" 2> "$base/control-key.err"

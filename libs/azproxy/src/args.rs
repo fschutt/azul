@@ -35,6 +35,9 @@ pub struct Command {
     pub examples: &'static [&'static str],
 }
 
+/// Words for a flag that the program does not list: the person says server, the flag is `--proxy`.
+pub static FLAG_ALIASES: [(&str, &str); 1] = [("server", "proxy")];
+
 /// What was on the command line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Parsed {
@@ -83,7 +86,8 @@ pub fn parse(command: &Command, args: &[String]) -> Result<Parsed, Failure> {
                 Some((name, value)) => (name, Some(value.to_string())),
                 None => (long, None),
             };
-            let flag = command.flags.iter().find(|flag| flag.name == name).ok_or_else(|| Failure::usage(format!("{}: unknown flag {arg}. {try_help}", command.name)))?;
+            let named = |name: &str| command.flags.iter().find(|flag| flag.name == name);
+            let flag = named(name).or_else(|| FLAG_ALIASES.iter().find(|(alias, _)| *alias == name).and_then(|(_, real)| named(real))).ok_or_else(|| Failure::usage(format!("{}: unknown flag {arg}. {try_help}", command.name)))?;
             match (flag.value, inline) {
                 (None, None) => parsed.flags.push((flag.name, None)),
                 (None, Some(_)) => return Err(Failure::usage(format!("{}: --{} takes no value. {try_help}", command.name, flag.name))),

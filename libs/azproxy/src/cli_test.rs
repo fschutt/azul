@@ -821,7 +821,7 @@ fn list_json_has_a_row_for_each_proxy_and_the_networks_it_is_in() {
     assert_eq!(go(&env, "network create main web").0, 0);
     let json: serde_json::Value = serde_json::from_str(&go(&env, "list --json").1).unwrap();
     assert_eq!((json["machines"][0]["name"].as_str(), json["machines"][0]["networks"][0].as_str()), (Some("web"), Some("main")));
-    assert!(go(&env, "list").1.ends_with("not connected  in main\n"));
+    assert!(go(&env, "list").1.ends_with("not connected  in main\nNext: azproxy status\n"));
 }
 
 #[test]
@@ -871,4 +871,154 @@ fn install_with_lan_refuses_a_public_address_before_anything_is_sent() {
     let (code, _, err) = go(&env, "install --ssh root@8.8.8.8 --key k --lan");
     assert_eq!(code, 2);
     assert!(err.contains("not an address of a local network"), "{err}");
+}
+
+/// A state folder with the site `local` live in it (what `serve --file` makes), and the folder of the page.
+fn state_with_a_site(dir: &TempDir, env: &Env) -> (std::path::PathBuf, std::path::PathBuf) {
+    let home = Home::new(env.home.clone().unwrap());
+    let folder = dir.path().join("site");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("index.html"), b"<h1>local</h1>").unwrap();
+    localserve::prepare(&home, &folder, "127.0.0.1", crate::config::Exposure::ThisComputer, 8080, env.now, &mut OsRng).unwrap();
+    (crate::pages::local_state(&home), folder)
+}
+
+#[test]
+fn site_list_and_show_and_status_read_a_state_folder_and_end_with_what_to_type() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (root, _) = state_with_a_site(&dir, &env);
+    let (code, out, err) = go(&env, &format!("site list --root {}", root.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("local   live v1800000000\n") && out.contains("\none server answered\n"), "{out}");
+    assert_eq!(out.lines().last().unwrap(), format!("Next: azproxy deploy FOLDER --site local --root {}   (a new version)", root.display()));
+    let (code, out, err) = go(&env, &format!("site show local --root {}", root.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("  mode       auto\n  live       v1800000000 (root ") && out.contains("  size       14 B\n"), "{out}");
+    assert!(out.lines().last().unwrap().starts_with("Next: "), "{out}");
+    let (code, out, err) = go(&env, &format!("site show nope --root {}", root.display()));
+    assert_eq!(code, 2, "{out}");
+    assert!(err.contains("no server has a site nope (the sites: local)"), "{err}");
+    let (code, out, _) = go(&env, &format!("site list --root {} --json", root.display()));
+    assert_eq!(code, 0);
+    let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((json["proxies"][0]["sites"][0]["host"].as_str(), json["proxies"][0]["sites"][0]["live"]["version"].as_u64(), json["sites"][0]["agree"].as_bool()), (Some("local"), Some(1_800_000_000), Some(true)));
+    assert!(json["network"].is_null() && json["next"].as_str().is_some_and(|next| next.starts_with("Next: ")), "{json}");
+    // On a server, status is the long text of the proxy there, and --json is the same listing as site list.
+    let (code, out, _) = go(&env, &format!("status --root {}", root.display()));
+    assert!(code == 0 && out.contains("site          local"), "{out}");
+    let (_, out, _) = go(&env, &format!("status --root {} --json", root.display()));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["sites"][0]["host"].as_str(), Some("local"));
+    for line in ["site list local", "site show", "site list --out x --root r", "site list --root r --proxy web", "status web --proxy web", "status --root r --network main", "status --long --json"] {
+        let (code, out, err) = go(&env, line);
+        assert_eq!(code, 64, "{line}: {out} {err}");
+    }
+}
+
+#[test]
+fn another_word_for_a_command_works_and_says_the_word_to_type_and_server_is_another_word_for_proxy() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (code, out, err) = go(&env, "ls");
+    assert_eq!(code, 0);
+    assert_eq!(out, go(&env, "list").1);
+    assert_eq!(err, "azproxy: ls is another word for list: type azproxy list next time\n");
+    for (word, name) in [("rm", "remove"), ("upgrade", "update")] {
+        assert_eq!(help::alias_of(word).map(|command| command.name), Some(name));
+    }
+    assert!(go(&env, "help").1.contains("Other words: ls is list"));
+    // --server is --proxy, for every command that has --proxy.
+    let (code, _, err) = go(&env, "status --server nope");
+    assert_eq!(code, 2);
+    assert!(err.contains("azproxy install --ssh"), "{err}");
+    let direct = args::parse(help::find("rollout").unwrap(), &words("5 --site a.test --version 2 --server web")).unwrap();
+    assert_eq!(direct.value("proxy"), Some("web"));
+}
+
+#[cfg(feature = "install")]
+#[test]
+fn remove_uninstall_needs_the_server_and_cannot_be_forgotten_at_once() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (code, _, err) = go(&env, "remove web --uninstall --forget --yes");
+    assert_eq!(code, 64);
+    assert!(err.contains("--uninstall deletes on the server"), "{err}");
+    let home = Home::new(env.home.clone().unwrap());
+    let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None };
+    home.save_record(&record).unwrap();
+    // The question names what is deleted, and without an answer nothing happens.
+    let parsed = args::parse(help::find("remove").unwrap(), &words("web --uninstall")).unwrap();
+    let mut asked = Vec::new();
+    let refused = remove_command(
+        &parsed,
+        &env,
+        &mut |question| {
+            asked.push(question.to_string());
+            false
+        },
+        &mut Vec::<u8>::new(),
+    )
+    .unwrap_err();
+    assert_eq!((refused.exit, refused.code.as_str()), (2, "not-confirmed"));
+    assert!(asked.len() == 1 && asked[0].contains("Delete azproxy on u@example.org: azproxy.service") && asked[0].contains("/var/lib/azproxy") && asked[0].contains("cannot be undone"), "{asked:?}");
+    assert_eq!(home.names(), ["web"]);
+}
+
+#[test]
+fn serve_file_refuses_what_does_not_fit_before_it_makes_anything() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    for (line, code) in [("serve --lan", 64), ("serve --public", 64), ("serve --file", 64), ("serve --file x --root r", 64), ("serve --file x --port 0", 64), ("serve --file x --bind nope", 64), ("serve --file x --bind 8.8.8.8", 2), ("serve --file x --lan --bind 203.0.113.9", 2)] {
+        let (status, out, err) = go(&env, line);
+        assert_eq!(status, code, "{line}: {out} {err}");
+        assert!(out.is_empty() && err.starts_with("azproxy: ") && err.lines().count() == 1, "{line}: {out:?} {err:?}");
+    }
+    assert!(!env.home.as_ref().unwrap().join("serve").exists(), "nothing was made");
+    let (_, _, err) = go(&env, "serve --file x --bind 8.8.8.8");
+    assert!(err.contains("--public"), "{err}");
+}
+
+#[test]
+fn serve_file_serves_a_folder_on_this_computer_and_says_what_it_is() {
+    use std::{
+        io::{Read, Write as _},
+        net::TcpStream,
+        sync::atomic::Ordering,
+    };
+
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let folder = dir.path().join("site");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("index.html"), b"<h1>from a folder</h1>").unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let parsed = args::parse(help::find("serve").unwrap(), &words(&format!("--file {} --port {port}", folder.display()))).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let runner = {
+        let (env, stop) = (env.clone(), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let result = serve_file(&parsed, &env, &mut out, &mut err, &stop);
+            (result, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+        })
+    };
+    let mut body = String::new();
+    for _ in 0..100 {
+        if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
+            let _ = stream.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+            let mut text = String::new();
+            let _ = stream.read_to_string(&mut text);
+            if text.starts_with("HTTP/1.1 200") {
+                body = text;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    stop.store(true, Ordering::SeqCst);
+    let (result, out, err) = runner.join().unwrap();
+    assert_eq!(result.unwrap(), 0, "{err}");
+    assert!(body.contains("<h1>from a folder</h1>"), "{body:?} {err}");
+    assert!(out.starts_with("This serves ") && out.contains(&format!("Open on this computer:  http://127.0.0.1:{port}/\n")) && out.lines().last().unwrap().starts_with("Next: "), "{out}");
+    assert!(err.contains("listening on http://127.0.0.1:") && err.contains("(this computer only)"), "{err}");
 }
