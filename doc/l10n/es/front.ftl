@@ -4,8 +4,8 @@ front-title = { -azlin } - Suite de productividad nativa
 front-description = { -azlin } Workspace es una suite de productividad nativa con Office, Meet, Calendar, Drive y Mail, creada sobre el { -azlin } UI Toolkit de código abierto. En beta.
 front-hero-title = Aplicaciones de productividad rápidas y nativas
 front-hero-subtitle = { -azlin } Workspace reúne Office, Meet, Calendar, Drive y Mail en aplicaciones nativas creadas sobre el { -azlin } UI Toolkit, tanto en escritorio como en móvil.
-front-apps-label = Descubre las aplicaciones { -azlin }
-front-apps-title = Descubre las<br>aplicaciones { -azlin }
+front-apps-label = Descubra las aplicaciones { -azlin }
+front-apps-title = Descubra las<br>aplicaciones { -azlin }
 front-faq-title = Preguntas frecuentes
 front-faq-0-q = ¿Qué es { -azlin }?
 front-faq-0-a = { -azlin } es una suite de aplicaciones nativas, con la privacidad en primer lugar, creada sobre el <a n="toolkit">{ -azlin } UI Toolkit</a> de código abierto. Se centra en { -azlin } Workspace (Office, Meet, Calendar, Drive, Mail y más), junto al toolkit de interfaz.
