@@ -116,5 +116,19 @@ for f in cases:
             unknown.setdefault(g, []).append(c["id"])
 print(f"cases: {len(cases)}; guards that are not in tools.json or patches.json (workarounds.toml?): "
       + (", ".join(f"{g} ({'/'.join(v)})" for g, v in sorted(unknown.items())) or "none"))
+# store-encoding.json: the encodings upload.py may write, per kind of object. A kind that is packed needs the run that measured it.
+kinds = {"webc", "wasm", "engine", "archive", "artifact"}  # the kinds upload.py kind_of gives, and "artifact" for the compiled modules
+policy = json.loads((here / "store-encoding.json").read_text())
+for choice in [policy.get("default"), *policy.get("kinds", {}).values()]:
+    if choice not in ("identity", "azc1", "zstd"):
+        fail(f"store-encoding.json: {choice!r} is not identity, azc1 or zstd")
+for kind, choice in policy.get("kinds", {}).items():
+    if kind not in kinds:
+        fail(f"store-encoding.json: {kind!r} is not a kind of upload.py ({', '.join(sorted(kinds))})")
+if any(choice != "identity" for choice in policy.get("kinds", {}).values()):
+    measured = policy.get("measured", {})
+    if not isinstance(measured.get("run"), int) or len(measured.get("text", "")) < 40:
+        fail("store-encoding.json: a packed kind needs measured.run (a run id) and measured.text")
+print("store-encoding.json: " + ", ".join(f"{k} {v}" for k, v in sorted(policy.get("kinds", {}).items())) + f"; default {policy.get('default')}")
 print("check.py:", "FAILED" if bad else "ok")
 sys.exit(1 if bad else 0)
