@@ -201,6 +201,24 @@ fn probe_1_drag_up_past_the_top_edge() {
     println!("PROBE 2i drag up past the top edge (top=100, pressed at pos 4): {}", trace.join(" | "));
 }
 
+#[test]
+fn probe_3_keys_are_app_rows_ascending_not_shown_order() {
+    // Sort the Code column (text "C0000".."C0999") descending: the shown order is row 999, 998, 997 ...
+    let t = small();
+    let mut v = DataTableView::create();
+    v.click_sort(4, false);
+    v.click_sort(4, false);
+    let plan = plan_of(&v, t.columns.as_slice());
+    let t = t.clone().with_view(order_now(&t, v, &plan));
+    let shown: Vec<u32> = (0..3).map(|p| t.view.row_at(p, 1000).into_option().unwrap()).collect();
+    let v = click_select(&t, &t.view, 0, false, false);
+    let t = t.clone().with_view(v);
+    let v = click_select(&t, &t.view, 2, true, false);
+    let t = t.clone().with_view(v);
+    let e = context_menu_at(&t, Hit::Cell(1, 0), 0.0, 0.0).unwrap();
+    println!("PROBE 3h Code sorted descending: shown rows top to bottom {shown:?}; ContextMenu cell.row={} selection keys={:?}", e.cell.row, keys(&e.view));
+}
+
 // ---- ask 1: right click ----
 
 #[test]
