@@ -6493,7 +6493,7 @@ pub trait PlatformWindow {
                 let now = {
                     #[cfg(feature = "std")]
                     {
-                        azul_core::task::Instant::from(std::time::Instant::now())
+                        azul_core::task::Instant::now()
                     }
                     #[cfg(not(feature = "std"))]
                     {
@@ -6687,7 +6687,7 @@ pub trait PlatformWindow {
                     hover::InputPointId,
                     scroll_state::{ScrollInputDevice, ScrollInputSource},
                 };
-                let now = azul_core::task::Instant::from(std::time::Instant::now());
+                let now = azul_core::task::Instant::now();
                 // What is under the pointer is read now, as the shells do on every wheel event:
                 // the layout may have changed under a pointer that did not move.
                 if let Some(position) = self.get_current_window_state().mouse_state.cursor_position.get_position() {
@@ -6738,7 +6738,7 @@ pub trait PlatformWindow {
                 let now = {
                     #[cfg(feature = "std")]
                     {
-                        azul_core::task::Instant::from(std::time::Instant::now())
+                        azul_core::task::Instant::now()
                     }
                     #[cfg(not(feature = "std"))]
                     {
@@ -8877,7 +8877,7 @@ pub trait PlatformWindow {
             return;
         }
         #[cfg(feature = "std")]
-        let now = azul_core::task::Instant::from(std::time::Instant::now());
+        let now = azul_core::task::Instant::now();
         #[cfg(not(feature = "std"))]
         let now = azul_core::task::Instant::Tick(azul_core::task::SystemTick::new(0));
         let Some(lw) = self.get_layout_window_mut() else {
@@ -8940,7 +8940,7 @@ pub trait PlatformWindow {
 
         // Get current time (platform-specific, use system clock)
         #[cfg(feature = "std")]
-        let current_time = azul_core::task::Instant::from(std::time::Instant::now());
+        let current_time = azul_core::task::Instant::now();
 
         #[cfg(not(feature = "std"))]
         let current_time = azul_core::task::Instant::Tick(azul_core::task::SystemTick::new(0));
@@ -9047,7 +9047,7 @@ pub trait PlatformWindow {
             MouseButton, MouseEventData, SyntheticEvent,
         };
 
-        let timestamp = azul_core::task::Instant::System(std::time::Instant::now().into());
+        let timestamp = azul_core::task::Instant::now();
         let mut events = Vec::new();
         for (node, (filters, _needs_relayout)) in affected {
             // Synthetic pointer events carry the node's centre as the cursor
@@ -10215,7 +10215,7 @@ pub trait PlatformWindow {
 
         // Get current timestamp
         #[cfg(feature = "std")]
-        let timestamp = azul_core::task::Instant::from(std::time::Instant::now());
+        let timestamp = azul_core::task::Instant::now();
         #[cfg(not(feature = "std"))]
         let timestamp = azul_core::task::Instant::Tick(azul_core::task::SystemTick::new(0));
 
@@ -10846,7 +10846,7 @@ pub trait PlatformWindow {
             let now_ts = {
                 #[cfg(feature = "std")]
                 {
-                    azul_core::task::Instant::from(std::time::Instant::now())
+                    azul_core::task::Instant::now()
                 }
                 #[cfg(not(feature = "std"))]
                 {
@@ -11436,7 +11436,7 @@ pub trait PlatformWindow {
                                     // Scroll the nearest overflowing container around focused or hovered node.
                                     if let Some(lw) = self.get_layout_window_mut() {
                                         let focused = lw.focus_manager.focused_node;
-                                        let now: azul_core::task::Instant = std::time::Instant::now().into();
+                                        let now = azul_core::task::Instant::now();
                                         if lw.scroll_focused_container_by_keyboard(
                                             focused,
                                             *direction,
@@ -11456,8 +11456,7 @@ pub trait PlatformWindow {
                                 } => {
                                     // Scroll container hit by css-nav-1 spatial navigation boundary.
                                     if let Some(lw) = self.get_layout_window_mut() {
-                                        let now: azul_core::task::Instant =
-                                            std::time::Instant::now().into();
+                                        let now = azul_core::task::Instant::now();
                                         if lw.scroll_container_by_keyboard(
                                             *container,
                                             *direction,
@@ -11479,7 +11478,7 @@ pub trait PlatformWindow {
                                     let now = {
                                         #[cfg(feature = "std")]
                                         {
-                                            azul_core::task::Instant::from(std::time::Instant::now())
+                                            azul_core::task::Instant::now()
                                         }
                                         #[cfg(not(feature = "std"))]
                                         {
@@ -11553,7 +11552,7 @@ pub trait PlatformWindow {
                                     let now = {
                                         #[cfg(feature = "std")]
                                         {
-                                            azul_core::task::Instant::from(std::time::Instant::now())
+                                            azul_core::task::Instant::now()
                                         }
                                         #[cfg(not(feature = "std"))]
                                         {
@@ -11689,7 +11688,7 @@ pub trait PlatformWindow {
                     {
                         #[cfg(feature = "std")]
                         {
-                            azul_core::task::Instant::from(std::time::Instant::now())
+                            azul_core::task::Instant::now()
                         }
                         #[cfg(not(feature = "std"))]
                         {
@@ -11784,7 +11783,7 @@ pub trait PlatformWindow {
                 let now = {
                     #[cfg(feature = "std")]
                     {
-                        azul_core::task::Instant::from(std::time::Instant::now())
+                        azul_core::task::Instant::now()
                     }
                     #[cfg(not(feature = "std"))]
                     {
@@ -12339,7 +12338,7 @@ pub trait PlatformWindow {
         if long_press_due {
             // Inject a current-timestamp sample on stationary holds so `detect_long_press` measures actual hold duration.
             #[cfg(feature = "std")]
-            let now = azul_core::task::Instant::from(std::time::Instant::now());
+            let now = azul_core::task::Instant::now();
             #[cfg(not(feature = "std"))]
             let now = azul_core::task::Instant::Tick(azul_core::task::SystemTick::new(0));
             if let Some(lw) = self.get_layout_window_mut() {

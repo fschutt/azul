@@ -35,7 +35,7 @@ const SCROLLBAR_FADE_DURATION_MS: u64 = 200;
 
 /// Publishes scrollable containers from `layout_results` into `ScrollManager`.
 fn register_scroll_nodes(layout_window: &mut LayoutWindow) {
-    let now: azul_core::task::Instant = std::time::Instant::now().into();
+    let now = azul_core::task::Instant::now();
     azul_layout::managers::scroll_registration::register_scroll_nodes(layout_window, &now);
 }
 
