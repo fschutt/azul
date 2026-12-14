@@ -1,6 +1,7 @@
 A thread that was busy in JavaScript held a lock that every other thread needs, so
 the parent of a busy worker stood still. And terminate() could not reach a worker.
-Ours, not sent upstream. Applies to wasmer v7.6.0 after napi-thread-env-ids.patch.
+The same bugs are fixed upstream by wasmerio/napi#107 (the lock) and #108 (terminate), both merged on 28 Oct 2026.
+Wasmer v7.6.0 has neither. Applies to wasmer v7.6.0 after napi-thread-env-ids.patch. Drop it when lib/napi has both.
 
 --- a/lib/napi/src/env.rs
 +++ b/lib/napi/src/env.rs

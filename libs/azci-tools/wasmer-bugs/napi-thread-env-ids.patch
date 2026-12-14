@@ -1,6 +1,7 @@
 A new thread numbered its N-API environments from 1 again, so a Worker took over the
 main thread's state inside the guest, and trapped.
-Ours, not sent upstream. Applies to wasmer v7.6.0 (lib/napi at 008ace0215).
+The same bug is fixed upstream by wasmerio/napi#108 (merged on 28 Oct 2026). Wasmer v7.6.0 does not have that fix.
+Applies to wasmer v7.6.0 (lib/napi at 008ace0215). Drop it when lib/napi has #108.
 
 diff --git a/lib/napi/src/env.rs b/lib/napi/src/env.rs
 --- a/lib/napi/src/env.rs

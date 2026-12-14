@@ -53,13 +53,13 @@
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/napi-thread-env-ids.patch",
-          "sha384": "283474c08d2e61fc742781a94cee2f2832a8eb9b69b1d515fa0e2b546520656ca6f0a6868692f80a7d260029d5e24121",
+          "sha384": "a530b73642a95b50ff568edcca014d3ed16812e883c12638d08d59e1be0616d060a6f1032341e1136324ceb77cea8984",
           "upstream": "https://github.com/wasmerio/napi/pull/108",
           "why": "A Worker in node took over the main thread's N-API state and never started, so pnpm install hung."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/napi-busy-thread.patch",
-          "sha384": "6b5c06e2fe7c1bfb12b05d1afdf149b2f9e7f7fa4413feef27d65b8fca3df9653123ba0742a9ae6abc1c784538aced8c",
+          "sha384": "3eeeb46637b773474b6a5fc3aba6c0b7241edfe9a4b7cc36e70df6dd720107c2927d28a50fa1de962fa04012b506ed1d",
           "upstream": "https://github.com/wasmerio/napi/pull/107",
           "why": "A busy worker in node stopped every other thread, and terminate() could not end it."
         },
