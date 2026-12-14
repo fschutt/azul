@@ -79,3 +79,9 @@ path = "src/lib.rs"
 [[example]]
 name = "bench"
 required-features = ["os-rng"]
+
+# The signer of the install manifest: it takes its random bytes from the operating system. The check tool
+# next to it, azlin_verify, reads three files and needs no feature.
+[[example]]
+name = "azlin_sign"
+required-features = ["os-rng"]

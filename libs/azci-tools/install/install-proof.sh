@@ -194,7 +194,7 @@ if [ "$OS" = linux ]; then
   BUILD_ARGS=(--target "$TRIPLE")
   BIN_DIR="$CARGO_TARGET_DIR/$TRIPLE/release/examples"
 fi
-if cargo build --release --locked -p azlin-crypto --example azlin_verify --example azlin_sign ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"} > "$WORK/build.log" 2>&1; then
+if cargo build --release --locked -p azlin-crypto --features os-rng --example azlin_verify --example azlin_sign ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"} > "$WORK/build.log" 2>&1; then
   ok "cargo build --release --locked (Cargo.lock untouched)"
 else
   bad "cargo build of azlin_verify and azlin_sign"
