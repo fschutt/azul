@@ -6,7 +6,10 @@ use std::{
 };
 
 use azdrive_cli::tools::exit;
-use azul_crypto::{compat::sha256, rng::testing::SeqRng};
+use azul_crypto::{
+    compat::{es256_verify_der, sha256},
+    rng::testing::SeqRng,
+};
 use azul_storage::{testing::TempDir, HttpCall, HttpReply, Transport};
 
 use super::*;

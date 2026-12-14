@@ -8,10 +8,7 @@ use azul_crypto::rng::testing::SeqRng;
 use azul_storage::testing::TempDir;
 
 use super::*;
-use crate::{
-    ca::{ca, Ca, SharedCa, Zone, DIRECTORY, HOST},
-    pki,
-};
+use crate::ca::{ca, Ca, SharedCa, Zone, DIRECTORY, HOST};
 
 fn authority() -> Arc<Ca> {
     let zone: Zone = Arc::default();
@@ -230,6 +227,7 @@ mod ssh_flow {
     use super::*;
     use crate::{
         home::ProxyRecord,
+        pki,
         scripted::{output, Scripted},
         unit::Instance,
     };
@@ -333,8 +331,8 @@ mod ssh_flow {
         plan.settings.contact = Some("AZPROXY_END_ABABABABABABABAB@example.org".to_string());
         let mut bytes = vec![0xab; 8];
         bytes.extend_from_slice(&[0xcd; 8]);
-        let script = script(&plan, &Instance::default(), Step::Check, &mut SeqRng::new(&bytes)).unwrap();
-        assert!(script.contains("<<'AZPROXY_END_CDCDCDCDCDCDCDCD'"), "{script}");
+        let text = script(&plan, &Instance::default(), Step::Check, &mut SeqRng::new(&bytes)).unwrap();
+        assert!(text.contains("<<'AZPROXY_END_CDCDCDCDCDCDCDCD'"), "{text}");
         plan.host = "../x".to_string();
         assert_eq!(script(&plan, &Instance::default(), Step::Check, &mut SeqRng::new(&[1; 64])).unwrap_err().exit, exit::USAGE);
     }
