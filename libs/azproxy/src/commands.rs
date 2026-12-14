@@ -117,8 +117,8 @@ fn certificate_lines(store: &Store, config: &Config, now: u64, out: &mut dyn Wri
             if !cert.note.is_empty() {
                 say(out, &format!("cert note     {}", cert.note))?;
             }
-            let classical = if cert.classical > 0 { " (a client that knows no post-quantum group gets a classical one)" } else { "" };
-            say(out, &format!("handshakes    {} with a hybrid post-quantum key exchange, {} with a classical one{classical}", cert.hybrid, cert.classical))
+            let classical = if cert.classical > 0 { ". A client that knows no post-quantum group gets a classical one" } else { "" };
+            say(out, &format!("handshakes    {} with a hybrid post-quantum key exchange, {} with a classical one, as of the last look {}{classical}", cert.hybrid, cert.classical, ago(now, cert.checked)))
         }
     }
 }
