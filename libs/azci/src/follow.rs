@@ -453,7 +453,7 @@ pub fn wait_command_as(store: &Store, args: &[String], caller: &agent::Caller, n
     let jobs = args.ids.iter().map(|n| store.job(*n)).collect::<Result<Vec<_>, _>>()?;
     if let ([job], Some(timeout)) = (jobs.as_slice(), args.timeout) {
         if timeout < agent::LOOK_UNDER {
-            if let Some(text) = agent::poll_guard(store, caller, job, now) {
+            if let Some(text) = agent::poll_guard(store, caller, job, now, agent::Advice::Cli) {
                 say(&text);
                 return Ok(STILL_RUNNING);
             }
@@ -776,7 +776,8 @@ description: Run long builds and tests as azci jobs, in the background. Use it f
 8. Exit codes of `wait`: 0 passed, the exit code of the job (or 1) failed, 130 cancelled, 10 still running.
 9. A look at a running job that has told you nothing new (`status`, or a `wait` under a minute, the third time within the estimate of the job) is answered with the same few lines, `job N: running, step S of T, estimated end HH:MM UTC`, and exit 10. The state in them is true. Run `azci wait N` in the background instead.
 10. `azci status` lists the jobs that run and the newest ten. `azci log <id>` shows the last 200 lines of a long log and the path of the whole file: read the part you need with grep or sed.
-11. Waiting and the prompt cache. The cache of a session lives 5 minutes after its last request (1 hour with the longer setting), and waiting does not refresh it. One wake-up when the job ends is the saving, not one every few minutes. After a wait longer than the cache time the session reads its whole context again at the full price, however it wakes up. So keep the context small when you park: write what you wait for and what comes next to a STATE file, end your turn, and go on from the file.
+11. With the MCP server (`azci mcp`, registered with `claude mcp add azci -- azci mcp`) the same steps are the tools azci_run, azci_wait (at most 540 s a call, exit 10 is `still_running`: call it again), azci_log and azci_cancel. Watching a GitHub run is NOT available yet: there is no tool and no command for it, so do not look for one.
+12. Waiting and the prompt cache. The cache of a session lives 5 minutes after its last request (1 hour with the longer setting), and waiting does not refresh it. One wake-up when the job ends is the saving, not one every few minutes. After a wait longer than the cache time the session reads its whole context again at the full price, however it wakes up. So keep the context small when you park: write what you wait for and what comes next to a STATE file, end your turn, and go on from the file.
 ";
 
 /// `azci install claude [--to FILE]`: prints the skill text, or writes it to a file that does not exist yet.

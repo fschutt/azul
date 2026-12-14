@@ -131,17 +131,17 @@ fn the_third_look_at_a_running_job_is_answered_by_the_guard() {
     let now = 4_000_000;
     let j = job(&store, "sleep 600", Status::Running, now - 5_000, 0);
     let me = agent("s1");
-    assert_eq!(poll_guard(&store, &me, &j, now), None);
-    assert_eq!(poll_guard(&store, &me, &j, now + 1_000), None);
-    let third = poll_guard(&store, &me, &j, now + 2_000).expect("the third look is answered");
+    assert_eq!(poll_guard(&store, &me, &j, now, Advice::Cli), None);
+    assert_eq!(poll_guard(&store, &me, &j, now + 1_000, Advice::Cli), None);
+    let third = poll_guard(&store, &me, &j, now + 2_000, Advice::Cli).expect("the third look is answered");
     let n = j.number;
     assert!(third.starts_with(&format!("job {n}: running, ")), "{third}");
     assert!(third.contains("no estimate (no earlier passed run of this command)."), "{third}");
     assert!(third.contains(&format!("run `azci wait {n}` as a background command, it prints once, when the job ends.")), "{third}");
     assert!(third.lines().count() <= 3);
     // the same few lines every time, whatever time it is
-    assert_eq!(poll_guard(&store, &me, &j, now + 3_000), Some(third.clone()));
-    assert_eq!(poll_guard(&store, &me, &j, now + 30_000), Some(third));
+    assert_eq!(poll_guard(&store, &me, &j, now + 3_000, Advice::Cli), Some(third.clone()));
+    assert_eq!(poll_guard(&store, &me, &j, now + 30_000, Advice::Cli), Some(third));
 }
 
 #[test]
@@ -157,12 +157,12 @@ fn the_guard_knows_the_step_and_the_end_the_estimate_gives() {
     }
     let me = agent("s2");
     let now = started + 600_000;
-    assert_eq!(poll_guard(&store, &me, &j, now), None);
-    assert_eq!(poll_guard(&store, &me, &j, now + 1), None);
-    let text = poll_guard(&store, &me, &j, now + 2).unwrap();
+    assert_eq!(poll_guard(&store, &me, &j, now, Advice::Cli), None);
+    assert_eq!(poll_guard(&store, &me, &j, now + 1, Advice::Cli), None);
+    let text = poll_guard(&store, &me, &j, now + 2, Advice::Cli).unwrap();
     assert!(text.contains(", step 4 of 9, estimated end 01:20 UTC.\n"), "{text}");
     // past the end it says so, and does not invent a new end
-    let late = poll_guard(&store, &me, &j, started + 1_500_000).unwrap();
+    let late = poll_guard(&store, &me, &j, started + 1_500_000, Advice::Cli).unwrap();
     assert!(late.contains("estimated end 01:20 UTC (passed: it runs longer than its earlier runs)."), "{late}");
 }
 
@@ -173,9 +173,9 @@ fn a_job_without_a_known_total_says_after_which_step() {
     follow::append_step(&j, &follow::StepLine { number: 1, state: "passed".into(), ms: 10, exit: Some(0), job: None, label: "a".into() }).unwrap();
     let me = agent("s3");
     for at in 0..2 {
-        assert_eq!(poll_guard(&store, &me, &j, 10_000 + at), None);
+        assert_eq!(poll_guard(&store, &me, &j, 10_000 + at, Advice::Cli), None);
     }
-    assert!(poll_guard(&store, &me, &j, 10_005).unwrap().contains(", after step 1, "));
+    assert!(poll_guard(&store, &me, &j, 10_005, Advice::Cli).unwrap().contains(", after step 1, "));
 }
 
 #[test]
@@ -185,12 +185,12 @@ fn asks_older_than_the_estimate_do_not_count() {
     let j = job(&store, "slow", Status::Running, 10_000_000, 0);
     let me = agent("s4");
     let t = 10_100_000;
-    assert_eq!(poll_guard(&store, &me, &j, t), None);
-    assert_eq!(poll_guard(&store, &me, &j, t + 1_000), None);
+    assert_eq!(poll_guard(&store, &me, &j, t, Advice::Cli), None);
+    assert_eq!(poll_guard(&store, &me, &j, t + 1_000, Advice::Cli), None);
     // more than the 20 minutes of the estimate later, the two asks are out of the window
-    assert_eq!(poll_guard(&store, &me, &j, t + 1_300_000), None);
-    assert_eq!(poll_guard(&store, &me, &j, t + 1_301_000), None);
-    assert!(poll_guard(&store, &me, &j, t + 1_302_000).is_some());
+    assert_eq!(poll_guard(&store, &me, &j, t + 1_300_000, Advice::Cli), None);
+    assert_eq!(poll_guard(&store, &me, &j, t + 1_301_000, Advice::Cli), None);
+    assert!(poll_guard(&store, &me, &j, t + 1_302_000, Advice::Cli).is_some());
 }
 
 #[test]
@@ -199,16 +199,16 @@ fn a_job_that_has_ended_is_always_answered_as_it_is() {
     let j = job(&store, "quick", Status::Running, 1_000, 0);
     let me = agent("s5");
     for at in 0..3 {
-        poll_guard(&store, &me, &j, 2_000 + at);
+        poll_guard(&store, &me, &j, 2_000 + at, Advice::Cli);
     }
-    assert!(poll_guard(&store, &me, &j, 2_010).is_some());
+    assert!(poll_guard(&store, &me, &j, 2_010, Advice::Cli).is_some());
     let mut state = j.state();
     state.status = Status::Passed;
     state.exit = Some(0);
     state.ended_ms = 3_000;
     j.write_state(&state).unwrap();
     for at in 0..5 {
-        assert_eq!(poll_guard(&store, &me, &j, 4_000 + at), None);
+        assert_eq!(poll_guard(&store, &me, &j, 4_000 + at, Advice::Cli), None);
     }
 }
 
@@ -219,17 +219,17 @@ fn the_asks_of_one_session_job_and_caller_do_not_count_for_another() {
     let b = job(&store, "b", Status::Running, 1_000, 0);
     let me = agent("s6");
     for at in 0..2 {
-        poll_guard(&store, &me, &a, 5_000 + at);
+        poll_guard(&store, &me, &a, 5_000 + at, Advice::Cli);
     }
     // another job, another session, no session and a person are not guarded by them
-    assert_eq!(poll_guard(&store, &me, &b, 5_010), None);
-    assert_eq!(poll_guard(&store, &agent("other"), &a, 5_011), None);
+    assert_eq!(poll_guard(&store, &me, &b, 5_010, Advice::Cli), None);
+    assert_eq!(poll_guard(&store, &agent("other"), &a, 5_011, Advice::Cli), None);
     for caller in [Caller::Person, Caller::Agent { session: None }] {
         for at in 0..6 {
-            assert_eq!(poll_guard(&store, &caller, &a, 5_020 + at), None, "{caller:?}");
+            assert_eq!(poll_guard(&store, &caller, &a, 5_020 + at, Advice::Cli), None, "{caller:?}");
         }
     }
-    assert!(poll_guard(&store, &me, &a, 5_100).is_some());
+    assert!(poll_guard(&store, &me, &a, 5_100, Advice::Cli).is_some());
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn the_asks_file_stays_short() {
     let j = job(&store, "long", Status::Running, 1_000, 0);
     let me = agent("s7");
     for at in 0..(3 * MOST_ASKS as u64) {
-        poll_guard(&store, &me, &j, 10_000 + at);
+        poll_guard(&store, &me, &j, 10_000 + at, Advice::Cli);
     }
     let dir = session_dir(&store, Some("s7")).unwrap();
     let lines = fs::read_to_string(dir.join("asks")).unwrap().lines().count();
@@ -262,7 +262,7 @@ fn a_wait_of_under_a_minute_is_a_look_and_is_guarded_without_waiting() {
     let asks = fs::read_to_string(session_dir(&store, Some("s8")).unwrap().join("asks")).unwrap();
     assert_eq!(asks.lines().count(), 3);
     // a person is never guarded, and a wait of a minute or more is no look
-    assert!(poll_guard(&store, &Caller::Person, &j, now_ms()).is_none());
+    assert!(poll_guard(&store, &Caller::Person, &j, now_ms(), Advice::Cli).is_none());
     assert_eq!(LOOK_UNDER, Duration::from_secs(60));
 }
 

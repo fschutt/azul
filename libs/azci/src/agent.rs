@@ -168,9 +168,9 @@ fn clock(ms: u64) -> String {
     format!("{:02}:{:02} UTC", minutes / 60, minutes % 60)
 }
 
-/// The text of the guard for a job that is still running: where it is, when it should end, what to run instead. The same
-/// text for the same state, so that the cache of the session is not broken by a line that changed for nothing.
-fn running_text(store: &Store, job: &Job, now: u64) -> String {
+/// Where a running job is and when it should end, as one line: `job 7: running, step 3 of 9, estimated end 14:32 UTC.` The same
+/// line for the same state, so that the cache of the session is not broken by a line that changed for nothing.
+pub fn running_line(store: &Store, job: &Job, now: u64) -> String {
     let steps = follow::read_steps(job).len();
     let place = match follow::read_total(job) {
         Some(total) => format!(", step {} of {total}", (steps + 1).min(total)),
@@ -187,8 +187,25 @@ fn running_text(store: &Store, job: &Job, now: u64) -> String {
         }
         None => "no estimate (no earlier passed run of this command)".to_string(),
     };
+    format!("job {}: running{place}, {end}.", job.number)
+}
+
+/// What the guard tells an agent to do instead, by the way it asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Advice {
+    /// With the command line: a background `azci wait`.
+    Cli,
+    /// With the MCP tools: `azci_wait` with a timeout of a minute or more.
+    Mcp,
+}
+
+fn running_text(store: &Store, job: &Job, now: u64, advice: Advice) -> String {
     let n = job.number;
-    format!("job {n}: running{place}, {end}.\nCalling again costs you tokens: run `azci wait {n}` as a background command, it prints once, when the job ends.")
+    let line = running_line(store, job, now);
+    match advice {
+        Advice::Cli => format!("{line}\nCalling again costs you tokens: run `azci wait {n}` as a background command, it prints once, when the job ends."),
+        Advice::Mcp => format!("{line}\nCalling again costs you tokens: call azci_wait with timeout_s 60 or more, it answers once, when the job ends."),
+    }
 }
 
 /// How long the asks of a job count: its estimate, never under a minute.
@@ -202,7 +219,7 @@ fn window_ms(store: &Store, job: &Job) -> u64 {
 /// An agent asks about `job` with `status`, or with a `wait` that is under a minute. The third such ask within the estimate of
 /// the job gets the text of the guard, and `Some` says the exit code is 10. A job that has ended is always answered as it is, and
 /// a caller with no session id is not guarded: its asks cannot be told from the ones of another session.
-pub fn poll_guard(store: &Store, caller: &Caller, job: &Job, now: u64) -> Option<String> {
+pub fn poll_guard(store: &Store, caller: &Caller, job: &Job, now: u64, advice: Advice) -> Option<String> {
     let session = caller.session()?;
     let dir = session_dir(store, Some(session))?;
     let file = dir.join("asks");
@@ -226,7 +243,7 @@ pub fn poll_guard(store: &Store, caller: &Caller, job: &Job, now: u64) -> Option
         let _ = fs::rename(&new, &file);
     }
     let running = !job.state().status.is_final();
-    (running && before >= FREE_ASKS).then(|| running_text(store, job, now))
+    (running && before >= FREE_ASKS).then(|| running_text(store, job, now, advice))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
