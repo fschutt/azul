@@ -11,8 +11,8 @@
 //!   out ([`Certainty::NotAttempted`]) - made there of the error and the object and nowhere else.
 //!   A change whose outcome is not known - no answer, a service error, and a refusal of policy
 //!   (`Denied`, a node's `QuotaExceeded` or `ReadOnlyMoving`: the answer of the LAST request the
-//!   transport sent, while the FIRST may still land after the index is read back, X-DELTA-SYNC7-1)
-//!   - may have landed; the object it uploaded stays, written in the journal of what is in flight
+//!   transport sent, while the FIRST may still land after the index is read back, X-DELTA-SYNC7-1) -
+//!   may have landed; the object it uploaded stays, written in the journal of what is in flight
 //!   for the upkeep (garbage at worst, never a name without its object).
 //! - **Nothing else** deletes a data object of a drive that keeps its history (the drive index is
 //!   a repository: every state of the drive is a commit). Deleting is a decision about history,

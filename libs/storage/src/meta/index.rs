@@ -1286,6 +1286,10 @@ impl MetaIndexProvider {
     /// that could not be recorded - the bucket did not answer, another device wrote three times
     /// first - counts as one that was not clean, so the evidence of a run never rests on what is not
     /// written down.
+    ///
+    /// The arguments are the round, what it is written against and the clock it is stamped with.
+    /// A struct for them would only be built at the call and taken apart here.
+    #[allow(clippy::too_many_arguments)]
     fn record_round(
         &self,
         bucket: &DriveBucket<Arc<dyn Drive>>,

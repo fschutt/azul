@@ -416,6 +416,7 @@ fn x_delta_integrity3_4_a_recovery_is_permitted_on_exactly_four_why_fact_pairs_o
 /// down - X-DELTA-INTEGRITY3-2; here is each entry's):
 /// - Active x RemoveCode takes a further code's wrap out of the bucket;
 /// - Active x NewCode replaces the first code's wrap under the drive key the keyring holds.
+///
 /// Neither writes a keyring entry or rests on a bucket fact the JUDGE asks: the state Active - observed from the
 /// keyring's entries, which ARE asked - is all the cells rest on, and `device::wraps_permit` asks the keyring
 /// alone. (The NewCode flow looks at the wrap in the bucket before it replaces it - it must seal the key this

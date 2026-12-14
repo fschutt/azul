@@ -669,14 +669,13 @@ fn hex_digit(c: u8) -> Option<u8> {
 #[deny(clippy::indexing_slicing)]
 pub(crate) fn from_hex(text: &str) -> Option<Vec<u8>> {
     let text = text.as_bytes();
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return None;
     }
-    text.chunks_exact(2)
-        .map(|pair| match pair {
-            [high, low] => Some((hex_digit(*high)? << 4) | hex_digit(*low)?),
-            _ => None,
-        })
+    text.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[high, low]| Some((hex_digit(*high)? << 4) | hex_digit(*low)?))
         .collect()
 }
 

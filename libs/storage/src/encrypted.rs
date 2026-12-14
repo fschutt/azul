@@ -168,8 +168,23 @@ impl Expect {
     }
 }
 
+/// A small file of a batch: its item, its path, the condition of its put and its bytes.
+type SmallFile<'a, 'b> = (
+    usize,
+    &'a str,
+    Option<&'b Precondition>,
+    zeroize::Zeroizing<Vec<u8>>,
+);
+
+/// A large file of a batch waiting to be staged: its item, its path and its reader.
+type LargeFile<'a, 'b, 'c> = (usize, &'a str, &'b mut Box<dyn Read + Send + 'c>);
+
 /// One change of the index.
+///
+/// A `Put` carries its whole entry, so the enum is as large as an entry. A change lives as long
+/// as one batch does, and boxing the entry would cost an allocation for every file written.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub enum IndexChange {
     /// `path` names `entry` from now on.
     Put {
@@ -2891,8 +2906,7 @@ impl<D: Drive> EncryptedDrive<D> {
         let mut results: Vec<Option<Result<Option<String>, DriveError>>> = vec![None; items.len()];
         // (item, its bytes) of the small files; (item, path, what the path must hold, reader) of
         // the large ones.
-        let mut small: Vec<(usize, &str, Option<&Precondition>, zeroize::Zeroizing<Vec<u8>>)> =
-            Vec::new();
+        let mut small: Vec<SmallFile<'_, '_>> = Vec::new();
         let mut large: Vec<(usize, &str, Expect, Box<dyn Read + Send + '_>)> = Vec::new();
         let threshold = self.pack_threshold();
         for (i, item) in items.iter_mut().enumerate() {
@@ -2961,7 +2975,7 @@ impl<D: Drive> EncryptedDrive<D> {
         let staged: Mutex<Vec<Option<Result<IndexEntry, DriveError>>>> =
             Mutex::new(vec![None; count]);
         {
-            let queue: Mutex<Vec<(usize, &str, &mut Box<dyn Read + Send + '_>)>> = Mutex::new(
+            let queue: Mutex<Vec<LargeFile<'_, '_, '_>>> = Mutex::new(
                 large
                     .iter_mut()
                     .enumerate()

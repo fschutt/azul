@@ -459,8 +459,10 @@ fn a_crash_between_pack_upload_and_index_commit_leaves_no_dangling_reference() {
 
 #[test]
 fn repacking_keeps_every_file_readable_and_retires_the_old_packs() {
-    let mut options = PackOptions::default();
-    options.retired_grace_secs = 100;
+    let options = PackOptions {
+        retired_grace_secs: 100,
+        ..PackOptions::default()
+    };
     let drive = EncryptedDrive::new(
         Arc::new(MemBucket::new()),
         DriveKey::generate().unwrap(),
@@ -536,8 +538,10 @@ fn a_copy_of_a_packed_file_moves_with_it() {
 
 #[test]
 fn the_garbage_collection_spares_a_retired_pack_the_index_names_again() {
-    let mut options = PackOptions::default();
-    options.retired_grace_secs = 0;
+    let options = PackOptions {
+        retired_grace_secs: 0,
+        ..PackOptions::default()
+    };
     let index = Arc::new(MemoryIndex::new());
     let drive = EncryptedDrive::new(
         Arc::new(MemBucket::new()),

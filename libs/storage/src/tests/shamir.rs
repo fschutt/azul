@@ -112,7 +112,7 @@ fn known_splits_come_out_byte_for_byte_and_back() {
 
 #[test]
 fn any_threshold_of_shares_gives_the_secret_back_in_any_order() {
-    let mut source = Source(2026_10_10);
+    let mut source = Source(20_261_010);
     for _ in 0..200 {
         let threshold = 2 + source.below(4) as u8;
         let count = threshold + source.below(4) as u8;

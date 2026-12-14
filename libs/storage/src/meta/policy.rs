@@ -560,10 +560,13 @@ pub enum MemberChange {
     Remove { member: String },
 }
 
+/// The policy of a drive, `None` while there is none, and the member wraps by member.
+type PolicyAndWraps = (Option<Policy>, BTreeMap<String, Vec<u8>>);
+
 /// What [`MemberRecord::check`] found of a drive key.
 pub enum KeyCheck<'a> {
     /// The index opens with it: the drive's record.
-    Opens(MemberRecord<'a>),
+    Opens(Box<MemberRecord<'a>>),
     /// The bucket holds no index (an empty drive), or cannot hold one: nothing in it says
     /// which key is the drive's.
     NoIndex,
@@ -599,7 +602,7 @@ impl<'a> MemberRecord<'a> {
     /// the drive key could have sealed (once it holds files).
     pub fn check(bucket: &'a dyn Drive, drive_key: &DriveKey) -> Result<KeyCheck<'a>, DriveError> {
         match Self::open_repo(bucket, drive_key) {
-            Ok(repo) => Ok(KeyCheck::Opens(MemberRecord { bucket, repo })),
+            Ok(repo) => Ok(KeyCheck::Opens(Box::new(MemberRecord { bucket, repo }))),
             Err(MetaError::NoRepository | MetaError::Unsupported(_)) => Ok(KeyCheck::NoIndex),
             Err(MetaError::Sealed { .. }) => Ok(KeyCheck::Refuses),
             Err(e) => Err(to_drive(e)),
@@ -641,7 +644,7 @@ impl<'a> MemberRecord<'a> {
     }
 
     /// The policy (`None` while there is none) and the wraps of the repository.
-    fn read(&mut self) -> Result<(Option<Policy>, BTreeMap<String, Vec<u8>>), MetaError> {
+    fn read(&mut self) -> Result<PolicyAndWraps, MetaError> {
         self.repo.ensure_entry(POLICY_PATH)?;
         let policy = self.repo.policy()?;
         self.repo.ensure_folder(KEYS_FOLDER, true)?;

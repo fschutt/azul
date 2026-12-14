@@ -947,9 +947,7 @@ fn transform_of(
         .options(options.segment_size, hint.extension.as_deref())?;
     let start = &file[..file.len().min(codec::SNIFF_LEN)];
     let plan = azlin_compress::plan(start, file.len() as u64, &codec_options);
-    if plan.transform.is_none() {
-        return None;
-    }
+    plan.transform.as_ref()?;
     let forward = {
         let _slot = TransformSlot::take();
         transform::forward(file, plan.kind, &codec_options)
@@ -1423,7 +1421,7 @@ impl PublicHeader {
         let segment_size = u64::from(self.segment_size);
         let mut offsets = Vec::with_capacity(table.len() / TRAILER_ENTRY + 1);
         let mut at = HEADER_LEN as u64;
-        for (index, entry) in table.chunks_exact(TRAILER_ENTRY).enumerate() {
+        for (index, entry) in table.as_chunks::<TRAILER_ENTRY>().0.iter().enumerate() {
             let len = u64::from(le_u32(entry, 0)?);
             let plain = info.segment_plain_len(segment_size, index as u64);
             if !(SEGMENT_OVERHEAD..=plain + SEGMENT_OVERHEAD).contains(&len) {
@@ -2015,10 +2013,12 @@ where
                 self.checked = true;
                 let from = HEADER_LEN as u64;
                 let body_len = self.object.offsets[self.object.offsets.len() - 1] - from;
-                let body = match self.source.read_at(from, body_len) {
-                    Ok(body) => body,
-                    Err(e) => return Err(e.into()),
-                };
+                // The bound is `Into<io::Error>`, and `?` asks for `From`: the error is turned
+                // with `Into` first.
+                let body = self
+                    .source
+                    .read_at(from, body_len)
+                    .map_err(Into::<io::Error>::into)?;
                 self.current = Zeroizing::new(self.object.decrypt_body(&body)?);
                 self.at = 0;
                 self.next = self.object.info.segment_count;
@@ -2035,10 +2035,10 @@ where
             }
             let index = self.next;
             let (offset, len) = self.object.segment_span(index);
-            let sealed = match self.source.read_at(offset, len) {
-                Ok(sealed) => sealed,
-                Err(e) => return Err(e.into()),
-            };
+            let sealed = self
+                .source
+                .read_at(offset, len)
+                .map_err(Into::<io::Error>::into)?;
             if sealed.len() as u64 != len {
                 return Err(damaged("the object is cut short").into());
             }

@@ -211,12 +211,16 @@ fn x_delta_azdrive_keys_13_the_writer_writes_nothing_the_reader_refuses() {
             "{pack} bytes of pack, {idx} of index: {refused:?}"
         );
     }
-    assert!(
-        COMPACT_PACK_MAX < INDEX_OBJECT.max,
-        "the compaction's biggest pack is inside what a reader takes"
-    );
-    assert!(
-        azlin_contract::INDEX_OBJECT_MAX < INDEX_OBJECT.max,
-        "a frozen drive's biggest PUT is inside what a reader takes"
-    );
+    const {
+        assert!(
+            COMPACT_PACK_MAX < INDEX_OBJECT.max,
+            "the compaction's biggest pack is inside what a reader takes"
+        );
+    };
+    const {
+        assert!(
+            azlin_contract::INDEX_OBJECT_MAX < INDEX_OBJECT.max,
+            "a frozen drive's biggest PUT is inside what a reader takes"
+        );
+    };
 }
