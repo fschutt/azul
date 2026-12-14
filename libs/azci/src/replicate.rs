@@ -965,13 +965,28 @@ pub fn replicate(
     names: &[String],
     say: &mut dyn FnMut(String),
 ) -> Result<(), String> {
+    replicate_rows(from, to, names, &|_| true, say)
+}
+
+/// [`replicate`] of the rows that `keep` takes. A tool named that the source has, but with no row that `keep` takes, is an error.
+fn replicate_rows(
+    from: &dyn ToolStore,
+    to: &dyn ToolStore,
+    names: &[String],
+    keep: &dyn Fn(&Row) -> bool,
+    say: &mut dyn FnMut(String),
+) -> Result<(), String> {
     let all = from.tools()?;
     let has = |name: &str| all.iter().any(|tool| field(tool, "name") == name);
     if let Some(unknown) = names.iter().find(|name| !has(name)) {
         return Err(format!("the source has no tool {unknown:?}"));
     }
+    if let Some(none) = names.iter().find(|name| !all.iter().any(|tool| field(tool, "name") == name.as_str() && keep(tool))) {
+        let targets: Vec<&str> = all.iter().filter(|tool| field(tool, "name") == none.as_str()).map(|tool| field(tool, "target")).collect();
+        return Err(format!("the source has no build of {none:?} for this machine: it has {}", targets.join(", ")));
+    }
     to.prepare()?;
-    let wanted = |tool: &Row| names.is_empty() || names.iter().any(|n| n == field(tool, "name"));
+    let wanted = |tool: &Row| (names.is_empty() || names.iter().any(|n| n == field(tool, "name"))) && keep(tool);
     for tool in all.iter().filter(|tool| wanted(tool)) {
         copy_tool(from, to, tool, say)?;
     }
@@ -1096,16 +1111,44 @@ impl Setup {
     }
 }
 
-fn pick(tools: Vec<Tool>, names: &[String], store: &str) -> Result<Vec<Tool>, String> {
-    if let Some(missing) = names.iter().find(|n| !tools.iter().any(|t| t.name == **n)) {
-        return Err(format!("{missing} is not in {store}"));
+/// The target of the programs that run in a guest: every tool of a store has a build for it, and a row with no target counts as one.
+const GUEST: &str = "wasm32-wasix";
+
+/// Whether a build for `target` is for a machine whose own target is `own`: a program of the guest, or a native program of the
+/// system and the CPU of the machine. A build for another target is for another machine and is never taken.
+fn fits(target: &str, own: Option<&str>) -> bool {
+    target.is_empty() || target == GUEST || own == Some(target)
+}
+
+/// The target of this machine as the store names it. `None`: a system that has no pinned target (`runtime::target`).
+fn own_target() -> Option<&'static str> {
+    crate::runtime::target(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// What is said when a store has a tool, but no build of it for this machine.
+fn no_build(name: &str, store: &str, own: Option<&str>, has: &[&str]) -> String {
+    format!("{name} has no build for this machine ({}) in {store}: it has {}", own.unwrap_or("no pinned target"), has.join(", "))
+}
+
+/// The builds of the tools named that fit the machine with the target `own`.
+fn pick(tools: Vec<Tool>, names: &[String], store: &str, own: Option<&str>) -> Result<Vec<Tool>, String> {
+    for name in names {
+        if !tools.iter().any(|t| t.name == *name) {
+            return Err(format!("{name} is not in {store}"));
+        }
+        if !tools.iter().any(|t| t.name == *name && fits(&t.target, own)) {
+            let has: Vec<&str> = tools.iter().filter(|t| t.name == *name).map(|t| t.target.as_str()).collect();
+            return Err(no_build(name, store, own, &has));
+        }
     }
-    Ok(tools.into_iter().filter(|t| names.contains(&t.name)).collect())
+    Ok(tools.into_iter().filter(|t| names.contains(&t.name) && fits(&t.target, own)).collect())
 }
 
 /// Makes sure the tools are at hand. With a store of the user's own: that one and no
 /// other. Without: the local cache, and a tool that is not in it yet is copied there from
-/// the master first. A tool that is in the cache never needs the master again.
+/// the master first. A tool that is in the cache never needs the master again. Of a tool
+/// with builds for several targets only the builds for this machine count: the guest's, and
+/// the native one of its system and CPU.
 pub fn ensure(
     setup: &Setup,
     transport: &dyn Transport,
@@ -1113,8 +1156,9 @@ pub fn ensure(
     say: &mut dyn FnMut(String),
 ) -> Result<Vec<Tool>, String> {
     let scratch = |part: &str| setup.scratch.join(part);
+    let here = own_target();
     if let Some(own) = &setup.own {
-        return pick(tools_of(own, transport, scratch("own"))?, names, "your tool store");
+        return pick(tools_of(own, transport, scratch("own"))?, names, "your tool store", here);
     }
     let cache = in_cache(setup.cache.clone());
     let cached = if setup.cache.is_file() {
@@ -1124,7 +1168,7 @@ pub fn ensure(
     };
     let missing: Vec<String> = names
         .iter()
-        .filter(|n| !cached.iter().any(|t| t.name == **n))
+        .filter(|n| !cached.iter().any(|t| t.name == **n && fits(&t.target, here)))
         .cloned()
         .collect();
     if !missing.is_empty() {
@@ -1134,9 +1178,9 @@ pub fn ensure(
             .ok_or_else(|| format!("{} is not in the local cache", missing.join(", ")))?;
         let from = open(master, transport, scratch("from"));
         let to = open(&cache, transport, scratch("to"));
-        replicate(from.as_ref(), to.as_ref(), &missing, say)?;
+        replicate_rows(from.as_ref(), to.as_ref(), &missing, &|row| fits(field(row, "target"), here), say)?;
     }
-    pick(tools_of(&cache, transport, scratch("own"))?, names, "the local cache")
+    pick(tools_of(&cache, transport, scratch("own"))?, names, "the local cache", here)
 }
 
 /// A tool whose file was put into a folder.
@@ -1176,7 +1220,7 @@ fn shelf_in(setup: &Setup, folder: &Path) -> Result<Shelf, String> {
 }
 
 /// [`ensure`], and then the file of each tool in `folder`. Of several versions the highest
-/// is taken.
+/// is taken, of the builds that fit this machine.
 pub fn bring(
     setup: &Setup,
     transport: &dyn Transport,
@@ -1193,11 +1237,12 @@ pub fn bring(
     );
     let rows = from.tools()?;
     let shelf = shelf_in(setup, folder)?;
+    let here = own_target();
     let mut brought = Vec::new();
     for name in names {
         let row = rows
             .iter()
-            .filter(|row| field(row, "name") == name)
+            .filter(|row| field(row, "name") == name && fits(field(row, "target"), here))
             .max_by_key(|row| order(field(row, "version")))
             .ok_or_else(|| format!("{name} is not in the tool store"))?;
         brought.push(lay_out(from.as_ref(), row, &shelf)?);

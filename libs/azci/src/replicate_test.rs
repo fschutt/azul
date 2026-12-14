@@ -336,6 +336,87 @@ fn only_the_build_for_the_target_asked_for_is_fetched() {
     assert!(bring("2").is_none());
 }
 
+/// The same tool as `greet`, built for a target that no machine of the tests is.
+fn other_build(folder: &Path, version: &str) {
+    let second = format!(
+        "INSERT INTO tools (name, version, target, digest, size, chunks, file, source, smoke) \
+         VALUES ('greet', '{version}', 'riscv64-unknown-linux-gnu', '{DIGEST}', 11, 2, 'greet', 'build', '')"
+    );
+    sql(&folder.join("master.db"), &[&second]);
+}
+
+#[test]
+fn a_build_fits_a_machine_when_it_is_for_the_guest_or_for_the_machine_itself() {
+    let linux = Some("x86_64-unknown-linux-gnu");
+    assert!(fits("wasm32-wasix", linux) && fits("", linux) && fits("x86_64-unknown-linux-gnu", linux));
+    assert!(!fits("aarch64-unknown-linux-gnu", linux) && !fits("aarch64-apple-darwin", linux));
+    // a system with no pinned target takes the programs of the guest only
+    assert!(fits("wasm32-wasix", None) && fits("", None));
+    assert!(!fits("x86_64-unknown-linux-gnu", None));
+    // the machine of the tests is a machine
+    if let Some(own) = own_target() {
+        assert!(fits(own, Some(own)));
+    }
+}
+
+#[test]
+fn a_tool_with_builds_for_other_machines_is_taken_for_this_one_only() {
+    let folder = folder("fitting");
+    let master = master_in(&folder);
+    // a higher version for a target that is not this machine's: it must not win
+    other_build(&folder, "2");
+    let setup = Setup {
+        own: None,
+        cache: folder.join("cache/tools.db"),
+        master: Some(master),
+        scratch: folder.join("scratch"),
+    };
+    let names = ["greet".to_string()];
+    let tools = ensure(&setup, &Programs, &names, &mut |_| {}).unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!((tools[0].version.as_str(), tools[0].target.as_str()), ("1", "wasm32-wasix"));
+    // only that build was copied into the cache
+    let cached = tools_in(&database(folder.join("cache/tools.db")));
+    assert_eq!(cached.len(), 1);
+    assert_eq!(cached[0].target, "wasm32-wasix");
+    // and the file that is brought is the one of that build
+    let files = folder.join("files");
+    let brought = bring(&setup, &Programs, &names, &files, &mut |_| {}).unwrap();
+    assert_eq!(brought.len(), 1);
+    assert_eq!((brought[0].tool.version.as_str(), brought[0].file.as_str()), ("1", "greet.wasm"));
+    // a store of the user's own is read the same way
+    let own = Setup { own: Some(database(folder.join("master.db"))), master: None, ..setup };
+    let tools = ensure(&own, &Programs, &names, &mut |_| {}).unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].version, "1");
+}
+
+#[test]
+fn a_tool_that_a_store_has_only_for_other_machines_is_an_error_that_says_so() {
+    let folder = folder("nofit");
+    let file = folder.join("master.db");
+    sql(&file, &SCHEMA);
+    other_build(&folder, "2");
+    let names = ["greet".to_string()];
+    let own = Setup {
+        own: Some(database(file.clone())),
+        cache: folder.join("cache/tools.db"),
+        master: None,
+        scratch: folder.join("scratch"),
+    };
+    let why = ensure(&own, &Programs, &names, &mut |_| {}).unwrap_err();
+    assert!(why.starts_with("greet has no build for this machine ("), "{why}");
+    assert!(why.ends_with(") in your tool store: it has riscv64-unknown-linux-gnu"), "{why}");
+    // the master is asked, has the tool for no machine of this kind, and nothing is copied
+    let cached = Setup { own: None, master: Some(database(file)), ..own };
+    let why = ensure(&cached, &Programs, &names, &mut |_| {}).unwrap_err();
+    assert!(why.starts_with("the source has no build of \"greet\" for this machine: it has riscv64-unknown-linux-gnu"), "{why}");
+    assert!(!folder.join("cache/tools.db").exists() || tools_in(&database(folder.join("cache/tools.db"))).is_empty());
+    // a name the store does not have is still told as before
+    let nothing = ["nothing".to_string()];
+    assert_eq!(ensure(&Setup { own: Some(database(folder.join("master.db"))), ..cached }, &Programs, &nothing, &mut |_| {}).unwrap_err(), "nothing is not in your tool store");
+}
+
 fn row(value: Value) -> Row {
     value.as_object().unwrap().clone()
 }
