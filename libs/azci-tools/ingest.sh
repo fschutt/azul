@@ -104,6 +104,18 @@ spec = json.loads((HERE / "tools.json").read_text())
 wanted = sys.argv[1:]
 
 
+NPM_TIME = 499162500  # 1985-10-26 08:15:00 UTC: the time that npm gives every file of a package
+
+
+def fix_times(folder):
+    """A package file keeps the time of every file and folder in it. A folder that was just made has the time of now, so two builds of one package gave
+    two files (run 49320621129: six folder times and the two 32-byte hashes that cover them). Every entry gets the time that npm gives its files."""
+    for root, dirs, files in os.walk(folder):
+        for name in dirs + files:
+            os.utime(os.path.join(root, name), (NPM_TIME, NPM_TIME), follow_symlinks=False)
+    os.utime(folder, (NPM_TIME, NPM_TIME))
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -255,6 +267,7 @@ def build_cargo(t):
         work.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(out, work / (t["cargo"]["bin"] + ".wasm"))
         (work / "wasmer.toml").write_text("\n".join(t["manifest"]) + "\n")
+        fix_times(work)
         path = OUT / "files" / f"{t['name']}-{t['version']}.webc"
         ok, log = run([WASMER, "package", "build", "--out", str(path), str(work)])
         if not ok:
@@ -284,6 +297,7 @@ def build_webc(t):
     with tarfile.open(archive) as tar:
         tar.extractall(work, filter="data")
     (work / "wasmer.toml").write_text("\n".join(t["manifest"]) + "\n")
+    fix_times(work)
     path = OUT / "files" / f"{t['name']}-{t['version']}.webc"
     ok, out = run([WASMER, "package", "build", "--out", str(path), str(work)])
     if not ok:
