@@ -141898,7 +141898,7 @@
                             },
                             "toggle_focused": {
                                 "doc": [
-                                    "Ctrl+Space: the focused item in or out of the selection."
+                                    "Space: the focused item in or out of the selection."
                                 ],
                                 "fn_args": [
                                     {
