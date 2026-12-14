@@ -7,7 +7,7 @@
 #   clippy     the command of `make lint-packages` (-D clippy::all and its RUSTFLAGS) for PACKAGES, then the same with --all-targets (the new tests are linted too)
 #   LINT_BASE=1 repeats a failing lint-packages on v7.6.0 (5684dea) to tell a failure of the branch from one of upstream; SKIP_TESTS=1 skips the tests
 #   tests      cargo test -p <package> --lib --locked <filter> for every package in PACKAGES and every filter in TESTS (empty: all of the lib tests)
-#   checks     cargo check for x86_64-pc-windows-msvc and wasm32-unknown-unknown of the first package, with its default features (informational)
+#   checks     cargo check for x86_64-pc-windows-msvc (also with --tests: the tests compile for Windows, they are not run) and wasm32-unknown-unknown of the first package, with its default features (informational)
 # Nothing is kept or uploaded. cargo-deny and the Tests gate of Wasmer's own CI fail on upstream main as well; they are not run here.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -80,5 +80,6 @@ echo "=================== checks (informational)"
 P1="${PACKAGES%% *}"
 rustup target add x86_64-pc-windows-msvc wasm32-unknown-unknown >/dev/null 2>&1
 cargo check -p "$P1" --target x86_64-pc-windows-msvc --locked > "$T/log/check-win.log" 2>&1; echo "RESULT | check $P1 for x86_64-pc-windows-msvc | exit $?"; tail -n 2 "$T/log/check-win.log" | cut -c1-200
+cargo check -p "$P1" --tests --target x86_64-pc-windows-msvc --locked > "$T/log/check-win-tests.log" 2>&1; echo "RESULT | check $P1 --tests for x86_64-pc-windows-msvc (the tests compile for Windows; they are not run) | exit $?"; grep -a -m3 -E "^error" -A6 "$T/log/check-win-tests.log" | cut -c1-200 | head -n 20; tail -n 2 "$T/log/check-win-tests.log" | cut -c1-200
 cargo check -p "$P1" --target wasm32-unknown-unknown --locked > "$T/log/check-wasm.log" 2>&1; echo "RESULT | check $P1 for wasm32-unknown-unknown | exit $?"; tail -n 2 "$T/log/check-wasm.log" | cut -c1-200
 echo "=================== done"
