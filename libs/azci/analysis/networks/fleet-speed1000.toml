@@ -1,0 +1,48 @@
+# The devices of the owner's fleet note (azul-apps planning/azci-lan-fleet-2026-12-12.md, sections 3 and 5), as a made-up network.
+# Nothing here was measured on these machines. The CPU of the box is not known; the note assumes the class of a Ryzen 7 5700X.
+# A core is a thread, as the vCPU of a GitHub runner is: the box has 8 cores and 16 threads, so 16. A job asks for 4 of them.
+# Every speed is 1000, a core of a GitHub runner: the file claims nothing about the CPUs. fleet-geekbench.toml gives the laptops a lower speed.
+# Links: the box, the Mac and one laptop sit on cable (1000); the second laptop is on Wi-Fi (300, the note's 30 to 50 MB/s read as megabits).
+# The laptops are Linux x64 with 4 cores and 8 threads and 8 GB (the note's class of an i5-8250U). The Mac is an M2 with 8 cores and 8 GB.
+[[node]]
+name = "box"
+os = "linux"
+arch = "x64"
+cores = 16
+memory_gb = 16
+speed = 1000
+link_mbps = 1000
+tier = "own"
+native = true
+lockdown = true
+
+[[node]]
+name = "mac"
+os = "macos"
+arch = "arm64"
+cores = 8
+memory_gb = 8
+speed = 1000
+link_mbps = 1000
+tier = "own"
+native = true
+
+[[node]]
+name = "laptop-cable"
+os = "linux"
+arch = "x64"
+cores = 8
+memory_gb = 8
+speed = 1000
+link_mbps = 1000
+tier = "own"
+
+[[node]]
+name = "laptop-wifi"
+os = "linux"
+arch = "x64"
+cores = 8
+memory_gb = 8
+speed = 1000
+link_mbps = 300
+tier = "own"

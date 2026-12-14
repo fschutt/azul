@@ -1,0 +1,33 @@
+# The fleet of fleet-speed1000.toml without the Mac: a Mac cannot be a node of AzCI today (`node add` takes Linux machines), so it submits and
+# plans and the jobs run on the box and the two laptops. Nothing here was measured on these machines. Every speed is 1000, a core of a GitHub runner.
+[[node]]
+name = "box"
+os = "linux"
+arch = "x64"
+cores = 16
+memory_gb = 16
+speed = 1000
+link_mbps = 1000
+tier = "own"
+native = true
+lockdown = true
+
+[[node]]
+name = "laptop-cable"
+os = "linux"
+arch = "x64"
+cores = 8
+memory_gb = 8
+speed = 1000
+link_mbps = 1000
+tier = "own"
+
+[[node]]
+name = "laptop-wifi"
+os = "linux"
+arch = "x64"
+cores = 8
+memory_gb = 8
+speed = 1000
+link_mbps = 300
+tier = "own"
