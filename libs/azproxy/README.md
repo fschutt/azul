@@ -74,10 +74,15 @@ folder of azproxy, and AzDrive reads the same file:
 
 ```text
 azproxy network create main one two
-azproxy deploy ./site --network main --site pages.example.org --out site.sdt
+azproxy deploy ./site --site pages.example.org
 azproxy status --network main
 ```
 
+* `deploy` needs the folder and, the first time, the site. With one network the network is not said, and the folder is
+  remembered for the site (`folders/HOST.txt` in the folder of azproxy), so the next time `azproxy deploy ./site` is all.
+  The first version goes live at once; after it the site is in the mode `staged`, so a new version is kept on every server
+  until `rollout` names who sees it, and the version that is live keeps answering. `site mode HOST auto` turns that off for
+  the site. Without `--out` the file is kept in the folder of azproxy (`builds/HOST.sdt`).
 * One file, one key slot for each proxy. A page that is packaged for a network is sealed to the key of every proxy of it and
   to the key of the owner. Each proxy opens the file with its own key. No key is shared: the secret half of the key of a
   proxy stays on its server.

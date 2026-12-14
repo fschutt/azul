@@ -157,9 +157,9 @@ static STATUS_FLAGS: [Flag; 7] = [
 ];
 
 static DEPLOY_FLAGS: [Flag; 9] = [
-    Flag { name: "network", value: Some("NAME"), help: "the network to put the page on (required)" },
-    Flag { name: "site", value: Some("HOST"), help: "the site, by its host (pages.example.org); the network keeps one id for it (required)" },
-    Flag { name: "out", value: Some("FILE"), help: "the .sdt file to write; it is replaced when it is there (required)" },
+    Flag { name: "network", value: Some("NAME"), help: "the network to put the page on (default: the one the site was deployed to, else the only network there is)" },
+    Flag { name: "site", value: Some("HOST"), help: "the site, by its host (pages.example.org); the network keeps one id for it (default: the site this folder was deployed as before)" },
+    Flag { name: "out", value: Some("FILE"), help: "the .sdt file to write; it is replaced when it is there (default: a file in the folder of azproxy; needed with --no-push)" },
     Flag { name: "version", value: Some("N"), help: "the version of this build (default: the time now in seconds)" },
     Flag { name: "name", value: Some("TEXT"), help: "the name of the page (default: the name of the folder)" },
     Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret and goes into the page on purpose, as /PATH; can be given more than once" },
@@ -243,12 +243,12 @@ pub static COMMANDS: [Command; 31] = [
     },
     Command {
         name: "deploy",
-        summary: "package a folder and put it on every proxy of a network",
-        usage: "deploy FOLDER --network NAME --site HOST --out FILE [--version N] [--name TEXT] [--allow PATH] [--block-log2 N] [--limit NAME=VALUE] [--no-push]",
-        details: "Does azproxy package and then azproxy push for each proxy of the network, one after the other. The file is made once and sealed to the key of each proxy. It is kept at --out, so that you can publish the same file at a public link too.\n\nA proxy that fails is said, the others go on, and the exit status is the one of the first failure. The last line says how many proxies took the file. A proxy that did not take it keeps its live version.\n\nWith --no-push the file is made and nothing is sent.",
+        summary: "package a folder and put it on every server of a network as a new version",
+        usage: "deploy FOLDER [--site HOST] [--network NAME] [--out FILE] [--version N] [--name TEXT] [--allow PATH] [--block-log2 N] [--limit NAME=VALUE] [--no-push]",
+        details: "Does azproxy package and then azproxy push for each server of the network, one after the other. The file is made once and sealed to the key of each server. The first time give --site (the host of the page) and, when you have more than one network, --network; azproxy remembers both for the folder, so the next time azproxy deploy FOLDER is enough.\n\nThe first version of a site goes live at once. After it azproxy puts the site in the mode staged: a new version is kept on every server and nobody sees it until azproxy rollout says so, and the version that is live keeps answering. The last lines say which version visitors see and what to type next.\n\nWithout --out the file is kept in the folder of azproxy, as the newest build of the site (see azproxy help package to publish the same file at a public link). A server that fails is said, the others go on, and the exit status is the one of the first failure; run the same deploy again and a server that has the file takes it as it is. With --no-push the file is made (--out is needed) and nothing is sent.",
         flags: &DEPLOY_FLAGS,
         positionals: 1,
-        examples: &["azproxy deploy ./site --network main --site pages.example.org --out ./site.sdt"],
+        examples: &["azproxy deploy ./site --site pages.example.org", "azproxy deploy ./site"],
     },
     Command {
         name: "accept",

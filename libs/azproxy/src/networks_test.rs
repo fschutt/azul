@@ -29,7 +29,7 @@ fn a_network_is_made_with_its_proxies_and_listed_and_shown() {
     let (result, out) = go(&home, &["create", "main", "two", "one"]);
     assert_eq!(result.unwrap(), 0);
     assert!(out.starts_with("network main: made, epoch 0, 2 proxies: one, two\n"), "{out}");
-    assert!(out.contains("Next: azproxy deploy FOLDER --network main --site HOST --out FILE"), "{out}");
+    assert!(out.contains("Next: azproxy deploy FOLDER --site HOST --network main"), "{out}");
     assert_eq!(std::fs::read_to_string(home.networks_dir().join("main")).unwrap(), "azproxy-network 1\nepoch 0\nmember one\nmember two\n");
     let (_, listed) = go(&home, &["list"]);
     assert_eq!(listed, "main             epoch 0  2 proxies: one, two\n");

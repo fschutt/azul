@@ -83,7 +83,7 @@ fn create(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failur
     if network.members.is_empty() {
         say(out, &format!("Next: azproxy network add {name} PROXY...\n"))?;
     } else {
-        say(out, &format!("Next: azproxy deploy FOLDER --network {name} --site HOST --out FILE\n"))?;
+        say(out, &format!("Next: azproxy deploy FOLDER --site HOST --network {name}\n"))?;
     }
     Ok(exit::OK)
 }
@@ -123,7 +123,7 @@ fn add(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure> 
     say(out, &line)?;
     if !added.is_empty() {
         say(out, "A file that was packaged before has no key slot for a proxy that was added. Package each site of the network again.\n")?;
-        say(out, &format!("Next: azproxy deploy FOLDER --network {name} --site HOST --out FILE\n"))?;
+        say(out, &format!("Next: azproxy deploy FOLDER --site HOST --network {name}\n"))?;
     }
     Ok(exit::OK)
 }
@@ -145,7 +145,7 @@ fn remove(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failur
     home.save_network(&network)?;
     say(out, &format!("network {name}: took out {}. {} now, epoch {}.\n", taken.join(", "), plural(network.members.len(), "proxy", "proxies"), network.epoch))?;
     say(out, "The next file of each site is sealed under a new key, and the proxy cannot read it. It keeps the files it has and still answers with them. To stop that: azproxy site remove HOST --proxy NAME.\n")?;
-    say(out, &format!("Next: package every site of the network again: azproxy deploy FOLDER --network {name} --site HOST --out FILE\n"))?;
+    say(out, &format!("Next: package every site of the network again: azproxy deploy FOLDER --site HOST --network {name}\n"))?;
     Ok(exit::OK)
 }
 

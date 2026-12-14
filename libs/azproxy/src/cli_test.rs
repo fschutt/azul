@@ -891,7 +891,7 @@ fn site_list_and_show_and_status_read_a_state_folder_and_end_with_what_to_type()
     let (code, out, err) = go(&env, &format!("site list --root {}", root.display()));
     assert_eq!(code, 0, "{err}");
     assert!(out.starts_with("local   live v1800000000\n") && out.contains("\none server answered\n"), "{out}");
-    assert_eq!(out.lines().last().unwrap(), format!("Next: azproxy deploy FOLDER --site local --root {}   (a new version)", root.display()));
+    assert_eq!(out.lines().last().unwrap(), "Next: azproxy deploy FOLDER --site local   (a new version)");
     let (code, out, err) = go(&env, &format!("site show local --root {}", root.display()));
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("  mode       auto\n  live       v1800000000 (root ") && out.contains("  size       14 B\n"), "{out}");
@@ -1021,4 +1021,89 @@ fn serve_file_serves_a_folder_on_this_computer_and_says_what_it_is() {
     assert!(body.contains("<h1>from a folder</h1>"), "{body:?} {err}");
     assert!(out.starts_with("This serves ") && out.contains(&format!("Open on this computer:  http://127.0.0.1:{port}/\n")) && out.lines().last().unwrap().starts_with("Next: "), "{out}");
     assert!(err.contains("listening on http://127.0.0.1:") && err.contains("(this computer only)"), "{err}");
+}
+
+/// A computer with a proxy `web` (the keys of a state folder made by keygen) in the network `main`, and a folder with a page.
+fn deploy_bench(dir: &TempDir, env: &Env, networks: &[&str]) -> (Home, PathBuf) {
+    let root = dir.path().join("lib");
+    go(env, &format!("keygen --root {}", root.display()));
+    let bridge = Store::new(&root).bridge_key().unwrap();
+    let home = Home::new(env.home.clone().unwrap());
+    home.save_record(&crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: bridge.slot_public(), version: "v".to_string(), object: None, drive: None, publisher: None, instance: None }).unwrap();
+    for name in networks {
+        let mut network = azlin_sdt::network::Network::new(name).unwrap();
+        network.add("web").unwrap();
+        home.save_network(&network).unwrap();
+    }
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(site.join("index.html"), b"<h1>hello</h1>").unwrap();
+    (home, site)
+}
+
+#[test]
+fn a_deploy_remembers_the_folder_and_needs_neither_site_nor_network_the_second_time() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (home, site) = deploy_bench(&dir, &env, &["main"]);
+    let first = dir.path().join("first.sdt");
+    let (code, out, err) = go(&env, &format!("deploy {} --site pages.test --no-push --out {}", site.display(), first.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("for the network main (1 proxy,"), "{out}");
+    assert_eq!(out.lines().last().unwrap(), format!("Next: azproxy push {} --network main --site pages.test", first.display()));
+    let kept = folders::read(&home, "pages.test").unwrap().unwrap();
+    assert_eq!((kept.network.as_str(), kept.staging, kept.folder.clone()), ("main", folders::Staging::New, folders::normal(&site)));
+    assert_eq!(builds::read(&home, "pages.test").unwrap().len(), 1);
+
+    // the second time: the folder says the site, and the site says the network
+    std::fs::write(site.join("index.html"), b"<h1>again</h1>").unwrap();
+    let second = dir.path().join("second.sdt");
+    let (code, out, err) = go(&env, &format!("deploy {} --no-push --out {}", site.display(), second.display()));
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("for the network main"), "{out}");
+    assert_eq!(builds::read(&home, "pages.test").unwrap().len(), 2, "it was packaged as the same site");
+    assert!(second.is_file());
+
+    // a deploy of the same folder to another site does not move the first one
+    let (code, _, err) = go(&env, &format!("deploy {} --site other.test --no-push --out {}", site.display(), second.display()));
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = go(&env, &format!("deploy {} --no-push --out {}", site.display(), second.display()));
+    assert_eq!(code, 64, "the folder is two sites now");
+    assert!(err.contains("more than one site (other.test, pages.test)") && err.contains("--site HOST"), "{err}");
+    assert_eq!(go(&env, &format!("deploy {} --site pages.test --no-push --out {}", site.display(), second.display())).0, 0, "--site says which");
+}
+
+#[test]
+fn a_deploy_says_what_is_missing_when_it_cannot_find_out_for_itself() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (_home, site) = deploy_bench(&dir, &env, &[]);
+    let file = dir.path().join("out.sdt");
+    let (code, _, err) = go(&env, &format!("deploy {} --no-push --out {}", site.display(), file.display()));
+    assert_eq!(code, 64);
+    assert!(err.contains("say the site: --site HOST"), "{err}");
+    let (code, _, err) = go(&env, &format!("deploy {} --site pages.test --no-push --out {}", site.display(), file.display()));
+    assert_eq!(code, 64);
+    assert!(err.contains("there is no network yet") && err.contains("azproxy network create"), "{err}");
+    assert!(!file.exists(), "nothing was packaged");
+
+    let dir = TempDir::new("azproxy-cli");
+    let env = self::env(&dir);
+    let (home, site) = deploy_bench(&dir, &env, &["east", "west"]);
+    let (code, _, err) = go(&env, &format!("deploy {} --site pages.test --no-push --out {}", site.display(), file.display()));
+    assert_eq!(code, 64);
+    assert!(err.contains("say which network: --network NAME (the networks: east, west)"), "{err}");
+    assert_eq!(go(&env, &format!("deploy {} --site pages.test --network west --no-push --out {}", site.display(), file.display())).0, 0);
+    // the network is remembered with the site, and another one can be said
+    assert_eq!(folders::read(&home, "pages.test").unwrap().unwrap().network, "west");
+    assert_eq!(go(&env, &format!("deploy {} --site pages.test --no-push --out {}", site.display(), file.display())).0, 0);
+    let (code, out, _) = go(&env, &format!("deploy {} --network east --no-push --out {}", site.display(), file.display()));
+    assert_eq!(code, 0);
+    assert!(out.contains("--network east"), "{out}");
+    assert_eq!(folders::read(&home, "pages.test").unwrap().unwrap().network, "east");
+
+    // without --out a file is kept only when it is pushed, and --no-push needs a name for it
+    let (code, _, err) = go(&env, &format!("deploy {} --site pages.test --no-push", site.display()));
+    assert_eq!(code, 64);
+    assert!(err.contains("say where the file goes: --out FILE"), "{err}");
 }

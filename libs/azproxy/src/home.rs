@@ -219,6 +219,19 @@ impl Home {
         self.dir.join("builds").join(format!("{host}.txt"))
     }
 
+    /// The folder that was deployed for one site, and its network ([`crate::folders`]).
+    #[must_use]
+    pub fn folder_file(&self, host: &str) -> PathBuf {
+        self.dir.join("folders").join(format!("{host}.txt"))
+    }
+
+    /// The file `azproxy deploy` keeps for a site when it is not told where to put it: the newest build, sealed to the proxies of
+    /// the network.
+    #[must_use]
+    pub fn build_file(&self, host: &str) -> PathBuf {
+        self.dir.join("builds").join(format!("{host}.sdt"))
+    }
+
     /// The file of the counters this computer issued for the proxy with this fingerprint.
     #[must_use]
     pub fn issued_file(&self, proxy: &str) -> PathBuf {

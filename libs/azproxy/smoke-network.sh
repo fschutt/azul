@@ -190,6 +190,9 @@ has 'for the network main (2 proxies, epoch 0)' "$base/deploy-c1.log"
 has 'network main: 2 of 2 proxies took the file' "$base/deploy-c1.log"
 settle
 wait_both c.test '' '<h1>c one</h1>' 60
+# a deploy puts the site in the mode staged after its first version; this script wants every new file live at once
+"$azproxy" site mode c.test auto --network main 2>&1 | tee "$base/c-auto.log"
+has 'two: applied page seq' "$base/c-auto.log"
 same_on_both a.test '<h1>a two</h1>'
 same_on_both b.test '<h1>b one</h1>'
 "$azproxy" status --long --network main 2>&1 | tee "$base/status1.log"

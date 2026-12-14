@@ -371,6 +371,16 @@ struct Group<'a> {
     names: Vec<&'a str>,
 }
 
+/// `deploy` puts a version on a whole network: of the words that say which servers (` --network main`, ` --proxy web1`,
+/// ` --root DIR`) only the network is one it takes.
+fn for_deploy(scope: &str) -> &str {
+    if scope.starts_with(" --network ") {
+        scope
+    } else {
+        ""
+    }
+}
+
 impl Listing {
     /// Every host any proxy has, sorted, each once.
     #[must_use]
@@ -609,7 +619,7 @@ impl Listing {
             (None, None, Some(_), _) => "Next: azproxy site list".to_string(),
             (None, None, None, Some(_)) => "Next: azproxy site list".to_string(),
             _ if total == 0 => "Next: azproxy install --ssh USER@HOST".to_string(),
-            _ => format!("Next: azproxy deploy FOLDER --site HOST{scope}"),
+            _ => format!("Next: azproxy deploy FOLDER --site HOST{}", for_deploy(scope)),
         };
         text.push_str(&format!("{next}\n"));
         text
@@ -626,7 +636,7 @@ impl Listing {
         let hosts: Vec<String> = host.map_or_else(|| self.hosts(), |host| vec![host.to_string()]);
         for host in &hosts {
             if !self.agrees(host) {
-                return format!("Next: azproxy deploy FOLDER --site {host}{scope}   (the same version again; a server that is behind takes it)");
+                return format!("Next: azproxy deploy FOLDER --site {host}{}   (the same version again; a server that is behind takes it)", for_deploy(scope));
             }
         }
         for host in &hosts {
@@ -646,8 +656,8 @@ impl Listing {
             }
         }
         match hosts.first() {
-            Some(host) => format!("Next: azproxy deploy FOLDER --site {host}{scope}   (a new version)"),
-            None => format!("Next: azproxy deploy FOLDER --site HOST{scope}"),
+            Some(host) => format!("Next: azproxy deploy FOLDER --site {host}{}   (a new version)", for_deploy(scope)),
+            None => format!("Next: azproxy deploy FOLDER --site HOST{}", for_deploy(scope)),
         }
     }
 

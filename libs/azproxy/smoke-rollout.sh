@@ -225,10 +225,14 @@ for proxy in one two; do
   has 'the proxy was restarted and reads the new settings' "$base/set-$proxy.log"
 done
 
-echo "== s.test, version 1, in the mode auto: live at once, as before"
+echo "== s.test, version 1: live at once, and the deploy puts the site in the mode staged for the next version"
 printf '<h1>s one</h1>' > "$base/s/index.html"
 "$azproxy" deploy "$base/s" --network main --site s.test --out "$base/s1.sdt" --version 1 2>&1 | tee "$base/deploy-s1.log"
 has 'network main: 2 of 2 proxies took the file' "$base/deploy-s1.log"
+has 's.test: version 1 is live. From now on the site is in the mode staged' "$base/deploy-s1.log"
+test "$(tail -n 1 "$base/deploy-s1.log")" = 'Next: azproxy site list --network main' || { echo "FAIL: the last line of the first deploy"; exit 1; }
+has 'mode staged' "$AZPROXY_HOME/folders/s.test.txt"
+has "folder $base/s" "$AZPROXY_HOME/folders/s.test.txt"
 settle
 wait_both s.test '' '<h1>s one</h1>' 60
 has 'build 1 ' "$AZPROXY_HOME/builds/s.test.txt"
@@ -239,8 +243,12 @@ has 'one: applied page seq' "$base/mode.log"
 has 'two: applied page seq' "$base/mode.log"
 status_has 'mode          staged' s.test 60
 printf '<h1>s two</h1>' > "$base/s/index.html"
-"$azproxy" deploy "$base/s" --network main --site s.test --out "$base/s2.sdt" --version 2 2>&1 | tee "$base/deploy-s2.log"
+"$azproxy" deploy "$base/s" --version 2 2>&1 | tee "$base/deploy-s2.log"
 has 'network main: 2 of 2 proxies took the file' "$base/deploy-s2.log"
+has 's.test: version 2 is on every server and nobody sees it yet; visitors still see version 1' "$base/deploy-s2.log"
+has 'azproxy rollout 5 --site s.test --version 2 --old 1 --network main' "$base/deploy-s2.log"
+test "$(tail -n 1 "$base/deploy-s2.log")" = 'Next: azproxy preview --site s.test --version 2 --network main' || { echo "FAIL: the last line of the second deploy"; exit 1; }
+test -f "$AZPROXY_HOME/builds/s.test.sdt" || { echo "FAIL: a deploy without --out keeps no file"; exit 1; }
 sleep 12
 same_on_both s.test '<h1>s one</h1>'
 test "$(versions_of /var/lib/azproxy s.test)" = 2 && test "$(versions_of /var/lib/azproxy-two s.test)" = 2 || { echo "FAIL: version 2 is not kept on both proxies"; exit 1; }
@@ -263,7 +271,7 @@ python3 "$base/probe.py" rise "$port1" "$port2" s.test "$base/new5.txt" 2000 888
 
 echo "== a preview: one browser sees version 3, nobody else does"
 printf '<h1>s three</h1>' > "$base/s/index.html"
-"$azproxy" deploy "$base/s" --network main --site s.test --out "$base/s3.sdt" --version 3 2>&1 | tee "$base/deploy-s3.log"
+"$azproxy" deploy "$base/s" --version 3 2>&1 | tee "$base/deploy-s3.log"
 has 'network main: 2 of 2 proxies took the file' "$base/deploy-s3.log"
 "$azproxy" preview --site s.test --version 3 --minutes 5 --network main 2>&1 | tee "$base/preview.log"
 has 'one: applied preview seq' "$base/preview.log"
@@ -307,8 +315,10 @@ settle
 "$azproxy" status --long --network main --site s.test 2>&1 | tee "$base/status-auto.log"
 hasnt 'mode          staged' "$base/status-auto.log"
 hasnt 'rollout       ' "$base/status-auto.log"
+has 'mode auto' "$AZPROXY_HOME/folders/s.test.txt"
 printf '<h1>s four</h1>' > "$base/s/index.html"
-"$azproxy" deploy "$base/s" --network main --site s.test --out "$base/s4.sdt" --version 4 2>&1 | tee "$base/deploy-s4.log"
+"$azproxy" deploy "$base/s" --version 4 2>&1 | tee "$base/deploy-s4.log"
+has 's.test: version 4 is live (the site is in the mode auto' "$base/deploy-s4.log"
 wait_both s.test '<h1>s one</h1>' '<h1>s four</h1>' 60
 
 echo "== site list, site show and status: the two proxies agree, and the last line says what to type"
@@ -335,9 +345,11 @@ PY
 
 echo "== a site in the mode auto takes no rollout, and the sentence says what to do"
 printf '<h1>u one</h1>' > "$base/u/index.html"
-"$azproxy" deploy "$base/u" --network main --site u.test --out "$base/u1.sdt" --version 1 2>&1 | tee "$base/deploy-u1.log"
+"$azproxy" deploy "$base/u" --site u.test --version 1 2>&1 | tee "$base/deploy-u1.log"
+"$azproxy" site mode u.test auto --network main 2>&1 | tee "$base/u-auto.log"
+has 'two: applied page seq' "$base/u-auto.log"
 printf '<h1>u two</h1>' > "$base/u/index.html"
-"$azproxy" deploy "$base/u" --network main --site u.test --out "$base/u2.sdt" --version 2 2>&1 | tee "$base/deploy-u2.log"
+"$azproxy" deploy "$base/u" --version 2 2>&1 | tee "$base/deploy-u2.log"
 settle
 wait_both u.test '' '<h1>u two</h1>' 60
 if "$azproxy" rollout 5 --site u.test --version 2 --old 1 --network main > "$base/auto-rollout.log" 2>&1; then echo "FAIL: a rollout was taken by a site in the mode auto"; exit 1; fi

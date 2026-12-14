@@ -19,7 +19,7 @@ use crate::{
     builds, certs, clock, commands,
     config::{valid_bind, Config},
     connect::{self, connect_local, prepare},
-    control, help,
+    control, folders, help,
     home::Home,
     issue,
     keychain::Keychain,
@@ -186,7 +186,7 @@ fn probe_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
 }
 
 /// Makes the file of `folder` for `to`, from the flags that say what goes into it (`package` and `deploy` have the same).
-fn make_package(parsed: &Parsed, env: &Env, folder: &str, target: &str, to: Recipients<'_>, err: &mut dyn Write) -> Result<package::Packaged, Failure> {
+fn make_package(parsed: &Parsed, env: &Env, folder: &str, target: &str, to: Recipients<'_>, site: Option<&str>, err: &mut dyn Write) -> Result<package::Packaged, Failure> {
     let version = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
     let block_log2 = parsed
         .value("block-log2")
@@ -201,13 +201,13 @@ fn make_package(parsed: &Parsed, env: &Env, folder: &str, target: &str, to: Reci
     limits.set_all(&parsed.values("limit"))?;
     let allow: Vec<String> = parsed.values("allow").iter().map(|path| if path.starts_with('/') { (*path).to_string() } else { format!("/{path}") }).collect();
     let home = home_of(env)?;
-    let request = Request { folder: Path::new(folder), out: Path::new(target), to, site: parsed.value("site"), version, name: parsed.value("name"), allow, block_log2, now: env.now };
+    let request = Request { folder: Path::new(folder), out: Path::new(target), to, site, version, name: parsed.value("name"), allow, block_log2, now: env.now };
     let made = package::package(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
     for note in &made.notes {
         let _ = writeln!(err, "azproxy: {note}");
     }
     // The list of the builds of the site is what `rollout` and `preview` name a version by. A list that cannot be written is a note, not a failure: the file is made.
-    if let Some(host) = parsed.value("site").filter(|host| crate::store::valid_site_name(host)) {
+    if let Some(host) = site.filter(|host| crate::store::valid_site_name(host)) {
         if let Err(failure) = builds::record(&home, host, builds::Build { version: made.version, root: made.root, time: env.now }) {
             let _ = writeln!(err, "azproxy: the build is not in the list of builds of {host} ({}): azproxy rollout cannot name it", failure.message);
         }
@@ -233,7 +233,7 @@ fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         (None, Some(network)) => Recipients::Network(network),
     };
     let target = parsed.value("out").ok_or_else(|| Failure::usage("package: say where the file goes: --out FILE"))?;
-    let made = make_package(parsed, env, folder, target, to, err)?;
+    let made = make_package(parsed, env, folder, target, to, parsed.value("site"), err)?;
     let next = match to {
         Recipients::Proxy(proxy) => match home_of(env)?.record(proxy)?.object {
             Some(object) if object.starts_with("http") => format!("Next: publish {target} at the link {object}, or: azproxy push {target} --proxy {proxy}"),
@@ -269,29 +269,138 @@ fn need_ssh() -> Result<(), Failure> {
     Err(no_ssh())
 }
 
+/// The network and the site of a deploy: what was said, else what is remembered for the folder, else the one network there is.
+/// Also what is remembered for the site, when something is.
+fn deploy_target(home: &Home, parsed: &Parsed, folder: &str) -> Result<(String, String, Option<folders::Binding>), Failure> {
+    let bound = folders::of_folder(home, Path::new(folder))?;
+    let site = match (parsed.has("site"), bound.as_slice()) {
+        (true, _) => site_of("deploy", parsed)?.to_string(),
+        (false, [one]) => one.host.clone(),
+        (false, []) => return Err(Failure::usage("deploy: say the site: --site HOST (after the first deploy azproxy remembers it for this folder)")),
+        (false, many) => return Err(Failure::usage(format!("deploy: this folder was deployed as more than one site ({}): say which with --site HOST", many.iter().map(|one| one.host.as_str()).collect::<Vec<_>>().join(", ")))),
+    };
+    let binding = match bound.into_iter().find(|one| one.host == site) {
+        Some(binding) => Some(binding),
+        None => folders::read(home, &site)?,
+    };
+    let network = match (parsed.value("network"), &binding) {
+        (Some(network), _) => network.to_string(),
+        (None, Some(binding)) => binding.network.clone(),
+        (None, None) => {
+            let names = home.network_names();
+            match names.as_slice() {
+                [one] => one.clone(),
+                [] => return Err(Failure::usage("deploy: there is no network yet. Make one: azproxy network create main PROXY... (azproxy install --ssh USER@HOST adds a server)")),
+                many => return Err(Failure::usage(format!("deploy: say which network: --network NAME (the networks: {})", many.join(", ")))),
+            }
+        }
+    };
+    Ok((network, site, binding))
+}
+
+/// Switches the site to the mode staged on every server of the network, so that the next version is kept back until a rollout
+/// says who sees it. The version that is live stays live. `true` when every server took the record; a server that did not is a
+/// sentence on `err`.
+fn stage_site(env: &Env, home: &Home, network: &str, site: &str, err: &mut dyn Write) -> Result<bool, Failure> {
+    let net = networks::members_of(home, network)?;
+    let mut all = true;
+    for name in &net.members {
+        let record = home.record(name)?;
+        let aim = Aim { fingerprint: records::fingerprint(&record.bridge_public), label: name.clone(), root: None, proxy: Some(name.clone()) };
+        let body = Body::Page { host: site.to_string(), state: PageState::Staged };
+        let mut sink: Vec<u8> = Vec::new();
+        if let Err(failure) = send_records_to(None, env, &aim, home, vec![body], false, &mut sink, err) {
+            let _ = writeln!(err, "azproxy: {name}: the mode staged was not set: {}", failure.message);
+            all = false;
+        }
+    }
+    Ok(all)
+}
+
 fn deploy_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let folder = parsed.positionals.first().ok_or_else(|| Failure::usage("deploy: the folder is needed. Try: azproxy help deploy"))?;
-    let network = parsed.value("network").ok_or_else(|| Failure::usage("deploy: say which network: --network NAME. Make one: azproxy network create NAME PROXY..."))?;
-    let site = site_of("deploy", parsed)?;
-    let target = parsed.value("out").ok_or_else(|| Failure::usage("deploy: say where the file goes: --out FILE"))?;
     if !parsed.has("no-push") {
         need_ssh()?;
     }
     let home = home_of(env)?;
-    let net = networks::members_of(&home, network)?;
-    let to = Recipients::Network(network);
-    let made = make_package(parsed, env, folder, target, to, err)?;
+    let (network, site, remembered) = deploy_target(&home, parsed, folder)?;
+    let target = match parsed.value("out") {
+        Some(file) => file.to_string(),
+        None if parsed.has("no-push") => return Err(Failure::usage("deploy --no-push: say where the file goes: --out FILE")),
+        // Without --out the file is kept as the newest build of the site, in the folder of azproxy.
+        None => {
+            let kept = home.build_file(&site);
+            if let Some(parent) = kept.parent() {
+                azdrive_cli::tools::perm::make_private_dir(parent)?;
+            }
+            kept.display().to_string()
+        }
+    };
+    let net = networks::members_of(&home, &network)?;
+    let before = builds::read(&home, &site)?.last().map(|build| build.version);
+    let to = Recipients::Network(&network);
+    let made = make_package(parsed, env, folder, &target, to, Some(&site), err)?;
     say(out, &packaged_line(folder, to, &made))?;
+    let folder_path = folders::normal(Path::new(folder));
+    let mut binding = match remembered {
+        // Another network has other servers: they are not in the mode staged yet.
+        Some(mut binding) => {
+            if binding.network != network {
+                binding.staging = folders::Staging::New;
+                binding.network.clone_from(&network);
+            }
+            binding.folder = folder_path;
+            binding
+        }
+        None => folders::Binding { host: site.clone(), network: network.clone(), folder: folder_path, staging: folders::Staging::New },
+    };
+    if let Err(failure) = folders::write(&home, &binding) {
+        let _ = writeln!(err, "azproxy: this folder is not remembered for {site} ({}): the next deploy needs --site {site} and --network {network}", failure.message);
+    }
     if parsed.has("no-push") {
-        say(out, &format!("Next: azproxy push {target} --network {network} --site {site}\n"))?;
+        next_line(out, &format!("azproxy push {target} --network {network} --site {site}"))?;
         return Ok(exit::OK);
     }
     let mut limits = Limits::default();
     limits.set_all(&parsed.values("limit"))?;
     let limit_args = parsed.values("limit");
-    let status = networks::for_each(&net, "proxies took the file", out, err, &mut |name, out, err| push_proxy(name, Some(site), target, &limits, &limit_args, env, out, err));
+    let status = networks::for_each(&net, "proxies took the file", out, err, &mut |name, out, err| push_proxy(name, Some(&site), &target, &limits, &limit_args, env, out, err));
+    if status != exit::OK {
+        next_line(out, &format!("azproxy status --network {network}   (then deploy again: a server that has the file takes it as it is)"))?;
+        return Ok(status);
+    }
+    // The first version of a site goes live at once. From then on the site is kept in the mode staged: a new version waits on the
+    // servers until a rollout names who sees it, and the version that is live keeps answering (no 503). A site that its owner
+    // set to auto is left as it is.
+    match binding.staging {
+        folders::Staging::Staged => {
+            let old = before.map_or_else(String::new, |old| format!(" --old {old}"));
+            let still = before.map_or_else(String::new, |old| format!("; visitors still see version {old}"));
+            say(out, &format!("{site}: version {} is on every server and nobody sees it yet{still}\nTo give it to 5 percent of the visitors: azproxy rollout 5 --site {site} --version {}{old} --network {network}\n", made.version, made.version))?;
+            next_line(out, &format!("azproxy preview --site {site} --version {} --network {network}", made.version))?;
+        }
+        folders::Staging::Auto => {
+            say(out, &format!("{site}: version {} is live (the site is in the mode auto: a new version goes live at once)\n", made.version))?;
+            next_line(out, &format!("azproxy site list --network {network}"))?;
+        }
+        folders::Staging::New => match stage_site(env, &home, &network, &site, err) {
+            Ok(true) => {
+                binding.staging = folders::Staging::Staged;
+                if let Err(failure) = folders::write(&home, &binding) {
+                    let _ = writeln!(err, "azproxy: {}", failure.message);
+                }
+                say(out, &format!("{site}: version {} is live. From now on the site is in the mode staged: a new version is kept on the servers and nobody sees it until you roll it out\n", made.version))?;
+                next_line(out, &format!("azproxy site list --network {network}"))?;
+            }
+            Ok(false) | Err(_) => {
+                say(out, &format!("{site}: version {} is live, and the mode staged could not be set on every server\n", made.version))?;
+                next_line(out, &format!("azproxy site mode {site} staged --network {network}"))?;
+            }
+        },
+    }
     Ok(status)
 }
+
 /// The bytes of a certificate chain and its key from the files that were named.
 fn bundle_of(parsed: &Parsed, limits: &Limits) -> Result<Vec<u8>, Failure> {
     let cert = parsed.value("cert").ok_or_else(|| Failure::usage("cert: the certificate file is needed: --cert FILE. Try: azproxy help cert"))?;
@@ -983,7 +1092,14 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
             return Err(Failure::new(exit::REFUSED, "not-confirmed", "nothing was changed: it was not confirmed. Run it again and answer y, or give --yes (needed when there is no terminal to ask on)"));
         }
     }
-    send_records_all(parsed, env, &aims, &home, &[Body::Page { host: host.to_string(), state: PageState::Removed }], false, out, err)
+    let status = send_records_all(parsed, env, &aims, &home, &[Body::Page { host: host.to_string(), state: PageState::Removed }], false, out, err)?;
+    // The site is new again when it comes back: the folder is not remembered for it.
+    if status == exit::OK && parsed.value("out").is_none() {
+        if let Err(failure) = folders::forget(&home, host) {
+            let _ = writeln!(err, "azproxy: {}", failure.message);
+        }
+    }
+    Ok(status)
 }
 
 fn site_mode(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
@@ -998,7 +1114,20 @@ fn site_mode(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err
     };
     let home = home_of(env)?;
     let aims = aims_of("site mode", parsed, &home)?;
-    send_records_all(parsed, env, &aims, &home, &[Body::Page { host: host.to_string(), state }], false, out, err)
+    let status = send_records_all(parsed, env, &aims, &home, &[Body::Page { host: host.to_string(), state }], false, out, err)?;
+    // What the owner chose is remembered, so that the next deploy does not undo it.
+    if status == exit::OK && parsed.value("out").is_none() {
+        let staging = if state == PageState::Staged { folders::Staging::Staged } else { folders::Staging::Auto };
+        if let Ok(Some(mut binding)) = folders::read(&home, host) {
+            if parsed.value("network") == Some(binding.network.as_str()) {
+                binding.staging = staging;
+                if let Err(failure) = folders::write(&home, &binding) {
+                    let _ = writeln!(err, "azproxy: {}", failure.message);
+                }
+            }
+        }
+    }
+    Ok(status)
 }
 
 /// The site a command that signs a rollout or a preview names: `--site HOST`.

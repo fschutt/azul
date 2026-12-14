@@ -193,7 +193,7 @@ fn a_server_that_differs_that_is_down_or_that_has_a_problem_says_so_in_its_line_
 #[test]
 fn what_to_type_next_follows_where_the_site_stands() {
     let one = |site: SiteInfo| Listing { proxies: vec![proxy("web1", vec![site])] };
-    assert_eq!(one(info("a.test", Some(7))).next_line(None, " --proxy web1"), "Next: azproxy deploy FOLDER --site a.test --proxy web1   (a new version)");
+    assert_eq!(one(info("a.test", Some(7))).next_line(None, " --proxy web1"), "Next: azproxy deploy FOLDER --site a.test   (a new version)");
     assert_eq!(one(info("a.test", None)).next_line(None, ""), "Next: azproxy deploy FOLDER --site a.test   (a new version)");
     let mut staged = info("a.test", Some(7));
     staged.staged = vec![VersionRef { version: 8, root: format!("{:064x}", 8) }];
@@ -247,7 +247,7 @@ fn the_status_is_one_line_for_each_server_and_one_sentence_about_how_it_stands()
     let nothing = Listing { proxies: Vec::new() };
     assert_eq!(nothing.status_text(None, ""), "0 servers, 0 sites\nNext: azproxy install --ssh USER@HOST\n");
     let empty = Listing { proxies: vec![proxy("web1", Vec::new())] };
-    assert_eq!(empty.status_text(None, " --proxy web1"), "1 server, 0 sites\n  web1   web1.example.org   ok       no site yet\nThe server is ok.\nNext: azproxy deploy FOLDER --site HOST --proxy web1\n");
+    assert_eq!(empty.status_text(None, " --proxy web1"), "1 server, 0 sites\n  web1   web1.example.org   ok       no site yet\nThe server is ok.\nNext: azproxy deploy FOLDER --site HOST\n");
 }
 
 #[test]
