@@ -169,6 +169,39 @@ struct Runner {
     /// reports every load it is asked for as a navigation request, so a
     /// scenario plays the rest (`simulate_webview_*`).
     webview_recorder: crate::managers::webview::WebViewRecorder,
+    /// The work of the frames that started with a layout pass ([`FrameWork`]): the window's clock says `0` for a frame that only
+    /// repainted, so the frame a scenario's last step drew tells nothing about the one before it.
+    #[cfg(test)]
+    frame_work: FrameWork,
+}
+
+/// What the frames of a run cost, from what the window's own clock (`LayoutWindow::frame_timings`) reported for each frame that started
+/// with a layout pass: the layout, the display list and the CPU paint of that frame (`frame_work_us`). A frame that only repainted says
+/// `0` there and is not counted. Two records, so the run keeps a fixed size however many frames it draws.
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct FrameWork {
+    /// How many frames started with a layout pass.
+    pub frames: u64,
+    /// The last of them.
+    pub last: crate::window::FrameTimings,
+    /// The one that took longest.
+    pub worst: crate::window::FrameTimings,
+}
+
+#[cfg(test)]
+impl FrameWork {
+    /// Notes the timings the window reports after a frame was drawn.
+    fn note(&mut self, timings: crate::window::FrameTimings) {
+        if timings.frame_work_us == 0 {
+            return;
+        }
+        self.frames += 1;
+        self.last = timings;
+        if timings.frame_work_us >= self.worst.frame_work_us {
+            self.worst = timings;
+        }
+    }
 }
 
 impl Runner {
@@ -265,6 +298,8 @@ impl Runner {
             frame_owed: false,
             close_unconfirmed: false,
             webview_recorder: crate::managers::webview::WebViewRecorder::new(),
+            #[cfg(test)]
+            frame_work: FrameWork::default(),
         }
     }
 
@@ -4573,6 +4608,8 @@ impl Runner {
         let paint = self.cpu_backend.last_frame_damage.clone();
         let present = self.cpu_backend.last_present_damage.clone();
         self.layout_window.record_frame(paint, present);
+        #[cfg(test)]
+        self.frame_work.note(self.layout_window.frame_timings());
 
         // "If any scrollbar is actively fading (0 < opacity < 1), schedule
         // another frame so the fade-out animation runs to completion." — the
