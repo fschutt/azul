@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# wasmer-pr.sh: the proof for one branch of the fork https://github.com/fschutt/wasmer.git on ONE runner.
+#   scripts/remote.sh run <branch> ubuntu-24.04 'PR_SHA=<full sha> PACKAGES="wasmer-compiler" TESTS="unwind" bash libs/azci-tools/wasmer-perf/wasmer-pr.sh' --lineage wperf-pr
+# It checks out the exact sha, lists its files against v7.6.0 (5684dea), then
+#   fmt        cargo fmt --all -- --check
+#   clippy     the command of `make lint-packages` (-D clippy::all and its RUSTFLAGS) for PACKAGES, then the same with --all-targets (the new tests are linted too)
+#   tests      cargo test -p <package> --lib --locked <filter> for every package in PACKAGES and every filter in TESTS (empty: all of the lib tests)
+#   checks     cargo check for x86_64-pc-windows-msvc and wasm32-unknown-unknown of the first package, with its default features (informational)
+# Nothing is kept or uploaded. cargo-deny and the Tests gate of Wasmer's own CI fail on upstream main as well; they are not run here.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$HERE/common.sh"
+wp_setup pr
+: "${PR_SHA:?PR_SHA, the full sha of the head}"; [ "${#PR_SHA}" -eq 40 ] || { echo "RESULT | pr | PR_SHA must be 40 characters"; exit 1; }
+PACKAGES="${PACKAGES:-wasmer-compiler}"
+unset GH_TOKEN GITHUB_TOKEN
+FORK=https://github.com/fschutt/wasmer.git
+show() { grep -a -m 8 -A14 -E '^(error|warning)' "$1" | cut -c1-200 | head -n 70; echo "--- end of $(basename "$1")"; tail -n 12 "$1" | cut -c1-200; }
+echo "RESULT | rust | $(rustc --version) | $(cargo --version)"
+git clone -q --depth 2 --no-checkout "$FORK" "$T/src" 2>&1 | tail -n 2
+git -C "$T/src" fetch -q --depth 2 origin "$PR_SHA" 2>&1 | tail -n 2
+git -C "$T/src" checkout -q "$PR_SHA" 2>&1 | tail -n 2
+git -C "$T/src" submodule -q update --init --depth 1 lib/napi wasmer-test-files 2>&1 | tail -n 2
+cd "$T/src" || exit 1
+echo "RESULT | ref | head $(git rev-parse HEAD) | parent $(git rev-parse HEAD^) | $([ "$(git rev-parse HEAD)" = "$PR_SHA" ] && echo same || echo DIFFERENT) | $([ "$(git rev-parse --short=7 HEAD^)" = 5684dea ] && echo 'parent is 5684dea (v7.6.0)' || echo 'parent is NOT 5684dea')"
+git log --format='%h %an <%ae> %s' -3 | cut -c1-200
+git diff --stat 5684dea91d HEAD 2>/dev/null | tail -n 12 | cut -c1-160 || true
+echo "files outside lib/: $(git diff --name-only 5684dea91d HEAD 2>/dev/null | grep -v '^lib/' | tr '\n' ' ')"
+(rustup toolchain install --profile minimal --no-self-update >/dev/null 2>&1; rustup component add clippy rustfmt >/dev/null 2>&1; rustup show active-toolchain 2>&1 | head -n 1)
+echo "=================== fmt"
+cargo fmt --all -- --check > "$T/log/fmt.log" 2>&1; code=$?; echo "RESULT | fmt | exit $code"; [ $code -eq 0 ] || show "$T/log/fmt.log"
+echo "=================== clippy as make lint-packages runs it"
+FLAGS="-D dead-code -D nonstandard-style -D unused-imports -D unused-mut -D unused-variables -D unused-unsafe -D unreachable-patterns -D bad-style -D improper-ctypes -D unused-allocation -D unused-comparisons -D while-true -D unconditional-recursion -D bare-trait-objects -D function_item_references -D clippy::uninlined_format_args"
+PKG=(); for p in $PACKAGES; do PKG+=(-p "$p"); done
+t0=$SECONDS
+RUSTFLAGS="$FLAGS" cargo clippy "${PKG[@]}" --examples --locked -- -D clippy::all > "$T/log/clippy.log" 2>&1; code=$?
+echo "RESULT | clippy (lint-packages form, $PACKAGES) | exit $code after $((SECONDS - t0)) s"; [ $code -eq 0 ] || show "$T/log/clippy.log"
+t0=$SECONDS
+RUSTFLAGS="$FLAGS" cargo clippy "${PKG[@]}" --all-targets --locked --message-format short -- -D clippy::all > "$T/log/clippy-all.log" 2>&1; code=$?
+FILES="$(git diff --name-only 5684dea91d HEAD 2>/dev/null | grep '\.rs$' | tr '\n' '|' | sed 's/|$//; s/\./\\./g')"
+echo "RESULT | clippy --all-targets | exit $code after $((SECONDS - t0)) s | errors: $(grep -a -c ': error' "$T/log/clippy-all.log") | errors in the files of the branch: $( [ -n "$FILES" ] && grep -a -c -E "^($FILES):.*error" "$T/log/clippy-all.log" || echo 0)"
+grep -a -E ': error' "$T/log/clippy-all.log" | cut -c1-220 | head -n 10
+echo "=================== tests"
+for p in $PACKAGES; do
+  for f in ${TESTS:-""}; do
+    t0=$SECONDS
+    cargo test -p "$p" --lib --locked $f > "$T/log/test-$p-${f:-all}.log" 2>&1; code=$?
+    echo "RESULT | tests $p ${f:-all} | exit $code after $((SECONDS - t0)) s | $(grep -a -E '^test result' "$T/log/test-$p-${f:-all}.log" | head -n 1)"
+    grep -a -E '^test .* (ok|FAILED)$' "$T/log/test-$p-${f:-all}.log" | head -n 40 | cut -c1-160
+    [ $code -eq 0 ] || show "$T/log/test-$p-${f:-all}.log"
+  done
+done
+echo "=================== checks (informational)"
+P1="${PACKAGES%% *}"
+rustup target add x86_64-pc-windows-msvc wasm32-unknown-unknown >/dev/null 2>&1
+cargo check -p "$P1" --target x86_64-pc-windows-msvc --locked > "$T/log/check-win.log" 2>&1; echo "RESULT | check $P1 for x86_64-pc-windows-msvc | exit $?"; tail -n 2 "$T/log/check-win.log" | cut -c1-200
+cargo check -p "$P1" --target wasm32-unknown-unknown --locked > "$T/log/check-wasm.log" 2>&1; echo "RESULT | check $P1 for wasm32-unknown-unknown | exit $?"; tail -n 2 "$T/log/check-wasm.log" | cut -c1-200
+echo "=================== done"
