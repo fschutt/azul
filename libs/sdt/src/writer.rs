@@ -139,49 +139,73 @@ fn flush(shared: &mut Vec<u8>, next_block: &mut u64, block_bytes: usize, emit: &
     Ok(())
 }
 
-/// Places the bodies in path order (section 2.6): a body of up to a quarter of a block goes into the shared
-/// block, back to back with the small bodies before it whatever their folder, and never crosses a block
-/// boundary; the shared block closes when the next small body does not fit or a large body comes. A larger
-/// body starts at a block boundary and fills whole blocks, the last padded with zeros. `emit` gets every
-/// plain block, in order, exactly `B` bytes.
+/// Places the bodies (section 2.6). The small bodies, a quarter of a block or less, come first, in path order:
+/// they go into the shared block back to back whatever their folder, and never cross a block boundary; the
+/// shared block closes when the next small body does not fit. The large bodies come after them, in path order:
+/// each starts at a block boundary and fills whole blocks, the last padded with zeros. So only the last shared
+/// block, and the last block of each large body, is padded. `emit` gets every plain block, in order, exactly `B`
+/// bytes. The rows come back in path order.
 fn pack(inputs: &[Input], order: &[usize], suite: Suite, block_log2: u8, limits: &Limits, emit: &mut dyn FnMut(u64, &[u8]) -> Result<()>) -> Result<Vec<Placed>> {
     let block_bytes = 1usize << block_log2;
     let small_most = block_bytes / 4;
+    let too_large = |input: &Input, length: usize| SdtError::too_large("entry-bytes", &format!("the file {}", input.path), length as u64, limits.entry_bytes);
     let mut placed = Vec::with_capacity(order.len());
     let mut shared: Vec<u8> = Vec::new();
     let mut next_block = 0u64;
+    let mut large: Vec<usize> = Vec::new();
     for &index in order {
         let input = &inputs[index];
+        if input.content.len()? > small_most as u64 {
+            large.push(index);
+            continue;
+        }
         let bytes = input.content.read()?;
         if bytes.len() as u64 > limits.entry_bytes {
-            return Err(SdtError::too_large("entry-bytes", &format!("the file {}", input.path), bytes.len() as u64, limits.entry_bytes));
+            return Err(too_large(input, bytes.len()));
+        }
+        if bytes.len() > small_most {
+            return Err(SdtError::input("sdt-input-changed", format!("the file {} grew while it was packed", input.path)));
         }
         let sha256 = suite.digest(&[&bytes]);
         let length = bytes.len() as u64;
         if bytes.is_empty() {
             placed.push(Placed { input: index, sha256, block: 0, offset: 0, length: 0 });
-        } else if bytes.len() <= small_most {
+        } else {
             if !shared.is_empty() && shared.len() + bytes.len() > block_bytes {
                 flush(&mut shared, &mut next_block, block_bytes, emit)?;
             }
             placed.push(Placed { input: index, sha256, block: next_block, offset: shared.len() as u64, length });
             shared.extend_from_slice(&bytes);
-        } else {
-            flush(&mut shared, &mut next_block, block_bytes, emit)?;
-            placed.push(Placed { input: index, sha256, block: next_block, offset: 0, length });
-            for chunk in bytes.chunks(block_bytes) {
-                if chunk.len() == block_bytes {
-                    emit(next_block, chunk)?;
-                } else {
-                    let mut last = chunk.to_vec();
-                    last.resize(block_bytes, 0);
-                    emit(next_block, &last)?;
-                }
-                next_block += 1;
-            }
         }
     }
     flush(&mut shared, &mut next_block, block_bytes, emit)?;
+    for index in large {
+        let input = &inputs[index];
+        let bytes = input.content.read()?;
+        if bytes.len() as u64 > limits.entry_bytes {
+            return Err(too_large(input, bytes.len()));
+        }
+        if bytes.len() <= small_most {
+            return Err(SdtError::input("sdt-input-changed", format!("the file {} shrank while it was packed", input.path)));
+        }
+        let sha256 = suite.digest(&[&bytes]);
+        placed.push(Placed { input: index, sha256, block: next_block, offset: 0, length: bytes.len() as u64 });
+        for chunk in bytes.chunks(block_bytes) {
+            if chunk.len() == block_bytes {
+                emit(next_block, chunk)?;
+            } else {
+                let mut last = chunk.to_vec();
+                last.resize(block_bytes, 0);
+                emit(next_block, &last)?;
+            }
+            next_block += 1;
+        }
+    }
+    let mut rank = vec![0usize; inputs.len()];
+    for (position, &index) in order.iter().enumerate() {
+        rank[index] = position;
+    }
+    placed.sort_by_key(|place| rank[place.input]);
     Ok(placed)
 }
 
