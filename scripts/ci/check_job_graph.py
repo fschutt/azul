@@ -38,9 +38,11 @@ GATED_MODES = ("website", "deploy")
 # the toolchain asset of the experimental rust9x build.
 ALLOW = {
     "build_rust9x": "experimental: builds the Windows 98 and XP compiler from source, fails on memory, continue-on-error; "
-    "it publishes only its own toolchain asset",
+    "it publishes only its own toolchain asset; off in every run mode since 2026-12-15",
     "build_mobile": "the old mobile app jobs: best-effort, hours long, continue-on-error; the demos workflow "
     "(run mode demos) builds every app now",
+    "coverage": "a measurement: a report and no verdict; it runs in the mode ci only since 2026-12-15, a website or deploy "
+    "run does not start it",
     "unsafe_audit": "the cargo-geiger report: continue-on-error, a report and no verdict",
     "mail_corpus_vs_chrome": "an opt-in report (input mail_corpus) that compares the mail corpus with headless Chrome; "
     "it never belongs to a release",

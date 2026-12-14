@@ -2617,10 +2617,10 @@ jobs:
     name: Build rust9x (Win98/XP experimental)
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check, test_lib, codegen_windows]
     timeout-minutes: 360
-    if: >-
-      (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
-      && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
-          || github.event_name == 'workflow_dispatch')
+    # Off in every run mode since 2026-12-15 (the owner's cut list; the job is not gating and it does not build today). To switch
+    # it on again, write back the mode list and the branch clause that every other job has (`if: >-` with the run modes ci,
+    # deploy and website).
+    if: false
     runs-on: windows-2022
     # Experimental, and it does not build today: the rust9x rustc cannot load the proc-macro DLLs it just made
     # (LoadLibraryExW "Not enough memory resources are available", os error 8; also with CARGO_BUILD_JOBS=2: runs
@@ -3234,8 +3234,10 @@ jobs:
     # Code coverage.
     name: Code Coverage
     needs: [content_state_lint, documentation_paths, clippy, check_crates, feature_matrix_check]
+    # Runs in the mode `ci` only since 2026-12-15 (the owner's cut list): a measurement, no gate of a release. It is not in the needs
+    # of release_gate or of deploy_pages, and a website or deploy run does not start it.
     if: >-
-      (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website')
+      (github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci')
       && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
           || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
@@ -6212,7 +6214,6 @@ jobs:
       - test_heavy
       - wpt_reference
       - frame_budgets
-      - coverage
       - ffi_safety_tests
       - icu_parity
       - c_compile_check
@@ -6267,7 +6268,9 @@ jobs:
     # (best-effort, continue-on-error, hours long): the demos workflow (demos.yml, run mode `demos`) builds every app now, and
     # a page must not wait for it or be blocked by it; the links to what it did not publish are pruned below
     # (scripts/prune_dead_release_links.py). They are on ALLOW in scripts/ci/check_job_graph.py, with their reasons.
-    needs: [release_gate, test_lib, test_lib_e2e_total, test_heavy, miri, wasm32_check, windows_storage_check, dll_tests, azlin_tests, app_tests, dll_windows_unit_tests, build_binaries, cross_build_binaries, build_linux_packages, build_website_skeleton, coverage, docs_pdf, e2e_native, e2e_native_expensive, e2e_headless, ffi_safety_tests, pypi, npm, rubygems, nuget, maven-central]
+    # Since 2026-12-15 build_rust9x runs in no mode, and coverage runs in the mode `ci` only: a website or deploy run has neither,
+    # and the page ships no coverage report.
+    needs: [release_gate, test_lib, test_lib_e2e_total, test_heavy, miri, wasm32_check, windows_storage_check, dll_tests, azlin_tests, app_tests, dll_windows_unit_tests, build_binaries, cross_build_binaries, build_linux_packages, build_website_skeleton, docs_pdf, e2e_native, e2e_native_expensive, e2e_headless, ffi_safety_tests, pypi, npm, rubygems, nuget, maven-central]
     runs-on: ubuntu-22.04
     permissions:
       contents: write

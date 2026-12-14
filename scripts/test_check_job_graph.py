@@ -209,6 +209,20 @@ class Structure(unittest.TestCase):
         text = SMALL.replace("release_gate", "something_else")
         self.assertIn("there is no job `release_gate`", cjg.check(cjg.parse_jobs(text))[0])
 
+    def test_coverage_is_a_report_of_the_mode_ci_and_not_a_gate(self):
+        jobs = cjg.parse_jobs(REAL)
+        self.assertNotIn("coverage", jobs[cjg.GATE].needs)
+        self.assertNotIn("coverage", jobs["deploy_pages"].needs)
+        self.assertIn("coverage", cjg.ALLOW)
+        for mode, want in (("ci", True), ("website", False), ("deploy", False)):
+            self.assertEqual(cjg.will_run(jobs, mode)["coverage"], want, mode)
+
+    def test_the_rust9x_build_runs_in_no_mode(self):
+        jobs = cjg.parse_jobs(REAL)
+        self.assertIn("build_rust9x", cjg.ALLOW)
+        for mode in ("ci", "website", "deploy"):
+            self.assertFalse(cjg.will_run(jobs, mode)["build_rust9x"], mode)
+
 
 class Verdict(unittest.TestCase):
     def needs_of(self, jobs, overrides=None, mode="website"):
