@@ -6,5 +6,6 @@
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="item_details"/>
   <field name="open_on_type" value="true"/>
+  <field name="max_options"/>
   <field name="status"/>
 </widget>

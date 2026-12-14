@@ -1,5 +1,6 @@
 <widget class="CheckBox">
   <field name="checked" value="true"/>
+  <field name="mixed"/>
   <field name="accessibility_name" value="Remember me on this device"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>
