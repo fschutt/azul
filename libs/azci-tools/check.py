@@ -3,9 +3,10 @@
     python3 libs/azci-tools/check.py
 Checks: every .sh passes `bash -n`; every .py parses; tools.json and patches.json are JSON; every .toml parses; each patch file of tools.json exists and its
 sha384 equals the one in tools.json; every file that patches.json names under wasmer-bugs/ or experiments/ exists; the cases of tools match tools.json
-(gen_tool_cases.py --check); every `guards` id of a case is a patch of patches.json, a tool or patch of tools.json or a `learnings:` reference
+(gen_tool_cases.py --check); every row of a package of a third party ("publisher") is complete, names the file that its sha256 pins, and is past the 14-day floor
+of the supply chain (or has an owner's entry in scripts/supply-chain/cooldown-approved.toml); every row name is unique; every `guards` id of a case is a patch of patches.json, a tool or patch of tools.json or a `learnings:` reference
 (an id that is none of them is only listed: workarounds.toml is another file, kept by the app agent). Exit 1 when a check fails."""
-import ast, hashlib, json, pathlib, re, subprocess, sys
+import ast, datetime, hashlib, importlib.util, json, pathlib, re, subprocess, sys
 try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10 (ubuntu-22.04-arm): the same parser under its older name, package python3-tomli
@@ -110,6 +111,52 @@ for p in patches["patches"]:
             if not (here / v).exists():
                 fail(f"patches.json {p['id']}: {key} {v} is missing")
 print(f"patches.json: {len(ids)} entries")
+
+# every row name is there once (the store keys a tool by its name)
+seen = set()
+for t in tools["tools"]:
+    for one in (n.strip() for n in t["name"].split(",")):
+        if one in seen:
+            fail(f"tools.json: the row {one} is there twice")
+        seen.add(one)
+# The packages of third parties. A row with "publisher" says who published the package and where, which license it has, and which upstream it comes from. upload.py
+# holds the rules of the block (publisher_refusal) and the store applies them again: they are read from there. The rest needs no network: the URL is the file that the
+# sha256 pins, the registry address is the one of the package and its version, the release is older than the floor of scripts/supply-chain (a younger one needs
+# the owner's entry in cooldown-approved.toml for name, version and checksum), and the programs of the package are listed, with the smoke test on one of them.
+spec_upload = importlib.util.spec_from_file_location("azci_upload", here / "upload.py")
+upload = importlib.util.module_from_spec(spec_upload)
+spec_upload.loader.exec_module(upload)
+FLOOR_DAYS = 14
+approvals = tomllib.loads((repo / "scripts" / "supply-chain" / "cooldown-approved.toml").read_text()).get("approved", [])
+today = datetime.date.today()
+third = [t for t in tools["tools"] if "publisher" in t]
+for t in third:
+    label, pub = f"tools.json {t['name']}", t["publisher"]
+    problem = upload.publisher_refusal(pub)
+    if problem:
+        fail(f"{label}: publisher: {problem}")
+        continue
+    sha, package = t.get("sha256", ""), t.get("package", "")
+    if t.get("get") != "package" or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        fail(f"{label}: a package of a third party needs get package and the sha256 of its file")
+        continue
+    if t.get("url") != f"https://cdn.wasmer.io/webcimages/{sha}.webc":
+        fail(f"{label}: url must be https://cdn.wasmer.io/webcimages/<sha256>.webc, the file that the pin names")
+    if pub["name"] != package.split("/")[0]:
+        fail(f"{label}: publisher.name {pub['name']} is not the namespace of the package {package}")
+    if pub["registry"] != f"https://wasmer.io/{package}@{t['version']}":
+        fail(f"{label}: publisher.registry must be https://wasmer.io/<package>@<version>")
+    try:
+        age = (today - datetime.date.fromisoformat(pub["released"])).days
+    except ValueError:
+        fail(f"{label}: released {pub['released']} is not a date")
+        continue
+    if age < FLOOR_DAYS and not any(a.get("name") == package and a.get("version") == t["version"] and a.get("checksum") == sha for a in approvals):
+        fail(f"{label}: released {pub['released']}, {age} days ago: younger than {FLOOR_DAYS} days, and cooldown-approved.toml has no entry for {package} {t['version']} {sha[:12]}")
+    commands = t.get("commands")
+    if not (isinstance(commands, list) and commands and all(isinstance(c, str) and c for c in commands)) or t["smoke"].get("entrypoint") not in commands:
+        fail(f"{label}: commands must list the programs of the package, and the smoke test must run one of them")
+print(f"tools.json: {len(third)} packages of third parties: publisher block, the file of the sha256 in the URL, a release past the {FLOOR_DAYS}-day floor, their programs")
 
 r = subprocess.run([sys.executable, str(here / "regress" / "gen_tool_cases.py"), "--check"], capture_output=True, text=True)
 if r.returncode:
