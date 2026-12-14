@@ -37,6 +37,24 @@
 //! Cmd + Up / Down move the item; Enter activates; Delete / Backspace delete;
 //! Ctrl / Cmd + A selects all; the Menu key and Shift+F10 ask for the menu.
 //!
+//! THOUSANDS OF ITEMS (a window of the list, as the mail `SummaryList` has):
+//! the strip builds the items it is handed and nothing else, so an app with a
+//! long list hands it a window. [`ThumbnailStrip::with_window`] says where the
+//! window starts and how long the whole list is. Spacers stand for the items
+//! above and below, every item has one fixed height
+//! ([`ThumbnailStrip::item_height_px`]), and an item keeps its key whichever
+//! window it is built in, so the focus and the hover stay on it. The events
+//! carry the index in the WHOLE list. A settled scroll sends a `Scroll` event
+//! whose `index` is the first item in view: the app hands the window around
+//! it. An arrow key that aims past the window scrolls there, selects the item
+//! and so asks the app for its window. A screen reader hears each item as
+//! "n of the whole count". In a grid the app also says how many items a row
+//! holds ([`ThumbnailStrip::with_window`]), the window starts at a row and
+//! the items are `item_width_px` wide. The section headers of a window are
+//! `SECTION_PX` tall; [`ThumbnailStrip::with_headers_outside`] names how many
+//! stand above and below. The app leaves the items of a folded section out
+//! of the window and out of the count.
+//!
 //! Key types: [`ThumbnailStrip`], [`ThumbnailItem`], [`ThumbnailStripEvent`].
 
 use alloc::vec::Vec;
@@ -46,6 +64,7 @@ use azul_core::{
     dom::{AttributeType, Dom, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClass::Class, IdOrClassVec},
     events::FocusEventFilter,
     refany::RefAny,
+    geom::LogicalPosition,
     window::VirtualKeyCode,
 };
 use azul_css::{
@@ -72,6 +91,19 @@ use crate::{
         themes::{OptionUiTheme, UiTheme},
     },
 };
+
+/// The key of an item of a windowed strip (and of its section header, with the
+/// high bit set): an item is the same item, with its focus and hover, whichever
+/// window it is built in.
+const STRIP_KEY: u8 = 0x53;
+/// What an item of a windowed strip adds around its preview, px: the theme's
+/// padding and the preview's border. The item is exactly this and the preview
+/// tall (`ThumbnailStrip::item_height_px`).
+const WINDOW_FRAME_PX: f32 = 12.0;
+/// The line of the number under a preview in a windowed grid, px.
+const WINDOW_NUMBER_PX: f32 = 20.0;
+/// A section header in a windowed strip, px.
+pub const SECTION_PX: f32 = 28.0;
 
 /// The MIME type of a thumbnail drag: the dragged item's index as decimal text.
 pub const DRAG_MIME: &str = "application/x-azul-thumbnail";
@@ -232,6 +264,9 @@ pub enum ThumbnailStripEventKind {
     ContextMenu,
     /// Ctrl+A (Cmd+A) was pressed on item `index`: the app selects every item.
     SelectAll,
+    /// A windowed strip was scrolled and stopped: `index` is the first item in view. The app
+    /// hands the strip a window around it.
+    Scroll,
 }
 
 /// One action in the strip.
@@ -316,6 +351,16 @@ pub struct ThumbnailStrip {
     pub thumb_height: f32,
     /// A column or a grid.
     pub layout: ThumbnailStripLayout,
+    /// A window of a long list: the index of `items[0]` in the whole list (module docs).
+    pub first_item: usize,
+    /// A window of a long list: how many items the whole list has; 0 means `items` is all of it.
+    pub total_items: usize,
+    /// A window of a grid: how many items a row holds (a column holds one).
+    pub columns: usize,
+    /// A window: how many section headers stand above the items it holds.
+    pub headers_above: usize,
+    /// A window: how many section headers stand below the items it holds.
+    pub headers_below: usize,
     /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: OptionUiTheme,
 }
@@ -340,6 +385,11 @@ impl ThumbnailStrip {
             thumb_width: 160.0,
             thumb_height: 90.0,
             layout: ThumbnailStripLayout::Column,
+            first_item: 0,
+            total_items: 0,
+            columns: 1,
+            headers_above: 0,
+            headers_below: 0,
             theme: OptionUiTheme::None,
         }
     }
@@ -394,6 +444,58 @@ impl ThumbnailStrip {
     pub const fn with_layout(mut self, layout: ThumbnailStripLayout) -> Self {
         self.set_layout(layout);
         self
+    }
+
+    /// The strip holds a window of a long list: `items[0]` is item `first_item` of `total_items`,
+    /// a row of a grid holds `columns` items (module docs, THOUSANDS OF ITEMS).
+    pub const fn set_window(&mut self, first_item: usize, total_items: usize, columns: usize) {
+        self.first_item = first_item;
+        self.total_items = total_items;
+        self.columns = if columns == 0 { 1 } else { columns };
+    }
+
+    /// Builder method for `set_window`.
+    #[must_use]
+    pub const fn with_window(mut self, first_item: usize, total_items: usize, columns: usize) -> Self {
+        self.set_window(first_item, total_items, columns);
+        self
+    }
+
+    /// How many section headers stand above and below the window.
+    pub const fn set_headers_outside(&mut self, above: usize, below: usize) {
+        self.headers_above = above;
+        self.headers_below = below;
+    }
+
+    /// Builder method for `set_headers_outside`.
+    #[must_use]
+    pub const fn with_headers_outside(mut self, above: usize, below: usize) -> Self {
+        self.set_headers_outside(above, below);
+        self
+    }
+
+    /// The height in px of one item of a windowed strip: the preview and its frame, and in a grid
+    /// the line of the number. The app multiplies it by the rows it scrolls past.
+    #[must_use]
+    pub const fn item_height_px(&self) -> f32 {
+        let frame = self.thumb_height + WINDOW_FRAME_PX;
+        match self.layout {
+            ThumbnailStripLayout::Column => frame,
+            ThumbnailStripLayout::Grid => frame + WINDOW_NUMBER_PX,
+        }
+    }
+
+    /// The width in px of one item of a windowed grid: the preview and its frame. A grid of width
+    /// `w` px (less its padding) holds `floor(w / item_width_px)` items in a row.
+    #[must_use]
+    pub const fn item_width_px(&self) -> f32 {
+        self.thumb_width + WINDOW_FRAME_PX
+    }
+
+    /// Whether `items` is a window of a longer list.
+    #[must_use]
+    pub const fn is_windowed(&self) -> bool {
+        self.total_items > 0 && (self.first_item > 0 || self.total_items > self.items.len())
     }
 
     /// The strip's accessible name.
@@ -640,11 +742,26 @@ fn part(
 struct StripShared {
     on_event: OptionThumbnailStripOnEvent,
     visible: Vec<usize>,
+    /// The window of a long list the strip holds, if it holds one.
+    window: Option<StripWindow>,
     drag_from: Option<usize>,
     grid: bool,
     /// The item showing the drop line, which side (`true`: after) and its
     /// node.
     indicated: Option<(usize, bool, azul_core::dom::DomNodeId)>,
+}
+
+/// What a windowed strip knows of the whole list.
+#[derive(Debug, Clone, Copy)]
+struct StripWindow {
+    /// The items of the whole list.
+    total: usize,
+    /// The items in a row (1 in a column).
+    columns: usize,
+    /// The height of a row of items, px.
+    pitch: f32,
+    /// The height of the section headers above the window, px.
+    above_px: f32,
 }
 
 /// An item's (or a section header's) payload: its index and the shared part.
@@ -654,9 +771,13 @@ struct ItemData {
 }
 
 /// The strip's DOM in `look`: [header?, item].. for the items shown.
+#[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
 pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
     use azul_core::a11y::{AccessibilityInfo, AccessibilityRole, AccessibilityState, AccessibilityStateVec};
 
+    let item_px = strip.item_height_px();
+    let item_width = strip.item_width_px();
+    let windowed = strip.is_windowed();
     let ThumbnailStrip {
         items,
         on_event,
@@ -665,12 +786,21 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
         thumb_width,
         thumb_height,
         layout,
+        first_item,
+        total_items,
+        columns,
+        headers_above,
+        headers_below,
         theme: _,
     } = strip;
     let grid = layout == ThumbnailStripLayout::Grid;
     let items = items.into_library_owned_vec();
+    // The place of the first item in the whole list: 0 unless the strip is a window.
+    let first = if windowed { first_item } else { 0 };
+    let columns = if grid { columns.max(1) } else { 1 };
 
-    // The items shown: everything but the runs of folded sections.
+    // The items shown, by their index in the whole list: everything but the runs of folded
+    // sections.
     let mut visible = Vec::with_capacity(items.len());
     let mut folded = false;
     for (i, item) in items.iter().enumerate() {
@@ -678,21 +808,36 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
             folded = item.section_collapsed;
         }
         if !folded {
-            visible.push(i);
+            visible.push(first + i);
         }
     }
     let stop = visible.iter().position(|&i| i == active).unwrap_or(0);
+    let window = windowed.then_some(StripWindow {
+        total: total_items,
+        columns,
+        pitch: item_px,
+        above_px: headers_above as f32 * SECTION_PX,
+    });
     let shared = RefAny::new(StripShared {
         on_event,
         visible: visible.clone(),
+        window,
         drag_from: None,
         grid,
         indicated: None,
     });
 
     let mut children: Vec<Dom> = Vec::with_capacity(items.len() + 4);
+    // The spacers above and below the items built: the rows they stand for, and the headers.
+    let spacers = window.map(|_| {
+        window_spacers(first, visible.len(), total_items, columns, item_px, headers_above, headers_below)
+    });
+    if let Some((top, _)) = spacers {
+        children.push(strip_spacer(top, grid, "top"));
+    }
     let mut position = 0usize;
-    for (index, item) in items.into_iter().enumerate() {
+    for (local, item) in items.into_iter().enumerate() {
+        let index = first + local;
         let ThumbnailItem {
             content,
             label,
@@ -713,10 +858,13 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
             } else {
                 AccessibilityState::Expanded
             };
-            children.push(
-                Dom::create_div()
+            let mut header_css = crate::widgets::themes::decl::on_base(THUMBNAIL_SECTION_BASE, &look.section);
+            if windowed {
+                header_css.extend(window_box_extra(SECTION_PX, None));
+            }
+            let mut header = Dom::create_div()
                     .with_class(AzString::from_const_str(SECTION_CLASS))
-                    .with_css_props(part(THUMBNAIL_SECTION_BASE, &look.section))
+                    .with_css_props(CssPropertyWithConditionsVec::from_vec(header_css))
                     .with_accessibility_info(AccessibilityInfo {
                         role: AccessibilityRole::Grouping,
                         accessibility_name: Some(section.clone()).into(),
@@ -739,8 +887,11 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
                         }))
                         .with_css_props(part(&[], &look.section_icon)),
                         crate::widgets::widget_p_with_text(section),
-                    ])),
-            );
+                    ]));
+            if windowed {
+                header.set_key((STRIP_KEY | 0x80, index));
+            }
+            children.push(header);
         }
         if visible.get(position) != Some(&index) {
             continue;
@@ -793,6 +944,11 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
         if selected {
             skin.extend(look.item_selected.iter().cloned());
         }
+        if windowed {
+            // One fixed height (and width in a grid): the spacers stand for as many px as the
+            // items they replace.
+            skin.extend(window_box_extra(item_px, grid.then_some(item_width)));
+        }
         let mut classes = alloc::vec![Class(AzString::from_const_str(ITEM_CLASS))];
         if selected {
             classes.push(Class(AzString::from_const_str(ITEM_SELECTED_CLASS)));
@@ -821,28 +977,35 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
         } else {
             alloc::vec![number, thumb]
         };
-        children.push(
-            Dom::create_div()
-                .with_ids_and_classes(IdOrClassVec::from_vec(classes))
-                .with_css_props(part(
-                    if grid {
-                        THUMBNAIL_ITEM_GRID_BASE
-                    } else {
-                        THUMBNAIL_ITEM_COLUMN_BASE
-                    },
-                    &skin,
-                ))
-                .with_tab_index(tab)
-                .with_attribute(AttributeType::Draggable(true))
-                .with_accessibility_info(AccessibilityInfo {
-                    role: AccessibilityRole::ListItem,
-                    accessibility_name: Some(name).into(),
-                    states: roving::selection_states(selected),
-                    ..Default::default()
-                })
-                .with_callbacks(callbacks.into())
-                .with_children(DomVec::from_vec(parts)),
-        );
+        let mut item_dom = Dom::create_div()
+            .with_ids_and_classes(IdOrClassVec::from_vec(classes))
+            .with_css_props(part(
+                if grid {
+                    THUMBNAIL_ITEM_GRID_BASE
+                } else {
+                    THUMBNAIL_ITEM_COLUMN_BASE
+                },
+                &skin,
+            ))
+            .with_tab_index(tab)
+            .with_attribute(AttributeType::Draggable(true))
+            .with_accessibility_info(AccessibilityInfo {
+                role: AccessibilityRole::ListItem,
+                accessibility_name: Some(name).into(),
+                states: roving::selection_states(selected),
+                // Its place in the whole list, which the built window is only a part of.
+                position_in_set: if windowed { Some(index + 1).into() } else { None.into() },
+                ..Default::default()
+            })
+            .with_callbacks(callbacks.into())
+            .with_children(DomVec::from_vec(parts));
+        if windowed {
+            item_dom.set_key((STRIP_KEY, index));
+        }
+        children.push(item_dom);
+    }
+    if let Some((_, bottom)) = spacers {
+        children.push(strip_spacer(bottom, grid, "bottom"));
     }
 
     let mut classes = alloc::vec![Class(AzString::from_const_str(STRIP_CLASS))];
@@ -852,7 +1015,7 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
     if let Some(marker) = look.marker {
         classes.push(Class(AzString::from_const_str(marker)));
     }
-    Dom::create_div()
+    let mut root = Dom::create_div()
         .with_ids_and_classes(IdOrClassVec::from_vec(classes))
         .with_css_props(part(
             if grid {
@@ -867,9 +1030,97 @@ pub(crate) fn build(strip: ThumbnailStrip, look: &ThumbnailStripLook) -> Dom {
             role: AccessibilityRole::List,
             accessibility_name: Some(accessibility_name).into(),
             states: AccessibilityStateVec::from_vec(alloc::vec![AccessibilityState::Multiselectable]),
+            // The size of the whole list, not of the window.
+            size_of_set: if windowed { Some(total_items).into() } else { None.into() },
             ..Default::default()
         })
-        .with_children(DomVec::from_vec(children))
+        .with_children(DomVec::from_vec(children));
+    if windowed {
+        // The app hears where a scroll stopped and hands the window around it.
+        root = root.with_callbacks(
+            alloc::vec![crate::widgets::list_view::scroll_settled_hook(
+                on_strip_scroll_settled,
+                shared,
+            )]
+            .into(),
+        );
+    }
+    root
+}
+
+/// The heights in px of the spacers above and below a window of `shown` items that starts at item
+/// `first` of a list of `total` items laid in `columns` columns of rows `item_px` tall: the rows
+/// they stand for, and the section headers outside the window.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+fn window_spacers(
+    first: usize,
+    shown: usize,
+    total: usize,
+    columns: usize,
+    item_px: f32,
+    headers_above: usize,
+    headers_below: usize,
+) -> (f32, f32) {
+    let columns = columns.max(1);
+    let rows_above = first / columns;
+    let rows_in = shown.div_ceil(columns);
+    let rows_below = total.div_ceil(columns).saturating_sub(rows_above + rows_in);
+    (
+        rows_above as f32 * item_px + headers_above as f32 * SECTION_PX,
+        rows_below as f32 * item_px + headers_below as f32 * SECTION_PX,
+    )
+}
+
+/// The height (and width) of the items and headers of a windowed strip: fixed, so the spacers
+/// stand for as many px as the boxes they replace.
+fn window_box_extra(height: f32, width: Option<f32>) -> Vec<CssPropertyWithConditions> {
+    use crate::widgets::themes::decl;
+    let mut css = alloc::vec![
+        decl::px_height(height),
+        decl::no_shrink(),
+        CssPropertyWithConditions::simple(CssProperty::const_box_sizing(LayoutBoxSizing::BorderBox)),
+    ];
+    if let Some(width) = width {
+        css.push(decl::px_width(width));
+    }
+    css
+}
+
+/// A spacer `px` tall: the rows above or below the window. In a grid it takes a whole line.
+fn strip_spacer(px: f32, grid: bool, which: &'static str) -> Dom {
+    use crate::widgets::themes::decl;
+    let mut css = alloc::vec![decl::px_height(px), decl::no_shrink(), decl::grow(0)];
+    if grid {
+        css.push(CssPropertyWithConditions::simple(CssProperty::const_width(
+            LayoutWidth::Px(azul_css::props::basic::pixel::PixelValue::const_percent(100)),
+        )));
+    }
+    Dom::create_div()
+        .with_css_props(CssPropertyWithConditionsVec::from_vec(css))
+        .with_key((STRIP_KEY, which))
+}
+
+/// A scroll over a windowed strip stopped: the app hears the first item in view.
+extern "C" fn on_strip_scroll_settled(mut shared: RefAny, info: CallbackInfo) -> Update {
+    let Some(window) = shared.downcast_ref::<StripShared>().and_then(|s| s.window) else {
+        return Update::DoNothing;
+    };
+    let node = info.get_hit_node();
+    let (offset, size) = crate::widgets::list_view::scroll_window_of(&info, node);
+    let rows = window.total.div_ceil(window.columns);
+    let (row, _) = crate::widgets::list_view::ListView::visible_row_range(
+        (offset.y - window.above_px).max(0.0),
+        size.height,
+        window.pitch,
+        rows,
+    );
+    let first = (row * window.columns).min(window.total.saturating_sub(1));
+    emit(
+        &mut shared,
+        info,
+        ThumbnailStripEvent::create(ThumbnailStripEventKind::Scroll, first),
+    )
 }
 
 // ==== The callbacks ====
@@ -1104,14 +1355,20 @@ extern "C" fn on_item_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((index, mut shared)) = item_of(&mut data) else {
         return Update::DoNothing;
     };
-    let Some((visible, grid)) = shared
+    let Some((visible, grid, window)) = shared
         .downcast_ref::<StripShared>()
-        .map(|s| (s.visible.clone(), s.grid))
+        .map(|s| (s.visible.clone(), s.grid, s.window))
     else {
         return Update::DoNothing;
     };
-    let Some(position) = visible.iter().position(|&i| i == index) else {
+    let Some(local) = visible.iter().position(|&i| i == index) else {
         return Update::DoNothing;
+    };
+    // A window steps over the whole list, whose items are all shown (the app leaves the items of
+    // a folded section out of it); a strip that is not one steps over the items shown.
+    let (position, count) = match window {
+        Some(w) => (index, w.total),
+        None => (local, visible.len()),
     };
     let step = match key {
         K::Up => Some(Step::Previous),
@@ -1130,9 +1387,11 @@ extern "C" fn on_item_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             }
             // Ctrl / Cmd + arrow: move the item past its neighbour.
             info.prevent_default();
-            let target = match step {
-                Step::Previous => position.checked_sub(1).map(|p| visible[p]),
-                _ => visible.get(position + 1).map(|&next| next + 1),
+            let target = match (window, step) {
+                (Some(_), Step::Previous) => index.checked_sub(1),
+                (Some(w), _) => (index + 1 < w.total).then_some(index + 2),
+                (None, Step::Previous) => position.checked_sub(1).map(|p| visible[p]),
+                (None, _) => visible.get(position + 1).map(|&next| next + 1),
             };
             let Some(target) = target else {
                 return Update::DoNothing;
@@ -1142,20 +1401,38 @@ extern "C" fn on_item_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             return emit(&mut shared, info, event);
         }
         info.prevent_default();
-        let Some(next) = roving::step_target(position, visible.len(), step, false) else {
+        let Some(next) = roving::step_target(position, count, step, false) else {
             return Update::DoNothing;
         };
         if next == position {
             return Update::DoNothing;
         }
+        // The item's place among the items built, or none when it is past the window.
+        let next_local = match window {
+            Some(_) => visible.iter().position(|&i| i == next),
+            None => Some(next),
+        };
         let focused = info.get_hit_node();
         if let Some(strip) = info.get_parent(focused) {
-            let nodes = roving::items_of(&info, strip, ITEM_CLASS);
-            if next < nodes.len() {
-                roving::move_stop(&mut info, &nodes, next);
+            match (next_local, window) {
+                (Some(next_local), _) => {
+                    let nodes = roving::items_of(&info, strip, ITEM_CLASS);
+                    if next_local < nodes.len() {
+                        roving::move_stop(&mut info, &nodes, next_local);
+                    }
+                }
+                (None, Some(w)) => {
+                    // The strip shows the row the app is about to hand: its place in the whole
+                    // list is its row times the height of a row.
+                    #[allow(clippy::cast_precision_loss)]
+                    let y = (next / w.columns.max(1)) as f32 * w.pitch + w.above_px;
+                    info.scroll_to(strip.dom, strip.node, LogicalPosition::new(0.0, y));
+                }
+                (None, None) => {}
             }
         }
-        let mut event = ThumbnailStripEvent::create(ThumbnailStripEventKind::Select, visible[next]);
+        let selected = if window.is_some() { next } else { visible[next] };
+        let mut event = ThumbnailStripEvent::create(ThumbnailStripEventKind::Select, selected);
         event.shift = shift;
         return emit(&mut shared, info, event);
     }
@@ -1613,3 +1890,7 @@ mod thumbnail_strip_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "thumbnail_strip_window_test.rs"]
+mod thumbnail_strip_window_test;
