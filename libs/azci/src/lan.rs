@@ -441,7 +441,7 @@ pub fn help(base: &str) -> String {
     const RUN_LINES: &str = "                                     When this machine would make you wait, and a machine of this network\n\
                              \x20                                    that runs AzCI would not, a line says so (what `node announce` told\n\
                              \x20                                    this one; model output); nothing is joined by itself\n";
-    const AFTER_NODE: &str = "  azci node ls                       the nodes, and why one was last lost\n";
+    const AFTER_NODE: &str = "  azci node ls                       the nodes, the azci each one runs, and why one was last lost\n";
     const NODE_LINES: &str = "  azci node add <user@name> --lan --host-key SHA256:... --key <file>\n\
                               \x20                                    the machine is found by the name it announced; the key of its sshd must\n\
                               \x20                                    be the one given, because what a machine announces is not trusted\n\

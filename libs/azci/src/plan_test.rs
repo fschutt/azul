@@ -1307,7 +1307,8 @@ jobs:
 
 /// The plan of `DISPATCH_FLOW` with the arguments of `azci plan` after the file name.
 fn plan_of_file(extra: &[&str]) -> Result<Plan, String> {
-    let folder = checkout().join(format!("target/azci-plan-event-{}", std::process::id()));
+    let thread: String = format!("{:?}", std::thread::current().id()).chars().filter(char::is_ascii_digit).collect();
+    let folder = checkout().join(format!("target/azci-plan-event-{}-{thread}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
     let file = folder.join("f.yml");
     fs::write(&file, DISPATCH_FLOW).unwrap();
