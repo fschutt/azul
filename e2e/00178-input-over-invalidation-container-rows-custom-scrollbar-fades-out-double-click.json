@@ -61,7 +61,7 @@
       "css": [
         "#frame { width: 400px; height: 300px; background: white; }",
         "#list { width: 200px; height: 200px; overflow: auto; background: #dddddd; -azul-scrollbar-fade-delay: 200ms; -azul-scrollbar-fade-duration: 100ms; }",
-        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+        ".row { height: 30px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; user-select: none; }"
       ]
     },
     {
