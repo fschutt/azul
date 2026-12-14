@@ -4847,3 +4847,7 @@ mod audit_a3_solver_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "color_input_pointer_test.rs"]
+mod color_input_pointer_test;

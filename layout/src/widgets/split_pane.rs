@@ -4163,3 +4163,7 @@ mod base_and_skin_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "split_pane_pointer_test.rs"]
+mod split_pane_pointer_test;
