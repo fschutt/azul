@@ -162,6 +162,9 @@ pub async fn join(
     if let Some(direct) = direct {
         candidates.push((direct.id, vec![direct.addr]));
     }
+    if let Some(note) = &bound.lan_note {
+        last = note.clone();
+    }
     let mut events = match &bound.mdns {
         Some(mdns) => Some(mdns.subscribe().await),
         None => None,

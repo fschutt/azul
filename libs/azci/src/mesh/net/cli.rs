@@ -55,7 +55,9 @@ pub static HELP: &str = "  azci mesh serve [--name NAME]     on a machine that r
   azci mesh set disk-max <size>      the most disk this machine uses for AzCI's caches and for files of jobs: 20480, 512M, 20G
   azci mesh set relay <https://...>|off
                                      a relay of your own (none by default: no public relay is ever asked)
-  azci mesh status                   the key of this machine, its mesh, the settings and where they come from";
+  azci mesh status                   the key of this machine, its mesh, the settings and where they come from
+  --json                             on join, node requests|accept|refuse|ask, mesh ls|status|set|revoke|forget: one line of JSON,
+                                     {\"v\":1,...}, an error is {\"v\":1,\"ok\":false,\"error\":...} with exit code 1 (what AzWorkspace reads)";
 
 /// `azci mesh ...`, `azci node requests|accept|refuse|ask ...` and `azci join|requests|accept|refuse ...`.
 pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String> {
@@ -70,22 +72,31 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
     } else {
         (name, args)
     };
-    match sub {
+    let json_out = rest.iter().any(|a| a == "--json") && matches!(sub, "join" | "requests" | "accept" | "refuse" | "ask" | "revoke" | "forget" | "ls" | "list" | "set" | "status");
+    let result = match sub {
         "serve" => serve_command(store, rest),
         "join" => join_command(rest),
         "requests" => requests_command(rest),
         "accept" | "refuse" | "ask" => decide_command(sub, rest),
         "revoke" => revoke_command(rest),
-        "forget" => forget_command(),
-        "ls" | "list" => ls_command(),
+        "forget" => forget_command(rest),
+        "ls" | "list" => ls_command(store, rest),
         "run" => run_command(store, rest),
         "set" => set_command(store, rest),
-        "status" => status_command(store),
+        "status" => status_command(store, rest),
         "help" | "-h" | "--help" => {
             crate::say(HELP);
             Ok(0)
         }
         other => Err(format!("unknown command `{name} {other}`, see `azci help`")),
+    };
+    match result {
+        // a command that was asked for JSON answers an error in JSON too: one line, exit code 1
+        Err(why) if json_out => {
+            crate::say(&json!({"v": 1, "ok": false, "error": why}).to_string());
+            Ok(1)
+        }
+        other => other,
     }
 }
 
@@ -155,6 +166,9 @@ fn serve_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     rt.block_on(async move {
         let bound = endpoint::bind(&for_bind, conf.relay.as_deref(), Lan::Announce).await?;
         let port = endpoint::port_of(&bound.endpoint).unwrap_or(0);
+        if let Some(note) = &bound.lan_note {
+            server.say(&format!("NOTE: {note}"));
+        }
         let mut at = String::from("<ip of this machine>");
         for _ in 0..20 {
             let found = bound.endpoint.addr().ip_addrs().find(|a| a.is_ipv4() && !a.ip().is_loopback()).copied();
@@ -206,11 +220,12 @@ fn serve_command(store: &Store, rest: &[String]) -> Result<u8, String> {
 
 fn join_command(rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
+    let json_out = take_flag(&mut args, "--json");
     let name = take_value(&mut args, "--name")?;
     let box_id = take_value(&mut args, "--box")?;
     let at = take_value(&mut args, "--at")?;
     if let Some(extra) = args.first() {
-        return Err(format!("usage: azci join [--name NAME] [--box ID --at IP:PORT]; there is no code to give any more (got {extra:?})"));
+        return Err(format!("usage: azci join [--name NAME] [--box ID --at IP:PORT] [--json]; there is no code to give any more (got {extra:?})"));
     }
     let direct = match (box_id, at) {
         (Some(id), Some(at)) => Some(Direct {
@@ -226,16 +241,29 @@ fn join_command(rest: &[String]) -> Result<u8, String> {
     let conf = settings::load(&store);
     let wait = Duration::from_secs(conf.request_minutes() * 60);
     let rt = runtime()?;
-    let mut say = |line: &str| crate::say(line);
+    // with --json the waiting lines go to stderr and the one line of the result to stdout
+    let mut say = |line: &str| {
+        if json_out {
+            eprintln!("{line}");
+        } else {
+            crate::say(line);
+        }
+    };
     let signed = rt.block_on(client::join(&home, &identity, name.as_deref(), direct, conf.relay.as_deref(), wait, &mut say))?;
     let me = signed.list.find(&identity.id_hex()).map_or("this machine".to_string(), |d| d.name.clone());
     let founder = signed.list.founder().map_or("?".to_string(), |d| d.name.clone());
+    if json_out {
+        let members: Vec<Value> = signed.list.devices.iter().map(|d| json!({"name": d.name, "role": d.role, "id": d.id})).collect();
+        let owner_fingerprint = pair::owner_fingerprint(&signed.list.owner_keys);
+        crate::say(&json!({"v": 1, "ok": true, "name": me, "founder": founder, "epoch": signed.list.epoch, "owner_fingerprint": owner_fingerprint, "members": members}).to_string());
+        return Ok(0);
+    }
     crate::say(&format!("Joined: \"{me}\" is a member of the mesh of {founder} (epoch {}, owner fingerprint {}).", signed.list.epoch, pair::owner_fingerprint(&signed.list.owner_keys)));
     crate::say("Members:");
     for d in &signed.list.devices {
         crate::say(&format!("  {:<20} {}", d.name, d.role));
     }
-    crate::say("Try:  azci mesh ls");
+    crate::say("Next: azci list");
     Ok(0)
 }
 
@@ -287,6 +315,7 @@ fn requests_command(rest: &[String]) -> Result<u8, String> {
         return Ok(0);
     }
     let now = now_s();
+    let mut next: Option<String> = None;
     for r in &open {
         let left = r.get("expires").and_then(Value::as_u64).unwrap_or(0).saturating_sub(now);
         let via = r.get("relayed_by").and_then(Value::as_str).map_or(String::new(), |m| format!(", forwarded by {m}"));
@@ -304,11 +333,16 @@ fn requests_command(rest: &[String]) -> Result<u8, String> {
         let handle = text_of(r, "handle");
         if r.get("founder").and_then(Value::as_bool) == Some(true) {
             crate::say(&format!("  compare both screens, then:  azci node accept {handle}   or   azci node refuse {handle}"));
+            next.get_or_insert_with(|| format!("Next: azci node accept {handle}   (after comparing the code and the fingerprint with the screen of that machine)"));
         } else if r.get("asked").and_then(Value::as_bool) == Some(true) {
             crate::say(&format!("  sent to the founder ({}); its answer comes to the machine that asked", text_of(r, "founder_name")));
         } else {
             crate::say(&format!("  only the founder ({}) accepts: `azci node ask {handle}` sends it there, `azci node refuse {handle}` says no", text_of(r, "founder_name")));
+            next.get_or_insert_with(|| format!("Next: azci node ask {handle}"));
         }
+    }
+    if let Some(line) = next {
+        crate::say(&line);
     }
     Ok(0)
 }
@@ -349,6 +383,9 @@ fn decide_command(verb: &str, rest: &[String]) -> Result<u8, String> {
     }
     if ok {
         crate::say(&message);
+        if verb == "accept" {
+            crate::say("Next: azci list");
+        }
         Ok(0)
     } else {
         Err(message)
@@ -358,66 +395,138 @@ fn decide_command(verb: &str, rest: &[String]) -> Result<u8, String> {
 // ---------------------------------------------------------------------------------------------------------------
 // ls
 
-fn ls_command() -> Result<u8, String> {
+/// The mesh as this machine sees it, with every other member asked now.
+pub struct View {
+    pub founder: String,
+    pub epoch: u64,
+    pub fingerprint: String,
+    /// One JSON object for each member (`"kind": "mesh"`); a member that did not answer has `"online": false` and `"why"`.
+    pub machines: Vec<Value>,
+}
+
+/// The mesh of this machine, or `None` when it is in no mesh (nothing is made then: no key, no endpoint).
+pub fn view(store: &Store) -> Result<Option<View>, String> {
     let home = Home::open()?;
-    let signed = client::my_list(&home)?;
+    let Some(signed) = devices::load(&home)? else { return Ok(None) };
     let identity = keys::load_or_create(&home)?;
     let me = identity.id_hex();
     let founder = signed.list.founder().map_or("?".to_string(), |d| d.name.clone());
-    crate::say(&format!("mesh of {founder}, list of members at epoch {} (owner fingerprint {})", signed.list.epoch, pair::owner_fingerprint(&signed.list.owner_keys)));
+    let fingerprint = pair::owner_fingerprint(&signed.list.owner_keys);
+    let mut machines: Vec<Value> = Vec::new();
     for d in &signed.list.devices {
         if d.id == me {
-            crate::say(&format!("{:<16} {:<8} this machine ({})", d.name, d.role, short(&d.id)));
+            machines.push(json!({
+                "kind": "mesh", "name": d.name, "id": d.id, "role": d.role, "this_machine": true, "online": true,
+                "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "azci": env!("CARGO_PKG_VERSION"),
+                "epoch": signed.list.epoch, "why": Value::Null,
+            }));
         }
     }
     let targets = client::targets(&home, &me)?;
-    if targets.is_empty() {
-        crate::say("no other member yet: `azci join` on another machine asks to join");
-        return Ok(0);
-    }
-    let store = Store::open_default()?;
-    let relay = settings::load(&store).relay;
-    let rt = runtime()?;
-    rt.block_on(async {
-        let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
-        for target in &targets {
-            let answer = async {
-                let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &target.hints).await?;
-                let pong = client::ping(&conn).await;
-                let moved = match &pong {
-                    Ok(pong) => client::sync_list(&conn, &home, pong).await,
-                    Err(_) => None,
-                };
-                conn.close(0u32.into(), b"ls");
-                pong.map(|pong| (pong, moved))
+    if !targets.is_empty() {
+        let relay = settings::load(store).relay;
+        let rt = runtime()?;
+        let asked = rt.block_on(async {
+            let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
+            let mut answers: Vec<(client::Target, Result<(Value, Option<String>), String>)> = Vec::new();
+            for target in &targets {
+                let answer = async {
+                    let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &target.hints).await?;
+                    let pong = client::ping(&conn).await;
+                    let moved = match &pong {
+                        Ok(pong) => client::sync_list(&conn, &home, pong).await,
+                        Err(_) => None,
+                    };
+                    conn.close(0u32.into(), b"ls");
+                    pong.map(|pong| (pong, moved))
+                }
+                .await;
+                answers.push((target.clone(), answer));
             }
-            .await;
+            bound.endpoint.close().await;
+            Ok::<_, String>(answers)
+        })?;
+        for (target, answer) in asked {
             match answer {
                 Ok((pong, moved)) => {
                     let number = |key: &str| pong.get(key).and_then(Value::as_u64).unwrap_or(0);
-                    crate::say(&format!(
-                        "{:<16} {:<8} online   {} {}, {} cores, disk maximum {} MB, {} MB free, {} job(s) running, azci {}, epoch {}",
-                        target.name,
-                        target.role,
-                        pong.get("os").and_then(Value::as_str).unwrap_or("?"),
-                        pong.get("arch").and_then(Value::as_str).unwrap_or("?"),
-                        number("cores"),
-                        number("disk_max_mb"),
-                        number("free_mb"),
-                        number("jobs"),
-                        pong.get("azci").and_then(Value::as_str).unwrap_or("?"),
-                        number("epoch"),
-                    ));
-                    if let Some(line) = moved {
-                        crate::say(&format!("  {line}"));
-                    }
+                    let word = |key: &str| pong.get(key).and_then(Value::as_str).unwrap_or("?").to_string();
+                    machines.push(json!({
+                        "kind": "mesh", "name": target.name, "id": target.id, "role": target.role, "this_machine": false, "online": true,
+                        "os": word("os"), "arch": word("arch"), "cores": number("cores"), "disk_max_mb": number("disk_max_mb"),
+                        "free_mb": number("free_mb"), "jobs": number("jobs"), "azci": word("azci"), "epoch": number("epoch"),
+                        "list_moved": moved, "why": Value::Null,
+                    }));
                 }
-                Err(why) => crate::say(&format!("{:<16} {:<8} offline  ({why})", target.name, target.role)),
+                Err(why) => machines.push(json!({
+                    "kind": "mesh", "name": target.name, "id": target.id, "role": target.role, "this_machine": false, "online": false, "why": why,
+                })),
             }
         }
-        bound.endpoint.close().await;
-        Ok::<(), String>(())
-    })?;
+    }
+    Ok(Some(View { founder, epoch: signed.list.epoch, fingerprint, machines }))
+}
+
+/// The lines of a view, as `mesh ls` and `list` show them.
+pub fn print_view(view: &View) {
+    crate::say(&format!("mesh of {}, list of members at epoch {} (owner fingerprint {})", view.founder, view.epoch, view.fingerprint));
+    let text = |m: &Value, key: &str| m.get(key).and_then(Value::as_str).unwrap_or("?").to_string();
+    let number = |m: &Value, key: &str| m.get(key).and_then(Value::as_u64).unwrap_or(0);
+    for m in &view.machines {
+        let (name, role) = (text(m, "name"), text(m, "role"));
+        if m.get("this_machine").and_then(Value::as_bool) == Some(true) {
+            crate::say(&format!("{name:<16} {role:<8} this machine ({})", short(&text(m, "id"))));
+        } else if m.get("online").and_then(Value::as_bool) == Some(true) {
+            crate::say(&format!(
+                "{name:<16} {role:<8} online   {} {}, {} cores, disk maximum {} MB, {} MB free, {} job(s) running, azci {}, epoch {}",
+                text(m, "os"),
+                text(m, "arch"),
+                number(m, "cores"),
+                number(m, "disk_max_mb"),
+                number(m, "free_mb"),
+                number(m, "jobs"),
+                text(m, "azci"),
+                number(m, "epoch"),
+            ));
+            if let Some(line) = m.get("list_moved").and_then(Value::as_str) {
+                crate::say(&format!("  {line}"));
+            }
+        } else {
+            crate::say(&format!("{name:<16} {role:<8} offline  ({})", text(m, "why")));
+        }
+    }
+    if view.machines.len() == 1 {
+        crate::say("no other member yet");
+        crate::say("Next: azci join   (on another machine of yours)");
+    }
+}
+
+/// Whether the list of members of this machine (read from the file; nothing is asked on the network) has a member of that name.
+pub fn is_member(name: &str) -> bool {
+    let Ok(home) = Home::open() else { return false };
+    matches!(devices::load(&home), Ok(Some(signed)) if signed.list.devices.iter().any(|d| d.name == name))
+}
+
+/// The header of a view in JSON, `{"founder":..,"epoch":..,"owner_fingerprint":..}`.
+pub fn view_header(view: &View) -> Value {
+    json!({"founder": view.founder, "epoch": view.epoch, "owner_fingerprint": view.fingerprint})
+}
+
+fn ls_command(store: &Store, rest: &[String]) -> Result<u8, String> {
+    let mut args = rest.to_vec();
+    let json_out = take_flag(&mut args, "--json");
+    if let Some(extra) = args.first() {
+        return Err(format!("`ls` takes --json only, not {extra:?}"));
+    }
+    let Some(view) = view(store)? else {
+        return Err("this machine is in no mesh: `azci mesh serve` on the first machine founds one, `azci join` on the others".to_string());
+    };
+    if json_out {
+        // version 1: {"v":1,"mesh":{...},"machines":[...]}; a machine that did not answer has "online":false and "why"
+        crate::say(&json!({"v": 1, "mesh": view_header(&view), "machines": view.machines}).to_string());
+        return Ok(0);
+    }
+    print_view(&view);
     Ok(0)
 }
 
@@ -425,7 +534,9 @@ fn ls_command() -> Result<u8, String> {
 // revoke, forget
 
 fn revoke_command(rest: &[String]) -> Result<u8, String> {
-    let [key] = rest else { return Err("usage: azci mesh revoke NAME".to_string()) };
+    let mut args = rest.to_vec();
+    let json_out = take_flag(&mut args, "--json");
+    let [key] = args.as_slice() else { return Err("usage: azci mesh revoke NAME [--json]".to_string()) };
     let home = Home::open()?;
     let identity = keys::load_or_create(&home)?;
     let owner = keys::load_owner(&home)?.ok_or("only the founder (the machine with the owner key) removes a member")?;
@@ -433,7 +544,9 @@ fn revoke_command(rest: &[String]) -> Result<u8, String> {
     let mut list = signed.list.clone();
     let gone = list.remove(key)?;
     let committed = devices::commit(&home, &owner, &list)?;
-    crate::say(&format!("revoked \"{}\" ({}); the list of members is at epoch {}. The machine is refused from its next connection.", gone.name, short(&gone.id), committed.list.epoch));
+    if !json_out {
+        crate::say(&format!("revoked \"{}\" ({}); the list of members is at epoch {}. The machine is refused from its next connection.", gone.name, short(&gone.id), committed.list.epoch));
+    }
     let store = Store::open_default()?;
     let relay = settings::load(&store).relay;
     let rt = runtime()?;
@@ -444,6 +557,11 @@ fn revoke_command(rest: &[String]) -> Result<u8, String> {
         bound.endpoint.close().await;
         Ok::<_, String>(pushed)
     })?;
+    if json_out {
+        let handed: Vec<Value> = pushed.iter().map(|(name, outcome)| json!({"name": name, "ok": outcome.is_ok(), "why": outcome.as_ref().err()})).collect();
+        crate::say(&json!({"v": 1, "ok": true, "kind": "mesh", "removed": gone.name, "id": gone.id, "epoch": committed.list.epoch, "handed_to": handed}).to_string());
+        return Ok(0);
+    }
     for (name, outcome) in pushed {
         match outcome {
             Ok(()) => crate::say(&format!("  {name} has the new list")),
@@ -453,18 +571,28 @@ fn revoke_command(rest: &[String]) -> Result<u8, String> {
     Ok(0)
 }
 
-fn forget_command() -> Result<u8, String> {
+fn forget_command(rest: &[String]) -> Result<u8, String> {
+    let mut args = rest.to_vec();
+    let json_out = take_flag(&mut args, "--json");
+    if let Some(extra) = args.first() {
+        return Err(format!("`forget` takes --json only, not {extra:?}"));
+    }
     let home = Home::open()?;
     if home.owner_key_file().is_file() {
         return Err("this machine holds the owner key: it is the founder, and a mesh without its founder cannot change any more (moving the key is not built yet)".to_string());
     }
     let file = home.members_file();
-    if !file.is_file() {
-        crate::say("this machine is in no mesh");
-        return Ok(0);
+    let had = file.is_file();
+    if had {
+        std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     }
-    std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    crate::say("this machine forgot its mesh. The founder still lists it until `azci mesh revoke` is run there.");
+    if json_out {
+        crate::say(&json!({"v": 1, "ok": true, "forgot": had}).to_string());
+    } else if had {
+        crate::say("this machine forgot its mesh. The founder still lists it until `azci mesh revoke` is run there.");
+    } else {
+        crate::say("this machine is in no mesh");
+    }
     Ok(0)
 }
 
@@ -472,46 +600,84 @@ fn forget_command() -> Result<u8, String> {
 // set, status
 
 fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
-    match rest {
+    let mut args = rest.to_vec();
+    let json_out = take_flag(&mut args, "--json");
+    match args.as_slice() {
         [key, value] if key == "disk-max" => {
             let asked = settings::parse_size_mb(value)?;
             let (mb, note) = settings::clamp_disk_mb(asked, &store.root);
-            if let Some(note) = note {
+            if let Some(note) = &note {
                 eprintln!("AzCI: {note}");
             }
             settings::set(store, "disk", "max_mb", &mb.to_string())?;
-            crate::say(&format!("disk maximum: {mb} MB (written to {}; the variable AZCI_CACHE_MAX_MB, when set, still wins)", settings::file(store).display()));
-            Ok(0)
-        }
-        [key, value] if key == "relay" => {
-            if value == "off" {
-                settings::set(store, "mesh", "relay", "\"\"")?;
-                crate::say("relay: off");
-            } else if value.starts_with("https://") && value.len() <= 300 && !value.contains(['"', '\\', '\n']) {
-                settings::set(store, "mesh", "relay", &format!("\"{value}\""))?;
-                crate::say(&format!("relay: {value} (every member must name it)"));
+            if json_out {
+                crate::say(&json!({"v": 1, "ok": true, "key": "disk-max", "mb": mb, "changed_by": note, "file": settings::file(store).display().to_string()}).to_string());
             } else {
-                return Err("a relay is an https:// address, or `off`".to_string());
+                crate::say(&format!("disk maximum: {mb} MB (written to {}; the variable AZCI_CACHE_MAX_MB, when set, still wins)", settings::file(store).display()));
             }
             Ok(0)
         }
-        _ => Err("usage: azci mesh set disk-max <size> | azci mesh set relay <https://...>|off".to_string()),
+        [key, value] if key == "relay" => {
+            let shown = if value == "off" {
+                settings::set(store, "mesh", "relay", "\"\"")?;
+                None
+            } else if value.starts_with("https://") && value.len() <= 300 && !value.contains(['"', '\\', '\n']) {
+                settings::set(store, "mesh", "relay", &format!("\"{value}\""))?;
+                Some(value.clone())
+            } else {
+                return Err("a relay is an https:// address, or `off`".to_string());
+            };
+            if json_out {
+                crate::say(&json!({"v": 1, "ok": true, "key": "relay", "relay": shown}).to_string());
+            } else {
+                match &shown {
+                    Some(value) => crate::say(&format!("relay: {value} (every member must name it)")),
+                    None => crate::say("relay: off"),
+                }
+            }
+            Ok(0)
+        }
+        _ => Err("usage: azci mesh set disk-max <size> | azci mesh set relay <https://...>|off  [--json]".to_string()),
     }
 }
 
-fn status_command(store: &Store) -> Result<u8, String> {
-    let home = Home::open()?;
-    crate::say(&format!("folder of the mesh:  {}", home.dir.display()));
-    if home.key_file().is_file() {
-        let identity = keys::load_or_create(&home)?;
-        crate::say(&format!("id of this machine:  {}", identity.id_hex()));
-    } else {
-        crate::say("id of this machine:  none yet (made by the first `mesh serve` or `join`)");
+fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
+    let mut args = rest.to_vec();
+    let json_out = take_flag(&mut args, "--json");
+    if let Some(extra) = args.first() {
+        return Err(format!("`status` takes --json only, not {extra:?}"));
     }
-    match devices::load(&home)? {
+    let home = Home::open()?;
+    let id = if home.key_file().is_file() { Some(keys::load_or_create(&home)?.id_hex()) } else { None };
+    let signed = devices::load(&home)?;
+    let founder_here = home.owner_key_file().is_file();
+    let limit = crate::cache::default_limit(&home.dir);
+    let source = settings::disk_max_source(store);
+    let conf = settings::load(store);
+    if json_out {
+        let role = if founder_here { "founder" } else { "member" };
+        let mesh = signed.as_ref().map(|signed| {
+            let founder: Option<String> = signed.list.founder().map(|d| d.name.clone());
+            let members = signed.list.devices.len();
+            let owner_fingerprint = pair::owner_fingerprint(&signed.list.owner_keys);
+            json!({"founder": founder, "role": role, "members": members, "epoch": signed.list.epoch, "owner_fingerprint": owner_fingerprint})
+        });
+        crate::say(&json!({
+            "v": 1, "folder": home.dir.display().to_string(), "id": id, "mesh": mesh,
+            "disk_max_mb": limit >> 20, "disk_max_source": source, "disk_floor_mb": settings::MIN_DISK_MB, "disk_ceiling_percent": settings::MAX_DISK_PERCENT,
+            "relay": conf.relay, "request_minutes": conf.request_minutes(),
+        }).to_string());
+        return Ok(0);
+    }
+    crate::say(&format!("folder of the mesh:  {}", home.dir.display()));
+    match &id {
+        Some(id) => crate::say(&format!("id of this machine:  {id}")),
+        None => crate::say("id of this machine:  none yet (made by the first `mesh serve` or `join`)"),
+    }
+    match &signed {
         Some(signed) => {
             let founder = signed.list.founder().map_or("?".to_string(), |d| d.name.clone());
-            let role = if home.owner_key_file().is_file() { "the founder (holds the owner key)" } else { "a member" };
+            let role = if founder_here { "the founder (holds the owner key)" } else { "a member" };
             crate::say(&format!(
                 "mesh:                of {founder}, this machine is {role}; {} members, epoch {}, owner fingerprint {}",
                 signed.list.devices.len(),
@@ -521,9 +687,7 @@ fn status_command(store: &Store) -> Result<u8, String> {
         }
         None => crate::say("mesh:                none (`azci mesh serve` founds one, `azci join` asks to join one)"),
     }
-    let limit = crate::cache::default_limit(&home.dir);
-    crate::say(&format!("disk maximum:        {} MB, from {} (floor {} MB, ceiling {} percent of the disk)", limit >> 20, settings::disk_max_source(store), settings::MIN_DISK_MB, settings::MAX_DISK_PERCENT));
-    let conf = settings::load(store);
+    crate::say(&format!("disk maximum:        {} MB, from {source} (floor {} MB, ceiling {} percent of the disk)", limit >> 20, settings::MIN_DISK_MB, settings::MAX_DISK_PERCENT));
     crate::say(&format!("relay:               {}", conf.relay.clone().unwrap_or_else(|| "none (local network only)".to_string())));
     crate::say(&format!("requests stay open:  {} minutes", conf.request_minutes()));
     Ok(0)
