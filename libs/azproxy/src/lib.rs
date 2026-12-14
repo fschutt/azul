@@ -11,11 +11,13 @@
 //! `records` and `control` (signed records from the owner, and what a proxy does with them);
 //! `commands` (keygen, print-unit, probe, status); `home` (what the owner's computer keeps), `connect`, `networks` (the
 //! proxies that get the same pages), `machines` (list, remove, update), `lan` (discover and announce on the local network),
-//! `pages` (pack, push, set the mode and roll out, as functions for another program),
+//! `pages` (pack, push, set the mode and roll out, as functions for another program), `acme` (a certificate from a certificate
+//! authority over ACME with a DNS-01 proof: what `cert --acme` does),
 //! and, with the feature `install`, `remote` and `install` (the part that reaches a server over ssh).
 
 #![forbid(unsafe_code)]
 
+pub mod acme;
 pub mod adopt;
 pub mod args;
 pub mod builds;
