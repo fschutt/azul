@@ -49,7 +49,7 @@ wp_engine() {
   echo "RESULT | engine | run $run | $(basename "$WP_ENGINE_FILE") | $(stat -c %s "$WP_ENGINE_FILE") bytes | sha384 $(sha384sum "$WP_ENGINE_FILE" | cut -c1-24) | $("$WP_ENGINE_FILE" --version 2>&1 | head -n 1)"
 }
 
-# wp_wasixcc: wasixcc of the pin in PATH (and its clang), WP_CLANG = the clang of its LLVM
+# wp_wasixcc: wasixcc of the pin in PATH
 wp_wasixcc() {
   local url sha
   url="$(bash "$TB/libs/azci-tools/pins.sh" wasixcc-url)"; sha="$(bash "$TB/libs/azci-tools/pins.sh" wasixcc-sha256)"
@@ -61,8 +61,7 @@ wp_wasixcc() {
   export PATH="$T/wasixcc/bin:$PATH"
   wasixccenv download-all > "$T/log/wasixcc-download.log" 2>&1 || { tail -n 5 "$T/log/wasixcc-download.log"; return 1; }
   wasixccenv print-sysroot 2>&1 | head -n 3
-  WP_CLANG="$(find "$HOME/.wasixcc" "$T" -type f -name clang-21 -o -type f -name clang 2>/dev/null | grep -E '/bin/clang(-[0-9]+)?$' | head -n 1)"
-  echo "RESULT | wasixcc | $(wasixcc --version 2>&1 | head -n 1) | clang $WP_CLANG"
+  echo "RESULT | wasixcc | $(wasixcc --version 2>&1 | head -n 1)"
 }
 
 # wp_perf_tools: perf for this kernel (stderr of apt is dropped)
