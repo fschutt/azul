@@ -5,6 +5,8 @@
   - upload with every kind identity, then --recompress with zstd for webc, wasm and artifact: the compressible rows are packed under the key
     "zstd:<digest>", a row of random bytes stays identity, the old chunks are gone, the packed chunks decode to the plain digest
   - upload again: every row is "have", nothing changes
+  - an object whose bytes the store holds already (an artifact of a second patch set, a second tool with the same bytes) is written as a row only and no chunk is
+    sent again; a row that other bytes replace takes its chunks with it unless another row has them, and the store never keeps a chunk that no row names
   - --dry-run: the first and the last line are the same sentence (nothing is uploaded before the owner's go, question T2), it contacts no store
     (the Turso address is a name that does not exist) and writes nothing
   - an object of encoding azc1 without an encoder stops with a message
@@ -123,6 +125,67 @@ again = run("--list", str(LIST), str(OUT), env={**env, "AZCI_POLICY": str(packed
 check(again.count("have ") == 3 and "sent " not in again, "a second upload finds all three rows (have)")
 check(snapshot == rows(store, "SELECT * FROM tools") + rows(store, "SELECT * FROM artifacts") + rows(store, "SELECT digest, seq, length(data) FROM chunks"),
       "and changes nothing")
+
+# 3b. an object whose bytes are stored already is written as a row only; a row that other bytes replace takes its chunks with it, unless another row has them
+RK = WORK / "out-rekey"
+(RK / "files").mkdir(parents=True, exist_ok=True)
+rk_store = WORK / "rekey.sqlite"
+rk_store.unlink(missing_ok=True)
+rk_env = {"AZCI_SQLITE": str(rk_store), "AZCI_POLICY": str(identity)}
+rk_module = b"compiled code of a module of the first set " * 20000
+rk_tool_one = b"the first bytes of a tool " * 30000
+rk_tool_two = b"the second bytes of a tool " * 30000
+rk_tool_three = b"the third bytes of a tool " * 30000
+
+
+def rk_chunks(digest_of):
+    """The chunk rows of one plain digest (identity: the key is the digest): (seq, length) in order."""
+    return rows(rk_store, f"SELECT seq, length(data) FROM chunks WHERE digest = 'sha384:{hashlib.sha384(digest_of).hexdigest()}' ORDER BY seq")
+
+
+def rk_upload(tools, artifacts):
+    """Writes ingest.json and artifacts.json of the folder RK, makes the list and uploads with it. tools: (name, version, bytes); artifacts: (patch_set, bytes)."""
+    entries = []
+    for name, version, data in tools:
+        (RK / "files" / f"{name}-{version}.wasm").write_bytes(data)
+        entries.append({"name": name, "version": version, "target": "wasm32-wasix", "ok": True, "file": f"files/{name}-{version}.wasm", "source": "package", "smoke": "{}",
+                        "sha256": hashlib.sha256(data).hexdigest(), "provenance": {"base": {"repo": "x", "ref": "y", "commit": None}, "patches": []}})
+    (RK / "ingest.json").write_text(json.dumps({"tools": entries}))
+    listed = []
+    for number, (patch_set, data) in enumerate(artifacts):
+        (RK / "files" / f"module-{number}.wasmu").write_bytes(data)
+        listed.append({**key, "module": "sha384:" + "ef" * 48, "patch_set": patch_set, "file": f"files/module-{number}.wasmu"})
+    (RK / "artifacts.json").write_text(json.dumps({"artifacts": listed}))
+    run("--dry-run", "--list", str(RK / "list.json"), str(RK), env={"AZCI_POLICY": str(identity)})
+    return run("--list", str(RK / "list.json"), str(RK), env=rk_env)
+
+
+said = rk_upload([("t", "1", rk_tool_one)], [("sha384:" + "01" * 48, rk_module)])
+check(said.count("sent ") == 2 and "row " not in said, "the first upload sends a tool and a module")
+before = rows(rk_store, "SELECT digest, seq, length(data) FROM chunks ORDER BY digest, seq")
+said = rk_upload([("t", "1", rk_tool_one)], [("sha384:" + "01" * 48, rk_module), ("sha384:" + "02" * 48, rk_module)])
+check("row artifact" in said and "row only, the " in said and said.count("sent ") == 0, "the same module with the key of a second patch set is written as a row only")
+check(rows(rk_store, "SELECT digest, seq, length(data) FROM chunks ORDER BY digest, seq") == before, "and no chunk was sent again")
+two = rows(rk_store, "SELECT patch_set, digest, size, stored_size, encoding, chunks FROM artifacts ORDER BY patch_set")
+check(len(two) == 2 and two[0][1:] == two[1][1:] and two[0][0] != two[1][0], "the two rows hold the same bytes under two patch sets")
+said = rk_upload([("t", "1", rk_tool_two)], [("sha384:" + "01" * 48, rk_module), ("sha384:" + "02" * 48, rk_module)])
+check("sent t 1" in said and "chunks of the replaced bytes are deleted" in said, "a tool that other bytes replace is sent, and its old chunks are deleted")
+check(rk_chunks(rk_tool_one) == [] and len(rk_chunks(rk_tool_two)) > 0, "the old chunks are gone and the new ones are there")
+said = rk_upload([("t", "1", rk_tool_two), ("u", "1", rk_tool_two)], [("sha384:" + "01" * 48, rk_module), ("sha384:" + "02" * 48, rk_module)])
+check("row u 1" in said and "sent " not in said, "a second tool with the same bytes is a row only")
+said = rk_upload([("t", "1", rk_tool_three), ("u", "1", rk_tool_two)], [("sha384:" + "01" * 48, rk_module), ("sha384:" + "02" * 48, rk_module)])
+check("sent t 1" in said and "deleted" not in said and len(rk_chunks(rk_tool_two)) > 0, "bytes that another row still has stay when one row is replaced")
+said = rk_upload([("t", "1", rk_tool_three), ("u", "1", rk_tool_three)], [("sha384:" + "01" * 48, rk_module), ("sha384:" + "02" * 48, rk_module)])
+check("row u 1" in said and "deleted" in said and rk_chunks(rk_tool_two) == [], "when the last row that held the bytes is replaced, they are deleted")
+said = rk_upload([("t", "1", rk_tool_three), ("u", "1", rk_tool_three)], [("sha384:" + "01" * 48, rk_module + b"x"), ("sha384:" + "02" * 48, rk_module)])
+check("sent artifact" in said and "deleted" not in said and len(rk_chunks(rk_module)) > 0, "a module replaced under one key keeps its bytes while the other key holds them")
+said = rk_upload([("t", "1", rk_tool_three), ("u", "1", rk_tool_three)], [("sha384:" + "01" * 48, rk_module + b"x"), ("sha384:" + "02" * 48, rk_module + b"x")])
+check("row artifact" in said and "deleted" in said and rk_chunks(rk_module) == [], "and loses them when the second key is replaced too")
+used = {r[0] for r in rows(rk_store, "SELECT digest FROM tools UNION SELECT digest FROM artifacts")}
+held = {r[0] for r in rows(rk_store, "SELECT DISTINCT digest FROM chunks")}
+check(held == used, "at the end the store holds the chunks of the rows and no other chunks")
+said = rk_upload([("t", "1", rk_tool_three), ("u", "1", rk_tool_three)], [("sha384:" + "01" * 48, rk_module + b"x"), ("sha384:" + "02" * 48, rk_module + b"x")])
+check(said.count("have ") == 4 and "sent " not in said and "row " not in said, "an upload of what the store has changes nothing")
 
 # 4. the dry run
 size_before = store.stat().st_size

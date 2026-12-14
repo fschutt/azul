@@ -28,6 +28,10 @@ stored bytes. The chunk key of an identity row is its digest. The chunk key of a
 "<encoding>:<digest>". So a row is repacked by writing the new chunks first and then updating
 the row, in one statement: a reader never sees half of each form. store-encoding.json says
 which encoding each kind of object gets (the numbers behind it: the learnings note, 25.8).
+An object whose bytes another row holds already is written as a row only: an artifact that gets
+the key of a new patch set keeps its chunks, and nothing is sent again or packed again. A row that
+other bytes replace takes its chunks with it, when no other row has them: the order is the new
+chunks, then the row, then the old chunks, so a reader never misses a chunk of the row it reads.
 
 An artifact (the output of `wasmer compile`) is a row in `artifacts`. Its key is the module
 (sha384 of the plain wasm), the Wasmer version, the patch set, the compiler, its settings, the
@@ -298,6 +302,28 @@ def put(db, key, data):
     return len(parts)
 
 
+def stored_already(db, digest):
+    """(encoding, stored size, chunk count) of a row that holds these plain bytes already, when all its chunk rows are there; else None."""
+    for table in ("tools", "artifacts"):
+        for encoding, stored_size, chunks in db.run(f"SELECT encoding, stored_size, chunks FROM {table} WHERE digest = ?", (digest,)):
+            count, size = db.run("SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0) FROM chunks WHERE digest = ?", (chunk_key(encoding, digest),))[0]
+            if (count, size) == (chunks, stored_size):
+                return encoding, stored_size, chunks
+    return None
+
+
+def drop_if_unused(db, digest, encoding):
+    """Deletes the chunk rows of these bytes in this encoding when no row of tools or artifacts holds them any more. Returns how many chunk rows went."""
+    used = db.run("SELECT (SELECT COUNT(*) FROM tools WHERE digest = ?1 AND encoding = ?2)"
+                  " + (SELECT COUNT(*) FROM artifacts WHERE digest = ?1 AND encoding = ?2)", (digest, encoding))[0][0]
+    if used:
+        return 0
+    key = chunk_key(encoding, digest)
+    count = db.run("SELECT COUNT(*) FROM chunks WHERE digest = ?", (key,))[0][0]
+    db.run("DELETE FROM chunks WHERE digest = ?", (key,))
+    return count
+
+
 def provenance(t, label):
     """The tool's provenance as JSON text. Stops the upload when it is missing or not true."""
 
@@ -538,24 +564,32 @@ def upload(db, out, list_file):
                     db.run("UPDATE tools SET provenance = ?" + where, (origin, *key))
                     print(f"have {label}: recorded its provenance")
                 continue
-        stored = pack(data, encoding, work)
-        if encoding != "identity" and len(stored) >= len(data) * 0.95:
-            encoding, stored = "identity", data  # less than 5 percent gain: the bytes as they are
-        count = put(db, chunk_key(encoding, digest), stored)
+        replaced = db.run(f"SELECT digest, encoding FROM {table}" + where, key)  # the row that this one takes the place of, if any
+        held = stored_already(db, digest)
+        if held:  # another row has these bytes: the row alone is written (an artifact of a new patch set, the same module)
+            encoding, stored_size, count = held
+            note = f"row only, the {count} chunks are stored ({encoding})"
+        else:
+            stored = pack(data, encoding, work)
+            if encoding != "identity" and len(stored) >= len(data) * 0.95:
+                encoding, stored = "identity", data  # less than 5 percent gain: the bytes as they are
+            count, stored_size = put(db, chunk_key(encoding, digest), stored), len(stored)
+            note = f"{len(data)} bytes as {stored_size} ({encoding}) in {count} chunks"
         if table == "artifacts":
             db.run(
                 "INSERT OR REPLACE INTO artifacts (module, engine, patch_set, compiler, settings, target, cpu,"
                 " digest, size, stored_size, encoding, chunks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (*key, digest, len(data), len(stored), encoding, count),
+                (*key, digest, len(data), stored_size, encoding, count),
             )
         else:
             db.run(
                 "INSERT OR REPLACE INTO tools (name, version, target, digest, size, chunks, file, source, smoke,"
                 " provenance, env, encoding, stored_size) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (*key, digest, len(data), count, pathlib.Path(t["file"]).name, t["source"], t["smoke"], origin, env,
-                 encoding, len(stored)),
+                 encoding, stored_size),
             )
-        print(f"sent {label}: {len(data)} bytes as {len(stored)} ({encoding}) in {count} chunks", flush=True)
+        gone = sum(drop_if_unused(db, d, e) for d, e in replaced if (d, e) != (digest, encoding))  # the old bytes, after the row
+        print(f"{'row' if held else 'sent'} {label}: {note}" + (f"; {gone} chunks of the replaced bytes are deleted" if gone else ""), flush=True)
 
 
 def stored_bytes(db, digest, encoding, chunks):
@@ -599,11 +633,7 @@ def recompress(db, out):
                 continue
             new = put(db, chunk_key(encoding, digest), stored)
             db.run(f"UPDATE {table} SET encoding = ?, stored_size = ?, chunks = ?" + where, (encoding, len(stored), new, *key))
-            used = db.run(
-                "SELECT (SELECT COUNT(*) FROM tools WHERE digest = ?1 AND encoding = 'identity')"
-                " + (SELECT COUNT(*) FROM artifacts WHERE digest = ?1 AND encoding = 'identity')", (digest,))[0][0]
-            if used == 0:
-                db.run("DELETE FROM chunks WHERE digest = ?", (digest,))
+            drop_if_unused(db, digest, "identity")
             print(f"packed {label}: {size} bytes as {len(stored)} ({encoding})", flush=True)
     print("recompressed")
 
