@@ -677,7 +677,7 @@ fn a_smoke_job_that_fails_puts_the_old_program_back() {
     let outcome = update_node(&fleet, "box", &programs, false);
     let Outcome::Failed(why) = &outcome else { panic!("{outcome:?}") };
     assert!(why.contains("the old program is back"), "{why}");
-    assert!(why.contains("the smoke job failed"), "{why}");
+    assert_eq!(why.matches("the smoke job failed").count(), 1, "{why}");
     assert_eq!(fleet.said().last().unwrap(), "restore");
     assert!(!outcome.is_ok());
 }

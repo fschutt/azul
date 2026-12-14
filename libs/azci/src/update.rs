@@ -771,7 +771,9 @@ pub fn update_node(
         return Outcome::Failed(put_back("the program there is not the one that was sent".to_string()));
     }
     if let Err(why) = fleet.smoke(name) {
-        return Outcome::Failed(put_back(format!("the smoke job failed: {why}")));
+        // the node's own text already begins with it: say it once
+        let why = if why.starts_with("the smoke job failed") { why } else { format!("the smoke job failed: {why}") };
+        return Outcome::Failed(put_back(why));
     }
     let after = fleet.facts(name).map(|text| parse_reported(&text)).unwrap_or_default();
     let now_runs = if after.azci.is_empty() { format!("sha384 {}", short(&program.sha384)) } else { after.azci.clone() };
