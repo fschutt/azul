@@ -34,7 +34,7 @@ fn add(bench: &Bench, version: u64, page: &str) -> [u8; 32] {
 
 fn info(host: &str, live: Option<u64>) -> SiteInfo {
     let version = |number: u64| VersionRef { version: number, root: format!("{number:064x}") };
-    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: live.map(version), staged: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 2048, changed: NOW - 120, follows: None, certificate: None, problem: None }
+    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: live.map(version), staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 2048, changed: NOW - 120, follows: None, certificate: None, problem: None }
 }
 
 fn down(name: &str, why: &str) -> ProxySites {
@@ -92,6 +92,7 @@ fn a_row_goes_to_json_and_back_and_a_row_that_is_none_is_refused() {
     let mut full = info("a.test", Some(7));
     full.mode = "staged".to_string();
     full.staged = vec![VersionRef { version: 8, root: "ab".repeat(32) }];
+    full.older = vec![VersionRef { version: 5, root: "ee".repeat(32) }, VersionRef { version: 6, root: "ff".repeat(32) }];
     full.rollout = Some(RolloutInfo { percent: 5, new_version: Some(8), new_root: "ab".repeat(32), old_version: None, old_root: Some("cd".repeat(32)) });
     full.previews = PreviewInfo { count: 2, open: 1, last_end: NOW + 60 };
     full.follows = Some("pages/site.sdt".to_string());
@@ -382,4 +383,95 @@ mod remote {
         assert_eq!(found.hosts(), ["a.test"]);
         assert!(none.scripts().is_empty());
     }
+}
+
+#[test]
+fn the_kept_versions_older_than_the_live_one_are_the_way_back() {
+    let bench = bench();
+    let one = add(&bench, 1, "<h1>one</h1>");
+    let two = add(&bench, 2, "<h1>two</h1>");
+    let three = add(&bench, 3, "<h1>three</h1>");
+    bench.store.set_current(&version_name(2, &two)).unwrap();
+    let info = &collect(&bench.proxy, NOW, None).unwrap()[0];
+    assert_eq!(info.older, [VersionRef { version: 1, root: hex(&one) }]);
+    assert_eq!(info.staged, [VersionRef { version: 3, root: hex(&three) }]);
+    assert_eq!(SiteInfo::from_json(&info.to_json()).as_ref(), Some(info));
+    // a server of an earlier version of the program does not say what it keeps: nothing is known to be kept
+    let mut json = info.to_json();
+    json.as_object_mut().unwrap().remove("older");
+    assert!(SiteInfo::from_json(&json).unwrap().older.is_empty());
+}
+
+#[test]
+fn the_versions_the_servers_name_are_found_by_number_and_a_number_with_two_contents_is_refused() {
+    let mut one = info("a.test", Some(7));
+    one.older = vec![VersionRef { version: 6, root: format!("{:064x}", 6) }];
+    one.staged = vec![VersionRef { version: 8, root: format!("{:064x}", 8) }];
+    let mut two = one.clone();
+    two.staged.push(VersionRef { version: 9, root: format!("{:064x}", 9) });
+    let listing = Listing { proxies: vec![proxy("one", vec![one.clone()]), proxy("two", vec![two]), down("three", "no ssh")] };
+    let versions = listing.versions_of("a.test").unwrap();
+    assert_eq!(versions.iter().map(|one| one.version).collect::<Vec<_>>(), [6, 7, 8, 9]);
+    assert!(listing.versions_of("other.test").unwrap().is_empty());
+    let (row, agree) = listing.held("a.test").unwrap();
+    assert_eq!(row.host, "a.test");
+    assert!(!agree, "one server has a version more");
+    let mut clash = one.clone();
+    clash.staged = vec![VersionRef { version: 8, root: format!("{:064x}", 88) }];
+    let split = Listing { proxies: vec![proxy("one", vec![one]), proxy("two", vec![clash])] };
+    let why = split.versions_of("a.test").unwrap_err();
+    assert!(why.contains("number 8") && why.contains("a.test"), "{why}");
+    let mut rolling = info("a.test", Some(7));
+    rolling.rollout = Some(RolloutInfo { percent: 5, new_version: Some(8), new_root: "08".repeat(32), old_version: Some(7), old_root: Some(format!("{:064x}", 7)) });
+    let found = Listing { proxies: vec![proxy("one", vec![rolling])] }.versions_of("a.test").unwrap();
+    assert_eq!(found.iter().map(|one| one.version).collect::<Vec<_>>(), [7, 8], "the two versions of a rollout are named too");
+}
+
+fn staged_site() -> SiteInfo {
+    let mut site = info("a.test", Some(3));
+    site.mode = "staged".to_string();
+    site.older = vec![VersionRef { version: 2, root: format!("{:064x}", 2) }];
+    site.staged = vec![VersionRef { version: 4, root: format!("{:064x}", 4) }, VersionRef { version: 5, root: format!("{:064x}", 5) }];
+    site
+}
+
+#[test]
+fn a_rollout_that_is_not_told_the_versions_takes_the_newest_staged_one_and_the_live_one() {
+    let site = staged_site();
+    assert_eq!(site.default_new().unwrap().version, 5);
+    assert_eq!(site.default_old().unwrap().version, 3);
+    let mut sharing = site.clone();
+    sharing.rollout = Some(RolloutInfo { percent: 25, new_version: Some(4), new_root: format!("{:064x}", 4), old_version: Some(3), old_root: Some(format!("{:064x}", 3)) });
+    assert_eq!(sharing.default_new().unwrap().version, 4, "the share that is on goes on with its own version, not the newest");
+    assert_eq!(sharing.default_old().unwrap().version, 3);
+    sharing.rollout.as_mut().unwrap().percent = 100;
+    assert_eq!(sharing.default_new().unwrap().version, 5, "a share of 100 is done");
+    let nothing = info("a.test", Some(3));
+    let why = nothing.default_new().unwrap_err();
+    assert!(why.contains("nothing is staged for a.test") && why.contains("azproxy deploy FOLDER"), "{why}");
+    let nothing_live = SiteInfo { live: None, ..info("a.test", None) };
+    assert!(nothing_live.default_old().unwrap_err().contains("nothing is live for a.test yet"));
+}
+
+#[test]
+fn going_back_is_to_the_old_version_of_the_share_that_is_on_else_to_the_kept_version_below_the_live_one() {
+    let mut site = staged_site();
+    site.rollout = Some(RolloutInfo { percent: 25, new_version: Some(4), new_root: format!("{:064x}", 4), old_version: Some(3), old_root: Some(format!("{:064x}", 3)) });
+    let back = site.way_back().unwrap();
+    assert_eq!((back.from_number, back.to_number), (Some(4), Some(3)));
+    assert_eq!(back.words("a.test"), "a.test: everybody is back on v3. v4 stays on the servers and nobody sees it.");
+    // after 100 the new version is live and the old one is the kept version below it
+    let mut done = staged_site();
+    done.live = Some(VersionRef { version: 4, root: format!("{:064x}", 4) });
+    done.older = vec![VersionRef { version: 2, root: format!("{:064x}", 2) }, VersionRef { version: 3, root: format!("{:064x}", 3) }];
+    done.staged = Vec::new();
+    done.rollout = Some(RolloutInfo { percent: 100, new_version: Some(4), new_root: format!("{:064x}", 4), old_version: None, old_root: None });
+    let back = done.way_back().unwrap();
+    assert_eq!((back.from_number, back.to_number, back.to_root.as_str()), (Some(4), Some(3), format!("{:064x}", 3).as_str()));
+    // nothing older is kept
+    let mut first = info("a.test", Some(1));
+    first.older = Vec::new();
+    let why = first.way_back().unwrap_err();
+    assert!(why.contains("no older version on the servers") && why.contains("keep the last 3"), "{why}");
+    assert!(info("a.test", None).way_back().is_err());
 }

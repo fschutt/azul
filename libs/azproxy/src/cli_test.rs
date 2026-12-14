@@ -1052,7 +1052,7 @@ fn a_deploy_remembers_the_folder_and_needs_neither_site_nor_network_the_second_t
     let first = dir.path().join("first.sdt");
     let (code, out, err) = go(&env, &format!("deploy {} --site pages.test --no-push --out {}", site.display(), first.display()));
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains("for the network main (1 proxy,"), "{out}");
+    assert!(out.contains("for the network main (1 proxy,") && out.contains("version 1, root"), "a new site starts at 1: {out}");
     assert_eq!(out.lines().last().unwrap(), format!("Next: azproxy push {} --network main --site pages.test", first.display()));
     let kept = folders::read(&home, "pages.test").unwrap().unwrap();
     assert_eq!((kept.network.as_str(), kept.staging, kept.folder.clone()), ("main", folders::Staging::New, folders::normal(&site)));
@@ -1063,7 +1063,7 @@ fn a_deploy_remembers_the_folder_and_needs_neither_site_nor_network_the_second_t
     let second = dir.path().join("second.sdt");
     let (code, out, err) = go(&env, &format!("deploy {} --no-push --out {}", site.display(), second.display()));
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains("for the network main"), "{out}");
+    assert!(out.contains("for the network main") && out.contains("version 2, root"), "the versions of a site are counted: {out}");
     assert_eq!(builds::read(&home, "pages.test").unwrap().len(), 2, "it was packaged as the same site");
     assert!(second.is_file());
 
@@ -1109,4 +1109,57 @@ fn a_deploy_says_what_is_missing_when_it_cannot_find_out_for_itself() {
     let (code, _, err) = go(&env, &format!("deploy {} --site pages.test --no-push", site.display()));
     assert_eq!(code, 64);
     assert!(err.contains("say where the file goes: --out FILE"), "{err}");
+}
+
+#[test]
+fn a_rollout_without_numbers_finds_the_site_and_the_versions_on_the_servers_and_says_when_there_is_nothing() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (root, _) = state_with_a_site(&dir, &env);
+    // the only site the servers have is the site; nothing is staged, so there is nothing to give a share of
+    let (code, out, err) = go(&env, &format!("rollout 5 --root {}", root.display()));
+    assert_eq!(code, 2, "{out}");
+    assert!(err.contains("rollout: nothing is staged for local on the servers") && err.contains("azproxy deploy FOLDER"), "{err}");
+    let (code, _, err) = go(&env, &format!("preview --site local --root {}", root.display()));
+    assert_eq!(code, 2);
+    assert!(err.contains("preview: nothing is staged for local"), "{err}");
+    // nothing older is kept, so there is no way back
+    let (code, _, err) = go(&env, &format!("rollback --root {}", root.display()));
+    assert_eq!(code, 2);
+    assert!(err.contains("rollback: local has no older version on the servers to go back to"), "{err}");
+    // a version that nobody has is refused with the numbers this computer knows
+    let (code, _, err) = go(&env, &format!("rollout 100 --site local --version 99 --root {}", root.display()));
+    assert_eq!(code, 2);
+    assert!(err.contains("no build 99 of local") && err.contains("the servers that answered do not have it either"), "{err}");
+    // naming both versions needs no server at all
+    for line in ["rollout", "rollout many", "rollout 101", "rollback extra"] {
+        let (code, _, _) = go(&env, line);
+        assert_eq!(code, 64, "{line}");
+    }
+}
+
+#[test]
+fn a_rollout_that_is_not_told_which_servers_says_so_before_it_asks_anybody() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (_home, _site) = deploy_bench(&dir, &env, &[]);
+    let (code, _, err) = go(&env, "rollout 5 --site a.test");
+    assert_eq!(code, 64);
+    assert!(err.contains("say which servers: --network NAME, --proxy NAME or --root DIR") && err.contains("azproxy network create"), "{err}");
+    let dir = TempDir::new("azproxy-cli");
+    let env = self::env(&dir);
+    let (_home, _site) = deploy_bench(&dir, &env, &["east", "west"]);
+    for (line, command) in [("rollout 5", "rollout"), ("preview", "preview"), ("rollback", "rollback")] {
+        let (code, _, err) = go(&env, &format!("{line} --site a.test"));
+        assert_eq!(code, 64, "{line}");
+        assert!(err.contains(&format!("{command}: say which network: --network NAME (the networks: east, west)")), "{err}");
+    }
+    // a folder that is two sites says which one to name
+    let site = dir.path().join("site");
+    for host in ["a.test", "b.test"] {
+        assert_eq!(go(&env, &format!("deploy {} --site {host} --network east --no-push --out {}", site.display(), dir.path().join("x.sdt").display())).0, 0);
+    }
+    let here = Home::new(env.home.clone().unwrap());
+    let found = folders::of_folder(&here, &site).unwrap();
+    assert_eq!(found.len(), 2);
 }

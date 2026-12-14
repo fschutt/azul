@@ -83,6 +83,10 @@ azproxy status --network main
   The first version goes live at once; after it the site is in the mode `staged`, so a new version is kept on every server
   until `rollout` names who sees it, and the version that is live keeps answering. `site mode HOST auto` turns that off for
   the site. Without `--out` the file is kept in the folder of azproxy (`builds/HOST.sdt`).
+* A site counts its versions: 1, 2, 3 (a deploy takes one more than the highest that this computer built or that a server
+  holds). `azproxy rollout 5`, `azproxy preview` and `azproxy rollback` need no numbers when they are run in the folder
+  that was deployed: the servers say which version is staged and which is live, so a version that CI or another computer
+  built can be rolled out too. `rollback` puts everybody back on the version before; the new one stays on the servers.
 * One file, one key slot for each proxy. A page that is packaged for a network is sealed to the key of every proxy of it and
   to the key of the owner. Each proxy opens the file with its own key. No key is shared: the secret half of the key of a
   proxy stays on its server.

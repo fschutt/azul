@@ -58,6 +58,14 @@ impl Parsed {
         self.flags.iter().rev().find(|(flag, _)| *flag == name).and_then(|(_, value)| value.as_deref())
     }
 
+    /// The same words with one flag more: what a command was not told and found out for itself.
+    #[must_use]
+    pub fn with(&self, name: &'static str, value: &str) -> Parsed {
+        let mut more = self.clone();
+        more.flags.push((name, Some(value.to_string())));
+        more
+    }
+
     /// Every value of the flag, in order.
     #[must_use]
     pub fn values(&self, name: &str) -> Vec<&str> {

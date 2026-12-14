@@ -186,8 +186,10 @@ fn probe_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
 }
 
 /// Makes the file of `folder` for `to`, from the flags that say what goes into it (`package` and `deploy` have the same).
-fn make_package(parsed: &Parsed, env: &Env, folder: &str, target: &str, to: Recipients<'_>, site: Option<&str>, err: &mut dyn Write) -> Result<package::Packaged, Failure> {
-    let version = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
+/// `learned` are the numbers of the versions that the servers hold for the site (a build that this computer did not make).
+#[allow(clippy::too_many_arguments)]
+fn make_package(parsed: &Parsed, env: &Env, folder: &str, target: &str, to: Recipients<'_>, site: Option<&str>, learned: &[u64], err: &mut dyn Write) -> Result<package::Packaged, Failure> {
+    let named = parsed.value("version").map(|text| text.parse::<u64>().map_err(|_| Failure::usage("--version is a whole number"))).transpose()?;
     let block_log2 = parsed
         .value("block-log2")
         .map(|text| {
@@ -201,6 +203,12 @@ fn make_package(parsed: &Parsed, env: &Env, folder: &str, target: &str, to: Reci
     limits.set_all(&parsed.values("limit"))?;
     let allow: Vec<String> = parsed.values("allow").iter().map(|path| if path.starts_with('/') { (*path).to_string() } else { format!("/{path}") }).collect();
     let home = home_of(env)?;
+    // A site counts its versions: 1, 2, 3. Without --site the version is the time (it rises with every build).
+    let version = match (named, site.filter(|host| crate::store::valid_site_name(host))) {
+        (Some(number), _) => Some(number),
+        (None, Some(host)) => Some(counted_version(&home, host, learned)?),
+        (None, None) => None,
+    };
     let request = Request { folder: Path::new(folder), out: Path::new(target), to, site, version, name: parsed.value("name"), allow, block_log2, now: env.now };
     let made = package::package(&home, &request, &limits.sdt, &mut azul_crypto::rng::OsRng)?;
     for note in &made.notes {
@@ -213,6 +221,21 @@ fn make_package(parsed: &Parsed, env: &Env, folder: &str, target: &str, to: Reci
         }
     }
     Ok(made)
+}
+
+/// The next number of a site: one more than the highest that this computer built or that a server holds, 1 for a new site.
+fn counted_version(home: &Home, host: &str, learned: &[u64]) -> Result<u64, Failure> {
+    let built = builds::read(home, host)?.iter().map(|build| build.version).max();
+    Ok(learned.iter().copied().chain(built).max().map_or(1, |top| top.saturating_add(1)))
+}
+
+/// The numbers of the versions of `site` that the servers of the network hold, and the number of the live one; nothing when
+/// they cannot be asked (the list of this computer is then all there is to count from).
+fn learned_versions(scoped: &Parsed, env: &Env, site: &str) -> (Vec<u64>, Option<u64>) {
+    let mut servers = Servers::new(scoped, env);
+    let Ok(listing) = servers.listing() else { return (Vec::new(), None) };
+    let numbers = listing.versions_of(site).map(|versions| versions.iter().map(|one| one.version).collect()).unwrap_or_default();
+    (numbers, listing.held(site).and_then(|(row, _)| row.live.as_ref().map(|live| live.version)))
 }
 
 /// The line that says what was made.
@@ -233,7 +256,7 @@ fn package_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         (None, Some(network)) => Recipients::Network(network),
     };
     let target = parsed.value("out").ok_or_else(|| Failure::usage("package: say where the file goes: --out FILE"))?;
-    let made = make_package(parsed, env, folder, target, to, parsed.value("site"), err)?;
+    let made = make_package(parsed, env, folder, target, to, parsed.value("site"), &[], err)?;
     let next = match to {
         Recipients::Proxy(proxy) => match home_of(env)?.record(proxy)?.object {
             Some(object) if object.starts_with("http") => format!("Next: publish {target} at the link {object}, or: azproxy push {target} --proxy {proxy}"),
@@ -339,7 +362,9 @@ fn deploy_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn
     let net = networks::members_of(&home, &network)?;
     let before = builds::read(&home, &site)?.last().map(|build| build.version);
     let to = Recipients::Network(&network);
-    let made = make_package(parsed, env, folder, &target, to, Some(&site), err)?;
+    let (learned, live_now) = if parsed.has("no-push") { (Vec::new(), None) } else { learned_versions(&parsed.with("network", &network), env, &site) };
+    let before = live_now.or(before);
+    let made = make_package(parsed, env, folder, &target, to, Some(&site), &learned, err)?;
     say(out, &packaged_line(folder, to, &made))?;
     let folder_path = folders::normal(Path::new(folder));
     let mut binding = match remembered {
@@ -1147,28 +1172,196 @@ fn percent_of(text: &str) -> Result<u8, Failure> {
     text.strip_suffix('%').unwrap_or(text).parse::<u8>().ok().filter(|percent| *percent <= 100).ok_or_else(|| Failure::usage("rollout: the share is a whole number from 0 to 100"))
 }
 
+/// What a command that signs a rollout, a preview or a way back was not told, found out from the folder it is run in and from
+/// the networks of this computer: the site (the one this folder was deployed as) and which servers (the network of that site,
+/// else the only network there is). A command that says it itself is not changed. Nothing is asked of a server here.
+fn pointed(command: &str, parsed: &Parsed, home: &Home) -> Result<Parsed, Failure> {
+    let mut found = parsed.clone();
+    let mut binding: Option<folders::Binding> = None;
+    match parsed.value("site") {
+        Some(site) => binding = folders::read(home, host_of_site(command, site)?)?,
+        None => match folders::of_folder(home, Path::new("."))?.as_slice() {
+            [one] => {
+                found = found.with("site", &one.host);
+                binding = Some(one.clone());
+            }
+            [] => {}
+            many => return Err(Failure::usage(format!("{command}: this folder was deployed as more than one site ({}): say which with --site HOST", many.iter().map(|one| one.host.as_str()).collect::<Vec<_>>().join(", ")))),
+        },
+    }
+    if !(parsed.has("proxy") || parsed.has("network") || parsed.has("root")) {
+        let network = match &binding {
+            Some(binding) => binding.network.clone(),
+            None => match home.network_names().as_slice() {
+                [one] => one.clone(),
+                [] => return Err(Failure::usage(format!("{command}: say which servers: --network NAME, --proxy NAME or --root DIR. There is no network yet: azproxy network create main PROXY..."))),
+                many => return Err(Failure::usage(format!("{command}: say which network: --network NAME (the networks: {})", many.join(", ")))),
+            },
+        };
+        found = found.with("network", &network);
+    }
+    Ok(found)
+}
+
+/// The servers of a command, asked once and only when something has to be learned from them (a command that is told the
+/// site and the versions, and signs to a file, needs no server).
+struct Servers<'a> {
+    parsed: &'a Parsed,
+    env: &'a Env,
+    listing: Option<sitelist::Listing>,
+}
+
+impl<'a> Servers<'a> {
+    fn new(parsed: &'a Parsed, env: &'a Env) -> Self {
+        Self { parsed, env, listing: None }
+    }
+
+    /// What every server of the command says for every site.
+    fn listing(&mut self) -> Result<&sitelist::Listing, Failure> {
+        if self.listing.is_none() {
+            self.listing = Some(site_listing(self.parsed, self.env, None)?.0);
+        }
+        self.listing.as_ref().ok_or_else(|| Failure::new(exit::FAILED, "no-listing", "the servers were not asked"))
+    }
+
+    /// The only site the servers have, when the command was not told which.
+    fn only_site(&mut self, command: &str) -> Result<String, Failure> {
+        let hosts = self.listing()?.hosts();
+        match hosts.as_slice() {
+            [one] => Ok(one.clone()),
+            [] => Err(Failure::new(exit::REFUSED, "no-site", format!("{command}: no server that answered has a site yet. Deploy one: azproxy deploy FOLDER --site HOST"))),
+            many => Err(Failure::usage(format!("{command}: say the site: --site HOST (the sites on the servers: {})", many.join(", ")))),
+        }
+    }
+
+    /// What the servers hold for `host`, when they hold the same.
+    fn held(&mut self, command: &str, host: &str) -> Result<sitelist::SiteInfo, Failure> {
+        let listing = self.listing()?;
+        match listing.held(host) {
+            None => {
+                let why: Vec<String> = listing.proxies.iter().filter_map(|proxy| proxy.sites.as_ref().err().map(|why| format!("{}: {why}", proxy.proxy))).collect();
+                if why.is_empty() {
+                    Err(Failure::new(exit::REFUSED, "unknown-site", format!("{command}: no server has a site {host}. Deploy it: azproxy deploy FOLDER --site {host}")))
+                } else {
+                    Err(Failure::new(exit::TRY_LATER, "servers-not-asked", format!("{command}: no server could be asked ({}): say the versions yourself with --version and --old", why.join("; "))))
+                }
+            }
+            Some((row, true)) => Ok(row.clone()),
+            Some((_, false)) => Err(Failure::new(exit::REFUSED, "servers-differ", format!("{command}: the servers do not agree about {host} ({}). Send the same version to all of them again (azproxy deploy FOLDER), or say the versions yourself with --version and --old", listing.agreement(host)))),
+        }
+    }
+
+    /// The root of the version `number` of `host`: from the builds of this computer, else from what the servers name (a version
+    /// that CI or another computer built).
+    fn root_of(&mut self, home: &Home, host: &str, number: u64) -> Result<[u8; 32], Failure> {
+        let local = match builds::root_of(home, host, number) {
+            Ok(root) => return Ok(root),
+            Err(local) if local.code == "unknown-version" => local,
+            Err(other) => return Err(other),
+        };
+        let Ok(listing) = self.listing() else { return Err(local) };
+        match listing.versions_of(host) {
+            Ok(versions) => versions.iter().find(|one| one.version == number).and_then(|one| azlin_sdt::text::unhex::<32>(&one.root)).ok_or_else(|| Failure::new(exit::REFUSED, "unknown-version", format!("{}; the servers that answered do not have it either", local.message))),
+            Err(why) => Err(Failure::new(exit::REFUSED, "versions-differ", why)),
+        }
+    }
+}
+
+fn root_of_ref(command: &str, one: &sitelist::VersionRef) -> Result<[u8; 32], Failure> {
+    azlin_sdt::text::unhex::<32>(&one.root).ok_or_else(|| Failure::new(exit::FAILED, "bad-root", format!("{command}: a server named the version {} with a root that is no hash", one.version)))
+}
+
 fn rollout_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let text = parsed.positionals.first().ok_or_else(|| Failure::usage("rollout: the share is needed, a whole number from 0 to 100. Try: azproxy help rollout"))?;
     let percent = percent_of(text)?;
-    let host = records_site("rollout", parsed)?;
-    let version = parsed.value("version").ok_or_else(|| Failure::usage("rollout: say the version that gets the share: --version N. Try: azproxy help rollout"))?;
     let home = home_of(env)?;
-    let new = builds::root_of(&home, host, build_number("rollout", "version", version)?)?;
-    let old = match (parsed.value("old"), percent) {
-        (Some(number), _) => Some(builds::root_of(&home, host, build_number("rollout", "old", number)?)?),
-        (None, 100) => None,
-        (None, _) => return Err(Failure::usage("rollout: below 100% the rest of the visitors get an old version: name it with --old N")),
+    let told = parsed;
+    let parsed = &pointed("rollout", told, &home)?;
+    let mut servers = Servers::new(parsed, env);
+    let host = match parsed.value("site") {
+        Some(host) => host_of_site("rollout", host)?.to_string(),
+        None => servers.only_site("rollout")?,
+    };
+    let number = |flag: &str| parsed.value(flag).map(|text| build_number("rollout", flag, text)).transpose();
+    let (named_new, named_old) = (number("version")?, number("old")?);
+    // What was not named is what the servers hold: the version that is staged, and the one that is live.
+    let row = if named_new.is_none() || (named_old.is_none() && percent < 100) { Some(servers.held("rollout", &host)?) } else { None };
+    let refused = |why: String| Failure::new(exit::REFUSED, "nothing-to-roll-out", format!("rollout: {why}"));
+    let (new_number, new) = match (named_new, &row) {
+        (Some(number), _) => (Some(number), servers.root_of(&home, &host, number)?),
+        (None, Some(row)) => {
+            let one = row.default_new().map_err(refused)?;
+            (Some(one.version), root_of_ref("rollout", &one)?)
+        }
+        (None, None) => return Err(Failure::usage("rollout: say the version that gets the share: --version N. Try: azproxy help rollout")),
+    };
+    let (old_number, old) = match (named_old, &row, percent) {
+        (Some(number), _, _) => (Some(number), Some(servers.root_of(&home, &host, number)?)),
+        (None, _, 100) => (None, None),
+        (None, Some(row), _) => {
+            let one = row.default_old().map_err(refused)?;
+            (Some(one.version), Some(root_of_ref("rollout", &one)?))
+        }
+        (None, None, _) => return Err(Failure::usage("rollout: below 100% the rest of the visitors get an old version: name it with --old N")),
     };
     if old == Some(new) {
         return Err(Failure::usage("rollout: --version and --old are the same build"));
     }
     let aims = aims_of("rollout", parsed, &home)?;
-    send_records_all(parsed, env, &aims, &home, &[Body::Rollout { host: host.to_string(), new, old, percent }], false, out, err)
+    let status = send_records_each(parsed, env, &aims, &home, &[Body::Rollout { host: host.clone(), new, old, percent }], false, out, err)?;
+    if parsed.value("out").is_none() {
+        let version = |number: Option<u64>| number.map_or_else(|| "the other version".to_string(), |number| format!("v{number}"));
+        let (new_name, old_name) = (version(new_number), version(old_number));
+        say(
+            out,
+            &match percent {
+                100 => format!("{host}: {new_name} is live for everybody\n"),
+                0 => format!("{host}: everybody is back on {old_name}. {new_name} stays on the servers and nobody sees it.\n"),
+                _ => format!("{host}: {new_name} to {percent} of every 100 visitors, {old_name} to the rest\n"),
+            },
+        )?;
+        let scope = scope_words(told);
+        match sitelist::ROLLOUT_STEPS.iter().copied().find(|step| *step > percent) {
+            Some(step) if percent > 0 => next_line(out, &format!("azproxy rollout {step} --site {host}{scope}   (to undo: azproxy rollback --site {host}{scope})"))?,
+            _ => next_line(out, &format!("azproxy site list{}", scope_words(parsed)))?,
+        }
+    }
+    Ok(status)
+}
+
+fn rollback_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let home = home_of(env)?;
+    let told = parsed;
+    let parsed = &pointed("rollback", told, &home)?;
+    let mut servers = Servers::new(parsed, env);
+    let host = match parsed.value("site") {
+        Some(host) => host_of_site("rollback", host)?.to_string(),
+        None => servers.only_site("rollback")?,
+    };
+    let row = servers.held("rollback", &host)?;
+    let back = row.way_back().map_err(|why| Failure::new(exit::REFUSED, "nothing-to-roll-back", format!("rollback: {why}")))?;
+    let new = azlin_sdt::text::unhex::<32>(&back.from_root).ok_or_else(|| Failure::new(exit::FAILED, "bad-root", "rollback: a server named a version with a root that is no hash"))?;
+    let old = azlin_sdt::text::unhex::<32>(&back.to_root).ok_or_else(|| Failure::new(exit::FAILED, "bad-root", "rollback: a server named a version with a root that is no hash"))?;
+    let aims = aims_of("rollback", parsed, &home)?;
+    let status = send_records_each(parsed, env, &aims, &home, &[Body::Rollout { host: host.clone(), new, old: Some(old), percent: 0 }], false, out, err)?;
+    if parsed.value("out").is_none() {
+        say(out, &format!("{}\n", back.words(&host)))?;
+        let folder = folders::read(&home, &host)?.map_or_else(|| "FOLDER".to_string(), |binding| binding.folder.display().to_string());
+        next_line(out, &format!("azproxy deploy {folder}   (when the fix is ready)"))?;
+    }
+    Ok(status)
 }
 
 fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let host = records_site("preview", parsed)?;
     let home = home_of(env)?;
+    let told = parsed;
+    let parsed = &pointed("preview", told, &home)?;
+    let mut servers = Servers::new(parsed, env);
+    let host = match parsed.value("site") {
+        Some(host) => host_of_site("preview", host)?.to_string(),
+        None => servers.only_site("preview")?,
+    };
+    let host = host.as_str();
     let versions = parsed.values("version");
     let mut grants: Vec<PreviewGrant> = Vec::new();
     let mut links: Vec<(String, String)> = Vec::new();
@@ -1178,9 +1371,6 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
             return Err(Failure::usage("preview: --revoke takes no --version and no --minutes"));
         }
     } else {
-        if versions.is_empty() {
-            return Err(Failure::usage("preview: say which version the browser sees: --version N (twice for two browsers), or --revoke. Try: azproxy help preview"));
-        }
         if versions.len() > MAX_GRANTS {
             return Err(Failure::usage(format!("preview: a site has at most {MAX_GRANTS} grants")));
         }
@@ -1191,9 +1381,18 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
             None => 60,
         };
         let until = env.now + minutes * 60;
+        // Without --version the browser sees the version that is next to be rolled out: the one of the share that is on, or
+        // the newest staged one.
+        let mut named: Vec<(u64, [u8; 32])> = Vec::new();
+        if versions.is_empty() {
+            let one = servers.held("preview", host)?.default_new().map_err(|why| Failure::new(exit::REFUSED, "nothing-to-preview", format!("preview: {why}")))?;
+            named.push((one.version, root_of_ref("preview", &one)?));
+        }
         for text in versions {
             let number = build_number("preview", "version", text)?;
-            let root = builds::root_of(&home, host, number)?;
+            named.push((number, servers.root_of(&home, host, number)?));
+        }
+        for (number, root) in named {
             let token = random::hex_token(&mut azul_crypto::rng::OsRng, 16)?;
             grants.push(PreviewGrant { root, token: plan::token_hash(host, &token), until });
             links.push((format!("version {number}"), format!("https://{host}/?azp-preview={token}")));
@@ -1426,6 +1625,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "site" => site_command(&parsed, env, &mut ask_on_terminal, out, err),
         "rollout" => rollout_command(&parsed, env, out, err),
         "preview" => preview_command(&parsed, env, out, err),
+        "rollback" => rollback_command(&parsed, env, out, err),
         "set" => set_command(&parsed, env, out, err),
         "package" => package_command(&parsed, env, out, err),
         "cert" => cert_command(&parsed, env, out, err),

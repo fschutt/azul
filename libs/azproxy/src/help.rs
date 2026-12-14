@@ -88,23 +88,29 @@ static SITE_FLAGS: [Flag; 6] = [
 ];
 
 static ROLLOUT_FLAGS: [Flag; 7] = [
-    Flag { name: "site", value: Some("HOST"), help: "the site, by its host (required)" },
-    Flag { name: "version", value: Some("N"), help: "the version that gets the share: the number of a build that azproxy package or azproxy deploy made on this computer with --site HOST (required)" },
-    Flag { name: "old", value: Some("N"), help: "the version that the rest of the visitors get (required below 100%; at 100% the new version goes live for everyone)" },
+    Flag { name: "site", value: Some("HOST"), help: "the site, by its host (default: the site this folder was deployed as, else the only site the servers have)" },
+    Flag { name: "version", value: Some("N"), help: "the version that gets the share: the number of a build (default: the version of the share that is on, else the newest staged one on the servers; any number the servers name will do, also one that CI built)" },
+    Flag { name: "old", value: Some("N"), help: "the version that the rest of the visitors get (default: the live one; at 100% the new version goes live for everyone and none is needed)" },
     RECORDS_PROXY_FLAG,
     RECORDS_ROOT_FLAG,
-    RECORDS_NETWORK_FLAG,
+    Flag { name: "network", value: Some("NAME"), help: "every proxy of this network, one after the other over ssh (default: the network this site was deployed to, else the only network there is); with --out, one file for each, named after the proxy (records.txt becomes records.NAME.txt)" },
     OUT_FLAG,
 ];
-
+static ROLLBACK_FLAGS: [Flag; 5] = [
+    Flag { name: "site", value: Some("HOST"), help: "the site, by its host (default: the site this folder was deployed as, else the only site the servers have)" },
+    RECORDS_PROXY_FLAG,
+    RECORDS_ROOT_FLAG,
+    Flag { name: "network", value: Some("NAME"), help: "every proxy of this network (default: the network this site was deployed to, else the only network there is)" },
+    OUT_FLAG,
+];
 static PREVIEW_FLAGS: [Flag; 8] = [
-    Flag { name: "site", value: Some("HOST"), help: "the site, by its host (required)" },
-    Flag { name: "version", value: Some("N"), help: "a version one browser may see: the number of a build that azproxy package or azproxy deploy made on this computer with --site HOST. Give it twice for two browsers: each gets its own link" },
+    Flag { name: "site", value: Some("HOST"), help: "the site, by its host (default: the site this folder was deployed as, else the only site the servers have)" },
+    Flag { name: "version", value: Some("N"), help: "a version one browser may see: the number of a build (default: the version that is next to be rolled out, the newest staged one; any number the servers name will do). Give it twice for two browsers: each gets its own link" },
     Flag { name: "minutes", value: Some("M"), help: "how long the links work: from 1 to 10080 minutes (7 days); default 60" },
     Flag { name: "revoke", value: None, help: "take back every link of the site" },
     RECORDS_PROXY_FLAG,
     RECORDS_ROOT_FLAG,
-    RECORDS_NETWORK_FLAG,
+    Flag { name: "network", value: Some("NAME"), help: "every proxy of this network, one after the other over ssh (default: the network this site was deployed to, else the only network there is)" },
     OUT_FLAG,
 ];
 
@@ -126,7 +132,7 @@ static PACKAGE_FLAGS: [Flag; 9] = [
     Flag { name: "network", value: Some("NAME"), help: "the network the file is for (azproxy help network); the file is sealed to the key of each of its proxies. Needs --site" },
     Flag { name: "site", value: Some("HOST"), help: "the site the page is for, when the proxy has more than one; each site has its own id. A network needs it" },
     Flag { name: "out", value: Some("FILE"), help: "the .sdt file to write; it is replaced when it is there (required)" },
-    Flag { name: "version", value: Some("N"), help: "the version of this build (default: the time now in seconds; every build of a page needs a higher one)" },
+    Flag { name: "version", value: Some("N"), help: "the version of this build (default with --site: one more than the highest build of the site that this computer made, 1 for a new site; without --site: the time now in seconds. Every build of a page needs a higher one)" },
     Flag { name: "name", value: Some("TEXT"), help: "the name of the page (default: the name of the folder)" },
     Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret (.env, *.pem, id_*, .git/) and goes into the page on purpose, as /PATH; can be given more than once" },
     Flag { name: "block-log2", value: Some("N"), help: "the size of a block as a power of two, from 18 (256 KiB) to 22 (4 MiB); default 20 (1 MiB). The file is made of whole blocks, so a small page, and a file just over a quarter of a block, waste less with a smaller block. A smaller block costs more rows: the block table and the tree hold a hash for every block. Use the same size for every build of a page: a build with another size shares no block with the one before" },
@@ -160,7 +166,7 @@ static DEPLOY_FLAGS: [Flag; 9] = [
     Flag { name: "network", value: Some("NAME"), help: "the network to put the page on (default: the one the site was deployed to, else the only network there is)" },
     Flag { name: "site", value: Some("HOST"), help: "the site, by its host (pages.example.org); the network keeps one id for it (default: the site this folder was deployed as before)" },
     Flag { name: "out", value: Some("FILE"), help: "the .sdt file to write; it is replaced when it is there (default: a file in the folder of azproxy; needed with --no-push)" },
-    Flag { name: "version", value: Some("N"), help: "the version of this build (default: the time now in seconds)" },
+    Flag { name: "version", value: Some("N"), help: "the version of this build (default: one more than the highest build of the site that this computer made or a server holds, 1 for a new site)" },
     Flag { name: "name", value: Some("TEXT"), help: "the name of the page (default: the name of the folder)" },
     Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret and goes into the page on purpose, as /PATH; can be given more than once" },
     Flag { name: "block-log2", value: Some("N"), help: "the size of a block as a power of two, from 18 to 22; default 20 (see: azproxy help package)" },
@@ -204,7 +210,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 31] = [
+pub static COMMANDS: [Command; 32] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -298,20 +304,29 @@ pub static COMMANDS: [Command; 31] = [
     Command {
         name: "rollout",
         summary: "give a new version to a share of the visitors (signed with the control key)",
-        usage: "rollout PERCENT --site HOST --version N [--old N] (--proxy NAME | --network NAME | --root DIR) [--out FILE]",
-        details: "A site in the mode staged (azproxy site mode) keeps each new file and shows it to nobody. This command says who sees it. PERCENT is a whole number from 0 to 100, with or without the %. At 5, five of every hundred visitors get the version N and the rest get the version OLD. At 100 everybody gets N: that is the release, and the first version of a site is released with 100 and no --old. At 0 everybody gets OLD again: that is the way back.\n\nVERSION and OLD are the numbers of builds that azproxy package or azproxy deploy made on this computer with --site HOST. The list is the file builds/HOST.txt in the folder of azproxy.\n\nA visitor stays on one version. The first request picks a bucket from 0 to 9999 and sets it in a cookie for a day. A client that sends no cookie gets its bucket from a hash of the site, the version, the address of its connection and its User-Agent. It gets the same version every time, from every proxy of the network. Visitors behind one address with one browser share a bucket, so for them the share is uneven; a CDN in front makes it uneven for every visitor of one edge. When the share rises, nobody goes back to the old version.\n\nWhile a share is on, the answers of the site are private to one visitor in a cache (Vary: Cookie, Cache-Control: private).\n\nNothing is atomic across proxies. A proxy that has not read the record yet answers by the old rule: the time is the next look at the control link (poll-seconds), or the loop of ssh over the members of a network. A proxy that does not have the version yet keeps serving what it served until the version is there and verified. azproxy status says what each proxy does.",
+        usage: "rollout PERCENT [--site HOST] [--version N] [--old N] [--proxy NAME | --network NAME | --root DIR] [--out FILE]",
+        details: "A site in the mode staged (azproxy site mode) keeps each new file and shows it to nobody. This command says who sees it. PERCENT is a whole number from 0 to 100, with or without the %. At 5, five of every hundred visitors get the version N and the rest get the version OLD. At 100 everybody gets N: that is the release, and the first version of a site is released with 100 and no --old. At 0 everybody gets OLD again: that is the way back.\n\nRun in the folder that was deployed, azproxy rollout 5 is all there is to type: the site is the one of the folder, the servers are its network, VERSION is the newest staged version on the servers and OLD is the live one. VERSION and OLD can be named by number: a build that azproxy package or azproxy deploy made on this computer with --site HOST (the file builds/HOST.txt in the folder of azproxy), or any version that the servers name, so a version that CI or another computer built can be rolled out too. The servers are asked only for what was not named. When they do not agree about the site, name the versions yourself.\n\nA visitor stays on one version. The first request picks a bucket from 0 to 9999 and sets it in a cookie for a day. A client that sends no cookie gets its bucket from a hash of the site, the version, the address of its connection and its User-Agent. It gets the same version every time, from every proxy of the network. Visitors behind one address with one browser share a bucket, so for them the share is uneven; a CDN in front makes it uneven for every visitor of one edge. When the share rises, nobody goes back to the old version.\n\nWhile a share is on, the answers of the site are private to one visitor in a cache (Vary: Cookie, Cache-Control: private).\n\nNothing is atomic across proxies. A proxy that has not read the record yet answers by the old rule: the time is the next look at the control link (poll-seconds), or the loop of ssh over the members of a network. A proxy that does not have the version yet keeps serving what it served until the version is there and verified. azproxy status says what each proxy does.",
         flags: &ROLLOUT_FLAGS,
         positionals: 1,
-        examples: &["azproxy rollout 100 --site pages.example.org --version 1 --network main", "azproxy rollout 5% --site pages.example.org --version 2 --old 1 --network main", "azproxy rollout 0 --site pages.example.org --version 2 --old 1 --network main"],
+        examples: &["azproxy rollout 5%", "azproxy rollout 100 --site pages.example.org --version 1 --network main", "azproxy rollout 5% --site pages.example.org --version 2 --old 1 --network main", "azproxy rollout 0 --site pages.example.org --version 2 --old 1 --network main"],
     },
     Command {
         name: "preview",
         summary: "let one browser see a version before it is live (signed with the control key)",
-        usage: "preview --site HOST (--version N... [--minutes M] | --revoke) (--proxy NAME | --network NAME | --root DIR) [--out FILE]",
+        usage: "preview [--site HOST] ([--version N]... [--minutes M] | --revoke) [--proxy NAME | --network NAME | --root DIR] [--out FILE]",
         details: "Prints one link for each --version. A browser that opens its link sees that version of the site, whatever share the rollout gives, until the grant ends: from 1 minute to 7 days, 60 minutes unless --minutes says more. The link is https://HOST/?azp-preview=TOKEN. The proxy answers it with a redirect to the same address without the token, and a cookie that holds the token. Two --version flags make two links: one browser on the new version and one on the old.\n\nThe token is made here and printed once. The record holds only a hash of it, so the proxy and the file of records cannot tell it, and this program keeps no copy. A link that matches no grant gets the ordinary answer, so a visitor cannot tell whether a link ever worked.\n\nEach run replaces every grant of the site. azproxy preview --revoke takes them all back: a browser that holds a cookie goes back to the ordinary rule. A site has at most 8 grants.\n\nWhile a link works, the answers of the site are private to one visitor in a cache (Vary: Cookie, Cache-Control: private). The version must be on the proxy: it is kept, because a version that a preview names is not removed.",
         flags: &PREVIEW_FLAGS,
         positionals: 0,
-        examples: &["azproxy preview --site pages.example.org --version 2 --network main", "azproxy preview --site pages.example.org --version 2 --version 1 --minutes 240 --network main", "azproxy preview --site pages.example.org --revoke --network main"],
+        examples: &["azproxy preview", "azproxy preview --site pages.example.org --version 2 --network main", "azproxy preview --site pages.example.org --version 2 --version 1 --minutes 240 --network main", "azproxy preview --site pages.example.org --revoke --network main"],
+    },
+    Command {
+        name: "rollback",
+        summary: "put every visitor back on the version before (signed with the control key)",
+        usage: "rollback [--site HOST] [--proxy NAME | --network NAME | --root DIR] [--out FILE]",
+        details: "Everybody gets the old version again, and the new version stays on the servers and nobody sees it. While a share is on (azproxy rollout 5) the old version is the one the rest of the visitors get; after the rollout reached 100 it is the kept version just below the live one. The servers keep the last 3 versions: when the one to go back to is gone, the sentence says so and the way is to deploy it again from its folder.\n\nIt is a rollout of 0 (azproxy help rollout) with the versions found out from the servers, so it needs the site in the mode staged. To go forward again: azproxy rollout 5.",
+        flags: &ROLLBACK_FLAGS,
+        positionals: 0,
+        examples: &["azproxy rollback", "azproxy rollback --site pages.example.org --network main"],
     },
     Command {
         name: "set",

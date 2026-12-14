@@ -358,6 +358,40 @@ has 'record-mode' "$base/auto-rollout.log"
 has 'azproxy site mode u.test staged' "$base/auto-rollout.log"
 same_on_both u.test '<h1>u two</h1>'
 
+echo "== versions are counted, a rollout needs no numbers, a version that CI built is named by the servers, and rollback"
+mkdir -p "$base/v"
+printf '<h1>v one</h1>' > "$base/v/index.html"
+(cd "$base/v" && "$azproxy" deploy . --site v.test 2>&1) | tee "$base/deploy-v1.log"
+has 'version 1, root' "$base/deploy-v1.log"
+has 'v.test: version 1 is live. From now on the site is in the mode staged' "$base/deploy-v1.log"
+printf '<h1>v two</h1>' > "$base/v/index.html"
+(cd "$base/v" && "$azproxy" deploy . 2>&1) | tee "$base/deploy-v2.log"
+has 'version 2, root' "$base/deploy-v2.log"
+has 'v.test: version 2 is on every server and nobody sees it yet; visitors still see version 1' "$base/deploy-v2.log"
+# a build that CI or another computer made: this computer has no line for it
+rm -f "$AZPROXY_HOME/builds/v.test.txt"
+printf '<h1>v three</h1>' > "$base/v/index.html"
+(cd "$base/v" && "$azproxy" deploy . 2>&1) | tee "$base/deploy-v3.log"
+has 'version 3, root' "$base/deploy-v3.log"
+has 'visitors still see version 1' "$base/deploy-v3.log"
+rm -f "$AZPROXY_HOME/builds/v.test.txt"
+(cd "$base/v" && "$azproxy" preview --minutes 5 2>&1) | tee "$base/v-preview.log"
+has 'version 3: https://v.test/?azp-preview=' "$base/v-preview.log"
+(cd "$base/v" && "$azproxy" rollout 5 2>&1) | tee "$base/v-rollout5.log"
+has 'v.test: v3 to 5 of every 100 visitors, v1 to the rest' "$base/v-rollout5.log"
+has 'one: applied rollout seq' "$base/v-rollout5.log"
+test "$(tail -n 1 "$base/v-rollout5.log" | cut -c1-31)" = 'Next: azproxy rollout 25 --site' || { echo "FAIL: the last line of rollout 5"; exit 1; }
+status_has '5% of the visitors get version 3, the rest get version 1' v.test 60
+(cd "$base/v" && "$azproxy" rollout 100 2>&1) | tee "$base/v-rollout100.log"
+has 'v.test: v3 is live for everybody' "$base/v-rollout100.log"
+status_has 'everyone gets version 3 (100%' v.test 60
+settle
+(cd "$base/v" && "$azproxy" rollback 2>&1) | tee "$base/v-rollback.log"
+has 'v.test: everybody is back on v2. v3 stays on the servers and nobody sees it.' "$base/v-rollback.log"
+has 'Next: azproxy deploy ' "$base/v-rollback.log"
+wait_both v.test '<h1>v three</h1>' '<h1>v two</h1>' 60
+status_has 'everyone gets version 2 (0% for version 3' v.test 60
+
 echo "== a version that this computer did not build is refused before anything is sent"
 if "$azproxy" rollout 100 --site s.test --version 99 --network main > "$base/unknown.log" 2>&1; then echo "FAIL: a rollout of a version that was never built was signed"; exit 1; fi
 has 'no build 99 of s.test' "$base/unknown.log"

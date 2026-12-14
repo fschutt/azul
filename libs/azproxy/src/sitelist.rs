@@ -100,6 +100,8 @@ pub struct SiteInfo {
     pub live: Option<VersionRef>,
     /// The versions that are kept and are newer than the live one (all of them while nothing is live).
     pub staged: Vec<VersionRef>,
+    /// The versions that are kept and are older than the live one: the way back (`rollback`).
+    pub older: Vec<VersionRef>,
     pub rollout: Option<RolloutInfo>,
     pub previews: PreviewInfo,
     /// The size of the files of the live version.
@@ -166,7 +168,10 @@ fn collect_site(store: &Store, host: &str, now: u64) -> SiteInfo {
             0
         }
     });
-    let staged: Vec<VersionRef> = store.versions().iter().filter_map(|name| version_of_name(name)).filter(|one| live.as_ref().is_none_or(|live| one.version > live.version)).collect();
+    let mut kept: Vec<VersionRef> = store.versions().iter().filter_map(|name| version_of_name(name)).collect();
+    kept.sort_by_key(|one| one.version);
+    let staged: Vec<VersionRef> = kept.iter().filter(|one| live.as_ref().is_none_or(|live| one.version > live.version)).cloned().collect();
+    let older: Vec<VersionRef> = kept.iter().filter(|one| live.as_ref().is_some_and(|live| one.version < live.version)).cloned().collect();
     let number = |root: &[u8; 32]| store.version_number(root);
     let rollout = plan.rollout.as_ref().map(|rollout| RolloutInfo { percent: rollout.percent, new_version: number(&rollout.new), new_root: hex(&rollout.new), old_version: rollout.old.as_ref().and_then(number), old_root: rollout.old.as_ref().map(|root| hex(root)) });
     let previews = PreviewInfo { count: plan.grants.len(), open: plan.grants.iter().filter(|grant| grant.until > now).count(), last_end: plan.grants.iter().map(|grant| grant.until).max().unwrap_or(0) };
@@ -187,6 +192,7 @@ fn collect_site(store: &Store, host: &str, now: u64) -> SiteInfo {
         },
         live,
         staged,
+        older,
         rollout,
         previews,
         bytes,
@@ -210,6 +216,7 @@ impl SiteInfo {
             "mode": self.mode,
             "live": self.live.as_ref().map(version_json),
             "staged": self.staged.iter().map(version_json).collect::<Vec<_>>(),
+            "older": self.older.iter().map(version_json).collect::<Vec<_>>(),
             "rollout": self.rollout.as_ref().map(|rollout| json!({
                 "percent": rollout.percent,
                 "new_version": rollout.new_version,
@@ -240,6 +247,8 @@ impl SiteInfo {
             mode: value.get("mode")?.as_str()?.to_string(),
             live: value.get("live").filter(|row| row.is_object()).and_then(version),
             staged: value.get("staged")?.as_array()?.iter().map(version).collect::<Option<Vec<_>>>()?,
+            // a server of an earlier version of this program does not say: nothing is known to be kept
+            older: value.get("older").and_then(Value::as_array).map(|rows| rows.iter().filter_map(version).collect()).unwrap_or_default(),
             rollout,
             previews: PreviewInfo { count: usize::try_from(previews.get("count")?.as_u64()?).ok()?, open: usize::try_from(previews.get("open")?.as_u64()?).ok()?, last_end: previews.get("last_end")?.as_u64()? },
             bytes: value.get("bytes")?.as_u64()?,
@@ -333,6 +342,79 @@ impl SiteInfo {
             parts.push(format!("PROBLEM: {problem}"));
         }
         parts.join("   ")
+    }
+}
+
+/// The two versions of a way back: the one everybody leaves and the one everybody gets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WayBack {
+    pub from_root: String,
+    pub from_number: Option<u64>,
+    pub to_root: String,
+    pub to_number: Option<u64>,
+}
+
+fn named(number: Option<u64>) -> String {
+    number.map_or_else(|| "the other version".to_string(), |number| format!("v{number}"))
+}
+
+impl WayBack {
+    /// What is true after it: `everybody is back on v3. v4 stays on the servers and nobody sees it.`
+    #[must_use]
+    pub fn words(&self, host: &str) -> String {
+        format!("{host}: everybody is back on {}. {} stays on the servers and nobody sees it.", named(self.to_number), named(self.from_number))
+    }
+}
+
+impl SiteInfo {
+    /// Whether a share of the visitors gets a new version now (more than none and fewer than all).
+    fn share_is_on(&self) -> Option<&RolloutInfo> {
+        self.rollout.as_ref().filter(|rollout| rollout.percent > 0 && rollout.percent < 100)
+    }
+
+    /// The version a rollout gives to a share when none was named: the one of the share that is on, else the newest of the
+    /// staged versions.
+    ///
+    /// # Errors
+    ///
+    /// A sentence when nothing is staged.
+    pub fn default_new(&self) -> Result<VersionRef, String> {
+        if let Some(rollout) = self.share_is_on() {
+            return rollout.new_version.map(|version| VersionRef { version, root: rollout.new_root.clone() }).ok_or_else(|| format!("the version that {} gives to a share is not on this server yet: send it again, or name a version with --version N", self.host));
+        }
+        self.staged.last().cloned().ok_or_else(|| format!("nothing is staged for {} on the servers: deploy a new version first (azproxy deploy FOLDER), or name a version with --version N", self.host))
+    }
+
+    /// The version the rest of the visitors get when none was named: the old one of the share that is on, else the live one.
+    ///
+    /// # Errors
+    ///
+    /// A sentence when nothing is live.
+    pub fn default_old(&self) -> Result<VersionRef, String> {
+        if let Some(rollout) = self.share_is_on() {
+            if let (Some(version), Some(root)) = (rollout.old_version, &rollout.old_root) {
+                return Ok(VersionRef { version, root: root.clone() });
+            }
+        }
+        self.live.clone().ok_or_else(|| format!("nothing is live for {} yet: the first version goes live with a share of 100 and no --old", self.host))
+    }
+
+    /// Who leaves and who gets what when everybody goes back: the old version of a rollout that is not at 100, else the
+    /// kept version just below the live one.
+    ///
+    /// # Errors
+    ///
+    /// A sentence when no older version is on the servers.
+    pub fn way_back(&self) -> Result<WayBack, String> {
+        if let Some(rollout) = self.rollout.as_ref().filter(|rollout| rollout.percent < 100) {
+            if let Some(to_root) = &rollout.old_root {
+                return Ok(WayBack { from_root: rollout.new_root.clone(), from_number: rollout.new_version, to_root: to_root.clone(), to_number: rollout.old_version });
+            }
+        }
+        let (Some(live), Some(older)) = (&self.live, self.older.last()) else {
+            return Err(format!("{} has no older version on the servers to go back to (they keep the last 3 versions). Deploy the one you want again from its folder: azproxy deploy FOLDER", self.host));
+        };
+        Ok(WayBack { from_root: live.root.clone(), from_number: Some(live.version), to_root: older.root.clone(), to_number: Some(older.version) })
     }
 }
 
@@ -464,6 +546,49 @@ impl Listing {
     /// The state the most servers hold for `host`: what the others are compared with.
     fn main_row(&self, host: &str) -> Option<&SiteInfo> {
         self.groups(host).0.first().map(|group| group.reference)
+    }
+
+    /// What most of the servers hold for `host`, and whether all of them that answered hold the same (and all have the site).
+    #[must_use]
+    pub fn held(&self, host: &str) -> Option<(&SiteInfo, bool)> {
+        self.main_row(host).map(|row| (row, self.agrees(host)))
+    }
+
+    /// Every version of `host` that a server which answered names (the live one, the kept ones and the two of a rollout), each
+    /// number once, the lowest first. A version is named by its number here, and by its root in the records: this is how a
+    /// version that this computer did not build (a build of CI, or of another computer) is named.
+    ///
+    /// # Errors
+    ///
+    /// A sentence when two servers use one number for two different contents.
+    pub fn versions_of(&self, host: &str) -> Result<Vec<VersionRef>, String> {
+        let mut found: Vec<VersionRef> = Vec::new();
+        let mut add = |one: VersionRef| -> Result<(), String> {
+            match found.iter().find(|have| have.version == one.version) {
+                Some(have) if have.root != one.root => Err(format!("the servers use the number {} for two different versions of {host}: send the same version to all of them again, then try again", one.version)),
+                Some(_) => Ok(()),
+                None => {
+                    found.push(one);
+                    Ok(())
+                }
+            }
+        };
+        for proxy in &self.proxies {
+            let Some(info) = Listing::row(proxy, host) else { continue };
+            for one in info.live.iter().chain(info.staged.iter()).chain(info.older.iter()) {
+                add(one.clone())?;
+            }
+            if let Some(rollout) = &info.rollout {
+                if let Some(number) = rollout.new_version {
+                    add(VersionRef { version: number, root: rollout.new_root.clone() })?;
+                }
+                if let (Some(number), Some(root)) = (rollout.old_version, &rollout.old_root) {
+                    add(VersionRef { version: number, root: root.clone() })?;
+                }
+            }
+        }
+        found.sort_by_key(|one| one.version);
+        Ok(found)
     }
 
     /// The text of `azproxy site list`: for each site its first line, a line for each server, and whether the servers agree.

@@ -272,14 +272,14 @@ has '1 applied, 0 refused' "$base/apply.log"
 sudo -n -u azproxy /usr/local/bin/azproxy apply /srv/azproxy-smoke/records.txt --root /var/lib/azproxy 2>&1 | tee "$base/apply2.log"
 has '0 applied, 1 already applied, 0 refused' "$base/apply2.log"
 has 'record-replayed' "$base/apply2.log"
-echo "== the version a build takes when --version is not given: the time now, and a later build is higher"
+echo "== the version a build of a site takes when --version is not given: one more than the highest build of the site"
 printf '<h1>five</h1>' > "$base/site/index.html"
-before="$(date +%s)"
+top="$(awk '$1 == "build" && $2 + 0 > top { top = $2 + 0 } END { print top + 0 }' "$AZPROXY_HOME/builds/$site.txt")"
+test "$top" -ge 1 || { echo "FAIL: the list of builds of $site is empty"; exit 1; }
 "$azproxy" package "$base/site" --proxy here --site "$site" --out "$base/default1.sdt" | tee "$base/package8.log"
-after="$(date +%s)"
 first="$(sed -n 's/.*, version \([0-9][0-9]*\), root .*/\1/p' "$base/package8.log" | head -n 1)"
 test -n "$first" || { echo "FAIL: package printed no version"; exit 1; }
-{ [ "$first" -ge $((before - 2)) ] && [ "$first" -le $((after + 2)) ]; } || { echo "FAIL: the default version $first is not the time now ($before to $after)"; exit 1; }
+test "$first" = "$((top + 1))" || { echo "FAIL: the default version is $first, not $((top + 1))"; exit 1; }
 "$azproxy" push "$base/default1.sdt" --proxy here --site "$site" 2>&1 | tee "$base/push5.log"
 has "accepted: version $first is live" "$base/push5.log"
 wait_for '<h1>five</h1>' 90
@@ -287,7 +287,7 @@ sleep 2
 printf '<h1>six</h1>' > "$base/site/index.html"
 "$azproxy" package "$base/site" --proxy here --site "$site" --out "$base/default2.sdt" | tee "$base/package9.log"
 second="$(sed -n 's/.*, version \([0-9][0-9]*\), root .*/\1/p' "$base/package9.log" | head -n 1)"
-test -n "$second" && [ "$second" -gt "$first" ] || { echo "FAIL: the later build has version $second, not above $first"; exit 1; }
+test "$second" = "$((first + 1))" || { echo "FAIL: the later build has version $second, not $((first + 1))"; exit 1; }
 "$azproxy" push "$base/default2.sdt" --proxy here --site "$site" 2>&1 | tee "$base/push6.log"
 has "accepted: version $second is live" "$base/push6.log"
 wait_for '<h1>six</h1>' 90
