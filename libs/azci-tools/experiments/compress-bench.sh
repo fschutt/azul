@@ -88,9 +88,9 @@ echo "=================== compression (the big artifacts)"
 big=()
 for f in "$O"/*; do [ "$(stat -L -c %s "$f")" -ge 200000000 ] && big+=("$(basename "$f")=$f"); done
 [ ${#big[@]} -gt 0 ] && python3 -I "$HERE/compress-bench.py" "${big[@]}"
-echo "=================== brotli 11 and zstd 22 on a sample (one of each kind, one artifact of each architecture)"
+echo "=================== brotli 11 and zstd 22 on a sample (three objects and two artifacts)"
 sample=()
-for n in rustc.wasm python.webc wasmer-x86_64-patched wasmer-aarch64-release; do [ -e "$O/$n" ] && sample+=("$n=$O/$n"); done
+for n in rustc.wasm python.webc wasmer-x86_64-patched; do [ -e "$O/$n" ] && sample+=("$n=$O/$n"); done
 for f in $(find -L "$O" -maxdepth 1 -name "*-artifact" -size -120000k -size +20000k | sort | head -n 2); do sample+=("$(basename "$f")=$f"); done
 [ ${#sample[@]} -gt 0 ] && CODECS="brotli11 zstd22" python3 -I "$HERE/compress-bench.py" "${sample[@]}"
 fi
