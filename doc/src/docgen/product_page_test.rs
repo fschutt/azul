@@ -1244,16 +1244,30 @@ fn every_tile_has_its_file_and_its_rule_in_the_stylesheet() {
 
 // ---- the install script: the one address of the store a page may show ---------------------------------------------------
 
-/// The one-liner that installs azci, and the one that installs azproxy with the same script.
-const AZCI_ONE_LINER: &str = "curl -fsSL tools.azlin.io/ci.sh | sh";
-const AZPROXY_ONE_LINER: &str = "curl -fsSL tools.azlin.io/ci.sh | sh -s azproxy";
+/// The one-liner that installs azci and the one that installs azproxy: each program has its own host, the same address answers
+/// bash and PowerShell.
+const AZCI_ONE_LINER: &str = "curl -fsSL ci.azlin.io/install.sh | bash";
+const AZCI_POWERSHELL: &str = "irm ci.azlin.io/install.sh | iex";
+const AZPROXY_ONE_LINER: &str = "curl -fsSL proxy.azlin.io/install.sh | bash";
+const AZPROXY_POWERSHELL: &str = "irm proxy.azlin.io/install.sh | iex";
 
-/// The read-first form: download the script, look at it, run it. The last line takes the program name of azproxy as an argument on
-/// the pages of azproxy.
-const READ_FIRST_LINES: [&str; 3] = ["curl -fsSLo ci.sh tools.azlin.io/ci.sh", "less ci.sh", "sh ci.sh"];
+/// The read-first form: download the script, look at it, run it.
+const AZCI_READ_FIRST: [&str; 3] = ["curl -fsSLo install.sh ci.azlin.io/install.sh", "less install.sh", "bash install.sh"];
+const AZPROXY_READ_FIRST: [&str; 3] = ["curl -fsSLo install.sh proxy.azlin.io/install.sh", "less install.sh", "bash install.sh"];
 
 /// Every command line of the install that a page of WASM CI or Page Proxy shows, besides the program names the docs and pages already name.
-const INSTALL_LINES: [&str; 5] = [AZCI_ONE_LINER, AZPROXY_ONE_LINER, READ_FIRST_LINES[0], READ_FIRST_LINES[1], READ_FIRST_LINES[2]];
+const INSTALL_LINES: [&str; 10] = [
+    AZCI_ONE_LINER,
+    AZCI_POWERSHELL,
+    AZPROXY_ONE_LINER,
+    AZPROXY_POWERSHELL,
+    AZCI_READ_FIRST[0],
+    AZCI_READ_FIRST[1],
+    AZCI_READ_FIRST[2],
+    AZPROXY_READ_FIRST[0],
+    AZPROXY_READ_FIRST[1],
+    AZPROXY_READ_FIRST[2],
+];
 
 /// Every page that the generators of these tests write: the product pages, the pages of the tools and the two docs pages, by path.
 fn every_page_written_by_the_generators() -> Vec<(String, String)> {
@@ -1266,16 +1280,19 @@ fn every_page_written_by_the_generators() -> Vec<(String, String)> {
 
 #[test]
 fn the_only_address_of_the_store_is_the_install_script_of_azci_and_azproxy() {
-    // the command lines that name the store, longest first, and the pages that may show each
+    // the command lines that name a host of the store, and the pages that may show each
     let on_azci = ["ci", "ci/ctl", "ci/docs"];
     let on_azproxy = ["pages/proxy", "pages/proxy/docs"];
-    let both: Vec<&str> = on_azci.iter().chain(on_azproxy.iter()).copied().collect();
-    let lines: [(&str, Vec<&str>); 3] = [
+    let lines: [(&str, Vec<&str>); 6] = [
         (AZPROXY_ONE_LINER, on_azproxy.to_vec()),
+        (AZPROXY_POWERSHELL, on_azproxy.to_vec()),
+        (AZPROXY_READ_FIRST[0], on_azproxy.to_vec()),
         (AZCI_ONE_LINER, on_azci.to_vec()),
-        (READ_FIRST_LINES[0], both),
+        (AZCI_POWERSHELL, on_azci.to_vec()),
+        (AZCI_READ_FIRST[0], on_azci.to_vec()),
     ];
-    assert!(AZCI_ONE_LINER.ends_with("tools.azlin.io/ci.sh | sh") && READ_FIRST_LINES[0].ends_with("tools.azlin.io/ci.sh"), "nothing after /ci.sh");
+    assert!(AZCI_ONE_LINER.ends_with("ci.azlin.io/install.sh | bash") && AZCI_READ_FIRST[0].ends_with("ci.azlin.io/install.sh"), "nothing after /install.sh");
+    assert!(AZPROXY_ONE_LINER.ends_with("proxy.azlin.io/install.sh | bash") && AZPROXY_READ_FIRST[0].ends_with("proxy.azlin.io/install.sh"));
     let all = every_page_written_by_the_generators();
     for (path, html) in &all {
         let mut rest = html.clone();
@@ -1286,25 +1303,28 @@ fn the_only_address_of_the_store_is_the_install_script_of_azci_and_azproxy() {
             }
             rest = rest.replace(&line, "");
         }
-        assert!(!rest.contains("tools.azlin.io"), "{path}: the address of the store is in more than the install lines");
+        assert!(
+            !rest.contains("ci.azlin.io") && !rest.contains("proxy.azlin.io"),
+            "{path}: the address of the store is in more than the install lines"
+        );
     }
     // the five pages have the lines they show: the one-liner of the program first, then the read-first form
-    for (path, one_liner, last_line) in [
-        ("ci", AZCI_ONE_LINER, "sh ci.sh"),
-        ("ci/ctl", AZCI_ONE_LINER, "sh ci.sh"),
-        ("ci/docs", AZCI_ONE_LINER, "sh ci.sh"),
-        ("pages/proxy", AZPROXY_ONE_LINER, "sh ci.sh azproxy"),
-        ("pages/proxy/docs", AZPROXY_ONE_LINER, "sh ci.sh azproxy"),
+    for (path, one_liner, powershell, read_first) in [
+        ("ci", AZCI_ONE_LINER, AZCI_POWERSHELL, AZCI_READ_FIRST),
+        ("ci/ctl", AZCI_ONE_LINER, AZCI_POWERSHELL, AZCI_READ_FIRST),
+        ("ci/docs", AZCI_ONE_LINER, AZCI_POWERSHELL, AZCI_READ_FIRST),
+        ("pages/proxy", AZPROXY_ONE_LINER, AZPROXY_POWERSHELL, AZPROXY_READ_FIRST),
+        ("pages/proxy/docs", AZPROXY_ONE_LINER, AZPROXY_POWERSHELL, AZPROXY_READ_FIRST),
     ] {
         let html = &all.iter().find(|(p, _)| p == path).unwrap_or_else(|| panic!("{path}")).1;
-        let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{path}: `{text}` is not on the page"));
-        assert!(at(one_liner) < at(READ_FIRST_LINES[0]), "{path}: the one-liner comes before the read-first form");
-        assert!(at(READ_FIRST_LINES[0]) < at(READ_FIRST_LINES[1]) && at(READ_FIRST_LINES[1]) < at(last_line), "{path}: download, read, run");
+        let at = |text: &str| html.find(&esc(text)).unwrap_or_else(|| panic!("{path}: `{text}` is not on the page"));
+        assert!(at(one_liner) < at(read_first[0]), "{path}: the one-liner comes before the read-first form");
+        assert!(at(powershell) < at(read_first[0]), "{path}: the PowerShell line comes before the read-first form");
+        assert!(at(read_first[0]) < at(read_first[1]) && at(read_first[1]) < at(read_first[2]), "{path}: download, read, run");
     }
-    // the read-first form of azproxy names the program, the one of azci does not
-    for path in ["ci", "ci/ctl", "ci/docs"] {
-        let html = &all.iter().find(|(p, _)| p == path).unwrap().1;
-        assert!(!html.contains("sh ci.sh azproxy") && !html.contains("-s azproxy"), "{path}");
+    // no page asks the one script for a program by name: each program has its own host
+    for (path, html) in &all {
+        assert!(!html.contains("-s azproxy") && !html.contains("install.sh azproxy"), "{path}");
     }
     // the first command of the pages of WASM CI and of the page of Page Proxy is the one-liner
     for (path, one_liner) in [("ci", AZCI_ONE_LINER), ("ci/ctl", AZCI_ONE_LINER), ("pages/proxy", AZPROXY_ONE_LINER)] {
@@ -1391,7 +1411,9 @@ fn wasm_ci_has_the_install_block_then_the_ten_flows_in_order_each_with_its_comma
     assert_eq!(names, want, "the install block, the flows in this order, then the block of AzDrive");
     // the first command of the page is the one-liner, in the band; the block under the band holds the read-first form
     assert_eq!(data.hero_terminal[0], format!("$ {AZCI_ONE_LINER}"), "the first command of the page installs azci");
-    assert_eq!(data.features[0].terminal, READ_FIRST_LINES.iter().map(|l| format!("$ {l}")).collect::<Vec<_>>());
+    let mut install = vec![AZCI_POWERSHELL];
+    install.extend(AZCI_READ_FIRST);
+    assert_eq!(data.features[0].terminal, install.iter().map(|l| format!("$ {l}")).collect::<Vec<_>>());
     let html = written("ci");
     let mut at = 0;
     for (name, command) in CI_SECTIONS {

@@ -17,7 +17,7 @@
 product = "ci"
 intro = "Build and test on the servers, desktops, and phones you already own, with cloud runners only as overflow."
 hero_terminal = [
-  "$ curl -fsSL tools.azlin.io/ci.sh | sh",
+  "$ curl -fsSL ci.azlin.io/install.sh | bash",
   "$ azci run -- 'echo hello'",
   "1",
   "$ azci wait 1",
@@ -48,9 +48,10 @@ items = [
   "It trusts TLS and the host, which serves the script and the program.",
 ]
 terminal = [
-  "$ curl -fsSLo ci.sh tools.azlin.io/ci.sh",
-  "$ less ci.sh",
-  "$ sh ci.sh",
+  "$ irm ci.azlin.io/install.sh | iex",
+  "$ curl -fsSLo install.sh ci.azlin.io/install.sh",
+  "$ less install.sh",
+  "$ bash install.sh",
 ]
 
 [[page.feature]]

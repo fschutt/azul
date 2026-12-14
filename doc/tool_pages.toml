@@ -126,10 +126,11 @@ items = [
   "It trusts TLS and the host, which serves the script and the program.",
 ]
 terminal = [
-  "$ curl -fsSL tools.azlin.io/ci.sh | sh",
-  "$ curl -fsSLo ci.sh tools.azlin.io/ci.sh",
-  "$ less ci.sh",
-  "$ sh ci.sh",
+  "$ curl -fsSL ci.azlin.io/install.sh | bash",
+  "$ irm ci.azlin.io/install.sh | iex",
+  "$ curl -fsSLo install.sh ci.azlin.io/install.sh",
+  "$ less install.sh",
+  "$ bash install.sh",
 ]
 
 [[tool]]
@@ -158,10 +159,11 @@ items = [
   "It trusts TLS and the host, which serves the script and the program.",
 ]
 terminal = [
-  "$ curl -fsSL tools.azlin.io/ci.sh | sh -s azproxy",
-  "$ curl -fsSLo ci.sh tools.azlin.io/ci.sh",
-  "$ less ci.sh",
-  "$ sh ci.sh azproxy",
+  "$ curl -fsSL proxy.azlin.io/install.sh | bash",
+  "$ irm proxy.azlin.io/install.sh | iex",
+  "$ curl -fsSLo install.sh proxy.azlin.io/install.sh",
+  "$ less install.sh",
+  "$ bash install.sh",
 ]
 
 [[tool]]
