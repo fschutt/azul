@@ -1684,10 +1684,10 @@ mod tests {
     fn a_text_longer_than_the_page_shows_is_cut_and_says_how_long_it_is() {
         let _words = crate::l10n::in_english();
         assert_eq!(shown("short"), "short");
-        let long = "ab".repeat(SHOWN_CHARS);
+        let long = "ab".repeat(10 * SHOWN_CHARS);
         let cut = shown(&long);
-        assert!(cut.len() < long.len() / 2, "{} characters shown", cut.len());
-        assert!(cut.contains(&(2 * SHOWN_CHARS).to_string()), "{cut}");
+        assert!(cut.len() < long.len() / 4, "{} characters shown", cut.len());
+        assert!(cut.contains(&(20 * SHOWN_CHARS).to_string()), "{cut}");
     }
 
     #[test]
