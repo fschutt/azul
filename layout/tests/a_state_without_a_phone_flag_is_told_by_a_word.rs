@@ -136,3 +136,45 @@ fn a_protected_field_is_flagged_and_gives_its_text_to_nobody() {
     assert_eq!(password.value, None, "the text of a protected field is not in the list");
     assert_eq!(password.state_word.as_deref(), Some("Protected"));
 }
+
+#[test]
+fn an_item_of_a_list_that_builds_a_window_says_its_place_in_the_whole_list() {
+    let mut lw = LayoutWindow::new(FcFontCache::build()).unwrap();
+    let item = |name: &'static str, position: usize, states: Vec<AccessibilityState>| {
+        Dom::create_div().with_accessibility_info(AccessibilityInfo {
+            states: states.into(),
+            position_in_set: Some(position).into(),
+            ..AccessibilityInfo::named(AzString::from_const_str(name), AccessibilityRole::ListItem)
+        })
+    };
+    let list = Dom::create_div()
+        .with_accessibility_info(AccessibilityInfo {
+            size_of_set: Some(100_000).into(),
+            ..AccessibilityInfo::named(AzString::from_const_str("Rows"), AccessibilityRole::List)
+        })
+        .with_child(item("Seventh", 7, vec![]))
+        .with_child(item("Eighth", 8, vec![AccessibilityState::Collapsed]));
+    let dom = Dom::create_body()
+        .with_child(list)
+        .with_child(item("Alone", 3, vec![]));
+    let snapshot = snapshot_of(&mut lw, dom);
+    assert_eq!(named(&snapshot, "Seventh").state_word.as_deref(), Some("7 of 100000"));
+    assert_eq!(named(&snapshot, "Eighth").state_word.as_deref(), Some("Collapsed, 8 of 100000"));
+    assert_eq!(named(&snapshot, "Rows").state_word, None, "the list says nothing of its own place");
+    assert_eq!(named(&snapshot, "Alone").state_word, None, "no list declares a size: nothing to say");
+
+    let _ = lw.set_locale("de");
+    let snapshot = snapshot_of(
+        &mut lw,
+        Dom::create_body().with_child(
+            Dom::create_div()
+                .with_accessibility_info(AccessibilityInfo {
+                    size_of_set: Some(12).into(),
+                    ..AccessibilityInfo::named(AzString::from_const_str("Zeilen"), AccessibilityRole::List)
+                })
+                .with_child(item("Dritte", 3, vec![])),
+        ),
+    );
+    assert_eq!(named(&snapshot, "Dritte").state_word.as_deref(), Some("3 von 12"));
+}
+
