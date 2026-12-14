@@ -6,6 +6,8 @@
 #   fmt        cargo fmt --all -- --check
 #   clippy     the command of `make lint-packages` (-D clippy::all and its RUSTFLAGS) for PACKAGES, then the same with --all-targets (the new tests are linted too)
 #   RED_SHA=<sha>: first runs the tests (TESTS) at that sha, the head without the fix (they must fail), then goes on with PR_SHA
+#   EXTRA_REFS="label=sha ..." runs the same tests at more heads, reported under the label (for example an earlier commit of the branch with the tests)
+#   TEST_KIND="--lib --test name" replaces --lib in the test command (an integration test of a package)
 #   LINT_BASE=1 repeats a failing lint-packages on v7.6.0 (5684dea) to tell a failure of the branch from one of upstream; SKIP_TESTS=1 skips the tests
 #   tests      cargo test -p <package> --lib --locked <filter> for every package in PACKAGES and every filter in TESTS (empty: all of the lib tests)
 #   checks     cargo check for x86_64-pc-windows-msvc (also with --tests: the tests compile for Windows, they are not run) and wasm32-unknown-unknown of the first package, with its default features (informational)
@@ -36,7 +38,7 @@ run_tests() { # <label>: every filter of TESTS for every package of PACKAGES at 
   for p in $([ "${SKIP_TESTS:-0}" = 1 ] && echo "" || echo "$PACKAGES"); do
     for f in ${TESTS:-""}; do
       t0=$SECONDS
-      cargo test -p "$p" --lib --locked $f > "$T/log/test-$1-$p-${f:-all}.log" 2>&1; code=$?
+      cargo test -p "$p" ${TEST_KIND:---lib} --locked $f > "$T/log/test-$1-$p-${f:-all}.log" 2>&1; code=$?
       echo "RESULT | $1 tests $p ${f:-all} | exit $code after $((SECONDS - t0)) s | $(grep -a -E '^test result' "$T/log/test-$1-$p-${f:-all}.log" | head -n 1)"
       grep -a -E '^test .* (ok|FAILED)$' "$T/log/test-$1-$p-${f:-all}.log" | head -n 60 | cut -c1-160
       [ $code -eq 0 ] || show "$T/log/test-$1-$p-${f:-all}.log"
@@ -52,6 +54,16 @@ if [ -n "${RED_SHA:-}" ]; then
   run_tests red
   git -C "$T/src" checkout -q "$PR_SHA" 2>&1 | tail -n 2
 fi
+# EXTRA_REFS="label=sha label=sha": the same tests at more heads (for example the parent with the tests), reported by label
+for pair in ${EXTRA_REFS:-}; do
+  label=${pair%%=*}; ref=${pair#*=}
+  echo "=================== $label: the tests at $ref"
+  git -C "$T/src" fetch -q --depth 2 origin "$ref" 2>&1 | tail -n 2
+  git -C "$T/src" checkout -q "$ref" 2>&1 | tail -n 2
+  echo "RESULT | $label ref | head $(git -C "$T/src" rev-parse HEAD) | $(git -C "$T/src" log --format=%s -1 | cut -c1-120)"
+  run_tests "$label"
+done
+git -C "$T/src" checkout -q "$PR_SHA" 2>&1 | tail -n 2
 echo "=================== tests"
 run_tests green
 if [ "${FULL_LINT:-0}" = 1 ]; then
