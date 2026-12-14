@@ -26,7 +26,7 @@
         "#frame { width: 400px; height: 300px; background: white; }",
         "#tree { width: 200px; height: 160px; background: lightgray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
         "#n1 { width: 200px; height: 30px; background: lightblue; }",
-        ".node { height: 30px; }",
+        ".node { height: 30px; user-select: none; }",
         ".child { margin-left: 20px; }",
         ".twisty { display: inline-block; width: 14px; }",
         ".lbl { color: black; }"
