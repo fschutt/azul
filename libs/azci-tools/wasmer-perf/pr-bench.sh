@@ -53,7 +53,7 @@ echo "=================== system calls: stock-cranelift is stock, cranelift is t
 export ENGINE_STORE="$T/wasmer-branch" ENGINE_STOCK="$T/wasmer-stock" SYS_NATIVE="$B/sys-native" SYS_WASM="$B/sys.wasm" CHILD_NATIVE="$B/child-native"
 export WORK="$T/work" HOMES="$T/homes" WP_OUT="$OUTD" SYS_ENGINES="${SYS_ENGINES:-native stock-cranelift cranelift}" ROUNDS="${SYS_ROUNDS:-5}" BUDGET_S=2400
 mkdir -p "$WORK" "$HOMES"; cp "$B/child.wasm" "$WORK/child.wasm"; cp "$B/child-native" "$WORK/child-native"
-# SKIP_SYS=1 skips the suite; SYS_CASES="readdir10k readdir10k_stat" runs only those tests of sys.c
+# SKIP_SYS=1 skips the suite; SYS_CASES="open stat read write big" runs only those groups of sys.c (read: read4k pread4k; write: write4k; big: read1m write1m; open: open_close open_missing dup_close lseek fstat; readdir: readdir10k readdir10k_stat)
 if [ "${SKIP_SYS:-0}" != 1 ]; then python3 -I "$HERE/bench.py" sys 2>&1 | tee "$OUTD/prbench-sys.txt"; fi
 echo "RESULT | step time | sys done | $((SECONDS - START)) s"
 
