@@ -44,7 +44,7 @@ fn the_overview_lists_every_command_and_what_is_left_out() {
 #[test]
 fn a_command_help_has_the_usage_the_flags_and_the_examples() {
     let text = command_help(find("install").unwrap());
-    assert!(text.starts_with("azproxy install --ssh USER@HOST[:PORT] [--key FILE]"));
+    assert!(text.starts_with("azproxy install (--ssh USER@HOST[:PORT] | --server NAME) [--key FILE]"));
     assert!(text.contains("  --ssh USER@HOST[:PORT]") && text.contains("  --host-key SHA256:..."));
     assert!(text.contains("Examples:\n  azproxy install --ssh root@pages.example.org"));
     assert!(!command_help(find("version").unwrap()).contains("Options:"));
