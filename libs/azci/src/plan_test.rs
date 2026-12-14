@@ -915,6 +915,25 @@ fn the_wasm_lane_takes_the_speed_ratio_longer_for_the_compile_and_the_native_lan
 }
 
 #[test]
+fn the_plan_says_how_many_jobs_the_lane_model_changes_and_a_compile_in_a_script_is_not_one_of_them() {
+    // two jobs with a cargo command that compiles, one without; a job that builds through a script looks like the third
+    let plan = lane_plan(LANE_NETWORK, Some(lanes()));
+    let text = plan.lanes_text();
+    assert!(text.contains("the model changes the seconds of 2 of 3 jobs, those with a cargo command that compiles in their steps; the other 1 run as the cost model has them"), "{text}");
+    let flow = "jobs:
+  scripted:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: python3 scripts/build_everything.py
+";
+    let plan = plan_with(flow, "[seconds]\n\"scripted\" = 600\n", LANE_NETWORK, Some(lanes()));
+    assert_eq!(run_of(&plan, "scripted"), 600, "a job whose compile is in a script is as measured");
+    let text = plan.lanes_text();
+    assert!(text.contains("the model changes the seconds of 0 of 1 jobs"), "{text}");
+    assert!(text.contains("a compile inside a script or an action cannot be seen"), "{text}");
+}
+
+#[test]
 fn only_the_steps_that_compile_take_the_speed_ratio_longer() {
     let flow = "jobs:
   mixed:

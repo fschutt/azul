@@ -1993,6 +1993,13 @@ impl Plan {
         }
         let list: Vec<String> = crates.iter().map(|(name, mb)| format!("{name} ({mb} MB)")).collect();
         let mut out = format!("{}\n", lanes.line());
+        let placed = self.jobs.iter().zip(&self.placed).filter(|(_, p)| p.is_some()).count();
+        let scaled = self.jobs.iter().zip(&self.placed).filter(|(j, p)| p.is_some() && j.compile_steps > 0).count();
+        let _ = writeln!(
+            out,
+            "lanes: the model changes the seconds of {scaled} of {placed} jobs, those with a cargo command that compiles in their steps; the other {} run as the cost model has them (a compile inside a script or an action cannot be seen)",
+            placed - scaled
+        );
         let _ = writeln!(out, "lanes: what a node holds, wasm rustc processes at once: {}; {}", lanes.fit_text(32 << 10), lanes.fit_text(128 << 10));
         if list.is_empty() {
             out.push_str("lanes: no job compiles a crate over the cap\n");
