@@ -3,6 +3,7 @@
 
 Local, measuring-only changes to Wasmer v7.6.0 (the patches of tools.json already applied). Nothing here is sent anywhere.
   cranelift  config.rs of the Cranelift compiler reads AZCI_CRANELIFT_SET="key=value,key=value" and sets those flags after Wasmer's own.
+  perfidx    the perfmap writer names a function that has no name "wasm-function[<index>] of <count>", so a profile of a module without a name section shows indexes.
   llvm       the LLVM compiler reads AZCI_LLVM_OPT (none, less, default, aggressive; Wasmer's own is aggressive), AZCI_LLVM_CPU (the CPU name; Wasmer's own is
              "generic") and AZCI_LLVM_FEATURES (extra features, "+lse,+dotprod"; added to the ones Wasmer passes).
 Every anchor must occur exactly once, or the script stops."""
@@ -58,7 +59,25 @@ def llvm(src):
     print("llvm: AZCI_LLVM_OPT, AZCI_LLVM_CPU, AZCI_LLVM_FEATURES added")
 
 
-PATCHES = {"cranelift": cranelift, "llvm": llvm}
+def perfidx(src):
+    edit(src / "lib/compiler/src/engine/inner.rs", [(
+        """                if let Some(func_name) = module_info.function_names.get(&func_index) {
+                    let sanitized_name = func_name.replace(['\\n', '\\r'], "_");
+""",
+        """                {
+                    let sanitized_name = match module_info.function_names.get(&func_index) {
+                        Some(func_name) => func_name.replace(['\\n', '\\r'], "_"),
+                        None => format!(
+                            "wasm-function[{}] of {}",
+                            func_index.as_u32(),
+                            module_info.functions.len()
+                        ),
+                    };
+""")])
+    print("perfidx: functions without a name get wasm-function[index] of count in the perfmap")
+
+
+PATCHES = {"cranelift": cranelift, "llvm": llvm, "perfidx": perfidx}
 
 if __name__ == "__main__":
     src = Path(sys.argv[1])
