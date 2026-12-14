@@ -3489,8 +3489,14 @@ fn build(mut chart: Chart) -> Dom {
     let mut x_labels: Vec<Dom> = Vec::new();
     if !round {
         if frame.bands > 0 {
-            let band = frame.band().max(1.0);
-            let every = ((CATEGORY_LABEL_PX / band).ceil() as usize).max(1);
+            // One label for every CATEGORY_LABEL_PX of the axis, however many categories share a
+            // pixel (a band under a pixel is no reason to write a label for every 56 of them).
+            let band = frame.band();
+            let every = if band.is_finite() && band > 0.0 {
+                ((CATEGORY_LABEL_PX / band).ceil() as usize).max(1)
+            } else {
+                usize::MAX
+            };
             let w = (band * every as f32).max(CATEGORY_LABEL_PX);
             for c in (0..frame.bands).step_by(every) {
                 let x = g.plot_left + frame.px_x(c as f64);
@@ -5401,3 +5407,6 @@ mod chart_legend_test;
 #[cfg(test)]
 #[path = "chart_unit_test.rs"]
 mod chart_unit_test;
+#[cfg(test)]
+#[path = "chart_category_axis_test.rs"]
+mod chart_category_axis_test;
