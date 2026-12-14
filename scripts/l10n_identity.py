@@ -18,6 +18,9 @@ What the normaliser takes out of the head site, and nothing else:
   - a block of the runtime in a stylesheet or a script, between `/* i18n:begin */` and `/* i18n:end */`
   - a call `azT('key', 'English')` of a script, which is its English text
   - the files of the runtime: `i18n.js` and the folder `i18n/`
+
+The folder `ui/release/` of a full build is not compared on either side: it holds what the machine built of the release, and
+that depends on the steps that ran before in that checkout.
 """
 import difflib
 import os
@@ -78,12 +81,20 @@ def is_runtime(name):
     return name == "i18n.js" or name.startswith("i18n/")
 
 
+def is_release_output(name):
+    """What the build machine made of the release (the packed bindings, the examples, the page that links them) depends on what
+    was built before in that checkout, not on the words of the site."""
+    return name.startswith("ui/release/")
+
+
 def compare(base, head, report, normalise_head=True):
     """Compares the base with the head. With `normalise_head` the markers are taken out of both: a base that is a
     commit after the markers came in has them too, and the base then proves what the head added to it."""
     a, b = files_of(base), files_of(head)
     lines, wrong = [], 0
     runtime = sorted(n for n in set(a) | set(b) if is_runtime(n))
+    a = {n: p for n, p in a.items() if not is_release_output(n)}
+    b = {n: p for n, p in b.items() if not is_release_output(n)}
     if normalise_head:
         a = {n: p for n, p in a.items() if not is_runtime(n)}
         b = {n: p for n, p in b.items() if not is_runtime(n)}

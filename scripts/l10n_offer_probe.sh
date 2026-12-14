@@ -20,7 +20,7 @@ import sys
 log, offered, languages = sys.argv[1:4]
 addresses = set()
 for line in open(log, encoding="utf-8", errors="replace"):
-    found = re.match(r"l10n: not offered, (\S+): 0 text", line)
+    found = re.search(r"l10n: not offered, (\S+): 0 text", line)
     if not found:
         continue
     rel = found.group(1)
