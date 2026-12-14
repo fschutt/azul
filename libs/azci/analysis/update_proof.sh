@@ -179,6 +179,10 @@ else
   say "G21: the commit $sha could not be fetched"
 fi
 
+# the plan of the real rust.yml as json (MODEL OUTPUT): the seconds the cost model gives the four jobs of the pipeline run, for G32
+"$A" plan "$HERE/.github/workflows/rust.yml" --json > "$OUT/plan-rust.json" 2> "$OUT/plan-rust.err"
+say "plan of rust.yml (model output): exit $?, $(wc -c < "$OUT/plan-rust.json") bytes"
+
 # the code of the forge and of this change: every test of the crate (the rewritten test of the plan among them)
 s=$(now)
 cargo test --profile $PROFILE $COMMON --no-fail-fast > "$OUT/test.txt" 2>&1
