@@ -5,7 +5,7 @@ A measurement for macOS and Windows runners. Nothing is stored and nothing is up
 
     scripts/remote.sh run <full sha> macos-15 \
       'PY=$(command -v python3 || command -v python); "$PY" libs/azci-tools/experiments/engine-os-smoke.py' \
-      --artifacts 'azci-out/os-smoke/*'
+      --artifacts $'azci-out/os-smoke/wasmer-*\nazci-out/os-smoke/*.log\nazci-out/os-smoke/*.json\nazci-out/os-smoke/hello-*'
 
 The steps, each timed. Every step prints one line `RESULT | <step> | <verdict> | <detail>`.
   machine   what the runner is
@@ -82,7 +82,7 @@ def machine():
 def clone(base, src):
     if not src.exists():
         src.parent.mkdir(parents=True, exist_ok=True)
-        rc, text, secs = run(["git", "-c", "core.autocrlf=false", "clone", "-q", "--depth", "1", "--recurse-submodules",
+        rc, text, secs = run(["git", "-c", "core.autocrlf=false", "-c", "core.longpaths=true", "clone", "-q", "--depth", "1", "--recurse-submodules",
                               "--shallow-submodules", "--branch", base["ref"], base["repo"], str(src)], timeout=1800)
         if rc:
             result("clone", "FAIL", f"exit {rc} after {secs:.0f} s: {tail(text, 5)}")
