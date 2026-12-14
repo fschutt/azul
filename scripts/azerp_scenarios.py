@@ -287,6 +287,50 @@ add("erp_text_sizes_desktop", "azerp_the_window_follows_the_system_text_size_des
     + [op("set_system_accessibility", text_scale=2.0)] + frames(3) + [op("assert_exists", selector=TABLE)] + shot()
     + [op("set_system_accessibility", reset=True)] + frames(3), DESKTOPS)
 
+# The register's table on a desktop 1280 x 800 window (the layout asserts below say the numbers again, so a move of the page fails there and
+# not as a click on the wrong row): the box at (240, 136), a header of 30 px and a filter row of 26 px, then rows of 26 px.
+TABLE_AT = (240.0, 136.0)
+FIRST_ROW_Y = TABLE_AT[1] + 30.0 + 26.0 + 13.0
+ROW_STEP = 26.0
+CELL_X = TABLE_AT[0] + 60.0
+
+
+def row_y(position):
+    """The middle of the row shown at `position` (0 = the first record), px of the window."""
+    return FIRST_ROW_Y + ROW_STEP * position
+
+
+def pointer(op_name, position, **extra):
+    return [op(op_name, x=CELL_X, y=row_y(position), **extra)]
+
+
+def mouse_click(position, button=None):
+    return [op("click", x=CELL_X, y=row_y(position)) if button is None else op("click", x=CELL_X, y=row_y(position), button=button)] + frames(2)
+
+
+def with_shift(steps):
+    """`steps` with Shift held: the window's keyboard state says Shift for the click inside."""
+    return ([op("key_down", key="shift", modifiers={"shift": False})] + frames(2) + steps
+            + [op("key_up", key="shift")] + frames(2))
+
+
+add("erp_table_mouse_desktop", "azerp_the_table_answers_click_shift_click_drag_and_right_click_desktop",
+    "AzERP on a desktop with the sample register: the real mouse on the table's rows, through the engine's dispatcher. A click selects the row "
+    "under the pointer and the Preview shows its record; Shift+click moves the cursor to the clicked row (the rows between are selected); a "
+    "drag from one row to another moves the cursor with the pointer, and the Preview follows it; a right click on a row does not change the "
+    "Preview on a desktop.",
+    start(*d[1:]) + first_start() + sample()
+    + title_is("ThinkPad X1 Carbon")
+    + [op("assert_layout", selector=TABLE, property="x", expected=TABLE_AT[0], tolerance=0.6),
+       op("assert_layout", selector=TABLE, property="y", expected=TABLE_AT[1], tolerance=0.6)]
+    + mouse_click(3) + title_is("Synology NAS DS923+")
+    + with_shift(mouse_click(6)) + title_is("VW Crafter van")
+    + pointer("mouse_move", 2) + frames(2) + pointer("mouse_down", 2) + frames(2) + title_is("HP LaserJet M507")
+    + pointer("mouse_move", 5) + frames(2) + title_is("Conference table")
+    + pointer("mouse_move", 4) + frames(2) + pointer("mouse_up", 4) + frames(2) + title_is("Standing desk, oak")
+    + mouse_click(7, "right") + title_is("Standing desk, oak")
+    + mouse_click(1) + title_is("Dell UltraSharp 27 monitor"), DESKTOPS)
+
 # ---- the phones: the host's window at a phone's size, as a phone's layout ----
 
 PIXEL8 = ("pixel8", 411, 914, "pixel8")

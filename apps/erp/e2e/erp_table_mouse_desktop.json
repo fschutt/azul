@@ -1,0 +1,293 @@
+[
+  {
+    "name": "azerp_the_table_answers_click_shift_click_drag_and_right_click_desktop",
+    "description": "AzERP on a desktop with the sample register: the real mouse on the table's rows, through the engine's dispatcher. A click selects the row under the pointer and the Preview shows its record; Shift+click moves the cursor to the clicked row (the rows between are selected); a drag from one row to another moves the cursor with the pointer, and the Preview follows it; a right click on a row does not change the Preview on a desktop.",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280.0,
+        "height": 800.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait",
+        "ms": 500,
+        "real": true
+      },
+      {
+        "op": "tick_ms",
+        "ms": 300
+      },
+      {
+        "op": "wait",
+        "ms": 500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azerp_reset"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "tick_ms",
+        "ms": 200
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__azerp_load-sample"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "assert_text",
+        "selector": "#__azerp_preview-title",
+        "expected": "ThinkPad X1 Carbon"
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azerp_table",
+        "property": "x",
+        "expected": 240.0,
+        "tolerance": 0.6
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azerp_table",
+        "property": "y",
+        "expected": 136.0,
+        "tolerance": 0.6
+      },
+      {
+        "op": "click",
+        "x": 300.0,
+        "y": 283.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": "#__azerp_preview-title",
+        "expected": "Synology NAS DS923+"
+      },
+      {
+        "op": "key_down",
+        "key": "shift",
+        "modifiers": {
+          "shift": false
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "x": 300.0,
+        "y": 361.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_up",
+        "key": "shift"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": "#__azerp_preview-title",
+        "expected": "VW Crafter van"
+      },
+      {
+        "op": "mouse_move",
+        "x": 300.0,
+        "y": 257.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "mouse_down",
+        "x": 300.0,
+        "y": 257.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": "#__azerp_preview-title",
+        "expected": "HP LaserJet M507"
+      },
+      {
+        "op": "mouse_move",
+        "x": 300.0,
+        "y": 335.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": "#__azerp_preview-title",
+        "expected": "Conference table"
+      },
+      {
+        "op": "mouse_move",
+        "x": 300.0,
+        "y": 309.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "mouse_up",
+        "x": 300.0,
+        "y": 309.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": "#__azerp_preview-title",
+        "expected": "Standing desk, oak"
+      },
+      {
+        "op": "click",
+        "x": 300.0,
+        "y": 387.0,
+        "button": "right"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": "#__azerp_preview-title",
+        "expected": "Standing desk, oak"
+      },
+      {
+        "op": "click",
+        "x": 300.0,
+        "y": 231.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": "#__azerp_preview-title",
+        "expected": "Dell UltraSharp 27 monitor"
+      }
+    ]
+  }
+]
