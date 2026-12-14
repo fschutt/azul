@@ -7,8 +7,8 @@
 #
 # One store folder for each way the store keeps its bytes: as they are (identity), zstd, azc1.
 # Each is made from the tools that ingest.sh proves, through upload.py and `azci tool replicate`
-# (the scripts are the tools agent's, branch ci-wip/azci-tools: they are taken into this
-# checkout and never written back). In each folder the first job runs three tools:
+# (the scripts are the tools agent's, in libs/azci-tools of this checkout, and are never written
+# back). In each folder the first job runs three tools:
 #
 #   FRESH <encoding> store   the bytes of the folder, and the plain bytes of its tools
 #   FRESH <encoding> first   seconds of the first job, the bytes it laid out, the modules it compiled
@@ -34,11 +34,6 @@ bytes_of() { find "$1" -type f -printf '%s\n' 2>/dev/null | awk '{s += $1} END {
 count_of() { find "$1" -type f 2>/dev/null | wc -l | tr -d ' '; }
 
 echo "FRESH machine: $(nproc) cpus $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //') $(free -m | awk '/Mem:/ {print $2}') MB"
-# the upload of the checkout must know the encodings (AZCI_POLICY); if it does not, the scripts of the tools branch are taken
-if [ ! -f libs/azci-tools/ingest.sh ] || [ ! -f libs/azci-tools/upload.py ] || ! grep -q AZCI_POLICY libs/azci-tools/upload.py; then
-  git fetch -q --depth=1 origin ci-wip/azci-tools 2>&1 | head -n 3
-  git checkout -q FETCH_HEAD -- libs/azci-tools 2>&1 | head -n 3
-fi
 INGEST="$W/ingest"
 mkdir -p "$INGEST"
 start=$(now)

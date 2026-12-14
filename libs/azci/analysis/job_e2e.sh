@@ -78,16 +78,10 @@ if [ "$PART" = tools ]; then
   one t8-e2e_native e2e_native --keep-going --unknown run --step-limit 120 $T
 fi
 
-# O: a store of our own, built here. The scripts are the tools agent's (branch ci-wip/azci-tools): they are taken into this runner's
-#    checkout and never written back.
+# O: a store of our own, built here. The scripts are the tools agent's (libs/azci-tools of this checkout) and are never written back.
 if [ "$PART" = own ]; then
   echo "J part O: guest, with a store built in this run"
-  # the upload of the checkout must know the encodings (AZCI_POLICY); if it does not, the scripts of the tools branch are taken
-  if [ ! -f libs/azci-tools/ingest.sh ] || ! grep -q AZCI_POLICY libs/azci-tools/upload.py; then
-    git fetch -q --depth=1 origin ci-wip/azci-tools 2>&1 | head -n 3
-    git checkout -q FETCH_HEAD -- libs/azci-tools 2>&1 | head -n 3
-  fi
-  echo "J scripts of the tools branch: $(ls libs/azci-tools 2>/dev/null | tr '\n' ' ')"
+  echo "J scripts in libs/azci-tools: $(ls libs/azci-tools 2>/dev/null | tr '\n' ' ')"
   INGEST="$PWD/target/ingest"
   mkdir -p "$INGEST"
   start=$(date +%s)
