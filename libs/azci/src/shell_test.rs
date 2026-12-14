@@ -169,6 +169,25 @@ fn a_function_body_counts_and_its_name_does_not() {
 }
 
 #[test]
+fn a_call_of_a_function_of_the_script_is_not_a_program() {
+    let script = "need_cmd() {\n  command -v \"$1\"\n}\nfunction fail {\n  exit 1\n}\nlog () { echo \"$*\"; }\nneed_cmd curl\nfail\nlog hi\ncurl -sSf x";
+    assert_eq!(sorted(script), ["curl"]);
+    assert_eq!(bash("need_cmd x")[0].kind, Kind::Program);
+}
+
+#[test]
+fn a_name_that_only_looks_like_a_definition_stays_a_program() {
+    assert_eq!(sorted("ls -l\nfunctional x\nls"), ["functional", "ls", "ls"]);
+    assert_eq!(sorted("git commit -m 'a() {'\ngit status"), ["git", "git"]);
+}
+
+#[test]
+fn the_builtins_that_manage_jobs_are_part_of_the_shell() {
+    assert!(programs("kill -9 $PID\nbg\nfg %1\ndisown -a\nhelp cd").is_empty());
+    assert_eq!(sorted("kill $PID\nkillall x"), ["killall"]);
+}
+
+#[test]
 fn a_program_made_up_at_run_time_is_dynamic() {
     let found = bash("$CMD --flag");
     assert_eq!(found.len(), 1);

@@ -72,12 +72,13 @@ impl Shell {
     }
 }
 
-static BUILTINS: [&str; 48] = [
+static BUILTINS: [&str; 56] = [
     "cd", "echo", "export", "set", "unset", "test", "[", "[[", "true", "false", "exit", "return",
     "read", "printf", "pwd", "shift", "trap", "wait", "ulimit", "umask", "alias", ":", "let",
     "local", "declare", "typeset", "type", "hash", "break", "continue", "readonly", "getopts",
     "pushd", "popd", "dirs", "enable", "builtin", "command", "source", ".", "bind", "mapfile",
     "readarray", "times", "jobs", "compgen", "shopt", "complete",
+    "kill", "bg", "fg", "disown", "caller", "help", "suspend", "logout",
 ];
 
 /// Words that start a command and are not one.
@@ -152,9 +153,38 @@ pub fn commands(script: &str, shell: Shell) -> Vec<Command> {
         Shell::Bash => {
             let mut found = Vec::new();
             scan(script, &mut found, 0);
+            // a call of a function the script defines is part of the script, not a program of the machine
+            let functions = defined_functions(script);
+            for command in &mut found {
+                if command.kind == Kind::Program && functions.contains(command.program.as_str()) {
+                    command.kind = Kind::Builtin;
+                }
+            }
             found
         }
     }
+}
+
+/// The names a script defines as functions: `name() {`, `name () {`, `function name {`.
+fn defined_functions(script: &str) -> std::collections::BTreeSet<String> {
+    let name_char = |c: char| c.is_ascii_alphanumeric() || "_-.:".contains(c);
+    let mut names = std::collections::BTreeSet::new();
+    for line in script.lines() {
+        let line = line.trim();
+        let (keyword, rest) = match line.strip_prefix("function") {
+            Some(after) if after.starts_with(char::is_whitespace) => (true, after.trim_start()),
+            _ => (false, line),
+        };
+        let end = rest.find(|c: char| !name_char(c)).unwrap_or(rest.len());
+        let (name, after) = rest.split_at(end);
+        let after = after.trim_start();
+        // the keyword form needs no parentheses; the other form needs them
+        let defines = if keyword { after.is_empty() || after.starts_with(['{', '(']) } else { after.starts_with("()") };
+        if defines && !name.is_empty() && !name.starts_with(['-', '.', ':']) {
+            names.insert(name.to_string());
+        }
+    }
+    names
 }
 
 fn scan(script: &str, found: &mut Vec<Command>, depth: usize) {
