@@ -28,7 +28,9 @@ fn notices(dom: &Dom) -> Vec<(String, bool)> {
             let info = c.root.get_accessibility_info()?;
             (info.role == AccessibilityRole::StaticText).then(|| {
                 (
-                    info.accessibility_name.as_ref().map_or_else(String::new, |n| String::from(n.as_str())),
+                    info.accessibility_name
+                        .as_ref()
+                        .map_or_else(String::new, |n| words::spoken(n, c.root.fluent_args.as_deref(), "en-US")),
                     info.is_live_region,
                 )
             })
@@ -133,6 +135,7 @@ fn the_cursors_row_is_copied_when_nothing_is_selected() {
 
 #[test]
 fn the_hint_is_in_the_words_of_the_table() {
-    assert_eq!(words::copy_cut(50_000, 500_000), "50,000 of 500,000 rows copied");
-    assert_eq!(words::copy_cut(1, 2), "1 of 2 rows copied");
+    assert_eq!(words::copy_cut(50_000, 500_000).said("en-US"), "50,000 of 500,000 rows copied");
+    assert_eq!(words::copy_cut(1, 2).said("en-US"), "1 of 2 rows copied");
+    assert_eq!(words::copy_cut(50_000, 500_000).said("de-DE"), "50.000 von 500.000 Zeilen kopiert");
 }

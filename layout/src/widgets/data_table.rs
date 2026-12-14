@@ -87,6 +87,11 @@
 //! [`DataTableView::selected_rows_shown`] lists the selected rows in the order they show. `examples/rust/src/data_table_menu.rs` opens a
 //! menu from the event that deletes every selected row.
 //!
+//! WORDS: every word the table writes (the filter placeholder, the notices, the hint of a cut copy, and the names and values a screen
+//! reader reads) is a row of the engine's words (`crate::engine_words`), English and German. The window says it in its language: German
+//! for a German window, English for every other. An app that wants other words, or another language, defines a message of the same id
+//! (`azul-table-filter`, `azul-table-no-rows`, ...) in its Fluent resources, and its message wins.
+//!
 //! ACCESSIBILITY: the table is a `Grid` (its value says where the cursor
 //! is, and that it takes several rows), the header a `Row` of
 //! `ColumnHeader`s carrying the sort state (`aria-sort`:
@@ -152,6 +157,10 @@ mod data_table_drag_test;
 #[cfg(test)]
 #[path = "data_table_menu_test.rs"]
 mod data_table_menu_test;
+
+#[cfg(test)]
+#[path = "data_table_words_test.rs"]
+mod data_table_words_test;
 
 // ---- the types the app sees ----
 
@@ -2875,32 +2884,155 @@ pub(crate) const CHECK_PART_ICON: &str = "indeterminate_check_box";
 /// A box's glyph, px at the text size 1.
 pub(crate) const CHECK_ICON_PX: f32 = 20.0;
 
-/// The words the table writes for its column of boxes, in ONE place. The table's other words ("Filter", "No rows", "Sorting ...",
-/// "Row n of m") are English literals where they are used, and no widget has a wording table yet (ledger DG8): these move with them.
+/// The words the table writes, in ONE place: each is a key of the engine's words (`crate::engine_words`, English and German by the
+/// language the window runs in; an app's own message of the same id wins) and the places it fills, which the node declares
+/// (`Dom::with_fluent_args`). The visible text (the filter placeholder, the notices, the hint of a cut copy) and the names a screen
+/// reader reads (the boxes, the headers, the scroll bars) come from here, so a window says them in one language.
 pub(crate) mod words {
-    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    use azul_core::dom::{Dom, FluentArg, FluentArgKV, FluentArgKVVec};
+    use azul_css::corety::AzString;
+
+    // The keys: rows of `ENGINE_WORDS`, which holds the English and the German of every one.
+    const SELECT_COLUMN: &str = "azul-table-select";
+    const SELECT_ALL_ROWS: &str = "azul-table-select-all";
+    const SELECT_ROW: &str = "azul-table-select-row";
+    const FILTER: &str = "azul-table-filter";
+    const FILTER_OF: &str = "azul-table-filter-of";
+    const SORTING: &str = "azul-table-sorting";
+    const NO_ROWS: &str = "azul-table-no-rows";
+    const NO_MATCH: &str = "azul-table-no-match";
+    const COPY_CUT: &str = "azul-table-copy-cut";
+    const ROW_OF: &str = "azul-table-row-of";
+    const COLUMN_OF: &str = "azul-table-column-of";
+    const CURSOR: &str = "azul-table-cursor";
+    const CURSOR_NONE: &str = "azul-table-cursor-none";
+    const ROWS: &str = "azul-table-rows";
+    const COLUMNS: &str = "azul-table-columns";
+
+    /// A word of the table: its key, as a string the window translates, and the places it fills.
+    #[derive(Debug, Clone)]
+    pub(crate) struct Word {
+        /// The key (`AzString::tr`).
+        pub text: AzString,
+        /// What the `{name}` places of the word stand for.
+        pub args: FluentArgKVVec,
+    }
+
+    impl Word {
+        fn plain(key: &'static str) -> Self {
+            Self::with(key, Vec::new())
+        }
+
+        fn with(key: &'static str, args: Vec<FluentArgKV>) -> Self {
+            Self {
+                text: AzString::tr(key),
+                args: FluentArgKVVec::from_vec(args),
+            }
+        }
+
+        /// `node` with the places of this word: the text of a node, or the strings it declares for a screen reader, are filled from them.
+        pub(crate) fn on(&self, node: Dom) -> Dom {
+            if self.args.as_slice().is_empty() {
+                node
+            } else {
+                node.with_fluent_args(self.args.clone())
+            }
+        }
+
+        /// The word in `language`, as the window says it (the engine's own table: a test reads what a screen reader or the screen
+        /// shows without a window).
+        #[cfg(test)]
+        pub(crate) fn said(&self, language: &str) -> alloc::string::String {
+            spoken(&self.text, Some(&self.args), language)
+        }
+    }
+
+    /// The text of `text` (a key of the table) in `language`, with the places `args` fill.
+    #[cfg(test)]
+    pub(crate) fn spoken(text: &AzString, args: Option<&FluentArgKVVec>, language: &str) -> alloc::string::String {
+        if !text.is_localizable() {
+            return alloc::string::String::from(text.as_str());
+        }
+        crate::engine_words::engine_text(text.as_str(), language, &crate::engine_words::word_args(args))
+            .unwrap_or_else(|| alloc::string::String::from(text.as_str()))
+    }
+
+    /// A count as the place of a word: the window's language groups its digits.
+    fn count(name: &'static str, n: u32) -> FluentArgKV {
+        FluentArgKV {
+            key: AzString::from_const_str(name),
+            value: FluentArg::I32(i32::try_from(n).unwrap_or(i32::MAX)),
+        }
+    }
+
+    fn text(name: &'static str, value: &str) -> FluentArgKV {
+        FluentArgKV {
+            key: AzString::from_const_str(name),
+            value: FluentArg::String(AzString::from(value)),
+        }
+    }
 
     /// Where a row is among the rows shown, as the grid's value and the scroll bar of the rows say it: "Row 3 of 1,000"
     /// (`position` 0 = the first row shown).
-    pub(crate) fn row_of(position: u32, shown: u32) -> String {
-        alloc::format!("Row {} of {}", super::grouped(position + 1), super::grouped(shown))
+    pub(crate) fn row_of(position: u32, shown: u32) -> Word {
+        Word::with(ROW_OF, alloc::vec![count("row", position.saturating_add(1)), count("rows", shown)])
     }
     /// Where a column is among the columns, as the scroll bar of the columns says it: "Column 2 of 5" (`index` 0 = the first).
-    pub(crate) fn column_of(index: u32, columns: u32) -> String {
-        alloc::format!("Column {} of {}", super::grouped(index + 1), super::grouped(columns))
+    pub(crate) fn column_of(index: u32, columns: u32) -> Word {
+        Word::with(COLUMN_OF, alloc::vec![count("column", index.saturating_add(1)), count("columns", columns)])
+    }
+    /// What the grid says where the cursor is: the row among the rows shown, and the title of the column.
+    pub(crate) fn cursor(position: u32, shown: u32, title: &str) -> Word {
+        Word::with(
+            CURSOR,
+            alloc::vec![count("row", position.saturating_add(1)), count("rows", shown), text("title", title)],
+        )
+    }
+    /// What the grid says where the cursor is on no row: how many rows there are.
+    pub(crate) fn cursor_none(shown: u32) -> Word {
+        Word::with(CURSOR_NONE, alloc::vec![count("rows", shown)])
     }
     /// What the table says when a copy was cut at its limit: "50,000 of 500,000 rows copied".
-    pub(crate) fn copy_cut(copied: u32, of: u32) -> String {
-        alloc::format!("{} of {} rows copied", super::grouped(copied), super::grouped(of))
+    pub(crate) fn copy_cut(copied: u32, total: u32) -> Word {
+        Word::with(COPY_CUT, alloc::vec![count("copied", copied), count("total", total)])
     }
     /// What a screen reader calls the box of the row shown at `position` (0 = the first row shown).
-    pub(crate) fn select_row(position: u32) -> String {
-        alloc::format!("Select row {}", position + 1)
+    pub(crate) fn select_row(position: u32) -> Word {
+        Word::with(SELECT_ROW, alloc::vec![count("row", position.saturating_add(1))])
     }
     /// What a screen reader calls the box of the header.
-    pub(crate) const SELECT_ALL_ROWS: &str = "Select all rows";
+    pub(crate) fn select_all_rows() -> Word {
+        Word::plain(SELECT_ALL_ROWS)
+    }
     /// The title of the column of boxes: the name of its header cell and of its cell in every row (a cell is named by its column).
-    pub(crate) const SELECT_COLUMN: &str = "Select";
+    pub(crate) fn select_column() -> Word {
+        Word::plain(SELECT_COLUMN)
+    }
+    /// What an empty filter cell shows, and what a screen reader calls the filter of the column `title`.
+    pub(crate) fn filter_placeholder() -> Word {
+        Word::plain(FILTER)
+    }
+    pub(crate) fn filter_of(title: &str) -> Word {
+        Word::with(FILTER_OF, alloc::vec![text("title", title)])
+    }
+    /// The notice over the rows while an order is computed.
+    pub(crate) fn sorting(rows: u32) -> Word {
+        Word::with(SORTING, alloc::vec![count("rows", rows)])
+    }
+    /// The notice of a table that shows no row: nothing is there, or the filters leave nothing.
+    pub(crate) fn no_rows(filtered: bool) -> Word {
+        Word::plain(if filtered { NO_MATCH } else { NO_ROWS })
+    }
+    /// The name of the scroll bar of the rows.
+    pub(crate) fn rows_bar() -> Word {
+        Word::plain(ROWS)
+    }
+    /// The name of the scroll bar of the columns.
+    pub(crate) fn columns_bar() -> Word {
+        Word::plain(COLUMNS)
+    }
 }
 
 /// A cell's left (and right) padding, px: what a fitted column adds to its
@@ -3080,14 +3212,15 @@ fn shell(table: DataTable, geo: Geometry, look: &DataTableLook, theme: AzString)
     if table.view.is_sorting() {
         states.push(AccessibilityState::Busy);
     }
+    let value = cursor_value(&table, geo.shown);
     let a11y = AccessibilityInfo {
-        accessibility_value: Some(AzString::from(cursor_value(&table, geo.shown))).into(),
+        accessibility_value: Some(value.text.clone()).into(),
         states: AccessibilityStateVec::from_vec(states),
         ..AccessibilityInfo::named(table.accessibility_name.clone(), AccessibilityRole::Grid)
     };
     let id = table.id.clone();
     let shared = RefAny::new(TableShared { table, geo, theme });
-    Dom::create_div()
+    value.on(Dom::create_div())
         .with_ids_and_classes(IdOrClassVec::from_vec(classes))
         .with_id(id.clone())
         .with_marker(azul_css::OptionString::Some(id))
@@ -3206,7 +3339,7 @@ const fn header_extra_chars(sort: Option<(usize, DataTableSortDirection)>, keys:
 }
 
 /// What a screen reader hears the table say where the cursor is.
-fn cursor_value(t: &DataTable, shown: u32) -> String {
+fn cursor_value(t: &DataTable, shown: u32) -> words::Word {
     let column = t
         .columns
         .get(t.view.active_column as usize)
@@ -3217,8 +3350,8 @@ fn cursor_value(t: &DataTable, shown: u32) -> String {
         .into_option()
         .and_then(|r| t.view.position_of(r, t.row_count).into_option());
     match position {
-        Some(p) => alloc::format!("{}, {column}", words::row_of(p, shown)),
-        None => alloc::format!("{} rows", grouped(shown)),
+        Some(p) => words::cursor(p, shown, column),
+        None => words::cursor_none(shown),
     }
 }
 
@@ -3282,7 +3415,7 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         }
     };
     // A box in a cell: the glyph of its state, named for a screen reader and ticked, mixed or not; the click of its node is what toggles.
-    let check_box = |state: CheckState, name: String, hit: Hit, height: f32| -> Dom {
+    let check_box = |state: CheckState, name: words::Word, hit: Hit, height: f32| -> Dom {
         let (glyph, said) = match state {
             CheckState::Ticked => (CHECK_ON_ICON, AccessibilityState::CheckedTrue),
             CheckState::Partly => (CHECK_PART_ICON, AccessibilityState::CheckedMixed),
@@ -3296,12 +3429,13 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         };
         let mut p = part(DATA_TABLE_CHECK_BOX_BASE, ink);
         p.push(px_height(height));
-        let mut node = Dom::create_div()
+        let mut node = name
+            .on(Dom::create_div())
             .with_ids_and_classes(IdOrClassVec::from_const_slice(CHECK_BOX_CLASS))
             .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
             .with_accessibility_info(AccessibilityInfo {
                 states: AccessibilityStateVec::from_vec(alloc::vec![said]),
-                ..AccessibilityInfo::named(AzString::from(name), AccessibilityRole::CheckButton)
+                ..AccessibilityInfo::named(name.text, AccessibilityRole::CheckButton)
             })
             .with_child(
                 Dom::create_icon(AzString::from_const_str(glyph)).with_css_props(CssPropertyWithConditionsVec::from_vec(alloc::vec![
@@ -3331,11 +3465,11 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
             &look.header,
             Some(AccessibilityInfo {
                 column_index: azul_css::corety::OptionUsize::Some(1),
-                ..AccessibilityInfo::named(AzString::from_const_str(words::SELECT_COLUMN), AccessibilityRole::ColumnHeader)
+                ..AccessibilityInfo::named(words::select_column().text, AccessibilityRole::ColumnHeader)
             }),
             Some(check_box(
                 header_check_state(&table),
-                String::from(words::SELECT_ALL_ROWS),
+                words::select_all_rows(),
                 Hit::HeaderCheck,
                 geo.header_height,
             )),
@@ -3417,24 +3551,24 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
                 p.extend(look.filter_empty.iter().cloned());
             }
             p.push(px_width(c.size));
+            // the placeholder of an empty filter is a word of the table (a key the window says in its language)
             let shown_text = if editing_here || !filterable {
                 AzString::from_const_str("")
             } else if empty {
-                AzString::from_const_str("Filter")
+                words::filter_placeholder().text
             } else {
                 text.clone()
             };
             let value = if empty { None } else { Some(text) };
-            let mut node = Dom::create_div()
+            let name = words::filter_of(title);
+            let mut node = name
+                .on(Dom::create_div())
                 .with_ids_and_classes(IdOrClassVec::from_const_slice(FILTER_CLASS))
                 .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
                 .with_accessibility_info(AccessibilityInfo {
                     column_index: azul_css::corety::OptionUsize::Some(c.index as usize + 1 + place_of_columns),
                     accessibility_value: value.into(),
-                    ..AccessibilityInfo::named(
-                        AzString::from(alloc::format!("Filter {title}")),
-                        AccessibilityRole::Text,
-                    )
+                    ..AccessibilityInfo::named(name.text, AccessibilityRole::Text)
                 });
             if !shown_text.as_str().is_empty() {
                 node = node.with_child(text_line(shown_text));
@@ -3477,7 +3611,7 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
                 Some(AccessibilityInfo {
                     row_index: azul_css::corety::OptionUsize::Some(band.index as usize + 1),
                     column_index: azul_css::corety::OptionUsize::Some(1),
-                    ..AccessibilityInfo::named(AzString::from_const_str(words::SELECT_COLUMN), AccessibilityRole::GridCell)
+                    ..AccessibilityInfo::named(words::select_column().text, AccessibilityRole::GridCell)
                 }),
                 inside,
             ));
@@ -3605,54 +3739,36 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
                 ])),
         );
     }
+    // The notice over the rows, and the hint of a copy that was cut at the table's limit (at the foot of the rows, until the next action).
     let notice = if view.is_sorting() {
-        Some(alloc::format!(
-            "Sorting {} rows...",
-            grouped(table.row_count)
-        ))
+        Some(words::sorting(table.row_count))
     } else if geo.shown == 0 {
-        Some(String::from(if view.filters.is_empty() {
-            "No rows"
-        } else {
-            "No rows match the filters"
-        }))
+        Some(words::no_rows(!view.filters.is_empty()))
     } else {
         None
     };
-    if let Some(text) = notice {
+    let hint = (view.copied_of > view.copied_rows).then(|| words::copy_cut(view.copied_rows, view.copied_of));
+    let notice_dom = |word: &words::Word, top: f32| -> Dom {
         let mut p = part(DATA_TABLE_OVERLAY_BASE, &look.notice);
         p.push(px_left(8.0));
-        p.push(px_top(geo.body_top + 6.0));
-        children.push(
-            Dom::create_div()
-                .with_ids_and_classes(IdOrClassVec::from_const_slice(NOTICE_CLASS))
-                .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
-                .with_accessibility_info(AccessibilityInfo {
-                    is_live_region: true,
-                    ..AccessibilityInfo::named(AzString::from(text.clone()), AccessibilityRole::StaticText)
-                })
-                .with_child(text_line(AzString::from(text))),
-        );
+        p.push(px_top(top));
+        word.on(Dom::create_div())
+            .with_ids_and_classes(IdOrClassVec::from_const_slice(NOTICE_CLASS))
+            .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
+            .with_accessibility_info(AccessibilityInfo {
+                is_live_region: true,
+                ..AccessibilityInfo::named(word.text.clone(), AccessibilityRole::StaticText)
+            })
+            .with_child(word.on(text_line(word.text.clone())))
+    };
+    if let Some(word) = &notice {
+        children.push(notice_dom(word, geo.body_top + 6.0));
     }
-    // A copy that was cut at the table's limit says so at the foot of the rows, until the next action.
-    if view.copied_of > view.copied_rows {
-        let text = words::copy_cut(view.copied_rows, view.copied_of);
-        let mut p = part(DATA_TABLE_OVERLAY_BASE, &look.notice);
-        p.push(px_left(8.0));
-        p.push(px_top((geo.body_bottom - row_px(&table) - 4.0).max(geo.body_top)));
-        children.push(
-            Dom::create_div()
-                .with_ids_and_classes(IdOrClassVec::from_const_slice(NOTICE_CLASS))
-                .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
-                .with_accessibility_info(AccessibilityInfo {
-                    is_live_region: true,
-                    ..AccessibilityInfo::named(AzString::from(text.clone()), AccessibilityRole::StaticText)
-                })
-                .with_child(text_line(AzString::from(text))),
-        );
+    if let Some(word) = &hint {
+        children.push(notice_dom(word, (geo.body_bottom - row_px(&table) - 4.0).max(geo.body_top)));
     }
     // A scroll bar says where the view is, as a screen reader needs it: the first row (or column) in view among all of them.
-    let bar = |b: &ScrollBar, vertical: bool, name: &'static str, value: String| -> Dom {
+    let bar = |b: &ScrollBar, vertical: bool, name: words::Word, value: words::Word| -> Dom {
         let (x, y, w, h) = b.track;
         let mut track = part(DATA_TABLE_OVERLAY_BASE, &look.track);
         track.extend(place(x, y, w, h));
@@ -3662,12 +3778,13 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         } else {
             thumb.extend(place(b.thumb_start, 2.0, b.thumb_len, (h - 4.0).max(1.0)));
         }
-        Dom::create_div()
+        value
+            .on(Dom::create_div())
             .with_ids_and_classes(IdOrClassVec::from_const_slice(TRACK_CLASS))
             .with_css_props(CssPropertyWithConditionsVec::from_vec(track))
             .with_accessibility_info(AccessibilityInfo {
-                accessibility_value: Some(AzString::from(value)).into(),
-                ..AccessibilityInfo::named(AzString::from_const_str(name), AccessibilityRole::ScrollBar)
+                accessibility_value: Some(value.text).into(),
+                ..AccessibilityInfo::named(name.text, AccessibilityRole::ScrollBar)
             })
             .with_child(
                 Dom::create_div()
@@ -3676,11 +3793,11 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
             )
     };
     if let Some(v) = &geo.vbar {
-        children.push(bar(v, true, "Rows", words::row_of(geo.top, geo.shown)));
+        children.push(bar(v, true, words::rows_bar(), words::row_of(geo.top, geo.shown)));
     }
     if let Some(h) = &geo.hbar {
         let columns = u32::try_from(columns.len()).unwrap_or(u32::MAX);
-        children.push(bar(h, false, "Columns", words::column_of(geo.left, columns)));
+        children.push(bar(h, false, words::columns_bar(), words::column_of(geo.left, columns)));
     }
 
     // The rows' root, the DOM of the table's VirtualView: a column at the box the view really has

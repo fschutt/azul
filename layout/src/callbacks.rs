@@ -2254,7 +2254,11 @@ impl CallbackInfo {
                 );
             }
             // An app with no resources: the engine's word for the id, else the id.
-            if let Some(word) = crate::engine_words::engine_word(message_id.as_str(), locale.as_str()) {
+            if let Some(word) = crate::engine_words::engine_text(
+                message_id.as_str(),
+                locale.as_str(),
+                &crate::engine_words::word_args(Some(&args)),
+            ) {
                 return AzString::from(word);
             }
         }

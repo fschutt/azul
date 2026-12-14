@@ -355,6 +355,13 @@ fn box_of_row(dom: &Dom, position: usize, filter_row: bool) -> Option<&Dom> {
     row.children.as_ref().first()?.children.as_ref().first()
 }
 
+/// The accessible name of `node` as a window in `language` says it: the names are keys of the table's words and the places they fill.
+fn name_in(node: &Dom, language: &str) -> Option<String> {
+    let info = node.root.get_accessibility_info()?;
+    let name = info.accessibility_name.as_ref()?;
+    Some(words::spoken(name, node.root.fluent_args.as_deref(), language))
+}
+
 #[test]
 fn a_checkbox_is_a_check_button_named_by_its_row_and_ticked_with_it() {
     let mut view = DataTableView::create();
@@ -363,11 +370,12 @@ fn a_checkbox_is_a_check_button_named_by_its_row_and_ticked_with_it() {
     let off = box_of_row(&dom, 0, true).expect("a box in the first row");
     let off_info = off.root.get_accessibility_info().expect("a role");
     assert_eq!(off_info.role, AccessibilityRole::CheckButton);
-    assert_eq!(off_info.accessibility_name.as_ref().map(|n| n.as_str()), Some("Select row 1"));
+    assert_eq!(name_in(off, "en-US").as_deref(), Some("Select row 1"));
+    assert_eq!(name_in(off, "de-DE").as_deref(), Some("Zeile 1 ausw\u{e4}hlen"), "a German window says it in German");
     assert_eq!(off_info.states.as_ref(), &[AccessibilityState::CheckedFalse]);
     let on = box_of_row(&dom, 1, true).expect("a box in the second row");
     let on_info = on.root.get_accessibility_info().expect("a role");
-    assert_eq!(on_info.accessibility_name.as_ref().map(|n| n.as_str()), Some("Select row 2"));
+    assert_eq!(name_in(on, "en-US").as_deref(), Some("Select row 2"));
     assert_eq!(on_info.states.as_ref(), &[AccessibilityState::CheckedTrue]);
     // The row says it is selected as before, the box is in its first cell, a `GridCell` of column 1.
     let row = &dom.children.as_ref()[3];
@@ -375,7 +383,8 @@ fn a_checkbox_is_a_check_button_named_by_its_row_and_ticked_with_it() {
     let cell = &row.children.as_ref()[0];
     let cell_info = cell.root.get_accessibility_info().expect("a cell");
     assert_eq!(cell_info.role, AccessibilityRole::GridCell);
-    assert_eq!(cell_info.accessibility_name.as_ref().map(|n| n.as_str()), Some("Select"), "a cell is named by its column");
+    assert_eq!(name_in(cell, "en-US").as_deref(), Some("Select"), "a cell is named by its column");
+    assert_eq!(name_in(cell, "de-DE").as_deref(), Some("Auswahl"));
     assert_eq!(cell_info.column_index.into_option(), Some(1));
     assert_eq!(cell_info.row_index.into_option(), Some(2));
 }
@@ -517,7 +526,7 @@ fn the_header_checkbox_is_a_check_button_that_can_be_mixed() {
         let cell = &dom.children.as_ref()[0].children.as_ref()[0];
         let cell_info = cell.root.get_accessibility_info().expect("the header cell");
         assert_eq!(cell_info.role, AccessibilityRole::ColumnHeader, "the box is in a column header cell");
-        assert_eq!(cell_info.accessibility_name.as_ref().map(|n| n.as_str()), Some("Select"), "named by its column, as the others");
+        assert_eq!(name_in(cell, "en-US").as_deref(), Some("Select"), "named by its column, as the others");
         assert_eq!(cell_info.column_index.into_option(), Some(1));
         let node = &cell.children.as_ref()[0];
         let info = node.root.get_accessibility_info().expect("the box");
@@ -525,7 +534,7 @@ fn the_header_checkbox_is_a_check_button_that_can_be_mixed() {
         icons(node, &mut found);
         (
             info.role,
-            info.accessibility_name.as_ref().map(|n| n.as_str().to_string()),
+            name_in(node, "en-US"),
             info.states.as_ref().to_vec(),
             found.join(","),
         )
@@ -546,10 +555,12 @@ fn the_header_checkbox_is_a_check_button_that_can_be_mixed() {
 
 #[test]
 fn the_boxes_say_their_words_from_one_place() {
-    assert_eq!(words::select_row(0), "Select row 1");
-    assert_eq!(words::select_row(41), "Select row 42");
-    assert_eq!(words::SELECT_ALL_ROWS, "Select all rows");
-    assert_eq!(words::SELECT_COLUMN, "Select");
+    assert_eq!(words::select_row(0).said("en-US"), "Select row 1");
+    assert_eq!(words::select_row(41).said("en-US"), "Select row 42");
+    assert_eq!(words::select_all_rows().said("en-US"), "Select all rows");
+    assert_eq!(words::select_column().said("en-US"), "Select");
+    assert_eq!(words::select_row(41).said("de-DE"), "Zeile 42 ausw\u{e4}hlen");
+    assert_eq!(words::select_all_rows().said("de-DE"), "Alle Zeilen ausw\u{e4}hlen");
 }
 
 // ---- the looks ----

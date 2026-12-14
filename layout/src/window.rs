@@ -2375,13 +2375,18 @@ type A11yLocalizer = ();
 /// [`crate::engine_words`]), else the key. The accesskit tree and the iOS / Android element list both read through it, so every
 /// platform announces the same words.
 #[cfg(feature = "a11y")]
-fn translate_a11y_key(localizer: Option<&A11yLocalizer>, language: &str, key: &str) -> String {
+fn translate_a11y_key(
+    localizer: Option<&A11yLocalizer>,
+    language: &str,
+    key: &str,
+    args: Option<&azul_core::dom::FluentArgKVVec>,
+) -> String {
     #[cfg(feature = "fluent")]
     if let Some(localizer) = localizer {
         let said = localizer.translate(
             azul_css::AzString::from(language),
             azul_css::AzString::from(key),
-            crate::fmt::FmtArgVec::new(),
+            crate::fluent::extract_fluent_args(args),
         );
         // an id that no message defines is answered by itself
         if said.as_str() != key {
@@ -2390,7 +2395,7 @@ fn translate_a11y_key(localizer: Option<&A11yLocalizer>, language: &str, key: &s
     }
     #[cfg(not(feature = "fluent"))]
     let _ = localizer;
-    crate::engine_words::engine_word(key, language).map_or_else(|| key.to_string(), str::to_string)
+    crate::engine_words::engine_text(key, language, &crate::engine_words::word_args(args)).unwrap_or_else(|| key.to_string())
 }
 
 /// `parent`'s children, in order.
@@ -24698,7 +24703,9 @@ impl LayoutWindow {
         #[cfg(not(feature = "fluent"))]
         let localizer: Option<&A11yLocalizer> = None;
         let translate_key =
-            |key: &str| -> String { translate_a11y_key(localizer, language.id.as_str(), key) };
+            |key: &str, args: Option<&azul_core::dom::FluentArgKVVec>| -> String {
+                translate_a11y_key(localizer, language.id.as_str(), key, args)
+            };
         // Every virtual view's dom and the view hosting it: its content is
         // read at the view's place.
         let mut nested_dom_hosts = BTreeMap::new();
@@ -24794,7 +24801,9 @@ impl LayoutWindow {
         #[cfg(not(feature = "fluent"))]
         let localizer: Option<&A11yLocalizer> = None;
         let language_id = language.id.as_str();
-        let translate_key = move |key: &str| translate_a11y_key(localizer, language_id, key);
+        let translate_key = move |key: &str, args: Option<&azul_core::dom::FluentArgKVVec>| {
+            translate_a11y_key(localizer, language_id, key, args)
+        };
         let mut snapshot = crate::managers::a11y_snapshot::A11ySnapshot::build(
             &self.layout_results,
             &self.scroll_manager,
@@ -27748,23 +27757,25 @@ impl LayoutWindow {
     // Not const: with the `fluent` feature the body walks and re-shapes the DOMs.
     #[allow(clippy::missing_const_for_fn)]
     pub fn relocalize_laid_out_text(&mut self) -> bool {
-        #[cfg(feature = "fluent")]
+        #[cfg(any(feature = "fluent", feature = "a11y", feature = "widgets"))]
         {
-            // A window with no resources of its own still says the engine's words.
-            let localizer = self.fluent_localizer.clone().unwrap_or_default();
             let language = self.active_language();
+            // A window with no resources of its own still says the engine's words.
+            #[cfg(feature = "fluent")]
+            let localizer = self.fluent_localizer.clone().unwrap_or_default();
             let mut changed_doms = Vec::new();
-            for (dom_id, layout_result) in self.layout_results.iter_mut() {
-                if crate::fluent::localize_styled_dom(
-                    &mut layout_result.styled_dom,
-                    &localizer,
-                    language.id.as_str(),
-                ) {
+            for (dom_id, layout_result) in &mut self.layout_results {
+                // A build without Fluent has no localizer: it says the engine's own words again, and only those.
+                #[cfg(feature = "fluent")]
+                let changed = crate::fluent::localize_styled_dom(&mut layout_result.styled_dom, &localizer, language.id.as_str());
+                #[cfg(not(feature = "fluent"))]
+                let changed = crate::engine_words::say_engine_words_in_styled_dom(&mut layout_result.styled_dom, language.id.as_str());
+                if changed {
                     changed_doms.push(*dom_id);
                 }
             }
             // Every DOM now says its words in this language, the ones that did not change included.
-            self.translated_into = Some(language.id.clone());
+            self.translated_into = Some(language.id);
             if changed_doms.is_empty() {
                 return false;
             }
@@ -27778,7 +27789,7 @@ impl LayoutWindow {
             }
             true
         }
-        #[cfg(not(feature = "fluent"))]
+        #[cfg(not(any(feature = "fluent", feature = "a11y", feature = "widgets")))]
         {
             false
         }
@@ -28015,6 +28026,9 @@ impl LayoutWindow {
                 crate::managers::webview::insert_unavailable_fallback(&mut dom, reason.as_str());
             }
         }
+        // A build without Fluent has no localizer, but it still says the engine's own words in place of their keys.
+        #[cfg(all(not(feature = "fluent"), any(feature = "a11y", feature = "widgets")))]
+        crate::engine_words::say_engine_words_in_dom(&mut dom, self.active_language().id.as_str());
         #[cfg(feature = "fluent")]
         {
             // The app's `set_locale` choice, else the system language.

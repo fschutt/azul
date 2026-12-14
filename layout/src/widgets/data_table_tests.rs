@@ -111,13 +111,19 @@ fn render_in(shared: &RefAny, w: f32, h: f32) -> Dom {
 }
 
 fn texts(node: &Dom, out: &mut Vec<String>) {
+    texts_under(node, None, out);
+}
+
+/// The texts of `node` as a window in English says them: a text that is a key of the table's words is said with the places its
+/// parent declares (the rule of the DOM pass).
+fn texts_under(node: &Dom, parent_args: Option<&azul_core::dom::FluentArgKVVec>, out: &mut Vec<String>) {
     if let NodeType::Text(s) = node.root.get_node_type() {
         if !s.as_ref().as_str().is_empty() {
-            out.push(String::from(s.as_ref().as_str()));
+            out.push(words::spoken(s.as_ref(), node.root.fluent_args.as_deref().or(parent_args), "en-US"));
         }
     }
     for c in node.children.as_ref() {
-        texts(c, out);
+        texts_under(c, node.root.fluent_args.as_deref(), out);
     }
 }
 
@@ -654,7 +660,8 @@ fn the_table_is_one_focus_stop_with_the_grid_role_and_its_cells_carry_their_plac
     assert_eq!(h.accessibility_name.as_ref().map(|n| n.as_str()), Some("Amount"));
     let filter = &dom.children.as_ref()[1].children.as_ref()[3];
     let f = filter.root.get_accessibility_info().expect("a filter role");
-    assert_eq!(f.accessibility_name.as_ref().map(|n| n.as_str()), Some("Filter City"));
+    let said = |n: &AzString| words::spoken(n, filter.root.fluent_args.as_deref(), "en-US");
+    assert_eq!(f.accessibility_name.as_ref().map(said).as_deref(), Some("Filter City"));
     // Row 4 (child 2 + 4): its Amount cell, named by the column, its text
     // as its value.
     let cell = &dom.children.as_ref()[6].children.as_ref()[1];

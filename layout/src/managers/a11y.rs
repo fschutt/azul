@@ -843,10 +843,11 @@ impl A11yRetainedTree {
 /// Fluent resources). The tree reads every string a node DECLARES - an
 /// accessible name, a description, an `aria-label` - through it: the DOM's
 /// translation pass translates text nodes only, and a screen reader read the
-/// key itself.
+/// key itself. A word with `{name}` places is filled from the arguments the
+/// node declares (`Dom::with_fluent_args`), the second parameter.
 #[cfg(feature = "a11y")]
 #[derive(Clone, Copy)]
-pub struct A11yTranslate<'a>(pub &'a dyn Fn(&str) -> String);
+pub struct A11yTranslate<'a>(pub &'a dyn Fn(&str, Option<&azul_core::dom::FluentArgKVVec>) -> String);
 
 #[cfg(feature = "a11y")]
 impl core::fmt::Debug for A11yTranslate<'_> {
@@ -2561,7 +2562,7 @@ impl A11yManager {
     ) -> DeclaredStrings {
         let text = |s: &AzString| -> String {
             match translate {
-                Some(t) if s.is_localizable() => (t.0)(s.as_str()),
+                Some(t) if s.is_localizable() => (t.0)(s.as_str(), node_data.fluent_args.as_deref()),
                 _ => s.as_str().to_string(),
             }
         };

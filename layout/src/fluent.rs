@@ -1354,14 +1354,43 @@ pub(crate) fn translate_or_engine_word(
     let said = localizer.translate(
         azul_css::corety::AzString::from(locale),
         azul_css::corety::AzString::from(key),
-        args,
+        args.clone(),
     );
     if said.as_str() == key {
-        if let Some(word) = crate::engine_words::engine_word(key, locale) {
+        if let Some(word) = crate::engine_words::engine_text(key, locale, &word_args_of(&args)) {
             return azul_css::corety::AzString::from(word);
         }
     }
     said
+}
+
+/// The arguments of a message as the engine's words fill them (`crate::engine_words::engine_text`): the texts and the numbers.
+fn word_args_of(args: &crate::fmt::FmtArgVec) -> std::vec::Vec<(&str, crate::engine_words::WordArg<'_>)> {
+    use crate::{engine_words::WordArg, fmt::FmtValue};
+
+    args.as_slice()
+        .iter()
+        .filter_map(|arg| {
+            let value = match &arg.value {
+                FmtValue::Str(text) => WordArg::Text(text.as_str()),
+                FmtValue::Float(fraction) => WordArg::Float(*fraction),
+                #[allow(clippy::cast_possible_truncation)]
+                FmtValue::Double(fraction) => WordArg::Float(*fraction as f32),
+                FmtValue::Uchar(n) => WordArg::Number(i64::from(*n)),
+                FmtValue::Schar(n) => WordArg::Number(i64::from(*n)),
+                FmtValue::Ushort(n) => WordArg::Number(i64::from(*n)),
+                FmtValue::Sshort(n) => WordArg::Number(i64::from(*n)),
+                FmtValue::Uint(n) => WordArg::Number(i64::from(*n)),
+                FmtValue::Sint(n) => WordArg::Number(i64::from(*n)),
+                FmtValue::Slong(n) => WordArg::Number(*n),
+                FmtValue::Ulong(n) => WordArg::Number(i64::try_from(*n).unwrap_or(i64::MAX)),
+                FmtValue::Isize(n) => WordArg::Number(i64::try_from(*n).unwrap_or(i64::MAX)),
+                FmtValue::Usize(n) => WordArg::Number(i64::try_from(*n).unwrap_or(i64::MAX)),
+                _ => return None,
+            };
+            Some((arg.key.as_str(), value))
+        })
+        .collect()
 }
 
 #[inline(always)]

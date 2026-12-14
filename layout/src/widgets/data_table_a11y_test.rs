@@ -1,6 +1,7 @@
 //! What a screen reader is told by the parts of the data table that are not a row: the two scroll bars say where the view is, and the
 //! accessibility lint of the DOM finds nothing in a table (a scroll bar without its value is announced as "slider" and never how far
-//! along it is).
+//! along it is). The strings are the keys of the table's words and the places they fill; the tests read them as a window in English
+//! (and in German) says them.
 
 use azul_core::a11y::{AccessibilityInfo, AccessibilityRole};
 use azul_css::AzString;
@@ -12,21 +13,27 @@ fn rows_of(t: DataTable) -> Dom {
     content_dom(resolve(t.with_theme(crate::widgets::themes::UiTheme::Flat)))
 }
 
-/// The scroll bars of a rows' DOM as `(name, value)`, in the order they are built.
-fn scroll_bars(dom: &Dom) -> Vec<(String, String)> {
+/// The scroll bars of a rows' DOM as `(name, value)`, in the order they are built, said in `language`.
+fn scroll_bars_in(dom: &Dom, language: &str) -> Vec<(String, String)> {
     dom.children
         .as_ref()
         .iter()
         .filter_map(|c| {
             let info = c.root.get_accessibility_info()?;
             (info.role == AccessibilityRole::ScrollBar).then(|| {
+                let say = |text: &AzString| words::spoken(text, c.root.fluent_args.as_deref(), language);
                 (
-                    info.accessibility_name.as_ref().map_or_else(String::new, |n| String::from(n.as_str())),
-                    info.accessibility_value.as_ref().map_or_else(String::new, |v| String::from(v.as_str())),
+                    info.accessibility_name.as_ref().map_or_else(String::new, say),
+                    info.accessibility_value.as_ref().map_or_else(String::new, say),
                 )
             })
         })
         .collect()
+}
+
+/// The scroll bars as a window in English says them.
+fn scroll_bars(dom: &Dom) -> Vec<(String, String)> {
+    scroll_bars_in(dom, "en-US")
 }
 
 #[test]
@@ -62,15 +69,34 @@ fn the_scroll_bars_say_the_first_row_and_the_first_column_in_view() {
 #[test]
 fn the_value_of_a_scroll_bar_is_said_in_the_words_of_the_grids_own_value() {
     let t = small();
-    let value = cursor_value(&t.clone().with_view(click_select(&t, &t.view, 41, false, false)), 1000);
+    let value = cursor_value(&t.clone().with_view(click_select(&t, &t.view, 41, false, false)), 1000).said("en-US");
     assert!(
-        value.starts_with(&words::row_of(41, 1000)),
+        value.starts_with(&words::row_of(41, 1000).said("en-US")),
         "the grid's value `{value}` starts with the words of the bar: {}",
-        words::row_of(41, 1000)
+        words::row_of(41, 1000).said("en-US")
     );
-    assert_eq!(words::row_of(41, 1000), "Row 42 of 1,000");
-    assert_eq!(words::row_of(0, 500_000), "Row 1 of 500,000");
-    assert_eq!(words::column_of(1, 25), "Column 2 of 25");
+    assert_eq!(words::row_of(41, 1000).said("en-US"), "Row 42 of 1,000");
+    assert_eq!(words::row_of(0, 500_000).said("en-US"), "Row 1 of 500,000");
+    assert_eq!(words::column_of(1, 25).said("en-US"), "Column 2 of 25");
+}
+
+#[test]
+fn the_scroll_bars_and_the_grid_say_their_words_in_german_in_a_german_window() {
+    assert_eq!(
+        scroll_bars_in(&rows_of(small()), "de-DE"),
+        vec![
+            ("Zeilen".to_string(), "Zeile 1 von 1.000".to_string()),
+            ("Spalten".to_string(), "Spalte 1 von 5".to_string()),
+        ],
+        "the names and the values, with the German grouping of the count"
+    );
+    assert_eq!(words::row_of(0, 500_000).said("de-AT"), "Zeile 1 von 500.000");
+    let t = small();
+    let value = cursor_value(&t.clone().with_view(click_select(&t, &t.view, 1, false, false)), 1000);
+    assert_eq!(value.said("en-US"), "Row 2 of 1,000, Name", "the value of the grid in English: the row, the rows, the column's title");
+    assert_eq!(value.said("de-DE"), "Zeile 2 von 1.000, Name");
+    assert_eq!(cursor_value(&t, 1000).said("en-US"), "1,000 rows", "no cursor row: how many rows there are");
+    assert_eq!(cursor_value(&t, 1000).said("de-DE"), "1.000 Zeilen");
 }
 
 #[test]
