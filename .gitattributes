@@ -2,3 +2,7 @@
 # (include_str!) and a Windows checkout converting them to CRLF changed what they read.
 *.rs text eol=lf
 *.java text eol=lf
+
+# The patches of AzCI are known by their sha384 (libs/azci-tools/tools.json). No checkout may change their line ends:
+# a Windows checkout gave all nine Wasmer patches CRLF line ends (run 49324470522).
+libs/azci-tools/**/*.patch -text

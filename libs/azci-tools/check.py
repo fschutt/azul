@@ -49,6 +49,7 @@ tools = json.loads((here / "tools.json").read_text())
 patches = json.loads((here / "patches.json").read_text())
 names = {t["name"] for t in tools["tools"]}
 n = 0
+patch_paths = []
 for t in tools["tools"]:
     for p in t.get("patches", []):
         f = repo / p["file"]
@@ -56,10 +57,20 @@ for t in tools["tools"]:
             fail(f"tools.json {t['name']}: patch file {p['file']} is missing")
             continue
         n += 1
+        patch_paths.append(p["file"])
         names.add(p.get("name") or f.stem)
         if p.get("sha384") and hashlib.sha384(f.read_bytes()).hexdigest() != p["sha384"]:
             fail(f"tools.json {t['name']}: sha384 of {p['file']} differs")
 print(f"tools.json: {n} patch files exist with the sha384 they carry")
+# A patch file is known by its sha384, so no checkout may change its line ends. A Windows checkout did (run 49324470522: all nine had CRLF), unless .gitattributes says `-text`.
+attrs = subprocess.run(["git", "check-attr", "text", "--", *patch_paths], cwd=repo, capture_output=True, text=True)
+if attrs.returncode:
+    print(f"patch files: line ends not checked ({attrs.stderr.strip()[:100]})")
+else:
+    kept = [l.split(":")[0] for l in attrs.stdout.splitlines() if l.rstrip().endswith("text: unset")]
+    for path in sorted(set(patch_paths) - set(kept)):
+        fail(f"{path}: .gitattributes must say `-text` for it (a checkout on Windows would give it CRLF line ends and its sha384 would differ)")
+    print(f"patch files: {len(kept)} of {len(patch_paths)} are `-text` (no checkout changes their line ends)")
 # the downloads of wasmer and wasixcc per machine (pins.sh reads them): every <key>_url has a <key>_sha256 of 64 hex characters, and the three keys
 # of pins.sh are there for both (Wasmer 7.6.0 has no macOS x86_64 build, so there is no darwin_amd64 key: the known gap)
 for section in ("wasmer", "wasixcc"):
