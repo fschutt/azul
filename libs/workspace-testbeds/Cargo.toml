@@ -31,7 +31,7 @@ azlin-storage = { path = "../storage", features = ["testing"] }
 microdns = "0.2.1"
 # The programs on the server read the files the app writes: the tests read the app's files with the programs' own types.
 azlin-deliver = { path = "../deliver" }
-azlin-drive-cli = { path = "../../apps/drive-cli" }
+azlin-drive-cli = { path = "../../apps/drive-cli", default-features = false }
 azlin-drop = { path = "../drop" }
 # The server side of the loopback tests of the SSH client of the phones (the same crate and features as the client in the core).
 russh = { version = "0.66.1", default-features = false, features = ["ring", "kex-sntrup"] }

@@ -33,7 +33,7 @@ azlin-storage = { path = "../storage" }
 # The sync code of AzDrive and the azdrive command line, shared and not copied: the drive link file
 # (`drive.json`), its credentials, the opener that makes a drive of it (S3 over https), the failures and
 # their exit codes, the files that hold a secret (mode 0600).
-azlin-drive-cli = { path = "../../apps/drive-cli" }
+azlin-drive-cli = { path = "../../apps/drive-cli", default-features = false }
 # The system keyring through azul, behind a gate that is open for a command the person typed (feature `keyring`).
 azlin-storage-azul = { path = "../storage-azul", optional = true }
 # The random source behind the roles (the key of the proxy, the stage folder). No primitive is named here.

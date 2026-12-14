@@ -31,10 +31,40 @@ ureq = { version = "3.3", default-features = false, features = ["rustls-no-provi
 # The TLS client policy: the hybrid groups for every host, a classical group only for a host the caller names (`with_policy`).
 azlin-tls = { path = "../../libs/tls", features = ["ureq"] }
 
+# ---- feature `cloud`: `azdrive cloud <verb>`, the account and the files of an Azlin drive (the former `azcloud`) ----
+# Every crate is in Cargo.lock already: azlin-cloud-kit is the kit the desktop apps share, the rest is what its command
+# line used (anyhow, dirs 6, the shared config's trusted roots). No reqwest, no tokio, no iroh: the HTTPS of these verbs is
+# ureq under azlin-tls (src/cloud/https.rs), and an Azlin drive over iroh is not in this program.
+azlin-cloud-kit = { path = "../../libs/cloud-kit", optional = true }
+# The shared Azlin config (`~/.azlin/config.json`) and the roots its `trust` section names, as certificates, for a process without libazul.
+azlin-appkit-config = { path = "../../libs/appkit-config", features = ["trust"], optional = true }
+anyhow = { version = "1", optional = true }
+# The OS folders azul's own FilePath returns (the data root here is the one the apps write).
+dirs = { version = "6", optional = true }
+
 [dev-dependencies]
+# The tests of the cloud verbs are a TEST build: their transport reaches the servers on this computer
+# (`azul_storage::trust::test_build`); a shipped `azdrive` sends to Azlin hosts only. `testing::TempDir` too.
+azlin-storage = { path = "../../libs/storage", features = ["testing"] }
 # Throwaway roots and a loopback TLS server (azul-core's tls_testing) for the key exchange memory
 # tests of the transport. Tests only: the program stays without azul types.
 azul-core = { path = "../../core", default-features = false, features = ["std", "tls-testing"] }
+
+[features]
+# `azdrive cloud <verb>` is in the program unless it is built with `--no-default-features`, which is the container and
+# cron tool alone (no cloud kit, no shared config, no encryption crates).
+default = ["cloud", "encryption"]
+# The verbs of the former `azcloud`: signup, invite and join a device, the encrypted files (up, down, ls, rm), keys.
+cloud = ["dep:azlin-cloud-kit", "dep:azlin-appkit-config", "dep:anyhow", "dep:dirs"]
+# Encrypted drives, on by default ("we always encrypt and compress"): `signup` makes the drive encrypted, `up` / `down` / `ls` / `rm`
+# go through the encryption and the drive index, `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`,
+# `mail-drop`, `git-remote`; `invite` seals the drive key into the join code and `join` takes it. The keys live in the state
+# folder's secrets file.
+encryption = ["cloud", "azlin-cloud-kit/encryption", "azlin-storage/encryption"]
+# A TEST build (the E2E scripts against a local stack): `--token-url`, `--profile`, `--s3-url` and their variables
+# (`AZLIN_TOKEN_URL`, ...) and the shared config's `endpoints` choose where the drive token goes. A shipped `azdrive cloud` talks
+# to the live token server and ignores all of them (azul_appkit_config::anchors).
+test-hooks = ["cloud", "azlin-cloud-kit/test-hooks"]
 
 [lib]
 name = "azdrive_cli"

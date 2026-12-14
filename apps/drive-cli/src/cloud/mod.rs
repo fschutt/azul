@@ -1,0 +1,229 @@
+//! `azdrive cloud <verb>`: the Azlin cloud client on the command line, the verbs of the former
+//! `azcloud` - the end-to-end test of azlin-cloud-kit when it runs against a local stack, and the tool
+//! that shows where every endpoint came from (`azdrive cloud config`). See [`usage::USAGE`]. With
+//! `--json` every command prints one JSON object (`"ok": false` and the error when it failed); exit
+//! code 0 ok, 1 failed, 2 usage.
+//!
+//! These verbs act on the person's own encrypted drive through the drive index, on the account of
+//! the hosted Azlin drive (signup at the token server, devices by join code, the recovery code,
+//! rotate). They are not `azdrive put|get|ls|rm|login`, which seal a file to a public key for a bucket
+//! that a backup host may write and never read.
+//!
+//! Everything but the transport is azlin-cloud-kit's: the account, the state folder, the settings, the
+//! bucket, the sync, the links. This program brings the HTTPS of the kit ([`https`]: ureq under
+//! azlin-tls, hybrid key exchange only). It has no S3 over iroh: `azdrive cloud transport` says
+//! `iroh in this build: false`, as a build of the former `azcloud` without the feature `iroh` did.
+//!
+//! | module | what it holds |
+//! |---|---|
+//! | [`usage`], [`args`] | the text of `--help` and the flags, as azcloud had them |
+//! | [`account`] | `config`, `signup`, `invite`, `join`, `status`, `info`, `refresh`, `transport`, `lockdown`, `restore`, `gc` |
+//! | [`files`] | `up`, `down`, `ls`, `rm`, and the encrypted drive and the drive index they open |
+//! | `keys` (feature `encryption`) | `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`, `mail-drop`, `git-remote` |
+//! | [`https`] | the transport of the kit: HTTPS with the trusted roots of the shared config |
+//!
+//! No global state: the transports and the dialer are handed in.
+
+use std::sync::Arc;
+
+use anyhow::{bail, Result};
+use azcloud_kit::{
+    drive::TransportFactory,
+    settings::{OsDirs, Settings},
+    transport::IrohDialer,
+    CloudError,
+};
+use azul_storage::Transport;
+use serde_json::{json, Value};
+
+mod account;
+mod args;
+mod files;
+pub mod https;
+#[cfg(feature = "encryption")]
+mod keys;
+mod usage;
+
+use args::Args;
+use https::{HttpsTransport, HTTPS_TIMEOUT};
+use usage::USAGE;
+
+/// What a command prints: its JSON and its text.
+type Output = (Value, String);
+
+/// How the commands reach the network: HTTPS for the token server and the bucket. The dialer of S3
+/// over iroh is this program's `None`: the kit says so in `transport`.
+struct Net {
+    transports: TransportFactory,
+    dialer: Option<Arc<dyn IrohDialer>>,
+}
+
+/// This user's OS folders (azul's `FilePath` returns the same ones: both use `dirs`), so the data
+/// root here is the one the apps write.
+#[must_use]
+pub fn os_dirs() -> OsDirs {
+    OsDirs {
+        home: dirs::home_dir(),
+        config: dirs::config_dir(),
+        data: dirs::data_dir(),
+    }
+}
+
+/// The commands that read `--dry-run`: they say what they would do and change nothing.
+static DRY_RUN_COMMANDS: &[&str] = &["gc"];
+
+/// `--dry-run` is a switch of the whole command line (the switches of [`args`]), and one command reads it: a command
+/// that is not in [`DRY_RUN_COMMANDS`] would take the flag and do its whole work for real - `azdrive cloud
+/// reencrypt --erase-old-versions --yes --dry-run` erased the old versions (X-DELTA-SYNC7-3). Every
+/// other command refuses it, before anything is read or written, and says that it has no preview.
+fn refuse_dry_run_where_it_is_not_read(command: &str, args: &Args) -> Result<()> {
+    if args.on("--dry-run") && !DRY_RUN_COMMANDS.contains(&command) {
+        bail!(
+            "azdrive cloud {command}: has no --dry-run - it would do its work for real, and nothing was \
+             done. Only {} takes --dry-run",
+            DRY_RUN_COMMANDS.join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn run_verb(args: &Args, net: &Net) -> Result<Output> {
+    let settings = Settings::from_process(&args.flags(), &os_dirs());
+    let command = args
+        .positional
+        .first()
+        .map(String::as_str)
+        .unwrap_or("help");
+    refuse_dry_run_where_it_is_not_read(command, args)?;
+    match command {
+        "config" => account::cmd_config(&settings),
+        "signup" => account::cmd_signup(&settings, net, args),
+        "invite" => account::cmd_invite(&settings, net, args),
+        "join" => account::cmd_join(&settings, net, args),
+        "status" => account::cmd_status(&settings, net, args),
+        #[cfg(feature = "encryption")]
+        "encryption" => keys::cmd_encryption(&settings, net, args),
+        #[cfg(feature = "encryption")]
+        "encrypt" => keys::cmd_encrypt(&settings, net, args),
+        #[cfg(feature = "encryption")]
+        "unlock" => keys::cmd_unlock(&settings, net, args),
+        #[cfg(feature = "encryption")]
+        "recover" => keys::cmd_recover(&settings, net, args),
+        #[cfg(feature = "encryption")]
+        "mail-drop" => keys::cmd_mail_drop(&settings, net, args),
+        #[cfg(feature = "encryption")]
+        "rotate" => keys::cmd_rotate(&settings, net, args),
+        #[cfg(feature = "encryption")]
+        "reencrypt" => keys::cmd_reencrypt(&settings, net, args),
+        #[cfg(feature = "encryption")]
+        "packs" => keys::cmd_packs(&settings, net, args),
+        #[cfg(feature = "encryption")]
+        "git-remote" => keys::cmd_git_remote(&settings, net, args),
+        #[cfg(not(feature = "encryption"))]
+        "encryption" | "encrypt" | "unlock" | "recover" | "mail-drop" | "rotate" | "reencrypt"
+        | "packs" | "git-remote" => {
+            bail!("{command}: this azdrive was built without the feature `encryption`")
+        }
+        "info" => account::cmd_info(&settings, net, args),
+        "refresh" => account::cmd_refresh(&settings, net, args),
+        "transport" => account::cmd_transport(&settings, net, args),
+        "up" => files::cmd_up(&settings, net, args),
+        "down" => files::cmd_down(&settings, net, args),
+        "ls" => files::cmd_ls(&settings, net, args),
+        "rm" => files::cmd_rm(&settings, net, args),
+        "sync" | "share" => account::cmd_not_through_the_encryption(command),
+        "lockdown" => account::cmd_lockdown(&settings, net, args),
+        "lockdown-cancel" => account::cmd_lockdown_cancel(&settings, net, args),
+        "restore" => account::cmd_restore(&settings, net, args),
+        "restore-status" => account::cmd_restore_status(&settings, net, args),
+        "gc" => account::cmd_gc(&settings, net, args),
+        "help" => Ok((json!({"ok": true, "usage": USAGE}), USAGE.to_string())),
+        other => bail!("unknown command {other:?} (azdrive cloud help)"),
+    }
+}
+
+/// The error as printed: its chain, and what to do when the token server refused this
+/// device's drive token.
+fn error_text(e: &anyhow::Error) -> String {
+    let signed_out = e
+        .chain()
+        .any(|cause| cause.downcast_ref::<CloudError>().is_some_and(CloudError::is_sign_in));
+    if signed_out {
+        format!("{e:#}; this device must join the drive again (azdrive cloud join --code-file <file>)")
+    } else {
+        format!("{e:#}")
+    }
+}
+
+/// The network of this run: HTTPS always (one client: every bucket and token server call shares its
+/// connections), and no iroh.
+fn net_on(args: &Args) -> Result<Net> {
+    // The shared config's trusted roots; a root it names that cannot be read stops the run rather
+    // than trust more than the user asked for.
+    let settings = Settings::from_process(&args.flags(), &os_dirs());
+    let roots = settings
+        .trust
+        .and_then(|trust| trust.certificates_pem())
+        .map_err(|why| anyhow::anyhow!("the trusted roots: {why}"))?;
+    let https = HttpsTransport::trusting(HTTPS_TIMEOUT, Some(&roots))?;
+    let transports: TransportFactory =
+        Arc::new(move || Box::new(https.clone()) as Box<dyn Transport>);
+    Ok(Net {
+        transports,
+        dialer: None,
+    })
+}
+
+/// Runs `azdrive cloud` with the arguments after `cloud` and returns its exit code: 0 ok, 1 failed,
+/// 2 usage. The answer goes to standard output, a failure to standard error.
+#[must_use]
+pub fn run(argv: &[String]) -> i32 {
+    // Every request to the Azlin services says which app and contract sent it. The name is the one
+    // the command line has always had: the services know it.
+    if let Some(hello) = azcloud_kit::hello::of_app("azcloud", env!("CARGO_PKG_VERSION")) {
+        azcloud_kit::hello::announce(hello);
+    }
+    let args = match Args::parse(argv) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("azdrive cloud: {e}\n\n{USAGE}");
+            return 2;
+        }
+    };
+    if args.on("--help") || args.on("-h") || args.positional.is_empty() {
+        print!("{USAGE}");
+        return 0;
+    }
+    let json_mode = args.on("--json");
+    match net_on(&args).and_then(|net| run_verb(&args, &net)) {
+        Ok((value, text)) => {
+            let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(true);
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&value).unwrap_or_default()
+                );
+            } else {
+                print!("{text}");
+            }
+            // A command that says its own exit code (sync: 3 a held mass delete, 2 refused).
+            match value.get("exit").and_then(Value::as_u64) {
+                Some(code) => i32::from(u8::try_from(code).unwrap_or(1)),
+                None if ok => 0,
+                None => 1,
+            }
+        }
+        Err(e) => {
+            let text = error_text(&e);
+            if json_mode {
+                println!("{}", json!({"ok": false, "error": text}));
+            }
+            eprintln!("azdrive cloud: {text}");
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "mod_test.rs"]
+mod mod_test;

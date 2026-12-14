@@ -5,6 +5,7 @@
 //! azdrive deliver run|once|check|status|journal|backlog|hold|release|print-unit [flags]
 //! azdrive sync    run|once|check|status|print-unit [flags]
 //! azdrive monitor sample|dump|check|print-unit|print-timer [flags]
+//! azdrive cloud <verb> [flags]        (feature `cloud`: the account and the encrypted files of an Azlin drive)
 //! azdrive version
 //! azdrive put|get|ls|rm|login|logout|whoami|keygen|completions|man|help [flags]
 //! ```
@@ -19,6 +20,8 @@
 
 use azlin_deliver::cli as deliver;
 
+#[cfg(feature = "cloud")]
+use crate::cloud;
 use crate::{cli as sync, monitor, tools};
 
 /// The program's name and version, the first line of `azdrive version`.
@@ -37,6 +40,10 @@ pub enum Route<'a> {
     Tools(&'a [String]),
     /// The arguments after `monitor`.
     Monitor(&'a [String]),
+    /// The arguments after `cloud`: the verbs of the Azlin cloud client, which read their own flags and
+    /// keep their own exit codes (0 ok, 1 failed, 2 usage).
+    #[cfg(feature = "cloud")]
+    Cloud(&'a [String]),
     Version,
 }
 
@@ -50,6 +57,12 @@ pub fn route(args: &[String]) -> Result<Route<'_>, String> {
         Some("deliver") => Ok(Route::Deliver(args.get(1..).unwrap_or(&[]))),
         Some("sync") => Ok(Route::Sync(args.get(1..).unwrap_or(&[]))),
         Some("monitor") => Ok(Route::Monitor(args.get(1..).unwrap_or(&[]))),
+        #[cfg(feature = "cloud")]
+        Some("cloud") => Ok(Route::Cloud(args.get(1..).unwrap_or(&[]))),
+        #[cfg(not(feature = "cloud"))]
+        Some("cloud") => Err(format!(
+            "cloud: this azdrive was built without the feature `cloud`, which has the verbs of the Azlin cloud client. {USAGE}"
+        )),
         Some("version") if args.len() == 1 => Ok(Route::Version),
         Some(word) if tools::is_tools_word(word) => Ok(Route::Tools(args)),
         Some(other) => Err(format!("unknown command {other}. {USAGE}")),
@@ -81,6 +94,8 @@ pub fn run(args: &[String]) -> i32 {
             0
         }
         Ok(Route::Tools(rest)) => run_tools(rest),
+        #[cfg(feature = "cloud")]
+        Ok(Route::Cloud(rest)) => cloud::run(rest),
         Ok(Route::Deliver(rest)) => match deliver::parse(rest) {
             Err(sentence) => {
                 eprintln!("azdrive deliver: {sentence}");

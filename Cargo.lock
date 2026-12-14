@@ -1200,12 +1200,16 @@ dependencies = [
 name = "azlin-drive-cli"
 version = "0.4.0"
 dependencies = [
+ "anyhow",
+ "azlin-appkit-config",
+ "azlin-cloud-kit",
  "azlin-deliver",
  "azlin-drop",
  "azlin-metrics",
  "azlin-storage",
  "azlin-tls",
  "azul-core",
+ "dirs",
  "serde",
  "serde_json",
  "ureq",

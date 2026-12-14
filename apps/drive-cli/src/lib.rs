@@ -20,12 +20,15 @@
 //! | [`units`] | the text of the systemd unit |
 //! | [`tools`] | the commands for people and scripts: `put`, `get`, `ls`, `rm`, `login`, `keygen`, the help |
 //! | [`monitor`] | `azdrive monitor`: the look at the server once a minute, the ring file, the unit and the timer |
+//! | `cloud` (feature `cloud`) | `azdrive cloud <verb>`: the account and the encrypted files of an Azlin drive, the verbs of the former `azcloud` |
 //!
 //! No global state: the clock and the opener of the drive are handed in.
 
 pub mod app;
 pub mod check;
 pub mod cli;
+#[cfg(feature = "cloud")]
+pub mod cloud;
 pub mod link;
 pub mod monitor;
 pub mod status;
