@@ -1,0 +1,555 @@
+[
+ {
+  "name": "php",
+  "package": "php/php-64",
+  "version": "8.3.2102",
+  "created": "2025-06-16",
+  "license": null,
+  "size": 66632931,
+  "url": "https://cdn.wasmer.io/webcimages/f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407.webc",
+  "sha256": "f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407",
+  "commands": [
+   "php"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "go",
+  "package": "icedcoffee/go",
+  "version": "1.25.8",
+  "created": "2026-11-23",
+  "license": "BSD-3-Clause",
+  "size": 178933045,
+  "url": "https://cdn.wasmer.io/webcimages/bf26ab855a9791dcf321ef079c1fec59fe46108a3d4edc7a1b06d839d29cd438.webc",
+  "sha256": "bf26ab855a9791dcf321ef079c1fec59fe46108a3d4edc7a1b06d839d29cd438",
+  "commands": [
+   "go"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "sqlite",
+  "package": "icedcoffee/sqlite",
+  "version": "3.54.1",
+  "created": "2026-11-05",
+  "license": "Public-Domain",
+  "size": 3281313,
+  "url": "https://cdn.wasmer.io/webcimages/64f56ae8621beb13733e2b145bacc3712d00150f6670dca413ea6684f1e6ea15.webc",
+  "sha256": "64f56ae8621beb13733e2b145bacc3712d00150f6670dca413ea6684f1e6ea15",
+  "commands": [
+   "sqlite3",
+   "sqlite"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "lua",
+  "package": "icedcoffee/lua51",
+  "version": "5.1.9",
+  "created": "2026-11-19",
+  "license": "MIT",
+  "size": 967178,
+  "url": "https://cdn.wasmer.io/webcimages/0972c3fff66d8d4c13ecd15245b2b941db713574a18932874531058bbf3beb56.webc",
+  "sha256": "0972c3fff66d8d4c13ecd15245b2b941db713574a18932874531058bbf3beb56",
+  "commands": [
+   "lua",
+   "lua5.1"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "luau",
+  "package": "icedcoffee/luau",
+  "version": "0.700.0",
+  "created": "2026-11-19",
+  "license": "MIT",
+  "size": 6551920,
+  "url": "https://cdn.wasmer.io/webcimages/68aa64bb52f46a8583cbe50f8a7756c4a6a3350f61da2ea468bfde4059c2fcb3.webc",
+  "sha256": "68aa64bb52f46a8583cbe50f8a7756c4a6a3350f61da2ea468bfde4059c2fcb3",
+  "commands": [
+   "luau"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "make",
+  "package": "icedcoffee/make",
+  "version": "4.4.2",
+  "created": "2026-11-04",
+  "license": "GPL-3.0-or-later",
+  "size": 2130670,
+  "url": "https://cdn.wasmer.io/webcimages/13767c3084481ad0d3f090f16eff27ec11b90577e99514487512ca01567b68c9.webc",
+  "sha256": "13767c3084481ad0d3f090f16eff27ec11b90577e99514487512ca01567b68c9",
+  "commands": [
+   "make",
+   "gmake"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "patch",
+  "package": "icedcoffee/patch",
+  "version": "2.8.0",
+  "created": "2026-11-05",
+  "license": "GPL-3.0-or-later",
+  "size": 1129093,
+  "url": "https://cdn.wasmer.io/webcimages/47f219f4e00ff9f225ffa986c150d9ce78c50e72a441bdb3f916b8b04fbcc12a.webc",
+  "sha256": "47f219f4e00ff9f225ffa986c150d9ce78c50e72a441bdb3f916b8b04fbcc12a",
+  "commands": [
+   "patch"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "diffutils",
+  "package": "icedcoffee/diff",
+  "version": "3.12.0",
+  "created": "2026-11-03",
+  "license": "GPL-3.0-or-later",
+  "size": 3902240,
+  "url": "https://cdn.wasmer.io/webcimages/1cfb592c977f1302786f927424c7bbb3bd3fd7bb300f9ec622048f1ea3c6beda.webc",
+  "sha256": "1cfb592c977f1302786f927424c7bbb3bd3fd7bb300f9ec622048f1ea3c6beda",
+  "commands": [
+   "diff",
+   "diff3",
+   "sdiff",
+   "cmp"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "bzip2",
+  "package": "icedcoffee/bzip2",
+  "version": "1.0.9",
+  "created": "2026-11-04",
+  "license": "BSD-4-Clause",
+  "size": 482382,
+  "url": "https://cdn.wasmer.io/webcimages/8866964cf5c8706e1d7c3318d1a361a2c8d4cfbe720f3bfaadb57cb151b7cd89.webc",
+  "sha256": "8866964cf5c8706e1d7c3318d1a361a2c8d4cfbe720f3bfaadb57cb151b7cd89",
+  "commands": [
+   "bzip2",
+   "bunzip2",
+   "bzcat",
+   "bzip2recover"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "xz",
+  "package": "icedcoffee/xz",
+  "version": "5.8.1",
+  "created": "2026-11-03",
+  "license": "0BSD AND LGPL-2.1-or-later AND GPL-2.0-or-later",
+  "size": 1054679,
+  "url": "https://cdn.wasmer.io/webcimages/344a16e4d90f2ad2cd0d17824093c362eaf159c18eb176c40daae824429d388d.webc",
+  "sha256": "344a16e4d90f2ad2cd0d17824093c362eaf159c18eb176c40daae824429d388d",
+  "commands": [
+   "xz",
+   "unxz",
+   "xzcat",
+   "lzma",
+   "unlzma",
+   "lzcat",
+   "xzdec",
+   "lzmainfo"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "zip",
+  "package": "icedcoffee/zip",
+  "version": "3.0.0",
+  "created": "2026-11-03",
+  "license": "Info-ZIP",
+  "size": 1613593,
+  "url": "https://cdn.wasmer.io/webcimages/0173f15161c1519cb758b519219ed8ff35c73058dca3b58fe53daf385bba032a.webc",
+  "sha256": "0173f15161c1519cb758b519219ed8ff35c73058dca3b58fe53daf385bba032a",
+  "commands": [
+   "zip",
+   "zipcloak",
+   "zipnote",
+   "zipsplit"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "unzip",
+  "package": "icedcoffee/unzip",
+  "version": "6.0.0",
+  "created": "2026-11-03",
+  "license": "Info-ZIP",
+  "size": 2236495,
+  "url": "https://cdn.wasmer.io/webcimages/f3b633a05c8688ed05b5f92a17026f8fd5164caa503809d275ad351b103136e6.webc",
+  "sha256": "f3b633a05c8688ed05b5f92a17026f8fd5164caa503809d275ad351b103136e6",
+  "commands": [
+   "unzip",
+   "funzip",
+   "unzipsfx"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "zstd",
+  "package": "icedcoffee/zstd",
+  "version": "1.5.10",
+  "created": "2026-11-17",
+  "license": "BSD-3-Clause OR GPL-2.0-or-later",
+  "size": 1246232,
+  "url": "https://cdn.wasmer.io/webcimages/9f8c108c7cb28236fa50a9fef4cfecfd43712cc7da692fceb6bc14e85748bae0.webc",
+  "sha256": "9f8c108c7cb28236fa50a9fef4cfecfd43712cc7da692fceb6bc14e85748bae0",
+  "commands": [
+   "zstd",
+   "unzstd",
+   "zstdcat"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "lz4",
+  "package": "icedcoffee/lz4",
+  "version": "1.10.3",
+  "created": "2026-11-17",
+  "license": "GPL-2.0",
+  "size": 501071,
+  "url": "https://cdn.wasmer.io/webcimages/c3b5c20195f33d5f520eabd83d8a9d296b24d2550942d558e6b6fc7c445f2b2e.webc",
+  "sha256": "c3b5c20195f33d5f520eabd83d8a9d296b24d2550942d558e6b6fc7c445f2b2e",
+  "commands": [
+   "lz4"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "7zip",
+  "package": "icedcoffee/sevenzz",
+  "version": "24.9.1",
+  "created": "2026-11-17",
+  "license": "BSD-2-Clause",
+  "size": 699254,
+  "url": "https://cdn.wasmer.io/webcimages/f7b55d9bfcad64ed5bf4597c33f66cddc65f9c3ca66262e50abd0ac925bc26df.webc",
+  "sha256": "f7b55d9bfcad64ed5bf4597c33f66cddc65f9c3ca66262e50abd0ac925bc26df",
+  "commands": [
+   "7zz"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "openssl",
+  "package": "icedcoffee/openssl",
+  "version": "3.0.17",
+  "created": "2026-11-04",
+  "license": "Apache-2.0",
+  "size": 5932608,
+  "url": "https://cdn.wasmer.io/webcimages/986174b66d4a5d53e119a7890b7783540da9e7c58e6797d3f177162b84a9f516.webc",
+  "sha256": "986174b66d4a5d53e119a7890b7783540da9e7c58e6797d3f177162b84a9f516",
+  "commands": [
+   "openssl"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "binutils",
+  "package": "icedcoffee/binutils",
+  "version": "2.44.0",
+  "created": "2026-11-02",
+  "license": "GPL-3.0-or-later",
+  "size": 18921449,
+  "url": "https://cdn.wasmer.io/webcimages/0ed06a7d14248ff04191f318bea48beb1a94bc90fd66f7065afd421a984724de.webc",
+  "sha256": "0ed06a7d14248ff04191f318bea48beb1a94bc90fd66f7065afd421a984724de",
+  "commands": [
+   "strings",
+   "objdump",
+   "readelf",
+   "nm",
+   "size",
+   "strip",
+   "objcopy",
+   "ar",
+   "ranlib",
+   "addr2line",
+   "c++filt",
+   "elfedit"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "m4",
+  "package": "icedcoffee/m4",
+  "version": "1.4.21",
+  "created": "2026-11-04",
+  "license": "GPL-3.0-or-later",
+  "size": 2883380,
+  "url": "https://cdn.wasmer.io/webcimages/170768b262cafdca4368fac479086b69f914bf8f9bdbbae86d60a832522a582b.webc",
+  "sha256": "170768b262cafdca4368fac479086b69f914bf8f9bdbbae86d60a832522a582b",
+  "commands": [
+   "m4"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "flex",
+  "package": "icedcoffee/flex",
+  "version": "2.6.4",
+  "created": "2026-11-04",
+  "license": "BSD-2-Clause",
+  "size": 2234568,
+  "url": "https://cdn.wasmer.io/webcimages/bc892fbde7c2a5f36a0a795b1d50f72bb3f4157e2ea071add046b0ec95521307.webc",
+  "sha256": "bc892fbde7c2a5f36a0a795b1d50f72bb3f4157e2ea071add046b0ec95521307",
+  "commands": [
+   "flex"
+  ],
+  "dependencies": {
+   "icedcoffee/m4": "^1.4.21"
+  }
+ },
+ {
+  "name": "pkgconf",
+  "package": "icedcoffee/pkgconf",
+  "version": "2.4.3",
+  "created": "2026-11-04",
+  "license": "ISC",
+  "size": 293932,
+  "url": "https://cdn.wasmer.io/webcimages/442e6143983e9a46673c19a42050304ab1c7997ffc29a485f690cd919689c8b7.webc",
+  "sha256": "442e6143983e9a46673c19a42050304ab1c7997ffc29a485f690cd919689c8b7",
+  "commands": [
+   "pkgconf",
+   "pkg-config"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "file",
+  "package": "icedcoffee/file",
+  "version": "5.46.0",
+  "created": "2026-11-03",
+  "license": "BSD-2-Clause",
+  "size": 2488378,
+  "url": "https://cdn.wasmer.io/webcimages/fc3425fe26c88d6827139271f8e56b6c49b327e25b0b841746bb0da64b279aaf.webc",
+  "sha256": "fc3425fe26c88d6827139271f8e56b6c49b327e25b0b841746bb0da64b279aaf",
+  "commands": [
+   "file"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "rsync",
+  "package": "icedcoffee/rsync",
+  "version": "3.4.1",
+  "created": "2026-11-05",
+  "license": "GPL-3.0-or-later",
+  "size": 5638076,
+  "url": "https://cdn.wasmer.io/webcimages/4bfcb3138ea4698d4a784f9bc94600f14632520425bac20d5ce7b7283d872ec4.webc",
+  "sha256": "4bfcb3138ea4698d4a784f9bc94600f14632520425bac20d5ce7b7283d872ec4",
+  "commands": [
+   "rsync"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "wget",
+  "package": "icedcoffee/wget",
+  "version": "1.25.0",
+  "created": "2026-11-05",
+  "license": "GPL-3.0-or-later",
+  "size": 7757882,
+  "url": "https://cdn.wasmer.io/webcimages/86b6a295b68eff9b8eef0198dfa1a44f29a8f649fff93a8d1a9f38bdb8e5a736.webc",
+  "sha256": "86b6a295b68eff9b8eef0198dfa1a44f29a8f649fff93a8d1a9f38bdb8e5a736",
+  "commands": [
+   "wget"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "tree",
+  "package": "icedcoffee/tree",
+  "version": "2.2.1",
+  "created": "2026-11-05",
+  "license": "GPL-2.0-or-later",
+  "size": 294059,
+  "url": "https://cdn.wasmer.io/webcimages/0c083d932ede0ef085641e4adbc8c7e20e7f69c3a12cb83ace71c4cd1d1002e8.webc",
+  "sha256": "0c083d932ede0ef085641e4adbc8c7e20e7f69c3a12cb83ace71c4cd1d1002e8",
+  "commands": [
+   "tree"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "xxd",
+  "package": "icedcoffee/xxd",
+  "version": "1.0.0",
+  "created": "2026-11-04",
+  "license": "MIT",
+  "size": 168538,
+  "url": "https://cdn.wasmer.io/webcimages/c5021bcac0738ebd1fd3a5bb03ca3580c2aa1b6cd16129b971d9f5ce73a22383.webc",
+  "sha256": "c5021bcac0738ebd1fd3a5bb03ca3580c2aa1b6cd16129b971d9f5ce73a22383",
+  "commands": [
+   "xxd"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "gawk",
+  "package": "icedcoffee/gawk",
+  "version": "5.3.2",
+  "created": "2026-11-04",
+  "license": "GPL-3.0-or-later",
+  "size": 6132399,
+  "url": "https://cdn.wasmer.io/webcimages/05a888053c826173f90b787432046ff67f9be244f84001346c49a0500fe9603b.webc",
+  "sha256": "05a888053c826173f90b787432046ff67f9be244f84001346c49a0500fe9603b",
+  "commands": [
+   "gawk",
+   "awk"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "which",
+  "package": "icedcoffee/which",
+  "version": "2.21.0",
+  "created": "2026-11-04",
+  "license": "GPL-3.0-or-later",
+  "size": 177162,
+  "url": "https://cdn.wasmer.io/webcimages/a2bedf0098f630cb8fe1ab911dd1432c6a37a7279b6a7c81c7f304d181c5eb1f.webc",
+  "sha256": "a2bedf0098f630cb8fe1ab911dd1432c6a37a7279b6a7c81c7f304d181c5eb1f",
+  "commands": [
+   "which"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "timeout",
+  "package": "icedcoffee/timeout",
+  "version": "1.3.3",
+  "created": "2026-11-05",
+  "license": "MIT",
+  "size": 429879,
+  "url": "https://cdn.wasmer.io/webcimages/7dd1fc3ac93b6e9829ce0521ec6e4f05c1fefb9214fad9d3083aaea151da27fa.webc",
+  "sha256": "7dd1fc3ac93b6e9829ce0521ec6e4f05c1fefb9214fad9d3083aaea151da27fa",
+  "commands": [
+   "timeout"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "nc",
+  "package": "icedcoffee/nc",
+  "version": "1.10.0",
+  "created": "2026-11-04",
+  "license": "GPL-2.0-or-later",
+  "size": 982036,
+  "url": "https://cdn.wasmer.io/webcimages/1cb2c1f592e7dbb5ce10dc9d2de7a93bf0a10f865b7390c1dba339fb7f29f298.webc",
+  "sha256": "1cb2c1f592e7dbb5ce10dc9d2de7a93bf0a10f865b7390c1dba339fb7f29f298",
+  "commands": [
+   "nc"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "openssh",
+  "package": "icedcoffee/openssh",
+  "version": "9.9.2",
+  "created": "2026-11-04",
+  "license": "SSH-OpenSSH",
+  "size": 22962895,
+  "url": "https://cdn.wasmer.io/webcimages/53e35590b62626e4d3bafbacb29cd0d61451c9c2e897e1b5e1d500490d510de2.webc",
+  "sha256": "53e35590b62626e4d3bafbacb29cd0d61451c9c2e897e1b5e1d500490d510de2",
+  "commands": [
+   "ssh",
+   "ssh-keygen",
+   "ssh-keyscan",
+   "scp",
+   "sftp"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "clang-23",
+  "package": "icedcoffee/cc",
+  "version": "23.0.1",
+  "created": "2026-11-06",
+  "license": "Apache-2.0",
+  "size": 172703936,
+  "url": "https://cdn.wasmer.io/webcimages/f52622355f58a891cf3df2f61238e89ba98e81a875db18cf251520e59435ca5b.webc",
+  "sha256": "f52622355f58a891cf3df2f61238e89ba98e81a875db18cf251520e59435ca5b",
+  "commands": [
+   "cc",
+   "gcc",
+   "clang"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "ripgrep",
+  "package": "wasmer/ripgrep",
+  "version": "15.2.1",
+  "created": "2026-09-26",
+  "license": "Unlicense OR MIT",
+  "size": 3409081,
+  "url": "https://cdn.wasmer.io/webcimages/18fcf24a6af0dceaa72601d3c286d179b1338575a9c56bb6a48caa8d6487aea0.webc",
+  "sha256": "18fcf24a6af0dceaa72601d3c286d179b1338575a9c56bb6a48caa8d6487aea0",
+  "commands": [
+   "rg"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "fd",
+  "package": "wasmer/fd",
+  "version": "10.5.1",
+  "created": "2026-09-26",
+  "license": "MIT OR Apache-2.0",
+  "size": 3296386,
+  "url": "https://cdn.wasmer.io/webcimages/f1125f53ce2ea55d75cc2a29d7ae9ffdffa9241a3038aee78c124d93752a1583.webc",
+  "sha256": "f1125f53ce2ea55d75cc2a29d7ae9ffdffa9241a3038aee78c124d93752a1583",
+  "commands": [
+   "fd"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "wasm-opt",
+  "package": "wasmer/wasm-opt",
+  "version": "0.1190000.1",
+  "created": "2024-10-04",
+  "license": null,
+  "size": 24476317,
+  "url": "https://cdn.wasmer.io/webcimages/842ce3151fd69c7541370e42c780390df5d8b5fbf67838f437c9b253bd958fd7.webc",
+  "sha256": "842ce3151fd69c7541370e42c780390df5d8b5fbf67838f437c9b253bd958fd7",
+  "commands": [
+   "wasm-opt"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "wabt",
+  "package": "wasmer/wabt",
+  "version": "1.0.37",
+  "created": "2022-11-24",
+  "license": null,
+  "size": 3421213,
+  "url": "https://cdn.wasmer.io/webcimages/793ff04c935c6b7088bff8226cf2ff9ef7e33b459aa53b6ce75481c5b654d42f.webc",
+  "sha256": "793ff04c935c6b7088bff8226cf2ff9ef7e33b459aa53b6ce75481c5b654d42f",
+  "commands": [
+   "wat2wasm",
+   "wast2json",
+   "wasm2wat",
+   "wasm-interp",
+   "wasm-validate",
+   "wasm-strip"
+  ],
+  "dependencies": {}
+ },
+ {
+  "name": "pandoc",
+  "package": "wasmer/pandoc",
+  "version": "0.0.1",
+  "created": "2025-05-27",
+  "license": null,
+  "size": 52894688,
+  "url": "https://cdn.wasmer.io/webcimages/c7cd7834b11919cc0e8788f164acb4472dede42bf42f550509bd3da53d8cf60d.webc",
+  "sha256": "c7cd7834b11919cc0e8788f164acb4472dede42bf42f550509bd3da53d8cf60d",
+  "commands": [
+   "pandoc"
+  ],
+  "dependencies": {}
+ }
+]
