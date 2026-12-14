@@ -502,3 +502,70 @@ fn the_boxes_say_their_words_from_one_place() {
     assert_eq!(words::select_row(41), "Select row 42");
     assert_eq!(words::SELECT_ALL_ROWS, "Select all rows");
 }
+
+// ---- the looks ----
+
+#[test]
+fn a_table_with_boxes_follows_the_app_theme_and_declares_its_structure_once() {
+    use crate::widgets::themes::{theme_blocks::checks, theme_checks, UiTheme};
+
+    checks::assert_follows_the_app_theme(
+        "data_table with boxes (rows)",
+        || content_dom(resolve(boxed())),
+        |t: UiTheme| content_dom(resolve(boxed().with_theme(t))),
+    );
+    for theme in checks::BOTH {
+        let rows = checks::under(theme, || content_dom(resolve(boxed())));
+        theme_checks::assert_structure_is_shared(&format!("data_table rows with boxes built for {}", theme.name()), &rows, &[]);
+    }
+}
+
+#[test]
+fn a_ticked_box_wears_the_accent_and_an_unticked_one_the_quiet_ink_in_both_themes() {
+    use azul_css::{
+        dynamic_selector::{CssPropertyWithConditions, DynamicSelector, ModeCondition},
+        props::{
+            basic::color::ColorU,
+            property::{CssProperty, CssPropertyType},
+        },
+    };
+
+    use crate::widgets::themes::{flat, flora};
+
+    /// The last ink a look declares at rest by day or at night.
+    fn ink(props: &[CssPropertyWithConditions], dark: bool) -> Option<ColorU> {
+        props
+            .iter()
+            .filter(|p| {
+                p.property.get_type() == CssPropertyType::TextColor
+                    && p.apply_if.as_ref().iter().all(|c| match c {
+                        DynamicSelector::Mode(ModeCondition::Dark) => dark,
+                        DynamicSelector::Mode(ModeCondition::Light) => !dark,
+                        _ => false,
+                    })
+            })
+            .map(|p| p.property.clone())
+            .next_back()
+            .and_then(|p| match p {
+                CssProperty::TextColor(v) => v.get_property().map(|c| c.inner),
+                _ => None,
+            })
+    }
+
+    let flat_look = flat::data_table_look();
+    assert_eq!(ink(&flat_look.check, false), Some(flat::LIGHT_SOFT1));
+    assert_eq!(ink(&flat_look.check, true), Some(flat::DARK_SOFT1));
+    assert_eq!(ink(&flat_look.check_on, false), Some(flat::LIGHT_ACC));
+    assert_eq!(ink(&flat_look.check_on, true), Some(flat::DARK_ACC));
+
+    let flora_look = flora::data_table_look();
+    assert_eq!(ink(&flora_look.check, false), Some(flora::LIGHT_SOFT1));
+    assert_eq!(ink(&flora_look.check, true), Some(flora::DARK_SOFT1));
+    assert_eq!(ink(&flora_look.check_on, false), Some(flora::LIGHT_ACC), "the accent on the soft wash of a selected row");
+    assert_eq!(
+        ink(&flora_look.check_on, true),
+        Some(flora::DARK_ON_ACC),
+        "at night a selected row is filled with the accent: its ink is the one made for it, not the accent again"
+    );
+    assert_eq!(ink(&flora_look.header_sorted, true), Some(flora::DARK_GLOW), "the header's ticked box wears the sorted header's accent");
+}
