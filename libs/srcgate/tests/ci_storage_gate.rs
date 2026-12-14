@@ -71,6 +71,20 @@ fn a_step_of_the_preflight_checks_the_panic_surface_against_its_list() {
 }
 
 #[test]
+fn a_step_lints_azlin_storage_and_azlin_deliver_with_every_default_lint() {
+    let step = step_running(&workflow(), "cargo clippy -p azlin-deliver -p azlin-storage")
+        .unwrap_or_else(|why| panic!("{why}"));
+    assert!(
+        step.contains("--all-targets") && step.contains("--no-deps") && step.contains("-D warnings"),
+        "the step lints every target of the two crates alone and a finding is an error:\n{step}"
+    );
+    assert!(
+        !step.contains("-A clippy::all") && !step.contains("|| true"),
+        "the step allows no lint:\n{step}"
+    );
+}
+
+#[test]
 fn a_step_runs_clippy_over_the_crates_that_deny_the_panic_family() {
     let step = step_running(&workflow(), "cargo clippy -p azlin-storage")
         .unwrap_or_else(|why| panic!("{why}"));
