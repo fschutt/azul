@@ -67,18 +67,23 @@ echo "RESULT | acmp | cache folder | $REL | .bin files after the learning runs: 
 # the file name the engine uses for a digest, as the engine writes it (find is case blind: the engine's case is the one that counts)
 cachestem() { find "$LEARN/$REL" -maxdepth 1 -type f -iname "$1.bin" -printf '%f' 2>/dev/null | sed 's/\.bin$//'; }
 declare -A DIGEST ARTF
+# The key of a stored artifact is "sha384:" and the sha384 of the module's bytes; the engine's cache file is named by the sha256 of the same bytes.
+modfile() { case "$1" in rustc) echo "$R/bin/rustc.wasm";; cargo) echo "$C/bin/cargo.wasm";; *) echo "";; esac; }
 for n in rustc cargo clang:clang-16; do
   read -r d f < <(art_file "$n")
   ARTF[$n]="$ADIR/${f:-none}"
-  if [ -z "$d" ]; then DIGEST[$n]=""; echo "RESULT | acmp | $n | no stored artifact"; continue; fi
-  st="$(cachestem "$d")"
-  if [ -n "$st" ]; then DIGEST[$n]="$st"
-    echo "RESULT | acmp | $n | the module of the artifact is the one the engine loads ($st) | artifact $(stat -c %s "${ARTF[$n]}" 2>/dev/null) bytes | Cranelift cache file $(stat -c %s "$LEARN/$REL/$st.bin") bytes"
-  else DIGEST[$n]=""; echo "RESULT | acmp | $n | NOT the module the engine loads (artifact digest $d): the stored artifact is not usable for this workload"; fi
+  DIGEST[$n]=""
+  if [ -z "$d" ]; then echo "RESULT | acmp | $n | no stored artifact"; continue; fi
+  mf="$(modfile "$n")"
+  if [ -z "$mf" ]; then echo "RESULT | acmp | $n | stored artifact key $d: the module is inside the webc, matched by the clang workload"; continue; fi
+  have="sha384:$(sha384sum "$mf" | cut -d' ' -f1)"
+  if [ "$have" != "$d" ]; then echo "RESULT | acmp | $n | the module here ($have) is NOT the module of the stored artifact ($d): the artifact is not usable"; continue; fi
+  st="$(cachestem "$(sha256sum "$mf" | cut -d' ' -f1)")"
+  if [ -z "$st" ]; then echo "RESULT | acmp | $n | the key matches ($d) but the engine did not write a cache file with the sha256 of the module: not usable"; continue; fi
+  DIGEST[$n]="$st"
+  echo "RESULT | acmp | $n | same module as the stored artifact (sha384 key equal), cache file $st.bin | artifact $(stat -c %s "${ARTF[$n]}" 2>/dev/null) bytes | Cranelift cache file $(stat -c %s "$LEARN/$REL/$st.bin") bytes"
 done
 learned() { [ -n "${DIGEST[$1]:-}" ]; }
-# the module's sha256 must be the file name
-[ "$(sha256sum "$R/bin/rustc.wasm" | cut -d' ' -f1)" = "$(printf %s "${DIGEST[rustc]:-x}" | tr A-F a-f)" ] && echo "RESULT | acmp | rustc.wasm sha256 = the digest of the artifact" || echo "RESULT | acmp | rustc.wasm sha256 differs from the digest of the stored artifact: the stored artifact is for another build of the module"
 
 # Cranelift compile time of each module here (the engine run's own compile is the first run below)
 echo "=================== compile of each module: Cranelift here, LLVM from the stored run"
