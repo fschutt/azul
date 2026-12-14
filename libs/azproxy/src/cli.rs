@@ -470,7 +470,7 @@ fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
 #[cfg(feature = "install")]
 fn cert_proxy(name: &str, site: Option<&str>, bytes: &[u8], loaded: &crate::tls::Loaded, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
-    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let ssh = CliSsh::default();
     certs::cert_remote(&ssh, &home, name, site, bytes, loaded, env.now, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
@@ -565,7 +565,7 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
             return Err(Failure::new(exit::REFUSED, "not-confirmed", "nothing was changed: it was not confirmed. Run it again and answer y, or give --yes (needed when there is no terminal to ask on)"));
         }
     }
-    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let ssh = CliSsh::default();
     let removed = machines::remove(&ssh, &home, name, how, env.now)?;
     say(out, &if parsed.has("json") { json_text(&removed.to_json()) } else { removed.to_text() })?;
     Ok(exit::OK)
@@ -579,7 +579,7 @@ fn remove_command(_parsed: &Parsed, _env: &Env, _ask: &mut dyn FnMut(&str) -> bo
 #[cfg(feature = "install")]
 fn update_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
-    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let ssh = CliSsh::default();
     let binary = parsed.value("binary").map(PathBuf::from);
     let json = parsed.has("json");
     let beside = env.exe_dir.as_deref();
@@ -621,6 +621,40 @@ fn help_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
     Ok(exit::OK)
 }
 
+/// The ssh of this program: the ssh of this computer, which signs in with a key from a file. A server whose key is kept in the
+/// key store of AzWorkspace (the record says `key store:NAME`, see [`crate::sshkey`]) is for that app: here it is a sentence at the
+/// first call, not a failure of `ssh` to find a file that is not there.
+#[cfg(feature = "install")]
+#[derive(Default)]
+struct CliSsh(azworkspace_core::ssh::OpenSsh);
+
+#[cfg(feature = "install")]
+impl CliSsh {
+    fn refuse_store_key(target: &azworkspace_core::ssh::Target) -> azworkspace_core::words::Outcome<()> {
+        match crate::sshkey::store_name(&target.key_path) {
+            Some(_) => Err(azworkspace_core::words::Words::new("azproxy-key-in-store")),
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(feature = "install")]
+impl azworkspace_core::ssh::SshTransport for CliSsh {
+    fn scan_host_key(&self, host: &str, port: u16) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::HostKey> {
+        azworkspace_core::ssh::SshTransport::scan_host_key(&self.0, host, port)
+    }
+
+    fn run(&self, target: &azworkspace_core::ssh::Target, script: &str, timeout: std::time::Duration) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::Output> {
+        CliSsh::refuse_store_key(target)?;
+        azworkspace_core::ssh::SshTransport::run(&self.0, target, script, timeout)
+    }
+
+    fn copy_file(&self, target: &azworkspace_core::ssh::Target, local: &Path, remote: &str, timeout: std::time::Duration) -> azworkspace_core::words::Outcome<()> {
+        CliSsh::refuse_store_key(target)?;
+        azworkspace_core::ssh::SshTransport::copy_file(&self.0, target, local, remote, timeout)
+    }
+}
+
 #[cfg(feature = "install")]
 fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let missing = |flag: &str| Failure::usage(format!("install: --{flag} is needed. Try: azproxy help install"));
@@ -629,6 +663,12 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         Some(key) => PathBuf::from(key),
         None => crate::install::default_key(env.ssh_dir.as_deref())?,
     };
+    if crate::sshkey::store_name(&key).is_some() {
+        return Err(Failure::usage("install: --key store:NAME is a key that AzWorkspace keeps in the key store; this program reads a key from a file: --key FILE. Install from AzWorkspace to use the key store"));
+    }
+    if parsed.has("public") && parsed.has("https-bind") {
+        return Err(Failure::usage("install: give --public or --https-bind ADDRESS, not both (--public is --https-bind 0.0.0.0)"));
+    }
     let mut args = crate::install::InstallArgs {
         ssh: ssh_target,
         key,
@@ -636,7 +676,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         binary: parsed.value("binary").map(PathBuf::from),
         port: parsed.value("port").map(|port| port.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| Failure::usage("--port is from 1 to 65535"))).transpose()?,
         bind: parsed.value("bind").map(str::to_string),
-        https_bind: parsed.value("https-bind").map(str::to_string),
+        https_bind: parsed.value("https-bind").map(str::to_string).or_else(|| parsed.has("public").then(|| "0.0.0.0".to_string())),
         https_port: parsed.value("https-port").map(|port| port.parse::<u16>().ok().filter(|port| *port != 0).ok_or_else(|| Failure::usage("--https-port is from 1 to 65535"))).transpose()?,
         redirect_port: parsed.value("redirect-port").map(|port| port.parse::<u16>().ok().ok_or_else(|| Failure::usage("--redirect-port is from 1 to 65535, or 0 for none"))).transpose()?,
         require_post_quantum: parsed.has("tls-require-post-quantum"),
@@ -660,7 +700,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         args.ssh = located.target;
     }
     let label = args.ssh.clone();
-    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let ssh = CliSsh::default();
     crate::install::run(&ssh, &home, &args, env.exe_dir.as_deref(), &mut |key| crate::remote::ask_on_terminal(&label, key), &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
@@ -707,7 +747,7 @@ fn connect_proxy(name: &str, site: Option<&str>, place_file: &Path, publisher: O
     // The drive file of a link lands in the folder of the site: the script names it with the site it picks.
     let instance = home.record(name)?.server()?;
     let bundle = prepare(place_file, &connect::server_drive_file(&instance, site)?, env.now, publisher)?;
-    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let ssh = CliSsh::default();
     connect::connect_remote(&ssh, &home, name, site, &bundle, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
@@ -750,7 +790,7 @@ fn follow_network(network: &str, site: &str, bundle: &connect::Bundle, env: &Env
 #[cfg(feature = "install")]
 fn follow_proxy(name: &str, site: Option<&str>, bundle: &connect::Bundle, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
-    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let ssh = CliSsh::default();
     connect::connect_remote(&ssh, &home, name, site, bundle, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
@@ -791,7 +831,7 @@ fn push_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
 #[allow(clippy::too_many_arguments)]
 fn push_proxy(name: &str, site: Option<&str>, file: &str, limits: &Limits, limit_args: &[&str], env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
-    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let ssh = CliSsh::default();
     let forwarded: Vec<String> = limit_args.iter().map(|text| (*text).to_string()).collect();
     push::push_remote(&ssh, &home, name, site, Path::new(file), &forwarded, limits.sdt.container_bytes, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
@@ -1007,7 +1047,7 @@ fn send_records_to(out_file: Option<&str>, env: &Env, aim: &Aim, home: &Home, bo
 
 #[cfg(feature = "install")]
 fn deliver_records(name: &str, bundle: &str, restart: bool, home: &Home, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
-    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let ssh = CliSsh::default();
     issue::deliver(&ssh, home, name, bundle, restart, &mut azul_crypto::rng::OsRng, out, err)?;
     Ok(exit::OK)
 }
@@ -1084,7 +1124,7 @@ fn site_listing_remote(parsed: &Parsed, env: &Env, site: Option<&str>) -> Result
         (Some(_), Some(_)) => return Err(Failure::usage("site list: give --proxy, --network or --root, only one of them")),
     };
     let home = home_of(env)?;
-    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let ssh = CliSsh::default();
     let listing = sitelist::listing(&ssh, &home, &scope, site, env.now)?;
     let (flags, network) = sitelist::scope_words(&home, &scope, &listing);
     Ok((listing, flags, network))
@@ -1457,7 +1497,7 @@ fn control_link_proxy(name: &str, link: Option<&str>, env: &Env, out: &mut dyn W
     // The link is read here first, so that the server is sent a link that is known to be one.
     let endpoint = link.map(|text| pull::check_link(text).map(|found| found.endpoint())).transpose()?;
     let home = home_of(env)?;
-    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let ssh = CliSsh::default();
     pull::link_remote(&ssh, &home, name, endpoint.as_deref(), out, err)?;
     Ok(exit::OK)
 }
@@ -1531,7 +1571,7 @@ fn status_overview(parsed: &Parsed, env: &Env, named: Option<&str>, network: Opt
         (None, None) => sitelist::Scope::All,
     };
     let home = home_of(env)?;
-    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let ssh = CliSsh::default();
     let listing = sitelist::listing(&ssh, &home, &scope, parsed.value("site"), env.now)?;
     let (flags, shared) = sitelist::scope_words(&home, &scope, &listing);
     say(out, &if parsed.has("json") { json_text(&with_network(listing.to_json(), shared.as_deref())) } else { listing.status_text(shared.as_deref(), &flags) })?;
@@ -1562,7 +1602,7 @@ fn status_proxy(name: &str, site: Option<&str>, env: &Env, out: &mut dyn Write) 
     let record = home.record(name)?;
     let config = record.server()?.config_flag();
     let (user, host) = split_login(&record.login)?;
-    let ssh = azworkspace_core::ssh::OpenSsh::default();
+    let ssh = CliSsh::default();
     let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
     let remote = Remote::new(&ssh, target);
     remote.validate()?;

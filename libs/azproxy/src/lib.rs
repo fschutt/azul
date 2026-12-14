@@ -64,6 +64,7 @@ pub mod server;
 pub mod site;
 pub mod sitelist;
 pub mod sites;
+pub mod sshkey;
 pub mod status;
 pub mod store;
 pub mod strict;

@@ -1163,3 +1163,27 @@ fn a_rollout_that_is_not_told_which_servers_says_so_before_it_asks_anybody() {
     let found = folders::of_folder(&here, &site).unwrap();
     assert_eq!(found.len(), 2);
 }
+
+#[cfg(feature = "install")]
+#[test]
+fn a_key_of_the_key_store_is_for_the_app_and_public_is_https_on_every_address() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (code, _, err) = go(&env, "install --ssh root@example.org --key store:azlin-workspace-ssh-main-3f9a");
+    assert_eq!(code, 64);
+    assert!(err.contains("AzWorkspace keeps in the key store") && err.contains("--key FILE"), "{err}");
+    let (code, _, err) = go(&env, "install --ssh root@example.org --key k --public --https-bind 0.0.0.0");
+    assert_eq!(code, 64);
+    assert!(err.contains("--public or --https-bind ADDRESS, not both"), "{err}");
+    // a proxy that the app installed with a key of the key store: the ssh of this program says whose it is, and runs nothing
+    let target = |key: PathBuf| azworkspace_core::ssh::Target { host: "example.org".to_string(), port: 22, user: "u".to_string(), key_path: key, known_hosts: dir.path().join("known_hosts") };
+    let ssh = CliSsh::default();
+    let refused = azworkspace_core::ssh::SshTransport::run(&ssh, &target(crate::sshkey::store_key("azlin-workspace-ssh-main-3f9a")), "true", std::time::Duration::from_secs(1)).unwrap_err();
+    assert_eq!(refused.key, "azproxy-key-in-store");
+    let failure = crate::remote::failure_of(&refused);
+    assert_eq!((failure.exit, failure.code.as_str()), (2, "key-in-store"));
+    assert!(failure.message.contains("kept in the key store of AzWorkspace") && failure.message.contains("--key FILE"), "{}", failure.message);
+    let copy = azworkspace_core::ssh::SshTransport::copy_file(&ssh, &target(crate::sshkey::store_key("k")), Path::new("/nonexistent"), "/tmp/x", std::time::Duration::from_secs(1)).unwrap_err();
+    assert_eq!(copy.key, "azproxy-key-in-store");
+    assert!(go(&env, "help install").1.contains("--public"));
+}

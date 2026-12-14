@@ -46,6 +46,7 @@ pub fn describe(words: &Words) -> String {
         "azworkspace-ssh-port-invalid" => "the ssh port is not from 1 to 65535".to_string(),
         "azworkspace-ssh-key-write-failed" => format!("the known_hosts file in {} cannot be written", get("folder")),
         "azworkspace-ssh-failed" => format!("ssh to {} as {} failed", get("host"), get("user")),
+        "azproxy-key-in-store" => "the key of this server is kept in the key store of AzWorkspace, and this program reads a key from a file. Use AzWorkspace for this server, or install it again with --key FILE".to_string(),
         _ => words.to_string(),
     }
 }
@@ -56,6 +57,7 @@ pub fn failure_of(words: &Words) -> Failure {
     let (code, status) = match words.key.as_str() {
         "azworkspace-ssh-auth-failed" | "azworkspace-ssh-host-key-changed" => ("ssh-denied", exit::DENIED),
         "azworkspace-ssh-refused" | "azworkspace-ssh-unreachable" | "azworkspace-ssh-no-such-host" | "azworkspace-ssh-timeout" => ("ssh-unreachable", exit::TRY_LATER),
+        "azproxy-key-in-store" => ("key-in-store", exit::REFUSED),
         "azworkspace-ssh-key-unusable" | "azworkspace-ssh-host-invalid" | "azworkspace-ssh-user-invalid" | "azworkspace-ssh-port-invalid" | "azworkspace-ssh-no-client" => ("ssh-config", exit::CONFIG),
         _ => ("ssh-failed", exit::FAILED),
     };
