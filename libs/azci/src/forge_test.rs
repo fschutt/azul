@@ -24,7 +24,7 @@ fn fixed_clock() -> u64 {
 }
 
 fn reply(status: u16, etag: Option<&str>, body: &str) -> Result<Reply, String> {
-    Ok(Reply { status, etag: etag.map(str::to_string), reset: None, body: body.to_string() })
+    Ok(Reply { status, etag: etag.map(str::to_string), reset: None, remaining: None, body: body.to_string() })
 }
 
 /// A `gh` that answers what it was told, in order; the last answer of an endpoint stays. It writes down what it was asked.
@@ -183,6 +183,16 @@ fn runs_in_flight_are_counted_and_an_old_one_is_forgotten() {
     running.room(101).unwrap();
     // a run nobody asked about for four hours is over or its wait is gone
     assert_eq!(running.count(100 + MOST_WAIT_S + 1), 0);
+}
+
+#[test]
+fn the_calls_that_are_left_are_read_from_the_header_of_an_answer_and_from_a_304_too() {
+    let raw = "HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4812\r\nX-Ratelimit-Reset: 1700000000\r\n\r\n{}";
+    assert_eq!(parse_reply(raw).unwrap().remaining, Some(4812));
+    let not_modified = parse_reply("HTTP/2.0 304 Not Modified\nx-ratelimit-remaining: 17\n\n").unwrap();
+    assert_eq!((not_modified.status, not_modified.remaining), (304, Some(17)));
+    assert_eq!(parse_reply("HTTP/2.0 200 OK\nX-Ratelimit-Remaining: many\n\n{}").unwrap().remaining, None);
+    assert_eq!(parse_reply("HTTP/2.0 200 OK\n\n{}").unwrap().remaining, None);
 }
 
 #[test]
@@ -383,7 +393,7 @@ fn a_wait_stops_when_the_limit_of_calls_is_reached() {
 fn an_answer_that_is_not_200_is_an_error_that_says_what_to_do() {
     let dir = scratch("errors");
     let node = node();
-    let limited = Reply { status: 403, etag: None, reset: Some(fixed_clock() + 90), body: String::new() };
+    let limited = Reply { status: 403, etag: None, reset: Some(fixed_clock() + 90), remaining: Some(0), body: String::new() };
     let gh = FakeGh::default().says("runs/1/jobs", vec![Ok(limited)]).says("runs/2/jobs", vec![reply(404, None, "")]);
     let github = github(&dir, &node, &gh);
     let why = github.state(&Handle { id: 1, url: String::new() }).unwrap_err();

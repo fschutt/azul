@@ -321,6 +321,8 @@ pub struct Reply {
     pub etag: Option<String>,
     /// The second at which the quota is renewed, when the answer says.
     pub reset: Option<u64>,
+    /// The calls of the hour that are left to the login, when the answer says (`x-ratelimit-remaining`).
+    pub remaining: Option<u64>,
     pub body: String,
 }
 
@@ -361,16 +363,17 @@ pub fn parse_reply(raw: &str) -> Option<Reply> {
     let (head, body) = text.split_once("\n\n").unwrap_or((text.as_str(), ""));
     let mut lines = head.lines();
     let status: u16 = lines.next()?.split_whitespace().nth(1)?.parse().ok()?;
-    let (mut etag, mut reset) = (None, None);
+    let (mut etag, mut reset, mut remaining) = (None, None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else { continue };
         match name.trim().to_ascii_lowercase().as_str() {
             "etag" => etag = Some(value.trim().to_string()),
             "x-ratelimit-reset" => reset = value.trim().parse().ok(),
+            "x-ratelimit-remaining" => remaining = value.trim().parse().ok(),
             _ => {}
         }
     }
-    Some(Reply { status, etag, reset, body: body.to_string() })
+    Some(Reply { status, etag, reset, remaining, body: body.to_string() })
 }
 
 impl Gh for RealGh {
