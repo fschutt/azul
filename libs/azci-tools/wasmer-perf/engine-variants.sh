@@ -166,12 +166,6 @@ PYX
   if [ -x "$tgt/release/wasmer" ]; then
     W="$tgt/release/wasmer"; ENGINE_NOTE="engine: the series of ten patches and perfidx, built in this job"
     say "engine | $W | $(stat -c %s "$W") bytes | sha384 $(sha384sum "$W" | cut -c1-24) | $("$W" --version 2>&1 | head -n 1)"
-    say "engine | $("$W" compilers 2>&1 | tr '\n' ' ' | cut -c1-150)"
-    # logging: no static cap on the level (a feature max_level_* of tracing), not the feature disable-all-logging
-    (cd "$ws" && for crate in tracing wasmer-wasix; do
-       cargo tree --manifest-path lib/cli/Cargo.toml --features "$FEATURES" --locked --offline -e features -i "$crate" > "$T/log/tree-$crate.txt" 2>&1; echo "$?" > "$T/log/tree-$crate.exit"
-     done
-     say "logging | cargo tree of tracing: exit $(cat "$T/log/tree-tracing.exit"), $(grep -c max_level "$T/log/tree-tracing.txt") lines name a max_level feature | cargo tree of wasmer-wasix: exit $(cat "$T/log/tree-wasmer-wasix.exit"), $(grep -c disable-all-logging "$T/log/tree-wasmer-wasix.txt") lines name disable-all-logging | features of wasmer-wasix: $(grep -a -o -E 'wasmer-wasix feature .[a-z0-9_-]*.' "$T/log/tree-wasmer-wasix.txt" | sort -u | sed 's/wasmer-wasix feature //' | tr '\n' ' ')")
   else
     tail -n 30 "$T/log/build.log" | cut -c1-220
     if [ -n "$WSTORE" ]; then W="$WSTORE"; ENGINE_NOTE="engine: THE STORE ENGINE of run $STORE_RUN (the series did not build; this is not the engine the job was made for)"; fi
