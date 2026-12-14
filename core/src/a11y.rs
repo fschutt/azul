@@ -469,6 +469,11 @@ pub enum AccessibilityState {
     /// A column header whose column the rows are sorted by, descending
     /// (`aria-sort="descending"`).
     SortedDescending,
+    /// A box that is neither ticked nor unticked: some of what it stands for is ticked (`aria-checked="mixed"`).
+    CheckedMixed,
+    /// An element that can be selected and is not (`aria-selected="false"`). `Selected` says that it is; an element with neither is
+    /// not one that can be selected.
+    Unselected,
 }
 
 impl_option!(

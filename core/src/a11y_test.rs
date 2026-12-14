@@ -692,6 +692,8 @@ mod autotest_generated {
             Protected,
             SortedAscending,
             SortedDescending,
+            CheckedMixed,
+            Unselected,
         ]
     }
 
@@ -721,7 +723,7 @@ mod autotest_generated {
                 Unavailable | Selected | Focused | CheckedTrue | CheckedFalse | Readonly
                 | Default | Expanded | Collapsed | Busy | Offscreen | Focusable | Selectable
                 | Linked | Traversed | Multiselectable | Protected | SortedAscending
-                | SortedDescending => true,
+                | SortedDescending | CheckedMixed | Unselected => true,
             };
             assert!(known);
         }

@@ -246,6 +246,9 @@ impl A11ySnapshot {
                         match state {
                             AccessibilityState::CheckedTrue => checked = Some(true),
                             AccessibilityState::CheckedFalse => checked = Some(false),
+                            // The snapshot has two checked states: a box with some of its things ticked is told as not checked,
+                            // as far as the Android and iOS bridges go. AccessKit's tree (desktop) says "mixed".
+                            AccessibilityState::CheckedMixed => checked = Some(false),
                             AccessibilityState::Unavailable => disabled = true,
                             _ => {}
                         }
