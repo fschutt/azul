@@ -26,6 +26,8 @@ echo "=================== ingest-publisher-test.py (a package of a third party: 
 python3 -I libs/azci-tools/ingest-publisher-test.py "$D/ingest-publisher-test" || fail=1
 echo "=================== store-publish-test.py (run ids are digits, a run must be a success, the exact go, the secrets only in the step write)"
 python3 -I libs/azci-tools/experiments/store-publish-test.py "$D/store-publish-test" || fail=1
+echo "=================== engine-glibc.py --selftest (the newest glibc of an ELF file, read from its version table)"
+python3 -I libs/azci-tools/experiments/engine-glibc.py --selftest || fail=1
 if [ -n "${WORKER_SHA:-}" ]; then
   echo "=================== the Worker"
   # a shallow fetch only on a runner: in a clone with history it would make the repository shallow
