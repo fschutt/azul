@@ -161,7 +161,15 @@ def main():
     for name in ("store-publish.sh", "store-join.py"):
         shutil.copy(HERE / name, pexp / name)
     (ptree / "libs" / "azci-tools" / "store-exclusions.json").write_text(json.dumps({"exclude": []}))
+    pin = lambda run: {"size": 1, "sha384": "0" * 96, "built_in_run": run, "regress_run": 1000000001}
+    (ptree / "libs" / "azci-tools" / "tools.json").write_text(json.dumps({"tools": [
+        {"name": "wasmer", "version": "7.6.0", "get": "build", "patches": [], "engines": {"x86_64-unknown-linux-gnu": pin(333), "aarch64-unknown-linux-gnu": pin(222)}},
+        {"name": "own", "version": "1", "get": "build"},
+        {"name": "foo", "version": "1", "get": "package"},
+        {"name": "later", "version": "1", "get": "no"},
+    ]}))
     (ptree / "libs" / "azci-tools" / "ingest.sh").write_text(
+        'echo "$@" > "$PWD/ingest-args.txt"\n'
         'mkdir -p azci-out/files; echo "bytes of a tool" > azci-out/files/own-tool.wasm\n'
         'echo \'{"tools": [{"name": "own", "version": "1", "target": "wasm32-wasix", "ok": true, "file": "files/own-tool.wasm"}]}\' > azci-out/ingest.json\n'
         'echo \'== foo 1 (build)\'; echo \'error: a compile error\'; echo \'{"name": "foo", "ok": false}\'; exit 1\n'
@@ -180,13 +188,20 @@ def main():
         '       echo \'{"artifacts": [{"module": "sha384:aa", "engine": "7.6.0", "patch_set": "sha384:ps", "compiler": "llvm-23.1.8", "settings": "a=b", "target": "t", "cpu": "x86-64-v3", "file": "artifacts/rustc.x86-64-v3.llvm.wasmu", "name": "rustc"}]}\' > "$dir/azci-out/artifacts.json" ;;\n'
         '  222) echo bytes-arm > "$dir/azci-out/files/wasmer-7.6.0-aarch64"\n'
         '       echo \'{"tools": [{"name": "wasmer", "version": "7.6.0", "target": "aarch64-unknown-linux-gnu", "ok": true, "file": "files/wasmer-7.6.0-aarch64"}]}\' > "$dir/azci-out/ingest.json" ;;\n'
+        '  333) echo bytes-x86 > "$dir/azci-out/files/wasmer-7.6.0-x86_64"\n'
+        '       echo \'{"tools": [{"name": "wasmer", "version": "7.6.0", "target": "x86_64-unknown-linux-gnu", "ok": true, "file": "files/wasmer-7.6.0-x86_64"}]}\' > "$dir/azci-out/ingest.json" ;;\n'
         "esac\n"
     )
     (pbin / "gh").chmod(0o755)
+    # the pinned engine of x86 comes from no run: the join stops and names the run (333) that built it
     code, out = run(ptree / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["prepare"], env_extra={"ARTIFACT_RUN": "111", "INGEST_RUNS": "222"}, path_front=pbin, cwd=ptree)
+    check("prepare: a pinned engine that no run brings stops the job and names its run", code == 1 and "no patched Wasmer for x86_64-unknown-linux-gnu" in out and "pins the engine of run 333" in out, "%d %s" % (code, out))
+    code, out = run(ptree / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["prepare"], env_extra={"ARTIFACT_RUN": "111", "INGEST_RUNS": "222 333"}, path_front=pbin, cwd=ptree)
+    check("prepare: ingest.sh is asked for every tool but wasmer and the ones that are not got", (ptree / "ingest-args.txt").read_text().split() == ["own", "foo"], (ptree / "ingest-args.txt").read_text() if (ptree / "ingest-args.txt").exists() else out)
+    check("prepare: both engines come from their runs", (ptree / "azci-out" / "files" / "wasmer-7.6.0-x86_64").exists() and "from another run: wasmer 7.6.0 x86_64-unknown-linux-gnu" in out and "no patched Wasmer" not in out, out)
     check("prepare: the artifact of the run 111 is copied (a glob is off in the script)", (ptree / "azci-out" / "artifacts" / "rustc.x86-64-v3.llvm.wasmu").read_text().strip() == "bytes-x86" if (ptree / "azci-out" / "artifacts" / "rustc.x86-64-v3.llvm.wasmu").exists() else False, out)
     check("prepare: the tool file of the run 222 is copied", (ptree / "azci-out" / "files" / "wasmer-7.6.0-aarch64").exists(), out)
-    check("prepare: the tool of the other run is in ingest.json, the own tool stays", sorted(t["name"] for t in json.loads((ptree / "azci-out" / "ingest.json").read_text())["tools"]) == ["own", "wasmer"], out)
+    check("prepare: the tool of the other run is in ingest.json, the own tool stays", sorted(t["name"] for t in json.loads((ptree / "azci-out" / "ingest.json").read_text())["tools"]) == ["own", "wasmer", "wasmer"], out)
     check("prepare: artifacts.json lists the artifact", [a["name"] for a in json.loads((ptree / "azci-out" / "artifacts.json").read_text())["artifacts"]] == ["rustc"], out)
     check("prepare: the record of a tool that failed is printed with the lines before it", "error: a compile error" in out and '"ok": false' in out and "ingest.sh exit 1" in out, out)
 
@@ -205,7 +220,9 @@ def main():
         )
     rules = work / "join" / "rules.json"
     rules.write_text(json.dumps({"exclude": [{"match": {"cpu": "armv8-neon", "compiler": "llvm-"}, "reason": "slow on Arm"}]}))
-    code, out = runpy(join, ["--exclusions", str(rules), str(jd)])
+    plain = work / "join" / "tools.json"  # no pinned engine: the engine check of the join has nothing to ask
+    plain.write_text(json.dumps({"tools": [{"name": "wasmer", "patches": []}]}))
+    code, out = runpy(join, ["--exclusions", str(rules), "--tools-json", str(plain), str(jd)])
     listed = json.loads((jd / "artifacts.json").read_text())["artifacts"]
     names = sorted((a["name"], a["cpu"], a["compiler"]) for a in listed)
     check("store-join: two lists are one, a repeated key is listed once, the Arm LLVM entries are out",
@@ -215,8 +232,23 @@ def main():
     check("store-join: excluded.json names the two Arm LLVM artifacts with the reason", sorted(e["name"] for e in excluded) == ["gunzip", "rustc"] and all(e["reason"] == "slow on Arm" for e in excluded), str(excluded))
     code, out = runpy(join, [str(jd), "--show"])
     check("store-join --show: the exclusions are printed by name with the reason", code == 0 and "NOT IN THIS UPLOAD" in out and "excluded: rustc" in out and "reason: slow on Arm" in out, out)
-    code, out = runpy(join, ["--exclusions", str(work / "join" / "no-such-file.json"), str(jd)])
+    code, out = runpy(join, ["--exclusions", str(work / "join" / "no-such-file.json"), "--tools-json", str(plain), str(jd)])
     check("store-join: without rules nothing is excluded", code == 0 and len(json.loads((jd / "artifacts.json").read_text())["artifacts"]) == 5, out)
+    pinned = work / "join" / "pinned.json"
+    pin = lambda run: {"size": 1, "sha384": "0" * 96, "built_in_run": run, "regress_run": 1000000001}
+    pinned.write_text(json.dumps({"tools": [{"name": "wasmer", "patches": [], "engines": {"x86_64-unknown-linux-gnu": pin(7), "aarch64-unknown-linux-gnu": pin(8)}}]}))
+    eng = work / "join" / "engines" / "azci-out"
+    (eng / "from-runs" / "7" / "azci-out").mkdir(parents=True)
+    (eng / "from-runs" / "7" / "azci-out" / "ingest.json").write_text(json.dumps({"tools": [{"name": "wasmer", "version": "7.6.0", "target": "x86_64-unknown-linux-gnu", "ok": True}]}))
+    code, out = runpy(join, ["--tools-json", str(pinned), str(eng)])
+    check("store-join: one pinned engine has no wasmer row: status 1, the run that built the other one is named", code == 1 and "no patched Wasmer for aarch64-unknown-linux-gnu" in out and "run 8" in out and "x86_64-unknown-linux-gnu: " not in out, "%d %s" % (code, out))
+    (eng / "from-runs" / "8" / "azci-out").mkdir(parents=True)
+    (eng / "from-runs" / "8" / "azci-out" / "ingest.json").write_text(json.dumps({"tools": [{"name": "wasmer", "version": "7.6.0", "target": "aarch64-unknown-linux-gnu", "ok": False}]}))
+    code, out = runpy(join, ["--tools-json", str(pinned), str(eng)])
+    check("store-join: a wasmer row that is not ok does not count as the engine", code == 1 and "no patched Wasmer for aarch64-unknown-linux-gnu" in out, "%d %s" % (code, out))
+    (eng / "from-runs" / "8" / "azci-out" / "ingest.json").write_text(json.dumps({"tools": [{"name": "wasmer", "version": "7.6.0", "target": "aarch64-unknown-linux-gnu", "ok": True}]}))
+    code, out = runpy(join, ["--tools-json", str(pinned), str(eng)])
+    check("store-join: both pinned engines are there: the join goes on", code == 0 and len(json.loads((eng / "ingest.json").read_text())["tools"]) == 2, "%d %s" % (code, out))
     # the re-key rules: an artifact of the old patch set gets the key of tools.json now, per target, only when the rule's "to" is that key
     import hashlib
     rk = work / "rekey"

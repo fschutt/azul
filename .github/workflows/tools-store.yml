@@ -41,7 +41,7 @@ on:
         type: string
         default: ''
       ingest_runs:
-        description: 'Run ids of ingest.sh on other machines (the patched Wasmer of the other architecture), separated by spaces'
+        description: 'Run ids of the runs that built the patched Wasmer, one per architecture (built_in_run of engines in tools.json), separated by spaces'
         type: string
         default: ''
 

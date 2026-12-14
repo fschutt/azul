@@ -5,16 +5,18 @@
 #   check-ids <id>...     a run id is digits and nothing else; prints "ok" or "not a run id: ..." (status 2). No network.
 #   check-runs <id>...    check-ids, then `gh run view` for every id: conclusion success (the test puts a fake `gh` in front of the path)
 #   prepare               job `ingest`, NO secrets (it refuses to start when it sees them): checks the run ids and the runs they name
-#                         (`gh run view`: conclusion success, the commit and the workflow are printed), runs ingest.sh (foreign code), copies the files of the runs
-#                         ARTIFACT_RUN (artifact-llvm.sh, one run per architecture, separated by spaces) and INGEST_RUNS (ingest.sh on other machines,
-#                         the patched Wasmer of the other architecture), and joins the lists into azci-out.
+#                         (`gh run view`: conclusion success, the commit and the workflow are printed), runs ingest.sh (foreign code) for every tool but the
+#                         patched Wasmer, copies the files of the runs ARTIFACT_RUN (artifact-llvm.sh, one run per architecture, separated by spaces) and
+#                         INGEST_RUNS (the runs that built the patched Wasmer, one per architecture: the built_in_run of "engines" in tools.json), and joins
+#                         the lists into azci-out. The engine is NOT built in this job: a new build is not the same file (the build date is in it), and the
+#                         store must hold the bytes that the regress suite has run. A pinned engine that no run of INGEST_RUNS brings stops the job.
 #   list                  upload.py --dry-run azci-out: what would go into the store, plain size, stored size, encoding, digest, the totals. Sends nothing, contacts
 #                         no store, runs without the secrets; the first and the last line say that nothing is uploaded before the owner's go (question T2).
 #   dry-run               prepare, then list (what the job `ingest` does for the mode dry-run)
 #   write migrate|upload|recompress
 #                         job `write`, the ONLY step with the secrets AZCI_TURSO_URL and AZCI_TURSO_TOKEN. It compares GO with "the owner said go (T2)" first,
 #                         then runs upload.py (--migrate, azci-out, --recompress). It does not run ingest.sh, no build, no foreign code, no `gh`.
-#   scripts/remote.sh run <branch> ubuntu-24.04 'ARTIFACT_RUN="<run of artifact-llvm.sh on x86> <the same on Arm>" INGEST_RUNS="<run of ingest.sh wasmer on Arm>" bash libs/azci-tools/experiments/store-publish.sh dry-run' --lineage azci-exp
+#   scripts/remote.sh run <branch> ubuntu-24.04 'ARTIFACT_RUN="<run of artifact-llvm.sh on x86> <the same on Arm>" INGEST_RUNS="<built_in_run x86> <built_in_run Arm>" bash libs/azci-tools/experiments/store-publish.sh dry-run' --lineage azci-exp
 # A run id is typed by hand and used in a path: `set -f` stops the expansion of globs in the words below, and every id must be digits.
 set -uo pipefail
 set -f
@@ -66,7 +68,12 @@ case "$MODE" in
     # shellcheck disable=SC2086
     check_runs $IDS || exit 1
     sudo apt-get install -y -qq zstd >/dev/null 2>&1
-    env -u AZCI_TURSO_URL -u AZCI_TURSO_TOKEN bash libs/azci-tools/ingest.sh > azci-ingest.log 2>&1
+    # Every tool but the patched Wasmer. The engines come from the runs that built and tested them (INGEST_RUNS); store-join.py stops when one is missing.
+    NAMES="$(python3 -I -c 'import json,sys
+print(" ".join(t["name"] for t in json.load(open(sys.argv[1]))["tools"] if t["get"] != "no" and t["name"] != "wasmer"))' libs/azci-tools/tools.json)"
+    echo "ingest.sh for: $NAMES"
+    # shellcheck disable=SC2086 # word splitting on purpose, globbing is off
+    env -u AZCI_TURSO_URL -u AZCI_TURSO_TOKEN bash libs/azci-tools/ingest.sh $NAMES > azci-ingest.log 2>&1
     echo "ingest.sh exit $?"; tail -n 5 azci-ingest.log | cut -c1-200
     grep -a -B14 '"ok": false' azci-ingest.log | cut -c1-300 | head -n 60   # a tool that failed: the lines before its record say why
     mkdir -p azci-out/from-runs azci-out/artifacts azci-out/files

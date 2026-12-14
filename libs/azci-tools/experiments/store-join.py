@@ -2,7 +2,9 @@
 """store-join.py <azci-out folder> [--exclusions <file>] [--rekey <file>] [--tools-json <file>]
 
 The last step of `store-publish.sh prepare`: joins what other runs made into the folder of this one.
-  tools      the ingest.json of the runs in <folder>/from-runs/<id>/ (ingest.sh on another machine): a tool that this folder does not have is added
+  tools      the ingest.json of the runs in <folder>/from-runs/<id>/ (ingest.sh on another machine): a tool that this folder does not have is added.
+             The patched Wasmer comes only this way: tools.json pins one engine per target ("engines": sha384, built_in_run). When a pinned target has no
+             wasmer row after the join, it stops with status 1 and names the run that built that engine (add it to INGEST_RUNS).
   artifacts  the artifacts.json of the runs in <folder>/from-runs/<id>/ (artifact-llvm.sh, one per architecture): one list in <folder>/artifacts.json
              - two entries with the same key (module, engine, patch_set, compiler, settings, target, cpu) are one artifact: the first stays (the three
                modules gzip, gunzip and zcat are one wasm file)
@@ -39,6 +41,16 @@ def current_patch_set(tools_json):
     """The patch_set key of tools.json: sha384 of the sha384 of each patch of the wasmer entry, one per line, in the order of the file."""
     shas = [p["sha384"] for t in json.loads(pathlib.Path(tools_json).read_text())["tools"] if t["name"] == "wasmer" for p in t["patches"]]
     return "sha384:" + hashlib.sha384("".join(s + "\n" for s in shas).encode()).hexdigest()
+
+
+def missing_engines(tools, tools_json):
+    """One line for every target that tools.json pins an engine for and that has no wasmer row: the run to add to INGEST_RUNS."""
+    spec = next((t for t in json.loads(pathlib.Path(tools_json).read_text())["tools"] if t["name"] == "wasmer"), {})
+    lines = []
+    for target, pin in sorted(spec.get("engines", {}).items()):
+        if not any(t["name"] == "wasmer" and t.get("target") == target and t.get("ok", True) for t in tools):
+            lines.append("no patched Wasmer for %s: tools.json pins the engine of run %s. Add that run to INGEST_RUNS." % (target, pin["built_in_run"]))
+    return lines
 
 
 def main(argv):
@@ -101,6 +113,10 @@ def main(argv):
                 have.add(k)
                 data["tools"].append(t)
                 print("from another run: %s %s %s" % k)
+    gaps = missing_engines(data["tools"], tools_json)
+    if gaps:
+        print("\n".join(gaps))
+        return 1
     for f in sorted((out / "from-runs").glob("*/**/artifacts.json")):
         for a in json.loads(f.read_text())["artifacts"]:
             rule = next((r for r in exclusions if matches(r, a)), None)
