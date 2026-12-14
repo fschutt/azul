@@ -21,6 +21,14 @@ serde_json = "1"
 # AzCalendar and AzERP build chrono with; in Cargo.lock already.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 
+[features]
+# Off by default: each lane switches on the stub tests it owns (tests/rules_*.rs) when it builds what they check. A stub is ignored
+# until then; its body is todo!(), so a lane that switches its feature on before it fills the tests in sees them fail.
+lane-l2 = []
+lane-l3a = []
+lane-l3b = []
+lane-l3c = []
+
 [lib]
 name = "azul_erp_glue"
 path = "src/lib.rs"

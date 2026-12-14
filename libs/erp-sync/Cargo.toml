@@ -21,6 +21,11 @@ azlin-appkit = { path = "../appkit", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[features]
+# Off by default: lane L4 switches on the stub tests of tests/rules_sync.rs when it builds publish and replay. A stub is ignored until
+# then; its body is todo!(), so the lane that switches the feature on before it fills the tests in sees them fail.
+lane-l4 = []
+
 [lib]
 name = "azul_erp_sync"
 path = "src/lib.rs"
