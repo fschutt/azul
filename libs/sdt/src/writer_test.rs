@@ -19,14 +19,56 @@ fn placements(files: &[(&str, Vec<u8>)], block_log2: u8) -> (Vec<(String, u64, u
 }
 
 #[test]
-fn small_bodies_of_one_folder_share_a_block_in_path_order() {
+fn small_bodies_share_a_block_in_path_order_whatever_their_folder() {
     let (rows, blocks) = placements(&[("/b/1", vec![2; 300]), ("/a/2", vec![1; 200]), ("/a/1", vec![9; 100])], 18);
-    assert_eq!(rows, vec![("/a/1".to_string(), 0, 0, 100), ("/a/2".to_string(), 0, 100, 200), ("/b/1".to_string(), 1, 0, 300)]);
-    assert_eq!(blocks.len(), 2);
+    assert_eq!(rows, vec![("/a/1".to_string(), 0, 0, 100), ("/a/2".to_string(), 0, 100, 200), ("/b/1".to_string(), 0, 300, 300)]);
+    assert_eq!(blocks.len(), 1);
     assert_eq!(&blocks[0][..100], &[9u8; 100][..]);
     assert_eq!(&blocks[0][100..300], &[1u8; 200][..]);
-    assert!(blocks[0][300..].iter().all(|byte| *byte == 0), "the rest of a shared block is zeros");
+    assert_eq!(&blocks[0][300..600], &[2u8; 300][..]);
+    assert!(blocks[0][600..].iter().all(|byte| *byte == 0), "the rest of a shared block is zeros");
     assert!(blocks.iter().all(|block| block.len() == 1 << 18));
+}
+
+#[test]
+fn three_hundred_folders_of_one_small_file_each_need_one_block_not_three_hundred() {
+    // The usual layout of a site that has a folder for every page: /post-000/index.html, /post-001/index.html, ...
+    let files: Vec<(String, Vec<u8>)> = (0..300).map(|number| (format!("/post-{number:03}/index.html"), vec![b'a'; 1000])).collect();
+    let borrowed: Vec<(&str, Vec<u8>)> = files.iter().map(|(path, bytes)| (path.as_str(), bytes.clone())).collect();
+    let list = inputs(&borrowed);
+    let mut order: Vec<usize> = (0..list.len()).collect();
+    order.sort_by(|a, b| list[*a].path.cmp(&list[*b].path));
+    let mut blocks = 0u64;
+    let placed = pack(&list, &order, Suite::V1, DEFAULT_BLOCK_LOG2, &Limits::default(), &mut |index, plain| {
+        assert_eq!(index, blocks, "the blocks come in order");
+        assert_eq!(plain.len(), 1 << DEFAULT_BLOCK_LOG2);
+        blocks += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(placed.len(), 300);
+    assert!(blocks << DEFAULT_BLOCK_LOG2 <= 10 * 1024 * 1024, "{blocks} blocks of 1 MiB for 300,000 bytes of files");
+    assert_eq!(blocks, 1, "300,000 bytes fit one block of 1 MiB");
+}
+
+#[test]
+fn a_small_body_that_does_not_fit_starts_the_next_block_in_another_folder_too() {
+    let files: Vec<(String, Vec<u8>)> = (1..=5).map(|index| (format!("/f{index}/page"), vec![index as u8; 60_000])).collect();
+    let borrowed: Vec<(&str, Vec<u8>)> = files.iter().map(|(path, bytes)| (path.as_str(), bytes.clone())).collect();
+    let (rows, blocks) = placements(&borrowed, 18);
+    let places: Vec<(u64, u64)> = rows.iter().map(|row| (row.1, row.2)).collect();
+    assert_eq!(places, vec![(0, 0), (0, 60_000), (0, 120_000), (0, 180_000), (1, 0)]);
+    assert_eq!(blocks.len(), 2);
+}
+
+#[test]
+fn a_large_body_between_two_folders_of_small_bodies_ends_the_shared_block() {
+    let quarter = (1usize << 18) / 4;
+    let (rows, blocks) = placements(&[("/a/small", vec![1; 10]), ("/b/large", vec![2; quarter + 1]), ("/c/small", vec![3; 10])], 18);
+    assert_eq!(rows[0], ("/a/small".to_string(), 0, 0, 10));
+    assert_eq!(rows[1], ("/b/large".to_string(), 1, 0, quarter as u64 + 1));
+    assert_eq!(rows[2], ("/c/small".to_string(), 2, 0, 10), "the small body after a large one starts a new shared block");
+    assert_eq!(blocks.len(), 3);
 }
 
 #[test]
