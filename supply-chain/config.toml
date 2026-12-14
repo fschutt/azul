@@ -2293,7 +2293,7 @@ criteria = "safe-to-deploy"
 notes = "The owner's own crate, published 2026-12-09 (SRV decoding). Its changelog and the SRV code were read here; the rest is not audited by this entry."
 
 [[exemptions.micromail]]
-version = "0.2.1"
+version = "0.2.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.miette]]
@@ -3113,7 +3113,7 @@ version = "0.14.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.printpdf]]
-version = "0.13.1"
+version = "0.13.2"
 criteria = "safe-to-deploy"
 notes = "The owner's own crate as published on crates.io. Not read."
 
@@ -3483,7 +3483,7 @@ criteria = "safe-to-deploy"
 notes = "runtime helpers of russh; not read. Published 2026-12-04."
 
 [[exemptions.rust-fontconfig]]
-version = "5.3.0"
+version = "5.3.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.rust-ini]]
