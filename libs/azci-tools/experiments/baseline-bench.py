@@ -9,7 +9,12 @@ the order of the baselines turns by one place in each round, so a slow minute on
   rel.tsv      module, the path of the cache file under WASMER_DIR
 The work of a module is a list of commands that run in the package <dl dir>/<module>.webc with <data dir> mounted as /w. The time of a module is the sum of the wall times of
 its commands. Its start is one command that does nothing (`--version`). The output of the work is hashed too: the lines of the work that begin with "T " are timings and
-are left out. An artifact whose bytes were different after the runs was rewritten by the engine, which means the engine did not use it.
+are left out.
+
+A row is a speed only when the artifact was used. After every run of a module with a baseline, the script checks that every command exited 0, that the cache file still has
+the bytes of the artifact (an engine that cannot load an artifact replaces the file with a compile of its own, or fails) and that the folder holds that one .bin file (the work
+does not start a module that the artifact does not cover). A baseline that fails one of these is a FAILED row with the reason, it gets no time, no ratio and no verdict, and it is
+not run again. The exit code of this program is 1 when any row failed. The engine named here must be one that knows the features of every baseline (see baseline-bench.sh).
 
 Prints RESULT lines: per module and baseline the median, the smallest and the largest time, the quartiles, the start, the artifact size and the compile time, and the ratio
 to the reference baseline; then one line per module on whether the output was the same for every baseline. "Measurable" means that the quartile ranges of the two do not overlap.
@@ -74,10 +79,24 @@ for m in WORK:
         print("RESULT | speed | %s | not measured: no artifact for every baseline, or the cache path of the module was not found" % m)
 
 before = {}
+failed = {}  # (module, baseline) -> why the artifact was not used
 
 
 def bins(m, b):
     return sum(1 for _ in (home / m / b).rglob("*.bin"))
+
+
+def unused(m, b):
+    """None when the cache file is still the artifact and it is the only one in the folder, else why not."""
+    target = home / m / b / rel[m]
+    if not target.is_file():
+        return "the cache file is gone"
+    if sha256(target) != before[(m, b)]:
+        return "the engine rewrote the cache file: it did not use the artifact"
+    n = bins(m, b)
+    if n != 1:
+        return "%d .bin files in the folder: the work starts a module that the artifact does not cover" % n
+    return None
 
 
 for m in modules:
@@ -87,7 +106,7 @@ for m in modules:
         shutil.copyfile(compiled[(m, b)]["path"], target)
         before[(m, b)] = sha256(target)
 
-times, starts, inners, outputs, errors = {}, {}, {}, {}, {}
+times, starts, inners, outputs = {}, {}, {}, {}
 rounds_done = 0
 for r in range(repeats + 1):
     if time.monotonic() > deadline:
@@ -96,17 +115,25 @@ for r in range(repeats + 1):
     order = baselines[r % len(baselines):] + baselines[: r % len(baselines)]
     for m in modules:
         for b in order:
-            total, code, digest, inner_sum = 0.0, 0, [], 0.0
+            if (m, b) in failed:
+                continue
+            total, code, digest, inner_sum, err = 0.0, 0, [], 0.0, ""
             for entry, args in WORK[m]:
-                wall, rc, d, inner, err = run(m, b, entry, args)
+                wall, rc, d, inner, e = run(m, b, entry, args)
                 total += wall
-                code = code or rc
+                if rc and not code:
+                    code, err = rc, e
                 digest.append(d)
                 if inner is not None:
                     inner_sum += inner
-                if rc:
-                    errors[(m, b)] = err
-            swall, src, _, _, _ = run(m, b, *START[m])
+            swall, src, _, _, e = run(m, b, *START[m])
+            if src and not code:
+                code, err = src, e
+            why = "a command exited %d: %s" % (code, err.replace("\n", " ")[-200:]) if code else unused(m, b)
+            if why:
+                failed[(m, b)] = why
+                print("RESULT | speed | %s | %s | FAILED | round %d | %s" % (m, b, r, why), flush=True)
+                continue
             outputs.setdefault((m, b), set()).add((code, tuple(digest)))
             if r > 0:
                 times.setdefault((m, b), []).append(total)
@@ -128,13 +155,18 @@ print("| module | baseline | artifact bytes | compile s (peak MB) | work median 
 for m in modules:
     ref = stats(times[(m, reference)]) if (m, reference) in times else None
     for b in baselines:
+        c = compiled[(m, b)]
+        if (m, b) in failed:
+            print("| %s | %s | %d | %.0f (%s) | - | - | - | - | - | - | FAILED: %s |" % (m, b, c["size"], c["seconds"], c["peak"], failed[(m, b)]))
+            continue
         if (m, b) not in times:
             continue
         med, lo, hi, q1, q3 = stats(times[(m, b)])
         st = statistics.median(starts[(m, b)])
-        c = compiled[(m, b)]
         ratio, verdict = "-", "reference"
-        if ref and b != reference:
+        if b != reference and ref is None:
+            verdict = "no valid reference: the row of %s failed or has no rounds" % reference
+        elif b != reference:
             ratio = "%.3f" % (ref[0] / med)
             if q3 < ref[3]:
                 verdict = "faster, measurable"
@@ -150,12 +182,13 @@ for m in modules:
     seen = set()
     for b in baselines:
         seen |= outputs.get((m, b), set())
-    print("RESULT | output | %s | %s | %d distinct (exit code, output hash) over %d baselines and all rounds" % (m, "identical for every baseline" if len(seen) == 1 else "DIFFERENT", len(seen), len(baselines)))
-for key, err in sorted(errors.items()):
-    print("RESULT | speed | %s | %s | a command failed: %s" % (key[0], key[1], err.replace("\n", " ")[:200]))
+    print("RESULT | output | %s | %s | %d distinct (exit code, output hash) over %d baselines that were used and all rounds" % (m, "identical for every baseline" if len(seen) == 1 else "DIFFERENT", len(seen), len(baselines) - sum(1 for k in failed if k[0] == m)))
 for (m, b), digest in sorted(before.items()):
     now = sha256(home / m / b / rel[m])
     n = bins(m, b)
     print("RESULT | cache file | %s | %s | %s after the runs; %d .bin file%s in the folder%s" % (
         m, b, "unchanged (the engine used the artifact)" if now == digest else "REWRITTEN (the engine did not use the artifact)", n, "" if n == 1 else "s",
         "" if n == 1 else ": THE WORK STARTS A MODULE THAT THE ARTIFACT DOES NOT COVER, the numbers of this module say nothing about the baseline"))
+if failed:
+    print("RESULT | speed | %d of %d rows FAILED: they have no speed number" % (len(failed), len(modules) * len(baselines)))
+    sys.exit(1)

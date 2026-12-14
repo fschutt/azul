@@ -10,6 +10,8 @@
 #      not one of the patches) lets `compile -m` name lse, dotprod, fullfp16, rcpc, i8mm, bf16, sve and sve2, which 7.6.0 does not know.
 #   3. Each module compiled with LLVM at each baseline (the flags `-m ...`, the CPU is always "generic" in Wasmer 7.6.0): time, peak memory, size.
 #   4. The speed: the same fixed work with each artifact on this machine, in rounds, median and spread (baseline-bench.py). A baseline that this machine cannot run is not run.
+#      The engine is the one of the store, and with ARM_SCRATCH=1 the engine built in step 2 (the store engine does not know the scratch features). A row counts only when every
+#      command exited 0 and the cache file is still the artifact after the run: otherwise it is a FAILED row with the reason and no speed number.
 #   5. x86 only: the engine of WASMER_RUN under qemu-user with a CPU that has fewer features than the artifact. Does it refuse, recompile, or crash?
 # Nothing is uploaded and nothing is kept except azci-out/baseline (the tables and logs).
 set -uo pipefail
@@ -94,7 +96,10 @@ for t in json.load(open(spec))["tools"]:
         r = subprocess.run(["git", "apply", path], cwd=ws, capture_output=True, text=True)
         print("%s %s" % ("applied" if r.returncode == 0 else "FAILED", p["file"].split("/")[-1]))
 PYX
-if [ "$ARCH" = aarch64 ] && [ "${ARM_SCRATCH:-0}" = 1 ]; then python3 -I "$HERE/baseline-arm-features.py" "$WS" || echo "RESULT | arm scratch | the change does not apply"; fi
+SCRATCH=0
+if [ "$ARCH" = aarch64 ] && [ "${ARM_SCRATCH:-0}" = 1 ]; then
+  if python3 -I "$HERE/baseline-arm-features.py" "$WS"; then SCRATCH=1; else echo "RESULT | arm scratch | the change does not apply"; fi
+fi
 t0=$SECONDS
 (cd "$WS" && LLVM_SYS_231_PREFIX=/usr/lib/llvm-23 timeout 4200 cargo build --release --manifest-path lib/cli/Cargo.toml --features cranelift,singlepass,llvm --bin wasmer --locked > "$T/log/wasmer-build.log" 2>&1; echo "cargo exit $?")
 echo "RESULT | llvm wasmer build | $((SECONDS - t0)) s | $(grep -a -m2 -E '^error' "$T/log/wasmer-build.log" | cut -c1-200)"
@@ -102,6 +107,11 @@ WL="$(find "$WS" -maxdepth 4 -path '*release/wasmer' -type f -perm -u+x | head -
 [ -n "$WL" ] || { tail -n 20 "$T/log/wasmer-build.log" | cut -c1-200; echo "RESULT | baseline-bench | blocked | no wasmer with llvm"; exit 0; }
 "$WL" --version
 echo "RESULT | step time | LLVM Wasmer built | $((SECONDS - START)) s since the start of the script"
+# The engine that runs the artifacts. A node runs them with the engine of the store ($PROD). With the scratch change the artifacts name Arm features that the engine of the
+# store does not know, and it refuses them. The engine built here has the features, so it runs them.
+SPEED_ENGINE="$PROD"
+if [ "$SCRATCH" = 1 ]; then SPEED_ENGINE="$WL"; fi
+echo "RESULT | speed engine | $SPEED_ENGINE | $([ "$SCRATCH" = 1 ] && echo "built here with the scratch Arm features (the engine of the store does not know them)" || echo "the engine of the store, as a node runs an artifact")"
 
 echo "=================== 3. the modules: the cache file the engine looks up, the atom with that hash, the compile at each baseline"
 : > "$T/rel.tsv"; : > "$T/compile.tsv"
@@ -175,7 +185,7 @@ for m in $MODS_WANTED; do
   # a. what the engine looks up: run the module once with Cranelift in a fresh folder and see which cache file appears
   learn="$T/home/learn-$m"; mkdir -p "$learn"
   case "$m" in python) entry=python; args=(--version) ;; gzip) entry=gzip; args=(--version) ;; coreutils) entry=echo; args=(ok) ;; *) continue ;; esac
-  WASMER_DIR="$learn" "$PROD" run --cranelift --volume "$T/data:/w" "$T/dl/$m.webc" --entrypoint "$entry" -- "${args[@]}" > "$T/log/learn-$m.log" 2>&1
+  WASMER_DIR="$learn" "$SPEED_ENGINE" run --cranelift --volume "$T/data:/w" "$T/dl/$m.webc" --entrypoint "$entry" -- "${args[@]}" > "$T/log/learn-$m.log" 2>&1
   bin="$(find "$learn/cache" -type f -name '*.bin' -printf '%s %p\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2-)"
   [ -n "$bin" ] || { echo "RESULT | module | $m | no cache file after a run: $(tail -n 2 "$T/log/learn-$m.log" | cut -c1-160)"; continue; }
   stem="$(basename "$bin" .bin | tr A-F a-f)" # the engine names the file with upper-case hex digits
@@ -205,7 +215,8 @@ echo "RESULT | step time | compiles end | $((SECONDS - START)) s since the start
 echo "=================== 4. the speed: ${RUNNABLE[*]} on this machine, $REPEATS rounds"
 left=$(( BUDGET_MIN * 60 - (SECONDS - START) - 900 ))
 if [ "${#RUNNABLE[@]}" -ge 2 ] && [ "$left" -gt 300 ]; then
-  python3 -I "$HERE/baseline-bench.py" "$PROD" "$T/dl" "$T/data" "$T/home/run" "$T/compile.tsv" "$T/rel.tsv" "$REPEATS" "$left" "$REF" "${RUNNABLE[@]}" 2>&1 | tee "$OUTD/speed.txt"
+  python3 -I "$HERE/baseline-bench.py" "$SPEED_ENGINE" "$T/dl" "$T/data" "$T/home/run" "$T/compile.tsv" "$T/rel.tsv" "$REPEATS" "$left" "$REF" "${RUNNABLE[@]}" 2>&1 | tee "$OUTD/speed.txt"
+  [ "${PIPESTATUS[0]}" = 0 ] || echo "RESULT | speed | at least one row FAILED: a failed row has no speed number (see the FAILED lines above)"
 else
   echo "RESULT | speed | not run: fewer than two baselines run here, or $left s left"
 fi
