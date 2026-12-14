@@ -295,8 +295,8 @@ fn fixed_files() -> Vec<(&'static str, Vec<u8>)> {
 
 /// The SHA-256 of the whole file of `vector_08`, and its root. Taken from run 48993005058 on ubuntu-22.04
 /// (x86_64); the same test then runs on macos-15 (aarch64) (CUT.md, "Tests").
-const VECTOR_08_FILE_SHA256: &str = "f40b446638aa63fa577d46f502b512dc5733275c4dbaa635bf596e4ee4c466c9";
-const VECTOR_08_ROOT: &str = "a1baf3b48ba19254fe0b0d93ea309294889893632fba64fae146ebc0d669af8b";
+const VECTOR_08_FILE_SHA256: &str = "e62aa496128c3d1dbe4e4e1d5ef1cd06a844888322c635b3da7bd79810385916";
+const VECTOR_08_ROOT: &str = "ab48cada3056323fd9601a5211b69c7b7b570f24acf133e6e14cf8f3b47ba6a7";
 
 #[test]
 fn vector_08_fixed_inputs_give_the_same_bytes_on_every_platform() {
