@@ -39,7 +39,7 @@ learn="$T/home/learn"; mkdir -p "$learn"
 WASMER_DIR="$learn" "$PROD" run --cranelift "$T/dl/gzip.webc" --entrypoint gzip -- --version > "$T/log/learn.log" 2>&1
 bin="$(find "$learn/cache" -type f -name '*.bin' | head -n 1)"
 [ -n "$bin" ] || { tail -n 3 "$T/log/learn.log"; echo "RESULT | artifact-refuse | blocked | no cache file after a run"; exit 0; }
-rel="${bin#$learn/}"; stem="$(basename "$bin" .bin)"
+rel="${bin#$learn/}"; stem="$(basename "$bin" .bin | tr A-F a-f)" # the engine names the file with upper-case hex digits
 atom="$(find "$T/atoms/gzip" -type f -size +10k | while read -r f; do [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$stem" ] && echo "$f"; done | head -n 1)"
 [ -n "$atom" ] || { echo "RESULT | artifact-refuse | blocked | no atom has the sha256 $stem"; exit 0; }
 echo "RESULT | module | gzip atom $(stat -c %s "$atom") bytes, sha256 ${stem:0:16}, cache file $rel (the Cranelift one is $(stat -c %s "$bin") bytes)"
