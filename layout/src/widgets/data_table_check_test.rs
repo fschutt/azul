@@ -197,7 +197,7 @@ fn space_toggles_the_cursor_row_when_the_table_has_checkboxes() {
     assert!(off.view.selection.keys.is_empty(), "the cursor's row is out");
     let on = table_key(&t.clone().with_view(off.view), &geo, K::Space, false, false).expect("and in again");
     assert_eq!(keys(&on.view), vec![3]);
-    // Ctrl / Cmd+Space is still the same key.
+    // The Space of the Control key is still the same key.
     let ctrl = table_key(&t, &geo, K::Space, false, true).expect("Ctrl+Space stays");
     assert!(ctrl.view.selection.keys.is_empty());
     // Shift+Space is nothing.

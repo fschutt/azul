@@ -811,6 +811,70 @@ fn keys_on_the_table_node_reach_the_app_with_the_next_view() {
     assert!(!rv::prevented(&changes), "a letter is typed text, not a key the table takes");
 }
 
+/// The window's keyboard state with the keys in `held` down.
+fn keyboard_with(held: &[K]) -> azul_core::window::KeyboardState {
+    azul_core::window::KeyboardState {
+        pressed_virtual_keycodes: held.to_vec().into(),
+        ..azul_core::window::KeyboardState::default()
+    }
+}
+
+#[test]
+fn the_chord_of_space_is_the_control_key_on_every_platform_and_the_other_chords_follow_the_host() {
+    // A Mac: Cmd is the primary key, and Cmd+Space is Spotlight. Only the Control key makes the Space chord.
+    assert!(!key_chord_ctrl(&keyboard_with(&[K::LWin, K::Space]), K::Space, true), "Cmd+Space is Spotlight");
+    assert!(key_chord_ctrl(&keyboard_with(&[K::LControl, K::Space]), K::Space, true), "Control+Space");
+    assert!(key_chord_ctrl(&keyboard_with(&[K::RControl, K::Space]), K::Space, true), "the right Control key too");
+    // Every other chord is the host's primary key's: Cmd on a Mac ...
+    assert!(key_chord_ctrl(&keyboard_with(&[K::LWin, K::C]), K::C, true));
+    assert!(!key_chord_ctrl(&keyboard_with(&[K::LControl, K::C]), K::C, true), "Control+C is no copy on a Mac");
+    // ... Ctrl elsewhere, where Space is the same Control key.
+    assert!(key_chord_ctrl(&keyboard_with(&[K::LControl, K::C]), K::C, false));
+    assert!(!key_chord_ctrl(&keyboard_with(&[K::LWin, K::C]), K::C, false));
+    assert!(key_chord_ctrl(&keyboard_with(&[K::LControl, K::Space]), K::Space, false));
+    assert!(!key_chord_ctrl(&keyboard_with(&[K::LWin, K::Space]), K::Space, false), "Win+Space is the input switch");
+    assert!(!key_chord_ctrl(&keyboard_with(&[K::Space]), K::Space, false));
+}
+
+/// Space pressed on the table node with `held` down: the events the app heard, and whether the table took the key.
+fn space_on_the_table(boxes: bool, held: &[K]) -> (Vec<DataTableEvent>, bool) {
+    let log: Log = Arc::new(Mutex::new(Vec::new()));
+    let mut t = logged(&log).with_row_checkboxes(boxes);
+    // The cursor alone on the first row (Ctrl+Down keeps the selection): nothing is selected yet.
+    t.view = table_key(&t, &geo_of(&t), K::Down, false, true).expect("the cursor lands on the first row").view;
+    assert!(t.view.selection.is_empty());
+    let styled = StyledDom::create_from_dom(t.with_theme(UiTheme::Flat).dom());
+    let table = nodes_with(&styled, TABLE_CLASS_NAME)[0];
+    let (_, changes) = rv::press(&styled, id(table), K::Space, held).expect("the table hears keys");
+    (events(&log), rv::prevented(&changes))
+}
+
+#[test]
+fn space_with_the_control_key_toggles_the_row_and_with_cmd_or_win_it_does_nothing() {
+    for boxes in [false, true] {
+        for control in [K::LControl, K::RControl] {
+            let (heard, taken) = space_on_the_table(boxes, &[control]);
+            assert_eq!(heard.len(), 1, "Control+Space toggles the cursor's row (boxes: {boxes})");
+            assert_eq!(heard[0].kind, DataTableEventKind::Select);
+            assert_eq!(heard[0].view.selection.keys.as_slice(), &[0]);
+            assert!(taken);
+        }
+        // Cmd on a Mac, the Win key elsewhere: the system's chord. The table hears nothing and leaves the key alone,
+        // whether or not it has boxes (a box takes a plain Space) and whether or not Control is held with it.
+        for held in [&[K::LWin][..], &[K::RWin], &[K::LControl, K::LWin]] {
+            let (heard, taken) = space_on_the_table(boxes, held);
+            assert!(heard.is_empty(), "{held:?} + Space toggles nothing (boxes: {boxes})");
+            assert!(!taken, "{held:?} + Space is not the table's key (boxes: {boxes})");
+        }
+    }
+    // A plain Space is the key of a box, and a typed character in a table without boxes.
+    let (heard, taken) = space_on_the_table(true, &[]);
+    assert_eq!(heard.len(), 1, "Space ticks the row of the cursor in a table with boxes");
+    assert!(taken);
+    let (heard, taken) = space_on_the_table(false, &[]);
+    assert!(heard.is_empty() && !taken, "Space is typed text in a table without boxes");
+}
+
 #[test]
 fn the_arrows_pages_and_home_end_move_the_cursor_and_shift_extends_the_selection() {
     let mut t = small();

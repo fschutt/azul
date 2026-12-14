@@ -70,6 +70,9 @@
 //! every row shown, Ctrl+Space toggles the cursor's row (Space alone does in
 //! a table with boxes), Ctrl+F edits the filter of the cursor's column,
 //! Ctrl+C copies the selected rows (tab-separated text and an HTML table).
+//! The chord of Space is the Control key itself, on a Mac too. Space with
+//! Cmd or the Win key held does nothing in the table: Cmd+Space is
+//! Spotlight, Win+Space the input switch of Windows.
 //!
 //! A COLUMN OF BOXES ([`DataTable::with_row_checkboxes`]): the table makes
 //! a column of its own at the left, 44 px wide and never scrolled away. The
@@ -114,7 +117,7 @@ use azul_core::{
     events::FocusEventFilter,
     geom::{LogicalPosition, LogicalRect},
     refany::RefAny,
-    window::VirtualKeyCode,
+    window::{KeyboardState, VirtualKeyCode},
 };
 use azul_css::{
     corety::{OptionU32, U32Vec, U64Vec},
@@ -4114,7 +4117,8 @@ pub(crate) fn table_key(
             }
             Some(DataTableEvent::create(DataTableEventKind::Select, next))
         }
-        // Ctrl / Cmd+Space; and Space alone in a table with boxes (the key of a box).
+        // Control+Space (`ctrl` is the Control key itself for this key, see `on_table_key`); and Space alone in a table with
+        // boxes (the key of a box).
         K::Space if ctrl || (t.row_checkboxes && !shift) => {
             let mut next = view.clone();
             next.selection.toggle_focused();
@@ -5188,6 +5192,16 @@ fn commit_edit(data: &mut RefAny, t: &DataTable, geo: &Geometry, info: CallbackI
     fire(t, info, e)
 }
 
+/// Whether the modifier of the chord of `key` is held: the primary key (Cmd when `mac`, Ctrl elsewhere) for every key but Space,
+/// whose chord is the Control key itself on every platform. Cmd+Space is Spotlight on a Mac and never reaches the table.
+fn key_chord_ctrl(keys: &KeyboardState, key: VirtualKeyCode, mac: bool) -> bool {
+    if key == VirtualKeyCode::Space {
+        keys.ctrl_down()
+    } else {
+        keys.derived_modifiers().primary_down_for(mac)
+    }
+}
+
 /// The keys (see the module's KEYBOARD).
 extern "C" fn on_table_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((t, geo)) = shared_of(&mut data) else {
@@ -5201,7 +5215,7 @@ extern "C" fn on_table_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     }
     let shift = ks.shift_down();
-    let ctrl = ks.primary_down();
+    let ctrl = key_chord_ctrl(&ks, key, azul_core::window::mac_shortcut_conventions());
     match t.view.edit {
         DataTableEditTarget::Cell => match cell_edit_key(&t, key, shift) {
             Some(Ok(event)) => {
@@ -5222,6 +5236,10 @@ extern "C" fn on_table_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             None => Update::DoNothing,
         },
         DataTableEditTarget::None => {
+            if key == VirtualKeyCode::Space && ks.super_down() {
+                // Cmd+Space (Spotlight) and Win+Space (the input switch) are the system's, in a table with boxes too.
+                return Update::DoNothing;
+            }
             if key == VirtualKeyCode::C && ctrl {
                 info.prevent_default();
                 return copy_rows(&mut data, &t, info);
