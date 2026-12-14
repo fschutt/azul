@@ -23,7 +23,7 @@ say "machine $(uname -sm) $(getconf _NPROCESSORS_ONLN 2>/dev/null) cpus, $(rustc
 s=$(now)
 cargo test --profile $PROFILE $COMMON --no-run > "$OUT/test-build.txt" 2>&1
 code=$?
-say "tests compiled: exit $code seconds $(( $(now) - s )) errors: $(grep -c '^error' "$OUT/test-build.txt")"
+say "tests compiled: exit $code seconds $(( $(now) - s )) errors: $(grep -cE '^error(\[|: could not compile)' "$OUT/test-build.txt")"
 [ "$code" = 0 ] || { grep -E '^error' -A12 "$OUT/test-build.txt" | head -n 120; exit 1; }
 
 # two builds: the commit of this checkout, and another one (a build that differs only in its commit)
@@ -32,7 +32,7 @@ build() { # build <name> <commit>
   s=$(now)
   AZCI_COMMIT="$2" cargo build --profile $PROFILE $COMMON > "$OUT/build-$1.txt" 2>&1
   code=$?
-  say "build $1 (AZCI_COMMIT=${2:0:12}) exit $code seconds $(( $(now) - s )) errors: $(grep -c '^error' "$OUT/build-$1.txt")"
+  say "build $1 (AZCI_COMMIT=${2:0:12}) exit $code seconds $(( $(now) - s )) errors: $(grep -cE '^error(\[|: could not compile)' "$OUT/build-$1.txt")"
   [ "$code" = 0 ] || { tail -n 60 "$OUT/build-$1.txt"; return 1; }
   cp "target/$PROFILE/azci" "$W/azci-$1"
 }
@@ -62,6 +62,7 @@ block() { # block <name> <timeout seconds> <command...>: the output goes to a fi
   return 0
 }
 code_of() { tail -n 1 "$OUT/$1.txt" | sed 's/^exit //'; }
+job_of() { grep -E '^[0-9]+$' "$OUT/$1.txt" | tail -n 1; } # the job number: the one line that is only digits (the warnings above it are not)
 
 # the node: an sshd of this runner on the loopback, holding the build b
 mkdir -p ~/.ssh
@@ -111,7 +112,7 @@ say "dry run exit $(code_of update-dry); the program there is still $(digest_the
 
 # a job that runs: refused, nothing sent
 block long-job 120 "$A" run --node here -- 'while :; do :; done'
-JOB=$(sed -n '2p' "$OUT/long-job.txt")
+JOB=$(job_of long-job)
 say "a job that does not end on the node: number $JOB; running there $(there '"$HOME"/.local/bin/azci __running')"
 block update-busy 300 "$A" node update here --binary "$A"
 say "update with a job running: exit $(code_of update-busy) (not 0); $(grep -c 'refused' "$OUT/update-busy.txt") refused line(s); the program there is still $(digest_there)"
@@ -138,11 +139,11 @@ say "update again exit $(code_of update-again): $(grep '^here:' "$OUT/update-aga
 block ls-final 60 "$A" node ls
 say "node ls at the end: $(grep '^here' "$OUT/ls-final.txt" | sed 's/  */ /g')"
 block smoke-after 300 "$A" run --node here -- 'echo the new program runs a job'
-SJOB=$(sed -n '2p' "$OUT/smoke-after.txt")
+SJOB=$(job_of smoke-after)
 block smoke-wait 300 "$A" wait --node here "$SJOB"
 block smoke-log 60 "$A" log --node here "$SJOB"
 say "a job on the updated node: $(grep -c 'the new program runs a job' "$OUT/smoke-log.txt") line(s) of its log"
-block all 300 "$A" node update --all --dry-run
+block all 300 "$A" node update --all --binary "$A" --dry-run
 say "update --all --dry-run exit $(code_of all)"
 
 # G21: why the lane model scaled nothing for the demos replay (run 48315972528): the plan of its jobs with and without the model, and what each job
@@ -188,11 +189,11 @@ s=$(now)
 cargo test --profile $PROFILE $COMMON --no-fail-fast > "$OUT/test.txt" 2>&1
 code=$?
 passed=$(grep -h '^test result:' "$OUT/test.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')
-say "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(grep -c '^error' "$OUT/test.txt")"
+say "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(grep -cE '^error(\[|: could not compile)' "$OUT/test.txt")"
 # the feature lan: the announcement of the build over the network (lan.rs is built only with it)
 s=$(now)
 cargo test --profile $PROFILE -p azlin-azci --no-default-features --features metrics-db,lan lan --no-fail-fast > "$OUT/test-lan.txt" 2>&1
-say "tests with the feature lan (names with lan): exit $? seconds $(( $(now) - s )): $(grep -h '^test result:' "$OUT/test-lan.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}'); compile errors $(grep -c '^error' "$OUT/test-lan.txt")"
+say "tests with the feature lan (names with lan): exit $? seconds $(( $(now) - s )): $(grep -h '^test result:' "$OUT/test-lan.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}'); compile errors $(grep -cE '^error(\[|: could not compile)' "$OUT/test-lan.txt")"
 grep -E '^error' -A12 "$OUT/test-lan.txt" | head -n 60
 for module in forge offload update plan node advise hook context_pack follow engine; do
   say "tests of $module: $(grep -c "^test $module::tests::.* ok$" "$OUT/test.txt") ok, $(grep -c "^test $module::tests::.* FAILED$" "$OUT/test.txt") failed"
