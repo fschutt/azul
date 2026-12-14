@@ -28,7 +28,7 @@
 use azul::{
     callbacks::{ButtonOnClickCallbackType, TextInputOnTextInputCallbackType},
     dialog::{FileDialog, FileOpenResult},
-    option::OptionFileTypeList,
+    option::{OptionFileTypeList, OptionString},
     prelude::*,
     str::String as AzString,
     widgets::{ButtonType, OnTextInputReturn, TextInputState, TextInputValid},
