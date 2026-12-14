@@ -50,6 +50,7 @@ pub mod random;
 pub mod records;
 #[cfg(feature = "install")]
 pub mod remote;
+pub mod rollout;
 pub mod runner;
 pub mod serve;
 pub mod server;

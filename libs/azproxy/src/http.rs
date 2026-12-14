@@ -146,6 +146,40 @@ pub fn parse(head: &[u8]) -> Result<Request, Refusal> {
     Ok(Request { method, path, if_none_match, host, query })
 }
 
+/// The most characters of a `Cookie` header that are kept.
+pub const MAX_COOKIE_CHARS: usize = 4096;
+/// The most characters of a `User-Agent` that are kept.
+pub const MAX_USER_AGENT_CHARS: usize = 512;
+
+/// The two headers a rollout looks at ([`crate::rollout`]): the cookies of the visitor and its `User-Agent`. They are read from
+/// the head of the request a second time, so [`Request`] stays what the rest of the program knows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Extras {
+    pub cookie: Option<String>,
+    pub user_agent: Option<String>,
+}
+
+/// The headers of a request that a rollout looks at. A head that [`parse`] refused has none that matter, so nothing here fails.
+#[must_use]
+pub fn extras(head: &[u8]) -> Extras {
+    let mut extras = Extras::default();
+    let Ok(text) = std::str::from_utf8(head) else { return extras };
+    for line in text.split('\n').skip(1).map(|line| line.strip_suffix('\r').unwrap_or(line)) {
+        let Some((name, value)) = line.split_once(':') else { continue };
+        if name.eq_ignore_ascii_case("cookie") {
+            // A client may send the cookies in more than one header; they are one list.
+            let joined = match extras.cookie.take() {
+                Some(before) => format!("{before}; {}", value.trim()),
+                None => value.trim().to_string(),
+            };
+            extras.cookie = Some(joined.chars().take(MAX_COOKIE_CHARS).collect());
+        } else if name.eq_ignore_ascii_case("user-agent") && extras.user_agent.is_none() {
+            extras.user_agent = Some(value.trim().chars().take(MAX_USER_AGENT_CHARS).collect());
+        }
+    }
+    extras
+}
+
 /// The longest query that is kept for a redirect.
 pub const MAX_QUERY: usize = 2048;
 
@@ -235,6 +269,7 @@ pub fn reason(status: u16) -> &'static str {
         204 => "No Content",
         301 => "Moved Permanently",
         304 => "Not Modified",
+        302 => "Found",
         308 => "Permanent Redirect",
         400 => "Bad Request",
         404 => "Not Found",
@@ -297,6 +332,50 @@ pub fn refuse(refusal: &Refusal, now: u64) -> Response {
             response
         }
     }
+}
+
+/// The answer to a request for a site that has no released version: the site is in the mode staged and no rollout has named a
+/// version yet.
+#[must_use]
+pub fn no_release(request: &Request, now: u64) -> Response {
+    let mut response = plain(503, "this site has no released version yet: the owner has not let any version go live (mode staged)", now);
+    response.headers.push(("Retry-After", RETRY_SECONDS.to_string()));
+    response.send_body = request.method == Method::Get;
+    response
+}
+
+/// What a preview link gets: a 302 to the same address without the parameter of the link, and the cookie that holds the token
+/// for as long as the grant lasts. The answer is `no-store`.
+#[must_use]
+pub fn preview_redirect(request: &Request, token: &str, until: u64, secure: bool, now: u64) -> Response {
+    let rest: Vec<&str> = request.query.as_deref().map_or_else(Vec::new, |query| query.split('&').filter(|part| !part.is_empty() && !part.starts_with("azp-preview=")).collect());
+    let query = if rest.is_empty() { String::new() } else { format!("?{}", rest.join("&")) };
+    let mut response = plain(302, "this browser sees the preview now", now);
+    response.headers.push(("Location", format!("{}{query}", encode_path(&request.path))));
+    response.headers.push(("Set-Cookie", format!("azp-preview={token}; Max-Age={}; Path=/; HttpOnly; SameSite=Lax{}", until.saturating_sub(now), if secure { "; Secure" } else { "" })));
+    response.send_body = request.method == Method::Get;
+    response
+}
+
+/// Makes the answer private to one visitor for every cache: `Vary: Cookie`, and `private` where the answer said `public` or
+/// nothing. A cache that ignores `Vary` is kept out by `private`. An answer that is `no-store` stays as it is.
+pub fn make_private(response: &mut Response) {
+    for (name, value) in &mut response.headers {
+        if !name.eq_ignore_ascii_case("cache-control") {
+            continue;
+        }
+        let replaced = if let Some(rest) = value.strip_prefix("public, ") {
+            Some(format!("private, {rest}"))
+        } else if value.as_str() == "no-cache" {
+            Some("private, no-cache".to_string())
+        } else {
+            None
+        };
+        if let Some(new) = replaced {
+            *value = new;
+        }
+    }
+    response.headers.push(("Vary", "Cookie".to_string()));
 }
 
 fn file_head(response: &mut Response, file: &SiteFile) {

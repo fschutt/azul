@@ -29,6 +29,7 @@ use azdrive_cli::tools::exit::Failure;
 use crate::{
     http,
     limits::Limits,
+    rollout::{self, Chosen, Picture, Visit},
     site::Site,
     sites::{Route, Sites},
     tls::{Certificates, TlsConfig, TlsStream},
@@ -37,16 +38,17 @@ use crate::{
 /// The seconds since 1970, as a function the caller hands in.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
-/// The version that is live, shared between the listener and the thread that looks at the place.
+/// The version that is live and the picture of a rollout, shared between the listener and the thread that looks at the place.
 #[derive(Debug, Default)]
 pub struct Shared {
     site: RwLock<Option<Arc<Site>>>,
+    picture: RwLock<Arc<Picture>>,
 }
 
 impl Shared {
     #[must_use]
     pub fn new(site: Option<Site>) -> Shared {
-        Shared { site: RwLock::new(site.map(Arc::new)) }
+        Shared { site: RwLock::new(site.map(Arc::new)), picture: RwLock::new(Arc::new(Picture::default())) }
     }
 
     #[must_use]
@@ -55,7 +57,22 @@ impl Shared {
     }
 
     pub fn set(&self, site: Site) {
-        *self.site.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(site));
+        self.set_arc(Arc::new(site));
+    }
+
+    /// Makes a version that is loaded already the live one.
+    pub fn set_arc(&self, site: Arc<Site>) {
+        *self.site.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(site);
+    }
+
+    /// The picture of the plan: the share of a rollout and the previews, with their versions loaded.
+    #[must_use]
+    pub fn picture(&self) -> Arc<Picture> {
+        Arc::clone(&self.picture.read().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    pub fn set_picture(&self, picture: Picture) {
+        *self.picture.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(picture);
     }
 }
 
@@ -214,23 +231,35 @@ fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, request
     }
 }
 
-/// The answer of a site to a request, and the version it was taken from.
-fn from_site(shared: &Shared, request: &http::Request, now: u64) -> (http::Response, Option<Arc<Site>>) {
-    let site = shared.get();
-    (http::respond(site.as_deref(), request, now), site)
+/// The answer of a site to a request, and the version it was taken from. The version is the one the rollout picks for this
+/// visitor ([`crate::rollout`]); a request keeps the one it was given to its end.
+fn from_site(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
+    match rollout::choose(shared, request, visit, now) {
+        Chosen::Answer(response) => (response, None),
+        Chosen::Serve { site, cookies, between, unreleased } => {
+            let mut response = if site.is_none() && unreleased && request.method != http::Method::Options { http::no_release(request, now) } else { http::respond(site.as_deref(), request, now) };
+            if between {
+                http::make_private(&mut response);
+            }
+            for cookie in cookies {
+                response.headers.push(("Set-Cookie", cookie));
+            }
+            (response, site)
+        }
+    }
 }
 
 /// The answer of the plain listener: the site the `Host` names (or the only site), a 421 otherwise.
-fn plain_site(sites: &Sites, request: &http::Request, now: u64) -> (http::Response, Option<Arc<Site>>) {
+fn plain_site(sites: &Sites, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     match sites.route_plain(request.host.as_deref()) {
-        Route::Site(shared) => from_site(&shared, request, now),
+        Route::Site(shared) => from_site(&shared, request, visit, now),
         Route::Nobody => (http::respond(None, request, now), None),
         Route::Foreign => (http::plain(421, "this host is not served here", now), None),
     }
 }
 
 /// The answer on HTTPS: the site of the name the handshake used, if the `Host` of the request is that name.
-fn tls_site(sites: &Sites, server_name: Option<&str>, request: &http::Request, now: u64) -> (http::Response, Option<Arc<Site>>) {
+fn tls_site(sites: &Sites, server_name: Option<&str>, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     let Some(name) = server_name else {
         return (http::plain(421, "this host is not served here", now), None);
     };
@@ -238,13 +267,14 @@ fn tls_site(sites: &Sites, server_name: Option<&str>, request: &http::Request, n
         return (http::plain(421, "this host is not served on this connection: the certificate is for another name", now), None);
     }
     match sites.get(name) {
-        Some(shared) => from_site(&shared, request, now),
+        Some(shared) => from_site(&shared, request, visit, now),
         None => (http::plain(421, "this host is not served here", now), None),
     }
 }
 
 fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock: &Clock) {
     let _ = stream.set_nodelay(true);
+    let address = stream.peer_addr().ok().map(|peer| peer.ip());
     let now = clock();
     let _ = stream.set_write_timeout(Some(Duration::from_secs(limits.write_seconds)));
     let mut server_name = None;
@@ -264,11 +294,15 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
         Err(HeadError::Gone) => return,
         Err(HeadError::TooLarge) => (http::plain(431, "the request head is too long", now), None),
         Ok(head) => match http::parse(&head) {
-            Ok(request) => match mode {
-                Mode::Redirect { https_port, certificates } => (redirect(sites, certificates, *https_port, &request, now), None),
-                Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, now),
-                Mode::Plain => plain_site(sites, &request, now),
-            },
+            Ok(request) => {
+                let extras = http::extras(&head);
+                let visit = Visit { address, extras: &extras, secure: mode.is_tls() };
+                match mode {
+                    Mode::Redirect { https_port, certificates } => (redirect(sites, certificates, *https_port, &request, now), None),
+                    Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, &visit, now),
+                    Mode::Plain => plain_site(sites, &request, &visit, now),
+                }
+            }
             Err(refusal) => (http::refuse(&refusal, now), None),
         },
     };

@@ -145,6 +145,15 @@ fn site_lines(store: &Store, config: &Config, host: &str, now: u64, out: &mut dy
     if let Some(publisher) = crate::status::load_publisher(store)? {
         say(out, &format!("publisher     {} (from the first version)", hex(&publisher)))?;
     }
+    match crate::plan::Plan::load(store) {
+        Ok(plan) if plan != crate::plan::Plan::default() => {
+            for line in plan.describe(store, now) {
+                say(out, &line)?;
+            }
+        }
+        Ok(_) => {}
+        Err(failure) => say(out, &format!("plan          the plan file is damaged and is not applied: {}", failure.message))?,
+    }
     match Status::load(store)? {
         Some(status) => {
             let root = status.root.map_or_else(|| "-".to_string(), |root| hex(&root));

@@ -25,6 +25,7 @@ use crate::{
     follow::LinkSyncer,
     limits::Limits,
     place::Source,
+    rollout,
     server::{Clock, Shared},
     site::Site,
     status::{State, Status},
@@ -70,6 +71,8 @@ impl Runner<'_> {
     #[must_use]
     pub fn step(&self, now: u64) -> Pass {
         self.take_current(now);
+        // The plan of the site (a rollout, a preview): what it needs is on the disk or it waits; the note is for `run`.
+        let _ = self.take_plan();
         let current = self.shared.get();
         let place = match self.store.place() {
             Ok(place) => place,
@@ -95,6 +98,20 @@ impl Runner<'_> {
         pass
     }
 
+    /// Applies the plan of the site: the picture of a rollout and the previews, and, at 0 or 100 percent, the live version
+    /// ([`crate::rollout::take`]). Gives a sentence while something waits.
+    #[must_use]
+    pub fn take_plan(&self) -> Option<String> {
+        rollout::take(self.store, self.limits, self.shared)
+    }
+
+    /// What a change of the plan or of the versions on the disk looks like: the live version, the date of the plan file and the number
+    /// of decoded versions. The wait between two looks ends when it changes.
+    fn stamp(&self) -> (Option<std::ffi::OsString>, Option<std::time::SystemTime>, usize) {
+        let planned = std::fs::metadata(self.store.plan_file()).and_then(|meta| meta.modified()).ok();
+        (self.current_name(), planned, self.store.versions().len())
+    }
+
     /// The seconds to wait after `failures` looks in a row that could not reach the place.
     #[must_use]
     pub fn wait_seconds(&self, failures: u32) -> u64 {
@@ -108,8 +125,16 @@ impl Runner<'_> {
     /// Looks until `stop` is set, `poll-seconds` apart, and says on `log` when what a look found changes.
     pub fn run(&self, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) {
         let mut last: Option<(State, u64, String)> = None;
+        let mut last_plan: Option<String> = None;
         let mut failures = 0u32;
         while !stop.load(Ordering::SeqCst) {
+            let planned = self.take_plan();
+            if planned != last_plan {
+                if let Some(note) = &planned {
+                    log(note);
+                }
+                last_plan = planned;
+            }
             let pass = self.step(clock());
             if let Some(keeper) = self.keeper {
                 if let (_, Some(line)) = keeper.look(self.store, self.limits, clock()) {
@@ -122,14 +147,14 @@ impl Runner<'_> {
                 last = Some(now);
             }
             failures = if pass.status.state == State::Down { failures.saturating_add(1) } else { 0 };
-            let named = self.current_name();
+            let named = self.stamp();
             for tick in 0..self.wait_seconds(failures).saturating_mul(10) {
                 if stop.load(Ordering::SeqCst) {
                     return;
                 }
                 thread::sleep(Duration::from_millis(100));
-                // Once a second: a file that was pushed is taken at once.
-                if tick % 10 == 9 && self.current_name() != named {
+                // Once a second: a file that was pushed, a new record of the plan, a version that arrived: taken at once.
+                if tick % 10 == 9 && self.stamp() != named {
                     break;
                 }
             }
