@@ -237,6 +237,30 @@ mod https {
     }
 
     #[test]
+    fn a_site_that_is_kept_by_acme_says_how_its_renewal_stands_on_the_line_cert_note_as_of_now() {
+        use crate::acme_site::{Outcome, Settings, State as AcmeState};
+        let dir = TempDir::new("azproxy-commands");
+        let proxy = Store::new(dir.path());
+        let store = proxy.ensure_site("a.test").unwrap();
+        let now = 1_800_000_000;
+        let cert = CertStatus { checked: now - 60, state: CertState::None, sha256: None, not_after: 0, names: Vec::new(), policy: Policy::Hybrid, hybrid: 0, classical: 0, note: "the file's own note".to_string() };
+        cert.save(&store).unwrap();
+        let shown = text(&proxy, &config(&dir), now);
+        assert!(shown.contains("cert note     the file's own note") && !shown.contains("authority"), "a site that a person keeps has the note of the file: {shown}");
+        let settings = Settings { directory: crate::acme::LETS_ENCRYPT.to_string(), contact: None, terms: None };
+        azdrive_cli::tools::perm::write_file(&store.acme_file(), settings.to_text().as_bytes(), 0o600, true).unwrap();
+        let shown = text(&proxy, &config(&dir), now);
+        assert!(shown.contains("cert note     no certificate yet: this proxy asks the authority for one now.") && !shown.contains("the file's own note"), "{shown}");
+        AcmeState { outcome: Outcome::Failed, tried: now - 100, failures: 2, since: now - 3600, next: now + 7200, said: "the authority said no".to_string(), ..AcmeState::never() }.save(&store).unwrap();
+        let shown = text(&proxy, &config(&dir), now);
+        assert!(shown.contains("cert note     URGENT: no certificate. The authority did not give one 2 times since "), "{shown}");
+        assert!(shown.contains("; last: \"the authority said no\". Next try in 2 h."), "{shown}");
+        AcmeState { outcome: Outcome::Limit, tried: now - 100, next: now + 86_400, said: "too many certificates".to_string(), ..AcmeState::never() }.save(&store).unwrap();
+        let shown = text(&proxy, &config(&dir), now);
+        assert!(shown.contains("cert note     no certificate yet: waiting for the CA's weekly limit; last: \"too many certificates\"."), "{shown}");
+    }
+
+    #[test]
     fn a_damaged_certificate_status_is_a_config_failure() {
         let dir = TempDir::new("azproxy-commands");
         let proxy = Store::new(dir.path());
