@@ -1,7 +1,19 @@
 use std::{io::Cursor, path::Path, time::Instant};
 
+use azlin_agent_kit::rpc::{MOST_MESSAGE_BYTES, MOST_TEXT_BYTES, TOKEN_BUDGET};
+use serde_json::json;
+
 use super::*;
 use crate::job::{Spec, State, Status};
+
+/// The list of tools the kit gives a client, and what it costs a session.
+fn tools_json() -> Value {
+    rpc::tools_json(&SPEC)
+}
+
+fn tokens() -> usize {
+    rpc::tokens(&SPEC)
+}
 
 /// A store of its own under the target folder.
 fn store(name: &str) -> Store {

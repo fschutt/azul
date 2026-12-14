@@ -34,6 +34,8 @@ mesh = ["dep:iroh", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:tokio"
 [dependencies]
 # Secret stores, keys, scopes and encryption: the library AzWorkspace uses too.
 azlin-secrets = { path = "../../libs/azlin-secrets" }
+# What every program an agent may call has the same: who calls, the hint once per session, the MCP server loop and the skill verb.
+azlin-agent-kit = { path = "../../libs/agent-kit" }
 # The records of the tool store.
 serde_json = "1"
 # The SQLite of a run's measurements: turso, pure Rust, the published fork the dll's `Db` and the password

@@ -1,7 +1,23 @@
 use std::{collections::HashMap, path::Path, time::Instant};
 
+use azlin_agent_kit::{
+    caller::LONGEST_SESSION,
+    sessions::{HINT_AGAIN_MS, MOST_SESSIONS},
+};
+
 use super::*;
 use crate::job::{now_ms, Spec, State};
+
+/// Who calls, with the variable of azci that decides: the rules are in the kit and have their tests there; these prove that azci's own names
+/// are the ones the kit is asked with.
+fn detect(var: &dyn Fn(&str) -> Option<String>) -> Caller {
+    azlin_agent_kit::detect(OVERRIDE_VAR, var)
+}
+
+/// The folder of a session, as the guard makes it.
+fn session_dir(store: &Store, session: Option<&str>) -> Option<std::path::PathBuf> {
+    sessions(store).dir_of(session)
+}
 
 /// A store of its own under the target folder.
 fn store(name: &str) -> Store {
@@ -310,7 +326,7 @@ fn the_skill_tells_the_limits_of_the_cache_and_the_guard() {
     for words in ["waiting does not refresh it", "STATE file", "the full price", "answered with the same few lines", "exit 10"] {
         assert!(skill.to_lowercase().contains(&words.to_lowercase()), "{words}");
     }
-    assert!(HINT.contains("BACKGROUND") && HINT.contains("Never poll"));
+    assert!(HINT.contains("BACKGROUND") && HINT.contains("Never poll") && HINT.contains("`azci skill claude` prints the skill"));
     assert!(HINT.contains("--on-finish resume") && HINT.contains("END YOUR TURN and do not poll"));
     // the timers: what a resume and a keepalive cost, and what is not known
     assert!(skill.contains("at least one READ") && skill.contains("NOT measured yet") && skill.contains("--force-keepalive"));

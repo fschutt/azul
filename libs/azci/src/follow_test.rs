@@ -490,6 +490,21 @@ fn the_skill_is_written_to_a_file_that_is_not_there_and_never_over_one_that_is()
     assert!(install(&words(&["claude", "--to"])).is_err());
 }
 
+#[test]
+fn skill_is_the_word_and_install_claude_is_the_old_one_with_the_same_answers() {
+    let folder = store("skill-word").root;
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("SKILL.md").display().to_string();
+    skill("skill", &words(&["claude", "--to", &file])).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), SKILL);
+    assert!(skill("skill", &words(&["claude", "--to", &file])).unwrap_err().contains("never replaced"));
+    assert!(skill("skill", &[]).unwrap_err().contains("usage: azci skill claude [--to FILE]"));
+    assert!(skill("skill", &words(&["cursor"])).unwrap_err().contains("only claude is built"));
+    // the old word answers the same, and says its own word in the usage
+    assert!(install(&[]).unwrap_err().contains("usage: azci install claude [--to FILE]"));
+    assert!(crate::HELP.contains("azci skill claude [--to FILE]"));
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // the hook of `watch`
 

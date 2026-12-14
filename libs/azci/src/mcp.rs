@@ -1,5 +1,6 @@
 //! `azci mcp`: the tools of azci for an agent, over stdin and stdout (the Model Context Protocol, JSON-RPC 2.0, one message a line).
-//! It has no window and no dependency of its own: the messages are written by hand with serde_json.
+//! It has no window and no dependency of its own: the protocol, the caps and the count of the tokens are in `azlin-agent-kit`, the same for
+//! every program; what is azci's is the table of tools and what each of them does.
 //!
 //! The descriptions of the tools are input tokens on every request of the session, so there are four, of one sentence each, and
 //! a test keeps the whole list under 400 tokens. A big answer is never put into a message: it is a path and the command that reads it.
@@ -15,7 +16,8 @@ use std::{
     time::Duration,
 };
 
-use serde_json::{json, Value};
+use azlin_agent_kit::rpc::{self, whole, Handler, Reply, Spec, Tool};
+use serde_json::Value;
 
 use crate::{
     agent::{self, Advice, Caller},
@@ -24,12 +26,6 @@ use crate::{
     runner,
 };
 
-/// The versions of the protocol this server speaks, the newest first. A client that asks for another one is given the first.
-static VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
-/// More than this in one message is skipped with an error: nothing here is read into memory without a limit.
-const MOST_MESSAGE_BYTES: usize = 1 << 20;
-/// The text of one answer is cut here, with a line that says where the rest is.
-const MOST_TEXT_BYTES: usize = 8000;
 /// The longest wait of one `azci_wait`: a tool call of the client has a timeout of its own.
 pub const MOST_WAIT_S: u64 = 540;
 /// The lines of a log `azci_log` gives when it is not asked for another number, and the most it gives.
@@ -39,17 +35,8 @@ const MOST_TAIL: u64 = 200;
 const MOST_COMMAND_BYTES: usize = 20_000;
 /// A log of more than this is not counted line by line.
 const MOST_COUNTED_LOG: u64 = 64 << 20;
-/// The tools of azci together with the sentences of the server stay under this many tokens (bytes / 4, model output).
-pub const TOKEN_BUDGET: usize = 400;
-
 /// What the client is told about the server. It says what is not built, so that no agent looks for it.
 pub const INSTRUCTIONS: &str = "AzCI runs commands as background jobs: start one with azci_run, call azci_wait once, do not poll. Watching a GitHub run is NOT available yet: there is no tool for it, do not look for one.";
-
-struct Tool {
-    name: &'static str,
-    description: &'static str,
-    schema: &'static str,
-}
 
 static TOOLS: [Tool; 4] = [
     Tool {
@@ -74,20 +61,14 @@ static TOOLS: [Tool; 4] = [
     },
 ];
 
-/// The `tools` of a `tools/list` answer.
-fn tools_json() -> Value {
-    Value::Array(
-        TOOLS
-            .iter()
-            .map(|t| json!({"name": t.name, "description": t.description, "inputSchema": serde_json::from_str::<Value>(t.schema).unwrap_or(Value::Null)}))
-            .collect(),
-    )
-}
-
-/// What the tools and the sentences of the server cost a session in every request: bytes / 4. Model output, not a count of a tokenizer.
-pub fn tokens() -> usize {
-    (tools_json().to_string().len() + INSTRUCTIONS.len()) / 4
-}
+/// What the kit tells a client about azci, and where it says the rest of a cut text is.
+pub static SPEC: Spec = Spec {
+    name: "azci",
+    version: env!("CARGO_PKG_VERSION"),
+    instructions: INSTRUCTIONS,
+    tools: &TOOLS,
+    cut_note: "azci_log gives the end of a log, `azci log <job>` the whole of it",
+};
 
 /// Starts a job. The server asks it for the command, and the answer is the estimate `azci run --json` prints.
 pub trait Starter {
@@ -118,15 +99,6 @@ impl Starter for Child {
     }
 }
 
-/// What a tool says: text, and whether it is an error of the tool (a job that failed is no error of the tool).
-enum Reply {
-    Text(String),
-    Failed(String),
-}
-
-/// A JSON-RPC error: its code and message.
-type Rpc = (i64, String);
-
 pub struct Server<'a> {
     pub store: &'a Store,
     pub starter: &'a dyn Starter,
@@ -142,79 +114,12 @@ impl<'a> Server<'a> {
 
     /// Reads messages from `input` until it ends, and writes one line for each that asks for an answer.
     pub fn serve(&self, input: &mut dyn BufRead, output: &mut dyn Write) -> io::Result<()> {
-        loop {
-            let answer = match read_line_capped(input, MOST_MESSAGE_BYTES)? {
-                Line::Eof => return Ok(()),
-                Line::TooLong => Some(error_line(&Value::Null, -32600, &format!("a message is {MOST_MESSAGE_BYTES} bytes at most: it was skipped"))),
-                Line::Message(text) if text.trim().is_empty() => None,
-                Line::Message(text) => self.handle(&text, now_ms()),
-            };
-            if let Some(line) = answer {
-                writeln!(output, "{line}")?;
-                output.flush()?;
-            }
-        }
+        rpc::serve(&SPEC, self, input, output, &now_ms)
     }
 
     /// The answer to one message, or none when it is a notification.
     pub fn handle(&self, text: &str, now: u64) -> Option<String> {
-        let value: Value = match serde_json::from_str(text) {
-            Ok(v) => v,
-            Err(e) => return Some(error_line(&Value::Null, -32700, &format!("parse error: {e}"))),
-        };
-        let Some(request) = value.as_object() else {
-            return Some(error_line(&Value::Null, -32600, "a request is a JSON object"));
-        };
-        let id = request.get("id").cloned();
-        let Some(method) = request.get("method").and_then(Value::as_str) else {
-            // an answer of the client to a request of ours (there is none), or a message that is none
-            return if request.contains_key("result") || request.contains_key("error") { None } else { id.map(|id| error_line(&id, -32600, "a request has a method")) };
-        };
-        let params = request.get("params").cloned().unwrap_or(Value::Null);
-        let outcome: Result<Value, Rpc> = match method {
-            "initialize" => Ok(self.initialize(&params)),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools_json() })),
-            "tools/call" => self.call(&params, now),
-            m if m.starts_with("notifications/") => return None,
-            other => Err((-32601, format!("no method {other}"))),
-        };
-        let id = id?;
-        Some(match outcome {
-            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
-            Err((code, message)) => error_line(&id, code, &message),
-        })
-    }
-
-    fn initialize(&self, params: &Value) -> Value {
-        let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
-        let version = VERSIONS.iter().find(|v| **v == asked).unwrap_or(&VERSIONS[0]);
-        json!({
-            "protocolVersion": version,
-            "capabilities": {"tools": {"listChanged": false}},
-            "serverInfo": {"name": "azci", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": INSTRUCTIONS,
-        })
-    }
-
-    fn call(&self, params: &Value, now: u64) -> Result<Value, Rpc> {
-        let name = params.get("name").and_then(Value::as_str).ok_or((-32602, "tools/call needs the name of a tool".to_string()))?;
-        if !TOOLS.iter().any(|t| t.name == name) {
-            return Err((-32602, format!("no tool {name}")));
-        }
-        let none = json!({});
-        let args = params.get("arguments").filter(|a| a.is_object()).unwrap_or(&none);
-        let reply = match name {
-            "azci_run" => self.run(args),
-            "azci_wait" => self.wait(args, now),
-            "azci_log" => self.log(args),
-            _ => self.cancel(args),
-        };
-        let (text, is_error) = match reply {
-            Reply::Text(t) => (t, false),
-            Reply::Failed(t) => (t, true),
-        };
-        Ok(json!({"content": [{"type": "text", "text": cut(&text)}], "isError": is_error}))
+        rpc::handle(&SPEC, self, text, now)
     }
 
     fn run(&self, args: &Value) -> Reply {
@@ -345,6 +250,17 @@ impl<'a> Server<'a> {
     }
 }
 
+impl Handler for Server<'_> {
+    fn call(&self, tool: &str, args: &Value, now: u64) -> Reply {
+        match tool {
+            "azci_run" => self.run(args),
+            "azci_wait" => self.wait(args, now),
+            "azci_log" => self.log(args),
+            _ => self.cancel(args),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // the text of the answers
 
@@ -365,30 +281,6 @@ fn started_text(estimate: &Value) -> String {
         None => "estimate: none, no earlier passed run of this command.".to_string(),
     };
     format!("job {id} {state} on {node}{queue}.\n{eta}\nnext: azci_wait with jobs [{id}]")
-}
-
-/// A text of more than [`MOST_TEXT_BYTES`] is cut at a character, with the line that says so.
-fn cut(text: &str) -> String {
-    if text.len() <= MOST_TEXT_BYTES {
-        return text.to_string();
-    }
-    let mut end = MOST_TEXT_BYTES;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n... cut at {MOST_TEXT_BYTES} bytes: azci_log gives the end of a log, `azci log <job>` the whole of it", &text[..end])
-}
-
-fn error_line(id: &Value, code: i64, message: &str) -> String {
-    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
-}
-
-/// A whole number from a JSON value that may be missing.
-fn whole(value: Option<&Value>) -> Result<Option<u64>, String> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => v.as_u64().map(Some).ok_or_else(|| format!("{v} is not a whole number of 0 or more")),
-    }
 }
 
 /// A list of whole numbers.
@@ -426,51 +318,6 @@ fn count_lines(path: &std::path::Path) -> Option<usize> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// the lines of the input
-
-enum Line {
-    Eof,
-    Message(String),
-    TooLong,
-}
-
-/// One line of `input`, without reading more than `most` bytes of it into memory: a longer line is read to its end and dropped.
-fn read_line_capped(input: &mut dyn BufRead, most: usize) -> io::Result<Line> {
-    let mut buf: Vec<u8> = Vec::new();
-    let mut too_long = false;
-    loop {
-        let chunk = input.fill_buf()?;
-        if chunk.is_empty() {
-            return Ok(match (too_long, buf.is_empty()) {
-                (true, _) => Line::TooLong,
-                (false, true) => Line::Eof,
-                (false, false) => Line::Message(String::from_utf8_lossy(&buf).into_owned()),
-            });
-        }
-        let end = chunk.iter().position(|b| *b == b'\n');
-        let take = end.unwrap_or(chunk.len());
-        if !too_long {
-            if buf.len() + take > most {
-                too_long = true;
-                buf = Vec::new();
-            } else {
-                buf.extend_from_slice(&chunk[..take]);
-            }
-        }
-        input.consume(end.map_or(take, |at| at + 1));
-        if end.is_some() {
-            if too_long {
-                return Ok(Line::TooLong);
-            }
-            if buf.last() == Some(&b'\r') {
-                buf.pop();
-            }
-            return Ok(Line::Message(String::from_utf8_lossy(&buf).into_owned()));
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
 // the command
 
 const USAGE: &str = "usage: azci mcp [--tools]";
@@ -495,11 +342,9 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             Ok(0)
         }
         [flag] if flag == "--tools" => {
-            for tool in &TOOLS {
-                crate::say(&format!("{}: {}", tool.name, tool.description));
+            for line in rpc::tool_lines(&SPEC) {
+                crate::say(&line);
             }
-            crate::say(INSTRUCTIONS);
-            crate::say(&format!("about {} tokens in every request of a session (bytes / 4: model output; the budget is {TOKEN_BUDGET})", tokens()));
             Ok(0)
         }
         _ => Err(USAGE.to_string()),

@@ -135,7 +135,8 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      its stdin, the log is untrusted data) and answers with one
                                      ({\"say\": \"a line\", \"cancel\": [jobs]}); read-only unless
                                      --allow cancel
-  azci install claude [--to FILE]    the text of the skill that tells an agent how to use these
+  azci skill claude [--to FILE]      the text of the skill that tells an agent how to use these (`install claude` is
+                                     the old word for it and still works)
   azci run ... --on-finish A --on-fail A --on-any A --job-timeout T    what azci does when the job ends: A is resume
                                      (restart the Claude session that started it), notify or exec:<script>.
                                      --then-resume is --on-finish resume --on-fail resume. A lost, cancelled or
@@ -587,7 +588,13 @@ fn command(args: &[String]) -> Result<u8, String> {
         }
         "wait" => return follow::wait_command(&store, rest),
         "watch" => return follow::watch_command(&store, rest),
-        "install" => follow::install(rest)?,
+        "skill" => follow::skill("skill", rest)?,
+        "install" => {
+            if rest.first().is_some_and(|a| a == "claude") {
+                eprintln!("AzCI: `azci install claude` is now `azci skill claude`; the old word still works.");
+            }
+            follow::install(rest)?
+        }
         "mcp" => return mcp::command(&store, rest),
         "hooks" => return jobhook::command(&store, rest),
         "hook-run" => return jobhook::hook_run(&store, rest),

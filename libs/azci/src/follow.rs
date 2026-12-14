@@ -6,7 +6,7 @@
 //!   running, call it again.
 //! - `watch [<job>...] [--json]` prints one short line for each change of a job, the id first, for a monitor.
 //! - `run --json` prints the estimate at once, `run --and-wait` the answer of a short job.
-//! - `install claude` prints the text of the skill an agent reads.
+//! - `skill claude` (`install claude` is the old word) prints the text of the skill an agent reads.
 
 use std::{
     fs,
@@ -777,24 +777,16 @@ description: Run long builds and tests as azci jobs, in the background. Use it f
 13. Waiting and the prompt cache. The cache of a session lives 5 minutes after its last request (1 hour with the longer setting), and waiting does not refresh it. One wake-up when the job ends is the saving, not one every few minutes. After a wait longer than the cache time the session reads its whole context again at the full price, however it wakes up. So keep the context small when you park: write what you wait for and what comes next to a STATE file, end your turn, and go on from the file. A resume costs at least one READ of the whole context, never zero tokens: the saving is one read at the end instead of one every few minutes. The timers (`azci hooks config` shows them; they are the `[agent]` table of `ci.toml` in the AzCI folder, which a repository cannot change): `--check-every T` (default 10m, 0 never) is azci's own look at the job, no tokens, and it only writes `hooks/check` and runs `--on-check A` or the script `hooks/on-check`: it wakes you only when you said `--on-check resume`. `--wake-after T` wakes you once at T when the job still runs. `--max-resumes N` (default 3) bounds the wakes of one job; the wake at its end is one of them and is always made. Quiet hours and `max_wakes_per_hour` hold a wake back (the wake at the end is made later, not lost). `--keepalive-every T` sends the parked session a small turn so that its cache does not lapse: each one costs a cache read, and it pays only with the 1 hour cache and a long wait; azci computes `(wait / cache time) * read price < write price` from the prices in the config, prints it, and refuses a keepalive that does not pay unless you add `--force-keepalive`. Whether a resumed session reads the same cached prefix as before is NOT measured yet.
 ";
 
-/// `azci install claude [--to FILE]`: prints the skill text, or writes it to a file that does not exist yet.
-pub fn install(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: azci install claude [--to FILE]";
-    match args {
-        [target] if target == "claude" => say(SKILL.trim_end()),
-        [target, flag, file] if target == "claude" && flag == "--to" => {
-            let mut out = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(file)
-                .map_err(|e| format!("{file}: {e} (an existing file is never replaced)"))?;
-            out.write_all(SKILL.as_bytes()).map_err(|e| format!("{file}: {e}"))?;
-            say(&format!("the skill of azci is in {file}"));
-        }
-        [target, ..] if target != "claude" => return Err(format!("{target}: only claude is built\n{USAGE}")),
-        _ => return Err(USAGE.to_string()),
-    }
+/// `azci skill claude [--to FILE]`: prints the skill text, or writes it to a file that does not exist yet. `verb` is the word that was typed
+/// (`install` is the old word for `skill`), so that the usage line says what was typed.
+pub fn skill(verb: &str, args: &[String]) -> Result<(), String> {
+    say(&azlin_agent_kit::skill::command("azci", verb, SKILL, args)?);
     Ok(())
+}
+
+/// `azci install claude [--to FILE]`, the old word for `azci skill claude`.
+pub fn install(args: &[String]) -> Result<(), String> {
+    skill("install", args)
 }
 
 #[cfg(test)]
