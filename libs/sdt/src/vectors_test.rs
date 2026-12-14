@@ -201,26 +201,39 @@ fn vector_10_a_file_that_grows_moves_the_small_files_after_it_and_no_large_body(
 }
 
 #[test]
-#[ignore = "prints the size of a container for seven shapes of site; run in release: cargo test --release -p azlin-sdt -- --ignored --nocapture sizes_of_seven"]
-fn sizes_of_seven_shapes_of_site_are_printed() {
+#[ignore = "prints the size of a container for shapes of site; run in release: cargo test --release -p azlin-sdt -- --ignored --nocapture sizes_of_shapes"]
+fn sizes_of_shapes_of_site_are_printed() {
     let keys = keyset();
     let flat = |files: usize| -> Vec<(String, Vec<u8>)> { (0..files).map(|file| (format!("/f{file}.html"), vec![b'a'; 1000])).collect() };
     let tree = |folders: usize, files: usize| -> Vec<(String, Vec<u8>)> {
         (0..folders).flat_map(|folder| (0..files).map(move |file| (format!("/d{folder}/f{file}.html"), vec![b'a'; 1000]))).collect()
     };
-    let shapes: Vec<(&str, Vec<(String, Vec<u8>)>)> = vec![
-        ("3 files in one folder", flat(3)),
-        ("3 files in 3 folders", tree(3, 1)),
-        ("300 files in one folder", flat(300)),
-        ("300 files in 30 folders", tree(30, 10)),
-        ("300 files in 300 folders", tree(300, 1)),
-        ("600 files in 600 folders", tree(600, 1)),
-        ("one file of 64 MiB", vec![("/big.bin".to_string(), pseudo(64 << 20, 1))]),
+    // A page of 5000 bytes with an image of 300,000 bytes in its folder, for every one of 300 folders.
+    let pages_with_images = || -> Vec<(String, Vec<u8>)> {
+        (0..300)
+            .flat_map(|page| {
+                [(format!("/post-{page:03}/cover.jpg"), pseudo(300_000, 100 + page as u64)), (format!("/post-{page:03}/index.html"), vec![b'h'; 5000])]
+            })
+            .collect()
+    };
+    let shapes: Vec<(&str, u8, Vec<(String, Vec<u8>)>)> = vec![
+        ("3 files in one folder", 20, flat(3)),
+        ("3 files in 3 folders", 20, tree(3, 1)),
+        ("300 files in one folder", 20, flat(300)),
+        ("300 files in 30 folders", 20, tree(30, 10)),
+        ("300 files in 300 folders", 20, tree(300, 1)),
+        ("600 files in 600 folders", 20, tree(600, 1)),
+        ("one file of 64 MiB", 20, vec![("/big.bin".to_string(), pseudo(64 << 20, 1))]),
+        ("300 pages of 5000 bytes, each with an image of 300000 bytes", 20, pages_with_images()),
+        ("300 pages of 5000 bytes, each with an image of 300000 bytes, blocks of 2^18", 18, pages_with_images()),
+        ("3 files in 3 folders, blocks of 2^18", 18, tree(3, 1)),
     ];
-    for (label, files) in shapes {
+    for (label, block_log2, files) in shapes {
         let plain: usize = files.iter().map(|(_, bytes)| bytes.len()).sum();
         let started = std::time::Instant::now();
-        match make(&build(&keys), &keys, &owned_inputs(files), true, &Limits::default()) {
+        let mut build = build(&keys);
+        build.block_log2 = block_log2;
+        match make(&build, &keys, &owned_inputs(files), true, &Limits::default()) {
             Ok((bytes, written)) => println!("SIZE {label}: plain bytes {plain}, file bytes {}, blocks {}, {} ms", bytes.len(), written.block_count, started.elapsed().as_millis()),
             Err(error) => println!("SIZE {label}: plain bytes {plain}, refused: {error}"),
         }
