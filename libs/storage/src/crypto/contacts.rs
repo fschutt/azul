@@ -1,5 +1,5 @@
 //! Trusted contacts (D51): a drive's recovery code split 2-of-3 ([`super::shamir`]) to three
-//! people, each share sealed to the X25519 key of that person's AzDrive - or printed, for
+//! people, each share sealed to the suite 4 key of that person's AzDrive - or printed, for
 //! someone without AzDrive.
 //!
 //! WHAT IS SPLIT is the recovery code itself (its 32 bytes, or 16 for a code made before
@@ -9,30 +9,38 @@
 //! the notice, and the token server needs nothing new. A new code (a rotation) makes the old
 //! shares useless; they are split again.
 //!
-//! The pieces, each a text to pass on by any channel (only the sealed ones are private):
-//! - a CONTACT KEY `azlin-contact:<hex>`: the public half of a suite 3 key the contact's AzDrive
-//!   made for this owner (one per owner: two owners cannot tell they share a contact). The hex
-//!   is the suite's number (2 bytes, big endian) and the key's bytes, 1,667 bytes in all;
+//! The pieces (only the sealed ones are private):
+//! - a CONTACT KEY, as a FILE ([`contact_key_file`]): the public half of a suite 4 key the
+//!   contact's AzDrive made for this owner (one per owner: two owners cannot tell they share a
+//!   contact). A suite 4 key has 23,185 bytes, so it travels as a file of 23,213 bytes (the AZX
+//!   header, a tag and the key), not as a text; the file has a size cap with a diagnostic
+//!   ([`max_key_file_bytes`], [`KeyFileError`]);
 //! - a SEALED SHARE `azlin-share:<hex>`: one share and the owner's words ("Felix, drive
-//!   Photos"), sealed to a contact key;
+//!   Photos"), sealed under suite 4 to a contact key. A share is sealed to no other suite;
 //! - a PRINTED SHARE `S<n>-<the split's id, 8 hex>-<the share as a recovery code's text>`: on
 //!   paper, unsealed - one share alone says nothing about the code;
 //! - a RECOVERY REQUEST `azlin-recover:<hex>`: the public half of a one-time suite 3 key the
 //!   recovering computer made, with its SAFETY NUMBER (20 digits from it, [`SAFETY_DIGITS`]) that
 //!   the contact compares with the owner by phone or in person before answering - against scams
 //!   that fake a friend;
-//! - a REPLY `azlin-share-reply:<hex>`: the contact's share sealed to the request's key.
+//! - a REPLY `azlin-share-reply:<hex>`: the contact's share sealed to the request's key (suite 3).
+//!
+//! The contact keys of the version before are suite 3 keys (a text `azlin-contact:<hex>` of 1,667
+//! bytes) or X25519 keys. They still open the shares sealed to them. No share is sealed to one any
+//! more: the owner asks the contact for a key file. The text form of a suite 3 key is still read
+//! so the app can say it is an old key.
 //!
 //! The split's id is the first 4 bytes of a BLAKE3 key derivation of the code: every share
 //! carries it, and the code two shares give must have it (a mistyped share, or shares of two
 //! splits, are refused rather than giving a wrong code).
 //!
-//! A sealed box is an envelope of `azlin-crypto` (`seal_to`, suite 3): the AZX header with the
-//! recipient key's id, the encapsulated keys, the nonce, and the sealed JSON
+//! A sealed box is an envelope of `azlin-crypto` (`seal_to`, the suite of the recipient's key): the
+//! AZX header with the recipient key's id, the encapsulated keys, the nonce, and the sealed JSON
 //! `{"v":1,"share":"<42 hex>","label":"..."}`. The associated data is a label and the box's kind
 //! (a share for a contact, or a reply), so a share does not open as a reply and a reply does not
-//! open as a share. A box is its JSON and 1,733 bytes more: 1,809 bytes for a share with a short
-//! label, 3,618 hex digits in its text.
+//! open as a share. A reply (suite 3) is its JSON and 1,733 bytes more: 1,809 bytes for a share
+//! with a short label, 3,618 hex digits in its text. A share for a contact (suite 4) is its JSON and
+//! about 23.4 KB more (the encapsulated keys of FrodoKEM-1344 are 21 KB), and about 47 KB of hex.
 //!
 //! The boxes of the version before (AZC1: X25519 and XChaCha20-Poly1305, 93 bytes of header)
 //! are read, through the named reader of `azlin-crypto::compat`, with the X25519 part of a key the
@@ -56,7 +64,7 @@ use azul_crypto::{
     kdf::blake3_derive_key,
     kem::KemPublic,
     policy::Policy,
-    registry::SUITE_STRONG_1024,
+    registry::{SUITE_ROOT_1024, SUITE_STRONG_1024},
     rng::OsRng,
     seal::{open as open_envelope, peek, seal_to},
     CryptoError as SuiteError, SuiteId,
@@ -104,6 +112,9 @@ const ENVELOPE_LABEL: &[u8] = b"azul-storage trusted contacts box v2|";
 /// The most bytes a contact key's text may hold: the suite's number and its key, 1,667 bytes
 /// today, with room for a suite whose key is a little longer.
 const MAX_KEY_TEXT_BYTES: usize = 4096;
+/// The suite a share for a contact is sealed under: suite 4, the key of a root. A contact's key
+/// guards one third of a recovery code for years.
+const SHARE_SUITE: SuiteId = SUITE_ROOT_1024;
 /// What an envelope starts with: `AZX` and the kind Envelope.
 const ENVELOPE_START: &[u8; 4] = b"AZX\x01";
 
@@ -400,13 +411,22 @@ fn envelope_context(kind: u8) -> Vec<u8> {
     context
 }
 
-/// `share` and `label` sealed to `to` as a box of `kind`: an envelope of suite 3.
+/// `share` and `label` sealed to `to` as a box of `kind`: an envelope of the suite of `to`. A share
+/// for a contact is sealed to a key of suite 4 only ([`SHARE_SUITE`]); a reply goes to the request's
+/// key, a suite 3 key.
 fn seal(
     kind: u8,
     share: &CodeShare,
     label: &str,
     to: &ContactPublic,
 ) -> Result<Vec<u8>, CryptoError> {
+    if kind == KIND_SHARE && to.0.suite != SHARE_SUITE {
+        return Err(CryptoError::Unsupported(format!(
+            "a share is sealed to a contact key of suite 4, and this key is of suite {}: a version \
+             before made it. Ask the contact for a new key file",
+            to.0.suite
+        )));
+    }
     let content = BoxContent {
         v: 1,
         share: to_hex(&share.to_bytes()),
@@ -461,12 +481,12 @@ fn wrong_kind(kind: u8) -> CryptoError {
 
 /// The share and the label in a box of `kind`, opened with `key`. `WrongKey` for a box sealed to
 /// another key, or changed.
-fn open(kind: u8, bytes: &[u8], key: &MemberKey) -> Result<(CodeShare, String), CryptoError> {
+fn open(kind: u8, bytes: &[u8], key: &impl BoxKey) -> Result<(CodeShare, String), CryptoError> {
     if bytes.len() > MAX_BOX_LEN {
         return Err(damaged("not a sealed share"));
     }
     let plain = if bytes.starts_with(ENVELOPE_START) {
-        let Some(secret) = key.strong_secret() else {
+        let Some(secret) = key.envelope_secret() else {
             return Err(CryptoError::WrongKey);
         };
         open_envelope(&Policy::strongest(), secret, &envelope_context(kind), bytes).map_err(suite_error)?
@@ -489,7 +509,7 @@ fn open(kind: u8, bytes: &[u8], key: &MemberKey) -> Result<(CodeShare, String), 
 }
 
 /// The plain JSON of a box of the version before (AZC1), opened with the key's X25519 part.
-fn open_legacy(kind: u8, bytes: &[u8], key: &MemberKey) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+fn open_legacy(kind: u8, bytes: &[u8], key: &impl BoxKey) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
     if bytes.len() < HEADER_LEN + TAG_LEN || &bytes[..4] != MAGIC {
         return Err(damaged("not a sealed share"));
     }
@@ -498,7 +518,7 @@ fn open_legacy(kind: u8, bytes: &[u8], key: &MemberKey) -> Result<Zeroizing<Vec<
     }
     let mut recipient = [0u8; KEY_LEN];
     recipient.copy_from_slice(&bytes[5..5 + KEY_LEN]);
-    let Some(secret) = key.legacy_secret() else {
+    let Some(secret) = key.before_secret() else {
         return Err(CryptoError::WrongKey);
     };
     if secret.public().0 != recipient {
@@ -571,7 +591,7 @@ pub fn share_recipient(text: &str) -> Option<String> {
 }
 
 /// A sealed share opened with the contact's key: the share and the owner's words.
-pub fn open_share(text: &str, key: &MemberKey) -> Result<(CodeShare, String), CryptoError> {
+pub fn open_share(text: &str, key: &impl BoxKey) -> Result<(CodeShare, String), CryptoError> {
     let bytes = text_bytes(text, SHARE_PREFIX).ok_or_else(|| damaged("not a sealed share"))?;
     open(KIND_SHARE, &bytes, key)
 }
@@ -653,6 +673,9 @@ pub fn read_share(text: &str, request: &MemberKey) -> Result<CodeShare, CryptoEr
 
 #[path = "contacts_file.rs"]
 mod file;
+#[path = "contacts_key.rs"]
+mod key;
+pub use key::{BoxKey, ContactKey, ContactSecret};
 pub use file::{
     contact_key_file, contact_key_from_file, max_key_file_bytes, read_contact_key_file,
     write_contact_key_file, KeyFileError, KEY_FILE_EXTENSION,
