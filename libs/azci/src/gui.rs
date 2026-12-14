@@ -1,14 +1,21 @@
 //! The window: the jobs on the left; the selected job's log and files on the right. It
 //! reads the job folders again on a timer, so jobs started on the command line show up.
 
+use std::collections::HashSet;
+
 use azul::{
     dialog::FileDialog,
+    notification::Notification,
     prelude::*,
     shells::{ShellThemeAccent, ShellThemeScope},
     time::SystemTimeDiff,
     vec::U8Vec,
     widgets::{Button, ButtonType},
+    window::PlatformCapability,
 };
+use serde_json::Value;
+
+use crate::mesh::{join_notice, settings};
 
 use crate::job::{seconds, Job, Status, Store};
 
@@ -61,6 +68,14 @@ struct Ui {
     files: Vec<String>,
     file_count: usize,
     ticks: u32,
+    /// The requests to join that a serving machine on this computer holds open (the mirror of `azci node requests`).
+    joins: Vec<Value>,
+    /// The notifications posted for them, by id, so that each is posted once and withdrawn when it is answered.
+    told: HashSet<String>,
+    /// Decisions made with a button whose answer has not come back yet, by the name of the request.
+    asked: Vec<String>,
+    /// Whether the system shows notifications (asked once) and whether `ci.toml` leaves them on.
+    notify: bool,
 }
 
 impl Ui {
@@ -82,6 +97,9 @@ impl Ui {
         let mut changed = rows != self.rows || log != self.log;
         self.rows = rows;
         self.log = log;
+        let joins = open_joins();
+        changed |= joins != self.joins;
+        self.joins = joins;
         if with_files {
             let mut all = job.map_or_else(Vec::new, |j| j.files());
             all.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.path.cmp(&b.path)));
@@ -95,6 +113,54 @@ impl Ui {
     }
 }
 
+impl Ui {
+    /// Posts the notification of each request to join that is new, withdraws those of requests that were answered or expired, and
+    /// takes the answers of decisions made with a button. True when the screen changed.
+    fn tell_joins(&mut self, info: &mut CallbackInfo) -> bool {
+        let (post, withdraw) = join_notice::plan(&self.joins, &mut self.told);
+        if self.notify {
+            for notice in post {
+                println!("AZCI_JOIN_NOTICE {}", notice.id);
+                info.post_notification(Notification::create(notice.id, notice.title).with_body(notice.body));
+            }
+            for id in withdraw {
+                info.withdraw_notification(id.as_str());
+            }
+        }
+        let answered = self.take_answers();
+        // a request that is gone needs no answer any more
+        let open: HashSet<String> = self.joins.iter().filter_map(|r| r.get("handle").and_then(Value::as_str)).map(str::to_string).collect();
+        let before = self.asked.len();
+        self.asked.retain(|request| open.contains(request));
+        answered || self.asked.len() != before
+    }
+
+    /// The answers of the serving machine to the decisions made with a button; the last one is the message. True when there was one.
+    #[cfg(feature = "mesh")]
+    fn take_answers(&mut self) -> bool {
+        let mut said: Option<String> = None;
+        self.asked.retain(|request| match crate::mesh::net::cli::take_result(request) {
+            Some((_, answer)) => {
+                said = Some(answer);
+                false
+            }
+            None => true,
+        });
+        match said {
+            Some(answer) => {
+                self.message = answer;
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[cfg(not(feature = "mesh"))]
+    fn take_answers(&mut self) -> bool {
+        false
+    }
+}
+
 /// The data of a row of the job list.
 struct PickJob {
     ui: RefAny,
@@ -105,6 +171,21 @@ struct PickJob {
 struct PickFile {
     ui: RefAny,
     path: String,
+}
+
+/// The requests to join that are open now. Without the feature `mesh` there are none.
+fn open_joins() -> Vec<Value> {
+    #[cfg(feature = "mesh")]
+    return crate::mesh::net::cli::open_requests_now();
+    #[cfg(not(feature = "mesh"))]
+    Vec::new()
+}
+
+/// The data of a button of the panel of requests to join.
+struct PickJoin {
+    ui: RefAny,
+    handle: String,
+    verb: &'static str,
 }
 
 fn text(content: &str, css: &str) -> Dom {
@@ -195,12 +276,88 @@ extern "C" fn layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         detail.add_child(text(&ui.message, "flex-shrink: 0;"));
     }
 
-    let content = row("flex-grow: 1; height: 100%; min-height: 0px;")
-        .with_child(jobs)
-        .with_child(detail);
+    let mut content = column("flex-grow: 1; height: 100%; min-height: 0px;");
+    if !ui.joins.is_empty() {
+        content.add_child(join_panel(&ui, &handle));
+    }
+    content.add_child(
+        row("flex-grow: 1; min-height: 0px;")
+            .with_child(jobs)
+            .with_child(detail),
+    );
     ShellThemeScope::create(content)
         .with_accent(ShellThemeAccent::Blue)
         .body()
+}
+
+/// The panel of the requests to join, above the jobs: who asks, the code and the fingerprint to compare with the screen of that machine,
+/// and the buttons. Only the founder can accept; another member sends the request on to the founder.
+fn join_panel(ui: &Ui, handle: &RefAny) -> Dom {
+    let mut panel = column("flex-shrink: 0; padding: 8px; border-bottom: 1px solid #8888;");
+    panel.add_child(text(
+        "A machine wants to join. Compare the code and the fingerprint with the screen of that machine, then decide.",
+        "font-weight: bold; flex-shrink: 0;",
+    ));
+    for request in &ui.joins {
+        let word = |key: &str| request.get(key).and_then(Value::as_str).unwrap_or("?").to_string();
+        let flag = |key: &str| request.get(key).and_then(Value::as_bool) == Some(true);
+        let (name, wanted) = (join_notice::clean(&word("name")), word("handle"));
+        let line = format!(
+            "\"{name}\" ({} {}, azci {}) wants to join {}: code {}, fingerprint {}",
+            word("os"),
+            word("arch"),
+            word("azci"),
+            word("served_by"),
+            word("code"),
+            word("fp")
+        );
+        let mut entry = row("align-items: center; flex-shrink: 0;");
+        entry.add_child(text(&line, "flex-grow: 1;"));
+        let button = |label: &str, kind: ButtonType, verb: &'static str| {
+            let mut b = Button::create(label).with_button_type(kind);
+            b.set_on_click(RefAny::new(PickJoin { ui: handle.clone(), handle: wanted.clone(), verb }), on_join_decide);
+            b.dom()
+        };
+        if ui.asked.contains(&wanted) {
+            entry.add_child(text("waiting for the answer ...", ""));
+        } else if flag("founder") {
+            entry.add_child(button("Accept", ButtonType::Primary, "accept"));
+            entry.add_child(button("Refuse", ButtonType::Danger, "refuse"));
+        } else if flag("asked") {
+            entry.add_child(text("sent to the founder", ""));
+        } else {
+            entry.add_child(button("Ask the founder", ButtonType::Primary, "ask"));
+            entry.add_child(button("Refuse", ButtonType::Danger, "refuse"));
+        }
+        panel.add_child(entry);
+    }
+    panel
+}
+
+extern "C" fn on_join_decide(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let picked = data.downcast_ref::<PickJoin>().map(|p| (p.ui.clone(), p.handle.clone(), p.verb));
+    let Some((mut handle, request, verb)) = picked else {
+        return Update::DoNothing;
+    };
+    let Some(mut ui) = handle.downcast_mut::<Ui>() else {
+        return Update::DoNothing;
+    };
+    #[cfg(feature = "mesh")]
+    {
+        match crate::mesh::net::cli::decide_now(&request, verb) {
+            Ok(()) => {
+                ui.asked.push(request.clone());
+                ui.message = format!("{verb} sent for {request}; the serving machine answers in a moment");
+            }
+            Err(why) => ui.message = why,
+        }
+    }
+    #[cfg(not(feature = "mesh"))]
+    {
+        let _ = (&request, verb);
+        ui.message = "this build has no mesh".to_string();
+    }
+    Update::RefreshDom
 }
 
 extern "C" fn on_pick_job(mut data: RefAny, _info: CallbackInfo) -> Update {
@@ -284,13 +441,15 @@ extern "C" fn on_save(mut data: RefAny, _info: CallbackInfo) -> Update {
     Update::RefreshDom
 }
 
-extern "C" fn on_tick(mut data: RefAny, _info: TimerCallbackInfo) -> TimerCallbackReturn {
+extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let Some(mut ui) = data.downcast_mut::<Ui>() else {
         return TimerCallbackReturn::terminate_unchanged();
     };
     ui.ticks = ui.ticks.wrapping_add(1);
     let with_files = ui.ticks % FILES_EVERY == 0;
-    if ui.refresh(with_files) {
+    let mut changed = ui.refresh(with_files);
+    changed |= ui.tell_joins(&mut info.callback_info);
+    if changed {
         TimerCallbackReturn::continue_and_refresh_dom()
     } else {
         TimerCallbackReturn::continue_unchanged()
@@ -312,6 +471,8 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
 }
 
 pub fn open(store: Store) {
+    // asked once: on Linux the probe is a D-Bus round trip. Where the system shows none, the panel is the only place a request shows.
+    let notify = settings::load(&store).notifications_on() && PlatformCapability::notifications().available;
     let mut ui = Ui {
         store,
         selected: None,
@@ -323,6 +484,10 @@ pub fn open(store: Store) {
         files: Vec::new(),
         file_count: 0,
         ticks: 0,
+        joins: Vec::new(),
+        told: HashSet::new(),
+        asked: Vec::new(),
+        notify,
     };
     ui.refresh(true);
     let app = App::create(RefAny::new(ui), AppConfig::create().with_theme("flora"));

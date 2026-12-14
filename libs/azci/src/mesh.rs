@@ -5,6 +5,7 @@
 //! The submodules are the other mesh: a laptop offloads a job to a machine of the same person over the local network,
 //! with iroh (`net`, the feature `mesh`), and the settings both read (`settings`).
 
+pub mod join_notice;
 pub mod settings;
 pub mod verbs;
 #[cfg(feature = "mesh")]

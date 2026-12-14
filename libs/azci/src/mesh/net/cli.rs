@@ -301,6 +301,40 @@ fn open_requests(home: &Home) -> Vec<Value> {
     all
 }
 
+/// The open requests to join now, for the window (an empty list when this machine has no mesh folder yet).
+pub fn open_requests_now() -> Vec<Value> {
+    Home::open().map(|home| open_requests(&home)).unwrap_or_default()
+}
+
+/// What the window does when a person presses a button: writes the decision (`accept`, `refuse` or `ask`) for the request `handle` and
+/// returns at once; the serving machine acts within half a second and leaves its answer, which [`take_result`] reads.
+pub fn decide_now(handle: &str, verb: &str) -> Result<(), String> {
+    if !matches!(verb, "accept" | "refuse" | "ask") {
+        return Err(format!("{verb:?} is not a decision"));
+    }
+    let home = Home::open()?;
+    if !open_requests(&home).iter().any(|r| text_of(r, "handle") == handle) {
+        return Err(format!("no request to join from {handle:?} is open any more"));
+    }
+    let result = home.requests_dir().join(format!("{handle}.result"));
+    let _ = std::fs::remove_file(&result);
+    serve::write_decision(&home, handle, verb, "window")
+}
+
+/// The answer of the serving machine to a decision made with [`decide_now`], once it is there: the text, and whether it said ok.
+pub fn take_result(handle: &str) -> Option<(bool, String)> {
+    let home = Home::open().ok()?;
+    let path = home.requests_dir().join(format!("{handle}.result"));
+    let bytes = super::util::read_capped(&path, 16 << 10).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let answer = String::from_utf8_lossy(&bytes).to_string();
+    Some(match answer.split_once(": ") {
+        Some(("ok", message)) => (true, message.to_string()),
+        Some((_, message)) => (false, message.to_string()),
+        None => (false, answer),
+    })
+}
+
 fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("?")
 }

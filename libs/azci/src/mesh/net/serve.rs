@@ -127,7 +127,7 @@ fn short(id: &str) -> &str {
 }
 
 /// Writes the decision of a person about the request `handle`: `verb` is `accept`, `refuse` or `ask`, `from` is `cli` (the
-/// serving machine writes the outcome to `<handle>.result`) or `console`.
+/// serving machine writes the outcome to `<handle>.result`), `window` (the same) or `console`.
 pub fn write_decision(home: &Home, handle: &str, verb: &str, from: &str) -> Result<(), String> {
     if !matches!(verb, "accept" | "refuse" | "ask") {
         return Err(format!("no decision called {verb:?}"));
@@ -404,7 +404,7 @@ impl Server {
                         Err(why) => format!("{verb} {handle}: {why}"),
                     };
                     me.say(&line);
-                    if from.trim() == "cli" {
+                    if matches!(from.trim(), "cli" | "window") {
                         let text = match outcome {
                             Ok(done) => format!("ok: {done}"),
                             Err(why) => format!("error: {why}"),
