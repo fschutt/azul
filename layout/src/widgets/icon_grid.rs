@@ -30,9 +30,11 @@
 //! already selected keeps the selection until the release, so the whole
 //! selection can be dragged out; a press on empty space starts a rubber
 //! band that selects the items it crosses (Ctrl adds them) and, dragged
-//! past the top or bottom edge, scrolls the rows under it; a double-click
-//! activates; a right click reports a context menu (selecting the item
-//! first). DRAG OUT goes through the engine's drag and drop: every item is
+//! past the top or bottom edge, scrolls the rows under it (a row for every
+//! pointer move: a pointer at rest scrolls nothing); a double-click
+//! activates; a right click reports a context menu (an item that is not
+//! selected is selected first, an item that is keeps the whole selection;
+//! a long press with a finger reports the same). DRAG OUT goes through the engine's drag and drop: every item is
 //! draggable; `DragStart` puts the dragged items' indices on the drag
 //! (MIME [`ICON_GRID_DRAG_MIME`], "3,4,7") and reports
 //! [`IconGridEventKind::DragStart`] so the app adds its own payload (file
@@ -41,7 +43,7 @@
 //! KEYBOARD (the grid is ONE Tab stop): the arrows move the focus by one
 //! item or one row (Shift extends, Ctrl / Cmd moves the focus alone),
 //! Page Up / Down by a screen, Home / End to the ends, Ctrl+A selects all,
-//! Ctrl+Space toggles the focused item, Enter activates, the Menu key or
+//! Space toggles the focused item, Enter activates, the Menu key or
 //! Shift+F10 reports a context menu, F2 edits the focused item's name in
 //! place (Enter or leaving the field reports it, Escape gives it up),
 //! Escape clears the selection, a letter
@@ -1561,7 +1563,10 @@ pub(crate) fn grid_key(g: &IconGrid, geo: &Geometry, key: VirtualKeyCode, shift:
             next.selection.select_all(count);
             Some(IconGridEvent::create(IconGridEventKind::Select, next))
         }
-        K::Space if ctrl => {
+        // Space toggles the focused item (the listbox key of the WAI-ARIA practices). Cmd+Space is
+        // Spotlight and Ctrl+Space the input source switch of the OS, so a chord with Space is
+        // not the grid's.
+        K::Space if !ctrl => {
             next.selection.toggle_focused();
             on_focus(IconGridEventKind::Select, next)
         }
@@ -2226,6 +2231,7 @@ fn grid_callbacks(shared: &RefAny) -> Vec<CoreCallbackData> {
         on(EventFilter::Hover(HoverEventFilter::MouseUp), on_grid_mouse_up as usize),
         on(EventFilter::Hover(HoverEventFilter::DoubleClick), on_grid_double_click as usize),
         on(EventFilter::Hover(HoverEventFilter::RightMouseUp), on_grid_right_up as usize),
+        on(EventFilter::Hover(HoverEventFilter::LongPress), on_grid_long_press as usize),
         on(EventFilter::Hover(HoverEventFilter::Scroll), on_grid_wheel as usize),
     ]
 }
@@ -2345,9 +2351,21 @@ extern "C" fn on_grid_double_click(mut data: RefAny, info: CallbackInfo) -> Upda
     deliver(&mut data, &g, info, event)
 }
 
-/// A right click: the item under the pointer joins the selection if it is
-/// not in it (empty space clears it), then the app shows its menu.
-extern "C" fn on_grid_right_up(mut data: RefAny, info: CallbackInfo) -> Update {
+/// A right click: an item under the pointer that is not selected is selected
+/// alone (one that is selected keeps the whole selection; empty space clears
+/// it), then the app shows its menu.
+extern "C" fn on_grid_right_up(data: RefAny, info: CallbackInfo) -> Update {
+    context_menu(data, info)
+}
+
+/// A press-and-hold with a finger is the right click of a phone: the same
+/// menu event, for the selection as it is.
+extern "C" fn on_grid_long_press(data: RefAny, info: CallbackInfo) -> Update {
+    context_menu(data, info)
+}
+
+/// The context menu of the item or the empty space under the pointer.
+fn context_menu(mut data: RefAny, info: CallbackInfo) -> Update {
     let Some((g, geo)) = shared_of(&mut data) else {
         return Update::DoNothing;
     };
@@ -2884,6 +2902,22 @@ mod icon_grid_tests {
         assert!(grid_key(&none, &geo, K::Escape, false, false).is_none(), "nothing to clear");
     }
 
+    #[test]
+    fn space_toggles_the_focused_item_and_a_chord_with_space_is_the_os_s() {
+        let (asked, log) = fresh();
+        let at5 = with_selection(grid(&asked, &log), &[2], 5);
+        let geo = geometry(&at5);
+        let on = grid_key(&at5, &geo, K::Space, false, false).expect("Space toggles");
+        assert_eq!(selected(&on.view), vec![2, 5], "the focused item joins the selection");
+        let off = grid_key(&at5.clone().with_view(on.view), &geo, K::Space, false, false)
+            .expect("Space toggles back");
+        assert_eq!(selected(&off.view), vec![2]);
+        assert!(
+            grid_key(&at5, &geo, K::Space, false, true).is_none(),
+            "Ctrl+Space and Cmd+Space are Spotlight and the input source switch"
+        );
+    }
+
     extern "C" fn fruits(_: RefAny, index: usize) -> IconGridItem {
         const NAMES: [&str; 6] = ["Apple", "banana", "Cherry", "avocado", "Blueberry", "apricot"];
         IconGridItem::create(
@@ -2929,6 +2963,62 @@ mod icon_grid_tests {
             dom: DomId::ROOT_ID,
             node: NodeHierarchyItemId::from_crate_internal(Some(n)),
         }
+    }
+
+    /// The pointer handlers the grid registered, run as the engine runs them (through the
+    /// harness's `fire_at`): the pure halves above are not the handlers.
+    fn pointer(g: &IconGrid, event: HoverEventFilter, at: (f32, f32), held: &[K]) -> Vec<CallbackChange> {
+        let styled = StyledDom::create_from_dom(g.clone().with_theme(UiTheme::Flat).dom());
+        rv::fire_at(&styled, id(NodeId::new(0)), EventFilter::Hover(event), at, held)
+            .expect("the grid registered a handler for the event")
+            .1
+    }
+
+    fn middle_of(g: &IconGrid, index: usize) -> (f32, f32) {
+        let (x, y, w, h) = item_rect(&geometry(g), index).expect("the item is in view");
+        (x + w / 2.0, y + h / 2.0)
+    }
+
+    #[test]
+    fn a_right_click_or_a_long_press_asks_for_a_menu_and_keeps_a_selection_it_is_on() {
+        for event in [HoverEventFilter::RightMouseUp, HoverEventFilter::LongPress] {
+            let (asked, log) = fresh();
+            let g = with_selection(grid(&asked, &log), &[2, 5, 7], 5);
+            pointer(&g, event, middle_of(&g, 5), &[]);
+            assert_eq!(
+                log.lock().expect("log").as_slice(),
+                ["ContextMenu Some(5) [2, 5, 7]"],
+                "{event:?}: an item that is selected keeps the whole selection"
+            );
+
+            let (asked, log) = fresh();
+            let g = with_selection(grid(&asked, &log), &[2, 5, 7], 5);
+            pointer(&g, event, middle_of(&g, 3), &[]);
+            assert_eq!(
+                log.lock().expect("log").as_slice(),
+                ["ContextMenu Some(3) [3]"],
+                "{event:?}: an item that is not selected is selected alone, as Explorer and Finder do"
+            );
+        }
+    }
+
+    #[test]
+    fn the_real_mouse_down_selects_with_the_modifiers_that_are_held() {
+        let (primary, _) = rv::command_keys();
+        let (asked, log) = fresh();
+        let g = with_selection(grid(&asked, &log), &[1], 1);
+        pointer(&g, HoverEventFilter::LeftMouseDown, middle_of(&g, 4), &[]);
+        pointer(&g, HoverEventFilter::LeftMouseDown, middle_of(&g, 4), &[primary]);
+        pointer(&g, HoverEventFilter::LeftMouseDown, middle_of(&g, 4), &[K::LShift]);
+        assert_eq!(
+            log.lock().expect("log").as_slice(),
+            [
+                "Select Some(4) [4]",
+                "Select Some(4) [1, 4]",
+                "Select Some(4) [1, 2, 3, 4]",
+            ],
+            "a plain click, a Ctrl or Cmd click and a Shift click, each from the grid's own view"
+        );
     }
 
     #[test]

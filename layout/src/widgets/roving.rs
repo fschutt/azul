@@ -421,6 +421,7 @@ pub(crate) mod test_support {
             focused,
             EventFilter::Focus(FocusEventFilter::VirtualKeyDown),
             current_window_state,
+            None,
         )
     }
 
@@ -459,6 +460,7 @@ pub(crate) mod test_support {
             target,
             EventFilter::Window(azul_core::events::WindowEventFilter::VirtualKeyDown),
             current_window_state,
+            None,
         )
     }
 
@@ -472,16 +474,39 @@ pub(crate) mod test_support {
         target: DomNodeId,
         event: EventFilter,
     ) -> Option<(Update, Vec<CallbackChange>)> {
-        run(styled, target, event, FullWindowState::default())
+        run(styled, target, event, FullWindowState::default(), None)
+    }
+
+    /// `fire` with the pointer at `at` (logical px from the top left of the
+    /// node the widget registered the handler on, as the engine measures
+    /// it) and the keys `held` down: the real `LeftMouseDown`, `MouseMove`,
+    /// `RightMouseUp` or `LongPress` handler of a widget that hit-tests
+    /// itself. The window cursor is the same point. The layout of the page
+    /// is empty, so a handler that asks for the size or the place of a node
+    /// gets nothing.
+    ///
+    /// `None` when the node carries no handler for `event`.
+    pub(crate) fn fire_at(
+        styled: &StyledDom,
+        target: DomNodeId,
+        event: EventFilter,
+        at: (f32, f32),
+        held: &[VirtualKeyCode],
+    ) -> Option<(Update, Vec<CallbackChange>)> {
+        let mut current_window_state = FullWindowState::default();
+        current_window_state.keyboard_state.pressed_virtual_keycodes = held.to_vec().into();
+        run(styled, target, event, current_window_state, Some(at))
     }
 
     /// `press` and `fire`: the handler for `event` on `target`, run in a
-    /// window whose state is `current_window_state`.
+    /// window whose state is `current_window_state`, with the pointer at
+    /// `pointer` when it is given.
     fn run(
         styled: &StyledDom,
         target: DomNodeId,
         event: EventFilter,
         current_window_state: FullWindowState,
+        pointer: Option<(f32, f32)>,
     ) -> Option<(Update, Vec<CallbackChange>)> {
         let focused = target;
         let node_id = focused.node.into_crate_internal()?;
@@ -526,13 +551,12 @@ pub(crate) mod test_support {
         };
 
         let changes: Arc<Mutex<Vec<CallbackChange>>> = Arc::new(Mutex::new(Vec::new()));
-        let info = CallbackInfo::new(
-            &ref_data,
-            &changes,
-            focused,
-            OptionLogicalPosition::None,
-            OptionLogicalPosition::None,
-        );
+        let at = || -> OptionLogicalPosition {
+            pointer
+                .map(|(x, y)| azul_core::geom::LogicalPosition::new(x, y))
+                .into()
+        };
+        let info = CallbackInfo::new(&ref_data, &changes, focused, at(), at());
         let update = Callback::from_core(core_cb).invoke(data, info);
         let recorded = core::mem::take(&mut *changes.lock().expect("change log poisoned"));
         Some((update, recorded))

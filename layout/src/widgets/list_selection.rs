@@ -10,7 +10,7 @@
 //!   stays;
 //! - Ctrl + Shift + click: the items from the anchor to it ADDED;
 //! - an arrow key: the focus moves; Shift extends from the anchor, Ctrl moves
-//!   the focus alone, Ctrl+Space toggles the focused item;
+//!   the focus alone, Space toggles the focused item;
 //! - select all, select none, invert, keep only the items still listed.
 //!
 //! KEYS. An item is a `u64`. A list whose rows are what it selects (a mail
@@ -285,7 +285,7 @@ impl ListSelection {
         self.step_over(Order::Keys(order.as_slice()), delta, extend, keep)
     }
 
-    /// Ctrl+Space: the focused item in or out of the selection.
+    /// Space: the focused item in or out of the selection.
     pub fn toggle_focused(&mut self) {
         if let Some(key) = self.focus.into_option() {
             self.toggle(key);
@@ -587,7 +587,7 @@ mod list_selection_tests {
         assert_eq!(
             keys(&s),
             vec![0, 1, 2, 3],
-            "Ctrl+Space toggles the focused row"
+            "Space toggles the focused row"
         );
         assert_eq!(s.step(10, false, false, 5), some(4), "clamped at the end");
         assert_eq!(keys(&s), vec![4]);
