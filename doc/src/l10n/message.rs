@@ -108,8 +108,10 @@ fn inline_tag(tail: &str) -> Option<(Ev, usize)> {
     Some((Ev::Open(Tag::A, Some(name.to_string())), "<a n=\"".len() + end + 2))
 }
 
-/// Splits a text of the file into text, tags and breaks.
-fn split_inline(text: &str, out: &mut Vec<Ev>) {
+/// Splits a text of the file into text, tags and breaks. A `<` that is followed by a letter or a slash and is no tag of the
+/// list looks like a tag that is not allowed: it is refused. A `<` that a string literal writes (`{ "<" }`) is a text the
+/// translator chose, and it is not seen here.
+fn split_inline(text: &str, out: &mut Vec<Ev>) -> Result<(), String> {
     let mut rest = text;
     let mut literal = String::new();
     while let Some(i) = rest.find('<') {
@@ -124,6 +126,12 @@ fn split_inline(text: &str, out: &mut Vec<Ev>) {
                 rest = &tail[used..];
             }
             None => {
+                if tail[1..].chars().next().is_some_and(|next| next.is_ascii_alphabetic() || next == '/') {
+                    return Err(format!(
+                        "`{}` looks like a tag that is not allowed (allowed: <a n=\"name\">, <code>, <em>, <strong>, <br>)",
+                        tail.chars().take(14).collect::<String>()
+                    ));
+                }
                 literal.push('<');
                 rest = &tail[1..];
             }
@@ -133,6 +141,7 @@ fn split_inline(text: &str, out: &mut Vec<Ev>) {
     if !literal.is_empty() {
         out.push(Ev::Text(literal));
     }
+    Ok(())
 }
 
 /// The text of a string literal (`{ "{" }`): the escapes `\\`, `\"` and `\uXXXX`.
@@ -284,40 +293,11 @@ fn parse_inner(
     let mut events = Vec::new();
     for element in &pattern.elements {
         match element {
-            PatternElement::TextElement { value } => split_inline(value, &mut events),
+            PatternElement::TextElement { value } => split_inline(value, &mut events)?,
             PatternElement::Placeable { expression } => placeable(expression, terms, used, in_select, &mut events)?,
         }
     }
-    let parts = build_tree(events)?;
-    for part in &parts {
-        loose_markup(part)?;
-    }
-    Ok(parts)
-}
-
-/// A text that holds `<` and a letter or a slash looks like a tag that is not on the list.
-fn loose_markup(part: &Part) -> Result<(), String> {
-    match part {
-        Part::Text(text) => {
-            let bytes = text.as_bytes();
-            for (i, byte) in bytes.iter().enumerate() {
-                if *byte == b'<' {
-                    if let Some(next) = bytes.get(i + 1) {
-                        if next.is_ascii_alphabetic() || *next == b'/' {
-                            return Err(format!(
-                                "`{}` looks like a tag that is not allowed (allowed: <a n=\"name\">, <code>, <em>, <strong>, <br>)",
-                                text.chars().skip(text[..i].chars().count()).take(14).collect::<String>()
-                            ));
-                        }
-                    }
-                }
-            }
-            Ok(())
-        }
-        Part::Elem { children, .. } => children.iter().try_for_each(loose_markup),
-        Part::Select { cases, .. } => cases.iter().flat_map(|(_, parts)| parts).try_for_each(loose_markup),
-        Part::Var(_) | Part::Br => Ok(()),
-    }
+    build_tree(events)
 }
 
 /// Where a finished part goes: the innermost open element, or the root.

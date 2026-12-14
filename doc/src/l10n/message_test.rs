@@ -87,6 +87,13 @@ fn a_select_has_its_variants_and_one_default() {
 }
 
 #[test]
+fn a_less_than_sign_that_a_string_literal_writes_is_text() {
+    let parts = parts_of("a = fake:{ \"<\" }file> reads a file\n").expect("the literal is the choice of the translator");
+    assert_eq!(parts, vec![Part::Text("fake:<file> reads a file".to_string())]);
+    assert!(parts_of("a = fake:<file> reads a file\n").unwrap_err().contains("tag"));
+}
+
+#[test]
 fn what_the_site_does_not_use_is_refused() {
     for (source, word) in [
         ("a = { NUMBER($n) }\n", "function"),
