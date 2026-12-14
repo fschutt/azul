@@ -127,6 +127,15 @@ fn arch_in(facts: &str) -> Option<&'static str> {
     arch_word(arch)
 }
 
+/// The system of a node's report: `linux` or `macos`.
+fn os_in(facts: &str) -> Option<&'static str> {
+    match facts.lines().find_map(|l| l.strip_prefix("os=")?.split_whitespace().next())? {
+        "linux" => Some("linux"),
+        "macos" | "darwin" => Some("macos"),
+        _ => None,
+    }
+}
+
 fn arch_word(name: &str) -> Option<&'static str> {
     match name {
         "x64" | "x86_64" | "amd64" => Some("x86_64"),
@@ -548,6 +557,8 @@ pub struct Program {
     pub bytes: u64,
     /// `x86_64` or `aarch64`
     pub arch: &'static str,
+    /// `linux` or `macos`
+    pub os: &'static str,
 }
 
 /// The processor an ELF file is for, from its first 20 bytes: 64 bits, little endian, x86-64 or AArch64.
@@ -565,6 +576,29 @@ pub fn elf_arch(head: &[u8]) -> Result<&'static str, String> {
     }
 }
 
+/// The processor of a Mach-O file of a Mac, from its first 8 bytes: 64 bits, little endian, x86-64 or arm64.
+pub fn macho_arch(head: &[u8]) -> Result<&'static str, String> {
+    if head.len() < 8 || head[..4] != [0xcf, 0xfa, 0xed, 0xfe] {
+        return Err("not a program of a Mac (no Mach-O header)".to_string());
+    }
+    match u32::from_le_bytes([head[4], head[5], head[6], head[7]]) {
+        0x0100_0007 => Ok("x86_64"),
+        0x0100_000c => Ok("aarch64"),
+        other => Err(format!("a program for the processor {other:#x}: only x86-64 and arm64 are nodes")),
+    }
+}
+
+/// The system and the processor a program is for, from its first 20 bytes: an ELF file is Linux, a Mach-O file is a Mac.
+pub fn system_of(head: &[u8]) -> Result<(&'static str, &'static str), String> {
+    if head.starts_with(b"\x7fELF") {
+        return elf_arch(head).map(|arch| ("linux", arch));
+    }
+    if head.starts_with(&[0xcf, 0xfa, 0xed, 0xfe]) {
+        return macho_arch(head).map(|arch| ("macos", arch));
+    }
+    Err("not a program of Linux or of a Mac (no ELF header, no Mach-O header)".to_string())
+}
+
 impl Program {
     pub fn read(file: &Path, digest: &dyn Fn(&Path) -> Result<String, String>) -> Result<Program, String> {
         let failed = |e: std::io::Error| format!("{}: {e}", file.display());
@@ -574,8 +608,8 @@ impl Program {
         }
         let mut head = [0u8; 20];
         fs::File::open(file).and_then(|mut f| f.read_exact(&mut head)).map_err(failed)?;
-        let arch = elf_arch(&head).map_err(|why| format!("{}: {why}", file.display()))?;
-        Ok(Program { file: file.to_path_buf(), sha384: digest(file)?, bytes, arch })
+        let (os, arch) = system_of(&head).map_err(|why| format!("{}: {why}", file.display()))?;
+        Ok(Program { file: file.to_path_buf(), sha384: digest(file)?, bytes, arch, os })
     }
 }
 
@@ -654,7 +688,7 @@ fn refused(busy: usize, name: &str) -> Outcome {
     Outcome::Refused(format!("{jobs} there; wait for it, or cancel it with `azci cancel <job> --node {name}`"))
 }
 
-/// Replaces the program on one node. `programs` gives the program for a processor (`x86_64` or `aarch64`).
+/// Replaces the program on one node. `programs` gives the program for a system (`linux` or `macos`) and a processor (`x86_64` or `aarch64`).
 ///
 /// Order: the node's facts, the jobs that run there (none), the program there against the file (same: done), the copy as
 /// `azci.new` with its sha384 made on the node, the jobs again right before the rename, the rename, the sha384 of what
@@ -662,17 +696,17 @@ fn refused(busy: usize, name: &str) -> Outcome {
 pub fn update_node(
     fleet: &dyn Fleet,
     name: &str,
-    programs: &dyn Fn(&str) -> Result<Program, String>,
+    programs: &dyn Fn(&str, &str) -> Result<Program, String>,
     dry_run: bool,
 ) -> Outcome {
     let Some(facts) = fleet.facts(name) else {
         return Outcome::Failed("the node does not answer".to_string());
     };
     let before = parse_reported(&facts);
-    let Some(arch) = arch_in(&facts) else {
-        return Outcome::Failed("its report names no processor: is it a node of this AzCI?".to_string());
+    let (Some(os), Some(arch)) = (os_in(&facts), arch_in(&facts)) else {
+        return Outcome::Failed("its report names no system or processor: is it a node of this AzCI?".to_string());
     };
-    let program = match programs(arch) {
+    let program = match programs(os, arch) {
         Ok(program) => program,
         Err(why) => return Outcome::Failed(why),
     };
@@ -690,7 +724,7 @@ pub fn update_node(
     }
     if dry_run {
         return Outcome::Planned(vec![
-            format!("the node runs {}, a {arch} machine", shown(&before)),
+            format!("the node runs {}, a {os} {arch} machine", shown(&before)),
             format!("send {} ({} bytes, sha384 {})", program.file.display(), program.bytes, short(&program.sha384)),
             "check the sha384 on the node, ask again for running jobs, keep the old program as ~/.local/bin/azci.prev".to_string(),
             "replace ~/.local/bin/azci in one rename, run a smoke job; the old program goes back if it fails".to_string(),
@@ -864,14 +898,19 @@ pub fn update_command(store: &Store, args: &[String]) -> Result<(), String> {
         return Err("there are no nodes yet, see `azci node add`".to_string());
     }
     let fleet = SshFleet { store };
-    let programs = |arch: &str| -> Result<Program, String> {
+    let programs = |os: &str, arch: &str| -> Result<Program, String> {
         let file = match &binary {
             Some(file) => file.clone(),
-            None => node::find_binary(store, arch)?,
+            None => node::find_binary(store, os, arch)?,
         };
         let program = Program::read(&file, &crate::replicate::sha384_of)?;
-        if program.arch != arch {
-            return Err(format!("{} is for {}, the node is {arch}", file.display(), program.arch));
+        if program.arch != arch || program.os != os {
+            return Err(format!(
+                "{} is for {} {}, the node is {os} {arch}",
+                file.display(),
+                program.os,
+                program.arch
+            ));
         }
         Ok(program)
     };

@@ -395,6 +395,47 @@ fn an_elf_header_names_the_processor_of_a_program() {
     assert!(elf_arch(&big_endian).unwrap_err().contains("64 bit little endian"));
 }
 
+fn macho(cpu: u32) -> Vec<u8> {
+    let mut head = vec![0u8; 20];
+    head[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+    head[4..8].copy_from_slice(&cpu.to_le_bytes());
+    head
+}
+
+#[test]
+fn a_mach_o_header_names_the_processor_of_a_program_of_a_mac() {
+    assert_eq!(macho_arch(&macho(0x0100_000c)), Ok("aarch64"));
+    assert_eq!(macho_arch(&macho(0x0100_0007)), Ok("x86_64"));
+    assert!(macho_arch(&macho(0x12)).unwrap_err().contains("only x86-64 and arm64"));
+    assert!(macho_arch(&macho(0x0100_000c)[..6]).is_err());
+    assert!(macho_arch(&elf(0x3e)).unwrap_err().contains("no Mach-O header"));
+    assert_eq!(system_of(&elf(0xb7)), Ok(("linux", "aarch64")));
+    assert_eq!(system_of(&macho(0x0100_000c)), Ok(("macos", "aarch64")));
+    assert_eq!(system_of(&macho(0x0100_0007)), Ok(("macos", "x86_64")));
+    let why = system_of(b"#!/bin/sh\necho hello there").unwrap_err();
+    assert!(why.contains("no ELF header") && why.contains("no Mach-O header"), "{why}");
+}
+
+#[test]
+fn the_system_of_a_report_names_linux_or_a_mac() {
+    assert_eq!(os_in("os=linux\n"), Some("linux"));
+    assert_eq!(os_in("os=macos\n"), Some("macos"));
+    assert_eq!(os_in("os=darwin\n"), Some("macos"));
+    assert_eq!(os_in("os=windows\n"), None);
+    assert_eq!(os_in("cores=1\n"), None);
+}
+
+#[test]
+fn a_program_of_a_mac_is_read_with_its_system() {
+    let store = scratch("program-mac");
+    let file = store.root.join("azci-aarch64-apple-darwin");
+    let mut bytes = macho(0x0100_000c);
+    bytes.extend_from_slice(b"rest of the file");
+    fs::write(&file, &bytes).unwrap();
+    let program = Program::read(&file, &|_| Ok("d".repeat(96))).unwrap();
+    assert_eq!((program.os, program.arch), ("macos", "aarch64"));
+}
+
 #[test]
 fn a_program_is_read_with_its_digest_and_a_script_is_refused() {
     let store = scratch("program");
@@ -403,7 +444,7 @@ fn a_program_is_read_with_its_digest_and_a_script_is_refused() {
     bytes.extend_from_slice(b"rest of the file");
     fs::write(&file, &bytes).unwrap();
     let program = Program::read(&file, &|_| Ok("d".repeat(96))).unwrap();
-    assert_eq!((program.arch, program.bytes, program.sha384.len()), ("x86_64", bytes.len() as u64, 96));
+    assert_eq!((program.os, program.arch, program.bytes, program.sha384.len()), ("linux", "x86_64", bytes.len() as u64, 96));
     let script = store.root.join("script");
     fs::write(&script, "#!/bin/sh\nexit 0\nexit 0\n").unwrap();
     let why = Program::read(&script, &|_| Ok("d".repeat(96))).unwrap_err();
@@ -518,11 +559,11 @@ impl Fleet for FakeFleet {
     }
 }
 
-fn programs(arch: &str) -> Result<Program, String> {
-    if arch == "x86_64" {
-        Ok(Program { file: PathBuf::from("azci-x86_64-unknown-linux-musl"), sha384: new(), bytes: 1_000, arch: "x86_64" })
+fn programs(os: &str, arch: &str) -> Result<Program, String> {
+    if (os, arch) == ("linux", "x86_64") {
+        Ok(Program { file: PathBuf::from("azci-x86_64-unknown-linux-musl"), sha384: new(), bytes: 1_000, arch: "x86_64", os: "linux" })
     } else {
-        Err(format!("no program for {arch} here: name it with --binary <file>"))
+        Err(format!("no program for {os} {arch} here: name it with --binary <file>"))
     }
 }
 
@@ -657,7 +698,7 @@ fn a_node_that_does_not_answer_or_names_no_processor_is_a_failure() {
     let fleet = self::fleet();
     *fleet.facts.borrow_mut() = VecDeque::from([Some("cores=1\n".to_string())]);
     let Outcome::Failed(why) = update_node(&fleet, "box", &programs, false) else { panic!() };
-    assert!(why.contains("names no processor"), "{why}");
+    assert!(why.contains("names no system or processor"), "{why}");
 }
 
 #[test]
@@ -673,7 +714,7 @@ fn a_program_for_another_processor_is_not_sent() {
     let fleet = fleet();
     *fleet.facts.borrow_mut() = VecDeque::from([Some(facts(BOX).replace("arch=x64", "arch=arm64"))]);
     let Outcome::Failed(why) = update_node(&fleet, "pi", &programs, false) else { panic!() };
-    assert!(why.contains("no program for aarch64"), "{why}");
+    assert!(why.contains("no program for linux aarch64"), "{why}");
     assert_eq!(fleet.said(), ["facts"]);
 }
 

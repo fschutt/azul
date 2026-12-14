@@ -354,9 +354,28 @@ fn output(command: &mut Command) -> Result<String, String> {
     }
 }
 
-/// The static binary for the node's CPU, next to this program or in `<root>/binaries`.
-pub(crate) fn find_binary(store: &Store, cpu: &str) -> Result<PathBuf, String> {
-    let name = format!("azci-{cpu}-unknown-linux-musl");
+/// The system and the processor of a machine from `uname -sm`: Linux, or a Mac, on x86-64 or aarch64.
+pub(crate) fn machine_of(uname: &str) -> Result<(&'static str, &'static str), String> {
+    match uname.split_whitespace().collect::<Vec<_>>()[..] {
+        ["Linux", "x86_64" | "amd64"] => Ok(("linux", "x86_64")),
+        ["Linux", "aarch64" | "arm64"] => Ok(("linux", "aarch64")),
+        ["Darwin", "arm64" | "aarch64"] => Ok(("macos", "aarch64")),
+        ["Darwin", "x86_64"] => Ok(("macos", "x86_64")),
+        _ => Err(format!("a node must be Linux or a Mac on x86_64 or aarch64, not {uname:?}")),
+    }
+}
+
+/// The name of the program for a system: a static musl binary on Linux, a binary of Apple's target on a Mac.
+pub(crate) fn program_name(os: &str, cpu: &str) -> String {
+    match os {
+        "macos" => format!("azci-{cpu}-apple-darwin"),
+        _ => format!("azci-{cpu}-unknown-linux-musl"),
+    }
+}
+
+/// The binary for the node's system and CPU, next to this program or in `<root>/binaries`.
+pub(crate) fn find_binary(store: &Store, os: &str, cpu: &str) -> Result<PathBuf, String> {
+    let name = program_name(os, cpu);
     let beside = std::env::current_exe()
         .ok()
         .and_then(|me| Some(me.parent()?.join(&name)));
@@ -411,17 +430,13 @@ fn add(store: &Store, args: &[String]) -> Result<(), String> {
 
     eprintln!("[1/4] asking {} what it is", node.login);
     let system = output(&mut node.ssh("uname -sm"))?;
-    let cpu = match system.split_whitespace().collect::<Vec<_>>()[..] {
-        ["Linux", "x86_64" | "amd64"] => "x86_64",
-        ["Linux", "aarch64" | "arm64"] => "aarch64",
-        _ => return Err(format!("a node must be Linux on x86_64 or aarch64, not {system:?}")),
-    };
+    let (os, cpu) = machine_of(&system)?;
     let binary = match binary {
         Some(file) => file,
-        None => find_binary(store, cpu)?,
+        None => find_binary(store, os, cpu)?,
     };
 
-    eprintln!("[2/4] copying {} to ~/.local/bin/azci ({cpu})", binary.display());
+    eprintln!("[2/4] copying {} to ~/.local/bin/azci ({os} {cpu})", binary.display());
     let file = fs::File::open(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;
     // written beside it and renamed: a running AzCI can be replaced
     output(
@@ -434,7 +449,7 @@ fn add(store: &Store, args: &[String]) -> Result<(), String> {
 
     eprintln!("[3/4] Wasmer on the node");
     // from the tool store of this machine; else the node fetches one itself
-    if !runtime::give(&node, store, cpu)? && forward(&node, &["setup".to_string()])? != 0 {
+    if !runtime::give(&node, store, os, cpu)? && forward(&node, &["setup".to_string()])? != 0 {
         return Err("setup failed on the node".to_string());
     }
 

@@ -338,7 +338,7 @@ fn send(node: &Node, build: &Build) -> Result<(), String> {
 
 /// Puts a Wasmer on a node that has none, from the tool store of this machine. False when
 /// there is none to give and the node has to fetch one itself.
-pub fn give(node: &Node, store: &Store, cpu: &str) -> Result<bool, String> {
+pub fn give(node: &Node, store: &Store, os: &str, cpu: &str) -> Result<bool, String> {
     let there = node
         .azci(&["__has-wasmer".to_string()])
         .stdin(Stdio::null())
@@ -347,7 +347,9 @@ pub fn give(node: &Node, store: &Store, cpu: &str) -> Result<bool, String> {
     if there.status.success() && there.stdout.starts_with(b"yes") {
         return Ok(true);
     }
-    let target = target("linux", cpu).ok_or_else(|| format!("no Wasmer for Linux {cpu}"))?;
+    let target = target(os, cpu).ok_or_else(|| {
+        release_for(os, cpu).err().unwrap_or_else(|| format!("no Wasmer for {os} {cpu}"))
+    })?;
     let setup = Setup::from_env()?;
     match of_store(store, &setup, target).and_then(|build| send(node, &build)) {
         Ok(()) => Ok(true),

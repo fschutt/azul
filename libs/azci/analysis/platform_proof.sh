@@ -4,7 +4,8 @@
 #   bash libs/azci/analysis/platform_proof.sh <headless|window>
 # headless: the program without a window (what a node is): the build, every test of the crate, the version and the report of the machine, the
 #           setup of its Wasmer, the end-to-end smoke of jobs in a guest (smoke.sh), one job of a workflow natively and one in a guest
-#           (job_smoke.sh), the regress cases (regress_run.sh, Linux and macOS arm64), the checks of demo_apps.py. On Windows only what has no
+#           (job_smoke.sh), the regress cases (regress_run.sh, Linux and macOS arm64), a Mac as a node of its own sshd on the loopback (macOS
+#           only), the checks of demo_apps.py. On Windows only what has no
 #           Wasmer: the build, the tests and the static commands.
 # window:   the program with its window (azul linked in): the build, and the version.
 # The output of each step is in azci-out/platform.
@@ -89,6 +90,28 @@ else
   say "regress_run.sh exit $?"
   grep -E '^RG (run exit|json exit|wasmer)' "$OUT/regress.txt" | sed 's/^/PLATPROOF /'
   grep -E '^RG run: ' "$OUT/regress.txt" | tail -n 8 | sed 's/^/PLATPROOF /'
+  # a Mac as a node: an sshd of this runner on the loopback, the program of this build on it (the runner is thrown away after the run)
+  if [ "$KIND" = Darwin ]; then
+    mkdir -p ~/.ssh
+    ssh-keygen -q -t ed25519 -N '' -f "$W/key"
+    ssh-keygen -q -t ed25519 -N '' -f "$W/hostkey"
+    cat "$W/key.pub" >> ~/.ssh/authorized_keys
+    chmod go-w ~
+    chmod 700 ~/.ssh
+    chmod 600 ~/.ssh/authorized_keys
+    printf '%s\n' "Port 2412" "ListenAddress 127.0.0.1" "HostKey $W/hostkey" "PidFile $W/sshd.pid" \
+      "PasswordAuthentication no" "UsePAM no" "StrictModes no" > "$W/sshd_config"
+    sudo -n /usr/sbin/sshd -f "$W/sshd_config" > "$OUT/mac-sshd.txt" 2>&1
+    say "sshd of the loopback exit $?"
+    cap 900 "$AZCI" node add "$(id -un)@127.0.0.1:2412" --key "$W/key" --name mac --binary "$AZCI" > "$OUT/mac-node-add.txt" 2>&1
+    say "node add of a Mac exit $?: $(tail -n 3 "$OUT/mac-node-add.txt" | tr '\n' ' ' | cut -c1-400)"
+    cap 300 "$AZCI" run --node mac -- 'echo hello from a Mac node' > "$OUT/mac-run.txt" 2>&1
+    say "run --node mac exit $?: $(tail -n 3 "$OUT/mac-run.txt" | tr '\n' ' ' | cut -c1-300)"
+    cap 120 "$AZCI" node ls > "$OUT/mac-node-ls.txt" 2>&1
+    say "node ls exit $?: $(tr '\n' ' ' < "$OUT/mac-node-ls.txt" | sed 's/  */ /g' | cut -c1-300)"
+    cap 300 "$AZCI" node update mac --dry-run > "$OUT/mac-node-update.txt" 2>&1
+    say "node update --dry-run exit $?: $(tr '\n' ' ' < "$OUT/mac-node-update.txt" | sed 's/  */ /g' | cut -c1-300)"
+  fi
 fi
 
 # the checks of the apps: a package of the workspace without a row in scripts/demo_apps.toml is an error of this script
