@@ -164,6 +164,30 @@ fn a_machine_of_another_target_or_without_the_baseline_gets_none_and_compiles_th
     }
 }
 
+/// The flags of a SandyBridge, the model of qemu that has AVX and no AVX2, BMI or FMA. The engine refused an x86-64-v3 artifact on it (run 49296382484)
+/// and put its own compile over the file of the cache. The store must never give it that artifact.
+const SANDY_BRIDGE: &str = "fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx lm cpuid pni pclmulqdq \
+    ssse3 cx16 sse4_1 sse4_2 popcnt aes xsave avx lahf_lm";
+
+#[test]
+fn a_cpu_with_avx_and_not_the_rest_of_x86_64_v3_gets_no_file_and_a_file_that_is_there_stays() {
+    let fixture = Fixture::new("sandy", &[(X86, "x86-64-v3", "llvm-23.1.8")]);
+    let setup = fixture.setup(true);
+    let sandy = Machine::new(X86, &flags(SANDY_BRIDGE)).unwrap();
+    assert!(sandy.baselines.is_empty());
+    let (done, said) = fixture.put(&setup, &sandy);
+    done.unwrap();
+    assert_eq!(said, [format!("program: the store has no compiled module for {X86}: it is compiled here")]);
+    assert!(!fixture.file().exists());
+    // a file of the engine that is already there is not touched, whatever the machine
+    fs::create_dir_all(fixture.file().parent().unwrap()).unwrap();
+    fs::write(fixture.file(), b"the engine's own compile").unwrap();
+    let (done, said) = fixture.put(&setup, &sandy);
+    done.unwrap();
+    assert!(said.is_empty());
+    assert_eq!(fs::read(fixture.file()).unwrap(), b"the engine's own compile");
+}
+
 #[test]
 fn the_newest_llvm_of_the_store_is_the_one_put() {
     let fixture = Fixture::new("newest", &[(X86, "x86-64-v3", "llvm-23.1.8"), (X86, "x86-64-v3", "cranelift-0.9")]);

@@ -33,6 +33,29 @@ fn an_x86_machine_runs_x86_64_v3_only_with_all_twelve_features() {
     assert!(baselines(X86, "").is_empty());
 }
 
+/// The flags that Linux shows for the models of qemu that run 49296382484 (experiments/artifact-refuse.sh) gave to the engine. They are the flags of the model,
+/// not read from a machine. The engine refused an x86-64-v3 artifact on the first two and ran it on the third.
+const WESTMERE: &str = "fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx lm cpuid pni pclmulqdq \
+    ssse3 cx16 sse4_1 sse4_2 popcnt aes lahf_lm";
+const SANDY_BRIDGE: &str = "fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx lm cpuid pni pclmulqdq \
+    ssse3 cx16 sse4_1 sse4_2 popcnt aes xsave avx lahf_lm";
+const HASWELL: &str = "fpu de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx lm cpuid pni pclmulqdq \
+    ssse3 fma cx16 sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand lahf_lm abm fsgsbase bmi1 avx2 bmi2";
+
+#[test]
+fn the_cpus_whose_engine_refused_an_x86_64_v3_artifact_take_none_and_the_one_that_ran_it_takes_it() {
+    assert!(baselines(X86, WESTMERE).is_empty());
+    assert!(baselines(X86, SANDY_BRIDGE).is_empty());
+    assert_eq!(baselines(X86, HASWELL), ["x86-64-v3"]);
+    let rows = store();
+    for (name, words) in [("Westmere", WESTMERE), ("SandyBridge", SANDY_BRIDGE)] {
+        let machine = Machine::new(X86, &flags(words)).unwrap();
+        assert_eq!(digest_for(&machine, &rows), None, "{name}");
+    }
+    let haswell = Machine::new(X86, &flags(HASWELL)).unwrap();
+    assert_eq!(digest_for(&haswell, &rows).as_deref(), Some("sha384:x3"));
+}
+
 #[test]
 fn an_arm_machine_runs_armv8_neon_whatever_its_flags_say() {
     assert_eq!(baselines(ARM, &format!("{V82} fp fphp")), ["armv8-neon"]);

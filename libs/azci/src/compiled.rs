@@ -3,8 +3,9 @@
 //!
 //! The store holds the module as the engine compiled it, for a target and a CPU baseline (`artifact.rs`). Wasmer keeps a
 //! compiled module in `<cache dir>/compiled/<folder of the engine>/<SHA256>.bin`, named by the sha256 of the plain bytes of
-//! the module in upper case. A file that is there is loaded as it is. A file that cannot be loaded is deleted by Wasmer
-//! and the module is compiled as before, so a wrong file costs the artifact and not the run.
+//! the module in upper case. A file that is there is loaded as it is. A file that cannot be loaded, for example because the
+//! CPU lacks a feature the artifact was compiled for, is replaced by the engine with its own compile of the module (run
+//! 49296382484). So a wrong file costs the artifact and not the run, and nothing in the output says so.
 
 use std::{
     fs,
