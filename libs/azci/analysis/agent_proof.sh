@@ -177,7 +177,7 @@ block sweep-3 "$A" status 22
 say "hooks, the next start of azci: script ran $(seen) time(s) (3 wanted)"
 # 4. a job lost: its supervisor was silent for long
 mkhook 23 running "on_fail=exec:$W/on-end.sh"
-echo 1 > "$H/jobs/23/alive"
+printf 1 > "$H/jobs/23/alive"   # as beat() writes it: no newline, the reader takes only digits
 block sweep-4 "$A" status 23
 say "hooks, lost job: script ran $(seen) time(s) (4 wanted); line: $(tail -n 1 "$HOOKOUT" | cut -c1-110)"
 # 5. resume: the program that is started is the one AZCI_CLAUDE names (a fake that writes its arguments), in the folder of the intent
