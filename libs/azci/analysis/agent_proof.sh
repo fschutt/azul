@@ -128,6 +128,78 @@ for line in open(sys.argv[1]):
 PY
 "$A" mcp --tools | sed 's/^/AGENTPROOF   /'
 
+# the hooks of a job on the real binary. The intent files are the ones `azci run --on-finish ...` writes; the jobs are folders made by hand.
+mkhook() { # mkhook <job> <status> <lines of the intent...>: the job folder, its intent and its place in the pending list
+  local n=$1 status=$2 d="$H/jobs/$1"
+  shift 2
+  mkjob "$n" "$status" "echo hook $n"
+  mkdir -p "$d/hooks" "$H/hooks/pending"
+  { echo "azci-hooks 1"; for line in "$@"; do echo "$line"; done; echo "cwd=$W"; echo "skips=0"; echo "attempts=0"; } > "$d/hooks/intent"
+  : > "$H/hooks/pending/$n"
+}
+endjob() { # endjob <job> <passed|failed>
+  printf 'status=%s\nexit=%s\nstarted=1000\nended=3000\n' "$2" "$([ "$2" = passed ] && echo 0 || echo 1)" > "$H/jobs/$1/state"
+}
+HOOKOUT="$W/hook-seen.txt"
+cat > "$W/on-end.sh" <<EOS
+#!/bin/sh
+echo "\$1 job \$2 :: \$AZCI_DIGEST" >> "$HOOKOUT"
+EOS
+chmod 755 "$W/on-end.sh"
+seen() { if [ -f "$HOOKOUT" ]; then wc -l < "$HOOKOUT" | tr -d ' '; else echo 0; fi; }
+
+# 1. kill of both: a job ended while no process of azci was there; the next start of any command delivers it, once
+mkhook 20 passed "on_finish=exec:$W/on-end.sh" "on_fail=exec:$W/on-end.sh"
+block sweep-1 "$A" status 20
+say "hooks, sweep at the next start: script ran $(seen) time(s) (1 wanted); line: $(tail -n 1 "$HOOKOUT" 2>/dev/null | cut -c1-100)"
+block sweep-2 "$A" status 20
+say "hooks, the start after that: script ran $(seen) time(s) (still 1 wanted); delivered file: $([ -f "$H/jobs/20/hooks/delivered" ] && echo yes || echo no); pending marker: $([ -f "$H/hooks/pending/20" ] && echo left || echo gone)"
+# 2. the process of hook-run waits, and delivers when the job ends
+mkhook 21 running "on_finish=exec:$W/on-end.sh" "on_fail=exec:$W/on-end.sh"
+"$A" hook-run 21 > "$OUT/hook-run-21.txt" 2>&1 &
+SUP=$!
+sleep 3
+say "hooks, hook-run 21 while the job runs: script ran $(seen) time(s) (1 still), the process is $(kill -0 $SUP 2>/dev/null && echo alive || echo gone)"
+endjob 21 failed
+n=0; while kill -0 $SUP 2>/dev/null && [ $n -lt 40 ]; do n=$((n+1)); sleep 1; done
+say "hooks, the job 21 failed: the process of hook-run ended after $n s, script ran $(seen) time(s) (2 wanted); last line: $(tail -n 1 "$HOOKOUT" | cut -c1-110)"
+# 3. SIGKILL of the process that waits: the sweep delivers
+mkhook 22 running "on_finish=exec:$W/on-end.sh" "on_fail=exec:$W/on-end.sh"
+"$A" hook-run 22 > /dev/null 2>&1 &
+SUP2=$!
+sleep 1
+kill -9 $SUP2 2>/dev/null
+wait $SUP2 2>/dev/null
+endjob 22 passed
+sleep 1
+say "hooks, hook-run 22 killed with SIGKILL, job passed: script ran $(seen) time(s) (still 2)"
+block sweep-3 "$A" status 22
+say "hooks, the next start of azci: script ran $(seen) time(s) (3 wanted)"
+# 4. a job lost: its supervisor was silent for long
+mkhook 23 running "on_fail=exec:$W/on-end.sh"
+echo 1 > "$H/jobs/23/alive"
+block sweep-4 "$A" status 23
+say "hooks, lost job: script ran $(seen) time(s) (4 wanted); line: $(tail -n 1 "$HOOKOUT" | cut -c1-110)"
+# 5. resume: the program that is started is the one AZCI_CLAUDE names (a fake that writes its arguments), in the folder of the intent
+cat > "$W/fake-claude" <<EOS
+#!/bin/sh
+echo "\$@" > "$W/claude-args.txt"
+pwd >> "$W/claude-args.txt"
+EOS
+chmod 755 "$W/fake-claude"
+mkhook 24 passed "on_finish=resume" "on_fail=resume" "session=proof-session-24"
+AZCI_CLAUDE="$W/fake-claude" block sweep-5 "$A" status 24
+sleep 2
+say "hooks, resume: claude was called with: $(head -n 1 "$W/claude-args.txt" 2>/dev/null | cut -c1-150); in: $(sed -n 2p "$W/claude-args.txt" 2>/dev/null)"
+say "hooks, the record of job 24: $(grep '^result=' "$H/jobs/24/hooks/delivered" | tr '\n' '|')"
+# 6. a resume with no session in the caller is refused before anything starts, and a hook needs a valid action
+block then-resume "$A" run --then-resume -- 'echo hi'
+say "run --then-resume with no session: exit $(code_of then-resume): $(head -n 1 "$OUT/then-resume.txt" | cut -c1-140)"
+CLAUDE_CODE_SESSION_ID=x block bad-action "$A" run --on-finish restart -- 'echo hi'
+say "run --on-finish restart: exit $(code_of bad-action): $(head -n 1 "$OUT/bad-action.txt" | cut -c1-100)"
+block pending "$A" hooks pending
+say "hooks pending: $(grep -vc '^exit ' "$OUT/pending.txt") line(s): $(grep -v '^exit ' "$OUT/pending.txt" | head -n 3 | tr '\n' '|')"
+
 # what is kept of the session: named by a digest, and no id in any file
 say "session folders: $(ls "$H/agent" | wc -l), names: $(ls "$H/agent" | tr '\n' ' ')"
 say "the session id is in a file of the store: $(grep -rl 'proof-session' "$H/agent" 2>/dev/null | wc -l) (0 wanted)"
@@ -138,7 +210,7 @@ cargo test --profile $PROFILE $COMMON --no-fail-fast > "$OUT/test.txt" 2>&1
 code=$?
 passed=$(grep -h '^test result:' "$OUT/test.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')
 say "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(errors "$OUT/test.txt")"
-for module in ${AGENT_MODULES:-agent follow mcp}; do
+for module in ${AGENT_MODULES:-agent follow mcp jobhook}; do
   say "tests of $module: $(grep -c "^test $module::tests::.* ok$" "$OUT/test.txt") ok, $(grep -c "^test $module::tests::.* FAILED$" "$OUT/test.txt") failed"
 done
 grep -E "^test .* FAILED$" "$OUT/test.txt" | head -n 40 | sed 's/^/AGENTPROOF /'

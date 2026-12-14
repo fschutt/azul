@@ -1,0 +1,670 @@
+use std::{
+    cell::{Cell, RefCell},
+    path::Path,
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant, SystemTime},
+};
+
+use super::*;
+use crate::job::Spec;
+
+/// A store of its own under the target folder.
+fn store(name: &str) -> Store {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("jobhook-{name}-{}-{}", std::process::id(), now_ms()));
+    Store { root }
+}
+
+/// A job in `status`; an ended one was 3 seconds long.
+fn job(store: &Store, command: &str, status: Status, exit: Option<i32>) -> Job {
+    let job = store.create(&Spec { command: command.to_string(), ..Spec::default() }).unwrap();
+    set_state(&job, status, exit);
+    job
+}
+
+fn set_state(job: &Job, status: Status, exit: Option<i32>) {
+    let mut state = State::new(status);
+    state.exit = exit;
+    state.started_ms = 1_000;
+    state.ended_ms = if status.is_final() { 4_000 } else { 0 };
+    job.write_state(&state).unwrap();
+}
+
+fn resume_all(session: &str) -> Intent {
+    Intent {
+        hooks: Hooks { on_finish: Some(Action::Resume), on_fail: Some(Action::Resume), on_any: None },
+        session: Some(session.to_string()),
+        cwd: PathBuf::from("/work/project"),
+        ..Intent::default()
+    }
+}
+
+/// What the world is asked to do, written down.
+#[derive(Default)]
+struct Fake {
+    resumes: Mutex<Vec<(String, PathBuf, String)>>,
+    notices: Mutex<Vec<String>>,
+    activity: Mutex<Option<u64>>,
+    fail_resumes: AtomicU32,
+    cancelled: Mutex<Vec<u64>>,
+}
+
+impl Fake {
+    fn resumed(&self) -> usize {
+        self.resumes.lock().unwrap().len()
+    }
+}
+
+impl Effects for Fake {
+    fn resume(&self, session: &str, cwd: &Path, text: &str, _log: &Path) -> Result<(), String> {
+        if self.fail_resumes.load(Ordering::SeqCst) > 0 {
+            self.fail_resumes.fetch_sub(1, Ordering::SeqCst);
+            return Err("claude: not found".to_string());
+        }
+        self.resumes.lock().unwrap().push((session.to_string(), cwd.to_path_buf(), text.to_string()));
+        Ok(())
+    }
+
+    fn notify(&self, text: &str) -> Result<(), String> {
+        self.notices.lock().unwrap().push(text.to_string());
+        Ok(())
+    }
+
+    fn session_activity_ms(&self, _: &str) -> Option<u64> {
+        *self.activity.lock().unwrap()
+    }
+
+    fn cancel(&self, job: &Job) {
+        self.cancelled.lock().unwrap().push(job.number);
+        set_state(job, Status::Cancelled, None);
+    }
+}
+
+fn cx<'a>(store: &'a Store, fake: &'a Fake) -> Cx<'a> {
+    Cx { store, effects: fake, hook_timeout: Duration::from_secs(5) }
+}
+
+/// A clock whose sleeps make the time pass, and run `on_sleep` with the time then.
+struct FakeClock {
+    now: Cell<u64>,
+    sleeps: Cell<u32>,
+    on_sleep: RefCell<Box<dyn FnMut(u64)>>,
+}
+
+impl FakeClock {
+    fn new(now: u64, on_sleep: impl FnMut(u64) + 'static) -> FakeClock {
+        FakeClock { now: Cell::new(now), sleeps: Cell::new(0), on_sleep: RefCell::new(Box::new(on_sleep)) }
+    }
+}
+
+impl Clock for FakeClock {
+    fn now_ms(&self) -> u64 {
+        self.now.get()
+    }
+
+    fn sleep(&self, time: Duration) {
+        self.now.set(self.now.get() + time.as_millis() as u64);
+        self.sleeps.set(self.sleeps.get() + 1);
+        (self.on_sleep.borrow_mut())(self.now.get());
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// what is asked for
+
+#[test]
+fn an_action_is_resume_notify_or_a_script_with_its_path() {
+    assert_eq!(Action::parse("resume").unwrap(), Action::Resume);
+    assert_eq!(Action::parse("notify").unwrap(), Action::Notify);
+    let Action::Exec(path) = Action::parse("exec:hooks/done.sh").unwrap() else { panic!() };
+    assert!(path.is_absolute() && path.ends_with("hooks/done.sh"), "{path:?}");
+    for bad in ["", "exec:", "exec", "restart", "exec:a\nb", "Resume"] {
+        assert!(Action::parse(bad).unwrap_err().contains("is not an action"), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_lost_cancelled_or_timed_out_job_is_a_failure_unless_any_says_otherwise() {
+    let hooks = Hooks { on_finish: Some(Action::Notify), on_fail: Some(Action::Resume), on_any: None };
+    assert_eq!(hooks.action_for(Event::Finish), Some(&Action::Notify));
+    for event in [Event::Fail, Event::Cancel, Event::Timeout, Event::Lost] {
+        assert_eq!(hooks.action_for(event), Some(&Action::Resume), "{event:?}");
+    }
+    let any = Hooks { on_any: Some(Action::Notify), ..hooks.clone() };
+    assert_eq!(any.action_for(Event::Lost), Some(&Action::Notify));
+    assert_eq!(any.action_for(Event::Fail), Some(&Action::Resume));
+    let only_any = Hooks { on_any: Some(Action::Notify), ..Hooks::default() };
+    for event in [Event::Finish, Event::Fail, Event::Cancel, Event::Timeout, Event::Lost] {
+        assert_eq!(only_any.action_for(event), Some(&Action::Notify), "{event:?}");
+    }
+    assert_eq!(Hooks::default().action_for(Event::Finish), None);
+    assert!(Hooks::default().is_empty() && !hooks.is_empty());
+}
+
+#[test]
+fn an_intent_is_read_back_as_it_was_written() {
+    let intent = Intent {
+        hooks: Hooks { on_finish: Some(Action::Resume), on_fail: Some(Action::Exec(PathBuf::from("/x/on fail.sh"))), on_any: Some(Action::Notify) },
+        session: Some("3a2a8b66-f8c7-410d-8477-ab02e5872f31".to_string()),
+        cwd: PathBuf::from("/work/a project"),
+        timeout_s: Some(3600),
+        skips: 1,
+        attempts: 2,
+    };
+    assert_eq!(Intent::parse(&intent.to_text()), Some(intent));
+    // a file of another kind, an empty one and lines that are none are not an intent or are ignored
+    assert_eq!(Intent::parse(""), None);
+    assert_eq!(Intent::parse("azci-hooks 2\non_finish=resume\n"), None);
+    let tolerant = Intent::parse("azci-hooks 1\nnonsense\nfuture=1\non_finish=notify\n").unwrap();
+    assert_eq!(tolerant.hooks.on_finish, Some(Action::Notify));
+}
+
+#[test]
+fn a_resume_needs_the_session_of_the_caller_and_is_said_before_anything_starts() {
+    let resume = Hooks { on_finish: Some(Action::Resume), ..Hooks::default() };
+    let here = Path::new("/work/p");
+    let why = intent_for(&resume, None, None, here).unwrap_err();
+    assert!(why.contains("CLAUDE_CODE_SESSION_ID is not set"), "{why}");
+    let intent = intent_for(&resume, Some("s-1"), Some(Duration::from_secs(90)), here).unwrap().unwrap();
+    assert_eq!((intent.session.as_deref(), intent.timeout_s, intent.cwd.as_path()), (Some("s-1"), Some(90), here));
+    // a session id is a word of a command line: what else is in it is dropped, and nothing left is an error
+    let intent = intent_for(&resume, Some("a/b c;d"), None, here).unwrap().unwrap();
+    assert_eq!(intent.session.as_deref(), Some("abcd"));
+    assert!(intent_for(&resume, Some("/ ;"), None, here).unwrap_err().contains("has no characters"));
+    // a script needs no session; no hook and no time limit is no intent; a time limit alone is one
+    let script = Hooks { on_fail: Some(Action::Notify), ..Hooks::default() };
+    assert!(intent_for(&script, None, None, here).unwrap().is_some());
+    assert_eq!(intent_for(&Hooks::default(), Some("s"), None, here).unwrap(), None);
+    assert!(intent_for(&Hooks::default(), None, Some(Duration::from_secs(5)), here).unwrap().is_some());
+    assert!(intent_for(&script, None, None, Path::new("/a\nb")).unwrap_err().contains("control character"));
+}
+
+#[test]
+fn the_intent_is_in_the_job_folder_before_the_job_runs_and_the_pending_list_has_a_limit() {
+    let store = store("write");
+    let j = job(&store, "make", Status::Preparing, None);
+    write_intent(&store, &j, &resume_all("s-1")).unwrap();
+    assert_eq!(read_intent(&j), Some(resume_all("s-1")));
+    assert!(pending_dir(&store).join(j.number.to_string()).exists());
+    // nothing but the intent is left in the folder of the hooks: the file written first is the one renamed
+    let names: Vec<String> = fs::read_dir(hooks_dir(&j)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["intent"]);
+    for _ in 1..MOST_PENDING {
+        let other = job(&store, "other", Status::Running, None);
+        write_intent(&store, &other, &resume_all("s")).unwrap();
+    }
+    let last = job(&store, "one too many", Status::Running, None);
+    let why = write_intent(&store, &last, &resume_all("s")).unwrap_err();
+    assert!(why.contains("64 jobs wait for a hook already"), "{why}");
+    assert!(!intent_path(&last).exists());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// what ended
+
+#[test]
+fn the_event_of_a_job_follows_its_end_and_a_job_never_started_is_lost() {
+    let store = store("events");
+    let at = |status, exit| {
+        let j = job(&store, "x", status, exit);
+        let state = j.state();
+        (j.clone(), event_of(&j, &state, now_ms()))
+    };
+    assert_eq!(at(Status::Passed, Some(0)).1, Some(Event::Finish));
+    assert_eq!(at(Status::Failed, Some(2)).1, Some(Event::Fail));
+    assert_eq!(at(Status::Cancelled, None).1, Some(Event::Cancel));
+    assert_eq!(at(Status::Lost, None).1, Some(Event::Lost));
+    assert_eq!(at(Status::Running, None).1, None);
+    // stopped because of its time limit: the marker the process that waits has left
+    let (stopped, _) = at(Status::Cancelled, None);
+    fs::create_dir_all(hooks_dir(&stopped)).unwrap();
+    fs::write(timed_out_path(&stopped), "").unwrap();
+    assert_eq!(event_of(&stopped, &stopped.state(), now_ms()), Some(Event::Timeout));
+    // made and never started: young it is preparing, old it is lost, and once it has a heartbeat it is neither
+    let young = job(&store, "y", Status::Preparing, None);
+    assert_eq!(event_of(&young, &young.state(), now_ms()), None);
+    let queued = young.queued_ms().unwrap();
+    assert_eq!(event_of(&young, &young.state(), queued + NEVER_STARTED_MS + 1), Some(Event::Lost));
+    young.beat();
+    assert_eq!(event_of(&young, &young.state(), queued + 10 * NEVER_STARTED_MS), None);
+}
+
+#[test]
+fn the_answer_is_one_line_with_the_failed_step_and_the_command_for_the_log() {
+    let store = store("digest");
+    let passed = job(&store, "make", Status::Passed, Some(0));
+    assert_eq!(digest_text(&store, &passed, &passed.state(), Event::Finish), format!("azci job {}: passed, 3.0 s. The whole log: azci log {}", passed.number, passed.number));
+    let guest = job(&store, "bash step", Status::Failed, Some(2));
+    let parent = job(&store, "workflow", Status::Failed, Some(2));
+    follow::append_step(&parent, &follow::StepLine { number: 3, state: "failed".into(), ms: 5, exit: Some(2), job: Some(guest.number), label: "cargo build".into() }).unwrap();
+    let text = digest_text(&store, &parent, &parent.state(), Event::Fail);
+    assert_eq!(text, format!("azci job {}: failed (exit 2), 3.0 s. It stopped at step 3, cargo build. The whole log: azci log {}", parent.number, guest.number));
+    assert!(!text.contains('\n'));
+    let lost = job(&store, "x", Status::Lost, None);
+    assert!(digest_text(&store, &lost, &lost.state(), Event::Lost).contains("was lost: nothing is left that runs it"));
+    let stopped = job(&store, "x", Status::Cancelled, None);
+    assert!(digest_text(&store, &stopped, &stopped.state(), Event::Timeout).contains("stopped when its time limit came"));
+    // a text of any length is cut to the limit at a character, and says so
+    let long = "é".repeat(3000);
+    let cut = cut_text(&long);
+    assert!(cut.len() <= MOST_TEXT_BYTES && cut.ends_with("..."), "{}", cut.len());
+    assert!(cut.starts_with("éé"));
+    assert_eq!(cut_text("short"), "short");
+    // a command of any length is short in the answer
+    let big = job(&store, &"y".repeat(5000), Status::Failed, Some(1));
+    assert!(digest_text(&store, &big, &big.state(), Event::Fail).len() < 300);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the delivery
+
+#[test]
+fn a_job_that_ended_resumes_its_session_once_with_the_answer_and_the_folder() {
+    let store = store("resume");
+    let fake = Fake::default();
+    let j = job(&store, "make", Status::Running, None);
+    write_intent(&store, &j, &resume_all("sess-7")).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::NotDue);
+    assert_eq!(fake.resumed(), 0);
+    set_state(&j, Status::Passed, Some(0));
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
+    let resumes = fake.resumes.lock().unwrap().clone();
+    assert_eq!(resumes.len(), 1);
+    assert_eq!(resumes[0].0, "sess-7");
+    assert_eq!(resumes[0].1, PathBuf::from("/work/project"));
+    assert_eq!(resumes[0].2, format!("azci job {}: passed, 3.0 s. The whole log: azci log {}", j.number, j.number));
+    // the intent is delivered: renamed, with what was done in it, and out of the list
+    assert!(!intent_path(&j).exists() && delivered_path(&j).exists() && !claim_path(&j).exists());
+    let record = fs::read_to_string(delivered_path(&j)).unwrap();
+    assert!(record.contains("event=finish") && record.contains("result=resume: started claude for session sess-7"), "{record}");
+    assert!(!pending_dir(&store).join(j.number.to_string()).exists());
+    assert!(fs::read_to_string(digest_path(&j)).unwrap().starts_with("finish\nazci job"));
+    // a second delivery finds nothing
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Gone);
+    assert_eq!(fake.resumed(), 1);
+}
+
+#[test]
+fn a_failure_a_cancel_and_a_lost_job_are_resumed_and_a_finish_with_no_wish_is_not() {
+    let store = store("kinds");
+    let fake = Fake::default();
+    for (status, exit) in [(Status::Failed, Some(1)), (Status::Cancelled, None), (Status::Lost, None)] {
+        let j = job(&store, "x", status, exit);
+        write_intent(&store, &j, &resume_all("s")).unwrap();
+        assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done, "{status:?}");
+    }
+    assert_eq!(fake.resumed(), 3);
+    // only a failure is wished for: a job that finishes is delivered with nothing done
+    let only_fail = Intent { hooks: Hooks { on_fail: Some(Action::Resume), ..Hooks::default() }, ..resume_all("s") };
+    let j = job(&store, "x", Status::Passed, Some(0));
+    write_intent(&store, &j, &only_fail).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
+    assert_eq!(fake.resumed(), 3);
+    assert!(delivered_path(&j).exists());
+}
+
+#[test]
+fn a_panic_that_unwinds_still_delivers_the_job_that_has_ended() {
+    let store = store("panic");
+    let fake = Fake::default();
+    let j = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &j, &resume_all("s")).unwrap();
+    let cx = cx(&store, &fake);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = Guard::new(&cx, j.clone());
+        panic!("the code after the start of the job went wrong");
+    }));
+    assert!(result.is_err());
+    assert_eq!(fake.resumed(), 1);
+    assert!(delivered_path(&j).exists());
+    // a guard of a job that still runs does nothing, and the one of a job with no intent does nothing either
+    let running = job(&store, "x", Status::Running, None);
+    write_intent(&store, &running, &resume_all("s")).unwrap();
+    drop(Guard::new(&cx, running.clone()));
+    assert_eq!(fake.resumed(), 1);
+    assert!(intent_path(&running).exists());
+    drop(Guard::new(&cx, job(&store, "no wish", Status::Passed, Some(0))));
+    assert_eq!(fake.resumed(), 1);
+}
+
+#[test]
+fn two_events_at_once_make_one_delivery() {
+    let store = store("double");
+    let fake = Fake::default();
+    let j = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &j, &resume_all("s")).unwrap();
+    let cx = cx(&store, &fake);
+    let done = AtomicU32::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                if deliver(&cx, &j, now_ms()) == Delivery::Done {
+                    done.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    assert_eq!(done.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.resumed(), 1);
+}
+
+#[test]
+fn a_session_that_is_working_is_waited_for_and_then_left_with_the_answer_in_a_file() {
+    let store = store("busy");
+    let fake = Fake::default();
+    let j = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &j, &resume_all("s")).unwrap();
+    let now = 5_000_000;
+    // its transcript was written ten seconds ago
+    *fake.activity.lock().unwrap() = Some(now - 10_000);
+    assert_eq!(deliver(&cx(&store, &fake), &j, now), Delivery::Later);
+    assert_eq!(read_intent(&j).unwrap().skips, 1);
+    assert_eq!(fake.resumed(), 0);
+    assert!(!delivered_path(&j).exists());
+    // it is idle a minute later: the resume is made
+    *fake.activity.lock().unwrap() = Some(now - IDLE_AFTER_MS - 1);
+    assert_eq!(deliver(&cx(&store, &fake), &j, now), Delivery::Done);
+    assert_eq!(fake.resumed(), 1);
+    // a session that works every time is not resumed: the answer is in the job folder, and a line says so
+    let k = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &k, &resume_all("s")).unwrap();
+    *fake.activity.lock().unwrap() = Some(now);
+    assert_eq!(deliver(&cx(&store, &fake), &k, now), Delivery::Later);
+    assert_eq!(deliver(&cx(&store, &fake), &k, now), Delivery::Later);
+    assert_eq!(deliver(&cx(&store, &fake), &k, now), Delivery::Done);
+    assert_eq!(fake.resumed(), 1);
+    let record = fs::read_to_string(delivered_path(&k)).unwrap();
+    assert!(record.contains("result=resume: not done, the session was working 3 times"), "{record}");
+    assert!(fs::read_to_string(digest_path(&k)).unwrap().contains(&format!("azci job {}: passed", k.number)));
+    // a session whose transcript is not found is not known to be busy
+    *fake.activity.lock().unwrap() = None;
+    let l = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &l, &resume_all("s")).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &l, now), Delivery::Done);
+    assert_eq!(fake.resumed(), 2);
+}
+
+#[test]
+fn a_resume_that_cannot_be_started_is_tried_three_times_and_then_said() {
+    let store = store("retry");
+    let fake = Fake::default();
+    fake.fail_resumes.store(2, Ordering::SeqCst);
+    let j = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &j, &resume_all("s")).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Later);
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Later);
+    assert_eq!(read_intent(&j).unwrap().attempts, 2);
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
+    assert_eq!(fake.resumed(), 1);
+    // it never works: the third failure is the end, and the record says why
+    fake.fail_resumes.store(99, Ordering::SeqCst);
+    let k = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &k, &resume_all("s")).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &k, now_ms()), Delivery::Later);
+    assert_eq!(deliver(&cx(&store, &fake), &k, now_ms()), Delivery::Later);
+    assert_eq!(deliver(&cx(&store, &fake), &k, now_ms()), Delivery::Done);
+    let record = fs::read_to_string(delivered_path(&k)).unwrap();
+    assert!(record.contains("it could not be started 3 times (claude: not found)"), "{record}");
+    assert_eq!(fake.resumed(), 1);
+}
+
+#[test]
+fn a_notification_is_sent_with_the_answer() {
+    let store = store("notify");
+    let fake = Fake::default();
+    let j = job(&store, "make", Status::Failed, Some(3));
+    let intent = Intent { hooks: Hooks { on_any: Some(Action::Notify), ..Hooks::default() }, cwd: PathBuf::from("/w"), ..Intent::default() };
+    write_intent(&store, &j, &intent).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
+    let notices = fake.notices.lock().unwrap().clone();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].starts_with(&format!("azci job {}: failed (exit 3)", j.number)), "{notices:?}");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// scripts
+
+#[cfg(unix)]
+fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(dir).unwrap();
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn a_script_gets_the_event_the_job_and_the_answer() {
+    let store = store("exec");
+    let fake = Fake::default();
+    let out = store.root.join("seen.txt");
+    fs::create_dir_all(&store.root).unwrap();
+    let path = script(&store.root.join("scripts"), "done.sh", &format!("echo \"$1 $2 $AZCI_EVENT $AZCI_JOB $AZCI_LOG_COMMAND\" >> '{}'\necho \"$AZCI_DIGEST\" >> '{}'", out.display(), out.display()));
+    let j = job(&store, "make", Status::Passed, Some(0));
+    let intent = Intent { hooks: Hooks { on_finish: Some(Action::Exec(path)), ..Hooks::default() }, cwd: PathBuf::from("/w"), ..Intent::default() };
+    write_intent(&store, &j, &intent).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
+    let seen = fs::read_to_string(&out).unwrap();
+    let n = j.number;
+    assert_eq!(seen, format!("finish {n} finish {n} azci log {n}\nazci job {n}: passed, 3.0 s. The whole log: azci log {n}\n"));
+    assert!(fs::read_to_string(delivered_path(&j)).unwrap().contains("result=exec "));
+    assert_eq!(fake.resumed(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_script_that_is_missing_or_does_not_end_is_said_and_does_not_stop_azci() {
+    let store = store("exec-bad");
+    let fake = Fake::default();
+    let j = job(&store, "make", Status::Passed, Some(0));
+    let missing = Intent { hooks: Hooks { on_finish: Some(Action::Exec(store.root.join("nowhere.sh"))), ..Hooks::default() }, cwd: PathBuf::from("/w"), ..Intent::default() };
+    write_intent(&store, &j, &missing).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
+    assert!(fs::read_to_string(delivered_path(&j)).unwrap().contains("there is no such script, nothing ran"));
+    // one that sleeps for half a minute is stopped after the time it was given
+    let hang = script(&store.root.join("scripts"), "hang.sh", "sleep 30");
+    let k = job(&store, "make", Status::Passed, Some(0));
+    let intent = Intent { hooks: Hooks { on_finish: Some(Action::Exec(hang)), ..Hooks::default() }, cwd: PathBuf::from("/w"), ..Intent::default() };
+    write_intent(&store, &k, &intent).unwrap();
+    let short = Cx { store: &store, effects: &fake, hook_timeout: Duration::from_secs(1) };
+    let began = Instant::now();
+    assert_eq!(deliver(&short, &k, now_ms()), Delivery::Done);
+    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+    assert!(fs::read_to_string(delivered_path(&k)).unwrap().contains("stopped after 1 s, it did not end"));
+    // one that is no program at all
+    let plain = store.root.join("plain.txt");
+    fs::write(&plain, "text").unwrap();
+    let m = job(&store, "make", Status::Passed, Some(0));
+    let intent = Intent { hooks: Hooks { on_finish: Some(Action::Exec(plain)), ..Hooks::default() }, cwd: PathBuf::from("/w"), ..Intent::default() };
+    write_intent(&store, &m, &intent).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &m, now_ms()), Delivery::Done);
+    assert!(fs::read_to_string(delivered_path(&m)).unwrap().contains("result=exec "));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_scripts_of_the_folder_of_azci_run_and_the_ones_of_a_repository_only_when_trusted() {
+    let store = store("defaults");
+    let fake = Fake::default();
+    let seen = store.root.join("seen.txt");
+    fs::create_dir_all(&store.root).unwrap();
+    script(&store.root.join("hooks"), "on-finish", &format!("echo home >> '{}'", seen.display()));
+    let repo = store.root.join("repo");
+    let repo_script = script(&repo.join(".azci/hooks"), "on-finish", &format!("echo repo >> '{}'", seen.display()));
+    let intent = Intent { cwd: repo.clone(), ..Intent::default() };
+    // the script of this machine runs; the one of the repository is said, and not run
+    let j = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &j, &intent).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
+    assert_eq!(fs::read_to_string(&seen).unwrap(), "home\n");
+    let record = fs::read_to_string(delivered_path(&j)).unwrap();
+    assert!(record.contains("a script of the repository, not run, it was not trusted: azci hooks trust "), "{record}");
+    // trusted, it runs
+    assert!(!is_trusted(&store, &repo_script));
+    let said = trust(&store, &repo_script).unwrap();
+    assert!(said.contains("is trusted as it is now"), "{said}");
+    assert!(trust(&store, &repo_script).unwrap().contains("is trusted already"));
+    assert!(is_trusted(&store, &repo_script));
+    let k = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &k, &intent).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &k, now_ms()), Delivery::Done);
+    assert_eq!(fs::read_to_string(&seen).unwrap(), "home\nhome\nrepo\n");
+    // a changed file is not the one that was trusted
+    fs::write(&repo_script, "#!/bin/sh\necho changed >> /dev/null\n").unwrap();
+    assert!(!is_trusted(&store, &repo_script));
+    // a job that fails runs on-fail, not on-finish
+    let f = job(&store, "make", Status::Failed, Some(1));
+    write_intent(&store, &f, &intent).unwrap();
+    assert_eq!(deliver(&cx(&store, &fake), &f, now_ms()), Delivery::Done);
+    assert_eq!(fs::read_to_string(&seen).unwrap(), "home\nhome\nrepo\n");
+}
+
+#[test]
+fn a_file_that_does_not_exist_cannot_be_trusted_and_a_pending_list_is_printed() {
+    let store = store("trust");
+    assert!(trust(&store, &store.root.join("none")).is_err());
+    assert!(!is_trusted(&store, &store.root.join("none")));
+    assert_eq!(command(&store, &["pending".to_string()]).unwrap(), 0);
+    let j = job(&store, "x", Status::Running, None);
+    write_intent(&store, &j, &resume_all("s")).unwrap();
+    assert_eq!(command(&store, &["pending".to_string()]).unwrap(), 0);
+    assert!(command(&store, &["nonsense".to_string()]).unwrap_err().starts_with("usage: azci hooks"));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the process that waits, and the sweep
+
+#[test]
+fn the_process_that_waits_delivers_when_the_job_ends_whoever_started_it() {
+    let store = store("supervise");
+    let fake = Fake::default();
+    let j = job(&store, "make", Status::Running, None);
+    write_intent(&store, &j, &resume_all("s")).unwrap();
+    let flip = j.clone();
+    // the job ends six seconds in; nobody else is there: the process that started the job is gone
+    let clock = FakeClock::new(10_000, move |now| {
+        if now >= 16_000 {
+            set_state(&flip, Status::Failed, Some(2));
+        }
+    });
+    assert_eq!(supervise(&cx(&store, &fake), &j, &clock), Delivery::Done);
+    assert_eq!(fake.resumed(), 1);
+    assert!(clock.sleeps.get() >= 3, "{}", clock.sleeps.get());
+    // a job with no intent: it ends at once
+    let none = job(&store, "x", Status::Running, None);
+    assert_eq!(supervise(&cx(&store, &fake), &none, &clock), Delivery::Gone);
+}
+
+#[test]
+fn a_job_that_runs_too_long_is_stopped_and_its_event_is_timeout() {
+    let store = store("limit");
+    let fake = Fake::default();
+    let j = job(&store, "make", Status::Running, None);
+    let intent = Intent { timeout_s: Some(5), ..resume_all("s") };
+    write_intent(&store, &j, &intent).unwrap();
+    // it started at 1 s (set_state); the limit is 5 s after that
+    let clock = FakeClock::new(2_000, |_| {});
+    assert_eq!(supervise(&cx(&store, &fake), &j, &clock), Delivery::Done);
+    assert_eq!(fake.cancelled.lock().unwrap().clone(), vec![j.number]);
+    assert!(clock.now_ms() > 6_000);
+    let resumes = fake.resumes.lock().unwrap().clone();
+    assert_eq!(resumes.len(), 1);
+    assert!(resumes[0].2.contains("was stopped when its time limit came"), "{}", resumes[0].2);
+    assert!(fs::read_to_string(delivered_path(&j)).unwrap().contains("event=timeout"));
+}
+
+#[test]
+fn the_sweep_of_the_next_start_delivers_what_ended_while_nothing_ran_and_only_once() {
+    let store = store("sweep");
+    let fake = Fake::default();
+    // two jobs ended, one runs, one is gone, and nobody was there: no process that waits, no process that started them
+    let a = job(&store, "a", Status::Failed, Some(1));
+    let b = job(&store, "b", Status::Lost, None);
+    let running = job(&store, "c", Status::Running, None);
+    for j in [&a, &b, &running] {
+        write_intent(&store, j, &resume_all("s")).unwrap();
+    }
+    fs::write(pending_dir(&store).join("9999"), "").unwrap();
+    let said = sweep(&cx(&store, &fake), now_ms());
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("its hook was delivered now"));
+    assert_eq!(fake.resumed(), 2);
+    assert!(!pending_dir(&store).join("9999").exists());
+    assert!(pending_dir(&store).join(running.number.to_string()).exists());
+    // the next start finds nothing to do; and when the job that ran has ended, it is delivered then
+    assert!(sweep(&cx(&store, &fake), now_ms()).is_empty());
+    set_state(&running, Status::Passed, Some(0));
+    assert_eq!(sweep(&cx(&store, &fake), now_ms()).len(), 1);
+    assert_eq!(fake.resumed(), 3);
+    assert!(sweep(&cx(&store, &fake), now_ms()).is_empty());
+    assert_eq!(fake.resumed(), 3);
+}
+
+#[test]
+fn a_claim_that_nobody_finished_is_taken_back_after_ten_minutes() {
+    let store = store("stale");
+    let fake = Fake::default();
+    let j = job(&store, "a", Status::Passed, Some(0));
+    write_intent(&store, &j, &resume_all("s")).unwrap();
+    // the process that had it died after the claim: the file is the claim, the intent is gone
+    fs::rename(intent_path(&j), claim_path(&j)).unwrap();
+    assert!(sweep(&cx(&store, &fake), now_ms()).is_empty());
+    assert_eq!(fake.resumed(), 0);
+    let hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    fs::OpenOptions::new().write(true).open(claim_path(&j)).unwrap().set_modified(hour_ago).unwrap();
+    assert_eq!(sweep(&cx(&store, &fake), now_ms()).len(), 1);
+    assert_eq!(fake.resumed(), 1);
+    assert!(fs::read_to_string(hooks_dir(&j).join("log")).unwrap().contains("is taken back"));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the real effects
+
+#[cfg(unix)]
+#[test]
+fn the_real_resume_starts_claude_with_the_session_the_prompt_and_the_folder() {
+    let store = store("real");
+    fs::create_dir_all(&store.root).unwrap();
+    let seen = store.root.join("claude-args.txt");
+    let fake_claude = script(&store.root.join("bin"), "claude", &format!("echo \"$@\" > '{}'\npwd >> '{}'", seen.display(), seen.display()));
+    let work = store.root.join("project");
+    fs::create_dir_all(&work).unwrap();
+    let real = Real { claude: fake_claude };
+    real.resume("sess-9", &work, "azci job 3: passed, 3.0 s. The whole log: azci log 3", &store.root.join("resume.log")).unwrap();
+    let began = Instant::now();
+    let text = loop {
+        if let Ok(text) = fs::read_to_string(&seen) {
+            if text.lines().count() == 2 {
+                break text;
+            }
+        }
+        assert!(began.elapsed() < Duration::from_secs(10), "the fake claude did not run");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("--resume sess-9 -p azci job 3: passed, 3.0 s. The whole log: azci log 3"));
+    assert!(lines.next().unwrap().ends_with("project"), "{text}");
+    // a program that is not there is an error, not a crash
+    let missing = Real { claude: store.root.join("bin/nowhere") };
+    assert!(missing.resume("s", &work, "x", &store.root.join("resume.log")).unwrap_err().contains("nowhere"));
+}
+
+#[test]
+fn the_real_effects_do_not_look_for_a_session_by_a_path() {
+    let real = Real { claude: PathBuf::from("claude") };
+    for bad in ["", "../x", "a/b", "a b", "a;b"] {
+        assert_eq!(real.session_activity_ms(bad), None, "{bad:?}");
+    }
+    assert_eq!(real.session_activity_ms("00000000-0000-0000-0000-000000000000"), None);
+}
+
+#[test]
+fn the_note_for_an_agent_says_to_end_the_turn_and_not_to_poll() {
+    let note = parked_note(12);
+    assert!(note.starts_with("job 12 started. This session will be resumed when it ends"), "{note}");
+    assert!(note.contains("End your turn now") && note.contains("do not poll"), "{note}");
+}
