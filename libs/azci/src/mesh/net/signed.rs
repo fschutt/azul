@@ -27,7 +27,7 @@ use super::{
     devices::{Device, ROLE_FOUNDER, ROLE_MEMBER},
     keys::{self, Identity, DOMAIN_JOB, MAX_SIG_BYTES},
     limits::*,
-    util::{hex, now_s, s, unhex, write_private},
+    util::{hex, s, unhex, write_private},
 };
 
 /// The most bytes of the body of a job.
@@ -193,11 +193,6 @@ impl Nonces {
         self.seen.insert(nonce.to_string(), expires);
         Ok(())
     }
-}
-
-/// Seconds since 1970 by this machine's clock; the tests give their own.
-pub fn clock() -> u64 {
-    now_s()
 }
 
 #[cfg(test)]

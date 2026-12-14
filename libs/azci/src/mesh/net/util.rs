@@ -53,6 +53,7 @@ impl Home {
         Ok(Home { dir: home.join(".azlin").join("ci") })
     }
 
+    #[cfg(test)]
     pub fn at(dir: PathBuf) -> Home {
         Home { dir }
     }

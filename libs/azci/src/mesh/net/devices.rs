@@ -127,17 +127,8 @@ impl List {
         self.devices.iter().find(|d| d.id == id)
     }
 
-    /// A member by its id or its name.
-    pub fn find_any(&self, key: &str) -> Option<&Device> {
-        self.devices.iter().find(|d| d.id == key || d.name == key)
-    }
-
     pub fn founder(&self) -> Option<&Device> {
         self.devices.iter().find(|d| d.role == ROLE_FOUNDER)
-    }
-
-    pub fn owner_verify_keys(&self) -> Result<VerifyKeys, String> {
-        keys::verify_keys_of(self.owner_suite, &self.owner_keys)
     }
 
     /// Adds a member (or replaces the one with its id). The names of the list stay distinct: a second `mac` is `mac-2`.

@@ -80,8 +80,3 @@ pub async fn recv_json(recv: &mut RecvStream) -> Result<Value, String> {
 pub fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     value.get(key).and_then(Value::as_str).ok_or_else(|| format!("the message has no text {key:?}"))
 }
-
-/// A whole number field of a message.
-pub fn number(value: &Value, key: &str) -> Result<u64, String> {
-    value.get(key).and_then(Value::as_u64).ok_or_else(|| format!("the message has no number {key:?}"))
-}

@@ -191,11 +191,13 @@ impl Server {
         said.push(line.to_string());
     }
 
+    #[cfg(test)]
     pub fn said(&self) -> Vec<String> {
         locked(&self.said).clone()
     }
 
     /// Whether this machine holds the owner key.
+    #[cfg(test)]
     pub fn is_founder(&self) -> bool {
         self.owner.is_some()
     }
