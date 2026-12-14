@@ -924,7 +924,7 @@ fn the_plan_says_how_many_jobs_the_lane_model_changes_and_a_compile_in_a_script_
   scripted:
     runs-on: ubuntu-22.04
     steps:
-      - run: python3 scripts/build_everything.py
+      - run: bash scripts/build_everything.sh
 ";
     let plan = plan_with(flow, "[seconds]\n\"scripted\" = 600\n", LANE_NETWORK, Some(lanes()));
     assert_eq!(run_of(&plan, "scripted"), 600, "a job whose compile is in a script is as measured");
