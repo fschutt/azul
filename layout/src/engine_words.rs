@@ -50,6 +50,12 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
     // the phone's quick-action sheet and the preview's grip
     ("azul-sheet-close", "Close", "Schlie\u{00DF}en"),
     ("azul-sheet-actions", "Actions", "Aktionen"),
+    // the last line of a combobox list that holds more options than it builds
+    (
+        "azul-combobox-more-options",
+        "The list is longer than shown. Type to narrow it.",
+        "Die Liste ist l\u{00E4}nger als angezeigt. Zum Eingrenzen Text eingeben.",
+    ),
     ("azul-preview-title", "Preview", "Vorschau"),
     ("azul-preview-resize", "Resize", "Gr\u{00F6}\u{00DF}e \u{00E4}ndern"),
     // the data table: a German word is a label, a noun or an infinitive, and needs no pronoun

@@ -109121,6 +109121,12 @@
                                         "Non-selectable status line shown at the bottom of the options list (for example, `\"Searching...\"` or `\"No matches\"`), or `None` for no status line."
                                     ]
                                 },
+                                "max_options": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "The most options built into the list; 0 means the default of 1,000. The list is a window of its own, and each option is a few nodes, so a list of a hundred thousand would take seconds to build. The options past the limit are left out with one diagnostic and a line in the list that says so; the app hands the matches of the typed text instead (`on_text_input`)."
+                                    ]
+                                },
                                 "theme": {
                                     "type": "OptionUiTheme",
                                     "doc": [
@@ -109565,6 +109571,52 @@
                                     "type": "ComboBox"
                                 },
                                 "fn_body": "object.with_status(status)"
+                            },
+                            "set_max_options": {
+                                "doc": [
+                                    "The most options built into the list (see `max_options`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "max_options": "usize"
+                                    }
+                                ],
+                                "fn_body": "object.set_max_options(max_options)"
+                            },
+                            "with_max_options": {
+                                "doc": [
+                                    "Builder method for `set_max_options`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "max_options": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ComboBox"
+                                },
+                                "fn_body": "object.with_max_options(max_options)"
+                            },
+                            "option_limit": {
+                                "doc": [
+                                    "The most options the list builds: `max_options`, or the default of",
+                                    "`DEFAULT_MAX_OPTIONS` (1,000) when it is 0."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "object.option_limit()"
                             }
                         },
                         "repr": "C"
