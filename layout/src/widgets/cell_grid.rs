@@ -33,7 +33,8 @@
 //! extends the range, Ctrl / Cmd jumps to the edge of the data, both
 //! together extend to it), PageUp / PageDown by a screen, Home to column A
 //! (Ctrl+Home to A1, Ctrl+End to the last cell with data), Ctrl+A selects
-//! everything, Ctrl+Space a column, Shift+Space a row, Enter / Tab move down
+//! everything, Ctrl+Space a column (the Control key, also on a Mac, where Cmd+Space is
+//! Spotlight), Shift+Space a row, Enter / Tab move down
 //! / right (Shift backwards), F2 edits the cell, Delete clears it, a
 //! character starts an edit that REPLACES the cell (Excel's "enter" mode:
 //! an arrow then commits and moves), Escape cancels an edit. Ctrl+C / X / V
@@ -3365,7 +3366,9 @@ extern "C" fn on_grid_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     }
     let shift = ks.shift_down();
-    let ctrl = ks.primary_down();
+    // Space selects a column with the Control key (Excel's chord, on a Mac too): Cmd+Space is
+    // Spotlight and never reaches the grid. Every other chord is the primary key's.
+    let ctrl = if key == VirtualKeyCode::Space { ks.ctrl_down() } else { ks.primary_down() };
     if ctrl && !grid.view.is_editing() && matches!(key, VirtualKeyCode::C | VirtualKeyCode::X) {
         // The engine hands Copy / Cut only to a contenteditable focus or a
         // text selection, and the grid is neither: the grid's Focus(Copy /
@@ -4277,6 +4280,23 @@ mod cell_grid_tests {
             );
             assert_eq!(log.lock().expect("log").last().map(|e| e.kind), Some(kind));
         }
+    }
+
+    #[test]
+    fn the_control_key_with_space_selects_the_column_and_the_grid_takes_the_key() {
+        let log: Log = Arc::new(Mutex::new(Vec::new()));
+        let styled = StyledDom::create_from_dom(grid(&log).with_theme(UiTheme::Flat).dom());
+        let node = nodes_with(&styled, GRID_CLASS_NAME)[0];
+        let (_, changes) = rv::press(&styled, id(node), VirtualKeyCode::Space, &[VirtualKeyCode::LControl])
+            .expect("the grid hears keys");
+        assert!(rv::prevented(&changes), "Ctrl+Space is the grid's");
+        let events = log.lock().expect("log");
+        let event = events.last().expect("an event");
+        assert_eq!(event.kind, CellGridEventKind::Select);
+        let range = event.view.ranges.as_slice()[0];
+        assert_eq!(range.first.row, 0, "the column from its first row");
+        assert!(range.last.row > range.first.row, "to its last");
+        assert_eq!(range.first.column, range.last.column, "one column");
     }
 
     #[test]
