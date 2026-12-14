@@ -11719,15 +11719,17 @@ mod tests {
              means the scrollbar (or another item) produces false              per-frame damage \
              and idle windows burn CPU forever"
         );
-        // And scrolling must still damage the bar (thumb moved → GPU value
-        // diff) — the equality arm must not have frozen the thumb.
-        scroll_frame_to(&mut window, 30.0);
-        window.regenerate_layout().expect("scroll relayout");
-        let damage = window.cpu_backend.last_frame_damage.clone();
+        // And scrolling must still damage the thumb (it moved through the GPU value cache): the
+        // equality arm must not have frozen it.
+        let column_of_bar = |window: &HeadlessWindow, bar: &azul_core::geom::LogicalRect| {
+            let x = (bar.origin.x + bar.size.width / 2.0) as u32;
+            let (y0, y1) = (bar.origin.y as u32, (bar.origin.y + bar.size.height) as u32);
+            (y0..y1).map(|y| sample_px(window, x, y)).collect::<Vec<_>>()
+        };
         // Read the scrollbar rect from the display list rather than hardcoding per-OS
         // widths/gutters (8px overlay vs 12px reserved gutter).
         use azul_core::dom::ScrollbarOrientation;
-        let bar = {
+        let bar_of = |window: &HeadlessWindow| {
             let lw = window.common.layout_window.as_ref().expect("layout window");
             let r = lw
                 .layout_results
@@ -11746,26 +11748,44 @@ mod tests {
                 })
                 .expect("the scrollable container must paint a vertical scrollbar")
         };
+        let bar_before = bar_of(&window);
+        let column_before = column_of_bar(&window, &bar_before);
+        scroll_frame_to(&mut window, 30.0);
+        window.regenerate_layout().expect("scroll relayout");
+        let damage = window.cpu_backend.last_frame_damage.clone();
+        let bar = bar_of(&window);
         match &damage {
             FrameDamage::Rects(rs) => {
-                // The thumb moved (GPU value cache), so the bar's rect must be
-                // covered by the damage — by a single rect, since that is how
-                // the value diff raises it.
-                let covers = |r: &azul_core::geom::LogicalRect| {
-                    r.origin.x <= bar.origin.x + 0.5
-                        && r.origin.y <= bar.origin.y + 0.5
-                        && r.origin.x + r.size.width >= bar.origin.x + bar.size.width - 0.5
-                        && r.origin.y + r.size.height >= bar.origin.y + bar.size.height - 0.5
+                // The track and the buttons are the pixels they were, so the damage of a thumb
+                // that moved is the thumb where it was and where it is, not the whole bar. It
+                // lies in the bar.
+                let in_bar = |r: &azul_core::geom::LogicalRect| {
+                    r.origin.x < bar.origin.x + bar.size.width
+                        && r.origin.x + r.size.width > bar.origin.x
+                        && r.origin.y < bar.origin.y + bar.size.height
+                        && r.origin.y + r.size.height > bar.origin.y
                 };
                 assert!(
-                    rs.iter().any(covers),
-                    "scroll must damage the scrollbar {bar:?} (the thumb moved via the GPU value \
-                     cache, and the display-list items compare equal, so nothing else can raise \
-                     it); got {rs:?}"
+                    rs.iter().any(in_bar),
+                    "scroll must damage the thumb of the scrollbar {bar:?} (it moved via the GPU \
+                     value cache, and the display-list items compare equal, so nothing else can \
+                     raise it); got {rs:?}"
                 );
             }
             other => panic!("scroll should be incremental, got {:?}", other),
         }
+        // The pixels say the rest: the thumb is drawn at its new place, and the incremental
+        // frame is the frame a full repaint gives.
+        assert_ne!(
+            column_of_bar(&window, &bar_before),
+            column_before,
+            "the thumb must have moved on screen"
+        );
+        let (d, f) = incremental_vs_full(&mut window);
+        assert_eq!(
+            d, 0,
+            "the damage of the scroll left {d} px that differ from a full repaint, first at {f:?} (damage {damage:?})"
+        );
     }
 
     // Press router tests: scripted and physical presses share arbitration
