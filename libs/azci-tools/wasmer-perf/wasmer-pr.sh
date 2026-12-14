@@ -5,6 +5,7 @@
 #   FULL_LINT=1 additionally runs `make lint-formatting` and `make lint-packages` (the whole workspace, as docs/CONTRIBUTING.md asks); it installs LLVM 23 first
 #   fmt        cargo fmt --all -- --check
 #   clippy     the command of `make lint-packages` (-D clippy::all and its RUSTFLAGS) for PACKAGES, then the same with --all-targets (the new tests are linted too)
+#   RED_SHA=<sha>: first runs the tests (TESTS) at that sha, the head without the fix (they must fail), then goes on with PR_SHA
 #   LINT_BASE=1 repeats a failing lint-packages on v7.6.0 (5684dea) to tell a failure of the branch from one of upstream; SKIP_TESTS=1 skips the tests
 #   tests      cargo test -p <package> --lib --locked <filter> for every package in PACKAGES and every filter in TESTS (empty: all of the lib tests)
 #   checks     cargo check for x86_64-pc-windows-msvc (also with --tests: the tests compile for Windows, they are not run) and wasm32-unknown-unknown of the first package, with its default features (informational)
@@ -31,16 +32,28 @@ echo "files outside lib/: $(git diff --name-only 5684dea91d HEAD 2>/dev/null | g
 (rustup toolchain install --profile minimal --no-self-update >/dev/null 2>&1; rustup component add clippy rustfmt >/dev/null 2>&1; rustup show active-toolchain 2>&1 | head -n 1)
 echo "=================== fmt"
 cargo fmt --all -- --check > "$T/log/fmt.log" 2>&1; code=$?; echo "RESULT | fmt | exit $code"; [ $code -eq 0 ] || show "$T/log/fmt.log"
-echo "=================== tests"
-for p in $([ "${SKIP_TESTS:-0}" = 1 ] && echo "" || echo "$PACKAGES"); do
-  for f in ${TESTS:-""}; do
-    t0=$SECONDS
-    cargo test -p "$p" --lib --locked $f > "$T/log/test-$p-${f:-all}.log" 2>&1; code=$?
-    echo "RESULT | tests $p ${f:-all} | exit $code after $((SECONDS - t0)) s | $(grep -a -E '^test result' "$T/log/test-$p-${f:-all}.log" | head -n 1)"
-    grep -a -E '^test .* (ok|FAILED)$' "$T/log/test-$p-${f:-all}.log" | head -n 40 | cut -c1-160
-    [ $code -eq 0 ] || show "$T/log/test-$p-${f:-all}.log"
+run_tests() { # <label>: every filter of TESTS for every package of PACKAGES at the checked-out head
+  for p in $([ "${SKIP_TESTS:-0}" = 1 ] && echo "" || echo "$PACKAGES"); do
+    for f in ${TESTS:-""}; do
+      t0=$SECONDS
+      cargo test -p "$p" --lib --locked $f > "$T/log/test-$1-$p-${f:-all}.log" 2>&1; code=$?
+      echo "RESULT | $1 tests $p ${f:-all} | exit $code after $((SECONDS - t0)) s | $(grep -a -E '^test result' "$T/log/test-$1-$p-${f:-all}.log" | head -n 1)"
+      grep -a -E '^test .* (ok|FAILED)$' "$T/log/test-$1-$p-${f:-all}.log" | head -n 60 | cut -c1-160
+      [ $code -eq 0 ] || show "$T/log/test-$1-$p-${f:-all}.log"
+    done
   done
-done
+}
+if [ -n "${RED_SHA:-}" ]; then
+  # red first: the tests of RED_SHA (the tests without the fix) must fail; then PR_SHA (with the fix) is proven below
+  echo "=================== red: the tests at $RED_SHA, before the fix"
+  git -C "$T/src" fetch -q --depth 2 origin "$RED_SHA" 2>&1 | tail -n 2
+  git -C "$T/src" checkout -q "$RED_SHA" 2>&1 | tail -n 2
+  echo "RESULT | red ref | head $(git rev-parse HEAD) | $(git log --format=%s -1 | cut -c1-120)"
+  run_tests red
+  git -C "$T/src" checkout -q "$PR_SHA" 2>&1 | tail -n 2
+fi
+echo "=================== tests"
+run_tests green
 if [ "${FULL_LINT:-0}" = 1 ]; then
   # What docs/CONTRIBUTING.md asks for: `make lint` (the parts that apply to Rust files: formatting and lint-packages; the yaml, C and toml checks are for files this branch does not touch).
   echo "=================== make lint-formatting and make lint-packages (FULL_LINT=1, LLVM 23 installed as the CI lint job does)"
