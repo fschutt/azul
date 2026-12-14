@@ -291,4 +291,39 @@ test -n "$second" && [ "$second" -gt "$first" ] || { echo "FAIL: the later build
 "$azproxy" push "$base/default2.sdt" --proxy here --site "$site" 2>&1 | tee "$base/push6.log"
 has "accepted: version $second is live" "$base/push6.log"
 [ "$(curl -s -H "Host: $site" "$url/")" = '<h1>six</h1>' ] || { echo "FAIL: $site does not answer the later build"; exit 1; }
+echo "== the size of a page: measurements, printed as SIZE lines (no assertion on a size)"
+mkflat() { # folder, number of files: all in the folder itself
+  mkdir -p "$1"
+  for ((n = 0; n < $2; n++)); do head -c 1000 /dev/zero | tr '\0' 'a' > "$1/f$n.html"; done
+}
+mktree() { # folder, number of folders, files in each
+  for ((d = 0; d < $2; d++)); do mkflat "$1/d$d" "$3"; done
+}
+measure() { # label, folder
+  local started finished plain got
+  started="$(date +%s%N)"
+  if "$azproxy" package "$2" --proxy here --site "$site" --out "$base/measure.sdt" --version 1 > "$base/measure.log" 2>&1; then
+    finished="$(date +%s%N)"
+    plain="$(find "$2" -type f -print0 | xargs -0 cat | wc -c | tr -d ' ')"
+    got="$(python3 -c 'import sys; d = open(sys.argv[1], "rb").read(64); assert d[:8] == bytes([0x89, 0x53, 0x44, 0x54, 0x0D, 0x0A, 0x1A, 0x0A]); print(d[49])' "$base/measure.sdt")"
+    echo "SIZE $1: files $(find "$2" -type f | wc -l | tr -d ' '), folders $(find "$2" -mindepth 1 -type d | wc -l | tr -d ' '), plain bytes $plain, file bytes $(wc -c < "$base/measure.sdt" | tr -d ' '), block_log2 $got, $(( (finished - started) / 1000000 )) ms"
+  else
+    echo "SIZE $1: refused, exit $?: $(tail -n 2 "$base/measure.log" | tr '\n' ' ')"
+  fi
+}
+sizes="$base/sizes"
+mkflat "$sizes/a" 3
+mktree "$sizes/b" 3 1
+mkflat "$sizes/c" 300
+mktree "$sizes/d" 30 10
+mktree "$sizes/e" 300 1
+mktree "$sizes/f" 600 1
+mkdir -p "$sizes/g" && head -c 67108864 /dev/urandom > "$sizes/g/big.bin"
+measure "3 files in one folder" "$sizes/a"
+measure "3 files in 3 folders" "$sizes/b"
+measure "300 files in one folder" "$sizes/c"
+measure "300 files in 30 folders" "$sizes/d"
+measure "300 files in 300 folders" "$sizes/e"
+measure "600 files in 600 folders" "$sizes/f"
+measure "one file of 64 MiB" "$sizes/g"
 echo "ok: azproxy installed, connected, served two versions, updated itself, served https with a rotation, followed a public link, took a pushed file, served a second site, and took a signed settings record and a signed removal, and took two builds made without --version on $(id -un)@127.0.0.1"
