@@ -8,7 +8,7 @@ use std::net::TcpStream;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use azul_core::tls_testing::{serve_tls_group_only_with, Protocol, TestCa};
+use azul_core::tls_testing::{serve_tls_classical_only_with, serve_tls_group_only_with, Protocol, TestCa};
 use rustls::pki_types::ServerName;
 
 use super::*;
@@ -122,4 +122,17 @@ fn a_memory_is_a_cache_that_equals_every_other_and_prints_no_session() {
     let text = format!("{:?}", TlsMemory::new());
     assert!(text.starts_with("TlsMemory"), "{text}");
     assert!(!text.contains("tickets"), "{text}");
+}
+
+#[test]
+fn a_server_without_hybrid_groups_is_refused_by_the_configuration() {
+    let ca = TestCa::new("azul test root mail tls classical");
+    let (port, seen) = serve_tls_classical_only_with(
+        ca.server_for_loopback(),
+        Protocol::Greeting("* OK ready\r\n"),
+    );
+    let config = client_config(Some(&roots_of(&ca)), None).expect("config");
+    let refused = connect(config, port).expect_err("a host with no hybrid group is refused");
+    assert!(refused.to_ascii_lowercase().contains("alert"), "the server's handshake failure: {refused}");
+    assert!(seen.recv().expect("seen").is_err(), "the server saw no greeting go out");
 }

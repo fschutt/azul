@@ -328,6 +328,25 @@ mod tests {
         assert!(format!("{broken:?}").contains("trusted root 0"), "{broken:?}");
     }
 
+    /// A service whose host has no post-quantum key exchange group is refused: the error names
+    /// the host and the groups. The agent does not fall back to a classical group.
+    #[test]
+    fn a_service_without_hybrid_groups_is_refused_with_the_host_and_the_groups() {
+        use azul_core::tls_testing::{serve_tls_classical_only, TestCa};
+        let ca = TestCa::new("azul test root classical");
+        let (port, seen) = serve_tls_classical_only(ca.server_for_loopback());
+        let url = format!("https://127.0.0.1:{port}/route");
+        let fetcher = Fetcher::new(AGENT, Duration::ZERO, Arc::new(ResponseCache::in_memory(8)))
+            .trusting(&[ca.cert_pem.clone()]);
+        let Err(refused) = fetcher.fetch(&get(&url, &[]), "classical", 60, &mut || false) else {
+            panic!("a host with no hybrid group is refused");
+        };
+        let words = format!("{refused:?}");
+        assert!(words.contains("127.0.0.1"), "the host: {words}");
+        assert!(words.contains("SecP384r1MLKEM1024") && words.contains("X25519MLKEM768"), "the groups: {words}");
+        assert!(seen.recv().expect("seen").is_err(), "no request was read");
+    }
+
     /// The agent keeps one TLS configuration and the group each host took: a host that knows
     /// `X25519MLKEM768` only is sent a `HelloRetryRequest` by the first request, and the next
     /// requests (each with its own key, so none comes from the cache) start with that group.
