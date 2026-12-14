@@ -15,7 +15,7 @@ J+=('PR_SHA=233d7e7acd43b698de8bc5a8af4ba0769d64dd1b PACKAGES="wasmer-compiler"'
 # #7240 exit wakes: two more paths of a vfork child, each with a control
 J+=('PR_SHA=89645c2ed8ada7a9783e6381e6853660cbd2c14d PACKAGES="wasmer-wasix" TEST_KIND="--test exit_atomics"')
 # #7243 exec cache: fsync before a file is remembered
-J+=('PR_SHA=d6f4886f6cc5192203ddd500c80e15caf0662aae PACKAGES="virtual-fs wasmer-wasix" TESTS="host_identity settle known_ bin_factory" TEST_ARGS="--nocapture"')
+J+=('PR_SHA=4ca3746a916cdc8b14837c0f12145a5f3b53f6f8 PACKAGES="virtual-fs wasmer-wasix" TESTS="host_identity settle known_ bin_factory" TEST_ARGS="--nocapture"')
 # ONLY="1 6" runs the jobs with these numbers only (a repeat after a fix); NO_MMAP=1 leaves out the measurement
 SEL=()
 for i in "${!J[@]}"; do
