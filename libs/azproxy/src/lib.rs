@@ -11,11 +11,13 @@
 //! `records` and `control` (signed records from the owner, and what a proxy does with them);
 //! `commands` (keygen, print-unit, probe, status); `home` (what the owner's computer keeps), `connect`, `networks` (the
 //! proxies that get the same pages), `machines` (list, remove, update), `lan` (discover and announce on the local network),
-//! `pages` (pack, push, set the mode and roll out, as functions for another program),
+//! `pages` (pack, push, set the mode and roll out, as functions for another program), `acme` (the client of a certificate authority
+//! over ACME),
 //! and, with the feature `install`, `remote` and `install` (the part that reaches a server over ssh).
 
 #![forbid(unsafe_code)]
 
+pub mod acme;
 pub mod adopt;
 pub mod args;
 pub mod builds;
@@ -74,6 +76,9 @@ pub mod sync;
 pub mod tls;
 pub mod unit;
 
+#[cfg(test)]
+#[path = "ca_test.rs"]
+mod ca;
 #[cfg(test)]
 #[path = "fixtures_test.rs"]
 mod fixtures;

@@ -88,6 +88,11 @@ fn pem(label: &str, der: &[u8]) -> String {
 /// A certificate of `subject` for the key `public`, signed by `issuer_key` (the issuer's name is `issuer`).
 fn certificate(issuer_key: &Ed25519Pair, issuer: &str, subject: &str, public: &[u8; 32], serial: u8, valid: (u64, u64), extensions: &[Vec<u8>]) -> Vec<u8> {
     let key_info = sequence(&[ed25519_algorithm(), element(0x03, &[&[0u8][..], &public[..]].concat())]);
+    certificate_with(issuer_key, issuer, subject, key_info, serial, valid, extensions)
+}
+
+/// As [`certificate`], for a subject public key info that is given whole (the key of the server need not be an Ed25519 key).
+fn certificate_with(issuer_key: &Ed25519Pair, issuer: &str, subject: &str, key_info: Vec<u8>, serial: u8, valid: (u64, u64), extensions: &[Vec<u8>]) -> Vec<u8> {
     let tbs = sequence(&[
         element(0xA0, &element(0x02, &[2])),
         element(0x02, &[serial]),
@@ -100,6 +105,12 @@ fn certificate(issuer_key: &Ed25519Pair, issuer: &str, subject: &str, public: &[
     ]);
     let signature = issuer_key.sign(&tbs);
     sequence(&[tbs, ed25519_algorithm(), element(0x03, &[&[0u8][..], &signature[..]].concat())])
+}
+
+/// The `keyIdentifier` of the authority of the seed `ca_seed`, as the certificates of [`make_with`] and [`chain_for_es256`] carry it in their
+/// extension `authorityKeyIdentifier`.
+pub fn authority_key_of(ca_seed: u8) -> Vec<u8> {
+    vec![ca_seed; 20]
 }
 
 /// The chain.
@@ -139,6 +150,7 @@ pub fn make_with(hosts: &[&str], valid: (u64, u64), ca_seed: u8, leaf_seed: u8) 
             extension(&[0x55, 0x1D, 0x13], true, &sequence(&[])),
             extension(&[0x55, 0x1D, 0x25], false, &sequence(&[element(0x06, &[0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01])])),
             extension(&[0x55, 0x1D, 0x11], false, &sequence(&names)),
+            extension(&[0x55, 0x1D, 0x23], false, &sequence(&[element(0x80, &[ca_seed; 20])])),
         ],
     );
     let seed_bytes = leaf.seed();
@@ -146,6 +158,33 @@ pub fn make_with(hosts: &[&str], valid: (u64, u64), ca_seed: u8, leaf_seed: u8) 
     let chain_pem = [pem("CERTIFICATE", &leaf_der), pem("CERTIFICATE", &ca_der)].concat().into_bytes();
     let key_pem = pem("PRIVATE KEY", &key_der).into_bytes();
     Pki { ca_der, leaf_der, chain_pem, key_pem }
+}
+
+/// The chain of a server whose key is an ES256 key, given by its public key (`0x04 || x || y`, 65 bytes): the authority of `ca_seed`
+/// signs a certificate for `hosts`, valid `valid`. The chain as a file: the server certificate, then the authority. The authority is
+/// the one of [`make`] for the same seed.
+pub fn chain_for_es256(hosts: &[&str], valid: (u64, u64), ca_seed: u8, public_sec1: &[u8]) -> Vec<u8> {
+    let ca = ed25519_from_seed(&[ca_seed; 32]);
+    let ca_der = certificate(&ca, "azproxy test authority", "azproxy test authority", &ca.public(), 1, valid, &[extension(&[0x55, 0x1D, 0x13], true, &sequence(&[element(0x01, &[0xFF])]))]);
+    let names: Vec<Vec<u8>> = hosts.iter().map(|host| element(0x82, host.as_bytes())).collect();
+    let id_ec_public_key = element(0x06, &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01]);
+    let prime256v1 = element(0x06, &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07]);
+    let key_info = sequence(&[sequence(&[id_ec_public_key, prime256v1]), element(0x03, &[&[0u8][..], public_sec1].concat())]);
+    let leaf_der = certificate_with(
+        &ca,
+        "azproxy test authority",
+        hosts.first().copied().unwrap_or("localhost"),
+        key_info,
+        3,
+        valid,
+        &[
+            extension(&[0x55, 0x1D, 0x13], true, &sequence(&[])),
+            extension(&[0x55, 0x1D, 0x25], false, &sequence(&[element(0x06, &[0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01])])),
+            extension(&[0x55, 0x1D, 0x11], false, &sequence(&names)),
+            extension(&[0x55, 0x1D, 0x23], false, &sequence(&[element(0x80, &[ca_seed; 20])])),
+        ],
+    );
+    [pem("CERTIFICATE", &leaf_der), pem("CERTIFICATE", &ca_der)].concat().into_bytes()
 }
 
 /// A client that trusts the authority of `pki` and nothing else, over `provider`.
