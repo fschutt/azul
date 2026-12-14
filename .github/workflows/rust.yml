@@ -7807,14 +7807,15 @@ jobs:
       # (`azul-layout/e2e-server`, `json`: layout/src/e2e, layout/src/json.rs), the code generators (`e2e-server`
       # turns on azul-layout's `codegen`, which turns on the `codegen` features of azul-css and azul-core:
       # css/src/codegen, core/src/codegen) and the updater and, through it (`updater` turns on `http`), the engine's
-      # HTTP client (layout/src/http.rs, http_retry.rs: the connector every agent the engine builds uses).
+      # HTTP client (layout/src/http.rs, http_retry.rs: the connector every agent the engine builds uses) and the Fluent
+      # localizer (`azul-layout/fluent`: layout/src/fluent.rs).
       # When the test step's list changes, change this one with it.
       - name: clippy (the feature set the tests compile)
         shell: bash
         run: |
           set -o pipefail
           cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets \
-            --features azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/e2e-json,azul-layout/updater \
+            --features azul-core/serde-json,azul-core/url,azul-layout/json,azul-layout/e2e-server,azul-layout/e2e-json,azul-layout/updater,azul-layout/fluent \
             -- -D warnings 2>&1 | tee clippy-features.txt
 
       # azlin-storage, azlin-compress and azlin-preflate deny the panic family outside tests

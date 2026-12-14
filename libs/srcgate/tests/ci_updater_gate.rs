@@ -9,7 +9,8 @@
 //! (the premise of the check).
 //!
 //! The same holds for the Fluent localizer (`azul-layout/fluent`, layout/src/fluent.rs): its tests ran in
-//! no job until 2026-12-15, and one of them was red from the day it was written.
+//! no job until 2026-12-15, and one of them was red from the day it was written. The clippy step that
+//! lints the feature set of the tests has to carry the same features.
 
 use azul_srcgate::workspace;
 
@@ -102,6 +103,29 @@ fn the_ci_runs_the_layout_tests_with_the_fluent_feature() {
         features.contains(&"azul-layout/fluent"),
         "the Fluent localizer's tests are not run by the CI: --features {features:?}"
     );
+}
+
+/// The clippy step of the feature set of the tests lints every feature the test step passes.
+#[test]
+fn the_ci_lints_every_feature_the_layout_tests_compile() {
+    let workflow = read(".github/workflows/rust.yml");
+    let tests = command_from(
+        &workflow,
+        "cargo test -p azul-css -p azul-core -p azul-layout",
+    )
+    .expect("the CI has a step that runs azul-layout's tests");
+    let clippy = command_from(
+        &workflow,
+        "cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets \\",
+    )
+    .expect("the CI has a clippy step for the feature set of the tests");
+    let linted = feature_list(&clippy);
+    for feature in feature_list(&tests) {
+        assert!(
+            linted.contains(&feature),
+            "the clippy step does not lint `{feature}`, which the test step compiles: --features {linted:?}"
+        );
+    }
 }
 
 /// The premise: the Fluent module and its tests exist behind that feature.
