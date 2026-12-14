@@ -8,6 +8,7 @@
   - --dry-run: the first and the last line are the same sentence (nothing is uploaded before the owner's go, question T2), it contacts no store
     (the Turso address is a name that does not exist) and writes nothing
   - an object of encoding azc1 without an encoder stops with a message
+  - --folder: the same objects as a folder (index.json and blobs/sha384-<hex>), each blob decodes to its digest, the artifacts are { schema, rows }
   - the patched Wasmer: bytes with the sha384 that tools.json pins for the target pass; other bytes, and a target without a pin, stop with a message
 Leaves <work folder>/store.sqlite (the packed store) for the Worker test. Needs the program zstd."""
 import hashlib, json, os, pathlib, sqlite3, subprocess, sys
@@ -126,7 +127,21 @@ azc.write_text(json.dumps({"default": "identity", "kinds": {"webc": "azc1"}}))
 r = subprocess.run([sys.executable, UPLOAD, "--dry-run", str(OUT)], capture_output=True, text=True,
                    env={**{k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}, "AZCI_POLICY": str(azc), "PATH": "/usr/bin:/bin"})
 check(r.returncode != 0 and "no encoder for azc1" in r.stderr, "azc1 without the azci encoder stops with a message")
-# 6. the engine: tools.json pins the sha384 of the patched Wasmer of each target
+# 6. the store as a folder (AZCI_TOOLS=<folder>)
+folder = WORK / "folder-store"
+run("--folder", str(folder), str(OUT), env={"AZCI_POLICY": str(packed)})
+index = json.loads((folder / "index.json").read_text())
+check(index["format"] == 1 and [t["name"] for t in index["tools"]] == ["grep", "sed"], "the folder has an index with the two tools, sorted")
+check(isinstance(index["tables"]["artifacts"], dict) and len(index["tables"]["artifacts"]["rows"]) == 1, "the artifacts are { schema, rows }, as the client reads them")
+check({t["encoding"] for t in index["tools"]} == {"zstd", "identity"}, "the compressible tool is zstd, random bytes stay identity")
+for row in [*index["tools"], *index["tables"]["artifacts"]["rows"]]:
+    blob = (folder / "blobs" / ("sha384-" + row["digest"][7:])).read_bytes()
+    check(len(blob) == row["stored_size"] and row["chunks"] == -(-len(blob) // (512 * 1024)), f"{row['digest'][:19]}: stored_size and chunks say what the file is")
+    plain = subprocess.run(["zstd", "-d", "-c"], input=blob, capture_output=True, check=True).stdout if row["encoding"] == "zstd" else blob
+    check("sha384:" + hashlib.sha384(plain).hexdigest() == row["digest"] and len(plain) == row["size"], f"{row['digest'][:19]} decodes to its digest")
+check(not (folder / "index.json.part").exists(), "no half-written index is left")
+
+# 7. the engine: tools.json pins the sha384 of the patched Wasmer of each target
 engine = b"a native program " * 5000
 (OUT / "files" / "wasmer-7.6.0-x86_64-unknown-linux-gnu").write_bytes(engine)
 pin = WORK / "tools-pin.json"

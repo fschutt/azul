@@ -38,6 +38,8 @@ lists the artifacts of a run (see artifact-llvm.sh).
   upload.py --migrate          bring the tables up to date
   upload.py --recompress       pack the rows that are stored as they are, as store-encoding.json says
   upload.py --dry-run [OUT_DIR] list what would go into the store and the totals; sends nothing
+  upload.py --folder DIR [OUT_DIR]  write the store as a folder instead: DIR/index.json and DIR/blobs/sha384-<hex>, with the same
+                               objects, encodings and checks as an upload. AZCI_TOOLS=DIR makes AzCI use it. No database, no network
 
 The encoder is `azci tool pack <file> --encoding azc1|zstd --out <file>` (AZCI_PACK=<path>
 names the binary). For "zstd" the program `zstd` is the fallback when there is no azci.
@@ -401,6 +403,47 @@ def dry_run(out):
     print(NOT_UPLOADED)
 
 
+def export_folder(out, folder):
+    """The store as a folder of files: blobs/sha384-<hex> (the stored bytes of each object, named by the digest of the plain bytes) and index.json.
+    The layout is the one AzCI reads as a store of its own (AZCI_TOOLS=<folder>) and `azci tool replicate` writes. The blobs come first, the index last,
+    so a folder that has an index is complete."""
+    items = planned(out)  # all are checked before one is written
+    blobs = folder / "blobs"
+    blobs.mkdir(parents=True, exist_ok=True)
+    work = out / "pack-work"
+    now = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+    tools, artifacts, written = [], [], {}
+    for table, label, t, extra, kind, encoding in items:
+        data = plain_bytes(table, t, out)
+        digest = "sha384:" + hashlib.sha384(data).hexdigest()
+        if digest not in written:
+            stored = pack(data, encoding, work)
+            if encoding != "identity" and len(stored) >= len(data) * 0.95:
+                encoding, stored = "identity", data  # less than 5 percent gain: the bytes as they are
+            (blobs / ("sha384-" + digest[7:])).write_bytes(stored)
+            written[digest] = (encoding, len(stored), -(-len(stored) // CHUNK))
+            print(f"wrote {label}: {len(data)} bytes as {len(stored)} ({encoding})", flush=True)
+        encoding, stored_size, chunks = written[digest]
+        if table == "artifacts":
+            row = {k: t[k] for k in ARTIFACT_KEY}
+            row.update(digest=digest, size=len(data), stored_size=stored_size, encoding=encoding, chunks=chunks, uploaded_at=now)
+            artifacts.append(row)
+        else:
+            origin, env = extra
+            row = {"name": t["name"], "version": t["version"], "target": t.get("target", TARGET), "digest": digest, "size": len(data),
+                                  "chunks": chunks, "file": pathlib.Path(t["file"]).name, "source": t["source"], "smoke": t["smoke"], "uploaded_at": now,
+                                  "provenance": origin, "env": env, "encoding": encoding, "stored_size": stored_size}
+            tools.append(row)
+    tools.sort(key=lambda r: (r["name"], r["version"], r["target"]))
+    artifacts.sort(key=lambda r: tuple(r[k] for k in ARTIFACT_KEY))
+    index = {"format": 1, "tools": tools, "tables": {"artifacts": {"schema": None, "rows": artifacts}}}
+    part = folder / "index.json.part"
+    part.write_text(json.dumps(index, indent=1) + "\n")
+    part.replace(folder / "index.json")
+    total = sum(n for _, n, _ in written.values())
+    print(f"folder {folder}: {len(tools)} tools, {len(artifacts)} artifacts, {len(written)} blobs, {total} bytes stored")
+
+
 def upload(db, out):
     items = planned(out)  # all are checked before one is sent
     migrate(db)
@@ -498,6 +541,14 @@ def recompress(db, out):
 
 def main():
     args = sys.argv[1:]
+    if args[:1] == ["--folder"]:
+        if not 2 <= len(args) <= 3:
+            sys.exit(__doc__)
+        out = pathlib.Path(args[2]) if len(args) == 3 else REPO / "azci-out"
+        if not (out / "ingest.json").is_file():
+            sys.exit(f"{out}/ingest.json is missing: run ingest.sh first")
+        export_folder(out, pathlib.Path(args[1]))
+        return
     mode = args.pop(0) if args and args[0] in ("--migrate", "--recompress", "--dry-run") else "upload"
     if len(args) > 1:
         sys.exit(__doc__)
