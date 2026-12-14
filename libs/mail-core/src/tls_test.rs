@@ -3,8 +3,8 @@
 //! server is a loopback stand-in that knows `X25519MLKEM768` only, so a client that starts with
 //! another group is sent a `HelloRetryRequest`, and the server says whether it needed one.
 
-use std::io::Read;
-use std::net::TcpStream;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -201,4 +201,86 @@ fn a_host_the_policy_names_is_reached_with_a_classical_group_and_another_host_is
     // connection, are offered the hybrid groups only.
     assert!(memory.tls().is_strict_for("other.example", azlin_tls::unix_now()));
     assert!(memory.tls().is_strict_for(ANY_HOST, azlin_tls::unix_now()));
+}
+
+/// The last line of the reply the SMTP server `reader` reads: a line `250-...` goes on, a line
+/// `250 ...` ends it.
+fn smtp_reply(reader: &mut BufReader<TcpStream>) -> Result<String, std::io::Error> {
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Err(std::io::Error::other("the server closed the connection"));
+        }
+        if line.as_bytes().get(3) == Some(&b' ') {
+            return Ok(line);
+        }
+    }
+}
+
+/// Moves the SMTP connection `tcp` to TLS: the greeting, EHLO, STARTTLS.
+fn smtp_starttls(tcp: &mut TcpStream) -> Result<(), std::io::Error> {
+    let mut reader = BufReader::new(tcp.try_clone()?);
+    smtp_reply(&mut reader)?;
+    tcp.write_all(b"EHLO probe.invalid\r\n")?;
+    smtp_reply(&mut reader)?;
+    tcp.write_all(b"STARTTLS\r\n")?;
+    let reply = smtp_reply(&mut reader)?;
+    if !reply.starts_with("220") {
+        return Err(std::io::Error::other(format!("no STARTTLS: {}", reply.trim_end())));
+    }
+    Ok(())
+}
+
+/// The handshake of `host` at `port` with a client that offers the hybrid groups only: over TLS
+/// from the first byte, or after STARTTLS when `starttls` says so.
+fn handshake_with(host: &str, port: u16, starttls: bool, memory: &TlsMemory) -> Result<(), std::io::Error> {
+    let config = client_config_remembering(host, None, None, memory).map_err(std::io::Error::other)?;
+    let address = (host, port)
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| std::io::Error::other("the name has no address"))?;
+    let mut tcp = TcpStream::connect_timeout(&address, Duration::from_secs(15))?;
+    tcp.set_read_timeout(Some(Duration::from_secs(15)))?;
+    tcp.set_write_timeout(Some(Duration::from_secs(15)))?;
+    if starttls {
+        smtp_starttls(&mut tcp)?;
+    }
+    let name = ServerName::try_from(host.to_owned()).map_err(std::io::Error::other)?;
+    let mut connection = rustls::ClientConnection::new(config, name).map_err(std::io::Error::other)?;
+    while connection.is_handshaking() {
+        connection.complete_io(&mut tcp)?;
+    }
+    Ok(())
+}
+
+/// Asks the servers of the account presets, from a machine on the internet, whether they take a
+/// hybrid key exchange group: the IMAP servers over TLS, the outgoing servers after STARTTLS. Each
+/// answer is a line that starts with `PROBE`. It talks to the internet, so it is ignored: run it
+/// by hand, or as a step of a run, with
+/// `cargo test -p azlin-mail-core --lib -- --ignored --nocapture probe_the_preset_servers`.
+#[test]
+#[ignore = "talks to the internet"]
+fn probe_the_preset_servers_for_a_hybrid_group() {
+    // The policy is strict for every host, the named ones too: this asks what the server takes.
+    let memory = TlsMemory::new().with_policy(azlin_tls::ClientTls::strict());
+    for (host, port, starttls) in [
+        ("outlook.office365.com", 993, false),
+        ("outlook.office365.com", 995, false),
+        ("smtp.office365.com", 587, true),
+        ("imap.mail.me.com", 993, false),
+        ("smtp.mail.me.com", 587, true),
+        ("imap.gmail.com", 993, false),
+        ("smtp.gmail.com", 465, false),
+        ("imap.fastmail.com", 993, false),
+        ("smtp.fastmail.com", 465, false),
+    ] {
+        match handshake_with(host, port, starttls, &memory) {
+            Ok(()) => println!("PROBE {host}:{port}: hybrid ok"),
+            Err(e) => {
+                let words: String = describe_error(&memory, host, &e).chars().take(110).collect();
+                println!("PROBE {host}:{port}: {words}");
+            }
+        }
+    }
 }
