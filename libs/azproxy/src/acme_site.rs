@@ -521,7 +521,8 @@ impl Responder {
         if !crate::store::valid_site_name(host) || !self.sites_dir.join(host).join("acme.txt").is_file() {
             return None;
         }
-        let Challenge::Token(token) = challenge(&format!("{PATH_PREFIX}{token}")) else { return None };
+        let path = format!("{PATH_PREFIX}{token}");
+        let Challenge::Token(token) = challenge(&path) else { return None };
         let bytes = perm::read_capped(&self.acme_dir.join("account.thumbprint"), THUMBPRINT_FILE_MAX).ok()?;
         let thumbprint = std::str::from_utf8(&bytes).ok()?.trim_end_matches('\n');
         let ok = thumbprint.len() == THUMBPRINT_LEN && thumbprint.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');

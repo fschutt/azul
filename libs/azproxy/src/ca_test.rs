@@ -144,16 +144,16 @@ fn tlv(bytes: &[u8]) -> (u8, &[u8], &[u8], &[u8]) {
 
 /// What a certificate request says: the public key, the signed part, the signature algorithm, the signature (DER), the subject and the
 /// attributes.
-struct Csr {
-    public: Vec<u8>,
-    info: Vec<u8>,
-    algorithm: Vec<u8>,
-    signature: Vec<u8>,
-    subject: Vec<u8>,
-    attributes: Vec<u8>,
+pub struct Csr {
+    pub public: Vec<u8>,
+    pub info: Vec<u8>,
+    pub algorithm: Vec<u8>,
+    pub signature: Vec<u8>,
+    pub subject: Vec<u8>,
+    pub attributes: Vec<u8>,
 }
 
-fn read_csr(csr: &[u8]) -> Csr {
+pub fn read_csr(csr: &[u8]) -> Csr {
     let (tag, _, body, rest) = tlv(csr);
     assert_eq!((tag, rest.len()), (0x30, 0), "a request is one sequence");
     let (_, info_whole, info, after) = tlv(body);

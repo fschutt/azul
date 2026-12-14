@@ -740,7 +740,7 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
 /// The line for a server that left a network or was removed without `--uninstall` while the owner's computer has an ACME account: the
 /// account key is still on that server, and a new one makes it good for nothing.
 pub(crate) fn acme_key_left(name: &str, command: &str) -> String {
-    format!("Next: {command}   ({name} still holds the account key of the certificate authority; a new account makes it good for nothing, and the servers that stay get the new key)\n")
+    format!("Next: {command}   (the account key of the certificate authority is still on {name}; a new account makes it good for nothing, and the servers that stay get the new key)\n")
 }
 
 #[cfg(not(feature = "install"))]
