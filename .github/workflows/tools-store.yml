@@ -9,7 +9,7 @@ name: tools store
 #
 #   dry-run     lists what would go into the store and the totals; sends nothing and contacts no store
 #   folder      writes the store as a folder (index.json and blobs/), packed as store-encoding.json says, reads it back with azci and hands it over as the
-#               artifact azci-store (seven days). For a machine that cannot reach the store: the owner downloads it and sets AZCI_TOOLS=<folder>.
+#               artifact azci-store, and the azci that did it as the artifact azci-bin (seven days). For a machine that cannot reach the store: the owner downloads it and sets AZCI_TOOLS=<folder>.
 #               No secrets, no store, nothing is uploaded.
 #   migrate     brings the tables and columns of the store up to date
 #   upload      sends the tools and artifacts that passed (the files come from ingest)
@@ -104,6 +104,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+      - name: Hand the azci that wrote and read it over
+        if: inputs.mode == 'folder'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: azci-bin
+          path: azci-bin
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Hand azci-out to the job write
         if: inputs.mode == 'upload'
