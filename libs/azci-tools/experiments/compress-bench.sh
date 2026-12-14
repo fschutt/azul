@@ -76,4 +76,36 @@ echo "=================== compression (the big artifacts)"
 big=()
 for f in "$O"/*; do [ "$(stat -L -c %s "$f")" -ge 200000000 ] && big+=("$(basename "$f")=$f"); done
 [ ${#big[@]} -gt 0 ] && python3 -I "$HERE/compress-bench.py" "${big[@]}"
+echo "=================== what the store writes: azci tool pack (the writer of upload.py), one line per object and setting"
+# The sizes of the table above come from the zstd program and from libs/compress. A store is written by `azci tool pack` (azc1: segments of 16 MiB; zstd: one frame, window 2^27),
+# and read by the decoder of azci (encoding.rs, the same decoders as the bench above). So the rule for the kinds of the store is taken from this section.
+# KIND is the kind of upload.py: webc, wasm, engine, archive, artifact. The sample of artifacts: the 3 largest and the 2 smallest of each run, not all of them.
+(cd "$REPO" && cargo build --release -p azlin-azci --no-default-features > "$T/azci-build.log" 2>&1; echo "azci build: cargo exit $?"; grep -a -m3 '^error' "$T/azci-build.log" | cut -c1-200)
+AZ="$(find "${CARGO_TARGET_DIR:-$REPO/target}" -path '*release/azci' -type f -perm -u+x 2>/dev/null | head -n 1)"
+if [ -x "${AZ:-}" ]; then
+  echo "RESULT | writer | $(stat -c %s "$AZ") bytes | $(git -C "$REPO" rev-parse --short=12 HEAD)"
+  gzip -1 -c "$O/rustc.wasm" 2>/dev/null | head -c 60000000 > "$T/tmp/sample-archive.tar.gz"   # a stand-in for an archive that is compressed already (a tar.gz of a tool)
+  ln -sf "$T/tmp/sample-archive.tar.gz" "$O/sample-archive.tar.gz"
+  kind_of() { case "$1" in *.webc) echo webc ;; rustc.wasm | cargo.wasm) echo wasm ;; wasmer-*) echo engine ;; *.tar.gz) echo archive ;; *artifact*) echo artifact ;; *) echo other ;; esac; }
+  pack_one() { # <kind> <name> <file> <encoding> <level>
+    local t0 plain line
+    plain="$(stat -L -c %s "$3")"; t0=$SECONDS
+    line="$(timeout 3000 "$AZ" tool pack "$(readlink -f "$3")" --encoding "$4" --level "$5" --out "$T/tmp/pack.out" 2>&1 | tail -n 1)"
+    echo "RESULT | pack | $1 | $2 | $4 level $5 | plain $plain | answer: ${line:0:100} | stored file $(stat -c %s "$T/tmp/pack.out" 2>/dev/null) | $((SECONDS - t0)) s (packs and unpacks to check)"
+  }
+  mapfile -t samples < <(for f in "$O"/*; do n="$(basename "$f")"; echo "$(stat -L -c %s "$f") $n"; done | sort -rn | awk '{print $2}')
+  art_big=0; art_small_list="$(for f in "$O"/*; do n="$(basename "$f")"; case "$n" in *artifact*) echo "$(stat -L -c %s "$f") $n" ;; esac; done | sort -n | head -n 2 | awk '{print $2}')"
+  for n in "${samples[@]}"; do
+    k="$(kind_of "$n")"
+    if [ "$k" = artifact ]; then
+      case " $art_small_list " in *" $n "*) ;; *) art_big=$((art_big + 1)); [ "$art_big" -gt 6 ] && continue ;; esac
+    fi
+    for setting in "zstd 19" "zstd 3" "azc1 19" "azc1 3"; do
+      read -r enc lvl <<< "$setting"
+      pack_one "$k" "$n" "$O/$n" "$enc" "$lvl"
+    done
+  done
+else
+  echo "RESULT | pack | no azci binary: see $T/azci-build.log"
+fi
 echo "=================== done"
