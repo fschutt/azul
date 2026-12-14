@@ -31,7 +31,7 @@ build() { # build <name> <cargo args...>
   s=$(now)
   AZCI_COMMIT="$HEAD_SHA" cargo build --profile $PROFILE "$@" > "$OUT/build-$name.txt" 2>&1
   code=$?
-  note "build $name exit $code seconds $(( $(now) - s )) errors $(grep -c '^error' "$OUT/build-$name.txt") warnings in libs/azci/src $(grep -c -e '--> libs/azci/src/' "$OUT/build-$name.txt")"
+  note "build $name exit $code seconds $(( $(now) - s )) errors $(grep -cE '^error(\[|: could not compile)' "$OUT/build-$name.txt") warnings in libs/azci/src $(grep -c -e '--> libs/azci/src/' "$OUT/build-$name.txt")"
   [ "$code" = 0 ] || { grep -E '^error' -A12 "$OUT/build-$name.txt" | head -n 80; return 1; }
 }
 
@@ -52,7 +52,7 @@ s=$(now)
 cargo test --profile $PROFILE -p azlin-azci --no-default-features --features metrics-db --no-fail-fast > "$OUT/test.txt" 2>&1
 code=$?
 passed=$(grep -h '^test result:' "$OUT/test.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')
-note "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(grep -c '^error' "$OUT/test.txt")"
+note "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(grep -cE '^error(\[|: could not compile)' "$OUT/test.txt")"
 grep -E '^test .* FAILED$' "$OUT/test.txt" | head -n 40 | sed 's/^/PLATPROOF /'
 grep -E '^error' -A12 "$OUT/test.txt" | head -n 60
 
