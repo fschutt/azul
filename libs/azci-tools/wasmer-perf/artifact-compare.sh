@@ -14,13 +14,15 @@
 # PERF_RUN: an engine with the LLVM backend and symbols: it compiles l1r and runs the profile (perf record, groups of perf-classify.py).
 # If an artifact is not usable by the engine its cache file is replaced by a Cranelift compile; the check after the rounds says so and the variant is NOT compared.
 # ROUNDS (5), JOBS (4), BUDGET_S (5400: no new round starts later), PROFILE (1).
+# MEM=1: after the rounds, 1 and MEMN (4) concurrent cargo builds per variant with the Rss and Pss of every wasmer process (is the code of an artifact shared between processes?).
+#   The memory run: WORKLOADS=cargo ROUNDS=0 V1=0 PROFILE=0 MEM=1.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 set -uo pipefail
 . "$HERE/common.sh"
 wp_setup acmp
 wp_tools_branch || exit 1
 STORE_RUN="${STORE_RUN:-49031139167}"; PERF_RUN="${PERF_RUN:?PERF_RUN, an engine run that has the LLVM backend}"; ARTIFACT_RUN="${ARTIFACT_RUN:-49018810775}"
-WORKLOADS="${WORKLOADS:-cargo clang}"; SET="${SET:-regex}"; ROUNDS="${ROUNDS:-5}"; JOBS="${JOBS:-4}"; BUDGET_S="${BUDGET_S:-5400}"; V1="${V1:-1}"; PROFILE="${PROFILE:-1}"
+WORKLOADS="${WORKLOADS:-cargo clang}"; SET="${SET:-regex}"; ROUNDS="${ROUNDS:-5}"; JOBS="${JOBS:-4}"; BUDGET_S="${BUDGET_S:-5400}"; V1="${V1:-1}"; PROFILE="${PROFILE:-1}"; MEM="${MEM:-0}"; MEMN="${MEMN:-4}"
 [ "$(uname -m)" = x86_64 ] || { echo "RESULT | acmp | not run | x86-64 only (the stored artifacts of run $ARTIFACT_RUN are x86-64-v3)"; exit 0; }
 wp_engine "$STORE_RUN" "$T/engine-store" || exit 1; W="$WP_ENGINE_FILE"
 wp_engine "$PERF_RUN" "$T/engine-perf" || exit 1; WP="$WP_ENGINE_FILE"
@@ -180,6 +182,24 @@ if case " $WORKLOADS " in *" cargo "*) true;; *) false;; esac; then
   done
   awk -v a="$(medv ${TS[l1r]:-})" -v b="$(medv ${TS[l3r]:-})" 'BEGIN{ if (a + 0 > 0 && b + 0 > 0) printf "RESULT | acmp | cargo | ratio | rustc.wasm v1 / v3 = %.3f (l1r %.2f s, l3r %.2f s)\n", a / b, a, b }'
   echo "RESULT | acmp | cargo | rlib digests (equal means the same bytes of every rlib): $(for v in "${VARS[@]}"; do printf '%s %s; ' "$v" "${MD[$v]:-n/a}"; done)"
+  if [ "$MEM" = 1 ]; then
+    echo "--- memory: 1 and $MEMN builds at once per variant (every build has its own target dir; the homes have run once above); progs/memsample.py reads /proc/<pid>/smaps_rollup every 0.5 s"
+    for v in "${VARS[@]}"; do
+      for n in 1 "$MEMN"; do
+        pids=()
+        t0=$SECONDS
+        for k in $(seq 1 "$n"); do
+          mapfile -t cmd < <(cargo_cmd "$W" "$T/home-$v" "td-$v-mem$n-$k")
+          "${cmd[@]}" > "$T/log/mem-$v-$n-$k.log" 2>&1 &
+          pids+=($!)
+        done
+        python3 -I "$HERE/progs/memsample.py" "cargo $v, $n at once" 0.5 "${pids[@]}"
+        wait
+        fin=0; for k in $(seq 1 "$n"); do grep -q Finished "$T/log/mem-$v-$n-$k.log" && fin=$((fin + 1)); done
+        echo "RESULT | acmp | mem | cargo $v | $n at once | $fin of $n finished | all done after $((SECONDS - t0)) s"
+      done
+    done
+  fi
 fi
 
 # ----------------------------------------------------------------- clang
