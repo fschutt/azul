@@ -1,0 +1,5 @@
+{
+  "about": "Artifacts that store-publish.sh prepare leaves out of the list, with the reason. A rule matches when every key of match equals the artifact's value (compiler: the value starts with it). The dry run prints the exclusions by name.",
+  "why_empty_now": "The rule for the Arm LLVM artifacts is gone. Their load time of 38 s was not the artifact. It was the libgcc 12 of the node (ubuntu-22.04-arm, CPU part 0xd84, run 49027030598; 99.36 percent of the samples in _Unwind_Find_FDE, run 49027549737). The same engine and artifacts on a libgcc 14 node (ubuntu-24.04-arm, CPU part 0xd49) load rustc in 0.26 s (run 49028234346). The cause in the unwinder is our reading of the source, not measured. A node that loads LLVM artifacts needs libgcc 13 or newer (Ubuntu 24.04, Debian 13).",
+  "exclude": []
+}
