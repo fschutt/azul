@@ -204,13 +204,16 @@ fn jmap_code(e: &JmapError, id: &str) -> String {
     }
 }
 
+/// Reads the bytes free on the disk at a path, `None` when it cannot.
+pub type FreeReading = Box<dyn Fn(&Path) -> Option<u64>>;
+
 /// The engine of one program run.
 pub struct Engine {
     paths: Paths,
     clock: Box<dyn Clock>,
     connect: Box<dyn JmapConnect>,
     entropy: Box<dyn Entropy>,
-    free: Box<dyn Fn(&Path) -> Option<u64>>,
+    free: FreeReading,
     journal: Journal,
     spool: Spool,
     started: u64,
@@ -257,7 +260,7 @@ impl Engine {
     }
 
     /// Replaces the free-space reading (a test pretends the disk is full).
-    pub fn set_free(&mut self, free: Box<dyn Fn(&Path) -> Option<u64>>) {
+    pub fn set_free(&mut self, free: FreeReading) {
         self.free = free;
     }
 

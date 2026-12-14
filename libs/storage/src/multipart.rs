@@ -180,12 +180,8 @@ pub fn in_parallel<T: Send, E: Send>(
     for slot in slots.into_inner().unwrap_or_else(PoisonError::into_inner) {
         match slot {
             Some(Ok(value)) => out.push(value),
-            Some(Err(e)) => {
-                if first_error.is_none() {
-                    first_error = Some(e);
-                }
-            }
-            None => {}
+            Some(Err(e)) if first_error.is_none() => first_error = Some(e),
+            Some(Err(_)) | None => {}
         }
     }
     match first_error {

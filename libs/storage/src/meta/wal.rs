@@ -2124,7 +2124,7 @@ impl<B: Bucket, S: Sealer> MetaStore<B, S> {
             let orphans: Vec<String> = listed
                 .into_iter()
                 .filter(|listed| !known.contains(&listed.key))
-                .filter(|listed| listed.modified.map_or(true, |at| at + min_age <= now))
+                .filter(|listed| listed.modified.is_none_or(|at| at + min_age <= now))
                 .map(|listed| listed.key)
                 .collect();
             if orphans.is_empty() {

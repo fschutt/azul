@@ -276,7 +276,7 @@ pub struct ListRequest {
     /// Entries (objects and folders) per page; 0 means [`DEFAULT_PAGE_SIZE`].
     pub max_keys: u32,
     /// Ask the bucket again (a user's refresh, F5): a drive that answers listings from a copy
-    /// - an encrypted drive's index - reads the bucket first, its poll time aside. A plain
+    /// (an encrypted drive's index) reads the bucket first, its poll time aside. A plain
     /// bucket lists from the bucket anyway.
     pub refresh: bool,
 }

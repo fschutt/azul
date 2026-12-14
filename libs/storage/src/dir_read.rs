@@ -125,7 +125,7 @@ pub fn stat_item(path: &Path) -> Option<(ItemKind, Option<u64>, Option<u64>)> {
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs());
-    Some((kind, (kind == ItemKind::File).then(|| meta.len()), modified))
+    Some((kind, (kind == ItemKind::File).then_some(meta.len()), modified))
 }
 
 /// `read_dir` with the kinds it reports: what every platform but macOS uses (and macOS's tests,
@@ -175,7 +175,7 @@ pub(crate) fn read_portable(
             #[cfg(windows)]
             let (size, modified) = match entry.metadata() {
                 Ok(meta) => (
-                    (kind == ItemKind::File).then(|| meta.len()),
+                    (kind == ItemKind::File).then_some(meta.len()),
                     meta.modified()
                         .ok()
                         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())

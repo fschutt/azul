@@ -1802,6 +1802,12 @@ mod sys {
         }
     }
 
+    // The `libc::stat` fields have a different width on each platform. `st_mode` and the `S_IF*`
+    // bits are u16 on macOS and u32 on Linux. `st_dev` is i32 on macOS and u64 on Linux. `st_nlink`
+    // is u16 on macOS, u32 on Linux aarch64 and u64 on Linux x86-64. The time fields are i32 on
+    // some 32-bit targets. Every cast below does nothing on Linux x86-64 and is needed on another
+    // target, so Clippy on Linux x86-64 calls it unnecessary.
+    #[allow(clippy::unnecessary_cast)]
     fn stat_of(st: &libc::stat) -> Stat {
         let mode = st.st_mode as u32;
         let fmt = mode & (libc::S_IFMT as u32);

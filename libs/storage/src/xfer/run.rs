@@ -19,6 +19,9 @@ use crate::{
     BatchMove, BatchPut, Drive, DriveError, ObjectInfo, Precondition,
 };
 
+/// One rename of a plan: from, to.
+type PlannedMove<'a> = &'a (String, String);
+
 /// Where a running transfer is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Progress {
@@ -521,7 +524,7 @@ pub fn run(
     }
     // A folder is renamed as a whole; the files go in one batch (an encrypted drive changes its
     // index once for all of them, a bucket copies them side by side).
-    let (folder_moves, file_moves): (Vec<&(String, String)>, Vec<&(String, String)>) =
+    let (folder_moves, file_moves): (Vec<PlannedMove<'_>>, Vec<PlannedMove<'_>>) =
         plan.moves.iter().partition(|(from, _)| from.ends_with('/'));
     for (from, to) in folder_moves {
         if ctl.cancelled() {

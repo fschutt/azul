@@ -385,6 +385,9 @@ pub fn move_by_copy<D: Drive + ?Sized>(
     results
 }
 
+/// The outcome of one item of a batch: the etag the target answered, if it did.
+type BatchOutcome = Result<Option<String>, DriveError>;
+
 /// [`Drive::put_from_many`] with [`PARALLEL_FILES`] files in flight at once, each through
 /// [`Drive::put_from`] or [`Drive::put_from_if`]: one result per item, in order.
 pub fn put_from_parallel<D: Drive + ?Sized>(
@@ -394,7 +397,7 @@ pub fn put_from_parallel<D: Drive + ?Sized>(
     let count = items.len();
     let queue: Mutex<Vec<(usize, &mut BatchStream<'_>)>> =
         Mutex::new(items.iter_mut().enumerate().rev().collect());
-    let done: Mutex<Vec<Option<Result<Option<String>, DriveError>>>> =
+    let done: Mutex<Vec<Option<BatchOutcome>>> =
         Mutex::new(vec![None; count]);
     std::thread::scope(|scope| {
         for _ in 0..PARALLEL_FILES.min(count) {
@@ -426,7 +429,7 @@ fn copy_each<D: Drive + ?Sized>(
     items: &[BatchMove<'_>],
     check_targets: bool,
 ) -> Vec<Result<Option<String>, DriveError>> {
-    let copied: Mutex<Vec<Option<Result<Option<String>, DriveError>>>> =
+    let copied: Mutex<Vec<Option<BatchOutcome>>> =
         Mutex::new(vec![None; items.len()]);
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {

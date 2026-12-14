@@ -234,11 +234,14 @@ impl From<io::Error> for OpsError {
     }
 }
 
+/// The callback of [`Control::on_progress`]: `(done, total)`.
+type ProgressCallback<'a> = Box<dyn FnMut(u64, Option<u64>) + Send + 'a>;
+
 /// A stop flag, a progress callback and the total the progress is of. Nothing in it is required:
 /// [`Control::none`] never stops a verb and reports nothing.
 pub struct Control<'a> {
     cancel: Option<&'a AtomicBool>,
-    progress: Option<Mutex<Box<dyn FnMut(u64, Option<u64>) + Send + 'a>>>,
+    progress: Option<Mutex<ProgressCallback<'a>>>,
     total: AtomicU64,
 }
 

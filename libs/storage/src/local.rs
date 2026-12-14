@@ -498,6 +498,10 @@ impl LocalDrive {
     /// `body` as the file `name` of `dir` (the folder of `key`): refused where a folder has the
     /// name, else put in place whole or not at all - and, when `condition` is asked, only if the
     /// name still holds what it says, in the one step that puts the file in place.
+    ///
+    /// The arguments are what each of its three callers has at hand. A struct for them would only
+    /// be built and taken apart again.
+    #[allow(clippy::too_many_arguments)]
     fn write_into(
         &self,
         key: &str,

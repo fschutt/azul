@@ -1037,6 +1037,10 @@ pub fn copy_object(
 /// [`copy_object_guarded`] that tells `progress` the bytes of this object copied so far, on this
 /// thread, as they come - and stops, with [`DriveError::Cancelled`], once `stop` says so (and
 /// hears the same bytes, from the thread that moves them).
+///
+/// Its arguments are those of [`copy_object_when`] and `progress`, in the order of the other
+/// `copy_object_*` functions.
+#[allow(clippy::too_many_arguments)]
 pub fn copy_object_relayed(
     source: &dyn Drive,
     key: &str,

@@ -445,6 +445,9 @@ pub fn multipart_etag(parts: &[(usize, String)]) -> Option<String> {
     Some(format!("{hex}-{}", parts.len()))
 }
 
+/// Signs a HEAD of a key for an endpoint: `probe(endpoint, key)`.
+type ProbeSigner<'a> = &'a dyn Fn(&str, &str) -> Result<HttpCall, DriveError>;
+
 /// One request of an [`S3Drive`] as its [`Router`] sends it: what it is about, and how to sign
 /// it for an endpoint (SigV4 signs the host, so every endpoint tried gets its own signature).
 pub struct Routed<'a> {
@@ -453,7 +456,7 @@ pub struct Routed<'a> {
     endpoint: &'a str,
     sign: &'a dyn Fn(&str) -> Result<HttpCall, DriveError>,
     /// Signs a HEAD of another key for an endpoint ([`Routed::probe_for`]).
-    probe: Option<&'a dyn Fn(&str, &str) -> Result<HttpCall, DriveError>>,
+    probe: Option<ProbeSigner<'a>>,
     /// Whether it may be sent again ([`Idempotency::Safe`] unless the drive says otherwise).
     idempotency: Idempotency,
 }
