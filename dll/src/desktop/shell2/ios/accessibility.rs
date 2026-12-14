@@ -254,8 +254,8 @@ unsafe fn make_element(
     if !label.is_null() {
         let _: () = msg_send![obj, setAccessibilityLabel: label];
     }
-    if let Some(value) = element.value.as_deref() {
-        let value = ns_string(value);
+    if let Some(value) = crate::desktop::shell2::common::ios_logic::element_value(element) {
+        let value = ns_string(&value);
         if !value.is_null() {
             let _: () = msg_send![obj, setAccessibilityValue: value];
         }
@@ -329,7 +329,7 @@ fn traits_for(element: &azul_layout::managers::a11y_snapshot::A11yElement) -> u6
         if element.disabled {
             traits |= UIAccessibilityTraitNotEnabled;
         }
-        if element.checked == Some(true) || element.selected {
+        if crate::desktop::shell2::common::ios_logic::selected_trait(element) {
             traits |= UIAccessibilityTraitSelected;
         }
 

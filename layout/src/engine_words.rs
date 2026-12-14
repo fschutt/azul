@@ -79,6 +79,17 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
     ("azul-table-select", "Select", "Auswahl"),
     ("azul-table-rows", "Rows", "Zeilen"),
     ("azul-table-columns", "Columns", "Spalten"),
+    // the phones' element list: a box that covers other boxes and has some of them ticked (the header box of a table)
+    ("azul-a11y-checked-mixed", "Partially checked", "Teilweise ausgew\u{00E4}hlt"),
+    // the other states the phones' element list says in words: they have no flag on Android and no trait on iOS
+    ("azul-a11y-expanded", "Expanded", "Aufgeklappt"),
+    ("azul-a11y-collapsed", "Collapsed", "Zugeklappt"),
+    ("azul-a11y-readonly", "Read only", "Schreibgesch\u{00FC}tzt"),
+    ("azul-a11y-busy", "Busy", "Besch\u{00E4}ftigt"),
+    ("azul-a11y-protected", "Protected", "Gesch\u{00FC}tzt"),
+    ("azul-a11y-sorted-ascending", "Sorted ascending", "Aufsteigend sortiert"),
+    ("azul-a11y-sorted-descending", "Sorted descending", "Absteigend sortiert"),
+    ("azul-a11y-multiselectable", "Multiple selection", "Mehrfachauswahl"),
 ];
 
 /// The engine's word for `key` in `language` (a BCP 47 tag: `de-DE`): German for a `de` language, English for every other one;

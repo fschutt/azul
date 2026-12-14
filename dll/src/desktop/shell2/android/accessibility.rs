@@ -7,7 +7,8 @@
 //!   `LayoutWindow`. Reads use a mutex-protected [`A11ySnapshot`] and inbound actions push to
 //!   [`A11yActionQueue`] for the loop thread, avoiding data races with layout.
 //! - Wire format: `nativeDescribeNode` packs one `\u{1}`-separated `String` per node to avoid
-//!   multiple JNI round trips (`label|value|className|left|top|right|bottom|actions|flags|childIds`).
+//!   multiple JNI round trips (`label|value|className|left|top|right|bottom|actions|flags|childIds`, and for a node, not the host,
+//!   `|stateDescription` after them: the phrase of the states the flags have no bit for).
 //!   Bounds are view-local physical pixels (Java adds screen offsets). `actions` and `flags` use
 //!   Azul bitmasks translated by Java so Android constant changes cannot silently shift them.
 
@@ -35,17 +36,13 @@ pub const ACT_CLEAR_FOCUS: i32 = 1 << 2;
 pub const ACT_SCROLL_FORWARD: i32 = 1 << 3;
 pub const ACT_SCROLL_BACKWARD: i32 = 1 << 4;
 
-// Node flags (Rust -> Java)
+// Node flags (Rust -> Java): `android_core::a11y_wire`, host-tested.
 
-pub const FLAG_FOCUSABLE: i32 = 1 << 0;
-pub const FLAG_FOCUSED: i32 = 1 << 1;
-pub const FLAG_ENABLED: i32 = 1 << 2;
-pub const FLAG_CHECKABLE: i32 = 1 << 3;
-pub const FLAG_CHECKED: i32 = 1 << 4;
-pub const FLAG_EDITABLE: i32 = 1 << 5;
-pub const FLAG_CLICKABLE: i32 = 1 << 6;
-pub const FLAG_SCROLLABLE: i32 = 1 << 7;
-pub const FLAG_SELECTED: i32 = 1 << 8;
+#[cfg(feature = "a11y")]
+pub use crate::desktop::shell2::android_core::a11y_wire::{
+    FLAG_CHECKABLE, FLAG_CHECKED, FLAG_CHECKED_MIXED, FLAG_CLICKABLE, FLAG_EDITABLE, FLAG_ENABLED, FLAG_FOCUSABLE,
+    FLAG_FOCUSED, FLAG_PASSWORD, FLAG_SCROLLABLE, FLAG_SELECTED,
+};
 
 // Verb IDs (Java -> Rust), already translated from Android constants by Java.
 
@@ -181,34 +178,11 @@ impl AndroidAccessibilityAdapter {
             actions |= ACT_SCROLL_BACKWARD;
         }
 
-        let mut flags = 0;
-        if element.focusable {
-            flags |= FLAG_FOCUSABLE;
-        }
-        if element.focused {
-            flags |= FLAG_FOCUSED;
-        }
-        if !element.disabled {
-            flags |= FLAG_ENABLED;
-        }
-        if element.checked.is_some() {
-            flags |= FLAG_CHECKABLE;
-        }
-        if element.checked == Some(true) {
-            flags |= FLAG_CHECKED;
-        }
-        if element.editable {
-            flags |= FLAG_EDITABLE;
-        }
-        if element.selected {
-            flags |= FLAG_SELECTED;
-        }
-        if actions & ACT_CLICK != 0 {
-            flags |= FLAG_CLICKABLE;
-        }
-        if actions & (ACT_SCROLL_FORWARD | ACT_SCROLL_BACKWARD) != 0 {
-            flags |= FLAG_SCROLLABLE;
-        }
+        let flags = crate::desktop::shell2::android_core::a11y_wire::node_flags(
+            element,
+            actions & ACT_CLICK != 0,
+            actions & (ACT_SCROLL_FORWARD | ACT_SCROLL_BACKWARD) != 0,
+        );
 
         let children = element
             .children
@@ -228,6 +202,7 @@ impl AndroidAccessibilityAdapter {
             actions.to_string(),
             flags.to_string(),
             children,
+            sanitize(crate::desktop::shell2::android_core::a11y_wire::state_description(element)),
         ]))
     }
 

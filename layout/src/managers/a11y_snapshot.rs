@@ -95,10 +95,18 @@ pub struct A11yElement {
     pub focusable: bool,
     /// Currently has keyboard focus.
     pub focused: bool,
-    /// Text can be edited in place.
+    /// Text can be edited in place. A field the app marked read only is not.
     pub editable: bool,
-    /// `Some(true)` / `Some(false)` for checkable elements, `None` otherwise.
-    pub checked: Option<bool>,
+    /// The element holds protected content (a password): the platform's own flag says it, and its text is not in [`Self::value`].
+    pub protected: bool,
+    /// What a checkable element is: `None` for an element that is not one.
+    pub checked: Option<A11yChecked>,
+    /// What a screen reader says of the states the platforms' own flags cannot carry, in the window's language: a box with some of what it
+    /// covers ticked (`CheckedMixed`), an expanded or collapsed row, a read only or busy or protected element, the direction a column is
+    /// sorted in, a list that takes more than one choice ([`state_phrase`]), the words joined with commas; `None` for an element with none
+    /// of them. Android has a checked flag and no third state before its API 36, and no flag for the others, iOS has no checked trait
+    /// at all: both say this phrase as the element's state (Android's `stateDescription`, iOS's `accessibilityValue`).
+    pub state_word: Option<String>,
     /// The element is selected (a row, a tab, an option): `TalkBack` says "selected" and
     /// `VoiceOver` adds the selected trait.
     pub selected: bool,
@@ -106,7 +114,68 @@ pub struct A11yElement {
     pub disabled: bool,
 }
 
+/// The key of the word a mixed box is told by (`engine_words`).
+pub const MIXED_WORD_KEY: &str = "azul-a11y-checked-mixed";
+
+/// How a checkable element is checked: the three states of a box that covers other boxes (the header box of a table).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum A11yChecked {
+    /// Not checked.
+    Unchecked,
+    /// Checked.
+    Checked,
+    /// Some of what the box covers is checked and some is not.
+    Mixed,
+}
+
+/// The states the phones' flags cannot carry and the key of the word each is told by (`engine_words`), in the order the phrase says
+/// them.
+static STATE_WORD_KEYS: [(AccessibilityState, &str); 9] = [
+    (AccessibilityState::CheckedMixed, MIXED_WORD_KEY),
+    (AccessibilityState::Expanded, "azul-a11y-expanded"),
+    (AccessibilityState::Collapsed, "azul-a11y-collapsed"),
+    (AccessibilityState::Readonly, "azul-a11y-readonly"),
+    (AccessibilityState::Busy, "azul-a11y-busy"),
+    (AccessibilityState::Protected, "azul-a11y-protected"),
+    (AccessibilityState::SortedAscending, "azul-a11y-sorted-ascending"),
+    (AccessibilityState::SortedDescending, "azul-a11y-sorted-descending"),
+    (AccessibilityState::Multiselectable, "azul-a11y-multiselectable"),
+];
+
+/// What a screen reader says of `states` (and of `checked`, for a mixed box) beside the flags of the platform: the word `say` gives for
+/// the key of each state in [`STATE_WORD_KEYS`], joined with commas. `None` when none of them is there.
+///
+/// A mixed box counts by `checked`, not by the list: a box declared both ticked and mixed is the one `checked` says it is.
+#[must_use]
+pub fn state_phrase(
+    states: &[AccessibilityState],
+    checked: Option<A11yChecked>,
+    say: &dyn Fn(&str) -> String,
+) -> Option<String> {
+    let words: Vec<String> = STATE_WORD_KEYS
+        .iter()
+        .filter(|(state, _)| match state {
+            AccessibilityState::CheckedMixed => checked == Some(A11yChecked::Mixed),
+            other => states.contains(other),
+        })
+        .map(|(_, key)| say(key))
+        .collect();
+    (!words.is_empty()).then(|| words.join(", "))
+}
+
 impl A11yElement {
+    /// Is this element checked? A mixed box is not.
+    #[must_use]
+    pub fn is_checked(&self) -> bool {
+        self.checked == Some(A11yChecked::Checked)
+    }
+
+    /// Is this element a box with some of what it covers checked?
+    #[must_use]
+    pub fn is_mixed(&self) -> bool {
+        self.checked == Some(A11yChecked::Mixed)
+    }
+
     /// Does this element accept `action`?
     #[must_use]
     pub fn supports(&self, action: &AccessibilityAction) -> bool {
@@ -245,15 +314,16 @@ impl A11ySnapshot {
                 let mut checked = None;
                 let mut disabled = false;
                 let mut selected = false;
+                let declared_states: &[AccessibilityState] =
+                    node_data.get_accessibility_info().map_or(&[], |info| info.states.as_ref());
                 if let Some(info) = node_data.get_accessibility_info() {
                     for state in info.states.as_ref() {
                         match state {
                             AccessibilityState::Selected => selected = true,
-                            AccessibilityState::CheckedTrue => checked = Some(true),
-                            AccessibilityState::CheckedFalse => checked = Some(false),
-                            // The snapshot has two checked states: a box with some of its things ticked is told as not checked,
-                            // as far as the Android and iOS bridges go. AccessKit's tree (desktop) says "mixed".
-                            AccessibilityState::CheckedMixed => checked = Some(false),
+                            AccessibilityState::CheckedTrue => checked = Some(A11yChecked::Checked),
+                            AccessibilityState::CheckedFalse => checked = Some(A11yChecked::Unchecked),
+                            // AccessKit's tree (desktop) says "mixed" too: a box with some of what it covers ticked.
+                            AccessibilityState::CheckedMixed => checked = Some(A11yChecked::Mixed),
                             AccessibilityState::Unavailable => disabled = true,
                             _ => {}
                         }
@@ -261,12 +331,25 @@ impl A11ySnapshot {
                 }
                 for attr in node_data.attributes().as_ref() {
                     match attr {
-                        AttributeType::CheckedTrue => checked = Some(true),
-                        AttributeType::CheckedFalse => checked = Some(false),
+                        AttributeType::CheckedTrue => checked = Some(A11yChecked::Checked),
+                        AttributeType::CheckedFalse => checked = Some(A11yChecked::Unchecked),
                         AttributeType::Disabled => disabled = true,
                         _ => {}
                     }
                 }
+                // The words of the states the platforms have no flag for, said as the window says its words: the app's own message of
+                // the id, else the engine's (`engine_words`).
+                let say = |key: &str| match translate {
+                    Some(say) => (say.0)(key, None),
+                    None => crate::engine_words::engine_word(key, "")
+                        .map_or_else(|| key.to_string(), str::to_string),
+                };
+                let state_word = state_phrase(declared_states, checked, &say);
+                // A field the app marked read only takes no typing, and a protected one gives its text to nobody: the platform's own
+                // flag says it, and the text (the engine's own mask, or an app's plain text) stays out of the list.
+                let editable = editable && !declared_states.contains(&AccessibilityState::Readonly);
+                let protected = declared_states.contains(&AccessibilityState::Protected);
+                let value = if protected { None } else { value };
 
                 let actions = supported_actions(node_data, scroll_manager, *dom_id, node_id);
 
@@ -285,8 +368,10 @@ impl A11ySnapshot {
                     focusable: node_data.is_focusable(),
                     focused: focused == Some((*dom_id, node_id)),
                     editable,
+                    protected,
                     checked,
                     selected,
+                    state_word,
                     disabled,
                 });
             }
@@ -603,3 +688,7 @@ const fn node_type_to_role(node_type: &NodeType) -> AccessibilityRole {
         _ => AccessibilityRole::Grouping,
     }
 }
+
+#[cfg(test)]
+#[path = "a11y_snapshot_test.rs"]
+mod a11y_snapshot_test;

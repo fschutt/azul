@@ -29,6 +29,7 @@
 package com.azul.a11y;
 
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -93,6 +94,10 @@ public final class AzulAccessibilityBridge extends View.AccessibilityDelegate {
     private static final int FLAG_CLICKABLE  = 1 << 6;
     private static final int FLAG_SCROLLABLE = 1 << 7;
     private static final int FLAG_SELECTED   = 1 << 8;
+    // A box with some of what it covers checked: checkable, not checked, and the node's last field names the state.
+    private static final int FLAG_CHECKED_MIXED = 1 << 9;
+    // The element holds protected content, a password.
+    private static final int FLAG_PASSWORD = 1 << 10;
 
     // Verb ids, Java -> Rust. Deliberately NOT the framework's ACTION_*
     // constants: translating here means neither side hard-codes the other
@@ -135,8 +140,20 @@ public final class AzulAccessibilityBridge extends View.AccessibilityDelegate {
 
             node.setPackageName(host.getContext().getPackageName());
             node.setClassName(f[2]);
-            if (!f[0].isEmpty()) {
-                node.setContentDescription(f[0]);
+            // The phrase of the states the flags have no bit for (a mixed box, an expanded row, a read only field), in the
+            // window's language. The 11th field; the host node has none.
+            String stateWord = f.length > 10 ? f[10] : "";
+            // Android 11 and later have a state description for them. Before, it follows the name, which every service reads.
+            boolean stateIsDescribed = !stateWord.isEmpty() && Build.VERSION.SDK_INT >= 30;
+            String name = f[0];
+            if (!stateWord.isEmpty() && !stateIsDescribed) {
+                name = name.isEmpty() ? stateWord : name + ", " + stateWord;
+            }
+            if (!name.isEmpty()) {
+                node.setContentDescription(name);
+            }
+            if (stateIsDescribed) {
+                node.setStateDescription(stateWord);
             }
             if (!f[1].isEmpty()) {
                 node.setText(f[1]);
@@ -163,8 +180,11 @@ public final class AzulAccessibilityBridge extends View.AccessibilityDelegate {
             node.setFocusable((flags & FLAG_FOCUSABLE) != 0);
             node.setFocused((flags & FLAG_FOCUSED) != 0);
             node.setCheckable((flags & FLAG_CHECKABLE) != 0);
-            node.setChecked((flags & FLAG_CHECKED) != 0);
+            // A mixed box is checkable and not checked: Android 16 has a partly checked state of its own, and the word above says it
+            // on every version.
+            node.setChecked((flags & FLAG_CHECKED) != 0 && (flags & FLAG_CHECKED_MIXED) == 0);
             node.setEditable((flags & FLAG_EDITABLE) != 0);
+            node.setPassword((flags & FLAG_PASSWORD) != 0);
             node.setClickable((flags & FLAG_CLICKABLE) != 0);
             node.setScrollable((flags & FLAG_SCROLLABLE) != 0);
             node.setSelected((flags & FLAG_SELECTED) != 0);
