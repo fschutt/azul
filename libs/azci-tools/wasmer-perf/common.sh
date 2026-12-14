@@ -2,8 +2,9 @@
 # common.sh: helpers of the Wasmer performance scripts. Source it.
 #   . "$HERE/common.sh"; wp_setup <name>
 # The patches of tools.json and the pins (Wasmer, wasixcc) come from the tools branch at the pinned commit TOOLS_SHA, fetched into $TB.
+# 873d2d3d52 lower-cases the cache file name in the experiment scripts. It changes no patch and no pin, so the engine builds at de154cbd04 stay valid.
 # Nothing here uploads anything. Output of a script: lines "RESULT | ..." and the files below azci-out/wasmer-perf.
-TOOLS_SHA="${TOOLS_SHA:-de154cbd04f177037b25a3060e41a1c42c9f3ea1}"
+TOOLS_SHA="${TOOLS_SHA:-873d2d3d526593474f87300dd1df6c55ecc0a822}"
 
 wp_get() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -A wasmer-perf -o "$1" "$2"; }
 
