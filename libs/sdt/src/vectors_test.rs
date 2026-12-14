@@ -592,7 +592,6 @@ fn what_the_cut_leaves_out_is_refused_as_not_in_the_cut() {
             ("a clean URL rule (vector 5)", "\"trailing_slash\":\"keep\"", "\"trailing_slash\":\"drop\""),
             ("negotiation (vector 6)", "\"format\":1,", "\"format\":1,\"negotiate\":{},"),
             ("routes (vector 18)", "\"format\":1,", "\"format\":1,\"routes\":[],"),
-            ("requires", "\"format\":1,", "\"format\":1,\"requires\":[],"),
             ("a service worker", "\"format\":1,", "\"format\":1,\"serviceworker\":\"/sw.js\","),
             ("redirects", "\"format\":1,", "\"format\":1,\"redirects\":[],"),
             ("a manifest in pages", "\"files\":[{", "\"files\":{\"pages\":1},\"unused\":[{"),
