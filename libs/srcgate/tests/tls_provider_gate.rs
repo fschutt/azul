@@ -85,10 +85,13 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "layout/src/http.rs",
         BUILT,
-        2,
-        "the HTTPS clients of azul (feature `http`): `agent_config_trusting` is the ureq agent of every request, \
-         `rustls_client_config` the rustls client configuration of the crash report's STARTTLS; both have the hybrid \
-         groups first and a classical group after",
+        3,
+        "the HTTPS clients of azul (feature `http`). azul-layout is published and cannot use `azlin-tls`, so it builds \
+         its own: `agent_config_trusting` (`provider_post_quantum_only`) is the ureq agent of every request and \
+         `rustls_client_config` (`provider_post_quantum_only`) the rustls client configuration of the crash report's \
+         STARTTLS; both offer the hybrid groups only and refuse a host without one. `agent_config_classical` \
+         (`provider_hybrid`) is the agent for the hosts a caller named in `with_tls_classical_hosts`, with the \
+         reason; it connects to those hosts only and logs each connection",
     ),
 ];
 

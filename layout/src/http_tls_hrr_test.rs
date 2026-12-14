@@ -8,6 +8,9 @@
 //! is a new connection, and they report the group and whether a retry was needed.
 //!
 //! The servers of one test share the name `127.0.0.1`, the key of the memory, on different ports.
+//!
+//! The client offers the hybrid groups only, so the host with a classical group alone is named in
+//! the client's allowance.
 
 use azul_core::tls::TrustRoots;
 
@@ -115,10 +118,17 @@ fn a_host_that_later_knows_the_strong_group_is_moved_back_to_it() {
 }
 
 #[test]
-fn a_classical_only_host_is_reached_and_remembered_too() {
+fn a_classical_only_host_the_client_names_is_reached_and_remembered_too() {
     let ca = TestCa::new("azul test root retry classical");
     let (port, _seen, group, retried) = serve_tls_group_only(ca.server_for_loopback(), X25519);
-    let config = client_trusting(&[&ca]);
+    // The client offers hybrid groups only, so the host has to be named, with the reason.
+    let hosts: StringVec = vec![AzString::from("127.0.0.1".to_string())].into();
+    let client = HttpClient::create(
+        HttpClientConfig::default()
+            .with_trust_roots(TrustRoots::pinned(pems(&[&ca])))
+            .with_tls_classical_hosts(hosts, AzString::from("the loopback test host knows X25519 only".to_string())),
+    );
+    let config = HttpRequestConfig::default().with_timeout(10).with_client(client);
     for round in 0..2 {
         assert_eq!(
             get(&config, port, "/c")

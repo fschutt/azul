@@ -11,6 +11,9 @@ use azul_css::{
     impl_vec_partialeq, AzString, StringVec, U8Vec,
 };
 
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+use crate::http_tls::{ClassicalHosts, TlsRefused};
+
 // ============================================================================
 // Error types (C-compatible, single field per variant)
 // ============================================================================
@@ -198,6 +201,14 @@ pub struct HttpRequestConfig {
     pub client: OptionHttpClient,
     /// Certificate authorities trusted when opening an unpooled connection (`client` is `None`); defaults to `AppConfig::trust_roots` and supports public roots, pinned roots, and distrusted CAs.
     pub trust_roots: TrustRoots,
+    /// Hosts an unpooled request may reach with a classical key exchange group (default: none; `client` is `None`).
+    ///
+    /// - Every connection offers the post-quantum hybrid groups only (`SecP384r1MLKEM1024`, `X25519MLKEM768`). A host without one is refused with a diagnostic that names the host and the groups; there is no silent fallback.
+    /// - An entry is an exact host name, `*.suffix` (every name below `suffix`) or `*` (every host, for a tool that talks to the public web). It applies to the host of the request's URL; a redirect to a host the list does not name is refused.
+    /// - Set it with `with_tls_classical_hosts`, which takes the reason with it. Each connection that uses it is logged. A pooled request (`client` is `Some`) uses the allowance of the `HttpClientConfig`.
+    pub tls_classical_hosts: StringVec,
+    /// Why `tls_classical_hosts` names its hosts (default: empty). A list without a reason is not taken.
+    pub tls_classical_reason: AzString,
     /// Request timeout in seconds (default: 30)
     pub timeout_secs: u64,
     /// Maximum decoded response body size in bytes (default: 100 MB, `0` = unlimited).
@@ -229,6 +240,8 @@ impl Default for HttpRequestConfig {
             disable_tls_cert_verification: false,
             client: OptionHttpClient::None,
             trust_roots: TrustRoots::app_default(),
+            tls_classical_hosts: StringVec::from_const_slice(&[]),
+            tls_classical_reason: AzString::from(String::new()),
             follow_redirects: true,
         }
     }
@@ -240,6 +253,14 @@ impl Default for HttpRequestConfig {
 pub struct HttpClientConfig {
     /// Certificate authorities trusted by all pooled requests on this client (defaults to `AppConfig::trust_roots`, or public/pinned roots minus distrusted CAs; unparseable PEM entries fail all requests).
     pub trust_roots: TrustRoots,
+    /// Hosts this client may reach with a classical key exchange group (default: none).
+    ///
+    /// - Every connection offers the post-quantum hybrid groups only (`SecP384r1MLKEM1024`, `X25519MLKEM768`). A host without one is refused with a diagnostic that names the host and the groups; there is no silent fallback.
+    /// - An entry is an exact host name, `*.suffix` (every name below `suffix`) or `*` (every host, for a tool that talks to the public web). A request that is redirected to a host the list does not name is refused.
+    /// - Set it with `with_tls_classical_hosts`, which takes the reason with it. Each connection that uses it is logged. At most 64 hosts are taken.
+    pub tls_classical_hosts: StringVec,
+    /// Why `tls_classical_hosts` names its hosts (default: empty). A list without a reason is not taken.
+    pub tls_classical_reason: AzString,
     /// Idle connections kept open across all hosts (default: 32).
     pub max_idle_connections: u32,
     /// Idle connections kept open to any one host (default: 8).
@@ -268,6 +289,8 @@ impl Default for HttpClientConfig {
     fn default() -> Self {
         Self {
             trust_roots: TrustRoots::app_default(),
+            tls_classical_hosts: StringVec::from_const_slice(&[]),
+            tls_classical_reason: AzString::from(String::new()),
             max_idle_connections: 32,
             max_idle_connections_per_host: 8,
             dns_cache_secs: 0,
@@ -363,9 +386,22 @@ impl HttpClientConfig {
         self
     }
 
-    /// Allow the classical key exchange groups for the named hosts (stub: the next commit makes it work)
+    /// Reach the named hosts with a classical key exchange group, when they have no hybrid one
+    ///
+    /// Every connection offers the post-quantum hybrid groups only, and a host without one is refused. This names the exceptions: exact host names, `*.suffix`, or `*`. The reason is logged with every connection that uses it; a list without a reason is not taken.
+    ///
+    /// # Arguments
+    ///
+    /// * `hosts` - Host names the client may reach with a classical group (at most 64).
+    /// * `reason` - Why those hosts cannot do better.
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpClientConfig` with `tls classical hosts` configured, allowing chained builder calls.
     #[must_use]
-    pub fn with_tls_classical_hosts(self, _hosts: StringVec, _reason: AzString) -> Self {
+    pub fn with_tls_classical_hosts(mut self, hosts: StringVec, reason: AzString) -> Self {
+        self.tls_classical_hosts = hosts;
+        self.tls_classical_reason = reason;
         self
     }
 }
@@ -386,6 +422,10 @@ pub struct HttpClientInner {
     pub config: HttpClientConfig,
     #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
     agent: ureq::Agent,
+    /// The agent for the hosts `config.tls_classical_hosts` names: it also offers the classical
+    /// key exchange groups, and connects to those hosts only. `None` when nothing is named.
+    #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+    classical: Option<ClassicalAgent>,
     /// Where a host is reached when its name does not resolve
     /// ([`HttpClient::add_fallback_address`]); the agent's resolver reads it.
     #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
@@ -418,11 +458,28 @@ impl HttpClient {
         );
         #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
         let trust_error = root_certs_of(&config.trust_roots).err();
+        #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+        let classical = ClassicalHosts::named(
+            config.tls_classical_hosts.as_slice(),
+            config.tls_classical_reason.as_str(),
+            "HttpClientConfig::with_tls_classical_hosts",
+        )
+        .map(|hosts| ClassicalAgent {
+            agent: client_agent_allowing(
+                &config,
+                ureq::unversioned::resolver::DefaultResolver::default(),
+                fallback.clone(),
+                &hosts,
+            ),
+            hosts,
+        });
         Self {
             ptr: Box::new(alloc::sync::Arc::new(HttpClientInner {
                 config,
                 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
                 agent,
+                #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+                classical,
                 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
                 fallback,
                 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
@@ -763,9 +820,22 @@ impl HttpRequestConfig {
         self
     }
 
-    /// Allow the classical key exchange groups for the named hosts (stub: the next commit makes it work)
+    /// Reach the named hosts with a classical key exchange group, when they have no hybrid one
+    ///
+    /// Every connection offers the post-quantum hybrid groups only, and a host without one is refused. This names the exceptions: exact host names, `*.suffix`, or `*`. The reason is logged with every connection that uses it; a list without a reason is not taken. A request through a pooled client uses the client's list.
+    ///
+    /// # Arguments
+    ///
+    /// * `hosts` - Host names the request may reach with a classical group (at most 64).
+    /// * `reason` - Why those hosts cannot do better.
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpRequestConfig` with `tls classical hosts` configured, allowing chained builder calls.
     #[must_use]
-    pub fn with_tls_classical_hosts(self, _hosts: StringVec, _reason: AzString) -> Self {
+    pub fn with_tls_classical_hosts(mut self, hosts: StringVec, reason: AzString) -> Self {
+        self.tls_classical_hosts = hosts;
+        self.tls_classical_reason = reason;
         self
     }
 
@@ -1450,7 +1520,7 @@ fn make_agent(timeout_secs: u64, disable_tls_cert_verification: bool) -> ureq::A
     )
 }
 
-/// [`make_agent`] trusting `roots`.
+/// [`make_agent`] trusting `roots`. The agent offers the hybrid key exchange groups only.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 fn make_agent_trusting(
     timeout_secs: u64,
@@ -1470,6 +1540,45 @@ fn make_agent_trusting(
             fallback: FallbackAddresses::default(),
         },
     )
+}
+
+/// [`make_agent_trusting`] for a host the caller named ([`ClassicalHosts`]): the agent also
+/// offers the classical groups, and connects to the hosts of `hosts` only.
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+fn make_agent_allowing(
+    timeout_secs: u64,
+    disable_tls_cert_verification: bool,
+    roots: ureq::tls::RootCerts,
+    hosts: &alloc::sync::Arc<ClassicalHosts>,
+) -> ureq::Agent {
+    use std::time::Duration;
+
+    ureq::Agent::with_parts(
+        agent_config_classical(disable_tls_cert_verification, roots)
+            .timeout_global(Some(Duration::from_secs(timeout_secs)))
+            .build(),
+        crate::http_retry::connector_allowing(DEFAULT_TLS_MEMORY_HOSTS, alloc::sync::Arc::clone(hosts)),
+        FallbackResolver {
+            inner: ureq::unversioned::resolver::DefaultResolver::default(),
+            fallback: FallbackAddresses::default(),
+        },
+    )
+}
+
+/// The agent behind a pooled client for the hosts its allowance names, and that allowance.
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+#[derive(Debug)]
+struct ClassicalAgent {
+    agent: ureq::Agent,
+    hosts: alloc::sync::Arc<ClassicalHosts>,
+}
+
+/// The host of `url`, when it has one.
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+fn host_of_url(url: &str) -> Option<String> {
+    url.parse::<ureq::http::Uri>()
+        .ok()
+        .and_then(|uri| uri.host().map(str::to_owned))
 }
 
 /// How long one DNS lookup may take before it counts as failed ([`HttpError::DnsFailed`]): a
@@ -1529,17 +1638,43 @@ fn agent_config(
     agent_config_trusting(disable_tls_cert_verification, app_root_certs())
 }
 
-/// [`agent_config`] trusting `roots` (unless verification is off).
+/// [`agent_config`] trusting `roots` (unless verification is off). The provider offers the
+/// post-quantum hybrid key exchange groups only (and TLS 1.3): a host that has none is refused.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 fn agent_config_trusting(
     disable_tls_cert_verification: bool,
     roots: ureq::tls::RootCerts,
 ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    agent_config_providing(
+        rustls_rustcrypto::provider_post_quantum_only(),
+        disable_tls_cert_verification,
+        roots,
+    )
+}
+
+/// [`agent_config_trusting`] for an agent that is used only for the hosts a caller named: its
+/// provider offers the hybrid groups first and the classical groups after them.
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+fn agent_config_classical(
+    disable_tls_cert_verification: bool,
+    roots: ureq::tls::RootCerts,
+) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    agent_config_providing(
+        rustls_rustcrypto::provider_hybrid(),
+        disable_tls_cert_verification,
+        roots,
+    )
+}
+
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+fn agent_config_providing(
+    provider: rustls::crypto::CryptoProvider,
+    disable_tls_cert_verification: bool,
+    roots: ureq::tls::RootCerts,
+) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     let mut tls_builder = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(std::sync::Arc::new(
-            rustls_rustcrypto::provider_hybrid(),
-        ));
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(provider));
 
     if disable_tls_cert_verification {
         tls_builder = tls_builder.disable_verification(true);
@@ -1584,8 +1719,8 @@ fn no_root_certs() -> ureq::tls::RootCerts {
 
 /// A rustls client configuration trusting `roots`, with the pure-Rust crypto provider every
 /// TLS client of azul uses: for a client that takes a whole rustls configuration (the crash
-/// report's STARTTLS). The provider offers the post-quantum hybrid key exchange groups first and
-/// falls back to a classical group with a server that has none.
+/// report's STARTTLS). The provider offers the post-quantum hybrid key exchange groups only (and
+/// TLS 1.3): a server that has none is refused, there is no fallback to a classical group.
 ///
 /// # Errors
 ///
@@ -1597,7 +1732,7 @@ pub fn rustls_client_config(
     let mut store = rustls::RootCertStore::empty();
     let _ = store.add_parsable_certificates(roots.certificates()?);
     let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-        rustls_rustcrypto::provider_hybrid(),
+        rustls_rustcrypto::provider_post_quantum_only(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(|e| e.to_string())?
@@ -1608,7 +1743,7 @@ pub fn rustls_client_config(
 
 /// The agent behind an [`HttpClient`]: pooled per `config`, and resolving hosts
 /// through `resolver`, cached when `config.dns_cache_secs` asks for it; a host whose
-/// lookup fails is answered from `fallback`.
+/// lookup fails is answered from `fallback`. It offers the hybrid key exchange groups only.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 fn client_agent(
     config: &HttpClientConfig,
@@ -1618,11 +1753,40 @@ fn client_agent(
     // Roots that do not load trust nothing here; every request fails with why
     // (`HttpClientInner::trust_error`).
     let roots = root_certs_of(&config.trust_roots).unwrap_or_else(|_| no_root_certs());
-    let agent_config = agent_config_trusting(config.disable_tls_cert_verification, roots)
+    let agent_config = agent_config_trusting(config.disable_tls_cert_verification, roots);
+    let connector = crate::http_retry::connector_remembering(config.tls_memory_hosts);
+    pooled_agent(agent_config, connector, config, resolver, fallback)
+}
+
+/// [`client_agent`] for the hosts of `hosts`: it also offers the classical groups, and connects to
+/// those hosts only.
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+fn client_agent_allowing(
+    config: &HttpClientConfig,
+    resolver: impl ureq::unversioned::resolver::Resolver,
+    fallback: FallbackAddresses,
+    hosts: &alloc::sync::Arc<ClassicalHosts>,
+) -> ureq::Agent {
+    let roots = root_certs_of(&config.trust_roots).unwrap_or_else(|_| no_root_certs());
+    let agent_config = agent_config_classical(config.disable_tls_cert_verification, roots);
+    let connector =
+        crate::http_retry::connector_allowing(config.tls_memory_hosts, alloc::sync::Arc::clone(hosts));
+    pooled_agent(agent_config, connector, config, resolver, fallback)
+}
+
+/// The agent of a client's pool with `agent_config` and `connector`.
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+fn pooled_agent(
+    agent_config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
+    connector: crate::http_retry::UninterruptedConnector,
+    config: &HttpClientConfig,
+    resolver: impl ureq::unversioned::resolver::Resolver,
+    fallback: FallbackAddresses,
+) -> ureq::Agent {
+    let agent_config = agent_config
         .max_idle_connections(config.max_idle_connections as usize)
         .max_idle_connections_per_host(config.max_idle_connections_per_host as usize)
         .build();
-    let connector = crate::http_retry::connector_remembering(config.tls_memory_hosts);
     if config.dns_cache_secs == 0 {
         ureq::Agent::with_parts(
             agent_config,
@@ -1956,6 +2120,11 @@ fn map_ureq_error(url: &str, e: &ureq::Error) -> HttpError {
         ureq::Error::Other(inner) if inner.downcast_ref::<DnsFailure>().is_some() => {
             HttpError::dns_failed(format!("{url}: {inner}").into())
         }
+        // A host that has no hybrid key exchange group (or a redirect off the hosts the caller
+        // named): the text names the host, the groups and the setting.
+        ureq::Error::Other(inner) if inner.downcast_ref::<TlsRefused>().is_some() => {
+            HttpError::tls_error(inner.to_string().into())
+        }
         ureq::Error::ConnectionFailed => {
             HttpError::connection_failed(format!("Connection failed: {url}").into())
         }
@@ -2097,12 +2266,37 @@ pub fn http_request_with_config(
             if let Some(why) = &client.ptr.trust_error {
                 return Err(HttpError::tls_error(AzString::from(why.clone())));
             }
-            client.ptr.agent.clone()
+            // The agent that also offers the classical groups serves the hosts the client names,
+            // and only those; any other host is reached with the hybrid groups alone.
+            match (&client.ptr.classical, host_of_url(url)) {
+                (Some(classical), Some(host)) if classical.hosts.names(&host) => {
+                    classical.agent.clone()
+                }
+                _ => client.ptr.agent.clone(),
+            }
         }
         OptionHttpClient::None => {
             let roots = root_certs_of(&config.trust_roots)
                 .map_err(|why| HttpError::tls_error(AzString::from(why)))?;
-            make_agent_trusting(config.timeout_secs, config.disable_tls_cert_verification, roots)
+            let allowed = ClassicalHosts::named(
+                config.tls_classical_hosts.as_slice(),
+                config.tls_classical_reason.as_str(),
+                "HttpRequestConfig::with_tls_classical_hosts",
+            )
+            .filter(|hosts| host_of_url(url).is_some_and(|host| hosts.names(&host)));
+            match allowed {
+                Some(hosts) => make_agent_allowing(
+                    config.timeout_secs,
+                    config.disable_tls_cert_verification,
+                    roots,
+                    &hosts,
+                ),
+                None => make_agent_trusting(
+                    config.timeout_secs,
+                    config.disable_tls_cert_verification,
+                    roots,
+                ),
+            }
         }
     };
     let timeout = Some(std::time::Duration::from_secs(config.timeout_secs));
@@ -3184,6 +3378,7 @@ mod client_pool_tests {
                     port,
                     calls: Arc::clone(&calls),
                 }),
+                classical: None,
                 trust_error: None,
             })),
             run_destructor: true,
@@ -3300,6 +3495,7 @@ mod client_pool_tests {
         let client = HttpClient {
             ptr: Box::new(Arc::new(HttpClientInner {
                 agent: client_agent(&config, NoDns, fallback.clone()),
+                classical: None,
                 config,
                 fallback,
                 trust_error: None,
@@ -3376,6 +3572,7 @@ mod client_pool_tests {
             ptr: Box::new(Arc::new(HttpClientInner {
                 config,
                 agent: agent(fallback.clone()),
+                classical: None,
                 fallback,
                 trust_error: None,
             })),

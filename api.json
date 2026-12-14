@@ -18446,6 +18446,22 @@
                                         "Certificate authorities trusted when opening an unpooled connection (`client` is `None`); defaults to `AppConfig::trust_roots` and supports public roots, pinned roots, and distrusted CAs."
                                     ]
                                 },
+                                "tls_classical_hosts": {
+                                    "type": "StringVec",
+                                    "doc": [
+                                        "Hosts an unpooled request may reach with a classical key exchange group (default: none; `client` is `None`).",
+                                        "",
+                                        "- Every connection offers the post-quantum hybrid groups only (`SecP384r1MLKEM1024`, `X25519MLKEM768`). A host without one is refused with a diagnostic that names the host and the groups; there is no silent fallback.",
+                                        "- An entry is an exact host name, `*.suffix` (every name below `suffix`) or `*` (every host, for a tool that talks to the public web). It applies to the host of the request's URL; a redirect to a host the list does not name is refused.",
+                                        "- Set it with `with_tls_classical_hosts`, which takes the reason with it. Each connection that uses it is logged. A pooled request (`client` is `Some`) uses the allowance of the `HttpClientConfig`."
+                                    ]
+                                },
+                                "tls_classical_reason": {
+                                    "type": "String",
+                                    "doc": [
+                                        "Why `tls_classical_hosts` names its hosts (default: empty). A list without a reason is not taken."
+                                    ]
+                                },
                                 "timeout_secs": {
                                     "type": "u64",
                                     "doc": [
@@ -18877,6 +18893,37 @@
                                 },
                                 "fn_body": "object.http_request_blocking(method, url, body, content_type)"
                             },
+                            "with_tls_classical_hosts": {
+                                "doc": [
+                                    "Reach the named hosts with a classical key exchange group, when they have no hybrid one"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "hosts": "StringVec"
+                                    },
+                                    {
+                                        "reason": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "hosts": [
+                                        "Host names the request may reach with a classical group (at most 64)."
+                                    ],
+                                    "reason": [
+                                        "Why those hosts cannot do better."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "HttpRequestConfig",
+                                    "doc": [
+                                        "Updated `HttpRequestConfig` with `tls classical hosts` configured, allowing chained builder calls."
+                                    ]
+                                },
+                                "fn_body": "object.with_tls_classical_hosts(hosts, reason)"
+                            },
                             "with_recv_timeout": {
                                 "doc": [
                                     "Set the seconds the response body may take to arrive (0 = only the",
@@ -19295,6 +19342,22 @@
                                         "Certificate authorities trusted by all pooled requests on this client (defaults to `AppConfig::trust_roots`, or public/pinned roots minus distrusted CAs; unparseable PEM entries fail all requests)."
                                     ]
                                 },
+                                "tls_classical_hosts": {
+                                    "type": "StringVec",
+                                    "doc": [
+                                        "Hosts this client may reach with a classical key exchange group (default: none).",
+                                        "",
+                                        "- Every connection offers the post-quantum hybrid groups only (`SecP384r1MLKEM1024`, `X25519MLKEM768`). A host without one is refused with a diagnostic that names the host and the groups; there is no silent fallback.",
+                                        "- An entry is an exact host name, `*.suffix` (every name below `suffix`) or `*` (every host, for a tool that talks to the public web). A request that is redirected to a host the list does not name is refused.",
+                                        "- Set it with `with_tls_classical_hosts`, which takes the reason with it. Each connection that uses it is logged. At most 64 hosts are taken."
+                                    ]
+                                },
+                                "tls_classical_reason": {
+                                    "type": "String",
+                                    "doc": [
+                                        "Why `tls_classical_hosts` names its hosts (default: empty). A list without a reason is not taken."
+                                    ]
+                                },
                                 "max_idle_connections": {
                                     "type": "u32",
                                     "doc": [
@@ -19423,6 +19486,37 @@
                                     ]
                                 },
                                 "fn_body": "object.with_dns_cache_secs(secs)"
+                            },
+                            "with_tls_classical_hosts": {
+                                "doc": [
+                                    "Reach the named hosts with a classical key exchange group, when they have no hybrid one"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "hosts": "StringVec"
+                                    },
+                                    {
+                                        "reason": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "hosts": [
+                                        "Host names the client may reach with a classical group (at most 64)."
+                                    ],
+                                    "reason": [
+                                        "Why those hosts cannot do better."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "HttpClientConfig",
+                                    "doc": [
+                                        "Updated `HttpClientConfig` with `tls classical hosts` configured, allowing chained builder calls."
+                                    ]
+                                },
+                                "fn_body": "object.with_tls_classical_hosts(hosts, reason)"
                             },
                             "with_tls_memory_hosts": {
                                 "doc": [
