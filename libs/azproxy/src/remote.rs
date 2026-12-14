@@ -71,6 +71,7 @@ pub fn script_failure(output: &Output, step: &str) -> Failure {
         "checksum" => ("checksum", "the program that arrived is not the one that was sent (its checksum differs)".to_string()),
         "binary-does-not-run" => ("binary-does-not-run", "the program does not run on the server (wrong CPU or a missing system library)".to_string()),
         "no-sudo" => ("no-sudo", "the user is not root and sudo asks for a password: the install needs root, or sudo without a password".to_string()),
+        "stop" => ("stop-failed", "the service could not be stopped (systemctl disable --now failed)".to_string()),
         "trust" => ("trust", "the proxy could not take the public control key of this computer (azproxy trust failed on the server)".to_string()),
         "site-needed" => ("site-needed", "the proxy has no site yet, or has more than one: say which with --site HOST (azproxy status --proxy NAME lists the sites)".to_string()),
         "sites-full" => ("sites-full", format!("the proxy serves {} sites already, the most it takes (setting sites): take one away first", crate::limits::Limits::default().sites)),

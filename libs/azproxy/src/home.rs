@@ -332,6 +332,24 @@ impl Home {
         ProxyRecord::parse(name, &text)
     }
 
+    /// Takes the record of `name` out of the list of the proxies: it is moved to `removed-proxies/NAME-TIME`, so that nothing is
+    /// deleted and the record can be put back by moving the file.
+    ///
+    /// # Errors
+    ///
+    /// A failure (2) when there is no such proxy, (74) for the disk.
+    pub fn retire_record(&self, name: &str, now: u64) -> Result<PathBuf, Failure> {
+        let from = self.proxies_dir().join(name);
+        if !valid_name(name) || !from.is_file() {
+            return Err(Failure::new(exit::REFUSED, "unknown-proxy", format!("there is no proxy {name:?} on this computer. See the proxies: azproxy list")));
+        }
+        let dir = self.dir.join("removed-proxies");
+        perm::make_private_dir(&dir)?;
+        let to = dir.join(format!("{name}-{now}"));
+        fs::rename(&from, &to).map_err(|error| Failure::io(&to.display().to_string(), &error))?;
+        Ok(to)
+    }
+
     /// The names of the proxies, sorted.
     #[must_use]
     pub fn names(&self) -> Vec<String> {

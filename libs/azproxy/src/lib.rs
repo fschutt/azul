@@ -41,6 +41,7 @@ pub mod limits;
 pub mod link;
 #[cfg(any(test, feature = "link-sim"))]
 pub mod link_sim;
+pub mod machines;
 pub mod migrate;
 pub mod networks;
 pub mod package;
