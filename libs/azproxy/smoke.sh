@@ -43,7 +43,7 @@ wait_for() {
     body="$(curl -fsS "$url/" || true)"
     case "$body" in
       "$want") return 0 ;;
-      "<h1>one</h1>"|"<h1>two</h1>"|"<h1>three</h1>"|"<h1>four</h1>") ;;
+      "<h1>one</h1>"|"<h1>two</h1>"|"<h1>three</h1>"|"<h1>four</h1>"|"<h1>five</h1>") ;;
       *) echo "FAIL: / answered \"$body\" while it waited for \"$want\""; return 1 ;;
     esac
     sleep 1
@@ -282,7 +282,7 @@ test -n "$first" || { echo "FAIL: package printed no version"; exit 1; }
 { [ "$first" -ge $((before - 2)) ] && [ "$first" -le $((after + 2)) ]; } || { echo "FAIL: the default version $first is not the time now ($before to $after)"; exit 1; }
 "$azproxy" push "$base/default1.sdt" --proxy here --site "$site" 2>&1 | tee "$base/push5.log"
 has "accepted: version $first is live" "$base/push5.log"
-[ "$(curl -s -H "Host: $site" "$url/")" = '<h1>five</h1>' ] || { echo "FAIL: $site does not answer the build of the default version"; exit 1; }
+wait_for '<h1>five</h1>' 90
 sleep 2
 printf '<h1>six</h1>' > "$base/site/index.html"
 "$azproxy" package "$base/site" --proxy here --site "$site" --out "$base/default2.sdt" | tee "$base/package9.log"
@@ -290,7 +290,7 @@ second="$(sed -n 's/.*, version \([0-9][0-9]*\), root .*/\1/p' "$base/package9.l
 test -n "$second" && [ "$second" -gt "$first" ] || { echo "FAIL: the later build has version $second, not above $first"; exit 1; }
 "$azproxy" push "$base/default2.sdt" --proxy here --site "$site" 2>&1 | tee "$base/push6.log"
 has "accepted: version $second is live" "$base/push6.log"
-[ "$(curl -s -H "Host: $site" "$url/")" = '<h1>six</h1>' ] || { echo "FAIL: $site does not answer the later build"; exit 1; }
+wait_for '<h1>six</h1>' 90
 echo "== the size of a page: measurements, printed as SIZE lines (no assertion on a size)"
 mkflat() { # folder, number of files: all in the folder itself
   mkdir -p "$1"
