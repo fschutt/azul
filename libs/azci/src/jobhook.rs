@@ -27,6 +27,8 @@ use std::{
 };
 
 use crate::{
+    agent,
+    agentcfg::{self, Config, OnLost},
     follow,
     job::{now_ms, Job, State, Status, Store},
     replicate, runner,
@@ -62,6 +64,10 @@ pub enum Event {
     Cancel,
     Timeout,
     Lost,
+    /// Not an end: azci's own look at a job that runs (`check_every`). It costs no tokens and decides nothing.
+    Check,
+    /// Not an end: the latest time the session is woken although the job still runs (`wake_after`).
+    Wake,
 }
 
 impl Event {
@@ -72,6 +78,8 @@ impl Event {
             Event::Cancel => "cancel",
             Event::Timeout => "timeout",
             Event::Lost => "lost",
+            Event::Check => "check",
+            Event::Wake => "wake",
         }
     }
 }
@@ -110,31 +118,38 @@ impl Action {
     }
 }
 
-/// What `--on-finish`, `--on-fail`, `--on-any` and `--then-resume` asked for.
+/// What `--on-finish`, `--on-fail`, `--on-any`, `--on-check` and `--then-resume` asked for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hooks {
     pub on_finish: Option<Action>,
     pub on_fail: Option<Action>,
     pub on_any: Option<Action>,
+    /// What is done at each look of azci at a job that runs (`check_every`).
+    pub on_check: Option<Action>,
 }
+
+/// The action of the latest wake: always the session.
+static RESUME: Action = Action::Resume;
 
 impl Hooks {
     pub fn is_empty(&self) -> bool {
-        self.on_finish.is_none() && self.on_fail.is_none() && self.on_any.is_none()
+        self.on_finish.is_none() && self.on_fail.is_none() && self.on_any.is_none() && self.on_check.is_none()
     }
 
     /// A job that was cancelled, timed out or lost did not give the one who waits what it waited for: it is a failure to him, unless
-    /// `--on-any` says another thing.
+    /// `--on-any` says another thing. A look (`Check`) is only what `--on-check` says; the latest time to wake (`Wake`) is always a resume.
     pub fn action_for(&self, event: Event) -> Option<&Action> {
         match event {
             Event::Finish => self.on_finish.as_ref().or(self.on_any.as_ref()),
             Event::Fail => self.on_fail.as_ref().or(self.on_any.as_ref()),
             Event::Cancel | Event::Timeout | Event::Lost => self.on_any.as_ref().or(self.on_fail.as_ref()),
+            Event::Check => self.on_check.as_ref(),
+            Event::Wake => Some(&RESUME),
         }
     }
 
     pub fn wants_resume(&self) -> bool {
-        [&self.on_finish, &self.on_fail, &self.on_any].into_iter().flatten().any(|a| *a == Action::Resume)
+        [&self.on_finish, &self.on_fail, &self.on_any, &self.on_check].into_iter().flatten().any(|a| *a == Action::Resume)
     }
 }
 
@@ -151,12 +166,20 @@ pub struct Intent {
     /// How often a busy session was waited for, and how often a resume failed to start.
     pub skips: u32,
     pub attempts: u32,
+    /// How often azci looks at the job by itself while it runs, in seconds; 0 is never.
+    pub check_every_s: u64,
+    /// The latest time, in seconds after the start of the job, the session is woken although the job still runs.
+    pub wake_after_s: Option<u64>,
+    /// How often the parked session is given a small turn so that its cache does not lapse, in seconds.
+    pub keepalive_every_s: Option<u64>,
+    /// The session is woken at most this many times for this job, the wake at its end included (0: not before its end).
+    pub max_resumes: u32,
 }
 
 impl Intent {
     pub fn to_text(&self) -> String {
         let mut text = String::from("azci-hooks 1\n");
-        for (key, action) in [("on_finish", &self.hooks.on_finish), ("on_fail", &self.hooks.on_fail), ("on_any", &self.hooks.on_any)] {
+        for (key, action) in [("on_finish", &self.hooks.on_finish), ("on_fail", &self.hooks.on_fail), ("on_any", &self.hooks.on_any), ("on_check", &self.hooks.on_check)] {
             if let Some(action) = action {
                 text.push_str(&format!("{key}={}\n", action.to_text()));
             }
@@ -169,7 +192,19 @@ impl Intent {
             text.push_str(&format!("timeout_s={limit}\n"));
         }
         text.push_str(&format!("skips={}\nattempts={}\n", self.skips, self.attempts));
+        text.push_str(&format!("check_every_s={}\nmax_resumes={}\n", self.check_every_s, self.max_resumes));
+        if let Some(after) = self.wake_after_s {
+            text.push_str(&format!("wake_after_s={after}\n"));
+        }
+        if let Some(every) = self.keepalive_every_s {
+            text.push_str(&format!("keepalive_every_s={every}\n"));
+        }
         text
+    }
+
+    /// Does this job park the session: is it woken, by its end or by a latest time?
+    pub fn parks(&self) -> bool {
+        self.hooks.wants_resume() || self.wake_after_s.is_some()
     }
 
     pub fn parse(text: &str) -> Option<Intent> {
@@ -184,6 +219,11 @@ impl Intent {
                 "on_finish" => out.hooks.on_finish = Action::parse(value).ok(),
                 "on_fail" => out.hooks.on_fail = Action::parse(value).ok(),
                 "on_any" => out.hooks.on_any = Action::parse(value).ok(),
+                "on_check" => out.hooks.on_check = Action::parse(value).ok(),
+                "check_every_s" => out.check_every_s = value.parse().unwrap_or(0),
+                "wake_after_s" => out.wake_after_s = value.parse().ok(),
+                "keepalive_every_s" => out.keepalive_every_s = value.parse().ok(),
+                "max_resumes" => out.max_resumes = value.parse().unwrap_or(0),
                 "session" => out.session = Some(value.to_string()),
                 "cwd" => out.cwd = PathBuf::from(value),
                 "timeout_s" => out.timeout_s = value.parse().ok(),
@@ -196,23 +236,80 @@ impl Intent {
     }
 }
 
-/// The intent of a job that starts now: what the flags asked for, the session of the caller and the folder it works in. None when no
-/// hook was asked for. `--then-resume` of a caller that is not a session with an id is an error, said before the job is started.
-pub fn intent_for(hooks: &Hooks, session: Option<&str>, timeout: Option<Duration>, cwd: &Path) -> Result<Option<Intent>, String> {
-    if hooks.is_empty() && timeout.is_none() {
+/// What `--check-every`, `--wake-after`, `--keepalive-every`, `--force-keepalive` and `--max-resumes` of `azci run` asked for. What is
+/// not given is what the `[agent]` table of `ci.toml` says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Timers {
+    /// `Some(0)` is never.
+    pub check_every: Option<Duration>,
+    pub wake_after: Option<Duration>,
+    pub keepalive_every: Option<Duration>,
+    pub force_keepalive: bool,
+    pub max_resumes: Option<u32>,
+}
+
+impl Timers {
+    pub fn is_empty(&self) -> bool {
+        self.check_every.is_none() && self.wake_after.is_none() && self.keepalive_every.is_none() && self.max_resumes.is_none()
+    }
+}
+
+/// The wish of a job that starts now, and the lines for the one who started it (what a keepalive costs).
+#[derive(Debug, PartialEq)]
+pub struct Planned {
+    pub intent: Intent,
+    pub notes: Vec<String>,
+}
+
+/// The intent of a job that starts now: what the flags asked for (or `config` says where they say nothing), the session of the caller and
+/// the folder it works in. None when no hook, no time limit and no timer was asked for: the config alone makes no intent. `--then-resume`,
+/// `--wake-after` and `--keepalive-every` of a caller that is not a session with an id are an error, said before the job is started, and so is
+/// a keepalive that does not pay and was not forced.
+pub fn intent_for(hooks: &Hooks, session: Option<&str>, timeout: Option<Duration>, cwd: &Path, timers: &Timers, config: &Config) -> Result<Option<Planned>, String> {
+    if hooks.is_empty() && timeout.is_none() && timers.is_empty() {
         return Ok(None);
     }
-    if hooks.wants_resume() && session.is_none() {
-        return Err("resume restarts the agent session that started the job, and this caller has none: CLAUDE_CODE_SESSION_ID is not set. Use --on-finish exec:<script> or notify, or start azci from a session of Claude Code".to_string());
+    let needs_session = hooks.wants_resume() || timers.wake_after.is_some() || timers.keepalive_every.is_some();
+    if needs_session && session.is_none() {
+        return Err("resume restarts the agent session that started the job (so do --wake-after and --keepalive-every), and this caller has none: CLAUDE_CODE_SESSION_ID is not set. Use --on-finish exec:<script> or notify, or start azci from a session of Claude Code".to_string());
     }
     if cwd.to_string_lossy().contains(char::is_control) {
         return Err("the folder of this shell has a control character in its name: a hook is not kept for it".to_string());
     }
     let session = session.map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(128).collect::<String>()).filter(|s| !s.is_empty());
-    if hooks.wants_resume() && session.is_none() {
+    if needs_session && session.is_none() {
         return Err("the session id has no characters that a command line takes (letters, digits, - and _)".to_string());
     }
-    Ok(Some(Intent { hooks: hooks.clone(), session, cwd: cwd.to_path_buf(), timeout_s: timeout.map(|t| t.as_secs()), ..Intent::default() }))
+    // the config fills in what the flags did not say, and only for a job that wakes its session
+    let waking = hooks.wants_resume();
+    let timeout = timeout.or(config.job_timeout);
+    let wake_after = timers.wake_after.or(config.wake_after.filter(|_| waking));
+    let keepalive = timers.keepalive_every.or(config.keepalive_every.filter(|_| waking));
+    let check_every = match timers.check_every {
+        Some(every) => Some(every).filter(|e| !e.is_zero()),
+        None => config.check_every,
+    };
+    let mut notes = Vec::new();
+    if let Some(every) = keepalive {
+        notes.push(agentcfg::keepalive_check(config, every, wake_after.or(timeout), timers.force_keepalive)?);
+    }
+    if let (Some(wake), Some(limit)) = (wake_after, timeout) {
+        if wake >= limit {
+            notes.push("the time to wake is not before the time limit of the job: the job is stopped first, and the one wake is the one of its end".to_string());
+        }
+    }
+    let intent = Intent {
+        hooks: hooks.clone(),
+        session,
+        cwd: cwd.to_path_buf(),
+        timeout_s: timeout.map(|t| t.as_secs()),
+        check_every_s: check_every.map_or(0, |e| e.as_secs()),
+        wake_after_s: wake_after.map(|d| d.as_secs()),
+        keepalive_every_s: keepalive.map(|d| d.as_secs()),
+        max_resumes: timers.max_resumes.unwrap_or(config.max_resumes),
+        ..Intent::default()
+    };
+    Ok(Some(Planned { intent, notes }))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -313,7 +410,7 @@ pub fn digest_text(store: &Store, job: &Job, state: &State, event: Event) -> Str
         Event::Timeout => format!("azci job {n} was stopped when its time limit came"),
         Event::Lost => format!("azci job {n} was lost: nothing is left that runs it"),
         Event::Cancel => format!("azci job {n} was cancelled"),
-        Event::Finish | Event::Fail => format!("azci job {n}: {}", state.describe()),
+        Event::Finish | Event::Fail | Event::Check | Event::Wake => format!("azci job {n}: {}", state.describe()),
     };
     let (step, log) = match follow::digest(store, job, state) {
         Some(d) => {
@@ -454,6 +551,44 @@ pub struct Cx<'a> {
     pub effects: &'a dyn Effects,
     /// How long a script of a hook may run.
     pub hook_timeout: Duration,
+    /// The `[agent]` table of `ci.toml`: the quiet hours, the most wakes in an hour, what a lost job does.
+    pub config: &'a Config,
+}
+
+/// What a keepalive says to the parked session.
+pub static KEEPALIVE_TEXT: &str = "azci keepalive: nothing has happened. Answer with the one word ok and end your turn.";
+
+fn wakes_path(store: &Store) -> PathBuf {
+    store.root.join("hooks").join("wakes")
+}
+
+/// The times (milliseconds) at which azci started a session in the last hour, all jobs.
+fn wakes_in_last_hour(store: &Store, now: u64) -> usize {
+    let text = fs::read_to_string(wakes_path(store)).unwrap_or_default();
+    text.lines().filter_map(|l| l.trim().parse::<u64>().ok()).filter(|at| now.saturating_sub(*at) < 3_600_000).count()
+}
+
+/// Writes down that a session was started; the file keeps the last hour only once it has grown.
+fn record_wake(store: &Store, now: u64) {
+    let path = wakes_path(store);
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let old = fs::read_to_string(&path).unwrap_or_default();
+    let this = now.to_string();
+    let mut lines: Vec<&str> = old.lines().filter(|l| l.trim().parse::<u64>().is_ok_and(|at| now.saturating_sub(at) < 3_600_000)).collect();
+    lines.push(&this);
+    let _ = write_durable(&path, &format!("{}\n", lines.join("\n")));
+}
+
+/// Why no session may be started now, when that is so: the quiet hours, or as many starts in the last hour as the config allows.
+fn held_by(cx: &Cx, now: u64) -> Option<String> {
+    if let Some(quiet) = cx.config.quiet.filter(|q| q.holds(now)) {
+        return Some(format!("it is quiet hours ({})", quiet.text()));
+    }
+    let started = wakes_in_last_hour(cx.store, now);
+    let most = cx.config.max_wakes_per_hour as usize;
+    (started >= most).then(|| format!("{started} sessions were started in the last hour, at most {most}"))
 }
 
 /// What `deliver` came to.
@@ -473,13 +608,24 @@ pub fn deliver(cx: &Cx, job: &Job, now: u64) -> Delivery {
     let Some(mut intent) = read_intent(job) else { return Delivery::Gone };
     let state = job.state();
     let Some(event) = event_of(job, &state, now) else { return Delivery::NotDue };
+    let mut action = intent.hooks.action_for(event).cloned();
+    // a lost job may be set to notify only: nothing runs it any more, and the owner decides whether that is worth a session
+    if event == Event::Lost && cx.config.on_lost == OnLost::Notify && action == Some(Action::Resume) {
+        action = Some(Action::Notify);
+    }
+    // a session is not started in the quiet hours or past the most starts of an hour: the wish stays, and nothing is claimed
+    if action == Some(Action::Resume) {
+        if let Some(why) = held_by(cx, now) {
+            note_once(job, &format!("the session is not woken yet: {why}"));
+            return Delivery::Later;
+        }
+    }
     if fs::rename(intent_path(job), claim_path(job)).is_err() {
         return Delivery::Gone;
     }
     let digest = digest_text(cx.store, job, &state, event);
     let _ = fs::write(digest_path(job), format!("{}\n{digest}\n{}\n", event.name(), tail_text(cx.store, job, &state)));
     let mut notes: Vec<String> = Vec::new();
-    let action = intent.hooks.action_for(event).cloned();
     if action == Some(Action::Resume) {
         let session = intent.session.clone().unwrap_or_default();
         let busy = cx.effects.session_activity_ms(&session).is_some_and(|at| now.saturating_sub(at) < IDLE_AFTER_MS);
@@ -491,7 +637,10 @@ pub fn deliver(cx: &Cx, job: &Job, now: u64) -> Delivery {
             notes.push(format!("resume: not done, the session was working {MOST_TRIES} times when the job had ended; the answer is in {}", digest_path(job).display()));
         } else {
             match cx.effects.resume(&session, &intent.cwd, &digest, &hooks_dir(job).join("resume.log")) {
-                Ok(()) => notes.push(format!("resume: started claude for session {session}")),
+                Ok(()) => {
+                    record_wake(cx.store, now);
+                    notes.push(format!("resume: started claude for session {session}"));
+                }
                 Err(why) if intent.attempts + 1 < MOST_TRIES => {
                     intent.attempts += 1;
                     return keep_for_later(job, &intent, &format!("the resume could not be started ({why}): it is tried again"));
@@ -526,9 +675,19 @@ pub fn deliver(cx: &Cx, job: &Job, now: u64) -> Delivery {
     Delivery::Done
 }
 
+/// A line in the log of the job, unless it is the line that was written last: a wait of hours is one line, not one for every look.
+fn note_once(job: &Job, line: &str) {
+    let last = hooks_dir(job).join("last_note");
+    if fs::read_to_string(&last).is_ok_and(|text| text == line) {
+        return;
+    }
+    note_to_log(job, line);
+    let _ = fs::write(last, line);
+}
+
 /// The wish stays, with the count that was raised, and a line in the log of the job.
 fn keep_for_later(job: &Job, intent: &Intent, why: &str) -> Delivery {
-    note_to_log(job, why);
+    note_once(job, why);
     let _ = fs::write(claim_path(job), intent.to_text());
     if fs::rename(claim_path(job), intent_path(job)).is_err() {
         return Delivery::Gone;
@@ -684,7 +843,8 @@ pub fn supervise(cx: &Cx, job: &Job, clock: &dyn Clock) -> Delivery {
     let began = clock.now_ms();
     loop {
         let now = clock.now_ms();
-        if let Some(limit) = read_intent(job).and_then(|i| i.timeout_s) {
+        let intent = read_intent(job);
+        if let Some(limit) = intent.as_ref().and_then(|i| i.timeout_s) {
             let state = job.state();
             let ran = now.saturating_sub(state.started_ms);
             if state.status == Status::Running && state.started_ms > 0 && ran > limit.saturating_mul(1000) && !timed_out_path(job).exists() {
@@ -695,6 +855,9 @@ pub fn supervise(cx: &Cx, job: &Job, clock: &dyn Clock) -> Delivery {
         match deliver(cx, job, now) {
             Delivery::Later => clock.sleep(BUSY_WAIT),
             Delivery::NotDue => {
+                if let Some(intent) = &intent {
+                    pulses(cx, job, intent, now);
+                }
                 if now.saturating_sub(began) > SUPERVISOR_LIFE.as_millis() as u64 {
                     return Delivery::NotDue;
                 }
@@ -702,6 +865,163 @@ pub fn supervise(cx: &Cx, job: &Job, clock: &dyn Clock) -> Delivery {
             }
             done => return done,
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// what is done while the job runs
+
+/// What the process that waits has done for a job so far, kept in the job folder so that nothing is done twice: `hooks/pulse`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Pulse {
+    /// When the last look was made and the last keepalive was due (milliseconds); 0 when none.
+    check: u64,
+    keepalive: u64,
+    /// The wake of the latest time was made (or was due and held back).
+    woke: bool,
+    /// How many times the session was woken before the end of the job.
+    resumes: u32,
+}
+
+fn pulse_path(job: &Job) -> PathBuf {
+    hooks_dir(job).join("pulse")
+}
+
+impl Pulse {
+    fn read(job: &Job) -> Pulse {
+        let mut pulse = Pulse::default();
+        for line in fs::read_to_string(pulse_path(job)).unwrap_or_default().lines() {
+            let Some((key, value)) = line.split_once('=') else { continue };
+            match key {
+                "check" => pulse.check = value.parse().unwrap_or(0),
+                "keepalive" => pulse.keepalive = value.parse().unwrap_or(0),
+                "woke" => pulse.woke = value == "1",
+                "resumes" => pulse.resumes = value.parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+        pulse
+    }
+
+    fn write(&self, job: &Job) {
+        let text = format!("check={}\nkeepalive={}\nwoke={}\nresumes={}\n", self.check, self.keepalive, u8::from(self.woke), self.resumes);
+        let _ = write_durable(&pulse_path(job), &text);
+    }
+}
+
+/// The one line a look or a wake gives: where the job is, and the command for its log.
+fn pulse_digest(store: &Store, job: &Job, event: Event, intent: &Intent, now: u64) -> String {
+    let n = job.number;
+    let line = agent::running_line(store, job, now);
+    let text = match event {
+        Event::Wake => format!(
+            "azci woke you at the time you asked for, {} after the start of the job. Nothing has ended: {line} The log so far: azci log {n}. azci wakes you again when the job ends.",
+            agentcfg::show_seconds(intent.wake_after_s.unwrap_or(0))
+        ),
+        _ => format!("azci looked at the job: {line} The log so far: azci log {n}"),
+    };
+    cut_text(&text)
+}
+
+/// Whether the session is woken for a look or a wake, and the line that says what was done. `done` is how many wakes the job has had before
+/// its end: the last of `max_resumes` is for the end, which is always delivered.
+fn resume_pulse(cx: &Cx, job: &Job, intent: &Intent, done: u32, text: &str, now: u64) -> (bool, String) {
+    let session = intent.session.clone().unwrap_or_default();
+    if done + 1 >= intent.max_resumes {
+        return (false, format!("resume not done: {done} wakes were made, and the last of the {} (max_resumes) is for the end of the job", intent.max_resumes));
+    }
+    if let Some(why) = held_by(cx, now) {
+        return (false, format!("resume skipped: {why}"));
+    }
+    if cx.effects.session_activity_ms(&session).is_some_and(|at| now.saturating_sub(at) < IDLE_AFTER_MS) {
+        return (false, "resume skipped: the session is working".to_string());
+    }
+    match cx.effects.resume(&session, &intent.cwd, text, &hooks_dir(job).join("resume.log")) {
+        Ok(()) => {
+            record_wake(cx.store, now);
+            (true, format!("resume started claude for session {session} (wake {} of at most {})", done + 1, intent.max_resumes))
+        }
+        Err(why) => (false, format!("resume could not be started: {why}")),
+    }
+}
+
+/// A look or a wake of a job that runs: the answer is written to `hooks/<event>`, then what the hooks say is done.
+fn pulse_fire(cx: &Cx, job: &Job, intent: &Intent, event: Event, now: u64, pulse: &mut Pulse) {
+    let digest = pulse_digest(cx.store, job, event, intent, now);
+    let _ = fs::write(hooks_dir(job).join(event.name()), format!("{now}\n{digest}\n"));
+    let mut notes: Vec<String> = Vec::new();
+    match intent.hooks.action_for(event) {
+        Some(Action::Resume) => {
+            let (started, note) = resume_pulse(cx, job, intent, pulse.resumes, &digest, now);
+            if started {
+                pulse.resumes += 1;
+            }
+            notes.push(format!("{}: {note}", event.name()));
+        }
+        Some(Action::Notify) => notes.push(match cx.effects.notify(&digest) {
+            Ok(()) => format!("{}: notify sent", event.name()),
+            Err(why) => format!("{}: notify not sent, {why}", event.name()),
+        }),
+        Some(Action::Exec(script)) => notes.push(run_script(cx, job, script, event, &digest, "")),
+        None => {}
+    }
+    for script in default_scripts(cx.store, intent, event, &mut notes) {
+        let line = run_script(cx, job, &script, event, &digest, "");
+        notes.push(line);
+    }
+    for note in &notes {
+        note_to_log(job, note);
+    }
+}
+
+/// What the process that waits does besides waiting, for a job that runs: the wake of the latest time, azci's own look every
+/// `check_every` (no tokens: it writes the answer and fires the hooks of `on-check`, and decides nothing), and a small turn of the parked
+/// session every `keepalive_every` so that its cache does not lapse (only when the session itself has not worked for that long).
+fn pulses(cx: &Cx, job: &Job, intent: &Intent, now: u64) {
+    if intent.check_every_s == 0 && intent.wake_after_s.is_none() && intent.keepalive_every_s.is_none() {
+        return;
+    }
+    let state = job.state();
+    if state.status != Status::Running || state.started_ms == 0 {
+        return;
+    }
+    let began = state.started_ms;
+    let mut pulse = Pulse::read(job);
+    let before = pulse.clone();
+    if let Some(after) = intent.wake_after_s {
+        if !pulse.woke && now >= began + after * 1000 {
+            pulse.woke = true;
+            pulse_fire(cx, job, intent, Event::Wake, now, &mut pulse);
+        }
+    }
+    if intent.check_every_s > 0 && now >= pulse.check.max(began) + intent.check_every_s * 1000 {
+        pulse.check = now;
+        pulse_fire(cx, job, intent, Event::Check, now, &mut pulse);
+    }
+    if let (Some(every), Some(session)) = (intent.keepalive_every_s, intent.session.as_deref()) {
+        if now >= pulse.keepalive.max(began) + every * 1000 {
+            // a session that worked within the interval has its cache warm: the next keepalive is due an interval after that
+            let active = cx.effects.session_activity_ms(session).unwrap_or(0);
+            if now >= active + every * 1000 {
+                pulse.keepalive = now;
+                let note = match held_by(cx, now) {
+                    Some(why) => format!("keepalive skipped: {why}"),
+                    None => match cx.effects.resume(session, &intent.cwd, KEEPALIVE_TEXT, &hooks_dir(job).join("resume.log")) {
+                        Ok(()) => {
+                            record_wake(cx.store, now);
+                            "keepalive: a turn was sent to the session".to_string()
+                        }
+                        Err(why) => format!("keepalive: not sent, {why}"),
+                    },
+                };
+                note_to_log(job, &note);
+            } else {
+                pulse.keepalive = active;
+            }
+        }
+    }
+    if pulse != before {
+        pulse.write(job);
     }
 }
 
@@ -753,11 +1073,27 @@ pub fn parked_note(number: u64) -> String {
     format!("job {number} started. This session will be resumed when it ends, with one short message. End your turn now with a summary of what you wait for, and do not poll.")
 }
 
-const HOOKS_USAGE: &str = "usage: azci hooks trust <script> | azci hooks pending";
+const HOOKS_USAGE: &str = "usage: azci hooks trust <script> | azci hooks pending | azci hooks config";
 
-/// `azci hooks trust <script>` and `azci hooks pending`.
+/// `azci hooks trust <script>`, `azci hooks pending` and `azci hooks config`.
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     match args {
+        // what `[agent]` of ci.toml in the AzCI folder says, one value a line, and what was wrong in the file
+        [verb] if verb == "config" => {
+            let (config, notes) = Config::load(&store.root);
+            for note in notes {
+                eprintln!("AzCI: {note}");
+            }
+            crate::say(&format!("[agent] of {}:", store.root.join("ci.toml").display()));
+            for line in config.describe() {
+                crate::say(&format!("  {line}"));
+            }
+            if let Some(every) = config.keepalive_every {
+                let line = agentcfg::keepalive_check(&config, every, config.wake_after.or(config.job_timeout), false).unwrap_or_else(|why| why);
+                crate::say(&format!("  {line}"));
+            }
+            Ok(0)
+        }
         [verb, file] if verb == "trust" => {
             crate::say(&trust(store, Path::new(file))?);
             Ok(0)
@@ -773,10 +1109,19 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                     || "no intent (it is delivered or the job is gone)".to_string(),
                     |i| {
                         let mut parts = Vec::new();
-                        for (name, action) in [("finish", &i.hooks.on_finish), ("fail", &i.hooks.on_fail), ("any", &i.hooks.on_any)] {
+                        for (name, action) in [("finish", &i.hooks.on_finish), ("fail", &i.hooks.on_fail), ("any", &i.hooks.on_any), ("check", &i.hooks.on_check)] {
                             if let Some(a) = action {
                                 parts.push(format!("on {name}: {}", a.to_text()));
                             }
+                        }
+                        if i.check_every_s > 0 {
+                            parts.push(format!("looks every {}", agentcfg::show_seconds(i.check_every_s)));
+                        }
+                        if let Some(after) = i.wake_after_s {
+                            parts.push(format!("wakes the session after {}", agentcfg::show_seconds(after)));
+                        }
+                        if let Some(every) = i.keepalive_every_s {
+                            parts.push(format!("keepalive every {}", agentcfg::show_seconds(every)));
                         }
                         parts.join(", ")
                     },
@@ -794,7 +1139,9 @@ pub fn hook_run(store: &Store, args: &[String]) -> Result<u8, String> {
     let number: u64 = args.first().and_then(|n| n.parse().ok()).ok_or("usage: azci hook-run <job>")?;
     let job = store.job(number)?;
     let real = Real::from_env();
-    let cx = Cx { store, effects: &real, hook_timeout: HOOK_TIMEOUT };
+    // the notes of the config were said by the `azci run` that started this process
+    let (config, _notes) = Config::load(&store.root);
+    let cx = Cx { store, effects: &real, hook_timeout: HOOK_TIMEOUT, config: &config };
     supervise(&cx, &job, &SystemClock);
     Ok(0)
 }
@@ -805,7 +1152,8 @@ pub fn sweep_at_start(store: &Store) {
         return;
     }
     let real = Real::from_env();
-    let cx = Cx { store, effects: &real, hook_timeout: HOOK_TIMEOUT };
+    let (config, _notes) = Config::load(&store.root);
+    let cx = Cx { store, effects: &real, hook_timeout: HOOK_TIMEOUT, config: &config };
     for line in sweep(&cx, now_ms()) {
         eprintln!("AzCI: {line}");
     }

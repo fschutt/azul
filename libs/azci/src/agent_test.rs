@@ -312,4 +312,7 @@ fn the_skill_tells_the_limits_of_the_cache_and_the_guard() {
     }
     assert!(HINT.contains("BACKGROUND") && HINT.contains("Never poll"));
     assert!(HINT.contains("--on-finish resume") && HINT.contains("END YOUR TURN and do not poll"));
+    // the timers: what a resume and a keepalive cost, and what is not known
+    assert!(skill.contains("at least one READ") && skill.contains("NOT measured yet") && skill.contains("--force-keepalive"));
+    assert!(skill.contains("--check-every T") && skill.contains("--wake-after T") && skill.contains("--max-resumes N"));
 }

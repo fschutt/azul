@@ -1,0 +1,227 @@
+use super::*;
+
+const HOUR_MS: u64 = 3_600_000;
+
+fn applied(text: &str) -> (Config, Vec<String>) {
+    let mut config = Config::default();
+    let notes = config.apply(text, "ci.toml");
+    (config, notes)
+}
+
+#[test]
+fn the_defaults_wake_a_session_three_times_look_every_ten_minutes_and_keep_nothing_warm() {
+    let config = Config::default();
+    assert_eq!(config, DEFAULTS.clone());
+    assert_eq!(config.max_resumes, 3);
+    assert_eq!(config.check_every, Some(Duration::from_secs(600)));
+    assert_eq!(config.keepalive_every, None, "a keepalive costs tokens: off unless asked for");
+    assert_eq!(config.job_timeout, None);
+    assert_eq!(config.wake_after, None);
+    assert_eq!(config.cache_ttl, CACHE_5M);
+    assert_eq!((config.read_price, config.write_price), (None, None), "no price is built in");
+    assert_eq!(config.max_wakes_per_hour, 6);
+    assert_eq!(config.on_lost, OnLost::Resume);
+}
+
+#[test]
+fn a_table_sets_the_values_and_a_time_is_a_text_with_a_unit_or_seconds() {
+    let (config, notes) = applied(
+        "[agent]\njob_timeout = \"2h\"\nmax_resumes = 5\nwake_after = 5400\ncheck_every = \"15m\"\nkeepalive_every = \"55m\"\ncache_ttl = \"1h\"\nread_price = 0.1\nwrite_price = 2\nquiet_hours = \"22:00-07:00\"\nmax_wakes_per_hour = 10\non_lost = \"notify\"\n",
+    );
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(config.job_timeout, Some(Duration::from_secs(7200)));
+    assert_eq!(config.max_resumes, 5);
+    assert_eq!(config.wake_after, Some(Duration::from_secs(5400)));
+    assert_eq!(config.check_every, Some(Duration::from_secs(900)));
+    assert_eq!(config.keepalive_every, Some(Duration::from_secs(3300)));
+    assert_eq!(config.cache_ttl, CACHE_1H);
+    assert_eq!((config.read_price, config.write_price), (Some(0.1), Some(2.0)), "an integer price is a price");
+    assert_eq!(config.quiet, Some(Quiet { from: 22 * 60, to: 7 * 60 }));
+    assert_eq!(config.max_wakes_per_hour, 10);
+    assert_eq!(config.on_lost, OnLost::Notify);
+}
+
+#[test]
+fn a_value_out_of_range_is_brought_into_it_and_said_one_line_each() {
+    let (config, notes) = applied("[agent]\nmax_resumes = 500\nmax_wakes_per_hour = 0\ncheck_every = \"5s\"\njob_timeout = \"9999h\"\nkeepalive_every = \"10s\"\n");
+    assert_eq!(config.max_resumes, MOST_RESUMES);
+    assert_eq!(config.max_wakes_per_hour, 1);
+    assert_eq!(config.check_every, Some(Duration::from_secs(LEAST_CHECK_S)));
+    assert_eq!(config.job_timeout, Some(Duration::from_secs(MOST_TIME_S)));
+    assert_eq!(config.keepalive_every, Some(Duration::from_secs(LEAST_KEEPALIVE_S)));
+    assert_eq!(notes.len(), 5, "{notes:?}");
+    assert!(notes.iter().all(|n| n.starts_with("ci.toml: [agent] ")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("max_resumes = 500 is out of range (1 to 20), it is taken as 20")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("check_every: 5s is out of range (60 s to 86400 s), it is taken as 60 s")), "{notes:?}");
+}
+
+#[test]
+fn zero_turns_a_time_off_and_a_wrong_value_is_said_and_leaves_the_old_one() {
+    let (config, notes) = applied("[agent]\ncheck_every = 0\nwake_after = \"soon\"\nread_price = -1\nwrite_price = \"much\"\nquiet_hours = \"22:00-22:00\"\non_lost = \"sleep\"\ncache_ttl = \"10m\"\nmax_resumes = \"many\"\nbogus = 1\n");
+    assert_eq!(config.check_every, None, "0 is off");
+    assert_eq!(config.wake_after, None);
+    assert_eq!((config.read_price, config.write_price), (None, None));
+    assert_eq!(config.quiet, None);
+    assert_eq!(config.on_lost, OnLost::Resume);
+    assert_eq!(config.cache_ttl, CACHE_5M, "only 5m and 1h are cache times");
+    assert_eq!(config.max_resumes, 3);
+    assert_eq!(notes.len(), 8, "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("wake_after: \"soon\" is not a time")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("bogus is not a key of azci")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("cache_ttl = 10m is neither 5m nor 1h")), "{notes:?}");
+}
+
+#[test]
+fn a_file_that_is_no_toml_is_said_and_changes_nothing_and_a_file_without_the_table_is_silent() {
+    let (config, notes) = applied("[agent\nmax_resumes = 9");
+    assert_eq!(config, Config::default());
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].starts_with("ci.toml: "), "{notes:?}");
+    let (config, notes) = applied("[metrics]\noff = true\n[lan]\noff = true\n");
+    assert_eq!((config, notes), (Config::default(), Vec::new()));
+}
+
+#[test]
+fn only_the_file_of_the_azci_folder_is_read() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("agentcfg-{}-{}", std::process::id(), crate::job::now_ms()));
+    std::fs::create_dir_all(root.join("work/.azlin")).unwrap();
+    std::fs::write(root.join("ci.toml"), "[agent]\nmax_resumes = 7\n").unwrap();
+    // what a repository says is not read: it must not start sessions or spend tokens here
+    std::fs::write(root.join("work/.azlin/ci.toml"), "[agent]\nmax_resumes = 20\nkeepalive_every = \"1m\"\n").unwrap();
+    let (config, notes) = Config::load(&root);
+    assert_eq!(config.max_resumes, 7);
+    assert_eq!(config.keepalive_every, None);
+    assert!(notes.is_empty());
+    let (empty, _) = Config::load(&root.join("nowhere"));
+    assert_eq!(empty, Config::default(), "no file: the defaults");
+}
+
+#[test]
+fn a_time_is_seconds_minutes_or_hours_zero_is_off_and_a_bad_text_is_refused() {
+    assert_eq!(time_value("x", "90", 1, 100).unwrap(), (90, None));
+    assert_eq!(time_value("x", "90s", 1, 100).unwrap(), (90, None));
+    assert_eq!(time_value("x", "2m", 1, 1000).unwrap(), (120, None));
+    assert_eq!(time_value("x", "1h", 1, 10_000).unwrap(), (3600, None));
+    assert_eq!(time_value("x", "0", 60, 100).unwrap(), (0, None));
+    assert_eq!(time_value("x", "0m", 60, 100).unwrap(), (0, None));
+    let (used, note) = time_value("--wake-after", "1h", 1, 600).unwrap();
+    assert_eq!(used, 600);
+    assert!(note.unwrap().starts_with("--wake-after: 1h is out of range"));
+    for bad in ["", "m", "-5", "1.5h", "5d", "soon", "10 m"] {
+        assert!(time_value("x", bad, 1, 100).unwrap_err().contains("is not a time"), "{bad:?}");
+    }
+    assert_eq!(count_value("n", 5, 1, 20), (5, None));
+    assert_eq!(count_value("n", -3, 1, 20).0, 1);
+    assert_eq!(show_seconds(90), "90s");
+    assert_eq!(show_seconds(600), "10m");
+    assert_eq!(show_seconds(7200), "2h");
+    assert_eq!(show_seconds(0), "0s");
+}
+
+#[test]
+fn quiet_hours_are_a_span_of_utc_that_may_cross_midnight() {
+    assert_eq!(Quiet::parse("22:00-07:00"), Some(Quiet { from: 1320, to: 420 }));
+    assert_eq!(Quiet::parse(" 08:30 - 09:15 "), Some(Quiet { from: 510, to: 555 }));
+    for bad in ["", "22:00", "22-07", "25:00-07:00", "22:60-07:00", "07:00-07:00", "a-b"] {
+        assert_eq!(Quiet::parse(bad), None, "{bad:?}");
+    }
+    let night = Quiet::parse("22:00-07:00").unwrap();
+    assert!(night.holds(23 * HOUR_MS));
+    assert!(night.holds(0));
+    assert!(night.holds(6 * HOUR_MS + 59 * 60_000));
+    assert!(!night.holds(7 * HOUR_MS));
+    assert!(!night.holds(12 * HOUR_MS));
+    assert!(!night.holds(21 * HOUR_MS + 59 * 60_000));
+    assert!(night.holds(22 * HOUR_MS));
+    assert!(night.holds(5 * 24 * HOUR_MS + 23 * HOUR_MS), "the day does not matter");
+    let office = Quiet::parse("09:00-17:00").unwrap();
+    assert!(office.holds(9 * HOUR_MS) && office.holds(16 * HOUR_MS) && !office.holds(17 * HOUR_MS) && !office.holds(8 * HOUR_MS));
+    assert_eq!(night.text(), "22:00-07:00 UTC");
+}
+
+#[test]
+fn the_break_even_is_the_reads_of_the_waiting_against_the_one_write_of_a_lapse() {
+    // (wait, every, read, write, reads, pays); the prices are the numbers of the test, nothing is built in
+    let table: [(u64, u64, f64, f64, u64, bool); 7] = [
+        // 1 hour cache, a keepalive every 55 min, a wait of 4 hours: 5 reads of 0.1 against a write of 2
+        (4 * 3600, 55 * 60, 0.1, 2.0, 5, true),
+        // 5 minute cache, a keepalive every 4 minutes for 4 hours: 60 reads against a write of 1.25
+        (4 * 3600, 4 * 60, 0.1, 1.25, 60, false),
+        // a short wait: one read at the end, nothing to keep warm
+        (600, 55 * 60, 0.1, 2.0, 1, true),
+        // reads as dear as the write: never pays
+        (3 * 3600, 55 * 60, 2.0, 2.0, 4, false),
+        // a wait of exactly one interval
+        (55 * 60, 55 * 60, 0.1, 2.0, 1, true),
+        // one second over: a second read
+        (55 * 60 + 1, 55 * 60, 0.1, 2.0, 2, true),
+        // a wait of a day
+        (24 * 3600, 55 * 60, 0.1, 2.0, 27, false),
+    ];
+    for (wait, every, read, write, reads, pays) in table {
+        let b = break_even(Duration::from_secs(wait), Duration::from_secs(every), read, write);
+        assert_eq!(b.reads, reads, "wait {wait} every {every}");
+        assert!((b.cost - reads as f64 * read).abs() < 1e-9);
+        assert_eq!(b.pays(), pays, "wait {wait} every {every} read {read} write {write}: cost {}", b.cost);
+    }
+    // an interval of 0 does not divide by 0
+    assert_eq!(break_even(Duration::from_secs(10), Duration::ZERO, 1.0, 100.0).reads, 10);
+}
+
+fn keepalive_config(ttl: Duration, prices: Option<(f64, f64)>) -> Config {
+    Config { cache_ttl: ttl, read_price: prices.map(|p| p.0), write_price: prices.map(|p| p.1), ..Config::default() }
+}
+
+#[test]
+fn a_keepalive_is_refused_unless_it_pays_and_forcing_it_says_so() {
+    let hour = Duration::from_secs(3600);
+    let every = Duration::from_secs(55 * 60);
+    let long = Some(Duration::from_secs(4 * 3600));
+    // pays: 5 reads of 0.1 against a write of 2
+    let line = keepalive_check(&keepalive_config(hour, Some((0.1, 2.0))), every, long, false).unwrap();
+    assert!(line.starts_with("keepalive: 5 cache reads of 0.1 each, 0.5, against one write of 2 when it lapses: it pays"), "{line}");
+    // the 5 minute cache: refused, and only a force does it, with a warning
+    let five = keepalive_config(CACHE_5M, Some((0.1, 100.0)));
+    let why = keepalive_check(&five, Duration::from_secs(240), long, false).unwrap_err();
+    assert!(why.contains("the cache time is 5m") && why.contains("--force-keepalive"), "{why}");
+    let forced = keepalive_check(&five, Duration::from_secs(240), long, true).unwrap();
+    assert!(forced.starts_with("WARNING keepalive done only because of --force-keepalive"), "{forced}");
+    // an interval at or above the cache time cannot work, forced or not
+    let lapse = keepalive_check(&keepalive_config(hour, Some((0.1, 2.0))), hour, long, true).unwrap_err();
+    assert!(lapse.contains("after the cache of 1h has lapsed") && lapse.contains("48m"), "{lapse}");
+    // it does not pay: refused, and forced with the warning that has the numbers
+    let dear = keepalive_config(hour, Some((2.0, 2.0)));
+    let why = keepalive_check(&dear, every, long, false).unwrap_err();
+    assert!(why.contains("it does NOT pay") && why.contains("--force-keepalive"), "{why}");
+    let forced = keepalive_check(&dear, every, long, true).unwrap();
+    assert!(forced.starts_with("WARNING") && forced.contains("it does NOT pay"), "{forced}");
+}
+
+#[test]
+fn without_prices_or_a_known_wait_the_break_even_cannot_be_computed_and_nothing_is_assumed() {
+    let hour = Duration::from_secs(3600);
+    let every = Duration::from_secs(55 * 60);
+    let no_prices = keepalive_config(hour, None);
+    let why = keepalive_check(&no_prices, every, Some(hour), false).unwrap_err();
+    assert!(why.contains("read_price and write_price") && why.contains("not built in"), "{why}");
+    assert!(keepalive_check(&no_prices, every, Some(hour), true).unwrap().starts_with("WARNING"));
+    let priced = keepalive_config(hour, Some((0.1, 2.0)));
+    let why = keepalive_check(&priced, every, None, false).unwrap_err();
+    assert!(why.contains("--wake-after or --job-timeout"), "{why}");
+    assert!(keepalive_check(&priced, every, None, true).unwrap().starts_with("WARNING"));
+}
+
+#[test]
+fn the_description_has_one_line_for_every_key() {
+    let lines = Config::default().describe();
+    assert_eq!(lines.len(), KEYS.len());
+    for key in KEYS {
+        assert!(lines.iter().any(|l| l.starts_with(&format!("{key} = "))), "{key}");
+    }
+    assert!(lines.contains(&"check_every = 10m".to_string()));
+    assert!(lines.contains(&"keepalive_every = off".to_string()));
+    assert!(lines.contains(&"read_price = not set".to_string()));
+    let (config, _) = applied("[agent]\nread_price = 0.1\nquiet_hours = \"22:00-07:00\"\n");
+    let lines = config.describe();
+    assert!(lines.contains(&"read_price = 0.1".to_string()) && lines.contains(&"quiet_hours = 22:00-07:00 UTC".to_string()), "{lines:?}");
+}

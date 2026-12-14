@@ -32,9 +32,14 @@ fn set_state(job: &Job, status: Status, exit: Option<i32>) {
     job.write_state(&state).unwrap();
 }
 
+/// `intent_for` with no timers and the defaults of the config: what the flags `--on-*` and `--job-timeout` alone give.
+fn plan(hooks: &Hooks, session: Option<&str>, timeout: Option<Duration>, cwd: &Path) -> Result<Option<Intent>, String> {
+    Ok(intent_for(hooks, session, timeout, cwd, &Timers::default(), &agentcfg::DEFAULTS)?.map(|p| p.intent))
+}
+
 fn resume_all(session: &str) -> Intent {
     Intent {
-        hooks: Hooks { on_finish: Some(Action::Resume), on_fail: Some(Action::Resume), on_any: None },
+        hooks: Hooks { on_finish: Some(Action::Resume), on_fail: Some(Action::Resume), ..Hooks::default() },
         session: Some(session.to_string()),
         cwd: PathBuf::from("/work/project"),
         ..Intent::default()
@@ -83,7 +88,7 @@ impl Effects for Fake {
 }
 
 fn cx<'a>(store: &'a Store, fake: &'a Fake) -> Cx<'a> {
-    Cx { store, effects: fake, hook_timeout: Duration::from_secs(5) }
+    Cx { store, effects: fake, hook_timeout: Duration::from_secs(5), config: &agentcfg::DEFAULTS }
 }
 
 /// A clock whose sleeps make the time pass, and run `on_sleep` with the time then.
@@ -127,7 +132,7 @@ fn an_action_is_resume_notify_or_a_script_with_its_path() {
 
 #[test]
 fn a_lost_cancelled_or_timed_out_job_is_a_failure_unless_any_says_otherwise() {
-    let hooks = Hooks { on_finish: Some(Action::Notify), on_fail: Some(Action::Resume), on_any: None };
+    let hooks = Hooks { on_finish: Some(Action::Notify), on_fail: Some(Action::Resume), ..Hooks::default() };
     assert_eq!(hooks.action_for(Event::Finish), Some(&Action::Notify));
     for event in [Event::Fail, Event::Cancel, Event::Timeout, Event::Lost] {
         assert_eq!(hooks.action_for(event), Some(&Action::Resume), "{event:?}");
@@ -146,12 +151,16 @@ fn a_lost_cancelled_or_timed_out_job_is_a_failure_unless_any_says_otherwise() {
 #[test]
 fn an_intent_is_read_back_as_it_was_written() {
     let intent = Intent {
-        hooks: Hooks { on_finish: Some(Action::Resume), on_fail: Some(Action::Exec(PathBuf::from("/x/on fail.sh"))), on_any: Some(Action::Notify) },
+        hooks: Hooks { on_finish: Some(Action::Resume), on_fail: Some(Action::Exec(PathBuf::from("/x/on fail.sh"))), on_any: Some(Action::Notify), on_check: Some(Action::Notify) },
         session: Some("3a2a8b66-f8c7-410d-8477-ab02e5872f31".to_string()),
         cwd: PathBuf::from("/work/a project"),
         timeout_s: Some(3600),
         skips: 1,
         attempts: 2,
+        check_every_s: 600,
+        wake_after_s: Some(5400),
+        keepalive_every_s: Some(3300),
+        max_resumes: 3,
     };
     assert_eq!(Intent::parse(&intent.to_text()), Some(intent));
     // a file of another kind, an empty one and lines that are none are not an intent or are ignored
@@ -165,20 +174,20 @@ fn an_intent_is_read_back_as_it_was_written() {
 fn a_resume_needs_the_session_of_the_caller_and_is_said_before_anything_starts() {
     let resume = Hooks { on_finish: Some(Action::Resume), ..Hooks::default() };
     let here = Path::new("/work/p");
-    let why = intent_for(&resume, None, None, here).unwrap_err();
+    let why = plan(&resume, None, None, here).unwrap_err();
     assert!(why.contains("CLAUDE_CODE_SESSION_ID is not set"), "{why}");
-    let intent = intent_for(&resume, Some("s-1"), Some(Duration::from_secs(90)), here).unwrap().unwrap();
+    let intent = plan(&resume, Some("s-1"), Some(Duration::from_secs(90)), here).unwrap().unwrap();
     assert_eq!((intent.session.as_deref(), intent.timeout_s, intent.cwd.as_path()), (Some("s-1"), Some(90), here));
     // a session id is a word of a command line: what else is in it is dropped, and nothing left is an error
-    let intent = intent_for(&resume, Some("a/b c;d"), None, here).unwrap().unwrap();
+    let intent = plan(&resume, Some("a/b c;d"), None, here).unwrap().unwrap();
     assert_eq!(intent.session.as_deref(), Some("abcd"));
-    assert!(intent_for(&resume, Some("/ ;"), None, here).unwrap_err().contains("has no characters"));
+    assert!(plan(&resume, Some("/ ;"), None, here).unwrap_err().contains("has no characters"));
     // a script needs no session; no hook and no time limit is no intent; a time limit alone is one
     let script = Hooks { on_fail: Some(Action::Notify), ..Hooks::default() };
-    assert!(intent_for(&script, None, None, here).unwrap().is_some());
-    assert_eq!(intent_for(&Hooks::default(), Some("s"), None, here).unwrap(), None);
-    assert!(intent_for(&Hooks::default(), None, Some(Duration::from_secs(5)), here).unwrap().is_some());
-    assert!(intent_for(&script, None, None, Path::new("/a\nb")).unwrap_err().contains("control character"));
+    assert!(plan(&script, None, None, here).unwrap().is_some());
+    assert_eq!(plan(&Hooks::default(), Some("s"), None, here).unwrap(), None);
+    assert!(plan(&Hooks::default(), None, Some(Duration::from_secs(5)), here).unwrap().is_some());
+    assert!(plan(&script, None, None, Path::new("/a\nb")).unwrap_err().contains("control character"));
 }
 
 #[test]
@@ -470,7 +479,7 @@ fn a_script_that_is_missing_or_does_not_end_is_said_and_does_not_stop_azci() {
     let k = job(&store, "make", Status::Passed, Some(0));
     let intent = Intent { hooks: Hooks { on_finish: Some(Action::Exec(hang)), ..Hooks::default() }, cwd: PathBuf::from("/w"), ..Intent::default() };
     write_intent(&store, &k, &intent).unwrap();
-    let short = Cx { store: &store, effects: &fake, hook_timeout: Duration::from_secs(1) };
+    let short = Cx { store: &store, effects: &fake, hook_timeout: Duration::from_secs(1), config: &agentcfg::DEFAULTS };
     let began = Instant::now();
     assert_eq!(deliver(&short, &k, now_ms()), Delivery::Done);
     assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
@@ -667,4 +676,269 @@ fn the_note_for_an_agent_says_to_end_the_turn_and_not_to_poll() {
     let note = parked_note(12);
     assert!(note.starts_with("job 12 started. This session will be resumed when it ends"), "{note}");
     assert!(note.contains("End your turn now") && note.contains("do not poll"), "{note}");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the timers and the config (tip D)
+
+fn secs(s: u64) -> Duration {
+    Duration::from_secs(s)
+}
+
+/// A running job (started at 1000 ms) with this intent, written as `azci run` writes it.
+fn running_with(store: &Store, intent: &Intent) -> Job {
+    let j = job(store, "make", Status::Running, None);
+    write_intent(store, &j, intent).unwrap();
+    j
+}
+
+/// A clock that starts at 1000 ms, the start of the job, and ends the job `ran_s` seconds after it.
+fn clock_ending(j: &Job, ran_s: u64) -> FakeClock {
+    let j = j.clone();
+    FakeClock::new(1_000, move |now| {
+        if now >= 1_000 + ran_s * 1000 {
+            set_state(&j, Status::Passed, Some(0));
+        }
+    })
+}
+
+fn texts(fake: &Fake) -> Vec<String> {
+    fake.resumes.lock().unwrap().iter().map(|r| r.2.clone()).collect()
+}
+
+#[test]
+fn the_config_fills_in_the_timers_the_flags_left_out_and_only_for_a_job_that_wakes_its_session() {
+    let config = Config { job_timeout: Some(secs(7200)), wake_after: Some(secs(3600)), max_resumes: 5, check_every: Some(secs(900)), ..Config::default() };
+    let here = Path::new("/work/p");
+    let resume = Hooks { on_finish: Some(Action::Resume), ..Hooks::default() };
+    let planned = intent_for(&resume, Some("s-1"), None, here, &Timers::default(), &config).unwrap().unwrap();
+    let i = &planned.intent;
+    assert_eq!((i.timeout_s, i.wake_after_s, i.check_every_s, i.max_resumes, i.keepalive_every_s), (Some(7200), Some(3600), 900, 5, None));
+    assert!(planned.notes.is_empty());
+    // the flags win; 0 is never
+    let timers = Timers { check_every: Some(secs(300)), wake_after: Some(secs(1800)), max_resumes: Some(1), ..Timers::default() };
+    let i = intent_for(&resume, Some("s-1"), Some(secs(60)), here, &timers, &config).unwrap().unwrap().intent;
+    assert_eq!((i.timeout_s, i.wake_after_s, i.check_every_s, i.max_resumes), (Some(60), Some(1800), 300, 1));
+    let never = Timers { check_every: Some(Duration::ZERO), ..Timers::default() };
+    assert_eq!(intent_for(&resume, Some("s-1"), None, here, &never, &config).unwrap().unwrap().intent.check_every_s, 0);
+    // a job that only notifies has no session to wake: neither the wake time nor the keepalive of the config applies
+    let notify = Hooks { on_finish: Some(Action::Notify), ..Hooks::default() };
+    let kept = Config { keepalive_every: Some(secs(3300)), cache_ttl: agentcfg::CACHE_1H, read_price: Some(0.1), write_price: Some(2.0), ..config.clone() };
+    let i = intent_for(&notify, None, None, here, &Timers::default(), &kept).unwrap().unwrap().intent;
+    assert_eq!((i.wake_after_s, i.keepalive_every_s), (None, None));
+    // the config alone makes no intent
+    assert_eq!(intent_for(&Hooks::default(), Some("s"), None, here, &Timers::default(), &config).unwrap(), None);
+    // a wake time of the flags needs the session, like a resume
+    let wake = Timers { wake_after: Some(secs(60)), ..Timers::default() };
+    assert!(intent_for(&Hooks::default(), None, None, here, &wake, &config).unwrap_err().contains("CLAUDE_CODE_SESSION_ID is not set"));
+    let i = intent_for(&Hooks::default(), Some("s"), None, here, &wake, &config).unwrap().unwrap().intent;
+    assert!(i.parks() && i.wake_after_s == Some(60));
+    assert!(resume_all("s").parks() && !Intent::default().parks());
+}
+
+#[test]
+fn a_keepalive_is_checked_before_the_job_starts_and_its_line_goes_back_to_the_caller() {
+    let here = Path::new("/work/p");
+    let resume = Hooks { on_finish: Some(Action::Resume), ..Hooks::default() };
+    let pays = Config { cache_ttl: agentcfg::CACHE_1H, read_price: Some(0.1), write_price: Some(2.0), ..Config::default() };
+    let timers = Timers { keepalive_every: Some(secs(3300)), wake_after: Some(secs(4 * 3600)), ..Timers::default() };
+    let planned = intent_for(&resume, Some("s"), None, here, &timers, &pays).unwrap().unwrap();
+    assert_eq!(planned.intent.keepalive_every_s, Some(3300));
+    assert_eq!(planned.notes.len(), 1);
+    assert!(planned.notes[0].contains("5 cache reads") && planned.notes[0].contains("it pays"), "{:?}", planned.notes);
+    // the 5 minute cache is refused, and forced it comes with the warning
+    let short = Config { read_price: Some(0.1), write_price: Some(2.0), ..Config::default() };
+    let four = Timers { keepalive_every: Some(secs(240)), wake_after: Some(secs(4 * 3600)), ..Timers::default() };
+    let why = intent_for(&resume, Some("s"), None, here, &four, &short).unwrap_err();
+    assert!(why.contains("the cache time is 5m"), "{why}");
+    let forced = Timers { force_keepalive: true, ..four };
+    let planned = intent_for(&resume, Some("s"), None, here, &forced, &short).unwrap().unwrap();
+    assert!(planned.notes[0].starts_with("WARNING"), "{:?}", planned.notes);
+    // how long the session waits must be known
+    let no_wait = Timers { keepalive_every: Some(secs(3300)), ..Timers::default() };
+    assert!(intent_for(&resume, Some("s"), None, here, &no_wait, &pays).unwrap_err().contains("--wake-after or --job-timeout"));
+    // a wake time that the time limit passes first is said
+    let late = Timers { wake_after: Some(secs(7200)), ..Timers::default() };
+    let planned = intent_for(&resume, Some("s"), Some(secs(3600)), here, &late, &pays).unwrap().unwrap();
+    assert!(planned.notes[0].contains("not before the time limit"), "{:?}", planned.notes);
+}
+
+#[test]
+fn azcis_own_look_fires_the_check_hook_once_in_every_interval_and_writes_the_answer() {
+    let store = store("check");
+    let intent = Intent { hooks: Hooks { on_check: Some(Action::Notify), ..Hooks::default() }, cwd: PathBuf::from("/w"), check_every_s: 600, max_resumes: 3, ..Intent::default() };
+    let j = running_with(&store, &intent);
+    let fake = Fake::default();
+    // the job ends 35 minutes after its start
+    let clock = clock_ending(&j, 35 * 60);
+    assert_eq!(supervise(&cx(&store, &fake), &j, &clock), Delivery::Done);
+    assert_eq!(fake.notices.lock().unwrap().len(), 3, "looks at 10, 20 and 30 minutes");
+    assert_eq!(fake.resumed(), 0, "a look decides nothing alone");
+    let answer = fs::read_to_string(hooks_dir(&j).join("check")).unwrap();
+    assert!(answer.lines().nth(1).unwrap().starts_with("azci looked at the job: job "), "{answer}");
+    assert!(Pulse::read(&j).check >= 1_000 + 30 * 60_000, "the look is remembered in the job folder");
+    // a job with no hook for the look and no script still gets the answer written, and nobody is told
+    let quiet_intent = Intent { check_every_s: 600, ..Intent::default() };
+    let j = running_with(&store, &quiet_intent);
+    let fake = Fake::default();
+    assert_eq!(supervise(&cx(&store, &fake), &j, &clock_ending(&j, 25 * 60)), Delivery::Done);
+    assert!(hooks_dir(&j).join("check").exists() && fake.notices.lock().unwrap().is_empty() && fake.resumed() == 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_script_on_check_runs_at_each_look_with_the_event_check() {
+    let store = store("check-script");
+    fs::create_dir_all(store.root.join("hooks")).unwrap();
+    let seen = store.root.join("seen.txt");
+    script(&store.root.join("hooks"), "on-check", &format!("echo \"$AZCI_EVENT $1\" >> {}", seen.display()));
+    let intent = Intent { cwd: PathBuf::from("/w"), check_every_s: 600, ..Intent::default() };
+    let j = running_with(&store, &intent);
+    let fake = Fake::default();
+    assert_eq!(supervise(&cx(&store, &fake), &j, &clock_ending(&j, 25 * 60)), Delivery::Done);
+    let text = fs::read_to_string(&seen).unwrap();
+    assert_eq!(text.lines().filter(|l| *l == "check check").count(), 2, "looks at 10 and 20 minutes: {text}");
+}
+
+#[test]
+fn the_session_is_woken_at_the_latest_time_with_the_digest_still_running() {
+    let store = store("wake");
+    let intent = Intent { session: Some("s-1".to_string()), cwd: PathBuf::from("/w"), wake_after_s: Some(3600), max_resumes: 3, ..resume_all("s-1") };
+    let j = running_with(&store, &Intent { check_every_s: 0, ..intent });
+    let fake = Fake::default();
+    assert_eq!(supervise(&cx(&store, &fake), &j, &clock_ending(&j, 2 * 3600)), Delivery::Done);
+    let said = texts(&fake);
+    assert_eq!(said.len(), 2, "the wake at the latest time, and the one of the end: {said:?}");
+    assert!(said[0].starts_with("azci woke you at the time you asked for, 1h after the start of the job. Nothing has ended: job "), "{}", said[0]);
+    assert!(said[1].starts_with("azci job ") && said[1].contains("passed"), "{}", said[1]);
+    assert_eq!(Pulse::read(&j).resumes, 1);
+}
+
+#[test]
+fn the_wakes_of_a_job_are_at_most_max_resumes_and_the_last_one_is_for_its_end() {
+    let store = store("max");
+    let intent = Intent {
+        hooks: Hooks { on_check: Some(Action::Resume), on_finish: Some(Action::Resume), ..Hooks::default() },
+        session: Some("s-1".to_string()),
+        cwd: PathBuf::from("/w"),
+        check_every_s: 600,
+        wake_after_s: Some(3600),
+        max_resumes: 3,
+        ..Intent::default()
+    };
+    let j = running_with(&store, &intent);
+    let fake = Fake::default();
+    assert_eq!(supervise(&cx(&store, &fake), &j, &clock_ending(&j, 2 * 3600)), Delivery::Done);
+    let said = texts(&fake);
+    assert_eq!(said.len(), 3, "looks at 10 and 20 minutes wake; the look at 30, the one at 1 hour and the rest are not done; then the end: {said:?}");
+    assert!(said[0].starts_with("azci looked at the job") && said[1].starts_with("azci looked at the job"), "{said:?}");
+    assert!(said[2].starts_with("azci job ") && said[2].contains("passed"), "{said:?}");
+    let log = fs::read_to_string(hooks_dir(&j).join("log")).unwrap();
+    assert!(log.contains("resume not done: 2 wakes were made, and the last of the 3 (max_resumes) is for the end of the job"), "{log}");
+    // 1 means no wake before the end
+    let one = Intent { max_resumes: 1, ..intent };
+    let j = running_with(&store, &one);
+    let fake = Fake::default();
+    assert_eq!(supervise(&cx(&store, &fake), &j, &clock_ending(&j, 3600)), Delivery::Done);
+    assert_eq!(fake.resumed(), 1, "only the end");
+}
+
+#[test]
+fn a_keepalive_turn_is_sent_when_the_session_has_been_idle_for_an_interval_and_is_no_wake() {
+    let store = store("keepalive");
+    let intent = Intent { session: Some("s-1".to_string()), cwd: PathBuf::from("/w"), keepalive_every_s: Some(3300), max_resumes: 1, ..resume_all("s-1") };
+    let j = running_with(&store, &intent);
+    let fake = Fake::default();
+    // 3 hours: a keepalive at 55, 110 and 165 minutes, then the end
+    assert_eq!(supervise(&cx(&store, &fake), &j, &clock_ending(&j, 3 * 3600)), Delivery::Done);
+    let said = texts(&fake);
+    assert_eq!(said.len(), 4, "{said:?}");
+    assert!(said[..3].iter().all(|t| t == KEEPALIVE_TEXT), "{said:?}");
+    assert!(said[3].starts_with("azci job "), "{said:?}");
+    assert_eq!(Pulse::read(&j).resumes, 0, "a keepalive is no wake: max_resumes is for the wakes");
+    // a session that worked within the interval has a warm cache: the next keepalive is an interval after that
+    let j = running_with(&store, &intent);
+    let fake = Fake::default();
+    *fake.activity.lock().unwrap() = Some(1_000 + 50 * 60_000);
+    assert_eq!(supervise(&cx(&store, &fake), &j, &clock_ending(&j, 100 * 60)), Delivery::Done);
+    assert_eq!(fake.resumed(), 1, "no keepalive in 100 minutes: the session worked at minute 50; the end only");
+}
+
+#[test]
+fn no_session_is_started_in_the_quiet_hours_or_past_the_most_starts_of_an_hour_and_the_wish_stays() {
+    let store = store("held");
+    let j = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &j, &resume_all("s-1")).unwrap();
+    let fake = Fake::default();
+    let quiet = Config { quiet: agentcfg::Quiet::parse("22:00-07:00"), ..Config::default() };
+    let held = Cx { store: &store, effects: &fake, hook_timeout: secs(5), config: &quiet };
+    let night = 23 * 3_600_000;
+    assert_eq!(deliver(&held, &j, night), Delivery::Later);
+    assert_eq!(deliver(&held, &j, night + 1_000), Delivery::Later);
+    assert_eq!(fake.resumed(), 0);
+    assert!(read_intent(&j).is_some(), "nothing was claimed: the wish stays");
+    let log = fs::read_to_string(hooks_dir(&j).join("log")).unwrap();
+    assert_eq!(log.matches("quiet hours (22:00-07:00 UTC)").count(), 1, "a wait of hours is one line: {log}");
+    assert_eq!(deliver(&held, &j, 8 * 3_600_000), Delivery::Done);
+    assert_eq!(fake.resumed(), 1);
+    // at most so many starts in an hour, all jobs
+    let capped = Config { max_wakes_per_hour: 1, ..Config::default() };
+    let fake = Fake::default();
+    let cx = Cx { store: &store, effects: &fake, hook_timeout: secs(5), config: &capped };
+    let (a, b) = (job(&store, "a", Status::Passed, Some(0)), job(&store, "b", Status::Passed, Some(0)));
+    write_intent(&store, &a, &resume_all("s-1")).unwrap();
+    write_intent(&store, &b, &resume_all("s-2")).unwrap();
+    let start = 100 * 3_600_000;
+    assert_eq!(deliver(&cx, &a, start), Delivery::Done);
+    assert_eq!(deliver(&cx, &b, start + 20_000), Delivery::Later);
+    assert_eq!(fake.resumed(), 1);
+    assert_eq!(deliver(&cx, &b, start + 3_600_001), Delivery::Done);
+    assert_eq!(fake.resumed(), 2);
+}
+
+#[test]
+fn a_lost_job_may_be_set_to_notify_only_and_a_script_still_gets_the_event() {
+    let store = store("lost");
+    let fake = Fake::default();
+    let notify_only = Config { on_lost: OnLost::Notify, ..Config::default() };
+    let j = job(&store, "make", Status::Lost, None);
+    write_intent(&store, &j, &resume_all("s-1")).unwrap();
+    let cx = Cx { store: &store, effects: &fake, hook_timeout: secs(5), config: &notify_only };
+    assert_eq!(deliver(&cx, &j, 10_000), Delivery::Done);
+    assert_eq!((fake.resumed(), fake.notices.lock().unwrap().len()), (0, 1));
+    // the default is the session
+    let j = job(&store, "make", Status::Lost, None);
+    write_intent(&store, &j, &resume_all("s-1")).unwrap();
+    assert_eq!(deliver(&self::cx(&store, &fake), &j, 10_000), Delivery::Done);
+    assert_eq!(fake.resumed(), 1);
+    // an end that is no loss is not changed by it
+    let j = job(&store, "make", Status::Passed, Some(0));
+    write_intent(&store, &j, &resume_all("s-1")).unwrap();
+    assert_eq!(deliver(&cx, &j, 10_000), Delivery::Done);
+    assert_eq!(fake.resumed(), 2);
+}
+
+#[test]
+fn the_pulse_of_a_job_is_kept_in_its_folder_and_read_back() {
+    let store = store("pulse");
+    let j = job(&store, "make", Status::Running, None);
+    fs::create_dir_all(hooks_dir(&j)).unwrap();
+    assert_eq!(Pulse::read(&j), Pulse::default(), "no file: nothing done yet");
+    let pulse = Pulse { check: 601_000, keepalive: 3_301_000, woke: true, resumes: 2 };
+    pulse.write(&j);
+    assert_eq!(Pulse::read(&j), pulse);
+    fs::write(pulse_path(&j), "check=x\nnonsense\nresumes=4\n").unwrap();
+    assert_eq!(Pulse::read(&j), Pulse { resumes: 4, ..Pulse::default() }, "what cannot be read is zero");
+}
+
+#[test]
+fn the_config_shows_with_hooks_config_and_the_old_intent_without_timers_is_read() {
+    let store = store("config");
+    fs::create_dir_all(&store.root).unwrap();
+    fs::write(store.root.join("ci.toml"), "[agent]\nmax_resumes = 9\n").unwrap();
+    assert_eq!(command(&store, &["config".to_string()]), Ok(0));
+    assert_eq!(command(&store, &["nonsense".to_string()]), Err(HOOKS_USAGE.to_string()));
+    // an intent of the first version has no timers: no look, no wake, and a limit of 0 wakes before the end
+    let old = Intent::parse("azci-hooks 1\non_finish=resume\nsession=s\ncwd=/w\nskips=0\nattempts=0\n").unwrap();
+    assert_eq!((old.check_every_s, old.wake_after_s, old.keepalive_every_s, old.max_resumes), (0, None, None, 0));
 }
