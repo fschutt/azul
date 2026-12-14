@@ -24,8 +24,9 @@ change before the first real page is published; after that, a change is a new fo
 - The key hierarchy of 2.5: `FK = HKDF(SK, "sdt1 file", site_id || epoch)`, `BK = HKDF(FK, "sdt1 block" || SHA-256(plain
   block))`, `MK = HKDF(FK, "sdt1 meta" || container_id)`. One epoch per container; the writer writes the epoch it is
   given (default 0).
-- Blocks without compression (2.6): the placement rule (bodies of up to B/4 share a block with the bodies of their folder
-  in path order; larger bodies start at a block boundary; the last block of a large body is padded with zeros), blocks of
+- Blocks without compression (2.6): the placement rule (bodies of up to B/4 share blocks, in path order, whatever their
+  folder, and come first; larger bodies come after them, each at a block boundary; the last block of a large body is padded
+  with zeros; rule 7), blocks of
   `2^block_log2` bytes with 18 to 22, default 20, sealed under their own key with a zero nonce.
 - The manifest (2.8) with the members this cut needs: `name`, `lang`, `start_url`, `scope`, `icons` (a list of `src`), and
   in `sdt`: `format`, `site_id`, `container_id`, `version`, `built_at`, `generator`, `base`, `entry`, `not_found`,
@@ -86,9 +87,17 @@ These are written down because a second implementation needs them to read our fi
 6. **Block keys**: the plain block is the full `B` bytes (padded). The associated data is empty and the nonce is zero. The
    block table holds the SHA-256 of the plain block, which is the context of `BK`. The reader also checks that the
    decrypted block hashes to its table entry (rule 5).
-7. **Placement order** is the byte order of the paths. A shared block is closed when the folder changes, when the next small
-   body does not fit, or when a large body comes. The folder of `/a/b/c.html` is `/a/b`; the folder of `/c.html` is the empty
-   text.
+7. **Placement order.** The small bodies (a quarter of a block or less) come first, in the byte order of their paths. They
+   fill the shared blocks back to back, whatever their folder, and a shared block closes only when the next small body does
+   not fit. The large bodies come after the shared blocks, in the byte order of their paths, each at a block boundary. The
+   rows of the manifest stay in the byte order of the paths. (The first draft of this cut closed the shared block at every
+   change of folder and at every large body. A site with a folder for every page then took a whole padded block for every
+   page, and a page with an image in its folder took two: 300 pages of 1000 bytes made a file of 300 MiB.) So only the
+   last shared block and the last block of every large body are padded. A reader does not check which bodies share a
+   block, or in which order the blocks are: it checks only that a small body stays inside one block and that a large body
+   starts at a block boundary. The cost of this rule is in what a changed file moves: a file that grows past the free
+   space of its shared block moves the small files after it, and so changes the shared blocks from its own to the last
+   one. The large bodies keep their blocks. A file that keeps its size, or grows within that free space, changes one block.
 8. **`built_at`** is a number the caller passes (seconds since 1970). The writer reads no clock. `version` is a number the
    caller passes; a later build of one site has a higher one.
 9. **The ETag** of a row is the base64url (no padding) of the first 16 bytes of the SHA-256 of the identity body.
@@ -103,5 +112,6 @@ These are written down because a second implementation needs them to read our fi
 
 `cargo test -p azlin-sdt` runs the unit tests of every module and the vectors of 2.15 that apply (`src/vectors_test.rs`,
 named `vector_NN_...`). The full size vector 3 (2,000 files, over 50 MiB) is `#[ignore]` and runs on a runner in release mode:
-`cargo test --release -p azlin-sdt -- --ignored`. Vector 8 pins the SHA-256 of a whole file and its root; the value was taken
-from the first run on `ubuntu-22.04` (x86_64) and checked on `macos-15` (aarch64).
+`cargo test --release -p azlin-sdt -- --ignored`. Vector 8 pins the SHA-256 of a whole file and its root. The first value was taken
+from a run on `ubuntu-22.04` (x86_64) and checked on `macos-15` (aarch64). The placement rule of 2.6 changed after that.
+The value now pinned was taken from run 49353721252 on `ubuntu-22.04` (x86_64). It has not been run on another platform.
