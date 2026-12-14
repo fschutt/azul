@@ -2768,14 +2768,6 @@ impl A11yManager {
                     _ => {}
                 }
             }
-            // An item that can be selected and is not: `aria-selected="false"`, not the silence of an
-            // item that cannot be selected at all. `Selected` says `true` above.
-            let states = info.states.as_ref();
-            if states.contains(&AccessibilityState::Selectable)
-                && !states.contains(&AccessibilityState::Selected)
-            {
-                builder.set_selected(false);
-            }
         }
 
         // MWA-B10: declare user-supplied supported actions — the public

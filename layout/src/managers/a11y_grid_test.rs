@@ -1,5 +1,5 @@
-//! What the screen-reader bridge says of a grid that takes several rows: the grid is multiselectable, a row
-//! that can be selected says "selected" or "not selected", and a node that cannot be selected says nothing.
+//! What the screen-reader bridge says of a grid that takes several rows: the grid is multiselectable, a selected row says "selected",
+//! and a node that is not selected says nothing of it.
 
 use azul_core::dom::FormattingContext;
 
@@ -44,22 +44,9 @@ fn a_grid_that_takes_several_rows_says_so() {
 }
 
 #[test]
-fn a_row_that_can_be_selected_says_whether_it_is() {
+fn a_selected_row_says_so_and_a_node_that_cannot_be_selected_says_nothing() {
     let selected = built(AccessibilityRole::Row, vec![AccessibilityState::Selected]);
     assert_eq!(selected.is_selected(), Some(true));
-
-    let not_selected = built(AccessibilityRole::Row, vec![AccessibilityState::Selectable]);
-    assert_eq!(not_selected.is_selected(), Some(false), "heard as \"not selected\"");
-
-    let both = built(
-        AccessibilityRole::Row,
-        vec![AccessibilityState::Selectable, AccessibilityState::Selected],
-    );
-    assert_eq!(both.is_selected(), Some(true), "selected wins");
-}
-
-#[test]
-fn a_node_that_cannot_be_selected_says_nothing_of_it() {
     let row = built(AccessibilityRole::Row, Vec::new());
     assert_eq!(row.is_selected(), None);
     let cell = built(AccessibilityRole::GridCell, vec![AccessibilityState::Focusable]);

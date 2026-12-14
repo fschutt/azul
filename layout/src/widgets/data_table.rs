@@ -3368,12 +3368,10 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
         if geo.frozen_columns == geo.columns.len() && any_frozen {
             row_cells.push(freeze(band.size));
         }
-        // A row of the app can be selected: it says so either way (`aria-selected` true or false). The
-        // state `Selectable` of a row that is not selected is what the bridge turns into "not selected".
-        let states = match (row.is_some(), selected) {
-            (_, true) => alloc::vec![AccessibilityState::Selected],
-            (true, false) => alloc::vec![AccessibilityState::Selectable],
-            (false, false) => Vec::new(),
+        let states = if selected {
+            alloc::vec![AccessibilityState::Selected]
+        } else {
+            Vec::new()
         };
         let mut row_dom = row_node(
             band.size,

@@ -669,10 +669,9 @@ fn the_table_is_one_focus_stop_with_the_grid_role_and_its_cells_carry_their_plac
     assert_eq!(c.column_index.into_option(), Some(2));
 }
 
-/// The grid takes several rows, and every row of the app says whether it is selected: a screen reader hears "selected" or "not
-/// selected" (`aria-selected` true or false), not the silence of a row that cannot be selected.
+/// The grid says it takes several rows (the bridge hands that to the screen reader), and a selected row says it is selected.
 #[test]
-fn a_row_says_whether_it_is_selected_and_the_grid_says_it_takes_several() {
+fn the_grid_says_it_takes_several_rows_and_a_selected_row_says_it_is_selected() {
     let grid = small().with_theme(UiTheme::Flat).dom();
     let g = grid.root.get_accessibility_info().expect("a role");
     assert!(g.states.as_ref().contains(&AccessibilityState::Multiselectable));
@@ -690,17 +689,8 @@ fn a_row_says_whether_it_is_selected_and_the_grid_says_it_takes_several() {
             .as_ref()
             .to_vec()
     };
-    assert_eq!(states(0), vec![AccessibilityState::Selectable], "a row that is not selected can be");
     assert_eq!(states(1), vec![AccessibilityState::Selected], "the selected row");
-    assert_eq!(states(2), vec![AccessibilityState::Selectable]);
-
-    // past the end of a stale order there is no row to select
-    let mut stale = DataTableView::create();
-    stale.ordered = true;
-    stale.order = U32Vec::from_vec(vec![0, 5000]);
-    let dom = rows_of(small().with_view(stale).with_theme(UiTheme::Flat));
-    let gone = dom.children.as_ref()[2 + 1].root.get_accessibility_info().expect("a row");
-    assert!(gone.states.as_ref().is_empty(), "a position with no row is not selectable");
+    assert!(states(0).is_empty() && states(2).is_empty(), "the others say nothing");
 }
 
 #[test]
