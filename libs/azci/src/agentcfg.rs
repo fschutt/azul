@@ -31,7 +31,7 @@ pub const MOST_PRICE: f64 = 1000.0;
 pub const CACHE_5M: Duration = Duration::from_secs(300);
 pub const CACHE_1H: Duration = Duration::from_secs(3600);
 
-static KEYS: [&str; 12] = [
+static KEYS: [&str; 14] = [
     "job_timeout",
     "max_resumes",
     "wake_after",
@@ -44,7 +44,42 @@ static KEYS: [&str; 12] = [
     "max_wakes_per_hour",
     "watch_looks_per_hour",
     "on_lost",
+    "resume",
+    "mini-cc-run",
 ];
+
+/// A name of a run of mini-cc is at most this long.
+pub const MOST_RUN_BYTES: usize = 64;
+
+/// Is this a name of a run that may be handed to `mini-cc send`: letters, digits, `.`, `_` and `-`, at most 64 bytes, not beginning with `-`?
+pub fn valid_run(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MOST_RUN_BYTES && !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// What wakes the parked session of an agent: `claude --resume SESSION -p TEXT`, or `mini-cc send RUN TEXT`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Resume {
+    #[default]
+    Claude,
+    MiniCc,
+}
+
+impl Resume {
+    pub fn name(self) -> &'static str {
+        match self {
+            Resume::Claude => "claude",
+            Resume::MiniCc => "mini-cc",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Resume> {
+        match text {
+            "claude" => Some(Resume::Claude),
+            "mini-cc" => Some(Resume::MiniCc),
+            _ => None,
+        }
+    }
+}
 
 /// What happens to a job that was lost (nothing runs it any more): the session is resumed with the answer, or only a notification is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +146,10 @@ pub struct Config {
     /// Looks at GitHub runs in one hour at most, all the watches together (one call of `gh` each).
     pub watch_looks_per_hour: u32,
     pub on_lost: OnLost,
+    /// The program that wakes a parked session.
+    pub resume: Resume,
+    /// The run of mini-cc that is woken when neither `MINI_CC_RUN` nor `--resume-run` names one.
+    pub mini_cc_run: Option<String>,
 }
 
 pub static DEFAULTS: Config = Config {
@@ -126,6 +165,8 @@ pub static DEFAULTS: Config = Config {
     max_wakes_per_hour: 6,
     watch_looks_per_hour: DEFAULT_WATCH_LOOKS_PER_HOUR,
     on_lost: OnLost::Resume,
+    resume: Resume::Claude,
+    mini_cc_run: None,
 };
 
 impl Default for Config {
@@ -300,6 +341,18 @@ impl Config {
                 _ => say(&mut notes, "on_lost is \"resume\" or \"notify\"".to_string()),
             }
         }
+        if let Some(value) = agent.get("resume") {
+            match value.as_str().and_then(Resume::parse) {
+                Some(resume) => self.resume = resume,
+                None => say(&mut notes, format!("resume is \"claude\" or \"mini-cc\": it stays {}", self.resume.name())),
+            }
+        }
+        if let Some(value) = agent.get("mini-cc-run") {
+            match value.as_str().filter(|name| valid_run(name)) {
+                Some(name) => self.mini_cc_run = Some(name.to_string()),
+                None => say(&mut notes, format!("mini-cc-run is the name of a run: letters, digits, . _ and -, at most {MOST_RUN_BYTES} bytes, not beginning with -")),
+            }
+        }
         notes
     }
 
@@ -328,6 +381,8 @@ impl Config {
             format!("max_wakes_per_hour = {}", self.max_wakes_per_hour),
             format!("watch_looks_per_hour = {}", self.watch_looks_per_hour),
             format!("on_lost = {}", if self.on_lost == OnLost::Notify { "notify" } else { "resume" }),
+            format!("resume = {}", self.resume.name()),
+            format!("mini-cc-run = {}", self.mini_cc_run.as_deref().unwrap_or("not set")),
         ]
     }
 }

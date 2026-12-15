@@ -28,7 +28,7 @@ use std::{
 
 use crate::{
     agent,
-    agentcfg::{self, Config, OnLost},
+    agentcfg::{self, Config, OnLost, Resume},
     follow,
     job::{now_ms, Job, State, Status, Store},
     replicate, runner,
@@ -157,8 +157,10 @@ impl Hooks {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Intent {
     pub hooks: Hooks,
-    /// The agent session a `resume` restarts.
+    /// The agent session a `resume` restarts: the id of a session of Claude Code, or the name of a run of mini-cc.
     pub session: Option<String>,
+    /// The program that wakes it.
+    pub resume: Resume,
     /// The folder the session was started in: `claude --resume` finds a session by it.
     pub cwd: PathBuf,
     /// The job is stopped after this many seconds, and the event is `timeout`.
@@ -186,6 +188,9 @@ impl Intent {
         }
         if let Some(session) = &self.session {
             text.push_str(&format!("session={session}\n"));
+        }
+        if self.resume != Resume::Claude {
+            text.push_str(&format!("resume={}\n", self.resume.name()));
         }
         text.push_str(&format!("cwd={}\n", self.cwd.display()));
         if let Some(limit) = self.timeout_s {
@@ -225,6 +230,7 @@ impl Intent {
                 "keepalive_every_s" => out.keepalive_every_s = value.parse().ok(),
                 "max_resumes" => out.max_resumes = value.parse().unwrap_or(0),
                 "session" => out.session = Some(value.to_string()),
+                "resume" => out.resume = Resume::parse(value).unwrap_or_default(),
                 "cwd" => out.cwd = PathBuf::from(value),
                 "timeout_s" => out.timeout_s = value.parse().ok(),
                 "skips" => out.skips = value.parse().unwrap_or(0),
@@ -260,11 +266,13 @@ pub struct Flags {
     pub hooks: Hooks,
     pub job_timeout: Option<Duration>,
     pub timers: Timers,
+    /// `--resume-run NAME`: the run of mini-cc that is woken.
+    pub resume_run: Option<String>,
 }
 
 impl Flags {
     /// Takes the value of `flag` from `rest` when `flag` is one of `--on-finish --on-fail --on-any --on-check --then-resume --job-timeout
-    /// --check-every --wake-after --keepalive-every --force-keepalive --max-resumes`: true when it was one. A wrong value is the error `usage`.
+    /// --check-every --wake-after --keepalive-every --force-keepalive --max-resumes --resume-run`: true when it was one. A wrong value is the error `usage`.
     pub fn take<'a>(&mut self, flag: &str, rest: &mut impl Iterator<Item = &'a String>, usage: &str) -> Result<bool, String> {
         let mut value = || rest.next().ok_or_else(|| usage.to_string());
         match flag {
@@ -294,6 +302,13 @@ impl Flags {
                 }
             }
             "--force-keepalive" => self.timers.force_keepalive = true,
+            "--resume-run" => {
+                let name = value()?;
+                if !agentcfg::valid_run(name) {
+                    return Err(format!("--resume-run {name:?} is not the name of a run: letters, digits, . _ and -, at most {} bytes, not beginning with -", agentcfg::MOST_RUN_BYTES));
+                }
+                self.resume_run = Some(name.clone());
+            }
             "--max-resumes" => {
                 let wanted: i64 = value()?.parse().map_err(|_| usage.to_string())?;
                 let (count, note) = agentcfg::count_value("--max-resumes", wanted, 1, agentcfg::MOST_RESUMES);
@@ -315,6 +330,23 @@ impl Flags {
     }
 }
 
+/// The config for a job that starts now. With `resume = "mini-cc"` the run that is woken comes from `MINI_CC_RUN` if that is set, else from
+/// `--resume-run`, else from `mini-cc-run` of the `[agent]` table. A run name that is wrong is an error before the job starts.
+pub fn config_with_run(config: &Config, env_run: Option<&str>, flag_run: Option<&str>) -> Result<Config, String> {
+    let mut out = config.clone();
+    if config.resume != Resume::MiniCc {
+        return Ok(out);
+    }
+    match (env_run.filter(|run| !run.is_empty()), flag_run) {
+        (Some(run), _) if !agentcfg::valid_run(run) => {
+            return Err(format!("MINI_CC_RUN is not the name of a run: letters, digits, . _ and -, at most {} bytes, not beginning with -", agentcfg::MOST_RUN_BYTES));
+        }
+        (Some(run), _) | (None, Some(run)) => out.mini_cc_run = Some(run.to_string()),
+        (None, None) => {}
+    }
+    Ok(out)
+}
+
 /// The wish of a job that starts now, and the lines for the one who started it (what a keepalive costs).
 #[derive(Debug, PartialEq)]
 pub struct Planned {
@@ -331,13 +363,24 @@ pub fn intent_for(hooks: &Hooks, session: Option<&str>, timeout: Option<Duration
         return Ok(None);
     }
     let needs_session = hooks.wants_resume() || timers.wake_after.is_some() || timers.keepalive_every.is_some();
-    if needs_session && session.is_none() {
-        return Err("resume restarts the agent session that started the job (so do --wake-after and --keepalive-every), and this caller has none: CLAUDE_CODE_SESSION_ID is not set. Use --on-finish exec:<script> or notify, or start azci from a session of Claude Code".to_string());
-    }
+    let session = match config.resume {
+        Resume::Claude => {
+            if needs_session && session.is_none() {
+                return Err("resume restarts the agent session that started the job (so do --wake-after and --keepalive-every), and this caller has none: CLAUDE_CODE_SESSION_ID is not set. Use --on-finish exec:<script> or notify, or start azci from a session of Claude Code".to_string());
+            }
+            session
+        }
+        Resume::MiniCc => {
+            if needs_session && config.mini_cc_run.is_none() {
+                return Err("resume = \"mini-cc\" wakes a run of mini-cc by its name, and none is given. Name it one of three ways: the variable MINI_CC_RUN, the flag --resume-run NAME, or mini-cc-run = \"NAME\" in the [agent] table of ci.toml. Or use --on-finish exec:<script> or notify".to_string());
+            }
+            config.mini_cc_run.as_deref()
+        }
+    };
     if cwd.to_string_lossy().contains(char::is_control) {
         return Err("the folder of this shell has a control character in its name: a hook is not kept for it".to_string());
     }
-    let session = session.map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(128).collect::<String>()).filter(|s| !s.is_empty());
+    let session = session.map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || (config.resume == Resume::MiniCc && *c == '.')).take(128).collect::<String>()).filter(|s| !s.is_empty());
     if needs_session && session.is_none() {
         return Err("the session id has no characters that a command line takes (letters, digits, - and _)".to_string());
     }
@@ -362,6 +405,7 @@ pub fn intent_for(hooks: &Hooks, session: Option<&str>, timeout: Option<Duration
     let intent = Intent {
         hooks: hooks.clone(),
         session,
+        resume: config.resume,
         cwd: cwd.to_path_buf(),
         timeout_s: timeout.map(|t| t.as_secs()),
         check_every_s: check_every.map_or(0, |e| e.as_secs()),
@@ -514,8 +558,11 @@ fn cut_text(text: &str) -> String {
 
 /// What azci does in the world. A fake in the tests.
 pub trait Effects: Sync {
-    /// Starts `claude --resume <session> -p <text>` in `cwd`, detached; its output goes to `log`. Ok when it was started.
-    fn resume(&self, session: &str, cwd: &Path, text: &str, log: &Path) -> Result<(), String>;
+    /// Wakes the session: `claude --resume <session> -p <text>` in `cwd`, or `mini-cc send <run> <text>` for `Resume::MiniCc`; detached, its
+    /// output goes to `log`. Ok when it was started; for mini-cc also when it has not ended within [`MINI_CC_START_WINDOW`], since a run
+    /// that is woken answers for as long as it works. Err when the program is not there or ended at once with a failure (a run that is
+    /// still at work is refused by mini-cc that way).
+    fn resume(&self, wake: Resume, session: &str, cwd: &Path, text: &str, log: &Path) -> Result<(), String>;
     fn notify(&self, text: &str) -> Result<(), String>;
     /// When the transcript of the session was last written (milliseconds since 1970), when it can be found.
     fn session_activity_ms(&self, session: &str) -> Option<u64>;
@@ -523,15 +570,52 @@ pub trait Effects: Sync {
     fn cancel(&self, job: &Job);
 }
 
-/// The real effects. `claude` is the program that is started to resume a session (`AZCI_CLAUDE` names another one).
+/// How long `mini-cc send` is waited for: one that ends within this time, with a failure, did not wake the run (mini-cc refuses a message
+/// to a run that still works, at once); one that goes on has woken it.
+const MINI_CC_START_WINDOW: Duration = Duration::from_secs(3);
+
+/// The real effects. `claude` is the program that is started to resume a session (`AZCI_CLAUDE` names another one), `mini_cc` the one that
+/// wakes a run of mini-cc (`AZCI_MINI_CC`).
 pub struct Real {
     pub claude: PathBuf,
+    pub mini_cc: PathBuf,
 }
 
 impl Real {
     pub fn from_env() -> Real {
-        let claude = std::env::var_os("AZCI_CLAUDE").filter(|v| !v.is_empty()).map_or_else(|| PathBuf::from("claude"), PathBuf::from);
-        Real { claude }
+        let program = |variable: &str, name: &str| std::env::var_os(variable).filter(|v| !v.is_empty()).map_or_else(|| PathBuf::from(name), PathBuf::from);
+        Real { claude: program("AZCI_CLAUDE", "claude"), mini_cc: program("AZCI_MINI_CC", "mini-cc") }
+    }
+
+    /// `mini-cc send <run> <text>`: the name of the run and the text are one word each of the command line, never a shell string.
+    fn send_to_mini_cc(&self, run: &str, cwd: &Path, text: &str, log: &Path) -> Result<(), String> {
+        if !agentcfg::valid_run(run) {
+            return Err("the name of the run is not one that mini-cc is given".to_string());
+        }
+        let out = fs::OpenOptions::new().append(true).create(true).open(log).map_err(|e| format!("{}: {e}", log.display()))?;
+        let err = out.try_clone().map_err(|e| e.to_string())?;
+        let mut command = Command::new(&self.mini_cc);
+        command.arg("send").arg(run).arg(text).current_dir(cwd).stdin(Stdio::null()).stdout(out).stderr(err);
+        detach(&mut command);
+        let mut child = spawn_again(&mut command).map_err(|e| format!("{}: {e}", self.mini_cc.display()))?;
+        let began = Instant::now();
+        while began.elapsed() < MINI_CC_START_WINDOW {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => return Ok(()),
+                Ok(Some(status)) => {
+                    let last = fs::read_to_string(log).unwrap_or_default().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                    let reason: String = last.chars().filter(|c| !c.is_control()).take(200).collect();
+                    return Err(format!("mini-cc send ended with {status} at once: {reason}"));
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(50)),
+                Err(e) => return Err(format!("{}: {e}", self.mini_cc.display())),
+            }
+        }
+        // the run answers for as long as it works; the child is not left as a zombie while this process lives
+        thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
     }
 }
 
@@ -559,7 +643,10 @@ pub(crate) fn detach(command: &mut Command) {
 }
 
 impl Effects for Real {
-    fn resume(&self, session: &str, cwd: &Path, text: &str, log: &Path) -> Result<(), String> {
+    fn resume(&self, wake: Resume, session: &str, cwd: &Path, text: &str, log: &Path) -> Result<(), String> {
+        if wake == Resume::MiniCc {
+            return self.send_to_mini_cc(session, cwd, text, log);
+        }
         // the form of claude 2.1.347, read from its --help (no session was started): `claude --resume <session-id> -p <prompt>`
         let out = fs::OpenOptions::new().append(true).create(true).open(log).map_err(|e| format!("{}: {e}", log.display()))?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
@@ -692,7 +779,8 @@ pub fn deliver(cx: &Cx, job: &Job, now: u64) -> Delivery {
     let mut notes: Vec<String> = Vec::new();
     if action == Some(Action::Resume) {
         let session = intent.session.clone().unwrap_or_default();
-        let busy = cx.effects.session_activity_ms(&session).is_some_and(|at| now.saturating_sub(at) < IDLE_AFTER_MS);
+        // the transcript of a session of Claude Code says whether it works; a run of mini-cc says so by refusing the message (below)
+        let busy = intent.resume == Resume::Claude && cx.effects.session_activity_ms(&session).is_some_and(|at| now.saturating_sub(at) < IDLE_AFTER_MS);
         if busy && intent.skips + 1 < MOST_TRIES {
             intent.skips += 1;
             return keep_for_later(job, &intent, "the session is working: it is waited for");
@@ -700,10 +788,10 @@ pub fn deliver(cx: &Cx, job: &Job, now: u64) -> Delivery {
         if busy {
             notes.push(format!("resume: not done, the session was working {MOST_TRIES} times when the job had ended; the answer is in {}", digest_path(job).display()));
         } else {
-            match cx.effects.resume(&session, &intent.cwd, &digest, &hooks_dir(job).join("resume.log")) {
+            match cx.effects.resume(intent.resume, &session, &intent.cwd, &digest, &hooks_dir(job).join("resume.log")) {
                 Ok(()) => {
                     record_wake(cx.store, now);
-                    notes.push(format!("resume: started claude for session {session}"));
+                    notes.push(format!("resume: started {}", woken(intent.resume, &session)));
                 }
                 Err(why) if intent.attempts + 1 < MOST_TRIES => {
                     intent.attempts += 1;
@@ -987,6 +1075,14 @@ fn pulse_digest(store: &Store, job: &Job, event: Event, intent: &Intent, now: u6
     cut_text(&text)
 }
 
+/// What was started, for a line of the log: `claude for session ID`, or `mini-cc send for run NAME`.
+fn woken(wake: Resume, session: &str) -> String {
+    match wake {
+        Resume::Claude => format!("claude for session {session}"),
+        Resume::MiniCc => format!("mini-cc send for run {session}"),
+    }
+}
+
 /// Whether the session is woken for a look or a wake, and the line that says what was done. `done` is how many wakes the job has had before
 /// its end: the last of `max_resumes` is for the end, which is always delivered.
 fn resume_pulse(cx: &Cx, job: &Job, intent: &Intent, done: u32, text: &str, now: u64) -> (bool, String) {
@@ -997,13 +1093,13 @@ fn resume_pulse(cx: &Cx, job: &Job, intent: &Intent, done: u32, text: &str, now:
     if let Some(why) = held_by(cx, now) {
         return (false, format!("resume skipped: {why}"));
     }
-    if cx.effects.session_activity_ms(&session).is_some_and(|at| now.saturating_sub(at) < IDLE_AFTER_MS) {
+    if intent.resume == Resume::Claude && cx.effects.session_activity_ms(&session).is_some_and(|at| now.saturating_sub(at) < IDLE_AFTER_MS) {
         return (false, "resume skipped: the session is working".to_string());
     }
-    match cx.effects.resume(&session, &intent.cwd, text, &hooks_dir(job).join("resume.log")) {
+    match cx.effects.resume(intent.resume, &session, &intent.cwd, text, &hooks_dir(job).join("resume.log")) {
         Ok(()) => {
             record_wake(cx.store, now);
-            (true, format!("resume started claude for session {session} (wake {} of at most {})", done + 1, intent.max_resumes))
+            (true, format!("resume started {} (wake {} of at most {})", woken(intent.resume, &session), done + 1, intent.max_resumes))
         }
         Err(why) => (false, format!("resume could not be started: {why}")),
     }
@@ -1070,7 +1166,7 @@ fn pulses(cx: &Cx, job: &Job, intent: &Intent, now: u64) {
                 pulse.keepalive = now;
                 let note = match held_by(cx, now) {
                     Some(why) => format!("keepalive skipped: {why}"),
-                    None => match cx.effects.resume(session, &intent.cwd, KEEPALIVE_TEXT, &hooks_dir(job).join("resume.log")) {
+                    None => match cx.effects.resume(intent.resume, session, &intent.cwd, KEEPALIVE_TEXT, &hooks_dir(job).join("resume.log")) {
                         Ok(()) => {
                             record_wake(cx.store, now);
                             "keepalive: a turn was sent to the session".to_string()

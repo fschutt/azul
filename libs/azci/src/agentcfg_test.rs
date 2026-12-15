@@ -241,3 +241,33 @@ fn the_description_has_one_line_for_every_key() {
     let lines = config.describe();
     assert!(lines.contains(&"read_price = 0.1".to_string()) && lines.contains(&"quiet_hours = 22:00-07:00 UTC".to_string()), "{lines:?}");
 }
+
+#[test]
+fn a_session_is_woken_by_claude_unless_the_table_says_mini_cc() {
+    assert_eq!((Config::default().resume, Config::default().mini_cc_run), (Resume::Claude, None));
+    let (config, notes) = applied("[agent]\nresume = \"mini-cc\"\nmini-cc-run = \"run-7.a_b\"\n");
+    assert_eq!((config.resume, config.mini_cc_run.as_deref(), notes.len()), (Resume::MiniCc, Some("run-7.a_b"), 0), "{notes:?}");
+    let lines = config.describe();
+    assert!(lines.contains(&"resume = mini-cc".to_string()) && lines.contains(&"mini-cc-run = run-7.a_b".to_string()), "{lines:?}");
+    assert!(Config::default().describe().contains(&"mini-cc-run = not set".to_string()));
+    // a word that is neither stays as it was, and one line says so
+    let (config, notes) = applied("[agent]\nresume = \"codex\"\nmini-cc-run = \"a b\"\n");
+    assert_eq!((config.resume, config.mini_cc_run), (Resume::Claude, None));
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].contains("resume is \"claude\" or \"mini-cc\": it stays claude"), "{notes:?}");
+    assert!(notes[1].contains("mini-cc-run is the name of a run"), "{notes:?}");
+    let (_, notes) = applied("[agent]\nresume = 3\n");
+    assert_eq!(notes.len(), 1);
+}
+
+#[test]
+fn a_name_of_a_run_is_what_mini_cc_may_be_given_as_one_word() {
+    let longest = "x".repeat(MOST_RUN_BYTES);
+    for good in ["a", "run-7", "run_7.a", "7", "a.b-c_d", longest.as_str()] {
+        assert!(valid_run(good), "{good:?}");
+    }
+    let long = "x".repeat(MOST_RUN_BYTES + 1);
+    for bad in ["", "-a", "--budget", "a b", "a;b", "a\nb", "a/b", "a\\b", "$(id)", "`id`", "a'b", "a\"b", "\u{e4}", long.as_str()] {
+        assert!(!valid_run(bad), "{bad:?}");
+    }
+}

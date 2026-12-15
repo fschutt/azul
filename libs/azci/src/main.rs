@@ -147,6 +147,9 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      at T even when the job runs. --max-resumes N (default 3, the wake at the end
                                      is one). --keepalive-every T keeps the cache of the parked session warm: azci
                                      says what it costs, and refuses it when it does not pay (--force-keepalive)
+                                     resume = mini-cc in [agent] of ci.toml wakes a run of mini-cc with
+                                     `mini-cc send RUN TEXT` instead of claude; RUN is MINI_CC_RUN, else
+                                     --resume-run NAME, else mini-cc-run in [agent] (none of them: refused)
   azci hooks trust <script>          let a script of a repository (.azci/hooks/on-finish ...) run; `hooks pending`,
                                      `hooks config` shows [agent] of ci.toml
   azci watch-github RUN|URL [--repo OWNER/REPO] [--json] [--check-every T] [--then-resume ...]
@@ -662,6 +665,8 @@ struct Run {
     job_timeout: Option<Duration>,
     /// `--check-every`, `--wake-after`, `--keepalive-every`, `--force-keepalive`, `--max-resumes`.
     timers: jobhook::Timers,
+    /// `--resume-run NAME`: the run of mini-cc that is woken (with `[agent] resume = "mini-cc"`).
+    resume_run: Option<String>,
 }
 
 /// `[--use PKG] [--tool NAME] [--engine E] [SECRETS] -- <command>`
@@ -669,7 +674,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     const USAGE: &str = "usage: azci run [--use PKG] [--tool NAME] [--engine E] \
                          [--secret NAME]... [--repo R] [--env ENV] [--store NAME] [--json] [--and-wait [--timeout T]] \
                          [--on-finish A] [--on-fail A] [--on-any A] [--on-check A] [--then-resume] [--job-timeout T] \
-                         [--check-every T] [--wake-after T] [--keepalive-every T] [--force-keepalive] [--max-resumes N] -- '<command>'";
+                         [--check-every T] [--wake-after T] [--keepalive-every T] [--force-keepalive] [--max-resumes N] [--resume-run NAME] -- '<command>'";
     let mut spec = Spec::default();
     let mut tools = Vec::new();
     let mut wanted = secrets::Wanted::default();
@@ -722,7 +727,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     if spec.command.trim().is_empty() {
         return Err(USAGE.to_string());
     }
-    Ok(Run { spec, tools, wanted, secret_bytes, json, and_wait, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers })
+    Ok(Run { spec, tools, wanted, secret_bytes, json, and_wait, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers, resume_run: flags.resume_run })
 }
 
 /// The values in these packs of secrets, longest first: what a record of the numbers must not hold.
@@ -754,6 +759,7 @@ fn run(store: &Store, args: &[String]) -> Result<u8, String> {
     for note in &config_notes {
         eprintln!("AzCI: {note}");
     }
+    let config = jobhook::config_with_run(&config, std::env::var("MINI_CC_RUN").ok().as_deref(), run.resume_run.as_deref())?;
     let planned = jobhook::intent_for(&run.hooks, caller.session(), run.job_timeout, &here, &run.timers, &config)?;
     for note in planned.iter().flat_map(|p| &p.notes) {
         eprintln!("AzCI: {note}");
