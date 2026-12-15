@@ -14,7 +14,7 @@
 #                         the totals, and the same list as a file with the full digest and the size of every object. Writes azci-out/dry-run-meta.json (the run id,
 #                         the commit, the inputs). Sends nothing, contacts no store, runs without the secrets; the first and the last line say that nothing is
 #                         uploaded before the owner's go (question T2). The workflow keeps azci-out of a dry run as an artifact for 7 days: the upload takes it.
-#                         It also prints store-status.py: every row as NEW, REPLACED or UNCHANGED against store-held.json (the rows of the last upload), every tool
+#                         It also prints store-status.py: every row as NEW, REPLACED or UNCHANGED against store-held.json (the rows the store holds after the last upload), every tool
 #                         that failed (with the older row the store keeps), and the rows of the store that this list does not name.
 #   fetch-dry-run <id>    job `ingest` of the mode upload, NO secrets. The first step, and it runs before the owner is asked to approve the job `write`. It checks the
 #                         dry run <id>: the workflow `tools store`, event workflow_dispatch, branch master, conclusion success, an artifact azci-out that has not expired.

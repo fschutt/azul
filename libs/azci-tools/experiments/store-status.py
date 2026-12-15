@@ -10,8 +10,9 @@
   KEPT       rows of the store that this list does not name: the upload leaves them alone (for example artifacts of an older patch set).
 
 The comparison is the one that upload.py makes: a tool has the key (name, version, target), an artifact the key of ARTIFACT_KEY, and "same bytes"
-means the same sha384 of the plain bytes. FILE is the list of the last upload (default libs/azci-tools/store-held.json: the dry-run-list.json of
-the dry run that the owner approved, with "upload_run"). After every upload that file is replaced by the list of that upload. azci-out is the
+means the same sha384 of the plain bytes. FILE is what the store holds after the last upload (default libs/azci-tools/store-held.json: the rows of
+the dry-run-list.json of the dry run that the owner approved, and the rows of the file before that this list does not name, the KEPT rows; it names
+"dry_run" and "upload_run"). After every upload that file is replaced the same way. azci-out is the
 folder that `store-publish.sh fetch-dry-run` or `list` makes (default <repo>/azci-out): dry-run-list.json and ingest.json. Nothing is changed and
 nothing is contacted."""
 import json
