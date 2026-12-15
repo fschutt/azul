@@ -42,7 +42,7 @@ fn the_scenes_open_the_tab_their_names_say() {
 fn the_runners_scene_has_the_first_runner_open() {
     let mut ws = window();
     scene(&mut ws, "runners").expect("a scene");
-    assert_eq!(crate::ws_runners::runner_name(&ws, &crate::ws_runners::open_runner(&ws).expect("a runner")), "Build runner 1");
+    assert_eq!(crate::ws_runners::runner_name(&ws.workspace, &crate::ws_host_runners::open_runner(&ws).expect("a runner")), "Build runner 1");
 }
 
 #[test]
@@ -67,9 +67,9 @@ fn the_scenes_with_a_sheet_open_the_sheet_the_state_op_names() {
 fn the_forms_are_filled_the_way_the_pictures_need_them() {
     let mut ws = window();
     scene(&mut ws, "sheet-secret-new").expect("a scene");
-    assert_eq!(ws.drafts.runner_secret, "Release signing key");
+    assert_eq!(ws.runners_ui.drafts.secret, "Release signing key");
     scene(&mut ws, "sheet-agent-new").expect("a scene");
-    assert_eq!(ws.drafts.runner_agent, "Changelog agent");
+    assert_eq!(ws.runners_ui.drafts.agent, "Changelog agent");
     scene(&mut ws, "sheet-add-runner").expect("a scene");
     assert_eq!(ws.drafts.server_role, Some(azworkspace_core::admin_model::ServerRole::Runner));
     assert_eq!(ws.drafts.server_host, "198.51.100.24");
@@ -83,7 +83,7 @@ fn the_forms_are_filled_the_way_the_pictures_need_them() {
 fn the_refused_text_is_gone_from_the_scene_and_the_refusal_is_in_the_sheet() {
     let mut ws = window();
     scene(&mut ws, "sheet-secret-refused").expect("a scene");
-    assert!(ws.drafts.runner_secret.is_empty());
+    assert!(ws.runners_ui.drafts.secret.is_empty());
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-runners-looks-like-value"));
     assert_eq!(state(&ws)["sheet"], "secret-new");
     assert_eq!(ws.workspace.runners.secrets.len(), 4);

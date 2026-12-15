@@ -949,9 +949,9 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Buy(answer) => crate::ws_buy::apply(ws, *answer),
         WsResult::Secrets(answer) => crate::ws_secrets::apply(ws, *answer),
         WsResult::Monitor(answer) => crate::ws_monitor::apply(ws, *answer),
-        WsResult::Programs(answer) => crate::ws_programs::apply(ws, *answer),
-        WsResult::Pages(answer) => crate::ws_deploy::apply(ws, *answer),
-        WsResult::Mesh(answer) => crate::ws_mesh::apply(ws, *answer),
+        WsResult::Programs(answer) => crate::ws_host_programs::apply(ws, *answer),
+        WsResult::Pages(answer) => crate::ws_host_deploy::apply(ws, *answer),
+        WsResult::Mesh(answer) => crate::ws_host_mesh::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
             Next::nothing()

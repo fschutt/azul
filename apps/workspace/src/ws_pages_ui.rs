@@ -4,8 +4,10 @@
 //!
 //! Every switch and button that changes something is there only when the person who acts may change
 //! the pages; when they may not, they are dim and one line says why. The model decides
-//! (`may_change_pages` asks it what a role may do); nothing here knows a rule of its own. A share
+//! (`Facts::may_manage_servers` asks it what a role may do); nothing here knows a rule of its own. A share
 //! link is shown by where it points and the end of its key: what opens the page is never here.
+//!
+//! The views take `(state, model, facts, ...)`: they read what the screen holds and what the model says, and nothing else.
 
 use azul::prelude::*;
 use azul_appkit::{
@@ -13,34 +15,32 @@ use azul_appkit::{
     pieces,
 };
 use azworkspace_core::{
+    admin_model::Workspace,
     dns_records::zone_text,
+    networks::NetworkKind,
     pages::{Page, PageMode, PageRow, PagesVmRow},
 };
 
 use crate::{
-    ws::Ws,
+    screen::Facts,
+    ws::Field,
     ws_actions::Act,
+    ws_deploy::DeployUi,
     ws_groups::date_words,
     ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, PICKED},
     ws_look::{self, button, button_text, card, code, code_block, controls, danger, dot, frame_page, heading, idle_button, muted, plain, pressable, primary},
-    ws_nav::View,
-    ws_pages::{open_page, PageSheet, PagesAct},
+    ws_pages::{open_page, PageField, PageSheet, PagesAct, PagesUi},
     ws_runners_ui::switch,
-    Manager,
 };
+
+/// The key the look layer gives a field of the forms.
+pub(crate) fn key(field: PageField) -> Field {
+    Field::Pages(field)
+}
 
 /// A button of the Pages section as an `Act`.
 pub(crate) fn act(a: PagesAct) -> Act {
     Act::Pages(a)
-}
-
-/// The page of the open view of the Pages section.
-pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
-    match m.ws.view() {
-        View::PagesVms => pages_vms(m, app),
-        View::Links => links(m, app),
-        _ => pages(m, app),
-    }
 }
 
 /// The tag of a mode.
@@ -57,8 +57,8 @@ fn mode_slug(mode: PageMode) -> &'static str {
 }
 
 /// A button that changes the pages: off, with the reason, when the person may not.
-fn change(ws: &Ws, app: &RefAny, label: &str, id: &str, press: Act) -> Dom {
-    gbutton(app, label, id, press, ws.may_change_pages(), "azworkspace-pages-not-allowed")
+fn change(model: &Workspace, f: &Facts<'_>, app: &RefAny, label: &str, id: &str, press: Act) -> Dom {
+    gbutton(app, label, id, press, f.may_manage_servers(model), "azworkspace-pages-not-allowed")
 }
 
 // ---- the pages ----
@@ -89,25 +89,25 @@ fn page_row(app: &RefAny, row: &PageRow, index: usize, selected: bool) -> Dom {
     pressable(app, inside, &row.name, act(PagesAct::OpenPage(row.id.clone()))).with_id(format!("workspace-page-row-{index}").as_str())
 }
 
-fn pages(m: &Manager, app: &RefAny) -> Dom {
-    let ws = &m.ws;
-    let add = if ws.may_change_pages() {
+/// The tab of the pages: the list, and the open page beside it (a phone shows it as a sheet).
+pub(crate) fn pages(st: &PagesUi, model: &Workspace, deploy: &DeployUi, f: &Facts<'_>, app: &RefAny) -> Dom {
+    let add = if f.may_manage_servers(model) {
         primary(app, "azworkspace-pages-add", "workspace-page-add", act(PagesAct::Sheet(PageSheet::Add)))
     } else {
         idle_button(app, "azworkspace-pages-add", "workspace-page-add", act(PagesAct::Sheet(PageSheet::Add)), "azworkspace-pages-not-allowed")
     };
     let mut children = vec![controls(vec![add]), muted(&t("azworkspace-pages-intro"))];
-    let rows = ws.workspace.page_rows(ws.today());
+    let rows = model.page_rows(f.today);
     if rows.is_empty() {
         children.push(muted(&t("azworkspace-pages-empty")).with_id("workspace-pages-empty"));
     }
-    let open = open_page(ws);
-    let list: Vec<Dom> = rows.iter().enumerate().map(|(i, row)| page_row(app, row, i, !ws.phone && open.as_deref() == Some(row.id.as_str()))).collect();
+    let open = open_page(st, model);
+    let list: Vec<Dom> = rows.iter().enumerate().map(|(i, row)| page_row(app, row, i, !f.phone && open.as_deref() == Some(row.id.as_str()))).collect();
     let list = pieces::column("gap: 6px; flex-grow: 1; min-width: 0px;", list);
     match open {
-        Some(id) if !ws.phone => children.push(pieces::flex_row(
+        Some(id) if !f.phone => children.push(pieces::flex_row(
             "gap: 14px; align-items: flex-start; min-width: 0px;",
-            vec![list, pieces::column("width: 400px; flex-shrink: 0;", vec![page_card(ws, app, &id)])],
+            vec![list, pieces::column("width: 400px; flex-shrink: 0;", vec![page_card(model, deploy, f, app, &id)])],
         )),
         _ => children.push(list),
     }
@@ -115,17 +115,17 @@ fn pages(m: &Manager, app: &RefAny) -> Dom {
 }
 
 /// Whether the live version has one before it.
-fn has_older(page: &Page) -> bool {
+pub(crate) fn has_older(page: &Page) -> bool {
     page.live.as_ref().and_then(|live| page.versions.iter().position(|v| v.label == *live)).is_some_and(|at| at > 0)
 }
 
 /// One page: how it is served, its address and machines or its share link, its versions, and what
 /// can be done with it.
-pub(crate) fn page_card(ws: &Ws, app: &RefAny, id: &str) -> Dom {
-    let (Some(page), Some(row)) = (ws.workspace.page(id), ws.workspace.page_rows(ws.today()).into_iter().find(|r| r.id == id)) else {
+pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, f: &Facts<'_>, app: &RefAny, id: &str) -> Dom {
+    let (Some(page), Some(row)) = (model.page(id), model.page_rows(f.today).into_iter().find(|r| r.id == id)) else {
         return card("workspace-page-detail", vec![muted(&t("azworkspace-pages-none-open"))]);
     };
-    let may = ws.may_change_pages();
+    let may = f.may_manage_servers(model);
     let mut rows = vec![
         pieces::block("font-weight: bold; font-size: 18px;", pieces::text(page.name.as_str())),
         code(&page.file),
@@ -149,28 +149,28 @@ pub(crate) fn page_card(ws: &Ws, app: &RefAny, id: &str) -> Dom {
     rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
     rows.push(muted(&t(if page.mode == PageMode::Proxy { "azworkspace-pages-mode-note-proxy" } else { "azworkspace-pages-mode-note-link" })));
     match page.mode {
-        PageMode::Proxy => rows.extend(proxy_part(ws, app, page)),
-        PageMode::Link => rows.extend(link_part(ws, app, page)),
+        PageMode::Proxy => rows.extend(proxy_part(model, f, app, page)),
+        PageMode::Link => rows.extend(link_part(model, f, app, page)),
     }
-    rows.extend(versions_part(ws, app, page));
-    rows.extend(crate::ws_deploy_ui::part(ws, app, page, &row));
+    rows.extend(versions_part(model, f, app, page));
+    rows.extend(crate::ws_deploy_ui::part(deploy, model, f, app, page, &row));
     // what can be done
     let pause = if page.paused {
-        change(ws, app, "azworkspace-pages-resume", "workspace-page-pause", act(PagesAct::Pause { page: id.to_string(), on: false }))
+        change(model, f, app, "azworkspace-pages-resume", "workspace-page-pause", act(PagesAct::Pause { page: id.to_string(), on: false }))
     } else {
-        change(ws, app, "azworkspace-pages-pause", "workspace-page-pause", act(PagesAct::Pause { page: id.to_string(), on: true }))
+        change(model, f, app, "azworkspace-pages-pause", "workspace-page-pause", act(PagesAct::Pause { page: id.to_string(), on: true }))
     };
     rows.push(controls(vec![
-        change(ws, app, "azworkspace-pages-rename", "workspace-page-rename", act(PagesAct::Sheet(PageSheet::Rename { id: id.to_string() }))),
+        change(model, f, app, "azworkspace-pages-rename", "workspace-page-rename", act(PagesAct::Sheet(PageSheet::Rename { id: id.to_string() }))),
         pause,
-        change(ws, app, "azworkspace-pages-remove", "workspace-page-remove", act(PagesAct::Sheet(PageSheet::Remove { id: id.to_string() }))),
+        change(model, f, app, "azworkspace-pages-remove", "workspace-page-remove", act(PagesAct::Sheet(PageSheet::Remove { id: id.to_string() }))),
     ]));
     card("workspace-page-detail", rows)
 }
 
 /// The address, the machines and the DNS lines of a Proxy page.
-fn proxy_part(ws: &Ws, app: &RefAny, page: &Page) -> Vec<Dom> {
-    let may = ws.may_change_pages();
+fn proxy_part(model: &Workspace, f: &Facts<'_>, app: &RefAny, page: &Page) -> Vec<Dom> {
+    let may = f.may_manage_servers(model);
     let id = page.id.as_str();
     let mut rows = vec![heading(&t("azworkspace-pages-address-title"))];
     if page.address.is_empty() {
@@ -179,12 +179,12 @@ fn proxy_part(ws: &Ws, app: &RefAny, page: &Page) -> Vec<Dom> {
         rows.push(code(&page.address).with_id("workspace-page-address"));
     }
     let label = if page.address.is_empty() { "azworkspace-pages-address-set" } else { "azworkspace-pages-address-change" };
-    rows.push(controls(vec![change(ws, app, label, "workspace-page-address-edit", act(PagesAct::Sheet(PageSheet::Address { id: id.to_string() })))]));
-    match crate::ws_networks_ui::served_by(ws, app, page) {
+    rows.push(controls(vec![change(model, f, app, label, "workspace-page-address-edit", act(PagesAct::Sheet(PageSheet::Address { id: id.to_string() })))]));
+    match crate::ws_networks_ui::served_by(model, f, app, page) {
         Some(parts) => rows.extend(parts),
         None => {
             rows.push(heading(&t("azworkspace-pages-vms-title")));
-            let servers = ws.workspace.pages_vm_servers();
+            let servers = model.pages_vm_servers();
             if servers.is_empty() {
                 rows.push(muted(&t("azworkspace-pages-vms-none")).with_id("workspace-page-vms-none"));
             }
@@ -193,13 +193,13 @@ fn proxy_part(ws: &Ws, app: &RefAny, page: &Page) -> Vec<Dom> {
                 let press = act(PagesAct::Vm { page: id.to_string(), vm: server.id.clone(), on: !on });
                 rows.push(switch(app, &format!("workspace-page-vm-{i}"), &format!("{} ({})", server.name, server.host), on, press, may));
             }
-            if let Some(words) = ws.workspace.clear_text_words(&page.vms) {
+            if let Some(words) = model.clear_text_words(&page.vms) {
                 rows.push(muted(&ws_look::say(&words)).with_id("workspace-page-clear-text"));
             }
         }
     }
     rows.push(heading(&t("azworkspace-pages-dns-title")));
-    match ws.workspace.page_wanted(id) {
+    match model.page_wanted(id) {
         Ok(wanted) => {
             rows.push(muted(&t_args("azworkspace-pages-dns-note", &[("zone", Arg::from(wanted.zone.as_str()))])));
             rows.push(code_block("workspace-page-dns", &zone_text(&wanted.records)));
@@ -212,7 +212,7 @@ fn proxy_part(ws: &Ws, app: &RefAny, page: &Page) -> Vec<Dom> {
 
 /// What a share link says of itself: where it points, the end of its key, where the page is kept
 /// and the day it was made.
-fn link_facts(link: &azworkspace_core::page_link::ShareLink) -> Vec<Dom> {
+pub(crate) fn link_facts(link: &azworkspace_core::page_link::ShareLink) -> Vec<Dom> {
     vec![
         code(&link.visible).with_id("workspace-page-link-visible"),
         muted(&format!(
@@ -225,20 +225,20 @@ fn link_facts(link: &azworkspace_core::page_link::ShareLink) -> Vec<Dom> {
 }
 
 /// The share link of a Link page.
-fn link_part(ws: &Ws, app: &RefAny, page: &Page) -> Vec<Dom> {
+fn link_part(model: &Workspace, f: &Facts<'_>, app: &RefAny, page: &Page) -> Vec<Dom> {
     let id = page.id.as_str();
     let mut rows = vec![heading(&t("azworkspace-pages-link-title"))];
     let sheet = act(PagesAct::Sheet(PageSheet::Link { id: id.to_string() }));
     match &page.link {
         None => {
             rows.push(muted(&t("azworkspace-pages-link-none")).with_id("workspace-page-link-none"));
-            rows.push(controls(vec![change(ws, app, "azworkspace-pages-link-add", "workspace-page-link-paste", sheet)]));
+            rows.push(controls(vec![change(model, f, app, "azworkspace-pages-link-add", "workspace-page-link-paste", sheet)]));
         }
         Some(link) => {
             rows.extend(link_facts(link));
             rows.push(controls(vec![
-                change(ws, app, "azworkspace-pages-link-new", "workspace-page-link-paste", sheet),
-                change(ws, app, "azworkspace-pages-link-remove", "workspace-page-link-remove", act(PagesAct::ClearLink(id.to_string()))),
+                change(model, f, app, "azworkspace-pages-link-new", "workspace-page-link-paste", sheet),
+                change(model, f, app, "azworkspace-pages-link-remove", "workspace-page-link-remove", act(PagesAct::ClearLink(id.to_string()))),
             ]));
         }
     }
@@ -246,7 +246,7 @@ fn link_part(ws: &Ws, app: &RefAny, page: &Page) -> Vec<Dom> {
 }
 
 /// The newest versions of a page, which one is live, and the buttons that change it.
-fn versions_part(ws: &Ws, app: &RefAny, page: &Page) -> Vec<Dom> {
+fn versions_part(model: &Workspace, f: &Facts<'_>, app: &RefAny, page: &Page) -> Vec<Dom> {
     let id = page.id.as_str();
     let mut rows = vec![heading(&t("azworkspace-pages-versions-title"))];
     if page.versions.is_empty() {
@@ -264,7 +264,8 @@ fn versions_part(ws: &Ws, app: &RefAny, page: &Page) -> Vec<Dom> {
     let mut buttons = Vec::new();
     // a page that machines serve goes back on them (its own button below); one that none serves goes back in the list
     if page.networks.is_empty() {
-        buttons.push(gbutton(app, "azworkspace-pages-versions-roll-back", "workspace-page-roll-back", act(PagesAct::RollBack(id.to_string())), ws.may_change_pages() && has_older(page), if ws.may_change_pages() { "azworkspace-pages-no-older" } else { "azworkspace-pages-not-allowed" }));
+        let may = f.may_manage_servers(model);
+        buttons.push(gbutton(app, "azworkspace-pages-versions-roll-back", "workspace-page-roll-back", act(PagesAct::RollBack(id.to_string())), may && has_older(page), if may { "azworkspace-pages-no-older" } else { "azworkspace-pages-not-allowed" }));
     }
     buttons.push(button(app, "azworkspace-pages-versions-all", "workspace-page-versions", act(PagesAct::Sheet(PageSheet::Versions { id: id.to_string() }))));
     rows.push(controls(buttons));
@@ -297,16 +298,16 @@ fn vm_row(app: &RefAny, row: &PagesVmRow, index: usize) -> Dom {
     .with_id(format!("workspace-pagesvm-row-{index}").as_str())
 }
 
-fn pages_vms(m: &Manager, app: &RefAny) -> Dom {
-    let ws = &m.ws;
-    let add = if ws.may_change_pages() {
+/// The tab of the Pages VMs: the machines that serve the pages.
+pub(crate) fn pages_vms(model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
+    let add = if f.may_manage_servers(model) {
         primary(app, "azworkspace-pages-vm-add", "workspace-pagesvm-add", act(PagesAct::AddVm))
     } else {
         idle_button(app, "azworkspace-pages-vm-add", "workspace-pagesvm-add", act(PagesAct::AddVm), "azworkspace-pages-not-allowed")
     };
     let mut children = vec![controls(vec![add]), card("workspace-pagesvm-note", vec![plain(&t("azworkspace-pages-vms-intro"))])];
-    children.extend(crate::ws_networks_ui::hint(ws, app, azworkspace_core::networks::NetworkKind::Pages));
-    let rows = ws.workspace.pages_vm_rows();
+    children.extend(crate::ws_networks_ui::hint(model, f, app, NetworkKind::Pages));
+    let rows = model.pages_vm_rows();
     if rows.is_empty() {
         children.push(muted(&t("azworkspace-pages-vms-empty")).with_id("workspace-pagesvm-empty"));
     }
@@ -318,10 +319,10 @@ fn pages_vms(m: &Manager, app: &RefAny) -> Dom {
 
 // ---- the share links ----
 
-fn links(m: &Manager, app: &RefAny) -> Dom {
-    let ws = &m.ws;
+/// The tab of the share links of the Link pages.
+pub(crate) fn links(model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
     let mut children = vec![card("workspace-links-note", vec![plain(&t("azworkspace-pages-links-intro"))])];
-    let link_pages: Vec<&Page> = ws.workspace.pages.list.iter().filter(|p| p.mode == PageMode::Link).collect();
+    let link_pages: Vec<&Page> = model.pages.list.iter().filter(|p| p.mode == PageMode::Link).collect();
     if link_pages.is_empty() {
         children.push(muted(&t("azworkspace-pages-links-empty")).with_id("workspace-links-empty"));
     }
@@ -333,12 +334,12 @@ fn links(m: &Manager, app: &RefAny) -> Dom {
         match &page.link {
             None => {
                 lines.push(muted(&t("azworkspace-pages-link-none")));
-                buttons.push(change(ws, app, "azworkspace-pages-link-add", &format!("workspace-link-paste-{i}"), sheet));
+                buttons.push(change(model, f, app, "azworkspace-pages-link-add", &format!("workspace-link-paste-{i}"), sheet));
             }
             Some(link) => {
                 lines.extend(link_facts(link));
-                buttons.push(change(ws, app, "azworkspace-pages-link-new", &format!("workspace-link-paste-{i}"), sheet));
-                buttons.push(change(ws, app, "azworkspace-pages-link-remove", &format!("workspace-link-remove-{i}"), act(PagesAct::ClearLink(id))));
+                buttons.push(change(model, f, app, "azworkspace-pages-link-new", &format!("workspace-link-paste-{i}"), sheet));
+                buttons.push(change(model, f, app, "azworkspace-pages-link-remove", &format!("workspace-link-remove-{i}"), act(PagesAct::ClearLink(id))));
             }
         }
         let cells = vec![pieces::column("gap: 2px; flex-grow: 1; min-width: 200px;", lines), controls(buttons)];

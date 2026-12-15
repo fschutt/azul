@@ -83,12 +83,12 @@ fn a_network_is_made_with_a_name_and_the_machines_are_asked_to_match() {
     let mut ws = window();
     go(&mut ws, NetworksAct::Sheet(NetworkSheet::New { kind: NetworkKind::Pages }));
     assert_eq!(ws.sheet, Sheet::Networks(NetworkSheet::New { kind: NetworkKind::Pages }));
-    ws.drafts.network_name = "eu-west".to_string();
+    ws.networks_ui.drafts.name = "eu-west".to_string();
     let out = go(&mut ws, NetworksAct::Create(NetworkKind::Pages));
     let made = network(&ws, "eu-west", NetworkKind::Pages);
     assert_eq!(ws.networks_ui.open.as_deref(), Some(made.as_str()));
     assert_eq!(ws.sheet, Sheet::None);
-    assert!(ws.drafts.network_name.is_empty());
+    assert!(ws.networks_ui.drafts.name.is_empty());
     assert!(out.iter().any(|e| matches!(e, Effect::Save)));
     assert!(out.iter().any(|e| matches!(e, Effect::Job(_))), "the machines are asked to make it too");
 }
@@ -97,11 +97,11 @@ fn a_network_is_made_with_a_name_and_the_machines_are_asked_to_match() {
 fn a_name_the_programs_do_not_take_is_refused_in_words_and_the_form_stays() {
     let mut ws = window();
     go(&mut ws, NetworksAct::Sheet(NetworkSheet::New { kind: NetworkKind::Pages }));
-    ws.drafts.network_name = "-bad name".to_string();
+    ws.networks_ui.drafts.name = "-bad name".to_string();
     go(&mut ws, NetworksAct::Enter);
     assert_eq!(notice_key(&ws), Some("azworkspace-networks-name-invalid"));
     assert_eq!(ws.sheet, Sheet::Networks(NetworkSheet::New { kind: NetworkKind::Pages }));
-    ws.drafts.network_name = "main".to_string();
+    ws.networks_ui.drafts.name = "main".to_string();
     go(&mut ws, NetworksAct::Create(NetworkKind::Pages));
     assert_eq!(notice_key(&ws), Some("azworkspace-networks-exists"));
 }
@@ -190,17 +190,17 @@ fn the_networks_of_a_kind_are_found_from_a_program_and_the_tab_opens_where_it_ca
 
 #[test]
 fn the_sheets_have_names_for_the_state_op() {
-    assert_eq!(name(&NetworkSheet::Network { id: "n".into() }), "network");
-    assert_eq!(name(&NetworkSheet::New { kind: NetworkKind::Pages }), "network-new");
-    assert_eq!(name(&NetworkSheet::AddServer { id: "n".into() }), "network-add-server");
-    assert_eq!(name(&NetworkSheet::RemoveServer { id: "n".into(), server: "s".into() }), "network-remove-server");
+    assert_eq!(ws_networks::name(&NetworkSheet::Network { id: "n".into() }), "network");
+    assert_eq!(ws_networks::name(&NetworkSheet::New { kind: NetworkKind::Pages }), "network-new");
+    assert_eq!(ws_networks::name(&NetworkSheet::AddServer { id: "n".into() }), "network-add-server");
+    assert_eq!(ws_networks::name(&NetworkSheet::RemoveServer { id: "n".into(), server: "s".into() }), "network-remove-server");
 }
 
 #[test]
 fn a_key_press_in_the_name_field_makes_the_network() {
     let mut ws = window();
     press(&mut ws, Act::Networks(NetworksAct::Sheet(NetworkSheet::New { kind: NetworkKind::Pages })));
-    ws.drafts.network_name = "ops".to_string();
+    ws.networks_ui.drafts.name = "ops".to_string();
     press(&mut ws, Act::Networks(NetworksAct::Enter));
     assert!(ws.workspace.networks_of_kind(NetworkKind::Pages).iter().any(|n| n.name == "ops"));
 }

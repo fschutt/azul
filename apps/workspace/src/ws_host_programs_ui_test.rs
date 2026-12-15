@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use azworkspace_core::{
     admin_model::ServerRole,
     groups::day_of,
-    installs::InstallError,
+    installs::{InstallError, Program},
     installs_fake::FakeInstall,
     limits::Limits,
     networks_sample::{sample_world, SAMPLE_SECONDS},
@@ -15,6 +15,8 @@ use crate::{
     has_id,
     ws::{Services, Sheet},
     ws_e2e::press,
+    ws_programs::ProgramsAct,
+    ws_programs_ui::{act, why_off},
 };
 
 const HOST_KEY: &str = "SHA256:c2FtcGxlLWhvc3Qta2V5LW9mLXRoZS1zZXJ2ZXI";
@@ -56,6 +58,12 @@ fn card(ws: &Ws, id: &str) -> Dom {
     card_of(ws, &app(), server)
 }
 
+fn why_off_on(ws: &Ws, server: &azworkspace_core::admin_model::Server) -> Option<&'static str> {
+    let pre = crate::ws_host::Pre::of(ws);
+    let f = crate::ws_host::facts!(ws, pre, true);
+    why_off(&ws.programs_ui, &ws.workspace, &f, server)
+}
+
 #[test]
 fn the_card_of_a_server_without_programs_offers_each_program_and_both() {
     let _words = crate::l10n::in_english();
@@ -89,7 +97,7 @@ fn a_run_that_goes_on_has_a_line_and_a_button_that_opens_its_sheet_again() {
     let mut ws = window_on(sample_with_pages());
     let id = mail_server(&mut ws);
     let mut out = Vec::new();
-    crate::ws_programs::reduce(&mut ws, ProgramsAct::Install { server: id.clone(), program: Program::Azproxy }, &mut out);
+    reduce(&mut ws, ProgramsAct::Install { server: id.clone(), program: Program::Azproxy }, &mut out);
     ws.close_sheet();
     let dom = card(&ws, &id);
     assert!(has_id(&dom, "workspace-program-steps"));
@@ -101,16 +109,16 @@ fn the_buttons_are_off_with_a_reason_when_they_cannot_work() {
     let mut ws = window_on(sample_with_pages());
     let id = mail_server(&mut ws);
     let server = ws.workspace.server(&id).expect("the server").clone();
-    assert_eq!(why_off(&ws, &server), None);
+    assert_eq!(why_off_on(&ws, &server), None);
     let mut no_key = server.clone();
     no_key.host_key = None;
-    assert_eq!(why_off(&ws, &no_key), Some("azworkspace-program-host-key-first"));
+    assert_eq!(why_off_on(&ws, &no_key), Some("azworkspace-program-host-key-first"));
     let mut out = Vec::new();
-    crate::ws_programs::reduce(&mut ws, ProgramsAct::Install { server: id, program: Program::Azproxy }, &mut out);
-    assert_eq!(why_off(&ws, &server), Some("azworkspace-program-busy"));
+    reduce(&mut ws, ProgramsAct::Install { server: id, program: Program::Azproxy }, &mut out);
+    assert_eq!(why_off_on(&ws, &server), Some("azworkspace-program-busy"));
     ws.programs_ui.run = None;
     ws.groups_ui.actor = Some("ben@example.org".to_string());
-    assert_eq!(why_off(&ws, &server), Some("azworkspace-networks-not-allowed"));
+    assert_eq!(why_off_on(&ws, &server), Some("azworkspace-networks-not-allowed"));
 }
 
 #[test]

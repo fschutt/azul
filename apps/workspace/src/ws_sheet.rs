@@ -34,8 +34,8 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Check { domain } => Some(("azworkspace-adv-check-title", check_sheet(ws, app, domain))),
         Sheet::AddServer | Sheet::HostKey { .. } | Sheet::Key | Sheet::Password { .. } => crate::ws_servers::sheet(ws, app),
         Sheet::Groups(sheet) => Some(crate::ws_group_sheets::sheet(ws, app, sheet)),
-        Sheet::Runners(sheet) => Some(crate::ws_runner_sheets::sheet(ws, app, sheet)),
-        Sheet::Pages(sheet) => Some(crate::ws_page_sheets::sheet(ws, app, sheet)),
+        Sheet::Runners(sheet) => Some(crate::ws_host_runners::sheet(ws, app, sheet)),
+        Sheet::Pages(sheet) => Some(crate::ws_host_pages::sheet(ws, app, sheet)),
         Sheet::Mail(sheet) => Some(crate::ws_mail_work::sheet(ws, app, sheet)),
         Sheet::Vm(sheet) => Some(crate::ws_vm_sheets::sheet(ws, app, sheet)),
         Sheet::Drive(sheet) => Some(crate::ws_drive_ui::sheet(ws, app, *sheet)),
@@ -43,10 +43,10 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Move(sheet) => Some(crate::ws_move_dns_sheets::sheet(ws, app, sheet)),
         Sheet::Buy(sheet) => Some(crate::ws_buy_sheets::sheet(ws, app, sheet)),
         Sheet::Secrets(sheet) => Some(crate::ws_secret_sheets::sheet(ws, app, sheet)),
-        Sheet::Programs(_) => Some(crate::ws_programs_ui::sheet(ws, app)),
-        Sheet::Networks(sheet) => Some(crate::ws_networks_ui::sheet(ws, app, sheet)),
-        Sheet::Deploy(sheet) => Some(crate::ws_deploy_ui::sheet(ws, app, sheet)),
-        Sheet::Mesh(sheet) => Some(crate::ws_mesh_ui::sheet(ws, app, sheet)),
+        Sheet::Programs(_) => Some(crate::ws_host_programs::sheet(ws, app)),
+        Sheet::Networks(sheet) => Some(crate::ws_host_networks::sheet(ws, app, sheet)),
+        Sheet::Deploy(sheet) => Some(crate::ws_host_deploy::sheet(ws, app, sheet)),
+        Sheet::Mesh(sheet) => Some(crate::ws_host_mesh::sheet(ws, app, sheet)),
     }
 }
 

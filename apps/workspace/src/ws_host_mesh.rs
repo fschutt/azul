@@ -1,0 +1,85 @@
+//! The window as the host of the mesh screen (`ws_mesh`, `ws_mesh_ui`): what it hands the screen, and what it does with what
+//! the screen asks. A call to the mesh goes to a worker; its answer comes back through [`apply`].
+
+use azul::prelude::*;
+
+use crate::{
+    ws::{Sheet, Ws},
+    ws_actions::{work, Effect},
+    ws_host::{carry, facts, next_of, Pre},
+    ws_jobs::{Next, WsJob},
+    ws_lines::Line,
+    ws_mesh::{self, Answer, MeshAct, MeshSheet, Out},
+    ws_mesh_ui,
+    ws_nav::View,
+};
+
+/// What the window does with what the screen asks only for itself: a call goes to a worker.
+fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
+    match asked {
+        Out::Job { busy, job } => work(ws, busy, WsJob::Mesh(Box::new(job)), out),
+    }
+}
+
+/// The look that runs by itself, every quarter of a minute while the window runs. A sample run never looks by itself, nor
+/// while a job runs or the first setup is open; the mesh does not wait for the keys of the servers.
+pub(crate) fn due(ws: &Ws, now: u64) -> Option<MeshAct> {
+    let mut pre = Pre::of(ws);
+    pre.now = now;
+    pre.calm = ws.services.sample_dns.is_none() && ws.running == 0 && !ws.onboarding_open;
+    let f = facts!(ws, pre, ws.view() == View::Runners);
+    ws_mesh::due(&ws.mesh_ui, &ws.workspace, &f)
+}
+
+/// The lines of the mesh: a request that waits, a machine that does not answer.
+pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
+    ws_mesh::lines(&ws.mesh_ui)
+}
+
+/// What the buttons of the mesh do.
+pub(crate) fn reduce(ws: &mut Ws, act: MeshAct, out: &mut Vec<Effect>) {
+    let pre = Pre::of(ws);
+    let shown = ws.view() == View::Runners;
+    let cmds = {
+        let f = facts!(ws, pre, shown);
+        ws_mesh::update(&mut ws.mesh_ui, &mut ws.workspace, &f, act)
+    };
+    carry(ws, cmds, Sheet::Mesh, carry_out, out);
+}
+
+/// Puts an answer into the window: the words for the person, the lists, the notices for the system.
+pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
+    let pre = Pre::of(ws);
+    let shown = ws.view() == View::Runners;
+    let cmds = {
+        let f = facts!(ws, pre, shown);
+        let sheet = match &ws.sheet {
+            Sheet::Mesh(sheet) => Some(sheet),
+            _ => None,
+        };
+        ws_mesh::apply(&mut ws.mesh_ui, &ws.workspace, &f, sheet, answer)
+    };
+    let mut out = Vec::new();
+    carry(ws, cmds, Sheet::Mesh, carry_out, &mut out);
+    next_of(out)
+}
+
+/// The switch that says whether a request to join is told as a notification of the system.
+pub(crate) fn notify_switch(ws: &Ws, app: &RefAny) -> Dom {
+    ws_mesh_ui::notify_switch(&ws.workspace, app)
+}
+
+/// The title (a key) and the content of a sheet of the mesh.
+pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &MeshSheet) -> (&'static str, Dom) {
+    let pre = Pre::of(ws);
+    let f = facts!(ws, pre, ws.view() == View::Runners);
+    ws_mesh_ui::sheet(&ws.mesh_ui, &ws.workspace, &f, app, sheet)
+}
+
+#[cfg(test)]
+#[path = "ws_host_mesh_test.rs"]
+mod ws_host_mesh_test;
+
+#[cfg(test)]
+#[path = "ws_host_mesh_ui_test.rs"]
+mod ws_host_mesh_ui_test;

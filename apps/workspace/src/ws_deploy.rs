@@ -4,10 +4,10 @@
 //!
 //! The model is the core crate's (`pages_net`): it makes the plans (which network, which site,
 //! which numbers) and says what a page knows after the machines answered. The seam is
-//! `PagesBackend`. This file decides who acts, what is open and what a form holds, starts the call
-//! on a worker (a machine may be slow) and puts the answer into the window. Every call is followed
-//! by a look at the machines of the page, so that the page shows what they hold and not what the
-//! window hoped for.
+//! `PagesBackend`. This file decides who acts, what is open and what a form holds, asks its host
+//! to start the call on a worker (a machine may be slow) and puts the answer into the model. Every call is
+//! followed by a look at the machines of the page, so that the page shows what they hold and not what the
+//! window hoped for. It reaches nothing but what [`Facts`] and the model give it (`screen`).
 //!
 //! A preview link opens the page for whoever has it. It is held in memory only, from the answer
 //! until its sheet is closed, and it is in no file, no log and no `Debug` output.
@@ -19,7 +19,7 @@ use std::{
 };
 
 use azworkspace_core::{
-    admin_model::Id,
+    admin_model::{Id, Workspace},
     checks::Level,
     networks::NetworkSync,
     pages::{PageMode, PagesCtx},
@@ -30,12 +30,10 @@ use azworkspace_core::{
 };
 
 use crate::{
-    ws::{Sheet, Ws},
-    ws_actions::{work, Act, Effect},
-    ws_jobs::{Next, WsJob},
+    screen::{self, Facts},
+    ws_backends::Backends,
     ws_lines::{Line, Place},
     ws_notify::Outgoing,
-    ws_pages::PageSheet,
 };
 
 /// What lies over the Pages section for a call to the machines.
@@ -98,11 +96,6 @@ pub(crate) enum DeployAct {
     Enter,
 }
 
-/// A button of these sheets as an `Act`.
-pub(crate) fn act(a: DeployAct) -> Act {
-    Act::Deploy(a)
-}
-
 /// A preview link that was made: shown until its sheet is closed. It has no `Debug` output of its address.
 #[derive(Clone)]
 pub(crate) struct ShownLink {
@@ -118,7 +111,35 @@ impl fmt::Debug for ShownLink {
     }
 }
 
-/// What the window holds of the calls to the machines.
+/// The texts of the calls to the machines that are typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeployField {
+    /// The folder or the file a new version of a page comes from.
+    Path,
+}
+
+/// What the form of a new version holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DeployDrafts {
+    pub(crate) path: String,
+}
+
+impl DeployDrafts {
+    #[cfg(test)]
+    pub(crate) fn get(&self, field: DeployField) -> &str {
+        match field {
+            DeployField::Path => &self.path,
+        }
+    }
+
+    pub(crate) fn set(&mut self, field: DeployField, text: &str) {
+        match field {
+            DeployField::Path => self.path = text.to_string(),
+        }
+    }
+}
+
+/// What the screen holds of the calls to the machines.
 #[derive(Clone, Debug)]
 pub(crate) struct DeployUi {
     pub(crate) source: SourceKind,
@@ -140,6 +161,14 @@ pub(crate) struct DeployUi {
     pub(crate) notified: BTreeSet<String>,
     /// The folder or file each page was deployed from last in this run (the form starts with it).
     pub(crate) paths: BTreeMap<String, String>,
+    pub(crate) drafts: DeployDrafts,
+}
+
+impl DeployUi {
+    /// The links that were made are forgotten: they are in memory until their sheet is gone, by whatever way.
+    pub(crate) fn forget_links(&mut self) {
+        self.shown.clear();
+    }
 }
 
 impl Default for DeployUi {
@@ -156,6 +185,7 @@ impl Default for DeployUi {
             silent: BTreeMap::new(),
             notified: BTreeSet::new(),
             paths: BTreeMap::new(),
+            drafts: DeployDrafts::default(),
         }
     }
 }
@@ -372,52 +402,61 @@ pub(crate) fn run(job: Job) -> Answer {
     answer
 }
 
+/// What only this screen asks of its host.
+#[derive(Clone)]
+pub(crate) enum Out {
+    /// A call or a look goes to a worker. `busy` is the key of the words the window shows while it runs.
+    Job { busy: &'static str, job: Job },
+    /// The page is shown (a phone's sheet of a page), after a sheet of the calls was left.
+    Page(String),
+}
+
+/// What the screen asks of its host.
+pub(crate) type Cmd = screen::Cmd<DeploySheet, Out>;
+
 /// The job that makes the machines of a Pages network match the model, then looks at them.
-pub(crate) fn sync_job(ws: &Ws, network: &str) -> Option<WsJob> {
-    let sync = ws.workspace.network_sync(network).ok().filter(|s| s.kind == azworkspace_core::networks::NetworkKind::Pages)?;
+pub(crate) fn sync_job(model: &Workspace, backends: &Backends, network: &str) -> Option<Job> {
+    let sync = model.network_sync(network).ok().filter(|s| s.kind == azworkspace_core::networks::NetworkKind::Pages)?;
     let looks = vec![sync.name.clone()];
-    Some(WsJob::Pages(Box::new(Job { backend: ws.services.backends.pages.clone(), call: Call::Sync { syncs: vec![sync] }, looks })))
+    Some(Job { backend: backends.pages.clone(), call: Call::Sync { syncs: vec![sync] }, looks })
 }
 
 /// The names of the Pages networks that have a machine: what a look asks about.
-fn network_names(ws: &Ws) -> Vec<String> {
-    ws.workspace.networks_of_kind(azworkspace_core::networks::NetworkKind::Pages).iter().filter(|n| !n.members.is_empty()).map(|n| n.name.clone()).collect()
+fn network_names(model: &Workspace) -> Vec<String> {
+    model.networks_of_kind(azworkspace_core::networks::NetworkKind::Pages).iter().filter(|n| !n.members.is_empty()).map(|n| n.name.clone()).collect()
 }
 
 /// The names of the networks of one page.
-fn page_networks(ws: &Ws, page: &str) -> Vec<String> {
-    ws.workspace.page(page).map(|p| ws.workspace.networks_of_page(p).iter().map(|n| n.name.clone()).collect()).unwrap_or_default()
+fn page_networks(model: &Workspace, page: &str) -> Vec<String> {
+    model.page(page).map(|p| model.networks_of_page(p).iter().map(|n| n.name.clone()).collect()).unwrap_or_default()
 }
 
 /// The job that looks at the machines of every network that has one.
-pub(crate) fn look_job(ws: &Ws) -> Option<WsJob> {
-    let looks = network_names(ws);
-    (!looks.is_empty()).then(|| WsJob::Pages(Box::new(Job { backend: ws.services.backends.pages.clone(), call: Call::Look, looks })))
+pub(crate) fn look_job(model: &Workspace, backends: &Backends) -> Option<Job> {
+    let looks = network_names(model);
+    (!looks.is_empty()).then(|| Job { backend: backends.pages.clone(), call: Call::Look, looks })
 }
 
 // ---- the timer ----
 
 /// The look that runs by itself, once a minute while the window runs: nothing else opens a connection to a machine on its
-/// own. A sample run never looks by itself, and nothing looks while the keys of the servers wait for the person.
-pub(crate) fn due(ws: &Ws, now: u64) -> Option<DeployAct> {
-    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open || ws.servers_wait_for_keys() {
+/// own. A sample run never looks by itself, and nothing looks while the keys of the servers wait for the person
+/// (`Facts::calm`).
+pub(crate) fn due(st: &DeployUi, model: &Workspace, f: &Facts<'_>) -> Option<DeployAct> {
+    if !f.calm || network_names(model).is_empty() {
         return None;
     }
-    if network_names(ws).is_empty() {
-        return None;
-    }
-    (now.saturating_sub(ws.deploy_ui.looked_at) >= LOOK_EVERY_SECS).then_some(DeployAct::Look)
+    (f.now.saturating_sub(st.looked_at) >= LOOK_EVERY_SECS).then_some(DeployAct::Look)
 }
 
 /// The lines of the machines that do not answer: after two minutes, red.
-pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
-    let now = ws.deploy_ui.looked_at;
-    ws.deploy_ui
-        .silent
+pub(crate) fn lines(st: &DeployUi, model: &Workspace) -> Vec<Line> {
+    let now = st.looked_at;
+    st.silent
         .iter()
         .filter(|(_, since)| now.saturating_sub(**since) >= SILENT_SECS)
         .filter_map(|(proxy, since)| {
-            let server = ws.workspace.server_of_program(proxy, azworkspace_core::installs::Program::Azproxy)?;
+            let server = model.server_of_program(proxy, azworkspace_core::installs::Program::Azproxy)?;
             let minutes = now.saturating_sub(*since) / 60;
             Some(Line {
                 id: format!("silent:{proxy}"),
@@ -431,13 +470,7 @@ pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
         .collect()
 }
 
-
 // ---- the sheets ----
-
-/// A sheet of this kind was closed: the links that were made are gone.
-pub(crate) fn closed(ws: &mut Ws) {
-    ws.deploy_ui.shown.clear();
-}
 
 /// The name a sheet of the calls to the machines has: for the state op.
 pub(crate) fn name(sheet: &DeploySheet) -> &'static str {
@@ -450,15 +483,20 @@ pub(crate) fn name(sheet: &DeploySheet) -> &'static str {
     }
 }
 
-/// Where the window goes after a sheet is done: a phone back to the page, a desktop to the list.
-fn leave(ws: &mut Ws, page: &str) {
-    closed(ws);
-    ws.sheet = if ws.phone { Sheet::Pages(PageSheet::Page { id: page.to_string() }) } else { Sheet::None };
+/// Where the screen goes after a sheet is done: a phone back to the page, a desktop to the list. What was made for the sheet
+/// is forgotten.
+fn leave(st: &mut DeployUi, f: &Facts<'_>, page: &str, cmds: &mut Vec<Cmd>) {
+    st.forget_links();
+    if f.phone {
+        cmds.push(Cmd::Out(Out::Page(page.to_string())));
+    } else {
+        cmds.push(Cmd::Close);
+    }
 }
 
 /// The version a form starts with: the newest that waits, else the newest that is not the live one, else the newest.
-pub(crate) fn default_version(ws: &Ws, page: &str) -> Option<String> {
-    let found = ws.workspace.page(page)?;
+pub(crate) fn default_version(model: &Workspace, page: &str) -> Option<String> {
+    let found = model.page(page)?;
     found
         .staged_versions()
         .last()
@@ -468,30 +506,30 @@ pub(crate) fn default_version(ws: &Ws, page: &str) -> Option<String> {
 }
 
 /// Opens a sheet with its choices at their start.
-fn open_sheet(ws: &mut Ws, sheet: DeploySheet) {
-    if !ws.may_change_pages() {
-        ws.notice = Some(Words::new("azworkspace-pages-not-allowed"));
+fn open_sheet(st: &mut DeployUi, model: &Workspace, f: &Facts<'_>, sheet: DeploySheet, cmds: &mut Vec<Cmd>) {
+    if !f.may_manage_servers(model) {
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pages-not-allowed"))));
         return;
     }
-    closed(ws);
-    ws.drafts.deploy_path.clear();
-    ws.field = crate::ws::Field::None;
-    ws.notice = None;
+    st.forget_links();
+    st.drafts.path.clear();
+    cmds.push(Cmd::Unfocus);
+    cmds.push(Cmd::Notice(None));
     let page = sheet.page().to_string();
     match &sheet {
         DeploySheet::Deploy { .. } => {
-            ws.deploy_ui.source = SourceKind::Folder;
-            ws.deploy_ui.staged = true;
-            ws.drafts.deploy_path = ws.deploy_ui.paths.get(&page).cloned().unwrap_or_default();
+            st.source = SourceKind::Folder;
+            st.staged = true;
+            st.drafts.path = st.paths.get(&page).cloned().unwrap_or_default();
         }
         DeploySheet::Rollout { .. } | DeploySheet::Preview { .. } => {
-            ws.deploy_ui.version = default_version(ws, &page);
-            ws.deploy_ui.percent = 25;
-            ws.deploy_ui.minutes = DEFAULT_MINUTES;
+            st.version = default_version(model, &page);
+            st.percent = 25;
+            st.minutes = DEFAULT_MINUTES;
         }
         DeploySheet::RollBack { .. } | DeploySheet::Links { .. } => {}
     }
-    ws.sheet = Sheet::Deploy(sheet);
+    cmds.push(Cmd::Open(sheet));
 }
 
 // ---- the plans: what the model makes of a button ----
@@ -499,119 +537,111 @@ fn open_sheet(ws: &mut Ws, sheet: DeploySheet) {
 /// A call with the networks to look at after it.
 type Planned = Result<(Call, Vec<String>), Words>;
 
-fn plan_deploy(ws: &Ws, page: &str) -> Planned {
-    let path = ws.drafts.deploy_path.trim().to_string();
+fn plan_deploy(st: &DeployUi, model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
+    let path = st.drafts.path.trim().to_string();
     if path.is_empty() {
         return Err(Words::new("azworkspace-pages-deploy-path-empty"));
     }
-    let (actor, today) = (ws.actor(), ws.today());
-    let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-    let deploys = ws.workspace.plan_page_deploy(&c, page)?;
-    let found = ws.workspace.page(page).ok_or_else(|| Words::new("azworkspace-pages-unknown"))?;
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    let deploys = model.plan_page_deploy(&c, page)?;
+    let found = model.page(page).ok_or_else(|| Words::new("azworkspace-pages-unknown"))?;
     // the first version goes live at once, so the mode that holds the next ones back is set after it; later ones wait from the start
     let first = found.versions.is_empty();
     let waiting_now = !found.follow_newest;
-    let modes = if ws.deploy_ui.staged == waiting_now { Vec::new() } else { ws.workspace.plan_page_mode(&c, page, ws.deploy_ui.staged)? };
-    let source = match ws.deploy_ui.source {
+    let modes = if st.staged == waiting_now { Vec::new() } else { model.plan_page_mode(&c, page, st.staged)? };
+    let source = match st.source {
         SourceKind::Folder => DeploySource::Folder(path),
         SourceKind::Sdt => DeploySource::Sdt(path),
     };
     let (before, after) = if first { (Vec::new(), modes) } else { (modes, Vec::new()) };
-    Ok((Call::Deploy { page: page.to_string(), source, before, deploys, after }, page_networks(ws, page)))
+    Ok((Call::Deploy { page: page.to_string(), source, before, deploys, after }, page_networks(model, page)))
 }
 
-fn plan_rollout(ws: &Ws, page: &str) -> Planned {
-    let label = ws.deploy_ui.version.clone().or_else(|| default_version(ws, page)).ok_or_else(|| Words::new("azworkspace-pages-versions-none"))?;
-    let (actor, today) = (ws.actor(), ws.today());
-    let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-    let plans = ws.workspace.plan_page_rollout(&c, page, &label, ws.deploy_ui.percent)?;
-    Ok((Call::Rollout { page: page.to_string(), plans, rollback: false }, page_networks(ws, page)))
+fn plan_rollout(st: &DeployUi, model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
+    let label = st.version.clone().or_else(|| default_version(model, page)).ok_or_else(|| Words::new("azworkspace-pages-versions-none"))?;
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    let plans = model.plan_page_rollout(&c, page, &label, st.percent)?;
+    Ok((Call::Rollout { page: page.to_string(), plans, rollback: false }, page_networks(model, page)))
 }
 
-fn plan_roll_back(ws: &Ws, page: &str) -> Planned {
-    let (actor, today) = (ws.actor(), ws.today());
-    let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-    let plans = ws.workspace.plan_page_rollback(&c, page)?;
-    Ok((Call::Rollout { page: page.to_string(), plans, rollback: true }, page_networks(ws, page)))
+fn plan_roll_back(model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    let plans = model.plan_page_rollback(&c, page)?;
+    Ok((Call::Rollout { page: page.to_string(), plans, rollback: true }, page_networks(model, page)))
 }
 
-fn plan_preview(ws: &Ws, page: &str) -> Planned {
-    let label = ws.deploy_ui.version.clone().or_else(|| default_version(ws, page)).ok_or_else(|| Words::new("azworkspace-pages-versions-none"))?;
-    let (actor, today) = (ws.actor(), ws.today());
-    let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-    let plans = ws.workspace.plan_page_preview(&c, page, &label, ws.deploy_ui.minutes)?;
-    Ok((Call::Preview { page: page.to_string(), plans }, page_networks(ws, page)))
+fn plan_preview(st: &DeployUi, model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
+    let label = st.version.clone().or_else(|| default_version(model, page)).ok_or_else(|| Words::new("azworkspace-pages-versions-none"))?;
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    let plans = model.plan_page_preview(&c, page, &label, st.minutes)?;
+    Ok((Call::Preview { page: page.to_string(), plans }, page_networks(model, page)))
 }
 
-fn plan_revoke(ws: &Ws, page: &str) -> Planned {
-    let (actor, today) = (ws.actor(), ws.today());
-    let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-    let sites = ws.workspace.plan_page_sites(&c, page)?;
-    Ok((Call::Revoke { page: page.to_string(), sites }, page_networks(ws, page)))
+fn plan_revoke(model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    let sites = model.plan_page_sites(&c, page)?;
+    Ok((Call::Revoke { page: page.to_string(), sites }, page_networks(model, page)))
 }
 
 /// The state the machines should hold, said again: the rollout that runs, else the live version for everybody.
-fn plan_resend(ws: &Ws, page: &str) -> Planned {
-    let found = ws.workspace.page(page).ok_or_else(|| Words::new("azworkspace-pages-unknown"))?;
+fn plan_resend(model: &Workspace, f: &Facts<'_>, page: &str) -> Planned {
+    let found = model.page(page).ok_or_else(|| Words::new("azworkspace-pages-unknown"))?;
     let (label, percent) = match (&found.rollout, &found.live) {
         (Some(rollout), _) => (rollout.version.clone(), rollout.percent),
         (None, Some(live)) => (live.clone(), 100),
         (None, None) => return Err(Words::new("azworkspace-pages-rollout-no-live")),
     };
-    let (actor, today) = (ws.actor(), ws.today());
-    let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-    let plans = ws.workspace.plan_page_rollout(&c, page, &label, percent)?;
-    Ok((Call::Resend { page: page.to_string(), plans }, page_networks(ws, page)))
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    let plans = model.plan_page_rollout(&c, page, &label, percent)?;
+    Ok((Call::Resend { page: page.to_string(), plans }, page_networks(model, page)))
 }
 
 /// What a button of a page cannot do now, as the key of the words that say why. None: it can.
-pub(crate) fn why_not(ws: &Ws, page: &str) -> Option<&'static str> {
-    if !ws.may_change_pages() {
+pub(crate) fn why_not(model: &Workspace, f: &Facts<'_>, page: &str) -> Option<&'static str> {
+    if !f.may_manage_servers(model) {
         return Some("azworkspace-pages-not-allowed");
     }
-    let found = ws.workspace.page(page)?;
+    let found = model.page(page)?;
     if found.mode != PageMode::Proxy {
         return Some("azworkspace-pages-rollout-needs-proxy");
     }
-    if ws.workspace.networks_of_page(found).iter().all(|n| n.members.is_empty()) {
+    if model.networks_of_page(found).iter().all(|n| n.members.is_empty()) {
         return Some("azworkspace-pages-rollout-needs-network");
     }
     None
 }
 
 /// Whether the visitors can go back now, and the reason when not.
-pub(crate) fn why_not_roll_back(ws: &Ws, page: &str) -> Option<&'static str> {
-    if let Some(reason) = why_not(ws, page) {
+pub(crate) fn why_not_roll_back(model: &Workspace, f: &Facts<'_>, page: &str) -> Option<&'static str> {
+    if let Some(reason) = why_not(model, f, page) {
         return Some(reason);
     }
-    let (actor, today) = (ws.actor(), ws.today());
-    let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-    ws.workspace.plan_page_rollback(&c, page).is_err().then_some("azworkspace-pages-no-older")
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    model.plan_page_rollback(&c, page).is_err().then_some("azworkspace-pages-no-older")
 }
 
 /// The commands a terminal types for what the open sheet is about: one line for each network of the page. A form that is not
 /// filled yet shows its placeholder (`FOLDER`, or `FILE` for a file).
-pub(crate) fn commands(ws: &Ws, sheet: &DeploySheet) -> Vec<String> {
-    let (actor, today) = (ws.actor(), ws.today());
-    let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
+pub(crate) fn commands(st: &DeployUi, model: &Workspace, f: &Facts<'_>, sheet: &DeploySheet) -> Vec<String> {
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
     let page = sheet.page();
-    let version = || ws.deploy_ui.version.clone().or_else(|| default_version(ws, page));
+    let version = || st.version.clone().or_else(|| default_version(model, page));
     match sheet {
         DeploySheet::Deploy { .. } => {
-            let typed = ws.drafts.deploy_path.trim();
-            let source = match ws.deploy_ui.source {
+            let typed = st.drafts.path.trim();
+            let source = match st.source {
                 SourceKind::Folder => DeploySource::Folder(if typed.is_empty() { "FOLDER".to_string() } else { typed.to_string() }),
                 SourceKind::Sdt => DeploySource::Sdt(if typed.is_empty() { "FILE".to_string() } else { typed.to_string() }),
             };
-            ws.workspace.plan_page_deploy(&c, page).map(|plans| plans.iter().map(|p| p.command(&source)).collect()).unwrap_or_default()
+            model.plan_page_deploy(&c, page).map(|plans| plans.iter().map(|p| p.command(&source)).collect()).unwrap_or_default()
         }
         DeploySheet::Rollout { .. } => version()
-            .and_then(|label| ws.workspace.plan_page_rollout(&c, page, &label, ws.deploy_ui.percent).ok())
+            .and_then(|label| model.plan_page_rollout(&c, page, &label, st.percent).ok())
             .map(|plans| plans.iter().map(RolloutPlan::command).collect())
             .unwrap_or_default(),
-        DeploySheet::RollBack { .. } => ws.workspace.plan_page_rollback(&c, page).map(|plans| plans.iter().map(RolloutPlan::command).collect()).unwrap_or_default(),
+        DeploySheet::RollBack { .. } => model.plan_page_rollback(&c, page).map(|plans| plans.iter().map(RolloutPlan::command).collect()).unwrap_or_default(),
         DeploySheet::Preview { .. } => version()
-            .and_then(|label| ws.workspace.plan_page_preview(&c, page, &label, ws.deploy_ui.minutes).ok())
+            .and_then(|label| model.plan_page_preview(&c, page, &label, st.minutes).ok())
             .map(|plans| plans.iter().map(azworkspace_core::pages_net::PreviewPlan::command).collect())
             .unwrap_or_default(),
         DeploySheet::Links { .. } => Vec::new(),
@@ -620,93 +650,95 @@ pub(crate) fn commands(ws: &Ws, sheet: &DeploySheet) -> Vec<String> {
 
 // ---- the buttons ----
 
-/// Starts a call.
-fn start(ws: &mut Ws, planned: Planned, busy: &str, out: &mut Vec<Effect>) -> bool {
+/// Starts a call: the job goes to the host, or the words that say why not.
+fn start(f: &Facts<'_>, planned: Planned, busy: &'static str, cmds: &mut Vec<Cmd>) -> bool {
     match planned {
         Ok((call, looks)) => {
-            let job = Job { backend: ws.services.backends.pages.clone(), call, looks };
-            ws.notice = None;
-            work(ws, busy, WsJob::Pages(Box::new(job)), out);
+            let job = Job { backend: f.backends.pages.clone(), call, looks };
+            cmds.push(Cmd::Notice(None));
+            cmds.push(Cmd::Out(Out::Job { busy, job }));
             true
         }
         Err(words) => {
-            ws.notice = Some(words);
+            cmds.push(Cmd::Notice(Some(words)));
             false
         }
     }
 }
 
-/// What the buttons of the calls to the machines do.
-pub(crate) fn reduce(ws: &mut Ws, act: DeployAct, out: &mut Vec<Effect>) {
+/// What the buttons of the calls to the machines do. `sheet` is the sheet of the calls that lies open, if one does.
+pub(crate) fn update(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&DeploySheet>, act: DeployAct) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
     match act {
-        DeployAct::Sheet(sheet) => open_sheet(ws, sheet),
+        DeployAct::Sheet(sheet) => open_sheet(st, model, f, sheet, &mut cmds),
         DeployAct::Back(page) => match page {
-            Some(page) => leave(ws, &page),
+            Some(page) => leave(st, f, &page, &mut cmds),
             None => {
-                closed(ws);
-                ws.sheet = Sheet::None;
+                st.forget_links();
+                cmds.push(Cmd::Close);
             }
         },
-        DeployAct::Source(kind) => ws.deploy_ui.source = kind,
-        DeployAct::Staged(on) => ws.deploy_ui.staged = on,
-        DeployAct::Version(label) => ws.deploy_ui.version = Some(label),
-        DeployAct::Percent(percent) => ws.deploy_ui.percent = percent.clamp(1, 100),
-        DeployAct::Minutes(minutes) => ws.deploy_ui.minutes = minutes.clamp(PREVIEW_MINUTES.0, PREVIEW_MINUTES.1),
+        DeployAct::Source(kind) => st.source = kind,
+        DeployAct::Staged(on) => st.staged = on,
+        DeployAct::Version(label) => st.version = Some(label),
+        DeployAct::Percent(percent) => st.percent = percent.clamp(1, 100),
+        DeployAct::Minutes(minutes) => st.minutes = minutes.clamp(PREVIEW_MINUTES.0, PREVIEW_MINUTES.1),
         DeployAct::Deploy | DeployAct::Enter => {
-            if let Sheet::Deploy(DeploySheet::Deploy { page }) = ws.sheet.clone() {
-                let planned = plan_deploy(ws, &page);
+            if let Some(DeploySheet::Deploy { page }) = sheet {
+                let planned = plan_deploy(st, model, f, page);
                 if planned.is_ok() {
-                    let path = ws.drafts.deploy_path.trim().to_string();
-                    ws.deploy_ui.paths.insert(page.clone(), path);
+                    let path = st.drafts.path.trim().to_string();
+                    st.paths.insert(page.clone(), path);
                 }
-                if start(ws, planned, "azworkspace-busy-pages-deploy", out) {
-                    leave(ws, &page);
+                if start(f, planned, "azworkspace-busy-pages-deploy", &mut cmds) {
+                    leave(st, f, page, &mut cmds);
                 }
             }
         }
         DeployAct::Rollout => {
-            if let Sheet::Deploy(DeploySheet::Rollout { page }) = ws.sheet.clone() {
-                let planned = plan_rollout(ws, &page);
-                if start(ws, planned, "azworkspace-busy-pages-rollout", out) {
-                    leave(ws, &page);
+            if let Some(DeploySheet::Rollout { page }) = sheet {
+                let planned = plan_rollout(st, model, f, page);
+                if start(f, planned, "azworkspace-busy-pages-rollout", &mut cmds) {
+                    leave(st, f, page, &mut cmds);
                 }
             }
         }
         DeployAct::RollBack => {
-            if let Sheet::Deploy(DeploySheet::RollBack { page }) = ws.sheet.clone() {
-                let planned = plan_roll_back(ws, &page);
-                if start(ws, planned, "azworkspace-busy-pages-rollout", out) {
-                    leave(ws, &page);
+            if let Some(DeploySheet::RollBack { page }) = sheet {
+                let planned = plan_roll_back(model, f, page);
+                if start(f, planned, "azworkspace-busy-pages-rollout", &mut cmds) {
+                    leave(st, f, page, &mut cmds);
                 }
             }
         }
         DeployAct::Preview => {
-            if let Sheet::Deploy(DeploySheet::Preview { page }) = ws.sheet.clone() {
-                let planned = plan_preview(ws, &page);
-                start(ws, planned, "azworkspace-busy-pages-preview", out);
+            if let Some(DeploySheet::Preview { page }) = sheet {
+                let planned = plan_preview(st, model, f, page);
+                start(f, planned, "azworkspace-busy-pages-preview", &mut cmds);
             }
         }
         DeployAct::EndPreviews(page) => {
-            let planned = plan_revoke(ws, &page);
-            start(ws, planned, "azworkspace-busy-pages-rollout", out);
+            let planned = plan_revoke(model, f, &page);
+            start(f, planned, "azworkspace-busy-pages-rollout", &mut cmds);
         }
         DeployAct::Resend(page) => {
-            let planned = plan_resend(ws, &page);
-            start(ws, planned, "azworkspace-busy-pages-rollout", out);
+            let planned = plan_resend(model, f, &page);
+            start(f, planned, "azworkspace-busy-pages-rollout", &mut cmds);
         }
-        DeployAct::Look => match look_job(ws) {
-            Some(WsJob::Pages(job)) => {
-                ws.deploy_ui.looked_at = azul_appkit::update::unix_now();
-                work(ws, "azworkspace-busy-pages-look", WsJob::Pages(job), out);
+        DeployAct::Look => match look_job(model, f.backends) {
+            Some(job) => {
+                st.looked_at = f.now;
+                cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-pages-look", job }));
             }
-            _ => ws.notice = Some(Words::new("azworkspace-pages-look-none")),
+            None => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pages-look-none")))),
         },
         DeployAct::CopyLink(index) => {
-            if let Some(link) = ws.deploy_ui.shown.get(index) {
-                out.push(Effect::Copy(link.url.to_string()));
+            if let Some(link) = st.shown.get(index) {
+                cmds.push(Cmd::Copy(link.url.to_string()));
             }
         }
     }
+    cmds
 }
 
 // ---- the answers ----
@@ -732,71 +764,73 @@ fn done_words(answer: &Answer) -> Option<Words> {
 
 /// Which machines did not answer, from what a look found; the ones that did are not silent any more. A machine that is silent
 /// for two minutes is told to the person once.
-fn update_silence(ws: &mut Ws, reads: &[NetworkRead], at: u64) {
+pub(crate) fn update_silence(st: &mut DeployUi, model: &Workspace, reads: &[NetworkRead], at: u64, cmds: &mut Vec<Cmd>) {
     for proxy in reads.iter().flat_map(|r| r.sites.iter()).flat_map(|s| s.proxies.iter()) {
         if proxy.reachable {
-            ws.deploy_ui.silent.remove(&proxy.proxy);
-            ws.deploy_ui.notified.remove(&proxy.proxy);
+            st.silent.remove(&proxy.proxy);
+            st.notified.remove(&proxy.proxy);
         } else {
-            ws.deploy_ui.silent.entry(proxy.proxy.clone()).or_insert(at);
+            st.silent.entry(proxy.proxy.clone()).or_insert(at);
         }
     }
-    let due: Vec<String> = ws
-        .deploy_ui
+    let due: Vec<String> = st
         .silent
         .iter()
-        .filter(|(proxy, since)| at.saturating_sub(**since) >= SILENT_SECS && !ws.deploy_ui.notified.contains(*proxy))
+        .filter(|(proxy, since)| at.saturating_sub(**since) >= SILENT_SECS && !st.notified.contains(*proxy))
         .map(|(proxy, _)| proxy.clone())
         .collect();
     for proxy in due {
-        ws.deploy_ui.notified.insert(proxy.clone());
-        let name = ws.workspace.proxy_label(&proxy);
-        ws.outbox.push(Outgoing {
+        st.notified.insert(proxy.clone());
+        let name = model.proxy_label(&proxy);
+        cmds.push(Cmd::Notify(Outgoing {
             id: format!("azworkspace-silent-{proxy}"),
             title: Words::new("azworkspace-pages-silent-title"),
             body: Words::new("azworkspace-pages-silent-body").arg("name", name).arg("minutes", SILENT_SECS / 60),
-        });
+        }));
     }
 }
 
-/// Puts an answer into the window: the words for the person, what the model notes, what the machines hold.
-pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
-    let (today, limits) = (ws.today(), ws.limits.clone());
-    ws.deploy_ui.looked_at = answer.at;
+/// Puts an answer into the screen: the words for the person, what the model notes, what the machines hold.
+pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    st.looked_at = answer.at;
     match &answer.result {
         Err(words) => {
-            ws.log(answer.at, words.clone());
-            ws.notice = Some(words.clone());
+            cmds.push(Cmd::Log(answer.at, words.clone()));
+            cmds.push(Cmd::Notice(Some(words.clone())));
         }
         Ok(delivery) => {
             let missed = {
-                let name_of = |proxy: &str| ws.workspace.proxy_label(proxy);
+                let name_of = |proxy: &str| model.proxy_label(proxy);
                 delivery.words(&name_of)
             };
             if let Some(words) = missed.or_else(|| done_words(&answer)) {
-                ws.notice = Some(words);
+                cmds.push(Cmd::Notice(Some(words)));
             }
         }
     }
     if let Some(page) = &answer.page {
         if let Some(plan) = &answer.rolled {
-            let _noted = ws.workspace.note_page_rollout(page, plan, today, &limits);
+            let _noted = model.note_page_rollout(page, plan, f.today, f.limits);
         }
         if let Some(staged) = answer.mode {
-            let _noted = ws.workspace.note_page_mode(page, staged);
+            let _noted = model.note_page_mode(page, staged);
         }
     }
     if !answer.reads.is_empty() {
-        let _unlisted = ws.workspace.note_sites(&answer.reads, answer.at, today, &limits);
-        update_silence(ws, &answer.reads, answer.at);
+        let _unlisted = model.note_sites(&answer.reads, answer.at, f.today, f.limits);
+        update_silence(st, model, &answer.reads, answer.at, &mut cmds);
     }
-    ws.deploy_ui.look_error = answer.look.clone().err();
+    st.look_error = answer.look.clone().err();
     if let (Some(page), false) = (&answer.page, answer.links.is_empty()) {
-        ws.deploy_ui.shown = answer.links.clone();
-        ws.sheet = Sheet::Deploy(DeploySheet::Links { page: page.clone() });
+        st.shown = answer.links.clone();
+        cmds.push(Cmd::Open(DeploySheet::Links { page: page.clone() }));
     }
     // a look that found nothing to note leaves the file alone
-    Next { save: !answer.reads.is_empty() || answer.rolled.is_some() || answer.mode.is_some(), jobs: Vec::new() }
+    if !answer.reads.is_empty() || answer.rolled.is_some() || answer.mode.is_some() {
+        cmds.push(Cmd::Save);
+    }
+    cmds
 }
 
 #[cfg(test)]

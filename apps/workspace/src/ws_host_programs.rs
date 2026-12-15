@@ -1,0 +1,96 @@
+//! The window as the host of the screen of the programs on a server (`ws_programs`, `ws_programs_ui`): what it hands the screen,
+//! and what it does with what the screen asks. An install goes to a worker; its answers come back through [`apply`].
+
+use azul::prelude::*;
+use azworkspace_core::admin_model::Server;
+
+use crate::{
+    ws::{Sheet, Ws},
+    ws_actions::{work, Effect},
+    ws_host::{carry, facts, next_of, Pre},
+    ws_jobs::{Next, WsJob},
+    ws_nav::View,
+    ws_programs::{self, Answer, Out, ProgramsAct},
+    ws_programs_ui,
+};
+
+impl Ws {
+    /// Whether an install is on its way.
+    #[cfg(test)]
+    pub(crate) fn install_running(&self) -> bool {
+        self.programs_ui.install_running()
+    }
+}
+
+/// A sheet of the programs was closed, by whatever way: a run that ended is forgotten.
+pub(crate) fn closed(ws: &mut Ws) {
+    ws_programs::closed(&mut ws.programs_ui);
+}
+
+/// What the window does with what the screen asks only for itself, when a button was pressed: an install goes to a worker
+/// that the window shows as running.
+fn carry_pressed(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
+    match asked {
+        Out::Job { busy, job } => work(ws, busy, WsJob::Programs(Box::new(job)), out),
+        Out::Sync(network) => {
+            if let Some(job) = crate::ws_host_networks::sync_job(ws, &network) {
+                work(ws, "azworkspace-busy-network", job, out);
+            }
+        }
+        Out::OpenNetworks(kind) => crate::ws_host_networks::open_networks(ws, kind),
+    }
+}
+
+/// The same when an answer came back: the work that follows is counted by the one that handles the answer, so it is handed
+/// on as it is.
+fn carry_answered(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
+    match asked {
+        Out::Job { job, .. } => out.push(Effect::Job(Box::new(WsJob::Programs(Box::new(job))))),
+        Out::Sync(network) => out.extend(crate::ws_host_networks::sync_job(ws, &network).map(|job| Effect::Job(Box::new(job)))),
+        Out::OpenNetworks(kind) => crate::ws_host_networks::open_networks(ws, kind),
+    }
+}
+
+/// What the buttons of the programs do.
+pub(crate) fn reduce(ws: &mut Ws, act: ProgramsAct, out: &mut Vec<Effect>) {
+    let pre = Pre::of(ws);
+    let cmds = {
+        let f = facts!(ws, pre, ws.view() == View::Servers);
+        ws_programs::update(&mut ws.programs_ui, &mut ws.workspace, &f, act)
+    };
+    carry(ws, cmds, Sheet::Programs, carry_pressed, out);
+}
+
+/// Puts an answer into the window.
+pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
+    let pre = Pre::of(ws);
+    let cmds = {
+        let f = facts!(ws, pre, ws.view() == View::Servers);
+        ws_programs::apply(&mut ws.programs_ui, &mut ws.workspace, &f, answer)
+    };
+    let mut out = Vec::new();
+    carry(ws, cmds, Sheet::Programs, carry_answered, &mut out);
+    next_of(out)
+}
+
+/// The card of the programs on the open server.
+pub(crate) fn card_of(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
+    let pre = Pre::of(ws);
+    let f = facts!(ws, pre, ws.view() == View::Servers);
+    ws_programs_ui::card_of(&ws.programs_ui, &ws.workspace, &f, app, server)
+}
+
+/// The title (a key) and the content of the sheet of an install.
+pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> (&'static str, Dom) {
+    let pre = Pre::of(ws);
+    let f = facts!(ws, pre, ws.view() == View::Servers);
+    ws_programs_ui::sheet(&ws.programs_ui, &ws.workspace, &f, app)
+}
+
+#[cfg(test)]
+#[path = "ws_host_programs_test.rs"]
+mod ws_host_programs_test;
+
+#[cfg(test)]
+#[path = "ws_host_programs_ui_test.rs"]
+mod ws_host_programs_ui_test;

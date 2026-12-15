@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use azul_appkit::azlin_config::AzlinConfig;
+use azul_appkit::{azlin_config::AzlinConfig, pieces};
 use azworkspace_core::{
     groups::day_of,
     limits::Limits,
@@ -160,7 +160,7 @@ fn the_form_of_a_new_network_shows_the_command_as_soon_as_there_is_a_name() {
     let (title, dom) = sheet(&m.ws, &app(), &new);
     assert_eq!(title, "azworkspace-networks-sheet-new");
     assert_ids(&dom, &["workspace-network-name", "workspace-network-create", "workspace-sheet-cancel"], &["workspace-network-new-command"]);
-    m.ws.drafts.network_name = "eu-west".to_string();
+    m.ws.networks_ui.drafts.name = "eu-west".to_string();
     let (_, dom) = sheet(&m.ws, &app(), &new);
     assert!(has_id(&dom, "workspace-network-new-command"));
     assert!(said_on(&dom).contains("azproxy network create eu-west"), "{}", said_on(&dom));
@@ -276,5 +276,5 @@ fn a_workspace_without_networks_leaves_the_page_to_the_old_switches() {
 #[test]
 fn the_tag_of_a_network_has_its_name() {
     let _words = crate::l10n::in_english();
-    assert!(said_on(&name_tag("edge")).contains("edge"));
+    assert!(said_on(&ws_networks_ui::name_tag("edge")).contains("edge"));
 }

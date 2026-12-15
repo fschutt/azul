@@ -108,7 +108,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             let id = page(ws, "Company site");
             ws.pages_ui.page = Some(id.clone());
             open(ws, DeploySheet::Deploy { page: id });
-            ws.drafts.deploy_path = "./site".to_string();
+            ws.deploy_ui.drafts.path = "./site".to_string();
         }
         "net-sheet-rollout" => {
             start(ws, Section::Pages, 0);
@@ -143,7 +143,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             start(ws, Section::Pages, 0);
             ws.tab = ws.views().len() - 1;
             press(ws, Act::Networks(NetworksAct::Sheet(NetworkSheet::New { kind: NetworkKind::Pages })));
-            ws.drafts.network_name = "edge-2".to_string();
+            ws.networks_ui.drafts.name = "edge-2".to_string();
         }
         "net-sheet-network-add" => {
             start(ws, Section::Pages, 0);

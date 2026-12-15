@@ -1,11 +1,12 @@
 //! The mesh of the runners: the machines that build together, and the machines that ask to join.
-//! What the window holds of them while it runs, and what its buttons do.
+//! What the screen holds of them while it runs, and what its buttons do.
 //!
 //! The model is the core crate's (`mesh`): it cleans every text a foreign machine sends, caps the
 //! lists, and says which requests are worth a notification. The seam is `MeshBackend`. This file
-//! decides who acts, what is open, starts the calls on a worker, and puts the answers into the
-//! window. Every call is followed by a look at the machines and the requests, so that the screen
-//! shows what the program says.
+//! decides who acts and what is open, asks its host to start the calls on a worker ([`Out::Job`]),
+//! and puts the answers into the screen ([`apply`]). Every call is followed by a look at the
+//! machines and the requests, so that the screen shows what the program says. It reaches nothing
+//! but what [`Facts`] and the model give it (`screen`).
 //!
 //! A request to join is answered by a person who has compared the code and the fingerprint on
 //! both screens: the sheet shows both, and the button that accepts is not the one a key press
@@ -16,6 +17,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use azworkspace_core::{
+    admin_model::Workspace,
     checks::Level,
     installs::Program,
     mesh::{machine_list, notify_due, prune_notified, request_list, JoinRequest, Machine, MachineState, MeshBackend},
@@ -24,9 +26,7 @@ use azworkspace_core::{
 };
 
 use crate::{
-    ws::{Sheet, Ws},
-    ws_actions::{work, Effect},
-    ws_jobs::{Next, WsJob},
+    screen::{self, Facts},
     ws_lines::{Line, Place},
     ws_notify::Outgoing,
 };
@@ -61,7 +61,7 @@ pub(crate) enum MeshAct {
     Close,
 }
 
-/// What the window knows of the mesh beyond the workspace file.
+/// What the screen knows of the mesh beyond the workspace file.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MeshUi {
     pub(crate) machines: Vec<Machine>,
@@ -75,7 +75,7 @@ pub(crate) struct MeshUi {
     pub(crate) notified: BTreeSet<String>,
 }
 
-/// How often the mesh is looked at while the window runs, in seconds: a request lives five minutes.
+/// How often the mesh is looked at while the app runs, in seconds: a request lives five minutes.
 pub(crate) const LOOK_EVERY_SECS: u64 = 15;
 
 // ---- the work ----
@@ -152,31 +152,46 @@ pub(crate) fn run(job: Job) -> Answer {
     Answer { what, result, machines, requests, at }
 }
 
-fn job(ws: &Ws, call: Call) -> WsJob {
-    WsJob::Mesh(Box::new(Job { backend: ws.services.backends.mesh.clone(), call }))
+/// What only this screen asks of its host.
+#[derive(Clone)]
+pub(crate) enum Out {
+    /// A call or a look goes to a worker. `busy` is the key of the words that are shown while it runs.
+    Job { busy: &'static str, job: Job },
+}
+
+/// What the screen asks of its host.
+pub(crate) type Cmd = screen::Cmd<MeshSheet, Out>;
+
+fn job(f: &Facts<'_>, call: Call) -> Job {
+    Job { backend: f.backends.mesh.clone(), call }
+}
+
+/// The command that starts a call on a worker.
+fn work(f: &Facts<'_>, busy: &'static str, call: Call) -> Cmd {
+    Cmd::Out(Out::Job { busy, job: job(f, call) })
 }
 
 // ---- the timer ----
 
 /// Whether there is a mesh to look at: a runner, a machine with the program, or a network of runners.
-fn watching(ws: &Ws) -> bool {
-    ws.workspace.servers.iter().any(|s| s.programs.iter().any(|p| p.program == Program::Azci))
-        || !ws.workspace.runner_servers().is_empty()
-        || !ws.workspace.networks_of_kind(NetworkKind::Runners).is_empty()
+fn watching(model: &Workspace) -> bool {
+    model.servers.iter().any(|s| s.programs.iter().any(|p| p.program == Program::Azci))
+        || !model.runner_servers().is_empty()
+        || !model.networks_of_kind(NetworkKind::Runners).is_empty()
 }
 
-/// The look that runs by itself: every quarter of a minute while the window runs, so that a request to join is seen in time.
-/// A sample run never looks by itself.
-pub(crate) fn due(ws: &Ws, now: u64) -> Option<MeshAct> {
-    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open || !watching(ws) {
+/// The look that runs by itself: every quarter of a minute while the app runs, so that a request to join is seen in time.
+/// Nothing looks by itself while the host says it is not calm (a sample run, a job that runs, the first setup).
+pub(crate) fn due(st: &MeshUi, model: &Workspace, f: &Facts<'_>) -> Option<MeshAct> {
+    if !f.calm || !watching(model) {
         return None;
     }
-    (now.saturating_sub(ws.mesh_ui.looked_at) >= LOOK_EVERY_SECS).then_some(MeshAct::Look)
+    (f.now.saturating_sub(st.looked_at) >= LOOK_EVERY_SECS).then_some(MeshAct::Look)
 }
 
 /// The lines of the mesh: a request that waits, a machine that does not answer.
-pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
-    let requests = ws.mesh_ui.requests.iter().map(|request| Line {
+pub(crate) fn lines(st: &MeshUi) -> Vec<Line> {
+    let requests = st.requests.iter().map(|request| Line {
         id: format!("mesh-request:{}", request.id),
         level: Level::Warn,
         source: request.name.clone(),
@@ -184,7 +199,7 @@ pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
         fix: None,
         place: Place::Runners,
     });
-    let silent = ws.mesh_ui.machines.iter().filter_map(|machine| match machine.state {
+    let silent = st.machines.iter().filter_map(|machine| match machine.state {
         MachineState::Silent(minutes) if minutes >= 2 => Some(Line {
             id: format!("mesh-silent:{}", machine.name),
             level: Level::Fail,
@@ -201,18 +216,18 @@ pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
 // ---- the buttons ----
 
 /// Whether the person who acts may answer requests and change the mesh. The words say so when not.
-fn allowed(ws: &mut Ws) -> bool {
-    if ws.may_change_runners() {
+fn allowed(model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) -> bool {
+    if f.may_manage_servers(model) {
         true
     } else {
-        ws.notice = Some(Words::new("azworkspace-runners-not-allowed"));
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-runners-not-allowed"))));
         false
     }
 }
 
 /// The request with this id, as the screen lists it.
-pub(crate) fn request<'a>(ws: &'a Ws, id: &str) -> Option<&'a JoinRequest> {
-    ws.mesh_ui.requests.iter().find(|r| r.id == id)
+pub(crate) fn request<'a>(st: &'a MeshUi, id: &str) -> Option<&'a JoinRequest> {
+    st.requests.iter().find(|r| r.id == id)
 }
 
 /// The name a sheet of the mesh has: for the state op.
@@ -224,74 +239,70 @@ pub(crate) fn name(sheet: &MeshSheet) -> &'static str {
 }
 
 /// What the buttons of the mesh do.
-pub(crate) fn reduce(ws: &mut Ws, act: MeshAct, out: &mut Vec<Effect>) {
-    match act {
+pub(crate) fn update(st: &mut MeshUi, model: &mut Workspace, f: &Facts<'_>, msg: MeshAct) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    match msg {
         MeshAct::Look => {
-            ws.mesh_ui.looked_at = azul_appkit::update::unix_now();
-            let look = job(ws, Call::Look);
-            work(ws, "azworkspace-busy-mesh-look", look, out);
+            st.looked_at = f.now;
+            cmds.push(work(f, "azworkspace-busy-mesh-look", Call::Look));
         }
         MeshAct::OpenRequest(id) => {
-            ws.notice = None;
-            ws.sheet = Sheet::Mesh(MeshSheet::Request { id });
+            cmds.push(Cmd::Notice(None));
+            cmds.push(Cmd::Open(MeshSheet::Request { id }));
         }
         MeshAct::Accept(id) => {
-            if !allowed(ws) {
-                return;
+            if !allowed(model, f, &mut cmds) {
+                return cmds;
             }
             // the code on the screen is the one the person compared with the other machine's
-            match request(ws, &id).filter(|r| r.can_accept).map(|r| (r.code.clone(), r.name.clone())) {
+            match request(st, &id).filter(|r| r.can_accept).map(|r| (r.code.clone(), r.name.clone())) {
                 Some((code, name)) => {
-                    ws.notice = None;
-                    let call = job(ws, Call::Accept { id, code, name });
-                    work(ws, "azworkspace-busy-mesh", call, out);
+                    cmds.push(Cmd::Notice(None));
+                    cmds.push(work(f, "azworkspace-busy-mesh", Call::Accept { id, code, name }));
                 }
-                None => ws.notice = Some(Words::new("azworkspace-mesh-gone")),
+                None => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-mesh-gone")))),
             }
         }
         MeshAct::Refuse(id) => {
-            if allowed(ws) {
-                ws.notice = None;
-                let name = request(ws, &id).map(|r| r.name.clone()).unwrap_or_default();
-                let call = job(ws, Call::Refuse { id, name });
-                work(ws, "azworkspace-busy-mesh", call, out);
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                let name = request(st, &id).map(|r| r.name.clone()).unwrap_or_default();
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::Refuse { id, name }));
             }
         }
         MeshAct::Ask(id) => {
-            if allowed(ws) {
-                ws.notice = None;
-                let name = request(ws, &id).map(|r| r.name.clone()).unwrap_or_default();
-                let call = job(ws, Call::Ask { id, name });
-                work(ws, "azworkspace-busy-mesh", call, out);
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                let name = request(st, &id).map(|r| r.name.clone()).unwrap_or_default();
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::Ask { id, name }));
             }
         }
         MeshAct::Update(name) => {
-            if allowed(ws) {
-                ws.notice = None;
-                let call = job(ws, Call::Update { name });
-                work(ws, "azworkspace-busy-mesh", call, out);
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::Update { name }));
             }
         }
         MeshAct::AskRemove(name) => {
-            if allowed(ws) {
-                ws.notice = None;
-                ws.sheet = Sheet::Mesh(MeshSheet::Remove { name });
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(Cmd::Open(MeshSheet::Remove { name }));
             }
         }
         MeshAct::Remove(name) => {
-            if allowed(ws) {
-                ws.notice = None;
-                ws.sheet = Sheet::None;
-                let call = job(ws, Call::Remove { name });
-                work(ws, "azworkspace-busy-mesh", call, out);
+            if allowed(model, f, &mut cmds) {
+                cmds.push(Cmd::Notice(None));
+                cmds.push(Cmd::Close);
+                cmds.push(work(f, "azworkspace-busy-mesh", Call::Remove { name }));
             }
         }
         MeshAct::Notify(on) => {
-            ws.workspace.set_notify_requests(on);
-            out.push(Effect::Save);
+            model.set_notify_requests(on);
+            cmds.push(Cmd::Save);
         }
-        MeshAct::Close => ws.sheet = Sheet::None,
+        MeshAct::Close => cmds.push(Cmd::Close),
     }
+    cmds
 }
 
 // ---- the answers ----
@@ -308,53 +319,54 @@ fn done_words(what: &What) -> Option<Words> {
     }
 }
 
-/// Puts an answer into the window: the words for the person, the lists, the notices for the system.
-pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
-    let limits = ws.limits.clone();
+/// Puts an answer into the screen: the words for the person, the lists, the notices for the system. `sheet` is the sheet of the
+/// mesh that lies open, if one does: the sheet of a request that is answered or ended closes.
+pub(crate) fn apply(st: &mut MeshUi, model: &Workspace, f: &Facts<'_>, sheet: Option<&MeshSheet>, answer: Answer) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
     match &answer.result {
-        Err(words) => ws.notice = Some(words.clone()),
+        Err(words) => cmds.push(Cmd::Notice(Some(words.clone()))),
         Ok(()) => {
             if let Some(words) = done_words(&answer.what) {
-                ws.notice = Some(words);
+                cmds.push(Cmd::Notice(Some(words)));
             }
         }
     }
-    ws.mesh_ui.looked_at = answer.at;
-    ws.mesh_ui.error = None;
+    st.looked_at = answer.at;
+    st.error = None;
     match answer.machines {
         Ok(list) => {
-            let (list, note) = machine_list(list, &limits);
-            ws.mesh_ui.machines = list;
-            ws.mesh_ui.error = note;
+            let (list, note) = machine_list(list, f.limits);
+            st.machines = list;
+            st.error = note;
         }
-        Err(words) => ws.mesh_ui.error = Some(words),
+        Err(words) => st.error = Some(words),
     }
     match answer.requests {
         Ok(list) => {
-            let (list, note) = request_list(&list, answer.at, &limits);
-            let enabled = ws.workspace.networks.notify_requests;
-            for notice in notify_due(&list, &ws.mesh_ui.notified, answer.at, enabled, &limits) {
-                ws.mesh_ui.notified.insert(notice.id.clone());
-                ws.outbox.push(Outgoing { id: notice.id.clone(), title: notice.title(), body: notice.body() });
+            let (list, note) = request_list(&list, answer.at, f.limits);
+            let enabled = model.networks.notify_requests;
+            for notice in notify_due(&list, &st.notified, answer.at, enabled, f.limits) {
+                st.notified.insert(notice.id.clone());
+                cmds.push(Cmd::Notify(Outgoing { id: notice.id.clone(), title: notice.title(), body: notice.body() }));
             }
-            prune_notified(&mut ws.mesh_ui.notified, &list);
-            ws.mesh_ui.requests = list;
-            if ws.mesh_ui.error.is_none() {
-                ws.mesh_ui.error = note;
+            prune_notified(&mut st.notified, &list);
+            st.requests = list;
+            if st.error.is_none() {
+                st.error = note;
             }
         }
         Err(words) => {
-            ws.mesh_ui.requests = Vec::new();
-            ws.mesh_ui.error = Some(words);
+            st.requests = Vec::new();
+            st.error = Some(words);
         }
     }
     // a request that is answered or ended is not on the sheet any more
-    if let Sheet::Mesh(MeshSheet::Request { id }) = &ws.sheet {
-        if request(ws, id).is_none() {
-            ws.sheet = Sheet::None;
+    if let Some(MeshSheet::Request { id }) = sheet {
+        if request(st, id).is_none() {
+            cmds.push(Cmd::Close);
         }
     }
-    Next::default()
+    cmds
 }
 
 #[cfg(test)]

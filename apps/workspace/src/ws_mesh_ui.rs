@@ -11,18 +11,19 @@ use azul_appkit::{
     pieces,
 };
 use azworkspace_core::{
+    admin_model::Workspace,
     checks::Level,
     mesh::{requests_command, JoinRequest, Machine, MachineState, UpdateState},
 };
 
 use crate::{
-    ws::Ws,
+    screen::Facts,
     ws_actions::Act,
     ws_cli,
-    ws_group_sheets::said,
-    ws_groups_ui::{gbutton, tag, GREY, YELLOW},
+    ws_group_sheets::said_words,
+    ws_groups_ui::{gbutton, tag, YELLOW},
     ws_look::{self, button, card, code, controls, danger, dot, heading, muted, plain},
-    ws_mesh::{request, MeshAct, MeshSheet},
+    ws_mesh::{request, MeshAct, MeshSheet, MeshUi},
     ws_runners_ui::switch,
 };
 
@@ -33,18 +34,18 @@ pub(crate) fn act(a: MeshAct) -> Act {
 
 /// The switch that says whether a request to join is told as a notification of the system. On the Runners tab and in the
 /// settings.
-pub(crate) fn notify_switch(ws: &Ws, app: &RefAny) -> Dom {
-    let on = ws.workspace.networks.notify_requests;
+pub(crate) fn notify_switch(model: &Workspace, app: &RefAny) -> Dom {
+    let on = model.networks.notify_requests;
     switch(app, "workspace-mesh-notify", &t("azworkspace-mesh-notify-setting"), on, act(MeshAct::Notify(!on)), true)
 }
 
 /// The minutes a request has left, from the last look.
-fn minutes_left(ws: &Ws, request: &JoinRequest) -> usize {
-    (request.expires_at.saturating_sub(ws.mesh_ui.looked_at) / 60) as usize
+pub(crate) fn minutes_left(st: &MeshUi, request: &JoinRequest) -> usize {
+    (request.expires_at.saturating_sub(st.looked_at) / 60) as usize
 }
 
-fn request_row(ws: &Ws, app: &RefAny, request: &JoinRequest, index: usize) -> Dom {
-    let facts = t_args("azworkspace-mesh-request-facts", &[("os", Arg::from(request.os.as_str())), ("arch", Arg::from(request.arch.as_str())), ("minutes", Arg::from(minutes_left(ws, request)))]);
+fn request_row(st: &MeshUi, app: &RefAny, request: &JoinRequest, index: usize) -> Dom {
+    let facts = t_args("azworkspace-mesh-request-facts", &[("os", Arg::from(request.os.as_str())), ("arch", Arg::from(request.arch.as_str())), ("minutes", Arg::from(minutes_left(st, request)))]);
     let cells = vec![
         dot(Level::Warn),
         pieces::column("gap: 1px; flex-grow: 1; min-width: 150px;", vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(request.name.as_str())), muted(&facts)]),
@@ -54,20 +55,20 @@ fn request_row(ws: &Ws, app: &RefAny, request: &JoinRequest, index: usize) -> Do
 }
 
 /// The card of the machines that want to join; none when there are none.
-pub(crate) fn requests_card(ws: &Ws, app: &RefAny) -> Option<Dom> {
-    if ws.mesh_ui.requests.is_empty() {
+pub(crate) fn requests_card(st: &MeshUi, app: &RefAny) -> Option<Dom> {
+    if st.requests.is_empty() {
         return None;
     }
-    let mut rows = vec![heading(&t_args("azworkspace-mesh-requests-title", &[("count", Arg::from(ws.mesh_ui.requests.len()))])), muted(&t("azworkspace-mesh-requests-note"))];
-    for (i, request) in ws.mesh_ui.requests.iter().enumerate() {
-        rows.push(request_row(ws, app, request, i));
+    let mut rows = vec![heading(&t_args("azworkspace-mesh-requests-title", &[("count", Arg::from(st.requests.len()))])), muted(&t("azworkspace-mesh-requests-note"))];
+    for (i, request) in st.requests.iter().enumerate() {
+        rows.push(request_row(st, app, request, i));
     }
     rows.push(ws_cli::command(app, "workspace-mesh-requests-command", &requests_command()));
     Some(card("workspace-mesh-requests", rows))
 }
 
 /// What a machine does, in words.
-fn state_words(state: &MachineState) -> String {
+pub(crate) fn state_words(state: &MachineState) -> String {
     match state {
         MachineState::Idle => t("azworkspace-mesh-state-idle"),
         MachineState::Running(jobs) => t_args("azworkspace-mesh-state-running", &[("jobs", Arg::from(*jobs as usize))]),
@@ -76,7 +77,7 @@ fn state_words(state: &MachineState) -> String {
 }
 
 /// Whether a machine runs the newest program, in words; and whether the button that updates it is there.
-fn update_words(update: &UpdateState) -> (String, bool) {
+pub(crate) fn update_words(update: &UpdateState) -> (String, bool) {
     match update {
         UpdateState::Current => (t("azworkspace-mesh-update-current"), false),
         UpdateState::Available(version) => (t_args("azworkspace-mesh-update-available", &[("version", Arg::from(version.as_str()))]), true),
@@ -86,11 +87,11 @@ fn update_words(update: &UpdateState) -> (String, bool) {
     }
 }
 
-fn machine_row(ws: &Ws, app: &RefAny, machine: &Machine, index: usize) -> Dom {
+fn machine_row(model: &Workspace, f: &Facts<'_>, app: &RefAny, machine: &Machine, index: usize) -> Dom {
     let level = if matches!(machine.state, MachineState::Silent(_)) { Level::Fail } else { Level::Ok };
     let (update, can_update) = update_words(&machine.update);
     let version = machine.version.as_deref().map(|v| t_args("azworkspace-pages-vm-version", &[("version", Arg::from(v))])).unwrap_or_default();
-    let may = ws.may_change_runners();
+    let may = f.may_manage_servers(model);
     let mut buttons = Vec::new();
     if can_update {
         buttons.push(gbutton(app, "azworkspace-mesh-update", &format!("workspace-mesh-update-{index}"), act(MeshAct::Update(machine.name.clone())), may, "azworkspace-runners-not-allowed"));
@@ -109,8 +110,7 @@ fn machine_row(ws: &Ws, app: &RefAny, machine: &Machine, index: usize) -> Dom {
 }
 
 /// The card of the machines of the mesh, with the look button and the notification switch; none while nothing was looked at.
-pub(crate) fn machines_card(ws: &Ws, app: &RefAny) -> Option<Dom> {
-    let ui = &ws.mesh_ui;
+pub(crate) fn machines_card(ui: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Option<Dom> {
     if ui.machines.is_empty() && ui.error.is_none() && ui.looked_at == 0 {
         return None;
     }
@@ -122,12 +122,12 @@ pub(crate) fn machines_card(ws: &Ws, app: &RefAny) -> Option<Dom> {
         rows.push(muted(&ws_look::say(words)).with_id("workspace-mesh-error"));
     }
     for (i, machine) in ui.machines.iter().enumerate() {
-        rows.push(machine_row(ws, app, machine, i));
+        rows.push(machine_row(model, f, app, machine, i));
     }
-    let look = if ws.running > 0 { gbutton(app, "azworkspace-mesh-look", "workspace-mesh-look", act(MeshAct::Look), false, "azworkspace-busy") } else { button(app, "azworkspace-mesh-look", "workspace-mesh-look", act(MeshAct::Look)) };
+    let look = if f.running > 0 { gbutton(app, "azworkspace-mesh-look", "workspace-mesh-look", act(MeshAct::Look), false, "azworkspace-busy") } else { button(app, "azworkspace-mesh-look", "workspace-mesh-look", act(MeshAct::Look)) };
     rows.push(controls(vec![look]));
-    rows.push(notify_switch(ws, app));
-    if ws.services.backends.mesh.is_sample() {
+    rows.push(notify_switch(model, app));
+    if f.backends.mesh.is_sample() {
         rows.push(muted(&t("azworkspace-backend-sample")).with_id("workspace-mesh-sample"));
     }
     Some(card("workspace-mesh-machines", rows))
@@ -136,10 +136,10 @@ pub(crate) fn machines_card(ws: &Ws, app: &RefAny) -> Option<Dom> {
 // ---- the sheets ----
 
 /// The title (a key) and the content of a sheet of the mesh.
-pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &MeshSheet) -> (&'static str, Dom) {
+pub(crate) fn sheet(st: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &MeshSheet) -> (&'static str, Dom) {
     let (title, rows) = match sheet {
-        MeshSheet::Request { id } => ("azworkspace-mesh-sheet-request", review(ws, app, id)),
-        MeshSheet::Remove { name } => ("azworkspace-mesh-sheet-remove", remove(ws, app, name)),
+        MeshSheet::Request { id } => ("azworkspace-mesh-sheet-request", review(st, model, f, app, id)),
+        MeshSheet::Remove { name } => ("azworkspace-mesh-sheet-remove", remove(f, app, name)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
@@ -149,12 +149,12 @@ fn labelled(label: &str, value: &str, id: &str) -> Dom {
     pieces::column("gap: 2px; min-width: 0px;", vec![muted(&t(label)), code(value).with_id(id)])
 }
 
-fn review(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
+fn review(st: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
     let close = button(app, "azworkspace-close", "workspace-sheet-close", act(MeshAct::Close));
-    let Some(found) = request(ws, id) else {
+    let Some(found) = request(st, id) else {
         return vec![muted(&t("azworkspace-mesh-gone")), controls(vec![close])];
     };
-    let facts = t_args("azworkspace-mesh-request-facts", &[("os", Arg::from(found.os.as_str())), ("arch", Arg::from(found.arch.as_str())), ("minutes", Arg::from(minutes_left(ws, found)))]);
+    let facts = t_args("azworkspace-mesh-request-facts", &[("os", Arg::from(found.os.as_str())), ("arch", Arg::from(found.arch.as_str())), ("minutes", Arg::from(minutes_left(st, found)))]);
     let mut rows = vec![
         pieces::block("font-weight: bold; font-size: 16px;", pieces::text(found.name.as_str())),
         muted(&facts),
@@ -162,8 +162,8 @@ fn review(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
         labelled("azworkspace-mesh-code", &found.code, "workspace-mesh-code"),
         labelled("azworkspace-mesh-fingerprint", &found.fingerprint, "workspace-mesh-fingerprint"),
     ];
-    rows.extend(said(ws));
-    let may = ws.may_change_runners();
+    rows.extend(said_words(f.notice));
+    let may = f.may_manage_servers(model);
     let mut buttons = vec![close, gbutton(app, "azworkspace-mesh-refuse", "workspace-mesh-refuse", act(MeshAct::Refuse(id.to_string())), may, "azworkspace-runners-not-allowed")];
     if found.can_accept {
         buttons.push(gbutton(app, "azworkspace-mesh-accept", "workspace-mesh-accept", act(MeshAct::Accept(id.to_string())), may, "azworkspace-runners-not-allowed"));
@@ -182,18 +182,15 @@ fn review(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
     rows
 }
 
-fn remove(ws: &Ws, app: &RefAny, name: &str) -> Vec<Dom> {
+fn remove(f: &Facts<'_>, app: &RefAny, name: &str) -> Vec<Dom> {
     let mut rows = vec![plain(&t_args("azworkspace-mesh-remove-ask", &[("name", Arg::from(name))])), muted(&t("azworkspace-mesh-remove-note"))];
-    rows.extend(said(ws));
+    rows.extend(said_words(f.notice));
     rows.push(controls(vec![button(app, "azworkspace-cancel", "workspace-sheet-cancel", act(MeshAct::Close)), danger(app, "azworkspace-mesh-remove-go", "workspace-mesh-remove-go", act(MeshAct::Remove(name.to_string())))]));
     rows
 }
 
 /// A grey tag with the version of a machine, for the rows that need one.
-pub(crate) fn version_tag(version: &str) -> Dom {
-    tag(version, GREY)
-}
-
 #[cfg(test)]
-#[path = "ws_mesh_ui_test.rs"]
-mod ws_mesh_ui_test;
+pub(crate) fn version_tag(version: &str) -> Dom {
+    tag(version, crate::ws_groups_ui::GREY)
+}

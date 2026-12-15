@@ -100,16 +100,16 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "sheet-page-add" => {
             start(ws, 0);
             open(ws, PageSheet::Add);
-            ws.drafts.page_file = "Report.sdt".to_string();
-            ws.drafts.page_name = "Quarterly report".to_string();
+            ws.pages_ui.drafts.file = "Report.sdt".to_string();
+            ws.pages_ui.drafts.name = "Quarterly report".to_string();
         }
         "sheet-page-add-proxy" => {
             start(ws, 0);
             open(ws, PageSheet::Add);
-            ws.drafts.page_file = "Shop.sdt".to_string();
-            ws.drafts.page_name = "Shop".to_string();
+            ws.pages_ui.drafts.file = "Shop.sdt".to_string();
+            ws.pages_ui.drafts.name = "Shop".to_string();
             press(ws, Act::Pages(PagesAct::DraftMode(PageMode::Proxy)));
-            ws.drafts.page_address = "shop.example.org".to_string();
+            ws.pages_ui.drafts.address = "shop.example.org".to_string();
             for name in ["Pages VM 1", "Pages VM 2"] {
                 let id = vm(ws, name);
                 press(ws, Act::Pages(PagesAct::DraftVm(id)));
@@ -118,10 +118,10 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "sheet-page-refused" => {
             start(ws, 0);
             open(ws, PageSheet::Add);
-            ws.drafts.page_file = "Shop.sdt".to_string();
+            ws.pages_ui.drafts.file = "Shop.sdt".to_string();
             press(ws, Act::Pages(PagesAct::DraftMode(PageMode::Proxy)));
             // an address of a machine, not a name: the model refuses and nothing is added
-            ws.drafts.page_address = "198.51.100.7".to_string();
+            ws.pages_ui.drafts.address = "198.51.100.7".to_string();
             press(ws, Act::Pages(PagesAct::SavePage));
         }
         "sheet-page-address" => {
@@ -135,7 +135,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             let id = page(ws, "Handbook");
             ws.pages_ui.page = Some(id.clone());
             open(ws, PageSheet::Link { id });
-            ws.drafts.page_link = MADE_UP_LINK.to_string();
+            ws.pages_ui.drafts.link = MADE_UP_LINK.to_string();
         }
         "sheet-page-link-refused" => {
             start(ws, 0);
@@ -143,7 +143,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.pages_ui.page = Some(id.clone());
             open(ws, PageSheet::Link { id });
             // not an https address: refused, and the field is empty again
-            ws.drafts.page_link = "http://view.example.org/s/9f3a1c".to_string();
+            ws.pages_ui.drafts.link = "http://view.example.org/s/9f3a1c".to_string();
             press(ws, Act::Pages(PagesAct::SaveLink));
         }
         "sheet-page-versions" => {

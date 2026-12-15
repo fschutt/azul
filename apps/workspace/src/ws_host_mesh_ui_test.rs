@@ -1,14 +1,47 @@
+//! The cards and the sheets of the mesh inside the window.
+
 use std::{path::PathBuf, sync::Arc};
 
+use azul_appkit::l10n::t;
 use azworkspace_core::{
     groups::day_of,
     limits::Limits,
+    mesh::{JoinRequest, MachineState, UpdateState},
     mesh_fake::FakeMesh,
     networks_sample::{sample_world, SAMPLE_SECONDS},
 };
 
 use super::*;
-use crate::{has_id, ws::Services, ws_backends::Backends, ws_e2e::press};
+use crate::{
+    has_id,
+    ws::Services,
+    ws_actions::Act,
+    ws_backends::Backends,
+    ws_e2e::press,
+    ws_host::{facts, Pre},
+    ws_mesh_ui::{state_words, update_words, version_tag},
+};
+
+fn act(a: MeshAct) -> Act {
+    ws_mesh_ui::act(a)
+}
+
+/// The card of the requests, as the window hands it to the screen.
+fn requests_card(ws: &Ws, app: &RefAny) -> Option<Dom> {
+    ws_mesh_ui::requests_card(&ws.mesh_ui, app)
+}
+
+/// The card of the machines, as the window hands it to the screen.
+fn machines_card(ws: &Ws, app: &RefAny) -> Option<Dom> {
+    let pre = Pre::of(ws);
+    let f = facts!(ws, pre, ws.view() == View::Runners);
+    ws_mesh_ui::machines_card(&ws.mesh_ui, &ws.workspace, &f, app)
+}
+
+/// The minutes a request has left, from the last look of the window.
+fn minutes_left(ws: &Ws, request: &JoinRequest) -> usize {
+    ws_mesh_ui::minutes_left(&ws.mesh_ui, request)
+}
 
 fn app() -> RefAny {
     RefAny::new(())

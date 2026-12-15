@@ -41,7 +41,7 @@ fn the_scenes_open_the_tab_their_names_say() {
 fn the_pages_scene_has_the_company_site_open() {
     let mut ws = window();
     scene(&mut ws, "pages").expect("a scene");
-    assert_eq!(crate::ws_pages::page_name(&ws, &crate::ws_pages::open_page(&ws).expect("a page")), "Company site");
+    assert_eq!(crate::ws_host_pages::page_name(&ws, &crate::ws_host_pages::open_page(&ws).expect("a page")), "Company site");
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn the_refused_scenes_show_the_words_of_the_model_and_add_nothing() {
     let mut ws = window();
     scene(&mut ws, "sheet-page-link-refused").expect("a scene");
     assert_eq!(state(&ws)["notice"], "azworkspace-pages-link-not-https");
-    assert!(ws.drafts.page_link.is_empty(), "the link that was typed is gone");
+    assert!(ws.pages_ui.drafts.link.is_empty(), "the link that was typed is gone");
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn the_proxy_form_scene_has_the_address_and_two_machines_in_it() {
     scene(&mut ws, "sheet-page-add-proxy").expect("a scene");
     assert_eq!(ws.pages_ui.mode, PageMode::Proxy);
     assert_eq!(ws.pages_ui.vms.len(), 2);
-    assert_eq!(ws.drafts.page_address, "shop.example.org");
+    assert_eq!(ws.pages_ui.drafts.address, "shop.example.org");
 }
 
 #[test]

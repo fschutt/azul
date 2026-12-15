@@ -1,3 +1,5 @@
+//! The sheets of the Runners section inside the window.
+
 use std::path::PathBuf;
 
 use azworkspace_core::{groups::day_of, limits::Limits, runners_sample::sample_with_runners};
@@ -31,17 +33,6 @@ fn every_sheet(ws: &Ws) -> Vec<RunnerSheet> {
         RunnerSheet::RemoveAgent { id: agent },
         RunnerSheet::Compute { runner },
     ]
-}
-
-#[test]
-fn every_sheet_has_a_name_of_its_own_for_the_state_op() {
-    let ws = window();
-    let mut names: Vec<&str> = every_sheet(&ws).iter().map(name).collect();
-    names.sort_unstable();
-    let before = names.len();
-    names.dedup();
-    assert_eq!(names.len(), before);
-    assert_eq!(name(&RunnerSheet::Agent), "agent-new");
 }
 
 #[test]
@@ -80,8 +71,8 @@ fn what_the_model_said_stays_inside_the_sheet() {
     let _words = crate::l10n::in_english();
     let mut ws = window();
     let mut out = Vec::new();
-    crate::ws_runners::reduce(&mut ws, RunnersAct::Sheet(RunnerSheet::Agent), &mut out);
-    crate::ws_runners::reduce(&mut ws, RunnersAct::SaveAgent, &mut out);
+    crate::ws_host_runners::reduce(&mut ws, RunnersAct::Sheet(RunnerSheet::Agent), &mut out);
+    crate::ws_host_runners::reduce(&mut ws, RunnersAct::SaveAgent, &mut out);
     let (_, dom) = sheet(&ws, &app(), &RunnerSheet::Agent);
     assert!(has_id(&dom, "workspace-sheet-notice"));
     assert!(has_id(&dom, "workspace-agent-name"));

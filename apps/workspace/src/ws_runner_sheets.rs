@@ -12,40 +12,35 @@ use azul_appkit::{
     pieces,
 };
 
+use azworkspace_core::admin_model::Workspace;
+
 use crate::{
-    ws::{Field, Ws},
+    screen::Facts,
+    ws::Field,
     ws_actions::Act,
-    ws_group_sheets::said,
+    ws_group_sheets::said_words,
     ws_look::{button, controls, danger, field, heading, idle_button, muted, plain, primary},
-    ws_runners::{RunnerSheet, RunnersAct},
+    ws_runners::{runner_behind, RunnerField, RunnerSheet, RunnersAct, RunnersUi},
     ws_runners_ui::{act, runner_card, switch, title_of},
 };
 
-/// What the state op calls a sheet.
-pub(crate) fn name(sheet: &RunnerSheet) -> &'static str {
-    match sheet {
-        RunnerSheet::Runner { .. } => "runner",
-        RunnerSheet::Secret { rename: None } => "secret-new",
-        RunnerSheet::Secret { rename: Some(_) } => "secret-rename",
-        RunnerSheet::RemoveSecret { .. } => "secret-remove",
-        RunnerSheet::Agent => "agent-new",
-        RunnerSheet::RemoveAgent { .. } => "agent-remove",
-        RunnerSheet::Compute { .. } => "compute",
-    }
+/// The key the look layer gives a field of the forms.
+fn key(field: RunnerField) -> Field {
+    Field::Runners(field)
 }
 
 /// The title (a key) and the content of a sheet.
-pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &RunnerSheet) -> (&'static str, Dom) {
+pub(crate) fn sheet(st: &RunnersUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &RunnerSheet) -> (&'static str, Dom) {
     let (title, rows) = match sheet {
-        RunnerSheet::Runner { id } => ("azworkspace-runners-sheet-runner", runner(ws, app, id)),
+        RunnerSheet::Runner { id } => ("azworkspace-runners-sheet-runner", runner(model, f, app, id)),
         RunnerSheet::Secret { rename } => (
             if rename.is_some() { "azworkspace-secrets-sheet-rename" } else { "azworkspace-secrets-sheet-new" },
-            secret(ws, app, rename.is_some()),
+            secret(st, model, f, app, rename.is_some()),
         ),
-        RunnerSheet::RemoveSecret { id } => ("azworkspace-secrets-sheet-remove", remove_secret(ws, app, sheet, id)),
-        RunnerSheet::Agent => ("azworkspace-agents-sheet-new", agent(ws, app)),
-        RunnerSheet::RemoveAgent { id } => ("azworkspace-agents-sheet-remove", remove_agent(ws, app, sheet, id)),
-        RunnerSheet::Compute { runner } => ("azworkspace-compute-sheet-title", compute(ws, app, runner)),
+        RunnerSheet::RemoveSecret { id } => ("azworkspace-secrets-sheet-remove", remove_secret(model, f, app, sheet, id)),
+        RunnerSheet::Agent => ("azworkspace-agents-sheet-new", agent(st, model, f, app)),
+        RunnerSheet::RemoveAgent { id } => ("azworkspace-agents-sheet-remove", remove_agent(model, f, app, sheet, id)),
+        RunnerSheet::Compute { runner } => ("azworkspace-compute-sheet-title", compute(st, model, f, app, runner)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
@@ -58,28 +53,28 @@ fn foot(app: &RefAny, back: Option<&str>, ok: Dom) -> Dom {
 
 // ---- one runner ----
 
-fn runner(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
-    let mut rows: Vec<Dom> = said(ws).into_iter().collect();
-    rows.push(runner_card(ws, app, id));
+fn runner(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
+    let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
+    rows.push(runner_card(model, f, app, id));
     rows.push(controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)]));
     rows
 }
 
 // ---- the secret names ----
 
-fn secret(ws: &Ws, app: &RefAny, renaming: bool) -> Vec<Dom> {
+fn secret(st: &RunnersUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, renaming: bool) -> Vec<Dom> {
     let mut rows = vec![muted(&t("azworkspace-secrets-name-note"))];
-    rows.extend(said(ws));
-    rows.push(field(app, Field::SecretName, &ws.drafts.runner_secret, "azworkspace-secrets-name", "azworkspace-secrets-name-placeholder", "workspace-secret-name", "gap: 3px;"));
+    rows.extend(said_words(f.notice));
+    rows.push(field(app, key(RunnerField::Secret), st.drafts.get(RunnerField::Secret), "azworkspace-secrets-name", "azworkspace-secrets-name-placeholder", "workspace-secret-name", "gap: 3px;"));
     let go = primary(app, if renaming { "azworkspace-secrets-rename-go" } else { "azworkspace-secrets-add-go" }, "workspace-secret-save", act(RunnersAct::SaveSecret));
-    rows.push(foot(app, crate::ws_runners::runner_behind(ws).as_deref(), go));
+    rows.push(foot(app, runner_behind(st, model, f).as_deref(), go));
     rows
 }
 
-fn remove_secret(ws: &Ws, app: &RefAny, sheet: &RunnerSheet, id: &str) -> Vec<Dom> {
-    let name = title_of(ws, sheet);
+fn remove_secret(model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &RunnerSheet, id: &str) -> Vec<Dom> {
+    let name = title_of(model, sheet);
     let mut rows = vec![heading(&t_args("azworkspace-secrets-remove-title", &[("name", Arg::from(name.as_str()))])), plain(&t("azworkspace-secrets-remove-lead"))];
-    rows.extend(said(ws));
+    rows.extend(said_words(f.notice));
     let go = danger(app, "azworkspace-secrets-remove-go", "workspace-secret-remove-go", act(RunnersAct::RemoveSecret(id.to_string())));
     rows.push(foot(app, None, go));
     rows
@@ -87,19 +82,19 @@ fn remove_secret(ws: &Ws, app: &RefAny, sheet: &RunnerSheet, id: &str) -> Vec<Do
 
 // ---- the agents ----
 
-fn agent(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+fn agent(st: &RunnersUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     let mut rows = vec![muted(&t("azworkspace-agents-new-note"))];
-    rows.extend(said(ws));
-    rows.push(field(app, Field::AgentName, &ws.drafts.runner_agent, "azworkspace-agents-name", "azworkspace-agents-name-placeholder", "workspace-agent-name", "gap: 3px;"));
+    rows.extend(said_words(f.notice));
+    rows.push(field(app, key(RunnerField::Agent), st.drafts.get(RunnerField::Agent), "azworkspace-agents-name", "azworkspace-agents-name-placeholder", "workspace-agent-name", "gap: 3px;"));
     let go = primary(app, "azworkspace-agents-add-go", "workspace-agent-save", act(RunnersAct::SaveAgent));
-    rows.push(foot(app, crate::ws_runners::runner_behind(ws).as_deref(), go));
+    rows.push(foot(app, runner_behind(st, model, f).as_deref(), go));
     rows
 }
 
-fn remove_agent(ws: &Ws, app: &RefAny, sheet: &RunnerSheet, id: &str) -> Vec<Dom> {
-    let name = title_of(ws, sheet);
+fn remove_agent(model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &RunnerSheet, id: &str) -> Vec<Dom> {
+    let name = title_of(model, sheet);
     let mut rows = vec![heading(&t_args("azworkspace-agents-remove-title", &[("name", Arg::from(name.as_str()))])), plain(&t("azworkspace-agents-remove-lead"))];
-    rows.extend(said(ws));
+    rows.extend(said_words(f.notice));
     let go = danger(app, "azworkspace-agents-remove-go", "workspace-agent-remove-go", act(RunnersAct::RemoveAgent(id.to_string())));
     rows.push(foot(app, None, go));
     rows
@@ -107,18 +102,18 @@ fn remove_agent(ws: &Ws, app: &RefAny, sheet: &RunnerSheet, id: &str) -> Vec<Dom
 
 // ---- compute ----
 
-fn compute(ws: &Ws, app: &RefAny, runner: &str) -> Vec<Dom> {
-    let name = title_of(ws, &RunnerSheet::Compute { runner: runner.to_string() });
+fn compute(st: &RunnersUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, runner: &str) -> Vec<Dom> {
+    let name = title_of(model, &RunnerSheet::Compute { runner: runner.to_string() });
     let mut rows = vec![
         heading(&t_args("azworkspace-compute-sheet-lead", &[("runner", Arg::from(name.as_str()))])),
         plain(&t("azworkspace-compute-what-1")),
         plain(&t("azworkspace-compute-what-2")),
         plain(&t("azworkspace-compute-what-3")),
         muted(&t("azworkspace-compute-note")),
-        switch(app, "workspace-compute-understood", &t("azworkspace-compute-understand"), ws.runners_ui.understood, act(RunnersAct::Understood(!ws.runners_ui.understood)), true),
+        switch(app, "workspace-compute-understood", &t("azworkspace-compute-understand"), st.understood, act(RunnersAct::Understood(!st.understood)), true),
     ];
-    rows.extend(said(ws));
-    let go = if ws.runners_ui.understood {
+    rows.extend(said_words(f.notice));
+    let go = if st.understood {
         primary(app, "azworkspace-compute-go", "workspace-compute-go", act(RunnersAct::ComputeOn(runner.to_string())))
     } else {
         idle_button(app, "azworkspace-compute-go", "workspace-compute-go", act(RunnersAct::ComputeOn(runner.to_string())), "azworkspace-runners-compute-confirm")
@@ -126,7 +121,3 @@ fn compute(ws: &Ws, app: &RefAny, runner: &str) -> Vec<Dom> {
     rows.push(foot(app, None, go));
     rows
 }
-
-#[cfg(test)]
-#[path = "ws_runner_sheets_test.rs"]
-mod ws_runner_sheets_test;

@@ -1,9 +1,11 @@
+//! The sheets of the Pages section inside the window: what the person sees over the page.
+
 use std::path::PathBuf;
 
-use azworkspace_core::{groups::day_of, limits::Limits, pages_sample::sample_with_pages, words::Words};
+use azworkspace_core::{groups::day_of, limits::Limits, pages::PageMode, pages_sample::sample_with_pages, words::Words};
 
 use super::*;
-use crate::{has_id, ws::Services, ws_nav::Section};
+use crate::{has_id, ws::Services, ws_nav::Section, ws_page_sheets::name};
 
 fn window() -> Ws {
     let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample_with_pages(), Limits::default(), Services::sample(), None);

@@ -171,7 +171,7 @@ fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
                     button(app, "azworkspace-server-remove", "workspace-server-remove", Act::RemoveServer(server.id.clone())),
                 ],
             ),
-            crate::ws_programs_ui::card_of(ws, app, server),
+            crate::ws_host_programs::card_of(ws, app, server),
             heading(&t("azworkspace-server-installed")),
             pieces::column("gap: 4px;", steps),
             heading(&t("azworkspace-server-health")),

@@ -246,14 +246,14 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Order => crate::ws_vm_page::page(m, app),
         View::Reputation => crate::ws_mail_reputation::page(m, app),
         View::People | View::Groups | View::Permissions => crate::ws_people::page(m, app),
-        View::Runners | View::Secrets | View::Agents | View::Compute => crate::ws_runners_ui::page(m, app),
+        View::Runners | View::Secrets | View::Agents | View::Compute => crate::ws_host_runners::page(m, app),
         View::Stores => crate::ws_secrets_ui::page(m, app),
-        View::Pages | View::PagesVms | View::Links => crate::ws_pages_ui::page(m, app),
+        View::Pages | View::PagesVms | View::Links => crate::ws_host_pages::page(m, app),
         View::Apps | View::Channel => crate::ws_updates::page(m, app),
         View::Storage | View::Services | View::Language => crate::ws_settings::page(m, app),
         View::Graphs => crate::ws_graphs::page(m, app, lines),
         View::Alerts => crate::ws_alerts::page(m, app, lines),
-        View::Networks => crate::ws_networks_ui::page(m, app),
+        View::Networks => crate::ws_host_networks::page(m, app),
     };
     let mut column = vec![];
     if let Some(words) = &ws.notice {

@@ -48,10 +48,10 @@ fn the_card_is_on_the_runners_tab_and_not_on_the_others() {
     let _words = crate::l10n::in_english();
     let mut m = crate::Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);
     m.ws = window("/home/anna/AzDrive/team");
-    let runners = crate::ws_runners_ui::page(&m, &app());
+    let runners = crate::ws_host_runners::page(&m, &app());
     assert!(has_id(&runners, "workspace-publish"), "the Runners tab has the card");
     m.ws.tab = 1;
-    let secrets = crate::ws_runners_ui::page(&m, &app());
+    let secrets = crate::ws_host_runners::page(&m, &app());
     assert!(!has_id(&secrets, "workspace-publish"), "the Secrets tab has not");
 }
 

@@ -1,24 +1,22 @@
-//! The runners: what the window holds of them while it runs, and what its buttons do.
+//! The runners: what the screen holds of them while it runs, and what its buttons do.
 //!
-//! The model is the core crate's (`runners`, `runner_settings`): this file only decides who acts,
-//! what is open and what a form holds, and it calls the model's commands. A refusal of the model
-//! is words; they go to the notice and the sheet shows them. A command that worked asks for a
-//! save. The person who acts is the one of the people sections (`Ws::actor`).
+//! The model is the core crate's (`runners`, `runner_settings`): this file only decides who acts, what is open and what a form
+//! holds, and it calls the model's commands. A refusal of the model is words; they go to the notice and the sheet shows them.
+//! A command that worked asks for a save. The person who acts and the clock come from [`Facts`] (`screen`); what lies outside
+//! the screen is a [`Cmd`].
 //!
-//! No secret value is ever here: a secret is a name. A name that looks like a value is refused by
-//! the model, and its draft is cleared at once, so that the text does not stay in memory.
+//! No secret value is ever here: a secret is a name. A name that looks like a value is refused by the model, and its draft is
+//! cleared at once, so that the text does not stay in memory.
+
+use std::fmt;
 
 use azworkspace_core::{
-    admin_model::{Action, ServerRole},
+    admin_model::{ServerRole, Workspace},
     runners::{Duty, RunnersCtx},
-    words::{Outcome, Words},
+    words::Words,
 };
 
-use crate::{
-    ws::{Field, Sheet, Ws},
-    ws_actions::Effect,
-    ws_nav::View,
-};
+use crate::screen::{self, done, Facts};
 
 /// What lies over the page in the Runners section.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +61,57 @@ pub(crate) enum RunnersAct {
     ComputeIdle { runner: String, idle_only: bool },
 }
 
+/// The pages of the section: the runners, the names of the secrets, the agents, the compute choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunnersPage {
+    Runners,
+    Secrets,
+    Agents,
+    Compute,
+}
+
+/// The texts of the Runners section that are typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunnerField {
+    /// The name of a secret being put into the list (never the secret itself).
+    Secret,
+    /// The name of an agent being put into the list.
+    Agent,
+}
+
+/// What the forms of the Runners section hold. A text here may be a pasted value by mistake, so it prints as `***`.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct RunnersDrafts {
+    /// The name of a secret. A text that looks like a secret is refused and cleared.
+    pub(crate) secret: String,
+    pub(crate) agent: String,
+}
+
+impl RunnersDrafts {
+    /// The text of `field`.
+    pub(crate) fn get(&self, field: RunnerField) -> &str {
+        match field {
+            RunnerField::Secret => &self.secret,
+            RunnerField::Agent => &self.agent,
+        }
+    }
+
+    /// Keeps `text` as the text of `field`.
+    pub(crate) fn set(&mut self, field: RunnerField, text: &str) {
+        match field {
+            RunnerField::Secret => self.secret = text.to_string(),
+            RunnerField::Agent => self.agent = text.to_string(),
+        }
+    }
+}
+
+impl fmt::Debug for RunnersDrafts {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let shown = |text: &str| if text.is_empty() { "" } else { "***" };
+        out.debug_struct("RunnersDrafts").field("secret", &shown(&self.secret)).field("agent", &shown(&self.agent)).finish()
+    }
+}
+
 /// What the Runners section has open and what its sheets hold.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RunnersUi {
@@ -70,213 +119,205 @@ pub(crate) struct RunnersUi {
     pub(crate) runner: Option<String>,
     /// Whether the person said they understand what the compute choice means.
     pub(crate) understood: bool,
+    pub(crate) drafts: RunnersDrafts,
 }
 
-impl Ws {
-    /// Whether the person who acts may change the runners (what the model asks of them).
-    pub(crate) fn may_change_runners(&self) -> bool {
-        self.actor_role().is_some_and(|role| role.allows(Action::ManageServers))
-    }
+/// What only this screen asks of its host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Out {
+    /// The form that adds a server opens, for a server with this role.
+    AddServer(ServerRole),
 }
+
+/// What the Runners section asks of its host.
+pub(crate) type Cmd = screen::Cmd<RunnerSheet, Out>;
 
 /// The runner the page shows: the one chosen if it is still a runner, else the first.
-pub(crate) fn open_runner(ws: &Ws) -> Option<String> {
-    let runners = ws.workspace.runner_servers();
-    ws.runners_ui.runner.clone().filter(|id| runners.iter().any(|s| s.id == *id)).or_else(|| runners.first().map(|s| s.id.clone()))
+pub(crate) fn open_runner(st: &RunnersUi, model: &Workspace) -> Option<String> {
+    let runners = model.runner_servers();
+    st.runner.clone().filter(|id| runners.iter().any(|s| s.id == *id)).or_else(|| runners.first().map(|s| s.id.clone()))
 }
 
 /// The runner a sheet was opened from: only a phone's sheet of a runner leads on to other sheets,
 /// and the sheet that is done goes back to it.
-pub(crate) fn runner_behind(ws: &Ws) -> Option<String> {
-    if ws.phone && ws.view() == View::Runners { open_runner(ws) } else { None }
+pub(crate) fn runner_behind(st: &RunnersUi, model: &Workspace, f: &Facts<'_>) -> Option<String> {
+    if f.phone && f.shown { open_runner(st, model) } else { None }
 }
 
 /// The name of a runner, or what stands for one that is gone.
-pub(crate) fn runner_name(ws: &Ws, id: &str) -> String {
-    ws.workspace.server(id).map_or_else(|| id.to_string(), |s| s.name.clone())
+pub(crate) fn runner_name(model: &Workspace, id: &str) -> String {
+    model.server(id).map_or_else(|| id.to_string(), |s| s.name.clone())
 }
 
 /// The name of a secret, or what stands for one that is gone.
-pub(crate) fn secret_name(ws: &Ws, id: &str) -> String {
-    ws.workspace.runners.secret(id).map_or_else(|| id.to_string(), |s| s.name.clone())
+pub(crate) fn secret_name(model: &Workspace, id: &str) -> String {
+    model.runners.secret(id).map_or_else(|| id.to_string(), |s| s.name.clone())
 }
 
 /// The name of an agent, or what stands for one that is gone.
-pub(crate) fn agent_name(ws: &Ws, id: &str) -> String {
-    ws.workspace.runners.agent(id).map_or_else(|| id.to_string(), |a| a.name.clone())
+pub(crate) fn agent_name(model: &Workspace, id: &str) -> String {
+    model.runners.agent(id).map_or_else(|| id.to_string(), |a| a.name.clone())
 }
 
-/// Whether a model command worked: its first note goes to the notice, its refusal too.
-pub(crate) fn done<T>(ws: &mut Ws, result: Outcome<T>, notes: impl FnOnce(T) -> Vec<Words>, out: &mut Vec<Effect>) -> bool {
-    match result {
-        Ok(value) => {
-            ws.notice = notes(value).into_iter().next();
-            out.push(Effect::Save);
-            true
-        }
-        Err(words) => {
-            ws.notice = Some(words);
-            false
-        }
+/// What the state op calls a sheet.
+pub(crate) fn name(sheet: &RunnerSheet) -> &'static str {
+    match sheet {
+        RunnerSheet::Runner { .. } => "runner",
+        RunnerSheet::Secret { rename: None } => "secret-new",
+        RunnerSheet::Secret { rename: Some(_) } => "secret-rename",
+        RunnerSheet::RemoveSecret { .. } => "secret-remove",
+        RunnerSheet::Agent => "agent-new",
+        RunnerSheet::RemoveAgent { .. } => "agent-remove",
+        RunnerSheet::Compute { .. } => "compute",
     }
 }
 
-/// Where the window goes after a sheet is done: a phone back to the runner, a desktop to the page.
-fn back_to(ws: &mut Ws, runner: Option<&str>) {
-    ws.sheet = match (ws.phone, runner) {
-        (true, Some(runner)) => Sheet::Runners(RunnerSheet::Runner { id: runner.to_string() }),
-        _ => Sheet::None,
-    };
+/// Where the screen goes after a sheet is done: a phone back to the runner, a desktop to the page.
+fn back_to(f: &Facts<'_>, runner: Option<&str>, cmds: &mut Vec<Cmd>) {
+    match (f.phone, runner) {
+        (true, Some(runner)) => cmds.push(Cmd::Open(RunnerSheet::Runner { id: runner.to_string() })),
+        _ => cmds.push(Cmd::Close),
+    }
 }
 
 /// Opens a sheet with its form empty (or with what the sheet is about).
-fn open_sheet(ws: &mut Ws, sheet: RunnerSheet) {
-    ws.drafts.runner_secret.clear();
-    ws.drafts.runner_agent.clear();
-    ws.runners_ui.understood = false;
-    ws.field = Field::None;
+fn open_sheet(st: &mut RunnersUi, model: &Workspace, sheet: RunnerSheet, cmds: &mut Vec<Cmd>) {
+    st.drafts.secret.clear();
+    st.drafts.agent.clear();
+    st.understood = false;
+    cmds.push(Cmd::Unfocus);
     if let RunnerSheet::Secret { rename: Some(id) } = &sheet {
-        ws.drafts.runner_secret = ws.workspace.runners.secret(id).map(|s| s.name.clone()).unwrap_or_default();
+        st.drafts.secret = model.runners.secret(id).map(|s| s.name.clone()).unwrap_or_default();
     }
-    ws.notice = None;
-    ws.sheet = Sheet::Runners(sheet);
+    cmds.push(Cmd::Notice(None));
+    cmds.push(Cmd::Open(sheet));
 }
 
-/// What the buttons of the Runners section do.
-pub(crate) fn reduce(ws: &mut Ws, act: RunnersAct, out: &mut Vec<Effect>) {
-    let actor = ws.actor();
-    let today = ws.today();
-    match act {
+/// What the buttons of the Runners section do. `sheet` is the sheet of the section that lies open, if one does.
+pub(crate) fn update(st: &mut RunnersUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&RunnerSheet>, msg: RunnersAct) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    let c = RunnersCtx { actor: f.actor, today: f.today, limits: f.limits };
+    match msg {
         RunnersAct::OpenRunner(id) => {
-            ws.runners_ui.runner = Some(id.clone());
-            if ws.phone {
-                ws.sheet = Sheet::Runners(RunnerSheet::Runner { id });
+            st.runner = Some(id.clone());
+            if f.phone {
+                cmds.push(Cmd::Open(RunnerSheet::Runner { id }));
             }
         }
-        RunnersAct::Sheet(sheet) => open_sheet(ws, sheet),
-        RunnersAct::Back(runner) => back_to(ws, runner.as_deref()),
+        RunnersAct::Sheet(sheet) => open_sheet(st, model, sheet, &mut cmds),
+        RunnersAct::Back(runner) => back_to(f, runner.as_deref(), &mut cmds),
         RunnersAct::AddRunner => {
-            if !ws.may_change_runners() {
-                ws.notice = Some(Words::new("azworkspace-runners-not-allowed"));
-                return;
+            if !f.may_manage_servers(model) {
+                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-runners-not-allowed"))));
+                return cmds;
             }
-            if let Err(words) = ws.workspace.can_add_runner(&ws.limits) {
-                ws.notice = Some(words);
-                return;
+            if let Err(words) = model.can_add_runner(f.limits) {
+                cmds.push(Cmd::Notice(Some(words)));
+                return cmds;
             }
-            ws.drafts.server_role = Some(ServerRole::Runner);
-            crate::ws_actions::open_server_form(ws);
+            cmds.push(Cmd::Out(Out::AddServer(ServerRole::Runner)));
         }
         RunnersAct::Duty { runner, duty, on } => {
-            let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.set_duty(&c, &runner, duty, on);
-            done(ws, result, |()| Vec::new(), out);
+            let result = model.set_duty(&c, &runner, duty, on);
+            done(result, |()| Vec::new(), &mut cmds);
         }
         RunnersAct::Offload { runner, on } => {
-            let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.set_team_offload(&c, &runner, on);
-            done(ws, result, |()| Vec::new(), out);
+            let result = model.set_team_offload(&c, &runner, on);
+            done(result, |()| Vec::new(), &mut cmds);
         }
         RunnersAct::Secret { runner, secret, on } => {
-            let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.set_secret_access(&c, &runner, &secret, on);
-            done(ws, result, |()| Vec::new(), out);
+            let result = model.set_secret_access(&c, &runner, &secret, on);
+            done(result, |()| Vec::new(), &mut cmds);
         }
         RunnersAct::Agent { runner, agent, on } => {
-            let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.set_agent_access(&c, &runner, &agent, on);
-            done(ws, result, |()| Vec::new(), out);
+            let result = model.set_agent_access(&c, &runner, &agent, on);
+            done(result, |()| Vec::new(), &mut cmds);
         }
-        RunnersAct::SaveSecret => save_secret(ws, &actor, today, out),
+        RunnersAct::SaveSecret => save_secret(st, model, f, sheet, &mut cmds),
         RunnersAct::RemoveSecret(id) => {
-            let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.remove_secret(&c, &id);
-            if done(ws, result, |notes| notes, out) {
-                ws.sheet = Sheet::None;
+            let result = model.remove_secret(&c, &id);
+            if done(result, |notes| notes, &mut cmds) {
+                cmds.push(Cmd::Close);
             }
         }
-        RunnersAct::SaveAgent => save_agent(ws, &actor, today, out),
+        RunnersAct::SaveAgent => save_agent(st, model, f, sheet, &mut cmds),
         RunnersAct::ConfirmAgent(id) => {
-            let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.confirm_agent(&c, &id);
-            done(ws, result, |()| Vec::new(), out);
+            let result = model.confirm_agent(&c, &id);
+            done(result, |()| Vec::new(), &mut cmds);
         }
         RunnersAct::RemoveAgent(id) => {
-            let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.remove_agent(&c, &id);
-            if done(ws, result, |()| Vec::new(), out) {
-                ws.sheet = Sheet::None;
+            let result = model.remove_agent(&c, &id);
+            if done(result, |()| Vec::new(), &mut cmds) {
+                cmds.push(Cmd::Close);
             }
         }
-        RunnersAct::Understood(yes) => ws.runners_ui.understood = yes,
+        RunnersAct::Understood(yes) => st.understood = yes,
         RunnersAct::ComputeOn(runner) => {
-            let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.set_compute(&c, &runner, true, ws.runners_ui.understood);
-            if done(ws, result, |()| Vec::new(), out) {
-                ws.runners_ui.understood = false;
-                ws.sheet = Sheet::None;
+            let result = model.set_compute(&c, &runner, true, st.understood);
+            if done(result, |()| Vec::new(), &mut cmds) {
+                st.understood = false;
+                cmds.push(Cmd::Close);
             }
         }
         RunnersAct::ComputeOff(runner) => {
-            let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.set_compute(&c, &runner, false, false);
-            done(ws, result, |()| Vec::new(), out);
+            let result = model.set_compute(&c, &runner, false, false);
+            done(result, |()| Vec::new(), &mut cmds);
         }
         RunnersAct::ComputeIdle { runner, idle_only } => {
-            let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.set_compute_idle_only(&c, &runner, idle_only);
-            done(ws, result, |()| Vec::new(), out);
+            let result = model.set_compute_idle_only(&c, &runner, idle_only);
+            done(result, |()| Vec::new(), &mut cmds);
         }
     }
+    cmds
 }
 
 /// "Add the name" or "Rename" of the secret sheet.
-fn save_secret(ws: &mut Ws, actor: &str, today: u32, out: &mut Vec<Effect>) {
-    let Sheet::Runners(RunnerSheet::Secret { rename }) = ws.sheet.clone() else { return };
-    let typed = ws.drafts.runner_secret.clone();
-    let c = RunnersCtx { actor, today, limits: &ws.limits };
+fn save_secret(st: &mut RunnersUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&RunnerSheet>, cmds: &mut Vec<Cmd>) {
+    let Some(RunnerSheet::Secret { rename }) = sheet else { return };
+    let typed = st.drafts.secret.clone();
+    let c = RunnersCtx { actor: f.actor, today: f.today, limits: f.limits };
     let result = match rename {
-        Some(id) => ws.workspace.rename_secret(&c, &id, &typed),
-        None => ws.workspace.add_secret(&c, &typed).map(|added| added.notes),
+        Some(id) => model.rename_secret(&c, id, &typed),
+        None => model.add_secret(&c, &typed).map(|added| added.notes),
     };
     match result {
         Ok(notes) => {
-            ws.notice = notes.into_iter().next();
-            ws.drafts.runner_secret.clear();
-            out.push(Effect::Save);
-            let behind = runner_behind(ws);
-            back_to(ws, behind.as_deref());
+            cmds.push(Cmd::Notice(notes.into_iter().next()));
+            st.drafts.secret.clear();
+            cmds.push(Cmd::Save);
+            let behind = runner_behind(st, model, f);
+            back_to(f, behind.as_deref(), cmds);
         }
         Err(words) => {
             // a text that looks like a secret is not kept: it is cleared with the refusal
             if words.key == "azworkspace-runners-looks-like-value" {
-                ws.drafts.runner_secret.clear();
+                st.drafts.secret.clear();
             }
-            ws.notice = Some(words);
+            cmds.push(Cmd::Notice(Some(words)));
         }
     }
 }
 
 /// "Add the agent" of the agent sheet.
-fn save_agent(ws: &mut Ws, actor: &str, today: u32, out: &mut Vec<Effect>) {
-    if !matches!(ws.sheet, Sheet::Runners(RunnerSheet::Agent)) {
+fn save_agent(st: &mut RunnersUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&RunnerSheet>, cmds: &mut Vec<Cmd>) {
+    if !matches!(sheet, Some(RunnerSheet::Agent)) {
         return;
     }
-    let typed = ws.drafts.runner_agent.clone();
-    let c = RunnersCtx { actor, today, limits: &ws.limits };
-    match ws.workspace.add_agent(&c, &typed) {
+    let typed = st.drafts.agent.clone();
+    let c = RunnersCtx { actor: f.actor, today: f.today, limits: f.limits };
+    match model.add_agent(&c, &typed) {
         Ok(added) => {
-            ws.notice = added.notes.into_iter().next();
-            ws.drafts.runner_agent.clear();
-            out.push(Effect::Save);
-            let behind = runner_behind(ws);
-            back_to(ws, behind.as_deref());
+            cmds.push(Cmd::Notice(added.notes.into_iter().next()));
+            st.drafts.agent.clear();
+            cmds.push(Cmd::Save);
+            let behind = runner_behind(st, model, f);
+            back_to(f, behind.as_deref(), cmds);
         }
         Err(words) => {
             if words.key == "azworkspace-runners-looks-like-value" {
-                ws.drafts.runner_agent.clear();
+                st.drafts.agent.clear();
             }
-            ws.notice = Some(words);
+            cmds.push(Cmd::Notice(Some(words)));
         }
     }
 }

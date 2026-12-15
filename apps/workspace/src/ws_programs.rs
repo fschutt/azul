@@ -1,12 +1,12 @@
-//! The programs on a server (azproxy for pages, azci for runners): what the window holds while one
+//! The programs on a server (azproxy for pages, azci for runners): what the screen holds while one
 //! is put on a server, and what its buttons do.
 //!
 //! The model is the core crate's (`installs`): it makes the plan (login, host key, name), the
 //! seam `InstallBackend` walks the four counted steps, and the model notes what was installed.
-//! This file decides who acts, starts the install on a worker (a call may wait for a server) and
-//! puts its answers into the window: each step as it begins, the end with its words. A program
-//! that was put on a server joins the first network of its kind at once, when there is none or
-//! only one: the person never has to know the word "network" for the first server.
+//! This file decides who acts, asks its host to start the install on a worker (a call may wait for a server) and
+//! puts its answers into the screen: each step as it begins, the end with its words. It reaches nothing but what
+//! [`Facts`] and the model give it (`screen`). A program that was put on a server joins the first network of its
+//! kind at once, when there is none or only one: the person never has to know the word "network" for the first server.
 //!
 //! "Install both" is two installs one after the other: the second starts when the first ended
 //! well. An install that stopped says where, and what stays done is left as it is: the same
@@ -15,18 +15,14 @@
 use std::sync::Arc;
 
 use azworkspace_core::{
-    admin_model::ServerRole,
+    admin_model::Workspace,
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program},
     networks::NetworkKind,
     pages::PagesCtx,
     words::Words,
 };
 
-use crate::{
-    ws::{Sheet, Ws},
-    ws_actions::{work, Effect},
-    ws_jobs::{Next, WsJob},
-};
+use crate::screen::{self, Facts};
 
 /// What lies over the page in the Servers section for a program.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,16 +78,16 @@ impl InstallRun {
     }
 }
 
-/// What the window holds of the programs.
+/// What the screen holds of the programs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProgramsUi {
     pub(crate) run: Option<InstallRun>,
 }
 
-impl Ws {
+impl ProgramsUi {
     /// Whether an install is on its way.
     pub(crate) fn install_running(&self) -> bool {
-        self.programs_ui.run.as_ref().is_some_and(InstallRun::running)
+        self.run.as_ref().is_some_and(InstallRun::running)
     }
 }
 
@@ -125,112 +121,129 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
     Answer::Ended { plan: job.plan, result, at: azul_appkit::update::unix_now() }
 }
 
+/// What only this screen asks of its host.
+#[derive(Clone)]
+pub(crate) enum Out {
+    /// An install goes to a worker. `busy` is the key of the words the window shows while it runs.
+    Job { busy: &'static str, job: Job },
+    /// The machines of this network (of pages) are to be made to match the model: a server joined it.
+    Sync(String),
+    /// The networks of a kind are shown.
+    OpenNetworks(NetworkKind),
+}
+
+/// What the screen asks of its host.
+pub(crate) type Cmd = screen::Cmd<ProgramSheet, Out>;
+
 // ---- the buttons ----
 
+/// What a run is made of when it is the first of several: the programs that follow, how many there are, which one is on, and
+/// what the ones that are done said.
+type Series = (Vec<Program>, usize, usize, Vec<(Program, Installed)>);
+
 /// Starts the install of `program` on `server`: the role is added when the server has not got it, the plan is made from what
-/// the person confirmed, and the work goes to a worker. `Err` says why not, in words.
-fn start(ws: &mut Ws, server: &str, program: Program, run: Option<(Vec<Program>, usize, usize, Vec<(Program, Installed)>)>) -> Result<WsJob, Words> {
-    let actor = ws.actor();
-    let today = ws.today();
-    let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-    ws.workspace.add_server_role(&c, server, program.role())?;
-    let plan = ws.workspace.plan_install(&c, server, program)?;
-    let (later, total, index, done) = run.unwrap_or_else(|| (Vec::new(), 1, 1, Vec::new()));
+/// the person confirmed, and the work is handed to the host. `Err` says why not, in words.
+fn start(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, server: &str, program: Program, series: Option<Series>) -> Result<Job, Words> {
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    model.add_server_role(&c, server, program.role())?;
+    let plan = model.plan_install(&c, server, program)?;
+    let (later, total, index, done) = series.unwrap_or_else(|| (Vec::new(), 1, 1, Vec::new()));
     let server_name = plan.server_name.clone();
-    ws.programs_ui.run = Some(InstallRun { server: server.to_string(), server_name, plan: plan.clone(), later, total, index, stage: 0, done, ended: None, failed_at: None, joined: None });
-    Ok(WsJob::Programs(Box::new(Job { backend: ws.services.backends.install.clone(), plan })))
+    st.run = Some(InstallRun { server: server.to_string(), server_name, plan: plan.clone(), later, total, index, stage: 0, done, ended: None, failed_at: None, joined: None });
+    Ok(Job { backend: f.backends.install.clone(), plan })
 }
 
 /// What the buttons of the programs do.
-pub(crate) fn reduce(ws: &mut Ws, act: ProgramsAct, out: &mut Vec<Effect>) {
+pub(crate) fn update(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, act: ProgramsAct) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
     match act {
-        ProgramsAct::Install { server, program } => begin(ws, &server, &[program], out),
-        ProgramsAct::InstallBoth { server } => begin(ws, &server, &Program::ALL, out),
+        ProgramsAct::Install { server, program } => begin(st, model, f, &server, &[program], &mut cmds),
+        ProgramsAct::InstallBoth { server } => begin(st, model, f, &server, &Program::ALL, &mut cmds),
         ProgramsAct::Show => {
-            if ws.programs_ui.run.is_some() {
-                ws.sheet = Sheet::Programs(ProgramSheet::Install);
+            if st.run.is_some() {
+                cmds.push(Cmd::Open(ProgramSheet::Install));
             }
         }
-        ProgramsAct::Done => ws.close_sheet(),
+        ProgramsAct::Done => cmds.push(Cmd::Close),
         ProgramsAct::OpenNetworks => {
-            let kind = ws.programs_ui.run.as_ref().map_or(NetworkKind::Pages, |r| r.plan.program.network_kind());
-            ws.close_sheet();
-            crate::ws_networks::open_networks(ws, kind);
+            let kind = st.run.as_ref().map_or(NetworkKind::Pages, |r| r.plan.program.network_kind());
+            cmds.push(Cmd::Close);
+            cmds.push(Cmd::Out(Out::OpenNetworks(kind)));
         }
     }
+    cmds
 }
 
 /// The first of `programs` starts, the others wait for it.
-fn begin(ws: &mut Ws, server: &str, programs: &[Program], out: &mut Vec<Effect>) {
-    if ws.install_running() {
-        ws.notice = Some(Words::new("azworkspace-program-busy"));
+fn begin(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, server: &str, programs: &[Program], cmds: &mut Vec<Cmd>) {
+    if st.install_running() {
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-program-busy"))));
         return;
     }
     let Some((first, rest)) = programs.split_first() else { return };
-    ws.notice = None;
-    match start(ws, server, *first, Some((rest.to_vec(), programs.len(), 1, Vec::new()))) {
+    cmds.push(Cmd::Notice(None));
+    match start(st, model, f, server, *first, Some((rest.to_vec(), programs.len(), 1, Vec::new()))) {
         Ok(job) => {
-            ws.sheet = Sheet::Programs(ProgramSheet::Install);
-            out.push(Effect::Save);
-            work(ws, "azworkspace-busy-program", job, out);
+            cmds.push(Cmd::Open(ProgramSheet::Install));
+            cmds.push(Cmd::Save);
+            cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-program", job }));
         }
-        Err(words) => ws.notice = Some(words),
+        Err(words) => cmds.push(Cmd::Notice(Some(words))),
     }
 }
 
 // ---- the answers ----
 
-/// Puts an answer into the window.
-pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
+/// Puts an answer into the screen.
+pub(crate) fn apply(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
     match answer {
         Answer::Step { server, program, stage } => {
-            if let Some(run) = ws.programs_ui.run.as_mut().filter(|r| r.server == server && r.plan.program == program && r.running()) {
+            if let Some(run) = st.run.as_mut().filter(|r| r.server == server && r.plan.program == program && r.running()) {
                 run.stage = run.stage.max(stage);
             }
-            Next::default()
+            Vec::new()
         }
-        Answer::Ended { plan, result, at } => ended(ws, &plan, result, at),
+        Answer::Ended { plan, result, at } => ended(st, model, f, &plan, result, at),
     }
 }
 
 /// An install ended: the model notes the program, the server joins its network, the next program of the run starts.
-fn ended(ws: &mut Ws, plan: &InstallPlan, result: Result<Installed, InstallError>, at: u64) -> Next {
-    let mut next = Next::default();
-    // an answer that is not about the run the window holds is left alone
-    if !ws.programs_ui.run.as_ref().is_some_and(|r| r.server == plan.server && r.plan.program == plan.program && r.running()) {
-        return next;
+fn ended(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, plan: &InstallPlan, result: Result<Installed, InstallError>, at: u64) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    // an answer that is not about the run the screen holds is left alone
+    if !st.run.as_ref().is_some_and(|r| r.server == plan.server && r.plan.program == plan.program && r.running()) {
+        return cmds;
     }
-    let Some(mut run) = ws.programs_ui.run.take() else { return next };
+    let Some(mut run) = st.run.take() else { return cmds };
     match result {
-        Ok(installed) => match ws.workspace.note_installed(plan, &installed, at) {
+        Ok(installed) => match model.note_installed(plan, &installed, at) {
             Ok(()) => {
-                next.save = true;
-                let joined = join_first_network(ws, plan, &mut next);
-                run.joined = joined;
+                cmds.push(Cmd::Save);
+                run.joined = join_first_network(model, f, plan, &mut cmds);
                 run.done.push((plan.program, installed.clone()));
-                ws.log(at, Words::new("azworkspace-program-done-log").arg("program", plan.program.bin()).arg("server", &plan.server_name));
+                cmds.push(Cmd::Log(at, Words::new("azworkspace-program-done-log").arg("program", plan.program.bin()).arg("server", &plan.server_name)));
                 run.ended = Some(Ok(installed));
                 if run.later.is_empty() {
-                    ws.programs_ui.run = Some(run);
-                    return next;
+                    st.run = Some(run);
+                    return cmds;
                 }
                 let following = run.later.remove(0);
                 let rest = std::mem::take(&mut run.later);
                 let carry = (rest, run.total, run.index + 1, std::mem::take(&mut run.done));
-                match start(ws, &plan.server, following, Some(carry)) {
-                    Ok(job) => next.jobs.push(job),
+                match start(st, model, f, &plan.server, following, Some(carry)) {
+                    Ok(job) => cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-program", job })),
                     Err(words) => {
                         // the first program is on the server: the sheet keeps what it said and the notice says why the second did not start
-                        ws.notice = Some(words);
+                        cmds.push(Cmd::Notice(Some(words)));
                         run.later = Vec::new();
-                        ws.programs_ui.run = Some(run);
+                        st.run = Some(run);
                     }
                 }
             }
             Err(words) => {
                 run.ended = Some(Err(words.clone()));
-                ws.notice = Some(words);
-                ws.programs_ui.run = Some(run);
+                cmds.push(Cmd::Notice(Some(words)));
+                st.run = Some(run);
             }
         },
         Err(error) => {
@@ -240,41 +253,40 @@ fn ended(ws: &mut Ws, plan: &InstallPlan, result: Result<Installed, InstallError
                 InstallError::Unreachable | InstallError::HostKeyChanged => Some(1),
                 _ => Some(run.stage.max(1)),
             };
-            ws.log(at, words.clone());
+            cmds.push(Cmd::Log(at, words.clone()));
             run.ended = Some(Err(words));
-            ws.programs_ui.run = Some(run);
+            st.run = Some(run);
         }
     }
-    next
+    cmds
 }
 
 /// The server that got its program joins the network of its kind when that is the way things are done: there is none (the
 /// network `main` is made) or one. With more the person says which, and the sheet has the button that goes there. Returns the
 /// name of the network it joined.
-fn join_first_network(ws: &mut Ws, plan: &InstallPlan, next: &mut Next) -> Option<String> {
+fn join_first_network(model: &mut Workspace, f: &Facts<'_>, plan: &InstallPlan, cmds: &mut Vec<Cmd>) -> Option<String> {
     let kind = plan.program.network_kind();
-    let in_one = ws.workspace.networks_of_server(&plan.server).iter().any(|n| n.kind == kind);
-    if in_one || ws.workspace.networks_of_kind(kind).len() > 1 {
+    let in_one = model.networks_of_server(&plan.server).iter().any(|n| n.kind == kind);
+    if in_one || model.networks_of_kind(kind).len() > 1 {
         return None;
     }
-    let actor = ws.actor();
-    let today = ws.today();
-    let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-    let id = ws.workspace.ensure_main_network(&c, kind).ok()?;
-    ws.workspace.set_network_member(&c, &id, &plan.server, true).ok()?;
-    next.jobs.extend(crate::ws_networks::sync_job(ws, &id));
-    ws.workspace.network(&id).map(|n| n.name.clone())
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    let id = model.ensure_main_network(&c, kind).ok()?;
+    model.set_network_member(&c, &id, &plan.server, true).ok()?;
+    cmds.push(Cmd::Out(Out::Sync(id.clone())));
+    model.network(&id).map(|n| n.name.clone())
 }
 
 /// A sheet of the programs was closed: nothing is held but the last run, which the card of the server may still say.
-pub(crate) fn closed(ws: &mut Ws) {
-    if ws.programs_ui.run.as_ref().is_some_and(|r| !r.running()) {
-        ws.programs_ui.run = None;
+pub(crate) fn closed(st: &mut ProgramsUi) {
+    if st.run.as_ref().is_some_and(|r| !r.running()) {
+        st.run = None;
     }
 }
 
 /// What a server may be offered about its programs: the roles it has decide which program is the one for it.
-pub(crate) fn offered(roles: &[ServerRole]) -> Vec<Program> {
+#[cfg(test)]
+pub(crate) fn offered(roles: &[azworkspace_core::admin_model::ServerRole]) -> Vec<Program> {
     Program::ALL.into_iter().filter(|p| roles.contains(&p.role())).collect()
 }
 

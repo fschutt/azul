@@ -1,9 +1,23 @@
+//! The Runners screen inside the window: the buttons are pressed through the host, the answers are read in the window.
+
 use std::path::PathBuf;
 
-use azworkspace_core::{groups::day_of, limits::Limits, runners_sample::sample_with_runners};
+use azworkspace_core::{
+    admin_model::ServerRole,
+    groups::day_of,
+    limits::Limits,
+    runners::Duty,
+    runners_sample::sample_with_runners,
+    words::Words,
+};
 
 use super::*;
-use crate::{ws::Services, ws_actions::Act};
+use crate::{
+    ws::{Field, Services},
+    ws_actions::Act,
+    ws_host::{facts, Pre},
+    ws_runners::{agent_name, runner_name, secret_name, RunnerField},
+};
 
 /// The sample with runners, on the day it was made.
 fn window() -> Ws {
@@ -33,6 +47,13 @@ fn go(ws: &mut Ws, act: RunnersAct) -> Vec<Effect> {
 
 fn notice_key(ws: &Ws) -> Option<&str> {
     ws.notice.as_ref().map(|words| words.key.as_str())
+}
+
+/// The runner a sheet was opened from, as the screen reads it from the window.
+fn runner_behind(ws: &Ws) -> Option<String> {
+    let pre = Pre::of(ws);
+    let f = facts!(ws, pre, ws.view() == View::Runners);
+    crate::ws_runners::runner_behind(&ws.runners_ui, &ws.workspace, &f)
 }
 
 /// The window with the sheet `sheet` open on the Runners section.
@@ -83,10 +104,10 @@ fn a_runner_that_is_pressed_is_open_and_a_phone_opens_it_as_a_sheet() {
 #[test]
 fn the_names_of_what_is_gone_are_their_ids_and_never_empty() {
     let ws = window();
-    assert_eq!(runner_name(&ws, "srv-gone"), "srv-gone");
-    assert_eq!(secret_name(&ws, "sec-gone"), "sec-gone");
-    assert_eq!(agent_name(&ws, "agt-gone"), "agt-gone");
-    assert_eq!(runner_name(&ws, &runner(&ws, "Test runner")), "Test runner");
+    assert_eq!(runner_name(&ws.workspace, "srv-gone"), "srv-gone");
+    assert_eq!(secret_name(&ws.workspace, "sec-gone"), "sec-gone");
+    assert_eq!(agent_name(&ws.workspace, "agt-gone"), "agt-gone");
+    assert_eq!(runner_name(&ws.workspace, &runner(&ws, "Test runner")), "Test runner");
 }
 
 // ---- the switches of a runner ----
@@ -170,24 +191,24 @@ fn an_agent_that_nobody_confirmed_is_refused_until_somebody_does() {
 #[test]
 fn a_secret_name_typed_is_put_into_the_list_and_the_sheet_closes() {
     let mut ws = with_sheet(RunnerSheet::Secret { rename: None });
-    ws.drafts.runner_secret = "Release signing key".to_string();
+    ws.runners_ui.drafts.secret = "Release signing key".to_string();
     let out = go(&mut ws, RunnersAct::SaveSecret);
     assert_eq!(out, vec![Effect::Save]);
     assert_eq!(ws.workspace.runners.secrets.len(), 5);
     assert!(ws.workspace.runners.secrets.iter().any(|s| s.name == "Release signing key"));
     assert_eq!(ws.sheet, Sheet::None);
-    assert!(ws.drafts.runner_secret.is_empty());
+    assert!(ws.runners_ui.drafts.secret.is_empty());
 }
 
 #[test]
 fn a_name_that_is_in_the_list_is_refused_and_the_sheet_stays_open_with_what_was_typed() {
     let mut ws = with_sheet(RunnerSheet::Secret { rename: None });
-    ws.drafts.runner_secret = "pages DEPLOY key".to_string();
+    ws.runners_ui.drafts.secret = "pages DEPLOY key".to_string();
     let out = go(&mut ws, RunnersAct::SaveSecret);
     assert!(out.is_empty());
     assert_eq!(notice_key(&ws), Some("azworkspace-runners-secret-exists"));
     assert_eq!(ws.sheet, Sheet::Runners(RunnerSheet::Secret { rename: None }));
-    assert_eq!(ws.drafts.runner_secret, "pages DEPLOY key");
+    assert_eq!(ws.runners_ui.drafts.secret, "pages DEPLOY key");
     assert_eq!(ws.workspace.runners.secrets.len(), 4);
 }
 
@@ -195,11 +216,11 @@ fn a_name_that_is_in_the_list_is_refused_and_the_sheet_stays_open_with_what_was_
 fn a_text_that_looks_like_a_secret_is_refused_cleared_and_never_reaches_the_file() {
     let token = "ghp_ExampleOnlyNotARealToken0123456789";
     let mut ws = with_sheet(RunnerSheet::Secret { rename: None });
-    ws.drafts.runner_secret = token.to_string();
+    ws.runners_ui.drafts.secret = token.to_string();
     let out = go(&mut ws, RunnersAct::SaveSecret);
     assert!(out.is_empty());
     assert_eq!(notice_key(&ws), Some("azworkspace-runners-looks-like-value"));
-    assert!(ws.drafts.runner_secret.is_empty(), "the text does not stay in memory");
+    assert!(ws.runners_ui.drafts.secret.is_empty(), "the text does not stay in memory");
     let words = format!("{:?}", ws.notice);
     assert!(!words.contains(token), "the refusal does not repeat the text");
     let file = serde_json::to_string(&ws.workspace).expect("the file");
@@ -211,10 +232,10 @@ fn the_rename_sheet_starts_with_the_name_and_changes_it() {
     let mut ws = window();
     let id = secret(&ws, "Chat webhook");
     go(&mut ws, RunnersAct::Sheet(RunnerSheet::Secret { rename: Some(id.clone()) }));
-    assert_eq!(ws.drafts.runner_secret, "Chat webhook");
-    ws.drafts.runner_secret = "Team chat webhook".to_string();
+    assert_eq!(ws.runners_ui.drafts.secret, "Chat webhook");
+    ws.runners_ui.drafts.secret = "Team chat webhook".to_string();
     go(&mut ws, RunnersAct::SaveSecret);
-    assert_eq!(secret_name(&ws, &id), "Team chat webhook");
+    assert_eq!(secret_name(&ws.workspace, &id), "Team chat webhook");
     assert_eq!(ws.sheet, Sheet::None);
 }
 
@@ -235,10 +256,10 @@ fn removing_a_name_takes_it_from_every_runner_and_says_how_many() {
 #[test]
 fn a_sheet_opened_again_starts_empty_and_without_the_last_words() {
     let mut ws = with_sheet(RunnerSheet::Secret { rename: None });
-    ws.drafts.runner_secret = "Half typed".to_string();
+    ws.runners_ui.drafts.secret = "Half typed".to_string();
     ws.notice = Some(Words::new("azworkspace-runners-secret-exists").arg("name", "x"));
     go(&mut ws, RunnersAct::Sheet(RunnerSheet::Secret { rename: None }));
-    assert!(ws.drafts.runner_secret.is_empty());
+    assert!(ws.runners_ui.drafts.secret.is_empty());
     assert_eq!(ws.notice, None);
 }
 
@@ -247,7 +268,7 @@ fn a_sheet_opened_again_starts_empty_and_without_the_last_words() {
 #[test]
 fn a_new_agent_is_in_the_list_and_waits_for_somebody_to_confirm_it() {
     let mut ws = with_sheet(RunnerSheet::Agent);
-    ws.drafts.runner_agent = "Changelog agent".to_string();
+    ws.runners_ui.drafts.agent = "Changelog agent".to_string();
     let out = go(&mut ws, RunnersAct::SaveAgent);
     assert_eq!(out, vec![Effect::Save]);
     let id = agent(&ws, "Changelog agent");
@@ -258,7 +279,7 @@ fn a_new_agent_is_in_the_list_and_waits_for_somebody_to_confirm_it() {
 #[test]
 fn an_agent_with_no_name_is_refused_in_words() {
     let mut ws = with_sheet(RunnerSheet::Agent);
-    ws.drafts.runner_agent = "   ".to_string();
+    ws.runners_ui.drafts.agent = "   ".to_string();
     let out = go(&mut ws, RunnersAct::SaveAgent);
     assert!(out.is_empty());
     assert_eq!(notice_key(&ws), Some("azworkspace-runners-agent-name-empty"));
@@ -367,7 +388,7 @@ fn on_a_phone_a_secret_made_from_the_runner_sheet_goes_back_to_the_runner() {
     let first = runner(&ws, "Build runner 1");
     go(&mut ws, RunnersAct::OpenRunner(first.clone()));
     go(&mut ws, RunnersAct::Sheet(RunnerSheet::Secret { rename: None }));
-    ws.drafts.runner_secret = "Release signing key".to_string();
+    ws.runners_ui.drafts.secret = "Release signing key".to_string();
     go(&mut ws, RunnersAct::SaveSecret);
     assert_eq!(ws.sheet, Sheet::Runners(RunnerSheet::Runner { id: first.clone() }));
     go(&mut ws, RunnersAct::Sheet(RunnerSheet::Agent));
@@ -384,7 +405,7 @@ fn a_secret_made_on_the_secrets_tab_closes_the_sheet_even_on_a_phone() {
     ws.tab = 1;
     assert_eq!(runner_behind(&ws), None);
     go(&mut ws, RunnersAct::Sheet(RunnerSheet::Secret { rename: None }));
-    ws.drafts.runner_secret = "Release signing key".to_string();
+    ws.runners_ui.drafts.secret = "Release signing key".to_string();
     go(&mut ws, RunnersAct::SaveSecret);
     assert_eq!(ws.sheet, Sheet::None);
 }
@@ -394,11 +415,13 @@ fn a_secret_made_on_the_secrets_tab_closes_the_sheet_even_on_a_phone() {
 #[test]
 fn the_save_button_is_reached_through_the_act_and_the_drafts_of_the_two_fields_are_kept_apart() {
     let mut ws = with_sheet(RunnerSheet::Secret { rename: None });
-    ws.drafts.runner_secret = "Release signing key".to_string();
+    ws.runners_ui.drafts.secret = "Release signing key".to_string();
     crate::ws_actions::reduce(&mut ws, Act::Runners(RunnersAct::SaveSecret));
     assert_eq!(ws.workspace.runners.secrets.len(), 5);
-    ws.drafts.set(&Field::AgentName, "Changelog agent");
-    assert_eq!(ws.drafts.get(&Field::AgentName), "Changelog agent");
-    ws.drafts.set(&Field::SecretName, "Another name");
-    assert_eq!(ws.drafts.get(&Field::SecretName), "Another name");
+    let (agent_field, secret_field) = (Field::Runners(RunnerField::Agent), Field::Runners(RunnerField::Secret));
+    ws.keep_draft(&agent_field, "Changelog agent");
+    assert_eq!(ws.draft(&agent_field), "Changelog agent");
+    ws.keep_draft(&secret_field, "Another name");
+    assert_eq!(ws.draft(&secret_field), "Another name");
+    assert_eq!(ws.draft(&agent_field), "Changelog agent", "the two texts do not touch each other");
 }

@@ -1,30 +1,27 @@
 //! The networks of servers: the machines of the pages (azproxy) that serve the same sites, and the
-//! machines of the runners (azci) that build together. What the window holds of them while it runs,
+//! machines of the runners (azci) that build together. What a screen holds of them while it runs,
 //! and what its buttons do.
 //!
 //! The model is the core crate's (`networks`): this file only decides who acts, what is open and
 //! what a form holds, and it calls the model's commands. A refusal of the model is words; they go
 //! to the notice and the sheet shows them. A command that worked asks for a save, and for a
-//! network of pages it also asks the machines to match (`ws_deploy::sync_job`).
+//! network of pages it also asks the machines to match ([`Out::Sync`]).
 //!
 //! While there is one network of a kind the screens do not show the word: the first server that
 //! gets its program joins `main` (`ws_programs`), and that is all a person needs. From the second
 //! network on, the section has a tab for them, built like the groups of the people sections: the
 //! list of networks beside the open one, a bottom sheet on a phone.
+//!
+//! The screen reaches nothing but what [`Facts`] and the model give it (`screen`); what lies outside it is a [`Cmd`].
 
 use azworkspace_core::{
-    admin_model::Id,
+    admin_model::{Id, Workspace},
     networks::NetworkKind,
     pages::PagesCtx,
     words::Words,
 };
 
-use crate::{
-    ws::{Field, Sheet, Ws},
-    ws_actions::{work, Effect},
-    ws_jobs::WsJob,
-    ws_nav::{Section, View},
-};
+use crate::screen::{self, Facts};
 
 /// What lies over the page for a network.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,82 +54,85 @@ pub(crate) enum NetworksAct {
     Enter,
 }
 
+/// The texts of the networks that are typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NetworkField {
+    /// The name of the network being made.
+    Name,
+}
+
+/// What the form of the networks holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NetworksDrafts {
+    pub(crate) name: String,
+}
+
+impl NetworksDrafts {
+    #[cfg(test)]
+    pub(crate) fn get(&self, field: NetworkField) -> &str {
+        match field {
+            NetworkField::Name => &self.name,
+        }
+    }
+
+    pub(crate) fn set(&mut self, field: NetworkField, text: &str) {
+        match field {
+            NetworkField::Name => self.name = text.to_string(),
+        }
+    }
+}
+
 /// What the networks have open.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct NetworksUi {
     /// The network the tab shows.
     pub(crate) open: Option<String>,
+    pub(crate) drafts: NetworksDrafts,
 }
 
-/// The kind of network a section is about, when it is about one.
-pub(crate) fn kind_of(section: Section) -> Option<NetworkKind> {
-    match section {
-        Section::Pages => Some(NetworkKind::Pages),
-        Section::Runners => Some(NetworkKind::Runners),
-        _ => None,
-    }
+/// What only this screen asks of its host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Out {
+    /// The machines of this network (its id) are to be made to match the model, and looked at after it.
+    Sync(String),
 }
 
-impl Ws {
-    /// The tabs of the open section: its own, and the networks from the second one of its kind.
-    pub(crate) fn views(&self) -> Vec<View> {
-        let mut views = self.section.views().to_vec();
-        if kind_of(self.section).is_some_and(|kind| self.workspace.networks_shown(kind)) {
-            views.push(View::Networks);
-        }
-        views
-    }
-}
+/// What the networks ask of their host.
+pub(crate) type Cmd = screen::Cmd<NetworkSheet, Out>;
 
 /// The network the tab shows: the one chosen if it is still there and of the kind, else the first of the kind.
-pub(crate) fn open_network(ws: &Ws, kind: NetworkKind) -> Option<Id> {
-    let chosen = ws.networks_ui.open.clone().filter(|id| ws.workspace.network(id).is_some_and(|n| n.kind == kind));
-    chosen.or_else(|| ws.workspace.networks_of_kind(kind).first().map(|n| n.id.clone()))
+pub(crate) fn open_network(st: &NetworksUi, model: &Workspace, kind: NetworkKind) -> Option<Id> {
+    let chosen = st.open.clone().filter(|id| model.network(id).is_some_and(|n| n.kind == kind));
+    chosen.or_else(|| model.networks_of_kind(kind).first().map(|n| n.id.clone()))
 }
 
 /// The network a sheet was opened from: only a phone's sheet of a network leads on to other sheets, and the sheet that is
 /// done goes back to it.
-fn behind(ws: &Ws) -> Option<String> {
-    match &ws.sheet {
-        Sheet::Networks(NetworkSheet::AddServer { id } | NetworkSheet::RemoveServer { id, .. }) if ws.phone => Some(id.clone()),
+fn behind(f: &Facts<'_>, sheet: Option<&NetworkSheet>) -> Option<String> {
+    match sheet {
+        Some(NetworkSheet::AddServer { id } | NetworkSheet::RemoveServer { id, .. }) if f.phone => Some(id.clone()),
         _ => None,
     }
 }
 
-/// Goes to the networks of a kind: their tab when it is shown, else the tab of the machines where the card says how to make one.
-pub(crate) fn open_networks(ws: &mut Ws, kind: NetworkKind) {
-    let (section, fallback) = match kind {
-        NetworkKind::Pages => (Section::Pages, View::PagesVms),
-        NetworkKind::Runners => (Section::Runners, View::Runners),
-    };
-    ws.open_section(section);
-    let views = ws.views();
-    ws.tab = views.iter().position(|v| *v == View::Networks).or_else(|| views.iter().position(|v| *v == fallback)).unwrap_or(0);
-}
-
-/// The job that makes the machines of a network of pages match the model; none for a network of runners (the program has no verb for it).
-pub(crate) fn sync_job(ws: &Ws, id: &str) -> Option<WsJob> {
-    crate::ws_deploy::sync_job(ws, id)
-}
-
-/// Where the window goes after a sheet is done: a phone back to the network, a desktop to the page.
-fn back_to(ws: &mut Ws, network: Option<&str>) {
-    ws.sheet = match (ws.phone, network) {
-        (true, Some(id)) => Sheet::Networks(NetworkSheet::Network { id: id.to_string() }),
-        _ => Sheet::None,
-    };
+/// Where the screen goes after a sheet is done: a phone back to the network, a desktop to the page.
+fn back_to(f: &Facts<'_>, network: Option<&str>, cmds: &mut Vec<Cmd>) {
+    match (f.phone, network) {
+        (true, Some(id)) => cmds.push(Cmd::Open(NetworkSheet::Network { id: id.to_string() })),
+        _ => cmds.push(Cmd::Close),
+    }
 }
 
 /// Opens a sheet with its form empty.
-fn open_sheet(ws: &mut Ws, sheet: NetworkSheet) {
-    if !ws.may_change_pages() {
-        ws.notice = Some(Words::new("azworkspace-networks-not-allowed"));
+fn open_sheet(st: &mut NetworksUi, model: &Workspace, f: &Facts<'_>, sheet: NetworkSheet, cmds: &mut Vec<Cmd>) {
+    if !f.may_manage_servers(model) {
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-networks-not-allowed"))));
         return;
     }
-    ws.drafts.network_name.clear();
-    ws.field = Field::None;
-    ws.notice = None;
-    ws.sheet = Sheet::Networks(sheet);
+    st.drafts.name.clear();
+    cmds.push(Cmd::Unfocus);
+    cmds.push(Cmd::Notice(None));
+    cmds.push(Cmd::Open(sheet));
 }
 
 /// The name a sheet of the networks has: for the state op.
@@ -145,76 +145,74 @@ pub(crate) fn name(sheet: &NetworkSheet) -> &'static str {
     }
 }
 
-/// What the buttons of the networks do.
-pub(crate) fn reduce(ws: &mut Ws, act: NetworksAct, out: &mut Vec<Effect>) {
-    let actor = ws.actor();
-    let today = ws.today();
-    match act {
+/// What the buttons of the networks do. `sheet` is the sheet of the networks that lies open, if one does.
+pub(crate) fn update(st: &mut NetworksUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&NetworkSheet>, msg: NetworksAct) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    match msg {
         NetworksAct::Open(id) => {
-            ws.networks_ui.open = Some(id.clone());
-            if ws.phone {
-                ws.sheet = Sheet::Networks(NetworkSheet::Network { id });
+            st.open = Some(id.clone());
+            if f.phone {
+                cmds.push(Cmd::Open(NetworkSheet::Network { id }));
             }
         }
-        NetworksAct::Sheet(sheet) => open_sheet(ws, sheet),
-        NetworksAct::Back(network) => back_to(ws, network.as_deref()),
+        NetworksAct::Sheet(sheet) => open_sheet(st, model, f, sheet, &mut cmds),
+        NetworksAct::Back(network) => back_to(f, network.as_deref(), &mut cmds),
         NetworksAct::Enter => {
-            if let Sheet::Networks(NetworkSheet::New { kind }) = ws.sheet.clone() {
-                create(ws, &actor, today, kind, out);
+            if let Some(NetworkSheet::New { kind }) = sheet {
+                create(st, model, f, *kind, &mut cmds);
             }
         }
-        NetworksAct::Create(kind) => create(ws, &actor, today, kind, out),
+        NetworksAct::Create(kind) => create(st, model, f, kind, &mut cmds),
         NetworksAct::Member { id, server, on } => {
-            let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.set_network_member(&c, &id, &server, on);
-            match result {
+            let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+            match model.set_network_member(&c, &id, &server, on) {
                 Ok(_) => {
-                    ws.notice = None;
-                    out.push(Effect::Save);
-                    if let Some(job) = sync_job(ws, &id) {
-                        work(ws, "azworkspace-busy-network", job, out);
-                    }
-                    let behind = behind(ws);
-                    back_to(ws, behind.as_deref());
+                    cmds.push(Cmd::Notice(None));
+                    cmds.push(Cmd::Save);
+                    cmds.push(Cmd::Out(Out::Sync(id)));
+                    let behind = behind(f, sheet);
+                    back_to(f, behind.as_deref(), &mut cmds);
                 }
-                Err(words) => ws.notice = Some(words),
+                Err(words) => cmds.push(Cmd::Notice(Some(words))),
             }
         }
         NetworksAct::PageNetwork { page, network, on } => {
-            let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
+            let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
             // the command that takes the site off the servers of the network, for the sentence that says they keep serving it
-            let unserve = if on { None } else { ws.workspace.plan_page_unserve(&c, &page, &network).ok().map(|site| site.remove_command()) };
-            let result = ws.workspace.set_page_network(&c, &page, &network, on);
-            match result {
+            let unserve = if on { None } else { model.plan_page_unserve(&c, &page, &network).ok().map(|site| site.remove_command()) };
+            match model.set_page_network(&c, &page, &network, on) {
                 Ok(()) => {
-                    out.push(Effect::Save);
-                    ws.notice = Some(match unserve {
+                    cmds.push(Cmd::Save);
+                    cmds.push(Cmd::Notice(Some(match unserve {
                         Some(command) => Words::new("azworkspace-pages-network-removed").arg("command", command),
                         None => Words::new("azworkspace-pages-network-added"),
-                    });
+                    })));
                 }
-                Err(words) => ws.notice = Some(words),
+                Err(words) => cmds.push(Cmd::Notice(Some(words))),
             }
         }
     }
+    cmds
 }
 
 /// "Create" of the form: the network is made, the machines are asked to match, and it is the one that is open.
-fn create(ws: &mut Ws, actor: &str, today: u32, kind: NetworkKind, out: &mut Vec<Effect>) {
-    let typed = ws.drafts.network_name.clone();
-    let c = PagesCtx { actor, today, limits: &ws.limits };
-    match ws.workspace.add_network(&c, &typed, kind) {
+fn create(st: &mut NetworksUi, model: &mut Workspace, f: &Facts<'_>, kind: NetworkKind, cmds: &mut Vec<Cmd>) {
+    let typed = st.drafts.name.clone();
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    match model.add_network(&c, &typed, kind) {
         Ok(added) => {
-            ws.notice = None;
-            ws.drafts.network_name.clear();
-            ws.networks_ui.open = Some(added.id.clone());
-            out.push(Effect::Save);
-            if let Some(job) = sync_job(ws, &added.id) {
-                work(ws, "azworkspace-busy-network", job, out);
+            cmds.push(Cmd::Notice(None));
+            st.drafts.name.clear();
+            st.open = Some(added.id.clone());
+            cmds.push(Cmd::Save);
+            cmds.push(Cmd::Out(Out::Sync(added.id.clone())));
+            if f.phone {
+                cmds.push(Cmd::Open(NetworkSheet::Network { id: added.id }));
+            } else {
+                cmds.push(Cmd::Close);
             }
-            ws.sheet = if ws.phone { Sheet::Networks(NetworkSheet::Network { id: added.id }) } else { Sheet::None };
         }
-        Err(words) => ws.notice = Some(words),
+        Err(words) => cmds.push(Cmd::Notice(Some(words))),
     }
 }
 

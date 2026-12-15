@@ -1,11 +1,13 @@
 use std::{path::PathBuf, sync::Arc};
 
 use azworkspace_core::{
+    checks::Level,
     groups::day_of,
     limits::Limits,
     networks::NetworkKind,
     networks_sample::{sample_world, SAMPLE_SECONDS},
     pages::PagesCtx,
+    pages_backend::PagesBackend,
     pages_backend_fake::{FakePages, Health},
     pages_net::{Agreement, PREVIEW_MINUTES},
     pages_sample::sample_with_pages,
@@ -14,9 +16,11 @@ use azworkspace_core::{
 use super::*;
 use crate::{
     ws::Services,
+    ws_deploy::{SourceKind, LOOK_EVERY_SECS, SILENT_SECS},
     ws_actions::{reduce as reduce_act, Act},
     ws_backends::Backends,
     ws_e2e::press,
+    ws_lines::Place,
     ws_pages::PageSheet,
 };
 
@@ -63,7 +67,7 @@ fn a_new_version_of_a_page_that_follows_the_newest_waits_on_the_machines() {
     let docs = page(&ws, "Documentation");
     open(&mut ws, DeploySheet::Deploy { page: docs.clone() });
     assert_eq!(ws.sheet, Sheet::Deploy(DeploySheet::Deploy { page: docs.clone() }));
-    ws.drafts.deploy_path = "/work/docs/out".to_string();
+    ws.deploy_ui.drafts.path = "/work/docs/out".to_string();
     press(&mut ws, deploy(DeployAct::Deploy));
     assert_eq!(ws.sheet, Sheet::None);
     let found = ws.workspace.page(&docs).expect("the page");
@@ -88,7 +92,7 @@ fn the_first_version_goes_live_at_once_and_then_the_mode_is_set_so_the_next_ones
     ws.workspace.set_page_address(&c, &added.id, "shop.example.org").expect("an address");
     ws.workspace.set_page_network(&c, &added.id, &main, true).expect("a network");
     open(&mut ws, DeploySheet::Deploy { page: added.id.clone() });
-    ws.drafts.deploy_path = "/work/shop".to_string();
+    ws.deploy_ui.drafts.path = "/work/shop".to_string();
     press(&mut ws, deploy(DeployAct::Deploy));
     let calls = machines.calls();
     let sent = calls.iter().position(|c| c.starts_with("deploy shop.example.org v1")).expect("the deploy");
@@ -118,7 +122,7 @@ fn a_staged_version_goes_to_a_share_of_the_visitors_and_then_to_everybody() {
     let (mut ws, _machines) = world();
     let press_kit = page(&ws, "Press kit");
     open(&mut ws, DeploySheet::Deploy { page: press_kit.clone() });
-    ws.drafts.deploy_path = "/work/press".to_string();
+    ws.deploy_ui.drafts.path = "/work/press".to_string();
     press(&mut ws, deploy(DeployAct::Deploy));
     assert_eq!(live_of(&ws, &press_kit).as_deref(), Some("v2"));
     open(&mut ws, DeploySheet::Rollout { page: press_kit.clone() });
@@ -316,7 +320,7 @@ fn the_sheets_show_the_commands_that_do_the_same() {
     let placeholder = commands(&ws, &sheet);
     assert_eq!(placeholder.len(), 1, "one line for each network of the page");
     assert!(placeholder[0].starts_with("azproxy deploy FOLDER"), "{}", placeholder[0]);
-    ws.drafts.deploy_path = "/work/site".to_string();
+    ws.deploy_ui.drafts.path = "/work/site".to_string();
     assert!(commands(&ws, &sheet)[0].contains("/work/site"));
     press(&mut ws, deploy(DeployAct::Source(SourceKind::Sdt)));
     assert!(commands(&ws, &sheet)[0].starts_with("azproxy push /work/site"));
@@ -387,7 +391,7 @@ fn a_backend_that_is_not_connected_says_so_and_the_model_keeps_what_it_had() {
     let docs = page(&ws, "Documentation");
     let before = ws.workspace.page(&docs).expect("the page").clone();
     open(&mut ws, DeploySheet::Deploy { page: docs.clone() });
-    ws.drafts.deploy_path = "/work/docs".to_string();
+    ws.deploy_ui.drafts.path = "/work/docs".to_string();
     press(&mut ws, deploy(DeployAct::Deploy));
     assert_eq!(notice_key(&ws), Some("azworkspace-pages-backend-not-built"));
     assert_eq!(ws.deploy_ui.look_error.as_ref().map(|w| w.key.as_str()), Some("azworkspace-pages-backend-not-built"));
@@ -465,10 +469,10 @@ fn a_network_is_made_to_match_by_a_job_for_pages_networks_only() {
 #[test]
 fn the_sheets_have_names_for_the_state_op() {
     let p = || "p".to_string();
-    assert_eq!(name(&DeploySheet::Deploy { page: p() }), "deploy");
-    assert_eq!(name(&DeploySheet::Rollout { page: p() }), "rollout");
-    assert_eq!(name(&DeploySheet::RollBack { page: p() }), "rollback");
-    assert_eq!(name(&DeploySheet::Preview { page: p() }), "preview");
-    assert_eq!(name(&DeploySheet::Links { page: p() }), "preview-links");
+    assert_eq!(ws_deploy::name(&DeploySheet::Deploy { page: p() }), "deploy");
+    assert_eq!(ws_deploy::name(&DeploySheet::Rollout { page: p() }), "rollout");
+    assert_eq!(ws_deploy::name(&DeploySheet::RollBack { page: p() }), "rollback");
+    assert_eq!(ws_deploy::name(&DeploySheet::Preview { page: p() }), "preview");
+    assert_eq!(ws_deploy::name(&DeploySheet::Links { page: p() }), "preview-links");
     assert_eq!(DeploySheet::Links { page: p() }.page(), "p");
 }

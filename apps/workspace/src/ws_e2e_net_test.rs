@@ -40,7 +40,7 @@ fn the_scenes_of_the_pages_are_on_the_pages_section_with_the_company_site_open()
     }
     let mut ws = window();
     scene(&mut ws, "net-pages").expect("a scene");
-    assert_eq!(crate::ws_pages::page_name(&ws, &crate::ws_pages::open_page(&ws).expect("a page")), "Company site");
+    assert_eq!(crate::ws_host_pages::page_name(&ws, &crate::ws_host_pages::open_page(&ws).expect("a page")), "Company site");
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn the_networks_scenes_show_the_tab_of_the_networks() {
 fn the_form_of_a_new_network_has_a_name_typed() {
     let mut ws = window();
     scene(&mut ws, "net-sheet-network-new").expect("a scene");
-    assert_eq!(ws.drafts.network_name, "edge-2");
+    assert_eq!(ws.networks_ui.drafts.name, "edge-2");
 }
 
 #[test]

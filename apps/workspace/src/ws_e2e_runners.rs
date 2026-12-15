@@ -114,13 +114,13 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "sheet-secret-new" => {
             start(ws, 1);
             open(ws, RunnerSheet::Secret { rename: None });
-            ws.drafts.runner_secret = "Release signing key".to_string();
+            ws.runners_ui.drafts.secret = "Release signing key".to_string();
         }
         "sheet-secret-refused" => {
             start(ws, 1);
             open(ws, RunnerSheet::Secret { rename: None });
             // a made-up token: the model refuses it and the draft is cleared at once
-            ws.drafts.runner_secret = "ghp_ExampleOnlyNotARealToken0123456789".to_string();
+            ws.runners_ui.drafts.secret = "ghp_ExampleOnlyNotARealToken0123456789".to_string();
             press(ws, Act::Runners(RunnersAct::SaveSecret));
         }
         "sheet-secret-remove" => {
@@ -131,7 +131,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "sheet-agent-new" => {
             start(ws, 2);
             open(ws, RunnerSheet::Agent);
-            ws.drafts.runner_agent = "Changelog agent".to_string();
+            ws.runners_ui.drafts.agent = "Changelog agent".to_string();
         }
         "sheet-agent-remove" => {
             start(ws, 2);

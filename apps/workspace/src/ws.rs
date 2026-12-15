@@ -206,18 +206,8 @@ pub(crate) enum Field {
     GroupQuery,
     /// The name of a group being made or renamed.
     GroupName,
-    /// The name of a secret being put into the list of the runners (never the secret itself).
-    SecretName,
-    /// The name of an agent being put into the list of the runners.
-    AgentName,
-    /// The file of a page being added (a name in the synced folder).
-    PageFile,
-    /// The name of a page being added.
-    PageName,
-    /// The address of a Proxy page.
-    PageAddress,
-    /// A share link being pasted. It is read at once and never kept as text.
-    PageLink,
+    /// A text of the pages (the file, the name and the address of a page, a share link being pasted).
+    Pages(crate::ws_pages::PageField),
     /// A text of the Sending tab of Mail.
     Mail(crate::ws_mail_work::MailField),
     /// The token of a hosting company, typed or pasted on "Get a server". In memory only.
@@ -234,10 +224,12 @@ pub(crate) enum Field {
     Buy(crate::ws_buy::BuyField),
     /// A text of the stores of secrets (the token and the values: in memory only).
     Secrets(crate::ws_secrets::SecretField),
-    /// The folder or the file a new version of a page comes from.
-    DeployPath,
-    /// The name of a network being made.
-    NetworkName,
+    /// A text of the calls to the machines that serve a page (the folder or the file a new version comes from).
+    Deploy(crate::ws_deploy::DeployField),
+    /// A text of the networks (the name of the one being made).
+    Networks(crate::ws_networks::NetworkField),
+    /// A text of the Runners section (the name of a secret or of an agent being put into the list; never the secret itself).
+    Runners(crate::ws_runners::RunnerField),
 }
 
 /// The drafts, one per field.
@@ -261,14 +253,6 @@ pub(crate) struct Drafts {
     pub(crate) person_local: String,
     pub(crate) group_query: String,
     pub(crate) group_name: String,
-    /// The name of a secret of the runners. A text that looks like a secret is refused and cleared.
-    pub(crate) runner_secret: String,
-    pub(crate) runner_agent: String,
-    pub(crate) page_file: String,
-    pub(crate) page_name: String,
-    pub(crate) page_address: String,
-    /// A pasted share link: cleared as soon as the link is read, or refused.
-    pub(crate) page_link: String,
     /// The texts typed on the Sending tab of Mail (the secrets among them print as `***`).
     pub(crate) mail: crate::ws_mail_work::MailDrafts,
     /// The token of a hosting company: in memory only, never in `workspace.json`, a log or a command line.
@@ -287,10 +271,6 @@ pub(crate) struct Drafts {
     pub(crate) buy: crate::ws_buy::BuyDrafts,
     /// The texts typed for the stores of secrets (the token and the values print as `***`).
     pub(crate) secrets: crate::ws_secrets::SecretDrafts,
-    /// The folder or the file a new version of a page comes from.
-    pub(crate) deploy_path: String,
-    /// The name of the network being made.
-    pub(crate) network_name: String,
 }
 
 impl Drafts {
@@ -313,12 +293,6 @@ impl Drafts {
             Field::PersonLocal => &self.person_local,
             Field::GroupQuery => &self.group_query,
             Field::GroupName => &self.group_name,
-            Field::SecretName => &self.runner_secret,
-            Field::AgentName => &self.runner_agent,
-            Field::PageFile => &self.page_file,
-            Field::PageName => &self.page_name,
-            Field::PageAddress => &self.page_address,
-            Field::PageLink => &self.page_link,
             Field::Mail(field) => self.mail.get(*field),
             Field::VmToken => &self.vm_token,
             Field::VmAddress => &self.vm_address,
@@ -327,8 +301,13 @@ impl Drafts {
             Field::MoveFile => &self.move_file,
             Field::Buy(field) => self.buy.get(*field),
             Field::Secrets(field) => self.secrets.get(*field),
-            Field::DeployPath => &self.deploy_path,
-            Field::NetworkName => &self.network_name,
+            Field::Deploy(_) => "",
+            // the texts of the networks are kept by their screen (`Ws::draft`)
+            Field::Networks(_) => "",
+            // the texts of the Runners section are kept by their screen (`Ws::draft`)
+            Field::Runners(_) => "",
+            // the texts of the pages are kept by their screen (`Ws::draft`)
+            Field::Pages(_) => "",
         }
     }
 
@@ -350,12 +329,6 @@ impl Drafts {
             Field::PersonLocal => &mut self.person_local,
             Field::GroupQuery => &mut self.group_query,
             Field::GroupName => &mut self.group_name,
-            Field::SecretName => &mut self.runner_secret,
-            Field::AgentName => &mut self.runner_agent,
-            Field::PageFile => &mut self.page_file,
-            Field::PageName => &mut self.page_name,
-            Field::PageAddress => &mut self.page_address,
-            Field::PageLink => &mut self.page_link,
             Field::Mail(field) => {
                 self.mail.set(*field, text);
                 return;
@@ -376,8 +349,13 @@ impl Drafts {
                 self.secrets.set(*field, text);
                 return;
             }
-            Field::DeployPath => &mut self.deploy_path,
-            Field::NetworkName => &mut self.network_name,
+            Field::Deploy(_) => return,
+            // the texts of the networks are kept by their screen (`Ws::keep_draft`)
+            Field::Networks(_) => return,
+            // the texts of the Runners section are kept by their screen (`Ws::keep_draft`)
+            Field::Runners(_) => return,
+            // the texts of the pages are kept by their screen (`Ws::keep_draft`)
+            Field::Pages(_) => return,
         };
         *slot = text.to_string();
     }
@@ -674,8 +652,8 @@ impl Ws {
         match std::mem::take(&mut self.sheet) {
             Sheet::Mail(sheet) => crate::ws_mail_work::closed(self, &sheet),
             Sheet::Secrets(_) => crate::ws_secrets::closed(self),
-            Sheet::Programs(_) => crate::ws_programs::closed(self),
-            Sheet::Deploy(_) => crate::ws_deploy::closed(self),
+            Sheet::Programs(_) => crate::ws_host_programs::closed(self),
+            Sheet::Deploy(_) => crate::ws_host_deploy::closed(self),
             _ => {}
         }
     }
@@ -786,7 +764,7 @@ impl Ws {
         self.section = section;
         self.tab = 0;
         // a preview link is held until its sheet is gone, by whatever way
-        crate::ws_deploy::closed(self);
+        crate::ws_host_deploy::closed(self);
         self.sheet = Sheet::None;
         self.onboarding_open = false;
     }
@@ -826,12 +804,12 @@ impl Ws {
     pub(crate) fn lines(&self) -> Vec<Line> {
         let mut lines = ws_lines::lines(&self.workspace, self.updates_ready);
         lines.extend(crate::ws_sync::lines(self));
-        lines.extend(crate::ws_pages::lines(self));
+        lines.extend(crate::ws_host_pages::lines(self));
         lines.extend(crate::ws_mail_work::lines(self));
         lines.extend(crate::ws_monitor::lines(self));
         lines.extend(crate::ws_buy::lines(self));
-        lines.extend(crate::ws_deploy::lines(self));
-        lines.extend(crate::ws_mesh::lines(self));
+        lines.extend(crate::ws_host_deploy::lines(self));
+        lines.extend(crate::ws_host_mesh::lines(self));
         lines
     }
 

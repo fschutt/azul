@@ -11,17 +11,18 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azworkspace_core::{networks::NetworkKind, pages::PageMode};
+use azworkspace_core::{admin_model::Workspace, networks::NetworkKind, pages::PageMode};
 
 use crate::{
-    ws::{Field, Ws},
+    screen::Facts,
     ws_actions::Act,
-    ws_group_sheets::said,
+    ws_deploy::DeployUi,
+    ws_group_sheets::said_words,
     ws_groups::date_words,
     ws_groups_ui::{chip, gbutton, tag, GREEN},
     ws_look::{self, button, controls, field, heading, muted, plain, primary},
-    ws_pages::{page_behind, page_name, PageSheet, PagesAct},
-    ws_pages_ui::{act, page_card, remove_button},
+    ws_pages::{page_behind, page_name, PageField, PageSheet, PagesAct, PagesUi},
+    ws_pages_ui::{act, key, page_card, remove_button},
     ws_runners_ui::switch,
 };
 
@@ -39,15 +40,15 @@ pub(crate) fn name(sheet: &PageSheet) -> &'static str {
 }
 
 /// The title (a key) and the content of a sheet.
-pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &PageSheet) -> (&'static str, Dom) {
+pub(crate) fn sheet(st: &PagesUi, model: &Workspace, deploy: &DeployUi, f: &Facts<'_>, app: &RefAny, sheet: &PageSheet) -> (&'static str, Dom) {
     let (title, rows) = match sheet {
-        PageSheet::Page { id } => ("azworkspace-pages-sheet-page", one_page(ws, app, id)),
-        PageSheet::Add => ("azworkspace-pages-sheet-add", add(ws, app)),
-        PageSheet::Rename { .. } => ("azworkspace-pages-sheet-rename", rename(ws, app)),
-        PageSheet::Address { id } => ("azworkspace-pages-sheet-address", address(ws, app, id)),
-        PageSheet::Link { id } => ("azworkspace-pages-sheet-link", link(ws, app, id)),
-        PageSheet::Versions { id } => ("azworkspace-pages-sheet-versions", versions(ws, app, id)),
-        PageSheet::Remove { id } => ("azworkspace-pages-sheet-remove", remove(ws, app, id)),
+        PageSheet::Page { id } => ("azworkspace-pages-sheet-page", one_page(model, deploy, f, app, id)),
+        PageSheet::Add => ("azworkspace-pages-sheet-add", add(st, model, f, app)),
+        PageSheet::Rename { .. } => ("azworkspace-pages-sheet-rename", rename(st, model, f, app)),
+        PageSheet::Address { id } => ("azworkspace-pages-sheet-address", address(st, model, f, app, id)),
+        PageSheet::Link { id } => ("azworkspace-pages-sheet-link", link(st, model, f, app, id)),
+        PageSheet::Versions { id } => ("azworkspace-pages-sheet-versions", versions(st, model, f, app, id)),
+        PageSheet::Remove { id } => ("azworkspace-pages-sheet-remove", remove(model, f, app, id)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
@@ -60,61 +61,61 @@ fn foot(app: &RefAny, back: Option<&str>, ok: Dom) -> Dom {
 
 // ---- one page ----
 
-fn one_page(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
-    let mut rows: Vec<Dom> = said(ws).into_iter().collect();
-    rows.push(page_card(ws, app, id));
+fn one_page(model: &Workspace, deploy: &DeployUi, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
+    let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
+    rows.push(page_card(model, deploy, f, app, id));
     rows.push(controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)]));
     rows
 }
 
 // ---- adding a page ----
 
-fn add(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+fn add(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     let mut rows = vec![muted(&t("azworkspace-pages-add-lead"))];
-    rows.extend(said(ws));
-    rows.push(field(app, Field::PageFile, &ws.drafts.page_file, "azworkspace-pages-file", "azworkspace-pages-file-placeholder", "workspace-page-file", "gap: 3px;"));
-    rows.push(field(app, Field::PageName, &ws.drafts.page_name, "azworkspace-pages-name", "azworkspace-pages-name-placeholder", "workspace-page-name", "gap: 3px;"));
+    rows.extend(said_words(f.notice));
+    rows.push(field(app, key(PageField::File), st.drafts.get(PageField::File), "azworkspace-pages-file", "azworkspace-pages-file-placeholder", "workspace-page-file", "gap: 3px;"));
+    rows.push(field(app, key(PageField::Name), st.drafts.get(PageField::Name), "azworkspace-pages-name", "azworkspace-pages-name-placeholder", "workspace-page-name", "gap: 3px;"));
     rows.push(muted(&t("azworkspace-pages-name-note")));
     rows.push(heading(&t("azworkspace-pages-detail-mode")));
     let chips: Vec<Dom> = PageMode::ALL
         .iter()
         .map(|mode| {
             let slug = if *mode == PageMode::Proxy { "proxy" } else { "link" };
-            chip(app, &ws_look::say(&mode.label()), &format!("workspace-page-draft-{slug}"), act(PagesAct::DraftMode(*mode)), ws.pages_ui.mode == *mode)
+            chip(app, &ws_look::say(&mode.label()), &format!("workspace-page-draft-{slug}"), act(PagesAct::DraftMode(*mode)), st.mode == *mode)
         })
         .collect();
     rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
-    match ws.pages_ui.mode {
+    match st.mode {
         PageMode::Link => {
             rows.push(muted(&t("azworkspace-pages-mode-note-link")));
-            rows.push(field(app, Field::PageLink, &ws.drafts.page_link, "azworkspace-pages-link-field", "azworkspace-pages-link-placeholder", "workspace-page-link", "gap: 3px;"));
+            rows.push(field(app, key(PageField::Link), st.drafts.get(PageField::Link), "azworkspace-pages-link-field", "azworkspace-pages-link-placeholder", "workspace-page-link", "gap: 3px;"));
             rows.push(muted(&t("azworkspace-pages-link-note")));
         }
         PageMode::Proxy => {
             rows.push(muted(&t("azworkspace-pages-mode-note-proxy")));
-            rows.push(field(app, Field::PageAddress, &ws.drafts.page_address, "azworkspace-pages-address", "azworkspace-pages-address-placeholder", "workspace-page-address-field", "gap: 3px;"));
-            let networks = ws.workspace.networks_of_kind(NetworkKind::Pages);
+            rows.push(field(app, key(PageField::Address), st.drafts.get(PageField::Address), "azworkspace-pages-address", "azworkspace-pages-address-placeholder", "workspace-page-address-field", "gap: 3px;"));
+            let networks = model.networks_of_kind(NetworkKind::Pages);
             if networks.len() >= 2 {
                 rows.push(heading(&t("azworkspace-networks-served-by")));
                 let chips: Vec<Dom> = networks
                     .iter()
                     .enumerate()
-                    .map(|(i, n)| chip(app, &n.name, &format!("workspace-page-draft-network-{i}"), act(PagesAct::DraftNetwork(n.id.clone())), ws.pages_ui.networks.contains(&n.id)))
+                    .map(|(i, n)| chip(app, &n.name, &format!("workspace-page-draft-network-{i}"), act(PagesAct::DraftNetwork(n.id.clone())), st.networks.contains(&n.id)))
                     .collect();
                 rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
             } else if networks.len() == 1 {
                 rows.push(muted(&t("azworkspace-pages-add-your-servers")).with_id("workspace-page-add-your-servers"));
             } else {
                 rows.push(heading(&t("azworkspace-pages-pick-vms")));
-                let servers = ws.workspace.pages_vm_servers();
+                let servers = model.pages_vm_servers();
                 if servers.is_empty() {
                     rows.push(muted(&t("azworkspace-pages-vms-none")).with_id("workspace-page-vms-none"));
                 }
                 for (i, server) in servers.iter().enumerate() {
-                    let on = ws.pages_ui.vms.contains(&server.id);
+                    let on = st.vms.contains(&server.id);
                     rows.push(switch(app, &format!("workspace-page-draft-vm-{i}"), &format!("{} ({})", server.name, server.host), on, act(PagesAct::DraftVm(server.id.clone())), true));
                 }
-                if let Some(words) = ws.workspace.clear_text_words(&ws.pages_ui.vms) {
+                if let Some(words) = model.clear_text_words(&st.vms) {
                     rows.push(muted(&ws_look::say(&words)).with_id("workspace-page-clear-text"));
                 }
             }
@@ -127,41 +128,41 @@ fn add(ws: &Ws, app: &RefAny) -> Vec<Dom> {
 
 // ---- the name, the address, the link ----
 
-fn rename(ws: &Ws, app: &RefAny) -> Vec<Dom> {
-    let mut rows: Vec<Dom> = said(ws).into_iter().collect();
-    rows.push(field(app, Field::PageName, &ws.drafts.page_name, "azworkspace-pages-name", "azworkspace-pages-name-placeholder", "workspace-page-name", "gap: 3px;"));
+fn rename(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
+    let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
+    rows.push(field(app, key(PageField::Name), st.drafts.get(PageField::Name), "azworkspace-pages-name", "azworkspace-pages-name-placeholder", "workspace-page-name", "gap: 3px;"));
     let go = primary(app, "azworkspace-pages-rename-go", "workspace-page-rename-go", act(PagesAct::SaveName));
-    rows.push(foot(app, page_behind(ws).as_deref(), go));
+    rows.push(foot(app, page_behind(f, st, model).as_deref(), go));
     rows
 }
 
-fn address(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
-    let mut rows = vec![heading(&page_name(ws, id)), muted(&t("azworkspace-pages-address-note"))];
-    rows.extend(said(ws));
-    rows.push(field(app, Field::PageAddress, &ws.drafts.page_address, "azworkspace-pages-address", "azworkspace-pages-address-placeholder", "workspace-page-address-field", "gap: 3px;"));
+fn address(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
+    let mut rows = vec![heading(&page_name(model, id)), muted(&t("azworkspace-pages-address-note"))];
+    rows.extend(said_words(f.notice));
+    rows.push(field(app, key(PageField::Address), st.drafts.get(PageField::Address), "azworkspace-pages-address", "azworkspace-pages-address-placeholder", "workspace-page-address-field", "gap: 3px;"));
     let go = primary(app, "azworkspace-pages-address-go", "workspace-page-address-go", act(PagesAct::SaveAddress));
-    rows.push(foot(app, page_behind(ws).as_deref(), go));
+    rows.push(foot(app, page_behind(f, st, model).as_deref(), go));
     rows
 }
 
-fn link(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
-    let mut rows = vec![heading(&page_name(ws, id)), muted(&t("azworkspace-pages-link-note"))];
-    rows.extend(said(ws));
-    rows.push(field(app, Field::PageLink, &ws.drafts.page_link, "azworkspace-pages-link-field", "azworkspace-pages-link-placeholder", "workspace-page-link", "gap: 3px;"));
+fn link(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
+    let mut rows = vec![heading(&page_name(model, id)), muted(&t("azworkspace-pages-link-note"))];
+    rows.extend(said_words(f.notice));
+    rows.push(field(app, key(PageField::Link), st.drafts.get(PageField::Link), "azworkspace-pages-link-field", "azworkspace-pages-link-placeholder", "workspace-page-link", "gap: 3px;"));
     let go = primary(app, "azworkspace-pages-link-go", "workspace-page-link-go", act(PagesAct::SaveLink));
-    rows.push(foot(app, page_behind(ws).as_deref(), go));
+    rows.push(foot(app, page_behind(f, st, model).as_deref(), go));
     rows
 }
 
 // ---- the versions ----
 
-fn versions(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
-    let Some(page) = ws.workspace.page(id) else {
+fn versions(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
+    let Some(page) = model.page(id) else {
         return vec![muted(&t("azworkspace-pages-none-open"))];
     };
-    let may = ws.may_change_pages();
+    let may = f.may_manage_servers(model);
     let mut rows = vec![heading(&page.name), plain(&t("azworkspace-pages-versions-lead"))];
-    rows.extend(said(ws));
+    rows.extend(said_words(f.notice));
     if page.versions.is_empty() {
         rows.push(muted(&t("azworkspace-pages-versions-none")));
     }
@@ -177,17 +178,17 @@ fn versions(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
         }
         rows.push(pieces::flex_row("gap: 8px; align-items: center; flex-wrap: wrap;", cells).with_id(format!("workspace-version-row-{i}").as_str()));
     }
-    let behind = page_behind(ws);
+    let behind = page_behind(f, st, model);
     rows.push(controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", act(PagesAct::Back(behind)))]));
     rows
 }
 
 // ---- taking a page out ----
 
-fn remove(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
-    let name = page_name(ws, id);
+fn remove(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
+    let name = page_name(model, id);
     let mut rows = vec![heading(&t_args("azworkspace-pages-remove-title", &[("name", Arg::from(name.as_str()))])), plain(&t("azworkspace-pages-remove-lead"))];
-    rows.extend(said(ws));
+    rows.extend(said_words(f.notice));
     let go = remove_button(app, "workspace-page-remove-go", act(PagesAct::RemovePage(id.to_string())));
     rows.push(foot(app, None, go));
     rows

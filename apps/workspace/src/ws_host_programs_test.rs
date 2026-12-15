@@ -1,15 +1,23 @@
 use std::{path::PathBuf, sync::Arc};
 
 use azworkspace_core::{
+    admin_model::ServerRole,
     groups::day_of,
+    installs::{InstallError, Program},
     installs_fake::FakeInstall,
     limits::Limits,
+    networks::NetworkKind,
     networks_sample::{sample_world, SAMPLE_SECONDS},
     pages_sample::sample_with_pages,
 };
 
 use super::*;
-use crate::{ws::Services, ws_actions::Act, ws_e2e::press};
+use crate::{
+    ws::Services,
+    ws_actions::Act,
+    ws_e2e::press,
+    ws_programs::{is_progress, offered, ProgramSheet},
+};
 
 const HOST_KEY: &str = "SHA256:c2FtcGxlLWhvc3Qta2V5LW9mLXRoZS1zZXJ2ZXI";
 

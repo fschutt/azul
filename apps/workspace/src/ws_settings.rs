@@ -47,7 +47,7 @@ fn services(m: &Manager, app: &RefAny) -> Dom {
                 ],
             ),
             heading(&t("azworkspace-notify-title")),
-            card("workspace-services-notify", vec![crate::ws_mesh_ui::notify_switch(ws, app), muted(&t("azworkspace-notify-note"))]),
+            card("workspace-services-notify", vec![crate::ws_host_mesh::notify_switch(ws, app), muted(&t("azworkspace-notify-note"))]),
         ],
     )
 }

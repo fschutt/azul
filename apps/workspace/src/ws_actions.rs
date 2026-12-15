@@ -580,8 +580,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Publish(act) => crate::ws_publish::reduce(ws, act, &mut out),
         Act::GroupsFile(act) => crate::ws_groups_file::reduce(ws, act, &mut out),
         Act::People(act) => crate::ws_groups::reduce(ws, act, &mut out),
-        Act::Runners(act) => crate::ws_runners::reduce(ws, act, &mut out),
-        Act::Pages(act) => crate::ws_pages::reduce(ws, act, &mut out),
+        Act::Runners(act) => crate::ws_host_runners::reduce(ws, act, &mut out),
+        Act::Pages(act) => crate::ws_host_pages::reduce(ws, act, &mut out),
         Act::Vm(act) => crate::ws_vm_picker::reduce(ws, act, &mut out),
         Act::Upgrade(act) => crate::ws_upgrade::reduce(ws, act, &mut out),
         Act::Move(act) => crate::ws_move_dns::reduce(ws, act, &mut out),
@@ -589,10 +589,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Secrets(act) => crate::ws_secrets::reduce(ws, act, &mut out),
         Act::PickServerRole(role) => ws.drafts.server_role = Some(role),
         Act::Monitor(act) => crate::ws_monitor::reduce(ws, act, &mut out),
-        Act::Programs(act) => crate::ws_programs::reduce(ws, act, &mut out),
-        Act::Networks(act) => crate::ws_networks::reduce(ws, act, &mut out),
-        Act::Deploy(act) => crate::ws_deploy::reduce(ws, act, &mut out),
-        Act::Mesh(act) => crate::ws_mesh::reduce(ws, act, &mut out),
+        Act::Programs(act) => crate::ws_host_programs::reduce(ws, act, &mut out),
+        Act::Networks(act) => crate::ws_host_networks::reduce(ws, act, &mut out),
+        Act::Deploy(act) => crate::ws_host_deploy::reduce(ws, act, &mut out),
+        Act::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, &mut out),
         Act::AddDomain => {
             let typed = ws.drafts.domain.trim().to_string();
             match ws.workspace.add_domain(&typed, &ws.limits) {
@@ -925,7 +925,7 @@ pub(crate) fn keep_draft(app: &mut RefAny, field: &Field, text: &str) {
             _ => 2048,
         };
         let capped = azworkspace_core::limits::cap_text(text, max, "azworkspace-limit-name").0;
-        m.ws.drafts.set(field, &capped);
+        m.ws.keep_draft(field, &capped);
         m.ws.field = field.clone();
     }
 }
@@ -944,17 +944,17 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::PersonName | Field::PersonLocal => Some(Act::AddPerson),
         Field::GroupName => Some(Act::People(crate::ws_groups::PeopleAct::SaveGroup)),
         Field::GroupQuery => Some(Act::People(crate::ws_groups::PeopleAct::Refresh)),
-        Field::SecretName => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveSecret)),
-        Field::AgentName => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
-        Field::PageFile | Field::PageName | Field::PageAddress | Field::PageLink => Some(Act::Pages(crate::ws_pages::PagesAct::Enter)),
+        Field::Runners(crate::ws_runners::RunnerField::Secret) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveSecret)),
+        Field::Runners(crate::ws_runners::RunnerField::Agent) => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
+        Field::Pages(_) => Some(Act::Pages(crate::ws_pages::PagesAct::Enter)),
         Field::Mail(field) => crate::ws_mail_work::enter(*field),
         Field::Drive(field) => crate::ws_drive::enter(*field),
         Field::VmToken => Some(Act::Vm(crate::ws_vm_picker::VmAct::TokenSave)),
         Field::VmAddress => Some(Act::Vm(crate::ws_vm_picker::VmAct::Paste)),
         Field::Buy(field) => crate::ws_buy::enter(*field),
         Field::Secrets(field) => crate::ws_secrets::enter(*field),
-        Field::DeployPath => Some(Act::Deploy(crate::ws_deploy::DeployAct::Enter)),
-        Field::NetworkName => Some(Act::Networks(crate::ws_networks::NetworksAct::Enter)),
+        Field::Deploy(_) => Some(Act::Deploy(crate::ws_deploy::DeployAct::Enter)),
+        Field::Networks(_) => Some(Act::Networks(crate::ws_networks::NetworksAct::Enter)),
         _ => None,
     };
     match act {
@@ -1085,8 +1085,8 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
             crate::ws_move_dns::due(&m.ws, now()),
             crate::ws_buy::due(&m.ws, now()),
             crate::ws_secrets::due(&m.ws, now()),
-            crate::ws_deploy::due(&m.ws, now()),
-            crate::ws_mesh::due(&m.ws, now()),
+            crate::ws_host_deploy::due(&m.ws, now()),
+            crate::ws_host_mesh::due(&m.ws, now()),
         ),
         None => return TimerCallbackReturn::terminate_unchanged(),
     };

@@ -15,6 +15,7 @@ use azworkspace_core::{
     admin_model::Role,
     group_policy::{Policy, POLICY_FIELDS},
     groups::{Group, GroupAction, GroupKind, GroupRole, GroupState},
+    words::Words,
 };
 
 use crate::{
@@ -66,7 +67,12 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &GroupSheet) -> (&'static str,
 
 /// What the model said last, inside the sheet.
 pub(crate) fn said(ws: &Ws) -> Option<Dom> {
-    ws.notice.as_ref().map(|words| {
+    said_words(ws.notice.as_ref())
+}
+
+/// The same for words a screen was handed.
+pub(crate) fn said_words(notice: Option<&Words>) -> Option<Dom> {
+    notice.map(|words| {
         pieces::block("font-size: 13px; padding: 6px 10px; border-radius: 6px; background: rgba(217, 164, 0, 0.22);", pieces::text(ws_look::say(words))).with_id("workspace-sheet-notice")
     })
 }

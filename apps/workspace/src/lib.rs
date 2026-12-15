@@ -24,6 +24,7 @@ mod l10n;
 #[cfg(test)]
 mod l10n_tests;
 pub mod model;
+mod screen;
 mod settings;
 mod storage;
 #[cfg(test)]
@@ -69,6 +70,13 @@ mod ws_groups;
 mod ws_groups_file;
 mod ws_groups_ui;
 mod ws_graphs;
+mod ws_host;
+mod ws_host_deploy;
+mod ws_host_mesh;
+mod ws_host_networks;
+mod ws_host_pages;
+mod ws_host_programs;
+mod ws_host_runners;
 mod ws_jobs;
 mod ws_keystore;
 mod ws_lines;

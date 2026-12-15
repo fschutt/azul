@@ -1,10 +1,18 @@
+//! The tabs of the Pages section inside the window: the tab that is open decides the page, and the person who acts decides
+//! what is dim.
+
 use std::path::PathBuf;
 
 use azul_appkit::azlin_config::AzlinConfig;
-use azworkspace_core::{groups::day_of, limits::Limits, pages_sample::sample_with_pages};
+use azworkspace_core::{groups::day_of, limits::Limits, pages::PageMode, pages_sample::sample_with_pages};
 
 use super::*;
-use crate::{has_id, ws::Services, ws_nav::Section};
+use crate::{
+    has_id,
+    ws::Services,
+    ws_nav::Section,
+    ws_pages_ui::{has_older, link_facts},
+};
 
 /// A window on the Pages section, tab `tab`, on the sample with pages.
 fn manager(tab: usize) -> Manager {

@@ -187,6 +187,7 @@ impl Section {
     }
 
     /// The view at `index` of its tabs (the last one when `index` is out of range).
+    #[cfg(test)]
     pub(crate) fn view_at(self, index: usize) -> View {
         let views = self.views();
         views[index.min(views.len() - 1)]

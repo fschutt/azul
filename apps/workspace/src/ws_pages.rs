@@ -1,34 +1,34 @@
-//! The pages: what the window holds of them while it runs, and what its buttons do.
+//! The pages: what the screen holds of them while it runs, and what its buttons do.
 //!
 //! The model is the core crate's (`pages`, `page_link`): this file only decides who acts, what is
 //! open and what a form holds, and it calls the model's commands. A refusal of the model is words;
 //! they go to the notice and the sheet shows them. A command that worked asks for a save. The
-//! person who acts is the one of the people sections (`Ws::actor`).
+//! person who acts is the one the facts name.
 //!
 //! A share link is read at once. What the workspace keeps of it is the part that does not open the
-//! page. The part that does goes to the key store in a job of its own, and the text the person
-//! typed is cleared whether the link was taken or refused.
+//! page. The part that does goes to the key store in a job of its own ([`Out::KeepShare`]), and the
+//! text the person typed is cleared whether the link was taken or refused.
 //!
 //! The form that adds a page is atomic: it is tried on a copy of the workspace, and the workspace
 //! changes only when every step worked.
+//!
+//! The screen reaches nothing but what [`Facts`] and the model give it (`screen`); what lies outside it is a [`Cmd`].
+
+use std::fmt;
 
 use azworkspace_core::{
-    admin_model::{Action, Id, ServerRole, Workspace},
+    admin_model::{Id, ServerRole, Workspace},
     checks::Level,
     dns_records::zone_text,
-    page_link::{share_store_name, SharePart},
     networks::NetworkKind,
+    page_link::SharePart,
     pages::{PageMode, PagesCtx},
     words::{Outcome, Words},
 };
 
 use crate::{
-    ws::{Field, Sheet, Ws},
-    ws_actions::Effect,
-    ws_jobs::WsJob,
+    screen::{self, done, Facts},
     ws_lines::{Line, Place},
-    ws_nav::{Section, View},
-    ws_runners::done,
 };
 
 /// What lies over the page in the Pages section.
@@ -85,6 +85,65 @@ pub(crate) enum PagesAct {
     RemovePage(String),
 }
 
+/// The texts of the pages that are typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageField {
+    /// The file of a page being added (a name in the synced folder).
+    File,
+    /// The name of a page being added or renamed.
+    Name,
+    /// The address of a Proxy page.
+    Address,
+    /// A share link being pasted. It is read at once and never kept as text.
+    Link,
+}
+
+/// What the forms of the pages hold.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct PagesDrafts {
+    pub(crate) file: String,
+    pub(crate) name: String,
+    pub(crate) address: String,
+    /// A pasted share link: cleared as soon as the link is read, or refused.
+    pub(crate) link: String,
+}
+
+impl PagesDrafts {
+    pub(crate) fn get(&self, field: PageField) -> &str {
+        match field {
+            PageField::File => &self.file,
+            PageField::Name => &self.name,
+            PageField::Address => &self.address,
+            PageField::Link => &self.link,
+        }
+    }
+
+    pub(crate) fn set(&mut self, field: PageField, text: &str) {
+        match field {
+            PageField::File => self.file = text.to_string(),
+            PageField::Name => self.name = text.to_string(),
+            PageField::Address => self.address = text.to_string(),
+            PageField::Link => self.link = text.to_string(),
+        }
+    }
+
+    /// Every text of the forms is empty again.
+    fn clear(&mut self) {
+        self.file.clear();
+        self.name.clear();
+        self.address.clear();
+        self.link.clear();
+    }
+}
+
+/// A link that was pasted opens the page for whoever has it: it never prints.
+impl fmt::Debug for PagesDrafts {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let link = if self.link.is_empty() { "" } else { "***" };
+        out.debug_struct("PagesDrafts").field("file", &self.file).field("name", &self.name).field("address", &self.address).field("link", &link).finish()
+    }
+}
+
 /// What the Pages section has open and what its form holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PagesUi {
@@ -96,64 +155,70 @@ pub(crate) struct PagesUi {
     pub(crate) vms: Vec<Id>,
     /// The networks the form has ticked.
     pub(crate) networks: Vec<Id>,
+    /// The texts of the forms.
+    pub(crate) drafts: PagesDrafts,
 }
 
 impl Default for PagesUi {
     fn default() -> PagesUi {
-        PagesUi { page: None, mode: PageMode::Link, vms: Vec::new(), networks: Vec::new() }
+        PagesUi { page: None, mode: PageMode::Link, vms: Vec::new(), networks: Vec::new(), drafts: PagesDrafts::default() }
     }
 }
 
-impl Ws {
-    /// Whether the person who acts may change the pages (what the model asks of them).
-    pub(crate) fn may_change_pages(&self) -> bool {
-        self.actor_role().is_some_and(|role| role.allows(Action::ManageServers))
-    }
+/// What only this screen asks of its host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Out {
+    /// The key store keeps the part of the share link of this page that opens it (`Some`), or forgets what it kept (`None`).
+    KeepShare { page: String, part: Option<SharePart> },
+    /// The form of a server is opened, for a server with this role.
+    AddServer(ServerRole),
+    /// The server (its id) is shown where the servers are looked after.
+    OpenServer(String),
 }
 
-/// The page the window shows: the one chosen if it is still a page, else the first.
-pub(crate) fn open_page(ws: &Ws) -> Option<String> {
-    ws.pages_ui.page.clone().filter(|id| ws.workspace.page(id).is_some()).or_else(|| ws.workspace.pages.list.first().map(|p| p.id.clone()))
+/// What the pages ask of their host.
+pub(crate) type Cmd = screen::Cmd<PageSheet, Out>;
+
+/// The page the screen shows: the one chosen if it is still a page, else the first.
+pub(crate) fn open_page(st: &PagesUi, model: &Workspace) -> Option<String> {
+    st.page.clone().filter(|id| model.page(id).is_some()).or_else(|| model.pages.list.first().map(|p| p.id.clone()))
 }
 
 /// The page a sheet was opened from: only a phone's sheet of a page leads on to other sheets, and
 /// the sheet that is done goes back to it.
-pub(crate) fn page_behind(ws: &Ws) -> Option<String> {
-    if ws.phone && ws.view() == View::Pages { open_page(ws) } else { None }
+pub(crate) fn page_behind(f: &Facts<'_>, st: &PagesUi, model: &Workspace) -> Option<String> {
+    if f.phone && f.shown { open_page(st, model) } else { None }
 }
 
 /// The name of a page, or what stands for one that is gone.
-pub(crate) fn page_name(ws: &Ws, id: &str) -> String {
-    ws.workspace.page(id).map_or_else(|| id.to_string(), |p| p.name.clone())
+pub(crate) fn page_name(model: &Workspace, id: &str) -> String {
+    model.page(id).map_or_else(|| id.to_string(), |p| p.name.clone())
 }
 
-/// Where the window goes after a sheet is done: a phone back to the page, a desktop to the list.
-fn back_to(ws: &mut Ws, page: Option<&str>) {
-    ws.sheet = match (ws.phone, page) {
-        (true, Some(page)) => Sheet::Pages(PageSheet::Page { id: page.to_string() }),
-        _ => Sheet::None,
-    };
+/// Where the screen goes after a sheet is done: a phone back to the page, a desktop to the list.
+fn back_to(f: &Facts<'_>, page: Option<&str>, cmds: &mut Vec<Cmd>) {
+    match (f.phone, page) {
+        (true, Some(page)) => cmds.push(Cmd::Open(PageSheet::Page { id: page.to_string() })),
+        _ => cmds.push(Cmd::Close),
+    }
 }
 
 /// Opens a sheet with its form empty (or with what the sheet is about).
-fn open_sheet(ws: &mut Ws, sheet: PageSheet) {
-    ws.drafts.page_file.clear();
-    ws.drafts.page_name.clear();
-    ws.drafts.page_address.clear();
-    ws.drafts.page_link.clear();
-    ws.field = Field::None;
+fn open_sheet(st: &mut PagesUi, model: &Workspace, sheet: PageSheet, cmds: &mut Vec<Cmd>) {
+    st.drafts.clear();
+    cmds.push(Cmd::Unfocus);
     match &sheet {
         PageSheet::Add => {
-            ws.pages_ui.mode = PageMode::Link;
-            ws.pages_ui.vms.clear();
-            ws.pages_ui.networks.clear();
+            st.mode = PageMode::Link;
+            st.vms.clear();
+            st.networks.clear();
         }
-        PageSheet::Rename { id } => ws.drafts.page_name = page_name(ws, id),
-        PageSheet::Address { id } => ws.drafts.page_address = ws.workspace.page(id).map(|p| p.address.clone()).unwrap_or_default(),
+        PageSheet::Rename { id } => st.drafts.name = page_name(model, id),
+        PageSheet::Address { id } => st.drafts.address = model.page(id).map(|p| p.address.clone()).unwrap_or_default(),
         _ => {}
     }
-    ws.notice = None;
-    ws.sheet = Sheet::Pages(sheet);
+    cmds.push(Cmd::Notice(None));
+    cmds.push(Cmd::Open(sheet));
 }
 
 /// The model's words for a refusal, or its first note.
@@ -163,128 +228,121 @@ fn first(notes: Vec<Words>) -> Option<Words> {
 
 /// Asks the key store to keep the part of a share link that opens the page (`Some`), or to forget
 /// what it kept (`None`).
-fn keep_share(ws: &Ws, page: &str, part: Option<SharePart>, out: &mut Vec<Effect>) {
-    let keyring = ws.services.keyring_for_jobs();
-    out.push(Effect::Job(Box::new(WsJob::KeepShare { name: share_store_name(page), part, keyring })));
+fn keep_share(page: &str, part: Option<SharePart>, cmds: &mut Vec<Cmd>) {
+    cmds.push(Cmd::Out(Out::KeepShare { page: page.to_string(), part }));
+}
+
+/// Who acts, and the caps that hold.
+fn ctx<'a>(f: &Facts<'a>) -> PagesCtx<'a> {
+    PagesCtx { actor: f.actor, today: f.today, limits: f.limits }
 }
 
 /// The lines of the pages that need a look: a page that does not answer, a certificate that ends,
 /// a page that waits for something. A paused page is paused on purpose and says nothing here.
-pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
-    ws.workspace
-        .page_rows(ws.today())
+pub(crate) fn lines(model: &Workspace, today: u32) -> Vec<Line> {
+    model
+        .page_rows(today)
         .into_iter()
         .filter(|row| row.level != Level::Ok && !row.paused)
         .map(|row| Line { id: format!("page:{}", row.id), level: row.level, source: row.name, words: row.state, fix: None, place: Place::Page(row.id) })
         .collect()
 }
 
-/// What the buttons of the Pages section do.
-pub(crate) fn reduce(ws: &mut Ws, act: PagesAct, out: &mut Vec<Effect>) {
-    let actor = ws.actor();
-    let today = ws.today();
-    match act {
+/// What the buttons of the Pages section do. `sheet` is the sheet of the pages that lies open, if one does.
+pub(crate) fn update(st: &mut PagesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&PageSheet>, msg: PagesAct) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    match msg {
         PagesAct::OpenPage(id) => {
-            ws.pages_ui.page = Some(id.clone());
-            if ws.phone {
-                ws.sheet = Sheet::Pages(PageSheet::Page { id });
+            st.page = Some(id.clone());
+            if f.phone {
+                cmds.push(Cmd::Open(PageSheet::Page { id }));
             }
         }
-        PagesAct::Sheet(sheet) => open_sheet(ws, sheet),
+        PagesAct::Sheet(sheet) => open_sheet(st, model, sheet, &mut cmds),
         PagesAct::Back(page) => {
-            ws.drafts.page_link.clear();
-            back_to(ws, page.as_deref());
+            st.drafts.link.clear();
+            back_to(f, page.as_deref(), &mut cmds);
         }
         PagesAct::AddVm => {
-            if !ws.may_change_pages() {
-                ws.notice = Some(Words::new("azworkspace-pages-not-allowed"));
-                return;
+            if !f.may_manage_servers(model) {
+                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pages-not-allowed"))));
+                return cmds;
             }
-            if ws.workspace.servers.len() >= ws.limits.servers {
-                ws.notice = Some(Words::new("azworkspace-limit-servers").arg("max", ws.limits.servers));
-                return;
+            if model.servers.len() >= f.limits.servers {
+                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-limit-servers").arg("max", f.limits.servers))));
+                return cmds;
             }
-            ws.drafts.server_role = Some(ServerRole::Pages);
-            crate::ws_actions::open_server_form(ws);
+            cmds.push(Cmd::Out(Out::AddServer(ServerRole::Pages)));
         }
-        PagesAct::OpenVm(id) => {
-            ws.open_section(Section::Servers);
-            ws.server_open = Some(id);
-        }
-        PagesAct::DraftMode(mode) => ws.pages_ui.mode = mode,
+        PagesAct::OpenVm(id) => cmds.push(Cmd::Out(Out::OpenServer(id))),
+        PagesAct::DraftMode(mode) => st.mode = mode,
         PagesAct::DraftVm(id) => {
-            if let Some(at) = ws.pages_ui.vms.iter().position(|v| *v == id) {
-                ws.pages_ui.vms.remove(at);
+            if let Some(at) = st.vms.iter().position(|v| *v == id) {
+                st.vms.remove(at);
             } else {
-                ws.pages_ui.vms.push(id);
+                st.vms.push(id);
             }
         }
         PagesAct::DraftNetwork(id) => {
-            if let Some(at) = ws.pages_ui.networks.iter().position(|n| *n == id) {
-                ws.pages_ui.networks.remove(at);
+            if let Some(at) = st.networks.iter().position(|n| *n == id) {
+                st.networks.remove(at);
             } else {
-                ws.pages_ui.networks.push(id);
+                st.networks.push(id);
             }
         }
-        PagesAct::SavePage => save_page(ws, &actor, today, out),
-        PagesAct::Enter => match ws.sheet.clone() {
-            Sheet::Pages(PageSheet::Add) => save_page(ws, &actor, today, out),
-            Sheet::Pages(PageSheet::Rename { .. }) => save_name(ws, &actor, today, out),
-            Sheet::Pages(PageSheet::Address { .. }) => save_address(ws, &actor, today, out),
-            Sheet::Pages(PageSheet::Link { .. }) => save_link(ws, &actor, today, out),
+        PagesAct::SavePage => save_page(st, model, f, sheet, &mut cmds),
+        PagesAct::Enter => match sheet {
+            Some(PageSheet::Add) => save_page(st, model, f, sheet, &mut cmds),
+            Some(PageSheet::Rename { .. }) => save_name(st, model, f, sheet, &mut cmds),
+            Some(PageSheet::Address { .. }) => save_address(st, model, f, sheet, &mut cmds),
+            Some(PageSheet::Link { .. }) => save_link(st, model, f, sheet, &mut cmds),
             _ => {}
         },
         PagesAct::Mode { page, mode } => {
-            let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.set_page_mode(&c, &page, mode);
+            let result = model.set_page_mode(&ctx(f), &page, mode);
             // a Proxy page has no share link: what the key store kept of it goes
-            if done(ws, result, |notes| notes, out) && mode == PageMode::Proxy {
-                keep_share(ws, &page, None, out);
+            if done(result, |notes| notes, &mut cmds) && mode == PageMode::Proxy {
+                keep_share(&page, None, &mut cmds);
             }
         }
         PagesAct::Vm { page, vm, on } => {
-            let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.set_page_vm(&c, &page, &vm, on);
-            done(ws, result, |()| Vec::new(), out);
+            let result = model.set_page_vm(&ctx(f), &page, &vm, on);
+            done(result, |()| Vec::new(), &mut cmds);
         }
-        PagesAct::SaveName => save_name(ws, &actor, today, out),
-        PagesAct::SaveAddress => save_address(ws, &actor, today, out),
-        PagesAct::SaveLink => save_link(ws, &actor, today, out),
+        PagesAct::SaveName => save_name(st, model, f, sheet, &mut cmds),
+        PagesAct::SaveAddress => save_address(st, model, f, sheet, &mut cmds),
+        PagesAct::SaveLink => save_link(st, model, f, sheet, &mut cmds),
         PagesAct::ClearLink(page) => {
-            let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.clear_page_link(&c, &page);
-            if done(ws, result, |()| Vec::new(), out) {
-                keep_share(ws, &page, None, out);
+            let result = model.clear_page_link(&ctx(f), &page);
+            if done(result, |()| Vec::new(), &mut cmds) {
+                keep_share(&page, None, &mut cmds);
             }
         }
         PagesAct::Pause { page, on } => {
-            let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.set_page_paused(&c, &page, on);
-            done(ws, result, |()| Vec::new(), out);
+            let result = model.set_page_paused(&ctx(f), &page, on);
+            done(result, |()| Vec::new(), &mut cmds);
         }
         PagesAct::RollBack(page) => {
-            let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.roll_back_page(&c, &page);
-            done(ws, result, |_| Vec::new(), out);
+            let result = model.roll_back_page(&ctx(f), &page);
+            done(result, |_| Vec::new(), &mut cmds);
         }
         PagesAct::SetLive { page, label } => {
-            let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.set_page_live(&c, &page, &label);
-            done(ws, result, |()| Vec::new(), out);
+            let result = model.set_page_live(&ctx(f), &page, &label);
+            done(result, |()| Vec::new(), &mut cmds);
         }
-        PagesAct::CopyLines(page) => match ws.workspace.page_wanted(&page) {
-            Ok(wanted) => out.push(Effect::Copy(zone_text(&wanted.records))),
-            Err(words) => ws.notice = Some(words),
+        PagesAct::CopyLines(page) => match model.page_wanted(&page) {
+            Ok(wanted) => cmds.push(Cmd::Copy(zone_text(&wanted.records))),
+            Err(words) => cmds.push(Cmd::Notice(Some(words))),
         },
         PagesAct::RemovePage(page) => {
-            let c = PagesCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.remove_page(&c, &page);
-            if done(ws, result, |()| Vec::new(), out) {
-                keep_share(ws, &page, None, out);
-                ws.sheet = Sheet::None;
+            let result = model.remove_page(&ctx(f), &page);
+            if done(result, |()| Vec::new(), &mut cmds) {
+                keep_share(&page, None, &mut cmds);
+                cmds.push(Cmd::Close);
             }
         }
     }
+    cmds
 }
 
 /// Every step of the form that adds a page, on a copy of the workspace.
@@ -324,80 +382,78 @@ fn try_add(
 }
 
 /// "Add the page" of the form: all of it, or none of it.
-fn save_page(ws: &mut Ws, actor: &str, today: u32, out: &mut Vec<Effect>) {
-    if !matches!(ws.sheet, Sheet::Pages(PageSheet::Add)) {
+fn save_page(st: &mut PagesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&PageSheet>, cmds: &mut Vec<Cmd>) {
+    if !matches!(sheet, Some(PageSheet::Add)) {
         return;
     }
-    let (file, name, address, link) = (ws.drafts.page_file.clone(), ws.drafts.page_name.clone(), ws.drafts.page_address.clone(), ws.drafts.page_link.clone());
+    let (file, name, address, link) = (st.drafts.file.clone(), st.drafts.name.clone(), st.drafts.address.clone(), st.drafts.link.clone());
     // the typed link is not kept as text, whatever comes of it
-    ws.drafts.page_link.clear();
-    let mut trial = ws.workspace.clone();
-    let c = PagesCtx { actor, today, limits: &ws.limits };
+    st.drafts.link.clear();
+    let mut trial = model.clone();
+    let c = ctx(f);
     // one network: the page is put in it without a question; from the second on the form asked
-    let pages_networks: Vec<Id> = ws.workspace.networks_of_kind(NetworkKind::Pages).iter().map(|n| n.id.clone()).collect();
-    let networks: Vec<Id> = if pages_networks.len() == 1 { pages_networks } else { ws.pages_ui.networks.clone() };
-    match try_add(&mut trial, &c, (&file, &name, &address, &link), ws.pages_ui.mode, (&ws.pages_ui.vms, &networks)) {
+    let pages_networks: Vec<Id> = model.networks_of_kind(NetworkKind::Pages).iter().map(|n| n.id.clone()).collect();
+    let networks: Vec<Id> = if pages_networks.len() == 1 { pages_networks } else { st.networks.clone() };
+    let tried = try_add(&mut trial, &c, (&file, &name, &address, &link), st.mode, (&st.vms, &networks));
+    match tried {
         Ok((id, notes, part)) => {
-            ws.workspace = trial;
-            ws.pages_ui.page = Some(id.clone());
-            ws.notice = first(notes);
-            out.push(Effect::Save);
+            *model = trial;
+            st.page = Some(id.clone());
+            cmds.push(Cmd::Notice(first(notes)));
+            cmds.push(Cmd::Save);
             if let Some(part) = part {
-                keep_share(ws, &id, Some(part), out);
+                keep_share(&id, Some(part), cmds);
             }
-            ws.drafts.page_file.clear();
-            ws.drafts.page_name.clear();
-            ws.drafts.page_address.clear();
-            ws.pages_ui.vms.clear();
-            ws.pages_ui.networks.clear();
-            let behind = ws.phone.then_some(id);
-            back_to(ws, behind.as_deref());
+            st.drafts.file.clear();
+            st.drafts.name.clear();
+            st.drafts.address.clear();
+            st.vms.clear();
+            st.networks.clear();
+            let behind = f.phone.then_some(id);
+            back_to(f, behind.as_deref(), cmds);
         }
-        Err(words) => ws.notice = Some(words),
+        Err(words) => cmds.push(Cmd::Notice(Some(words))),
     }
 }
 
 /// "Rename" of the name sheet.
-fn save_name(ws: &mut Ws, actor: &str, today: u32, out: &mut Vec<Effect>) {
-    let Sheet::Pages(PageSheet::Rename { id }) = ws.sheet.clone() else { return };
-    let typed = ws.drafts.page_name.clone();
-    let c = PagesCtx { actor, today, limits: &ws.limits };
-    let result = ws.workspace.rename_page(&c, &id, &typed);
-    if done(ws, result, |notes| notes, out) {
-        let behind = page_behind(ws);
-        back_to(ws, behind.as_deref());
+fn save_name(st: &mut PagesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&PageSheet>, cmds: &mut Vec<Cmd>) {
+    let Some(PageSheet::Rename { id }) = sheet else { return };
+    let typed = st.drafts.name.clone();
+    let result = model.rename_page(&ctx(f), id, &typed);
+    if done(result, |notes| notes, cmds) {
+        let behind = page_behind(f, st, model);
+        back_to(f, behind.as_deref(), cmds);
     }
 }
 
 /// "Save the address" of the address sheet.
-fn save_address(ws: &mut Ws, actor: &str, today: u32, out: &mut Vec<Effect>) {
-    let Sheet::Pages(PageSheet::Address { id }) = ws.sheet.clone() else { return };
-    let typed = ws.drafts.page_address.clone();
-    let c = PagesCtx { actor, today, limits: &ws.limits };
-    let result = ws.workspace.set_page_address(&c, &id, &typed);
-    if done(ws, result, |()| Vec::new(), out) {
-        let behind = page_behind(ws);
-        back_to(ws, behind.as_deref());
+fn save_address(st: &mut PagesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&PageSheet>, cmds: &mut Vec<Cmd>) {
+    let Some(PageSheet::Address { id }) = sheet else { return };
+    let typed = st.drafts.address.clone();
+    let result = model.set_page_address(&ctx(f), id, &typed);
+    if done(result, |()| Vec::new(), cmds) {
+        let behind = page_behind(f, st, model);
+        back_to(f, behind.as_deref(), cmds);
     }
 }
 
 /// "Use this link" of the link sheet: the link is read, the part that opens the page goes to the
 /// key store, and the text is cleared whether the link was taken or refused.
-fn save_link(ws: &mut Ws, actor: &str, today: u32, out: &mut Vec<Effect>) {
-    let Sheet::Pages(PageSheet::Link { id }) = ws.sheet.clone() else { return };
-    let typed = std::mem::take(&mut ws.drafts.page_link);
-    let c = PagesCtx { actor, today, limits: &ws.limits };
-    let result = ws.workspace.set_page_link(&c, &id, &typed);
+fn save_link(st: &mut PagesUi, model: &mut Workspace, f: &Facts<'_>, sheet: Option<&PageSheet>, cmds: &mut Vec<Cmd>) {
+    let Some(PageSheet::Link { id }) = sheet else { return };
+    let typed = std::mem::take(&mut st.drafts.link);
+    let result = model.set_page_link(&ctx(f), id, &typed);
     drop(typed);
     match result {
         Ok(part) => {
-            ws.notice = None;
-            out.push(Effect::Save);
-            keep_share(ws, &id, Some(part), out);
-            let behind = page_behind(ws);
-            back_to(ws, behind.as_deref());
+            cmds.push(Cmd::Notice(None));
+            cmds.push(Cmd::Save);
+            keep_share(id, Some(part), cmds);
+            let behind = page_behind(f, st, model);
+            back_to(f, behind.as_deref(), cmds);
         }
-        Err(words) => ws.notice = Some(words),
+        Err(words) => cmds.push(Cmd::Notice(Some(words))),
     }
 }
 

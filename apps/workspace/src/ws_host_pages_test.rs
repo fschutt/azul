@@ -1,9 +1,12 @@
+//! The pages screen inside the window: what a press does to the window as a whole (the sheet, the notice, the jobs, the
+//! other sections), as the person sees it. The screen alone is tested in `ws_pages_test`.
+
 use std::path::PathBuf;
 
-use azworkspace_core::{groups::day_of, limits::Limits, pages_sample::sample_with_pages};
+use azworkspace_core::{admin_model::ServerRole, checks::Level, groups::day_of, limits::Limits, pages::PageMode, pages_sample::sample_with_pages};
 
 use super::*;
-use crate::{ws::Services, ws_actions::Act};
+use crate::{ws::Services, ws_actions::Act, ws_lines::Place};
 
 const LINK: &str = "https://view.example.org/s/9f3a1c#k=2222222222222222222222222222222222222222222222222222222222222222";
 
@@ -106,21 +109,21 @@ fn a_press_on_a_page_opens_it_and_on_a_phone_as_a_sheet() {
 #[test]
 fn a_sheet_opens_with_its_form_empty_or_with_what_it_is_about() {
     let ws = with_sheet(PageSheet::Add);
-    assert!(ws.drafts.page_file.is_empty() && ws.drafts.page_name.is_empty() && ws.drafts.page_address.is_empty());
+    assert!(ws.pages_ui.drafts.file.is_empty() && ws.pages_ui.drafts.name.is_empty() && ws.pages_ui.drafts.address.is_empty());
     assert_eq!(ws.pages_ui.mode, PageMode::Link);
     let id = page(&ws, "Company site");
     let ws = with_sheet(PageSheet::Rename { id: id.clone() });
-    assert_eq!(ws.drafts.page_name, "Company site");
+    assert_eq!(ws.pages_ui.drafts.name, "Company site");
     let ws = with_sheet(PageSheet::Address { id });
-    assert_eq!(ws.drafts.page_address, "www.example.org");
+    assert_eq!(ws.pages_ui.drafts.address, "www.example.org");
 }
 
 #[test]
 fn opening_a_sheet_lets_go_of_a_link_that_was_typed_before() {
     let mut ws = window();
-    ws.drafts.page_link = LINK.to_string();
+    ws.pages_ui.drafts.link = LINK.to_string();
     go(&mut ws, PagesAct::Sheet(PageSheet::Add));
-    assert!(ws.drafts.page_link.is_empty());
+    assert!(ws.pages_ui.drafts.link.is_empty());
 }
 
 // ---- the mode, the machines ----
@@ -216,8 +219,8 @@ fn a_vm_is_opened_where_the_servers_are_looked_after() {
 #[test]
 fn a_link_page_is_added_with_its_link_and_the_part_that_opens_it_goes_to_the_key_store() {
     let mut ws = with_sheet(PageSheet::Add);
-    ws.drafts.page_file = "Report.sdt".to_string();
-    ws.drafts.page_link = LINK.to_string();
+    ws.pages_ui.drafts.file = "Report.sdt".to_string();
+    ws.pages_ui.drafts.link = LINK.to_string();
     let out = go(&mut ws, PagesAct::SavePage);
     assert_eq!(notice_key(&ws), None);
     assert_eq!(ws.sheet, Sheet::None);
@@ -227,7 +230,7 @@ fn a_link_page_is_added_with_its_link_and_the_part_that_opens_it_goes_to_the_key
     assert_eq!((link.tail.as_str(), link.store.as_str()), ("2222", "view.example.org"));
     assert_eq!(keeps(&out), vec![(format!("azlin-workspace-page-{id}"), true)]);
     assert!(out.contains(&Effect::Save));
-    assert!(ws.drafts.page_link.is_empty() && ws.drafts.page_file.is_empty());
+    assert!(ws.pages_ui.drafts.link.is_empty() && ws.pages_ui.drafts.file.is_empty());
     let saved = serde_json::to_string(&ws.workspace).expect("saved");
     assert!(!saved.contains("2222222222222222"), "no digit of the key is in the workspace");
 }
@@ -235,10 +238,10 @@ fn a_link_page_is_added_with_its_link_and_the_part_that_opens_it_goes_to_the_key
 #[test]
 fn a_proxy_page_is_added_with_its_address_and_machines() {
     let mut ws = with_sheet(PageSheet::Add);
-    ws.drafts.page_file = "Shop.sdt".to_string();
-    ws.drafts.page_name = "Shop".to_string();
+    ws.pages_ui.drafts.file = "Shop.sdt".to_string();
+    ws.pages_ui.drafts.name = "Shop".to_string();
     go(&mut ws, PagesAct::DraftMode(PageMode::Proxy));
-    ws.drafts.page_address = "shop.example.org".to_string();
+    ws.pages_ui.drafts.address = "shop.example.org".to_string();
     let (first, second) = (vm(&ws, "Pages VM 1"), vm(&ws, "Pages VM 2"));
     go(&mut ws, PagesAct::DraftVm(first.clone()));
     go(&mut ws, PagesAct::DraftVm(second.clone()));
@@ -254,27 +257,27 @@ fn a_proxy_page_is_added_with_its_address_and_machines() {
 #[test]
 fn a_form_that_is_refused_adds_nothing_at_all_and_keeps_what_was_typed() {
     let mut ws = with_sheet(PageSheet::Add);
-    ws.drafts.page_file = "Shop.sdt".to_string();
+    ws.pages_ui.drafts.file = "Shop.sdt".to_string();
     go(&mut ws, PagesAct::DraftMode(PageMode::Proxy));
-    ws.drafts.page_address = "198.51.100.7".to_string();
+    ws.pages_ui.drafts.address = "198.51.100.7".to_string();
     let before = ws.workspace.clone();
     let out = go(&mut ws, PagesAct::SavePage);
     assert_eq!(notice_key(&ws), Some("azworkspace-pages-address-invalid"));
     assert_eq!(ws.workspace, before, "not even the page itself: the form is all or nothing");
     assert!(out.is_empty());
     assert_eq!(ws.sheet, Sheet::Pages(PageSheet::Add));
-    assert_eq!(ws.drafts.page_file, "Shop.sdt");
+    assert_eq!(ws.pages_ui.drafts.file, "Shop.sdt");
 }
 
 #[test]
 fn a_link_that_is_refused_in_the_form_is_cleared_and_adds_nothing() {
     let mut ws = with_sheet(PageSheet::Add);
-    ws.drafts.page_file = "Report.sdt".to_string();
-    ws.drafts.page_link = "http://view.example.org/s/1".to_string();
+    ws.pages_ui.drafts.file = "Report.sdt".to_string();
+    ws.pages_ui.drafts.link = "http://view.example.org/s/1".to_string();
     let before = ws.workspace.clone();
     let out = go(&mut ws, PagesAct::SavePage);
     assert_eq!(notice_key(&ws), Some("azworkspace-pages-link-not-https"));
-    assert!(ws.drafts.page_link.is_empty(), "the text of a link does not stay");
+    assert!(ws.pages_ui.drafts.link.is_empty(), "the text of a link does not stay");
     assert_eq!(ws.workspace, before);
     assert!(out.is_empty());
 }
@@ -292,7 +295,7 @@ fn on_a_phone_a_page_that_was_added_is_shown_as_a_sheet() {
     ws.phone = true;
     ws.open_section(Section::Pages);
     go(&mut ws, PagesAct::Sheet(PageSheet::Add));
-    ws.drafts.page_file = "Report.sdt".to_string();
+    ws.pages_ui.drafts.file = "Report.sdt".to_string();
     go(&mut ws, PagesAct::SavePage);
     let id = page(&ws, "Report");
     assert_eq!(ws.sheet, Sheet::Pages(PageSheet::Page { id }));
@@ -301,12 +304,12 @@ fn on_a_phone_a_page_that_was_added_is_shown_as_a_sheet() {
 #[test]
 fn enter_in_a_field_presses_the_button_of_the_sheet() {
     let mut ws = with_sheet(PageSheet::Add);
-    ws.drafts.page_file = "Report.sdt".to_string();
+    ws.pages_ui.drafts.file = "Report.sdt".to_string();
     go(&mut ws, PagesAct::Enter);
     assert!(ws.workspace.pages.list.iter().any(|p| p.name == "Report"));
     let id = page(&ws, "Company site");
     let mut ws = with_sheet(PageSheet::Rename { id: id.clone() });
-    ws.drafts.page_name = "Our site".to_string();
+    ws.pages_ui.drafts.name = "Our site".to_string();
     go(&mut ws, PagesAct::Enter);
     assert_eq!(page(&ws, "Our site"), id);
     let mut ws = window();
@@ -323,11 +326,11 @@ fn a_page_is_renamed_and_a_name_that_is_taken_is_refused_inside_the_sheet() {
         page(&ws, "Company site")
     };
     let mut ws = with_sheet(PageSheet::Rename { id: id.clone() });
-    ws.drafts.page_name = "Documentation".to_string();
+    ws.pages_ui.drafts.name = "Documentation".to_string();
     go(&mut ws, PagesAct::SaveName);
     assert_eq!(notice_key(&ws), Some("azworkspace-pages-name-exists"));
     assert_eq!(ws.sheet, Sheet::Pages(PageSheet::Rename { id: id.clone() }));
-    ws.drafts.page_name = "Our site".to_string();
+    ws.pages_ui.drafts.name = "Our site".to_string();
     let out = go(&mut ws, PagesAct::SaveName);
     assert!(out.contains(&Effect::Save));
     assert_eq!(ws.sheet, Sheet::None);
@@ -341,10 +344,10 @@ fn an_address_is_saved_or_refused_in_the_words_of_the_model() {
         page(&ws, "Company site")
     };
     let mut ws = with_sheet(PageSheet::Address { id: id.clone() });
-    ws.drafts.page_address = "docs.example.org".to_string();
+    ws.pages_ui.drafts.address = "docs.example.org".to_string();
     go(&mut ws, PagesAct::SaveAddress);
     assert_eq!(notice_key(&ws), Some("azworkspace-pages-address-exists"));
-    ws.drafts.page_address = "Site.Example.org".to_string();
+    ws.pages_ui.drafts.address = "Site.Example.org".to_string();
     go(&mut ws, PagesAct::SaveAddress);
     assert_eq!(ws.workspace.page(&id).map(|p| p.address.as_str()), Some("site.example.org"));
     assert_eq!(ws.sheet, Sheet::None);
@@ -357,9 +360,9 @@ fn a_link_is_read_the_part_that_opens_the_page_goes_to_the_key_store_and_the_tex
         page(&ws, "Handbook")
     };
     let mut ws = with_sheet(PageSheet::Link { id: id.clone() });
-    ws.drafts.page_link = LINK.to_string();
+    ws.pages_ui.drafts.link = LINK.to_string();
     let out = go(&mut ws, PagesAct::SaveLink);
-    assert!(ws.drafts.page_link.is_empty());
+    assert!(ws.pages_ui.drafts.link.is_empty());
     assert_eq!(keeps(&out), vec![(format!("azlin-workspace-page-{id}"), true)]);
     assert!(out.contains(&Effect::Save));
     assert_eq!(ws.sheet, Sheet::None);
@@ -373,10 +376,10 @@ fn a_link_that_is_refused_is_cleared_too_and_nothing_goes_to_the_key_store() {
         page(&ws, "Handbook")
     };
     let mut ws = with_sheet(PageSheet::Link { id: id.clone() });
-    ws.drafts.page_link = "https://view.example.org/s/1#k=abc".to_string();
+    ws.pages_ui.drafts.link = "https://view.example.org/s/1#k=abc".to_string();
     let out = go(&mut ws, PagesAct::SaveLink);
     assert_eq!(notice_key(&ws), Some("azworkspace-pages-link-key"));
-    assert!(ws.drafts.page_link.is_empty());
+    assert!(ws.pages_ui.drafts.link.is_empty());
     assert!(out.is_empty());
     assert!(ws.workspace.page(&id).is_some_and(|p| p.link.is_none()));
     assert_eq!(ws.sheet, Sheet::Pages(PageSheet::Link { id }));
@@ -385,9 +388,9 @@ fn a_link_that_is_refused_is_cleared_too_and_nothing_goes_to_the_key_store() {
 #[test]
 fn leaving_the_link_sheet_lets_go_of_what_was_typed() {
     let mut ws = with_sheet(PageSheet::Link { id: "pag-1".to_string() });
-    ws.drafts.page_link = LINK.to_string();
+    ws.pages_ui.drafts.link = LINK.to_string();
     go(&mut ws, PagesAct::Back(None));
-    assert!(ws.drafts.page_link.is_empty());
+    assert!(ws.pages_ui.drafts.link.is_empty());
     assert_eq!(ws.sheet, Sheet::None);
 }
 
@@ -399,7 +402,7 @@ fn a_phone_goes_back_to_the_page_after_a_sheet() {
     let id = page(&ws, "Company site");
     go(&mut ws, PagesAct::OpenPage(id.clone()));
     go(&mut ws, PagesAct::Sheet(PageSheet::Address { id: id.clone() }));
-    ws.drafts.page_address = "site.example.org".to_string();
+    ws.pages_ui.drafts.address = "site.example.org".to_string();
     go(&mut ws, PagesAct::SaveAddress);
     assert_eq!(ws.sheet, Sheet::Pages(PageSheet::Page { id: id.clone() }));
     go(&mut ws, PagesAct::Sheet(PageSheet::Versions { id: id.clone() }));

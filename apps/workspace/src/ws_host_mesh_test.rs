@@ -1,6 +1,10 @@
+//! The mesh screen inside the window: the buttons are pressed through the host, the workers are run in place, the answers are read
+//! in the window.
+
 use std::{path::PathBuf, sync::Arc};
 
 use azworkspace_core::{
+    checks::Level,
     groups::day_of,
     limits::Limits,
     mesh::{JoinRequest, MachineState, UpdateState},
@@ -14,6 +18,8 @@ use crate::{
     ws_actions::{reduce as reduce_act, Act},
     ws_backends::{stand_in, Backends},
     ws_e2e::press,
+    ws_lines::Place,
+    ws_mesh::{name, LOOK_EVERY_SECS},
 };
 
 /// The sample with a mesh of runners and the stand-in mesh of the sample: three machines and one request to join.

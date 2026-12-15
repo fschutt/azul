@@ -1,14 +1,29 @@
 use std::{path::PathBuf, sync::Arc};
 
+use azul_appkit::{l10n::t, pieces};
 use azworkspace_core::{
     groups::day_of,
     limits::Limits,
     networks_sample::{sample_world, SAMPLE_SECONDS},
     pages_backend_fake::{FakePages, Health},
+    pages::PageRow,
+    pages_net::ProxyReport,
 };
 
 use super::*;
-use crate::{has_id, ws::{Services, Sheet}, ws_e2e::press};
+use crate::{
+    has_id,
+    ws::{Services, Sheet},
+    ws_actions::Act,
+    ws_deploy::{SourceKind, MINUTE_CHOICES},
+    ws_deploy_ui::{qr, report_line},
+    ws_e2e::press,
+};
+
+/// A button of the calls to the machines as an `Act`.
+fn act(a: DeployAct) -> Act {
+    Act::Deploy(a)
+}
 
 fn app() -> RefAny {
     RefAny::new(())
@@ -77,12 +92,12 @@ fn shown(ws: &Ws, sheet: &DeploySheet) -> (&'static str, Dom) {
 fn a_rollout_and_a_server_that_does_not_agree_are_chips_of_the_row() {
     let _words = crate::l10n::in_english();
     let (ws, _machines) = window();
-    let dom = pieces::column("", chips(&row_of(&ws, "Company site")));
+    let dom = pieces::column("", ws_deploy_ui::chips(&row_of(&ws, "Company site")));
     let said = said_on(&dom);
     assert!(said.contains("v5") && said.contains("25"), "{said}");
-    assert_eq!(chips(&row_of(&ws, "Company site")).len(), 2, "the rollout and the problem");
-    assert!(chips(&row_of(&ws, "Documentation")).is_empty());
-    assert!(chips(&row_of(&ws, "Handbook")).is_empty(), "a page that no machine serves has none");
+    assert_eq!(ws_deploy_ui::chips(&row_of(&ws, "Company site")).len(), 2, "the rollout and the problem");
+    assert!(ws_deploy_ui::chips(&row_of(&ws, "Documentation")).is_empty());
+    assert!(ws_deploy_ui::chips(&row_of(&ws, "Handbook")).is_empty(), "a page that no machine serves has none");
 }
 
 #[test]
@@ -93,7 +108,7 @@ fn a_version_that_waits_without_a_rollout_is_a_chip_too() {
     if let Some(page) = ws.workspace.pages.list.iter_mut().find(|p| p.id == id) {
         page.rollout = None;
     }
-    let chips = chips(&row_of(&ws, "Company site"));
+    let chips = ws_deploy_ui::chips(&row_of(&ws, "Company site"));
     assert!(!chips.is_empty());
     assert!(said_on(&pieces::column("", chips)).contains("v5"));
 }
@@ -369,5 +384,5 @@ fn a_dead_machine_shows_in_the_part_as_a_red_line() {
 #[test]
 fn the_tag_of_a_live_version_has_its_words() {
     let _words = crate::l10n::in_english();
-    assert!(said_on(&live_tag("v4")).contains("v4"));
+    assert!(said_on(&ws_deploy_ui::live_tag("v4")).contains("v4"));
 }

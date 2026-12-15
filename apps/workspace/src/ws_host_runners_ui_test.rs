@@ -1,10 +1,17 @@
+//! The pages of the Runners section inside the window.
+
 use std::path::PathBuf;
 
 use azul_appkit::azlin_config::AzlinConfig;
 use azworkspace_core::{groups::day_of, limits::Limits, runners_sample::sample_with_runners};
 
 use super::*;
-use crate::{has_id, ws::Services, ws_nav::Section};
+use crate::{
+    has_id,
+    ws::Services,
+    ws_host::{facts, Pre},
+    ws_nav::Section,
+};
 
 /// A window on the Runners section, tab `tab`, on the sample with runners.
 fn manager(tab: usize) -> Manager {
@@ -20,6 +27,13 @@ fn manager(tab: usize) -> Manager {
 
 fn app() -> RefAny {
     RefAny::new(())
+}
+
+/// The card of one runner, as the window hands it to the screen.
+fn runner_card(ws: &Ws, app: &RefAny, id: &str) -> Dom {
+    let pre = Pre::of(ws);
+    let f = facts!(ws, pre, ws.view() == View::Runners);
+    ws_runners_ui::runner_card(&ws.workspace, &f, app, id)
 }
 
 fn first_runner(m: &Manager) -> String {
@@ -126,11 +140,11 @@ fn the_compute_line_says_off_idle_or_always() {
     let _words = crate::l10n::in_english();
     let mut m = manager(0);
     let (first, second) = (m.ws.workspace.runner_servers()[0].id.clone(), m.ws.workspace.runner_servers()[1].id.clone());
-    assert_eq!(compute_line(&m.ws, &first), "Confidential compute is off for this runner.");
-    assert_eq!(compute_line(&m.ws, &second), "Confidential compute enabled when runner is idle.");
+    assert_eq!(ws_runners_ui::compute_line(&m.ws.workspace, &first), "Confidential compute is off for this runner.");
+    assert_eq!(ws_runners_ui::compute_line(&m.ws.workspace, &second), "Confidential compute enabled when runner is idle.");
     let mut out = Vec::new();
-    crate::ws_runners::reduce(&mut m.ws, RunnersAct::ComputeIdle { runner: second.clone(), idle_only: false }, &mut out);
-    assert_eq!(compute_line(&m.ws, &second), "Confidential compute is on for this runner, also while it works.");
+    crate::ws_host_runners::reduce(&mut m.ws, RunnersAct::ComputeIdle { runner: second.clone(), idle_only: false }, &mut out);
+    assert_eq!(ws_runners_ui::compute_line(&m.ws.workspace, &second), "Confidential compute is on for this runner, also while it works.");
 }
 
 // ---- the secrets ----
@@ -214,15 +228,15 @@ fn with_no_runner_the_compute_page_points_to_the_runners_tab() {
 #[test]
 fn a_switch_has_the_id_it_was_given_whether_it_may_be_pressed_or_not() {
     for enabled in [true, false] {
-        let dom = switch(&app(), "workspace-test-switch", "Builds the programs", true, act(RunnersAct::Understood(true)), enabled);
+        let dom = ws_runners_ui::switch(&app(), "workspace-test-switch", "Builds the programs", true, ws_runners_ui::act(RunnersAct::Understood(true)), enabled);
         assert!(has_id(&dom, "workspace-test-switch"));
     }
 }
 
 #[test]
 fn the_names_of_the_runners_of_a_secret_are_one_text() {
-    assert_eq!(names(&["Build runner 1".to_string(), "Test runner".to_string()]), "Build runner 1, Test runner");
-    assert_eq!(names(&[]), "");
+    assert_eq!(ws_runners_ui::names(&["Build runner 1".to_string(), "Test runner".to_string()]), "Build runner 1, Test runner");
+    assert_eq!(ws_runners_ui::names(&[]), "");
 }
 
 #[test]
@@ -230,8 +244,8 @@ fn the_title_of_a_sheet_is_the_name_of_what_it_is_about() {
     let _words = crate::l10n::in_english();
     let m = manager(0);
     let secret = m.ws.workspace.runners.secrets[0].id.clone();
-    assert_eq!(title_of(&m.ws, &RunnerSheet::RemoveSecret { id: secret }), "Pages deploy key");
-    assert_eq!(title_of(&m.ws, &RunnerSheet::Agent), "");
-    assert_eq!(title_of(&m.ws, &RunnerSheet::Secret { rename: None }), "");
-    assert_eq!(title_of(&m.ws, &RunnerSheet::Runner { id: first_runner(&m) }), "Build runner 1");
+    assert_eq!(ws_runners_ui::title_of(&m.ws.workspace, &RunnerSheet::RemoveSecret { id: secret }), "Pages deploy key");
+    assert_eq!(ws_runners_ui::title_of(&m.ws.workspace, &RunnerSheet::Agent), "");
+    assert_eq!(ws_runners_ui::title_of(&m.ws.workspace, &RunnerSheet::Secret { rename: None }), "");
+    assert_eq!(ws_runners_ui::title_of(&m.ws.workspace, &RunnerSheet::Runner { id: first_runner(&m) }), "Build runner 1");
 }
