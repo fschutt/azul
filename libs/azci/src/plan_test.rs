@@ -1398,3 +1398,90 @@ fn the_plan_counts_the_steps_of_all_its_jobs() {
         "steps: 4 of 6 can run in WASM, 1 only on a node that allows native steps, 1 cannot, 0 are unsure, 0 are skipped by their `if` (azci plan --steps lists them)\n"
     );
 }
+
+const KVM_FLOW: &str = "jobs:
+  vm:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: qemu-system-x86_64 -enable-kvm -m 1G disk.img
+  plain:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: git status
+";
+
+const KVM_COSTS: &str = "[meta]
+runs = [1]
+[seconds]
+\"vm\" = 60
+\"plain\" = 10
+";
+
+const KVM_NODES: &str = "[[node]]
+arch = \"x64\"
+name = \"plain\"
+cores = 8
+tools = [\"git\"]
+[[node]]
+arch = \"x64\"
+name = \"kvm\"
+cores = 8
+kvm = true
+tools = [\"git\"]
+";
+
+#[test]
+fn a_job_that_needs_kvm_goes_to_a_node_with_kvm() {
+    let network = FakeNetwork::parse(KVM_NODES, "n.toml").unwrap();
+    assert_eq!(network.nodes.iter().map(|n| n.kvm).collect::<Vec<_>>(), [false, true]);
+    let plan = plan_of(KVM_FLOW, KVM_COSTS, KVM_NODES, &Model::default());
+    assert_eq!(plan.placed_count(), 2);
+    assert_eq!(node_of(&plan, "vm"), "kvm");
+    assert!(plan.jobs[index(&plan, "vm")].kvm && !plan.jobs[index(&plan, "vm")].native);
+    assert!(!plan.jobs[index(&plan, "plain")].kvm);
+}
+
+#[test]
+fn without_a_node_with_kvm_the_job_cannot_run_and_the_plan_says_why() {
+    let nodes = "[[node]]\narch = \"x64\"\nname = \"plain\"\ncores = 8\ntools = [\"git\"]\n";
+    let plan = plan_of(KVM_FLOW, KVM_COSTS, nodes, &Model::default());
+    assert_eq!(plan.unrunnable.len(), 1);
+    assert_eq!(plan.jobs[plan.unrunnable[0].0].name, "vm");
+    assert_eq!(plan.unrunnable[0].1.len(), 1);
+    assert!(plan.unrunnable[0].1[0].starts_with("no node has /dev/kvm"), "{:?}", plan.unrunnable);
+    // with a node that is not of the right kind next to a node with kvm, the node without says why it was passed over
+    let scheduler_nodes = FakeNetwork::parse(KVM_NODES, "n.toml").unwrap().nodes;
+    let job = plan.jobs[index(&plan, "vm")].clone();
+    let model = Model::default();
+    let costs = Costs::default();
+    let scheduler = Scheduler { nodes: &scheduler_nodes, model: &model, costs: &costs, state: Vec::new(), pools: BTreeMap::new(), groups: BTreeMap::new() };
+    assert_eq!(scheduler.why_not(&job, &scheduler_nodes[0]).as_deref(), Some("a step needs /dev/kvm: only a node with kvm = true can take the job"));
+    assert_eq!(scheduler.why_not(&job, &scheduler_nodes[1]), None);
+}
+
+#[test]
+fn a_node_says_in_its_facts_whether_it_has_kvm() {
+    let base = "cores=4\nmemory_mb=8192\nos=linux\narch=x64\ntools=git\n";
+    assert!(parse_facts("n", &format!("{base}kvm=yes\nkvm_why=/dev/kvm opens for reading and writing by this user\n")).unwrap().kvm);
+    assert!(!parse_facts("n", &format!("{base}kvm=no\nkvm_why=there is no /dev/kvm on this machine\n")).unwrap().kvm);
+    assert!(!parse_facts("n", base).unwrap().kvm, "a node of an older build says nothing, so it has none");
+    // what this machine prints has the two lines, and reads back as what the probe says
+    let text = facts_text();
+    assert!(text.lines().any(|l| l == "kvm=yes" || l == "kvm=no"), "{text}");
+    assert!(text.lines().any(|l| l.starts_with("kvm_why=")), "{text}");
+    assert_eq!(parse_facts("here", &text).unwrap().kvm, crate::kvm::probe().usable);
+}
+
+#[test]
+fn a_command_that_needs_kvm_is_planned_on_a_node_with_kvm_only() {
+    let costs = Costs::parse(COSTS, "c.toml").unwrap();
+    let options = Arguments { seconds: Some(60), ..Arguments::default() };
+    let command = "qemu-system-x86_64 -enable-kvm -m 1G disk.img";
+    let with = FakeNetwork::parse(KVM_NODES, "n.toml").unwrap();
+    assert_eq!(plan_command(&options, command, &catalogue(), &costs, &with).unwrap(), 0);
+    let without = FakeNetwork::parse("[[node]]\narch = \"x64\"\nname = \"plain\"\ncores = 8\n", "n.toml").unwrap();
+    assert_eq!(plan_command(&options, command, &catalogue(), &costs, &without).unwrap(), 3);
+    // the same words inside bash -c, and a command with no flag for it
+    assert_eq!(plan_command(&options, "bash -c 'qemu-kvm disk.img'", &catalogue(), &costs, &without).unwrap(), 3);
+    assert_eq!(plan_command(&options, "git status", &catalogue(), &costs, &without).unwrap(), 0);
+}

@@ -121,6 +121,8 @@ pub struct NodeReport {
     pub native: bool,
     /// The steps that run natively here run in the lockdown.
     pub lockdown: bool,
+    /// The node has `/dev/kvm` that its user opens: it can take a job whose steps start a guest with KVM.
+    pub kvm: bool,
     /// How a step runs here. Only a plan with a lane model (`--lanes`) looks at it: a `Wasm` node takes the wasm speed
     /// ratio, and a job with a crate over the cap needs the native lane there.
     pub lane: Lane,
@@ -160,6 +162,7 @@ impl NodeReport {
             state: State::Open,
             native: false,
             lockdown: false,
+            kvm: false,
             lane: Lane::Wasm,
             tools: BTreeSet::new(),
             warm: BTreeSet::new(),
@@ -302,6 +305,7 @@ impl FakeNetwork {
     /// tier = "own"        # own | team | cloud
     /// native = false      # steps that run natively (brew, codesign) are allowed here
     /// lockdown = false    # and they run in the lockdown (the native lane needs it)
+    /// kvm = false         # the node has /dev/kvm that its user opens (azci kvm test): it takes jobs whose steps start a guest with KVM
     /// lane = "wasm"       # wasm (an azci node) or native (a hosted runner); the default is native for tier cloud, wasm otherwise
     /// tools = ["cargo", "git"]
     /// state = "open"      # open | draining | closed
@@ -373,6 +377,7 @@ impl FakeNetwork {
                 node.link_mbps = number_of(entry, "link_mbps").unwrap_or(1000).clamp(1, 1_000_000) as u32;
                 node.native = entry.get("native").and_then(|v| v.as_bool()).unwrap_or(false);
                 node.lockdown = entry.get("lockdown").and_then(|v| v.as_bool()).unwrap_or(false);
+                node.kvm = entry.get("kvm").and_then(|v| v.as_bool()).unwrap_or(false);
                 node.lane = match text_of(entry, "lane").as_deref() {
                     None if tier == Tier::Cloud => Lane::Native,
                     None | Some("wasm") => Lane::Wasm,
@@ -555,6 +560,7 @@ pub fn local_report() -> NodeReport {
     let mut report = NodeReport::new("here", this_os(), this_arch(), cores);
     report.memory_mb = memory_mb();
     report.tools = local_tools();
+    report.kvm = crate::kvm::probe().usable;
     report
 }
 
@@ -562,12 +568,13 @@ pub fn local_report() -> NodeReport {
 pub fn facts_text() -> String {
     let report = local_report();
     format!(
-        "cores={}\nmemory_mb={}\nos={}\narch={}\ntools={}\n{}",
+        "cores={}\nmemory_mb={}\nos={}\narch={}\ntools={}\n{}{}",
         report.cores,
         report.memory_mb,
         os_name(report.os),
         arch_name(report.arch),
         report.tools.iter().cloned().collect::<Vec<_>>().join(","),
+        crate::kvm::facts_lines(&crate::kvm::probe()),
         crate::update::facts_lines()
     )
 }
@@ -589,6 +596,7 @@ pub fn parse_facts(name: &str, text: &str) -> Option<NodeReport> {
         .filter(|t| !t.is_empty())
         .map(String::from)
         .collect();
+    report.kvm = value("kvm") == Some("yes");
     Some(report)
 }
 
@@ -827,6 +835,8 @@ pub struct PlanJob {
     pub arch: Arch,
     /// A step runs natively: only a node of that system and architecture that allows it can take the job.
     pub native: bool,
+    /// A step needs `/dev/kvm`: only a node with `kvm = true` can take the job.
+    pub kvm: bool,
     /// Why no node can run it, if so.
     pub blocked: Vec<String>,
     /// `strategy.max-parallel` of the job: the cells with the same `key` never run more at a time.
@@ -969,7 +979,7 @@ pub fn jobs_and_drops(
             by_id.insert(job.id.clone(), Vec::new());
             continue;
         }
-        let (mut blocked, mut native) = (Vec::new(), false);
+        let (mut blocked, mut native, mut kvm) = (Vec::new(), false, false);
         let mut tools = BTreeSet::new();
         for finding in findings.get(job.id.as_str()).into_iter().flatten() {
             match finding.verdict {
@@ -979,6 +989,7 @@ pub fn jobs_and_drops(
                         blocked.push(line);
                     }
                 }
+                Verdict::Native if finding.kvm => kvm = true,
                 Verdict::Native => native = true,
                 Verdict::Unsure => {}
                 Verdict::Ok | Verdict::Patched => {
@@ -1032,6 +1043,7 @@ pub fn jobs_and_drops(
                 os: job.platform.os,
                 arch: job.platform.arch,
                 native,
+                kvm,
                 blocked: blocked.clone(),
                 max_parallel: job.max_parallel,
                 tools: tools.clone(),
@@ -1379,6 +1391,9 @@ impl Scheduler<'_> {
         if node.same_os && !arch_fits(job, node) {
             return Some(format!("it is {} and the job runs on {}", arch_name(node.arch), arch_name(job.arch)));
         }
+        if job.kvm && !node.kvm {
+            return Some("a step needs /dev/kvm: only a node with kvm = true can take the job".to_string());
+        }
         if job.native && !(node.native && node.os == job.os) {
             return Some(format!("a step runs natively: only a {} node that allows it can take the job", os_name(job.os)));
         }
@@ -1669,10 +1684,13 @@ pub fn schedule(
             // every node takes only jobs of its own system, and none has the system of this job: one reason for all of them
             let by_system = job.os != Os::Unknown && nodes.iter().all(|node| node.same_os && node.os != job.os);
             let by_arch = job.arch != Arch::Unknown && nodes.iter().all(|node| node.same_os && node.arch != job.arch);
+            let by_kvm = job.kvm && nodes.iter().all(|node| !node.kvm);
             let mut why: Vec<String> = if by_system {
                 vec![format!("no node runs {} jobs", os_name(job.os))]
             } else if by_arch {
                 vec![format!("no node runs {} jobs", arch_name(job.arch))]
+            } else if by_kvm {
+                vec!["no node has /dev/kvm: a step starts a guest with KVM, and only a node with kvm = true takes the job".to_string()]
             } else {
                 nodes.iter().filter_map(|node| scheduler.why_not(job, node).map(|r| format!("{}: {r}", node.name))).take(3).collect()
             };
@@ -2575,9 +2593,18 @@ fn plan_command(options: &Arguments, command: &str, catalogue: &Catalogue, costs
     let commands = crate::shell::commands(command, crate::shell::Shell::Bash);
     let lanes = lanes_of(options)?;
     let mut tools = BTreeSet::new();
-    let (mut blocked, mut native) = (Vec::new(), false);
+    let (mut blocked, mut native, mut kvm) = (Vec::new(), false, false);
     for item in &commands {
         if item.kind != crate::shell::Kind::Program {
+            continue;
+        }
+        let wants = crate::kvm::needs(item);
+        let name = item.program.rsplit('/').next().unwrap_or(&item.program);
+        kvm |= wants.iter().any(|w| w.want == crate::kvm::Want::Kvm);
+        for want in wants.iter().filter(|w| w.want == crate::kvm::Want::Kernel) {
+            blocked.push(format!("{}: {}", want.program, want.note));
+        }
+        if wants.iter().any(|w| w.replaces && w.program == name) {
             continue;
         }
         let (verdict, note) = check::program_check(catalogue, &item.program);
@@ -2613,6 +2640,7 @@ fn plan_command(options: &Arguments, command: &str, catalogue: &Catalogue, costs
         os: this_os(),
         arch: this_arch(),
         native,
+        kvm,
         blocked: blocked.clone(),
         max_parallel: None,
         tools,
