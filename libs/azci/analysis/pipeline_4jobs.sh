@@ -16,7 +16,8 @@
 # What differs from a job at GitHub: the toolchain and the crates are fetched before the passes (GitHub's job downloads them inside its steps),
 # so the step "Install Rust" is not comparable; the steps that cache, upload or download are skipped by azci job (it says so in the step).
 # RECORD=<job> adds a recorded rep of that job in the guest (phase G; the trace of the engine, summed up by libs/azci-tools/record/trace-aggregate.py into
-# azci-out/pipeline/record-<job>). Not here: the Wasmer patches. STORE_RUN names the run whose folder store gives the tools of G. The guest needs a runner
+# azci-out/pipeline/record-<job>). Not here: the Wasmer patches. STORE_RUN names the run whose folder store gives the tools of G; TOOLS_URL (for
+# example https://tools.azlin.io) takes them from the store that is served instead. The guest needs a runner
 # whose system runs the engine of the store: ubuntu-24.04 (ubuntu-22.04 did not: run 49382620914).
 set -u
 LABEL=${1:-run}
@@ -156,16 +157,29 @@ fi
 
 # ---- G: the same jobs in a guest, with the tools of a folder store, every step tried
 guest() {
-  local base="$W/guest" store tools t
+  local base="$W/guest" store index tools t
   local targs=()
   mkdir -p "$base/folder"
-  gh run download "$STORE_RUN" --repo fschutt/azul -n remote-Linux -D "$base/folder" > "$OUT/store-download.txt" 2>&1
-  store="$base/folder/azci-store"
-  if [ ! -f "$store/index.json" ]; then
-    note "guest: the folder store of run $STORE_RUN is not there: $(head -n 3 "$OUT/store-download.txt" | tr '\n' ' ' | cut -c1-200)"
-    return
+  if [ -n "${TOOLS_URL:-}" ]; then
+    # the tools of the store that is served (the Worker): one request for the index here, the files by `azci setup` and the job
+    store="$TOOLS_URL"
+    index="$base/index.json"
+    curl -sS -m 60 -o "$index" "$TOOLS_URL/v1/index.json" > "$OUT/store-download.txt" 2>&1
+    if [ ! -s "$index" ]; then
+      note "guest: the index of $TOOLS_URL is not there: $(head -n 3 "$OUT/store-download.txt" | tr '\n' ' ' | cut -c1-200)"
+      return
+    fi
+    note "guest: tool store $TOOLS_URL, index $(wc -c < "$index" | tr -d ' ') bytes, sha384 $(sha384sum "$index" | cut -c1-24)"
+  else
+    gh run download "$STORE_RUN" --repo fschutt/azul -n remote-Linux -D "$base/folder" > "$OUT/store-download.txt" 2>&1
+    store="$base/folder/azci-store"
+    index="$store/index.json"
+    if [ ! -f "$index" ]; then
+      note "guest: the folder store of run $STORE_RUN is not there: $(head -n 3 "$OUT/store-download.txt" | tr '\n' ' ' | cut -c1-200)"
+      return
+    fi
   fi
-  tools=$(python3 -I - "$store/index.json" <<'PY'
+  tools=$(python3 -I - "$index" <<'PY'
 import json, sys
 index = json.load(open(sys.argv[1]))
 have = sorted({row.get("name") for row in index.get("tools", []) if row.get("name")})
@@ -173,7 +187,7 @@ print("HAVE " + " ".join(have))
 print("ASK " + " ".join(n for n in ["rustc", "cargo", "tar", "awk", "grep", "sed", "find", "diff", "python"] if n in have))
 PY
 )
-  note "guest: store of run $STORE_RUN, $(ls "$store/blobs" | wc -l) blobs; $(echo "$tools" | grep '^HAVE ' | cut -c1-300)"
+  note "guest: store ${TOOLS_URL:-of run $STORE_RUN}; $(echo "$tools" | grep '^HAVE ' | cut -c1-300)"
   for t in $(echo "$tools" | grep '^ASK ' | cut -d' ' -f2-); do targs+=(--tool "$t"); done
   note "guest: tools asked for: ${targs[*]:-none}"
   (
