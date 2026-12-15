@@ -448,6 +448,7 @@ test result: FAILED. 3 passed; 2 failed; 0 ignored
 LOGEOF
 block wait-failed "$A" wait 26 --json --timeout 5
 note "wait 26 --json: exit $(code_of wait-failed), $(lines_of wait-failed) line(s) (1 wanted); $(grep -o '"failed_tests":\[[^]]*\]' "$OUT/wait-failed.txt") $(grep -o '"failed_tests_more":[0-9]*' "$OUT/wait-failed.txt"); the forged name is in the answer $(grep -c 'forged::inside_output' "$OUT/wait-failed.txt") time(s) (0 wanted)"
+grep -v '^exit ' "$OUT/wait-failed.txt" | head -n 1 | cut -c1-700 | sed 's/^/AGENTPROOF   wait-failed: /'
 note "wait 26 --json, the fields of the job: $(grep -v '^exit ' "$OUT/wait-failed.txt" | head -n 1 | python3 -I -c 'import json,sys; d=json.loads(sys.stdin.read()); print(sorted(d), sorted(d["jobs"][0]))')"
 
 # a command that needs /dev/kvm: azci run refuses it before a job exists, and `azci kvm test` measures this machine. qemu is installed first
@@ -466,7 +467,11 @@ else
   note "apt-get install qemu-system-x86: not run (no apt-get, no sudo without a password, or not Linux)"
 fi
 note "qemu on this machine: $(command -v qemu-system-x86_64 || echo none); $(qemu-system-x86_64 --version 2> /dev/null | head -n 1)"
-note "/dev/kvm: $(ls -l /dev/kvm 2>&1 | cut -c1-120); this user: $(id | cut -c1-160)"
+if [ -e /dev/kvm ]; then
+  note "/dev/kvm: $(ls -l /dev/kvm 2>&1 | cut -c1-120); this user: $(id | cut -c1-160)"
+else
+  note "/dev/kvm: not run on this part: no /dev/kvm on the runner; this user: $(id | cut -c1-160)"
+fi
 note "the CPU flags: $(grep -m1 '^flags' /proc/cpuinfo 2> /dev/null | tr ' ' '\n' | grep -E '^(vmx|svm|hypervisor)$' | tr '\n' ' ')"
 jobs_before=$(ls "$H/jobs" | wc -l | tr -d ' ')
 block run-kvm "$A" run -- 'qemu-system-x86_64 -enable-kvm -m 1G disk.img'
@@ -480,11 +485,24 @@ note "azci kvm test --accel tcg: exit $(code_of kvm-flag) (2 wanted: no flag cho
 block kvm-test "$A" kvm test --json
 note "azci kvm test --json on this runner (measured; exit 0 only when the guest booted with KVM): exit $(code_of kvm-test)"
 grep -v '^exit ' "$OUT/kvm-test.txt" | cut -c1-900 | sed 's/^/AGENTPROOF   kvm-test: /'
-if [ -n "${PROOF_KVM_CHMOD:-}" ] && [ -e /dev/kvm ] && sudo -n true 2> /dev/null; then
-  sudo -n chmod 666 /dev/kvm
-  block kvm-test-open "$A" kvm test --json
-  note "azci kvm test --json after the chmod of /dev/kvm (the step of the GitHub documentation; measured): exit $(code_of kvm-test-open)"
-  grep -v '^exit ' "$OUT/kvm-test-open.txt" | cut -c1-900 | sed 's/^/AGENTPROOF   kvm-test-open: /'
+# the step of the GitHub documentation for /dev/kvm, only here in the proof script (azci never calls sudo): it needs PROOF_KVM_CHMOD=1 and a
+# runner of GitHub Actions, and it is measured again afterwards
+if [ -n "${PROOF_KVM_CHMOD:-}" ]; then
+  if [ "${GITHUB_ACTIONS:-}" != true ]; then
+    note "the chmod of /dev/kvm: refused, this is not a runner of GitHub Actions"
+  elif [ ! -e /dev/kvm ]; then
+    note "the chmod of /dev/kvm: not run: no /dev/kvm on the runner"
+  else
+    note "/dev/kvm before the chmod: $(ls -l /dev/kvm | cut -c1-120)"
+    if sudo -n chmod 666 /dev/kvm 2> "$OUT/chmod-kvm.txt"; then
+      note "/dev/kvm after the chmod: $(ls -l /dev/kvm | cut -c1-120)"
+      block kvm-test-open "$A" kvm test --json
+      note "azci kvm test --json after the chmod of /dev/kvm (measured on this runner): exit $(code_of kvm-test-open)"
+      grep -v '^exit ' "$OUT/kvm-test-open.txt" | cut -c1-900 | sed 's/^/AGENTPROOF   kvm-test-open: /'
+    else
+      note "the chmod of /dev/kvm failed (sudo -n): $(head -n 1 "$OUT/chmod-kvm.txt" | cut -c1-120); the test after it is not run"
+    fi
+  fi
 fi
 note "the folders of the self-test left in the store: $(ls "$H/kvm-test" 2> /dev/null | grep -c -E '^[0-9]+-[0-9]+$') (0 wanted)"
 # the boot sector under TCG (software emulation, no /dev/kvm): the unit test boots it when qemu is there and prints the time
