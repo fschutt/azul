@@ -7,7 +7,9 @@
 #           (job_smoke.sh), the regress cases (regress_run.sh, Linux and macOS arm64), a Mac as a node of its own sshd on the loopback (macOS
 #           only), the checks of demo_apps.py. On Windows only what has no
 #           Wasmer: the build, the tests and the static commands.
-# window:   the program with its window (azul linked in): the build, and the version.
+# window:   the program with its window (azul linked in) and the mesh: the build, and the version.
+# Both phases put the file they built into azci-out/bin (azci-<triple> for the headless one, azci-window-<triple> for the window one),
+# with its version, size and sha384 printed; both are built with the feature mesh, so a Mac that runs one is a member of the mesh.
 # The output of each step is in azci-out/platform.
 set -u
 PHASE=${1:-headless}
@@ -25,6 +27,17 @@ case "$KIND" in MINGW* | MSYS* | CYGWIN*) KIND=Windows; EXE=azci.exe ;; esac
 HEAD_SHA=$(git -C "$HERE" rev-parse HEAD)
 note "machine $(uname -sm) $KIND $(getconf _NPROCESSORS_ONLN 2>/dev/null || echo '?') cpus, $(rustc --version), commit $HEAD_SHA, phase $PHASE"
 
+TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
+BIN="$HERE/azci-out/bin"
+sha384() { if command -v sha384sum >/dev/null 2>&1; then sha384sum "$1" | awk '{print $1}'; else shasum -a 384 "$1" | awk '{print $1}'; fi; }
+publish() { # publish <file name of the build> <name of the file to keep>: copied to azci-out/bin, with its version, size and sha384
+  local from="$HERE/target/$PROFILE/$EXE" name=$1
+  [ "$KIND" = Windows ] && name="$name.exe"
+  mkdir -p "$BIN"
+  cp "$from" "$BIN/$name"
+  note "file $name: version $(cap 30 "$BIN/$name" --version 2>&1 | head -n 1), size $(wc -c < "$BIN/$name" | tr -d ' ') bytes, sha384 $(sha384 "$BIN/$name")"
+}
+
 build() { # build <name> <cargo args...>
   local name=$1 s code
   shift
@@ -36,20 +49,20 @@ build() { # build <name> <cargo args...>
 }
 
 if [ "$PHASE" = window ]; then
-  build window -p azlin-azci || exit 1
-  note "version: $(target/$PROFILE/$EXE --version 2>&1 | head -n 1)"
-  note "size $(wc -c < "target/$PROFILE/$EXE") bytes"
+  build window -p azlin-azci --features mesh || exit 1
+  publish "azci-window-$TRIPLE"
   exit 0
 fi
 
-build headless -p azlin-azci --no-default-features --features metrics-db || exit 1
+build headless -p azlin-azci --no-default-features --features metrics-db,mesh || exit 1
+publish "azci-$TRIPLE"
 AZCI="$HERE/target/$PROFILE/$EXE"
 note "version: $("$AZCI" --version 2>&1 | head -n 1)"
 "$AZCI" __facts > "$OUT/facts.txt" 2>&1
 note "facts: $(tr '\n' ' ' < "$OUT/facts.txt" | cut -c1-300)"
 
 s=$(now)
-cargo test --profile $PROFILE -p azlin-azci --no-default-features --features metrics-db --no-fail-fast > "$OUT/test.txt" 2>&1
+cargo test --profile $PROFILE -p azlin-azci --no-default-features --features metrics-db,mesh,test-hooks --no-fail-fast > "$OUT/test.txt" 2>&1
 code=$?
 passed=$(grep -h '^test result:' "$OUT/test.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')
 note "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(grep -cE '^error(\[|: could not compile)' "$OUT/test.txt")"
