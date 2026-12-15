@@ -456,14 +456,18 @@ impl Job {
 
     /// The last `lines` lines of the log (looks at its last 256 KB).
     pub fn log_tail(&self, lines: usize) -> String {
-        const WINDOW: u64 = 256 * 1024;
+        last_lines(&self.log_end(256 * 1024), lines)
+    }
+
+    /// The last `most` bytes of the log as text; a first line that is cut in the middle is left as it is.
+    pub fn log_end(&self, most: u64) -> String {
         let mut bytes = Vec::new();
         if let Ok(mut file) = fs::File::open(self.log_path()) {
             let length = file.metadata().map_or(0, |m| m.len());
-            let _ = file.seek(SeekFrom::Start(length.saturating_sub(WINDOW)));
-            let _ = file.take(WINDOW).read_to_end(&mut bytes);
+            let _ = file.seek(SeekFrom::Start(length.saturating_sub(most)));
+            let _ = file.take(most).read_to_end(&mut bytes);
         }
-        last_lines(&String::from_utf8_lossy(&bytes), lines)
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 }
 

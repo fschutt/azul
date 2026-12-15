@@ -2,13 +2,14 @@
 //! line when something changes. It never loops on `status`.
 //!
 //! - `wait <job>... [--any|--all] [--timeout T] [--json]` prints nothing until the answer. The answer is one line, and for a
-//!   failed job the failed step, its exit code, the last 20 lines of its log and the command for the whole log. Exit 10: still
-//!   running, call it again.
+//!   failed job the failed step, its exit code, the last 20 lines of its log and the command for the whole log (with `--json` also the
+//!   names of the tests that failed, at most 40, from the output of libtest). Exit 10: still running, call it again.
 //! - `watch [<job>...] [--json]` prints one short line for each change of a job, the id first, for a monitor.
 //! - `run --json` prints the estimate at once, `run --and-wait` the answer of a short job.
 //! - `skill claude` (`install claude` is the old word) prints the text of the skill an agent reads.
 
 use std::{
+    collections::HashSet,
     fs,
     io::Write,
     thread,
@@ -38,6 +39,12 @@ const LONGEST_S: u64 = 24 * 3600;
 pub const DIGEST_LINES: usize = 20;
 /// Digests after this many failed jobs are left out of an answer. The ids are still listed.
 const MOST_DIGESTS: usize = 3;
+/// The names of failed tests that the answer of a failed job lists; the rest is counted.
+pub const MOST_FAILED_TESTS: usize = 40;
+/// A name of a test is cut after this many bytes.
+const MOST_TEST_NAME_BYTES: usize = 200;
+/// The names are looked for in this many bytes at the end of the log: the list `failures:` of libtest comes last.
+const TEST_LOG_BYTES: u64 = 1 << 20;
 /// A job that is short is waited for this long by `run --and-wait`, unless `--timeout` says more.
 pub const AND_WAIT_S: u64 = 120;
 /// How many of the newest jobs are read for the estimate of a command.
@@ -304,6 +311,10 @@ pub struct Digest {
     /// The job whose log is the log of the step: the guest of the step, or the job itself.
     pub log_job: u64,
     pub tail: Vec<String>,
+    /// The tests that failed in the output of libtest in that log, in the order they first show, at most [`MOST_FAILED_TESTS`].
+    pub failed_tests: Vec<String>,
+    /// How many failed tests are not in the list.
+    pub failed_tests_more: usize,
 }
 
 impl Digest {
@@ -349,6 +360,7 @@ pub fn digest(store: &Store, job: &Job, state: &State) -> Option<Digest> {
     let steps = read_steps(job);
     let failed = steps.iter().find(|s| s.state == "failed");
     let log = failed.and_then(|s| s.job).and_then(|n| store.job(n).ok()).unwrap_or_else(|| job.clone());
+    let (failed_tests, failed_tests_more) = failed_tests(&log.log_end(TEST_LOG_BYTES));
     Some(Digest {
         id: job.number,
         status: state.status,
@@ -357,7 +369,60 @@ pub fn digest(store: &Store, job: &Job, state: &State) -> Option<Digest> {
         exit: failed.and_then(|s| s.exit).or(state.exit),
         log_job: log.number,
         tail: lines_of(log.log_tail(DIGEST_LINES)),
+        failed_tests,
+        failed_tests_more,
     })
+}
+
+/// The names of the tests that failed in the output of libtest (`cargo test`), in the order they first show, and how many more than
+/// [`MOST_FAILED_TESTS`] there are. A name comes from a line `test NAME ... FAILED` or from the list under `failures:`, once. What a test
+/// printed itself (from `---- NAME stdout ----` to the next `failures:` or `test result:`) is not read: a test cannot make up a name. A name
+/// has no control character and at most 200 bytes. A log with no output of libtest gives none.
+pub fn failed_tests(log: &str) -> (Vec<String>, usize) {
+    let mut names: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut add = |raw: &str| {
+        let mut name: String = raw.trim().chars().filter(|c| !c.is_control()).collect();
+        let mut end = name.len().min(MOST_TEST_NAME_BYTES);
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        name.truncate(end);
+        if !name.is_empty() && seen.insert(name.clone()) && names.len() < MOST_FAILED_TESTS {
+            names.push(name);
+        }
+    };
+    let (mut printed_by_a_test, mut in_list) = (false, false);
+    for line in log.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.starts_with("---- ") && line.ends_with(" ----") {
+            (printed_by_a_test, in_list) = (true, false);
+            continue;
+        }
+        if line == "failures:" {
+            (printed_by_a_test, in_list) = (false, true);
+            continue;
+        }
+        if line.starts_with("test result:") {
+            (printed_by_a_test, in_list) = (false, false);
+            continue;
+        }
+        if printed_by_a_test {
+            continue;
+        }
+        if in_list {
+            match line.strip_prefix("    ") {
+                Some(name) if !name.starts_with(' ') => add(name),
+                _ => in_list = false,
+            }
+            continue;
+        }
+        if let Some(name) = line.strip_prefix("test ").and_then(|rest| rest.strip_suffix(" ... FAILED")) {
+            add(name.strip_suffix(" - should panic").unwrap_or(name));
+        }
+    }
+    let more = seen.len() - names.len();
+    (names, more)
 }
 
 fn count_words(ended: &[(Job, State)]) -> String {
@@ -398,6 +463,8 @@ pub fn answer(store: &Store, outcome: &Outcome, timeout: Option<Duration>, json:
                     ("step_number", json!(d.number)),
                     ("tail", json!(d.tail)),
                     ("log", json!(d.log_command())),
+                    ("failed_tests", json!(d.failed_tests)),
+                    ("failed_tests_more", json!(d.failed_tests_more)),
                 ]),
                 None => ordered(&[("id", json!(job.number)), ("state", json!(s.status.name())), ("exit", json!(s.exit)), ("ms", json!(s.duration_ms()))]),
             })

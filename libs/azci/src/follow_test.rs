@@ -542,3 +542,142 @@ fn the_lines_a_hook_gives_follow_the_line_of_the_event_that_it_heard() {
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[0].contains("failed") && lines[1] == "hook: look at it", "{lines:?}");
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// the names of the failed tests
+
+/// The output of `cargo test` for five tests of which two failed; one of them printed a line of its own that looks like a test line.
+static LIBTEST_TWO_OF_FIVE: &str = "running 5 tests
+test tests::adds ... ok
+test tests::parses_empty ... FAILED
+test tests::subtracts ... ok
+test tests::keeps_order ... ok
+test tests::rejects_long ... FAILED
+
+failures:
+
+---- tests::parses_empty stdout ----
+thread 'tests::parses_empty' panicked at src/lib.rs:12:5:
+assertion `left == right` failed
+  left: 1
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- tests::rejects_long stdout ----
+thread 'tests::rejects_long' panicked at src/lib.rs:20:9:
+test made_up::by_the_test ... FAILED
+the input was too long
+
+failures:
+    tests::parses_empty
+    tests::rejects_long
+
+test result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+";
+
+#[test]
+fn the_names_of_the_failed_tests_come_from_the_output_of_libtest_once_and_in_order() {
+    let (names, more) = failed_tests(LIBTEST_TWO_OF_FIVE);
+    assert_eq!(names, words(&["tests::parses_empty", "tests::rejects_long"]));
+    assert_eq!(more, 0);
+    // two binaries in one log, a should-panic test and a doc test; a name that comes again is the same name
+    let two = "running 2 tests
+test a::first ... FAILED
+test a::second - should panic ... FAILED
+
+failures:
+    a::first
+    a::second
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests demo
+running 1 test
+test src/lib.rs - parse (line 12) ... FAILED
+
+failures:
+    src/lib.rs - parse (line 12)
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+";
+    assert_eq!(failed_tests(two), (words(&["a::first", "a::second", "src/lib.rs - parse (line 12)"]), 0));
+    // a list with Windows line ends
+    let crlf = "failures:\r\n    x::y\r\n\r\ntest result: FAILED. 0 passed; 1 failed\r\n";
+    assert_eq!(failed_tests(crlf), (words(&["x::y"]), 0));
+}
+
+#[test]
+fn sixty_failures_give_forty_names_and_say_how_many_more_there_are() {
+    let mut log = String::from("running 60 tests\n");
+    for n in 0..60 {
+        log.push_str(&format!("test t::case_{n:02} ... FAILED\n"));
+    }
+    log.push_str("\nfailures:\n");
+    for n in 0..60 {
+        log.push_str(&format!("    t::case_{n:02}\n"));
+    }
+    log.push_str("\ntest result: FAILED. 0 passed; 60 failed; 0 ignored\n");
+    let (names, more) = failed_tests(&log);
+    assert_eq!(names.len(), MOST_FAILED_TESTS);
+    assert_eq!((names[0].as_str(), names[39].as_str(), more), ("t::case_00", "t::case_39", 20));
+}
+
+#[test]
+fn what_a_test_prints_itself_gives_no_name_and_a_log_with_no_libtest_gives_none() {
+    // a panic message that says FAILED, and the word in the middle of lines: none of it is a test line
+    let own = "running 1 test
+test net::connects ... FAILED
+
+failures:
+
+---- net::connects stdout ----
+thread 'net::connects' panicked at src/net.rs:3:9:
+connection FAILED: the server said test x ... FAILED but this is no test line
+test forged::name ... FAILED
+
+failures:
+    net::connects
+
+test result: FAILED. 0 passed; 1 failed
+";
+    assert_eq!(failed_tests(own), (words(&["net::connects"]), 0));
+    let words_only = "the build FAILED\nerror: test failed, to rerun pass `-p demo --lib`\nFAILED\nsome test ... FAILED\n";
+    assert_eq!(failed_tests(words_only), (Vec::<String>::new(), 0), "a line that does not start with `test ` is not a test");
+    assert_eq!(failed_tests(""), (Vec::<String>::new(), 0));
+    assert_eq!(failed_tests("make: *** [all] Error 2\n"), (Vec::<String>::new(), 0));
+    // a name has no control character and at most 200 bytes
+    let wild = format!("test a\u{1b}[31mb\u{7}c{} ... FAILED\ntest \u{1b}\u{7} ... FAILED\n", "x".repeat(300));
+    let (names, _) = failed_tests(&wild);
+    assert_eq!(names.len(), 1, "a name that is only control characters is no name");
+    assert!(names[0].starts_with("a[31mbc") && names[0].len() <= 200 && !names[0].contains(char::is_control), "{:?}", names[0]);
+}
+
+#[test]
+fn a_failed_job_in_the_json_answer_lists_its_failed_tests_and_how_many_more() {
+    let store = store("wait-json-tests");
+    let failed = job(&store, "cargo test", Status::Failed, Some(101), 3100);
+    fs::write(failed.log_path(), LIBTEST_TWO_OF_FIVE).unwrap();
+    let many = job(&store, "cargo test --all", Status::Failed, Some(101), 3100);
+    let mut big = String::new();
+    for n in 0..45 {
+        big.push_str(&format!("test big::case_{n} ... FAILED\n"));
+    }
+    fs::write(many.log_path(), big).unwrap();
+    let plain = job(&store, "make", Status::Failed, Some(2), 100);
+    log(&plain, 3);
+    let (text, code) = answer(&store, &wait_for(vec![failed.clone(), many.clone(), plain.clone()], false, None), None, true);
+    assert_eq!((code, text.lines().count()), (101, 1), "{text}");
+    let value = json_of(&text);
+    let jobs = value["jobs"].as_array().unwrap();
+    assert_eq!(jobs[0]["failed_tests"], json!(["tests::parses_empty", "tests::rejects_long"]));
+    assert_eq!(jobs[0]["failed_tests_more"], 0);
+    assert_eq!(jobs[1]["failed_tests"].as_array().unwrap().len(), 40);
+    assert_eq!(jobs[1]["failed_tests_more"], 5);
+    assert_eq!(jobs[2]["failed_tests"], json!([]));
+    assert_eq!(jobs[2]["failed_tests_more"], 0);
+    // the fields are the ones of before besides these two; a passed job has neither
+    assert_eq!(jobs[0]["step"], "cargo test");
+    let passed = job(&store, "true", Status::Passed, Some(0), 100);
+    let (text, _) = answer(&store, &wait_for(vec![passed], false, None), None, true);
+    assert!(json_of(&text)["jobs"][0].get("failed_tests").is_none(), "{text}");
+}
