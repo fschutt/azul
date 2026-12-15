@@ -244,7 +244,10 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
   RFC 9773); the setting `renew-days` names a number of days instead. The first try of each server is spread over the renewal window
   (at most 14 days, by a hash of the server's own key and the host, never later than seven days before the end), so that servers do not
   ask in the same hour. A failed try waits 1, 2, 4, 8 and 16 hours, then a day. The old certificate serves until it ends, and a
-  certificate is taken from the next handshake on, without a restart.
+  certificate is taken from the next handshake on, without a restart. A request to the authority has 30 seconds (its connection 10):
+  one that gets no answer ends the try, and the log says which authority and what was waited for (`localhost:14000: waiting for the
+  directory of the authority: no answer in 30 s`) after the line that says what was asked for; every try ends with a line, whether
+  the certificate is in place, the authority refused it with its words, or it gave no answer.
 * **Limits.** Each server asks for its own certificate, and Let's Encrypt gives five certificates for one exact set of names in seven
   days (https://letsencrypt.org/docs/rate-limits/, read 2026-12-15). With six servers or more the sixth waits: its status says
   `waiting for the CA's weekly limit`, it uses the `Retry-After` of the authority and asks again by itself. A renewal that follows

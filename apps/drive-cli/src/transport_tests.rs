@@ -3,8 +3,10 @@
 //! configuration for it; the connector keeps one, so a host that knows `X25519MLKEM768` only is
 //! sent a `HelloRetryRequest` by the first request and by no other.
 
+use std::time::Duration;
+
 use azul_core::tls_testing::{serve_tls_classical_only, serve_tls_group_only, TestCa};
-use azul_storage::{CallLimits, HttpCall, Method, Transport};
+use azul_storage::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout, Transport};
 
 use crate::tools::ping::{Pinger, UreqPinger};
 use crate::transport::UreqTransport;
@@ -103,4 +105,42 @@ fn the_certificate_authority_is_the_one_host_that_may_use_a_classical_group() {
     assert!(UreqTransport::acme_policy("not an address", now).is_err());
     assert!(UreqTransport::for_acme("https://ca.test:14000/dir", now).is_ok());
     assert!(UreqTransport::for_acme_test_root(b"no certificate here", "https://ca.test/dir", now).is_err());
+}
+
+#[test]
+fn a_certificate_authority_that_accepts_and_never_answers_is_given_up_on_in_the_time_of_the_call() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after 1970")
+        .as_secs();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("its address").port();
+    let holder = std::thread::spawn(move || {
+        let held = listener.accept();
+        std::thread::sleep(Duration::from_secs(8));
+        drop(held);
+    });
+    let url = format!("https://localhost:{port}/dir");
+    let transport = UreqTransport::for_acme(&url, now).expect("a transport");
+    let call = HttpCall {
+        method: Method::Get,
+        url,
+        headers: Vec::new(),
+        body: Vec::new(),
+        content_type: String::new(),
+        limits: CallLimits {
+            timeout: RequestTimeout::Overall(Duration::from_secs(2)),
+            answer: ExpectedBody::Json { max: 1024 },
+        },
+    };
+    let started = std::time::Instant::now();
+    let error = transport.send(&call).expect_err("a host that never answers gives no answer");
+    assert!(started.elapsed() < Duration::from_secs(6), "the call took {:?}: {error}", started.elapsed());
+    assert!(error.contains("timeout") || error.contains("timed out"), "{error}");
+    holder.join().expect("the stand-in ends");
+}
+
+#[test]
+fn the_connection_to_a_certificate_authority_has_ten_seconds() {
+    assert_eq!(crate::transport::ACME_CONNECT_TIMEOUT, Duration::from_secs(10));
 }

@@ -39,7 +39,7 @@ use azul_crypto::{
     compat::{es256_signature_to_der, sha256, Es256Key, ES256_PUBLIC_LEN, ES256_SECRET_LEN},
     Rng,
 };
-use azul_storage::{CallLimits, HttpCall, HttpReply, Method, Transport};
+use azul_storage::{CallLimits, HttpCall, HttpReply, Method, RequestTimeout, Transport};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
@@ -77,6 +77,9 @@ pub const RECHECK_MAX: u64 = 6 * 3600;
 pub const TOKEN_MAX: usize = 128;
 /// The seconds the person's command may take.
 pub const HOOK_SECONDS: u64 = 120;
+/// The seconds one request to the authority may take, all of it (the connection has ten of them). A request that has no answer by then is
+/// a failure that names the authority and what was waited for, and the try is made again after the wait of a failed try.
+pub const REQUEST_SECONDS: u64 = 30;
 /// The seconds the proxy waits after the record is published (`--dns-wait`): the default and the most.
 pub const DNS_WAIT_DEFAULT: u64 = 30;
 pub const DNS_WAIT_MAX: u64 = 900;
@@ -494,6 +497,7 @@ pub struct Client<'a> {
     nonce: Option<String>,
     kid: Option<String>,
     retry_after: Option<u64>,
+    request_time: Duration,
 }
 
 impl Settings {
@@ -523,10 +527,23 @@ impl<'a> Client<'a> {
     /// The usage failures of [`Settings::check`].
     pub fn new(transport: &'a dyn Transport, account: &'a Es256Key, settings: Settings, sleep: &'a dyn Fn(u64)) -> Result<Client<'a>, Failure> {
         settings.check()?;
-        Ok(Client { transport, account, settings, sleep, directory: None, nonce: None, kid: None, retry_after: None })
+        Ok(Client { transport, account, settings, sleep, directory: None, nonce: None, kid: None, retry_after: None, request_time: Duration::from_secs(REQUEST_SECONDS) })
     }
 
-    fn http(&self, method: Method, url: &str, body: Vec<u8>, content_type: &str, limits: CallLimits, accept: &str) -> Result<HttpReply, Failure> {
+    /// The same client with `time` for one request in place of [`REQUEST_SECONDS`] (the tests give a stand-in that never answers a second).
+    #[must_use]
+    pub fn with_request_time(mut self, time: Duration) -> Client<'a> {
+        self.request_time = time;
+        self
+    }
+
+    /// The limits of a request whose answer is a document: the time of one request of this client.
+    fn json_limits(&self) -> CallLimits {
+        CallLimits { timeout: RequestTimeout::Overall(self.request_time), ..CallLimits::json() }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn http(&self, method: Method, url: &str, body: Vec<u8>, content_type: &str, limits: CallLimits, accept: &str, phase: &str) -> Result<HttpReply, Failure> {
         let call = HttpCall {
             method,
             url: url.to_string(),
@@ -535,7 +552,13 @@ impl<'a> Client<'a> {
             content_type: content_type.to_string(),
             limits,
         };
-        self.transport.send(&call).map_err(|why| fail(exit::TRY_LATER, "acme-unreachable", format!("{} cannot be reached: {}", host_of(url), words(&why))))
+        self.transport.send(&call).map_err(|why| {
+            if why.contains("timeout") || why.contains("timed out") {
+                fail(exit::TRY_LATER, "acme-timeout", format!("{}: waiting for {phase}: no answer in {} s", host_of(url), self.request_time.as_secs()))
+            } else {
+                fail(exit::TRY_LATER, "acme-unreachable", format!("{} cannot be reached: {}", host_of(url), words(&why)))
+            }
+        })
     }
 
     /// The failure for an answer that is not the one wanted: the problem document of the authority, as words.
@@ -574,7 +597,7 @@ impl<'a> Client<'a> {
             return Ok(directory.clone());
         }
         let url = self.settings.directory.clone();
-        let reply = self.http(Method::Get, &url, Vec::new(), "", CallLimits::json(), "application/json")?;
+        let reply = self.http(Method::Get, &url, Vec::new(), "", self.json_limits(), "application/json", "the directory of the authority")?;
         if reply.status != 200 {
             return Err(self.problem(&reply, "the question for its directory"));
         }
@@ -603,7 +626,7 @@ impl<'a> Client<'a> {
             return Ok(nonce);
         }
         let url = self.directory()?.new_nonce;
-        let reply = self.http(Method::Head, &url, Vec::new(), "", CallLimits::json(), "*/*")?;
+        let reply = self.http(Method::Head, &url, Vec::new(), "", self.json_limits(), "*/*", "a nonce")?;
         if !matches!(reply.status, 200 | 204) {
             return Err(self.problem(&reply, "the question for a nonce"));
         }
@@ -629,12 +652,12 @@ impl<'a> Client<'a> {
     }
 
     /// A signed request. An answer `badNonce` is asked again, with the nonce that came with it, up to [`BAD_NONCE_RETRIES`] times.
-    fn post(&mut self, url: &str, payload: Option<&str>, limits: CallLimits, accept: &str) -> Result<HttpReply, Failure> {
+    fn post(&mut self, url: &str, payload: Option<&str>, limits: CallLimits, accept: &str, phase: &str) -> Result<HttpReply, Failure> {
         let mut tries = 0;
         loop {
             let nonce = self.fresh_nonce()?;
             let body = self.jws(url, &nonce, payload)?;
-            let reply = self.http(Method::Post, url, body.into_bytes(), "application/jose+json", limits, accept)?;
+            let reply = self.http(Method::Post, url, body.into_bytes(), "application/jose+json", limits, accept, phase)?;
             self.keep_nonce(&reply);
             if reply.status == 400 && tries < BAD_NONCE_RETRIES && Self::problem_name(&reply).ends_with(":badNonce") {
                 tries += 1;
@@ -645,7 +668,7 @@ impl<'a> Client<'a> {
     }
 
     fn post_json(&mut self, url: &str, payload: Option<&str>, wanted: &[u16], what: &str) -> Result<(Value, HttpReply), Failure> {
-        let reply = self.post(url, payload, CallLimits::json(), "application/json")?;
+        let reply = self.post(url, payload, self.json_limits(), "application/json", what)?;
         if !wanted.contains(&reply.status) {
             return Err(self.problem(&reply, what));
         }
@@ -752,7 +775,8 @@ impl<'a> Client<'a> {
         let order = if finished.get("status").and_then(Value::as_str) == Some("valid") { finished } else { self.poll(&order_url, "the order", &["valid"], &["processing", "ready"])? };
         say(err, "[5/5] fetching the certificate");
         let certificate = order.get("certificate").and_then(Value::as_str).filter(|url| url_ok(url)).ok_or_else(|| fail(exit::FAILED, "acme-answer", "the finished order has no certificate that is an https address"))?.to_string();
-        let reply = self.post(&certificate, None, CallLimits::object(CHAIN_MAX), "application/pem-certificate-chain")?;
+        let limits = CallLimits { timeout: RequestTimeout::Overall(self.request_time), ..CallLimits::object(CHAIN_MAX) };
+        let reply = self.post(&certificate, None, limits, "application/pem-certificate-chain", "the certificate")?;
         if reply.status != 200 {
             return Err(self.problem(&reply, "the question for the certificate"));
         }
@@ -829,7 +853,7 @@ impl<'a> Client<'a> {
         if !url_ok(&url) {
             return Ok(None);
         }
-        let reply = self.http(Method::Get, &url, Vec::new(), "", CallLimits::json(), "application/json")?;
+        let reply = self.http(Method::Get, &url, Vec::new(), "", self.json_limits(), "application/json", "the renewal information")?;
         if reply.status == 404 {
             return Ok(None);
         }

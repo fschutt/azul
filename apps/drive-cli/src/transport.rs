@@ -17,6 +17,9 @@ use azul_storage::{HttpCall, HttpReply, Method, Transport};
 pub const TIMEOUT: Duration = Duration::from_secs(120);
 /// How long one DNS lookup may take.
 pub const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long the connection to a certificate authority may take to be made (the TCP connection; the whole request has the time its call
+/// names, 30 seconds for the ACME client).
+pub const ACME_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// An answer's body is at most this big (S3's largest single PUT).
 pub const MAX_BODY: u64 = 5 * 1024 * 1024 * 1024;
 /// How many hosts a transport remembers the key exchange group of: the nodes and the token servers
@@ -53,6 +56,15 @@ impl UreqTransport {
     /// too (`ClientTls::allowing`: the host, why, who set it).
     #[must_use]
     pub fn with_policy(roots: ureq::tls::RootCerts, tls: ClientTls) -> UreqTransport {
+        UreqTransport::with_policy_and_connect(roots, tls, None)
+    }
+
+    /// [`UreqTransport::with_policy`] with the time the connection may take to be made (`None`: only the time of the whole request).
+    fn with_policy_and_connect(
+        roots: ureq::tls::RootCerts,
+        tls: ClientTls,
+        connect: Option<Duration>,
+    ) -> UreqTransport {
         // The connector keeps one TLS configuration and the group each host took, so a host
         // without the first hybrid group costs its retry once (every request sets timeouts, and
         // ureq builds a configuration for each such request).
@@ -68,6 +80,7 @@ impl UreqTransport {
                 .max_redirects(0)
                 .timeout_global(Some(TIMEOUT))
                 .timeout_resolve(Some(DNS_LOOKUP_TIMEOUT))
+                .timeout_connect(connect)
                 .build();
             ureq::Agent::with_parts(
                 config,
@@ -110,9 +123,10 @@ impl UreqTransport {
     ///
     /// As [`UreqTransport::acme_policy`].
     pub fn for_acme(directory_url: &str, now: u64) -> Result<UreqTransport, String> {
-        Ok(UreqTransport::with_policy(
+        Ok(UreqTransport::with_policy_and_connect(
             ureq::tls::RootCerts::WebPki,
             UreqTransport::acme_policy(directory_url, now)?,
+            Some(ACME_CONNECT_TIMEOUT),
         ))
     }
 
@@ -138,9 +152,10 @@ impl UreqTransport {
         if certificates.is_empty() {
             return Err("the trust file holds no certificate (a block that begins with -----BEGIN CERTIFICATE-----)".to_string());
         }
-        Ok(UreqTransport::with_policy(
+        Ok(UreqTransport::with_policy_and_connect(
             ureq::tls::RootCerts::from(certificates),
             UreqTransport::acme_policy(directory_url, now)?,
+            Some(ACME_CONNECT_TIMEOUT),
         ))
     }
 }

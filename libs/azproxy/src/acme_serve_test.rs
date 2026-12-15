@@ -145,6 +145,29 @@ fn the_authority_may_ask_any_server_of_the_network_and_one_that_cannot_answer_fa
 }
 
 #[test]
+fn a_try_that_gets_no_answer_ends_with_a_line_that_says_so_and_waits_before_the_next() {
+    struct Silent;
+    impl Transport for Silent {
+        fn send(&self, _: &HttpCall) -> Result<HttpReply, String> {
+            Err("timeout: global".to_string())
+        }
+    }
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let silent = |_: &str, _: u64| -> Result<Box<dyn Transport>, String> { Ok(Box::new(Silent)) };
+    let mut log = Vec::new();
+    Renewer { proxy: &proxy, limits: &limits(), connect: &silent, sleep: &no_sleep }.pass(NOW, &mut SeqRng::counting(1, 4096), &mut |line| log.push(line.to_string()));
+    assert_eq!(log.len(), 2, "the line that says what is asked is followed by the line that says how it went: {log:?}");
+    assert!(log[0].contains(": asking ca.test for a certificate"), "{log:?}");
+    assert!(log[1].contains(": no certificate: ca.test: waiting for the directory of the authority: no answer in 30 s (try 1 since "), "{log:?}");
+    let state = State::load(&site_of(&proxy));
+    assert_eq!((state.outcome, state.failures, state.next), (acme_site::Outcome::Failed, 1, NOW + 3600));
+    let mut later = Vec::new();
+    Renewer { proxy: &proxy, limits: &limits(), connect: &silent, sleep: &no_sleep }.pass(NOW + 100, &mut SeqRng::counting(2, 4096), &mut |line| later.push(line.to_string()));
+    assert!(later.is_empty(), "nothing before the wait is over: {later:?}");
+}
+
+#[test]
 fn a_failed_try_is_tried_again_after_the_wait_and_a_success_clears_the_failures() {
     let dir = TempDir::new("azproxy-acme-serve");
     let proxy = server(&dir, "one");

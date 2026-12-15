@@ -3,6 +3,7 @@
 use std::{
     cell::RefCell,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use azdrive_cli::tools::exit;
@@ -10,7 +11,7 @@ use azul_crypto::{
     compat::{es256_verify_der, sha256},
     rng::testing::SeqRng,
 };
-use azul_storage::{testing::TempDir, HttpCall, HttpReply, Transport};
+use azul_storage::{testing::TempDir, CallLimits, HttpCall, HttpReply, Method, RequestTimeout, Transport};
 
 use super::*;
 use crate::{ca::*, pki};
@@ -334,6 +335,44 @@ fn an_authority_that_cannot_be_reached_is_a_try_later_that_names_the_host() {
     let failure = Client::new(&Down, &account, settings, &sleep).unwrap().issue(HOST, &key, Proof::Dns01(&mut hook), &mut Vec::<u8>::new()).unwrap_err();
     assert_eq!((failure.exit, failure.code.as_str()), (exit::TRY_LATER, "acme-unreachable"));
     assert!(failure.message.starts_with("ca.test cannot be reached: connection refused second line"), "{}", failure.message);
+}
+
+#[test]
+fn an_authority_that_gives_no_answer_in_time_is_a_try_later_that_names_the_host_and_what_was_waited_for() {
+    struct Silent;
+    impl Transport for Silent {
+        fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+            assert_eq!(call.limits, CallLimits { timeout: RequestTimeout::Overall(Duration::from_secs(7)), ..CallLimits::json() }, "the time of the client is the time of the request");
+            Err("timeout: global".to_string())
+        }
+    }
+    let account = Es256Key::from_secret(&[7u8; 32]).unwrap();
+    let key = Es256Key::from_secret(&[9u8; 32]).unwrap();
+    let sleep = |_: u64| {};
+    let settings = Settings { directory: DIRECTORY.to_string(), email: None, agree_terms: true, dns_wait: 0 };
+    let failure = Client::new(&Silent, &account, settings, &sleep).unwrap().with_request_time(Duration::from_secs(7)).issue(HOST, &key, Proof::Http01, &mut Vec::<u8>::new()).unwrap_err();
+    assert_eq!((failure.exit, failure.code.as_str()), (exit::TRY_LATER, "acme-timeout"));
+    assert_eq!(failure.message, "ca.test: waiting for the directory of the authority: no answer in 7 s");
+}
+
+#[test]
+fn a_request_after_the_directory_that_gets_no_answer_names_what_was_waited_for_and_the_time_of_a_request_is_thirty_seconds() {
+    struct SilentNonce<'a>(&'a Ca);
+    impl Transport for SilentNonce<'_> {
+        fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+            if call.method == Method::Head {
+                return Err("timeout: recv response".to_string());
+            }
+            self.0.send(call)
+        }
+    }
+    let bench = bench();
+    let sleep = |_: u64| {};
+    let silent = SilentNonce(&bench.ca);
+    let failure = Client::new(&silent, &bench.account, bench.settings(), &sleep).unwrap().issue(HOST, &bench.certificate_key, Proof::Http01, &mut Vec::<u8>::new()).unwrap_err();
+    assert_eq!((failure.exit, failure.code.as_str()), (exit::TRY_LATER, "acme-timeout"));
+    assert_eq!(failure.message, "ca.test: waiting for a nonce: no answer in 30 s");
+    assert_eq!(REQUEST_SECONDS, 30);
 }
 
 #[test]
