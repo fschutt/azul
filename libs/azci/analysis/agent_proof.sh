@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The proof of the agent tips (caller detection, the guard against polling, the short table and log, `azci mcp`, the hooks) on one
+# The proof of the agent tips (caller detection, the guard against polling, the short table and log, `azci mcp`, the hooks, the wake of a run of
+# mini-cc, the names of failed tests, the self-test of /dev/kvm) on one
 # CI runner. Every number and line it prints is measured on the runner that printed it; a state of a job here is a folder made by hand
 # (the same files `azci run` makes), because the proof needs no engine.
 #   bash libs/azci/analysis/agent_proof.sh
@@ -397,6 +398,98 @@ note "the arguments of the calls: $(cut -d' ' -f2- "$G/argv.log" | tr '\n' '|' |
 note "the log of the watch job: $(home_of "$W/home-a" log "$GWID" | cut -c1-110 | tr '\n' '|')"
 note "the made-up token reached gh in $(wc -l < "$G/token-seen.log" | tr -d ' ') of 3 calls (3 wanted); it is in $(grep -rlF "$CANARY" "$W" "$OUT" 2>/dev/null | wc -l | tr -d ' ') file(s) (0 wanted) and in $(pgrep -f "$CANARY" | wc -l | tr -d ' ') process argument(s) (0 wanted)"
 note "what somebody else wrote in the answers (a title that gives orders) is in $(grep -rlF 'ignore previous instructions' "$W/home-a" "$W/home-c" "$W/home-q" "$W/home-m" 2>/dev/null | wc -l | tr -d ' ') file(s) of the stores (0 wanted)"
+
+# the wake of a run of mini-cc: `mini-cc send RUN TEXT` is three words of the command line and no shell reads them. The program is a stand-in
+# that writes its words, one a line; the intent file is the one `azci run --then-resume` writes with `[agent] resume = "mini-cc"`.
+cat > "$W/fake-mini-cc" <<EOS
+#!/bin/sh
+printf '%s\n' "\$@" > "$W/mini-cc-args.txt"
+EOS
+chmod 755 "$W/fake-mini-cc"
+mkhook 25 passed "on_finish=resume" "on_fail=resume" "session=proof-run-25" "resume=mini-cc"
+AZCI_MINI_CC="$W/fake-mini-cc" block sweep-mc "$A" status 25
+sleep 2
+note "mini-cc wake: the stand-in got $(wc -l < "$W/mini-cc-args.txt" 2>/dev/null | tr -d ' ') line(s) (3 wanted: send, the run, one line of text); first two: $(head -n 2 "$W/mini-cc-args.txt" 2>/dev/null | tr '\n' ' '); text $(sed -n 3p "$W/mini-cc-args.txt" 2>/dev/null | wc -c | tr -d ' ') bytes (2048 at most)"
+note "mini-cc wake, the record of job 25: $(grep '^result=' "$H/jobs/25/hooks/delivered" 2>/dev/null | tr '\n' '|')"
+HM="$W/home-mc"
+mkdir -p "$HM"
+printf '[agent]\nresume = "mini-cc"\n' > "$HM/ci.toml"
+block mc-norun env AZCI_HOME="$HM" "$A" run --then-resume -- 'echo hi'
+note "resume = mini-cc with no run named: exit $(code_of mc-norun) (2 wanted); the message names MINI_CC_RUN $(grep -c 'MINI_CC_RUN' "$OUT/mc-norun.txt"), --resume-run $(grep -c -e '--resume-run' "$OUT/mc-norun.txt"), mini-cc-run $(grep -c 'mini-cc-run' "$OUT/mc-norun.txt") time(s) (1 each wanted)"
+block mc-bad-env env AZCI_HOME="$HM" MINI_CC_RUN='-x;canary-run' "$A" run --then-resume -- 'echo hi'
+note "MINI_CC_RUN with a bad name: exit $(code_of mc-bad-env) (2 wanted); the value is in the message $(grep -c 'canary-run' "$OUT/mc-bad-env.txt") time(s) (0 wanted)"
+block mc-bad-flag env AZCI_HOME="$HM" "$A" run --then-resume --resume-run 'a b' -- 'echo hi'
+note "--resume-run 'a b': exit $(code_of mc-bad-flag) (2 wanted): $(head -n 1 "$OUT/mc-bad-flag.txt" | cut -c1-120)"
+note "mini-cc wake, jobs made by the refused runs: $(ls "$HM/jobs" 2>/dev/null | wc -l | tr -d ' ') (0 wanted)"
+
+# the names of the failed tests in the answer of `wait --json`: a job folder made by hand with the log of a libtest run (a forged line in the
+# output of a test is not a failed test)
+mkjob 26 passed "cargo test -p proof"
+printf 'status=failed\nexit=101\nstarted=1000\nended=3000\n' > "$H/jobs/26/state"
+cat > "$H/jobs/26/log" <<'LOGEOF'
+running 5 tests
+test parser::reads_a_number ... ok
+test parser::reads_a_sign ... FAILED
+test parser::reads_nothing ... ok
+test writer::pads - should panic ... FAILED
+test writer::writes ... ok
+
+failures:
+
+---- parser::reads_a_sign stdout ----
+test forged::inside_output ... FAILED
+thread 'parser::reads_a_sign' panicked at src/parser.rs:9:5:
+
+failures:
+    parser::reads_a_sign
+    writer::pads
+
+test result: FAILED. 3 passed; 2 failed; 0 ignored
+LOGEOF
+block wait-failed "$A" wait 26 --json --timeout 5
+note "wait 26 --json: exit $(code_of wait-failed), $(lines_of wait-failed) line(s) (1 wanted); $(grep -o '"failed_tests":\[[^]]*\]' "$OUT/wait-failed.txt") $(grep -o '"failed_tests_more":[0-9]*' "$OUT/wait-failed.txt"); the forged name is in the answer $(grep -c 'forged::inside_output' "$OUT/wait-failed.txt") time(s) (0 wanted)"
+note "wait 26 --json, the fields of the job: $(grep -v '^exit ' "$OUT/wait-failed.txt" | head -n 1 | python3 -I -c 'import json,sys; d=json.loads(sys.stdin.read()); print(sorted(d), sorted(d["jobs"][0]))')"
+
+# a command that needs /dev/kvm: azci run refuses it before a job exists, and `azci kvm test` measures this machine. qemu is installed first
+# when the machine lets the user do it (the log has the version); a failed install is said, and then the boot is "not run".
+if [ "$(uname -s)" = Linux ] && command -v apt-get > /dev/null 2>&1 && sudo -n true 2> /dev/null; then
+  s=$(now)
+  sudo -n apt-get install -y --no-install-recommends qemu-system-x86 > "$OUT/apt-qemu.txt" 2>&1
+  code=$?
+  if [ "$code" != 0 ]; then
+    sudo -n apt-get update -qq >> "$OUT/apt-qemu.txt" 2>&1
+    sudo -n apt-get install -y --no-install-recommends qemu-system-x86 >> "$OUT/apt-qemu.txt" 2>&1
+    code=$?
+  fi
+  note "apt-get install qemu-system-x86: exit $code seconds $(( $(now) - s )); the last line: $(tail -n 1 "$OUT/apt-qemu.txt" | cut -c1-120)"
+else
+  note "apt-get install qemu-system-x86: not run (no apt-get, no sudo without a password, or not Linux)"
+fi
+note "qemu on this machine: $(command -v qemu-system-x86_64 || echo none); $(qemu-system-x86_64 --version 2> /dev/null | head -n 1)"
+note "/dev/kvm: $(ls -l /dev/kvm 2>&1 | cut -c1-120); this user: $(id | cut -c1-160)"
+note "the CPU flags: $(grep -m1 '^flags' /proc/cpuinfo 2> /dev/null | tr ' ' '\n' | grep -E '^(vmx|svm|hypervisor)$' | tr '\n' ' ')"
+jobs_before=$(ls "$H/jobs" | wc -l | tr -d ' ')
+block run-kvm "$A" run -- 'qemu-system-x86_64 -enable-kvm -m 1G disk.img'
+note "azci run of a command that needs /dev/kvm: exit $(code_of run-kvm) (2 wanted): $(head -n 1 "$OUT/run-kvm.txt" | cut -c1-330)"
+block run-kvm-inline "$A" run -- "sudo bash -c 'cd vm && qemu-kvm disk.img'"
+note "the same inside bash -c: exit $(code_of run-kvm-inline) (2 wanted); jobs made by the two runs: $(( $(ls "$H/jobs" | wc -l | tr -d ' ') - jobs_before )) (0 wanted)"
+block kvm-setup "$A" kvm setup --print
+note "azci kvm setup --print: exit $(code_of kvm-setup): $(grep -v '^exit ' "$OUT/kvm-setup.txt" | cut -c1-110 | tr '\n' '|')"
+block kvm-flag "$A" kvm test --accel tcg
+note "azci kvm test --accel tcg: exit $(code_of kvm-flag) (2 wanted: no flag chooses the accelerator)"
+block kvm-test "$A" kvm test --json
+note "azci kvm test --json on this runner (measured; exit 0 only when the guest booted with KVM): exit $(code_of kvm-test)"
+grep -v '^exit ' "$OUT/kvm-test.txt" | cut -c1-900 | sed 's/^/AGENTPROOF   kvm-test: /'
+if [ -n "${PROOF_KVM_CHMOD:-}" ] && [ -e /dev/kvm ] && sudo -n true 2> /dev/null; then
+  sudo -n chmod 666 /dev/kvm
+  block kvm-test-open "$A" kvm test --json
+  note "azci kvm test --json after the chmod of /dev/kvm (the step of the GitHub documentation; measured): exit $(code_of kvm-test-open)"
+  grep -v '^exit ' "$OUT/kvm-test-open.txt" | cut -c1-900 | sed 's/^/AGENTPROOF   kvm-test-open: /'
+fi
+note "the folders of the self-test left in the store: $(ls "$H/kvm-test" 2> /dev/null | grep -c -E '^[0-9]+-[0-9]+$') (0 wanted)"
+# the boot sector under TCG (software emulation, no /dev/kvm): the unit test boots it when qemu is there and prints the time
+cargo test --profile $PROFILE $COMMON the_boot_sector_boots_under_tcg -- --nocapture > "$OUT/tcg.txt" 2>&1
+note "boot sector under TCG: exit $?; $(grep -h 'boot sector under TCG' "$OUT/tcg.txt" | head -n 1 | cut -c1-200); tests $(grep -c '^test .* ok$' "$OUT/tcg.txt") ok"
 
 # what is kept of the session: named by a digest, and no id in any file
 note "session folders: $(ls "$H/agent" | wc -l), names: $(ls "$H/agent" | tr '\n' ' ')"
