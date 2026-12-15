@@ -677,7 +677,7 @@ impl<'a> Client<'a> {
     }
 
     /// Makes the account, or finds the one of this key. Returns its URL.
-    fn account_url(&mut self) -> Result<String, Failure> {
+    fn account_kid(&mut self) -> Result<String, Failure> {
         if let Some(kid) = &self.kid {
             return Ok(kid.clone());
         }
@@ -751,7 +751,7 @@ impl<'a> Client<'a> {
         }
         let directory = self.directory()?;
         say(err, &format!("[1/5] asking {} for the account of the key", host_of(&self.settings.directory)));
-        self.account_url()?;
+        self.account_kid()?;
         say(err, &format!("[2/5] ordering a certificate for {host}"));
         let (order, reply) = self.post_json(&directory.new_order, Some(format!("{{\"identifiers\":[{{\"type\":\"dns\",\"value\":{}}}]}}", Value::String(host.to_string())).as_str()), &[201], "the order")?;
         let order_url = reply.header("location").map(str::trim).filter(|url| url_ok(url)).ok_or_else(|| fail(exit::FAILED, "acme-answer", "the order has no Location that is an https address"))?.to_string();
