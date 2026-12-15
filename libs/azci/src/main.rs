@@ -11,6 +11,7 @@ mod apt;
 mod agent;
 mod agentcfg;
 mod jobhook;
+mod kvm;
 mod mcp;
 mod bench;
 mod apt_index;
@@ -221,6 +222,17 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
   steps without `@`: a program those built or the checkout has.
   azci native allow macos            let this Mac run such steps (off until then)
   azci native forbid macos
+
+  azci kvm test [--json] [--keep]    does this machine run a virtual machine with KVM? It reads /dev/kvm, the
+                                     CPU flags and the groups, and boots a 512-byte sector with
+                                     qemu-system-x86_64 when that is installed (10 seconds at most, the files
+                                     are removed again, exit 1 when it did not boot). A command that needs
+                                     /dev/kvm is not run in WebAssembly: `check` and `plan` say so, and a node
+                                     takes such a job when its nodes file says kvm = true
+  azci kvm setup --print [--user NAME]
+  azci kvm teardown --print [--user NAME]
+                                     the lines that make a user for a node, and take it away; azci prints
+                                     them and runs none
 
   azci inventory <file.yml> [--json] [--all]
                                      what a GitHub workflow file uses: jobs after the
@@ -516,6 +528,7 @@ fn command(args: &[String]) -> Result<u8, String> {
         "install" if rest.iter().any(|a| a == "--ssh") => return mesh::verbs::install(&store, rest),
         "list" | "remove" => return mesh::verbs::command(&store, name, rest),
         "native" => native::command(&store, rest)?,
+        "kvm" => return kvm::command(&store, rest),
         "secret" => secrets::command(rest)?,
         "tool" | "tools" => tools::command(rest)?,
         "inventory" => return inventory::command(rest),
@@ -726,6 +739,9 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     spec.command = args.cloned().collect::<Vec<_>>().join(" ");
     if spec.command.trim().is_empty() {
         return Err(USAGE.to_string());
+    }
+    if let Some(sentence) = kvm::refusal(&spec.command, kvm::probe) {
+        return Err(sentence);
     }
     Ok(Run { spec, tools, wanted, secret_bytes, json, and_wait, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers, resume_run: flags.resume_run })
 }
