@@ -19,6 +19,8 @@ export CARGO_TERM_COLOR=never
 # the file that is handed out: no debug information, no symbols
 export CARGO_PROFILE_RELEASE_DEBUG=false
 export CARGO_PROFILE_RELEASE_STRIP=symbols
+# the commit the files say about themselves; without it they say +gunknown, which `azci update` never takes as the same build
+export AZCI_COMMIT="${AZCI_COMMIT:-$(git rev-parse HEAD)}"
 PROFILE=e2e-dll
 COMMON="-p azlin-azci --no-default-features"
 FEATURES=metrics-db,mesh
