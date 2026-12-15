@@ -43,7 +43,9 @@ for (const row of index.tools) {
   assert.ok(row.source === "" && row.smoke === "", `${row.name}: private columns are listed (they are sent empty, the cache of the client needs the columns)`);
   for (const patch of JSON.parse(row.provenance).patches ?? []) {
     assert.ok(!("why" in patch), `${row.name}: the reason of a patch is listed`);
-    assert.ok(patch.upstream && patch.sha384, `${row.name}: a patch lost its link or digest`);
+    // upload.py keeps every patch as { file, sha384, upstream, why }. The link is null when the fix did not go upstream (a patch of ours alone).
+    assert.match(patch.sha384, /^[0-9a-f]{96}$/, `${row.name}: a patch lost its digest`);
+    assert.ok("upstream" in patch && (patch.upstream === null || (typeof patch.upstream === "string" && patch.upstream !== "")), `${row.name}: a patch lost its link field (a link or null)`);
   }
 }
 
