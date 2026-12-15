@@ -64,3 +64,75 @@ fn the_patch_set_of_a_wasmer_from_the_store_is_kept_apart_from_its_patch_lines_a
     fs::write(patch_set_file(&store), "sha384:abc\n").unwrap();
     assert_eq!(patch_set_of(&store, &binary(&store)), None);
 }
+
+#[test]
+fn the_manifest_pins_the_engine_of_each_linux_target_by_a_whole_digest() {
+    for target in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"] {
+        let pin = pinned_in(MANIFEST, target).unwrap_or_else(|| panic!("no pin for {target}"));
+        let hex = pin.strip_prefix("sha384:").unwrap();
+        assert_eq!(hex.len(), 96, "{pin}");
+        assert!(hex.chars().all(|c| c.is_ascii_hexdigit()), "{pin}");
+    }
+    assert_eq!(pinned_in(MANIFEST, "riscv64-unknown-linux-gnu"), None);
+}
+
+#[test]
+fn a_pin_is_read_only_for_the_wasmer_of_this_version_and_only_when_it_is_a_whole_digest() {
+    let hex = "ab".repeat(48);
+    let manifest = |name: &str, version: &str, sha: &str| {
+        format!(
+            r#"{{"tools": [{{"name": "{name}", "version": "{version}", "engines": {{"t-1": {{"sha384": "{sha}"}}}}}}]}}"#
+        )
+    };
+    assert_eq!(pinned_in(&manifest("wasmer", WASMER_VERSION, &hex), "t-1"), Some(format!("sha384:{hex}")));
+    assert_eq!(pinned_in(&manifest("wasmer", WASMER_VERSION, &hex), "t-2"), None);
+    assert_eq!(pinned_in(&manifest("wasmer", "0.0.1", &hex), "t-1"), None);
+    assert_eq!(pinned_in(&manifest("other", WASMER_VERSION, &hex), "t-1"), None);
+    assert_eq!(pinned_in(&manifest("wasmer", WASMER_VERSION, "abc"), "t-1"), None);
+    assert_eq!(pinned_in("not json", "t-1"), None);
+}
+
+#[test]
+fn an_engine_that_is_not_the_pinned_one_is_refused_with_both_digests() {
+    let pin = format!("sha384:{}", "ab".repeat(48));
+    let other = format!("sha384:{}", "cd".repeat(48));
+    assert!(is_the_pin(&pin, &pin, "t-1").is_ok());
+    let why = is_the_pin(&pin, &other, "t-1").unwrap_err();
+    assert!(why.contains("for t-1 (sha384:cdcdcdcdcdcd)"), "{why}");
+    assert!(why.contains("not the pinned engine (sha384:abababababab)"), "{why}");
+    assert!(why.contains("AZCI_WASMER"), "{why}");
+}
+
+#[test]
+fn a_store_row_for_a_target_without_a_pin_is_refused_before_anything_is_fetched() {
+    use crate::location::{Folder, Location};
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("azci-runtime-pin-{}", std::process::id()));
+    let shelf = base.join("shelf");
+    fs::create_dir_all(&shelf).unwrap();
+    // the index of a store with a Wasmer for Apple silicon that the manifest does not pin
+    let row = serde_json::json!({
+        "name": "wasmer", "version": WASMER_VERSION, "target": "aarch64-apple-darwin",
+        "digest": format!("sha384:{}", "ab".repeat(48)), "size": 116_517_600u64, "chunks": 223,
+        "file": "wasmer-7.6.0-aarch64-apple-darwin", "source": "", "smoke": ""
+    });
+    let index = serde_json::json!({"format": 1, "tools": [row], "tables": {}});
+    fs::write(shelf.join("index.json"), index.to_string()).unwrap();
+    let setup = Setup {
+        own: Some(Location::Folder(Folder::Disk(shelf.clone()))),
+        cache: base.join("cache/tools.db"),
+        master: None,
+        scratch: base.join("scratch"),
+    };
+    let store = Store { root: base.join("data") };
+    let manifest = r#"{"tools": [{"name": "wasmer", "version": "7.6.0", "engines": {}}]}"#;
+    let why = of_pinned(&store, &setup, "aarch64-apple-darwin", manifest).err().unwrap();
+    assert_eq!(why, "no pinned engine for aarch64-apple-darwin: build one with azci (macOS build + upload)");
+    // nothing was laid out for it
+    assert!(!store.root.join("tools").exists());
+    assert!(!base.join("cache").exists());
+    // the same refusal is what the machine itself would get from the manifest of this build, until the target is pinned
+    let linux = of_pinned(&store, &setup, "riscv64-unknown-linux-gnu", manifest).err().unwrap();
+    assert_eq!(linux, "no pinned engine for riscv64-unknown-linux-gnu: build one with azci (build + upload)");
+}

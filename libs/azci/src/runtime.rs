@@ -142,13 +142,52 @@ struct Build {
     patches: Vec<String>,
 }
 
+/// The manifest of the tools. Its `engines` pin the Wasmer of each target by digest.
+static MANIFEST: &str = include_str!("../../azci-tools/tools.json");
+
+/// The digest (`sha384:<hex>`) that `manifest` pins for the Wasmer engine of `target`.
+fn pinned_in(manifest: &str, target: &str) -> Option<String> {
+    let manifest: serde_json::Value = serde_json::from_str(manifest).ok()?;
+    let wasmer = manifest.get("tools")?.as_array()?.iter().find(|tool| {
+        tool.get("name").and_then(|v| v.as_str()) == Some("wasmer")
+            && tool.get("version").and_then(|v| v.as_str()) == Some(WASMER_VERSION)
+    })?;
+    let hex = wasmer.get("engines")?.get(target)?.get("sha384")?.as_str()?;
+    let whole = hex.len() == 96 && hex.chars().all(|c| c.is_ascii_hexdigit());
+    whole.then(|| format!("sha384:{hex}"))
+}
+
+/// An engine of the store is used only when it is the one that is pinned for its target: the store says what it has, the
+/// manifest says what is wanted.
 fn of_store(store: &Store, setup: &Setup, target: &str) -> Result<Build, String> {
+    of_pinned(store, setup, target, MANIFEST)
+}
+
+/// Whether the engine the store gave (`found`) is the pinned one.
+fn is_the_pin(pin: &str, found: &str, target: &str) -> Result<(), String> {
+    if found == pin {
+        return Ok(());
+    }
+    let short = |digest: &str| digest.chars().take(19).collect::<String>();
+    Err(format!(
+        "the Wasmer of the tool store for {target} ({}) is not the pinned engine ({}): AZCI_WASMER names a Wasmer of your own",
+        short(found),
+        short(pin)
+    ))
+}
+
+fn of_pinned(store: &Store, setup: &Setup, target: &str, manifest: &str) -> Result<Build, String> {
+    let Some(pin) = pinned_in(manifest, target) else {
+        let how = if target.ends_with("apple-darwin") { "macOS build + upload" } else { "build + upload" };
+        return Err(format!("no pinned engine for {target}: build one with azci ({how})"));
+    };
     let tools = store.root.join("tools");
     let wanted = ("wasmer", WASMER_VERSION, target);
     let brought = replicate::bring_build(setup, &Programs, wanted, &tools, &mut |line| {
         eprintln!("tools: {line}")
     })?
     .ok_or_else(|| format!("the tool store has no Wasmer {WASMER_VERSION} for {target}"))?;
+    is_the_pin(&pin, &brought.digest, target)?;
     let mut patches = brought.tool.warnings();
     if let Some(set) = brought.tool.provenance.patch_set() {
         patches.push(format!("{PATCH_SET_LINE}{set}"));
