@@ -139,14 +139,18 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
+/// The standard streams of a run of the tools: NOT locked, each read and write takes the lock for itself. A lock held for the whole run would
+/// make every thread of the run that writes to the standard error stream (the notice `[tls]` of a weaker key exchange that a worker of a
+/// transfer writes, the note of a file system without file locks) wait for the main thread for ever, with no line anywhere.
+pub(crate) fn standard_streams() -> (std::io::Stdin, std::io::Stdout, std::io::Stderr) {
+    (std::io::stdin(), std::io::stdout(), std::io::stderr())
+}
+
 fn run_tools(args: &[String]) -> i32 {
     use std::io::Write;
 
     let mut parts = tools::Parts::system();
-    let stdin = std::io::stdin();
-    let mut input = stdin.lock();
-    let mut stdout = std::io::stdout().lock();
-    let mut stderr = std::io::stderr().lock();
+    let (mut input, mut stdout, mut stderr) = standard_streams();
     let code = {
         let mut io = tools::Io {
             stdin: &mut input,

@@ -165,3 +165,26 @@ fn a_unit_sets_no_key_twice() {
         }
     }
 }
+
+#[test]
+fn another_thread_can_write_to_the_standard_streams_while_a_run_of_the_tools_holds_them() {
+    use std::io::Write;
+
+    let (_input, _out, _err) = crate::app::standard_streams();
+    for stream in ["the standard error stream", "the standard output stream"] {
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let wrote = if stream.contains("error") {
+                std::io::stderr().write_all(b"").is_ok()
+            } else {
+                std::io::stdout().write_all(b"").is_ok()
+            };
+            let _ = done.send(wrote);
+        });
+        assert_eq!(
+            wait.recv_timeout(std::time::Duration::from_secs(20)),
+            Ok(true),
+            "a thread that writes to {stream} waits for the run for ever: the streams of the run are locked"
+        );
+    }
+}
