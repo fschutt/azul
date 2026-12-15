@@ -775,7 +775,7 @@ fn run(store: &Store, args: &[String]) -> Result<u8, String> {
     for note in &config_notes {
         eprintln!("AzCI: {note}");
     }
-    let config = jobhook::config_with_run(&config, std::env::var("MINI_CC_RUN").ok().as_deref(), run.resume_run.as_deref())?;
+    let config = jobhook::config_with_env_run(&config, run.resume_run.as_deref())?;
     let planned = jobhook::intent_for(&run.hooks, caller.session(), run.job_timeout, &here, &run.timers, &config)?;
     for note in planned.iter().flat_map(|p| &p.notes) {
         eprintln!("AzCI: {note}");

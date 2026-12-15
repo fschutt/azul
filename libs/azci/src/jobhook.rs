@@ -347,6 +347,11 @@ pub fn config_with_run(config: &Config, env_run: Option<&str>, flag_run: Option<
     Ok(out)
 }
 
+/// [`config_with_run`] with the variable `MINI_CC_RUN` of this process: the one place that reads it.
+pub fn config_with_env_run(config: &Config, flag_run: Option<&str>) -> Result<Config, String> {
+    config_with_run(config, std::env::var("MINI_CC_RUN").ok().as_deref(), flag_run)
+}
+
 /// The wish of a job that starts now, and the lines for the one who started it (what a keepalive costs).
 #[derive(Debug, PartialEq)]
 pub struct Planned {

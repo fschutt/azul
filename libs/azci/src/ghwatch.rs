@@ -1047,7 +1047,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let (look_every_s, interval_notes) = look_interval(&request.flags, &config)?;
     let caller = agent::caller();
     let here = std::env::current_dir().map_err(|e| format!("this folder: {e}"))?;
-    let config = jobhook::config_with_run(&config, std::env::var("MINI_CC_RUN").ok().as_deref(), request.flags.resume_run.as_deref())?;
+    let config = jobhook::config_with_env_run(&config, request.flags.resume_run.as_deref())?;
     let planned = jobhook::intent_for(&request.flags.hooks, caller.session(), request.flags.job_timeout, &here, &request.flags.timers, &config)?;
     for note in interval_notes.iter().chain(planned.iter().flat_map(|p| &p.notes)) {
         eprintln!("AzCI: {note}");
