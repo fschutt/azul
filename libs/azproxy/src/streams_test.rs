@@ -9,7 +9,7 @@ use super::*;
 
 #[test]
 fn another_thread_can_write_to_the_standard_error_stream_while_the_run_holds_the_streams() {
-    let (_out, _err) = streams();
+    let (_out, _err) = standard_streams();
     let (done, wait) = mpsc::channel();
     thread::spawn(move || {
         let wrote = io::stderr().write_all(b"").is_ok();
@@ -20,7 +20,7 @@ fn another_thread_can_write_to_the_standard_error_stream_while_the_run_holds_the
 
 #[test]
 fn another_thread_can_write_to_the_standard_output_stream_while_the_run_holds_the_streams() {
-    let (_out, _err) = streams();
+    let (_out, _err) = standard_streams();
     let (done, wait) = mpsc::channel();
     thread::spawn(move || {
         let wrote = io::stdout().write_all(b"").is_ok();
