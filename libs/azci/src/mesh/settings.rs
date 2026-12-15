@@ -23,8 +23,10 @@ pub const MIN_DISK_MB: u64 = 512;
 /// The most of the disk the maximum may be, in percent.
 pub const MAX_DISK_PERCENT: u64 = 90;
 /// How long a request to join stays open, in minutes, when `ci.toml` says nothing.
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
 pub const REQUEST_MINUTES: u64 = 10;
 /// The most a setting may make it, in minutes.
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
 pub const REQUEST_MAX_MINUTES: u64 = 60;
 
 /// What the file says. `None`: not set.
@@ -92,6 +94,7 @@ impl Settings {
 
     /// How long a request to join stays open, in minutes: the setting brought into 1 to [`REQUEST_MAX_MINUTES`] (and said
     /// on stderr when it was brought), else [`REQUEST_MINUTES`].
+    #[cfg_attr(not(feature = "mesh"), allow(dead_code))]
     pub fn request_minutes(&self) -> u64 {
         match self.request_minutes {
             None => REQUEST_MINUTES,
@@ -236,6 +239,7 @@ pub fn set(store: &Store, table: &str, key: &str, value: &str) -> Result<(), Str
 }
 
 /// `20G`, `20480`, `512M`: a size in MB. Whole numbers only; the unit is M (default) or G or T.
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
 pub fn parse_size_mb(text: &str) -> Result<u64, String> {
     let text = text.trim();
     let (digits, unit) = match text.char_indices().find(|(_, c)| !c.is_ascii_digit()) {

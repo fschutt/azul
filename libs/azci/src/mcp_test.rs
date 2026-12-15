@@ -231,7 +231,7 @@ fn a_message_that_is_not_a_request_is_answered_with_the_error_of_the_protocol() 
     let starter = Fake(Ok(estimate()));
     let server = Server::new(&store, &starter);
     let code = |text: &str| -> (i64, Value) {
-        let answer: Value = serde_json::from_str(&server.handle(text, 1).unwrap()).unwrap();
+        let answer: Value = serde_json::from_str(&rpc::handle(&SPEC, &server, text, 1).unwrap()).unwrap();
         (answer["error"]["code"].as_i64().unwrap(), answer["id"].clone())
     };
     assert_eq!(code("{not json"), (-32700, Value::Null));
@@ -240,9 +240,9 @@ fn a_message_that_is_not_a_request_is_answered_with_the_error_of_the_protocol() 
     assert_eq!(code(r#"{"jsonrpc":"2.0","id":8,"params":{}}"#), (-32600, json!(8)));
     assert_eq!(code(r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{}}"#), (-32602, json!(9)));
     // a notification is never answered, not even when it is wrong; neither is an answer of the client
-    assert_eq!(server.handle(r#"{"jsonrpc":"2.0","method":"nothing/at/all"}"#, 1), None);
-    assert_eq!(server.handle(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{}}"#, 1), None);
-    assert_eq!(server.handle(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, 1), None);
+    assert_eq!(rpc::handle(&SPEC, &server, r#"{"jsonrpc":"2.0","method":"nothing/at/all"}"#, 1), None);
+    assert_eq!(rpc::handle(&SPEC, &server, r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{}}"#, 1), None);
+    assert_eq!(rpc::handle(&SPEC, &server, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, 1), None);
 }
 
 #[test]

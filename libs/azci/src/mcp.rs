@@ -145,11 +145,6 @@ impl<'a> Server<'a> {
         rpc::serve(&SPEC, self, input, output, &now_ms)
     }
 
-    /// The answer to one message, or none when it is a notification.
-    pub fn handle(&self, text: &str, now: u64) -> Option<String> {
-        rpc::handle(&SPEC, self, text, now)
-    }
-
     fn run(&self, args: &Value) -> Reply {
         let Some(command) = args.get("command").and_then(Value::as_str).filter(|c| !c.trim().is_empty()) else {
             return Reply::Failed("azci_run needs a command (a string)".to_string());
