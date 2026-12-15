@@ -20,6 +20,13 @@ fn variable(name: &str) -> Option<String> {
     std::env::var_os(name).and_then(|value| value.into_string().ok())
 }
 
+/// The standard streams of the program, NOT locked: each write takes the lock for itself. A lock held for the whole run would make every other
+/// thread that writes to the standard error stream (the notice `[tls]` of a weaker key exchange, which the thread of the certificates of a server
+/// writes before its first request) wait for this thread for ever, with no line anywhere.
+fn streams() -> (io::Stdout, io::Stderr) {
+    (io::stdout(), io::stderr())
+}
+
 fn main() {
     let args: Result<Vec<String>, OsString> = std::env::args_os().skip(1).map(OsString::into_string).collect();
     let Ok(args) = args else {
@@ -34,8 +41,12 @@ fn main() {
         host_name: variable("HOSTNAME").or_else(|| variable("COMPUTERNAME")).or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|name| name.trim().to_string())).filter(|name| !name.is_empty()),
         now: clock::now(),
     };
-    let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
+    let (mut out, mut err) = streams();
     let code = cli::run(&args, &env, &mut out, &mut err);
     let _ = out.flush();
     std::process::exit(code);
 }
+
+#[cfg(test)]
+#[path = "main_test.rs"]
+mod tests;
