@@ -447,7 +447,7 @@ failures:
 test result: FAILED. 3 passed; 2 failed; 0 ignored
 LOGEOF
 block wait-failed "$A" wait 26 --json --timeout 5
-note "wait 26 --json: exit $(code_of wait-failed), $(lines_of wait-failed) line(s) (1 wanted); $(grep -o '"failed_tests":\[[^]]*\]' "$OUT/wait-failed.txt") $(grep -o '"failed_tests_more":[0-9]*' "$OUT/wait-failed.txt"); the forged name is in the answer $(grep -c 'forged::inside_output' "$OUT/wait-failed.txt") time(s) (0 wanted)"
+note "wait 26 --json: exit $(code_of wait-failed), $(lines_of wait-failed) line(s) (1 wanted); $(grep -o '"failed_tests":\[[^]]*\]' "$OUT/wait-failed.txt") $(grep -o '"failed_tests_more":[0-9]*' "$OUT/wait-failed.txt"); the forged name is in failed_tests $(grep -o '"failed_tests":\[[^]]*\]' "$OUT/wait-failed.txt" | grep -c 'forged::inside_output') time(s) (0 wanted; the tail shows the log as it is, so it has the line)"
 grep -v '^exit ' "$OUT/wait-failed.txt" | head -n 1 | cut -c1-700 | sed 's/^/AGENTPROOF   wait-failed: /'
 note "wait 26 --json, the fields of the job: $(grep -v '^exit ' "$OUT/wait-failed.txt" | head -n 1 | python3 -I -c 'import json,sys; d=json.loads(sys.stdin.read()); print(sorted(d), sorted(d["jobs"][0]))')"
 
