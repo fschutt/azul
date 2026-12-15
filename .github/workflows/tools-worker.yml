@@ -10,6 +10,12 @@ name: tools worker
 # Until the owner has filled the environment, this workflow tests and deploys nothing.
 # WASIX_TOOL_STORE_URL and WASIX_TOOL_STORE_APIKEY are read-write. They live only in the environment tools-store, for the job write of tools-store.yml.
 # This file never reads them.
+#
+# The same Worker answers GET /install.sh on ci.azlin.io and proxy.azlin.io. Its scripts are filled by prepare-install.sh before
+# the test and the deploy. The environment may hold the VARIABLE INSTALL_PUBLIC_KEY (not a secret: it is the public key of the
+# release, 5,248 hex digits); the owner or the coordinator sets it when the release key goes into the scripts. It is never in the
+# repository. Without it the scripts hold a test key made in the job: the job log prints its public half, and every script says
+# in its first line that it holds a test key only.
 on:
   workflow_dispatch:
 
@@ -29,11 +35,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Fill the install scripts for ci.azlin.io and proxy.azlin.io
+        env:
+          INSTALL_PUBLIC_KEY: ${{ vars.INSTALL_PUBLIC_KEY }}
+          INSTALL_KEY_FILE: ${{ runner.temp }}/install-public-key.txt
+        run: bash prepare-install.sh
+
       - name: Test against the tool store, which is only read
         if: env.HAS_READ_TOKEN == 'true'
         env:
           TOOL_STORE_URL: ${{ secrets.TOOL_STORE_READ_URL }}
           TOOL_STORE_TOKEN: ${{ secrets.TOOL_STORE_READ_TOKEN }}
+          INSTALL_PUBLIC_KEY: ${{ vars.INSTALL_PUBLIC_KEY }}
+          INSTALL_KEY_FILE: ${{ runner.temp }}/install-public-key.txt
         run: node test.mjs
 
       - name: Deploy

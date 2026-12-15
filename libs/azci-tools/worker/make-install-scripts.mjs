@@ -1,0 +1,59 @@
+// make-install-scripts.mjs PUBLIC_KEY_FILE [--test-key]
+//
+// Fills install.sh and install.ps1 with fill.sh for every host of ../install/hosts.json and writes the texts into
+// install-scripts.json, which worker.mjs serves on GET /install.sh. The file in the repository is an empty
+// table: the workflow tools-worker.yml replaces it before the test and before the deploy (prepare-install.sh).
+//
+// PUBLIC_KEY_FILE   the public key of the release (5,248 hex digits). It reaches the scripts only through this file.
+// --test-key        the key is a test key: every script says so in its first line.
+//
+// test.mjs imports fill() and hosts from here and makes the same texts again.
+
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const INSTALL = join(HERE, "..", "install");
+
+export const hosts = JSON.parse(readFileSync(join(INSTALL, "hosts.json"), "utf8"));
+for (const [host, program] of Object.entries(hosts.hosts)) {
+  // The names go into scripts and into a page: only these characters.
+  if (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(host) || !/^[a-z0-9-]+$/.test(program)) {
+    throw new Error(`hosts.json: '${host}' or '${program}' is not a host and a program name`);
+  }
+}
+
+// The text of one script, as fill.sh makes it.
+export function fill(template, program, keyFile, testKey) {
+  const folder = mkdtempSync(join(tmpdir(), "install-"));
+  try {
+    const out = join(folder, "script");
+    const run = spawnSync("bash", [join(INSTALL, "fill.sh"), join(INSTALL, template), out, program, keyFile, hosts.tools_source], {
+      env: { ...process.env, AZLIN_FILL_TEST_KEY: testKey ? "1" : "" },
+      encoding: "utf8",
+    });
+    if (run.status !== 0) throw new Error(`fill.sh ${template} for ${program} stopped: ${run.stderr}`);
+    return readFileSync(out, "utf8");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [keyFile, flag] = process.argv.slice(2);
+  if (!keyFile || (flag !== undefined && flag !== "--test-key")) {
+    console.error("usage: node make-install-scripts.mjs PUBLIC_KEY_FILE [--test-key]");
+    process.exit(2);
+  }
+  const testKey = flag === "--test-key";
+  const table = {};
+  for (const [host, program] of Object.entries(hosts.hosts)) {
+    table[host] = { program, sh: fill("install.sh", program, keyFile, testKey), ps1: fill("install.ps1", program, keyFile, testKey) };
+  }
+  writeFileSync(join(HERE, "install-scripts.json"), `${JSON.stringify(table, null, 1)}\n`);
+  const id = /^KEY_ID="([0-9a-f]{32})"$/m.exec(Object.values(table)[0].sh)?.[1];
+  console.log(`install-scripts.json: ${Object.keys(table).join(", ")}; ${testKey ? "TEST key" : "release key"}, key id ${id}`);
+}

@@ -3,7 +3,12 @@ main = "worker.mjs"
 compatibility_date = "2026-06-01"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = false
-routes = [{ pattern = "tools.azlin.io", custom_domain = true }]
+# tools.azlin.io is the store. ci.azlin.io and proxy.azlin.io (install/hosts.json) answer GET /install.sh only.
+routes = [
+  { pattern = "tools.azlin.io", custom_domain = true },
+  { pattern = "ci.azlin.io", custom_domain = true },
+  { pattern = "proxy.azlin.io", custom_domain = true },
+]
 
 [observability]
 enabled = true

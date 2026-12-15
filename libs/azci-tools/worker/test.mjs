@@ -4,10 +4,17 @@
 //
 // Without a real store: make a store file with upload.py (AZCI_SQLITE=<file>), start `python3 fake-turso.py <file>`
 // and give its URL as TOOL_STORE_URL (any token).
+//
+// The install scripts (GET /install.sh on ci.azlin.io and proxy.azlin.io) are tested when INSTALL_KEY_FILE names the public
+// key file that prepare-install.sh wrote (it also makes install-scripts.json); INSTALL_PUBLIC_KEY is set in a deploy
+// with the release key and unset with a test key.
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import zlib from "node:zlib";
 import worker from "./worker.mjs";
 
@@ -101,7 +108,124 @@ const etag = response.headers.get("etag");
 assert.ok(etag, "the index has no ETag");
 assert.equal(await status("/v1/index.json", { "if-none-match": etag }), 304);
 assert.equal(await status("/v1/index.json", { "if-none-match": '"other"' }), 200);
+
+// GET /install.sh on the install hosts of install/hosts.json (ci.azlin.io, proxy.azlin.io). The Worker has the scripts from
+// install-scripts.json, which prepare-install.sh makes with fill.sh. Here fill.sh makes the same texts again and every answer
+// is compared with them byte for byte. INSTALL_KEY_FILE is the public key file that prepare-install.sh wrote. INSTALL_PUBLIC_KEY
+// is the release key of the deploy: when it is not set the scripts hold a test key and say so, when it is set none may say so.
+if (process.env.INSTALL_KEY_FILE) {
+  await checkInstall(process.env.INSTALL_KEY_FILE, !process.env.INSTALL_PUBLIC_KEY);
+} else {
+  console.log("install.sh: skipped (INSTALL_KEY_FILE is not set, there are no filled scripts here)");
+}
+
 allowed = false;
 assert.equal(await status("/v1/index.json"), 429);
 
 console.log(`ok: ${index.tools.length} tool(s), ${artifactRows.length} artifact(s); encodings ${[...pick.keys()].join(", ")}; each matches its digest`);
+
+async function checkInstall(keyFile, testKey) {
+  const { fill, hosts } = await import("./make-install-scripts.mjs");
+  const NOTE = "this script holds a test key only; the release key is not made yet";
+  const NOTHING = "There is nothing here.\n";
+  const ONLY_GET = "Only GET is served here.\n";
+  const agents = {
+    curl: { "user-agent": "curl/8.5.0", accept: "*/*" },
+    wget: { "user-agent": "Wget/1.21.4" },
+    powershell: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Microsoft Windows 10.0.22631; en-US) WindowsPowerShell/5.1.22621.4391", accept: "*/*" },
+    browser: {
+      "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+      accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    },
+  };
+  const at = (host, path, headers = {}, init = {}) => worker.fetch(new Request(`https://${host}${path}`, { headers, ...init }), env, ctx);
+  const bytes = async (answer) => Buffer.from(await answer.arrayBuffer());
+  // A request whose Host header is not in the table. Not a Request: that class may drop the Host header.
+  const askedFor = (host) => ({
+    method: "GET",
+    url: "https://ci.azlin.io/install.sh",
+    headers: { get: (name) => ({ host, "user-agent": "curl/8.5.0" })[name.toLowerCase()] ?? null },
+  });
+  const key = readFileSync(keyFile, "utf8").trim();
+  // The key id of azlin-crypto: SHA-384 of the suite number 0x0003 and the key bytes, the first 16 bytes. azlin_sign keygen prints it.
+  const keyId = createHash("sha384").update(Buffer.from(`0003${key}`, "hex")).digest("hex").slice(0, 32);
+  console.log(`install.sh: ${testKey ? "TEST key" : "release key"}, key id ${keyId}`);
+
+  const texts = {};
+  for (const [host, program] of Object.entries(hosts.hosts)) {
+    const sh = fill("install.sh", program, keyFile, testKey);
+    const ps1 = fill("install.ps1", program, keyFile, testKey);
+    texts[host] = sh;
+    for (const [what, text] of [["install.sh", sh], ["install.ps1", ps1]]) {
+      // The line about the key is in the script once when the key is a test key, never when it is the release key.
+      assert.equal(text.split(NOTE).length - 1, testKey ? 1 : 0, `${host} ${what}: the line "test key only" is ${testKey ? "missing" : "there"}`);
+      assert.ok(text.includes(keyId), `${host} ${what}: the key id is not in the script`);
+    }
+    for (const agent of ["curl", "wget"]) {
+      const answer = await at(host, "/install.sh", agents[agent]);
+      assert.equal(answer.status, 200, `${host} ${agent}: status`);
+      assert.ok(answer.headers.get("content-type").startsWith("text/x-shellscript"), `${host} ${agent}: content type`);
+      assert.equal(answer.headers.get("cache-control"), "public, max-age=300", `${host} ${agent}: cache-control`);
+      assert.match(answer.headers.get("vary"), /User-Agent/i, `${host} ${agent}: vary`);
+      assert.equal(answer.headers.get("set-cookie"), null, `${host} ${agent}: a cookie`);
+      assert.equal(answer.headers.get("x-content-type-options"), "nosniff", `${host} ${agent}: nosniff`);
+      assert.ok((await bytes(answer)).equals(Buffer.from(sh)), `${host} ${agent}: install.sh is not what fill.sh makes`);
+    }
+    const power = await at(host, "/install.sh", agents.powershell);
+    assert.equal(power.status, 200, `${host} PowerShell: status`);
+    assert.ok(power.headers.get("content-type").startsWith("text/plain"), `${host} PowerShell: content type`);
+    assert.ok((await bytes(power)).equals(Buffer.from(ps1)), `${host} PowerShell: install.ps1 is not what fill.sh makes`);
+
+    // A browser gets a page that shows the commands. Nothing of the request is in it, it has no script and no handler.
+    const shown = await at(host, "/install.sh", agents.browser);
+    assert.equal(shown.status, 200, `${host} browser: status`);
+    assert.ok(shown.headers.get("content-type").startsWith("text/html"), `${host} browser: content type`);
+    const page = (await bytes(shown)).toString();
+    assert.ok(page.includes(`curl -fsSL ${host}/install.sh | bash`) && page.includes(`irm ${host}/install.sh | iex`), `${host}: the page shows no command`);
+    assert.ok(!/<script/i.test(page) && !/\son[a-z]+\s*=/i.test(page) && !/javascript:/i.test(page), `${host}: the page has a script or a handler`);
+    assert.ok(!page.includes(key) && !page.includes("PUBLIC_KEY"), `${host}: the page holds the script`);
+    const other = await at(host, "/install.sh?q=%3Cx%3E", { ...agents.browser, "user-agent": "<x>" });
+    assert.ok((await bytes(other)).equals(Buffer.from(page)), `${host}: the page changes with the request`);
+  }
+  assert.notEqual(texts["ci.azlin.io"], texts["proxy.azlin.io"], "the two hosts have the same script");
+
+  // The served script, run: it says which key it holds in its first line, and stops at the platform without a check tool, before any network.
+  const folder = mkdtempSync(join(tmpdir(), "install-run-"));
+  try {
+    const file = join(folder, "install.sh");
+    writeFileSync(file, Buffer.from(await bytes(await at("ci.azlin.io", "/install.sh", agents.curl))));
+    const run = spawnSync("bash", [file], { cwd: folder, env: { PATH: process.env.PATH, AZLIN_INSTALL_PLATFORM: "x86_64-linux" }, encoding: "utf8" });
+    assert.equal(run.status, 2, `the served script: exit ${run.status}: ${run.stdout} ${run.stderr}`);
+    assert.equal(
+      run.stdout.split("\n")[0],
+      testKey ? `azlin install: ${NOTE} (key id ${keyId})` : `azlin install: release key id ${keyId}`,
+      "the first line of the served script",
+    );
+    assert.ok(run.stderr.includes("there is no signed install for x86_64-linux"), `the served script stopped for another reason: ${run.stderr}`);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+
+  // Only /install.sh on an install host; only GET; only a host of the table. Every one-line answer is not cached and echoes nothing.
+  const one = async (answer, status, text, what) => {
+    assert.equal(answer.status, status, `${what}: status`);
+    assert.equal(await answer.text(), text, `${what}: body`);
+    assert.equal(answer.headers.get("cache-control"), "no-store", `${what}: cache-control`);
+  };
+  for (const path of ["/", "/v1/index.json", "/install.sh/", "/install.ps1"]) await one(await at("ci.azlin.io", path, agents.curl), 404, NOTHING, `ci.azlin.io${path}`);
+  for (const host of ["tools.azlin.io", "example.org", "ci.azlin.io.example.org", "azlin.io"]) {
+    await one(await at(host, "/install.sh", agents.curl), 404, NOTHING, `${host}/install.sh`);
+  }
+  await one(await worker.fetch(askedFor("<x>"), env, ctx), 404, NOTHING, "Host <x>");
+  await one(await worker.fetch(askedFor("<script>alert(1)</script>.azlin.io"), env, ctx), 404, NOTHING, "Host with a script");
+  const loud = await worker.fetch(askedFor("CI.AZLIN.IO:443"), env, ctx);
+  assert.equal(loud.status, 200, "the host in capitals with the port of https");
+  assert.ok((await bytes(loud)).equals(Buffer.from(texts["ci.azlin.io"])), "the host in capitals gets the script of its host");
+  for (const method of ["POST", "PUT", "DELETE", "HEAD"]) {
+    const body = method === "POST" || method === "PUT" ? "<x>" : undefined;
+    const answer = await at("ci.azlin.io", "/install.sh", agents.curl, { method, body });
+    await one(answer, 405, ONLY_GET, `${method} /install.sh`);
+    assert.equal(answer.headers.get("allow"), "GET", `${method}: allow`);
+  }
+  console.log(`install.sh: ok, ${Object.keys(hosts.hosts).join(", ")}; each answer is what fill.sh makes`);
+}

@@ -14,20 +14,36 @@
 // so that repacking a row is one UPDATE of the row after the new chunks are in.
 // Run `upload.py --migrate` on the store before this Worker reads it: it needs the columns
 // encoding and stored_size and the table artifacts.
+//
+// The same Worker answers on the install hosts of install/hosts.json (ci.azlin.io, proxy.azlin.io):
+//
+//   GET /install.sh              the install script of the program of that host. curl and wget get the
+//                                shell script, PowerShell gets install.ps1, a browser gets a page that
+//                                shows the command and never runs anything by itself.
+//
+// The scripts are code of this Worker: make-install-scripts.mjs fills them with fill.sh before the
+// deploy (hosts.json, the release key) and writes install-scripts.json. The store is not read for them.
+// The program comes from that table by the host, never from what the request says. Everything else on
+// an install host is 404.
 
 import { Buffer } from "node:buffer";
+import scripts from "./install-scripts.json" with { type: "json" };
 
 const MOST_BYTES = 1024 * 1024;
 const BLOB = /^\/v1\/blobs\/sha384-([0-9a-f]{96})$/;
 
 export default {
   async fetch(request, env, ctx) {
-    if (request.method !== "GET") return plain(405, "Only GET is served here.");
+    if (request.method !== "GET") return plain(405, "Only GET is served here.", { allow: "GET" });
     const caller = request.headers.get("cf-connecting-ip") ?? "unknown";
     if (!(await env.LIMITER.limit({ key: caller })).success) {
       return plain(429, "Too many requests. Try again in a minute.", { "retry-after": "60" });
     }
     const { pathname } = new URL(request.url);
+    const host = hostOf(request);
+    if (Object.hasOwn(scripts, host)) {
+      return pathname === "/install.sh" ? install(request, host, scripts[host]) : plain(404, "There is nothing here.");
+    }
     try {
       if (pathname === "/v1/index.json") return await index(request, env, ctx);
       const blob = BLOB.exec(pathname);
@@ -39,6 +55,50 @@ export default {
     return plain(404, "There is nothing here.");
   },
 };
+
+// The host the request is for, as a key of the table: lower case, without the port of https.
+function hostOf(request) {
+  const host = request.headers.get("host") ?? new URL(request.url).hostname;
+  return host.toLowerCase().replace(/:443$/, "");
+}
+
+// The script of an install host. Which one is sent depends on who asks, so a cache must keep the answers apart.
+function install(request, host, entry) {
+  const agent = request.headers.get("user-agent") ?? "";
+  const accept = request.headers.get("accept") ?? "";
+  const headers = {
+    "cache-control": "public, max-age=300",
+    vary: "User-Agent, Accept",
+    "x-content-type-options": "nosniff",
+  };
+  if (/powershell/i.test(agent)) {
+    return new Response(entry.ps1, { headers: { ...headers, "content-type": "text/plain; charset=utf-8" } });
+  }
+  if (accept.includes("text/html")) {
+    return new Response(page(host, entry.program), {
+      headers: { ...headers, "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'" },
+    });
+  }
+  return new Response(entry.sh, { headers: { ...headers, "content-type": "text/x-shellscript; charset=utf-8" } });
+}
+
+// The page of a browser: plain text with the two commands. Only the host and the program of the table are in it,
+// both checked when the table was made. Nothing of the request goes in, and it has no script.
+function page(host, program) {
+  return `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Install ${program}</title></head>
+<body>
+<h1>Install ${program}</h1>
+<p>On Linux and macOS, run this in a terminal. The script checks a signed manifest before it installs anything and needs no sudo.</p>
+<pre>curl -fsSL ${host}/install.sh | bash</pre>
+<p>On Windows, run this in PowerShell.</p>
+<pre>irm ${host}/install.sh | iex</pre>
+<p>To read the script first, fetch it without running it: <code>curl -fsSL ${host}/install.sh</code></p>
+</body>
+</html>
+`;
+}
 
 async function index(request, env, ctx) {
   const key = new Request(new URL("/v1/index.json", request.url));
@@ -171,5 +231,5 @@ function value(cell) {
 }
 
 function plain(status, text, headers = {}) {
-  return new Response(`${text}\n`, { status, headers });
+  return new Response(`${text}\n`, { status, headers: { "cache-control": "no-store", ...headers } });
 }
