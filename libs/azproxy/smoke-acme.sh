@@ -61,6 +61,7 @@ finish() {
   [ -n "$dns_pid" ] && kill "$dns_pid" 2> /dev/null || true
   [ -n "$pebble_pid" ] && kill "$pebble_pid" 2> /dev/null || true
   sudo pkill -f "[h]ttp.server 80 --bind 127.0.0.1" 2> /dev/null || true
+  sudo pkill -x strace 2> /dev/null || true
   if [ "$rc" != 0 ] || [ "$bad" != 0 ]; then
     echo "== the end: $bad finding(s), exit $rc, $steps step(s)"
     for name in pebble challtestsrv; do
@@ -69,7 +70,7 @@ finish() {
     done
     echo "---- the last 40 lines of the journal of the two servers"
     sudo journalctl -u azproxy.service -u azproxy-two.service --no-pager 2> /dev/null | tail -n 40 || true
-    last="$(ls -t "$base"/*.log 2> /dev/null | grep -v -e '/pebble.log$' -e '/challtestsrv.log$' -e '/journal.log$' | head -n 1 || true)"
+    last="$(ls -t "$base"/*.log 2> /dev/null | grep -v -e '/pebble.log$' -e '/challtestsrv.log$' -e '/journal.log$' -e '/strace-first.log$' | head -n 1 || true)"
     echo "---- the last 40 lines of the last command of this computer: ${last:-none}"
     [ -n "$last" ] && tail -n 40 "$last" || true
     exit 1
@@ -117,6 +118,22 @@ served_after() { # address, host, not_this
 code_of() { # curl arguments: the status code
   curl -s -o /dev/null -w '%{http_code}' "$@" || true
 }
+where_is() { # service, root: how the server stands as the kernel and its folder show it (a certificate that does not come)
+  local pid task
+  pid="$(systemctl show -p MainPID --value "$1" 2> /dev/null || true)"
+  echo "---- $1: main process ${pid:-none}"
+  if [ -n "$pid" ] && [ "$pid" != 0 ]; then
+    for task in /proc/"$pid"/task/*; do
+      printf 'thread %s: %s | waits in %s | system call %s\n' "$(basename "$task")" "$(sudo awk '{ print "state " $3 ", user ticks " $14 ", system ticks " $15 }' "$task/stat" 2> /dev/null)" "$(sudo cat "$task/wchan" 2> /dev/null)" "$(sudo cut -d' ' -f1-3 "$task/syscall" 2> /dev/null)"
+    done
+    sudo ss -tanp 2> /dev/null | grep -F "pid=$pid," || echo "no socket of the server is open"
+  fi
+  sudo find "$2/sites" -maxdepth 3 -type f -name 'acme*' 2> /dev/null | sort | while read -r file; do
+    echo "-- $file"
+    sudo head -c 700 "$file" || true
+    echo
+  done
+}
 install_both() { # redirect port
   "$azproxy" install --ssh "$login" --key "$base/key" --name one --port "$plain1" --bind 127.0.0.1 --https-bind 127.0.0.1 --https-port 443 --redirect-port "$1" --host-key "$fingerprint" --binary "$server" > "$base/install-one-$1.log" 2>&1 || { cat "$base/install-one-$1.log"; die "the first server was not installed"; }
   "$azproxy" install --ssh "$login" --key "$base/key" --name two --instance two --port "$plain2" --bind 127.0.0.1 --https-bind 127.0.0.2 --https-port 443 --redirect-port "$1" --host-key "$fingerprint" --binary "$server" > "$base/install-two-$1.log" 2>&1 || { cat "$base/install-two-$1.log"; die "the second server was not installed"; }
@@ -130,6 +147,7 @@ chmod go-w ~
 chmod 700 ~/.ssh
 chmod 600 ~/.ssh/authorized_keys
 sudo systemctl start ssh
+sudo apt-get install -y strace > /dev/null 2>&1 || echo "strace is not there: the system calls of the first server are not written"
 fingerprint="$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print $2 }')"
 login="$(id -un)@127.0.0.1"
 
@@ -229,7 +247,19 @@ sudo systemctl start azproxy.service azproxy-two.service
 for _ in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1/ && curl -s -o /dev/null http://127.0.0.2/ && break; sleep 1; done
 
 step "the certificate: both servers ask Pebble for their own, the account key is the same on both and is not printed"
+first_pid="$(systemctl show -p MainPID --value azproxy.service)"
+if command -v strace > /dev/null && [ -n "$first_pid" ] && [ "$first_pid" != 0 ]; then
+  sudo timeout 400 strace -f -tt -s 120 -e 'trace=!nanosleep,clock_nanosleep,restart_syscall' -p "$first_pid" -o "$base/strace-first.log" > /dev/null 2>&1 &
+fi
 good "$base/cert1.log" "$azproxy" cert "$host" --acme --network main --accept-terms --acme-directory "$directory" --wait 120
+if [ "$bad" != "$at_start" ]; then
+  where_is azproxy.service /var/lib/azproxy || true
+  where_is azproxy-two.service /var/lib/azproxy-two || true
+  sudo pkill -x strace || true
+  sleep 1
+  echo "---- the last 80 lines of the system calls of the first server"
+  tail -n 80 "$base/strace-first.log" 2> /dev/null || true
+fi
 hasnt 'PRIVATE KEY' "$base/cert1.log"
 has 'you agreed to the terms of service' "$base/cert1.log"
 has 'one: ' "$base/cert1.log"
