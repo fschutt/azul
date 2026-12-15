@@ -162,7 +162,7 @@ guest() {
   mkdir -p "$base/folder"
   if [ -n "${TOOLS_URL:-}" ]; then
     # the tools of the store that is served (the Worker): one request for the index here, the files by `azci setup` and the job
-    store="$TOOLS_URL"
+    store="${TOOLS_URL%/}/v1"
     index="$base/index.json"
     curl -sS -m 60 -o "$index" "$TOOLS_URL/v1/index.json" > "$OUT/store-download.txt" 2>&1
     if [ ! -s "$index" ]; then
