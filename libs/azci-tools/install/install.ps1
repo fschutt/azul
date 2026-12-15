@@ -29,6 +29,8 @@
 $AzlinProgram = if ($env:AZLIN_INSTALL_PROGRAM) { $env:AZLIN_INSTALL_PROGRAM } else { '__PROGRAM__' }
 $AzlinPublicKey = '__PUBLIC_KEY__'
 $AzlinToolsSource = '__TOOLS_SOURCE__'
+$AzlinTestKeyNote = '__TEST_KEY_NOTE__'
+$AzlinKeyId = '__KEY_ID__'
 $AzlinSteps = 5
 $script:AzlinStep = 0
 $script:AzlinCode = 0
@@ -72,6 +74,9 @@ function Install-Azlin {
     if ($AzlinProgram -like '__*') { Stop-AzlinInstall 2 'this is the template of the script: the server fills in the program, or set AZLIN_INSTALL_PROGRAM' }
     if ($AzlinProgram -cnotmatch '^[a-z0-9-]+$') { Stop-AzlinInstall 2 ("the program name '" + $AzlinProgram + "' is not a name of a program") }
     if (($AzlinPublicKey -like '__*') -or ($AzlinPublicKey -notmatch '^[0-9a-fA-F]+$')) { Stop-AzlinInstall 2 'this copy of the script has no release key (it is a template)' }
+    # The first line says which key this script holds: its id, to compare with the id the owner publishes, and when it is
+    # a test key (fill.sh with AZLIN_FILL_TEST_KEY=1) that it is one.
+    if ($AzlinTestKeyNote) { Write-AzlinNote ('azlin install: ' + $AzlinTestKeyNote + ' (key id ' + $AzlinKeyId + ')') } else { Write-AzlinNote ('azlin install: release key id ' + $AzlinKeyId) }
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 
     # step 1: the system

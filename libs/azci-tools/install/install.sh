@@ -42,6 +42,8 @@ export LC_ALL=C
 PROGRAM="${AZLIN_INSTALL_PROGRAM:-__PROGRAM__}"
 PUBLIC_KEY="__PUBLIC_KEY__"
 TOOLS_SOURCE="__TOOLS_SOURCE__"
+TEST_KEY_NOTE="__TEST_KEY_NOTE__"
+KEY_ID="__KEY_ID__"
 STEPS=5
 STEP=0
 TMP=""
@@ -66,6 +68,13 @@ esac
 case "$PUBLIC_KEY" in
   '' | __* | *[!0-9a-fA-F]*) die 2 "this copy of the script has no release key (it is a template)" ;;
 esac
+# The first line says which key this script holds: its id, to compare with the id the owner publishes, and when it is
+# a test key (fill.sh with AZLIN_FILL_TEST_KEY=1) that it is one.
+if [ -n "$TEST_KEY_NOTE" ]; then
+  note "azlin install: $TEST_KEY_NOTE (key id $KEY_ID)"
+else
+  note "azlin install: release key id $KEY_ID"
+fi
 
 sha256_of() {
   if command -v sha256sum > /dev/null 2>&1; then

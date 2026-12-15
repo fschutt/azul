@@ -13,6 +13,8 @@
 #                     then says there is no signed install for it.
 #
 # The release key is the owner's. A test makes its own key with azlin_sign keygen and throws it away.
+# The script prints one line at its start with the key id (the id that azlin_sign keygen prints), so that a person can
+# compare it with the id the owner publishes. With AZLIN_FILL_TEST_KEY=1 the line also says that it holds a test key only.
 # fill.sh reads nothing but the files it is given and never overwrites its output.
 set -euo pipefail
 export LC_ALL=C
@@ -40,6 +42,21 @@ sha256_of() {
   fi
 }
 
+# The key id of azlin-crypto for a suite 3 key: the first 16 bytes (32 hex digits) of SHA-384 over the suite number
+# 0x0003 (two bytes, big endian) and the key bytes. It is what `azlin_sign keygen` prints as "key <id>".
+key_id_of() {
+  local escaped
+  escaped="$(printf '0003%s' "$1" | sed 's/../\\x&/g')"
+  # shellcheck disable=SC2059 # the escapes are the bytes
+  if command -v sha384sum > /dev/null 2>&1; then
+    printf "$escaped" | sha384sum | cut -c1-32
+  elif command -v shasum > /dev/null 2>&1; then
+    printf "$escaped" | shasum -a 384 | cut -c1-32
+  else
+    die "no sha384sum or shasum on this system"
+  fi
+}
+
 [ -f "$TEMPLATE" ] || die "no template: $TEMPLATE"
 [ -f "$KEY_FILE" ] || die "no public key file: $KEY_FILE"
 [ ! -e "$OUT" ] || die "$OUT exists: fill.sh never overwrites"
@@ -55,9 +72,18 @@ case "$KEY" in
   '' | *[!0-9a-f]*) die "the public key file is not lower case hex" ;;
 esac
 [ "${#KEY}" = 5248 ] || die "the public key has ${#KEY} hex digits, a suite 3 key has 5248"
+KEY_ID="$(key_id_of "$KEY")"
+case "$KEY_ID" in
+  *[!0-9a-f]* | '') die "could not make the key id" ;;
+esac
+[ "${#KEY_ID}" = 32 ] || die "could not make the key id"
 
 PLATFORMS="x86_64-linux aarch64-linux x86_64-macos aarch64-macos x86_64-windows aarch64-windows"
-SED_ARGS=(-e "s|__PUBLIC_KEY__|$KEY|g" -e "s|__TOOLS_SOURCE__|$TOOLS_SOURCE|g")
+TEST_KEY_NOTE=""
+if [ "${AZLIN_FILL_TEST_KEY:-}" = 1 ]; then
+  TEST_KEY_NOTE="this script holds a test key only; the release key is not made yet"
+fi
+SED_ARGS=(-e "s|__PUBLIC_KEY__|$KEY|g" -e "s|__TOOLS_SOURCE__|$TOOLS_SOURCE|g" -e "s|__TEST_KEY_NOTE__|$TEST_KEY_NOTE|g" -e "s|__KEY_ID__|$KEY_ID|g")
 if [ "$PROGRAM" != "-" ]; then
   SED_ARGS+=(-e "s|__PROGRAM__|$PROGRAM|g")
 fi
@@ -84,7 +110,7 @@ done
 
 sed "${SED_ARGS[@]}" "$TEMPLATE" > "$OUT"
 
-if grep -nE '__(PUBLIC_KEY|TOOLS_SOURCE|VERIFY_SHA256_[a-z0-9_]+)__' "$OUT" > /dev/null; then
+if grep -nE '__(PUBLIC_KEY|KEY_ID|TOOLS_SOURCE|TEST_KEY_NOTE|VERIFY_SHA256_[a-z0-9_]+)__' "$OUT" > /dev/null; then
   rm -f -- "$OUT"
   die "a placeholder is left in the output (the template has one that fill.sh does not know)"
 fi
