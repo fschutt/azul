@@ -1,7 +1,7 @@
 {
  "dry_run": "49411000087",
  "format": 1,
- "note": "The rows the store holds after upload 2 (37 tools sent, 17 had, 42 artifact rows written as row only): the 96 rows of the list that upload run 49418614300 sent (dry run 49411000087) and the 42 artifact rows of the older patch set, which that list does not name and which stay. After every upload replace this file by the rows of its list and every row of this file that its list does not name. experiments/store-status.py compares a dry run with it.",
+ "note": "The rows the store holds after upload 2 (37 tools sent, 17 had, 42 artifact rows written as row only): the 96 rows of the list that upload run 49418614300 sent (dry run 49411000087), the 42 artifact rows of the older patch set, and one tools row that no list names: wasmer 7.6.0 for aarch64-apple-darwin (written at 2026-12-12 00:33:57 UTC, 5 patches in its provenance, as the Worker serves it, without the reasons). These 43 rows are in no list of upload 2, so they stay. The encoding and the stored size of 6 older rows (awk 20261106, cargo 0.99.0, diff 0.6.0, find 0.10.1, jq 1.8.1, node-quickjs 0.2.5) are what the store has, read from its index on 15 Dec: stored as they are, not packed. After every upload replace this file by the rows of its list and every row of this file that its list does not name. experiments/store-status.py compares a dry run with it.",
  "objects": [
   {
    "digest": "sha384:eceadfb5d5004b611f7c360fbd8e1b7f131880a52f89d6be295c1159c7336ceecaf7699fa19df212704264dd7af5d23e",
@@ -117,7 +117,7 @@
   },
   {
    "digest": "sha384:52eca5ab06f7dc6b70b550849adf3fa512e11ff870088e20bb0420bc3a5259e07202229ca3e0d9c4add00f569956ab18",
-   "encoding": "zstd",
+   "encoding": "identity",
    "key": [
     "tools",
     "node-quickjs",
@@ -126,7 +126,7 @@
    ],
    "label": "node-quickjs 0.2.5",
    "size": 85471775,
-   "stored": 18863360,
+   "stored": 85471775,
    "target": "wasm32-wasix"
   },
   {
@@ -145,7 +145,7 @@
   },
   {
    "digest": "sha384:9b345bb8b19976de4a962f332d38ffce5b0713d5796ce6ba970e25e14fa430690adca0d6caff8ac82527ca1d6b6e36de",
-   "encoding": "zstd",
+   "encoding": "identity",
    "key": [
     "tools",
     "cargo",
@@ -154,7 +154,7 @@
    ],
    "label": "cargo 0.99.0",
    "size": 24245990,
-   "stored": 4631284,
+   "stored": 24245990,
    "target": "wasm32-wasix"
   },
   {
@@ -173,7 +173,7 @@
   },
   {
    "digest": "sha384:451a34715fec1c5bfe78c7e4aee4a2d8806bea96b80d33a39f4a7f75d11dae98b78b8f75cb29a608ab8737290e9ba533",
-   "encoding": "zstd",
+   "encoding": "identity",
    "key": [
     "tools",
     "find",
@@ -182,7 +182,7 @@
    ],
    "label": "find 0.10.1",
    "size": 7093738,
-   "stored": 755917,
+   "stored": 7093738,
    "target": "wasm32-wasix"
   },
   {
@@ -215,7 +215,7 @@
   },
   {
    "digest": "sha384:a7f2936b5ff8a57d0b1ea99ca66a37b63abcb97c455b8c3a3bb3cac9e2c3a66866d909f71e142f7b8109d682da352d8d",
-   "encoding": "zstd",
+   "encoding": "identity",
    "key": [
     "tools",
     "awk",
@@ -224,12 +224,12 @@
    ],
    "label": "awk 20261106",
    "size": 259526,
-   "stored": 89177,
+   "stored": 259526,
    "target": "wasm32-wasix"
   },
   {
    "digest": "sha384:e91defb1dd87af67b6c236901794b25b6c87b8df9bce73bf068488be7fdd015f592ecb1dd1e5d945661f6c1c8da92fce",
-   "encoding": "zstd",
+   "encoding": "identity",
    "key": [
     "tools",
     "jq",
@@ -238,12 +238,12 @@
    ],
    "label": "jq 1.8.1",
    "size": 2389965,
-   "stored": 690259,
+   "stored": 2389965,
    "target": "wasm32-wasix"
   },
   {
    "digest": "sha384:b0a481c29b5496366dd5bb37627c6f35897691f31a84f2e49523fdf771fb66cd8550aaa4128d94cf6331ec11138c80d4",
-   "encoding": "zstd",
+   "encoding": "identity",
    "key": [
     "tools",
     "diff",
@@ -252,7 +252,7 @@
    ],
    "label": "diff 0.6.0",
    "size": 1472855,
-   "stored": 339632,
+   "stored": 1472855,
    "target": "wasm32-wasix"
   },
   {
@@ -2270,9 +2270,58 @@
    "size": 88215120,
    "stored": 18428090,
    "target": "aarch64-unknown-linux-gnu"
+  },
+  {
+   "digest": "sha384:750af6c76b3344d72e469e20e815d1c718e43810487056d7f9c37afba4ca45292aaaf0e98865dc4e5ccd7e796857f801",
+   "encoding": "identity",
+   "key": [
+    "tools",
+    "wasmer",
+    "7.6.0",
+    "aarch64-apple-darwin"
+   ],
+   "label": "wasmer 7.6.0",
+   "provenance": {
+    "base": {
+     "commit": "5684dea91d0d2d70d13ba667b77dcb2ff5ea123c",
+     "ref": "v7.6.0",
+     "repo": "https://github.com/wasmerio/wasmer"
+    },
+    "patches": [
+     {
+      "file": "apps/azci/tools/wasmer-bugs/spawn-open-fd.patch",
+      "sha384": "a5692de62f8191fd52d2de4505e2273b0dbcca4ed07cf69cfb2958fb5414c213baa48f7b4ce8124218debcb0ed94c31f",
+      "upstream": "https://github.com/wasmerio/wasmer/pull/7236"
+     },
+     {
+      "file": "apps/azci/tools/wasmer-bugs/host-hard-link.patch",
+      "sha384": "26a0fe4ccdda1f96803e96835cf811b2d9b2714b5441debad1bfde2d695432fc073d2dd9cda9fb0f2b102ab874231317",
+      "upstream": "https://github.com/wasmerio/wasmer/pull/7237"
+     },
+     {
+      "file": "apps/azci/tools/wasmer-bugs/arm64-far-call.patch",
+      "sha384": "ddd4d9aa77352a5ddd818d053febe4b8650eaa2f13e619aa977adf8f6c406c51a40e24f475496a03de34a01e5b8a0601",
+      "upstream": "https://github.com/wasmerio/wasmer/pull/7238"
+     },
+     {
+      "file": "apps/azci/tools/wasmer-bugs/napi-thread-env-ids.patch",
+      "sha384": "283474c08d2e61fc742781a94cee2f2832a8eb9b69b1d515fa0e2b546520656ca6f0a6868692f80a7d260029d5e24121",
+      "upstream": "https://github.com/wasmerio/napi/pull/108"
+     },
+     {
+      "file": "apps/azci/tools/wasmer-bugs/napi-busy-thread.patch",
+      "sha384": "6b5c06e2fe7c1bfb12b05d1afdf149b2f9e7f7fa4413feef27d65b8fca3df9653123ba0742a9ae6abc1c784538aced8c",
+      "upstream": "https://github.com/wasmerio/napi/pull/107"
+     }
+    ]
+   },
+   "size": 116517600,
+   "stored": 116517600,
+   "target": "aarch64-apple-darwin",
+   "uploaded_at": "2026-12-12 00:33:57"
   }
  ],
- "plain_bytes": 2882611171,
- "stored_bytes": 559055146,
+ "plain_bytes": 2999128771,
+ "stored_bytes": 771136966,
  "upload_run": "49418614300"
 }

@@ -84,6 +84,6 @@ count, failed, kept = mod.report({"objects": recorded["objects"]}, {"tools": []}
 check("store-held.json against itself: every row unchanged", count == {"NEW": 0, "REPLACED": 0, "UNCHANGED": len(recorded["objects"])} and not failed and not kept, lines)
 rows = recorded["objects"]
 check("store-held.json names the dry run and the upload it records", bool(recorded.get("dry_run")) and bool(recorded.get("upload_run")), recorded.get("upload_run"))
-check("store-held.json holds 54 tools and 84 artifact rows, no key twice", [sum(o["key"][0] == k for o in rows) for k in ("tools", "artifacts")] == [54, 84] and len({tuple(o["key"]) for o in rows}) == len(rows), len(rows))
+check("store-held.json holds 55 tools and 84 artifact rows, no key twice", [sum(o["key"][0] == k for o in rows) for k in ("tools", "artifacts")] == [55, 84] and len({tuple(o["key"]) for o in rows}) == len(rows), len(rows))
 print(f"RESULT | store-status-test | {'FAIL' if bad else 'pass'} | {bad} failed")
 sys.exit(1 if bad else 0)
