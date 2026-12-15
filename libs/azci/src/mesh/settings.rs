@@ -119,6 +119,7 @@ pub fn disk_total_kb(dir: &Path) -> Option<u64> {
 }
 
 /// The free space of the disk `dir` is on, in KB.
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
 pub fn disk_free_kb(dir: &Path) -> Option<u64> {
     disk_columns(dir).map(|(_, free)| free)
 }
@@ -220,6 +221,7 @@ pub fn with_value(text: &str, table: &str, key: &str, value: &str) -> String {
 }
 
 /// Writes `key = value` into `[table]` of `ci.toml`. The file is written whole or not at all.
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
 pub fn set(store: &Store, table: &str, key: &str, value: &str) -> Result<(), String> {
     let path = file(store);
     let before = fs::read_to_string(&path).unwrap_or_default();
@@ -251,6 +253,7 @@ pub fn parse_size_mb(text: &str) -> Result<u64, String> {
 }
 
 /// Where the disk maximum of this machine comes from, in words: the variable, `ci.toml` or the default.
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
 pub fn disk_max_source(store: &Store) -> &'static str {
     let from_env = std::env::var("AZCI_CACHE_MAX_MB").ok().and_then(|v| v.parse::<u64>().ok()).is_some();
     if from_env {
