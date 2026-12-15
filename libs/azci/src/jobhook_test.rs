@@ -155,6 +155,7 @@ fn an_intent_is_read_back_as_it_was_written() {
     let intent = Intent {
         hooks: Hooks { on_finish: Some(Action::Resume), on_fail: Some(Action::Exec(PathBuf::from("/x/on fail.sh"))), on_any: Some(Action::Notify), on_check: Some(Action::Notify) },
         session: Some("3a2a8b66-f8c7-410d-8477-ab02e5872f31".to_string()),
+        resume: Resume::MiniCc,
         cwd: PathBuf::from("/work/a project"),
         timeout_s: Some(3600),
         skips: 1,
