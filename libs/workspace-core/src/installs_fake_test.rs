@@ -70,6 +70,6 @@ fn a_failure_can_be_made_to_happen_at_a_step_once() {
 fn the_calls_say_the_program_the_name_and_the_login_and_nothing_secret() {
     let fake = FakeInstall::new();
     let plan = plan_for(Program::Azproxy);
-    run(&fake, &plan);
+    let _installed = run(&fake, &plan);
     assert_eq!(fake.calls(), vec!["azproxy proxy-1 root@198.51.100.11".to_string()]);
 }
