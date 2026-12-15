@@ -23,6 +23,7 @@ use crate::{
     catalogue::{Catalogue, State},
     event::Event,
     expr::Tri,
+    kvm,
     lanes::Reason,
     ready::{self, Ask, Demand, Readiness, Scope},
     shell::{self, Command, Kind, Shell},
@@ -100,6 +101,8 @@ pub struct Finding {
     pub reason: Option<Reason>,
     /// The script or local action the finding was in.
     pub via: Option<String>,
+    /// The step needs `/dev/kvm`: only a node with `kvm = true` can take the job.
+    pub kvm: bool,
 }
 
 /// Whether a step can run in WASM, from what was found in it.
@@ -417,6 +420,7 @@ pub fn reason_of(verdict: Verdict, what: &str, note: &str) -> Option<Reason> {
     let text = format!("{what} {note}").to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
     match verdict {
+        Verdict::Native if has(&[kvm::MARK]) => Some(Reason::Kernel),
         Verdict::Native if has(&["browser", "chrome", "chromium", "firefox", "xvfb", "webdriver"]) => Some(Reason::Graphics),
         Verdict::Native => Some(Reason::OsSdk),
         Verdict::Missing if has(&["windows only", "a windows toolchain", "no windows node"]) => Some(Reason::OsSdk),
@@ -436,6 +440,15 @@ pub fn reason_of_program(program: &str) -> Option<(Reason, String)> {
     }
     const BROWSERS: [&str; 7] = ["google-chrome", "chromium", "chrome", "chromedriver", "firefox", "geckodriver", "xvfb-run"];
     BROWSERS.contains(&name).then(|| (Reason::Graphics, format!("{name}: a browser or a display cannot run in WASM")))
+}
+
+/// The reason a command cannot run in a guest, by its program and its words: `qemu-system-x86_64 -enable-kvm` needs the kernel
+/// of a node with `/dev/kvm`.
+pub fn reason_of_command(command: &Command) -> Option<(Reason, String)> {
+    match kvm::needs(command).into_iter().next() {
+        Some(found) => Some((Reason::Kernel, found.note)),
+        None => reason_of_program(&command.program),
+    }
 }
 
 fn base(program: &str) -> &str {
@@ -582,6 +595,7 @@ impl Checker<'_> {
             what: what.to_string(),
             verdict,
             reason: reason_of(verdict, what, &note),
+            kvm: verdict == Verdict::Native && note.contains(kvm::MARK),
             note,
             via: site.via.clone(),
         });
@@ -866,11 +880,20 @@ impl Checker<'_> {
                     return;
                 }
                 let name = base(name);
+                // `qemu-system-x86_64 -enable-kvm`, `bash -c 'qemu-kvm ...'`: the device is the reason, not a missing tool
+                let mut explained = false;
+                for found in kvm::needs(command) {
+                    explained |= found.replaces && found.program == name;
+                    let verdict = if found.want == kvm::Want::Kvm { Verdict::Native } else { Verdict::Missing };
+                    self.add(site, Need::Program, &found.program, verdict, found.note);
+                }
                 if name == "cargo" {
                     self.cargo(site, command);
                     return;
                 }
-                self.program(site, name);
+                if !explained {
+                    self.program(site, name);
+                }
                 if matches!(name, "apt-get" | "apt") {
                     self.apt(site, command);
                 }

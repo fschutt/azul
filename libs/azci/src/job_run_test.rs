@@ -517,3 +517,13 @@ fn a_job_that_came_across_workarounds_makes_a_record_that_explain_reads_and_one_
     assert!(text.contains("apt-from-store (same): "), "{text}");
     assert!(text.contains("rustc-wrapper-cache (approximate): "), "{text}");
 }
+
+#[test]
+fn a_step_that_needs_kvm_has_the_reason_kernel_and_one_without_the_flag_has_none() {
+    let lanes = LaneModel::built_in();
+    let (reason, why) = guest_reason("qemu-system-x86_64 -enable-kvm disk.img", Shell::Bash, &lanes).unwrap();
+    assert_eq!(reason, Reason::Kernel);
+    assert!(why.contains("/dev/kvm"), "{why}");
+    assert_eq!(guest_reason("bash -c 'qemu-kvm disk.img'", Shell::Bash, &lanes).map(|(r, _)| r), Some(Reason::Kernel));
+    assert_eq!(guest_reason("qemu-system-x86_64 -m 1G disk.img", Shell::Bash, &lanes).map(|(r, _)| r), None);
+}

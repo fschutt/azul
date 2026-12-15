@@ -150,6 +150,7 @@ static RUNNER_PROGRAMS: &[&str] = &[
     "playwright", "cypress", "phpunit", "rspec", "bats", "busted", "java", "open", "xdg-open", "dbus-run-session",
     "systemctl", "service", "ufw", "launchctl", "osascript", "Rscript", "dotnet-test", "hyperfine", "criterion",
     "qemu-system-x86_64", "qemu-system-aarch64", "qemu-x86_64", "qemu-aarch64", "wasmtime", "wasmer", "ssh",
+    "qemu-kvm", "kvm", "firecracker", "cloud-hypervisor", "crosvm", "virsh", "virt-install",
 ];
 
 /// Programs that write a native binary or library.

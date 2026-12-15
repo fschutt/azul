@@ -794,7 +794,7 @@ pub fn guest_reason(script: &str, kind: Shell, lanes: &LaneModel) -> Option<(Rea
         let crates: Vec<String> = largest.iter().map(|(name, mb)| format!("{name} ({mb} MB)")).collect();
         return Some((Reason::Memory, format!("{} over the {} MB of a wasm instance; {}", crates.join(", "), lanes.cap_mb, lanes.source)));
     }
-    commands.iter().find_map(|c| check::reason_of_program(&c.program))
+    commands.iter().find_map(check::reason_of_command)
 }
 
 /// What stops the steps after one that did not come out, unless `--keep-going` says to go on and see what each one says.

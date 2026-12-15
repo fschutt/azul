@@ -769,3 +769,41 @@ fn a_linux_job_of_either_architecture_could_use_a_guest_and_another_system_could
     let guest = |name: &str| report.classes.iter().find(|j| j.job == name).unwrap_or_else(|| panic!("no job {name}")).guest_possible;
     assert_eq!([guest("x64"), guest("arm"), guest("mac"), guest("win")], [true, true, false, false]);
 }
+
+#[test]
+fn a_step_that_starts_a_guest_with_kvm_is_native_for_the_reason_kernel_and_not_a_missing_tool() {
+    let report = of("      - run: qemu-system-x86_64 -enable-kvm -m 1G disk.img\n");
+    let found = finding(&report, "qemu-system-x86_64");
+    assert_eq!(found.verdict, Verdict::Native);
+    assert_eq!(found.reason, Some(Reason::Kernel));
+    assert!(found.kvm && found.note.contains("/dev/kvm") && found.note.contains("-enable-kvm"), "{found:?}");
+    assert_eq!(report.findings.iter().filter(|f| f.what == "qemu-system-x86_64").count(), 1, "one finding, not also a tool that is missing");
+    assert_eq!(report.jobs["a"], Verdict::Native);
+}
+
+#[test]
+fn qemu_without_a_word_for_kvm_stays_a_tool_that_is_missing() {
+    let report = of("      - run: qemu-system-x86_64 -m 1G disk.img\n");
+    let found = finding(&report, "qemu-system-x86_64");
+    assert_eq!((found.verdict, found.kvm, found.reason), (Verdict::Missing, false, None));
+}
+
+#[test]
+fn a_guest_started_inside_bash_c_or_by_a_script_wrapper_is_found() {
+    let report = of("      - run: bash -c 'sudo qemu-kvm disk.img'\n");
+    let found = finding(&report, "qemu-kvm");
+    assert!(found.kvm && found.reason == Some(Reason::Kernel), "{found:?}");
+    // the shell itself is still a program of the step
+    assert!(report.findings.iter().any(|f| f.what == "bash"), "{:?}", report.findings);
+    let report = of("      - run: docker run --device /dev/kvm img\n");
+    let plain = report.findings.iter().find(|f| f.what == "docker" && !f.kvm).expect("docker is still a program that is missing");
+    assert!(plain.note.contains("unsupported"), "{plain:?}");
+    assert!(report.findings.iter().any(|f| f.kvm && f.what == "docker"), "{:?}", report.findings);
+}
+
+#[test]
+fn a_program_of_the_kernel_of_the_host_is_missing_for_the_reason_kernel() {
+    let report = of("      - run: sudo losetup -f disk.img\n");
+    let found = finding(&report, "losetup");
+    assert_eq!((found.verdict, found.kvm, found.reason), (Verdict::Missing, false, Some(Reason::Kernel)));
+}
