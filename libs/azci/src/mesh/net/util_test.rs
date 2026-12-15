@@ -36,6 +36,25 @@ fn a_private_file_is_whole_and_closed_to_others() {
 }
 
 #[test]
+fn threads_that_write_one_private_file_at_once_all_succeed_and_leave_one_whole_file() {
+    let dir = crate::mesh::net::scratch("util-private-race");
+    let file = dir.join("members.json");
+    let writers: Vec<_> = (0..8u8)
+        .map(|n| {
+            let file = file.clone();
+            std::thread::spawn(move || (0..60).try_for_each(|_| write_private(&file, &[b'a' + n; 4096])))
+        })
+        .collect();
+    for writer in writers {
+        writer.join().unwrap().unwrap();
+    }
+    let kept = read_capped(&file, 8192).unwrap();
+    assert_eq!(kept.len(), 4096);
+    assert!(kept.iter().all(|byte| *byte == kept[0]), "the file is one write, not a mix");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no part is left behind");
+}
+
+#[test]
 fn the_home_is_the_variable_or_below_the_user() {
     let home = Home::at(std::path::PathBuf::from("/x"));
     assert_eq!(home.key_file(), std::path::PathBuf::from("/x/node.key"));

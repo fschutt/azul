@@ -127,7 +127,9 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or_else(|| format!("{}: no folder", path.display()))?;
     fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let part = parent.join(format!(".{name}.{}.part", std::process::id()));
+    // the part is this thread's own: two threads that write one file would otherwise take each other's part away
+    let thread: String = format!("{:?}", std::thread::current().id()).chars().filter(|c| c.is_ascii_digit()).collect();
+    let part = parent.join(format!(".{name}.{}.{thread}.part", std::process::id()));
     let failed = |e: std::io::Error| format!("{}: {e}", part.display());
     let mut file = create_private(&part).map_err(failed)?;
     file.write_all(bytes).map_err(failed)?;
