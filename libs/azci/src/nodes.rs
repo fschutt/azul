@@ -147,6 +147,14 @@ pub fn ssh_of(store: &Store, name: &str) -> Result<Node, String> {
     }
 }
 
+/// The most characters of a node name.
+pub const MOST_NODE_NAME: usize = 64;
+
+/// A node name has letters, digits, `-`, `_` and `.`.
+pub fn is_node_name(text: &str) -> bool {
+    !text.is_empty() && text.len() <= MOST_NODE_NAME && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
 /// The verbs that take the code of a job: on a member of the mesh they are the verbs of this machine, because a job that runs on a
 /// member is a job of this machine (see `remote.rs`).
 static JOB_VERBS: [&str; 7] = ["status", "wait", "watch", "logs", "files", "get", "cancel"];

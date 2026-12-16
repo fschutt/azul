@@ -186,3 +186,13 @@ fn the_nodes_are_listed_in_the_order_they_are_looked_up() {
         [("here", Kind::Here), ("a-vm", Kind::Ssh), ("b-vm", Kind::Ssh), ("m", Kind::Mesh), ("z", Kind::Mesh), ("gh", Kind::Forge)].map(|(n, k)| (n.to_string(), k))
     );
 }
+
+#[test]
+fn a_node_name_has_letters_digits_and_three_marks() {
+    for name in ["box", "my-box.lan", "n_1"] {
+        assert!(is_node_name(name), "{name}");
+    }
+    for name in ["", "a b", "box:abc", "user@host", &"n".repeat(MOST_NODE_NAME + 1)] {
+        assert!(!is_node_name(name), "{name}");
+    }
+}

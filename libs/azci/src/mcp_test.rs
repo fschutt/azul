@@ -32,8 +32,12 @@ fn store(name: &str) -> Store {
 struct Fake(Result<Value, String>);
 
 impl Starter for Fake {
-    fn start(&self, _: &str) -> Result<Value, String> {
+    fn start(&self, _: &str, _: Option<&str>, _: bool) -> Result<Value, String> {
         self.0.clone()
+    }
+
+    fn on_node(&self, _: &str, _: &str, _: &str, _: &[String], _: Duration) -> Result<Ended, String> {
+        Err("this fake has no node".to_string())
     }
 
     fn watch(&self, _: &str, _: Option<&str>) -> Result<Value, String> {
@@ -54,14 +58,57 @@ impl FakeWatch {
 }
 
 impl Starter for FakeWatch {
-    fn start(&self, _: &str) -> Result<Value, String> {
+    fn start(&self, _: &str, _: Option<&str>, _: bool) -> Result<Value, String> {
         Err("this fake starts no job".to_string())
+    }
+
+    fn on_node(&self, _: &str, _: &str, _: &str, _: &[String], _: Duration) -> Result<Ended, String> {
+        Err("this fake has no node".to_string())
     }
 
     fn watch(&self, run: &str, repo: Option<&str>) -> Result<Value, String> {
         self.asked.borrow_mut().push((run.to_string(), repo.map(str::to_string)));
         self.answer.clone()
     }
+}
+
+/// What a node was asked: the verb, the node, the code and the words after them.
+type Asked = (String, String, String, Vec<String>);
+
+/// Writes down what is started and what a node is asked, and answers as it was told.
+struct FakeNode {
+    started: std::cell::RefCell<Vec<(String, Option<String>, bool)>>,
+    asked: std::cell::RefCell<Vec<Asked>>,
+    answer: Ended,
+}
+
+impl FakeNode {
+    fn new(exit: Option<i32>, text: &str) -> FakeNode {
+        FakeNode { started: std::cell::RefCell::new(Vec::new()), asked: std::cell::RefCell::new(Vec::new()), answer: Ended { exit, text: text.to_string() } }
+    }
+}
+
+impl Starter for FakeNode {
+    fn start(&self, command: &str, node: Option<&str>, json: bool) -> Result<Value, String> {
+        self.started.borrow_mut().push((command.to_string(), node.map(str::to_string), json));
+        let node = node.unwrap_or("here");
+        Ok(json!({"id": CODE, "node": node, "state": "started"}))
+    }
+
+    fn watch(&self, _: &str, _: Option<&str>) -> Result<Value, String> {
+        Err("this fake starts no watch".to_string())
+    }
+
+    fn on_node(&self, verb: &str, node: &str, code: &str, extra: &[String], _: Duration) -> Result<Ended, String> {
+        self.asked.borrow_mut().push((verb.to_string(), node.to_string(), code.to_string(), extra.to_vec()));
+        Ok(self.answer.clone())
+    }
+}
+
+/// An ssh node of the store, as `azci node add` keeps it.
+fn ssh_node(store: &Store, name: &str) {
+    fs::create_dir_all(store.root.join("nodes")).unwrap();
+    fs::write(store.root.join("nodes").join(name), format!("login=me@{name}\nport=22\nkey=/k\n")).unwrap();
 }
 
 fn watched() -> Value {
@@ -507,4 +554,91 @@ fn a_job_is_cancelled_and_a_job_that_has_ended_is_said_as_it_is() {
     assert!(is_error(&a) && text_of(&a).contains("there is no job zzz-zzzz-zzy"));
     let a = call(&server, "azci_cancel", json!({"job": -1}));
     assert!(is_error(&a) && text_of(&a).contains("is not a job code"));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the jobs on nodes
+
+#[test]
+fn a_job_is_started_on_an_ssh_node_without_the_estimate_and_is_called_by_its_code() {
+    let store = store("node-run");
+    ssh_node(&store, "box");
+    let starter = FakeNode::new(Some(0), "");
+    let server = Server::new(&store, &starter);
+    let answer = call(&server, "azci_run", json!({"command": "make all", "node": "box"}));
+    assert!(!is_error(&answer), "{answer}");
+    assert_eq!(*starter.started.borrow(), [("make all".to_string(), Some("box".to_string()), false)]);
+    assert!(text_of(&answer).contains(&format!("job {CODE} started on box")) && text_of(&answer).contains(&format!("next: azci_wait with jobs [\"{CODE}\"]")), "{answer}");
+    // this machine, by the word `here`, is no node: the estimate is printed as for a job without a node
+    let answer = call(&server, "azci_run", json!({"command": "make all", "node": "here"}));
+    assert!(!is_error(&answer), "{answer}");
+    assert_eq!(starter.started.borrow()[1], ("make all".to_string(), None, true));
+}
+
+#[test]
+fn a_node_that_is_unknown_or_is_no_name_is_refused_before_anything_starts() {
+    let store = store("node-refused");
+    let starter = FakeNode::new(Some(0), "");
+    let server = Server::new(&store, &starter);
+    let unknown = call(&server, "azci_run", json!({"command": "x", "node": "nowhere"}));
+    assert!(is_error(&unknown) && text_of(&unknown).contains("nowhere"), "{unknown}");
+    let bad = call(&server, "azci_run", json!({"command": "x", "node": "a b"}));
+    assert!(is_error(&bad) && text_of(&bad).contains("not a node name"), "{bad}");
+    let number = call(&server, "azci_run", json!({"command": "x", "node": 5}));
+    assert!(is_error(&number) && text_of(&number).contains("a string"), "{number}");
+    let combined = call(&server, "azci_wait", json!({"jobs": [CODE], "node": format!("box:{CODE}")}));
+    assert!(is_error(&combined) && text_of(&combined).contains("not a node name"), "{combined}");
+    assert!(starter.started.borrow().is_empty());
+}
+
+#[test]
+fn wait_logs_and_cancel_take_a_node_and_ask_it() {
+    let store = store("node-verbs");
+    ssh_node(&store, "box");
+    let starter = FakeNode::new(Some(0), "job abc-defg-hjk: passed, 4 s\nline one\nline two\n");
+    let server = Server::new(&store, &starter);
+    let waited = call(&server, "azci_wait", json!({"jobs": [CODE], "node": "box"}));
+    assert!(!is_error(&waited), "{waited}");
+    let text = text_of(&waited);
+    assert!(text.contains("job abc-defg-hjk: passed, 4 s") && text.contains(&format!("job {CODE} on box ended with exit code 0")), "{text}");
+    let logged = call(&server, "azci_logs", json!({"job": CODE, "node": "box", "tail": 5}));
+    assert!(text_of(&logged).starts_with(&format!("the last 5 lines of {CODE} on box. The whole log: azci logs {CODE} --node box\n")), "{logged}");
+    let cancelled = call(&server, "azci_cancel", json!({"job": CODE, "node": "box"}));
+    assert!(!is_error(&cancelled), "{cancelled}");
+    let asked: Vec<Asked> = starter.asked.borrow().clone();
+    assert_eq!(asked[0], ("wait".to_string(), "box".to_string(), CODE.to_string(), Vec::new()));
+    assert_eq!(asked[1], ("logs".to_string(), "box".to_string(), CODE.to_string(), vec!["--tail".to_string(), "5".to_string()]));
+    assert_eq!(asked[2].0, "cancel");
+}
+
+#[test]
+fn a_wait_on_a_node_that_runs_out_of_time_says_still_running_and_how_to_ask_again() {
+    let store = store("node-still");
+    ssh_node(&store, "box");
+    let starter = FakeNode::new(None, "");
+    let server = Server::new(&store, &starter);
+    let waited = text_of(&call(&server, "azci_wait", json!({"jobs": [CODE], "node": "box", "timeout_s": 5})));
+    assert!(waited.contains(&format!("still_running: job {CODE} on box")), "{waited}");
+    assert!(waited.contains(&format!("Call azci_wait again with jobs [\"{CODE}\"] and node box.")), "{waited}");
+}
+
+#[test]
+fn a_job_of_this_machine_is_not_a_job_of_a_node_and_a_step_log_is_read_here() {
+    let store = store("node-here");
+    ssh_node(&store, "box");
+    let starter = FakeNode::new(Some(0), "");
+    let server = Server::new(&store, &starter);
+    let local = job(&store, "make", Status::Running, None);
+    let wrong = call(&server, "azci_wait", json!({"jobs": [local.code.to_string()], "node": "box", "timeout_s": 1}));
+    assert!(is_error(&wrong), "{wrong}");
+    assert!(text_of(&wrong).contains(&format!("job {} runs on this machine, not on box", local.code)), "{wrong}");
+    let step = call(&server, "azci_logs", json!({"job": CODE, "node": "box", "step": 2}));
+    assert!(is_error(&step) && text_of(&step).contains("one step is read from a job of this machine"), "{step}");
+    assert!(starter.asked.borrow().is_empty());
+}
+
+#[test]
+fn the_tools_name_the_node() {
+    let tools = tools_json().to_string();
+    assert_eq!(tools.matches("\"node\":{\"type\":\"string\"}").count(), 4, "azci_run, azci_wait, azci_logs and azci_cancel: {tools}");
 }

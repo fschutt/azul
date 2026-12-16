@@ -113,7 +113,7 @@ A job gets only the secrets it names. The narrowest scope wins: runner, environm
 
 ## Agents
 
-A coding agent starts jobs with the same commands. It gets a job number at once, and waits in the background.
+A coding agent starts jobs with the same commands. It gets a job code at once, and waits in the background. `azci_run`, `azci_wait`, `azci_logs` and `azci_cancel` take `node`, the same word as `--node`: the machine that runs the job.
 
 - `azci mcp`: Serve the tools azci_run, azci_wait, azci_logs, azci_cancel and azci_watch_github to an agent, on stdin and stdout. `claude mcp add azci -- azci mcp` registers it with Claude Code.
 - `azci skill claude [--to FILE]`: Print the skill that tells an agent how to use azci, or write it to a new file.
