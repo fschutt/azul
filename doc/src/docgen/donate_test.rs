@@ -69,3 +69,19 @@ fn the_rule_of_the_size_changes_the_text_and_nothing_of_the_layout() {
     assert!(tile.body.contains("padding: 20px 22px"), "{}", tile.body);
     assert!(rules_of(FLORA).iter().any(|r| r.selector == ".docs-card-grid" && r.body.contains("minmax(260px, 1fr)")));
 }
+
+#[test]
+fn the_donate_cards_stand_two_to_a_row_in_the_measure_and_one_on_a_phone() {
+    let html = page();
+    assert_eq!(html.matches("<div class=\"docs-card-grid docs-card-pairs\">").count(), 1, "{html}");
+    let rule = rules_of(DOCS).into_iter().find(|r| r.selector == ".docs-card-grid.docs-card-pairs").expect("the rule of the pairs");
+    assert!(rule.body.contains("grid-template-columns: repeat(auto-fill, minmax(max(260px, calc((100% - 20px) / 2)), 1fr));"), "{}", rule.body);
+    // the columns at a width: as many as fit, each at least the larger of 260 px and half the row less the gap
+    let columns = |row: f64| ((row + 20.0) / (260f64.max((row - 20.0) / 2.0) + 20.0) + 1e-9).floor().max(1.0);
+    let measure = 31.0 * 20.0 * 1.04;
+    assert_eq!(columns(measure), 2.0, "two in the measure");
+    assert_eq!(columns(1152.0), 2.0, "two in a wide column");
+    assert_eq!(columns(f64::from(PHONE) - 48.0), 1.0, "one on a phone");
+    // the other grids keep their rule
+    assert!(!rule.selector.contains(',') && !DOCS.contains(".docs-card-grid {"), "the pairs are a modifier of the donate grid only");
+}

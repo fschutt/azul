@@ -83,7 +83,7 @@ pub fn generate_donation_page(yaml_str: &str) -> anyhow::Result<String> {
     let inner = format!(
         r#"        <div class="docs-content">
           <p>Thank you for considering a donation. You can use the options below - every contribution helps fund ongoing development. If you have questions about donations, open an issue on <a href="https://github.com/fschutt/azul/issues">GitHub</a>.</p>
-          <div class="docs-card-grid">
+          <div class="docs-card-grid docs-card-pairs">
 {donation_cards}          </div>
         </div>
 "#

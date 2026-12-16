@@ -288,6 +288,11 @@ p.dc-Z span.dropcap { font-family: 'Kanzlei Initialen Z', var(--font-serif); }
 .docs-content tbody tr:nth-child(even) { background: var(--fl-strip); }
 .docs-content tr:last-child td { border-bottom: none; }
 
+/* ---- Cards two to a row (the donate page): two columns in the measure, one on a phone ---- */
+.docs-card-grid.docs-card-pairs {
+    grid-template-columns: repeat(auto-fill, minmax(max(260px, calc((100% - 20px) / 2)), 1fr));
+}
+
 /* ---- Index/list pages: hairline lists (erp-style, no cards) ---- */
 /* A list of chapters is a table of contents. It was set with article-sized
    air between entries - 40px of gap plus 40px of padding on every one - which
