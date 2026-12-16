@@ -252,8 +252,9 @@ fn logout_removes_only_what_login_wrote() {
     let mut w = World::bare("login-logout-ours");
     let dir = w.path("home/.config/azdrive");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("link.json"), br#"{"version":1,"endpoint":"https://s3.example.test","bucket":"b","credentials_file":"/x"}"#).unwrap();
-    fs::write(dir.join("config"), "AZDRIVE_PREFIX=mine/\n").unwrap();
+    let link = br#"{"version":1,"endpoint":"https://s3.example.test","bucket":"b","credentials_file":"/x"}"#;
+    crate::tools::perm::write_file(&dir.join("link.json"), link, 0o600, true).unwrap();
+    crate::tools::perm::write_file(&dir.join("config"), b"AZDRIVE_PREFIX=mine/\n", 0o600, true).unwrap();
     let out = w.run(&["logout"], b"");
     assert_eq!(out.code, 2, "{}", out.stderr);
     assert!(out.stderr.contains("not written by azdrive login"), "{}", out.stderr);
@@ -265,7 +266,7 @@ fn a_config_file_that_login_did_not_write_is_not_replaced() {
     let mut w = World::bare("login-config-kept");
     let dir = w.path("home/.config/azdrive");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("config"), "AZDRIVE_JSON=1\n").unwrap();
+    crate::tools::perm::write_file(&dir.join("config"), b"AZDRIVE_JSON=1\n", 0o600, true).unwrap();
     let link = link_with_inline_credentials(&w, "from.json");
     let out = w.run(&["login", "--from-link", &link.display().to_string(), "--prefix", "p"], b"");
     assert_eq!(out.code, 73, "{}", out.stderr);
