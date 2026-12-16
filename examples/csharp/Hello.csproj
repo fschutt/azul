@@ -1,5 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <!-- dotnet run -p:Program=calc builds calc.cs in place of hello-world.cs -->
+
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
@@ -8,6 +10,13 @@
     <AssemblyName>HelloWorld</AssemblyName>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Program Condition="'$(Program)' == ''">hello-world</Program>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="$(Program).cs" />
+    <Compile Include="Azul.cs" Condition="Exists('Azul.cs')" />
+  </ItemGroup>
 
 </Project>

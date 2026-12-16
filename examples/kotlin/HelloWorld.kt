@@ -5,13 +5,16 @@ class Counter {
 }
 
 fun layout(data: Counter, info: LayoutCallbackInfo): Dom {
-    val countStr = "${data.count}"
-    val btn = Button.create("Increase counter")
+    val label = Dom.createPWithText(data.count.toString())
+        .withCss("font-size: 32px; margin: 0;")
+    val button = Button.create("Increase counter")
         .withOnClick(data, ::onClick)
-    
+        .dom()
+        .withCss("flex-grow: 1;")
+
     return Dom.createBody()
-        .withChild(Dom.createPWithText(countStr))
-        .withChild(btn.dom())
+        .withChild(label)
+        .withChild(button)
 }
 
 fun onClick(data: Counter, info: CallbackInfo): Update {
@@ -19,7 +22,7 @@ fun onClick(data: Counter, info: CallbackInfo): Update {
     return Update.RefreshDom
 }
 
-fun main(args: Array<String>) {
+fun main() {
     App.create(Counter(), ::layout).use { app ->
         val options = WindowCreateOptions.create()
         app.run(options)

@@ -1,42 +1,31 @@
-using System;
 using Azul;
 
-namespace HelloWorld
+var model = new DataModel(5);
+using var app = App.Create(model, AppConfig.Create());
+app.Run(WindowCreateOptions.Create<DataModel>(Layout));
+
+static Update OnClick(DataModel data, CallbackInfo info)
 {
-    public sealed class MyDataModel
-    {
-        public uint Counter;
-        public MyDataModel(uint counter) { Counter = counter; }
-    }
+    data.Counter += 1;
+    return Update.RefreshDom;
+}
 
-    public static class Program
-    {
-        private static readonly MyDataModel _model = new MyDataModel(5);
+static Dom Layout(DataModel data, LayoutCallbackInfo info)
+{
+    var label = Dom.CreatePWithText(data.Counter.ToString())
+        .WithCss("font-size: 32px; margin: 0;");
 
-        private static Update OnClick(MyDataModel m, CallbackInfo info)
-        {
-            m.Counter += 1;
-            return Update.RefreshDom;
-        }
+    var button = Button.Create("Increase counter")
+        .OnClick(data, OnClick)
+        .Dom()
+        .WithCss("flex-grow: 1;");
 
-        private static Dom Layout(MyDataModel m, LayoutCallbackInfo info)
-        {
-            var label = Dom.CreatePWithText(m.Counter.ToString())
-                .WithCss("font-size: 32px; margin: 0;");
-            var buttonDom = Button.Create("Increase counter")
-                .WithButtonType(ButtonType.Primary)
-                .OnClick(m, OnClick)
-                .Dom();
-            return Dom.CreateBody()
-                .WithChild(label)
-                .WithChild(buttonDom);
-        }
+    return Dom.CreateBody()
+        .WithChild(label)
+        .WithChild(button);
+}
 
-        public static int Main(string[] args)
-        {
-            using var app = App.Create(_model, AppConfig.Create());
-            app.Run(WindowCreateOptions.Create<MyDataModel>(Layout));
-            return 0;
-        }
-    }
+class DataModel(uint counter)
+{
+    public uint Counter = counter;
 }

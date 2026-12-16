@@ -1,40 +1,33 @@
 require 'azul'
+include Azul
 
-class MyDataModel
-  attr_accessor :counter
-  def initialize(counter); @counter = counter; end
+DataModel = Struct.new(:counter)
+
+def on_click(model, _info)
+  return Update::DoNothing if model.nil?
+
+  model.counter += 1
+  Update::RefreshDom
 end
 
-model = MyDataModel.new(5)
-data  = Azul::RefAny.wrap(model)
+def layout(model, _info)
+  return Dom.create_body if model.nil?
 
-on_click = lambda do |m, _info|
-  next Azul::Update::DoNothing if m.nil?
-  m.counter += 1
-  Azul::Update::RefreshDom
-end
-
-layout = lambda do |m, _info|
-  next Azul::Dom.create_body if m.nil?
-
-  label = Azul::Dom.create_p_with_text(m.counter.to_s)
+  label = Dom.create_p_with_text(model.counter.to_s)
     .with_css('font-size: 32px; margin: 0;')
 
-  button = Azul::Button.create('Increase counter')
-    .with_button_type(Azul::ButtonType::Primary)
-    .on_click(m, on_click)
+  button = Button.create('Increase counter')
+    .on_click(model, method(:on_click))
+    .dom
+    .with_css('flex-grow: 1;')
 
-  Azul::Dom.create_body
+  Dom.create_body
     .with_child(label)
-    .with_child(button.dom)
+    .with_child(button)
 end
 
-window = Azul::WindowCreateOptions.create_with_layout(layout).with(
-  window_state: {
-    title: 'Hello World',
-    size: { dimensions: { width: 400.0, height: 300.0 } },
-  },
-)
-
-app = Azul::App.create(data, Azul::AppConfig.create)
+model = DataModel.new(5)
+data = RefAny.wrap(model)
+window = WindowCreateOptions.create_with_layout(method(:layout))
+app = App.create(data, AppConfig.create)
 app.run(window)

@@ -10,25 +10,28 @@ type
     Counter: Integer;
   end;
 
-function OnIncrease(Model: TMyModel; Info: TAzCallbackInfo): TAzUpdate;
+function OnIncrease(Model: TMyModel;
+  Info: TAzCallbackInfo): TAzUpdate;
 begin
   Model.Counter := Model.Counter + 1;
   Result := azRefreshDom;
 end;
 
-function Layout(Model: TMyModel; Info: TAzLayoutCallbackInfo): TDom;
+function Layout(Model: TMyModel;
+  Info: TAzLayoutCallbackInfo): TDom;
 var
   LabelDom: TDom;
-  Btn: TButton;
+  Btn: TDom;
 begin
   LabelDom := TDom.P(IntToStr(Model.Counter))
     .WithCss('font-size: 32px; margin: 0;');
 
   Btn := TButton.Create('Increase counter')
-    .SetButtonType(azPrimary)
-    .OnClick<TMyModel>(OnIncrease);
+    .OnClick<TMyModel>(OnIncrease)
+    .Dom
+    .WithCss('flex-grow: 1;');
 
-  Result := TDom.Body.AddChild(LabelDom).AddChild(Btn.Dom);
+  Result := TDom.Body.AddChild(LabelDom).AddChild(Btn);
 end;
 
 var
@@ -39,9 +42,6 @@ begin
   Model.Counter := 5;
 
   App := TAzApp<TMyModel>.Create(Model, Layout);
-  App.Window.Title := 'Hello World';
-  App.Window.Width := 400;
-  App.Window.Height := 300;
   App.Run;
 
   App.Free;

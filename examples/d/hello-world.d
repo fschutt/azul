@@ -20,21 +20,18 @@ Dom layout(Counter counter, LayoutCallbackInfo info)
         .withCss("font-size: 32px; margin: 0;");
 
     auto button = Button("Increase counter")
-        .withButtonType(ButtonType.primary)
-        .withOnClick(counter, &onClick);
+        .withOnClick(counter, &onClick)
+        .dom()
+        .withCss("flex-grow: 1;");
 
     return Dom.body()
         .withChild(label)
-        .withChild(button.dom());
+        .withChild(button);
 }
 
 void main()
 {
     auto window = WindowCreateOptions(&layout);
-    window.windowState.title = "Hello World";
-    window.windowState.size.dimensions.width = 400;
-    window.windowState.size.dimensions.height = 300;
-
     auto app = App(new Counter, AppConfig());
     app.run(window);
 }

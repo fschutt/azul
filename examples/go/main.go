@@ -10,23 +10,29 @@ type counterModel struct {
 	Counter int
 }
 
-func onClick(model *counterModel, _ *azul.CallbackInfo) azul.Update {
-	model.Counter++
+func onClick(
+	m *counterModel,
+	_ *azul.CallbackInfo,
+) azul.Update {
+	m.Counter++
 	return azul.Update_RefreshDom
 }
 
-func layout(model *counterModel, _ *azul.LayoutCallbackInfo) *azul.Dom {
-	body := azul.DomCreateBody()
-	label := azul.DomCreatePWithText(azul.Str(fmt.Sprintf("%d", model.Counter)))
+func layout(
+	m *counterModel,
+	_ *azul.LayoutCallbackInfo,
+) *azul.Dom {
+	counter := fmt.Sprintf("%d", m.Counter)
+	label := azul.DomCreatePWithText(azul.Str(counter)).
+		WithCss(azul.Str("font-size: 32px; margin: 0;"))
 
 	button := azul.ButtonCreate(azul.Str("Increase counter"))
-	button.OnClick(model, azul.Bind(onClick))
+	button.OnClick(m, azul.Bind(onClick))
+	buttonDom := button.Dom().WithCss(azul.Str("flex-grow: 1;"))
 
-	body.SetCss(azul.Str("p { font-size: 32px; margin: 0; }"))
-	body.AddChild(label)
-	body.AddChild(button.Dom())
-	
-	return body
+	return azul.DomCreateBody().
+		WithChild(label).
+		WithChild(buttonDom)
 }
 
 func main() {
@@ -34,8 +40,8 @@ func main() {
 		panic(err)
 	}
 
-	data := &counterModel{Counter: 5}
+	model := &counterModel{Counter: 5}
 	window := azul.WindowCreateOptionsCreate(azul.Bind(layout))
-	app := azul.AppCreate(data, azul.AppConfigCreate())
+	app := azul.AppCreate(model, azul.AppConfigCreate())
 	app.Run(window)
 }

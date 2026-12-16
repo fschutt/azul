@@ -1,34 +1,33 @@
 require "azul"
 
 class Counter
-  property count : Int32
-
-  def initialize(@count = 5)
-  end
+  property count = 5
 end
 
-def on_click(counter : Counter, info : Azul::CallbackInfo) : Azul::Update
+def on_click(counter, info)
   counter.count += 1
   Azul::Update::RefreshDom
 end
 
-def layout(counter : Counter, info : Azul::LayoutCallbackInfo) : Azul::Dom
+def layout(counter, info)
   label = Azul::Dom.p_with_text(counter.count.to_s)
     .with_css("font-size: 32px; margin: 0;")
 
   button = Azul::Button.new("Increase counter")
-    .with_button_type(:primary)
-    .with_on_click(counter, ->on_click(Counter, Azul::CallbackInfo))
+    .with_on_click(
+      counter,
+      ->on_click(Counter, Azul::CallbackInfo)
+    )
+    .dom
+    .with_css("flex-grow: 1;")
 
   Azul::Dom.body
     .with_child(label)
-    .with_child(button.dom)
+    .with_child(button)
 end
 
-window = Azul::WindowCreateOptions.new(->layout(Counter, Azul::LayoutCallbackInfo))
-window.window_state.title = "Hello World"
-window.window_state.size.dimensions.width = 400
-window.window_state.size.dimensions.height = 300
-
+window = Azul::WindowCreateOptions.new(
+  ->layout(Counter, Azul::LayoutCallbackInfo)
+)
 app = Azul::App.new(Counter.new, Azul::AppConfig.new)
 app.run(window)

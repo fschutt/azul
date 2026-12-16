@@ -1,36 +1,34 @@
 'use strict';
 
-// The npm route installs the package `azul`. The Bun and Deno routes of the site download azul.js
-// next to this file. Bun would otherwise install a package of that name from npm by itself.
-const azul = require('fs').existsSync(require('path').join(__dirname, 'azul.js'))
-    ? require('./azul.js')
-    : require('azul');
+const fs = require('fs');
+const path = require('path');
+
+const local = path.join(__dirname, 'azul.js');
+const azul = fs.existsSync(local)
+  ? require('./azul.js')
+  : require('azul');
+
 const model = { counter: 5 };
 
 function onClick(data, _info) {
-    data.counter += 1;
-    return azul.Update.RefreshDom;
+  data.counter += 1;
+  return azul.Update.RefreshDom;
 }
 
 function layout(data, _info) {
-    const label = azul.Dom.createPWithText(String(data.counter))
-        .withCss('font-size: 32px; margin: 0;');
+  const label = azul.Dom.createPWithText(String(data.counter))
+    .withCss('font-size: 32px; margin: 0;');
 
-    const button = azul.Button.create('Increase counter')
-        .setButtonType(azul.ButtonType.Primary)
-        .withOnClick(data, onClick)
-        .dom();
+  const button = azul.Button.create('Increase counter')
+    .withOnClick(data, onClick)
+    .dom()
+    .withCss('flex-grow: 1;');
 
-    return azul.Dom.createBody()
-        .addChild(label)
-        .addChild(button);
+  return azul.Dom.createBody()
+    .addChild(label)
+    .addChild(button);
 }
 
-const window = azul.WindowCreateOptions.create(layout).with({
-    windowState: {
-        title: 'Hello World',
-        size: { dimensions: { width: 400.0, height: 300.0 } }
-    },
-});
-
-azul.App.create(model, azul.AppConfig.create()).run(window);
+const window = azul.WindowCreateOptions.create(layout);
+const app = azul.App.create(model, azul.AppConfig.create());
+app.run(window);

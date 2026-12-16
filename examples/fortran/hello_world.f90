@@ -1,8 +1,8 @@
 module counter
-  use azul, only: dom_t, button_t, layout_callback_info_t, callback_info_t, &
-                  dom_create_body, dom_create_p_with_text, button_create, &
-                  ButtonType_Primary, Update_DoNothing, Update_RefreshDom, &
-                  AppLogLevel_Error
+  use azul, only: dom_t, button_t, layout_callback_info_t, &
+    callback_info_t, dom_create_body, dom_create_p_with_text, &
+    button_create, Update_DoNothing, Update_RefreshDom, &
+    AppLogLevel_Error
   implicit none
 
   type :: model_t
@@ -14,7 +14,7 @@ contains
   function layout(model, info) result(body)
     class(*), intent(inout) :: model
     type(layout_callback_info_t), intent(inout) :: info
-    type(dom_t) :: body, label
+    type(dom_t) :: body, label, widget
     type(button_t) :: button
     character(len=16) :: text
 
@@ -26,13 +26,15 @@ contains
       call label%with_css('font-size: 32px; margin: 0;')
 
       button = button_create('Increase counter')
-      call button%with_button_type(ButtonType_Primary)
       call button%with_on_click(model, on_click)
+      widget = button%dom()
+      call widget%with_css('flex-grow: 1;')
 
       call body%with_child(label)
-      call body%with_child(button%dom())
+      call body%with_child(widget)
     class default
-      call info%log(AppLogLevel_Error, 'layout: the model is not a model_t')
+      call info%log(AppLogLevel_Error, &
+        'layout: the model is not a model_t')
     end select
   end function layout
 
@@ -47,15 +49,16 @@ contains
       model%counter = model%counter + 1
       update = Update_RefreshDom
     class default
-      call info%log(AppLogLevel_Error, 'on_click: the model is not a model_t')
-      update = Update_DoNothing
+      call info%log(AppLogLevel_Error, &
+        'on_click: the model is not a model_t')
     end select
   end function on_click
 
 end module counter
 
 program hello_world
-  use azul, only: app_t, app_create, app_config_create, window_create_options_create
+  use azul, only: app_t, app_create, app_config_create, &
+    window_create_options_create
   use counter, only: model_t, layout
   implicit none
 
