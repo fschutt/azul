@@ -742,6 +742,10 @@ pub struct Spawner {
     pub dir: PathBuf,
     /// Every directory cache restore is a miss (`--no-cache`).
     pub no_cache: bool,
+    /// The event of the run (`push`, `pull_request`): the job sees it as `GITHUB_EVENT_NAME`.
+    pub event: Option<String>,
+    /// The ref of the run (`refs/heads/master`): the job sees it as `GITHUB_REF` and its short name as `GITHUB_REF_NAME`.
+    pub reference: Option<String>,
 }
 
 struct Child1 {
@@ -794,6 +798,12 @@ impl Launcher for Spawner {
             if dir.is_dir() {
                 command.arg("--assume").arg(format!("{need}={}", dir.display()));
             }
+        }
+        if let Some(event) = &self.event {
+            command.env("GITHUB_EVENT_NAME", event);
+        }
+        if let Some(reference) = &self.reference {
+            command.env("GITHUB_REF", reference).env("GITHUB_REF_NAME", crate::github::ref_name(reference));
         }
         command
             .env("AZCI_CI_CODE_FILE", &code)
@@ -884,6 +894,29 @@ pub fn new_run(store: &Store) -> Result<(Code, PathBuf), String> {
 /// A commit id as typed: 7 to 40 hexadecimal digits.
 fn is_sha(text: &str) -> bool {
     (7..=40).contains(&text.len()) && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The ref of a run as `GITHUB_REF` says it: a name that starts with `refs/` as it is, a tag `refs/tags/NAME` when the repository has
+/// only that tag, else `refs/heads/NAME`.
+pub fn full_ref(repo: &Path, name: &str) -> String {
+    if name.starts_with("refs/") {
+        return name.to_string();
+    }
+    let has = |reference: &str| {
+        Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["rev-parse", "--verify", "-q", reference])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    let branch = format!("refs/heads/{name}");
+    let tag = format!("refs/tags/{name}");
+    if !has(&branch) && has(&tag) {
+        tag
+    } else {
+        branch
+    }
 }
 
 /// The files `git` has at `reference`, as a checkout of their own in `dir`. Returns the folder.
@@ -1044,7 +1077,14 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
     let began = Instant::now();
     let began_s = crate::cache::now_s();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut spawner = Spawner { exe, root: root.to_path_buf(), dir: dir.to_path_buf(), no_cache: options.no_cache };
+    let mut spawner = Spawner {
+        exe,
+        root: root.to_path_buf(),
+        dir: dir.to_path_buf(),
+        no_cache: options.no_cache,
+        event: event.as_ref().map(|e| e.name.clone()),
+        reference: branch.as_deref().map(|name| full_ref(root, name)),
+    };
     let mut nodes = [Node { name: "here".to_string(), slots, launcher: &mut spawner }];
     let done = drive(&entries, &mut nodes, &choose, &memory, use_memory, &mut || std::thread::sleep(PAUSE));
     let wall = began.elapsed().as_secs();

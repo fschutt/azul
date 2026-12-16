@@ -36,3 +36,12 @@ fn a_variable_that_was_asked_for_stays() {
     assert_eq!(value("GITHUB_ENV"), [ENV_FILE]);
     assert_eq!(value("GITHUB_OUTPUT"), [OUTPUT_FILE]);
 }
+
+#[test]
+fn the_name_of_a_ref_drops_its_kind() {
+    assert_eq!(ref_name("refs/heads/master"), "master");
+    assert_eq!(ref_name("refs/heads/ci-wip/x"), "ci-wip/x");
+    assert_eq!(ref_name("refs/tags/v1.2"), "v1.2");
+    assert_eq!(ref_name("refs/pull/7/merge"), "7/merge");
+    assert_eq!(ref_name("a1b2c3d"), "a1b2c3d");
+}

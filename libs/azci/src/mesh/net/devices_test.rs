@@ -143,13 +143,13 @@ fn a_list_without_a_name_is_the_network_mesh_and_a_name_that_is_no_name_is_refus
 fn the_verify_keys_of_the_network_are_those_of_the_members_of_the_current_list() {
     let home = Home::at(scratch("devices-verify-keys"));
     assert_eq!(member_verify_keys(&home).unwrap(), Vec::new(), "a machine outside every mesh has an empty list of keys");
-    let (owner, founder, other) = (Owner::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
-    let mut list = found(&home, &owner, &founder, "pc").unwrap().list;
-    assert_eq!(member_verify_keys(&home).unwrap(), vec![founder.verify.clone()]);
+    let (owner, pc_identity, other) = (Owner::generate().unwrap(), Identity::generate().unwrap(), Identity::generate().unwrap());
+    let mut list = found(&home, &owner, &pc_identity, "pc").unwrap().list;
+    assert_eq!(member_verify_keys(&home).unwrap(), vec![pc_identity.verify.clone()]);
     list.add(Device::of(&other, "mac", ROLE_MEMBER)).unwrap();
     commit(&home, &owner, &list).unwrap();
-    assert_eq!(member_verify_keys(&home).unwrap(), vec![founder.verify.clone(), other.verify.clone()]);
+    assert_eq!(member_verify_keys(&home).unwrap(), vec![pc_identity.verify.clone(), other.verify.clone()]);
     list.remove("mac").unwrap();
     commit(&home, &owner, &list).unwrap();
-    assert_eq!(member_verify_keys(&home).unwrap(), vec![founder.verify.clone()], "the key of a removed member leaves the list");
+    assert_eq!(member_verify_keys(&home).unwrap(), vec![pc_identity.verify.clone()], "the key of a removed member leaves the list");
 }
