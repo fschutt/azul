@@ -23,9 +23,9 @@ const ID_LEN: usize = 26;
 /// numbers (this file is compiled into programs that do not have it).
 pub const SECRET_LEN: usize = 52;
 pub const SECRET_LEN_V1: usize = 26;
-/// The alphabet of room codes: no `0`, `1`, `i`, `l` or `o`.
-const CODE_ALPHABET: &str = "23456789abcdefghjkmnpqrstuvwxyz";
-const CODE_LEN: usize = 9;
+/// The groups of a room code, `xq4-8kd-2nm`: the alphabet (no `0`, `1`, `i`, `l` or `o`) and the reading are the ones of
+/// azlin-readcode, which AzCI makes its job codes with.
+static CODE_GROUPS: [usize; 3] = [3, 3, 3];
 
 /// What a meeting link names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,17 +115,8 @@ pub fn parse_room_key(key: &str) -> Option<RoomKey> {
     if key.len() == ID_LEN && key.chars().all(|c| ID_ALPHABET.contains(c)) {
         return Some(RoomKey::Id(key));
     }
-    let code: String = key
-        .chars()
-        .filter(|c| *c != '-' && !c.is_whitespace())
-        .collect();
-    if code.len() == CODE_LEN && code.chars().all(|c| CODE_ALPHABET.contains(c)) {
-        return Some(RoomKey::Code(format!(
-            "{}-{}-{}",
-            &code[..3],
-            &code[3..6],
-            &code[6..]
-        )));
+    if let Some(code) = azlin_readcode::normalize(&key, &CODE_GROUPS) {
+        return Some(RoomKey::Code(code));
     }
     None
 }

@@ -897,6 +897,7 @@ dependencies = [
  "azlin-compress",
  "azlin-crypto",
  "azlin-password-core",
+ "azlin-readcode",
  "azlin-secrets",
  "azlin-storage",
  "azlin-storage-azul",
@@ -907,6 +908,7 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "libc",
  "n0-future",
+ "serde",
  "serde_json",
  "serde_yaml",
  "swarm-discovery",
@@ -1002,6 +1004,7 @@ name = "azlin-calendar-core"
 version = "0.1.0"
 dependencies = [
  "azlin-pim",
+ "azlin-readcode",
  "azlin-storage",
  "chrono",
  "serde",
@@ -1617,6 +1620,7 @@ dependencies = [
  "azlin-appkit",
  "azlin-localai",
  "azlin-pim",
+ "azlin-readcode",
  "azlin-room-core",
  "azlin-storage",
  "azul-dll",
@@ -1841,6 +1845,10 @@ dependencies = [
  "deranged",
  "flate2",
 ]
+
+[[package]]
+name = "azlin-readcode"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-reader"

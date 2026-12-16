@@ -42,6 +42,8 @@ azlin-secrets = { path = "../../libs/azlin-secrets" }
 azlin-agent-kit = { path = "../../libs/agent-kit" }
 # The records of the tool store.
 serde_json = "1"
+# A job code is written to JSON as its text (the version of serde_json's own).
+serde = "1"
 # SQLite in the program: turso, pure Rust, the published fork the dll's `Db` and the password vault run on (`turso-azul` 0.7.4,
 # default features off). The cache of the tool store and the database of a run's measurements are turso files, so a machine needs no
 # `sqlite3`. aegis names `pure-rust` as they do, so that its build script compiles no C. Both are in Cargo.lock already.
@@ -53,7 +55,9 @@ azlin-tls = { path = "../../libs/tls", features = ["ureq"] }
 ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 flate2 = "1"
 # The digests of the compile cache: one hash role, never a primitive.
-azlin-crypto = { path = "../../libs/crypto", default-features = false }
+azlin-crypto = { path = "../../libs/crypto", default-features = false, features = ["os-rng"] }
+# The job codes (abc-defg-hij): the alphabet and the generator AzMeet makes its room codes with.
+azlin-readcode = { path = "../../libs/readcode" }
 # A tool of the store may be kept compressed (`encoding` azc1 or zstd): the one decoder of the AZC1 container, and the
 # frames of zstd. The version of zstd is the one of azlin-compress, so that one crate is built. `tool pack` writes both.
 azlin-compress = { path = "../../libs/compress" }

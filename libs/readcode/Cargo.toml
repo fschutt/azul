@@ -1,0 +1,16 @@
+[package]
+name = "azlin-readcode"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Readable codes like abc-defg-hij: an alphabet without the characters that look alike (no 0, 1, i, l, o), a generator
+    with the size of each group as a parameter, and the reading of what a person types (any case, dashes optional).
+    AzMeet's room codes and AzCI's job codes are made with it. No dependencies: the caller passes the random bytes.
+"""
+publish = false
+
+[lib]
+name = "azlin_readcode"
+path = "src/lib.rs"

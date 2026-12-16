@@ -22,6 +22,8 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 azlin-pim = { path = "../pim" }
 # The drive the files are read through, and the ids every Azlin app mints file names from.
 azlin-storage = { path = "../storage" }
+# The reading of a room code, which rooms.rs (compiled in by path) shares with AzMeet.
+azlin-readcode = { path = "../readcode" }
 
 [dev-dependencies]
 # The shared temporary folder for tests (azul_pim::testing::TempDir).
