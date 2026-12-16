@@ -1,5 +1,5 @@
 -- The database of cache.azlin.io, format 2. The folder form of the same data is in libs/azci/CACHE_SCHEMA.md.
--- Every statement is safe to run again: this file is the create and the migration. `azci cache store --schema FILE` runs it.
+-- Every statement is safe to run again: this file is the create and the migration. `azci cache init-schema` runs it.
 
 CREATE TABLE IF NOT EXISTS settings (
   name  TEXT PRIMARY KEY,

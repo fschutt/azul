@@ -1,22 +1,11 @@
 //! `azci cache ...`: what the owner of a cache machine asks of it, and `__cache`, the end that the other
 //! machines talk to over ssh.
 //!
-//!   azci cache stats [--dir D] [--json] [--crates N]
-//!                                            size, limit, hits and misses of the event log, then the slowest crates measured
-//!   azci cache summary [--since 2h] [--dir D]
-//!                                            one line: hits, of them from cache.azlin.io, crates compiled, seconds saved
-//!   azci cache gc [--dir D]                  delete the oldest entries until the folder is at 90 percent
-//!   azci cache purge --yes [--dir D]         delete every entry and file the cache made
-//!   azci cache env [--dir D] [--peers a,b]   the lines that turn the compile cache on for a build
-//!   azci cache sync NODE [--push|--pull]     copy what one side has and the other lacks
-//!   azci cache suggest [FILE...] [--json]    which directories of a workflow are worth a cache
-//!   azci cache pool-key [--create] [--public]
-//!                                            the id and public key of this machine's signing key (never the secret);
-//!                                            --public prints the public key line alone (the file a pool list is made from)
-//!   azci cache pool-list text [--serial N] [--issued S] KEYFILE...
-//!                                            the unsigned text of a pool list, from files that hold public keys
-//!   azci cache pool-list verify FILE SIG     checks a pool list and its signature with the release key of this build
-//!   azci cache store [--dry] ...             the one way into cache.azlin.io (see `cache_store.rs`)
+//!   azci cache --help                        the commands in the order of use, with examples; `azci cache COMMAND --help` shows one
+//!
+//! The table of the commands, their flags and their examples is `cache_help.rs`; the arguments of a command are checked against it
+//! before the command runs. Each command has one effect: `store` is the only one that sends entries to cache.azlin.io, and
+//! `init-schema`, `init-hits-db`, `set-capacity`, `set-pool-list`, `evict` and `remove-entries` (all in `cache_store.rs`) never do.
 
 use std::{
     collections::BTreeMap,
@@ -29,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::{
     cache::{self, LocalStore, RemoteStore, SshTransport},
-    cache_http, cache_meta, cache_store, cache_trust,
+    cache_help, cache_http, cache_meta, cache_store, cache_trust,
     job::Store,
     node::Node,
     rustc_cache::{self, Config},
@@ -37,8 +26,6 @@ use crate::{
     shell::{self, Shell},
     workflow::{self, Os, Step, What, Workflow},
 };
-
-const USAGE: &str = "azci cache stats|summary|gc|purge|env|sync|suggest|pool-key|pool-list|store (azci --help lists the flags)";
 
 /// Crates `cache stats` lists without `--crates N`.
 const CRATES_SHOWN: usize = 12;
@@ -509,7 +496,7 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
             ));
             Ok(0)
         }
-        _ => Err("usage: azci cache pool-list text [--serial N] [--issued S] KEYFILE... | azci cache pool-list verify FILE SIG".to_string()),
+        _ => Err(cache_help::usage_lines(cache_help::find("pool-list").expect("the row of pool-list"))),
     }
 }
 
@@ -524,7 +511,7 @@ fn remote_line(config: &Config) -> String {
         Some(until) => format!("marked not reachable for {} more seconds", until - cache::now_s()),
         None => "no failure in the last minute".to_string(),
     };
-    format!("shared cache: {}, a request waits at most {} s, {state}; hits not counted by the host", remote.url, remote.seconds)
+    format!("shared cache: {}, a request waits at most {} s, {state}; the host counts the hits of each entry (azci cache evict reads them)", remote.url, remote.seconds)
 }
 
 fn env_lines(args: &[String]) -> Result<u8, String> {
@@ -596,11 +583,50 @@ fn suggest_command(args: &[String]) -> Result<u8, String> {
     Ok(0)
 }
 
+/// `azci cache ...`: the help, or the command, after its arguments were checked against the table of `cache_help.rs`.
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
-    let Some((name, rest)) = args.split_first() else { return Err(USAGE.to_string()) };
-    match name.as_str() {
+    let Some((name, rest)) = args.split_first() else {
+        for line in cache_help::overview() {
+            say(&line);
+        }
+        return Err("azci cache: which command? The list above is in the order of use".to_string());
+    };
+    if matches!(name.as_str(), "--help" | "-h" | "help") {
+        for line in cache_help::overview() {
+            say(&line);
+        }
+        return Ok(0);
+    }
+    let Some(entry) = cache_help::find(name) else {
+        return Err(format!("azci cache {name}: not a command (azci cache --help lists them in the order of use)"));
+    };
+    if rest.iter().any(|a| a == "--help" || a == "-h") {
+        for line in cache_help::command_help(entry) {
+            say(&line);
+        }
+        return Ok(0);
+    }
+    cache_help::validate(name, rest)?;
+    dispatch(store, name, rest)
+}
+
+/// The commands, one arm each; `cache_help::COMMANDS` has the same names (a test compares the two).
+fn dispatch(store: &Store, name: &str, rest: &[String]) -> Result<u8, String> {
+    match name {
         "stats" => stats(rest),
         "summary" => summary(rest),
+        "env" => env_lines(rest),
+        "init-schema" => cache_store::command(cache_store::Verb::InitSchema, rest),
+        "init-hits-db" => cache_store::command(cache_store::Verb::InitHits, rest),
+        "set-capacity" => cache_store::command(cache_store::Verb::SetCapacity, rest),
+        "set-pool-list" => cache_store::command(cache_store::Verb::SetPoolList, rest),
+        "pool-key" => pool_key(rest),
+        "pool-list" => pool_list(rest),
+        "store" => cache_store::command(cache_store::Verb::Store, rest),
+        "evict" => cache_store::command(cache_store::Verb::Evict, rest),
+        "remove-entries" => cache_store::command(cache_store::Verb::RemoveEntries, rest),
+        "suggest" => suggest_command(rest),
+        "sync" => sync(store, rest),
         "gc" => {
             let config = config_of(rest)?;
             let local = LocalStore::open(&config.dir, config.limit_bytes)?;
@@ -617,13 +643,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             say(&format!("removed {} files", local.purge()));
             Ok(0)
         }
-        "env" => env_lines(rest),
-        "sync" => sync(store, rest),
-        "suggest" => suggest_command(rest),
-        "pool-key" => pool_key(rest),
-        "pool-list" => pool_list(rest),
-        "store" => cache_store::command(rest),
-        _ => Err(USAGE.to_string()),
+        other => Err(format!("azci cache {other}: not a command (azci cache --help lists them in the order of use)")),
     }
 }
 

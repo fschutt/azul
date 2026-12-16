@@ -100,13 +100,14 @@ the line as `id`, so a line sent twice is stored once.
 One line for each entry taken out because the database was over 90 percent of its capacity: the key, the signer, the crate and
 version, the bytes, the hits and the time saved (0 while hits are not counted), the time, the reason (the value of the entry and
 the number of lock files that name it) and the capacity epoch. In the database the table `evicted` has these columns, and the
-primary key includes the capacity epoch: an entry that was evicted is not sent again until `azci cache store --max-bytes` raises
+primary key includes the capacity epoch: an entry that was evicted is not sent again until `azci cache set-capacity` raises
 the capacity and with it the epoch.
 
 ## The rest of the database
 
 `settings (name, value)`: `format`, `capacity_epoch`, `quorum`, `cutoff` (the highest value of an entry evicted last), `max_bytes`
-(the payload the database may hold), `used_bytes` (written by `azci cache store`, read by the Worker for the fill header).
+(the payload the database may hold), `used_bytes` (every command of `azci cache` that writes records it as the sum of the stored sizes in the tables, never from its own
+increments, so a run that was stopped half way is corrected by the next one; the Worker reads it for the fill header).
 `entry_blobs (namespace, key, signer, blob)` says which files an entry names, so a file is deleted only with its last entry.
 `pool_lists (serial, text, sig, stored_at)`: the lists the release key signed; the highest serial is in force.
 
@@ -145,9 +146,24 @@ AzCI never holds or reads the release secret key.
 
 ## Who writes
 
-Only `azci cache store`, on the machine of the owner, with the read-write token of the database. The Worker has the read-only
-token and no write route. A reader never writes to the shared cache. `azci cache store --dry` lists, for each entry on the machine,
-whether it would go and why the rest stays.
+Only the commands of `azci cache` that take `--url` and `--token`, on the machine of the owner, with the read-write token of the
+database. Each has one effect: `init-schema` makes or migrates the tables, `set-capacity BYTES` sets `max_bytes`, `set-pool-list FILE`
+stores the pool list (and `--quorum N` the quorum), `store` sends entries (it is the only command that does), `evict` takes the entries of
+least value out, and `remove-entries` takes out those of one signer and day (`--signer ID --day YYYY-MM-DD`) or those named in a file
+(`--keys-file FILE`): each goes to `evicted`, its rows of `entry_blobs` and `entries` go, the files that no other entry names go with
+it (a file that a kept entry names stays), and `used_bytes` is written in the same batch. A flag never turns one command into another.
+`--token -` reads the token from one line of standard input, which keeps it out of the process list and the shell history. The Worker
+has the read-only token and no write route to this database. A reader never writes to the shared cache. A `--dry` on `store`, `evict`
+and `remove-entries` lists what would go and writes no row.
+
+## The counter database
+
+The hits are counted in a SECOND database, with its own address and token, that holds no cache: `hits (day, key, n)` with the primary
+key `(day, key)` (`libs/azci-cache/hits-schema.sql`; `azci cache init-hits-db --url URL --token TOKEN` makes it). When the Worker answers
+an entries request that found entries it adds one to the row of the key of the entry and the UTC day, after the answer, and an error of
+the counter is dropped: a counter never delays or fails an answer. No address, name or time of day is kept; a leaked counter token can
+only edit counters. `azci cache evict --hits-url URL --hits-token TOKEN` reads the sums of the last 90 days; a daily job of the Worker
+deletes the rows older than that.
 
 ## Eviction
 

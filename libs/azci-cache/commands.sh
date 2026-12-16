@@ -1,110 +1,156 @@
 #!/bin/bash
 # The commands that bring cache.azlin.io up, in the order they run. One place, no other command list.
 #
-#   bash libs/azci-cache/commands.sh STEP
+#   URL=libsql://NAME.turso.io TOKEN=... bash libs/azci-cache/commands.sh STEP [flags of the command]
 #
-# STEP is one of: test, schema, capacity, deploy, key, pool-list, fill, dry, store, evict, check. Every step reads its secrets from FILES
-# and passes them on without printing them; no step puts a token on a command line. No step uses a GitHub runner: the Worker is
-# deployed from this machine with the pinned wrangler (the same one tools-worker.yml pins).
+# STEP is one of: test, init-schema, init-hits-db, set-capacity, deploy, key, pool-list, fill, dry, store, evict, remove-entries, check.
+# Each step is one command of `azci cache` that does what its name says (only `store` sends entries). The script holds no file name and
+# no default path: every value is a variable that the caller sets, and a step that lacks one stops with one line that names it. Values
+# reach azci and wrangler through the environment or standard input and are never written to a file or put on a command line (azci
+# reads a token with `--token -`, one line of standard input). No step uses a GitHub runner: the Worker is deployed from this machine
+# with the pinned wrangler.
 #
-# Files (change them with the variables, never the script):
-#   URL_FILE        the address of the new Turso database (libsql://...)
-#   READWRITE_FILE  its read-write token: used by `azci cache store` only, on this machine only, never on a box
-#   READONLY_FILE   its read-only token: becomes the secret TURSO_READ_TOKEN of the Worker
-#   CF_TOKEN_FILE, CF_ACCOUNT_FILE   the Cloudflare token (Workers Scripts edit) and the account id
-# The azci in AZCI must be a release build (it holds the release public key: AZCI_RELEASE_PUBLIC_KEY from
-# briefs/release_public_key_suite3_2026-12-15.hex at compile time), or `pool-list verify` and `store --pool-list` say that it has none.
+# The variables, by step:
+#   URL, TOKEN       the address and the token of the ONE database the step works on: the cache database (read-write token) for init-schema,
+#                    set-capacity, set-pool-list, store, dry, evict and remove-entries; the counter database for init-hits-db
+#   HITS_URL, HITS_TOKEN   the counter database (evict reads its counters; deploy gives the Worker the right to count): given together or not at all
+#   READ_TOKEN       deploy: the read-only token of the cache database, which becomes the secret TURSO_READ_TOKEN of the Worker
+#   CF_TOKEN, CF_ACCOUNT   deploy: the Cloudflare token (Workers Scripts edit) and the account id
+#   MAX_BYTES        set-capacity: the stored bytes the database may hold (raising it later raises the capacity epoch)
+#   POOL_DIR, SERIAL key and pool-list: the folder of the public keys and the pool list, and the serial of the list
+#   LOCKFILES        store and dry: the Cargo.lock files that say which crates matter, separated by spaces (the value of an entry for
+#                    eviction counts the files that name it); none is fine
+#   AZCI             the azci to run (default azci); it must be a release build, which holds the release public key
+#                    (AZCI_RELEASE_PUBLIC_KEY at compile time), or `pool-list verify` and `set-pool-list` say that it has none
 
 set -eu
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-URL_FILE="${URL_FILE:-$HOME/Downloads/wasix-cache-1-url.txt}"
-READWRITE_FILE="${READWRITE_FILE:-$HOME/Downloads/wasix-cache-1-readwrite.txt}"
-READONLY_FILE="${READONLY_FILE:-$HOME/Downloads/wasix-cache-1-readonly.txt}"
-CF_TOKEN_FILE="${CF_TOKEN_FILE:?set CF_TOKEN_FILE to the file with the Cloudflare token}"
-CF_ACCOUNT_FILE="${CF_ACCOUNT_FILE:?set CF_ACCOUNT_FILE to the file with the Cloudflare account id}"
 AZCI="${AZCI:-azci}"
 WRANGLER="wrangler@4.168.0"
-# the payload the database may hold, in bytes: set by the owner (the database file is a little larger than the payload: indexes and
-# pages). Raising it later raises the capacity epoch.
-MAX_BYTES="${MAX_BYTES:-2500000000}"
-# the pool list: the folder it is made in, its serial, and the script of the release signature
-POOL_DIR="${POOL_DIR:-$HOME/azci-pool-list}"
-SERIAL="${SERIAL:-1}"
-RELEASE_SIGN="${RELEASE_SIGN:-tools/release_sign.sh}"
-# the Cargo.lock files that say which crates matter (the value of an entry for eviction counts the files that name it)
-LOCKS="${LOCKS:-$HOME/Development/azul/Cargo.lock $HOME/Development/m4p/mapedit3/Cargo.lock $HOME/Development/m4p/Cargo.lock}"
 
-store() {
-  "$AZCI" cache store --url-file "$URL_FILE" --token-file "$READWRITE_FILE" "$@"
-}
+step="${1:?usage: commands.sh test|init-schema|init-hits-db|set-capacity|deploy|key|pool-list|fill|dry|store|evict|remove-entries|check}"
+shift
 
-lock_flags() {
-  for f in $LOCKS; do
-    [ -f "$f" ] && printf -- '--lockfile\n%s\n' "$f"
+need() {
+  for name in "$@"; do
+    if [ -z "${!name:-}" ]; then
+      echo "commands.sh $step: set $name" >&2
+      exit 2
+    fi
   done
 }
 
-step="${1:?usage: commands.sh test|schema|capacity|deploy|key|pool-list|fill|dry|store|evict|check}"
+# a command of `azci cache` against the database in URL, with its token on standard input
+remote() {
+  cmd="$1"
+  shift
+  printf '%s\n' "$TOKEN" | "$AZCI" cache "$cmd" --url "$URL" --token - "$@"
+}
+
+lock_flags() {
+  for f in ${LOCKFILES:-}; do
+    printf -- '--lockfile\n%s\n' "$f"
+  done
+}
+
 case "$step" in
   test)
     # the Worker against the fake database (needs node and python3); the tests of azci are `cargo test -p azlin-azci -- cache`
     node "$HERE/test.mjs"
     ;;
-  schema)
-    # creates the tables, or migrates them: safe to run again
-    store --schema
+  init-schema)
+    # creates the tables, or migrates them: safe to run again; it sends no entry
+    need URL TOKEN
+    remote init-schema "$@"
     ;;
-  capacity)
+  init-hits-db)
+    # the table of the hit counters, in the second database (URL and TOKEN are those of that database); safe to run again, run it
+    # before `deploy` gives the Worker the counter database
+    need URL TOKEN
+    remote init-hits-db "$@"
+    ;;
+  set-capacity)
     # the size the cache may fill; raising it later raises the capacity epoch and lets evicted entries come back
-    store --max-bytes "$MAX_BYTES"
+    need URL TOKEN MAX_BYTES
+    remote set-capacity "$MAX_BYTES" "$@"
     ;;
   deploy)
-    # the Worker, from this machine: read-only token and address as secrets, piped from the files and never printed
+    # the Worker, from this machine: the read-only token and the address (and the counter database when HITS_URL and HITS_TOKEN are
+    # given) as secrets, piped to wrangler and never printed
+    need CF_TOKEN CF_ACCOUNT URL READ_TOKEN
     cd "$HERE/worker"
     (
-      export CLOUDFLARE_API_TOKEN="$(head -n 1 "$CF_TOKEN_FILE" | tr -d '[:space:]')"
-      export CLOUDFLARE_ACCOUNT_ID="$(head -n 1 "$CF_ACCOUNT_FILE" | tr -d '[:space:]')"
-      export TURSO_READ_URL="$(head -n 1 "$URL_FILE" | tr -d '[:space:]')"
-      export TURSO_READ_TOKEN="$(head -n 1 "$READONLY_FILE" | tr -d '[:space:]')"
+      export CLOUDFLARE_API_TOKEN="$CF_TOKEN"
+      export CLOUDFLARE_ACCOUNT_ID="$CF_ACCOUNT"
+      export TURSO_READ_URL="$URL"
+      export TURSO_READ_TOKEN="$READ_TOKEN"
+      if [ -n "${HITS_URL:-}" ] && [ -n "${HITS_TOKEN:-}" ]; then
+        export TURSO_HITS_URL="$HITS_URL"
+        export TURSO_HITS_TOKEN="$HITS_TOKEN"
+      else
+        echo "no HITS_URL and HITS_TOKEN: the Worker is deployed without the counter database and counts no hit" >&2
+      fi
       npx --yes "$WRANGLER" deploy
       node secrets.mjs | npx --yes "$WRANGLER" secret bulk
     )
     ;;
   key)
     # the key this machine signs entries with, and its public half as a file for the pool list
+    need POOL_DIR
     mkdir -p "$POOL_DIR"
     "$AZCI" cache pool-key --create
     "$AZCI" cache pool-key --public > "$POOL_DIR/key-$(hostname -s).hex"
     ;;
   pool-list)
-    # the unsigned text; the release key signs the bytes of the file (the label is its first line); then the pair is checked and stored.
-    # Step 1 (here): make the text. Step 2 (coordinator): sign it. Step 3 (here, run again with SIGNED=1): check and store.
+    # the unsigned text; the release key signs the bytes of the file; then the pair is checked and stored.
+    # Step 1 (here): make the text. Step 2 (the release key): sign it. Step 3 (here, run again with SIGNED=1): check and store.
+    need POOL_DIR
     mkdir -p "$POOL_DIR"
     if [ "${SIGNED:-}" != 1 ]; then
+      need SERIAL
       "$AZCI" cache pool-list text --serial "$SERIAL" "$POOL_DIR"/key-*.hex > "$POOL_DIR/pool-list"
-      echo "now sign it:  $RELEASE_SIGN $POOL_DIR/pool-list $POOL_DIR/pool-list.sig   and run this step again with SIGNED=1"
+      echo "now the release key signs $POOL_DIR/pool-list (the signature goes to $POOL_DIR/pool-list.sig); run this step again with SIGNED=1"
     else
+      need URL TOKEN
       "$AZCI" cache pool-list verify "$POOL_DIR/pool-list" "$POOL_DIR/pool-list.sig"
-      store --pool-list "$POOL_DIR/pool-list" --quorum 1
+      remote set-pool-list "$POOL_DIR/pool-list" --quorum 1 "$@"
     fi
     ;;
   fill)
     # the first fill: build each project twice with the cache on and AZCI_CACHE_VERIFY=1, so every entry was compiled again at least
     # once and was equal (the store sends only such entries). Run it in each project folder, with cargo and the cache of this machine.
-    echo "in each project (azul, mapedit3, the root of m4p):"
+    echo "in each project:"
     echo "  export RUSTC_WRAPPER=\"\$($AZCI cache env | sed -n 's/^export RUSTC_WRAPPER=//p')\" AZCI_CACHE_VERIFY=1"
     echo "  cargo build --locked && cargo clean && cargo build --locked"
     ;;
   dry)
-    # what would go and why the rest stays; sends and writes no row
-    store --dry $(lock_flags | tr '\n' ' ')
+    # what `store` would send and why the rest stays; a --dry changes no row
+    need URL TOKEN
+    remote store --dry $(lock_flags | tr '\n' ' ') "$@"
     ;;
   store)
-    store $(lock_flags | tr '\n' ' ')
+    # the only step that sends entries
+    need URL TOKEN
+    remote store $(lock_flags | tr '\n' ' ') "$@"
     ;;
   evict)
-    store --evict $(lock_flags | tr '\n' ' ')
+    # takes the entries of least value out when the database is over 90 percent of its capacity; `evict --dry` lists them first.
+    # With HITS_URL and HITS_TOKEN the hits of the last 90 days count (both tokens go in on standard input, the cache token first).
+    need URL TOKEN
+    if [ -n "${HITS_URL:-}" ] && [ -n "${HITS_TOKEN:-}" ]; then
+      printf '%s\n%s\n' "$TOKEN" "$HITS_TOKEN" | "$AZCI" cache evict --url "$URL" --token - --hits-url "$HITS_URL" --hits-token - "$@"
+    else
+      echo "no HITS_URL and HITS_TOKEN: the entries are ranked by the saved time and the lock files alone" >&2
+      remote evict "$@"
+    fi
+    ;;
+  remove-entries)
+    # takes entries out of the cache database, always with --dry first:
+    #   commands.sh remove-entries --signer KEYID --day YYYY-MM-DD --dry     (or --keys-file FILE instead of --signer and --day)
+    # then the same line without --dry. The files that no other entry names go with them; the size of the database is recorded.
+    need URL TOKEN
+    remote remove-entries "$@"
     ;;
   check)
     curl -fsS https://cache.azlin.io/v2/status.json

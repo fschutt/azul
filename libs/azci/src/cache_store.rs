@@ -1,25 +1,37 @@
-//! `azci cache store`: the one way into cache.azlin.io. It writes straight to the database with the read-write token; the Worker
-//! has no write path, no machine but the owner's runs this, and the token is never put on a box.
+//! The commands of `azci cache` that talk to the cache database (cache.azlin.io) with a token, each named for its effect. It is written
+//! straight to the database with the read-write token: the Worker has no write path, no machine but the owner's runs these, and the
+//! token is never put on a box.
 //!
-//!   azci cache store [--url URL | --url-file FILE] [--token-file FILE | AZCI_CACHE_TOKEN | --token TOKEN]
-//!                    [--from DIR] [--dry] [--evict] [--schema] [--max-bytes N] [--quorum N]
-//!                    [--pool-list FILE] [--lockfile FILE]... [--least-verified N] [--json]
+//!   init-schema       makes or migrates the tables, sends no entry
+//!   init-hits-db      makes the table of the hit counters in their own (second) database, sends no entry
+//!   set-capacity N    sets `max_bytes`; a higher number starts a new capacity epoch (evicted entries are sent again)
+//!   set-pool-list F   stores the pool list the release key signed (and the quorum with `--quorum`)
+//!   store             the ONLY command that sends entries, and their measurement rows
+//!   evict             takes the entries of least value out when the database is over 90 percent of its capacity
+//!   remove-entries    takes entries out by signer and day, or by a file of keys
+//!
+//! A command does what its name says and has no other effect: a flag never changes it into another one (a `--schema` that also uploaded the
+//! entries of the cache folder was the first case; the old flags are refused with the name of the command that has their effect, see
+//! `cache_help::RETIRED`). `--dry` changes no row. Every command that writes records `used_bytes` from the tables (the sum of the stored
+//! sizes), never from its own increments, so a run that was stopped half way leaves no wrong size for longer than the next run.
 //!
 //! An entry is sent only when readers would believe it and the cache may hold it: signed by the key of this machine (the key
 //! the pool list names), the signature good, the entry not bad, compiled again and equal at least once, a crate of the REGISTRY
 //! (a path, git or workspace crate never leaves the machine and its name is in no row), inside the limits of the schema
-//! (`CACHE_SCHEMA.md`), and not evicted at this capacity. `--dry` writes no row and says for each entry why it would go or stay.
-//! Eviction (`--evict`): over 90 percent of `max_bytes` the entries of least value go until 80 percent are left; the value of an
-//! entry is the time a hit saves (compile time minus the calculated time of a hit) for each byte, times the number of Cargo.lock
-//! files given with `--lockfile` that name the crate version; a tie goes to the oldest. What is evicted is written to `evicted`
-//! with the capacity epoch and is not sent again until `--max-bytes` raises the capacity (and with it the epoch).
+//! (`CACHE_SCHEMA.md`), and not evicted at this capacity. `store --dry` writes no row and says for each entry why it would go or stay.
+//! Eviction: over 90 percent of `max_bytes` the entries of least value go until 80 percent are left; the value of an entry is the time a
+//! hit saves (compile time minus the calculated time of a hit) for each STORED byte, times the number of Cargo.lock files given to
+//! `store --lockfile` that name the crate version plus its hits of the last 90 days (counted by the Worker for each entry key and day in
+//! a second Turso database and read with `evict --hits-url` and `--hits-token`; without them, or when they cannot be read, one
+//! line says so and the lock files alone count); a tie goes to the oldest. What is evicted is written to `evicted` with the capacity
+//! epoch and is not sent again until `set-capacity` raises the capacity (and with it the epoch).
 //! A file is cut into parts of at most 1 MiB and each part is stored zstd (level 9) when that is shorter, else as it is, with its encoding
 //! and its plain size in its row. The id of a file and the signature of an entry are over the plain bytes. Capacity counts stored bytes.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
-    io::Read,
+    io::{BufRead, Read},
     path::{Path, PathBuf},
 };
 
@@ -30,13 +42,13 @@ use serde_json::{json, Value};
 use crate::{
     cache::{self, blob_matches, CacheStore, Entry, LocalStore, MOST_ENTRY_BYTES, MOST_OUTPUTS, POOL_SCOPE},
     cache_db::{Arg, Cell, Db, Stmt, MOST_STATEMENTS},
-    cache_encoding, cache_meta, cache_trust,
+    cache_encoding, cache_help, cache_hits, cache_meta, cache_trust,
     cache_trust::Pool,
     rustc_cache::cache_dir_in,
     say,
 };
 
-/// The schema as the repository holds it; `--schema` runs this text.
+/// The schema as the repository holds it; `init-schema` runs this text.
 const SCHEMA: &str = include_str!("../../azci-cache/schema.sql");
 /// One part of a file in the database, in plain bytes (stored it is zstd or plain, see `cache_encoding`).
 const PART_BYTES: usize = cache_encoding::PART_BYTES;
@@ -53,32 +65,71 @@ pub const WARN_PERCENT: u64 = 80;
 pub const HIT_BYTES_PER_MS: u64 = 10_000;
 /// Rows of measurements sent in one run, the newest.
 const MOST_META_ROWS: usize = 5000;
-/// Cargo.lock files named with `--lockfile`.
+/// While entries are sent the size of the database is written after this many.
+const RECORD_USED_EVERY: usize = 50;
+/// Keys in a file for `remove-entries`.
+const MOST_REMOVE_KEYS: usize = 2000;
+/// Cargo.lock files named with `store --lockfile`.
 const MOST_LOCKFILES: usize = 64;
 /// Statements are sent together until their texts add up to this.
 const FLUSH_BYTES: usize = 2 << 20;
 /// Lines the plan shows without `--json`.
 const MOST_PLAN_LINES: usize = 200;
-/// The largest token file read.
-const MOST_TOKEN_FILE_BYTES: u64 = 4096;
+/// The longest token (a Turso token is a few hundred bytes).
+const MOST_TOKEN_BYTES: usize = 4096;
 
-const USAGE: &str = "usage: azci cache store [--url URL | --url-file FILE] [--token-file FILE] [--from DIR] [--dry] [--evict] [--schema] \
-[--max-bytes N] [--max-file-bytes N] [--quorum N] [--pool-list FILE] [--lockfile FILE]... [--least-verified N] [--json]";
+/// What a run does: one command, one effect.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Verb {
+    InitSchema,
+    InitHits,
+    SetCapacity,
+    SetPoolList,
+    Store,
+    Evict,
+    RemoveEntries,
+}
+
+impl Verb {
+    #[cfg(test)]
+    pub const ALL: [Verb; 7] = [Verb::InitSchema, Verb::InitHits, Verb::SetCapacity, Verb::SetPoolList, Verb::Store, Verb::Evict, Verb::RemoveEntries];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Verb::InitSchema => "init-schema",
+            Verb::InitHits => "init-hits-db",
+            Verb::SetCapacity => "set-capacity",
+            Verb::SetPoolList => "set-pool-list",
+            Verb::Store => "store",
+            Verb::Evict => "evict",
+            Verb::RemoveEntries => "remove-entries",
+        }
+    }
+
+    #[cfg(test)]
+    pub fn of(word: &str) -> Option<Verb> {
+        Verb::ALL.into_iter().find(|v| v.word() == word)
+    }
+}
 
 #[derive(Default)]
 struct Options {
+    /// The cache database: its address and the token (`-` until it is read from standard input).
     url: Option<String>,
-    url_file: Option<PathBuf>,
-    token_file: Option<PathBuf>,
     token: Option<Zeroizing<String>>,
     from: Option<PathBuf>,
     dry: bool,
-    evict: bool,
-    schema: bool,
-    max_bytes: Option<u64>,
     max_file_bytes: Option<u64>,
+    /// The counter database (hits per entry key and day) of `evict`: its address and its token.
+    hits_url: Option<String>,
+    hits_token: Option<Zeroizing<String>>,
+    /// `remove-entries`: the entries of `--signer` inserted on `--day`, or those named in `--keys-file`.
+    signer: Option<String>,
+    day: Option<String>,
+    keys_file: Option<PathBuf>,
     quorum: Option<usize>,
-    pool_list: Option<PathBuf>,
+    /// The words that are no flag: BYTES of `set-capacity`, FILE of `set-pool-list`.
+    words: Vec<String>,
     lockfiles: Vec<PathBuf>,
     least_verified: Option<u32>,
     json: bool,
@@ -100,22 +151,26 @@ fn number<T: std::str::FromStr>(text: &str, name: &str) -> Result<T, String> {
     text.parse().map_err(|_| format!("{name} {text:?} is no number"))
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
+/// The arguments of a command checked and read, with no file opened and no request made (the help runs its examples through it).
+#[cfg(test)]
+pub fn parse_only(verb: Verb, args: &[String]) -> Result<(), String> {
+    parse(verb, args).map(|_| ())
+}
+
+/// The arguments of one command. `cache_help::validate` has the say on which flags it has (one table for the help and for this), so a
+/// flag of another command, or one that was retired, is an error that names the command to use.
+fn parse(verb: Verb, args: &[String]) -> Result<Options, String> {
+    cache_help::validate(verb.word(), args)?;
     let mut o = Options::default();
     let mut at = 0;
     while at < args.len() {
         let name = args[at].as_str();
         match name {
             "--url" => o.url = Some(value_of(args, &mut at, name)?.to_string()),
-            "--url-file" => o.url_file = Some(PathBuf::from(value_of(args, &mut at, name)?)),
-            "--token-file" => o.token_file = Some(PathBuf::from(value_of(args, &mut at, name)?)),
             "--token" => o.token = Some(Zeroizing::new(value_of(args, &mut at, name)?.to_string())),
             "--from" => o.from = Some(PathBuf::from(value_of(args, &mut at, name)?)),
             "--dry" => o.dry = true,
-            "--evict" => o.evict = true,
-            "--schema" => o.schema = true,
             "--json" => o.json = true,
-            "--max-bytes" => o.max_bytes = Some(number(value_of(args, &mut at, name)?, name)?),
             "--max-file-bytes" => {
                 let bytes: u64 = number(value_of(args, &mut at, name)?, name)?;
                 if bytes == 0 || bytes > MOST_FILE_BYTES {
@@ -123,57 +178,48 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 }
                 o.max_file_bytes = Some(bytes);
             }
+            "--hits-url" => o.hits_url = Some(value_of(args, &mut at, name)?.to_string()),
+            "--hits-token" => o.hits_token = Some(Zeroizing::new(value_of(args, &mut at, name)?.to_string())),
+            "--signer" => o.signer = Some(value_of(args, &mut at, name)?.to_string()),
+            "--day" => o.day = Some(value_of(args, &mut at, name)?.to_string()),
+            "--keys-file" => o.keys_file = Some(PathBuf::from(value_of(args, &mut at, name)?)),
             "--quorum" => o.quorum = Some(number(value_of(args, &mut at, name)?, name)?),
             "--least-verified" => o.least_verified = Some(number(value_of(args, &mut at, name)?, name)?),
-            "--pool-list" => o.pool_list = Some(PathBuf::from(value_of(args, &mut at, name)?)),
             "--lockfile" => {
                 if o.lockfiles.len() >= MOST_LOCKFILES {
                     return Err(format!("more than {MOST_LOCKFILES} --lockfile"));
                 }
                 o.lockfiles.push(PathBuf::from(value_of(args, &mut at, name)?));
             }
-            other => return Err(format!("{other}: not a flag of cache store\n{USAGE}")),
+            other if !other.starts_with("--") => o.words.push(other.to_string()),
+            other => return Err(format!("{other}: not a flag of azci cache {}", verb.word())),
         }
         at += 1;
     }
     Ok(o)
 }
 
-fn first_line_of(path: &Path, what: &str) -> Result<Zeroizing<String>, String> {
-    let file = fs::File::open(path).map_err(|e| format!("{what} file {}: {e}", path.display()))?;
-    let mut text = Zeroizing::new(String::new());
-    file.take(MOST_TOKEN_FILE_BYTES + 1).read_to_string(&mut text).map_err(|e| format!("{what} file {}: {e}", path.display()))?;
-    if text.len() as u64 > MOST_TOKEN_FILE_BYTES {
-        return Err(format!("{what} file {}: more than {MOST_TOKEN_FILE_BYTES} bytes, a {what} is shorter", path.display()));
+/// The token of a command: the text after `--token` as it is, or, when that is `-`, the next line of standard input. With `--token -` and
+/// `--hits-token -` both, the first line is the token of the cache database and the second the token of the counter database. A token
+/// that is read this way is in no process list and no shell history.
+fn resolve_tokens(o: &mut Options, next_line: &mut dyn FnMut() -> Option<String>) -> Result<(), String> {
+    for (token, flag) in [(&mut o.token, "--token"), (&mut o.hits_token, "--hits-token")] {
+        let Some(given) = token.as_ref() else { continue };
+        let text = if given.as_str() == "-" {
+            Zeroizing::new(next_line().ok_or_else(|| format!("{flag} - reads one line of standard input, and there is none"))?)
+        } else {
+            given.clone()
+        };
+        let text = Zeroizing::new(text.trim().to_string());
+        if text.is_empty() {
+            return Err(format!("{flag}: the token is empty"));
+        }
+        if text.len() > MOST_TOKEN_BYTES {
+            return Err(format!("{flag}: more than {MOST_TOKEN_BYTES} bytes, a token is shorter"));
+        }
+        *token = Some(text);
     }
-    Ok(Zeroizing::new(text.lines().next().unwrap_or("").trim().to_string()))
-}
-
-/// The token, from exactly one of `--token-file`, `AZCI_CACHE_TOKEN` and `--token`.
-fn token_of(o: &Options, get: &dyn Fn(&str) -> Option<String>) -> Result<Option<Zeroizing<String>>, String> {
-    let from_env = get("AZCI_CACHE_TOKEN").filter(|v| !v.trim().is_empty());
-    let given = usize::from(o.token_file.is_some()) + usize::from(o.token.is_some()) + usize::from(from_env.is_some());
-    if given > 1 {
-        return Err("the token is given one way only: --token-file, AZCI_CACHE_TOKEN or --token".to_string());
-    }
-    if let Some(path) = &o.token_file {
-        return first_line_of(path, "token").map(Some);
-    }
-    if let Some(token) = &o.token {
-        eprintln!("AzCI: --token puts the token in the process list of this machine; --token-file keeps it out");
-        return Ok(Some(Zeroizing::new(token.trim().to_string())));
-    }
-    Ok(from_env.map(|v| Zeroizing::new(v.trim().to_string())))
-}
-
-fn url_of(o: &Options, get: &dyn Fn(&str) -> Option<String>) -> Result<Option<String>, String> {
-    if let Some(url) = &o.url {
-        return Ok(Some(url.clone()));
-    }
-    if let Some(path) = &o.url_file {
-        return first_line_of(path, "address").map(|u| Some(u.to_string()));
-    }
-    Ok(get("AZCI_CACHE_STORE_URL").filter(|v| !v.trim().is_empty()))
+    Ok(())
 }
 
 /// The statements of a schema text: comment lines out, split at the semicolons.
@@ -293,7 +339,7 @@ fn decide(entry: &Entry, ctx: &Context) -> Outcome {
         return Outcome::There;
     }
     if ctx.known.evicted.contains(&entry.key) {
-        return Outcome::Refuse("evicted at this capacity; it is sent again when --max-bytes raises the capacity".to_string());
+        return Outcome::Refuse("evicted at this capacity; it is sent again when azci cache set-capacity raises the capacity".to_string());
     }
     Outcome::Send
 }
@@ -425,14 +471,23 @@ fn set_setting(sender: &mut Sender, name: &str, value: &str) -> Result<(), Strin
     sender.push(Stmt::new("INSERT OR REPLACE INTO settings (name, value) VALUES (?1, ?2)", vec![Arg::text(name), Arg::text(value)]))
 }
 
-/// The bytes the database holds for the cache: files as they are stored (zstd per part), entries, rows, pool lists.
+/// The bytes the database holds for the cache as one SQL expression: files as they are stored (zstd per part), entries, rows, pool lists.
+const USED_SQL: &str = "(SELECT COALESCE(SUM(stored), 0) FROM blob_files) + (SELECT COALESCE(SUM(LENGTH(doc)), 0) FROM entries) \
+         + (SELECT COALESCE(SUM(LENGTH(line)), 0) FROM meta_rows) + (SELECT COALESCE(SUM(LENGTH(text) + LENGTH(sig)), 0) FROM pool_lists)";
+
+/// The bytes the database holds for the cache, summed from the tables.
 fn used_bytes(sender: &mut Sender) -> Result<u64, String> {
-    let rows = sender.ask(
-        "SELECT (SELECT COALESCE(SUM(stored), 0) FROM blob_files) + (SELECT COALESCE(SUM(LENGTH(doc)), 0) FROM entries) \
-         + (SELECT COALESCE(SUM(LENGTH(line)), 0) FROM meta_rows) + (SELECT COALESCE(SUM(LENGTH(text) + LENGTH(sig)), 0) FROM pool_lists)",
-        vec![],
-    )?;
+    let rows = sender.ask(&format!("SELECT {USED_SQL}"), vec![])?;
     Ok(rows.first().and_then(|r| r.first()).map_or(0, |c| c.int().max(0) as u64))
+}
+
+/// Writes `used_bytes` as the tables hold it now, whatever an earlier run (one that was stopped, say) left: the sum is read from the
+/// tables, no run adds to what it found.
+fn record_used(sender: &mut Sender) -> Result<u64, String> {
+    let used = used_bytes(sender)?;
+    set_setting(sender, "used_bytes", &used.to_string())?;
+    sender.flush()?;
+    Ok(used)
 }
 
 fn lock_counts(files: &[PathBuf]) -> Result<HashMap<(String, String), u64>, String> {
@@ -464,8 +519,17 @@ struct Stored {
     hit_ms: u64,
     bytes: u64,
     refs: u64,
+    /// The hits of the last 90 days that the Worker counted (0 when they are not read).
+    hits: u64,
     inserted_at: u64,
     doc_bytes: u64,
+}
+
+impl Stored {
+    /// What the saved time for each byte is multiplied with: the lock files that name the crate and the hits.
+    fn weight(&self) -> u64 {
+        self.refs.saturating_add(self.hits)
+    }
 }
 
 /// What an eviction takes out.
@@ -489,7 +553,7 @@ fn plan_eviction(rows: &[Stored], blobs_of: &HashMap<(String, String), Vec<Strin
         }
     }
     let mut order: Vec<usize> = (0..rows.len()).collect();
-    order.sort_by_key(|&i| (value_of_entry(rows[i].compile_ms, rows[i].hit_ms, rows[i].bytes, rows[i].refs), rows[i].inserted_at, rows[i].key.clone()));
+    order.sort_by_key(|&i| (value_of_entry(rows[i].compile_ms, rows[i].hit_ms, rows[i].bytes, rows[i].weight()), rows[i].inserted_at, rows[i].key.clone()));
     let mut plan = EvictionPlan::default();
     let mut left = used;
     for i in order {
@@ -510,7 +574,7 @@ fn plan_eviction(rows: &[Stored], blobs_of: &HashMap<(String, String), Vec<Strin
         }
         left = left.saturating_sub(freed);
         plan.freed += freed;
-        plan.cutoff = plan.cutoff.max(value_of_entry(row.compile_ms, row.hit_ms, row.bytes, row.refs));
+        plan.cutoff = plan.cutoff.max(value_of_entry(row.compile_ms, row.hit_ms, row.bytes, row.weight()));
         plan.entries.push(i);
     }
     plan
@@ -553,12 +617,20 @@ fn in_list(count: usize) -> String {
 /// Where the lines of a run go: to the terminal, or to a list in a test.
 type Out<'a> = &'a mut dyn FnMut(&str);
 
-/// `azci cache store`.
-pub fn command(args: &[String]) -> Result<u8, String> {
+/// `azci cache init-schema|init-hits-db|set-capacity|set-pool-list|store|evict|remove-entries`.
+pub fn command(verb: Verb, args: &[String]) -> Result<u8, String> {
     let env: Vec<(String, String)> = std::env::vars().collect();
     let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
     let release = cache_trust::release_key().ok();
-    run(args, &get, &mut |line| say(line), release.as_ref())
+    let stdin = std::io::stdin();
+    let mut next_line = || {
+        let mut line = String::new();
+        match stdin.lock().take(MOST_TOKEN_BYTES as u64 + 2).read_line(&mut line) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(line),
+        }
+    };
+    run(verb, args, &get, &mut |line| say(line), release.as_ref(), &mut next_line)
 }
 
 /// The pool list in `path` with its signature, when the release key of this build signed it.
@@ -569,76 +641,125 @@ fn pool_at(path: &Path, release: Option<&VerifyKeys>) -> Option<Pool> {
     cache_trust::verify_pool_list(&text, &signature, release, 0).ok()
 }
 
-fn run(args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release: Option<&VerifyKeys>) -> Result<u8, String> {
-    let o = parse(args)?;
-    let dir = match &o.from {
-        Some(dir) => dir.clone(),
-        None => cache_dir_in(get)?,
-    };
-    let url = url_of(&o, get)?;
-    let token = token_of(&o, get)?;
+fn run(verb: Verb, args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release: Option<&VerifyKeys>, stdin: &mut dyn FnMut() -> Option<String>) -> Result<u8, String> {
+    let mut o = parse(verb, args)?;
+    resolve_tokens(&mut o, stdin)?;
+    let (url, token) = (o.url.clone(), o.token.clone());
+    // a dry run of a command that writes needs no database: it says what it would do
+    let writes_alone = matches!(verb, Verb::InitSchema | Verb::InitHits | Verb::SetCapacity | Verb::SetPoolList | Verb::Store);
     let db = match (&url, &token) {
         (Some(url), Some(token)) => Some(Db::new(url, token)?),
-        (Some(_), None) if o.dry => None,
-        (Some(_), None) => return Err("no token: --token-file FILE (the read-write one), or AZCI_CACHE_TOKEN".to_string()),
-        (None, _) if o.dry && !o.schema => None,
-        (None, _) => return Err("no address of the database: --url URL or --url-file FILE".to_string()),
+        _ if o.dry && writes_alone => None,
+        (Some(_), None) => return Err("no token: --token TOKEN (the read-write one for a command that writes; --token - reads it from standard input)".to_string()),
+        (None, _) => return Err("no address of the database: --url URL".to_string()),
     };
     if o.dry && db.is_none() {
         out("dry run without the database: the entries are not compared with what it holds");
     }
     let mut sender = Sender::new(db.as_ref());
     let now = cache::now_s();
-
-    if o.schema {
-        let statements = schema_statements(SCHEMA);
-        if o.dry {
-            out(&format!("schema: {} statements would run", statements.len()));
-        } else {
-            let count = statements.len();
-            for text in statements {
-                sender.push(Stmt::new(&text, vec![]))?;
-            }
-            sender.flush()?;
-            out(&format!("schema: {count} statements run"));
-        }
+    if matches!(verb, Verb::InitSchema | Verb::InitHits) {
+        return init_tables(verb, &mut sender, &o, out);
     }
-    let mut settings_map = if sender.db.is_some() && !(o.schema && o.dry) {
-        settings(&mut sender).map_err(|why| if why.contains("no such table") { format!("{why} (azci cache store --schema makes the tables)") } else { why })?
+    let mut settings_map = if sender.db.is_some() {
+        settings(&mut sender).map_err(|why| if why.contains("no such table") { format!("{why} (azci cache init-schema makes the tables)") } else { why })?
     } else {
         BTreeMap::new()
     };
-    if let Some(bytes) = o.max_bytes {
-        let old = setting_number(&settings_map, "max_bytes");
-        out(&format!("capacity: {old} -> {bytes} bytes"));
-        if !o.dry {
-            set_setting(&mut sender, "max_bytes", &bytes.to_string())?;
-            if old > 0 && bytes > old {
-                let epoch = setting_number(&settings_map, "capacity_epoch").max(1) + 1;
-                set_setting(&mut sender, "capacity_epoch", &epoch.to_string())?;
-                settings_map.insert("capacity_epoch".to_string(), epoch.to_string());
-                out(&format!("capacity epoch {epoch}: entries evicted before are sent again"));
-            }
-            settings_map.insert("max_bytes".to_string(), bytes.to_string());
+    match verb {
+        Verb::SetCapacity => set_capacity(&mut sender, &o, &mut settings_map, out),
+        Verb::SetPoolList => set_pool_list(&mut sender, &o, release, now, out),
+        Verb::Evict => evict(&mut sender, &o, &settings_map, now, out),
+        Verb::RemoveEntries => remove_entries(&mut sender, &o, &settings_map, now, out),
+        Verb::Store => store(&mut sender, &o, &settings_map, get, release, now, out),
+        Verb::InitSchema | Verb::InitHits => unreachable!("the tables are made above"),
+    }
+}
+
+/// The line that ends a command that changed settings: the size of the database as the tables hold it, then the request count.
+fn end_of_settings(sender: &mut Sender, dry: bool, out: Out) -> Result<u8, String> {
+    if !dry && sender.db.is_some() {
+        record_used(sender)?;
+    }
+    if sender.db.is_some() {
+        out(&sender.line());
+    }
+    Ok(0)
+}
+
+/// `init-schema` and `init-hits-db`: the tables are made and that is all. No entry is read from the cache folder and none is sent, in any
+/// state of that folder (the flag that did both was the first incident).
+fn init_tables(verb: Verb, sender: &mut Sender, o: &Options, out: Out) -> Result<u8, String> {
+    let (what, text) = if verb == Verb::InitHits { ("counter schema", cache_hits::SCHEMA) } else { ("schema", SCHEMA) };
+    let statements = schema_statements(text);
+    if o.dry {
+        out(&format!("{what}: {} statements would run", statements.len()));
+        return Ok(0);
+    }
+    let count = statements.len();
+    for text in statements {
+        sender.push(Stmt::new(&text, vec![]))?;
+    }
+    sender.flush()?;
+    out(&format!("{what}: {count} statements run"));
+    if verb == Verb::InitSchema {
+        record_used(sender)?;
+    }
+    out(&sender.line());
+    Ok(0)
+}
+
+/// `set-capacity BYTES`.
+fn set_capacity(sender: &mut Sender, o: &Options, settings_map: &mut BTreeMap<String, String>, out: Out) -> Result<u8, String> {
+    let bytes: u64 = number(&o.words[0], "BYTES")?;
+    if bytes == 0 {
+        return Err("BYTES 0: a capacity is at least one byte (a database with no capacity set evicts no entry)".to_string());
+    }
+    let old = setting_number(settings_map, "max_bytes");
+    out(&format!("capacity: {old} -> {bytes} bytes"));
+    if !o.dry {
+        set_setting(sender, "max_bytes", &bytes.to_string())?;
+        if old > 0 && bytes > old {
+            let epoch = setting_number(settings_map, "capacity_epoch").max(1) + 1;
+            set_setting(sender, "capacity_epoch", &epoch.to_string())?;
+            out(&format!("capacity epoch {epoch}: entries evicted before are sent again"));
         }
     }
+    end_of_settings(sender, o.dry, out)
+}
+
+/// `set-pool-list FILE [--quorum N]`.
+fn set_pool_list(sender: &mut Sender, o: &Options, release: Option<&VerifyKeys>, now: u64, out: Out) -> Result<u8, String> {
     if let Some(quorum) = o.quorum {
         if !(1..=cache_trust::MOST_QUORUM).contains(&quorum) {
             return Err(format!("--quorum is 1 to {}", cache_trust::MOST_QUORUM));
         }
         out(&format!("quorum: {quorum}"));
         if !o.dry {
-            set_setting(&mut sender, "quorum", &quorum.to_string())?;
+            set_setting(sender, "quorum", &quorum.to_string())?;
         }
     }
-    if let Some(path) = &o.pool_list {
-        send_pool_list(&mut sender, path, release, o.dry, now, out)?;
-    }
+    send_pool_list(sender, Path::new(&o.words[0]), release, o.dry, now, out)?;
+    end_of_settings(sender, o.dry, out)
+}
 
+/// `evict`: the entries of least value go when the database is over 90 percent of its capacity.
+fn evict(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<String, String>, now: u64, out: Out) -> Result<u8, String> {
+    let hits = read_hit_counts(o, now, out);
+    eviction(sender, settings_map, &hits, o.dry, now, out)?;
+    end_of_settings(sender, o.dry, out)
+}
+
+/// `store`: the only command that sends entries.
+fn store(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<String, String>, get: &dyn Fn(&str) -> Option<String>, release: Option<&VerifyKeys>, now: u64, out: Out) -> Result<u8, String> {
+    let dir = match &o.from {
+        Some(dir) => dir.clone(),
+        None => cache_dir_in(get)?,
+    };
     // what this machine holds and what the database says about it
     let local = LocalStore::open(&dir, u64::MAX / 2)?;
     let me = me_of(get)?;
-    let pool_path = o.pool_list.clone().or_else(|| get("AZCI_CACHE_POOL_LIST").filter(|v| !v.is_empty()).map(PathBuf::from)).unwrap_or_else(|| cache_trust::default_pool_path(&dir));
+    let pool_path = get("AZCI_CACHE_POOL_LIST").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| cache_trust::default_pool_path(&dir));
     let pool = pool_at(&pool_path, release);
     if pool.is_none() {
         out("pool list: none was read here; entries are sent, and readers refuse them until the pool list names this machine's key");
@@ -648,7 +769,7 @@ fn run(args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release:
         for row in sender.ask("SELECT key FROM entries WHERE namespace = 'pool' AND signer = ?1", vec![Arg::text(&me.key_id)])? {
             known.there.insert(row[0].text());
         }
-        let epoch = setting_number(&settings_map, "capacity_epoch").max(1);
+        let epoch = setting_number(settings_map, "capacity_epoch").max(1);
         for row in sender.ask("SELECT key FROM evicted WHERE namespace = 'pool' AND signer = ?1 AND capacity_epoch = ?2", vec![Arg::text(&me.key_id), Arg::Int(epoch as i64)])? {
             known.evicted.insert(row[0].text());
         }
@@ -694,7 +815,7 @@ fn run(args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release:
             line.stored = Some(stored);
         }
     }
-    show_plan(&plan, &o, out);
+    show_plan(&plan, o, out);
     let count_of = |wanted: fn(&Outcome) -> bool| plan.iter().filter(|(l, _)| wanted(&l.outcome)).count();
     let send_bytes: u64 = plan.iter().filter(|(l, _)| l.outcome == Outcome::Send).map(|(l, _)| l.bytes).sum();
     let send_stored: u64 = plan.iter().filter(|(l, _)| l.outcome == Outcome::Send).filter_map(|(l, _)| l.stored).sum();
@@ -710,7 +831,7 @@ fn run(args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release:
             count_of(|o| matches!(o, Outcome::Refuse(_))),
             rows.len()
         ));
-        let (held, capacity) = (setting_number(&settings_map, "used_bytes"), setting_number(&settings_map, "max_bytes"));
+        let (held, capacity) = (setting_number(settings_map, "used_bytes"), setting_number(settings_map, "max_bytes"));
         out(&format!(
             "capacity counts stored bytes: the database held {} stored at the last run of cache store (capacity {}); this plan adds {} stored ({} plain)",
             kb(held),
@@ -718,9 +839,6 @@ fn run(args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release:
             kb(send_stored),
             kb(send_bytes)
         ));
-        if o.evict && sender.db.is_some() {
-            eviction(&mut sender, &settings_map, true, now, out)?;
-        }
         if sender.db.is_some() {
             out(&sender.line());
         }
@@ -730,10 +848,14 @@ fn run(args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release:
     let mut sent_count = 0usize;
     let (mut sent_plain, mut sent_stored) = (0u64, 0u64);
     for (_, entry) in plan.iter().filter(|(l, _)| l.outcome == Outcome::Send) {
-        let sent = send_entry(&mut sender, &local, entry, &locks, now)?;
+        let sent = send_entry(sender, &local, entry, &locks, now)?;
         sent_plain += sent.plain;
         sent_stored += sent.stored;
         sent_count += 1;
+        // a run that is stopped half way leaves the size of what it wrote, not the one of its start
+        if sent_count % RECORD_USED_EVERY == 0 {
+            record_used(sender)?;
+        }
     }
     for ((name, version), count) in &locks {
         sender.push(Stmt::new(
@@ -749,23 +871,18 @@ fn run(args: &[String], get: &dyn Fn(&str) -> Option<String>, out: Out, release:
     }
     sender.flush()?;
     out(&format!("sent {sent_count} entries ({} plain, {} stored; zstd per part) and {} measurement rows", kb(sent_plain), kb(sent_stored), rows.len()));
-    if o.evict {
-        eviction(&mut sender, &settings_map, false, now, out)?;
-    }
 
     // the size, for the fill the Worker reports, and the line over 80 percent
-    let used = used_bytes(&mut sender)?;
-    set_setting(&mut sender, "used_bytes", &used.to_string())?;
-    sender.flush()?;
-    let max = setting_number(&settings_map, "max_bytes");
+    let used = record_used(sender)?;
+    let max = setting_number(settings_map, "max_bytes");
     if max > 0 {
         let percent = used * 100 / max;
         out(&format!("the database holds {} of {} ({percent} percent)", kb(used), kb(max)));
         if percent > WARN_PERCENT {
-            eprintln!("AzCI: cache store: the database is {percent} percent full; --evict takes out the entries of least value");
+            eprintln!("AzCI: cache store: the database is {percent} percent full; azci cache evict takes out the entries of least value");
         }
     } else {
-        out(&format!("the database holds {} (no capacity is set: --max-bytes N)", kb(used)));
+        out(&format!("the database holds {} (no capacity is set: azci cache set-capacity BYTES)", kb(used)));
     }
     write_report(&dir, &plan, now, Totals { sent: sent_count, plain: sent_plain, stored: sent_stored, used, max })?;
     out(&sender.line());
@@ -960,11 +1077,196 @@ fn send_entry(sender: &mut Sender, local: &LocalStore, entry: &Entry, locks: &Ha
     Ok(Sent { plain, stored })
 }
 
+/// The hits of each entry key as far as they could be read.
+#[derive(Default)]
+struct HitCounts {
+    counts: Option<HashMap<String, u64>>,
+}
+
+impl HitCounts {
+    fn of(&self, key: &str) -> u64 {
+        self.counts.as_ref().and_then(|c| c.get(key)).copied().unwrap_or(0)
+    }
+}
+
+/// Reads the hit counts for an eviction, or says in one line why the entries are ranked by the saved time and the lock files alone.
+fn read_hit_counts(o: &Options, now: u64, out: Out) -> HitCounts {
+    let read = || -> Result<HashMap<String, u64>, String> {
+        let (Some(url), Some(token)) = (&o.hits_url, &o.hits_token) else {
+            return Err("--hits-url and --hits-token name the counter database and its token".to_string());
+        };
+        cache_hits::read(&Db::new(url, token)?, now)
+    };
+    match read() {
+        Ok(counts) => {
+            out(&format!("hit counts: {} entries asked for in the last {} days (counted by the Worker for each entry key and day)", counts.len(), cache_hits::DAYS));
+            HitCounts { counts: Some(counts) }
+        }
+        Err(why) => {
+            out(&format!("hit counts are not read ({why}): the entries are ranked by the saved time for each stored byte and the lock files alone"));
+            HitCounts::default()
+        }
+    }
+}
+
+/// The UTC day `YYYY-MM-DD` as the second its day begins.
+fn day_start(day: &str) -> Result<u64, String> {
+    let bad = || format!("--day {day}: the form is YYYY-MM-DD");
+    let parts: Vec<&str> = day.split('-').collect();
+    if parts.len() != 3 || parts[0].len() != 4 || parts[1].len() != 2 || parts[2].len() != 2 {
+        return Err(bad());
+    }
+    let (y, m, d): (i64, i64, i64) = (parts[0].parse().map_err(|_| bad())?, parts[1].parse().map_err(|_| bad())?, parts[2].parse().map_err(|_| bad())?);
+    if !(1970..=2200).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return Err(bad());
+    }
+    // the days since 1970-01-01 of a calendar day (proleptic Gregorian)
+    let year = if m <= 2 { y - 1 } else { y };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let start = ((era * 146_097 + day_of_era - 719_468) * 86_400) as u64;
+    if cache_meta::day_of(start) != day {
+        return Err(bad());
+    }
+    Ok(start)
+}
+
+/// The where clause of `remove-entries` (over the table `entries`), its parameters, and a few words for the reason written to `evicted`:
+/// the entries of `--signer` inserted on `--day`, and/or the keys of `--keys-file`. Never every entry.
+fn remove_selector(o: &Options) -> Result<(String, Vec<Arg>, String), String> {
+    let mut clause = "namespace = 'pool'".to_string();
+    let mut args: Vec<Arg> = Vec::new();
+    let mut what: Vec<String> = Vec::new();
+    match (&o.signer, &o.day) {
+        (Some(signer), Some(day)) => {
+            if signer.is_empty() || signer.len() > 64 || !signer.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(format!("--signer {signer}: the id of a signing key is hexadecimal digits"));
+            }
+            let start = day_start(day)?;
+            args.push(Arg::text(signer));
+            clause.push_str(&format!(" AND signer = ?{}", args.len()));
+            args.push(Arg::Int(start as i64));
+            args.push(Arg::Int((start + 86_400) as i64));
+            clause.push_str(&format!(" AND inserted_at >= ?{} AND inserted_at < ?{}", args.len() - 1, args.len()));
+            what.push(format!("signer {signer}, day {day}"));
+        }
+        (None, None) => {}
+        _ => return Err("--signer and --day go together: the entries of that signer that were inserted on that day".to_string()),
+    }
+    if let Some(path) = &o.keys_file {
+        let text = fs::read_to_string(path).map_err(|e| format!("keys file {}: {e}", path.display()))?;
+        let mut keys: BTreeSet<String> = BTreeSet::new();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            if !cache::valid_id(line) {
+                return Err(format!("keys file {}: \"{line}\" is no key of an entry", path.display()));
+            }
+            keys.insert(line.to_string());
+        }
+        if keys.is_empty() || keys.len() > MOST_REMOVE_KEYS {
+            return Err(format!("keys file {}: {} keys, from 1 to {MOST_REMOVE_KEYS}", path.display(), keys.len()));
+        }
+        let mut marks = Vec::new();
+        for key in &keys {
+            args.push(Arg::text(key));
+            marks.push(format!("?{}", args.len()));
+        }
+        clause.push_str(&format!(" AND key IN ({})", marks.join(", ")));
+        what.push(format!("{} keys of a file", keys.len()));
+    }
+    if what.is_empty() {
+        return Err("remove-entries names what to take out: --signer with --day, or --keys-file (never every entry)".to_string());
+    }
+    Ok((clause, args, what.join(", ")))
+}
+
+/// `remove-entries`: takes entries out of the cache database. Each goes to `evicted` (it is not sent again at this capacity), its rows of
+/// `entry_blobs` and `entries` go, and the files that no entry names any more go with it (those that a kept entry names stay); files
+/// that no entry names at all (a run that was stopped leaves some) are taken out too. The size of the database is written in the same
+/// batch, between BEGIN and COMMIT. `--dry` lists what would go and writes no row.
+fn remove_entries(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<String, String>, now: u64, out: Out) -> Result<u8, String> {
+    let (clause, args, what) = remove_selector(o)?;
+    let rows = sender.ask(&format!("SELECT key, signer, crate, version, bytes, inserted_at FROM entries WHERE {clause} ORDER BY inserted_at, key"), args.clone())?;
+    let named = format!("SELECT namespace, key, signer FROM entries WHERE {clause}");
+    let gone = sender.ask(
+        &format!(
+            "SELECT COUNT(*), COALESCE(SUM(stored), 0) FROM blob_files WHERE id IN (SELECT blob FROM entry_blobs WHERE (namespace, key, signer) IN ({named})) \
+             AND id NOT IN (SELECT blob FROM entry_blobs WHERE (namespace, key, signer) NOT IN ({named}))"
+        ),
+        args.clone(),
+    )?;
+    let stay = sender.ask(
+        &format!(
+            "SELECT COUNT(*) FROM blob_files WHERE id IN (SELECT blob FROM entry_blobs WHERE (namespace, key, signer) IN ({named})) \
+             AND id IN (SELECT blob FROM entry_blobs WHERE (namespace, key, signer) NOT IN ({named}))"
+        ),
+        args.clone(),
+    )?;
+    let loose = sender.ask("SELECT COUNT(*), COALESCE(SUM(stored), 0) FROM blob_files WHERE id NOT IN (SELECT blob FROM entry_blobs)", vec![])?;
+    let (entry_bytes, doc_rows): (u64, usize) = (rows.iter().map(|r| r[4].int().max(0) as u64).sum(), rows.len());
+    let cell = |answer: &Vec<Vec<Cell>>, at: usize| answer.first().and_then(|r| r.get(at)).map_or(0, |c| c.int().max(0) as u64);
+    let (gone_files, gone_bytes, stay_files) = (cell(&gone, 0), cell(&gone, 1), cell(&stay, 0));
+    let (loose_files, loose_bytes) = (cell(&loose, 0), cell(&loose, 1));
+    let before_setting = setting_number(settings_map, "used_bytes");
+    let before_tables = used_bytes(sender)?;
+    out(&format!(
+        "remove ({what}): {doc_rows} entries ({} stored with their files), {gone_files} files that no other entry names ({}) go with them, {stay_files} files stay because a kept entry names them; {loose_files} loose files that no entry names ({}) {} too",
+        kb(entry_bytes),
+        kb(gone_bytes),
+        kb(loose_bytes),
+        if o.dry { "would go" } else { "go" }
+    ));
+    for r in rows.iter().take(MOST_PLAN_LINES) {
+        out(&format!("  remove  {} {} (key {}, signer {}, inserted {}, {})", r[2].text(), r[3].text(), r[0].text().chars().take(16).collect::<String>(), r[1].text().chars().take(8).collect::<String>(), cache_meta::day_of(r[5].int().max(0) as u64), kb(r[4].int().max(0) as u64)));
+    }
+    if rows.len() > MOST_PLAN_LINES {
+        out(&format!("  and {} more", rows.len() - MOST_PLAN_LINES));
+    }
+    if o.dry {
+        out(&format!("dry run: no row is written; the size of the database is {} by the tables ({} by its setting)", kb(before_tables), kb(before_setting)));
+        out(&sender.line());
+        return Ok(0);
+    }
+    if rows.is_empty() && loose_files == 0 {
+        out("no entry matches and no file is loose: no row is removed");
+        out(&sender.line());
+        return Ok(0);
+    }
+    let epoch = setting_number(settings_map, "capacity_epoch").max(1);
+    let first = args.len();
+    let mut with_reason = args.clone();
+    with_reason.extend([Arg::Int(now as i64), Arg::text(&format!("removed with cache remove-entries ({what})")), Arg::Int(epoch as i64)]);
+    sender.push(Stmt::new("BEGIN", vec![]))?;
+    sender.push(Stmt::new(
+        &format!(
+            "INSERT OR REPLACE INTO evicted (namespace, key, signer, crate, version, bytes, hits, saved_ms, evicted_at, reason, capacity_epoch) \
+             SELECT namespace, key, signer, crate, version, bytes, 0, 0, ?{}, ?{}, ?{} FROM entries WHERE {clause}",
+            first + 1,
+            first + 2,
+            first + 3
+        ),
+        with_reason,
+    ))?;
+    sender.push(Stmt::new(&format!("DELETE FROM entry_blobs WHERE (namespace, key, signer) IN ({named})"), args.clone()))?;
+    sender.push(Stmt::new(&format!("DELETE FROM entries WHERE {clause}"), args))?;
+    sender.push(Stmt::new("DELETE FROM blob_chunks WHERE id NOT IN (SELECT blob FROM entry_blobs)", vec![]))?;
+    sender.push(Stmt::new("DELETE FROM blob_files WHERE id NOT IN (SELECT blob FROM entry_blobs)", vec![]))?;
+    sender.push(Stmt::new(&format!("INSERT OR REPLACE INTO settings (name, value) VALUES ('used_bytes', (SELECT CAST(({USED_SQL}) AS TEXT)))"), vec![]))?;
+    sender.push(Stmt::new("COMMIT", vec![]))?;
+    sender.flush()?;
+    let after = used_bytes(sender)?;
+    let recorded = setting_number(&settings(sender)?, "used_bytes");
+    out(&format!("removed {doc_rows} entries; used_bytes: the setting said {}, the tables held {}, now {} (setting {})", kb(before_setting), kb(before_tables), kb(after), kb(recorded)));
+    out(&sender.line());
+    Ok(0)
+}
+
 /// Takes the entries of least value out when the database is over 90 percent of its capacity, down to 80 percent.
-fn eviction(sender: &mut Sender, settings_map: &BTreeMap<String, String>, dry: bool, now: u64, out: Out) -> Result<(), String> {
+fn eviction(sender: &mut Sender, settings_map: &BTreeMap<String, String>, hits: &HitCounts, dry: bool, now: u64, out: Out) -> Result<(), String> {
     let max = setting_number(settings_map, "max_bytes");
     if max == 0 {
-        out("eviction: no capacity is set (--max-bytes N), so no entry is evicted");
+        out("eviction: no capacity is set (azci cache set-capacity BYTES), so no entry is evicted");
         return Ok(());
     }
     sender.flush()?;
@@ -986,6 +1288,7 @@ fn eviction(sender: &mut Sender, settings_map: &BTreeMap<String, String>, dry: b
             hit_ms: r[5].int().max(0) as u64,
             bytes: r[6].int().max(0) as u64,
             refs: r[7].int().max(0) as u64,
+            hits: hits.of(&r[0].text()),
             inserted_at: r[8].int().max(0) as u64,
             doc_bytes: r[9].int().max(0) as u64,
         })
@@ -1006,7 +1309,7 @@ fn eviction(sender: &mut Sender, settings_map: &BTreeMap<String, String>, dry: b
     ));
     if dry {
         for &i in plan.entries.iter().take(MOST_PLAN_LINES) {
-            out(&format!("  evict   {} {} (value {}, {} lock files, {})", rows[i].crate_name, rows[i].version, value_of_entry(rows[i].compile_ms, rows[i].hit_ms, rows[i].bytes, rows[i].refs), rows[i].refs, kb(rows[i].bytes)));
+            out(&format!("  evict   {} {} (value {}, {} lock files, {} hits, {})", rows[i].crate_name, rows[i].version, value_of_entry(rows[i].compile_ms, rows[i].hit_ms, rows[i].bytes, rows[i].weight()), rows[i].refs, rows[i].hits, kb(rows[i].bytes)));
         }
         return Ok(());
     }
@@ -1014,7 +1317,7 @@ fn eviction(sender: &mut Sender, settings_map: &BTreeMap<String, String>, dry: b
         let r = &rows[i];
         sender.push(Stmt::new(
             "INSERT OR REPLACE INTO evicted (namespace, key, signer, crate, version, bytes, hits, saved_ms, evicted_at, reason, capacity_epoch) \
-             VALUES ('pool', ?1, ?2, ?3, ?4, ?5, 0, 0, ?6, ?7, ?8)",
+             VALUES ('pool', ?1, ?2, ?3, ?4, ?5, ?9, 0, ?6, ?7, ?8)",
             vec![
                 Arg::text(&r.key),
                 Arg::text(&r.signer),
@@ -1022,8 +1325,9 @@ fn eviction(sender: &mut Sender, settings_map: &BTreeMap<String, String>, dry: b
                 Arg::text(&r.version),
                 Arg::Int(r.bytes as i64),
                 Arg::Int(now as i64),
-                Arg::text(&format!("value {} for each byte, {} lock files", value_of_entry(r.compile_ms, r.hit_ms, r.bytes, r.refs), r.refs)),
+                Arg::text(&format!("value {} for each byte, {} lock files, {} hits", value_of_entry(r.compile_ms, r.hit_ms, r.bytes, r.weight()), r.refs, r.hits)),
                 Arg::Int(epoch as i64),
+                Arg::Int(r.hits as i64),
             ],
         ))?;
         sender.push(Stmt::new("DELETE FROM entry_blobs WHERE namespace = 'pool' AND key = ?1 AND signer = ?2", vec![Arg::text(&r.key), Arg::text(&r.signer)]))?;

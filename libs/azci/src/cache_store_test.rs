@@ -154,6 +154,12 @@ impl Machine {
     /// An entry kept here, signed by `signer` (this machine's key unless another is given).
     fn keep(&self, s: &Spec, signer: Option<&Signing>) -> Entry {
         let data = data_of(s.name.bytes().fold(0usize, |a, b| a.wrapping_mul(131).wrapping_add(usize::from(b))), s.size);
+        self.keep_data(s, &data, signer)
+    }
+
+    /// Like `keep`, with the bytes of the file given (two entries of two machines can name one file).
+    fn keep_data(&self, s: &Spec, data: &[u8], signer: Option<&Signing>) -> Entry {
+        let data = data.to_vec();
         let unsigned = self.unsigned(s, &data);
         let entry = sign_entry(signer.unwrap_or(&self.signing), &unsigned.key, &unsigned).unwrap();
         self.local.put_blob(&blob_id(&data), &data).unwrap();
@@ -161,26 +167,43 @@ impl Machine {
         entry
     }
 
-    fn run(&self, fake: &Fake, token: &str, extra: &[&str]) -> (Result<u8, String>, Vec<String>) {
-        let mut args: Vec<String> = vec!["--url".into(), fake.url.clone(), "--from".into(), self.dir.display().to_string()];
+    /// A run of one command of `cache_store` on a thread that must end within a minute (a command that does not end is a failure of its
+    /// own, as the `--schema` that went on to send the cache folder was). `store` reads the folder of this machine; the others do not.
+    fn run_verb(&self, verb: Verb, fake: &Fake, token: &str, extra: &[&str]) -> (Result<u8, String>, Vec<String>) {
+        let mut args: Vec<String> = vec!["--url".into(), fake.url.clone(), "--token".into(), token.to_string()];
+        if verb == Verb::Store {
+            args.extend(["--from".to_string(), self.dir.display().to_string()]);
+        }
         args.extend(extra.iter().map(|a| a.to_string()));
-        let home = self.home.display().to_string();
-        let token = token.to_string();
-        let get = move |name: &str| match name {
-            "AZCI_MESH_HOME" => Some(home.clone()),
-            "AZCI_CACHE_TOKEN" => Some(token.clone()),
-            _ => None,
-        };
-        let mut lines = Vec::new();
-        let result = run(&args, &get, &mut |line| lines.push(line.to_string()), None);
-        (result, lines)
+        run_ending(verb, args, &self.home, None)
+    }
+
+    fn run(&self, fake: &Fake, token: &str, extra: &[&str]) -> (Result<u8, String>, Vec<String>) {
+        self.run_verb(Verb::Store, fake, token, extra)
     }
 
     fn ok(&self, fake: &Fake, token: &str, extra: &[&str]) -> Vec<String> {
-        let (result, lines) = self.run(fake, token, extra);
-        assert!(result.is_ok(), "{result:?}\n{}", lines.join("\n"));
+        self.ok_verb(Verb::Store, fake, token, extra)
+    }
+
+    fn ok_verb(&self, verb: Verb, fake: &Fake, token: &str, extra: &[&str]) -> Vec<String> {
+        let (result, lines) = self.run_verb(verb, fake, token, extra);
+        assert!(result.is_ok(), "{} {extra:?}: {result:?}\n{}", verb.word(), lines.join("\n"));
         lines
     }
+}
+
+/// `run` on a thread of its own: the answer arrives within a minute, or the test fails (the thread is left behind). Standard input is empty.
+fn run_ending(verb: Verb, args: Vec<String>, home: &Path, release: Option<VerifyKeys>) -> (Result<u8, String>, Vec<String>) {
+    let home = home.display().to_string();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let get = |name: &str| (name == "AZCI_MESH_HOME").then(|| home.clone());
+        let mut lines = Vec::new();
+        let result = run(verb, &args, &get, &mut |line| lines.push(line.to_string()), release.as_ref(), &mut || None);
+        let _ = sender.send((result, lines));
+    });
+    receiver.recv_timeout(std::time::Duration::from_secs(60)).unwrap_or_else(|_| panic!("{} did not end within a minute", verb.word()))
 }
 
 fn has(lines: &[String], part: &str) -> bool {
@@ -189,7 +212,7 @@ fn has(lines: &[String], part: &str) -> bool {
 
 fn prepared(name: &str) -> (Fake, Machine) {
     let (fake, machine) = (fake(name), machine(name));
-    machine.ok(&fake, WRITE, &["--schema"]);
+    machine.ok_verb(Verb::InitSchema, &fake, WRITE, &[]);
     (fake, machine)
 }
 
@@ -200,7 +223,7 @@ fn the_schema_text_is_split_into_statements_and_runs_again_without_harm() {
     assert!(statements.iter().all(|s| !s.is_empty() && !s.contains("--") && !s.ends_with(';')));
     assert!(statements.iter().any(|s| s.starts_with("CREATE TABLE IF NOT EXISTS blob_chunks")));
     let (fake, machine) = prepared("schema");
-    let again = machine.ok(&fake, WRITE, &["--schema"]);
+    let again = machine.ok_verb(Verb::InitSchema, &fake, WRITE, &[]);
     assert!(has(&again, "statements run"));
     assert_eq!(fake.count("settings"), 6, "format, capacity_epoch, quorum, cutoff, max_bytes, used_bytes");
     for table in ["entries", "entry_blobs", "blob_files", "blob_chunks", "meta_rows", "evicted", "pool_lists"] {
@@ -222,7 +245,7 @@ fn the_values_and_the_calculated_time_of_a_hit() {
 }
 
 fn stored(key: &str, crate_name: &str, compile_ms: u64, refs: u64, inserted_at: u64) -> Stored {
-    Stored { key: key.to_string(), signer: "s".to_string(), crate_name: crate_name.to_string(), version: "1".to_string(), compile_ms, hit_ms: 10, bytes: 100_000, refs, inserted_at, doc_bytes: 1000 }
+    Stored { key: key.to_string(), signer: "s".to_string(), crate_name: crate_name.to_string(), version: "1".to_string(), compile_ms, hit_ms: 10, bytes: 100_000, refs, hits: 0, inserted_at, doc_bytes: 1000 }
 }
 
 #[test]
@@ -337,8 +360,9 @@ fn a_run_sends_the_files_before_the_entry_and_a_second_run_sends_none() {
     let big = Spec { size: 2 * PART_BYTES + PART_BYTES / 2, ..spec("big") };
     let big_entry = m.keep(&big, None);
     m.keep(&spec("small"), None);
+    m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["10000000"]);
     fake.reset();
-    let lines = m.ok(&fake, WRITE, &["--max-bytes", "10000000"]);
+    let lines = m.ok(&fake, WRITE, &[]);
     eprintln!("{}", lines.join("\n"));
     assert!(has(&lines, "sent 2 entries"));
     assert_eq!((fake.count("entries"), fake.count("blob_files"), fake.count("blob_chunks"), fake.count("entry_blobs")), (2, 2, 4, 2));
@@ -381,7 +405,8 @@ fn a_file_that_compresses_is_stored_zstd_by_part_and_the_capacity_counts_the_sto
     let dry = m.ok(&fake, READ, &["--dry"]);
     eprintln!("{}", dry.join("\n"));
     assert!(dry.iter().any(|l| l.contains("send    pattern 1.0.0") && l.contains(" plain, ") && l.contains(" stored)")), "{dry:?}");
-    m.ok(&fake, WRITE, &["--max-bytes", "100000000"]);
+    m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["100000000"]);
+    m.ok(&fake, WRITE, &[]);
     let rows = fake.db(WRITE).one("SELECT seq, parts, encoding, plain, LENGTH(data) FROM blob_chunks WHERE id = ?1 ORDER BY seq", vec![Arg::text(&entry.outputs[0].blob)]).unwrap();
     assert_eq!(rows.rows.len(), 3);
     assert_eq!(rows.rows.iter().map(|r| r[2].text()).collect::<Vec<_>>(), ["zstd", "zstd", "zstd"]);
@@ -429,15 +454,17 @@ fn the_capacity_counts_stored_bytes_so_plain_bytes_over_it_start_no_eviction_and
     }
     let plain_total = 5 * 600_000;
     assert!(plain_total > 2_500_000, "the plain bytes are over the capacity");
-    let lines = m.ok(&fake, WRITE, &["--max-bytes", capacity, "--evict"]);
-    eprintln!("{}", lines.join("\n"));
+    m.ok_verb(Verb::SetCapacity, &fake, WRITE, &[capacity]);
+    let lines = m.ok(&fake, WRITE, &[]);
+    let evicting = m.ok_verb(Verb::Evict, &fake, WRITE, &[]);
+    eprintln!("{}\n{}", lines.join("\n"), evicting.join("\n"));
     assert!(has(&lines, "sent 5 entries (2.9 MB plain,"), "{lines:?}");
     let used: i64 = fake.db(WRITE).one("SELECT value FROM settings WHERE name = 'used_bytes'", vec![]).unwrap().first().unwrap().int();
     let chunks: i64 = fake.db(WRITE).one("SELECT SUM(LENGTH(data)) FROM blob_chunks", vec![]).unwrap().first().unwrap().int();
     let docs: i64 = fake.db(WRITE).one("SELECT SUM(LENGTH(doc)) FROM entries", vec![]).unwrap().first().unwrap().int();
     assert_eq!(used, chunks + docs, "the database reports the stored bytes (parts and documents) as used");
     assert!(used < 100_000 && used < plain_total as i64 / 20, "{used} stored for {plain_total} plain");
-    assert!(has(&lines, "no entry is evicted"), "{lines:?}");
+    assert!(has(&evicting, "no entry is evicted"), "{evicting:?}");
     assert_eq!(fake.count("evicted"), 0);
     assert_eq!(fake.count("entries"), 5);
     // the stats of this machine say both numbers
@@ -448,14 +475,15 @@ fn the_capacity_counts_stored_bytes_so_plain_bytes_over_it_start_no_eviction_and
     for name in ["noise-a", "noise-b", "noise-c", "noise-d"] {
         m.keep(&Spec { size: 575_000, ..spec(name) }, None);
     }
-    let dry = m.ok(&fake, READ, &["--dry", "--evict"]);
+    let dry = m.ok(&fake, READ, &["--dry"]);
     assert!(dry.iter().any(|l| l.contains("capacity counts stored bytes: the database held") && l.contains("plain)")), "{dry:?}");
     // the five crates of the pattern are named by a lock file, the noise is not: the noise goes first
     let lock = m.dir.join("Cargo.lock");
     let text: String = ["one", "two", "three", "four", "five"].iter().map(|n| format!("[[package]]\nname = \"{n}\"\nversion = \"1.0.0\"\n\n")).collect();
     fs::write(&lock, format!("version = 3\n\n{text}")).unwrap();
     let lock = lock.display().to_string();
-    let lines = m.ok(&fake, WRITE, &["--evict", "--lockfile", &lock]);
+    m.ok(&fake, WRITE, &["--lockfile", &lock]);
+    let lines = m.ok_verb(Verb::Evict, &fake, WRITE, &[]);
     eprintln!("{}", lines.join("\n"));
     let used: i64 = fake.db(WRITE).one("SELECT value FROM settings WHERE name = 'used_bytes'", vec![]).unwrap().first().unwrap().int();
     assert!(has(&lines, "eviction: 9"), "stored bytes are over 90 percent: {lines:?}");
@@ -563,19 +591,20 @@ fn over_ninety_percent_the_entries_of_least_value_go_to_eighty_and_come_back_onl
     fs::write(&lock, format!("version = 3\n\n{text}")).unwrap();
     let lock = lock.display().to_string();
     // a capacity a little under what the five entries take
-    let lines = m.ok(&fake, WRITE, &["--lockfile", &lock, "--max-bytes", "520000"]);
+    m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["520000"]);
+    let lines = m.ok(&fake, WRITE, &["--lockfile", &lock]);
     assert!(has(&lines, "sent 5 entries"));
     let used: i64 = fake.db(WRITE).one("SELECT value FROM settings WHERE name = 'used_bytes'", vec![]).unwrap().first().unwrap().int();
     assert!(used * 100 / 520_000 > 90, "{used}");
     let refs = fake.db(WRITE).one("SELECT MIN(refs), MAX(refs) FROM entries", vec![]).unwrap();
     assert_eq!((refs.rows[0][0].int(), refs.rows[0][1].int()), (1, 1), "each crate is named by the one lock file");
     // the plan first
-    let dry = m.ok(&fake, WRITE, &["--dry", "--evict"]);
+    let dry = m.ok_verb(Verb::Evict, &fake, WRITE, &["--dry"]);
     eprintln!("{}", dry.iter().filter(|l| l.contains("evict")).cloned().collect::<Vec<_>>().join("\n"));
     assert!(has(&dry, "evict   beta 1.0.0"), "beta saves the least for its size");
     assert_eq!(fake.count("entries"), 5, "a dry run evicts none");
     fake.reset();
-    let lines = m.ok(&fake, WRITE, &["--evict"]);
+    let lines = m.ok_verb(Verb::Evict, &fake, WRITE, &[]);
     eprintln!("{}", lines.join("\n"));
     eprintln!("eviction of one entry with its file: {}", fake.counted());
     let left: Vec<String> = fake.db(WRITE).one("SELECT crate FROM entries ORDER BY crate", vec![]).unwrap().rows.iter().map(|r| r[0].text()).collect();
@@ -593,8 +622,9 @@ fn over_ninety_percent_the_entries_of_least_value_go_to_eighty_and_come_back_onl
     assert!(refused_lines(&m.dir)[0].contains("beta 1.0.0") || refused_lines(&m.dir).iter().any(|l| l.starts_with("beta 1.0.0")));
     assert!(pressure_note(&m.dir).contains("refused"));
     // a larger capacity raises the epoch and they are sent again
-    let grown = m.ok(&fake, WRITE, &["--max-bytes", "5000000"]);
+    let grown = m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["5000000"]);
     assert!(has(&grown, "capacity epoch 2"));
+    m.ok(&fake, WRITE, &[]);
     assert_eq!(fake.count("entries"), 5);
     assert_eq!(refused_count(&m.dir), 0);
 }
@@ -613,17 +643,9 @@ fn a_pool_list_is_checked_with_the_release_key_and_a_lower_serial_is_refused() {
     fs::write(&path, &text).unwrap();
     fs::write(cache_trust::signature_path(&path), &sig).unwrap();
     let run_with = |release: Option<&VerifyKeys>, extra: &[&str]| {
-        let mut args: Vec<String> = vec!["--url".into(), fake.url.clone(), "--from".into(), m.dir.display().to_string(), "--pool-list".into(), path.display().to_string()];
+        let mut args: Vec<String> = vec!["--url".into(), fake.url.clone(), "--token".into(), WRITE.into(), path.display().to_string()];
         args.extend(extra.iter().map(|a| a.to_string()));
-        let home = m.home.display().to_string();
-        let get = move |name: &str| match name {
-            "AZCI_MESH_HOME" => Some(home.clone()),
-            "AZCI_CACHE_TOKEN" => Some(WRITE.to_string()),
-            _ => None,
-        };
-        let mut lines = Vec::new();
-        let result = run(&args, &get, &mut |l| lines.push(l.to_string()), release);
-        (result, lines)
+        run_ending(Verb::SetPoolList, args, &m.home, release.cloned())
     };
     // a build without the release key cannot check a list
     assert!(run_with(None, &[]).0.unwrap_err().contains("no release key in this build"));
@@ -631,8 +653,10 @@ fn a_pool_list_is_checked_with_the_release_key_and_a_lower_serial_is_refused() {
     let other = Signing::generate().unwrap();
     assert!(run_with(Some(&other.verify_keys()), &[]).0.unwrap_err().contains("not signed by the release key"));
     assert_eq!(fake.count("pool_lists"), 0);
-    let (result, lines) = run_with(Some(&release.verify_keys()), &[]);
+    let (result, lines) = run_with(Some(&release.verify_keys()), &["--quorum", "2"]);
     result.unwrap();
+    assert!(has(&lines, "quorum: 2"));
+    assert_eq!(fake.db(WRITE).one("SELECT value FROM settings WHERE name = 'quorum'", vec![]).unwrap().rows[0][0].text(), "2");
     assert!(has(&lines, "pool list: serial 3, 1 signers, signed by the release key"));
     let row = fake.db(WRITE).one("SELECT serial, text, sig FROM pool_lists", vec![]).unwrap();
     assert_eq!(row.rows[0][0].int(), 3);
@@ -653,19 +677,419 @@ fn a_wrong_token_and_missing_settings_are_errors_that_never_print_the_token() {
     // no address, no token
     let get = |_: &str| None::<String>;
     let mut lines = Vec::new();
-    let why = run(&["--from".to_string(), m.dir.display().to_string()], &get, &mut |l| lines.push(l.to_string()), None).unwrap_err();
+    let why = run(Verb::Store, &["--from".to_string(), m.dir.display().to_string()], &get, &mut |l| lines.push(l.to_string()), None, &mut || None).unwrap_err();
     assert!(why.contains("no address of the database"), "{why}");
-    let why = run(&["--url".to_string(), fake.url.clone(), "--from".to_string(), m.dir.display().to_string()], &get, &mut |l| lines.push(l.to_string()), None).unwrap_err();
+    let why = run(Verb::Store, &["--url".to_string(), fake.url.clone(), "--from".to_string(), m.dir.display().to_string()], &get, &mut |l| lines.push(l.to_string()), None, &mut || None).unwrap_err();
     assert!(why.contains("no token"), "{why}");
-    // the token one way only, and a file of tokens is read to its first line
-    let tokens = folder("tokens-files");
-    fs::write(tokens.join("t"), format!("{WRITE}\nsecond line\n")).unwrap();
-    let o = parse(&["--token-file".to_string(), tokens.join("t").display().to_string()]).unwrap();
-    assert_eq!(&**token_of(&o, &|_: &str| None::<String>).unwrap().unwrap(), WRITE);
-    let both = |name: &str| (name == "AZCI_CACHE_TOKEN").then(|| "x".to_string());
-    assert!(token_of(&o, &both).unwrap_err().contains("one way only"));
-    assert!(parse(&["--nonsense".to_string()]).unwrap_err().contains("not a flag"));
-    assert!(parse(&["--max-bytes".to_string(), "lots".to_string()]).unwrap_err().contains("no number"));
+    assert!(parse(Verb::Store, &["--nonsense".to_string()]).unwrap_err().contains("not a flag"));
+    let (lots, _) = m.run_verb(Verb::SetCapacity, &fake, WRITE, &["lots"]);
+    assert!(lots.unwrap_err().contains("no number"));
+}
+
+#[test]
+fn a_token_of_a_dash_is_read_from_standard_input_one_line_for_each_database() {
+    let mut o = parse(Verb::Evict, &["--token".to_string(), "-".to_string(), "--hits-token".to_string(), "-".to_string()]).unwrap();
+    let mut lines = vec!["  first-fake-token  \n".to_string(), "second-fake-token\n".to_string()].into_iter();
+    resolve_tokens(&mut o, &mut || lines.next()).unwrap();
+    assert_eq!((o.token.as_deref().map(String::as_str), o.hits_token.as_deref().map(String::as_str)), (Some("first-fake-token"), Some("second-fake-token")));
+    // a token on the command line is used as it is, and the standard input is not read
+    let mut o = parse(Verb::Store, &["--token".to_string(), " fake-token ".to_string()]).unwrap();
+    resolve_tokens(&mut o, &mut || panic!("the input is not read")).unwrap();
+    assert_eq!(o.token.as_deref().map(String::as_str), Some("fake-token"));
+    // no line, an empty line, a long line: errors that do not hold what was read
+    let mut o = parse(Verb::Store, &["--token".to_string(), "-".to_string()]).unwrap();
+    assert!(resolve_tokens(&mut o, &mut || None).unwrap_err().contains("there is none"));
+    let mut o = parse(Verb::Store, &["--token".to_string(), "-".to_string()]).unwrap();
+    assert!(resolve_tokens(&mut o, &mut || Some("  \n".to_string())).unwrap_err().contains("empty"));
+    let mut o = parse(Verb::Store, &["--token".to_string(), "-".to_string()]).unwrap();
+    assert!(resolve_tokens(&mut o, &mut || Some("x".repeat(MOST_TOKEN_BYTES + 1))).unwrap_err().contains("a token is shorter"));
+    // a run with --token - reads the line the caller gives
+    let (fake, m) = prepared("token-stdin");
+    let args = vec!["--url".to_string(), fake.url.clone(), "--token".to_string(), "-".to_string(), "--from".to_string(), m.dir.display().to_string(), "--dry".to_string()];
+    let get = |_: &str| None::<String>;
+    let mut out = Vec::new();
+    let mut input = vec![format!("{WRITE}\n")].into_iter();
+    run(Verb::Store, &args, &get, &mut |l| out.push(l.to_string()), None, &mut || input.next()).unwrap();
+    assert!(!out.iter().any(|l| l.contains(WRITE)));
+}
+
+#[test]
+fn a_token_is_in_no_line_that_any_command_prints_whether_it_works_or_not() {
+    let (fake, m) = populated("token-secret");
+    let release = Signing::generate().unwrap();
+    let dir = folder("token-secret-files");
+    let (text, sig) = make_pool_list(release.signing_keys(), 5, 100, &[m.signing.verify_keys()]).unwrap();
+    let pool = dir.join("pool-list");
+    fs::write(&pool, &text).unwrap();
+    fs::write(cache_trust::signature_path(&pool), &sig).unwrap();
+    let pool = pool.display().to_string();
+    let counters = self::fake("token-secret-counters");
+    let keys = dir.join("keys");
+    fs::write(&keys, format!("{}\n", "33-".to_string() + &"ab".repeat(48))).unwrap();
+    let keys = keys.display().to_string();
+    // the tokens of the fakes are the known ones; the wrong one and a closed address fail the commands
+    let secret = "fake-secret-token-5d1c";
+    let closed = "http://127.0.0.1:9";
+    let all: Vec<(Verb, Vec<String>)> = vec![
+        (Verb::InitSchema, vec![]),
+        (Verb::SetCapacity, vec!["4000000".into()]),
+        (Verb::SetPoolList, vec![pool.clone()]),
+        (Verb::Store, vec!["--from".into(), m.dir.display().to_string()]),
+        (Verb::Evict, vec![]),
+        (Verb::RemoveEntries, vec!["--keys-file".into(), keys]),
+    ];
+    for (verb, extra) in &all {
+        // success: the token of the fake, printed nowhere
+        let mut args: Vec<String> = vec!["--url".into(), fake.url.clone(), "--token".into(), WRITE.into()];
+        args.extend(extra.iter().cloned());
+        let (result, lines) = run_ending(*verb, args, &m.home, Some(release.verify_keys()));
+        assert!(result.is_ok(), "{}: {result:?} {lines:?}", verb.word());
+        assert!(!lines.iter().any(|l| l.contains(WRITE)), "{}: {lines:?}", verb.word());
+        // failure: a token the database refuses, and an address that does not answer
+        for (url, token) in [(fake.url.as_str(), secret), (closed, secret)] {
+            let mut args: Vec<String> = vec!["--url".into(), url.to_string(), "--token".into(), token.to_string()];
+            args.extend(extra.iter().cloned());
+            let (result, lines) = run_ending(*verb, args, &m.home, Some(release.verify_keys()));
+            let why = result.unwrap_err();
+            assert!(!why.contains(secret) && !lines.iter().any(|l| l.contains(secret)), "{}: {why} {lines:?}", verb.word());
+        }
+    }
+    // the counter database: the same, for the command that reads two databases and for the one that makes the table
+    let mut args: Vec<String> = vec!["--url".into(), fake.url.clone(), "--token".into(), WRITE.into(), "--hits-url".into(), counters.url.clone(), "--hits-token".into(), secret.into()];
+    let (result, lines) = run_ending(Verb::Evict, args.clone(), &m.home, None);
+    assert!(result.is_ok() && has(&lines, "hit counts are not read") && !lines.iter().any(|l| l.contains(secret)), "{lines:?}");
+    args = vec!["--url".into(), counters.url.clone(), "--token".into(), secret.into()];
+    let (result, lines) = run_ending(Verb::InitHits, args, &m.home, None);
+    assert!(!result.unwrap_err().contains(secret) && !lines.iter().any(|l| l.contains(secret)));
+}
+
+/// A machine whose cache folder holds entries (one of them in three parts): what every command other than `store` must leave alone.
+fn populated(name: &str) -> (Fake, Machine) {
+    let (fake, m) = prepared(name);
+    m.keep(&spec("serde"), None);
+    m.keep(&Spec { size: 2 * PART_BYTES + 5, ..spec("syn") }, None);
+    keep_pattern(&m, "tokio", PART_BYTES + 9);
+    (fake, m)
+}
+
+/// No entry, file or measurement row is in the database.
+fn no_entry_was_sent(fake: &Fake) {
+    for table in ["entries", "entry_blobs", "blob_files", "blob_chunks", "meta_rows"] {
+        assert_eq!(fake.count(table), 0, "{table}");
+    }
+}
+
+#[test]
+fn init_schema_with_a_populated_cache_folder_sends_no_entry_and_ends_at_once() {
+    let (fake, m) = populated("init-schema-populated");
+    // the cache folder holds many entries and a lot of bytes: a command that went on to send them would take far longer than this
+    for n in 0..20 {
+        m.keep(&Spec { size: 1_000_000, ..spec(Box::leak(format!("bulk{n}").into_boxed_str())) }, None);
+    }
+    fake.reset();
+    let began = std::time::Instant::now();
+    let lines = m.ok_verb(Verb::InitSchema, &fake, WRITE, &[]);
+    assert!(began.elapsed().as_secs() < 20, "{:?}", began.elapsed());
+    eprintln!("{}\n{}", lines.join("\n"), fake.counted());
+    assert!(has(&lines, "schema: ") && has(&lines, "statements run") && !has(&lines, "sent "), "{lines:?}");
+    assert!(fake.stats()["requests"].as_u64().unwrap() <= 6, "{}", fake.counted());
+    no_entry_was_sent(&fake);
+    // and again: the same
+    m.ok_verb(Verb::InitSchema, &fake, WRITE, &[]);
+    no_entry_was_sent(&fake);
+}
+
+#[test]
+fn init_hits_makes_the_counter_table_once_and_sends_no_entry() {
+    let (fake, m) = populated("init-hits-populated");
+    let counters = self::fake("init-hits-counters");
+    fake.reset();
+    let lines = m.ok_verb(Verb::InitHits, &counters, WRITE, &[]);
+    assert!(has(&lines, "counter schema: ") && has(&lines, "statements run"), "{lines:?}");
+    let columns: Vec<String> = counters.db(WRITE).one("SELECT name FROM pragma_table_info('hits') ORDER BY cid", vec![]).unwrap().rows.iter().map(|r| r[0].text()).collect();
+    assert_eq!(columns, ["day", "key", "n"]);
+    counters.db(WRITE).run(&[Stmt::new("INSERT INTO hits (day, key, n) VALUES ('2026-12-16', 'k', 3)", vec![])]).unwrap();
+    // a second run changes no row
+    counters.reset();
+    m.ok_verb(Verb::InitHits, &counters, WRITE, &[]);
+    assert_eq!(counters.stats()["rows_written"], 0, "{}", counters.counted());
+    assert_eq!(counters.count("hits"), 1);
+    // the cache database was not asked, and the cache folder sent no entry
+    assert_eq!(fake.stats()["requests"], 0);
+    no_entry_was_sent(&fake);
+    // a dry run says what it would run and asks no database
+    let dry = m.run_verb(Verb::InitHits, &counters, WRITE, &["--dry"]).1;
+    assert!(has(&dry, "would run"), "{dry:?}");
+}
+
+#[test]
+fn set_capacity_with_a_populated_cache_folder_sends_no_entry() {
+    let (fake, m) = populated("set-capacity-populated");
+    let first = m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["10000000"]);
+    assert!(has(&first, "capacity: 0 -> 10000000 bytes") || has(&first, "capacity: "), "{first:?}");
+    let raised = m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["20000000"]);
+    assert!(has(&raised, "capacity epoch 2"), "{raised:?}");
+    no_entry_was_sent(&fake);
+    // a dry run changes no setting
+    m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["30000000", "--dry"]);
+    let max = fake.db(WRITE).one("SELECT value FROM settings WHERE name = 'max_bytes'", vec![]).unwrap().rows[0][0].text();
+    assert_eq!(max, "20000000");
+    // the number is a number, and at least one
+    assert!(m.run_verb(Verb::SetCapacity, &fake, WRITE, &["lots"]).0.unwrap_err().contains("no number"));
+    assert!(m.run_verb(Verb::SetCapacity, &fake, WRITE, &["0"]).0.unwrap_err().contains("at least one byte"));
+    assert!(m.run_verb(Verb::SetCapacity, &fake, WRITE, &[]).0.unwrap_err().contains("words"));
+}
+
+#[test]
+fn set_pool_list_with_a_populated_cache_folder_sends_no_entry() {
+    let (fake, m) = populated("set-pool-list-populated");
+    let release = Signing::generate().unwrap();
+    let dir = folder("set-pool-list-files");
+    let (text, sig) = make_pool_list(release.signing_keys(), 4, 100, &[m.signing.verify_keys()]).unwrap();
+    let path = dir.join("pool-list");
+    fs::write(&path, &text).unwrap();
+    fs::write(cache_trust::signature_path(&path), &sig).unwrap();
+    let args = vec!["--url".to_string(), fake.url.clone(), "--token".to_string(), WRITE.to_string(), path.display().to_string(), "--quorum".to_string(), "1".to_string()];
+    let (result, lines) = run_ending(Verb::SetPoolList, args, &m.home, Some(release.verify_keys()));
+    result.unwrap();
+    assert!(has(&lines, "pool list: serial 4"), "{lines:?}");
+    assert_eq!(fake.count("pool_lists"), 1);
+    no_entry_was_sent(&fake);
+    // the quorum is a small number
+    let args = vec!["--url".to_string(), fake.url.clone(), "--token".to_string(), WRITE.to_string(), path.display().to_string(), "--quorum".to_string(), "0".to_string()];
+    assert!(run_ending(Verb::SetPoolList, args, &m.home, Some(release.verify_keys())).0.unwrap_err().contains("--quorum is 1 to"));
+}
+
+#[test]
+fn evict_with_a_populated_cache_folder_sends_no_entry() {
+    let (fake, m) = populated("evict-populated");
+    m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["1000000"]);
+    let lines = m.ok_verb(Verb::Evict, &fake, WRITE, &[]);
+    assert!(has(&lines, "no entry is evicted"), "{lines:?}");
+    assert!(has(&lines, "hit counts are not read"), "{lines:?}");
+    no_entry_was_sent(&fake);
+    let dry = m.ok_verb(Verb::Evict, &fake, READ, &["--dry"]);
+    assert!(has(&dry, "no entry is evicted"), "{dry:?}");
+    no_entry_was_sent(&fake);
+}
+
+#[test]
+fn remove_entries_with_a_populated_cache_folder_sends_no_entry() {
+    let (fake, m) = populated("remove-populated");
+    let lines = m.ok_verb(Verb::RemoveEntries, &fake, WRITE, &["--signer", "abcdef01", "--day", "2026-01-01"]);
+    assert!(has(&lines, "0 entries") && has(&lines, "no entry matches"), "{lines:?}");
+    no_entry_was_sent(&fake);
+}
+
+/// The size the tables hold, by the SQL the commands use.
+fn used_by_tables(fake: &Fake) -> i64 {
+    fake.db(WRITE).one(&format!("SELECT {USED_SQL}"), vec![]).unwrap().rows[0][0].int()
+}
+
+fn used_by_setting(fake: &Fake) -> i64 {
+    fake.db(WRITE).one("SELECT value FROM settings WHERE name = 'used_bytes'", vec![]).unwrap().rows[0][0].text().parse().unwrap()
+}
+
+#[test]
+fn a_run_that_was_stopped_half_way_leaves_a_size_that_the_next_write_corrects() {
+    let (fake, m) = prepared("used-recompute");
+    m.keep(&spec("serde"), None);
+    m.ok(&fake, WRITE, &[]);
+    assert_eq!(used_by_setting(&fake), used_by_tables(&fake));
+    // a store that was killed: its files are in the database, no entry names them, and the size setting says what it said at its start
+    let db = fake.db(WRITE);
+    db.run(&[
+        Stmt::new("INSERT INTO blob_chunks (id, seq, parts, encoding, plain, data) VALUES ('33-loose', 0, 1, 'identity', 4, x'01020304')", vec![]),
+        Stmt::new("INSERT INTO blob_files (id, size, stored, parts) VALUES ('33-loose', 4, 4, 1)", vec![]),
+        Stmt::new("UPDATE settings SET value = '14' WHERE name = 'used_bytes'", vec![]),
+    ])
+    .unwrap();
+    assert_eq!(used_by_setting(&fake), 14);
+    assert_ne!(used_by_tables(&fake), 14);
+    // any run that writes records the sum of the tables, whatever the setting said: here a run that sends no entry at all
+    m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["10000000"]);
+    assert_eq!(used_by_setting(&fake), used_by_tables(&fake));
+    // and the plain run that sends none (the entry is there)
+    db.run(&[Stmt::new("UPDATE settings SET value = '15' WHERE name = 'used_bytes'", vec![])]).unwrap();
+    let lines = m.ok(&fake, WRITE, &[]);
+    assert!(has(&lines, "sent 0 entries"), "{lines:?}");
+    assert_eq!(used_by_setting(&fake), used_by_tables(&fake));
+    // a store that sends many entries writes the size on the way, so that a kill part of the way leaves the size of what was sent
+    for n in 0..(RECORD_USED_EVERY + 3) {
+        m.keep(&Spec { size: 3_000, ..spec(Box::leak(format!("many{n}").into_boxed_str())) }, None);
+    }
+    fake.reset();
+    m.ok(&fake, WRITE, &[]);
+    assert_eq!(used_by_setting(&fake), used_by_tables(&fake));
+}
+
+/// Two machines send entries; one file is named by an entry of each, so that removing the entries of the first leaves that file.
+fn two_signers(name: &str) -> (Fake, Machine, Machine, Vec<Entry>, Vec<Entry>) {
+    let (fake, a) = prepared(name);
+    let b = machine(&format!("{name}-b"));
+    let shared = data_of(7, 150_000);
+    let doomed = vec![a.keep(&spec("doomed1"), None), a.keep_data(&spec("doomed2"), &shared, None)];
+    let kept = vec![b.keep_data(&spec("kept1"), &shared, None), b.keep(&spec("kept2"), None)];
+    assert!(a.ok(&fake, WRITE, &[]).iter().any(|l| l.contains("sent 2 entries")));
+    assert!(b.ok(&fake, WRITE, &[]).iter().any(|l| l.contains("sent 2 entries")));
+    (fake, a, b, doomed, kept)
+}
+
+fn day_of_insert(fake: &Fake, signer: &str) -> String {
+    let at = fake.db(WRITE).one("SELECT MIN(inserted_at) FROM entries WHERE signer = ?1", vec![Arg::text(signer)]).unwrap().rows[0][0].int();
+    cache_meta::day_of(at as u64)
+}
+
+#[test]
+fn remove_entries_by_signer_and_day_lists_first_and_keeps_a_file_that_another_entry_names() {
+    let (fake, a, _b, doomed, kept) = two_signers("remove-signer");
+    let signer = doomed[0].signer.as_ref().unwrap().key_id.clone();
+    let day = day_of_insert(&fake, &signer);
+    assert_eq!((fake.count("entries"), fake.count("blob_files"), fake.count("entry_blobs")), (4, 3, 4));
+    // a file that no entry names, and a size that is wrong: what a store that was stopped leaves
+    fake.db(WRITE)
+        .run(&[
+            Stmt::new("INSERT INTO blob_chunks (id, seq, parts, encoding, plain, data) VALUES ('33-loose', 0, 1, 'identity', 4, x'01020304')", vec![]),
+            Stmt::new("INSERT INTO blob_files (id, size, stored, parts) VALUES ('33-loose', 4, 4, 1)", vec![]),
+            Stmt::new("UPDATE settings SET value = '7' WHERE name = 'used_bytes'", vec![]),
+        ])
+        .unwrap();
+    let selector = ["--signer", signer.as_str(), "--day", day.as_str()];
+    // the dry run, with a token that cannot write: what would go, and no row is written
+    fake.reset();
+    let mut dry_args = selector.to_vec();
+    dry_args.push("--dry");
+    let dry = a.ok_verb(Verb::RemoveEntries, &fake, READ, &dry_args);
+    eprintln!("{}", dry.join("\n"));
+    assert!(has(&dry, "2 entries"), "{dry:?}");
+    assert!(has(&dry, "1 files that no other entry names") && has(&dry, "1 files stay because a kept entry names them"), "{dry:?}");
+    assert!(has(&dry, "1 loose files") && has(&dry, "would go"), "{dry:?}");
+    assert!(has(&dry, "remove  doomed1 1.0.0") && has(&dry, "remove  doomed2 1.0.0"), "{dry:?}");
+    assert!(has(&dry, "dry run: no row is written"), "{dry:?}");
+    assert_eq!(fake.stats()["rows_written"], 0, "{}", fake.counted());
+    assert_eq!((fake.count("entries"), fake.count("blob_files"), fake.count("evicted")), (4, 4, 0));
+    // the real run needs a token that may write
+    assert!(a.run_verb(Verb::RemoveEntries, &fake, READ, &selector).0.is_err());
+    assert_eq!(fake.count("entries"), 4);
+    let lines = a.ok_verb(Verb::RemoveEntries, &fake, WRITE, &selector);
+    eprintln!("{}", lines.join("\n"));
+    assert!(has(&lines, "removed 2 entries"), "{lines:?}");
+    assert!(has(&lines, "used_bytes: the setting said"), "{lines:?}");
+    // the entries of the other signer stay with their files; the file the removed entry shared with a kept one stays; the rest is gone
+    let left: Vec<String> = fake.db(WRITE).one("SELECT crate FROM entries ORDER BY crate", vec![]).unwrap().rows.iter().map(|r| r[0].text()).collect();
+    assert_eq!(left, ["kept1", "kept2"]);
+    let files: Vec<String> = fake.db(WRITE).one("SELECT id FROM blob_files ORDER BY id", vec![]).unwrap().rows.iter().map(|r| r[0].text()).collect();
+    let mut wanted: Vec<String> = kept.iter().map(|e| e.outputs[0].blob.clone()).collect();
+    wanted.sort();
+    assert_eq!(files, wanted, "the shared file and the file of the kept entry are left, the loose file and the file of the removed entry are not");
+    assert_eq!(fake.count("blob_chunks"), 2);
+    assert_eq!(fake.count("entry_blobs"), 2);
+    // each removed entry is written to `evicted`, with a reason
+    let evicted = fake.db(WRITE).one("SELECT key, signer, reason FROM evicted ORDER BY crate", vec![]).unwrap();
+    assert_eq!(evicted.rows.len(), 2);
+    assert!(evicted.rows.iter().all(|r| r[1].text() == signer && r[2].text().contains("remove-entries")), "{:?}", evicted.rows.iter().map(|r| r[2].text()).collect::<Vec<_>>());
+    // the size is the sum of the tables
+    assert_eq!(used_by_setting(&fake), used_by_tables(&fake));
+    // a second run finds none
+    let again = a.ok_verb(Verb::RemoveEntries, &fake, WRITE, &selector);
+    assert!(has(&again, "no entry matches"), "{again:?}");
+    // the entries are not sent again from the cache folder of the first machine at this capacity epoch? they were removed, not evicted by value:
+    // they are in `evicted`, so a store keeps them away until the capacity grows
+    let store = a.ok(&fake, WRITE, &[]);
+    assert!(has(&store, "sent 0 entries"), "{store:?}");
+}
+
+#[test]
+fn remove_entries_by_a_file_of_keys_and_the_selectors_that_are_refused() {
+    let (fake, a, _b, doomed, kept) = two_signers("remove-keys");
+    let dir = folder("remove-keys-files");
+    let list = dir.join("keys-of-entries");
+    fs::write(&list, format!("# one entry of the second machine\n\n{}\n{}\n", kept[1].key, kept[1].key)).unwrap();
+    let path = list.display().to_string();
+    let dry = a.ok_verb(Verb::RemoveEntries, &fake, READ, &["--keys-file", &path, "--dry"]);
+    assert!(has(&dry, "1 keys of a file") && has(&dry, "1 entries"), "{dry:?}");
+    assert_eq!(fake.count("entries"), 4);
+    a.ok_verb(Verb::RemoveEntries, &fake, WRITE, &["--keys-file", &path]);
+    let left: Vec<String> = fake.db(WRITE).one("SELECT crate FROM entries ORDER BY crate", vec![]).unwrap().rows.iter().map(|r| r[0].text()).collect();
+    assert_eq!(left, ["doomed1", "doomed2", "kept1"]);
+    assert_eq!(used_by_setting(&fake), used_by_tables(&fake));
+    // refused: no selector, half a selector, a day that is none, a key that is none, an empty file, a signer that is no key id
+    let why = |extra: &[&str]| a.run_verb(Verb::RemoveEntries, &fake, WRITE, extra).0.unwrap_err();
+    assert!(why(&[]).contains("names what to take out"));
+    assert!(why(&["--signer", "abcd"]).contains("go together"));
+    assert!(why(&["--day", "2026-12-10"]).contains("go together"));
+    let signer = doomed[0].signer.as_ref().unwrap().key_id.clone();
+    assert!(why(&["--signer", &signer, "--day", "2026-02-31"]).contains("YYYY-MM-DD"));
+    assert!(why(&["--signer", &signer, "--day", "yesterday"]).contains("YYYY-MM-DD"));
+    assert!(why(&["--signer", "zz", "--day", "2026-12-10"]).contains("hexadecimal"));
+    let bad = dir.join("bad-keys");
+    fs::write(&bad, "not-a-key\n").unwrap();
+    assert!(why(&["--keys-file", &bad.display().to_string()]).contains("is no key of an entry"));
+    let empty = dir.join("no-keys");
+    fs::write(&empty, "\n# only a comment\n").unwrap();
+    assert!(why(&["--keys-file", &empty.display().to_string()]).contains("0 keys"));
+    assert!(why(&["--keys-file", &dir.join("missing-keys").display().to_string()]).contains("missing-keys"));
+    assert_eq!(fake.count("entries"), 3, "a refused run removes no entry");
+}
+
+#[test]
+fn a_day_is_the_second_it_begins_and_a_day_that_does_not_exist_is_refused() {
+    assert_eq!(day_start("1970-01-01").unwrap(), 0);
+    assert_eq!(day_start("1970-01-02").unwrap(), 86_400);
+    assert_eq!(day_start("2000-03-01").unwrap(), 951_868_800);
+    assert_eq!(day_start("2024-02-29").unwrap(), 1_709_164_800);
+    for day in ["2026-12-16", "2026-01-01", "2024-02-29", "2100-12-31", "2001-09-09"] {
+        assert_eq!(cache_meta::day_of(day_start(day).unwrap()), day);
+    }
+    for bad in ["2026-02-31", "2023-02-29", "2026-13-01", "2026-00-10", "26-12-10", "2026-1-10", "2026/12/10", "", "1969-12-31", "2026-12-32"] {
+        assert!(day_start(bad).unwrap_err().contains("YYYY-MM-DD"), "{bad}");
+    }
+}
+
+/// The hit counts of the Worker (a second database, the table `hits`) change which entry goes first.
+#[test]
+fn the_hits_of_the_counter_database_keep_an_entry_that_the_saved_time_alone_would_evict() {
+    let (fake, m) = prepared("hits-evict");
+    let counters = self::fake("hits-evict-counters");
+    m.ok_verb(Verb::InitHits, &counters, WRITE, &[]);
+    let names = ["alpha", "beta", "gamma", "delta", "epsilon"];
+    let compile = [10_000, 2_000, 20_000, 5_000, 8_000];
+    let mut keys = Vec::new();
+    for (name, ms) in names.iter().zip(compile) {
+        keys.push(m.keep(&Spec { compile_ms: ms, ..spec(*name) }, None).key);
+    }
+    let lock = m.dir.join("Cargo.lock");
+    let text: String = names.iter().map(|n| format!("[[package]]\nname = \"{n}\"\nversion = \"1.0.0\"\n\n")).collect();
+    fs::write(&lock, format!("version = 3\n\n{text}")).unwrap();
+    m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["520000"]);
+    m.ok(&fake, WRITE, &["--lockfile", &lock.display().to_string()]);
+    // beta saves the least for its size; the Worker counted many hits of beta this week, and some of delta three months ago
+    let today = cache_meta::day_of(cache::now_s());
+    let old = cache_meta::day_of(cache::now_s() - 100 * 86_400);
+    counters
+        .db(WRITE)
+        .run(&[
+            Stmt::new("INSERT INTO hits (day, key, n) VALUES (?1, ?2, 1000)", vec![Arg::text(&today), Arg::text(&keys[1])]),
+            Stmt::new("INSERT INTO hits (day, key, n) VALUES (?1, ?2, 100000)", vec![Arg::text(&old), Arg::text(&keys[3])]),
+        ])
+        .unwrap();
+    let (url, token) = (counters.url.clone(), WRITE.to_string());
+    let dry = m.ok_verb(Verb::Evict, &fake, WRITE, &["--hits-url", &url, "--hits-token", &token, "--dry"]);
+    eprintln!("{}", dry.iter().filter(|l| l.contains("hit") || l.contains("evict")).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(has(&dry, "hit counts: 1 entries asked for in the last 90 days"), "the hits of a hundred days ago are not counted: {dry:?}");
+    assert!(!has(&dry, "evict   beta"), "{dry:?}");
+    assert!(has(&dry, "evict   delta 1.0.0"), "{dry:?}");
+    let lines = m.ok_verb(Verb::Evict, &fake, WRITE, &["--hits-url", &url, "--hits-token", &token]);
+    assert!(has(&lines, "hit counts: 1 entries"), "{lines:?}");
+    let left: Vec<String> = fake.db(WRITE).one("SELECT crate FROM entries ORDER BY crate", vec![]).unwrap().rows.iter().map(|r| r[0].text()).collect();
+    assert!(left.contains(&"beta".to_string()) && !left.contains(&"delta".to_string()), "{left:?}");
+    assert_eq!(used_by_setting(&fake), used_by_tables(&fake));
+    // the hits are read, never written: the counter database holds the two rows it had
+    assert_eq!(counters.count("hits"), 2);
+    // a counter database that cannot be read does not stop the eviction: one line says why the entries are ranked without it
+    let wrong = m.ok_verb(Verb::Evict, &fake, WRITE, &["--hits-url", &url, "--hits-token", "wrong-token", "--dry"]);
+    assert!(has(&wrong, "hit counts are not read") && has(&wrong, "refused the token"), "{wrong:?}");
+    assert!(!wrong.iter().any(|l| l.contains("wrong-token")));
 }
 
 /// The Worker of cache.azlin.io (`worker.mjs`, run by Node), over the fake database.
@@ -707,7 +1131,8 @@ fn the_real_worker_code_serves_what_cache_store_wrote_to_a_reader_that_judges_it
     let small = m.keep(&spec("serde"), None);
     let big = m.keep(&Spec { size: 2 * PART_BYTES + 99, ..spec("syn") }, None);
     let packed = keep_pattern(&m, "tokio", 2 * PART_BYTES + 99);
-    m.ok(&fake, WRITE, &["--max-bytes", "100000000"]);
+    m.ok_verb(Verb::SetCapacity, &fake, WRITE, &["100000000"]);
+    m.ok(&fake, WRITE, &[]);
     let worker = worker_of(&fake, 0);
     let reader = |name: &str, url: &str, seconds: u64, strict: bool| {
         let dir = folder(&format!("worker-{name}-cache"));

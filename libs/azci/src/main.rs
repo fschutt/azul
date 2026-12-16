@@ -19,6 +19,8 @@ mod cache;
 mod cache_cmd;
 mod cache_db;
 mod cache_encoding;
+mod cache_help;
+mod cache_hits;
 mod cache_http;
 mod cache_meta;
 mod cache_store;
@@ -407,11 +409,10 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
   azci cache pool-list text [--serial N] [--issued S] KEYFILE... | verify FILE SIG
                                      the unsigned text of a pool list for the release key to sign
                                      (tools/release_sign.sh), and the check of the signed pair
-  azci cache store [--dry] [--url-file F] [--token-file F] [--evict] [--schema] [--max-bytes N]
-                   [--pool-list FILE] [--lockfile FILE]...
-                                     the one way into cache.azlin.io, with the read-write token: sends
-                                     the signed entries of registry crates that were checked by compiling
-                                     again; --dry lists what would go and why the rest stays
+  azci cache --help
+                                     every command of azci cache on a line of its own, in the order of use,
+                                     with examples: look at the cache, set up cache.azlin.io, send entries
+                                     (only store does), take entries out
 
   azci split <steps.txt> [--node A]... --metrics-to PLACES
                                      where the numbers of the run go: here (default, the file
