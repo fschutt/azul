@@ -134,6 +134,10 @@ fn wasmer_keeps_its_cache_where_the_variables_say_and_else_in_the_home_folder() 
     // a variable that is empty is not set
     assert_eq!(with(&[("WASMER_CACHE_DIR", ""), ("HOME", "/h")]), Some(PathBuf::from("/h/.wasmer/cache")));
     assert_eq!(with(&[]), None);
+    // with AZCI_HOME set, below the node folder, unless a variable of Wasmer says
+    assert_eq!(with(&[("AZCI_HOME", "/a"), ("HOME", "/h")]), Some(std::path::absolute("/a").unwrap().join("node").join("wasmer-cache")));
+    assert_eq!(with(&[("AZCI_HOME", "/a"), ("WASMER_DIR", "/w"), ("HOME", "/h")]), Some(PathBuf::from("/w/cache")));
+    assert_eq!(with(&[("AZCI_HOME", "/a"), ("WASMER_CACHE_DIR", "/c"), ("HOME", "/h")]), Some(PathBuf::from("/c")));
 }
 
 #[test]

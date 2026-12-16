@@ -28,9 +28,43 @@ pub fn node_dir() -> Result<PathBuf, String> {
     node_dir_in(&|name| std::env::var(name).ok())
 }
 
-/// The variables a program that azci starts gets, so that it finds the same node folder as the one that started it.
+/// Where Wasmer keeps its compiled modules and its packages when `AZCI_HOME` is set and no variable of Wasmer
+/// (`WASMER_CACHE_DIR`, `WASMER_DIR`) says: `wasmer-cache` in the node folder.
+pub fn wasmer_cache_in(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let set = |name: &str| get(name).filter(|v| !v.is_empty());
+    if set("WASMER_CACHE_DIR").is_some() || set("WASMER_DIR").is_some() || set("AZCI_HOME").is_none() {
+        return None;
+    }
+    node_dir_in(get).ok().map(|dir| dir.join("wasmer-cache"))
+}
+
+/// What the `wasmer` program that azci starts gets in its environment: the cache and the folder of Wasmer below the node folder,
+/// so that it makes no folder in the home folder of the user. Empty when [`wasmer_cache_in`] has no folder.
+pub fn wasmer_env_in(get: &dyn Fn(&str) -> Option<String>) -> Vec<(&'static str, PathBuf)> {
+    match wasmer_cache_in(get) {
+        Some(cache) => {
+            let dir = cache.with_file_name("wasmer-dir");
+            vec![("WASMER_CACHE_DIR", cache), ("WASMER_DIR", dir)]
+        }
+        None => Vec::new(),
+    }
+}
+
+/// The variables a program that azci starts gets, so that it finds the same node folder and the same cache of Wasmer as the one
+/// that started it.
 pub fn pairs() -> Vec<(&'static str, PathBuf)> {
-    node_dir().map(|dir| vec![("AZCI_NODE_HOME", dir)]).unwrap_or_default()
+    let get = |name: &str| std::env::var(name).ok();
+    let mut out = Vec::new();
+    if let Ok(dir) = node_dir_in(&get) {
+        out.push(("AZCI_NODE_HOME", dir));
+    }
+    let wasmer = wasmer_env_in(&get);
+    if !wasmer.is_empty() {
+        out.extend(wasmer);
+    } else if let Some(dir) = crate::compiled::cache_dir(&get) {
+        out.push(("WASMER_CACHE_DIR", dir));
+    }
+    out
 }
 
 #[cfg(test)]

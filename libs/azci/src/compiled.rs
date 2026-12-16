@@ -31,14 +31,18 @@ use crate::{
 /// engine (the version of the header of its artifacts is in it) and is spelled here and nowhere else.
 const CACHE_SUBDIR: &str = "cranelift-opts-rkyv-v25";
 
-/// The cache folder of Wasmer: `WASMER_CACHE_DIR`, else `cache` in `WASMER_DIR`, else `~/.wasmer/cache`.
-fn cache_dir(var: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+/// The cache folder of Wasmer: `WASMER_CACHE_DIR`, else `cache` in `WASMER_DIR`, else `wasmer-cache` in the node folder when
+/// `AZCI_HOME` is set, else `~/.wasmer/cache`.
+pub(crate) fn cache_dir(var: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let set = |name: &str| var(name).filter(|value| !value.is_empty());
     if let Some(folder) = set("WASMER_CACHE_DIR") {
         return Some(PathBuf::from(folder));
     }
     if let Some(folder) = set("WASMER_DIR") {
         return Some(PathBuf::from(folder).join("cache"));
+    }
+    if let Some(folder) = crate::nodehome::wasmer_cache_in(var) {
+        return Some(folder);
     }
     set("HOME").map(|home| PathBuf::from(home).join(".wasmer").join("cache"))
 }

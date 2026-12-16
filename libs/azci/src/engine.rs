@@ -60,7 +60,8 @@ impl WasmerChild {
 
 impl Runtime for WasmerChild {
     fn version(&self) -> Option<String> {
-        let out = Command::new(&self.program)
+        let out = self
+            .command(&[])
             .arg("--version")
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -73,7 +74,8 @@ impl Runtime for WasmerChild {
     fn has(&self, feature: &str) -> Result<bool, String> {
         match feature {
             "napi" => {
-                let out = Command::new(&self.program)
+                let out = self
+                    .command(&[])
                     .args(["run", "--help"])
                     .stdin(Stdio::null())
                     .output()
@@ -87,6 +89,7 @@ impl Runtime for WasmerChild {
     fn command(&self, args: &[String]) -> Command {
         let mut command = Command::new(&self.program);
         command.args(args);
+        command.envs(crate::nodehome::wasmer_env_in(&|name| std::env::var(name).ok()));
         command
     }
 

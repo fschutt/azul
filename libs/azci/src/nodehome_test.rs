@@ -51,7 +51,8 @@ fn a_relative_azci_home_is_made_absolute() {
 #[test]
 fn a_program_that_azci_starts_gets_the_node_folder_of_the_one_that_starts_it() {
     let pairs = pairs();
-    assert!(pairs.iter().all(|(name, dir)| *name == "AZCI_NODE_HOME" && dir.is_absolute()));
+    assert!(pairs.iter().all(|(name, dir)| matches!(*name, "AZCI_NODE_HOME" | "WASMER_CACHE_DIR" | "WASMER_DIR") && dir.is_absolute()), "{pairs:?}");
+    assert!(pairs.iter().any(|(name, _)| *name == "AZCI_NODE_HOME"));
 }
 
 /// With AZCI_HOME set, no file of the node is placed in the folder of the user: the key and members of the mesh, the tools
@@ -69,6 +70,8 @@ fn every_file_of_the_node_is_below_azci_home_when_it_is_set() {
         crate::metrics_flow::runs_root_in(&get).unwrap(),
         crate::rustc_cache::cache_dir_in(&get).unwrap(),
         crate::secrets::root_in(&get).unwrap(),
+        crate::compiled::cache_dir(&get).unwrap(),
+        crate::nodehome::wasmer_cache_in(&get).unwrap(),
         #[cfg(feature = "mesh")]
         crate::mesh::net::util::Home::open_in(&get).unwrap().dir,
     ];
@@ -76,6 +79,24 @@ fn every_file_of_the_node_is_below_azci_home_when_it_is_set() {
         assert!(place.starts_with(&node), "{} is not below {}", place.display(), node.display());
         assert!(!place.to_string_lossy().contains(".azlin"), "{}", place.display());
     }
+}
+
+#[test]
+fn the_cache_of_wasmer_moves_only_with_azci_home_and_only_when_wasmer_is_not_told_where() {
+    let home = here();
+    let given = |extra: &[(&str, &str)]| {
+        let mut all = vec![("AZCI_HOME", home.to_str().unwrap()), ("HOME", "/users/me")];
+        all.extend_from_slice(extra);
+        wasmer_cache_in(&env(&all))
+    };
+    assert_eq!(given(&[]), Some(home.join("node").join("wasmer-cache")));
+    assert_eq!(given(&[("WASMER_DIR", "/w")]), None);
+    assert_eq!(given(&[("WASMER_CACHE_DIR", "/c")]), None);
+    assert_eq!(wasmer_cache_in(&env(&[("HOME", "/users/me")])), None);
+    // the program of Wasmer gets both folders below the node folder, and none when a variable of Wasmer decides
+    let both = wasmer_env_in(&env(&[("AZCI_HOME", home.to_str().unwrap())]));
+    assert_eq!(both, vec![("WASMER_CACHE_DIR", home.join("node").join("wasmer-cache")), ("WASMER_DIR", home.join("node").join("wasmer-dir"))]);
+    assert!(wasmer_env_in(&env(&[("AZCI_HOME", home.to_str().unwrap()), ("WASMER_DIR", "/w")])).is_empty());
 }
 
 #[test]
