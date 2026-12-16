@@ -401,6 +401,7 @@ pub static COMMANDS: &[Cmd] = &[
             JSON,
             ("--keep-going", "", "run the later steps after a step failed"),
             ("--cell", "VALUE", "the cell of the matrix to run"),
+            ("--bust-cache", "NAMES", "NAMES (comma list, or all) are step caches that miss and are saved anew"),
             ("--unknown", "MODE", "MODE is run or skip: what happens to a step that azci fails to read"),
             USE,
             TOOL,
