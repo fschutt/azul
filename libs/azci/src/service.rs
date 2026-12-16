@@ -1,0 +1,223 @@
+//! A user service for a program that has to keep running: a systemd user unit, a launchd agent or a scheduled task.
+//!
+//! The text of the unit and the commands that install it are made from plain values, so they can be read without installing
+//! anything. `install` and `remove` take the function that runs the commands. A service opens no port of its own: what it runs says so.
+
+use std::path::{Path, PathBuf};
+
+/// The service manager of a system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Manager {
+    Systemd,
+    Launchd,
+    Schtasks,
+}
+
+impl Manager {
+    pub fn word(self) -> &'static str {
+        match self {
+            Manager::Systemd => "systemd user unit",
+            Manager::Launchd => "launchd agent",
+            Manager::Schtasks => "scheduled task",
+        }
+    }
+}
+
+/// The manager of the system this program runs on.
+pub fn manager_here() -> Option<Manager> {
+    if cfg!(target_os = "macos") {
+        Some(Manager::Launchd)
+    } else if cfg!(windows) {
+        Some(Manager::Schtasks)
+    } else if cfg!(unix) {
+        Some(Manager::Systemd)
+    } else {
+        None
+    }
+}
+
+/// What the service runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unit {
+    /// A name of letters, digits and `-`.
+    pub name: String,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub folder: PathBuf,
+    /// Environment variables the program needs, as `NAME=value`.
+    pub env: Vec<(String, String)>,
+    pub about: String,
+}
+
+/// A name that is safe in a file name, a label and a task name.
+pub fn clean_name(text: &str) -> String {
+    let name: String = text.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
+    name.trim_matches('-').chars().take(60).collect()
+}
+
+fn systemd_word(text: &str) -> String {
+    if text.chars().all(|c| c.is_ascii_alphanumeric() || "/._-:=+,@%".contains(c)) && !text.is_empty() {
+        text.to_string()
+    } else {
+        format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%").replace('$', "$$"))
+    }
+}
+
+fn xml(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// The file of the unit, below `home`.
+pub fn unit_path(manager: Manager, home: &Path, unit: &Unit) -> Option<PathBuf> {
+    match manager {
+        Manager::Systemd => Some(home.join(".config/systemd/user").join(format!("{}.service", unit.name))),
+        Manager::Launchd => Some(home.join("Library/LaunchAgents").join(format!("io.azlin.{}.plist", unit.name))),
+        Manager::Schtasks => None,
+    }
+}
+
+/// The text of the unit file; for a scheduled task, the command line it runs.
+pub fn unit_text(manager: Manager, unit: &Unit) -> String {
+    match manager {
+        Manager::Systemd => {
+            let exec: Vec<String> = std::iter::once(unit.program.display().to_string()).chain(unit.args.iter().cloned()).map(|w| systemd_word(&w)).collect();
+            let env: String = unit.env.iter().map(|(k, v)| format!("Environment={}\n", systemd_word(&format!("{k}={v}")))).collect();
+            format!(
+                "[Unit]\nDescription={}\n\n[Service]\nType=simple\nWorkingDirectory={}\n{env}ExecStart={}\nRestart=on-failure\nRestartSec=30\n\n[Install]\nWantedBy=default.target\n",
+                unit.about.replace('\n', " "),
+                systemd_word(&unit.folder.display().to_string()),
+                exec.join(" ")
+            )
+        }
+        Manager::Launchd => {
+            let words: String = std::iter::once(unit.program.display().to_string())
+                .chain(unit.args.iter().cloned())
+                .map(|w| format!("    <string>{}</string>\n", xml(&w)))
+                .collect();
+            let env: String = if unit.env.is_empty() {
+                String::new()
+            } else {
+                let items: String = unit.env.iter().map(|(k, v)| format!("    <key>{}</key><string>{}</string>\n", xml(k), xml(v))).collect();
+                format!("  <key>EnvironmentVariables</key>\n  <dict>\n{items}  </dict>\n")
+            };
+            format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>io.azlin.{}</string>\n  <key>ProgramArguments</key>\n  <array>\n{words}  </array>\n  <key>WorkingDirectory</key><string>{}</string>\n{env}  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n</dict>\n</plist>\n",
+                xml(&unit.name),
+                xml(&unit.folder.display().to_string())
+            )
+        }
+        Manager::Schtasks => {
+            let quoted: Vec<String> = std::iter::once(unit.program.display().to_string()).chain(unit.args.iter().cloned()).map(|w| format!("\"{w}\"")).collect();
+            let sets: String = unit.env.iter().map(|(k, v)| format!("set \"{k}={v}\" && ")).collect();
+            format!("cmd /c cd /d \"{}\" && {sets}{}", unit.folder.display(), quoted.join(" "))
+        }
+    }
+}
+
+fn argv(words: &[&str]) -> Vec<String> {
+    words.iter().map(ToString::to_string).collect()
+}
+
+/// The commands that start the service after its file is written. `uid` is the user id on a system that has one.
+pub fn install_commands(manager: Manager, unit: &Unit, file: Option<&Path>, uid: u32) -> Vec<Vec<String>> {
+    match manager {
+        Manager::Systemd => vec![argv(&["systemctl", "--user", "daemon-reload"]), vec!["systemctl".into(), "--user".into(), "enable".into(), "--now".into(), format!("{}.service", unit.name)], vec!["systemctl".into(), "--user".into(), "restart".into(), format!("{}.service", unit.name)]],
+        Manager::Launchd => {
+            let file = file.map(|f| f.display().to_string()).unwrap_or_default();
+            vec![vec!["launchctl".into(), "bootout".into(), format!("gui/{uid}"), file.clone()], vec!["launchctl".into(), "bootstrap".into(), format!("gui/{uid}"), file]]
+        }
+        Manager::Schtasks => vec![vec!["schtasks".into(), "/Create".into(), "/F".into(), "/SC".into(), "ONLOGON".into(), "/TN".into(), unit.name.clone(), "/TR".into(), unit_text(manager, unit)], vec!["schtasks".into(), "/Run".into(), "/TN".into(), unit.name.clone()]],
+    }
+}
+
+/// The commands that stop the service before its file goes.
+pub fn remove_commands(manager: Manager, unit: &Unit, file: Option<&Path>, uid: u32) -> Vec<Vec<String>> {
+    match manager {
+        Manager::Systemd => vec![vec!["systemctl".into(), "--user".into(), "disable".into(), "--now".into(), format!("{}.service", unit.name)]],
+        Manager::Launchd => vec![vec!["launchctl".into(), "bootout".into(), format!("gui/{uid}"), file.map(|f| f.display().to_string()).unwrap_or_default()]],
+        Manager::Schtasks => vec![vec!["schtasks".into(), "/End".into(), "/TN".into(), unit.name.clone()], vec!["schtasks".into(), "/Delete".into(), "/F".into(), "/TN".into(), unit.name.clone()]],
+    }
+}
+
+/// The user id, on a system that has one.
+pub fn user_id() -> u32 {
+    #[cfg(unix)]
+    {
+        // SAFETY: getuid has no arguments and cannot fail.
+        unsafe { libc::getuid() }
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
+/// How the commands are run: each one with its words; an error says why it failed.
+pub type Run<'a> = &'a mut dyn FnMut(&[String]) -> Result<(), String>;
+
+/// Writes the unit file and starts the service. A command that fails ends the install with what it said. Starting is tried again
+/// after a `daemon-reload`, so a rerun updates a service that runs.
+pub fn install(manager: Manager, home: &Path, unit: &Unit, run: Run) -> Result<Option<PathBuf>, String> {
+    let file = unit_path(manager, home, unit);
+    if let Some(file) = &file {
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        }
+        std::fs::write(file, unit_text(manager, unit)).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    for (at, command) in install_commands(manager, unit, file.as_deref(), user_id()).iter().enumerate() {
+        // launchctl bootout of an agent that is not there fails, and that is fine
+        let tolerated = manager == Manager::Launchd && at == 0;
+        if let Err(why) = run(command) {
+            if !tolerated {
+                return Err(format!("{}: {why}", command.join(" ")));
+            }
+        }
+    }
+    Ok(file)
+}
+
+/// Stops the service and removes its file. A service that was not running is no error; a scheduled task that cannot be deleted is.
+pub fn remove(manager: Manager, home: &Path, unit: &Unit, run: Run) -> Result<(), String> {
+    let file = unit_path(manager, home, unit);
+    let commands = remove_commands(manager, unit, file.as_deref(), user_id());
+    let last = commands.len().saturating_sub(1);
+    let mut failed = None;
+    for (at, command) in commands.iter().enumerate() {
+        if let Err(why) = run(command) {
+            if at == last {
+                failed = Some(format!("{}: {why}", command.join(" ")));
+            }
+        }
+    }
+    if let Some(file) = &file {
+        match std::fs::remove_file(file) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        }
+        if manager == Manager::Systemd {
+            let _ = run(&argv(&["systemctl", "--user", "daemon-reload"]));
+        }
+    }
+    match failed {
+        Some(why) if manager == Manager::Schtasks => Err(why),
+        _ => Ok(()),
+    }
+}
+
+/// Runs a command for real, and says what it printed when it failed.
+pub fn run_for_real(words: &[String]) -> Result<(), String> {
+    let (program, args) = words.split_first().ok_or("an empty command")?;
+    let out = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let said = String::from_utf8_lossy(if out.stderr.is_empty() { &out.stdout } else { &out.stderr }).trim().lines().next().unwrap_or("").to_string();
+        Err(if said.is_empty() { format!("exit {}", out.status.code().map_or("by a signal".to_string(), |c| c.to_string())) } else { said })
+    }
+}
+
+#[cfg(test)]
+#[path = "service_test.rs"]
+mod tests;

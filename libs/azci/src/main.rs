@@ -45,6 +45,7 @@ mod lanes;
 mod lan;
 mod bundled;
 mod dircache;
+mod service;
 mod ci_files;
 mod https;
 mod keychain;
