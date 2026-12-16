@@ -6,6 +6,7 @@
 // here, and the Worker is given the read token only.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import zlib from "node:zlib";
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -258,7 +259,9 @@ store.clear();
 for (const path of [`/v2/entries/pool/${key}`, `/v2/entries/pool/33-${"00".repeat(24)}`, `/v2/blobs/${blob}/0`, `/v2/blobs/${blob}/9`, "/v2/pool-list", "/v2/pool-list.sig", "/v2/status.json", "/", "/v2/nothing"]) {
   timed(await get(path), path);
 }
-assert.equal((await get(`/v2/entries/pool/${key}`)).headers.get("x-azci-queries"), "1", "an entry is one statement (the fill is kept in memory)");
+response = await get(`/v2/entries/pool/${key}`);
+assert.equal(response.headers.get("x-azci-queries"), "0", "the second request for an entry is answered from the cache of the Worker");
+assert.equal(response.headers.get("x-azci-edge"), "hit");
 
 // the pool list and its signature: one entry of the cache of the Worker, read from the database in ONE request, kept for a minute
 const newer = "azci-cache-pool-list 1 suite 3\nnamespace pool\nserial 5\nissued 2\nsigner 00 3 00\n";
@@ -335,6 +338,115 @@ assert.equal(response.status, 304);
 assert.equal(await dbRequests(), 1);
 assert.equal((await get("/v2/pool-list")).headers.get("x-azci-queries"), "0", "the 304 filled the pair");
 await sql("write-token", [["DELETE FROM pool_lists WHERE serial = 5"]]);
+store.clear();
+
+// the cache of the Worker in front of the database: ten requests for each route, counted at the database. The first answer says `miss`
+// and what it cost; the other nine say `hit` and cost nothing. The count of a found entry goes up on every answer, also on a hit.
+const statementsAsked = async () => (await (await fetch(`${url}/__stats`)).json()).statements;
+const hitsOf = async (k) => Number((await sql("write-token", [["SELECT COALESCE(SUM(n), 0) FROM hits WHERE key = ?1", k]], hitsUrl))[0].response.result.rows[0][0].value);
+const ten = async (path, init = {}) => {
+  await settle();
+  store.clear();
+  clock = 0;
+  await fetch(`${url}/__reset`, { method: "POST", body: "{}" });
+  const answers = [];
+  for (let i = 0; i < 10; i++) {
+    const answer = await get(path, init);
+    await answer.arrayBuffer();
+    await settle();
+    answers.push(answer);
+  }
+  return { answers, statements: await statementsAsked() };
+};
+const edgeKey = "33-" + "ee".repeat(24);
+const edgeDoc = JSON.stringify({ format: 2, key: edgeKey, crate: "tokio", version: "1.0.0" });
+const addEntry = (signer) =>
+  sql("write-token", [["INSERT INTO entries (namespace, key, signer, doc, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at) VALUES ('pool', ?1, ?2, ?3, 'tokio', '1.0.0', 5000, 10, 100, 1, 1)", edgeKey, signer, edgeDoc]]);
+await addEntry("signer-a");
+{
+  const { answers, statements } = await ten(`/v2/entries/pool/${edgeKey}`);
+  assert.deepEqual(answers.map((a) => a.headers.get("x-azci-edge")), ["miss", ...Array(9).fill("hit")]);
+  assert.deepEqual(answers.map((a) => a.headers.get("x-azci-queries")), ["1", ...Array(9).fill("0")]);
+  assert.ok(answers.every((a) => a.status === 200 && /^db;dur=\d+$/.test(a.headers.get("server-timing"))));
+  assert.equal(statements, 2, "ten requests for an entry: one statement for the entry and one for the fill (read once, after the first answer)");
+  assert.equal(answers[0].headers.get("x-azci-cache-fill"), null, "the first answer does not wait for the fill");
+  assert.equal(answers[1].headers.get("x-azci-cache-fill"), "91", "the fill is in the answers that follow");
+  assert.equal(await hitsOf(edgeKey), 10, "the entry is counted on every answer, also the nine from the cache");
+  console.log(`edge: entries, ten requests: ${statements} statements at the database (before the cache: 11, ten for the entry and one for the fill)`);
+  // a request that holds the tag gets 304 from the cache, and is a use of the entry as well
+  const tag = answers[0].headers.get("etag");
+  assert.match(tag, /^"[0-9a-f]{64}"$/);
+  const same = await get(`/v2/entries/pool/${edgeKey}`, { headers: { "if-none-match": tag } });
+  assert.equal(same.status, 304);
+  assert.equal(same.headers.get("x-azci-edge"), "hit");
+  assert.equal(same.headers.get("x-azci-queries"), "0");
+  assert.equal(await same.text(), "");
+  await settle();
+  assert.equal(await hitsOf(edgeKey), 11, "a 304 is a use of the entry");
+  // a second signer adds its entry: readers see it after the minute, not before
+  await addEntry("signer-b");
+  clock += 59_000;
+  assert.equal((await (await get(`/v2/entries/pool/${edgeKey}`)).json()).length, 1, "within the minute the list is the one that was kept");
+  clock += 2_000;
+  response = await get(`/v2/entries/pool/${edgeKey}`);
+  assert.equal(response.headers.get("x-azci-edge"), "miss");
+  assert.equal((await response.json()).length, 2, "after the minute the new entry is there");
+  assert.notEqual(response.headers.get("etag"), tag);
+  await sql("write-token", [["DELETE FROM entries WHERE key = ?1", edgeKey]]);
+  // removed by the owner: gone for readers after the minute (a reader checks every signature, so a minute is the most it believes the old list)
+  clock += 59_000;
+  assert.equal((await get(`/v2/entries/pool/${edgeKey}`)).status, 200);
+  clock += 2_000;
+  assert.equal((await get(`/v2/entries/pool/${edgeKey}`)).status, 404);
+}
+{
+  // a key that has no entry: the answer is kept as well
+  const absent = `/v2/entries/pool/33-${"dd".repeat(24)}`;
+  const { answers, statements } = await ten(absent);
+  assert.ok(answers.every((a) => a.status === 404 && a.headers.get("cache-control") === "no-store"));
+  assert.deepEqual(answers.map((a) => a.headers.get("x-azci-edge")), ["miss", ...Array(9).fill("hit")]);
+  assert.equal(statements, 2, "ten requests for a key that is absent: one statement and the fill");
+  console.log(`edge: an absent key, ten requests: ${statements} statements at the database (before: 11)`);
+}
+{
+  const { answers, statements } = await ten(`/v2/blobs/${blob}/1`);
+  assert.deepEqual(answers.map((a) => a.headers.get("x-azci-edge")), ["miss", ...Array(9).fill("hit")]);
+  assert.ok(answers.every((a) => a.status === 200 && a.headers.get("cache-control") === "public, max-age=31536000, immutable, no-transform"));
+  assert.equal(statements, 2, "ten requests for a part: one statement and the fill");
+  const tag = answers[0].headers.get("etag");
+  assert.equal(tag, `"${createHash("sha256").update(storedParts[1].data).digest("hex")}"`, "the tag of a part is the SHA-256 of its stored bytes");
+  assert.equal(answers[9].headers.get("etag"), tag);
+  const held = await get(`/v2/blobs/${blob}/1`, { headers: { "if-none-match": tag } });
+  assert.equal(held.status, 304);
+  assert.equal(held.headers.get("x-azci-edge"), "hit");
+  console.log(`edge: a part of a file, ten requests: ${statements} statements at the database (before: 2)`);
+}
+for (const path of ["/v2/pool-list", "/v2/pool-list.sig"]) {
+  const { answers, statements } = await ten(path);
+  assert.deepEqual(answers.map((a) => a.headers.get("x-azci-edge")), ["miss", ...Array(9).fill("hit")], path);
+  assert.deepEqual(answers.map((a) => a.headers.get("x-azci-queries")), ["2", ...Array(9).fill("0")], path);
+  assert.equal(statements, 2, `${path}: the pair and the fill in one request`);
+  assert.ok(answers.every((a) => a.headers.get("x-azci-cache-fill") === "91"), `${path}: the fill is in every answer`);
+}
+for (const path of ["/v2/status.json", "/"]) {
+  const { answers, statements } = await ten(path);
+  assert.deepEqual(answers.map((a) => a.headers.get("x-azci-edge")), ["miss", ...Array(9).fill("hit")], path);
+  assert.equal(statements, 3, `${path}: the counts, the crates and the fill in one request`);
+}
+{
+  // an answer from the cache never waits for the fill: when the fill is not known the answer leaves without it and the fill is read after
+  await get(`/v2/entries/pool/${key}`);
+  await settle();
+  store.delete("https://cache.azlin.io/__fill");
+  await fetch(`${url}/__reset`, { method: "POST", body: "{}" });
+  response = await get(`/v2/entries/pool/${key}`);
+  assert.equal(response.headers.get("x-azci-edge"), "hit");
+  assert.equal(response.headers.get("x-azci-queries"), "0");
+  assert.equal(response.headers.get("x-azci-cache-fill"), null);
+  await settle();
+  assert.equal(await statementsAsked(), 1, "the fill is read after it");
+  assert.equal((await get(`/v2/entries/pool/${key}`)).headers.get("x-azci-cache-fill"), "91");
+}
 store.clear();
 
 // no write path: any method but GET is refused, and the token the Worker holds cannot write

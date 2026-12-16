@@ -17,8 +17,9 @@
 // `entries_of` there) and for /v2/blobs/<id>/<seq> (`blob_of`). /v2/status.json and the front page are for people and for
 // `commands.sh`; no function of AzCI asks for them while it compiles.
 //
-// Every answer carries x-azci-cache-fill: the percent of the database that is used (read from its size, looked up at most
-// once a minute). A reader that sees it over 80 prints one line.
+// Every answer carries x-azci-cache-fill when the percent of the database that is used is known (read from its size, looked up at most
+// once a minute; the answer goes out first and the fill is read after it, so an answer from the cache stays away from the database). A reader
+// that sees it over 80 prints one line.
 // Every answer carries `server-timing: db;dur=N` (the milliseconds the Worker waited for the database) and `x-azci-queries: N` (the
 // statements it sent), 0 and 0 for an answer from memory, so a reader can tell the time of the database from the time of the Worker.
 // The status and the front page ask the database once: their statements go out as ONE pipeline request, and the answer is kept in the cache
@@ -26,6 +27,13 @@
 // The pool list and its signature are ONE entry of that cache for a minute (POOL_LIST_SECONDS): the row of the highest serial holds both, it is
 // read together with the fill in one request, and the two routes answer from the same entry, so the list and the signature a reader
 // receives within that minute are of one serial. A new serial reaches readers within a minute.
+// The entries of a key are kept in the cache of the Worker for a minute as well (ENTRY_SECONDS), and so is the answer that a key has none:
+// a signer that adds an entry, or the owner who removes one (`azci cache remove-entries`), reaches readers within that minute, the time the
+// answer already tells a visitor to keep it (`max-age=60`). A part of a file is kept for good: its id is the digest of the file.
+// Every answer that comes from that cache says `x-azci-edge: hit` (and `x-azci-queries: 0`); an answer that was read from the database says
+// `x-azci-edge: miss`. The pool list, the entries and the parts carry an `etag` (the SHA-256 of the bytes) and answer 304 to a matching
+// `if-none-match`. The count of a found entry goes up on EVERY answer that has the entry, also one from the cache: the count is made when
+// the answer is given, whatever the answer was read from.
 //
 // The Worker reads the database with its read-only token (TURSO_READ_URL, TURSO_READ_TOKEN); the commands of `azci cache` on the
 // machine of the owner hold the read-write token. The reader checks every signature with the release key it holds, and a database or
@@ -62,12 +70,20 @@ export default {
   },
 };
 
-// The two headers of every answer: the time and the statements of the database.
+// The headers of every answer: the time and the statements of the database, and where the answer came from (the cache of the Worker, or the
+// database).
 function counted(answer, seen) {
   const headers = new Headers(answer.headers);
   headers.set("server-timing", `db;dur=${seen.ms}`);
   headers.set("x-azci-queries", String(seen.statements));
+  if (seen.statements > 0) headers.set("x-azci-edge", "miss");
+  else if (seen.edge) headers.set("x-azci-edge", "hit");
   return new Response(answer.body, { status: answer.status, headers });
+}
+
+// This answer comes from the cache of the Worker.
+function fromEdge(env) {
+  if (env.seen) env.seen.edge = true;
 }
 
 async function handle(request, env, ctx) {
@@ -94,22 +110,52 @@ async function route(request, env, ctx, pathname) {
   if (pathname === "/v2/status.json") return status(env, ctx);
   if (pathname === "/v2/pool-list" || pathname === "/v2/pool-list.sig") return poolList(request, env, ctx, pathname.endsWith(".sig"));
   const entry = ENTRY.exec(pathname);
-  if (entry) return entries(env, ctx, entry[1]);
+  if (entry) return entries(request, env, ctx, entry[1]);
   const part = PART.exec(pathname);
   if (part) return blobPart(request, env, ctx, part[1], Number(part[2]));
   return plain(404, "There is no such path.");
 }
 
-// The signed documents of one key. Entries can be replaced and evicted, so they are cached for a minute only.
-async function entries(env, ctx, key) {
+// The signed documents of one key. Entries can be replaced and evicted, so the Worker keeps them for a minute only (ENTRY_SECONDS), and the
+// answer that there is none too (a reader then compiles; a signer that adds the entry is seen within the minute). A reader checks the
+// signature of every document and the digest of every file, so a document that is a minute old is at most a minute late.
+const ENTRY_SECONDS = 60;
+
+async function entries(request, env, ctx, key) {
+  const copy = new Request(`https://cache.azlin.io/v2/entries/pool/${key}`);
+  const cached = await caches.default.match(copy);
+  if (cached) {
+    fromEdge(env);
+    if (cached.status !== 200) return plain(404, MISSING);
+    countHit(env, ctx, key);
+    return conditional(request, cached);
+  }
   const rows = await query(env, "SELECT doc, bytes FROM entries WHERE namespace = 'pool' AND key = ?1 ORDER BY signer", [key]);
-  if (rows.length === 0) return plain(404, MISSING);
+  if (rows.length === 0) {
+    ctx.waitUntil(caches.default.put(copy, new Response(`${MISSING}\n`, { status: 404, headers: { "cache-control": `public, max-age=${ENTRY_SECONDS}` } })));
+    return plain(404, MISSING);
+  }
   countHit(env, ctx, key);
   // x-azci-stored: the bytes the database keeps for each entry (its files as stored, and its document), in the order of the documents.
   // A reader that sees an entry that takes longer to fetch than it took to compile compiles the crate and skips the files.
-  return new Response(`[${rows.map((row) => row.doc).join(",")}]`, {
-    headers: { "content-type": "application/json", "cache-control": "public, max-age=60", "x-azci-stored": rows.map((row) => String(row.bytes)).join(",") },
+  const documents = `[${rows.map((row) => row.doc).join(",")}]`;
+  const response = new Response(documents, {
+    headers: {
+      "content-type": "application/json",
+      "cache-control": `public, max-age=${ENTRY_SECONDS}`,
+      "x-azci-stored": rows.map((row) => String(row.bytes)).join(","),
+      etag: await tagOf(Buffer.from(documents, "utf8")),
+    },
   });
+  ctx.waitUntil(caches.default.put(copy, response.clone()));
+  return conditional(request, response);
+}
+
+// The answer, or 304 when the request holds its tag.
+function conditional(request, response) {
+  const tag = response.headers.get("etag");
+  if (!matches(request.headers.get("if-none-match"), tag)) return response;
+  return new Response(null, { status: 304, headers: { etag: tag, "cache-control": response.headers.get("cache-control") } });
 }
 
 // One hit of an entry is `n + 1` in the row of (day, key) of a SECOND database that holds the counters only: the key of the
@@ -148,29 +194,32 @@ async function pruneHits(env) {
 }
 
 // One part of a blob. The id is the digest of the whole file, so the part is immutable: the cache of Cloudflare keeps it and
-// the database is asked once.
+// the database is asked once. Its etag is the SHA-256 of the stored bytes.
 async function blobPart(request, env, ctx, id, seq) {
-  const key = new Request(new URL(request.url).toString());
-  let found = await caches.default.match(key);
-  if (!found) {
-    const rows = await query(env, "SELECT data, parts, encoding, plain FROM blob_chunks WHERE id = ?1 AND seq = ?2", [id, seq]);
-    if (rows.length === 0) return plain(404, "There is no such file part.");
-    // The stored bytes go out as they are: the part is zstd or plain bytes in the row, named in x-azci-encoding, and the reader decodes it
-    // into a buffer of x-azci-plain-size bytes. The header no-transform keeps a cache or a proxy from
-    // decoding or recoding it on the way.
-    found = new Response(rows[0].data, {
-      headers: {
-        "content-type": "application/octet-stream",
-        "cache-control": "public, max-age=31536000, immutable, no-transform",
-        "x-azci-parts": String(rows[0].parts),
-        "x-azci-encoding": String(rows[0].encoding),
-        "x-azci-plain-size": String(rows[0].plain),
-        "x-content-type-options": "nosniff",
-      },
-    });
-    ctx.waitUntil(caches.default.put(key, found.clone()));
+  const key = new Request(`https://cache.azlin.io/v2/blobs/${id}/${seq}`);
+  const cached = await caches.default.match(key);
+  if (cached) {
+    fromEdge(env);
+    return conditional(request, cached);
   }
-  return found;
+  const rows = await query(env, "SELECT data, parts, encoding, plain FROM blob_chunks WHERE id = ?1 AND seq = ?2", [id, seq]);
+  if (rows.length === 0) return plain(404, "There is no such file part.");
+  // The stored bytes go out as they are: the part is zstd or plain bytes in the row, named in x-azci-encoding, and the reader decodes it
+  // into a buffer of x-azci-plain-size bytes. The header no-transform keeps a cache or a proxy from
+  // decoding or recoding it on the way.
+  const found = new Response(rows[0].data, {
+    headers: {
+      "content-type": "application/octet-stream",
+      "cache-control": "public, max-age=31536000, immutable, no-transform",
+      "x-azci-parts": String(rows[0].parts),
+      "x-azci-encoding": String(rows[0].encoding),
+      "x-azci-plain-size": String(rows[0].plain),
+      "x-content-type-options": "nosniff",
+      etag: await tagOf(rows[0].data),
+    },
+  });
+  ctx.waitUntil(caches.default.put(key, found.clone()));
+  return conditional(request, found);
 }
 
 // The pool list and its signature, from ONE entry of the cache of the Worker: the row of the highest serial, with the SHA-256 tag of each file.
@@ -181,7 +230,10 @@ const POOL_SQL = "SELECT serial, text, sig FROM pool_lists ORDER BY serial DESC 
 async function poolPair(env, ctx) {
   const key = new Request("https://cache.azlin.io/__pool-list");
   const cached = await caches.default.match(key);
-  if (cached) return cached.json();
+  if (cached) {
+    fromEdge(env);
+    return cached.json();
+  }
   const statements = [[POOL_SQL]];
   const fillKnown = (await cachedFill(env)) !== undefined;
   if (!fillKnown) statements.push([FILL_SQL]);
@@ -262,14 +314,16 @@ async function fill(env, ctx) {
   return percent;
 }
 
+// The fill goes into the answer when it is known (from this request or from the cache of the Worker). The answer goes out first: when the fill
+// is unknown it is read for the next answer, after this one went out, so a request that the cache can answer stays away from the database.
 async function withFill(answer, env, ctx) {
-  let percent = null;
-  try {
-    percent = await fill(env, ctx);
-  } catch {
-    // the fill header is left out while the database is silent
+  const percent = await cachedFill(env);
+  if (percent === undefined) {
+    const later = Object.create(env);
+    later.seen = undefined;
+    ctx.waitUntil(fill(later, ctx).catch(() => {}));
   }
-  if (percent === null) return answer;
+  if (percent === undefined || percent === null) return answer;
   const headers = new Headers(answer.headers);
   headers.set("x-azci-cache-fill", String(percent));
   return new Response(answer.body, { status: answer.status, headers });
@@ -315,7 +369,10 @@ function kept(cached) {
 async function status(env, ctx) {
   const key = new Request("https://cache.azlin.io/v2/status.json");
   const cached = await caches.default.match(key);
-  if (cached) return kept(cached);
+  if (cached) {
+    fromEdge(env);
+    return kept(cached);
+  }
   const { data, percent } = await numbers(env, ctx);
   const response = new Response(JSON.stringify({ format: 2, fill_percent: percent, hits: "counted for each entry key and day in a second database; azci cache evict reads the sums", ...data }), {
     headers: { "content-type": "application/json", "cache-control": `public, max-age=${FRONT_SECONDS}` },
@@ -327,7 +384,10 @@ async function status(env, ctx) {
 async function front(request, env, ctx) {
   const key = new Request(new URL(request.url).toString());
   const cached = await caches.default.match(key);
-  if (cached) return request.method === "HEAD" ? new Response(null, kept(cached)) : kept(cached);
+  if (cached) {
+    fromEdge(env);
+    return request.method === "HEAD" ? new Response(null, kept(cached)) : kept(cached);
+  }
   const { data, percent } = await numbers(env, ctx);
   const response = new Response(page(data, percent), {
     headers: {
