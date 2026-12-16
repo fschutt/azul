@@ -716,7 +716,7 @@ fn fake_azci(dir: &Path) -> PathBuf {
     let code = c(99);
     fs::write(
         &exe,
-        format!("#!/bin/sh\necho \"$@\" > \"$AZCI_CI_CODE_FILE.args\"\necho {code} > \"$AZCI_CI_CODE_FILE\"\necho '{{\"result\":\"passed\",\"steps\":[],\"caches\":[{{\"key\":\"k1\",\"what\":\"hit: 5 bytes restored\"}}]}}'\necho 'tools: this run uses jq' >&2\necho a line of the log >&2\nexit 0\n"),
+        format!("#!/bin/sh\necho \"$@\" > \"$AZCI_CI_CODE_FILE.args\"\necho \"[$GITHUB_EVENT_NAME] [$GITHUB_REF] [$GITHUB_REF_NAME]\" > \"$AZCI_CI_CODE_FILE.env\"\necho {code} > \"$AZCI_CI_CODE_FILE\"\necho '{{\"result\":\"passed\",\"steps\":[],\"caches\":[{{\"key\":\"k1\",\"what\":\"hit: 5 bytes restored\"}}]}}'\necho 'tools: this run uses jq' >&2\necho a line of the log >&2\nexit 0\n"),
     )
     .unwrap();
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
@@ -725,11 +725,16 @@ fn fake_azci(dir: &Path) -> PathBuf {
 
 #[cfg(unix)]
 fn run_fake(name: &str, no_cache: bool) -> (Done, String, PathBuf) {
+    run_fake_for(name, no_cache, None, None)
+}
+
+#[cfg(unix)]
+fn run_fake_for(name: &str, no_cache: bool, event: Option<&str>, reference: Option<&str>) -> (Done, String, PathBuf) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-{name}-{}", std::process::id()));
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(run.join("art/build")).unwrap();
-    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache };
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(str::to_string) };
     let mut job = entry("test[linux]", &["build", "unseen"]);
     job.key = "test".to_string();
     job.file = PathBuf::from("/w/rust.yml");
@@ -779,10 +784,39 @@ fn no_cache_is_given_on_to_the_job() {
 
 #[cfg(unix)]
 #[test]
+fn the_event_and_the_ref_of_the_run_reach_the_job_as_github_variables() {
+    let (_, _, run) = run_fake_for("spawnref", false, Some("pull_request"), Some("refs/heads/feature/x"));
+    let seen = fs::read_to_string(run.join("test_linux_.code.env")).unwrap();
+    assert_eq!(seen.trim(), "[pull_request] [refs/heads/feature/x] [feature/x]");
+    let (_, _, bare) = run_fake_for("spawnbare", false, None, None);
+    let seen = fs::read_to_string(bare.join("test_linux_.code.env")).unwrap();
+    assert_eq!(seen.trim(), "[] [] []", "a run of files gives the job empty values");
+}
+
+#[test]
+fn the_ref_of_a_run_is_a_full_ref_of_a_branch_or_a_tag() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-fullref-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").arg("-C").arg(&dir).args(["-c", "user.name=t", "-c", "user.email=t@example.org"]).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&["tag", "v1"]);
+    git(&["branch", "work"]);
+    assert_eq!(full_ref(&dir, "refs/heads/main"), "refs/heads/main");
+    assert_eq!(full_ref(&dir, "work"), "refs/heads/work");
+    assert_eq!(full_ref(&dir, "v1"), "refs/tags/v1");
+    assert_eq!(full_ref(&dir, "elsewhere"), "refs/heads/elsewhere");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_program_that_is_not_there_is_a_job_that_did_not_start() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-nospawn-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false };
+    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false, event: None, reference: None };
     let why = spawner.start(&entry("a", &[]), &[]).err().unwrap();
     assert!(why.contains("not-there"), "{why}");
 }

@@ -40,6 +40,12 @@ pub fn add(variables: &mut Vec<(String, String)>, checkout: &Path) {
             "GITHUB_REF",
             given("GITHUB_REF").or_else(|| git(&["symbolic-ref", "-q", "HEAD"])),
         ),
+        ("GITHUB_EVENT_NAME", given("GITHUB_EVENT_NAME")),
+        (
+            "GITHUB_REF_NAME",
+            given("GITHUB_REF_NAME")
+                .or_else(|| given("GITHUB_REF").or_else(|| git(&["symbolic-ref", "-q", "HEAD"])).map(|reference| ref_name(&reference))),
+        ),
         ("GITHUB_ENV", Some(ENV_FILE.to_string())),
         ("GITHUB_OUTPUT", Some(OUTPUT_FILE.to_string())),
     ];
@@ -51,6 +57,17 @@ pub fn add(variables: &mut Vec<(String, String)>, checkout: &Path) {
             variables.push((name.to_string(), value));
         }
     }
+}
+
+/// The short name of a ref, as `GITHUB_REF_NAME` says it: `master` for `refs/heads/master`, `v1` for `refs/tags/v1`, `7/merge` for
+/// `refs/pull/7/merge`. Any other text stays as it is.
+pub fn ref_name(reference: &str) -> String {
+    for kind in ["refs/heads/", "refs/tags/", "refs/pull/"] {
+        if let Some(rest) = reference.strip_prefix(kind) {
+            return rest.to_string();
+        }
+    }
+    reference.to_string()
 }
 
 /// `owner/name` from the address of a repository on GitHub. A name or a token in front of
