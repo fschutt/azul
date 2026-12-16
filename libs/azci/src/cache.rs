@@ -11,7 +11,7 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -265,11 +265,7 @@ pub fn default_limit(dir: &Path) -> u64 {
             None => break,
         }
     }
-    let out = Command::new("df").arg("-Pk").arg(at).stderr(Stdio::null()).output();
-    let kilobytes = out
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|text| text.lines().nth(1).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()));
+    let kilobytes = crate::system::disk_kb(at).map(|(total, _)| total);
     kilobytes.map_or(FALLBACK_LIMIT_BYTES, |kb| kb.saturating_mul(1024) / 100 * DISK_PERCENT)
 }
 

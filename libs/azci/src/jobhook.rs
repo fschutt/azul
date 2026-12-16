@@ -908,7 +908,7 @@ fn run_script(cx: &Cx, job: &Job, script: &Path, event: Event, digest: &str, tai
             Ok(None) if began.elapsed() >= cx.hook_timeout => {
                 let _ = child.kill();
                 // the processes the script started are in its group
-                let _ = Command::new("kill").arg("-KILL").arg("--").arg(format!("-{}", child.id())).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+                crate::system::kill_group(child.id());
                 let _ = child.wait();
                 return format!("exec {}: stopped after {} s, it did not end", script.display(), cx.hook_timeout.as_secs());
             }

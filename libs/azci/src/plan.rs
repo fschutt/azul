@@ -18,7 +18,6 @@ use std::{
     fmt::Write as _,
     fs,
     path::Path,
-    process::Command,
     thread,
 };
 
@@ -527,13 +526,7 @@ pub(crate) fn memory_mb() -> u64 {
             return kb >> 10;
         }
     }
-    Command::new("sysctl")
-        .args(["-n", "hw.memsize"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
-        .map_or(0, |bytes| bytes >> 20)
+    crate::system::memory_bytes().map_or(0, |bytes| bytes >> 20)
 }
 
 /// The tools of the local tool cache.

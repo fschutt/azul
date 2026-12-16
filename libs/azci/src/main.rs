@@ -74,6 +74,7 @@ mod secrets;
 mod shell;
 mod speculate;
 mod split;
+mod system;
 mod static_reading;
 mod step_class;
 mod stepwise;

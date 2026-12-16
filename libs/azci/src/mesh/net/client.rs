@@ -124,9 +124,9 @@ pub fn hostname() -> String {
             }
         }
     }
-    match std::process::Command::new("hostname").output() {
-        Ok(out) if out.status.success() => clean_name(String::from_utf8_lossy(&out.stdout).trim()),
-        _ => "machine".to_string(),
+    match crate::system::host_name() {
+        Some(name) => clean_name(&name),
+        None => "machine".to_string(),
     }
 }
 

@@ -552,14 +552,7 @@ fn remove_files(path: &Path) {
 
 /// Ends the process group of the guest.
 fn kill_group(pid: u32) {
-    let _ = std::process::Command::new("kill")
-        .arg("-KILL")
-        .arg("--")
-        .arg(format!("-{pid}"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    crate::system::kill_group(pid);
 }
 
 /// The guest while it runs: when this is dropped, its whole process group is ended.

@@ -14,7 +14,7 @@
 //! it comes here), then this file, then a tenth of the disk. A value out of range is brought into it and told on
 //! stderr; a file that is no TOML is told and left alone. Nothing here crashes.
 
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path};
 
 use crate::job::Store;
 
@@ -132,13 +132,7 @@ fn disk_columns(dir: &Path) -> Option<(u64, u64)> {
     while !at.exists() {
         at = at.parent()?;
     }
-    let out = Command::new("df").arg("-Pk").arg(at).stderr(std::process::Stdio::null()).output().ok()?;
-    let text = String::from_utf8(out.stdout).ok()?;
-    let line = text.lines().nth(1)?;
-    let fields: Vec<&str> = line.split_whitespace().collect();
-    let total = fields.get(1)?.parse::<u64>().ok()?;
-    let free = fields.get(3)?.parse::<u64>().ok()?;
-    Some((total, free))
+    crate::system::disk_kb(at)
 }
 
 /// A disk maximum in MB brought into its range for the disk `dir` is on: the floor, and 90 percent of the disk. The

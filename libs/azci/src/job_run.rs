@@ -18,7 +18,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde_json::{json, Value};
@@ -414,33 +414,20 @@ impl Exec for NativeExec {
         let log = self.work.join(WORK).join(format!("log.{}", self.count));
         let file = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let errors = file.try_clone().map_err(|e| e.to_string())?;
-        let limited = Command::new("timeout").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
-        let mut process = if limited {
-            let mut p = Command::new("timeout");
-            p.arg("--kill-after=10").arg(limit_s.to_string()).arg("bash").arg("-c").arg(command);
-            p
-        } else {
-            let mut p = Command::new("bash");
-            p.arg("-c").arg(command);
-            p
-        };
+        let mut process = Command::new("bash");
+        process.arg("-c").arg(command);
         for (name, _) in std::env::vars() {
             if withheld(&name) {
                 process.env_remove(&name);
             }
         }
         let began = Instant::now();
-        let status = process
-            .current_dir(&self.work)
-            .stdin(Stdio::null())
-            .stdout(file)
-            .stderr(errors)
-            .status()
-            .map_err(|e| format!("starting bash: {e}"))?;
+        process.current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
+        let exit = crate::system::run_limited(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}"))?;
         let ms = began.elapsed().as_millis() as u64;
         let tail = tail_of(&log);
         let _ = fs::remove_file(&log);
-        Ok(Ran { exit: status.code(), ms, tail })
+        Ok(Ran { exit, ms, tail })
     }
 }
 

@@ -77,9 +77,14 @@ iroh = { version = "1.2", default-features = false, features = ["tls-ring"], opt
 iroh-mdns-address-lookup = { version = "0.6.1", optional = true }
 n0-future = { version = "0.3", optional = true }
 
-# macOS reads the processes of a step with libproc and the disk with statvfs, not with `ps` and `df`.
-[target.'cfg(target_os = "macos")'.dependencies]
+# The disk (statvfs), the name of the machine, the memory (sysctlbyname) and the process groups are read with calls of the system,
+# not with `df`, `hostname`, `sysctl` and `kill`; macOS reads the processes of a step with libproc, not with `ps`.
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# Windows: the free space of a disk. windows-sys 0.61.2 is in Cargo.lock already (azlin-storage and others use it).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 # `CountingKeyring`: the tests of the gate count what reaches a keyring.

@@ -841,6 +841,7 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "turso-azul",
  "ureq",
+ "windows-sys 0.61.2",
  "zstd 0.14.5",
 ]
 

@@ -650,8 +650,7 @@ fn own_address() -> Option<Ipv4Addr> {
 }
 
 fn hostname() -> Option<String> {
-    let out = Command::new("hostname").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    crate::system::host_name()
 }
 
 /// `azci node announce [--name N] [--ssh-port P]`: until it is stopped.
