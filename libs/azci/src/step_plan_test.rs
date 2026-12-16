@@ -43,16 +43,19 @@ fn run_of(root: &Path, scope: Scope) -> Run {
 struct Listed {
     entries: Vec<String>,
     restored: Vec<(String, Scope, bool)>,
+    /// For each restore: whether the output of the first restore was in the work copy when it ran.
+    in_place: Vec<(String, bool)>,
     saved: Vec<String>,
     refuse_save: Option<String>,
     notes: Vec<String>,
 }
 
 impl Cache for Listed {
-    fn restore(&mut self, step: &StepSpec, run: &Run, staging: &Path) -> Outcome {
+    fn restore(&mut self, step: &StepSpec, run: &Run, into: &Path) -> Outcome {
         self.restored.push((step.name.clone(), run.scope, run.busts(&step.name)));
+        self.in_place.push((step.name.clone(), run.root.join("target/codegen/made.txt").is_file()));
         if self.entries.contains(&step.name) && !run.busts(&step.name) {
-            let folder = staging.join(&step.outputs[0]);
+            let folder = into.join(&step.outputs[0]);
             fs::create_dir_all(&folder).unwrap();
             fs::write(folder.join("made.txt"), "from the cache").unwrap();
             Outcome { hit: true, key: format!("key-{}", step.name), scope: run.scope, reason: "entry of the scope push".to_string() }
@@ -221,37 +224,38 @@ fn the_facts_of_a_restore_are_four_values_for_each_step_that_has_an_id() {
 #[test]
 fn a_hit_puts_its_files_in_the_staging_folder_and_they_go_into_the_work_copy() {
     let root = scratch("restore");
+    let (work, staging) = (root.join("work"), root.join("staging"));
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&staging).unwrap();
     let plan = plan_of(&read_with(FLOW, &[]));
     let mut cache = Listed { entries: vec!["codegen".to_string()], ..Listed::default() };
-    let staging = root.join("staging");
-    fs::create_dir_all(&staging).unwrap();
-    let done = restore_all(&plan, &mut cache, &run_of(&root, Scope::Push), &staging);
+    let done = restore_all(&plan, &mut cache, &run_of(&work, Scope::Push), &staging);
     assert_eq!(done.len(), 1);
     assert!(done[0].outcome.hit);
     assert_eq!(cache.restored, [("codegen".to_string(), Scope::Push, false)]);
-    let work = root.join("work");
-    fs::create_dir_all(&work).unwrap();
-    into_work(&staging, &work).unwrap();
     assert_eq!(fs::read_to_string(work.join("target/codegen/made.txt")).unwrap(), "from the cache");
-    assert!(!staging.exists(), "the staging folder is removed");
-    // a restore that missed leaves the staging folder empty, and a staging folder that is gone is accepted
+    assert!(!staging.join("codegen").exists(), "the staging folder of the step is removed");
+    // a restore that missed leaves the work copy as it was
+    let other = root.join("work2");
+    fs::create_dir_all(&other).unwrap();
     let mut empty = Listed::default();
-    fs::create_dir_all(&staging).unwrap();
-    let done = restore_all(&plan, &mut empty, &run_of(&root, Scope::Pr), &staging);
+    let done = restore_all(&plan, &mut empty, &run_of(&other, Scope::Pr), &staging);
     assert!(!done[0].outcome.hit);
     assert_eq!(done[0].line(), "azci step-cache: codegen: miss: the key is new");
-    into_work(&staging, &work).unwrap();
-    into_work(&staging, &work).unwrap();
+    assert!(!other.join("target").exists());
+    // a staging folder that is gone is accepted
+    into_work(&staging.join("gone"), &work).unwrap();
 }
 
 #[test]
 fn a_restore_of_a_name_that_is_busted_misses_and_the_run_says_so() {
     let root = scratch("bust");
+    let (work, staging) = (root.join("work"), root.join("staging"));
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&staging).unwrap();
     let plan = plan_of(&read_with(FLOW, &[]));
     let mut cache = Listed { entries: vec!["codegen".to_string()], ..Listed::default() };
-    let staging = root.join("staging");
-    fs::create_dir_all(&staging).unwrap();
-    let mut run = run_of(&root, Scope::Push);
+    let mut run = run_of(&work, Scope::Push);
     run.busted = vec!["codegen".to_string()];
     let done = restore_all(&plan, &mut cache, &run, &staging);
     assert!(!done[0].outcome.hit);
@@ -260,7 +264,7 @@ fn a_restore_of_a_name_that_is_busted_misses_and_the_run_says_so() {
     assert!(run.busts("codegen") && run.busts("anything"));
     run.busted = vec!["other".to_string()];
     assert!(!run.busts("codegen"));
-    assert!(!run_of(&root, Scope::Pr).busts("codegen"));
+    assert!(!run_of(&work, Scope::Pr).busts("codegen"));
 }
 
 fn report_of(plan: &Plan) -> Report {
@@ -438,17 +442,19 @@ fn the_two_commands_are_refused_inside_a_step_and_say_where_they_belong() {
 }
 
 #[test]
-fn the_staging_folder_of_the_restores_is_shared_by_the_steps_of_a_job() {
+fn a_later_restore_reads_its_deps_with_the_outputs_of_the_restores_that_ran_first_in_place() {
     let root = scratch("two");
+    let (work, staging) = (root.join("work"), root.join("staging"));
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(&staging).unwrap();
     let text = FLOW.replace("- run: echo done", "- id: dg\n        run: azci cache step restore docs --deps api.json --outputs target/docs\n      - run: echo done");
     let plan = plan_of(&read_with(&text, &[]));
     assert_eq!(restores_of(&plan).len(), 2);
     let mut cache = Listed { entries: vec!["codegen".to_string(), "docs".to_string()], ..Listed::default() };
-    let staging = root.join("staging");
-    fs::create_dir_all(&staging).unwrap();
-    let done = restore_all(&plan, &mut cache, &run_of(&root, Scope::Push), &staging);
+    let done = restore_all(&plan, &mut cache, &run_of(&work, Scope::Push), &staging);
     assert_eq!(done.iter().map(|d| (d.number, d.name.as_str(), d.outcome.hit)).collect::<Vec<_>>(), [(1, "codegen", true), (4, "docs", true)]);
-    assert!(staging.join("target/codegen/made.txt").is_file() && staging.join("target/docs/made.txt").is_file());
+    assert_eq!(cache.in_place, [("codegen".to_string(), false), ("docs".to_string(), true)]);
+    assert!(work.join("target/codegen/made.txt").is_file() && work.join("target/docs/made.txt").is_file());
     let facts = facts_of(&done);
     assert!(facts.contains(&("steps.dg.outputs.hit".to_string(), "true".to_string())));
     assert_eq!(facts.len(), 8);

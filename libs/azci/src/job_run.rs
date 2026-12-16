@@ -1331,12 +1331,14 @@ fn run_with_step_cache(
     if step_plan::restores_of(plan0).is_empty() && !plan0.steps.iter().any(|s| matches!(s.act, Act::SaveStep { .. })) {
         return Ok(run(plan0, job0, uploads, exec, options, found));
     }
-    let run_info = step_plan::Run::of(ask.root, busted);
+    let mut run_info = step_plan::Run::of(ask.root, busted);
+    // the files of the deps are read in the work copy of the job, and the outputs come to it and are kept from it
+    run_info.root = exec.work();
     let mut cache = step_plan::open_cache(Some(store));
     let staging = store.root.join("step-staging").join(std::process::id().to_string());
     fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
     let done = step_plan::restore_all(plan0, &mut *cache, &run_info, &staging);
-    step_plan::into_work(&staging, &exec.work())?;
+    let _ = fs::remove_dir_all(&staging);
     for item in &done {
         crate::say(&item.line());
     }

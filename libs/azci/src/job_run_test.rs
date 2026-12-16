@@ -701,3 +701,27 @@ fn a_restore_step_is_provided_with_the_line_of_its_restore_and_a_save_step_waits
     let report = run(&plan, job, &uploads, &mut exec, &options, &[]);
     assert_eq!(report.steps[0].reason, said);
 }
+
+#[test]
+fn restored_outputs_survive_the_checkout_step_and_the_steps_that_follow() {
+    let text = "
+jobs:
+  j:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - id: cg
+        run: azci cache step restore codegen --deps api.json --outputs target/codegen
+      - run: echo build
+";
+    let workflow = of(text);
+    let plan = plan(&workflow, job_of(&workflow, "j"), Unknown::Skip, Path::new("/there-is-none")).unwrap();
+    let mut exec = Fake::new("restore-survives", Place::Native, Vec::new());
+    let made = exec.work.join("target/codegen/made.txt");
+    fs::create_dir_all(made.parent().unwrap()).unwrap();
+    fs::write(&made, "from the cache").unwrap();
+    let report = run(&plan, job_of(&workflow, "j"), &ready::uploads(&workflow), &mut exec, &Options::default(), &[]);
+    assert_eq!(report.steps[0].state, StepState::Provided);
+    assert_eq!(fs::read_to_string(&made).unwrap(), "from the cache");
+    assert_eq!(exec.commands.len(), 1, "{:?}", exec.commands);
+}
