@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::{
     cache::{self, LocalStore, RemoteStore, SshTransport},
-    cache_help, cache_http, cache_meta, cache_store, cache_trust,
+    cache_helper, cache_help, cache_http, cache_meta, cache_store, cache_trust,
     job::Store,
     node::Node,
     rustc_cache::{self, Config},
@@ -518,8 +518,24 @@ fn remote_line(config: &Config) -> String {
     format!("shared cache: {}, a request waits at most {} s (the first request of a process {} s), {state}; the host counts the hits of each entry (azci cache evict reads them)", remote.url, remote.seconds, remote.seconds * cache_http::FIRST_WAIT_FACTOR)
 }
 
+/// `azci cache helper`: serves the builds of this cache folder until it has been idle for the time given.
+fn helper_command(args: &[String]) -> Result<u8, String> {
+    let config = config_of(args)?;
+    let idle = match option_value(args, "--idle-s")? {
+        Some(text) => Some(text.parse::<u64>().map_err(|_| format!("--idle-s {text:?} is no number of seconds"))?),
+        None => None,
+    };
+    let get = |name: &str| config.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    cache_helper::run(&get, &config.dir, idle, cache_trust::release_key().is_ok())
+}
+
 fn env_lines(args: &[String]) -> Result<u8, String> {
     let config = config_of(args)?;
+    // the helper of the folder is started before the build, so that the first crates find it
+    let get = |name: &str| config.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    if let Some(remote) = cache_http::remote_from(&get, cache_trust::release_key().is_ok()) {
+        let _ = cache_helper::sender_for(&get, &config.dir, &remote);
+    }
     let exe = std::env::current_exe().map_err(|e| format!("no path of AzCI: {e}"))?;
     say(&format!("export RUSTC_WRAPPER={}", exe.display()));
     say(&format!("export AZCI_CACHE_DIR={}", config.dir.display()));
@@ -632,6 +648,7 @@ fn dispatch(store: &Store, name: &str, rest: &[String]) -> Result<u8, String> {
         "remove-entries" => cache_store::command(cache_store::Verb::RemoveEntries, rest),
         "suggest" => suggest_command(rest),
         "sync" => sync(store, rest),
+        "helper" => helper_command(rest),
         "gc" => {
             let config = config_of(rest)?;
             let local = LocalStore::open(&config.dir, config.limit_bytes)?;

@@ -19,6 +19,7 @@ mod cache;
 mod cache_cmd;
 mod cache_db;
 mod cache_encoding;
+mod cache_helper;
 mod cache_help;
 mod cache_hits;
 mod cache_http;

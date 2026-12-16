@@ -38,6 +38,7 @@ pub struct Call<'a> {
 }
 
 /// What came back.
+#[derive(Debug)]
 pub struct Reply {
     pub status: u16,
     /// Seconds, from `Retry-After`.

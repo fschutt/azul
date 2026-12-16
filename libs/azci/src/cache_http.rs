@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use crate::{
     cache::{self, CacheStore, Entry},
-    cache_encoding,
+    cache_encoding, cache_helper,
     cache_store,
     cache_trust::{self, MOST_CANDIDATES, MOST_POOL_LIST_BYTES},
     https::{self, Call, Reply},
@@ -119,7 +119,12 @@ pub fn store_from(get: &dyn Fn(&str) -> Option<String>, dir: &Path, strict: bool
     let release = cache_trust::release_key().ok();
     let remote = remote_from(get, release.is_some())?;
     let own_list = get("AZCI_CACHE_POOL_LIST").is_some_and(|v| !v.is_empty());
-    Some(HttpStore::new(remote, dir, strict, release, !own_list))
+    let store = HttpStore::new(remote.clone(), dir, strict, release, !own_list);
+    // a helper of this cache folder that is running holds the connection; one that is not is started for the builds that follow
+    Some(match cache_helper::sender_for(get, dir, &remote) {
+        Some(via) => store.with_sender(Box::new(via)),
+        None => store,
+    })
 }
 
 /// The line of `azci cache stats` for the requests of this machine to the shared cache, from `http.log` in the cache folder: how many, how
@@ -156,6 +161,54 @@ pub fn host_of(url: &str) -> String {
     url.split("://").nth(1).unwrap_or(url).split('/').next().unwrap_or(url).to_string()
 }
 
+/// Who sends the requests of a store.
+pub trait Sender: Send + Sync {
+    /// One request, with the policy of reaching the host: the first request waits three times the wait of the call, and a request that got
+    /// no answer is made once more.
+    fn send(&self, call: &Call) -> Result<Reply, String>;
+
+    /// How long the host is to be left alone after a failure, when the sender knows (a helper that has seen it fail for a while).
+    fn back_off_s(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// The wrapper's own requests, on one agent that is kept.
+pub struct Direct {
+    client: https::Client,
+    asked: AtomicBool,
+}
+
+impl Direct {
+    pub fn new(client: https::Client) -> Direct {
+        Direct { client, asked: AtomicBool::new(false) }
+    }
+}
+
+impl Sender for Direct {
+    fn send(&self, call: &Call) -> Result<Reply, String> {
+        policy_send(&self.client, call, !self.asked.swap(true, Ordering::SeqCst))
+    }
+}
+
+/// One request with the policy: when `first` is set the wait is three times the wait of the call (a host that was idle answers late); a
+/// request that gets no answer, or a status of 500 or more, is made once more with what is left of its wait, so a host that is down costs
+/// one wait and not two.
+pub fn policy_send(client: &https::Client, call: &Call, first: bool) -> Result<Reply, String> {
+    let wait = call.seconds * if first { FIRST_WAIT_FACTOR } else { 1 };
+    let started = Instant::now();
+    let mut asked = Call { seconds: wait, ..*call };
+    let mut sent = client.send(&asked);
+    if sent.as_ref().map_or(true, |reply| reply.status >= 500) {
+        let left = wait.saturating_sub(started.elapsed().as_secs_f64().ceil() as u64);
+        if left >= 1 {
+            asked.seconds = left;
+            sent = client.send(&asked);
+        }
+    }
+    sent
+}
+
 /// The shared cache, read over HTTPS.
 pub struct HttpStore {
     remote: Remote,
@@ -164,11 +217,10 @@ pub struct HttpStore {
     release: Option<VerifyKeys>,
     manage_pool_list: bool,
     clock: Box<dyn Fn() -> u64>,
-    /// The one agent of this store: its pool keeps the connections, so the requests of a lookup share them (the log is `http.log`).
-    client: https::Client,
+    /// Who sends the requests: the wrapper itself on one agent that is kept (its pool keeps the connections, the log is `http.log`), or the
+    /// helper of this cache folder.
+    sender: Box<dyn Sender>,
     down: Cell<bool>,
-    /// A request of this process was made.
-    asked: Cell<bool>,
     pool_done: Cell<bool>,
     said: Cell<u32>,
     /// The sizes the entries of this run declare for their files: a part is read as long as the file says, and no longer.
@@ -200,15 +252,20 @@ impl HttpStore {
             release,
             manage_pool_list,
             clock: Box::new(cache::now_s),
-            client: https::Client::new(0).logged(dir.join("http.log")),
+            sender: Box::new(Direct::new(https::Client::new(0).logged(dir.join("http.log")))),
             down: Cell::new(false),
-            asked: Cell::new(false),
             pool_done: Cell::new(false),
             said: Cell::new(0),
             declared: RefCell::new(HashMap::new()),
             notes: RefCell::new(Vec::new()),
             limited_said: Cell::new(false),
         }
+    }
+
+    /// The same store, its requests sent by `sender` (the helper of the cache folder).
+    pub fn with_sender(mut self, sender: Box<dyn Sender>) -> HttpStore {
+        self.sender = sender;
+        self
     }
 
     /// For tests: the time of the clock the markers go by.
@@ -296,10 +353,12 @@ impl HttpStore {
             return;
         }
         let _ = fs::create_dir_all(&self.dir);
-        let _ = fs::write(self.down_marker(), (now + BACK_OFF_S).to_string());
+        // a helper that has seen the host fail for a while names a longer back-off than the first minute
+        let seconds = self.sender.back_off_s().unwrap_or(BACK_OFF_S).max(BACK_OFF_S);
+        let _ = fs::write(self.down_marker(), (now + seconds).to_string());
         let why: String = why.chars().take(160).collect();
         self.say_line(&format!(
-            "AzCI: {} was not reachable ({why}); the crates are compiled without it for the next {BACK_OFF_S} seconds",
+            "AzCI: {} was not reachable ({why}); the crates are compiled without it for the next {seconds} seconds",
             host_of(&self.remote.url)
         ));
     }
@@ -328,20 +387,8 @@ impl HttpStore {
             return Ok(None);
         }
         let url = format!("{}{path}", self.remote.url);
-        // the first request of a process may wait three times as long; a request that gets no answer (or a status of 500 or more) is made
-        // once more with what is left of its wait, so a host that is down costs one wait and not two
-        let wait = self.remote.seconds * if self.asked.replace(true) { 1 } else { FIRST_WAIT_FACTOR };
-        let started = Instant::now();
-        let mut call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: wait, most, redirects: 0 };
-        let mut sent = self.client.send(&call);
-        if sent.as_ref().map_or(true, |reply| reply.status >= 500) {
-            let left = wait.saturating_sub(started.elapsed().as_secs_f64().ceil() as u64);
-            if left >= 1 {
-                call.seconds = left;
-                sent = self.client.send(&call);
-            }
-        }
-        let reply = match sent {
+        let call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: self.remote.seconds, most, redirects: 0 };
+        let reply = match self.sender.send(&call) {
             Ok(reply) => reply,
             Err(why) => {
                 self.failed(&why);
@@ -468,7 +515,7 @@ impl HttpStore {
         }
         let started = Instant::now();
         let declared = self.declared.borrow().get(id).copied();
-        let first = match fetch_part(&self.client, &self.remote, id, 0) {
+        let first = match fetch_part(&*self.sender, &self.remote, id, 0) {
             Ok(Got::Part(reply)) => reply,
             Ok(Got::Missing) => return Ok(None),
             Ok(Got::Limited) => {
@@ -502,7 +549,7 @@ impl HttpStore {
             let next = AtomicUsize::new(1);
             let stop = AtomicBool::new(false);
             let slots: Mutex<Vec<Option<Result<(Vec<u8>, u64), Fail>>>> = Mutex::new((0..parts).map(|_| None).collect());
-            let (client, remote) = (&self.client, &self.remote);
+            let (sender, remote) = (&*self.sender, &self.remote);
             std::thread::scope(|scope| {
                 for _ in 0..PARALLEL_PARTS.min(parts - 1) {
                     scope.spawn(|| {
@@ -511,7 +558,7 @@ impl HttpStore {
                             if at >= parts {
                                 break;
                             }
-                            let result = match fetch_part(client, remote, id, at) {
+                            let result = match fetch_part(sender, remote, id, at) {
                                 Ok(Got::Part(reply)) => decode_reply(&reply, expected(at)).map(|bytes| (bytes, reply.body.len() as u64)).map_err(Fail::Refused),
                                 Ok(Got::Missing) => Err(Fail::Missing),
                                 Ok(Got::Limited) => Err(Fail::Limited),
@@ -582,10 +629,10 @@ enum Fail {
 }
 
 /// One GET of a part, by what a thread needs alone: no state of the store, so parts can be fetched side by side.
-fn fetch_part(client: &https::Client, remote: &Remote, id: &str, at: usize) -> Result<Got, String> {
+fn fetch_part(sender: &dyn Sender, remote: &Remote, id: &str, at: usize) -> Result<Got, String> {
     let url = format!("{}/v2/blobs/{id}/{at}", remote.url);
     let call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: remote.seconds, most: PART_BYTES + 1024, redirects: 0 };
-    let reply = client.send(&call)?;
+    let reply = sender.send(&call)?;
     match reply.status {
         200 => Ok(Got::Part(reply)),
         404 => Ok(Got::Missing),

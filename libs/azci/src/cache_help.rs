@@ -52,7 +52,7 @@ pub static RETIRED: [(&str, &str); 11] = [
 ];
 
 /// In the order of use; `azci cache --help` prints them in this order.
-pub static COMMANDS: [Command; 16] = [
+pub static COMMANDS: [Command; 17] = [
     Command {
         name: "stats",
         sentence: "Shows what the cache folder of this machine holds, its hits and misses and the slowest crates.",
@@ -217,6 +217,15 @@ pub static COMMANDS: [Command; 16] = [
         flags: &[flag("--yes", "", "confirm the deletion"), flag("--dir", "DIR", "the cache folder")],
         examples: &[("Delete every entry of the folder.", "azci cache purge --yes")],
     },
+    Command {
+        name: "helper",
+        sentence: "Holds the connection to the shared cache for the builds of this machine; a build starts it, and it ends ten minutes after the last request.",
+        usages: &["", "--dir DIR", "--idle-s N"],
+        positional: (0, 0),
+        remote: false,
+        flags: &[flag("--dir", "DIR", "the cache folder the helper works for"), flag("--idle-s", "N", "end N seconds after the last request (default 600, from 1 to 86400)")],
+        examples: &[("Run the helper of this cache folder in this terminal.", "azci cache helper"), ("End it one minute after the last request.", "azci cache helper --idle-s 60")],
+    },
 ];
 
 /// The overview: each group of commands under a heading that says what they are for, in the order of use, with an example under it.
@@ -234,7 +243,7 @@ pub static GROUPS: [(&str, &[&str], &str, &str); 4] = [
         "azci cache store --url libsql://NAME.turso.io --token - --from DIR --dry",
         "Example: list what would be sent.",
     ),
-    ("The cache folder of this machine:", &["suggest", "sync", "gc", "purge"], "azci cache gc", "Example: delete the oldest entries."),
+    ("The cache folder of this machine:", &["suggest", "sync", "gc", "purge", "helper"], "azci cache gc", "Example: delete the oldest entries."),
 ];
 
 pub fn find(name: &str) -> Option<&'static Command> {
@@ -258,7 +267,7 @@ impl Command {
     }
 }
 
-/// `azci cache --help`: at most 25 lines, each command on a line of its own that begins with `azci cache` and the name of the command.
+/// `azci cache --help`: at most 26 lines, each command on a line of its own that begins with `azci cache` and the name of the command.
 pub fn overview() -> Vec<String> {
     let mut lines = Vec::new();
     for (title, names, example, about) in GROUPS.iter() {
