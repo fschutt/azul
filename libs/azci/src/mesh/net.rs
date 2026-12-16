@@ -1,6 +1,6 @@
 //! The mesh of a person's own machines over iroh: a laptop gives a job to a stronger machine on the same network, with
 //! nothing to configure. One program (`azci`), a few words (`azci mesh serve`, `azci join`, `azci node accept`,
-//! `azci mesh run --on NAME -- '<cmd>'`), the log comes back while the job runs.
+//! `azci run --node NAME -- '<cmd>'`), the log comes back while the job runs.
 //!
 //! How machines come together: the first machine that runs `azci mesh serve` founds a mesh and holds its owner key. A new
 //! machine runs `azci join`; it finds a serving machine on the local network and asks. It prints a code of six digits and

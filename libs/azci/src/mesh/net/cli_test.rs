@@ -16,12 +16,11 @@ fn the_exit_code_is_the_jobs() {
 
 #[test]
 fn the_flags_before_the_double_dash_are_taken_and_the_command_is_left_alone() {
-    let (on, out, rest) = take_run_flags(&words("--on pc --out dist --use rust -- cargo build --on x")).unwrap();
-    assert_eq!(on.as_deref(), Some("pc"));
+    let (out, rest) = take_out(&words("--out dist --use rust -- cargo build --out x")).unwrap();
     assert_eq!(out, Some(PathBuf::from("dist")));
-    assert_eq!(rest, words("--use rust -- cargo build --on x"));
-    assert!(take_run_flags(&words("--on")).is_err());
-    assert!(take_run_flags(&words("--on -- ls")).is_err(), "a flag at the double dash has no value");
+    assert_eq!(rest, words("--use rust -- cargo build --out x"));
+    assert!(take_out(&words("--out")).is_err());
+    assert!(take_out(&words("--out -- ls")).is_err(), "a flag at the double dash has no value");
 }
 
 #[test]
@@ -37,7 +36,7 @@ fn values_and_flags_come_out_of_the_arguments() {
 
 #[test]
 fn the_help_names_the_words_of_the_first_tip() {
-    for word in ["azci join", "azci node requests", "azci node accept", "azci mesh run", "azci mesh set disk-max", "azci mesh serve"] {
+    for word in ["azci join", "azci node requests", "azci node accept", "azci run --node", "azci mesh set disk-max", "azci mesh serve"] {
         assert!(HELP.contains(word), "{word}");
     }
 }

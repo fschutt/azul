@@ -6,11 +6,12 @@
 //! azci join [--name N] [--box ID --at IP:PORT]
 //!                                       this machine asks to join; prints its code and fingerprint, waits for a person
 //! azci node requests | accept N | refuse N | ask N      (the same words under `azci mesh`, and alone)
-//! azci mesh ls | run | revoke N | forget | set | status
+//! azci mesh ls | revoke N | forget | set | status
+//! azci run --node NAME [--out DIR] -- '<cmd>'      a job on a member (the verb of every node)
 //! ```
 
 use std::{
-    io::{BufRead, Write},
+    io::BufRead,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -46,9 +47,9 @@ pub static HELP: &str = "  azci mesh serve [--name NAME]     on a machine that r
   azci node requests [--json]        on a serving machine: who wants to join, with the code and the fingerprint
   azci node accept NAME              the founder accepts after comparing both screens (`refuse NAME` says no; a member that is
                                      not the founder says `ask NAME`, which sends the request to the founder)
-  azci mesh run [--on NAME] [--out DIR] [--use PKG] [--tool NAME] -- '<cmd>'
+  azci run --node NAME [--out DIR] [--use PKG] [--tool NAME] -- '<cmd>'
                                      run the command on a member; the log comes back, the exit code is the job's, the files it
-                                     wrote go into DIR. A member that is not there: it runs here, with one line that says so
+                                     wrote go into DIR. A member that is not there is an error, and the job does not run here
   azci mesh ls                       the members of the mesh, and whether they are there
   azci mesh revoke NAME              the founder takes a member out (the list gets the next epoch; the member is refused)
   azci mesh forget                   this machine forgets its mesh (not the founder)
@@ -88,7 +89,6 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
         "revoke" => revoke_command(rest),
         "forget" => forget_command(rest),
         "ls" | "list" => ls_command(store, rest),
-        "run" => run_command(store, rest),
         "set" => set_command(store, rest),
         "status" => status_command(store, rest),
         "update" => update_command(store, rest),
@@ -565,6 +565,22 @@ pub fn print_view(view: &View) {
     }
 }
 
+/// The names of the other members of the mesh of this machine, read from the file (nothing is asked on the network).
+pub fn member_names() -> Vec<String> {
+    let Ok(home) = Home::open() else { return Vec::new() };
+    let Ok(Some(signed)) = devices::load(&home) else { return Vec::new() };
+    let me = keys::load_or_create(&home).map(|identity| identity.id_hex()).unwrap_or_default();
+    signed.list.devices.iter().filter(|d| d.id != me).map(|d| d.name.clone()).collect()
+}
+
+/// The name of this machine in its mesh, when it is in one.
+pub fn own_name() -> Option<String> {
+    let home = Home::open().ok()?;
+    let signed = devices::load(&home).ok()??;
+    let me = keys::load_or_create(&home).ok()?.id_hex();
+    signed.list.devices.iter().find(|d| d.id == me).map(|d| d.name.clone())
+}
+
 /// Whether the list of members of this machine (read from the file; nothing is asked on the network) has a member of that name.
 pub fn is_member(name: &str) -> bool {
     let Ok(home) = Home::open() else { return false };
@@ -926,26 +942,22 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
 // ---------------------------------------------------------------------------------------------------------------
 // run
 
-/// `--on NAME` and `--out DIR`, taken out of the arguments before `--`.
-fn take_run_flags(args: &[String]) -> Result<(Option<String>, Option<PathBuf>, Vec<String>), String> {
+/// `--out DIR`, taken out of the arguments before `--`.
+fn take_out(args: &[String]) -> Result<(Option<PathBuf>, Vec<String>), String> {
     let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    let (mut on, mut out, mut rest) = (None, None, Vec::new());
+    let (mut out, mut rest) = (None, Vec::new());
     let mut at = 0;
     while at < args.len() {
-        if at < end && (args[at] == "--on" || args[at] == "--out") {
-            let value = args.get(at + 1).filter(|_| at + 1 < end).ok_or_else(|| format!("{} needs a value", args[at]))?;
-            if args[at] == "--on" {
-                on = Some(value.clone());
-            } else {
-                out = Some(PathBuf::from(value));
-            }
+        if at < end && args[at] == "--out" {
+            let value = args.get(at + 1).filter(|_| at + 1 < end).ok_or("--out needs a value")?;
+            out = Some(PathBuf::from(value));
             at += 2;
             continue;
         }
         rest.push(args[at].clone());
         at += 1;
     }
-    Ok((on, out, rest))
+    Ok((out, rest))
 }
 
 /// The exit code of a job that ended with `status` and `exit`.
@@ -957,11 +969,12 @@ pub fn exit_code(status: &str, exit: Option<i64>) -> u8 {
     }
 }
 
-fn run_command(store: &Store, rest: &[String]) -> Result<u8, String> {
-    let (on, out, args) = take_run_flags(rest)?;
+/// `azci run --node NAME ...` for a member of the mesh: the log comes back while the job runs, and the exit code is the job's.
+pub fn run_on(store: &Store, name: &str, rest: &[String]) -> Result<u8, String> {
+    let (out, args) = take_out(rest)?;
     let mut run = crate::parse_run(&args)?;
     if run.json || run.and_wait {
-        return Err("--json and --and-wait are for a job on this machine: `mesh run` streams the log and returns the job's exit code".to_string());
+        return Err(format!("--json and --and-wait are for a job on this machine: with --node {name}, `azci run` streams the log and returns the exit code of the job"));
     }
     let wanted = &run.wanted;
     if !wanted.names.is_empty() || wanted.repository.is_some() || wanted.environment.is_some() || wanted.store.is_some() {
@@ -969,7 +982,7 @@ fn run_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     }
     let home = Home::open()?;
     let identity = keys::load_or_create(&home)?;
-    let target = client::target_named(&home, &identity.id_hex(), on.as_deref())?;
+    let target = client::target_named(&home, &identity.id_hex(), Some(name))?;
     let checkout = runner::checkout_root()?;
     crate::github::add(&mut run.spec.variables, &checkout);
     let tools = crate::tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?;
@@ -994,10 +1007,10 @@ fn run_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             );
             Ok(exit_code(&outcome.status, outcome.exit))
         }
-        Err(SubmitError { why, ran: false }) => {
-            eprintln!("AzCI: {} is not used: {why}; running here", target.name);
-            run_here(store, &run.spec, &checkout, out.as_deref())
-        }
+        Err(SubmitError { why, ran: false }) => Err(format!(
+            "{} cannot be reached: {why}. The job did not run\nNext: start `azci mesh serve` on {}, and check that both machines are on one network or share a relay",
+            target.name, target.name
+        )),
         Err(SubmitError { why, ran: true }) => Err(format!("{why}. The job began on {} and is NOT run again here", target.name)),
     }
 }
@@ -1019,37 +1032,6 @@ async fn offload(home: &Home, identity: &Identity, target: &client::Target, rela
     conn.close(0u32.into(), b"done");
     bound.endpoint.close().await;
     result
-}
-
-/// The job on this machine, as the fallback of a member that is not there: the same executor, the same log, the same outputs.
-fn run_here(store: &Store, spec: &Spec, checkout: &Path, out: Option<&Path>) -> Result<u8, String> {
-    let exec = RunnerExecutor { store: store.clone() };
-    let mut running = exec.start(spec, &mut |work: &Path| runner::copy_checkout(checkout, work))?;
-    let mut stdout = std::io::stdout();
-    let finished = loop {
-        let bytes = running.log();
-        if !bytes.is_empty() {
-            let _ = stdout.write_all(&bytes);
-            let _ = stdout.flush();
-        }
-        if let Some(finished) = running.finished() {
-            let rest = running.log();
-            let _ = stdout.write_all(&rest);
-            let _ = stdout.flush();
-            break finished;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    };
-    if let Some(dir) = out {
-        for name in &finished.outputs {
-            let target = dir.join(name);
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-            }
-            std::fs::copy(finished.work.join(name), &target).map_err(|e| format!("{}: {e}", target.display()))?;
-        }
-    }
-    Ok(exit_code(&finished.status, finished.exit.map(i64::from)))
 }
 
 #[cfg(test)]

@@ -104,6 +104,33 @@ fn ssh_machines(store: &Store) -> Vec<Value> {
     machines
 }
 
+/// The names of the other members of the mesh of this machine, from the file.
+pub fn member_names() -> Vec<String> {
+    #[cfg(feature = "mesh")]
+    return super::net::cli::member_names();
+    #[cfg(not(feature = "mesh"))]
+    Vec::new()
+}
+
+/// The name of this machine in its mesh, when it is in one.
+pub fn own_name() -> Option<String> {
+    #[cfg(feature = "mesh")]
+    return super::net::cli::own_name();
+    #[cfg(not(feature = "mesh"))]
+    None
+}
+
+/// `azci run --node NAME ...` for a member of the mesh.
+pub fn run_on(store: &Store, name: &str, args: &[String]) -> Result<u8, String> {
+    #[cfg(feature = "mesh")]
+    return super::net::cli::run_on(store, name, args);
+    #[cfg(not(feature = "mesh"))]
+    {
+        let _ = (store, args);
+        Err(format!("this build of azci has no mesh, so {name:?} cannot be reached\nNext: azci install --ssh USER@HOST --key FILE"))
+    }
+}
+
 /// The mesh of this machine (asked now), or nothing, or why it could not be read.
 #[cfg(feature = "mesh")]
 fn mesh_view(store: &Store) -> (Option<super::net::cli::View>, Option<String>) {

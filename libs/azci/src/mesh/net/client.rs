@@ -106,11 +106,11 @@ pub fn targets(home: &Home, me: &str) -> Result<Vec<Target>, String> {
 pub fn target_named(home: &Home, me: &str, name: Option<&str>) -> Result<Target, String> {
     let all = targets(home, me)?;
     match name {
-        Some(name) => all.into_iter().find(|t| t.name == name || t.id == name).ok_or_else(|| format!("no member called {name:?}: `azci mesh ls` lists them")),
+        Some(name) => all.into_iter().find(|t| t.name == name || t.id == name).ok_or_else(|| format!("no member called {name:?}: `azci list` lists them")),
         None => match all.len() {
             0 => Err("this machine is the only member of its mesh: `azci join` on another machine adds one".to_string()),
             1 => all.into_iter().next().ok_or_else(|| "no member".to_string()),
-            _ => Err(format!("more than one member ({}): say which with --on NAME", all.iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(", "))),
+            _ => Err(format!("more than one member ({}): say which with --node NAME", all.iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(", "))),
         },
     }
 }

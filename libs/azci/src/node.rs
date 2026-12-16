@@ -80,7 +80,7 @@ impl Node {
     }
 
     pub fn load(store: &Store, name: &str) -> Result<Node, String> {
-        let unknown = || format!("there is no node {name:?}, see `azci node ls`");
+        let unknown = || format!("there is no node {name:?}, see `azci list`");
         if !valid_name(name) {
             return Err(unknown());
         }

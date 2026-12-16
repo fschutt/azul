@@ -1,0 +1,168 @@
+//! One resolver for `--node <name>`. A node is this machine, an ssh node, a member of the mesh or a forge node, and it differs
+//! from the others only in how it was added. The name is looked up in that order for every verb, so `azci run --node box`
+//! reaches a mesh member the same way as an ssh node. A name that nothing knows prints every node that is known.
+
+use crate::{forge, job::Store, mesh, node::Node, system};
+
+/// How a node was added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Here,
+    Ssh,
+    Mesh,
+    Forge,
+}
+
+impl Kind {
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Here => "this machine",
+            Kind::Ssh => "ssh",
+            Kind::Mesh => "mesh",
+            Kind::Forge => "forge",
+        }
+    }
+}
+
+/// What a name stands for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Resolved {
+    Here,
+    Ssh(Node),
+    Mesh(String),
+    Forge(String),
+    /// An ssh machine that joined the mesh: one node with two ways to reach it.
+    SshAndMesh(Node),
+}
+
+/// `--via ssh|mesh`: which way to reach a node that has two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    Ssh,
+    Mesh,
+}
+
+/// The nodes that are known, each with the way it was added. A machine that is added two ways is listed twice.
+pub fn known(store: &Store, members: &[String]) -> Vec<(String, Kind)> {
+    let mut out = vec![("here".to_string(), Kind::Here)];
+    out.extend(crate::node::names(store).into_iter().map(|name| (name, Kind::Ssh)));
+    let mut members = members.to_vec();
+    members.sort();
+    out.extend(members.into_iter().map(|name| (name, Kind::Mesh)));
+    out.extend(forge::names(store).into_iter().map(|name| (name, Kind::Forge)));
+    out
+}
+
+/// The name that is wrong, and what to type instead.
+fn unknown(store: &Store, name: &str, members: &[String]) -> String {
+    let mut lines: Vec<(String, Vec<&'static str>)> = Vec::new();
+    for (known, kind) in known(store, members) {
+        match lines.iter_mut().find(|(n, _)| *n == known) {
+            Some((_, kinds)) => kinds.push(kind.word()),
+            None => lines.push((known, vec![kind.word()])),
+        }
+    }
+    let list: Vec<String> = lines.iter().map(|(n, kinds)| format!("{n} ({})", kinds.join(", "))).collect();
+    let next = if lines.len() == 1 {
+        "azci install --ssh USER@HOST --key FILE adds a machine, azci join (on that machine) asks to enter the mesh"
+    } else {
+        "azci list shows each node and whether it answers"
+    };
+    format!("there is no node {name:?}; the nodes are: {}\nNext: {next}", list.join(", "))
+}
+
+/// The node a name stands for, with the name of this machine and the members of the mesh given.
+pub fn resolve_in(store: &Store, name: &str, this: Option<&str>, members: &[String]) -> Result<Resolved, String> {
+    if name == "here" || this.is_some_and(|this| this == name) {
+        return Ok(Resolved::Here);
+    }
+    let ssh = match Node::load(store, name) {
+        Ok(node) => Some(node),
+        // a node file that is there and unreadable says so, and is not taken for a name nobody knows
+        Err(why) if crate::node::names(store).iter().any(|n| n == name) => return Err(why),
+        Err(_) => None,
+    };
+    let mesh = members.iter().any(|m| m == name);
+    match (ssh, mesh) {
+        (Some(node), true) => return Ok(Resolved::SshAndMesh(node)),
+        (Some(node), false) => return Ok(Resolved::Ssh(node)),
+        (None, true) => return Ok(Resolved::Mesh(name.to_string())),
+        (None, false) => {}
+    }
+    if forge::names(store).iter().any(|n| n == name) {
+        return Ok(Resolved::Forge(name.to_string()));
+    }
+    Err(unknown(store, name, members))
+}
+
+/// The node a name stands for on this machine.
+pub fn resolve(store: &Store, name: &str) -> Result<Resolved, String> {
+    // this machine answers to its host name and to its own name in the mesh
+    let this = system::host_name().into_iter().chain(mesh::verbs::own_name()).find(|own| own == name);
+    resolve_in(store, name, this.as_deref(), &mesh::verbs::member_names())
+}
+
+/// `--via ssh|mesh`, taken out of the arguments before `--`.
+pub fn take_via(args: &[String]) -> Result<(Option<Via>, Vec<String>), String> {
+    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let Some(at) = args[..end].iter().position(|a| a == "--via") else { return Ok((None, args.to_vec())) };
+    let word = args.get(at + 1).filter(|_| at + 1 < end).ok_or("--via needs ssh or mesh")?;
+    let via = match word.as_str() {
+        "ssh" => Via::Ssh,
+        "mesh" => Via::Mesh,
+        other => return Err(format!("--via takes ssh or mesh, not {other:?}")),
+    };
+    let mut rest = args.to_vec();
+    rest.drain(at..at + 2);
+    Ok((Some(via), rest))
+}
+
+/// The way to reach the node: a node with two ways uses ssh unless `--via mesh` says otherwise, because only ssh has every verb
+/// until a job on the mesh has a number on the machine that sent it.
+pub fn pick(name: &str, found: Resolved, via: Option<Via>) -> Result<Resolved, String> {
+    match (found, via) {
+        (Resolved::SshAndMesh(node), Some(Via::Mesh)) => Ok(Resolved::Mesh(node.name)),
+        (Resolved::SshAndMesh(node), _) => Ok(Resolved::Ssh(node)),
+        (found, None) => Ok(found),
+        (found @ Resolved::Ssh(_), Some(Via::Ssh)) | (found @ Resolved::Mesh(_), Some(Via::Mesh)) => Ok(found),
+        (Resolved::Ssh(_), Some(Via::Mesh)) => Err(format!("--via mesh: {name:?} is an ssh node, not a member of the mesh\nNext: azci join, on that machine")),
+        (Resolved::Mesh(_), Some(Via::Ssh)) => Err(format!("--via ssh: {name:?} is a member of the mesh and was not installed over ssh\nNext: azci install --ssh USER@HOST --key FILE --name {name}")),
+        (_, Some(_)) => Err(format!("--via ssh and --via mesh are for a node that is reached over ssh or the mesh, and {name:?} is neither")),
+    }
+}
+
+/// The ssh node a name stands for, for a verb that sends work over ssh (a split).
+pub fn ssh_of(store: &Store, name: &str) -> Result<Node, String> {
+    match resolve(store, name)? {
+        Resolved::Ssh(node) | Resolved::SshAndMesh(node) => Ok(node),
+        Resolved::Here => Err("`here` is this machine: a split with no node runs on it".to_string()),
+        Resolved::Mesh(_) => Err(format!("{name:?} is a member of the mesh, and a split sends its steps over ssh nodes\nNext: azci install --ssh USER@HOST --key FILE --name {name}")),
+        Resolved::Forge(_) => Err(format!("{name:?} is a forge node, and a split sends its steps over ssh nodes")),
+    }
+}
+
+/// A verb on a mesh member or a forge node. `args` start with the verb.
+pub fn on_other(store: &Store, found: &Resolved, args: &[String]) -> Result<u8, String> {
+    let (verb, rest) = args.split_first().map_or(("", &[][..]), |(v, r)| (v.as_str(), r));
+    match found {
+        Resolved::Mesh(name) if verb == "run" => mesh::verbs::run_on(store, name, rest),
+        Resolved::Mesh(name) => Err(format!(
+            "a job on the mesh member {name:?} has no number on this machine yet, so `azci {verb} --node {name}` has nothing to follow\n\
+             Next: azci run --node {name} -- '<command>' streams the log and returns the exit code of the job"
+        )),
+        Resolved::Forge(name) if matches!(verb, "status" | "wait" | "log") => {
+            let mut forge_args = vec![verb.to_string(), name.clone()];
+            forge_args.extend(rest.iter().cloned());
+            forge::command(store, &forge_args)
+        }
+        Resolved::Forge(name) => Err(format!(
+            "the forge node {name:?} takes `azci status|wait|log --node {name} <run id>`; a run starts with the forge verbs\n\
+             Next: azci forge run {name} REF RUNNER '<command>'"
+        )),
+        _ => Err("this node is reached by its own verbs".to_string()),
+    }
+}
+
+#[cfg(test)]
+#[path = "nodes_test.rs"]
+mod tests;

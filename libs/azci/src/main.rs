@@ -60,6 +60,7 @@ mod metrics_report;
 mod metrics_db;
 mod native;
 mod node;
+mod nodes;
 mod offload;
 mod pack;
 #[cfg(feature = "gui")]
@@ -420,8 +421,11 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      refused while a job runs there
   azci node ignore-version <name> [--for DAYS | --forever | --clear]
                                      stop the line that says a node runs another azci
-  --node <name>                      with run, status, wait, log, files, get, cancel:
-                                     do it on that node
+  --node <name>                      with run, status, wait, log, files, get, cancel: do it on that node. A node is
+                                     here (this machine, or its own name), an ssh node, a member of the mesh or a forge node;
+                                     `azci list` shows them. On a member of the mesh only run works yet: it streams the log
+                                     and returns the exit code. A machine that is an ssh node and a member is reached over
+                                     ssh; --via mesh sends the job over the mesh
 
 A job runs `bash -c <cmd>` in a copy of the files git tracks, at /work, without network.
 --use adds a Wasmer package, for example --use python/python.
@@ -499,15 +503,10 @@ fn command(args: &[String]) -> Result<u8, String> {
     if !args.first().is_some_and(|a| a.starts_with("__") || matches!(a.as_str(), "hook-run" | "help" | "-h" | "--help" | "-V" | "--version")) {
         jobhook::sweep_at_start(&store);
     }
-    let (nodes, args) = take_nodes(args)?;
-    if !nodes.is_empty() {
-        if args.first().is_some_and(|a| a == "split") {
-            return split_over_nodes(&store, &nodes, &args[1..]);
-        }
-        let [node] = nodes.as_slice() else {
-            return Err("only split takes several --node".to_string());
-        };
-        return on_node(&store, &node::Node::load(&store, node)?, &args);
+    let (via, args) = nodes::take_via(args)?;
+    let (nodes, args) = take_nodes(&args)?;
+    if let Some(done) = on_nodes(&store, &nodes, via, &args)? {
+        return Ok(done);
     }
     let Some((name, rest)) = args.split_first() else {
         return Ok(no_arguments(store));
@@ -867,6 +866,27 @@ fn take_nodes(args: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
     }
 }
 
+/// The verb on the node that `--node` names, whatever kind of node it is. `None` when no node is named or the node is this machine.
+fn on_nodes(store: &Store, names: &[String], via: Option<nodes::Via>, args: &[String]) -> Result<Option<u8>, String> {
+    if names.is_empty() {
+        return match via {
+            Some(_) => Err("--via goes with --node".to_string()),
+            None => Ok(None),
+        };
+    }
+    if args.first().is_some_and(|a| a == "split") {
+        return split_over_nodes(store, names, &args[1..]).map(Some);
+    }
+    let [name] = names else {
+        return Err("only split takes several --node".to_string());
+    };
+    match nodes::pick(name, nodes::resolve(store, name)?, via)? {
+        nodes::Resolved::Here => Ok(None),
+        nodes::Resolved::Ssh(node) => on_node(store, &node, args).map(Some),
+        other => nodes::on_other(store, &other, args).map(Some),
+    }
+}
+
 fn on_node(store: &Store, node: &node::Node, args: &[String]) -> Result<u8, String> {
     match args.first().map(String::as_str) {
         Some("run") => {
@@ -1043,18 +1063,23 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<
     let names = if names.iter().any(|n| n == "all") {
         let all = node::names(store);
         if all.is_empty() {
-            return Err("there are no nodes yet, see `azci node add`".to_string());
+            return Err("there are no nodes yet\nNext: azci install --ssh USER@HOST --key FILE".to_string());
         }
         all
     } else {
         names.to_vec()
     };
+    // `here` is this machine, which is what a split with no node uses
+    let (here, names): (Vec<String>, Vec<String>) = names.into_iter().partition(|n| n == "here");
+    if !here.is_empty() && !names.is_empty() {
+        return Err("`here` and other nodes together are not supported by split yet: name the nodes, or none".to_string());
+    }
     let is_native = |line: &str| native::parse_step(&profile::parse(line).command).is_some();
     let wasm: Vec<String> = steps.iter().filter(|s| !is_native(s)).cloned().collect();
-    let nodes: Vec<node::Node> = names
-        .iter()
-        .map(|name| node::Node::load(store, name))
-        .collect::<Result<_, _>>()?;
+    let mut nodes: Vec<node::Node> = Vec::new();
+    for name in &names {
+        nodes.push(nodes::ssh_of(store, name)?);
+    }
     let checkout = runner::checkout_root()?;
     github::add(&mut like.variables, &checkout);
     like.tools = tool_use::fetch_for_job(store, &tool_names, &mut wanted)?;
