@@ -21,10 +21,20 @@ use azul_crypto::{
 };
 use serde_json::{json, Value};
 
-use crate::node::Node;
+use crate::{
+    cache_trust::{Judgement, Trust},
+    node::Node,
+};
 
-/// The format of entries and of the folder layout. Another number is another folder.
-pub const FORMAT: u32 = 1;
+/// The format of entries and of the folder layout. Another number is another folder. Format 2 entries name their key,
+/// their crate version, their target and their toolchain, and may carry a signature (see `cache_trust.rs`).
+pub const FORMAT: u32 = 2;
+/// The namespace of the pool every machine may read: the scope of its entries.
+pub const POOL_SCOPE: &str = "pool";
+/// Longest crate version, target and toolchain digest an entry holds.
+const MOST_FIELD_BYTES: usize = 200;
+/// Longest signature of an entry, in hex digits (a suite 3 signature set is 9,530).
+pub const MOST_SIGNATURE_HEX: usize = 32 << 10;
 /// A file this big is not cached. Cap with a diagnostic, never a crash.
 pub const MOST_BLOB_BYTES: u64 = 1 << 30;
 /// An entry (a record of names and digests) this big is refused.
@@ -128,9 +138,26 @@ pub struct Output {
     pub size: u64,
 }
 
+/// Who signed an entry: the suite of azlin-crypto, the id of the key (the id of its bundle of public keys) and the
+/// signature set in hex.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signer {
+    pub suite: u16,
+    pub key_id: String,
+    pub sig: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
+    /// The key it is kept under; part of what a signature covers, so an entry cannot be moved to another key.
+    pub key: String,
     pub crate_name: String,
+    pub version: String,
+    /// The target triple the crate was built for.
+    pub target: String,
+    /// The digest of the compiler and its libraries; empty where the build did not make one.
+    pub toolchain: String,
+    pub signer: Option<Signer>,
     /// Who may read it: the scope of the run that made it (`team`, or one that is the run's own).
     pub scope: String,
     pub producer: Producer,
@@ -152,9 +179,18 @@ impl Entry {
             .iter()
             .map(|o| json!({ "name": o.name, "blob": o.blob, "size": o.size }))
             .collect();
+        let signer = self
+            .signer
+            .as_ref()
+            .map_or(Value::Null, |s| json!({ "suite": s.suite, "key_id": s.key_id, "sig": s.sig }));
         json!({
             "format": FORMAT,
+            "key": self.key,
             "crate": self.crate_name,
+            "version": self.version,
+            "target": self.target,
+            "toolchain": self.toolchain,
+            "signer": signer,
             "scope": self.scope,
             "producer": {
                 "azci": self.producer.azci,
@@ -197,7 +233,36 @@ impl Entry {
         if outputs.is_empty() || outputs.len() > MOST_OUTPUTS {
             return Err(format!("an entry with {} outputs is refused", outputs.len()));
         }
+        let short = |name: &str| -> Result<String, String> {
+            let text = text_of(&value[name]).unwrap_or_default();
+            if text.len() > MOST_FIELD_BYTES {
+                return Err(format!("the {name} of an entry is {} bytes (at most {MOST_FIELD_BYTES})", text.len()));
+            }
+            Ok(text)
+        };
+        let key = text_of(&value["key"]).ok_or("an entry without a key")?;
+        if !valid_id(&key) {
+            return Err("an entry whose key is not a key".to_string());
+        }
+        let signer = match &value["signer"] {
+            Value::Null => None,
+            s => {
+                let key_id = text_of(&s["key_id"]).ok_or("a signer without a key id")?;
+                let sig = text_of(&s["sig"]).ok_or("a signer without a signature")?;
+                let suite = s["suite"].as_u64().and_then(|n| u16::try_from(n).ok()).ok_or("a signer without a suite")?;
+                let hex = |t: &str| t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+                if key_id.len() != 32 || !hex(&key_id) || sig.len() > MOST_SIGNATURE_HEX || sig.len() % 2 != 0 || !hex(&sig) {
+                    return Err("a signer that is not a key id and a signature in hex".to_string());
+                }
+                Some(Signer { suite, key_id, sig })
+            }
+        };
         Ok(Entry {
+            key,
+            version: short("version")?,
+            target: short("target")?,
+            toolchain: short("toolchain")?,
+            signer,
             crate_name: text_of(&value["crate"]).ok_or("an entry without a crate")?,
             scope: text_of(&value["scope"]).ok_or("an entry without a scope")?,
             producer: Producer {
@@ -220,14 +285,23 @@ impl Entry {
 /// A place that keeps entries and blobs.
 pub trait CacheStore {
     fn label(&self) -> String;
+    /// Whether what it answers is believed as it is. A store that is not (a place on the internet) answers entries that
+    /// must carry a signature of the pool (`cache_trust.rs`); a store on this machine or a node of the owner is.
+    fn trusted(&self) -> bool {
+        true
+    }
     fn entry(&self, key: &str) -> Result<Option<Entry>, String>;
+    /// Every entry kept for the key: one per signer in the pool, a single one elsewhere.
+    fn entries(&self, key: &str) -> Result<Vec<Entry>, String> {
+        Ok(self.entry(key)?.into_iter().collect())
+    }
     fn blob(&self, id: &str) -> Result<Option<Vec<u8>>, String>;
     fn put_blob(&self, id: &str, data: &[u8]) -> Result<(), String>;
     /// Writes the entry; one with the key is replaced.
     fn put_entry(&self, key: &str, entry: &Entry) -> Result<(), String>;
 }
 
-/// The store on this machine: `<dir>/v1/entries/<shard>/<key>.json` and `<dir>/v1/blobs/<shard>/<id>`.
+/// The store on this machine: `<dir>/v<FORMAT>/entries/<shard>/<key>.json` and `<dir>/v<FORMAT>/blobs/<shard>/<id>`.
 /// Only files made here are ever deleted, oldest entries first, when the folder is over its limit.
 pub struct LocalStore {
     root: PathBuf,
@@ -720,16 +794,24 @@ pub struct Found {
 
 /// The store on this machine, then peers. A peer that fails is told on stderr once and left out of
 /// that lookup; `strict` makes it an error, so a configured peer that is down is never a silent miss.
+/// What a peer that is not trusted answers (`CacheStore::trusted`) is judged by `trust` before any blob is asked for.
 pub struct ChainStore {
     pub local: LocalStore,
     pub peers: Vec<Box<dyn CacheStore>>,
     pub strict: bool,
+    pub trust: Trust,
     told: RefCell<BTreeSet<String>>,
 }
 
 impl ChainStore {
     pub fn new(local: LocalStore, peers: Vec<Box<dyn CacheStore>>, strict: bool) -> ChainStore {
-        ChainStore { local, peers, strict, told: RefCell::new(BTreeSet::new()) }
+        ChainStore { local, peers, strict, trust: Trust::default(), told: RefCell::new(BTreeSet::new()) }
+    }
+
+    /// The same stores with the rules of `trust`: who signs what is saved, which signers are believed.
+    pub fn with_trust(mut self, trust: Trust) -> ChainStore {
+        self.trust = trust;
+        self
     }
 
     fn failed(&self, label: &str, why: &str) -> Result<(), String> {
@@ -743,8 +825,30 @@ impl ChainStore {
         Ok(())
     }
 
-    fn fetch_from(store: &dyn CacheStore, key: &str, scope: &str) -> Result<Option<Found>, String> {
-        let Some(entry) = store.entry(key)? else { return Ok(None) };
+    /// The entry of `key` in `store` and the bytes of its files. With `judge` the entry is checked first (signature,
+    /// signer in the pool, enough signers that agree) and every file against its digest; no file is written here, so a
+    /// refusal leaves none behind.
+    fn fetch_from(store: &dyn CacheStore, key: &str, scope: &str, judge: Option<&Trust>) -> Result<Option<Found>, String> {
+        let entry = match judge {
+            None => match store.entry(key)? {
+                Some(entry) => entry,
+                None => return Ok(None),
+            },
+            Some(trust) => {
+                let candidates = store.entries(key)?;
+                if candidates.is_empty() {
+                    return Ok(None);
+                }
+                match trust.judge(key, candidates) {
+                    Judgement::Use(entry) => entry,
+                    Judgement::Disagree(entry, line) => {
+                        eprintln!("AzCI: cache peer {}: {line} (the key is marked bad here)", store.label());
+                        return Ok(Some(Found { entry, blobs: Vec::new(), from: store.label() }));
+                    }
+                    Judgement::Refused(line) => return Err(line),
+                }
+            }
+        };
         if entry.scope != scope {
             return Ok(None);
         }
@@ -755,6 +859,10 @@ impl ChainStore {
         for output in &entry.outputs {
             match store.blob(&output.blob)? {
                 Some(data) if blob_matches(&output.blob, &data) => blobs.push(data),
+                Some(_) if judge.is_some() => {
+                    let id = entry.signer.as_ref().map_or("none", |s| s.key_id.as_str());
+                    return Err(Trust::refusal("blob digest", id, &format!("{} is not the file its entry names", output.name)));
+                }
                 _ => return Ok(None),
             }
         }
@@ -763,11 +871,12 @@ impl ChainStore {
 
     /// The entry of `key` in `scope`: here, else at a peer (and then kept here).
     pub fn find(&self, key: &str, scope: &str) -> Result<Option<Found>, String> {
-        if let Some(found) = Self::fetch_from(&self.local, key, scope)? {
+        if let Some(found) = Self::fetch_from(&self.local, key, scope, None)? {
             return Ok(Some(found));
         }
         for peer in &self.peers {
-            match Self::fetch_from(peer.as_ref(), key, scope) {
+            let judge = (!peer.trusted()).then_some(&self.trust);
+            match Self::fetch_from(peer.as_ref(), key, scope, judge) {
                 Ok(Some(found)) => {
                     if !found.entry.bad {
                         for (output, data) in found.entry.outputs.iter().zip(&found.blobs) {
@@ -784,8 +893,25 @@ impl ChainStore {
         Ok(None)
     }
 
+    /// The entry as it is kept: under its key, and signed when this machine has a key to sign with. A key file that cannot
+    /// be read is said once and the entry is kept without a signature.
+    fn prepared(&self, key: &str, entry: &Entry) -> Entry {
+        let mut entry = entry.clone();
+        entry.key = key.to_string();
+        match self.trust.sign(key, &entry) {
+            Ok(signed) => signed,
+            Err(why) => {
+                if self.told.borrow_mut().insert(format!("sign {why}")) {
+                    eprintln!("AzCI: cache: {why} (the entry is kept without a signature)");
+                }
+                entry
+            }
+        }
+    }
+
     /// Keeps an entry here and at the peers: blobs first, then the entry.
     pub fn save(&self, key: &str, entry: &Entry, blobs: &[Vec<u8>]) -> Result<(), String> {
+        let entry = &self.prepared(key, entry);
         for (output, data) in entry.outputs.iter().zip(blobs) {
             self.local.put_blob(&output.blob, data)?;
         }
@@ -804,7 +930,8 @@ impl ChainStore {
         Ok(())
     }
 
-    /// Writes an entry again (a count of runs, or `bad`) here and at the peers, without the blobs.
+    /// Writes an entry again (a count of runs, or `bad`) here and at the peers, without the blobs. The signature stays: it
+    /// covers neither of the two.
     pub fn update(&self, key: &str, entry: &Entry) -> Result<(), String> {
         self.local.put_entry(key, entry)?;
         for peer in &self.peers {
@@ -824,7 +951,7 @@ pub fn copy_missing(from: &dyn CacheStore, keys: &[String], to: &dyn CacheStore,
         if to.entry(key)?.is_some() {
             continue;
         }
-        let Some(found) = ChainStore::fetch_from(from, key, scope)? else { continue };
+        let Some(found) = ChainStore::fetch_from(from, key, scope, None)? else { continue };
         if !found.entry.bad {
             for (output, data) in found.entry.outputs.iter().zip(&found.blobs) {
                 to.put_blob(&output.blob, data)?;

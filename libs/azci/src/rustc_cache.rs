@@ -25,6 +25,7 @@ use azul_crypto::hash::HashRole;
 
 use crate::{
     cache::{self, CacheStore, ChainStore, Entry, LocalStore, Output, Producer, RemoteStore, SshTransport},
+    cache_trust::Trust,
     job::Store,
     node::Node,
     rustc_flags::{crate_of, dropped_lto, Added},
@@ -433,7 +434,7 @@ impl Config {
             limit_bytes: cache::default_limit(&dir),
             verify_every: get("AZCI_CACHE_VERIFY").and_then(|v| v.parse().ok()).unwrap_or(50),
             min_compile_ms: min_compile_ms(get("AZCI_CACHE_MIN_COMPILE_MS").as_deref()),
-            scope: get("AZCI_CACHE_SCOPE").unwrap_or_else(|| "team".to_string()),
+            scope: get("AZCI_CACHE_SCOPE").unwrap_or_else(|| cache::POOL_SCOPE.to_string()),
             node: get("AZCI_NODE").unwrap_or_else(|| "local".to_string()),
             log: get("AZCI_CACHE_LOG").map_or_else(|| dir.join("events.log"), PathBuf::from),
             peers: get("AZCI_CACHE_PEERS")
@@ -458,7 +459,8 @@ impl Config {
                 peers.push(Box::new(RemoteStore::new(Box::new(SshTransport { node, control: control.clone() }))));
             }
         }
-        Ok(ChainStore::new(local, peers, self.strict))
+        let get = |name: &str| self.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        Ok(ChainStore::new(local, peers, self.strict).with_trust(Trust::from_get(&get, &self.dir)))
     }
 }
 
@@ -475,6 +477,10 @@ struct Prepared {
     /// that holds any other place. Only the same places share it.
     all_key: String,
     rustc_line: String,
+    /// The target triple: the `--target` of the call, else the host of the compiler.
+    triple: String,
+    /// `CARGO_PKG_VERSION` of the crate, as cargo sets it.
+    crate_version: String,
     root: String,
     cargo_home: String,
     /// The folder of the build, `<target>/<profile>`, and the target folder when `CARGO_TARGET_DIR` names it.
@@ -648,7 +654,15 @@ fn prepare_for(config: &Config, args: &[String], macros: bool) -> Result<Prepare
         cache::id_of(HashRole::Id, &[raw.as_bytes()])
     };
     let rustc_line = version.lines().next().unwrap_or("").to_string();
-    Ok(Prepared { call, mapper, key, cargo_key, all_key, rustc_line, root, cargo_home: cargo, build, target })
+    let triple = call
+        .items
+        .iter()
+        .find(|i| i.flag == "--target")
+        .and_then(|i| i.value.clone())
+        .or_else(|| version.lines().find_map(|l| l.strip_prefix("host: ")).map(|h| h.trim().to_string()))
+        .unwrap_or_default();
+    let crate_version = config.env.iter().find(|(k, _)| k == "CARGO_PKG_VERSION").map(|(_, v)| v.clone()).unwrap_or_default();
+    Ok(Prepared { call, mapper, key, cargo_key, all_key, rustc_line, triple, crate_version, root, cargo_home: cargo, build, target })
 }
 
 fn file_digest(path: &Path) -> io::Result<String> {
@@ -887,7 +901,12 @@ fn collect(p: &Prepared, config: &Config, stderr: &[u8], compile_ms: u64) -> Res
         at_s: cache::now_s(),
     };
     let entry = Entry {
+        key: p.key.clone(),
         crate_name: p.call.crate_name.clone(),
+        version: p.crate_version.chars().take(64).collect(),
+        target: p.triple.chars().take(64).collect(),
+        toolchain: String::new(),
+        signer: None,
         scope: config.scope.clone(),
         producer,
         outputs,

@@ -1,0 +1,546 @@
+//! Who may vouch for an entry of the compile cache.
+//!
+//! An entry that comes from a place that is not trusted (a store on the internet) is believed only when
+//!
+//! 1. it carries a signature of suite 3 of azlin-crypto (`azul_crypto::sig`: Ed25519 and ML-DSA-87, both must verify),
+//! 2. the signing key is in the pool list, a list the RELEASE key signed (azci reads it and never makes one),
+//! 3. enough keys of the list signed the same result (`AZCI_POOL_QUORUM`, 1 while the owner is the only writer), and
+//! 4. every file it names has the digest it names.
+//!
+//! All four are checked before a single file is written. A refusal is one line that names the check and the key id, and
+//! the crate is compiled. The signed text starts with a fixed label and the suite id (`azci-cache-entry 1 suite 3`) and
+//! holds the key the entry is kept under, so a signature made here is no mesh message, and an entry moved to another key
+//! does not verify.
+//!
+//! The signing key of a machine is its mesh key, the file `node.key` (see `mesh/net/keys.rs`). It is read when an entry
+//! is signed and never made at the start of a program. The release key is the public key the install scripts carry; a
+//! build holds it from `AZCI_RELEASE_PUBLIC_KEY` at compile time, and a build without it refuses every pool list.
+//!
+//! The release key never signs here: it signs the pool list outside of this program.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+use azul_crypto::{
+    hash::HashRole,
+    policy::Policy,
+    registry::SUITE_STRONG_1024,
+    rng::OsRng,
+    sig::{self, SigSet, SigningKeys, VerifyKeys},
+    vectors::{decode_hex, encode_hex},
+    SuiteId,
+};
+use serde_json::Value;
+
+use crate::cache::{self, Entry, Signer, FORMAT, POOL_SCOPE};
+
+/// The suite the cache signs with: the hardest one for signatures.
+pub const SUITE: SuiteId = SUITE_STRONG_1024;
+/// The domain of the signature of an entry. A signature of one domain never verifies in another.
+pub const DOMAIN_ENTRY: &str = "azci-cache-entry-v1";
+/// The domain of the signature of the pool list.
+pub const DOMAIN_POOL: &str = "azci-cache-pool-list-v1";
+/// First word of the signed text of an entry, then its version and `suite <n>`.
+const LABEL_ENTRY: &str = "azci-cache-entry";
+/// First word of the signed text of the pool list.
+const LABEL_POOL: &str = "azci-cache-pool-list";
+/// The version of the signed texts.
+const TEXT_VERSION: u32 = 1;
+/// The largest pool list read, in bytes.
+pub const MOST_POOL_LIST_BYTES: usize = 1 << 20;
+/// Signers in one pool list.
+pub const MOST_POOL_SIGNERS: usize = 64;
+/// The most signers an entry has to agree for (`AZCI_POOL_QUORUM`).
+pub const MOST_QUORUM: usize = 16;
+/// Entries of different signers read for one key.
+pub const MOST_CANDIDATES: usize = 32;
+/// The largest key file read, in bytes.
+const MOST_KEY_FILE_BYTES: usize = 16 << 10;
+/// The largest signature set read, in bytes.
+const MOST_SIG_BYTES: usize = 32 << 10;
+/// The public key of the release, as the install scripts carry it, fixed when this program is built.
+static RELEASE_KEY: Option<&str> = option_env!("AZCI_RELEASE_PUBLIC_KEY");
+
+fn label(what: &str, suite: u16) -> String {
+    format!("{what} {TEXT_VERSION} suite {suite}\n")
+}
+
+fn policy() -> Policy {
+    Policy::strongest().at(cache::now_s())
+}
+
+fn field(out: &mut Vec<u8>, name: &str, value: &str) {
+    out.extend_from_slice(format!("{name} {}:", value.len()).as_bytes());
+    out.extend_from_slice(value.as_bytes());
+    out.push(b'\n');
+}
+
+/// The text a signature covers: the label, then every field that says what the entry is, each with its length (so no
+/// value can run into the next). Not covered: the counts of runs (`verified`) and `bad`, which change after the signing.
+pub fn entry_text(entry: &Entry, key: &str, suite: u16, key_id: &str) -> Vec<u8> {
+    let mut out = label(LABEL_ENTRY, suite).into_bytes();
+    field(&mut out, "format", &FORMAT.to_string());
+    field(&mut out, "key", key);
+    field(&mut out, "crate", &entry.crate_name);
+    field(&mut out, "version", &entry.version);
+    field(&mut out, "scope", &entry.scope);
+    field(&mut out, "producer.azci", &entry.producer.azci);
+    field(&mut out, "producer.rustc", &entry.producer.rustc);
+    field(&mut out, "producer.os", &entry.producer.os);
+    field(&mut out, "producer.arch", &entry.producer.arch);
+    field(&mut out, "producer.node", &entry.producer.node);
+    field(&mut out, "producer.at_s", &entry.producer.at_s.to_string());
+    field(&mut out, "target", &entry.target);
+    field(&mut out, "toolchain", &entry.toolchain);
+    field(&mut out, "compile_ms", &entry.compile_ms.to_string());
+    field(&mut out, "stderr", &cache::blob_id(entry.stderr.as_bytes()));
+    field(&mut out, "outputs", &entry.outputs.len().to_string());
+    for o in &entry.outputs {
+        field(&mut out, "output", &format!("{}|{}|{}", o.name, o.blob, o.size));
+    }
+    field(&mut out, "signer.suite", &suite.to_string());
+    field(&mut out, "signer.key", key_id);
+    out
+}
+
+/// What two entries must share to be the same result: the files, the messages. Not who made it, nor how long it took.
+fn result_of(entry: &Entry) -> String {
+    let mut text = String::new();
+    for o in &entry.outputs {
+        text.push_str(&format!("{}|{}|{}\n", o.name, o.blob, o.size));
+    }
+    text.push_str(&cache::blob_id(entry.stderr.as_bytes()));
+    cache::id_of(HashRole::Content, &[text.as_bytes()])
+}
+
+/// A signing key of this machine, and the id of its public keys.
+#[derive(Debug)]
+pub struct Signing {
+    keys: SigningKeys,
+    key_id: String,
+}
+
+impl Signing {
+    pub fn new(keys: SigningKeys) -> Result<Signing, String> {
+        if keys.suite() != SUITE {
+            return Err(format!("the key is of suite {}, the cache signs with suite {} only", keys.suite().0, SUITE.0));
+        }
+        let key_id = keys.verify_keys().bundle_id().to_hex();
+        Ok(Signing { keys, key_id })
+    }
+
+    /// A new key, from the randomness of the operating system.
+    pub fn generate() -> Result<Signing, String> {
+        let (_, keys) = sig::sig_keygen(SUITE, &mut OsRng).map_err(|e| format!("no key was made: {e:?}"))?;
+        Signing::new(keys)
+    }
+
+    pub fn key_id(&self) -> &str {
+        &self.key_id
+    }
+
+    pub fn verify_keys(&self) -> VerifyKeys {
+        self.keys.verify_keys()
+    }
+
+    /// The public keys in hex: the text a pool list holds for a signer.
+    pub fn public_hex(&self) -> String {
+        encode_hex(&self.verify_keys().to_bytes())
+    }
+}
+
+/// Where the key of this machine is kept: `node.key` in `$AZCI_MESH_HOME`, else in the node folder.
+pub fn node_key_path(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let home = get("AZCI_MESH_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| crate::nodehome::node_dir_in(get).ok());
+    home.map(|h| h.join("node.key"))
+}
+
+/// The key of a `node.key` file: the lines `suite=` and `sign=`. The file is the one the mesh writes, with more lines the
+/// cache has no use for.
+pub fn parse_node_key(text: &str) -> Result<Signing, String> {
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some("azci-node-key 1") {
+        return Err("the key file is not of a version this AzCI reads (azci-node-key 1)".to_string());
+    }
+    let (mut suite, mut sign) = (None, None);
+    for line in lines {
+        match line.split_once('=') {
+            Some(("suite", v)) => suite = v.trim().parse::<u16>().ok(),
+            Some(("sign", v)) => sign = Some(v.trim().to_string()),
+            _ => {}
+        }
+    }
+    let suite = SuiteId(suite.ok_or("the key file has no suite")?);
+    let sign = sign.ok_or("the key file has no signing key")?;
+    if sign.len() > MOST_KEY_FILE_BYTES * 2 {
+        return Err("the signing key is longer than any key".to_string());
+    }
+    let bytes = decode_hex(&sign).ok_or("the signing key is not hex")?;
+    Signing::new(SigningKeys::from_bytes(suite, &bytes).map_err(|e| format!("the signing key is not one: {e:?}"))?)
+}
+
+/// The key in `path`; `None` when there is no such file (a machine that never made one signs no entry).
+pub fn load_signing(path: &Path) -> Result<Option<Signing>, String> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let mut text = String::new();
+    file.take(MOST_KEY_FILE_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if text.len() > MOST_KEY_FILE_BYTES {
+        return Err(format!("{}: more than {MOST_KEY_FILE_BYTES} bytes, a key file is smaller", path.display()));
+    }
+    parse_node_key(&text).map(Some).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+/// Makes the key file at `path` in the form the mesh reads (it also holds the secret of the id on the network). An existing
+/// file is never overwritten. Only `azci cache pool-key --create` calls this.
+pub fn create_node_key(path: &Path) -> Result<Signing, String> {
+    if fs::symlink_metadata(path).is_ok() {
+        return Err(format!("{}: exists; a key file is never overwritten", path.display()));
+    }
+    let signing = Signing::generate()?;
+    let mut seed = [0u8; 32];
+    azul_crypto::Rng::fill(&mut OsRng, &mut seed).map_err(|_| "the system gave no randomness".to_string())?;
+    let text = format!("azci-node-key 1\nsuite={}\niroh={}\nsign={}\n", SUITE.0, encode_hex(&seed), encode_hex(&signing.keys.to_bytes()));
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(signing)
+}
+
+/// The entry with its signature: `key` is the key it is kept under.
+pub fn sign_entry(signing: &Signing, key: &str, entry: &Entry) -> Result<Entry, String> {
+    let mut entry = entry.clone();
+    entry.key = key.to_string();
+    let text = entry_text(&entry, key, SUITE.0, &signing.key_id);
+    let set = sig::sign(&policy(), &signing.keys, DOMAIN_ENTRY, &text, &mut OsRng).map_err(|e| format!("signing failed: {e:?}"))?;
+    entry.signer = Some(Signer { suite: SUITE.0, key_id: signing.key_id.clone(), sig: encode_hex(&set.to_bytes()) });
+    Ok(entry)
+}
+
+/// Whether the signature of `entry` is a good one of `keys` for the entry kept under `key`.
+pub fn check_signature(entry: &Entry, key: &str, keys: &VerifyKeys) -> Result<(), String> {
+    let signer = entry.signer.as_ref().ok_or("the entry has no signature")?;
+    if signer.suite != keys.suite.0 || keys.suite != SUITE {
+        return Err(format!("the signature is of suite {}, the key of suite {}", signer.suite, keys.suite.0));
+    }
+    if signer.sig.len() > MOST_SIG_BYTES * 2 {
+        return Err("the signature is longer than any signature".to_string());
+    }
+    let bytes = decode_hex(&signer.sig).ok_or("the signature is not hex")?;
+    let policy = policy();
+    let set = SigSet::from_bytes(&bytes, &policy.limits).map_err(|e| format!("the signature is malformed: {e}"))?;
+    if set.suite != keys.suite {
+        return Err("the signature set is of another suite".to_string());
+    }
+    let text = entry_text(entry, key, signer.suite, &signer.key_id);
+    match sig::verify(&policy, keys, DOMAIN_ENTRY, &text, &set) {
+        sig::Verdict::Verified(_) => Ok(()),
+        sig::Verdict::Unverified(failure) => Err(format!("the signature does not verify ({:?})", failure.reason)),
+    }
+}
+
+/// The public key of the release (5,248 hex digits under suite 3), from a text. The message of a build without it is
+/// `no release key in this build`.
+pub fn release_key_from(hex: Option<&str>) -> Result<VerifyKeys, String> {
+    let hex = hex.map(str::trim).filter(|h| !h.is_empty()).ok_or("no release key in this build")?;
+    if hex.len() > MOST_KEY_FILE_BYTES * 2 {
+        return Err("the release key of this build is longer than any key".to_string());
+    }
+    let bytes = decode_hex(hex).ok_or("the release key of this build is not hex")?;
+    VerifyKeys::from_bytes(SUITE, &bytes).map_err(|e| format!("the release key of this build is not a suite 3 key: {e:?}"))
+}
+
+/// The release key this build holds.
+pub fn release_key() -> Result<VerifyKeys, String> {
+    release_key_from(RELEASE_KEY)
+}
+
+/// The id of the release key of this build (the id the install scripts print), or the reason there is none. Never the key.
+pub fn release_key_line() -> String {
+    match release_key() {
+        Ok(keys) => format!("release key {}", keys.bundle_id().to_hex()),
+        Err(why) => format!("release key: {why}"),
+    }
+}
+
+/// The keys that may sign entries of the pool: a list the release key signed.
+#[derive(Clone, Debug, Default)]
+pub struct Pool {
+    pub epoch: u64,
+    pub issued_s: u64,
+    signers: BTreeMap<String, VerifyKeys>,
+}
+
+impl Pool {
+    #[cfg(test)]
+    pub fn new(epoch: u64, issued_s: u64, signers: &[VerifyKeys]) -> Pool {
+        Pool { epoch, issued_s, signers: signers.iter().map(|k| (k.bundle_id().to_hex(), k.clone())).collect() }
+    }
+
+    pub fn key(&self, id: &str) -> Option<&VerifyKeys> {
+        self.signers.get(id)
+    }
+
+    pub fn ids(&self) -> Vec<String> {
+        self.signers.keys().cloned().collect()
+    }
+}
+
+/// The text of a pool list: `{"v":1,"body":<hex of the body>,"sig":<hex of the signature>}`. The body names the namespace,
+/// the epoch (a higher one replaces a lower), the time and the signers with their public keys. This is what the person
+/// who holds the release key makes; azci reads it and never makes one.
+#[cfg(test)]
+pub fn make_pool_list(release: &SigningKeys, epoch: u64, issued_s: u64, signers: &[VerifyKeys]) -> Result<String, String> {
+    if signers.len() > MOST_POOL_SIGNERS {
+        return Err(format!("{} signers are more than a pool list holds ({MOST_POOL_SIGNERS})", signers.len()));
+    }
+    let listed: Vec<Value> = signers
+        .iter()
+        .map(|k| serde_json::json!({ "id": k.bundle_id().to_hex(), "suite": k.suite.0, "keys": encode_hex(&k.to_bytes()) }))
+        .collect();
+    let body = serde_json::json!({ "namespace": POOL_SCOPE, "epoch": epoch, "issued": issued_s, "signers": listed }).to_string();
+    seal_pool_list(release, &body)
+}
+
+/// A body signed as a pool list.
+#[cfg(test)]
+pub fn seal_pool_list(release: &SigningKeys, body: &str) -> Result<String, String> {
+    let mut message = label(LABEL_POOL, release.suite().0).into_bytes();
+    message.extend_from_slice(body.as_bytes());
+    let set = sig::sign(&policy(), release, DOMAIN_POOL, &message, &mut OsRng).map_err(|e| format!("signing failed: {e:?}"))?;
+    Ok(serde_json::json!({ "v": 1, "body": encode_hex(body.as_bytes()), "sig": encode_hex(&set.to_bytes()) }).to_string())
+}
+
+/// Reads a pool list; the release key must have signed it, and its epoch must not be under `least_epoch`.
+pub fn parse_pool_list(text: &str, release: &VerifyKeys, least_epoch: u64) -> Result<Pool, String> {
+    if text.len() > MOST_POOL_LIST_BYTES {
+        return Err(format!("the pool list is {} bytes (at most {MOST_POOL_LIST_BYTES})", text.len()));
+    }
+    let envelope: Value = serde_json::from_str(text).map_err(|e| format!("the pool list is not JSON: {e}"))?;
+    let body = envelope["body"].as_str().and_then(decode_hex).ok_or("the pool list has no body")?;
+    let sig_bytes = envelope["sig"].as_str().and_then(decode_hex).ok_or("the pool list has no signature")?;
+    let policy = policy();
+    let set = SigSet::from_bytes(&sig_bytes, &policy.limits).map_err(|e| format!("the signature of the pool list is malformed: {e}"))?;
+    let mut message = label(LABEL_POOL, release.suite.0).into_bytes();
+    message.extend_from_slice(&body);
+    match sig::verify(&policy, release, DOMAIN_POOL, &message, &set) {
+        sig::Verdict::Verified(_) => {}
+        sig::Verdict::Unverified(failure) => {
+            return Err(format!("the pool list is not signed by the release key {} ({:?})", release.bundle_id().to_hex(), failure.reason));
+        }
+    }
+    let body: Value = serde_json::from_slice(&body).map_err(|e| format!("the body of the pool list is not JSON: {e}"))?;
+    if body["namespace"].as_str() != Some(POOL_SCOPE) {
+        return Err(format!("the pool list is for another namespace than {POOL_SCOPE}"));
+    }
+    let epoch = body["epoch"].as_u64().ok_or("the pool list has no epoch")?;
+    if epoch < least_epoch {
+        return Err(format!("the pool list has epoch {epoch}, an older one than the {least_epoch} seen before"));
+    }
+    let listed = body["signers"].as_array().ok_or("the pool list has no signers")?;
+    if listed.len() > MOST_POOL_SIGNERS {
+        return Err(format!("the pool list names {} signers (at most {MOST_POOL_SIGNERS})", listed.len()));
+    }
+    let mut signers = BTreeMap::new();
+    for s in listed {
+        let (id, suite) = (s["id"].as_str().unwrap_or(""), s["suite"].as_u64().unwrap_or(0));
+        let bytes = s["keys"].as_str().filter(|k| k.len() <= MOST_KEY_FILE_BYTES * 2).and_then(decode_hex).ok_or("a signer without keys")?;
+        let keys = VerifyKeys::from_bytes(SuiteId(u16::try_from(suite).unwrap_or(0)), &bytes)
+            .map_err(|e| format!("the signer {id} has no usable keys: {e:?}"))?;
+        if keys.suite != SUITE || keys.bundle_id().to_hex() != id {
+            return Err(format!("the signer {id} is not a suite {} key of that id", SUITE.0));
+        }
+        signers.insert(id.to_string(), keys);
+    }
+    Ok(Pool { epoch, issued_s: body["issued"].as_u64().unwrap_or(0), signers })
+}
+
+/// What the judgement of the entries of a key comes to.
+#[derive(Debug)]
+pub enum Judgement {
+    /// The entry to use: signed, in the pool, and enough signers agree.
+    Use(Entry),
+    /// Signers of the pool disagree on the result: neither is used. The entry comes back marked bad.
+    Disagree(Entry, String),
+    /// None is used; the line names the check and the key id.
+    Refused(String),
+}
+
+/// How to treat entries of an untrusted store, and what this machine signs with.
+pub struct Trust {
+    quorum: usize,
+    node_key: Option<PathBuf>,
+    pool: PoolSource,
+}
+
+enum PoolSource {
+    /// A pool list already read, or the reason there is none.
+    Fixed(Result<Pool, String>),
+    /// A file, read with the release key of this build when it is needed.
+    File { path: PathBuf, epoch_file: PathBuf },
+}
+
+impl Default for Trust {
+    /// No signing, and no pool: whatever an untrusted store answers is refused.
+    fn default() -> Trust {
+        Trust { quorum: 1, node_key: None, pool: PoolSource::Fixed(Err("no pool list is set up".to_string())) }
+    }
+}
+
+/// `AZCI_POOL_QUORUM`: how many signers must agree. At least 1, at most [`MOST_QUORUM`]; a text that is no such number is said
+/// and replaced by 1.
+fn quorum_from(named: Option<&str>) -> usize {
+    let Some(text) = named.map(str::trim).filter(|t| !t.is_empty()) else { return 1 };
+    match text.parse::<usize>() {
+        Ok(n) if (1..=MOST_QUORUM).contains(&n) => n,
+        Ok(n) => {
+            let used = n.clamp(1, MOST_QUORUM);
+            eprintln!("AzCI: compile cache: AZCI_POOL_QUORUM={text} is outside 1 to {MOST_QUORUM}: {used} is used");
+            used
+        }
+        Err(_) => {
+            eprintln!("AzCI: compile cache: AZCI_POOL_QUORUM={text} is no number: 1 is used");
+            1
+        }
+    }
+}
+
+impl Trust {
+    /// Trust as the environment sets it: the key file of the machine (`AZCI_MESH_HOME`, else the node folder), the pool list
+    /// (`AZCI_CACHE_POOL_LIST`, else `pool-list.json` in `dir`) and `AZCI_POOL_QUORUM`. No file is read here: they are read
+    /// when an entry is signed or judged.
+    pub fn from_get(get: &dyn Fn(&str) -> Option<String>, dir: &Path) -> Trust {
+        let path = get("AZCI_CACHE_POOL_LIST").filter(|v| !v.is_empty()).map_or_else(|| dir.join("pool-list.json"), PathBuf::from);
+        Trust {
+            quorum: quorum_from(get("AZCI_POOL_QUORUM").as_deref()),
+            node_key: node_key_path(get),
+            pool: PoolSource::File { path, epoch_file: dir.join("pool-epoch") },
+        }
+    }
+
+    /// For tests: signing from `node_key` (if the file is there), the pool as given.
+    #[cfg(test)]
+    pub fn new(quorum: usize, node_key: Option<PathBuf>, pool: Result<Pool, String>) -> Trust {
+        Trust { quorum: quorum.clamp(1, MOST_QUORUM), node_key, pool: PoolSource::Fixed(pool) }
+    }
+
+    pub fn quorum(&self) -> usize {
+        self.quorum
+    }
+
+    /// The line of a refusal: the check that failed and the id of the key it concerns.
+    pub fn refusal(check: &str, key_id: &str, detail: &str) -> String {
+        format!("entry refused, check {check}, key {key_id}: {detail}")
+    }
+
+    /// The pool list, read now.
+    pub fn pool(&self) -> Result<Pool, String> {
+        match &self.pool {
+            PoolSource::Fixed(pool) => pool.clone(),
+            PoolSource::File { path, epoch_file } => {
+                let release = release_key()?;
+                let meta = fs::metadata(path).map_err(|e| format!("pool list {}: {e}", path.display()))?;
+                if meta.len() > MOST_POOL_LIST_BYTES as u64 {
+                    return Err(format!("pool list {}: {} bytes (at most {MOST_POOL_LIST_BYTES})", path.display(), meta.len()));
+                }
+                let text = fs::read_to_string(path).map_err(|e| format!("pool list {}: {e}", path.display()))?;
+                let seen = fs::read_to_string(epoch_file).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
+                let pool = parse_pool_list(&text, &release, seen)?;
+                if pool.epoch > seen {
+                    let _ = fs::write(epoch_file, pool.epoch.to_string());
+                }
+                Ok(pool)
+            }
+        }
+    }
+
+    /// The entry signed with this machine's key; the entry itself when there is no key file. A key file that cannot be read
+    /// is an error.
+    pub fn sign(&self, key: &str, entry: &Entry) -> Result<Entry, String> {
+        let Some(path) = &self.node_key else { return Ok(entry.clone()) };
+        match load_signing(path)? {
+            Some(signing) => sign_entry(&signing, key, entry),
+            None => Ok(entry.clone()),
+        }
+    }
+
+    /// Judges the entries an untrusted store holds for `key`.
+    pub fn judge(&self, key: &str, candidates: Vec<Entry>) -> Judgement {
+        let pool = match self.pool() {
+            Ok(pool) => pool,
+            Err(why) => return Judgement::Refused(Self::refusal("pool list", "none", &why)),
+        };
+        let mut first_refusal: Option<String> = None;
+        let mut good: Vec<(String, Entry)> = Vec::new();
+        for entry in candidates.into_iter().take(MOST_CANDIDATES) {
+            match Self::admit(&pool, key, &entry) {
+                Ok(id) => good.push((id, entry)),
+                Err(line) => {
+                    first_refusal.get_or_insert(line);
+                }
+            }
+        }
+        let Some((_, first)) = good.first() else {
+            return Judgement::Refused(first_refusal.unwrap_or_else(|| Self::refusal("signature", "none", "no entry")));
+        };
+        let results: BTreeSet<String> = good.iter().map(|(_, e)| result_of(e)).collect();
+        if results.len() > 1 {
+            let ids: Vec<&str> = good.iter().map(|(id, _)| id.as_str()).collect();
+            let line = Self::refusal("agreement", &ids.join(" and "), "these signers made different files for one key: neither is used");
+            let mut bad = first.clone();
+            bad.bad = true;
+            return Judgement::Disagree(bad, line);
+        }
+        let signers: BTreeSet<&str> = good.iter().map(|(id, _)| id.as_str()).collect();
+        if signers.len() < self.quorum {
+            let ids: Vec<&str> = signers.iter().copied().collect();
+            let detail = format!("{} of {} signers agree, which is not enough", signers.len(), self.quorum);
+            return Judgement::Refused(Self::refusal("quorum", &ids.join(" and "), &detail));
+        }
+        Judgement::Use(first.clone())
+    }
+
+    /// The key id of the signer when the entry is signed for `key` by a key of the pool; the line of the refusal otherwise.
+    fn admit(pool: &Pool, key: &str, entry: &Entry) -> Result<String, String> {
+        let Some(signer) = &entry.signer else {
+            return Err(Self::refusal("signature", "none", "the entry has no signature"));
+        };
+        let id = signer.key_id.as_str();
+        if entry.key != key {
+            return Err(Self::refusal("key", id, &format!("the entry is for the key {} and was asked for as {key}", entry.key)));
+        }
+        if entry.scope != POOL_SCOPE {
+            return Err(Self::refusal("scope", id, &format!("the scope is {}, not {POOL_SCOPE}", entry.scope)));
+        }
+        let Some(keys) = pool.key(id) else {
+            return Err(Self::refusal("signer", id, "this key is not in the pool list"));
+        };
+        if keys.bundle_id().to_hex() != id {
+            return Err(Self::refusal("signer", id, "the pool list holds other keys under this id"));
+        }
+        check_signature(entry, key, keys).map_err(|why| Self::refusal("signature", id, &why))?;
+        Ok(id.to_string())
+    }
+}
+
+#[cfg(test)]
+#[path = "cache_trust_test.rs"]
+mod tests;

@@ -25,7 +25,12 @@ fn producer() -> Producer {
 /// An entry with one file, and the bytes of the file.
 fn entry_of(crate_name: &str, data: &[u8]) -> (Entry, Vec<Vec<u8>>) {
     let entry = Entry {
+        key: key_of(crate_name),
         crate_name: crate_name.to_string(),
+        version: "0.1.0".to_string(),
+        target: "x86_64-unknown-linux-gnu".to_string(),
+        toolchain: String::new(),
+        signer: None,
         scope: "team".to_string(),
         producer: producer(),
         outputs: vec![Output { name: format!("lib{crate_name}.rlib"), blob: blob_id(data), size: data.len() as u64 }],
@@ -101,7 +106,9 @@ fn an_entry_from_a_peer_is_checked() {
     let good = entry.to_json();
     assert!(Entry::parse(&good).is_ok());
     assert!(Entry::parse("not json").is_err());
-    assert!(Entry::parse(&good.replace("\"format\":1", "\"format\":2")).is_err());
+    // an entry of the format before this one is another entry
+    assert!(Entry::parse(&good.replace("\"format\":2", "\"format\":1")).is_err());
+    assert!(Entry::parse(&good.replace("\"format\":2", "\"format\":3")).is_err());
     // a name that leaves the folder
     let bad_name = good.replace("libserde.rlib", "../libserde.rlib");
     assert!(Entry::parse(&bad_name).unwrap_err().contains("not valid"));
@@ -317,8 +324,10 @@ fn a_blob_a_peer_changed_is_never_used() {
 fn save_writes_here_and_at_the_peer_and_update_marks_an_entry_bad() {
     let (here, there) = (folder("save-here"), folder("save-there"));
     let chain = ChainStore::new(LocalStore::open(&here, 1 << 30).unwrap(), vec![Box::new(peer(&there, "node e", false, false))], true);
-    let (entry, blobs) = entry_of("saved", b"saved twice");
+    let (mut entry, blobs) = entry_of("saved", b"saved twice");
     let key = key_of("save");
+    // save keeps an entry under the key it is saved with
+    entry.key = key.clone();
     chain.save(&key, &entry, &blobs).unwrap();
     let theirs = LocalStore::open(&there, 1 << 30).unwrap();
     assert_eq!(theirs.entry(&key).unwrap(), Some(entry.clone()));

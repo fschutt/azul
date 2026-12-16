@@ -16,6 +16,7 @@ mod mcp;
 mod bench;
 mod apt_index;
 mod cache;
+mod cache_trust;
 mod cache_cmd;
 mod catalogue;
 mod check;

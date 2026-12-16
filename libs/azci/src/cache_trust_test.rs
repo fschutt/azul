@@ -1,0 +1,444 @@
+//! Signed entries, the pool list, the quorum and the refusals, with a store that stands for the internet: it is not trusted,
+//! so everything it answers is judged before a file is written here.
+
+use std::path::PathBuf;
+
+use serde_json::json;
+
+use super::*;
+use crate::cache::{blob_id, id_of, CacheStore, ChainStore, LocalStore, Output, Producer};
+
+fn folder(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-trust-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn key_of(text: &str) -> String {
+    id_of(HashRole::Id, &[text.as_bytes()])
+}
+
+fn unsigned(crate_name: &str, key: &str, data: &[u8]) -> Entry {
+    Entry {
+        key: key.to_string(),
+        crate_name: crate_name.to_string(),
+        version: "1.2.3".to_string(),
+        target: "x86_64-unknown-linux-gnu".to_string(),
+        toolchain: String::new(),
+        signer: None,
+        scope: POOL_SCOPE.to_string(),
+        producer: Producer {
+            azci: "test".to_string(),
+            rustc: "rustc 1.100.1".to_string(),
+            os: "linux".to_string(),
+            arch: "x86_64".to_string(),
+            node: "local".to_string(),
+            at_s: 7,
+        },
+        outputs: vec![Output { name: format!("lib{crate_name}.rlib"), blob: blob_id(data), size: data.len() as u64 }],
+        stderr: "warning: unused\n".to_string(),
+        compile_ms: 1500,
+        verified: 0,
+        bad: false,
+    }
+}
+
+/// What the internet answers: the entries it holds for any key, the files in a folder, and a flag that flips a byte of
+/// every file it sends.
+struct Internet {
+    files: LocalStore,
+    entries: Vec<Entry>,
+    flip: bool,
+}
+
+impl CacheStore for Internet {
+    fn label(&self) -> String {
+        "cache.test".to_string()
+    }
+
+    fn trusted(&self) -> bool {
+        false
+    }
+
+    fn entry(&self, _key: &str) -> Result<Option<Entry>, String> {
+        Ok(self.entries.first().cloned())
+    }
+
+    fn entries(&self, _key: &str) -> Result<Vec<Entry>, String> {
+        Ok(self.entries.clone())
+    }
+
+    fn blob(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.files.blob(id)?.map(|mut data| {
+            if self.flip {
+                data[0] ^= 1;
+            }
+            data
+        }))
+    }
+
+    fn put_blob(&self, _id: &str, _data: &[u8]) -> Result<(), String> {
+        Err("read only".to_string())
+    }
+
+    fn put_entry(&self, _key: &str, _entry: &Entry) -> Result<(), String> {
+        Err("read only".to_string())
+    }
+}
+
+struct World {
+    key: String,
+    data: Vec<u8>,
+    release: Signing,
+    writers: Vec<Signing>,
+}
+
+fn world(name: &str, writers: usize) -> World {
+    World {
+        key: key_of(name),
+        data: format!("the bytes of {name}").into_bytes(),
+        release: Signing::generate().unwrap(),
+        writers: (0..writers).map(|_| Signing::generate().unwrap()).collect(),
+    }
+}
+
+impl World {
+    fn pool(&self, of: &[&Signing]) -> Pool {
+        Pool::new(1, 100, &of.iter().map(|s| s.verify_keys()).collect::<Vec<_>>())
+    }
+
+    fn signed_by(&self, who: &Signing) -> Entry {
+        sign_entry(who, &self.key, &unsigned("dep", &self.key, &self.data)).unwrap()
+    }
+
+    fn internet(&self, name: &str, entries: Vec<Entry>, flip: bool) -> Internet {
+        let files = LocalStore::open(&folder(&format!("{name}-files")), 1 << 30).unwrap();
+        files.put_blob(&blob_id(&self.data), &self.data).unwrap();
+        Internet { files, entries, flip }
+    }
+
+    /// A chain that stops at a refusal (strict), over the internet.
+    fn chain(&self, name: &str, internet: Internet, pool: Pool, quorum: usize) -> ChainStore {
+        let local = LocalStore::open(&folder(&format!("{name}-here")), 1 << 30).unwrap();
+        ChainStore::new(local, vec![Box::new(internet)], true).with_trust(Trust::new(quorum, None, Ok(pool)))
+    }
+}
+
+fn no_file_written(chain: &ChainStore) {
+    assert_eq!(chain.local.keys(), Vec::<String>::new());
+    assert_eq!(chain.local.usage().blobs, 0);
+}
+
+#[test]
+fn a_signed_entry_is_used_and_kept_here_with_its_signature() {
+    let w = world("signed", 1);
+    let entry = w.signed_by(&w.writers[0]);
+    let chain = w.chain("signed", w.internet("signed", vec![entry.clone()], false), w.pool(&[&w.writers[0]]), 1);
+    let found = chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
+    assert_eq!(found.entry, entry);
+    assert_eq!(found.blobs, vec![w.data.clone()]);
+    assert_eq!(found.from, "cache.test");
+    // the second time it is here, and what is kept is the signed entry
+    let again = chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
+    assert_eq!(again.from, "local");
+    assert_eq!(again.entry.signer, entry.signer);
+}
+
+#[test]
+fn a_blob_changed_on_the_way_is_refused_with_the_key_id_and_no_file_is_written() {
+    let w = world("tampered-blob", 1);
+    let entry = w.signed_by(&w.writers[0]);
+    let chain = w.chain("tampered-blob", w.internet("tampered-blob", vec![entry], true), w.pool(&[&w.writers[0]]), 1);
+    let why = chain.find(&w.key, POOL_SCOPE).unwrap_err();
+    println!("{why}");
+    assert!(why.contains("check blob digest") && why.contains(w.writers[0].key_id()), "{why}");
+    no_file_written(&chain);
+}
+
+#[test]
+fn an_entry_changed_after_it_was_signed_is_refused_with_the_key_id() {
+    let w = world("tampered-entry", 1);
+    let mut entry = w.signed_by(&w.writers[0]);
+    // the same file under another name, a shorter compile time: the signature covers both
+    entry.compile_ms = 1;
+    let chain = w.chain("tampered-entry", w.internet("tampered-entry", vec![entry], false), w.pool(&[&w.writers[0]]), 1);
+    let why = chain.find(&w.key, POOL_SCOPE).unwrap_err();
+    println!("{why}");
+    assert!(why.contains("check signature") && why.contains(w.writers[0].key_id()), "{why}");
+    no_file_written(&chain);
+}
+
+#[test]
+fn a_key_outside_the_pool_list_is_refused_with_its_id() {
+    let w = world("outside", 2);
+    let entry = w.signed_by(&w.writers[1]);
+    let chain = w.chain("outside", w.internet("outside", vec![entry], false), w.pool(&[&w.writers[0]]), 1);
+    let why = chain.find(&w.key, POOL_SCOPE).unwrap_err();
+    println!("{why}");
+    assert!(why.contains("check signer") && why.contains(w.writers[1].key_id()), "{why}");
+    assert!(!why.contains(w.writers[0].key_id()), "{why}");
+    no_file_written(&chain);
+}
+
+#[test]
+fn an_entry_without_a_signature_is_refused() {
+    let w = world("unsigned", 1);
+    let entry = unsigned("dep", &w.key, &w.data);
+    let chain = w.chain("unsigned", w.internet("unsigned", vec![entry], false), w.pool(&[&w.writers[0]]), 1);
+    let why = chain.find(&w.key, POOL_SCOPE).unwrap_err();
+    println!("{why}");
+    assert!(why.contains("check signature") && why.contains("no signature"), "{why}");
+    no_file_written(&chain);
+}
+
+#[test]
+fn with_no_pool_list_no_entry_from_the_internet_is_used() {
+    let w = world("no-list", 1);
+    let entry = w.signed_by(&w.writers[0]);
+    let local = LocalStore::open(&folder("no-list-here"), 1 << 30).unwrap();
+    let chain = ChainStore::new(local, vec![Box::new(w.internet("no-list", vec![entry], false))], true);
+    let why = chain.find(&w.key, POOL_SCOPE).unwrap_err();
+    println!("{why}");
+    assert!(why.contains("check pool list") && why.contains("no pool list"), "{why}");
+    no_file_written(&chain);
+}
+
+#[test]
+fn one_signer_is_not_enough_when_two_are_asked_for_and_two_that_agree_are() {
+    let w = world("quorum", 2);
+    let (a, b) = (w.signed_by(&w.writers[0]), w.signed_by(&w.writers[1]));
+    let pool = w.pool(&[&w.writers[0], &w.writers[1]]);
+    let single = w.chain("quorum-one", w.internet("quorum-one", vec![a.clone()], false), pool.clone(), 2);
+    let why = single.find(&w.key, POOL_SCOPE).unwrap_err();
+    println!("{why}");
+    assert!(why.contains("check quorum") && why.contains("1 of 2"), "{why}");
+    no_file_written(&single);
+    // the same signer twice counts once
+    let twice = w.chain("quorum-twice", w.internet("quorum-twice", vec![a.clone(), a.clone()], false), pool.clone(), 2);
+    assert!(twice.find(&w.key, POOL_SCOPE).unwrap_err().contains("check quorum"));
+    // two signers that made the same files are enough
+    let both = w.chain("quorum-both", w.internet("quorum-both", vec![a, b], false), pool.clone(), 2);
+    let found = both.find(&w.key, POOL_SCOPE).unwrap().unwrap();
+    assert!(!found.entry.bad);
+    assert_eq!(found.blobs, vec![w.data.clone()]);
+    // a quorum of 1 takes the single signer
+    let one = w.chain("quorum-solo", w.internet("quorum-solo", vec![w.signed_by(&w.writers[1])], false), pool, 1);
+    assert!(one.find(&w.key, POOL_SCOPE).unwrap().is_some());
+}
+
+#[test]
+fn two_signers_that_disagree_make_the_key_bad_and_neither_entry_is_used() {
+    let w = world("disagree", 2);
+    let a = w.signed_by(&w.writers[0]);
+    // the second writer made other bytes for the same key
+    let other = b"different bytes".to_vec();
+    let b = sign_entry(&w.writers[1], &w.key, &unsigned("dep", &w.key, &other)).unwrap();
+    let pool = w.pool(&[&w.writers[0], &w.writers[1]]);
+    let internet = w.internet("disagree", vec![a, b], false);
+    internet.files.put_blob(&blob_id(&other), &other).unwrap();
+    let chain = w.chain("disagree", internet, pool, 2);
+    let found = chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
+    assert!(found.entry.bad && found.blobs.is_empty());
+    // what is kept here says "bad": the compile runs, and no file of either signer is here
+    assert_eq!(chain.local.usage().bad, 1);
+    assert_eq!(chain.local.usage().blobs, 0);
+    let line = match chain.trust.judge(
+        &w.key,
+        vec![w.signed_by(&w.writers[0]), sign_entry(&w.writers[1], &w.key, &unsigned("dep", &w.key, &other)).unwrap()],
+    ) {
+        Judgement::Disagree(_, line) => line,
+        other => panic!("{other:?}"),
+    };
+    println!("{line}");
+    assert!(line.contains("check agreement") && line.contains(w.writers[0].key_id()) && line.contains(w.writers[1].key_id()), "{line}");
+}
+
+#[test]
+fn an_old_entry_replayed_under_a_new_key_is_refused() {
+    let w = world("replay", 1);
+    let entry = w.signed_by(&w.writers[0]);
+    let pool = w.pool(&[&w.writers[0]]);
+    let new_key = key_of("a newer key of the same crate");
+    // the file as it is, asked for under another key: the entry names its own
+    let chain = w.chain("replay-as-is", w.internet("replay-as-is", vec![entry.clone()], false), pool.clone(), 1);
+    let why = chain.find(&new_key, POOL_SCOPE).unwrap_err();
+    println!("{why}");
+    assert!(why.contains("check key") && why.contains(w.writers[0].key_id()), "{why}");
+    // with the key field rewritten the signature no longer covers what the entry says
+    let mut moved = entry;
+    moved.key = new_key.clone();
+    let chain = w.chain("replay-moved", w.internet("replay-moved", vec![moved], false), pool, 1);
+    let why = chain.find(&new_key, POOL_SCOPE).unwrap_err();
+    println!("{why}");
+    assert!(why.contains("check signature") && why.contains(w.writers[0].key_id()), "{why}");
+    no_file_written(&chain);
+}
+
+#[test]
+fn an_entry_of_another_scope_than_the_pool_is_refused() {
+    let w = world("scope", 1);
+    let mut mine = unsigned("dep", &w.key, &w.data);
+    mine.scope = "team".to_string();
+    let entry = sign_entry(&w.writers[0], &w.key, &mine).unwrap();
+    let chain = w.chain("scope", w.internet("scope", vec![entry], false), w.pool(&[&w.writers[0]]), 1);
+    let why = chain.find(&w.key, POOL_SCOPE).unwrap_err();
+    assert!(why.contains("check scope"), "{why}");
+}
+
+#[test]
+fn a_message_of_the_mesh_never_verifies_as_an_entry_and_an_entry_never_as_a_message() {
+    let w = world("mesh", 1);
+    let writer = &w.writers[0];
+    let keys = writer.verify_keys();
+    let entry = w.signed_by(writer);
+    let signer = entry.signer.clone().unwrap();
+    // the text of the entry signed in the domain of a mesh job: same key, same bytes, another domain
+    let text = entry_text(&entry, &w.key, SUITE.0, writer.key_id());
+    for domain in ["azci-mesh-job-v1", "azci-mesh-member-list-v1", "azci-mesh-release-v1"] {
+        let set = sig::sign(&policy(), &writer.keys, domain, &text, &mut OsRng).unwrap();
+        let mut forged = entry.clone();
+        forged.signer = Some(Signer { sig: encode_hex(&set.to_bytes()), ..signer.clone() });
+        assert!(check_signature(&forged, &w.key, &keys).is_err(), "{domain}");
+    }
+    // a mesh-style message (a job) signed by the same key: no entry text, so no entry verifies by it
+    let job = b"azci-mesh-job-v1 {\"run\":\"ls\"}".to_vec();
+    let set = sig::sign(&policy(), &writer.keys, "azci-mesh-job-v1", &job, &mut OsRng).unwrap();
+    let mut forged = entry.clone();
+    forged.signer = Some(Signer { sig: encode_hex(&set.to_bytes()), ..signer.clone() });
+    assert!(check_signature(&forged, &w.key, &keys).is_err());
+    // the signature of the entry is not a signature of a mesh job over the same text
+    let set = SigSet::from_bytes(&decode_hex(&signer.sig).unwrap(), &policy().limits).unwrap();
+    assert!(!sig::verify(&policy(), &keys, "azci-mesh-job-v1", &text, &set).is_verified());
+    // and the text begins with the label and the suite
+    assert!(text.starts_with(b"azci-cache-entry 1 suite 3\n"));
+    assert!(sig::verify(&policy(), &keys, DOMAIN_ENTRY, &text, &set).is_verified());
+}
+
+#[test]
+fn the_pool_list_must_be_signed_by_the_release_key_and_never_go_back_in_epoch() {
+    let w = world("pool-list", 2);
+    let keys: Vec<VerifyKeys> = w.writers.iter().map(Signing::verify_keys).collect();
+    let text = make_pool_list(&w.release.keys, 3, 500, &keys).unwrap();
+    let release = w.release.verify_keys();
+    let pool = parse_pool_list(&text, &release, 0).unwrap();
+    assert_eq!((pool.epoch, pool.issued_s), (3, 500));
+    assert_eq!(pool.ids().len(), 2);
+    assert!(pool.key(w.writers[0].key_id()).is_some());
+    // another key signed it
+    let other = Signing::generate().unwrap();
+    let why = parse_pool_list(&text, &other.verify_keys(), 0).unwrap_err();
+    assert!(why.contains("not signed by the release key") && why.contains(other.key_id()), "{why}");
+    // a signer who is not who the list says is refused
+    let body = json!({
+        "namespace": POOL_SCOPE, "epoch": 4, "issued": 500,
+        "signers": [{ "id": "0".repeat(32), "suite": 3, "keys": encode_hex(&keys[0].to_bytes()) }],
+    });
+    let forged = seal_pool_list(&w.release.keys, &body.to_string()).unwrap();
+    let why = parse_pool_list(&forged, &release, 0).unwrap_err();
+    assert!(why.contains("is not a suite 3 key of that id"), "{why}");
+    // an older epoch than one seen
+    let why = parse_pool_list(&text, &release, 4).unwrap_err();
+    assert!(why.contains("epoch 3"), "{why}");
+    // too many signers
+    let many: Vec<VerifyKeys> = (0..=MOST_POOL_SIGNERS).map(|_| w.writers[0].verify_keys()).collect();
+    assert!(make_pool_list(&w.release.keys, 1, 1, &many).unwrap_err().contains("more than a pool list holds"));
+}
+
+#[test]
+fn the_pool_list_of_a_file_is_read_with_the_release_key_and_a_build_without_one_says_so() {
+    assert_eq!(release_key_from(None).unwrap_err(), "no release key in this build");
+    assert_eq!(release_key_from(Some("  ")).unwrap_err(), "no release key in this build");
+    assert!(release_key_from(Some("zz")).unwrap_err().contains("not hex"));
+    assert!(release_key_from(Some("00ff")).unwrap_err().contains("not a suite 3 key"));
+    let w = world("release-key", 1);
+    let hex = encode_hex(&w.release.verify_keys().to_bytes());
+    assert_eq!(hex.len(), 5248);
+    let loaded = release_key_from(Some(&hex)).unwrap();
+    assert_eq!(loaded.bundle_id().to_hex(), w.release.key_id());
+    // the line `azci cache stats` prints names the id and never the key
+    assert!(!release_key_line().contains(&hex));
+}
+
+#[test]
+fn the_key_file_of_this_machine_signs_and_is_never_made_by_a_read() {
+    let dir = folder("node-key");
+    let path = dir.join("node.key");
+    assert!(load_signing(&path).unwrap().is_none());
+    let w = world("node-key", 0);
+    let entry = unsigned("dep", &w.key, &w.data);
+    // no key file: the entry stays as it is, and no file appears
+    let trust = Trust::new(1, Some(path.clone()), Err("none".to_string()));
+    assert_eq!(trust.sign(&w.key, &entry).unwrap().signer, None);
+    assert!(!path.exists());
+    // made on request, in the form the mesh reads, readable by its owner only
+    let made = create_node_key(&path).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("azci-node-key 1\nsuite=3\niroh="), "{}", &text[..40]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    assert!(create_node_key(&path).unwrap_err().contains("never overwritten"));
+    let loaded = load_signing(&path).unwrap().unwrap();
+    assert_eq!(loaded.key_id(), made.key_id());
+    let signed = trust.sign(&w.key, &entry).unwrap();
+    assert_eq!(signed.signer.as_ref().unwrap().key_id, made.key_id());
+    check_signature(&signed, &w.key, &made.verify_keys()).unwrap();
+    // a file that is no key is an error naming the file
+    fs::write(&path, "azci-node-key 1\nsuite=3\nsign=zz\n").unwrap();
+    assert!(load_signing(&path).unwrap_err().contains("node.key"));
+}
+
+#[test]
+fn save_signs_the_entry_with_the_key_of_the_machine_and_a_reader_in_the_pool_accepts_it() {
+    let w = world("save", 0);
+    let dir = folder("save");
+    let path = dir.join("node.key");
+    let writer = create_node_key(&path).unwrap();
+    let local = LocalStore::open(&folder("save-here"), 1 << 30).unwrap();
+    let chain = ChainStore::new(local, Vec::new(), false).with_trust(Trust::new(1, Some(path), Err("none".to_string())));
+    let entry = unsigned("dep", "0-not-the-key-00000000", &w.data);
+    chain.save(&w.key, &entry, &[w.data.clone()]).unwrap();
+    let kept = chain.local.entry(&w.key).unwrap().unwrap();
+    assert_eq!(kept.key, w.key);
+    assert_eq!(kept.signer.as_ref().unwrap().key_id, writer.key_id());
+    // the entry round-trips as text, signature and all, and a reader of the pool believes it
+    let again = Entry::parse(&kept.to_json()).unwrap();
+    assert_eq!(again, kept);
+    let reader = Trust::new(1, None, Ok(w.pool(&[&writer])));
+    assert!(matches!(reader.judge(&w.key, vec![again]), Judgement::Use(_)));
+    // a machine without a key file keeps the entry unsigned
+    let bare = ChainStore::new(LocalStore::open(&folder("save-bare"), 1 << 30).unwrap(), Vec::new(), false);
+    bare.save(&w.key, &entry, &[w.data.clone()]).unwrap();
+    assert_eq!(bare.local.entry(&w.key).unwrap().unwrap().signer, None);
+}
+
+#[test]
+fn the_quorum_comes_from_the_environment_inside_its_limits() {
+    assert_eq!(quorum_from(None), 1);
+    assert_eq!(quorum_from(Some("2")), 2);
+    assert_eq!(quorum_from(Some("0")), 1);
+    assert_eq!(quorum_from(Some("500")), MOST_QUORUM);
+    assert_eq!(quorum_from(Some("many")), 1);
+    let get = |name: &str| (name == "AZCI_POOL_QUORUM").then(|| "3".to_string());
+    assert_eq!(Trust::from_get(&get, Path::new("/nowhere")).quorum(), 3);
+}
+
+#[test]
+fn an_entry_that_holds_a_signer_that_is_not_hex_or_too_long_is_not_read() {
+    let w = world("parse", 1);
+    let mut text: Value = serde_json::from_str(&w.signed_by(&w.writers[0]).to_json()).unwrap();
+    assert!(Entry::parse(&text.to_string()).is_ok());
+    text["signer"]["sig"] = json!("zz");
+    assert!(Entry::parse(&text.to_string()).is_err());
+    text["signer"]["sig"] = json!("ab".repeat(cache::MOST_SIGNATURE_HEX));
+    assert!(Entry::parse(&text.to_string()).is_err());
+    let mut text: Value = serde_json::from_str(&w.signed_by(&w.writers[0]).to_json()).unwrap();
+    text["version"] = json!("v".repeat(500));
+    assert!(Entry::parse(&text.to_string()).unwrap_err().contains("version"));
+    text["version"] = json!("1");
+    text["key"] = json!("../../etc/passwd");
+    assert!(Entry::parse(&text.to_string()).is_err());
+}

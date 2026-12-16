@@ -7,6 +7,7 @@
 //!   azci cache env [--dir D] [--peers a,b]   the lines that turn the compile cache on for a build
 //!   azci cache sync NODE [--push|--pull]     copy what one side has and the other lacks
 //!   azci cache suggest [FILE...] [--json]    which directories of a workflow are worth a cache
+//!   azci cache pool-key [--create]           the id and public key of this machine's signing key (never the secret)
 
 use std::{
     collections::BTreeMap,
@@ -19,6 +20,7 @@ use serde_json::{json, Value};
 
 use crate::{
     cache::{self, LocalStore, RemoteStore, SshTransport},
+    cache_trust,
     job::Store,
     node::Node,
     rustc_cache::{self, Config},
@@ -27,7 +29,7 @@ use crate::{
     workflow::{self, Os, Step, What, Workflow},
 };
 
-const USAGE: &str = "azci cache stats|gc|purge|env|sync|suggest (azci --help lists the flags)";
+const USAGE: &str = "azci cache stats|gc|purge|env|sync|suggest|pool-key (azci --help lists the flags)";
 
 /// A request is never read past this many bytes.
 const MOST_REQUEST_BYTES: u64 = cache::MOST_BLOB_BYTES + (2 << 20);
@@ -309,6 +311,8 @@ fn stats(args: &[String]) -> Result<u8, String> {
         let skips: Value = tally.skip_reasons.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<serde_json::Map<_, _>>().into();
         say(&json!({
             "dir": config.dir.display().to_string(),
+            "release_key": cache_trust::release_key_line(),
+            "pool_list": pool_line(&config),
             "entries": usage.entries, "blobs": usage.blobs, "bytes": usage.bytes, "bad": usage.bad,
             "limit_bytes": local.limit_bytes(),
             "hits": tally.hits, "misses": tally.misses, "skips": tally.skips, "errors": tally.errors,
@@ -321,6 +325,8 @@ fn stats(args: &[String]) -> Result<u8, String> {
         return Ok(0);
     }
     say(&format!("cache folder {}", config.dir.display()));
+    say(&cache_trust::release_key_line());
+    say(&pool_line(&config));
     say(&format!(
         "{} entries, {} files, {} used of {} ({} bad entries)",
         usage.entries,
@@ -346,6 +352,40 @@ fn stats(args: &[String]) -> Result<u8, String> {
         say(&format!("  passed through {count}x: {reason}"));
     }
     Ok(if tally.verified_bad > 0 { 3 } else { 0 })
+}
+
+/// The pool list this machine reads: its epoch and signers, or why there is none.
+fn pool_line(config: &Config) -> String {
+    let get = |name: &str| config.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    let trust = cache_trust::Trust::from_get(&get, &config.dir);
+    match trust.pool() {
+        Ok(pool) => format!(
+            "pool list: epoch {} (issued at {}), {} signers, {} of them must agree: {}",
+            pool.epoch,
+            pool.issued_s,
+            pool.ids().len(),
+            trust.quorum(),
+            pool.ids().join(" ")
+        ),
+        Err(why) => format!("pool list: {why}"),
+    }
+}
+
+/// `azci cache pool-key [--create]`: the id and the public keys of the key this machine signs entries with, for the person who
+/// writes the pool list. The secret is never printed. `--create` makes the key file when there is none (the file the mesh
+/// reads too); no other command makes it.
+fn pool_key(args: &[String]) -> Result<u8, String> {
+    let path = cache_trust::node_key_path(&|name| std::env::var(name).ok()).ok_or("no folder for the key: set AZCI_HOME")?;
+    let signing = match cache_trust::load_signing(&path)? {
+        Some(signing) => signing,
+        None if args.iter().any(|a| a == "--create") => cache_trust::create_node_key(&path)?,
+        None => return Err(format!("no key at {}: azci cache pool-key --create makes one", path.display())),
+    };
+    let public = signing.public_hex();
+    say(&format!("signing key {}: suite {}, key {}", path.display(), cache_trust::SUITE.0, signing.key_id()));
+    say(&format!("public keys ({} hex digits), for the pool list:", public.len()));
+    say(&public);
+    Ok(0)
 }
 
 fn env_lines(args: &[String]) -> Result<u8, String> {
@@ -441,6 +481,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         "env" => env_lines(rest),
         "sync" => sync(store, rest),
         "suggest" => suggest_command(rest),
+        "pool-key" => pool_key(rest),
         _ => Err(USAGE.to_string()),
     }
 }
