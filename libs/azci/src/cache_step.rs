@@ -16,11 +16,11 @@
 //!   container (`outputs.azs`: zstd frames of at most 1 MiB, a file after a file). The text is signed with suite 3 by the node that
 //!   saved it; a reader believes it when the signer is in the key list of the network, and a run of scope `push` believes entries of
 //!   scope `push` only. A run of scope `pr` reads its own scope first and then `push`, and writes `pr` only.
-//! * The scope comes from the run (the event and the ref), never from the yml.
+//! * The scope comes from the event and the ref of the run.
 //! * Restore and save are library functions: the planner calls them with a [`StepRun`], a [`StepStore`], a [`StepTrust`] and a
 //!   [`StepSigner`]. `azci cache step` is the same code for a terminal.
 
-// The planner (the next unit) calls the library functions that the command line does not.
+// The planner calls recognize, would_restore, restore, save, StepRun, ListTrust::from_keys and the stores; the command line calls the rest.
 #![allow(dead_code)]
 
 use std::{
@@ -51,7 +51,7 @@ const RECORD_LABEL: &str = "azci-step-record 1";
 const MAGIC: &[u8; 4] = b"AZS1";
 /// The size of a frame of an archive, in plain bytes.
 const CHUNK: usize = 1 << 20;
-/// A frame is never larger than this stored: the worst case of zstd for one chunk is a little over the chunk.
+/// A frame is at most this many bytes as stored: zstd packs one chunk into the chunk plus a small margin at most.
 const MOST_FRAME_BYTES: usize = 2 * CHUNK;
 const ZSTD_LEVEL: i32 = 3;
 /// What one entry holds as stored, unless `--max-mb` lowers it: the limit of a blob of the cache.
@@ -393,7 +393,7 @@ pub struct StepRun {
     pub platform: String,
     /// Steps whose restore is a miss in this run: names, or `all`.
     pub busted: Vec<String>,
-    /// The values of the secret variables: no file holding one is saved.
+    /// The values of the secret variables: a file that holds one is left out of every entry.
     pub secrets: Vec<String>,
     pub now_s: u64,
 }
@@ -1120,15 +1120,24 @@ impl StepSigner for NodeSigner {
     }
 }
 
-/// The keys of the pool list and the key of this node.
+/// The key of this node and the keys that are listed: the keys of the pool list, or the keys of the members of the current list
+/// of the network.
 pub struct ListTrust {
     own: Option<(String, VerifyKeys)>,
-    pool: Result<Pool, String>,
+    listed: Result<BTreeMap<String, VerifyKeys>, String>,
 }
 
 impl ListTrust {
     pub fn new(own: Option<VerifyKeys>, pool: Result<Pool, String>) -> ListTrust {
-        ListTrust { own: own.map(|keys| (keys.bundle_id().to_hex(), keys)), pool }
+        let listed = pool.map(|pool| pool.ids().into_iter().filter_map(|id| pool.key(&id).cloned().map(|keys| (id, keys))).collect());
+        ListTrust { own: own.map(|keys| (keys.bundle_id().to_hex(), keys)), listed }
+    }
+
+    /// The verify keys of the members of the current list of the network (`mesh::net::devices::member_verify_keys`) and the key
+    /// of this node.
+    pub fn from_keys(own: Option<VerifyKeys>, members: Vec<VerifyKeys>) -> ListTrust {
+        let listed = Ok(members.into_iter().map(|keys| (keys.bundle_id().to_hex(), keys)).collect());
+        ListTrust { own: own.map(|keys| (keys.bundle_id().to_hex(), keys)), listed }
     }
 
     /// The key file of this machine and the pool list of the cache folder (`AZCI_CACHE_POOL_LIST`, else `pool-list` in `dir`).
@@ -1143,8 +1152,8 @@ impl ListTrust {
                 return Ok(keys);
             }
         }
-        match &self.pool {
-            Ok(pool) => pool.key(key_id).filter(|k| k.bundle_id().to_hex() == key_id).ok_or_else(|| format!("the signer {} is not in the key list", short(key_id))),
+        match &self.listed {
+            Ok(listed) => listed.get(key_id).ok_or_else(|| format!("the signer {} is not in the key list", short(key_id))),
             Err(why) => Err(format!("the signer {} is not this node, and the key list is missing ({why})", short(key_id))),
         }
     }
@@ -1542,7 +1551,7 @@ fn bring(entry: &StepEntry, scope: Scope, store: &dyn StepStore, into: &Path) ->
 }
 
 /// The files a step reads were hashed, the entry for their key is looked up, and a hit puts the output files below `into`.
-/// A miss is a result, not an error: the step runs. The record in the result is what `save` needs.
+/// A miss is a result: the step runs. The record in the result is what `save` needs.
 pub fn restore(spec: &StepSpec, run: &StepRun, store: &dyn StepStore, trust: &dyn StepTrust, into: &Path) -> Restored {
     let started = Instant::now();
     let mut record = Record::new(spec, run);
@@ -1689,7 +1698,7 @@ fn first_difference(old: &[FileInfo], new: &[FileInfo], volatile: &[String]) -> 
 }
 
 /// Collects the output files after the job and keeps them as the entry of the key restore found. The reasons not to save are
-/// results (a line), not errors: the job is not failed by its cache.
+/// results (a line), and the job goes on after its cache said why.
 pub fn save(record: &Record, run: &StepRun, store: &dyn StepStore, signer: Option<&dyn StepSigner>) -> Result<SaveReport, String> {
     let started = Instant::now();
     if record.key.is_empty() {
