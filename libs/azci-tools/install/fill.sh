@@ -9,7 +9,8 @@
 #   TOOLS_SOURCE      where the script fetches from when no folder sits next to it (an https address)
 #   PLATFORM=FILE     the check tool azlin-verify of that platform (x86_64-linux, aarch64-linux,
 #                     x86_64-macos, aarch64-macos, x86_64-windows, aarch64-windows): its SHA-256
-#                     is written into the script. A platform without a file gets "none": the script
+#                     is written into the script. FILE can also be sha256:<64 hex digits>, the pin
+#                     of install/check-tools.json. A platform without a file gets "none": the script
 #                     then says there is no signed install for it.
 #
 # The release key is the owner's. A test makes its own key with azlin_sign keygen and throws it away.
@@ -97,9 +98,21 @@ for entry in "$@"; do
     *" $platform "*) ;;
     *) die "unknown platform '$platform' (one of: $PLATFORMS)" ;;
   esac
-  [ -f "$file" ] || die "no check tool file for $platform: $file"
+  case "$file" in
+    sha256:*)
+      sum="${file#sha256:}"
+      case "$sum" in
+        *[!0-9a-f]*) die "the sha256 for $platform is not lower case hex" ;;
+      esac
+      [ "${#sum}" = 64 ] || die "the sha256 for $platform has ${#sum} digits, not 64"
+      ;;
+    *)
+      [ -f "$file" ] || die "no check tool file for $platform: $file"
+      sum="$(sha256_of "$file")"
+      ;;
+  esac
   GIVEN="$GIVEN$platform "
-  SED_ARGS+=(-e "s|__VERIFY_SHA256_${platform//-/_}__|$(sha256_of "$file")|g")
+  SED_ARGS+=(-e "s|__VERIFY_SHA256_${platform//-/_}__|$sum|g")
 done
 for platform in $PLATFORMS; do
   case "$GIVEN" in

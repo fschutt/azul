@@ -1,0 +1,25 @@
+{
+ "about": "The check tool azlin-verify (libs/crypto/examples/azlin_verify.rs) as the store holds it: one row per platform, key (azlin-verify, version, target). The install scripts pin the sha256, the Worker serves the row with the sha384. A platform that is not here has no signed install yet. Built on the Mac of the owner with cargo zigbuild (Linux, static musl) and cargo (macOS), release profile with strip, from the commit of provenance.commit.",
+ "version": "0.1.0",
+ "commit": "9bd87fa4d442e9b2a0e579d481ffe564429734b7",
+ "tools": {
+  "x86_64-linux": {
+   "target": "x86_64-unknown-linux-musl",
+   "size": 607640,
+   "sha256": "3955b0eb99b40ca05ffd93a901f22f2bb6f3a19df78c1c797dc36a9f7488ec4b",
+   "sha384": "bccdacde53c5694d01b661e75d7927375f10ea3f591540b63bebea0ff032076e3c3fc2e9eed7256e91557e69312caecc"
+  },
+  "aarch64-linux": {
+   "target": "aarch64-unknown-linux-musl",
+   "size": 556520,
+   "sha256": "454796c55a6865ef9a726da64e40fa5cc3e3ca30e0ed02c62a4e86bc3e5b13b5",
+   "sha384": "9bf28d612c1d6493937916f2fd4a68b9f53e0890a6bc83e4496f93f4f2c29421f782c3d3c9c2f972c6d7e08efe58e692"
+  },
+  "aarch64-macos": {
+   "target": "aarch64-apple-darwin",
+   "size": 530592,
+   "sha256": "49092b771e95888cfd48de6d1698edcdc69f40b88992d367606fc80bd6aade81",
+   "sha384": "30536e33a54d2e7f25c5dacbf17dc3ab37c42d769779cdfe3282b9622236f0a042b37c290da084f1a577e774eb58db77"
+  }
+ }
+}
