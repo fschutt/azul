@@ -18,7 +18,10 @@ fn a_system_without_an_engine_in_the_store_says_so_and_names_no_other_source() {
     assert!(intel.contains("AZCI_WASMER"), "{intel}");
     let other = no_engine_for("freebsd", "x86_64");
     assert!(other.contains("no Wasmer for freebsd x86_64"), "{other}");
-    for text in [&intel, &other] {
+    let windows = no_engine_for("windows", "x86_64");
+    assert!(windows.starts_with("not supported on Windows yet"), "{windows}");
+    assert!(windows.contains("AZCI_WASMER"), "{windows}");
+    for text in [&intel, &other, &windows] {
         assert!(!text.to_ascii_lowercase().contains("github"), "{text}");
     }
 }

@@ -42,6 +42,9 @@ fn what_to_check() -> &'static str {
 
 /// Why a system has no Wasmer in the tool store.
 fn no_engine_for(os: &str, cpu: &str) -> String {
+    if os == "windows" {
+        return "not supported on Windows yet: running a job in a WebAssembly guest (the tool store has no Wasmer for Windows; AZCI_WASMER names a Wasmer of your own)".to_string();
+    }
     if os == "macos" && cpu == "x86_64" {
         return "the tool store has no Wasmer for this machine yet (an Intel Mac): AZCI_WASMER names a Wasmer of your own".to_string();
     }
