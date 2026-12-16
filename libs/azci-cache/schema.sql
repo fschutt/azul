@@ -63,11 +63,11 @@ CREATE TABLE IF NOT EXISTS blob_chunks (
   PRIMARY KEY (id, seq)
 ) WITHOUT ROWID;
 
--- the tables of the files before the encoding (blobs, blob_parts) were never filled and no code reads them
+-- the tables of the files before the encoding (blobs, blob_parts) were empty; the encoded files live in blob_files and blob_chunks
 DROP TABLE IF EXISTS blob_parts;
 DROP TABLE IF EXISTS blobs;
 
--- meta/<namespace>/<day>.jsonl: the rows of the writers, one line each (no host, user or path in any of them)
+-- meta/<namespace>/<day>.jsonl: the rows of the writers, one line each (a row holds the crate, the target, the times and the sizes)
 CREATE TABLE IF NOT EXISTS meta_rows (
   namespace TEXT NOT NULL,
   day       TEXT NOT NULL,

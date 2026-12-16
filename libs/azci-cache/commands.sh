@@ -1,27 +1,26 @@
 #!/bin/bash
-# The commands that bring cache.azlin.io up, in the order they run. One place, no other command list.
+# The commands that bring cache.azlin.io up, in the order they run. One place for the command list.
 #
 #   URL=libsql://NAME.turso.io TOKEN=... bash libs/azci-cache/commands.sh STEP [flags of the command]
 #
 # STEP is one of: test, init-schema, init-hits-db, set-capacity, deploy, key, pool-list, fill, dry, store, evict, remove-entries, check.
-# Each step is one command of `azci cache` that does what its name says (only `store` sends entries). The script holds no file name and
-# no default path: every value is a variable that the caller sets, and a step that lacks one stops with one line that names it. Values
-# reach azci and wrangler through the environment or standard input and are never written to a file or put on a command line (azci
-# reads a token with `--token -`, one line of standard input). No step uses a GitHub runner: the Worker is deployed from this machine
-# with the pinned wrangler.
+# Each step is one command of `azci cache` that does what its name says (only `store` sends entries). Every value is a variable that
+# the caller sets, and a step that lacks one stops with one line that names it. Values reach azci and wrangler through the
+# environment or standard input (azci reads a token with `--token -`, one line of standard input). Every step runs on this machine: the
+# Worker is deployed from here with the pinned wrangler.
 #
 # The variables, by step:
 #   URL, TOKEN       the address and the token of the ONE database the step works on: the cache database (read-write token) for init-schema,
 #                    set-capacity, set-pool-list, store, dry, evict and remove-entries; the counter database for init-hits-db
-#   HITS_URL, HITS_TOKEN   the counter database (evict reads its counters; deploy gives the Worker the right to count): given together or not at all
+#   HITS_URL, HITS_TOKEN   the counter database (evict reads its counters; deploy gives the Worker the right to count): given together
 #   READ_TOKEN       deploy: the read-only token of the cache database, which becomes the secret TURSO_READ_TOKEN of the Worker
 #   CF_TOKEN, CF_ACCOUNT   deploy: the Cloudflare token (Workers Scripts edit) and the account id
 #   MAX_BYTES        set-capacity: the stored bytes the database may hold (raising it later raises the capacity epoch)
 #   POOL_DIR, SERIAL key and pool-list: the folder of the public keys and the pool list, and the serial of the list
 #   LOCKFILES        store and dry: the Cargo.lock files that say which crates matter, separated by spaces (the value of an entry for
-#                    eviction counts the files that name it); none is fine
+#                    eviction counts the files that name it); the value may stay empty
 #   AZCI             the azci to run (default azci); it must be a release build, which holds the release public key
-#                    (AZCI_RELEASE_PUBLIC_KEY at compile time), or `pool-list verify` and `set-pool-list` say that it has none
+#                    (AZCI_RELEASE_PUBLIC_KEY at compile time), or `pool-list verify` and `set-pool-list` report the missing key
 
 set -eu
 
@@ -60,7 +59,7 @@ case "$step" in
     node "$HERE/test.mjs"
     ;;
   init-schema)
-    # creates the tables, or migrates them: safe to run again; it sends no entry
+    # creates the tables, or migrates them: safe to run again
     need URL TOKEN
     remote init-schema "$@"
     ;;
@@ -77,7 +76,7 @@ case "$step" in
     ;;
   deploy)
     # the Worker, from this machine: the read-only token and the address (and the counter database when HITS_URL and HITS_TOKEN are
-    # given) as secrets, piped to wrangler and never printed
+    # given) as secrets, piped to wrangler and kept out of every log
     need CF_TOKEN CF_ACCOUNT URL READ_TOKEN
     cd "$HERE/worker"
     (
@@ -125,7 +124,7 @@ case "$step" in
     echo "  cargo build --locked && cargo clean && cargo build --locked"
     ;;
   dry)
-    # what `store` would send and why the rest stays; a --dry changes no row
+    # what `store` would send and why the rest stays; a --dry lists the plan
     need URL TOKEN
     remote store --dry $(lock_flags | tr '\n' ' ') "$@"
     ;;
@@ -148,7 +147,7 @@ case "$step" in
   remove-entries)
     # takes entries out of the cache database, always with --dry first:
     #   commands.sh remove-entries --signer KEYID --day YYYY-MM-DD --dry     (or --keys-file FILE instead of --signer and --day)
-    # then the same line without --dry. The files that no other entry names go with them; the size of the database is recorded.
+    # then the same line with --dry taken out. The files that only these entries name go with them; the size of the database is recorded.
     need URL TOKEN
     remote remove-entries "$@"
     ;;

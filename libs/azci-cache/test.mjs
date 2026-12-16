@@ -231,6 +231,40 @@ response = await get(`/v2/entries/pool/${key}`);
 assert.equal(response.status, 502);
 assert.equal(response.headers.get("x-azci-cache-fill"), null, "no fill when the database is down");
 
+// the product text states what the host does: no sentence says what it does not do. The text is read from the source of the Worker: the
+// body of the front page, the footer sentence, the text field of status.json and the lines of the page about the database in use.
+// The answers that report a request that failed stay (a fact of that request), each with its reason.
+{
+  const source = readFileSync(join(here, "worker", "worker.mjs"), "utf8");
+  const expression = (text) => text.replace(/\$\{[^}]*\}/g, "X");
+  const strings = [];
+  const body = source.match(/const body = `([\s\S]*?)`;/);
+  assert.ok(body, "the body of the page is in the source");
+  strings.push(...expression(body[1]).replace(/<[^>]+>/g, "\n").split("\n"));
+  for (const pattern of [/const PRIVACY = "([^"]*)"/, /hits: "([^"]*)"/]) strings.push(source.match(pattern)[1]);
+  const use = source.match(/const use = ([^\n]*)\n/)[1];
+  strings.push(...[...use.matchAll(/["`]([^"`]*)["`]/g)].map((m) => expression(m[1])));
+  const diagnostics = new Map([
+    ["There is no such entry.", "the answer to a request for a key that is absent: a fact of that request"],
+    ["There is no such path.", "the answer to a request for a path of no route: a fact of that request"],
+    ["There is no such file part.", "the answer to a request for a part that is absent: a fact of that request"],
+    ["There is no pool list yet.", "the answer while the database holds no pool list: a fact of that request"],
+    ["The database is not answering.", "the answer when the database failed: a fact of that request"],
+  ]);
+  for (const [text] of diagnostics) assert.ok(source.includes(text), `the allow list names a text that is in the source: ${text}`);
+  strings.push(...diagnostics.keys());
+  const words = new Set(["not", "no", "never", "cannot", "can't", "don't", "doesn't", "without", "nothing", "neither", "nor"]);
+  const negations = (text) => (text.toLowerCase().match(/[a-z']+/g) ?? []).filter((w) => words.has(w));
+  assert.deepEqual(negations("It does not run, and nobody never asks."), ["not", "never"], "the scan finds a negation");
+  let checked = 0;
+  for (const text of strings) {
+    const found = negations(text);
+    if (found.length > 0 && !diagnostics.has(text)) assert.fail(`a sentence of the product text says what the host does not do (${found.join(", ")}): ${text.trim()}`);
+    if (text.trim() !== "") checked += 1;
+  }
+  assert.ok(checked > 20, `the scan read the text of the page (${checked} lines)`);
+}
+
 fake.kill();
 counters.kill();
 rmSync(folder, { recursive: true, force: true });

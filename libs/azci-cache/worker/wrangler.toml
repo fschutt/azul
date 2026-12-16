@@ -4,7 +4,7 @@ compatibility_date = "2026-06-01"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = false
 # cache.azlin.io is the compile cache of AzCI. The Worker only reads: its secrets are TURSO_READ_URL and TURSO_READ_TOKEN,
-# the read-only token of the database. The read-write token is never given to a Worker. For the hit counters it also holds the WRITE token
+# the read-only token of the database. The read-write token stays on the machine of the owner. For the hit counters it also holds the WRITE token
 # of a second database that has counters only (TURSO_HITS_URL, TURSO_HITS_TOKEN): a leak of that token can only edit counters.
 routes = [
   { pattern = "cache.azlin.io", custom_domain = true },

@@ -4,8 +4,8 @@
 //   GET /v2/blobs/<id>/<seq>        one part of a file, at most 1 MiB of plain bytes; the answer says how many parts the file has
 //                                   (x-azci-parts, kept in each part row, so a part is one row read). The body is the part as it is
 //                                   stored: x-azci-encoding is `zstd` (one frame) or `identity`, x-azci-plain-size the bytes it holds
-//                                   decoded. There is no content-encoding header. A part is named by the digest of its file, so it
-//                                   never changes and is cached for good.
+//                                   decoded. A part is named by the digest of its file, so it
+//                                   keeps its bytes and is cached for good.
 //   GET /v2/pool-list               the pool list in force: the text the release key signed
 //   GET /v2/pool-list.sig           its signature (the binary signature set)
 //   GET /v2/status.json             the fill, the quorum and the counts, as JSON
@@ -14,9 +14,9 @@
 // Every answer carries x-azci-cache-fill: the percent of the database that is used (read from its size, looked up at most
 // once a minute). A reader that sees it over 80 prints one line.
 //
-// The Worker has no write path. It holds the read-only token of the database (TURSO_READ_URL, TURSO_READ_TOKEN); the
-// read-write token is used by `azci cache store` alone, from the machine of the owner. The Worker checks no signature: the
-// reader does, with the release key it holds, and a database or a Worker that lies is refused there.
+// The Worker reads the database with its read-only token (TURSO_READ_URL, TURSO_READ_TOKEN); the commands of `azci cache` on the
+// machine of the owner hold the read-write token. The reader checks every signature with the release key it holds, and a database or
+// a Worker that lies is refused there.
 
 import { Buffer } from "node:buffer";
 import { shell } from "../../azci-site/site.mjs";
@@ -29,7 +29,7 @@ const FRONT_SECONDS = 300;
 const MOST_CRATES_SHOWN = 20;
 const MISSING = "There is no such entry.";
 // The privacy sentence of the footer of the page (the shared page shell).
-const PRIVACY = "this host keeps no data that a visitor sends and sets no cookie.";
+const PRIVACY = "this host answers read requests, and for each entry that is asked for it adds one to a count that is kept for the key of the entry and the day.";
 
 export default {
   async fetch(request, env, ctx) {
@@ -44,7 +44,7 @@ export default {
     try {
       answer = await route(request, env, ctx, pathname);
     } catch (error) {
-      // the database is the one thing that can fail: a reader goes on without the cache
+      // the database is the one thing that can fail: a reader goes on with its own compile
       answer = plain(502, "The database is not answering.");
       console.log(`database: ${error.message}`);
     }
@@ -73,16 +73,16 @@ async function entries(env, ctx, key) {
   if (rows.length === 0) return plain(404, MISSING);
   countHit(env, ctx, key);
   // x-azci-stored: the bytes the database keeps for each entry (its files as stored, and its document), in the order of the documents.
-  // A reader that sees an entry that takes longer to fetch than it took to compile compiles the crate and does not ask for the files.
+  // A reader that sees an entry that takes longer to fetch than it took to compile compiles the crate and skips the files.
   return new Response(`[${rows.map((row) => row.doc).join(",")}]`, {
     headers: { "content-type": "application/json", "cache-control": "public, max-age=60", "x-azci-stored": rows.map((row) => String(row.bytes)).join(",") },
   });
 }
 
-// One hit of an entry is `n + 1` in the row of (day, key) of a SECOND database that holds the counters and no cache: the key of the
-// entry and the UTC day, no address, no header, no name of a visitor. The Worker holds a write token of that database only (a leak of it
-// can only edit counters) as TURSO_HITS_URL and TURSO_HITS_TOKEN; without them it does not count. The count runs in
-// ctx.waitUntil after the answer is made and its failure is swallowed (one log line): a counter never delays or fails an answer.
+// One hit of an entry is `n + 1` in the row of (day, key) of a SECOND database that holds the counters only: the key of the
+// entry and the UTC day. The Worker holds a write token of that database only (a leak of it
+// can only edit counters) as TURSO_HITS_URL and TURSO_HITS_TOKEN; when they are absent it skips the count. The count runs in
+// ctx.waitUntil after the answer is made and its failure is swallowed (one log line): the answer leaves first.
 // `azci cache evict` reads the sums of the last 90 days, on the machine of the owner; the cron below
 // takes the rows older than that out.
 async function countHit(env, ctx, key) {
@@ -123,7 +123,7 @@ async function blobPart(request, env, ctx, id, seq) {
     const rows = await query(env, "SELECT data, parts, encoding, plain FROM blob_chunks WHERE id = ?1 AND seq = ?2", [id, seq]);
     if (rows.length === 0) return plain(404, "There is no such file part.");
     // The stored bytes go out as they are: the part is zstd or plain bytes in the row, named in x-azci-encoding, and the reader decodes it
-    // into a buffer of x-azci-plain-size bytes. There is no content-encoding header, and no-transform keeps a cache or a proxy from
+    // into a buffer of x-azci-plain-size bytes. The header no-transform keeps a cache or a proxy from
     // decoding or recoding it on the way.
     found = new Response(rows[0].data, {
       headers: {
@@ -150,8 +150,8 @@ async function poolList(env, signature) {
   return new Response(row.text, { headers: { ...headers, "content-type": "text/plain; charset=utf-8" } });
 }
 
-// How full the database is, as a percent. `null` while no cap is set. `azci cache store` writes `used_bytes` after every run, so
-// this is a read of two rows and never a scan. The number is looked up once a minute.
+// How full the database is, as a percent. `null` while no cap is set. every command of `azci cache` that writes records `used_bytes`, so
+// this is a read of two rows. The number is looked up once a minute.
 async function fill(env, ctx) {
   const key = new Request("https://cache.azlin.io/__fill");
   const cached = await caches.default.match(key);
@@ -174,7 +174,7 @@ async function withFill(answer, env, ctx) {
   try {
     percent = await fill(env, ctx);
   } catch {
-    // no fill header when the database does not answer
+    // the fill header is left out while the database is silent
   }
   if (percent === null) return answer;
   const headers = new Headers(answer.headers);
@@ -205,7 +205,7 @@ async function numbers(env) {
 async function status(env, ctx) {
   const data = await numbers(env);
   const percent = await fill(env, ctx);
-  return new Response(JSON.stringify({ format: 2, fill_percent: percent, hits: "counted for each entry key and day in a second database; azci cache store reads the sums", ...data }), {
+  return new Response(JSON.stringify({ format: 2, fill_percent: percent, hits: "counted for each entry key and day in a second database; azci cache evict reads the sums", ...data }), {
     headers: { "content-type": "application/json", "cache-control": `public, max-age=${FRONT_SECONDS}` },
   });
 }
@@ -231,21 +231,21 @@ async function front(request, env, ctx) {
 const escaped = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const megabytes = (bytes) => `${(Number(bytes) / (1024 * 1024)).toFixed(1)} MB`;
 
-// What the host says about itself. Only the namespace pool is counted here; a private namespace has no page.
+// What the host says about itself. Only the namespace pool is counted here; the page lists the namespace pool.
 function page(data, percent) {
   const rows = data.crates.map((c) => `<tr><td>${escaped(c.crate)}</td><td>${c.entries}</td><td>${(c.slowest_ms / 1000).toFixed(1)} s</td></tr>`).join("\n");
-  const full = percent === null ? "not set" : `${percent} percent`;
+  const use = percent === null ? "Database in use: the owner sets its capacity next." : `Database in use: ${percent} percent of its capacity, counted in stored bytes (the size of the files as zstd parts). Over 80 percent AzCI says so in one line.`;
   const body = `<p>The compile cache of AzCI. When a build compiles a crate of crates.io, AzCI first asks here whether the same compile was made before, with the same compiler, the same sources and the same flags. If it was, AzCI takes the files and saves the compile time.</p>
 <h2>What it does for you</h2>
-<p>It answers requests to read. The Worker stores no address and no name of a visitor. For each entry that is asked for it adds one to a count that is kept for the key of the entry and the day, which AzCI uses to evict the entries nobody asks for. Cloudflare, which runs the Worker, may keep request logs of its own with the address and time of a request. Every entry is signed by a key that the pool list names, and the pool list is signed by the release key. AzCI checks the signatures and the digest of every file before it writes a file, so this host cannot make a build use a wrong file. If this host is slow or down, the build compiles as it always did.</p>
+<p>It answers requests to read. For each entry that is asked for it adds one to a count that is kept for the key of the entry and the day, which AzCI uses to evict the entries that are asked for least. Cloudflare, which runs the Worker, may keep request logs of its own with the address and time of a request. Every entry is signed by a key that the pool list names, and the pool list is signed by the release key. AzCI checks the signatures and the digest of every file before it writes a file, so a build uses the files that were signed. If this host is slow or down, the build compiles as it always did.</p>
 <h2>Now</h2>
 <ul>
-<li>Database in use: ${escaped(full)} of its capacity, counted in stored bytes (the files as zstd parts, not their plain size). Over 80 percent AzCI says so in one line.</li>
+<li>${escaped(use)}</li>
 <li>Entries: ${data.entries}. Files: ${data.blobs} (${megabytes(data.blob_plain_bytes)} plain, ${megabytes(data.blob_bytes)} stored bytes, zstd per part).</li>
 <li>Quorum in force: ${escaped(data.quorum)} (the number of signers that must have made the same files). It is 1 while the owner is the only writer.</li>
 <li>Pool list serial: ${data.pool_serial}. Capacity epoch: ${escaped(data.epoch)}.</li>
 <li>Evictions: ${data.evictions}. Entries that save little time go first; the cutoff of the last pass is ${escaped(data.cutoff)}.</li>
-<li>Hits: counted for each entry key and day, in a second database that holds counters only. AzCI reads the sums of the last 90 days when it evicts, so the entries that nobody asks for go first.</li>
+<li>Hits: counted for each entry key and day, in a second database that holds counters only. AzCI reads the sums of the last 90 days when it evicts, so the entries that are asked for least go first.</li>
 </ul>
 <h2>The crates with the most entries</h2>
 <table><tr><th>crate</th><th>entries</th><th>slowest compile</th></tr>
