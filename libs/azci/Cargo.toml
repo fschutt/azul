@@ -97,7 +97,7 @@ libc = "0.2"
 
 # Windows: the free space of a disk. windows-sys 0.61.2 is in Cargo.lock already (azlin-storage and others use it).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Storage_FileSystem", "Win32_System_Console"] }
 
 [dev-dependencies]
 # `CountingKeyring`: the tests of the gate count what reaches a keyring.

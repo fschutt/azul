@@ -92,6 +92,8 @@ mod rustc_measure;
 mod rustc_toolchain;
 mod secrets;
 mod service;
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+mod start;
 mod shell;
 mod speculate;
 mod split;
@@ -127,7 +129,8 @@ use tool_use::Used;
 
 const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
 
-  azci                               open the window
+  azci                               in a terminal: the short help; with no terminal (a double click, a launcher): the window
+  azci gui                           open the window (it needs a display)
   azci setup                         get Wasmer from the tool store now; any command that
                                      needs it does so by itself
   azci run [--use PKG] [--tool NAME] [--engine E] [SECRETS] -- '<cmd>'
@@ -568,8 +571,30 @@ fn say(line: &str) {
 
 #[cfg(feature = "gui")]
 fn no_arguments(store: Store) -> u8 {
-    gui::open(store);
+    let display = start::display_here();
+    match start::start_of(start::terminal_here(), display) {
+        start::Start::Window => gui::open(store),
+        start::Start::Help => say(&start::short_help(display)),
+    }
     0
+}
+
+/// `azci gui`: the window, whoever started it.
+#[cfg(feature = "gui")]
+fn gui_command(store: Store, rest: &[String]) -> Result<u8, String> {
+    if let Some(extra) = rest.first() {
+        return Err(format!("`azci gui` takes no arguments, not {extra:?}"));
+    }
+    if !start::display_here() {
+        return Err(start::NO_DISPLAY.to_string());
+    }
+    gui::open(store);
+    Ok(0)
+}
+
+#[cfg(not(feature = "gui"))]
+fn gui_command(_: Store, _: &[String]) -> Result<u8, String> {
+    Err("this build of azci has no window: it is built without the feature gui".to_string())
 }
 
 #[cfg(not(feature = "gui"))]
@@ -597,6 +622,7 @@ fn command(args: &[String]) -> Result<u8, String> {
             let wasmer = runner::announced(&store)?;
             say(&format!("Wasmer {} is at {}", runner::WASMER_VERSION, wasmer.display()));
         }
+        "gui" => return gui_command(store.clone(), rest),
         "run" => return run(&store, rest, None),
         "mesh" | "join" | "requests" | "accept" | "refuse" | "update" | "network" | "set" | "__serve" => return mesh::command(&store, name, rest),
         "node" if rest.first().is_some_and(|a| matches!(a.as_str(), "requests" | "accept" | "refuse" | "ask")) => return mesh::command(&store, name, rest),
