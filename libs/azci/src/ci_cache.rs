@@ -160,7 +160,7 @@ pub fn workflow_name(file: &Path, root: &Path) -> String {
 
 /// The words that say which engine and which azci run a job: a different one is a different print.
 pub fn engine_mark() -> String {
-    format!("azci {} wasmer {} {}", env!("CARGO_PKG_VERSION"), crate::runtime::WASMER_VERSION, std::env::var("AZCI_ENGINE").unwrap_or_default())
+    format!("azci {} wasmer {} {}", env!("CARGO_PKG_VERSION"), crate::runtime::WASMER_VERSION, crate::engine::Choice::in_effect().name())
 }
 
 /// The print of every job that has one, in the order of `entries`. A job has none when it is not cacheable, when it does not run,

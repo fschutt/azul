@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::{select, Choice, WasmerChild};
+use crate::engine::{select, Choice, WasmerChild, DEFAULT};
 use crate::job::Engine as Backend;
 use std::ffi::OsString;
 
@@ -71,9 +71,16 @@ fn a_process_is_the_engine_when_its_name_is_azci_wasmer() {
 }
 
 #[test]
-fn without_a_choice_the_binary_engine_runs_and_a_wrong_choice_is_an_error() {
-    assert_eq!(Choice::parse(None), Ok(Choice::Binary));
-    assert_eq!(Choice::parse(Some("")), Ok(Choice::Binary));
+fn without_a_choice_the_default_runs_a_named_one_wins_and_a_wrong_choice_is_an_error() {
+    // a build with Wasmer inside runs it unless AZCI_ENGINE=binary; a build without keeps the binary of the store
+    let default = if BUILT_IN { Choice::Embedded } else { Choice::Binary };
+    assert_eq!(DEFAULT, default);
+    assert_eq!(Choice::parse(None), Ok(default));
+    assert_eq!(Choice::parse(Some("")), Ok(default));
+    assert_eq!(Choice::parse(Some("  ")), Ok(default));
+    assert_eq!(default.name(), if BUILT_IN { "embedded" } else { "binary" });
+    assert_eq!(Choice::Binary.name(), "binary");
+    assert_eq!(Choice::Embedded.name(), "embedded");
     assert_eq!(Choice::parse(Some("binary")), Ok(Choice::Binary));
     assert_eq!(Choice::parse(Some(" embedded ")), Ok(Choice::Embedded));
     assert!(Choice::parse(Some("llvm")).unwrap_err().contains("binary and embedded"));
@@ -87,6 +94,18 @@ fn the_binary_choice_gives_the_wasmer_of_the_store_for_every_backend() {
         assert_eq!(engine.program(), Path::new("/opt/wasmer/bin/wasmer"));
         assert_eq!(engine.cache_dir(), None);
     }
+}
+
+#[test]
+fn the_default_choice_works_in_every_build_and_the_binary_one_is_always_there() {
+    let store = store("default");
+    let wasmer = PathBuf::from("/opt/wasmer/bin/wasmer");
+    // a build with Wasmer inside gives the engine of this program and one without gives the binary of the store
+    let engine = select(DEFAULT, Backend::Cranelift, wasmer.clone(), &store).unwrap();
+    assert_eq!(engine.program() == wasmer, !BUILT_IN);
+    // a job on a compiler that Wasmer inside has not is run by the binary of the store, with no refusal, in every build
+    assert_eq!(select(DEFAULT, Backend::Llvm, wasmer.clone(), &store).unwrap().program(), wasmer);
+    assert_eq!(select(Choice::Binary, Backend::Cranelift, wasmer.clone(), &store).unwrap().program(), wasmer);
 }
 
 #[cfg(not(all(feature = "embedded", panic = "unwind")))]

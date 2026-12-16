@@ -109,9 +109,24 @@ pub enum Choice {
     Embedded,
 }
 
-/// What runs the guests when nobody chose. The embedded engine becomes the default where it has passed the regress suite on x86-64 AND
-/// Arm (`azci regress run --engine <azci-wasmer>`), and not before.
-pub const DEFAULT: Choice = Choice::Binary;
+/// What runs the guests when nobody chose: the Wasmer inside this program when the build has one (`--profile azci-embedded --features
+/// embedded`), else the `wasmer` of the tool store. `AZCI_ENGINE=binary` takes the store's one in every build.
+pub const DEFAULT: Choice = if crate::engine_embedded::BUILT_IN { Choice::Embedded } else { Choice::Binary };
+
+impl Choice {
+    /// The word of the choice, as `AZCI_ENGINE` names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Choice::Binary => "binary",
+            Choice::Embedded => "embedded",
+        }
+    }
+
+    /// The engine in effect: the choice in `AZCI_ENGINE`, else the default. An unreadable value is the default here; the run itself says so.
+    pub fn in_effect() -> Choice {
+        Choice::parse(std::env::var("AZCI_ENGINE").ok().as_deref()).unwrap_or(DEFAULT)
+    }
+}
 
 impl Choice {
     /// The choice named in `AZCI_ENGINE` (`binary` or `embedded`); an unnamed choice is the default.
@@ -134,7 +149,7 @@ pub fn select(choice: Choice, backend: Backend, wasmer: PathBuf, store: &Store) 
             return Ok(Box::new(engine));
         }
         eprintln!(
-            "AzCI: AZCI_ENGINE=embedded: the Wasmer inside AzCI has Cranelift and Singlepass, this job runs on {}: the Wasmer of the tool store runs it",
+            "AzCI: the Wasmer inside AzCI has Cranelift and Singlepass, this job runs on {}: the Wasmer of the tool store runs it",
             backend.name()
         );
     }
