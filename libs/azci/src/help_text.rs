@@ -153,6 +153,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--parallel", "N", "with ci:EVENT or a file: how many jobs run at the same time"),
             ("--dry", "", "with ci:EVENT or a file: show the plan only, with the node, the slot and the cache each job is expected to find"),
             ("--no-cache", "", "with ci:EVENT or a file: run every job and skip the restore of directory caches"),
+            ("--bust-cache", "NAMES", "with ci:EVENT or a file: NAMES (comma list, or all) are step caches that miss and are saved anew"),
             MANIFEST,
             ("--then-resume", "", "when the job ends, start the Claude session again that started it (the same as --on-finish resume and --on-fail resume)"),
             ("--on-finish", "A", "what azci does when the job finishes: resume, notify or exec:SCRIPT"),
@@ -356,6 +357,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--observed", "FILE", "the programs a run started, one on a line: compare them with the reading"),
             ("--write-lock", "FILE", "with --observed: write the tool lock of that run"),
             ("--no-called", "", "leave out the workflows that a job calls"),
+            ("--bust-cache", "NAMES", "show the step caches NAMES (comma list, or all) as misses"),
         ],
         notes: &[
             "A check with an empty argument list is ci:push: every file of .github/workflows that a push to this branch starts (its on: and its branch",
