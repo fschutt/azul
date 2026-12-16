@@ -1,9 +1,11 @@
-// Runs the Worker in Node against the real tool store, which it only reads.
+// Runs the Worker in Node. First the edge cache against a fake store that edge-test.mjs makes itself (no network, no secret); then, when
+// TOOL_STORE_URL is set, the Worker against the real tool store, which it only reads.
 //
-//   TOOL_STORE_URL=... TOOL_STORE_TOKEN=... node test.mjs
+//   node test.mjs                                                    the edge cache only
+//   TOOL_STORE_URL=... TOOL_STORE_TOKEN=... node test.mjs            and the real store
 //
-// Without a real store: make a store file with upload.py (AZCI_SQLITE=<file>), start `python3 fake-turso.py <file>`
-// and give its URL as TOOL_STORE_URL (any token).
+// Without a real store but with the rows of upload.py: make a store file with upload.py (AZCI_SQLITE=<file>), start
+// `python3 fake-turso.py <file>` and give its URL as TOOL_STORE_URL (any token).
 //
 // The install scripts (GET /install.sh on ci.azlin.io and proxy.azlin.io) are tested when INSTALL_KEY_FILE names the public
 // key file that prepare-install.sh wrote (it also makes install-scripts.json); INSTALL_PUBLIC_KEY is set in a deploy
@@ -17,6 +19,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import zlib from "node:zlib";
 import worker from "./worker.mjs";
+import { checkEdge } from "./edge-test.mjs";
+
+await checkEdge(worker);
+if (!process.env.TOOL_STORE_URL) {
+  console.log("real store: skipped (TOOL_STORE_URL is not set)");
+  process.exit(0);
+}
 
 // Node 22.15 and later decode zstd themselves; an older Node asks the program zstd.
 const unzstd = (bytes) =>
@@ -143,7 +152,8 @@ async function checkStore() {
   assert.equal(front.headers.get("content-type"), "text/html; charset=utf-8", "tools.azlin.io /: content type");
   assert.equal(front.headers.get("x-content-type-options"), "nosniff", "tools.azlin.io /: nosniff");
   assert.match(front.headers.get("content-security-policy"), /^default-src 'none'/, "tools.azlin.io /: content security policy");
-  assert.equal(front.headers.get("cache-control"), "public, max-age=60", "tools.azlin.io /: cache-control");
+  assert.equal(front.headers.get("cache-control"), "public, max-age=300", "tools.azlin.io /: cache-control");
+  assert.ok(front.headers.get("etag"), "tools.azlin.io /: etag");
   assert.equal(front.headers.get("set-cookie"), null, "tools.azlin.io /: a cookie");
   const page = await front.text();
   // The commands of the page are the ones that were run against the store: they must stand on the page word for word.
@@ -156,9 +166,9 @@ async function checkStore() {
   ];
   for (const command of commands) assert.ok(page.includes(`<pre>${command}</pre>`), `tools.azlin.io /: the command "${command}" is missing`);
   for (const text of [
-    "GET /v1/index.json", "GET /v1/blobs/sha384-&lt;hex&gt;", "1 MiB", "read-only", "no accounts", "AZCI_TOOLS", "AZCI_MASTER_URL", "AZLIN_INSTALL_SOURCE", "SHA-384",
-    "downloads a tool when a job or a command needs it", "does not download in the background", "waits as long as the host says",
-    "Use your own tool store like this:", "uses that store and no other",
+    "GET /v1/index.json", "GET /v1/blobs/sha384-&lt;hex&gt;", "1 MiB", "read-only", "AZCI_TOOLS", "AZCI_MASTER_URL", "AZLIN_INSTALL_SOURCE", "SHA-384",
+    "downloads a tool the first time a job or a command needs it", "waits as long as the host says",
+    "Use your own tool store like this:", "takes every tool from that store",
   ]) {
     assert.ok(page.includes(text), `tools.azlin.io /: the page does not say "${text}"`);
   }
@@ -198,7 +208,7 @@ async function checkStore() {
   const comments = lines.filter((line) => line.startsWith("#"));
   assert.ok(comments.length >= 3 && lines.slice(0, comments.length).every((line) => line.startsWith("#")), "tools.txt: comment lines come first");
   assert.ok(comments[0].includes(`${rows.length} tools`) && comments[0].includes(`${index.tables.artifacts.rows.length} compiled artifacts`), "tools.txt: the counts");
-  assert.ok(comments.some((line) => /^# Listed \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ /.test(line)), "tools.txt: the date");
+  assert.ok(comments.some((line) => line.includes(`(ETag ${etag})`)), "tools.txt: the tag of the list it was made from");
   const body = lines.slice(comments.length);
   assert.equal(body.length, rows.length, "tools.txt: one line per tool");
   body.forEach((line, i) => {
@@ -382,8 +392,10 @@ async function checkInstall(keyFile, testKey) {
     if (program === "azci") assert.ok(page.includes(`<a href="${checker}">Check a CI file: paste a workflow file and see which jobs azci can run.</a>`), `${host}: the sentence of the checker link`);
     assert.equal((await at(host, "/check", agents.browser)).status, 404, `${host} /check: the checker answers on the tools host only`);
     assert.ok(!page.includes(key) && !page.includes("PUBLIC_KEY"), `${host}: the page holds the key or the script`);
+    // the footer of the shared page shell lists the hosts of AzCI with what each installs, so it is left out here
+    const withoutFooter = page.replace(/<footer>[\s\S]*<\/footer>/, "");
     for (const other of Object.values(hosts.hosts).filter((name) => name !== program)) {
-      assert.ok(!page.includes(other), `${host}: the page names ${other}, the program of another host`);
+      assert.ok(!withoutFooter.includes(other), `${host}: the page names ${other}, the program of another host`);
     }
     // The page lists the platforms that work: those with a build, or, while there is none, those with a check tool.
     const listedIds = hosts.builds[program].length === 0 ? Object.keys(pins.tools) : hosts.builds[program].filter((id) => Object.hasOwn(pins.tools, id));

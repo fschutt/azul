@@ -47,6 +47,11 @@ jobs:
       - name: Test that the install scripts take the file of the processor level, which needs no store and no secret
         run: bash ../install/baseline-test.sh
 
+      - name: Test the edge cache against a fake store, which needs no store and no secret
+        env:
+          INSTALL_KEY_FILE: ${{ runner.temp }}/install-public-key.txt
+        run: node edge-test.mjs
+
       - name: Test against the tool store, which is only read
         if: env.HAS_READ_TOKEN == 'true'
         env:

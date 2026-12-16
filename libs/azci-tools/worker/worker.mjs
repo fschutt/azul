@@ -44,6 +44,26 @@
 // deploy (hosts.json, the release key) and writes install-scripts.json. The store is not read for them.
 // The program comes from that table by the host, never from what the request says. Everything else on
 // an install host is 404.
+//
+// What each route keeps, so that the browser, the edge of Cloudflare and azci do not ask the store for a thing they hold:
+//
+//   Pages and scripts (/, /check, /check.js, /install.sh, /install.ps1): the same bytes for every caller. Each answer carries an
+//     etag (the SHA-256 of its bytes), and a request that sends it back gets 304. public, max-age=300 (tools.txt: 60).
+//   /v1/index.json: ONE copy of the list, read in one request to the store, kept in the cache of the Worker for a minute (LIST_SECONDS),
+//     etag, 304. The page, tools.txt and the encoding of each digest are made from that copy and kept under its tag, so they are
+//     always of the list that /v1/index.json answers in that minute.
+//   /v1/blobs/sha384-<hex>: a part of a stored object. The copy is kept by URL, range and ENCODING (the encoding of a digest comes
+//     from the list of the minute, so a row that was repacked is never answered from the copy of its old form), for a year.
+//     etag = the key of the chunks, 304 also for a Range request, accept-ranges: bytes.
+//   /install/<program>/manifest, manifest.sig and the program files: ONE pair entry for each program for a minute (INSTALL_SECONDS): the
+//     row of the highest serial that has a manifest and a signature, both in bytes, and the rows of the files of that serial. The three
+//     routes answer from that entry, so a reader gets a manifest, a signature and a program of one serial within a minute. The bytes of a
+//     program file and of a check tool are kept by digest for a year when they are at most MOST_KEPT_BYTES (a larger file streams every
+//     time). etag = the digest, 304 without a read of the store.
+//
+// Every answer carries `server-timing: db;dur=N` (the milliseconds the Worker waited for the store) and `x-azci-queries: N` (the statements
+// it sent; a streamed file counts the chunk statements the stream will send), 0 and 0 for an answer from the edge.
+// A 404, 405, 429, 502 or 503 and the page of an unreadable store are not kept (cache-control: no-store).
 
 import { Buffer } from "node:buffer";
 import scripts from "./install-scripts.json" with { type: "json" };
@@ -60,6 +80,20 @@ const CHECK_TOOL = /^\/install\/azlin-verify-([a-z0-9_]+-[a-z]+)(\.exe)?$/;
 const PROGRAM_FILE = /^\/install\/([a-z0-9-]{1,40})\/([A-Za-z0-9._-]{1,80})$/;
 // Chunk rows (512 KiB each) read with one request to the database: a program of 35 MB takes 17 of them.
 const CHUNKS_PER_QUERY = 4;
+// How long the Worker keeps the list of the store, and what is made from it (the page, tools.txt, the encoding of each digest).
+const LIST_SECONDS = 60;
+// How long the Worker keeps the pair of a program (manifest, signature, the rows of its files). A visitor keeps each file for as long.
+const INSTALL_SECONDS = 60;
+// How long a visitor keeps a page, a script and the check tool.
+const PAGE_SECONDS = 300;
+const TOOLS_TXT_SECONDS = 60;
+const CHECK_TOOL_SECONDS = 3600;
+const YEAR_SECONDS = 31536000;
+// The most bytes of one file that the Worker puts in the cache of the edge by digest. A larger file streams from the store every time.
+const MOST_KEPT_BYTES = 64 * 1024 * 1024;
+const FOR_A_YEAR = `public, max-age=${YEAR_SECONDS}, immutable`;
+// The programs that have a signed install (install/hosts.json). The path of a request names one of them or is 404 with no read of the store.
+const PROGRAMS = new Set(Object.values(hosts.hosts));
 const NOTHING = "There is nothing here.";
 // The one privacy sentence of the pages of this Worker (the footer of the shared page shell). Only what the Worker does.
 const PRIVACY = "this Worker answers read requests. It uses the address of a caller to count the requests of one minute for the rate limit.";
@@ -68,38 +102,54 @@ const CHECKER_URL = new URL("/check", hosts.tools_source).href;
 
 export default {
   async fetch(request, env, ctx) {
-    const { pathname } = new URL(request.url);
-    const host = hostOf(request);
-    const onInstallHost = Object.hasOwn(scripts, host);
-    // The front page of an install host is the one answer that HEAD may ask for.
-    const head = request.method === "HEAD" && (onInstallHost ? pathname === "/" : pathname === "/" || pathname === "/tools.txt");
-    if (request.method !== "GET" && !head) return plain(405, "Only GET is served here.", { allow: "GET" });
-    const caller = request.headers.get("cf-connecting-ip") ?? "unknown";
-    if (!(await env.LIMITER.limit({ key: caller })).success) {
-      return plain(429, "Too many requests. Try again in a minute.", { "retry-after": "60" });
-    }
-    if (onInstallHost) {
-      if (pathname === "/") return front(request, host, scripts[host]);
-      if (pathname === "/install.sh") return script(scripts[host].sh);
-      if (pathname === "/install.ps1") return script(scripts[host].ps1);
-      return plain(404, NOTHING);
-    }
-    if (pathname === "/") return await storeFront(request, env, ctx);
-    if (pathname === "/tools.txt") return await storeList(request, env, ctx);
-    if (pathname === "/check") return checkFront();
-    if (pathname === "/check.js") return checkSource();
-    try {
-      if (pathname === "/v1/index.json") return await index(request, env, ctx);
-      const blob = BLOB.exec(pathname);
-      if (blob) return await part(request, env, ctx, `sha384:${blob[1]}`);
-      if (pathname.startsWith("/install/")) return await installFile(env, pathname);
-    } catch (error) {
-      console.error(error.message);
-      return plain(502, "The tool store cannot be reached. Try again later.");
-    }
-    return plain(404, NOTHING);
+    // what this request spent on the store; the handlers add to it through `env.seen`
+    const seen = { ms: 0, statements: 0 };
+    const scoped = Object.create(env);
+    scoped.seen = seen;
+    return counted(await handle(request, scoped, ctx), seen);
   },
 };
+
+// The two headers of every answer: the time and the statements of the store.
+function counted(answer, seen) {
+  const headers = new Headers(answer.headers);
+  headers.set("server-timing", `db;dur=${seen.ms}`);
+  headers.set("x-azci-queries", String(seen.statements));
+  return new Response(answer.body, { status: answer.status, headers });
+}
+
+async function handle(request, env, ctx) {
+  const { pathname } = new URL(request.url);
+  const host = hostOf(request);
+  const onInstallHost = Object.hasOwn(scripts, host);
+  // The front page of an install host is the one answer that HEAD may ask for.
+  const head = request.method === "HEAD" && (onInstallHost ? pathname === "/" : pathname === "/" || pathname === "/tools.txt");
+  if (request.method !== "GET" && !head) return plain(405, "Only GET is served here.", { allow: "GET" });
+  const caller = request.headers.get("cf-connecting-ip") ?? "unknown";
+  if (!(await env.LIMITER.limit({ key: caller })).success) {
+    return plain(429, "Too many requests. Try again in a minute.", { "retry-after": "60" });
+  }
+  if (onInstallHost) {
+    if (pathname === "/") return await front(request, host, scripts[host]);
+    if (pathname === "/install.sh") return await script(request, scripts[host].sh);
+    if (pathname === "/install.ps1") return await script(request, scripts[host].ps1);
+    return plain(404, NOTHING);
+  }
+  if (pathname === "/") return await storeFront(request, env, ctx);
+  if (pathname === "/tools.txt") return await storeList(request, env, ctx);
+  if (pathname === "/check") return await checkFront(request);
+  if (pathname === "/check.js") return await checkSource(request);
+  try {
+    if (pathname === "/v1/index.json") return await index(request, env, ctx);
+    const blob = BLOB.exec(pathname);
+    if (blob) return await part(request, env, ctx, `sha384:${blob[1]}`);
+    if (pathname.startsWith("/install/")) return await installFile(request, env, ctx, pathname);
+  } catch (error) {
+    console.error(error.message);
+    return plain(502, "The tool store cannot be reached. Try again later.");
+  }
+  return plain(404, NOTHING);
+}
 
 // The host the request is for, as a key of the table: lower case, without the port of https.
 function hostOf(request) {
@@ -107,49 +157,63 @@ function hostOf(request) {
   return host.toLowerCase().replace(/:443$/, "");
 }
 
+// The ETag of some bytes: their SHA-256, as a strong tag.
+async function tagOf(data) {
+  const digest = await crypto.subtle.digest("SHA-256", typeof data === "string" ? new TextEncoder().encode(data) : data);
+  return `"${Buffer.from(digest).toString("hex")}"`;
+}
+
+// True when `if-none-match` names the tag (a weak tag counts, the weak comparison of RFC 9110: Cloudflare turns a strong tag weak when it
+// compresses the answer) or is `*`.
+function matches(header, tag) {
+  if (!header) return false;
+  if (header.trim() === "*") return true;
+  return header.split(",").some((one) => one.trim().replace(/^W\//, "") === tag);
+}
+
+// The answer to a request whose tag the visitor holds.
+function notModified(tag, cacheControl, more = {}) {
+  return new Response(null, { status: 304, headers: { ...more, etag: tag, "cache-control": cacheControl } });
+}
+
+// A body that is the same for every caller: it carries its tag, and a request that sends the tag back gets 304. HEAD gets the headers.
+async function served(request, text, headers, seconds, tag) {
+  tag ??= await tagOf(text);
+  const cacheControl = `public, max-age=${seconds}`;
+  if (matches(request.headers.get("if-none-match"), tag)) return notModified(tag, cacheControl);
+  return new Response(request.method === "HEAD" ? null : text, { headers: { ...headers, etag: tag, "cache-control": cacheControl } });
+}
+
 // A script of an install host, as it is: the same bytes for every caller, as plain text so that a browser shows it.
-function script(text) {
-  return new Response(text, {
-    headers: {
-      "cache-control": "public, max-age=300",
-      "x-content-type-options": "nosniff",
-      "content-type": "text/plain; charset=utf-8",
-    },
-  });
+function script(request, text) {
+  return served(request, text, { "x-content-type-options": "nosniff", "content-type": "text/plain; charset=utf-8" }, PAGE_SECONDS);
 }
 
 // The front page of an install host. It is made from the table of the host and the pins, never from the request.
 function front(request, host, entry) {
-  return new Response(request.method === "HEAD" ? null : page(host, entry), {
-    headers: {
-      "cache-control": "public, max-age=300",
+  return served(
+    request,
+    page(host, entry),
+    {
       "x-content-type-options": "nosniff",
       "content-type": "text/html; charset=utf-8",
       "content-security-policy": PAGE_CSP,
       "referrer-policy": "no-referrer",
     },
-  });
+    PAGE_SECONDS,
+  );
 }
 
-// The tools of the store as the page and tools.txt show them: the rows of /v1/index.json, from the same cache, sorted. Null when the
-// store cannot be read: the page still shows its text, and says so where the list would be.
-async function listing(request, env, ctx) {
-  try {
-    const answer = await index(new Request(new URL("/v1/index.json", request.url)), env, ctx);
-    if (!answer.ok) return null;
-    const { tools, tables } = await answer.json();
-    const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-    const rows = tools
-      .map((row) => ({ name: row.name, version: row.version, target: row.target || "-", size: row.size, digest: row.digest }))
-      .sort((a, b) => order(a.name, b.name) || order(a.version, b.version) || order(a.target, b.target));
-    // The bytes of the whole store as it keeps them: every digest once, rows of tools and of artifacts.
-    const kept = new Map();
-    for (const row of [...tools, ...tables.artifacts.rows]) kept.set(row.digest, row.stored_size ?? row.size);
-    return { rows, artifacts: tables.artifacts.rows.length, bytes: [...kept.values()].reduce((sum, size) => sum + size, 0) };
-  } catch (error) {
-    console.error(error.message);
-    return null;
-  }
+// The list of the store as the page and tools.txt show it: the rows of /v1/index.json, sorted.
+function summary({ tools, tables }) {
+  const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const rows = tools
+    .map((row) => ({ name: row.name, version: row.version, target: row.target || "-", size: row.size, digest: row.digest }))
+    .sort((a, b) => order(a.name, b.name) || order(a.version, b.version) || order(a.target, b.target));
+  // The bytes of the whole store as it keeps them: every digest once, rows of tools and of artifacts.
+  const kept = new Map();
+  for (const row of [...tools, ...tables.artifacts.rows]) kept.set(row.digest, row.stored_size ?? row.size);
+  return { rows, artifacts: tables.artifacts.rows.length, bytes: [...kept.values()].reduce((sum, size) => sum + size, 0) };
 }
 
 // The text of a field of the list on one line: a name from the database never breaks a line or a page.
@@ -161,56 +225,55 @@ const STORE_HEADERS = {
   "referrer-policy": "no-referrer",
 };
 
-// GET / on the store host.
+// GET / on the store host: made from the list once for each list of a minute. Null list (the store cannot be read): the page still shows
+// its text, and says so where the list would be, and is not kept.
 async function storeFront(request, env, ctx) {
-  const found = await listing(request, env, ctx);
   const keyId = Object.values(scripts)[0]?.keyId;
-  return new Response(request.method === "HEAD" ? null : storePage(found, keyId), {
-    headers: {
-      ...STORE_HEADERS,
-      "cache-control": found ? "public, max-age=60" : "no-store",
-      "content-type": "text/html; charset=utf-8",
-      "content-security-policy": PAGE_CSP,
-    },
-  });
+  const made = await madeFrom(env, ctx, "front", (data) => storePage(summary(data), keyId));
+  const headers = { ...STORE_HEADERS, "content-type": "text/html; charset=utf-8", "content-security-policy": PAGE_CSP };
+  if (!made) {
+    return new Response(request.method === "HEAD" ? null : storePage(null, keyId), { headers: { ...headers, "cache-control": "no-store" } });
+  }
+  return served(request, made.text, headers, PAGE_SECONDS, made.tag);
 }
 
 // GET /check on the store host: the same bytes for every caller. The page runs one script of this host, and its one request is
 // /v1/index.json.
-function checkFront() {
+function checkFront(request) {
   const host = Object.entries(hosts.hosts).find(([, program]) => program === "azci")?.[0] ?? "ci.azlin.io";
-  return new Response(checkPage(host), {
-    headers: {
+  return served(
+    request,
+    checkPage(host),
+    {
       ...STORE_HEADERS,
-      "cache-control": "public, max-age=300",
       "content-type": "text/html; charset=utf-8",
       "content-security-policy":
         "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     },
-  });
+    PAGE_SECONDS,
+  );
 }
 
 // GET /check.js on the store host: check.mjs as it is.
-function checkSource() {
-  return new Response(checkScript.text, {
-    headers: { ...STORE_HEADERS, "cache-control": "public, max-age=300", "content-type": "text/javascript; charset=utf-8" },
-  });
+function checkSource(request) {
+  return served(request, checkScript.text, { ...STORE_HEADERS, "content-type": "text/javascript; charset=utf-8" }, PAGE_SECONDS);
 }
 
-// GET /tools.txt on the store host.
+// GET /tools.txt on the store host: made from the list once for each list of a minute, like the page.
 async function storeList(request, env, ctx) {
-  const found = await listing(request, env, ctx);
-  if (!found) return plain(503, "The list cannot be loaded right now. Try again in a minute.");
-  const lines = [
-    `# tools.azlin.io: the tool store of AzCI. ${found.rows.length} tools and ${found.artifacts} compiled artifacts.`,
-    `# Listed ${new Date().toISOString().slice(0, 19)}Z from the same data as /v1/index.json (it may be a minute old).`,
-    "# One line per tool: name version platform size-in-bytes sha384-of-the-plain-bytes",
-    "# A file: /v1/blobs/sha384-<hex of the last column>, in parts of 1 MiB at most (Range: bytes=<first>-<last>), as the store keeps it.",
-    ...found.rows.map((row) => [row.name, row.version, row.target, row.size, row.digest].map(oneLine).join(" ")),
-  ];
-  return new Response(request.method === "HEAD" ? null : `${lines.join("\n")}\n`, {
-    headers: { ...STORE_HEADERS, "cache-control": "public, max-age=60", "content-type": "text/plain; charset=utf-8" },
+  const made = await madeFrom(env, ctx, "tools.txt", (data, listTag) => {
+    const found = summary(data);
+    const lines = [
+      `# tools.azlin.io: the tool store of AzCI. ${found.rows.length} tools and ${found.artifacts} compiled artifacts.`,
+      `# Made from /v1/index.json (ETag ${listTag}); the host keeps that list for a minute.`,
+      "# One line per tool: name version platform size-in-bytes sha384-of-the-plain-bytes",
+      "# A file: /v1/blobs/sha384-<hex of the last column>, in parts of 1 MiB at most (Range: bytes=<first>-<last>), as the store keeps it.",
+      ...found.rows.map((row) => [row.name, row.version, row.target, row.size, row.digest].map(oneLine).join(" ")),
+    ];
+    return `${lines.join("\n")}\n`;
   });
+  if (!made) return plain(503, "The list cannot be loaded right now. Try again in a minute.");
+  return served(request, made.text, { ...STORE_HEADERS, "content-type": "text/plain; charset=utf-8" }, TOOLS_TXT_SECONDS, made.tag);
 }
 
 // The page. All of its text is fixed here, except the list and the key id of the release (the table of the deploy).
@@ -242,6 +305,7 @@ ${rows.join("\n")}
 <p>To see which jobs of a CI file azci can run, open <a href="/check">the CI file checker</a>.</p>
 <h2>Why your computer connects here</h2>
 <p>azci downloads a tool the first time a job or a command needs it, and keeps the file in its local cache for every later job. A program that fetches tools asks for the list first: <code>GET /v1/index.json</code>. Then it asks for each file it needs: <code>GET /v1/blobs/sha384-&lt;hex&gt;</code>, in parts of 1 MiB at most. When this host answers that a caller asks too often (HTTP 429), azci waits as long as the host says and asks again. This host answers at most 1200 requests a minute for each address.</p>
+<p>Each answer carries an <code>ETag</code>, and a request that sends it back in <code>If-None-Match</code> gets a short 304 answer. A file that is named by its digest is kept for a year. The headers <code>x-azci-queries</code> and <code>server-timing</code> tell how many statements an answer cost the database and how long they took, 0 for an answer from the edge cache.</p>
 <p>The install scripts of azci and azproxy (ci.azlin.io/install.sh and proxy.azlin.io/install.sh) ask this host for a check tool, a signed manifest and the program: <code>GET /install/...</code>. They do that only when you run them.</p>
 <h2>What this host does</h2>
 <ul>
@@ -272,85 +336,128 @@ ${list}`;
   return shell({ host: "tools.azlin.io", about: "the tool store of AzCI", title: "tools.azlin.io: the tool store of AzCI", heading: "The tool store of AzCI", body, privacy: PRIVACY });
 }
 
-// A file of the install source (see the header). The row decides what is sent; a name that no row has is 404.
-async function installFile(env, pathname) {
+// A file of the install source (see the header). A name that no row has is 404.
+async function installFile(request, env, ctx, pathname) {
   const tool = CHECK_TOOL.exec(pathname);
   if (tool) {
     const pin = Object.hasOwn(pins.tools, tool[1]) ? pins.tools[tool[1]] : null;
     if (!pin || Boolean(tool[2]) !== tool[1].endsWith("-windows")) return plain(404, NOTHING);
-    return await send(
-      env,
-      "SELECT digest, size, chunks, encoding FROM tools WHERE name = 'azlin-verify' AND digest = ?1 LIMIT 1",
-      [`sha384:${pin.sha384}`],
-      "public, max-age=3600",
-    );
+    // The pin names the digest, so the bytes are asked for by digest; the row is read only when they are not in the cache of the edge.
+    const digest = `sha384:${pin.sha384}`;
+    const row = async () => (await query(env, "SELECT digest, size, chunks, encoding FROM tools WHERE name = 'azlin-verify' AND digest = ?1 LIMIT 1", [digest]))[0];
+    return await sendFile(request, env, ctx, { digest, row, seconds: CHECK_TOOL_SECONDS });
   }
   const file = PROGRAM_FILE.exec(pathname);
   if (!file) return plain(404, NOTHING);
   const [, program, name] = file;
-  const serial = await latestSerial(env, `${program}-install`);
-  if (serial === null) return plain(404, NOTHING);
-  if (name === "manifest" || name === "manifest.sig") {
-    return await send(
-      env,
-      "SELECT digest, size, chunks, encoding FROM tools WHERE name = ?1 AND version = ?2 AND target = ?3",
-      [`${program}-install`, serial, name],
-      "public, max-age=60",
-    );
-  }
+  if (!PROGRAMS.has(program)) return plain(404, NOTHING);
   // <program>-<platform>[-<level>][.exe]: the row of a file with a processor level has the level after its target.
-  const target = rowTarget(program, name);
-  if (target === null) return plain(404, NOTHING);
-  return await send(
-    env,
-    "SELECT digest, size, chunks, encoding FROM tools WHERE name = ?1 AND version = ?2 AND target = ?3",
-    [program, serial, target],
-    "public, max-age=60",
-  );
+  const listed = name === "manifest" || name === "manifest.sig";
+  const target = listed ? null : rowTarget(program, name);
+  if (!listed && target === null) return plain(404, NOTHING);
+  const pair = await installPair(env, ctx, program);
+  if (!pair) return plain(404, NOTHING);
+  const more = { "x-azci-serial": pair.serial };
+  if (listed) {
+    const one = name === "manifest" ? pair.manifest : pair.sig;
+    const tag = `"${one.digest}"`;
+    const cacheControl = `public, max-age=${INSTALL_SECONDS}`;
+    if (matches(request.headers.get("if-none-match"), tag)) return notModified(tag, cacheControl, more);
+    return new Response(Buffer.from(one.base64, "base64"), { headers: { ...more, ...FILE_HEADERS, etag: tag, "cache-control": cacheControl } });
+  }
+  const row = Object.hasOwn(pair.files, target) ? pair.files[target] : undefined;
+  return await sendFile(request, env, ctx, { digest: row?.digest, row: async () => row, seconds: INSTALL_SECONDS, more });
 }
 
-// The highest serial (digits, compared as numbers) that has both a manifest and a signature, or null.
-async function latestSerial(env, name) {
-  const rows = await query(env, "SELECT version, target FROM tools WHERE name = ?1 AND target IN ('manifest', 'manifest.sig')", [name]);
-  const seen = new Map();
+const FILE_HEADERS = { "content-type": "application/octet-stream", "x-content-type-options": "nosniff" };
+
+// The pair of a program: the row of the highest serial (digits, compared as numbers) that has both a manifest and a signature, the bytes of both,
+// and the rows of the program files of that serial. It is ONE entry of the cache of the Worker for INSTALL_SECONDS, so the manifest, the
+// signature and the files that an install reads in that time are of one serial. When it is missing it is read in two requests (the
+// manifest rows; then the file rows and the chunks of both) and put in the cache in one step. Null when the program has no such serial
+// (that is kept too, and answers 404).
+async function installPair(env, ctx, program) {
+  const key = new Request(`https://tools.azlin.io/__install/${program}`);
+  const kept = await caches.default.match(key);
+  if (kept) return await kept.json();
+  const pair = await readPair(env, program);
+  ctx.waitUntil(caches.default.put(key, new Response(JSON.stringify(pair), { headers: { "cache-control": `max-age=${INSTALL_SECONDS}` } })));
+  return pair;
+}
+
+async function readPair(env, program) {
+  const rows = await query(env, "SELECT version, target, digest, size, chunks, encoding FROM tools WHERE name = ?1 AND target IN ('manifest', 'manifest.sig')", [
+    `${program}-install`,
+  ]);
+  const serials = new Map();
   for (const row of rows) {
-    if (!/^[0-9]{1,20}$/.test(row.version)) continue;
-    seen.set(row.version, (seen.get(row.version) ?? new Set()).add(row.target));
+    if (/^[0-9]{1,20}$/.test(row.version)) serials.set(row.version, { ...serials.get(row.version), [row.target]: row });
   }
   let best = null;
-  for (const [serial, targets] of seen) {
-    if (targets.size === 2 && (best === null || BigInt(serial) > BigInt(best))) best = serial;
+  for (const [serial, has] of serials) {
+    if (has.manifest && has["manifest.sig"] && (best === null || BigInt(serial) > BigInt(best))) best = serial;
   }
-  return best;
+  if (best === null) return null;
+  const { manifest, "manifest.sig": sig } = serials.get(best);
+  // Only rows that are stored as they are are sent, and a manifest and a signature are small.
+  if ([manifest, sig].some((row) => row.encoding !== "identity" || row.size > MOST_BYTES)) return null;
+  const [files, chunks] = await queryAll(env, [
+    ["SELECT target, digest, size, chunks, encoding FROM tools WHERE name = ?1 AND version = ?2", [program, best]],
+    ["SELECT digest, seq, data FROM chunks WHERE digest IN (?1, ?2) ORDER BY digest, seq", [manifest.digest, sig.digest]],
+  ]);
+  const bytesOf = (row) => {
+    const mine = chunks.filter((chunk) => chunk.digest === row.digest);
+    const bytes = Buffer.concat(mine.map((chunk) => chunk.data));
+    if (mine.length !== row.chunks || bytes.length !== row.size) throw new Error(`chunks are missing for ${row.digest}`);
+    return { digest: row.digest, base64: bytes.toString("base64") };
+  };
+  return {
+    serial: best,
+    manifest: bytesOf(manifest),
+    sig: bytesOf(sig),
+    files: Object.fromEntries(files.map((row) => [row.target, { digest: row.digest, size: row.size, chunks: row.chunks, encoding: row.encoding }])),
+  };
 }
 
-// One whole object as it is stored (identity only), read from the chunk rows as the answer is sent.
-async function send(env, sql, args, cache) {
-  const [row] = await query(env, sql, args);
-  if (!row || row.encoding !== "identity") return plain(404, NOTHING);
-  const { digest, chunks } = row;
+// One whole object as it is stored (identity only), from the cache of the edge by digest (the digest names the bytes, so they are kept for a
+// year), else read from the chunk rows as the answer is sent and put in the cache on its way when it is at most MOST_KEPT_BYTES. `row()`
+// gives the row (digest, size, chunks, encoding), or nothing for a name that has no row. The tag is the digest, and a request that holds it
+// gets 304 before anything is read. The statements of the stream are counted when it starts: its chunks are read after the headers went.
+async function sendFile(request, env, ctx, { digest, row, seconds, more = {} }) {
+  if (!digest) return plain(404, NOTHING);
+  const tag = `"${digest}"`;
+  const cacheControl = `public, max-age=${seconds}`;
+  if (matches(request.headers.get("if-none-match"), tag)) return notModified(tag, cacheControl, more);
+  const headers = { ...more, ...FILE_HEADERS, etag: tag, "cache-control": cacheControl };
+  const key = new Request(`https://tools.azlin.io/__file/${digest}`);
+  const kept = await caches.default.match(key);
+  if (kept) {
+    const length = kept.headers.get("content-length");
+    return new Response(kept.body, { headers: length ? { ...headers, "content-length": length } : headers });
+  }
+  const found = await row();
+  if (!found || found.encoding !== "identity") return plain(404, NOTHING);
+  const { chunks } = found;
+  if (env.seen) env.seen.statements += Math.ceil(chunks / CHUNKS_PER_QUERY);
+  const later = Object.create(env);
+  later.seen = undefined;
   let next = 0;
   const body = new ReadableStream({
     async pull(controller) {
       if (next >= chunks) return controller.close();
       const want = Math.min(CHUNKS_PER_QUERY, chunks - next);
-      const rows = await query(
-        env,
-        "SELECT data FROM chunks WHERE digest = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq",
-        [digest, next, next + want],
-      );
+      const rows = await query(later, "SELECT data FROM chunks WHERE digest = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq", [digest, next, next + want]);
       if (rows.length !== want) throw new Error(`chunks are missing for ${digest}`);
       for (const chunk of rows) controller.enqueue(chunk.data);
       next += want;
     },
   });
-  return new Response(body, {
-    headers: {
-      "content-type": "application/octet-stream",
-      "cache-control": cache,
-      "x-content-type-options": "nosniff",
-    },
-  });
+  const response = new Response(body, { headers });
+  if (found.size <= MOST_KEPT_BYTES) {
+    const copy = response.clone();
+    ctx.waitUntil(caches.default.put(key, new Response(copy.body, { headers: { "content-type": FILE_HEADERS["content-type"], "cache-control": FOR_A_YEAR } })));
+  }
+  return response;
 }
 
 const PLATFORMS = [
@@ -397,36 +504,71 @@ ${today.join("\n")}
   return shell({ host, about: `install ${program} with one command`, title: `Install ${program}`, heading: `Install ${program}`, body, privacy: PRIVACY });
 }
 
-async function index(request, env, ctx) {
-  const key = new Request(new URL("/v1/index.json", request.url));
-  let response = await caches.default.match(key);
-  if (!response) {
-    const rows = await query(env, "SELECT * FROM tools ORDER BY name, version, target");
-    const artifacts = await query(
-      env,
-      "SELECT * FROM artifacts ORDER BY module, engine, patch_set, compiler, settings, target, cpu",
-    );
-    // The shape of a folder store, as `azci tool replicate` writes it and the client reads it: a table is { schema, rows }.
-    const body = JSON.stringify({ format: 1, tools: rows.map(publicRow), tables: { artifacts: { schema: null, rows: artifacts } } });
-    response = new Response(body, {
-      headers: {
-        "content-type": "application/json",
-        etag: `"${await sha256(body)}"`,
-        "cache-control": "public, max-age=60",
-      },
-    });
-    ctx.waitUntil(caches.default.put(key, response.clone()));
-  }
-  const etag = response.headers.get("etag");
-  if (etag && request.headers.get("if-none-match")?.split(",").some((t) => t.trim() === etag)) {
-    return new Response(null, { status: 304, headers: { etag, "cache-control": "public, max-age=60" } });
-  }
+// A copy of an answer that is not read to its end: its body is cancelled and not waited for.
+const drop = (response) => void response.body?.cancel().catch(() => {});
+
+// The list of the store: ONE copy, read in one request to the store (the tools and the artifacts as two statements) and kept in the cache of the Worker
+// for LIST_SECONDS. The answer of /v1/index.json is that copy. Everything that is made from the list (the page, tools.txt, the encodings)
+// is kept under the tag of the copy it was made from, so every answer of a minute is of one list.
+const LIST_KEY = "https://tools.azlin.io/v1/index.json";
+
+async function listCopy(env, ctx) {
+  const key = new Request(LIST_KEY);
+  const kept = await caches.default.match(key);
+  if (kept) return kept;
+  const [rows, artifacts] = await queryAll(env, [
+    ["SELECT * FROM tools ORDER BY name, version, target"],
+    ["SELECT * FROM artifacts ORDER BY module, engine, patch_set, compiler, settings, target, cpu"],
+  ]);
+  // The shape of a folder store, as `azci tool replicate` writes it and the client reads it: a table is { schema, rows }.
+  const body = JSON.stringify({ format: 1, tools: rows.map(publicRow), tables: { artifacts: { schema: null, rows: artifacts } } });
+  const response = new Response(body, {
+    headers: { "content-type": "application/json", etag: await tagOf(body), "cache-control": `public, max-age=${LIST_SECONDS}` },
+  });
+  ctx.waitUntil(caches.default.put(key, response.clone()));
   return response;
 }
 
-async function sha256(text) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return Buffer.from(digest).toString("hex");
+async function index(request, env, ctx) {
+  const copy = await listCopy(env, ctx);
+  const tag = copy.headers.get("etag");
+  if (matches(request.headers.get("if-none-match"), tag)) {
+    drop(copy);
+    return notModified(tag, `public, max-age=${LIST_SECONDS}`);
+  }
+  return copy;
+}
+
+// A text made from the list by `make(list, tag)`, kept for LIST_SECONDS under the tag of the list it was made from: { text, tag } with its own
+// tag. Null when the list cannot be read.
+async function madeFrom(env, ctx, name, make) {
+  try {
+    const copy = await listCopy(env, ctx);
+    const listTag = copy.headers.get("etag");
+    const key = new Request(`https://tools.azlin.io/__made/${name}/${listTag.slice(1, -1)}`);
+    const kept = await caches.default.match(key);
+    if (kept) {
+      drop(copy);
+      return { text: await kept.text(), tag: kept.headers.get("etag") };
+    }
+    const text = make(await copy.json(), listTag);
+    const tag = await tagOf(text);
+    ctx.waitUntil(caches.default.put(key, new Response(text, { headers: { etag: tag, "cache-control": `max-age=${LIST_SECONDS}` } })));
+    return { text, tag };
+  } catch (error) {
+    console.error(error.message);
+    return null;
+  }
+}
+
+// The encoding of every digest of the list (a tool or an artifact; the tools come first), or null when the list cannot be read.
+async function encodings(env, ctx) {
+  const made = await madeFrom(env, ctx, "encodings", (list) => {
+    const table = {};
+    for (const row of [...list.tools, ...list.tables.artifacts.rows]) table[row.digest] ??= row.encoding;
+    return JSON.stringify(table);
+  });
+  return made ? JSON.parse(made.text) : null;
 }
 
 // What anyone may read about a tool. The reasons for a patch, the smoke test and how the
@@ -447,77 +589,109 @@ function publicRow(row) {
   return shown;
 }
 
-// Some stored bytes of one object. A digest always names the same bytes, so they are cached
-// for good and the database is asked once.
+// The tag of a stored object: the key of its chunks (the digest of an identity row, <encoding>:<digest> of a packed one). It names the stored
+// bytes exactly.
+const blobTag = (encoding, digest) => `"${encoding === "identity" ? digest : `${encoding}:${digest}`}"`;
+
+const partial = (found) => new Response(found.body, { status: 206, headers: found.headers });
+
+// Some stored bytes of one object. The digest names the PLAIN bytes, and the stored form of a row can change (upload.py --recompress), so
+// the copy of a part is kept by URL, range and encoding, for a year. The encoding is the one the list of the minute gives for the digest; a digest
+// that the list does not hold goes to the store. A request that holds the tag gets 304, with or without Range.
 async function part(request, env, ctx, digest) {
   const range = /^bytes=(\d{1,15})-(\d{1,15})$/.exec(request.headers.get("range") ?? "");
   if (!range) return plain(400, "Ask for a part of the file with Range: bytes=<first>-<last>");
   const [first, last] = [Number(range[1]), Number(range[2])];
   if (last < first || last - first >= MOST_BYTES) return plain(416, "Ask for 1 MiB at most.");
 
-  const url = new URL(request.url);
-  url.search = `?bytes=${first}-${last}`;
-  const key = new Request(url);
-  let found = await caches.default.match(key);
-  if (!found) {
-    // The rows that hold these bytes: the row of the tool or artifact says how they are stored
-    // (size is the stored size) and so under which key the chunks are. All chunks of a blob but
-    // the last one are as long as the first one.
-    const rows = await query(
-      env,
-      `WITH r AS (
-         SELECT encoding, COALESCE(stored_size, size) AS size FROM tools WHERE digest = ?1
-         UNION ALL SELECT encoding, stored_size FROM artifacts WHERE digest = ?1
-         LIMIT 1),
-       k AS (SELECT size, CASE encoding WHEN 'identity' THEN ?1 ELSE encoding || ':' || ?1 END AS key FROM r)
-       SELECT k.size AS size, length(f.data) AS chunk, c.seq AS seq, c.data AS data
-       FROM k JOIN chunks AS f ON f.digest = k.key AND f.seq = 0
-       LEFT JOIN chunks AS c
-         ON c.digest = k.key AND c.seq BETWEEN ?2 / length(f.data) AND ?3 / length(f.data)
-       ORDER BY c.seq`,
-      [digest, first, last],
-    );
-    if (rows.length === 0) return plain(404, "There is no such object.");
-    const { size, chunk, seq } = rows[0];
-    if (first >= size) return plain(416, "The file ends before that.");
-    const end = Math.min(last, size - 1);
-    const start = first - seq * chunk;
-    const bytes = Buffer.concat(rows.map((row) => row.data)).subarray(start, start + end - first + 1);
-    if (bytes.length !== end - first + 1) throw new Error(`chunks are missing for ${digest}`);
-    found = new Response(bytes, {
-      headers: {
-        "content-type": "application/octet-stream",
-        "content-range": `bytes ${first}-${end}/${size}`,
-        "cache-control": "public, max-age=31536000, immutable",
-      },
-    });
-    ctx.waitUntil(caches.default.put(key, found.clone()));
+  const table = await encodings(env, ctx);
+  const known = table && Object.hasOwn(table, digest) ? table[digest] : null;
+  const keyOf = (encoding) => {
+    const url = new URL(request.url);
+    url.search = `?bytes=${first}-${last}&encoding=${encoding}`;
+    return new Request(url);
+  };
+  const held = request.headers.get("if-none-match");
+  if (known) {
+    if (matches(held, blobTag(known, digest))) return notModified(blobTag(known, digest), FOR_A_YEAR);
+    const kept = await caches.default.match(keyOf(known));
+    if (kept) return partial(kept);
   }
-  return new Response(found.body, { status: 206, headers: found.headers });
+  // The rows that hold these bytes: the row of the tool or artifact says how they are stored
+  // (size is the stored size) and so under which key the chunks are. All chunks of a blob but
+  // the last one are as long as the first one.
+  const rows = await query(
+    env,
+    `WITH r AS (
+       SELECT encoding, COALESCE(stored_size, size) AS size FROM tools WHERE digest = ?1 AND (?4 IS NULL OR encoding = ?4)
+       UNION ALL SELECT encoding, stored_size FROM artifacts WHERE digest = ?1 AND (?4 IS NULL OR encoding = ?4)
+       LIMIT 1),
+     k AS (SELECT size, encoding, CASE encoding WHEN 'identity' THEN ?1 ELSE encoding || ':' || ?1 END AS key FROM r)
+     SELECT k.size AS size, k.encoding AS encoding, length(f.data) AS chunk, c.seq AS seq, c.data AS data
+     FROM k JOIN chunks AS f ON f.digest = k.key AND f.seq = 0
+     LEFT JOIN chunks AS c
+       ON c.digest = k.key AND c.seq BETWEEN ?2 / length(f.data) AND ?3 / length(f.data)
+     ORDER BY c.seq`,
+    [digest, first, last, known],
+  );
+  if (rows.length === 0) return plain(404, "There is no such object.");
+  const { size, chunk, seq, encoding } = rows[0];
+  if (first >= size) return plain(416, "The file ends before that.");
+  const tag = blobTag(encoding, digest);
+  if (matches(held, tag)) return notModified(tag, FOR_A_YEAR);
+  const end = Math.min(last, size - 1);
+  const start = first - seq * chunk;
+  const bytes = Buffer.concat(rows.map((row) => row.data)).subarray(start, start + end - first + 1);
+  if (bytes.length !== end - first + 1) throw new Error(`chunks are missing for ${digest}`);
+  const found = new Response(bytes, {
+    headers: {
+      "content-type": "application/octet-stream",
+      "content-range": `bytes ${first}-${end}/${size}`,
+      "cache-control": FOR_A_YEAR,
+      "accept-ranges": "bytes",
+      etag: tag,
+    },
+  });
+  ctx.waitUntil(caches.default.put(keyOf(encoding), found.clone()));
+  return partial(found);
 }
 
-// One read from the Turso database. This is the only code that knows what is behind
-// the paths above.
+// Statements to the Turso database, in ONE pipeline request: the rows of each, in the order given. This is the only code that knows what is
+// behind the paths above. The time waited and the statements sent are added to what `env.seen` counts for the request.
 async function query(env, sql, args = []) {
+  return (await queryAll(env, [[sql, args]]))[0];
+}
+
+async function queryAll(env, statements) {
   const server = env.TOOL_STORE_URL.trim().replace(/^libsql:/, "https:").replace(/\/+$/, "");
-  const response = await fetch(`${server}/v2/pipeline`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${env.TOOL_STORE_TOKEN.trim()}` },
-    body: JSON.stringify({
-      requests: [{ type: "execute", stmt: { sql, args: args.map(argument) } }, { type: "close" }],
-    }),
-  });
-  if (!response.ok) throw new Error(`the database answered ${response.status}`);
-  const [answer] = (await response.json()).results;
-  if (answer.type !== "ok") throw new Error(answer.error.message);
-  const { cols, rows } = answer.response.result;
-  return rows.map((row) => Object.fromEntries(row.map((cell, i) => [cols[i].name, value(cell)])));
+  const started = Date.now();
+  try {
+    const response = await fetch(`${server}/v2/pipeline`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.TOOL_STORE_TOKEN.trim()}` },
+      body: JSON.stringify({
+        requests: [...statements.map(([sql, args = []]) => ({ type: "execute", stmt: { sql, args: args.map(argument) } })), { type: "close" }],
+      }),
+    });
+    if (!response.ok) throw new Error(`the database answered ${response.status}`);
+    const { results } = await response.json();
+    return statements.map((_, at) => {
+      const answer = results[at];
+      if (answer.type !== "ok") throw new Error(answer.error.message);
+      const { cols, rows } = answer.response.result;
+      return rows.map((row) => Object.fromEntries(row.map((cell, i) => [cols[i].name, value(cell)])));
+    });
+  } finally {
+    if (env.seen) {
+      env.seen.ms += Date.now() - started;
+      env.seen.statements += statements.length;
+    }
+  }
 }
 
 function argument(given) {
-  return typeof given === "number"
-    ? { type: "integer", value: String(given) }
-    : { type: "text", value: given };
+  if (given === null) return { type: "null" };
+  return typeof given === "number" ? { type: "integer", value: String(given) } : { type: "text", value: given };
 }
 
 function value(cell) {
