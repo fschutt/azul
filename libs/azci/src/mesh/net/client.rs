@@ -382,7 +382,9 @@ fn signed_job(identity: &Identity, target: &str, store: &BlobStore, files: Files
 }
 
 /// Sends `spec` with `files` to the box on `conn` as a job signed for `target`, writes the log to `log`, and when `out` is
-/// a folder brings the files the job wrote into it. The job ends with the connection.
+/// a folder brings the files the job wrote into it. The job ends with the connection. The box takes a job sent this way, and the tests
+/// prove that with this function.
+#[cfg(test)]
 pub async fn submit(
     conn: &Connection,
     identity: &Identity,
@@ -435,6 +437,7 @@ async fn start_on(conn: &Connection, envelope: &Value) -> Result<String, SubmitE
     }
 }
 
+#[cfg(test)]
 async fn submit_on(conn: &Connection, store: &BlobStore, envelope: &Value, out: Option<&Path>, log: &mut (dyn Write + Send)) -> Result<Outcome, SubmitError> {
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| SubmitError { why: e.to_string(), ran: false })?;
     send_json(&mut send, &json!({"t": "job", "job": envelope})).await.map_err(|why| SubmitError { why, ran: false })?;

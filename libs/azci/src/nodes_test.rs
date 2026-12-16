@@ -1,6 +1,7 @@
 use std::{fs, path::PathBuf};
 
 use super::*;
+use crate::job::{Job, Spec};
 
 fn store(name: &str) -> Store {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-nodes-{name}-{}", std::process::id()));
@@ -127,10 +128,39 @@ fn via_is_taken_out_before_the_double_dash_only() {
     assert!(take_via(&words("run --via tcp")).unwrap_err().contains("ssh or mesh"));
 }
 
+/// A job of this machine that runs on `node` (or on no node when `node` is `None`).
+fn job_on(store: &Store, node: Option<&str>) -> Job {
+    let job = store.create(&Spec { command: "make".to_string(), ..Spec::default() }).unwrap();
+    if let Some(node) = node {
+        crate::remote::write(&job, &crate::remote::Record { node: node.to_string(), ..crate::remote::Record::default() }).unwrap();
+    }
+    job
+}
+
 #[test]
-fn a_verb_that_needs_a_job_code_on_a_mesh_member_says_what_works() {
-    let store = store("verbs");
-    for verb in ["status", "wait", "logs", "files", "get", "cancel"] {
+fn a_verb_with_the_code_of_a_job_on_a_mesh_member_is_the_verb_of_this_machine() {
+    let store = store("member-jobs");
+    let found = Resolved::Mesh("box".to_string());
+    let on_box = job_on(&store, Some("box"));
+    for verb in ["status", "wait", "watch", "logs", "files", "get", "cancel"] {
+        assert_eq!(on_other(&store, &found, &words(&format!("{verb} {} -f", on_box.code))), Ok(None), "{verb} runs here, with the code");
+    }
+    // the code of a job on another member, or of a job of this machine, is no job on `box`
+    let elsewhere = job_on(&store, Some("pc"));
+    let why = on_other(&store, &found, &words(&format!("logs {}", elsewhere.code))).unwrap_err();
+    assert!(why.contains("runs on pc, not on box") && why.contains(&format!("Next: azci logs {} --node pc", elsewhere.code)), "{why}");
+    let here = job_on(&store, None);
+    let why = on_other(&store, &found, &words(&format!("wait {}", here.code))).unwrap_err();
+    assert!(why.contains("runs on this machine, not on box") && why.contains(&format!("Next: azci wait {}", here.code)), "{why}");
+    let missing = Code::draw(&|_| false).unwrap();
+    let why = on_other(&store, &found, &words(&format!("cancel {missing}"))).unwrap_err();
+    assert!(why.contains("there is no job"), "{why}");
+}
+
+#[test]
+fn a_word_that_is_no_verb_of_a_member_says_what_works() {
+    let store = store("member-verbs");
+    for verb in ["metrics", "split", "install"] {
         let why = on_other(&store, &Resolved::Mesh("box".to_string()), &words(verb)).unwrap_err();
         assert!(why.contains(&format!("`azci {verb} --node box`")) && why.contains("Next: azci run --node box -- "), "{why}");
     }

@@ -120,13 +120,13 @@ pub fn own_name() -> Option<String> {
     None
 }
 
-/// `azci run --node NAME ...` for a member of the mesh.
-pub fn run_on(store: &Store, name: &str, args: &[String]) -> Result<u8, String> {
+/// `azci status --node NAME` for a member of the mesh: how it is, from the box itself.
+pub fn member_status(store: &Store, name: &str) -> Result<u8, String> {
     #[cfg(feature = "mesh")]
-    return super::net::cli::run_on(store, name, args);
+    return super::net::cli::member_status(store, name);
     #[cfg(not(feature = "mesh"))]
     {
-        let _ = (store, args);
+        let _ = store;
         Err(format!("this build of azci has no mesh, so {name:?} cannot be reached\nNext: azci install --ssh USER@HOST --key FILE"))
     }
 }

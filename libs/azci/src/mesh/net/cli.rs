@@ -7,31 +7,23 @@
 //!                                       this machine asks to join; prints its code and fingerprint, waits for a person
 //! azci node requests | accept N | refuse N | ask N      (the same words under `azci mesh`, and alone)
 //! azci mesh ls | revoke N | forget | set | status
-//! azci run --node NAME [--out DIR] -- '<cmd>'      a job on a member (the verb of every node)
+//! azci run --node NAME [--out DIR] -- '<cmd>'      a job on a member (the verb of every node): a job of this machine that follows it there
+//! azci status --node NAME                           how the member is, and the jobs of this machine that run on it
 //! ```
 
-use std::{
-    io::BufRead,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{io::BufRead, sync::Arc, time::Duration};
 
 use serde_json::{json, Value};
 
-use crate::{
-    job::{Spec, Store},
-    mesh::settings,
-    runner,
-};
+use crate::{job::Store, mesh::settings};
 
 use super::{
     blobs::{self, BlobStore},
-    client::{self, Direct, Files, SubmitError},
+    client::{self, Direct},
     devices::{self, clean_name},
     endpoint::{self, Lan},
     exec::{Executor, RunnerExecutor},
-    keys::{self, Identity},
+    keys,
     limits::*,
     pair, release,
     serve::{self, Config, Server},
@@ -48,8 +40,11 @@ pub static HELP: &str = "  azci mesh serve [--name NAME]     on a machine that r
   azci node accept NAME              the founder accepts after comparing both screens (`refuse NAME` says no; a member that is
                                      not the founder says `ask NAME`, which sends the request to the founder)
   azci run --node NAME [--out DIR] [--use PKG] [--tool NAME] -- '<cmd>'
-                                     run the command on a member; the log comes back, the exit code is the job's, the files it
-                                     wrote go into DIR. A member that is not there is an error, and the job does not run here
+                                     run the command on a member and print the code of the job, as a job here: it goes on when this
+                                     machine is off, `azci logs -f CODE` shows its log, `wait`, `cancel`, `files` and `get` take the
+                                     code too, and the files it wrote are in its work folder (and in DIR). A member that is not there
+                                     is an error, and the job does not run here
+  azci status --node NAME            how the member is (cores, disk, jobs it runs) and the jobs of this machine that run on it
   azci mesh ls                       the members of the mesh, and whether they are there
   azci mesh revoke NAME              the founder takes a member out (the list gets the next epoch; the member is refused)
   azci mesh forget                   this machine forgets its mesh (not the founder)
@@ -534,9 +529,18 @@ pub fn view(store: &Store) -> Result<Option<View>, String> {
 /// The lines of a view, as `mesh ls` and `list` show them.
 pub fn print_view(view: &View) {
     crate::say(&format!("mesh of {}, list of members at epoch {} (owner fingerprint {})", view.founder, view.epoch, view.fingerprint));
+    print_machines(&view.machines);
+    if view.machines.len() == 1 {
+        crate::say("no other member yet");
+        crate::say("Next: azci join   (on another machine of yours)");
+    }
+}
+
+/// One line for each machine of a view.
+fn print_machines(machines: &[Value]) {
     let text = |m: &Value, key: &str| m.get(key).and_then(Value::as_str).unwrap_or("?").to_string();
     let number = |m: &Value, key: &str| m.get(key).and_then(Value::as_u64).unwrap_or(0);
-    for m in &view.machines {
+    for m in machines {
         let (name, role) = (text(m, "name"), text(m, "role"));
         if m.get("this_machine").and_then(Value::as_bool) == Some(true) {
             crate::say(&format!("{name:<16} {role:<8} this machine ({})", short(&text(m, "id"))));
@@ -558,10 +562,6 @@ pub fn print_view(view: &View) {
         } else {
             crate::say(&format!("{name:<16} {role:<8} offline  ({})", text(m, "why")));
         }
-    }
-    if view.machines.len() == 1 {
-        crate::say("no other member yet");
-        crate::say("Next: azci join   (on another machine of yours)");
     }
 }
 
@@ -940,98 +940,19 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// run
+// the state of one member
 
-/// `--out DIR`, taken out of the arguments before `--`.
-fn take_out(args: &[String]) -> Result<(Option<PathBuf>, Vec<String>), String> {
-    let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    let (mut out, mut rest) = (None, Vec::new());
-    let mut at = 0;
-    while at < args.len() {
-        if at < end && args[at] == "--out" {
-            let value = args.get(at + 1).filter(|_| at + 1 < end).ok_or("--out needs a value")?;
-            out = Some(PathBuf::from(value));
-            at += 2;
-            continue;
-        }
-        rest.push(args[at].clone());
-        at += 1;
-    }
-    Ok((out, rest))
-}
-
-/// The exit code of a job that ended with `status` and `exit`.
-pub fn exit_code(status: &str, exit: Option<i64>) -> u8 {
-    match (status, exit) {
-        ("passed", _) => 0,
-        (_, Some(code)) => code.clamp(1, 255) as u8,
-        _ => 1,
-    }
-}
-
-/// `azci run --node NAME ...` for a member of the mesh: the log comes back while the job runs, and the exit code is the job's.
-pub fn run_on(store: &Store, name: &str, rest: &[String]) -> Result<u8, String> {
-    let (out, args) = take_out(rest)?;
-    let mut run = crate::parse_run(&args)?;
-    if run.json || run.and_wait {
-        return Err(format!("--json and --and-wait are for a job on this machine: with --node {name}, `azci run` streams the log and returns the exit code of the job"));
-    }
-    let wanted = &run.wanted;
-    if !wanted.names.is_empty() || wanted.repository.is_some() || wanted.environment.is_some() || wanted.store.is_some() {
-        return Err("no secret goes to another machine: the mesh sends none (see the note M-PQ). Run the job here, or take the secret out of the job".to_string());
-    }
-    let home = Home::open()?;
-    let identity = keys::load_or_create(&home)?;
-    let target = client::target_named(&home, &identity.id_hex(), Some(name))?;
-    let checkout = runner::checkout_root()?;
-    crate::github::add(&mut run.spec.variables, &checkout);
-    let tools = crate::tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?;
-    run.spec.tools.extend(tools);
-    let names = runner::checkout_files(&checkout)?;
-    eprintln!("AzCI: hashing {} files of the checkout ...", names.len());
-    let (manifest, paths) = blobs::build_manifest(&checkout, &names)?;
-    let tool_files: Vec<(String, PathBuf)> = run.spec.tools.iter().map(|used| (used.digest.clone(), crate::tool_use::blob(store, used))).collect();
-    let relay = settings::load(store).relay;
-    let rt = runtime()?;
-    let files = Files { manifest, paths, tools: tool_files };
-    let attempt = rt.block_on(offload(&home, &identity, &target, relay.as_deref(), files, &run.spec, out.as_deref()));
-    match attempt {
-        Ok(outcome) => {
-            eprintln!(
-                "AzCI: {}: {}{}, {} s there{}",
-                target.name,
-                outcome.status,
-                outcome.exit.map_or(String::new(), |c| format!(" (exit {c})")),
-                outcome.seconds,
-                if outcome.files > 0 { format!(", {} file(s) back", outcome.files) } else { String::new() }
-            );
-            Ok(exit_code(&outcome.status, outcome.exit))
-        }
-        Err(SubmitError { why, ran: false }) => Err(format!(
-            "{} cannot be reached: {why}. The job did not run\nNext: start `azci mesh serve` on {}, and check that both machines are on one network or share a relay",
-            target.name, target.name
-        )),
-        Err(SubmitError { why, ran: true }) => Err(format!("{why}. The job began on {} and is NOT run again here", target.name)),
-    }
-}
-
-async fn offload(home: &Home, identity: &Identity, target: &client::Target, relay: Option<&str>, files: Files, spec: &Spec, out: Option<&Path>) -> Result<client::Outcome, SubmitError> {
-    let early = |why: String| SubmitError { why, ran: false };
-    let bound = endpoint::bind(identity, relay, Lan::Look).await.map_err(early)?;
-    let connected = endpoint::connect(&bound.endpoint, target.endpoint_id().map_err(early)?, &target.hints).await;
-    let conn = match connected {
-        Ok(conn) => conn,
-        Err(why) => {
-            bound.endpoint.close().await;
-            return Err(early(why));
-        }
+/// `azci status --node NAME` for a member of the mesh: how it is, from the box itself.
+pub fn member_status(store: &Store, name: &str) -> Result<u8, String> {
+    let Some(view) = view(store)? else {
+        return Err("this machine is in no mesh: `azci mesh serve` on the first machine founds one, `azci join` on the others".to_string());
     };
-    let store = BlobStore::open(home.blobs_dir()).map_err(early)?;
-    let mut stdout = std::io::stdout();
-    let result = client::submit(&conn, identity, &target.id, &store, files, spec, out, now_s(), &mut stdout).await;
-    conn.close(0u32.into(), b"done");
-    bound.endpoint.close().await;
-    result
+    let machines: Vec<Value> = view.machines.iter().filter(|m| m.get("name").and_then(Value::as_str) == Some(name)).cloned().collect();
+    if machines.is_empty() {
+        return Err(format!("no member called {name:?}: `azci list` lists them"));
+    }
+    print_machines(&machines);
+    Ok(0)
 }
 
 #[cfg(test)]

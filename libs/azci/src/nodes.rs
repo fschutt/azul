@@ -2,7 +2,13 @@
 //! from the others only in how it was added. The name is looked up in that order for every verb, so `azci run --node box`
 //! reaches a mesh member the same way as an ssh node. A name that no node answers to prints every node that is known.
 
-use crate::{forge, job::Store, mesh, node::Node, system};
+use crate::{
+    forge,
+    job::{Code, Store},
+    mesh,
+    node::Node,
+    system,
+};
 
 /// How a node was added.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -141,20 +147,26 @@ pub fn ssh_of(store: &Store, name: &str) -> Result<Node, String> {
     }
 }
 
-/// A verb on a mesh member or a forge node. `args` start with the verb.
-pub fn on_other(store: &Store, found: &Resolved, args: &[String]) -> Result<u8, String> {
+/// The verbs that take the code of a job: on a member of the mesh they are the verbs of this machine, because a job that runs on a
+/// member is a job of this machine (see `remote.rs`).
+static JOB_VERBS: [&str; 7] = ["status", "wait", "watch", "logs", "files", "get", "cancel"];
+
+/// A verb on a mesh member or a forge node. `args` start with the verb. `None`: the verb is the one of this machine, and runs here.
+pub fn on_other(store: &Store, found: &Resolved, args: &[String]) -> Result<Option<u8>, String> {
     let (verb, rest) = args.split_first().map_or(("", &[][..]), |(v, r)| (v.as_str(), r));
     match found {
-        Resolved::Mesh(name) if verb == "run" => mesh::verbs::run_on(store, name, rest),
+        Resolved::Mesh(name) if verb == "run" => crate::run(store, rest, Some(name)).map(Some),
+        Resolved::Mesh(name) if JOB_VERBS.contains(&verb) => on_member(store, name, verb, rest),
         Resolved::Mesh(name) => Err(format!(
-            "a job on the mesh member {name:?} has no code on this machine yet, so `azci {verb} --node {name}` has no job to follow\n\
-             Next: azci run --node {name} -- '<command>' streams the log and returns the exit code of the job"
+            "`azci {verb} --node {name}` is not a verb of a member of the mesh\n\
+             Next: azci run --node {name} -- '<command>' starts a job there; azci {} CODE follows it",
+            JOB_VERBS.join("|")
         )),
         Resolved::Forge(name) if matches!(verb, "status" | "wait" | "logs") => {
             // the verb of the forge for the log of a run is `log`
             let mut forge_args = vec![if verb == "logs" { "log" } else { verb }.to_string(), name.clone()];
             forge_args.extend(rest.iter().cloned());
-            forge::command(store, &forge_args)
+            forge::command(store, &forge_args).map(Some)
         }
         Resolved::Forge(name) => Err(format!(
             "the forge node {name:?} takes `azci status|wait|logs --node {name} <run id>`; a run starts with the forge verbs\n\
@@ -162,6 +174,26 @@ pub fn on_other(store: &Store, found: &Resolved, args: &[String]) -> Result<u8, 
         )),
         _ => Err("this node is reached by its own verbs".to_string()),
     }
+}
+
+/// A verb that takes the code of a job, with `--node` naming a member of the mesh: the job must be a job on that member, and then
+/// the verb runs here. `status` with no code says how the member is and which jobs of this machine run on it.
+fn on_member(store: &Store, name: &str, verb: &str, rest: &[String]) -> Result<Option<u8>, String> {
+    let codes: Vec<&String> = rest.iter().filter(|a| !a.starts_with('-') && Code::parse(a).is_some()).collect();
+    if codes.is_empty() && verb == "status" {
+        let said = mesh::verbs::member_status(store, name)?;
+        crate::list(store, &crate::agent::caller(), Some(name));
+        return Ok(Some(said));
+    }
+    for code in codes {
+        let job = store.job_named(code)?;
+        match crate::remote::node_of(&job) {
+            Some(node) if node == name => {}
+            Some(node) => return Err(format!("job {} runs on {node}, not on {name}\nNext: azci {verb} {} --node {node}", job.code, job.code)),
+            None => return Err(format!("job {} runs on this machine, not on {name}\nNext: azci {verb} {}", job.code, job.code)),
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

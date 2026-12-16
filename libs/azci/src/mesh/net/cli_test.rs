@@ -5,25 +5,6 @@ fn words(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_exit_code_is_the_jobs() {
-    assert_eq!(exit_code("passed", Some(0)), 0);
-    assert_eq!(exit_code("failed", Some(3)), 3);
-    assert_eq!(exit_code("failed", Some(300)), 255);
-    assert_eq!(exit_code("failed", Some(-9)), 1);
-    assert_eq!(exit_code("cancelled", None), 1);
-    assert_eq!(exit_code("passed", None), 0);
-}
-
-#[test]
-fn the_flags_before_the_double_dash_are_taken_and_the_command_is_left_alone() {
-    let (out, rest) = take_out(&words("--out dist --use rust -- cargo build --out x")).unwrap();
-    assert_eq!(out, Some(PathBuf::from("dist")));
-    assert_eq!(rest, words("--use rust -- cargo build --out x"));
-    assert!(take_out(&words("--out")).is_err());
-    assert!(take_out(&words("--out -- ls")).is_err(), "a flag at the double dash has no value");
-}
-
-#[test]
 fn values_and_flags_come_out_of_the_arguments() {
     let mut args = words("--name mac --json extra");
     assert_eq!(take_value(&mut args, "--name").unwrap().as_deref(), Some("mac"));

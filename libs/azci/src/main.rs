@@ -104,7 +104,7 @@ mod workflow;
 use std::{
     fs,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -145,6 +145,11 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
   azci run --and-wait [--timeout T] ...
                                      for a short job: starts it, waits (2 minutes unless T says more)
                                      and prints the answer of `wait`
+  azci run --attach ...              starts the job, shows its log until it ends and exits with its exit code
+  azci run --node NAME [--out DIR] ...
+                                     the job runs on a member of the mesh (an ssh node prints the code the node gave it): the
+                                     code is the one of a job of this machine, `status`, `wait`, `logs -f`, `cancel`, `files` and
+                                     `get` take it with no --node, and the files the job wrote are in its work folder (also in DIR)
   azci wait <job>... [--any|--all] [--timeout T] [--json]
                                      prints nothing until the answer: one line, and for a failed job
                                      the failed step, its exit code, the last 20 lines of its log and
@@ -482,9 +487,9 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      stop the line that says a node runs another azci
   --node <name>                      with run, status, wait, log, files, get, cancel: do it on that node. A node is
                                      here (this machine, or its own name), an ssh node, a member of the mesh or a forge node;
-                                     `azci list` shows them. On a member of the mesh only run works yet: it streams the log
-                                     and returns the exit code. A machine that is an ssh node and a member is reached over
-                                     ssh; --via mesh sends the job over the mesh
+                                     `azci list` shows them. On a member of the mesh `run` makes a job of this machine that
+                                     follows the job there; `status --node NAME` says how the member is. A machine that is an ssh
+                                     node and a member is reached over ssh; --via mesh sends the job over the mesh
 
 A job runs `bash -c <cmd>` in a copy of the files git tracks, at /work, without network.
 --use adds a Wasmer package, for example --use python/python.
@@ -574,7 +579,7 @@ fn command(args: &[String]) -> Result<u8, String> {
             let wasmer = runner::announced(&store)?;
             say(&format!("Wasmer {} is at {}", runner::WASMER_VERSION, wasmer.display()));
         }
-        "run" => return run(&store, rest),
+        "run" => return run(&store, rest, None),
         "mesh" | "join" | "requests" | "accept" | "refuse" | "update" => return mesh::command(&store, name, rest),
         "node" if rest.first().is_some_and(|a| matches!(a.as_str(), "requests" | "accept" | "refuse" | "ask")) => return mesh::command(&store, name, rest),
         "node" => {
@@ -618,7 +623,7 @@ fn command(args: &[String]) -> Result<u8, String> {
             let job = runner::start(&store, &run.spec, &secrets, runner::unpack_stdin)?;
             say(&job.code.to_string());
         }
-        "status" if rest.is_empty() => list(&store, &agent::caller()),
+        "status" if rest.is_empty() => list(&store, &agent::caller(), None),
         "status" => {
             let job = job_named(&store, rest)?;
             if let Some(text) = agent::poll_guard(&store, &agent::caller(), &job, job::now_ms(), agent::Advice::Cli) {
@@ -635,6 +640,15 @@ fn command(args: &[String]) -> Result<u8, String> {
             ));
             if let Some(total) = follow::read_total(&job) {
                 say(&format!("steps ended: {} of {total}", follow::read_steps(&job).len()));
+            }
+            if let Some(record) = remote::read(&job) {
+                say(&format!("runs on: {}{}", record.node, record.job.map_or(String::new(), |code| format!(" (job {code} there)"))));
+                if !record.note.is_empty() {
+                    say(&format!("note: {}", record.note));
+                }
+                if let Some(how) = remote::box_says(&store, &job) {
+                    say(&format!("the box says: {how}"));
+                }
             }
         }
         // what `split --node` calls on a node
@@ -701,6 +715,7 @@ fn command(args: &[String]) -> Result<u8, String> {
         "job" => return job_run::command(&store, rest),
         "regress" => return regress::command(&store, rest),
         "__supervise" => runner::supervise(&store, &job_named(&store, rest)?)?,
+        "__remote" => remote::follow(&store, &job_named(&store, rest)?)?,
         "help" | "-h" | "--help" => say(&help()),
         "-V" | "--version" => say(&format!("azci {}", update::build())),
         other => return Err(format!("unknown command {other:?}, see `azci help`")),
@@ -730,6 +745,10 @@ struct Run {
     json: bool,
     /// `--and-wait`: wait for the job and print the answer of `wait`.
     and_wait: bool,
+    /// `--attach`: show the log until the job ends and exit with its exit code.
+    attach: bool,
+    /// `--out DIR`, of a job on a member of the mesh: the files the job wrote are copied there too.
+    out: Option<PathBuf>,
     /// `--timeout T`, of `--and-wait`.
     timeout: Option<Duration>,
     /// `--on-finish`, `--on-fail`, `--on-any`, `--then-resume`: what is done when the job ends.
@@ -745,14 +764,14 @@ struct Run {
 /// `[--use PKG] [--tool NAME] [--engine E] [SECRETS] -- <command>`
 fn parse_run(args: &[String]) -> Result<Run, String> {
     const USAGE: &str = "usage: azci run [--use PKG] [--tool NAME] [--engine E] \
-                         [--secret NAME]... [--repo R] [--env ENV] [--store NAME] [--json] [--and-wait [--timeout T]] \
+                         [--secret NAME]... [--repo R] [--env ENV] [--store NAME] [--json] [--and-wait [--timeout T] | --attach] [--out DIR] \
                          [--on-finish A] [--on-fail A] [--on-any A] [--on-check A] [--then-resume] [--job-timeout T] \
                          [--check-every T] [--wake-after T] [--keepalive-every T] [--force-keepalive] [--max-resumes N] [--resume-run NAME] -- '<command>'";
     let mut spec = Spec::default();
     let mut tools = Vec::new();
     let mut wanted = secrets::Wanted::default();
     let mut secret_bytes = 0;
-    let (mut json, mut and_wait, mut timeout) = (false, false, None);
+    let (mut json, mut and_wait, mut attach, mut timeout, mut out) = (false, false, false, None, None);
     let mut flags = jobhook::Flags::default();
     let mut args = args.iter();
     loop {
@@ -769,6 +788,8 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
             Some("--outputs") => spec.outputs = true,
             Some("--json") => json = true,
             Some("--and-wait") => and_wait = true,
+            Some("--attach") => attach = true,
+            Some("--out") => out = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             Some("--timeout") => {
                 let (time, note) = follow::parse_timeout(args.next().ok_or(USAGE)?)?;
                 timeout = Some(time);
@@ -803,7 +824,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     if let Some(sentence) = kvm::refusal(&spec.command, kvm::probe) {
         return Err(sentence);
     }
-    Ok(Run { spec, tools, wanted, secret_bytes, json, and_wait, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers, resume_run: flags.resume_run })
+    Ok(Run { spec, tools, wanted, secret_bytes, json, and_wait, attach, out, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers, resume_run: flags.resume_run })
 }
 
 /// The values in these packs of secrets, longest first: what a record of the numbers must not hold.
@@ -823,12 +844,23 @@ fn secrets_of(wanted: &secrets::Wanted, runner: &str) -> Result<Zeroizing<Vec<u8
     Ok(Zeroizing::new(secrets::pack(&secrets::for_job(wanted, runner)?)))
 }
 
-fn run(store: &Store, args: &[String]) -> Result<u8, String> {
+/// `azci run`, here or (with `node`) on a member of the mesh, where the job is a job of this machine that follows the job there.
+fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String> {
     let mut run = parse_run(args)?;
     let caller = agent::caller();
     // what is wished for the end of the job is checked before anything starts
     if run.and_wait && (!run.hooks.is_empty() || !run.timers.is_empty()) {
         return Err("--and-wait answers now and a hook answers when the job has ended: use one of them".to_string());
+    }
+    if run.attach && (run.and_wait || run.json) {
+        return Err("--attach shows the log and exits with the exit code of the job: it does not go with --and-wait or --json".to_string());
+    }
+    if run.out.is_some() && node.is_none() {
+        return Err("--out is for a job on a member of the mesh (--node NAME): the files of a job here are in its work folder".to_string());
+    }
+    let wanted = &run.wanted;
+    if node.is_some() && (!wanted.names.is_empty() || wanted.repository.is_some() || wanted.environment.is_some() || wanted.store.is_some()) {
+        return Err("no secret goes to another machine: the mesh sends none (see the note M-PQ). Run the job here, or take the secret out of the job".to_string());
     }
     let here = std::env::current_dir().map_err(|e| format!("this folder: {e}"))?;
     let (config, config_notes) = agentcfg::Config::load(&store.root);
@@ -841,22 +873,29 @@ fn run(store: &Store, args: &[String]) -> Result<u8, String> {
         eprintln!("AzCI: {note}");
     }
     let intent = planned.map(|p| p.intent);
-    runner::announced(store)?;
+    if node.is_none() {
+        runner::announced(store)?;
+    }
     let checkout = runner::checkout_root()?;
     github::add(&mut run.spec.variables, &checkout);
     run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
     let secrets = secrets_of(&run.wanted, "local")?;
-    let job = match &intent {
-        None => runner::start(store, &run.spec, &secrets, |work| runner::copy_checkout(&checkout, work))?,
-        // the wish is in the job folder, flushed, before the job starts
-        Some(intent) => {
-            let job = runner::prepare(store, &run.spec, |work| runner::copy_checkout(&checkout, work))?;
-            jobhook::write_intent(store, &job, intent)?;
-            runner::launch(store, &job, &secrets)?;
-            jobhook::spawn_supervisor(store, &job)?;
-            job
-        }
+    let copy = |work: &Path| runner::copy_checkout(&checkout, work);
+    let job = match node {
+        None => runner::prepare(store, &run.spec, copy)?,
+        Some(member) => remote::prepare(store, member, &run.spec, run.out.as_deref(), &checkout)?,
     };
+    // the wish is in the job folder, flushed, before the job starts
+    if let Some(intent) = &intent {
+        jobhook::write_intent(store, &job, intent)?;
+    }
+    match node {
+        None => runner::launch(store, &job, &secrets)?,
+        Some(_) => remote::launch(store, &job)?,
+    }
+    if intent.is_some() {
+        jobhook::spawn_supervisor(store, &job)?;
+    }
     let real = jobhook::Real::from_env();
     let cx = jobhook::Cx { store, effects: &real, hook_timeout: jobhook::HOOK_TIMEOUT, config: &config };
     // the fast path: whatever way this function is left, a job that has ended is delivered; the process of `hook-run` is the guarantee
@@ -870,17 +909,30 @@ fn run(store: &Store, args: &[String]) -> Result<u8, String> {
     if run.and_wait {
         return Ok(follow::and_wait(store, job, run.json, run.timeout));
     }
+    if run.attach {
+        return attach(&job);
+    }
     if run.json {
-        say(&follow::estimate(store, &job, "here", plan::slots_here()).json());
+        let slots = if node.is_some() { 1 } else { plan::slots_here() };
+        say(&follow::estimate(store, &job, node.unwrap_or("here"), slots).json());
     } else {
         // the code alone on stdout, so that CODE=$(azci run ...) holds it; what a person reads goes to stderr
         say(&job.code.to_string());
         next_hint(&job);
         update_hint(store);
         #[cfg(feature = "lan")]
-        lan_hint(store, &job);
+        if node.is_none() {
+            lan_hint(store, &job);
+        }
     }
     Ok(0)
+}
+
+/// `run --attach`: the log of the job as it grows, then the exit code of the job.
+fn attach(job: &Job) -> Result<u8, String> {
+    let options = logs::Options { follow: true, tail: None, since_ms: None, timestamps: false };
+    logs::show(job, &options, &mut io::stdout().lock()).map_err(|e| format!("logs: {e}"))?;
+    Ok(exit_code(&job.state()))
 }
 
 /// After the code: for a person at a terminal, what to type next. It goes to stderr.
@@ -953,7 +1005,7 @@ fn on_nodes(store: &Store, names: &[String], via: Option<nodes::Via>, args: &[St
     match nodes::pick(name, nodes::resolve(store, name)?, via)? {
         nodes::Resolved::Here => Ok(None),
         nodes::Resolved::Ssh(node) => on_node(store, &node, args).map(Some),
-        other => nodes::on_other(store, &other, args).map(Some),
+        other => nodes::on_other(store, &other, args),
     }
 }
 
@@ -961,8 +1013,8 @@ fn on_node(store: &Store, node: &node::Node, args: &[String]) -> Result<u8, Stri
     match args.first().map(String::as_str) {
         Some("run") => {
             let mut run = parse_run(&args[1..])?;
-            if run.json || run.and_wait {
-                return Err("--json and --and-wait are for a job on this machine: with --node, `azci run` prints the code, and `azci wait CODE --node NAME` waits".to_string());
+            if run.json || run.and_wait || run.attach || run.out.is_some() {
+                return Err("--json, --and-wait, --attach and --out are for a job on this machine or on a member of the mesh: on an ssh node `azci run` prints the code, and `azci wait CODE --node NAME` waits".to_string());
             }
             update::refresh(store, node, std::env::var("AZCI_UPDATE_HINT").ok().as_deref());
             run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
@@ -990,10 +1042,14 @@ fn short(command: &str) -> String {
     short
 }
 
-fn list(store: &Store, caller: &agent::Caller) {
+/// The table of the jobs, the newest first; with `node`, the jobs that run on that member of the mesh.
+fn list(store: &Store, caller: &agent::Caller, node: Option<&str>) {
     let mut jobs = store.jobs();
+    if let Some(node) = node {
+        jobs.retain(|job| remote::node_of(job).as_deref() == Some(node));
+    }
     if jobs.is_empty() {
-        say("no jobs yet");
+        say(&node.map_or("no jobs yet".to_string(), |node| format!("no jobs of this machine run on {node}")));
         return;
     }
     // an agent pays for every line: the jobs that run, then the newest, and a line that says how many are left
@@ -1013,7 +1069,7 @@ fn list(store: &Store, caller: &agent::Caller) {
             job.code,
             state.status.name(),
             seconds(state.duration_ms()),
-            engine_label(&job),
+            runs_with(&job),
             short(&spec.command)
         ));
     }
@@ -1033,6 +1089,11 @@ fn engine_label(job: &Job) -> &'static str {
     } else {
         job.spec().engine.name()
     }
+}
+
+/// The column of the table that says what runs a job: the member of the mesh it runs on, or the engine.
+fn runs_with(job: &Job) -> String {
+    remote::node_of(job).map_or_else(|| engine_label(job).to_string(), |node| format!("on {node}"))
 }
 
 fn exit_code(state: &State) -> u8 {
