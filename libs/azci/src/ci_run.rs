@@ -742,6 +742,12 @@ pub struct Spawner {
     pub dir: PathBuf,
     /// Every directory cache restore is a miss (`--no-cache`).
     pub no_cache: bool,
+    /// The event of the run (`push`, `pull_request`): the job sees it as `GITHUB_EVENT_NAME`.
+    pub event: Option<String>,
+    /// The ref of the run (`refs/heads/master`): the job sees it as `GITHUB_REF` and its short name as `GITHUB_REF_NAME`.
+    pub reference: Option<String>,
+    /// The restore steps of the step cache that miss in this run: names, or `all` (`--bust-cache`).
+    pub bust: Vec<String>,
 }
 
 struct Child1 {
@@ -795,6 +801,15 @@ impl Launcher for Spawner {
                 command.arg("--assume").arg(format!("{need}={}", dir.display()));
             }
         }
+        if !self.bust.is_empty() {
+            command.arg(format!("--bust-cache={}", self.bust.join(",")));
+        }
+        if let Some(event) = &self.event {
+            command.env("GITHUB_EVENT_NAME", event);
+        }
+        if let Some(reference) = &self.reference {
+            command.env("GITHUB_REF", reference).env("GITHUB_REF_NAME", crate::github::ref_name(reference));
+        }
         command
             .env("AZCI_CI_CODE_FILE", &code)
             .current_dir(&self.root)
@@ -813,7 +828,7 @@ impl Launcher for Spawner {
 // ---------------------------------------------------------------------------------------------------------------
 // the command
 
-const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--ref REF] [--node here] [--parallel N] [--no-cache] [--dry] [--json] [--manifest FILE]";
+const USAGE: &str = "usage: azci run [ci:push | ci:pr | ci:EVENT | FILE.yml...] [--ref REF] [--node here] [--parallel N] [--no-cache] [--bust-cache NAME,NAME|all] [--dry] [--json] [--manifest FILE]";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Arguments {
@@ -829,6 +844,8 @@ pub struct Arguments {
     pub manifests: Vec<String>,
     /// The code of the run, when the watcher has made its folder already.
     pub run: Option<Code>,
+    /// `--bust-cache`: the restore steps of the step cache that miss in this run (names, or `all`).
+    pub bust: Vec<String>,
 }
 
 pub fn parse(args: &[String]) -> Result<Arguments, String> {
@@ -846,6 +863,8 @@ pub fn parse(args: &[String]) -> Result<Arguments, String> {
             }
             "--run" => out.run = Some(Code::read(&value("--run")?)?),
             "--no-cache" => out.no_cache = true,
+            "--bust-cache" => out.bust = crate::step_plan::bust_names(&value("--bust-cache")?)?,
+            other if other.starts_with("--bust-cache=") => out.bust = crate::step_plan::bust_names(&other["--bust-cache=".len()..])?,
             "--dry" => out.dry = true,
             "--json" => out.json = true,
             "--manifest" => out.manifests.push(value("--manifest")?),
@@ -884,6 +903,29 @@ pub fn new_run(store: &Store) -> Result<(Code, PathBuf), String> {
 /// A commit id as typed: 7 to 40 hexadecimal digits.
 fn is_sha(text: &str) -> bool {
     (7..=40).contains(&text.len()) && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The ref of a run as `GITHUB_REF` says it: a name that starts with `refs/` as it is, a tag `refs/tags/NAME` when the repository has
+/// that tag and no such branch, else `refs/heads/NAME`.
+pub fn full_ref(repo: &Path, name: &str) -> String {
+    if name.starts_with("refs/") {
+        return name.to_string();
+    }
+    let has = |reference: &str| {
+        Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["rev-parse", "--verify", "-q", reference])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    };
+    let branch = format!("refs/heads/{name}");
+    let tag = format!("refs/tags/{name}");
+    if !has(&branch) && has(&tag) {
+        tag
+    } else {
+        branch
+    }
 }
 
 /// The files `git` has at `reference`, as a checkout of their own in `dir`. Returns the folder.
@@ -995,11 +1037,21 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
     let table = apt::Table::builtin();
     let listing = Listing::new(root);
     let mut entries: Vec<Entry> = Vec::new();
+    // what the restore steps of the step cache would say: only a plan that is shown asks the index of the entries
+    let mut step_lines: Vec<String> = Vec::new();
+    let mut step_cache = options.dry.then(|| {
+        let reference = branch.as_deref().map(|name| full_ref(root, name));
+        let run_info = crate::step_plan::Run::for_event(root, event.as_ref().map(|e| e.name.as_str()), reference.as_deref(), options.bust.clone());
+        (crate::step_plan::open_cache(Some(store)), run_info)
+    });
     for file in &files {
         let (workflow, _) = check::read_for(file, event.as_ref(), branch.as_deref(), true)?;
         let report = check::check(&workflow, &catalogue, Some(root));
         let verdicts = verdict::judge(&workflow, &report, &table, &catalogue, None);
         entries.extend(entries_of(file, &workflow, &report, &verdicts, &catalogue, &listing));
+        if let Some((cache, run_info)) = step_cache.as_mut() {
+            step_lines.extend(crate::step_plan::lines_for(&workflow, root, &mut **cache, run_info));
+        }
     }
     if entries.len() > MOST_JOBS {
         return Err(format!("{} jobs: at most {MOST_JOBS} are run at once", entries.len()));
@@ -1028,12 +1080,20 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
         let expected = expected_compile(root, &entries);
         if options.json {
             let mut document = dry_json(&label, &entries, slots, &["here"], &memory, use_memory);
-            if let (Some((found, cpu)), Some(object)) = (&expected, document.as_object_mut()) {
-                object.insert("expected_compile".to_string(), found.to_json(cpu));
+            if let Some(object) = document.as_object_mut() {
+                if !step_lines.is_empty() {
+                    object.insert("step_cache".to_string(), json!(step_lines));
+                }
+                if let Some((found, cpu)) = &expected {
+                    object.insert("expected_compile".to_string(), found.to_json(cpu));
+                }
             }
             crate::say(&serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?);
         } else {
             crate::say(&dry_text(&label, &entries, slots, &["here"], &memory, use_memory));
+            for line in &step_lines {
+                crate::say(&format!("  {line}"));
+            }
             if let Some((found, cpu)) = &expected {
                 crate::say(&crate::cache_meta::expected_text(found, cpu));
             }
@@ -1044,7 +1104,15 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
     let began = Instant::now();
     let began_s = crate::cache::now_s();
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut spawner = Spawner { exe, root: root.to_path_buf(), dir: dir.to_path_buf(), no_cache: options.no_cache };
+    let mut spawner = Spawner {
+        exe,
+        root: root.to_path_buf(),
+        dir: dir.to_path_buf(),
+        no_cache: options.no_cache,
+        event: event.as_ref().map(|e| e.name.clone()),
+        reference: branch.as_deref().map(|name| full_ref(root, name)),
+        bust: options.bust.clone(),
+    };
     let mut nodes = [Node { name: "here".to_string(), slots, launcher: &mut spawner }];
     let done = drive(&entries, &mut nodes, &choose, &memory, use_memory, &mut || std::thread::sleep(PAUSE));
     let wall = began.elapsed().as_secs();

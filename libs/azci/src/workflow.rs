@@ -155,6 +155,8 @@ pub struct Step {
     /// The step has an `if:`.
     pub conditional: bool,
     pub condition: Tri,
+    /// The `if:` as the file has it: a later reading, with more known, decides it again.
+    pub condition_source: Option<String>,
     pub what: What,
     pub env: BTreeMap<String, String>,
     /// The `env` whose value needs the run (or the inputs of a composite action): as written, with what is known filled in.
@@ -574,6 +576,7 @@ impl Reader<'_> {
             id: get(step, "id").and_then(text_of),
             conditional: get(step, "if").is_some(),
             condition,
+            condition_source: get(step, "if").and_then(scalar_text),
             what,
             env,
             env_open,

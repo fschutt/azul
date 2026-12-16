@@ -101,6 +101,7 @@ mod system;
 mod verdict;
 mod static_reading;
 mod step_class;
+mod step_plan;
 mod stepwise;
 mod tool_use;
 mod trace_cmd;
