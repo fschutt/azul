@@ -24,6 +24,8 @@ azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
 # recent.json (already in the tree through azlin-appkit and azlin-storage).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# What a start does (the window, the short help or the command line): the one rule of the Azlin programs that have both.
+azlin-start-mode = { path = "../../libs/start-mode" }
 
 [lib]
 name = "azpdf"
