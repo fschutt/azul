@@ -214,8 +214,50 @@ assert.ok(page.includes("Quorum in force: 1") && page.includes("Database in use:
 assert.ok(!page.includes("private_crate"), "no private namespace on the page");
 assert.match(response.headers.get("content-security-policy"), /default-src 'none'/);
 
+// the status and the front page ask the database ONCE, in one request, and the Worker keeps the answer for a minute
+const dbRequests = async () => (await (await fetch(`${url}/__stats`)).json()).requests;
+const timed = (answer, what) => {
+  assert.match(answer.headers.get("server-timing") ?? "", /^db;dur=\d+$/, `server-timing of ${what}`);
+  assert.match(answer.headers.get("x-azci-queries") ?? "", /^\d+$/, `x-azci-queries of ${what}`);
+};
+store.clear();
+await fetch(`${url}/__reset`, { method: "POST", body: "{}" });
+response = await get("/v2/status.json");
+await settle();
+assert.equal(await dbRequests(), 1, "the status reads the counts, the crates and the fill in one request to the database");
+assert.equal(response.headers.get("x-azci-queries"), "3");
+timed(response, "status");
+const statusText = await response.text();
+response = await get("/v2/status.json");
+await settle();
+assert.equal(await dbRequests(), 1, "a second status within a minute is answered from memory");
+assert.equal(response.headers.get("x-azci-queries"), "0");
+assert.equal(response.headers.get("server-timing"), "db;dur=0");
+assert.equal(await response.text(), statusText, "the same JSON");
+assert.equal(response.headers.get("cache-control"), "public, max-age=300", "a visitor keeps the status for five minutes");
+store.clear();
+await fetch(`${url}/__reset`, { method: "POST", body: "{}" });
+response = await get("/");
+await settle();
+assert.equal(await dbRequests(), 1, "the page is one request to the database as well");
+const pageText = await response.text();
+response = await get("/");
+await settle();
+assert.equal(await dbRequests(), 1, "a second view within a minute is answered from memory");
+assert.equal(await response.text(), pageText);
+// every route says what the database cost it
+store.clear();
+for (const path of [`/v2/entries/pool/${key}`, `/v2/entries/pool/33-${"00".repeat(24)}`, `/v2/blobs/${blob}/0`, `/v2/blobs/${blob}/9`, "/v2/pool-list", "/v2/pool-list.sig", "/v2/status.json", "/", "/v2/nothing"]) {
+  timed(await get(path), path);
+}
+assert.equal((await get(`/v2/entries/pool/${key}`)).headers.get("x-azci-queries"), "1", "an entry is one statement (the fill is kept in memory)");
+
 // no write path: any method but GET is refused, and the token the Worker holds cannot write
-for (const method of ["POST", "PUT", "DELETE", "PATCH"]) assert.equal((await get(`/v2/entries/pool/${key}`, { method, body: "{}" })).status, 405, method);
+for (const method of ["POST", "PUT", "DELETE", "PATCH"]) {
+  const refused = await get(`/v2/entries/pool/${key}`, { method, body: "{}" });
+  assert.equal(refused.status, 405, method);
+  timed(refused, method);
+}
 const attempt = await sql("read-token", [["INSERT INTO settings (name, value) VALUES ('x', 'y')"]]);
 assert.equal(attempt[0].type, "error", "the read token wrote");
 assert.match(attempt[0].error.message, /readonly/i);
@@ -223,13 +265,16 @@ assert.equal((await get("/v2/anything")).status, 404);
 
 // the limiter, and a database that does not answer
 allowed = false;
-assert.equal((await get("/")).status, 429);
+const limited = await get("/");
+assert.equal(limited.status, 429);
+timed(limited, "the limit");
 allowed = true;
 env.TURSO_READ_URL = "http://127.0.0.1:1";
 store.clear();
 response = await get(`/v2/entries/pool/${key}`);
 assert.equal(response.status, 502);
 assert.equal(response.headers.get("x-azci-cache-fill"), null, "no fill when the database is down");
+timed(response, "a database that is down");
 
 // the product text states what the host does: no sentence says what it does not do. The text is read from the source of the Worker: the
 // body of the front page, the footer sentence, the text field of status.json and the lines of the page about the database in use.
