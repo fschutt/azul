@@ -155,6 +155,25 @@ pub fn user_id() -> u32 {
 /// How the commands are run: each one with its words; an error says why it failed.
 pub type Run<'a> = &'a mut dyn FnMut(&[String]) -> Result<(), String>;
 
+/// How a command is asked: what it printed, or why it failed.
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+pub type Ask<'a> = &'a mut dyn FnMut(&[String]) -> Result<String, String>;
+
+/// The environment of a unit: the folder of the jobs and the node folder, the same ones the person's own commands use, so a service
+/// and a command typed by hand see one key, one list of members and one database.
+pub fn env_for(store: &crate::job::Store, node_dir: &Path) -> Vec<(String, String)> {
+    vec![("AZCI_HOME".to_string(), store.root.display().to_string()), ("AZCI_NODE_HOME".to_string(), node_dir.display().to_string())]
+}
+
+/// Whether the unit is there: its file, or for a scheduled task the answer of `schtasks /Query`.
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+pub fn is_installed(manager: Manager, home: &Path, unit: &Unit, ask: Ask) -> bool {
+    match unit_path(manager, home, unit) {
+        Some(file) => file.is_file(),
+        None => ask(&argv(&["schtasks", "/Query", "/TN", &unit.name])).is_ok(),
+    }
+}
+
 /// Writes the unit file and starts the service. A command that fails ends the install with what it said. Starting is tried again
 /// after a `daemon-reload`, so a rerun updates a service that runs.
 pub fn install(manager: Manager, home: &Path, unit: &Unit, run: Run) -> Result<Option<PathBuf>, String> {
@@ -208,10 +227,15 @@ pub fn remove(manager: Manager, home: &Path, unit: &Unit, run: Run) -> Result<()
 
 /// Runs a command for real, and says what it printed when it failed.
 pub fn run_for_real(words: &[String]) -> Result<(), String> {
+    ask_for_real(words).map(|_| ())
+}
+
+/// Runs a command for real and returns what it printed; a failure says its first line.
+pub fn ask_for_real(words: &[String]) -> Result<String, String> {
     let (program, args) = words.split_first().ok_or("an empty command")?;
     let out = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
     if out.status.success() {
-        Ok(())
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         let said = String::from_utf8_lossy(if out.stderr.is_empty() { &out.stdout } else { &out.stderr }).trim().lines().next().unwrap_or("").to_string();
         Err(if said.is_empty() { format!("exit {}", out.status.code().map_or("by a signal".to_string(), |c| c.to_string())) } else { said })

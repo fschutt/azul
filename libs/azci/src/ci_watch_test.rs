@@ -236,11 +236,11 @@ fn the_arguments_default_to_origin_and_a_minute_and_cap_the_wait() {
 fn the_service_runs_the_hidden_entry_in_the_folder_and_the_line_says_how_to_remove_it() {
     let store = Store { root: PathBuf::from("/home/me/.azci") };
     let (a, _) = parse(&words("ci:pr --remote up --parallel 2")).unwrap();
-    let unit = unit_of(&a, Path::new("/home/me/proj"), Path::new("/usr/bin/azci"), &store);
+    let unit = unit_of(&a, Path::new("/home/me/proj"), Path::new("/usr/bin/azci"), &store, Path::new("/home/me/.azlin/ci"));
     assert_eq!(unit.name, "azci-watch-proj-up-ci-pr");
     assert_eq!(unit.args, ["__ci-watch", "ci:pr", "--remote", "up", "--every", "60", "--parallel", "2"]);
     assert_eq!(unit.folder, Path::new("/home/me/proj"));
-    assert_eq!(unit.env, [("AZCI_HOME".to_string(), "/home/me/.azci".to_string())]);
+    assert_eq!(unit.env, [("AZCI_HOME".to_string(), "/home/me/.azci".to_string()), ("AZCI_NODE_HOME".to_string(), "/home/me/.azlin/ci".to_string())]);
     let line = installed_line(Manager::Systemd, &unit, &a);
     assert_eq!(
         line,

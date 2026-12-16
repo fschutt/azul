@@ -336,7 +336,7 @@ pub fn state_file(store: &Store, repo: &Path, remote: &str, word: &str) -> PathB
 }
 
 /// The unit of the service of this watch.
-pub fn unit_of(arguments: &Arguments, repo: &Path, exe: &Path, store: &Store) -> Unit {
+pub fn unit_of(arguments: &Arguments, repo: &Path, exe: &Path, store: &Store, node_dir: &Path) -> Unit {
     let mut args = vec!["__ci-watch".to_string(), arguments.word.clone(), "--remote".to_string(), arguments.remote.clone(), "--every".to_string(), arguments.every.to_string()];
     args.extend(arguments.extra.iter().cloned());
     let repo_name = repo.file_name().map_or("repo".to_string(), |n| n.to_string_lossy().into_owned());
@@ -345,7 +345,7 @@ pub fn unit_of(arguments: &Arguments, repo: &Path, exe: &Path, store: &Store) ->
         program: exe.to_path_buf(),
         args,
         folder: repo.to_path_buf(),
-        env: vec![("AZCI_HOME".to_string(), store.root.display().to_string())],
+        env: service::env_for(store, node_dir),
         about: format!("azci ci watch {} {} in {}", arguments.remote, arguments.word, repo.display()),
     }
 }
@@ -381,7 +381,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         return once(store, &arguments, &repo, &exe);
     }
     let manager = service::manager_here().ok_or("no service manager on this system\nNext: azci ci watch --once, from a timer of your own")?;
-    let unit = unit_of(&arguments, &repo, &exe, store);
+    let node_dir = crate::nodehome::node_dir()?;
+    let unit = unit_of(&arguments, &repo, &exe, store, &node_dir);
     let home = home_dir()?;
     if arguments.remove {
         service::remove(manager, &home, &unit, &mut service::run_for_real)?;
