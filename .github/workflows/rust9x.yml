@@ -8,14 +8,11 @@
 # We use a GitHub release instead of the Actions cache because the cache expires
 # after 7 days and is subject to eviction.
 #
-# Run this manually when rust9x updates. Rebuilds yearly to pick up drift.
+# Run this manually when rust9x updates. It has no schedule: a build of this size starts only when a person starts it.
 name: rust9x compiler (toolchain release)
 
 on:
   workflow_dispatch:
-  schedule:
-    # Yearly on Jan 1
-    - cron: "0 4 1 1 *"
 
 permissions:
   contents: write
