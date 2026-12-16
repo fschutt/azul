@@ -1,0 +1,37 @@
+name: matrix
+on: push
+env:
+  CACHE_BUST: ${{ github.event.inputs.cache_bust == 'true' && github.run_id || '' }}
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14, windows-latest]
+        toolchain: [stable, beta]
+        exclude:
+          - os: windows-latest
+            toolchain: beta
+        include:
+          - os: ubuntu-latest
+            toolchain: nightly
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - if: runner.os == 'macOS'
+        run: brew install ninja
+      - if: ${{ matrix.toolchain == 'nightly' }}
+        run: cargo miri test
+      - if: false
+        run: docker build .
+  only-include:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: one
+          - name: two
+    steps:
+      - run: echo ${{ matrix.name }}

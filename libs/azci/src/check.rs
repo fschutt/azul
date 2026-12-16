@@ -415,13 +415,22 @@ pub fn reason_of(verdict: Verdict, what: &str, note: &str) -> Option<Reason> {
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
     match verdict {
         Verdict::Native if has(&[kvm::MARK]) => Some(Reason::Kernel),
-        Verdict::Native if has(&["browser", "chrome", "chromium", "firefox", "xvfb", "webdriver"]) => Some(Reason::Graphics),
+        Verdict::Native if has(&GRAPHICS_WORDS) => Some(Reason::Graphics),
         Verdict::Native => Some(Reason::OsSdk),
-        Verdict::Missing if has(&["windows only", "a windows toolchain", "no windows node"]) => Some(Reason::OsSdk),
-        Verdict::Missing if has(&["real host", "unsupported: docker"]) => Some(Reason::Kernel),
+        Verdict::Missing if has(&OS_SDK_NOTES) => Some(Reason::OsSdk),
+        Verdict::Missing if has(&KERNEL_NOTES) => Some(Reason::Kernel),
         _ => None,
     }
 }
+
+/// Words of a native finding that say it needs a display or a browser.
+static GRAPHICS_WORDS: [&str; 6] = ["browser", "chrome", "chromium", "firefox", "xvfb", "webdriver"];
+/// Notes of a missing finding that say it needs another system.
+static OS_SDK_NOTES: [&str; 3] = ["windows only", "a windows toolchain", "no windows node"];
+/// Notes of a missing finding that say it needs a kernel of its own.
+static KERNEL_NOTES: [&str; 2] = ["real host", "unsupported: docker"];
+/// Programs of a browser or a display.
+static BROWSERS: [&str; 7] = ["google-chrome", "chromium", "chrome", "chromedriver", "firefox", "geckodriver", "xvfb-run"];
 
 /// The reason a program of a script cannot run in a guest, by its name: for a step of a job that is run.
 pub fn reason_of_program(program: &str) -> Option<(Reason, String)> {
@@ -432,7 +441,6 @@ pub fn reason_of_program(program: &str) -> Option<(Reason, String)> {
     if let Some((_, note)) = UNAVAILABLE.iter().find(|(p, _)| *p == name) {
         return reason_of(Verdict::Missing, name, note).map(|r| (r, format!("{name}: {note}")));
     }
-    const BROWSERS: [&str; 7] = ["google-chrome", "chromium", "chrome", "chromedriver", "firefox", "geckodriver", "xvfb-run"];
     BROWSERS.contains(&name).then(|| (Reason::Graphics, format!("{name}: a browser or a display cannot run in WASM")))
 }
 

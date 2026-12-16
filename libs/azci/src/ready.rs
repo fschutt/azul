@@ -28,9 +28,14 @@ use crate::{
 };
 
 /// The variables a step finds on a node of AzCI (`github.rs`). Another `GITHUB_*` or `RUNNER_*` is context.
-const PROVIDED: [&str; 5] = ["GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_REF", "GITHUB_ENV", "GITHUB_OUTPUT"];
+static PROVIDED: [&str; 5] = ["GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_REF", "GITHUB_ENV", "GITHUB_OUTPUT"];
+/// A variable that starts with one of these is set by GitHub alone, unless it is in `PROVIDED`.
+static GITHUB_PREFIXES: [&str; 2] = ["GITHUB_", "RUNNER_"];
 /// The parts of the `github` context that a node knows, as `${{ github.<name> }}`.
-const PROVIDED_GITHUB: [&str; 3] = ["repository", "sha", "ref"];
+static PROVIDED_GITHUB: [&str; 3] = ["repository", "sha", "ref"];
+/// The names that start a `${{ }}` reference a node does not know, and what the reference asks of the run: `classify` answers
+/// for these. `env`, `matrix`, `runner`, `steps` and `job` are the job's own, and `needs` is the output of another job.
+static REFERENCE_MARKERS: [(&str, &str); 4] = [("secrets", "secret"), ("inputs", "context"), ("vars", "context"), ("github", "context")];
 /// What a run of a node is taken to be: a push, which has no event inputs. A job that reads
 /// `github.event.inputs.x` finds it empty, as it does on GitHub for a push.
 pub const ASSUMES: &str = "the run is a push: github.event_name is push and github.event.inputs.* are empty";
@@ -185,19 +190,20 @@ fn base(program: &str) -> &str {
 pub fn classify(reference: &str) -> Option<(Ask, String)> {
     let mut parts = reference.split('.');
     let first = parts.next().unwrap_or("").to_ascii_lowercase();
-    match first.as_str() {
-        "secrets" => parts.next().filter(|n| !n.is_empty()).map(|name| (Ask::Secret, name.to_string())),
+    let marker = REFERENCE_MARKERS.iter().find(|(name, _)| *name == first).map(|(_, kind)| *kind);
+    match (first.as_str(), marker) {
         // `needs` alone (`toJSON(needs)`) reads the result of every job in the list `needs:`
-        "needs" => match parts.next() {
+        ("needs", _) => match parts.next() {
             None => Some((Ask::Output, "*".to_string())),
             Some(job) => (!job.is_empty()).then(|| (Ask::Output, job.to_string())),
         },
-        "inputs" | "vars" => Some((Ask::Context, reference.to_string())),
-        "github" => {
+        ("github", _) => {
             let second = parts.next().unwrap_or("").to_ascii_lowercase();
             let known = PROVIDED_GITHUB.contains(&second.as_str()) && parts.next().is_none();
             (!known).then(|| (Ask::Context, reference.to_string()))
         }
+        (_, Some("secret")) => parts.next().filter(|n| !n.is_empty()).map(|name| (Ask::Secret, name.to_string())),
+        (_, Some(_)) => Some((Ask::Context, reference.to_string())),
         _ => None,
     }
 }
@@ -246,7 +252,7 @@ pub fn github_variables(script: &str) -> Vec<String> {
         let name: String = chars[start..end].iter().collect();
         let plain = !braces || chars.get(end) == Some(&'}');
         at = end.max(at + 1);
-        let github = name.starts_with("GITHUB_") || name.starts_with("RUNNER_");
+        let github = GITHUB_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
         if github && plain && !PROVIDED.contains(&name.as_str()) && !out.contains(&name) {
             out.push(name);
         }
@@ -254,11 +260,14 @@ pub fn github_variables(script: &str) -> Vec<String> {
     out
 }
 
+/// The options that take the next word, in front of the word that names a command.
+static OPTIONS_WITH_VALUE: [&str; 5] = ["-C", "-c", "--git-dir", "--work-tree", "--prefix"];
+
 /// The word that says what a command does: the first that is not an option.
 fn first_word<'a>(args: &[&'a str]) -> Option<&'a str> {
     let mut it = args.iter();
     while let Some(arg) = it.next() {
-        if matches!(*arg, "-C" | "-c" | "--git-dir" | "--work-tree" | "--prefix") {
+        if OPTIONS_WITH_VALUE.contains(arg) {
             it.next();
         } else if !arg.starts_with('-') {
             return Some(*arg);
@@ -266,6 +275,29 @@ fn first_word<'a>(args: &[&'a str]) -> Option<&'a str> {
     }
     None
 }
+
+/// Programs that reach out over the network whatever they are asked to do.
+static NETWORK_ALWAYS: [&str; 23] = [
+    "curl", "wget", "ssh", "scp", "sftp", "rsync", "ftp", "nc", "ncat", "telnet", "ping", "dig", "nslookup", "gh", "aws", "gcloud", "az",
+    "skopeo", "crane", "aria2c", "npx", "bunx", "pnpx",
+];
+/// Programs that reach out for some of their commands: the words that name such a command. The word is the first one that is not
+/// an option, and for cargo the word `cargo_subcommand` finds.
+static NETWORK_WORDS: [(&[&str], &[&str]); 7] = [
+    (&["pip", "pip3", "pipx", "uv", "poetry", "conda", "mamba"], &["install", "download", "add", "sync", "update", "upgrade", "lock", "wheel"]),
+    (
+        &["npm", "yarn", "pnpm", "bun"],
+        &["install", "i", "ci", "add", "publish", "update", "up", "upgrade", "view", "info", "audit", "login", "whoami", "dlx", "exec", "create"],
+    ),
+    (&["git"], &["clone", "fetch", "pull", "push", "ls-remote"]),
+    (
+        &["cargo"],
+        &["fetch", "install", "publish", "search", "login", "logout", "owner", "yank", "update", "add", "vendor", "generate-lockfile"],
+    ),
+    (&["apt-get", "apt"], &["update", "install", "upgrade", "dist-upgrade", "download", "source"]),
+    (&["go"], &["get", "install", "mod", "work"]),
+    (&["docker", "podman"], &["pull", "push", "login"]),
+];
 
 /// What a command needs the network for, in a few words, or `None`.
 pub fn network_of(command: &Command) -> Option<String> {
@@ -276,29 +308,21 @@ pub fn network_of(command: &Command) -> Option<String> {
     let args: Vec<&str> = command.args.iter().map(String::as_str).collect();
     let has = |words: &[&str]| args.iter().any(|a| words.contains(a));
     let named = |sub: &str| Some(format!("{program} {sub}"));
+    if NETWORK_ALWAYS.contains(&program) {
+        return Some(program.to_string());
+    }
+    let words = |name: &str| NETWORK_WORDS.iter().find(|(names, _)| names.contains(&name)).map(|(_, words)| *words);
     match program {
-        "curl" | "wget" | "ssh" | "scp" | "sftp" | "rsync" | "ftp" | "nc" | "ncat" | "telnet" | "ping" | "dig" | "nslookup"
-        | "gh" | "aws" | "gcloud" | "az" | "skopeo" | "crane" | "aria2c" => Some(program.to_string()),
-        "npx" | "bunx" | "pnpx" => Some(program.to_string()),
-        "pip" | "pip3" | "pipx" | "uv" | "poetry" | "conda" | "mamba" => {
-            let sub = first_word(&args)?;
-            matches!(sub, "install" | "download" | "add" | "sync" | "update" | "upgrade" | "lock" | "wheel").then(|| format!("{program} {sub}"))
-        }
         p if p.starts_with("python") => {
             let module = args.windows(2).find(|w| w[0] == "-m").map(|w| w[1])?;
             let rest: Vec<&str> = args.iter().copied().skip_while(|a| *a != module).skip(1).collect();
             let sub = first_word(&rest)?;
             (matches!(module, "pip" | "ensurepip") && matches!(sub, "install" | "download" | "wheel")).then(|| format!("pip {sub}"))
         }
-        "npm" | "yarn" | "pnpm" | "bun" => {
-            let sub = first_word(&args)?;
-            matches!(sub, "install" | "i" | "ci" | "add" | "publish" | "update" | "up" | "upgrade" | "view" | "info" | "audit" | "login" | "whoami" | "dlx" | "exec" | "create")
-                .then(|| format!("{program} {sub}"))
-        }
         "git" => {
             let sub = first_word(&args)?;
             match sub {
-                "clone" | "fetch" | "pull" | "push" | "ls-remote" => named(sub),
+                _ if words("git")?.contains(&sub) => named(sub),
                 "submodule" if has(&["update", "sync"]) => named("submodule update"),
                 "lfs" if has(&["pull", "fetch", "push"]) => named("lfs"),
                 "remote" if has(&["update"]) => named("remote update"),
@@ -307,8 +331,7 @@ pub fn network_of(command: &Command) -> Option<String> {
         }
         "cargo" => {
             let sub = inventory::cargo_subcommand(command)?;
-            matches!(sub, "fetch" | "install" | "publish" | "search" | "login" | "logout" | "owner" | "yank" | "update" | "add" | "vendor" | "generate-lockfile")
-                .then(|| format!("cargo {sub}"))
+            words("cargo")?.contains(&sub).then(|| format!("cargo {sub}"))
         }
         "rustup" => {
             let sub = first_word(&args)?;
@@ -316,19 +339,10 @@ pub fn network_of(command: &Command) -> Option<String> {
             (matches!(sub, "update" | "install" | "self") || (matches!(sub, "toolchain" | "target" | "component") && adds))
                 .then(|| format!("rustup {sub}"))
         }
-        "apt-get" | "apt" => {
+        _ => {
             let sub = first_word(&args)?;
-            matches!(sub, "update" | "install" | "upgrade" | "dist-upgrade" | "download" | "source").then(|| format!("{program} {sub}"))
+            words(program)?.contains(&sub).then(|| format!("{program} {sub}"))
         }
-        "go" => {
-            let sub = first_word(&args)?;
-            matches!(sub, "get" | "install" | "mod" | "work").then(|| format!("go {sub}"))
-        }
-        "docker" | "podman" => {
-            let sub = first_word(&args)?;
-            matches!(sub, "pull" | "push" | "login").then(|| format!("{program} {sub}"))
-        }
-        _ => None,
     }
 }
 

@@ -92,13 +92,14 @@ fn base(program: &str) -> &str {
     program.rsplit('/').next().unwrap_or(program)
 }
 
+/// The options of cargo itself that take the next word.
+static CARGO_TAKES_VALUE: [&str; 5] = ["-Z", "-C", "--config", "--color", "--manifest-path"];
+
 /// `cargo +nightly -Z x build --release`: the word that is the subcommand.
 pub fn cargo_subcommand(command: &Command) -> Option<&str> {
-    // the options of cargo itself that take the next word
-    let takes_value = ["-Z", "-C", "--config", "--color", "--manifest-path"];
     let mut args = command.args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
-        if takes_value.contains(&arg) {
+        if CARGO_TAKES_VALUE.contains(&arg) {
             args.next();
         } else if !arg.starts_with('-') && !arg.starts_with('+') {
             return Some(arg);

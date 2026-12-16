@@ -1,0 +1,21 @@
+name: unknown tool
+on: push
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Format
+        run: cargo fmt --check
+  odd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the frobnicator
+        run: |
+          echo start
+          frobnicate --all
+      - uses: some-org/market-action@v1
+      - uses: actions/setup-java@v4
+        with:
+          java-version: 21

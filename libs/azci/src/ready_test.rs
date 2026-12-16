@@ -58,6 +58,20 @@ fn a_name_of_an_expression_says_what_it_asks_of_the_run() {
 }
 
 #[test]
+fn the_names_of_the_reference_table_are_the_names_classify_answers_for() {
+    // the page script of the tools site is made from this table
+    for (name, kind) in REFERENCE_MARKERS.iter() {
+        let ask = classify(&format!("{name}.a.b")).map(|c| c.0);
+        let want = if *kind == "secret" { Ask::Secret } else { Ask::Context };
+        assert_eq!(ask, Some(want), "{name}");
+    }
+    for own in ["env", "matrix", "runner", "steps", "job", "strategy"] {
+        assert!(!REFERENCE_MARKERS.iter().any(|(name, _)| *name == own), "{own}");
+        assert_eq!(classify(&format!("{own}.a.b")), None, "{own}");
+    }
+}
+
+#[test]
 fn the_variables_of_github_that_a_node_does_not_set_are_found() {
     let found = github_variables("echo x >> \"$GITHUB_STEP_SUMMARY\"; echo ${RUNNER_TEMP}/a $GITHUB_SHA $GITHUB_REPOSITORY");
     assert_eq!(found, vec!["GITHUB_STEP_SUMMARY".to_string(), "RUNNER_TEMP".to_string()]);

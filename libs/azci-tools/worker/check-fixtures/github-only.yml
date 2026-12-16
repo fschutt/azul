@@ -1,0 +1,21 @@
+name: github only
+on: push
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Summary
+        run: echo "done $GITHUB_RUN_ID ${{ github.run_number }}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Quiet
+        run: |
+          if [ -n "${GITHUB_ACTIONS:-}" ]; then echo on github; fi
+          echo ${{ github.repository }} ${{ github.sha }} ${{ github.event_name == 'push' && 'p' || 'q' }}
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsSL https://example.org/x.tar.gz | tar xz
+      - run: git clone https://example.org/r.git && git -C r log --oneline
+      - run: git status && git diff --stat

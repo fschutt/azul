@@ -1,0 +1,54 @@
+name: tools worker
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: tools-worker
+    env:
+      HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+      HAS_READ_TOKEN: ${{ secrets.TOOL_STORE_READ_TOKEN != '' }}
+    defaults:
+      run:
+        working-directory: libs/azci-tools/worker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Fill the install scripts for ci.azlin.io and proxy.azlin.io
+        env:
+          INSTALL_PUBLIC_KEY: ${{ vars.INSTALL_PUBLIC_KEY }}
+          INSTALL_KEY_FILE: ${{ runner.temp }}/install-public-key.txt
+        run: bash prepare-install.sh
+
+      - name: Test against the tool store, which is only read
+        if: env.HAS_READ_TOKEN == 'true'
+        env:
+          TOOL_STORE_URL: ${{ secrets.TOOL_STORE_READ_URL }}
+          TOOL_STORE_TOKEN: ${{ secrets.TOOL_STORE_READ_TOKEN }}
+          INSTALL_PUBLIC_KEY: ${{ vars.INSTALL_PUBLIC_KEY }}
+          INSTALL_KEY_FILE: ${{ runner.temp }}/install-public-key.txt
+        run: node test.mjs
+
+      - name: Deploy
+        if: env.HAS_CLOUDFLARE == 'true' && env.HAS_READ_TOKEN == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TOOL_STORE_URL: ${{ secrets.TOOL_STORE_READ_URL }}
+          TOOL_STORE_TOKEN: ${{ secrets.TOOL_STORE_READ_TOKEN }}
+        run: |
+          npx --yes wrangler@4.168.0 deploy
+          node -e 'const { TOOL_STORE_URL, TOOL_STORE_TOKEN } = process.env;
+                   process.stdout.write(JSON.stringify({ TOOL_STORE_URL, TOOL_STORE_TOKEN }))' \
+            | npx --yes wrangler@4.168.0 secret bulk
+
+      - name: Not deployed
+        if: env.HAS_CLOUDFLARE != 'true' || env.HAS_READ_TOKEN != 'true'
+        run: |
+          echo "::warning::Not deployed. It needs the secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (set=${{ env.HAS_CLOUDFLARE }}) and the read-only secrets TOOL_STORE_READ_URL and TOOL_STORE_READ_TOKEN (set=${{ env.HAS_READ_TOKEN }}), all in the environment tools-worker."
+          echo "Without the read-only secrets the Worker is not tested against the store either."
