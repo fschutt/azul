@@ -43,6 +43,8 @@ use crate::cache::{self, Entry, Signer, FORMAT, POOL_SCOPE};
 pub const SUITE: SuiteId = SUITE_STRONG_1024;
 /// The domain of the signature of an entry. A signature of one domain never verifies in another.
 pub const DOMAIN_ENTRY: &str = "azci-cache-entry-v1";
+/// The domain of the signature of an entry of the step cache (`cache_step.rs`).
+pub const DOMAIN_STEP: &str = "azci-step-entry-v1";
 /// The domain of the signature of the pool list: the one `azlin_sign` signs with and `azlin_verify` checks. The label in the first
 /// line of the file is what tells a pool list from a manifest; no label is added to the bytes in code.
 pub const DOMAIN_POOL: &str = "azlin-install-manifest v1";
@@ -250,26 +252,37 @@ pub fn sign_entry(signing: &Signing, key: &str, entry: &Entry) -> Result<Entry, 
     Ok(entry)
 }
 
+/// The signature of `text` in `domain`, as hex: what an entry of the step cache carries.
+pub fn sign_bytes(signing: &Signing, domain: &str, text: &[u8]) -> Result<String, String> {
+    let set = sig::sign(&policy(), &signing.keys, domain, text, &mut OsRng).map_err(|e| format!("signing failed: {e:?}"))?;
+    Ok(encode_hex(&set.to_bytes()))
+}
+
+/// Whether `sig_hex` is a good signature of `keys` over `text` in `domain`.
+pub fn check_bytes(keys: &VerifyKeys, domain: &str, text: &[u8], sig_hex: &str) -> Result<(), String> {
+    if sig_hex.len() > MOST_SIG_BYTES * 2 {
+        return Err("the signature is longer than any signature".to_string());
+    }
+    let bytes = decode_hex(sig_hex).ok_or("the signature is not hex")?;
+    let policy = policy();
+    let set = SigSet::from_bytes(&bytes, &policy.limits).map_err(|e| format!("the signature is malformed: {e}"))?;
+    if set.suite != keys.suite {
+        return Err("the signature set is of another suite".to_string());
+    }
+    match sig::verify(&policy, keys, domain, text, &set) {
+        sig::Verdict::Verified(_) => Ok(()),
+        sig::Verdict::Unverified(failure) => Err(format!("the signature does not verify ({:?})", failure.reason)),
+    }
+}
+
 /// Whether the signature of `entry` is a good one of `keys` for the entry kept under `key`.
 pub fn check_signature(entry: &Entry, key: &str, keys: &VerifyKeys) -> Result<(), String> {
     let signer = entry.signer.as_ref().ok_or("the entry has no signature")?;
     if signer.suite != keys.suite.0 || keys.suite != SUITE {
         return Err(format!("the signature is of suite {}, the key of suite {}", signer.suite, keys.suite.0));
     }
-    if signer.sig.len() > MOST_SIG_BYTES * 2 {
-        return Err("the signature is longer than any signature".to_string());
-    }
-    let bytes = decode_hex(&signer.sig).ok_or("the signature is not hex")?;
-    let policy = policy();
-    let set = SigSet::from_bytes(&bytes, &policy.limits).map_err(|e| format!("the signature is malformed: {e}"))?;
-    if set.suite != keys.suite {
-        return Err("the signature set is of another suite".to_string());
-    }
     let text = entry_text(entry, key, signer.suite, &signer.key_id);
-    match sig::verify(&policy, keys, DOMAIN_ENTRY, &text, &set) {
-        sig::Verdict::Verified(_) => Ok(()),
-        sig::Verdict::Unverified(failure) => Err(format!("the signature does not verify ({:?})", failure.reason)),
-    }
+    check_bytes(keys, DOMAIN_ENTRY, &text, &signer.sig)
 }
 
 /// The public key of the release (5,248 hex digits under suite 3), from a text. The message of a build without it is
