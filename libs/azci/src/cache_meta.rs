@@ -234,6 +234,26 @@ impl MetaLog {
         rows
     }
 
+    /// The rows of the last [`KEEP_DAYS`] days, each with its line as it is kept and the day of its file.
+    pub fn day_lines(&self, now_s: u64) -> Vec<(String, String, Row)> {
+        let mut found = Vec::new();
+        let mut budget = MOST_READ_BYTES;
+        for path in self.files(now_s) {
+            let day = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            let Ok(file) = fs::File::open(&path) else { continue };
+            let mut text = String::new();
+            if file.take(budget).read_to_string(&mut text).is_err() {
+                continue;
+            }
+            budget = budget.saturating_sub(text.len() as u64);
+            found.extend(text.lines().filter_map(|line| Some((day.clone(), line.to_string(), Row::parse(line)?))));
+            if budget == 0 {
+                break;
+            }
+        }
+        found
+    }
+
     /// Deletes the files older than [`KEEP_DAYS`] days. Returns how many went.
     pub fn prune(&self, now_s: u64) -> usize {
         let oldest = day_of(now_s.saturating_sub(KEEP_DAYS * 86_400));

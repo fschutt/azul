@@ -464,6 +464,10 @@ impl Config {
             }
         }
         let get = |name: &str| self.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+        // the shared cache on the internet comes last: a node of the owner is asked first
+        if let Some(remote) = crate::cache_http::store_from(&get, &self.dir, self.strict) {
+            peers.push(Box::new(remote));
+        }
         Ok(ChainStore::new(local, peers, self.strict).with_trust(Trust::from_get(&get, &self.dir)))
     }
 }

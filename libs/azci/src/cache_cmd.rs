@@ -10,7 +10,13 @@
 //!   azci cache env [--dir D] [--peers a,b]   the lines that turn the compile cache on for a build
 //!   azci cache sync NODE [--push|--pull]     copy what one side has and the other lacks
 //!   azci cache suggest [FILE...] [--json]    which directories of a workflow are worth a cache
-//!   azci cache pool-key [--create]           the id and public key of this machine's signing key (never the secret)
+//!   azci cache pool-key [--create] [--public]
+//!                                            the id and public key of this machine's signing key (never the secret);
+//!                                            --public prints the public key line alone (the file a pool list is made from)
+//!   azci cache pool-list text [--serial N] [--issued S] KEYFILE...
+//!                                            the unsigned text of a pool list, from files that hold public keys
+//!   azci cache pool-list verify FILE SIG     checks a pool list and its signature with the release key of this build
+//!   azci cache store [--dry] ...             the one way into cache.azlin.io (see `cache_store.rs`)
 
 use std::{
     collections::BTreeMap,
@@ -23,7 +29,7 @@ use serde_json::{json, Value};
 
 use crate::{
     cache::{self, LocalStore, RemoteStore, SshTransport},
-    cache_meta, cache_trust,
+    cache_http, cache_meta, cache_store, cache_trust,
     job::Store,
     node::Node,
     rustc_cache::{self, Config},
@@ -32,7 +38,7 @@ use crate::{
     workflow::{self, Os, Step, What, Workflow},
 };
 
-const USAGE: &str = "azci cache stats|summary|gc|purge|env|sync|suggest|pool-key (azci --help lists the flags)";
+const USAGE: &str = "azci cache stats|summary|gc|purge|env|sync|suggest|pool-key|pool-list|store (azci --help lists the flags)";
 
 /// Crates `cache stats` lists without `--crates N`.
 const CRATES_SHOWN: usize = 12;
@@ -325,6 +331,8 @@ fn stats(args: &[String]) -> Result<u8, String> {
             "dir": config.dir.display().to_string(),
             "release_key": cache_trust::release_key_line(),
             "pool_list": pool_line(&config),
+            "shared_cache": remote_line(&config),
+            "refused_uploads": cache_store::refused_lines(&config.dir),
             "entries": usage.entries, "blobs": usage.blobs, "bytes": usage.bytes, "bad": usage.bad,
             "limit_bytes": local.limit_bytes(),
             "hits": tally.hits, "misses": tally.misses, "skips": tally.skips, "errors": tally.errors,
@@ -340,6 +348,14 @@ fn stats(args: &[String]) -> Result<u8, String> {
     say(&format!("cache folder {}", config.dir.display()));
     say(&cache_trust::release_key_line());
     say(&pool_line(&config));
+    say(&remote_line(&config));
+    let refused = cache_store::refused_lines(&config.dir);
+    if !refused.is_empty() {
+        say(&format!("uploads refused by the last cache store ({}):", refused.len()));
+        for line in refused.iter().take(CRATES_SHOWN) {
+            say(&format!("  {line}"));
+        }
+    }
     say(&format!(
         "{} entries, {} files, {} used of {} ({} bad entries)",
         usage.entries,
@@ -419,10 +435,86 @@ fn pool_key(args: &[String]) -> Result<u8, String> {
         None => return Err(format!("no key at {}: azci cache pool-key --create makes one", path.display())),
     };
     let public = signing.public_hex();
+    if args.iter().any(|a| a == "--public") {
+        say(&public);
+        return Ok(0);
+    }
     say(&format!("signing key {}: suite {}, key {}", path.display(), cache_trust::SUITE.0, signing.key_id()));
     say(&format!("public keys ({} hex digits), for the pool list:", public.len()));
     say(&public);
     Ok(0)
+}
+
+/// The public keys in a file: the hex line `azci cache pool-key --public` prints, and no other line.
+fn public_keys_of(path: &str) -> Result<azul_crypto::sig::VerifyKeys, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
+    if meta.len() > 32 << 10 {
+        return Err(format!("{path}: {} bytes, a file of public keys is smaller", meta.len()));
+    }
+    let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    cache_trust::release_key_from(Some(text.trim())).map_err(|why| format!("{path}: {}", why.replace("the release key of this build", "the key")))
+}
+
+/// `azci cache pool-list text|verify`: the text of a pool list for the person who signs it with the release key, and the check of
+/// the signed pair. No secret is read or written; the release key signs outside of this program (`tools/release_sign.sh FILE`).
+fn pool_list(args: &[String]) -> Result<u8, String> {
+    match args.split_first() {
+        Some((word, rest)) if word == "text" => {
+            let mut serial = None;
+            let mut issued = cache::now_s();
+            let mut files = Vec::new();
+            let mut at = 0;
+            while at < rest.len() {
+                match rest[at].as_str() {
+                    "--serial" => {
+                        at += 1;
+                        serial = Some(rest.get(at).and_then(|v| v.parse::<u64>().ok()).ok_or("--serial needs a number")?);
+                    }
+                    "--issued" => {
+                        at += 1;
+                        issued = rest.get(at).and_then(|v| v.parse::<u64>().ok()).ok_or("--issued needs a number of seconds")?;
+                    }
+                    file => files.push(file.to_string()),
+                }
+                at += 1;
+            }
+            let serial = serial.ok_or("--serial N is needed: the number of this list (a higher one replaces a lower)")?;
+            let keys: Vec<_> = files.iter().map(|f| public_keys_of(f)).collect::<Result<_, _>>()?;
+            let text = cache_trust::pool_list_text(serial, issued, &keys)?;
+            io::stdout().write_all(text.as_bytes()).map_err(|e| format!("stdout: {e}"))?;
+            Ok(0)
+        }
+        Some((word, rest)) if word == "verify" && rest.len() == 2 => {
+            let release = cache_trust::release_key()?;
+            let text = fs::read(&rest[0]).map_err(|e| format!("{}: {e}", rest[0]))?;
+            let signature = fs::read(&rest[1]).map_err(|e| format!("{}: {e}", rest[1]))?;
+            let pool = cache_trust::verify_pool_list(&text, &signature, &release, 0)?;
+            say(&format!(
+                "pool list verified: serial {}, issued {}, {} signers ({}), signed by the release key {}",
+                pool.epoch,
+                pool.issued_s,
+                pool.ids().len(),
+                pool.ids().join(" "),
+                release.bundle_id().to_hex()
+            ));
+            Ok(0)
+        }
+        _ => Err("usage: azci cache pool-list text [--serial N] [--issued S] KEYFILE... | azci cache pool-list verify FILE SIG".to_string()),
+    }
+}
+
+/// The line of `azci cache stats` for the shared cache: where it is, how long a request may take, and whether it is marked down.
+fn remote_line(config: &Config) -> String {
+    let get = |name: &str| config.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    let Some(remote) = cache_http::remote_from(&get, cache_trust::release_key().is_ok()) else {
+        return "shared cache: off (AZCI_CACHE_REMOTE names its address)".to_string();
+    };
+    let down = fs::read_to_string(config.dir.join("remote-down")).ok().and_then(|t| t.trim().parse::<u64>().ok()).filter(|until| *until > cache::now_s());
+    let state = match down {
+        Some(until) => format!("marked not reachable for {} more seconds", until - cache::now_s()),
+        None => "no failure in the last minute".to_string(),
+    };
+    format!("shared cache: {}, a request waits at most {} s, {state}; hits not counted by the host", remote.url, remote.seconds)
 }
 
 fn env_lines(args: &[String]) -> Result<u8, String> {
@@ -519,6 +611,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         "sync" => sync(store, rest),
         "suggest" => suggest_command(rest),
         "pool-key" => pool_key(rest),
+        "pool-list" => pool_list(rest),
+        "store" => cache_store::command(rest),
         _ => Err(USAGE.to_string()),
     }
 }

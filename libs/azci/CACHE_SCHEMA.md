@@ -1,0 +1,135 @@
+# The compile cache, format 2 (beta)
+
+AzCI keeps what a compile made (the files of a crate and what rustc said) under a key, so the next build takes the files
+instead of compiling. This page is the format of that data, for the folder on a machine and for the database behind
+cache.azlin.io. Beta: the format may still change; a change of the number below makes every reader skip what it does not know.
+
+The format number is `2` (`FORMAT` in `libs/azci/src/cache.rs`). Entries of format 1 are not read any more: a cache that was
+filled by an older AzCI is filled again once, by the next build.
+
+The same data is written below as folders. In the folder form of a machine every name is a file under
+`<cache dir>/v2/`. In the database every folder is a table of `libs/azci-cache/schema.sql` (the file that creates and migrates
+it). The reading side asks the Worker for the same names (`GET /v2/...`).
+
+```
+v2/
+  blobs/<id>                          one file of an output, named by the digest of its bytes
+  entries/<namespace>/<key>.json      one signed entry: what a compile made, and who vouches for it
+  meta/<namespace>/<day>.jsonl        measurements, one line each
+  evicted/<namespace>/<day>.jsonl     what was taken out, and why
+pool-list                             the text of the list of signing keys (the release key signed it)
+pool-list.sig                         its signature
+```
+
+## Names
+
+- **id**: `<algorithm number>-<hex digits>`, at most 140 bytes (`33-` and 96 digits today). The algorithm number is part of the
+  name, so a stronger hash replaces this one without a clash. A blob is named by the id of its bytes. This is the id string of
+  AzCI itself, not a name made up for the database.
+- **key**: the id of what a compile depends on (the sources, the flags, the compiler, the target). An entry is kept under its key
+  and its signature covers the key, so an entry cannot be moved to another key.
+- **namespace**: `pool`, the one every machine may read. A private namespace is never uploaded and has no route on the Worker.
+- **day**: `YYYY-MM-DD`, UTC.
+
+## blobs/<id>
+
+The bytes of one file (an `.rlib`, an `.rmeta`, a `.so`). In the database a blob is cut into parts of at most 1 MiB:
+`blob_parts (id, seq, parts, data)`, with `parts` repeated in every part row so that one part is one row read, and a row of
+`blobs (id, size, parts)` that is written after the last part (a blob with a row of `blobs` is whole). A reader joins the parts
+in the order of `seq` and checks the id of the whole before it writes a file. A part is never changed: the Worker answers it
+with `cache-control: public, max-age=31536000, immutable`.
+
+## entries/<namespace>/<key>.json
+
+One document for each signer. The signed text is not the JSON: it is the label `azci-cache-entry 1 suite 3`, then every field
+that says what the entry is, each as `name <length>:<value>`; see `entry_text` in `libs/azci/src/cache_trust.rs`. Fields:
+
+| field | meaning |
+| --- | --- |
+| `format` | `2` |
+| `key` | the key the entry is kept under (signed) |
+| `crate`, `version` | the crate and its version (signed) |
+| `target` | the target triple (signed) |
+| `toolchain` | the digest of the compiler and its libraries; empty until the build makes one (signed) |
+| `scope` | the namespace; `pool` (signed) |
+| `producer` | `azci`, `rustc`, `os`, `arch`, `at_s`; `node` is always empty (signed) |
+| `meta` | `profile`, `target_cpu`, `edition`, `in_files`, `in_bytes`, `cores`, `memory` (a bucket), `cpu` (a baseline), `registry` (signed) |
+| `outputs` | a list of `{name, blob, size}`, at most 16 (signed) |
+| `stderr` | what the compiler said, with placeholders for paths (its digest is signed) |
+| `compile_ms` | what the compile took where the entry was made (signed) |
+| `signer` | `{suite, key_id, sig}`: suite 3 (Ed25519 and ML-DSA-87, both must verify), the id of the key bundle, the signature set in hex |
+| `verified` | how many times a hit was compiled again and gave the same files (not signed: it changes later) |
+| `bad` | a compile again gave other files (not signed) |
+
+A reader believes an entry only when the signature verifies, the key of the signer is in the pool list, enough signers made the
+same files (`AZCI_POOL_QUORUM`, 1 while the owner is the only writer), the scope is `pool`, and every file has the digest it
+names. All of it is checked before a single file is written. A refusal is one line that names the check and the key id.
+
+## meta/<namespace>/<day>.jsonl
+
+One line for each compile or hit of a crate of the registry: the event, the time, the crate and version, the key, the compile
+and hit times, where the hit came from, the sizes, the compiler line, the target, the AzCI version, and the `meta` of the entry.
+No host name, user name or path is in a line. A line of a path, git or workspace crate is never written to the database and the
+name of such a crate is in no row. In the database a line is the row `meta_rows (namespace, day, id, line)` with the digest of
+the line as `id`, so a line sent twice is stored once.
+
+## evicted/<namespace>/<day>.jsonl
+
+One line for each entry taken out because the database was over 90 percent of its capacity: the key, the signer, the crate and
+version, the bytes, the hits and the time saved (0 while hits are not counted), the time, the reason (the value of the entry and
+the number of lock files that name it) and the capacity epoch. In the database the table `evicted` has these columns, and the
+primary key includes the capacity epoch: an entry that was evicted is not sent again until `azci cache store --max-bytes` raises
+the capacity and with it the epoch.
+
+## The rest of the database
+
+`settings (name, value)`: `format`, `capacity_epoch`, `quorum`, `cutoff` (the highest value of an entry evicted last), `max_bytes`
+(the payload the database may hold), `used_bytes` (written by `azci cache store`, read by the Worker for the fill header).
+`entry_blobs (namespace, key, signer, blob)` says which files an entry names, so a file is deleted only with its last entry.
+`pool_lists (serial, text, sig, stored_at)`: the lists the release key signed; the highest serial is in force.
+
+## The pool list
+
+A text file; its first line is its label, which is also what keeps its signature apart from any other signed file:
+
+```
+azci-cache-pool-list 1 suite 3
+namespace pool
+serial 2
+issued 1781570000
+signer <32 hex digits of the key id> 3 <5,248 hex digits of the public keys>
+```
+
+One `signer` line for each key, sorted by id; at most 64; all lines end with a line end and the file is plain ASCII, at most
+1 MiB. The signature is the detached signature set of `azlin_sign` (suite 3) over the bytes of the file, in the domain
+`azlin-install-manifest v1`: the same helper and domain that sign a release, so the person who holds the release key signs the
+file with `tools/release_sign.sh FILE SIG` and `azci cache pool-list verify FILE SIG` checks it with the release public key that
+the build of azci holds. The list is read from `<file>` and `<file>.sig`; a serial lower than one seen before is refused.
+AzCI never holds or reads the release secret key.
+
+## Limits
+
+| what | limit |
+| --- | --- |
+| an entry document | 1 MiB |
+| outputs of one entry | 16 |
+| one file | 256 MiB (the store); a reader takes at most 1 GiB |
+| all files of one entry | 512 MiB |
+| a part of a file | 1 MiB |
+| signers in a pool list | 64 |
+| entries of different signers read for one key | 32 |
+| a quorum | 1 to 16 |
+| measurement rows sent in one run | 5,000 |
+
+## Who writes
+
+Only `azci cache store`, on the machine of the owner, with the read-write token of the database. The Worker has the read-only
+token and no write route. A reader never writes to the shared cache. `azci cache store --dry` lists, for each entry on the machine,
+whether it would go and why the rest stays.
+
+## Eviction
+
+At 90 percent of `max_bytes` the entries of least value go until 80 percent are left. The value of an entry is
+`(compile_ms - hit_ms) / bytes` times the number of Cargo.lock files, given to the store with `--lockfile`, that name the crate and
+version; `hit_ms` is calculated from the size of the files at 10 MB a second. A tie goes to the oldest. The Worker reports the
+fill (`used_bytes` against the cap) in the header `x-azci-cache-fill` of every answer; a reader prints one line when it is over 80.

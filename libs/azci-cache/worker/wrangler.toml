@@ -1,0 +1,26 @@
+name = "azci-cache"
+main = "worker.mjs"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+# cache.azlin.io is the compile cache of AzCI. The Worker only reads: its secrets are TURSO_READ_URL and TURSO_READ_TOKEN,
+# the read-only token of the database. The read-write token is never given to a Worker.
+routes = [
+  { pattern = "cache.azlin.io", custom_domain = true },
+]
+
+[vars]
+# The size the database may have, in bytes, from the plan of the owner. Empty: the Worker reads `max_bytes` of the table settings.
+CACHE_STORE_MAX_BYTES = ""
+
+[observability]
+enabled = true
+
+# For each caller address: 2400 requests a minute (a build asks for one entry and a few parts of each crate).
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "7402"
+
+  [ratelimits.simple]
+  limit = 2400
+  period = 60

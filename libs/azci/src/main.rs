@@ -16,9 +16,12 @@ mod mcp;
 mod bench;
 mod apt_index;
 mod cache;
-mod cache_meta;
-mod cache_trust;
 mod cache_cmd;
+mod cache_db;
+mod cache_http;
+mod cache_meta;
+mod cache_store;
+mod cache_trust;
 mod catalogue;
 mod check;
 mod artifact;
@@ -396,6 +399,17 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
   azci cache suggest [file.yml] [--called] [--json]
                                      which folders of a workflow (node_modules, ~/.cargo, ...)
                                      are worth a cache, keyed by which lock file
+  azci cache pool-key [--create] [--public]
+                                     the id and public key of this machine's signing key; --public
+                                     prints the key line alone, the file a pool list is made from
+  azci cache pool-list text [--serial N] [--issued S] KEYFILE... | verify FILE SIG
+                                     the unsigned text of a pool list for the release key to sign
+                                     (tools/release_sign.sh), and the check of the signed pair
+  azci cache store [--dry] [--url-file F] [--token-file F] [--evict] [--schema] [--max-bytes N]
+                   [--pool-list FILE] [--lockfile FILE]...
+                                     the one way into cache.azlin.io, with the read-write token: sends
+                                     the signed entries of registry crates that were checked by compiling
+                                     again; --dry lists what would go and why the rest stays
 
   azci split <steps.txt> [--node A]... --metrics-to PLACES
                                      where the numbers of the run go: here (default, the file

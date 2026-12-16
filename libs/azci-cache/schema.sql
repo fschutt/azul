@@ -1,0 +1,91 @@
+-- The database of cache.azlin.io, format 2. The folder form of the same data is in libs/azci/CACHE_SCHEMA.md.
+-- Every statement is safe to run again: this file is the create and the migration. `azci cache store --schema FILE` runs it.
+
+CREATE TABLE IF NOT EXISTS settings (
+  name  TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) WITHOUT ROWID;
+
+INSERT OR IGNORE INTO settings (name, value) VALUES ('format', '2');
+INSERT OR IGNORE INTO settings (name, value) VALUES ('capacity_epoch', '1');
+INSERT OR IGNORE INTO settings (name, value) VALUES ('quorum', '1');
+INSERT OR IGNORE INTO settings (name, value) VALUES ('cutoff', '0');
+INSERT OR IGNORE INTO settings (name, value) VALUES ('max_bytes', '0');
+INSERT OR IGNORE INTO settings (name, value) VALUES ('used_bytes', '0');
+
+-- entries/<namespace>/<key>.json: the signed documents of one key, one row for each signer.
+CREATE TABLE IF NOT EXISTS entries (
+  namespace   TEXT    NOT NULL,
+  key         TEXT    NOT NULL,
+  signer      TEXT    NOT NULL,
+  doc         TEXT    NOT NULL,
+  crate       TEXT    NOT NULL,
+  version     TEXT    NOT NULL,
+  compile_ms  INTEGER NOT NULL,
+  hit_ms      INTEGER NOT NULL DEFAULT 0,
+  bytes       INTEGER NOT NULL,
+  refs        INTEGER NOT NULL DEFAULT 0,
+  inserted_at INTEGER NOT NULL,
+  PRIMARY KEY (namespace, key, signer)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS entries_crate ON entries (namespace, crate, version);
+
+-- which blobs an entry names, to count the references of a blob
+CREATE TABLE IF NOT EXISTS entry_blobs (
+  namespace TEXT NOT NULL,
+  key       TEXT NOT NULL,
+  signer    TEXT NOT NULL,
+  blob      TEXT NOT NULL,
+  PRIMARY KEY (namespace, key, signer, blob)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS entry_blobs_blob ON entry_blobs (blob);
+
+-- blobs/<id>: a file by the id of its digest, in parts of at most 1 MiB
+CREATE TABLE IF NOT EXISTS blobs (
+  id    TEXT PRIMARY KEY,
+  size  INTEGER NOT NULL,
+  parts INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS blob_parts (
+  id    TEXT    NOT NULL,
+  seq   INTEGER NOT NULL,
+  parts INTEGER NOT NULL,
+  data  BLOB    NOT NULL,
+  PRIMARY KEY (id, seq)
+) WITHOUT ROWID;
+
+-- meta/<namespace>/<day>.jsonl: the rows of the writers, one line each (no host, user or path in any of them)
+CREATE TABLE IF NOT EXISTS meta_rows (
+  namespace TEXT NOT NULL,
+  day       TEXT NOT NULL,
+  id        TEXT NOT NULL,
+  line      TEXT NOT NULL,
+  PRIMARY KEY (namespace, day, id)
+) WITHOUT ROWID;
+
+-- evicted/<namespace>/<day>.jsonl: what was taken out, and why
+CREATE TABLE IF NOT EXISTS evicted (
+  namespace      TEXT    NOT NULL,
+  key            TEXT    NOT NULL,
+  signer         TEXT    NOT NULL,
+  crate          TEXT    NOT NULL,
+  version        TEXT    NOT NULL,
+  bytes          INTEGER NOT NULL,
+  hits           INTEGER NOT NULL,
+  saved_ms       INTEGER NOT NULL,
+  evicted_at     INTEGER NOT NULL,
+  reason         TEXT    NOT NULL,
+  capacity_epoch INTEGER NOT NULL,
+  PRIMARY KEY (namespace, key, signer, capacity_epoch)
+) WITHOUT ROWID;
+
+-- the pool lists the release key signed: text and signature (hex), the highest serial is the one in force
+CREATE TABLE IF NOT EXISTS pool_lists (
+  serial    INTEGER PRIMARY KEY,
+  text      TEXT    NOT NULL,
+  sig       TEXT    NOT NULL,
+  stored_at INTEGER NOT NULL
+);

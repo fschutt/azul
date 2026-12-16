@@ -31,7 +31,16 @@ pub struct Reply {
     pub status: u16,
     /// Seconds, from `Retry-After`.
     pub retry_after: Option<u64>,
+    /// The headers of the answer, names in lower case, in the order they came.
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl Reply {
+    /// The value of a header (the name in lower case).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
 }
 
 fn agents(redirects: u32) -> Agents {
@@ -81,6 +90,11 @@ pub fn send(call: &Call) -> Result<Reply, String> {
     .map_err(|why| agents.describe(call.url, &why))?;
     let status = response.status().as_u16();
     let retry_after = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
+    let headers: Vec<(String, String)> = response
+        .headers()
+        .iter()
+        .filter_map(|(name, value)| value.to_str().ok().map(|v| (name.as_str().to_ascii_lowercase(), v.to_string())))
+        .collect();
     let body = if call.method == "HEAD" {
         Vec::new()
     } else {
@@ -91,7 +105,7 @@ pub fn send(call: &Call) -> Result<Reply, String> {
             .read_to_vec()
             .map_err(|why| format!("the answer is not read: {why} (at most {} bytes are taken)", call.most))?
     };
-    Ok(Reply { status, retry_after, body })
+    Ok(Reply { status, retry_after, headers, body })
 }
 
 #[cfg(test)]
