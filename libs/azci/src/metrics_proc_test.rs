@@ -189,7 +189,7 @@ fn thread_cpu_ns() -> u64 {
 fn a_sample_costs_under_one_percent_of_a_core_at_one_sample_a_second() {
     let mut reader = Reader::new(std::process::id(), &folder("cost-work"), 0);
     // every sample reads the parent number of every process to find the children: that part grows with the number of processes of the
-    // machine and with a build without optimisation, so it is measured here, in the same run, and the rest is held to the budget
+    // machine and with a debug build, so it is measured here, in the same run, and the rest is held to the budget
     let scan_ns = (0..5)
         .map(|_| {
             let from = thread_cpu_ns();

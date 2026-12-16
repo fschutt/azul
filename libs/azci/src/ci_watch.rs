@@ -399,7 +399,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let unit = unit_of(&arguments, &repo, &exe, store, &node_dir);
     let home = home_dir()?;
     if arguments.remove {
-        // a service that has no file (a scheduled task) is asked for by name
+        // a scheduled task is a service with a name only: it is asked for by that name
         let was_there = service::unit_path(manager, &home, &unit).is_none_or(|file| file.is_file());
         service::remove(manager, &home, &unit, &mut service::run_for_real)?;
         crate::say(&removal_line(manager.word(), &unit.name, was_there));

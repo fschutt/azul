@@ -17,7 +17,7 @@ fn a_quoted_word_stays_one_word_for_the_shell() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn a_file_with_bsd_flags_is_packed_for_another_machine_without_them() {
+fn a_file_with_bsd_flags_is_packed_for_another_machine_with_the_flags_left_out() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-node-tar-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("f"), "x").unwrap();
@@ -27,7 +27,7 @@ fn a_file_with_bsd_flags_is_packed_for_another_machine_without_them() {
         assert!(out.status.success());
         String::from_utf8_lossy(&out.stdout).contains("fflags")
     };
-    assert!(packed(&[]), "the file carries its flags when nothing leaves them out");
+    assert!(packed(&[]), "the file carries its flags when every flag is given");
     assert!(!packed(tar_create_flags()));
 }
 

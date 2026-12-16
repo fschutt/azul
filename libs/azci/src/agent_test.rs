@@ -273,10 +273,10 @@ fn a_wait_of_under_a_minute_is_a_look_and_is_guarded_without_waiting() {
         assert_eq!(follow::wait_command_as(&store, &args("1"), &me, now_ms()).unwrap(), follow::STILL_RUNNING);
     }
     // the third asks for 59 seconds: a wait that is made takes them, the guard answers at once; the bound is far from both, so that a
-    // machine that is busy with other work does not tip it
+    // machine that is busy with other work stays inside the limit
     let began = Instant::now();
     assert_eq!(follow::wait_command_as(&store, &args("59"), &me, now_ms()).unwrap(), follow::STILL_RUNNING);
-    assert!(began.elapsed() < std::time::Duration::from_secs(20), "the guard answers at once, it does not wait: {:?}", began.elapsed());
+    assert!(began.elapsed() < std::time::Duration::from_secs(20), "the guard answers at once: {:?}", began.elapsed());
     let asks = fs::read_to_string(session_dir(&store, Some("s8")).unwrap().join("asks")).unwrap();
     assert_eq!(asks.lines().count(), 3);
     // a person is never guarded, and a wait of a minute or more is no look

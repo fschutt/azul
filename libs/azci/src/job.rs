@@ -447,7 +447,7 @@ impl Job {
     }
 
     /// When the job was made, in nanoseconds: the order of two jobs made in one millisecond. The file `made` holds the reading of the
-    /// clock; a folder without it gives the time the file system kept (a file system keeps it in ticks of a few milliseconds).
+    /// clock; when the file is missing, the time the file system kept stands in (a file system keeps it in ticks of a few milliseconds).
     fn made_ns(&self) -> u128 {
         if let Some(ns) = fs::read_to_string(self.dir.join("made")).ok().and_then(|t| t.trim().parse().ok()) {
             return ns;

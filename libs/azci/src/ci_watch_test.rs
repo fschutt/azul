@@ -9,7 +9,7 @@ use super::*;
 fn the_run_of_a_commit_starts_with_the_form_of_azci_run_that_main_takes() {
     let words = run_arguments("ci:push", "78a1e424", "yup-g96x-47p");
     assert_eq!(words, ["run", "ci:push", "--ref", "78a1e424", "--run", "yup-g96x-47p"]);
-    assert_eq!(crate::removed_word(&words[0], &words[1..]), None, "the first word of a run is no word that answers with one line");
+    assert_eq!(crate::removed_word(&words[0], &words[1..]), None, "the first word of a run is a word that azci takes");
 }
 
 #[test]
