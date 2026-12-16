@@ -831,3 +831,30 @@ fn a_called_workflow_sees_the_event_of_the_run_but_not_the_inputs_of_the_dispatc
     // the dispatch itself has them
     assert_eq!(workflow.facts.get("inputs.name"), Value::Text("x".to_string()));
 }
+
+const WITH_A_RESTORE: &str = "name: T\non: push\njobs:\n  build:\n    runs-on: ubuntu-22.04\n    steps:\n      \
+    - id: cg\n        run: azci cache step restore codegen --deps api.json --outputs target/codegen\n      \
+    - run: cargo run -p azul-doc -- codegen all\n        if: steps.cg.outputs.hit != 'true'\n      \
+    - run: azci cache step save codegen\n        if: success() && steps.cg.outputs.hit != 'true'\n";
+
+fn conditions_with(hit: Option<&str>) -> Vec<(Tri, Option<String>)> {
+    let mut options = Options::default();
+    if let Some(hit) = hit {
+        options.facts.set("steps.cg.outputs.hit", crate::expr::Value::Text(hit.to_string()));
+    }
+    let workflow = read(WITH_A_RESTORE, "test.yml", &options).unwrap();
+    workflow.jobs[0].steps.iter().map(|s| (s.condition, s.condition_source.clone())).collect()
+}
+
+#[test]
+fn a_step_keeps_the_text_of_its_if_and_a_reading_with_an_output_decides_it() {
+    let shown = Some("steps.cg.outputs.hit != 'true'".to_string());
+    let unknown = conditions_with(None);
+    assert_eq!(unknown[0], (Tri::True, None));
+    assert_eq!(unknown[1], (Tri::Unknown, shown.clone()), "a plain reading leaves the output open");
+    let hit = conditions_with(Some("true"));
+    assert_eq!(hit[1], (Tri::False, shown.clone()), "a hit leaves the real step out");
+    let miss = conditions_with(Some("false"));
+    assert_eq!(miss[1], (Tri::True, shown), "a miss keeps the real step");
+    assert_eq!(miss[2].1.as_deref(), Some("success() && steps.cg.outputs.hit != 'true'"));
+}
