@@ -52,7 +52,7 @@ pub static RETIRED: [(&str, &str); 11] = [
 ];
 
 /// In the order of use; `azci cache --help` prints them in this order.
-pub static COMMANDS: [Command; 17] = [
+pub static COMMANDS: [Command; 18] = [
     Command {
         name: "stats",
         sentence: "Shows what the cache folder of this machine holds, its hits and misses and the slowest crates.",
@@ -226,10 +226,39 @@ pub static COMMANDS: [Command; 17] = [
         flags: &[flag("--dir", "DIR", "the cache folder the helper works for"), flag("--idle-s", "N", "end N seconds after the last request (default 600, from 1 to 86400)")],
         examples: &[("Run the helper of this cache folder in this terminal.", "azci cache helper"), ("End it one minute after the last request.", "azci cache helper --idle-s 60")],
     },
+    Command {
+        name: "step",
+        sentence: "Keeps the files a long step of a workflow wrote under the files it read, and puts them back when the same files come again.",
+        usages: &[
+            "restore NAME --deps PATTERN --outputs PATH",
+            "restore NAME --deps PATTERN --outputs PATH --bust TEXT",
+            "save NAME",
+            "list",
+            "drop NAME",
+            "drop NAME --scope push",
+        ],
+        positional: (1, 2),
+        remote: false,
+        flags: &[
+            flag("--deps", "PATTERN", "a file, a folder, a pattern with stars, or cargo:PACKAGE for a crate and the crates it names by path; repeat the flag for more"),
+            flag("--outputs", "PATH", "a file or a folder the step writes; repeat the flag for more"),
+            flag("--bust", "TEXT", "a text that is part of the key; change it to start over"),
+            flag("--volatile", "PATTERN", "output files that count by their presence when a repeat run is compared with the entry"),
+            flag("--max-mb", "N", "the most megabytes one entry holds as stored (default 1024)"),
+            flag("--scope", "SCOPE", "push or pr: the entries that drop removes (default both)"),
+            flag("--root", "DIR", "the checkout the files are read from (default the current folder)"),
+            flag("--dir", "DIR", "the cache folder"),
+        ],
+        examples: &[
+            ("Look for the files of the codegen step, and put them in place on a hit.", "azci cache step restore codegen --deps api.json --deps cargo:azul-doc --outputs target"),
+            ("Keep them after the step ran.", "azci cache step save codegen"),
+            ("List the entries of this machine.", "azci cache step list"),
+        ],
+    },
 ];
 
 /// The overview: each group of commands under a heading that says what they are for, in the order of use, with an example under it.
-pub static GROUPS: [(&str, &[&str], &str, &str); 4] = [
+pub static GROUPS: [(&str, &[&str], &str, &str); 5] = [
     ("Look at the cache:", &["stats", "summary", "env"], "azci cache stats --crates 5", "Example: the five slowest crates."),
     (
         "Set up the shared database, once:",
@@ -244,6 +273,7 @@ pub static GROUPS: [(&str, &[&str], &str, &str); 4] = [
         "Example: list what would be sent.",
     ),
     ("The cache folder of this machine:", &["suggest", "sync", "gc", "purge", "helper"], "azci cache gc", "Example: delete the oldest entries."),
+    ("Steps of a workflow that keep their files:", &["step"], "azci cache step list", "Example: the entries of this machine."),
 ];
 
 pub fn find(name: &str) -> Option<&'static Command> {
@@ -267,7 +297,7 @@ impl Command {
     }
 }
 
-/// `azci cache --help`: at most 26 lines, each command on a line of its own that begins with `azci cache` and the name of the command.
+/// `azci cache --help`: at most 30 lines, each command on a line of its own that begins with `azci cache` and the name of the command.
 pub fn overview() -> Vec<String> {
     let mut lines = Vec::new();
     for (title, names, example, about) in GROUPS.iter() {
