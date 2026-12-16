@@ -42,6 +42,8 @@ fn unsigned(crate_name: &str, key: &str, data: &[u8]) -> Entry {
         compile_ms: 1500,
         verified: 0,
         bad: false,
+        ecosystem: crate::cache::RUST.to_string(),
+        action: String::new(),
     }
 }
 

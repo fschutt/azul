@@ -151,6 +151,8 @@ pub struct HttpStore {
     /// The entries left out because their files take longer to fetch than they took to compile, one line each.
     notes: RefCell<Vec<String>>,
     limited_said: Cell<bool>,
+    /// The ecosystem whose entries this store reads: `rust` goes by the old path of the pool, the others by their own.
+    ecosystem: String,
 }
 
 fn read_number(path: &Path) -> Option<u64> {
@@ -182,7 +184,14 @@ impl HttpStore {
             declared: RefCell::new(HashMap::new()),
             notes: RefCell::new(Vec::new()),
             limited_said: Cell::new(false),
+            ecosystem: cache::RUST.to_string(),
         }
+    }
+
+    /// The store as it reads the entries of one ecosystem: `/v2/entries/<ecosystem>/<key>`.
+    pub fn for_ecosystem(mut self, ecosystem: &str) -> HttpStore {
+        self.ecosystem = ecosystem.to_string();
+        self
     }
 
     /// For tests: the time of the clock the markers go by.
@@ -389,7 +398,9 @@ impl HttpStore {
             return Ok(Vec::new());
         }
         self.ensure_pool_list();
-        let Some(reply) = self.get(&format!("/v2/entries/pool/{key}"), MOST_ENTRIES_BYTES)? else { return Ok(Vec::new()) };
+        // rustc entries keep the path of the pool (the alias of the ecosystem rust), so a host that was not changed yet answers them
+        let route = if self.ecosystem == cache::RUST { "pool" } else { self.ecosystem.as_str() };
+        let Some(reply) = self.get(&format!("/v2/entries/{route}/{key}"), MOST_ENTRIES_BYTES)? else { return Ok(Vec::new()) };
         let docs: Vec<Value> = serde_json::from_slice(&reply.body).map_err(|e| format!("the entries of {key} are not a JSON list: {e}"))?;
         // the bytes the host stores for each entry (its files, as zstd parts, and its document), in the order of the documents
         let stored: Vec<u64> = reply

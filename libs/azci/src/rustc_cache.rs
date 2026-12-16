@@ -386,7 +386,7 @@ pub fn secret_values(env: &[(String, String)]) -> Vec<String> {
         .collect()
 }
 
-fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+pub(crate) fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
@@ -456,8 +456,13 @@ impl Config {
         MetaLog::open(&self.dir, &self.scope)
     }
 
-    /// The stores: this machine's, then the nodes named in `AZCI_CACHE_PEERS`.
+    /// The stores of the compiles of rustc: this machine's, then the nodes named in `AZCI_CACHE_PEERS`, then the shared cache.
     pub fn chain(&self) -> Result<ChainStore, String> {
+        self.chain_for(cache::RUST)
+    }
+
+    /// The same stores for the entries of one ecosystem: the shared cache is asked at the route of that ecosystem.
+    pub fn chain_for(&self, ecosystem: &str) -> Result<ChainStore, String> {
         let local = LocalStore::open(&self.dir, self.limit_bytes)?;
         let mut peers: Vec<Box<dyn CacheStore>> = Vec::new();
         if !self.peers.is_empty() {
@@ -472,7 +477,7 @@ impl Config {
         let get = |name: &str| self.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
         // the shared cache on the internet comes last: a node of the owner is asked first
         if let Some(remote) = crate::cache_http::store_from(&get, &self.dir, self.strict) {
-            peers.push(Box::new(remote));
+            peers.push(Box::new(remote.for_ecosystem(ecosystem)));
         }
         Ok(ChainStore::new(local, peers, self.strict).with_trust(Trust::from_get(&get, &self.dir)))
     }
@@ -965,6 +970,8 @@ fn collect(p: &Prepared, config: &Config, stderr: &[u8], compile_ms: u64) -> Res
         compile_ms,
         verified: 0,
         bad: false,
+        ecosystem: cache::RUST.to_string(),
+        action: String::new(),
     };
     Ok((entry, blobs))
 }
@@ -1030,7 +1037,7 @@ fn replay(p: &Prepared, found: &cache::Found) -> Result<(), String> {
 }
 
 /// A line of the event log: `<ms>\t<event>\t<crate>\t<ms taken>\t<note>`.
-fn log_event(config: &Config, event: &str, crate_name: &str, took_ms: u128, note: &str) {
+pub(crate) fn log_event(config: &Config, event: &str, crate_name: &str, took_ms: u128, note: &str) {
     let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
     let note: String = note.chars().map(|c| if c == '\t' || c == '\n' { ' ' } else { c }).collect();
     if let Some(parent) = config.log.parent() {
@@ -1047,7 +1054,7 @@ fn log_event(config: &Config, event: &str, crate_name: &str, took_ms: u128, note
 }
 
 /// Whether this hit is one of the sampled: one of `every`, by the key and the clock.
-fn sampled(config: &Config, key: &str) -> bool {
+pub(crate) fn sampled(config: &Config, key: &str) -> bool {
     if config.verify_every == 0 {
         return false;
     }

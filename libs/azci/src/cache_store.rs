@@ -128,6 +128,8 @@ struct Options {
     day: Option<String>,
     keys_file: Option<PathBuf>,
     quorum: Option<usize>,
+    /// `set-capacity`: the ecosystem whose ceiling is set (the whole capacity when the flag is absent).
+    ecosystem: Option<String>,
     /// The words that are no flag: BYTES of `set-capacity`, FILE of `set-pool-list`.
     words: Vec<String>,
     lockfiles: Vec<PathBuf>,
@@ -184,6 +186,13 @@ fn parse(verb: Verb, args: &[String]) -> Result<Options, String> {
             "--day" => o.day = Some(value_of(args, &mut at, name)?.to_string()),
             "--keys-file" => o.keys_file = Some(PathBuf::from(value_of(args, &mut at, name)?)),
             "--quorum" => o.quorum = Some(number(value_of(args, &mut at, name)?, name)?),
+            "--ecosystem" => {
+                let name_of = value_of(args, &mut at, name)?;
+                if !cache::valid_ecosystem(name_of) {
+                    return Err(format!("--ecosystem {name_of:?} is no name: a lower case letter, then at most 15 lower case letters and digits"));
+                }
+                o.ecosystem = Some(name_of.to_string());
+            }
             "--least-verified" => o.least_verified = Some(number(value_of(args, &mut at, name)?, name)?),
             "--lockfile" => {
                 if o.lockfiles.len() >= MOST_LOCKFILES {
@@ -513,6 +522,7 @@ fn me_of(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<Me>, String> {
 struct Stored {
     key: String,
     signer: String,
+    ecosystem: String,
     crate_name: String,
     version: String,
     compile_ms: u64,
@@ -692,15 +702,27 @@ fn end_of_settings(sender: &mut Sender, dry: bool, out: Out) -> Result<u8, Strin
 fn init_tables(verb: Verb, sender: &mut Sender, o: &Options, out: Out) -> Result<u8, String> {
     let (what, text) = if verb == Verb::InitHits { ("counter schema", cache_hits::SCHEMA) } else { ("schema", SCHEMA) };
     let statements = schema_statements(text);
+    // a database of before the ecosystems has no column `ecosystem`: it is added to the tables that hold one, once (SQLite has no
+    // ADD COLUMN IF NOT EXISTS), and every row that is there reads `rust` without a copy
+    let added = if verb == Verb::InitSchema && sender.db.is_some() { tables_without_ecosystem(sender)? } else { Vec::new() };
     if o.dry {
         out(&format!("{what}: {} statements would run", statements.len()));
+        for table in &added {
+            out(&format!("{what}: the column ecosystem would be added to {table}"));
+        }
         return Ok(0);
     }
     let count = statements.len();
+    for table in &added {
+        sender.push(Stmt::new(&format!("ALTER TABLE {table} ADD COLUMN ecosystem TEXT NOT NULL DEFAULT 'rust'"), vec![]))?;
+    }
     for text in statements {
         sender.push(Stmt::new(&text, vec![]))?;
     }
     sender.flush()?;
+    for table in &added {
+        out(&format!("{what}: the column ecosystem is added to {table}; its rows read rust"));
+    }
     out(&format!("{what}: {count} statements run"));
     if verb == Verb::InitSchema {
         record_used(sender)?;
@@ -709,16 +731,32 @@ fn init_tables(verb: Verb, sender: &mut Sender, o: &Options, out: Out) -> Result
     Ok(0)
 }
 
-/// `set-capacity BYTES`.
+/// The tables of an older database that lack the column `ecosystem` (a table that is not there is made with it by the schema).
+fn tables_without_ecosystem(sender: &mut Sender) -> Result<Vec<&'static str>, String> {
+    let mut missing = Vec::new();
+    for table in ["entries", "evicted"] {
+        let columns = sender.ask(&format!("PRAGMA table_info({table})"), vec![])?;
+        if !columns.is_empty() && !columns.iter().any(|row| row[1].text() == "ecosystem") {
+            missing.push(table);
+        }
+    }
+    Ok(missing)
+}
+
+/// `set-capacity BYTES`, and with `--ecosystem NAME` the ceiling of that ecosystem: the setting `max_bytes.<ecosystem>`.
 fn set_capacity(sender: &mut Sender, o: &Options, settings_map: &mut BTreeMap<String, String>, out: Out) -> Result<u8, String> {
     let bytes: u64 = number(&o.words[0], "BYTES")?;
     if bytes == 0 {
         return Err("BYTES 0: a capacity is at least one byte (a database with no capacity set evicts no entry)".to_string());
     }
-    let old = setting_number(settings_map, "max_bytes");
-    out(&format!("capacity: {old} -> {bytes} bytes"));
+    let (name, label) = match &o.ecosystem {
+        Some(eco) => (format!("max_bytes.{eco}"), format!("capacity of {eco}")),
+        None => ("max_bytes".to_string(), "capacity".to_string()),
+    };
+    let old = setting_number(settings_map, &name);
+    out(&format!("{label}: {old} -> {bytes} bytes"));
     if !o.dry {
-        set_setting(sender, "max_bytes", &bytes.to_string())?;
+        set_setting(sender, &name, &bytes.to_string())?;
         if old > 0 && bytes > old {
             let epoch = setting_number(settings_map, "capacity_epoch").max(1) + 1;
             set_setting(sender, "capacity_epoch", &epoch.to_string())?;
@@ -1053,8 +1091,8 @@ fn send_entry(sender: &mut Sender, local: &LocalStore, entry: &Entry, locks: &Ha
     let bytes = stored + doc.len() as u64;
     let refs = locks.get(&(entry.crate_name.clone(), entry.version.clone())).copied().unwrap_or(0);
     sender.push(Stmt::new(
-        "INSERT OR REPLACE INTO entries (namespace, key, signer, doc, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at) \
-         VALUES ('pool', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT OR REPLACE INTO entries (namespace, key, signer, doc, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at, ecosystem) \
+         VALUES ('pool', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         vec![
             Arg::text(&entry.key),
             Arg::text(&signer.key_id),
@@ -1066,6 +1104,7 @@ fn send_entry(sender: &mut Sender, local: &LocalStore, entry: &Entry, locks: &Ha
             Arg::Int(bytes as i64),
             Arg::Int(refs as i64),
             Arg::Int(now as i64),
+            Arg::text(&entry.ecosystem),
         ],
     ))?;
     for id in &list {
@@ -1240,8 +1279,8 @@ fn remove_entries(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<Stri
     sender.push(Stmt::new("BEGIN", vec![]))?;
     sender.push(Stmt::new(
         &format!(
-            "INSERT OR REPLACE INTO evicted (namespace, key, signer, crate, version, bytes, hits, saved_ms, evicted_at, reason, capacity_epoch) \
-             SELECT namespace, key, signer, crate, version, bytes, 0, 0, ?{}, ?{}, ?{} FROM entries WHERE {clause}",
+            "INSERT OR REPLACE INTO evicted (namespace, key, signer, crate, version, bytes, hits, saved_ms, evicted_at, reason, capacity_epoch, ecosystem) \
+             SELECT namespace, key, signer, crate, version, bytes, 0, 0, ?{}, ?{}, ?{}, ecosystem FROM entries WHERE {clause}",
             first + 1,
             first + 2,
             first + 3
@@ -1262,22 +1301,59 @@ fn remove_entries(sender: &mut Sender, o: &Options, settings_map: &BTreeMap<Stri
     Ok(0)
 }
 
-/// Takes the entries of least value out when the database is over 90 percent of its capacity, down to 80 percent.
+/// The bytes one ecosystem takes: its files as stored (a file that two ecosystems name counts for both) and its documents.
+const USED_OF_ECOSYSTEM_SQL: &str = "(SELECT COALESCE(SUM(stored), 0) FROM blob_files WHERE id IN (SELECT eb.blob FROM entry_blobs eb \
+         JOIN entries e ON e.namespace = eb.namespace AND e.key = eb.key AND e.signer = eb.signer WHERE e.ecosystem = ?1)) \
+         + (SELECT COALESCE(SUM(LENGTH(doc)), 0) FROM entries WHERE ecosystem = ?1)";
+
+/// The ceilings of the ecosystems that have one: the settings `max_bytes.<ecosystem>`, in the order of the names.
+fn ceilings(settings_map: &BTreeMap<String, String>) -> Vec<(String, u64)> {
+    settings_map
+        .iter()
+        .filter_map(|(name, value)| name.strip_prefix("max_bytes.").map(|eco| (eco.to_string(), value.parse::<u64>().unwrap_or(0))))
+        .filter(|(_, bytes)| *bytes > 0)
+        .collect()
+}
+
+/// Takes the entries of least value out when an ecosystem is over 90 percent of its own ceiling, down to 80 percent, and then when the
+/// database is over 90 percent of its capacity, down to 80 percent. The capacity alone holds an ecosystem that has no ceiling set.
 fn eviction(sender: &mut Sender, settings_map: &BTreeMap<String, String>, hits: &HitCounts, dry: bool, now: u64, out: Out) -> Result<(), String> {
     let max = setting_number(settings_map, "max_bytes");
-    if max == 0 {
+    let own = ceilings(settings_map);
+    if max == 0 && own.is_empty() {
         out("eviction: no capacity is set (azci cache set-capacity BYTES), so no entry is evicted");
         return Ok(());
     }
+    for (ecosystem, ceiling) in &own {
+        evict_pass(sender, settings_map, hits, Some(ecosystem), *ceiling, dry, now, out)?;
+    }
+    if max > 0 {
+        evict_pass(sender, settings_map, hits, None, max, dry, now, out)?;
+    }
+    Ok(())
+}
+
+/// One pass of eviction: the entries of one ecosystem against its ceiling, or all entries against the capacity.
+#[allow(clippy::too_many_arguments)]
+fn evict_pass(sender: &mut Sender, settings_map: &BTreeMap<String, String>, hits: &HitCounts, ecosystem: Option<&str>, max: u64, dry: bool, now: u64, out: Out) -> Result<(), String> {
+    let what = ecosystem.map_or_else(|| "eviction".to_string(), |e| format!("eviction of {e}"));
     sender.flush()?;
-    let used = used_bytes(sender)?;
+    let used = match ecosystem {
+        None => used_bytes(sender)?,
+        Some(eco) => sender.ask(&format!("SELECT {USED_OF_ECOSYSTEM_SQL}"), vec![Arg::text(eco)])?.first().and_then(|r| r.first()).map_or(0, |c| c.int().max(0) as u64),
+    };
     if used * 100 <= max * EVICT_FROM_PERCENT {
-        out(&format!("eviction: the database is at {} percent, under {EVICT_FROM_PERCENT}: no entry is evicted", used * 100 / max));
+        let at = if ecosystem.is_some() { "at" } else { "the database is at" };
+        out(&format!("{what}: {at} {} percent, under {EVICT_FROM_PERCENT}: no entry is evicted", used * 100 / max));
         return Ok(());
     }
     let epoch = setting_number(settings_map, "capacity_epoch").max(1);
-    let rows: Vec<Stored> = sender
-        .ask("SELECT key, signer, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at, LENGTH(doc) FROM entries WHERE namespace = 'pool'", vec![])?
+    let select = "SELECT key, signer, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at, LENGTH(doc), ecosystem FROM entries WHERE namespace = 'pool'";
+    let asked = match ecosystem {
+        None => sender.ask(select, vec![])?,
+        Some(eco) => sender.ask(&format!("{select} AND ecosystem = ?1"), vec![Arg::text(eco)])?,
+    };
+    let rows: Vec<Stored> = asked
         .iter()
         .map(|r| Stored {
             key: r[0].text(),
@@ -1291,8 +1367,10 @@ fn eviction(sender: &mut Sender, settings_map: &BTreeMap<String, String>, hits: 
             hits: hits.of(&r[0].text()),
             inserted_at: r[8].int().max(0) as u64,
             doc_bytes: r[9].int().max(0) as u64,
+            ecosystem: r[10].text(),
         })
         .collect();
+    // the files of every entry are counted, of every ecosystem: a file that another ecosystem names stays
     let mut blobs_of: HashMap<(String, String), Vec<String>> = HashMap::new();
     for r in sender.ask("SELECT key, signer, blob FROM entry_blobs WHERE namespace = 'pool'", vec![])? {
         blobs_of.entry((r[0].text(), r[1].text())).or_default().push(r[2].text());
@@ -1301,7 +1379,7 @@ fn eviction(sender: &mut Sender, settings_map: &BTreeMap<String, String>, hits: 
     let target = max * EVICT_TO_PERCENT / 100;
     let plan = plan_eviction(&rows, &blobs_of, &blob_size, used, target);
     out(&format!(
-        "eviction: {} percent full, {} entries of least value ({}) {}",
+        "{what}: {} percent full, {} entries of least value ({}) {}",
         used * 100 / max,
         plan.entries.len(),
         kb(plan.freed),
@@ -1316,8 +1394,8 @@ fn eviction(sender: &mut Sender, settings_map: &BTreeMap<String, String>, hits: 
     for &i in &plan.entries {
         let r = &rows[i];
         sender.push(Stmt::new(
-            "INSERT OR REPLACE INTO evicted (namespace, key, signer, crate, version, bytes, hits, saved_ms, evicted_at, reason, capacity_epoch) \
-             VALUES ('pool', ?1, ?2, ?3, ?4, ?5, ?9, 0, ?6, ?7, ?8)",
+            "INSERT OR REPLACE INTO evicted (namespace, key, signer, crate, version, bytes, hits, saved_ms, evicted_at, reason, capacity_epoch, ecosystem) \
+             VALUES ('pool', ?1, ?2, ?3, ?4, ?5, ?9, 0, ?6, ?7, ?8, ?10)",
             vec![
                 Arg::text(&r.key),
                 Arg::text(&r.signer),
@@ -1328,6 +1406,7 @@ fn eviction(sender: &mut Sender, settings_map: &BTreeMap<String, String>, hits: 
                 Arg::text(&format!("value {} for each byte, {} lock files, {} hits", value_of_entry(r.compile_ms, r.hit_ms, r.bytes, r.weight()), r.refs, r.hits)),
                 Arg::Int(epoch as i64),
                 Arg::Int(r.hits as i64),
+                Arg::text(&r.ecosystem),
             ],
         ))?;
         sender.push(Stmt::new("DELETE FROM entry_blobs WHERE namespace = 'pool' AND key = ?1 AND signer = ?2", vec![Arg::text(&r.key), Arg::text(&r.signer)]))?;

@@ -148,6 +148,8 @@ impl Machine {
             compile_ms: s.compile_ms,
             verified: s.verified,
             bad: false,
+            ecosystem: crate::cache::RUST.to_string(),
+            action: String::new(),
         }
     }
 
@@ -245,7 +247,7 @@ fn the_values_and_the_calculated_time_of_a_hit() {
 }
 
 fn stored(key: &str, crate_name: &str, compile_ms: u64, refs: u64, inserted_at: u64) -> Stored {
-    Stored { key: key.to_string(), signer: "s".to_string(), crate_name: crate_name.to_string(), version: "1".to_string(), compile_ms, hit_ms: 10, bytes: 100_000, refs, hits: 0, inserted_at, doc_bytes: 1000 }
+    Stored { key: key.to_string(), signer: "s".to_string(), crate_name: crate_name.to_string(), version: "1".to_string(), compile_ms, hit_ms: 10, bytes: 100_000, refs, hits: 0, inserted_at, doc_bytes: 1000, ecosystem: "rust".to_string() }
 }
 
 #[test]
