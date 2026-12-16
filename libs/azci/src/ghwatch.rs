@@ -796,7 +796,7 @@ impl Spawn for Real {
     fn watcher(&self, store: &Store, job: &Job) -> Result<(), String> {
         let me = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
         let mut command = Command::new(me);
-        command.arg("__watch-github").arg(job.code.to_string()).env("AZCI_HOME", &store.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command.arg("__watch-github").arg(job.code.to_string()).env("AZCI_HOME", &store.root).envs(crate::nodehome::pairs()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         jobhook::detach(&mut command);
         command.spawn().map(|_| ()).map_err(|e| format!("starting the process that watches the run: {e}"))
     }

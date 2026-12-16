@@ -898,6 +898,7 @@ fn run_script(cx: &Cx, job: &Job, script: &Path, event: Event, digest: &str, tai
         .env("AZCI_TAIL", tail)
         .env("AZCI_LOG_COMMAND", format!("azci logs {}", job.code))
         .env("AZCI_HOME", &cx.store.root)
+        .envs(crate::nodehome::pairs())
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err);
@@ -1230,7 +1231,7 @@ pub fn sweep(cx: &Cx, now: u64) -> Vec<String> {
 pub fn spawn_supervisor(store: &Store, job: &Job) -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
     let mut command = Command::new(me);
-    command.arg("hook-run").arg(job.code.to_string()).env("AZCI_HOME", &store.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.arg("hook-run").arg(job.code.to_string()).env("AZCI_HOME", &store.root).envs(crate::nodehome::pairs()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     detach(&mut command);
     command.spawn().map(|_| ()).map_err(|e| format!("starting the process that waits for the job: {e}"))
 }

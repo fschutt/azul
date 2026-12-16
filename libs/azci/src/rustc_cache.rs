@@ -416,19 +416,19 @@ fn min_compile_ms(named: Option<&str>) -> u64 {
     }
 }
 
+/// `$AZCI_CACHE_DIR`, else `cache` in the node folder.
+pub fn cache_dir_in(get: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+    match get("AZCI_CACHE_DIR") {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => Ok(crate::nodehome::node_dir_in(get)?.join("cache")),
+    }
+}
+
 impl Config {
     pub fn from_env() -> Result<Config, String> {
         let env: Vec<(String, String)> = std::env::vars().collect();
         let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
-        let dir = match get("AZCI_CACHE_DIR") {
-            Some(dir) => PathBuf::from(dir),
-            None => {
-                let home = get("HOME");
-                #[cfg(windows)]
-                let home = home.or_else(|| get("USERPROFILE"));
-                PathBuf::from(home.ok_or("HOME is not set: set AZCI_CACHE_DIR")?).join(".azlin/ci/cache")
-            }
-        };
+        let dir = cache_dir_in(&get)?;
         Ok(Config {
             limit_bytes: cache::default_limit(&dir),
             verify_every: get("AZCI_CACHE_VERIFY").and_then(|v| v.parse().ok()).unwrap_or(50),

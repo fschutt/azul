@@ -61,9 +61,13 @@ fn home() -> Result<PathBuf, String> {
     home.filter(|h| !h.is_empty()).map(PathBuf::from).ok_or_else(|| "HOME is not set".to_string())
 }
 
-/// `~/.azlin/ci`
+/// The node folder.
 fn root() -> Result<PathBuf, String> {
-    Ok(home()?.join(".azlin").join("ci"))
+    root_in(&|name| std::env::var(name).ok())
+}
+
+pub(crate) fn root_in(get: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+    crate::nodehome::node_dir_in(get)
 }
 
 fn open(dialogs: Dialogs) -> Result<Secrets, String> {

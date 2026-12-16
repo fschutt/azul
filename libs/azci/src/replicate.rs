@@ -1053,13 +1053,13 @@ fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
-/// The local cache, `~/.azlin/ci/tools.sqlite.db`.
+/// The local cache, `tools.sqlite.db` in the node folder.
 pub fn cache_file() -> Result<PathBuf, String> {
-    let home = variable("HOME");
-    #[cfg(windows)]
-    let home = home.or_else(|| variable("USERPROFILE"));
-    let home = home.ok_or("HOME is not set")?;
-    Ok(PathBuf::from(home).join(".azlin").join("ci").join("tools.sqlite.db"))
+    cache_file_in(&|name| std::env::var(name).ok())
+}
+
+pub fn cache_file_in(get: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+    Ok(crate::nodehome::node_dir_in(get)?.join("tools.sqlite.db"))
 }
 
 /// The master: the one named, else [`MASTER`]. A token goes only to one that was named.

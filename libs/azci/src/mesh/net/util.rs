@@ -37,7 +37,7 @@ pub fn unhex32(text: &str) -> Result<[u8; 32], String> {
     <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| "not 32 bytes".to_string())
 }
 
-/// The folder of the mesh's files: `$AZCI_MESH_HOME`, else `~/.azlin/ci`.
+/// The folder of the mesh's files: `$AZCI_MESH_HOME`, else the node folder.
 #[derive(Clone, Debug)]
 pub struct Home {
     pub dir: PathBuf,
@@ -45,15 +45,14 @@ pub struct Home {
 
 impl Home {
     pub fn open() -> Result<Home, String> {
-        let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-        if let Some(dir) = var("AZCI_MESH_HOME") {
+        Home::open_in(&|name| std::env::var(name).ok())
+    }
+
+    pub fn open_in(get: &dyn Fn(&str) -> Option<String>) -> Result<Home, String> {
+        if let Some(dir) = get("AZCI_MESH_HOME").filter(|v| !v.is_empty()) {
             return Ok(Home { dir: std::path::absolute(dir).map_err(s)? });
         }
-        let home = var("HOME");
-        #[cfg(windows)]
-        let home = home.or_else(|| var("USERPROFILE"));
-        let home = home.ok_or("HOME is not set: set AZCI_MESH_HOME")?;
-        Ok(Home { dir: home.join(".azlin").join("ci") })
+        Ok(Home { dir: crate::nodehome::node_dir_in(get)? })
     }
 
     #[cfg(test)]

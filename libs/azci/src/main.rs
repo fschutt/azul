@@ -61,6 +61,7 @@ mod metrics_report;
 mod metrics_db;
 mod native;
 mod node;
+mod nodehome;
 mod nodes;
 mod offload;
 mod pack;
@@ -340,7 +341,7 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
 
   azci split <steps.txt> [--node A]... --metrics-to PLACES
                                      where the numbers of the run go: here (default, the file
-                                     ~/.azlin/ci/runs/<run>/metrics.sqlite; AZLIN_CI_RUNS names
+                                     runs/<run>/metrics.sqlite in the node folder; AZLIN_CI_RUNS names
                                      another folder), a folder; comma between several places.
                                      Once a second a step's process tree is measured on its
                                      node: wall and CPU time, processes, threads, memory,
@@ -436,7 +437,7 @@ A job runs `bash -c <cmd>` in a copy of the files git tracks, at /work, without 
 --use adds a Wasmer package, for example --use python/python.
 --engine: wasmer:cranelift (default), wasmer:singlepass, wasmer:llvm, wasmer:v8.
 AZCI_UPDATE_HINT=off: no line after the job code about nodes that run another azci (also `[update] hint = false` in ci.toml).
-AZCI_HOME: where the jobs are kept. AZCI_WASMER: the wasmer program to use.
+AZCI_HOME: where the jobs are kept. The files of the node (the key and members of the mesh, the tools database, the runs, the compile cache) are in AZCI_HOME/node, and in ~/.azlin/ci when AZCI_HOME is not set. AZCI_WASMER: the wasmer program to use.
 AZCI_AGENT=off: answer as to a person even when the caller is an agent (Claude Code sets CLAUDECODE). AZCI_AGENT=on: the other way.
 AZCI_TRACE_MOST_BYTES: the most bytes of the raw trace of a step (trace record, split --speculate); default 256 MB.
 

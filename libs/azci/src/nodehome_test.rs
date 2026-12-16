@@ -1,0 +1,87 @@
+use std::{collections::BTreeMap, path::Path};
+
+use super::*;
+
+fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+    let map: BTreeMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    move |name| map.get(name).cloned()
+}
+
+fn here() -> std::path::PathBuf {
+    std::path::absolute(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-nodehome-test")).unwrap()
+}
+
+#[test]
+fn with_azci_home_the_node_folder_is_below_it() {
+    let home = here();
+    let get = env(&[("AZCI_HOME", home.to_str().unwrap()), ("HOME", "/users/me")]);
+    assert_eq!(node_dir_in(&get).unwrap(), home.join("node"));
+}
+
+#[test]
+fn the_node_home_of_the_parent_wins_over_azci_home() {
+    let home = here();
+    let given = home.join("given");
+    let get = env(&[("AZCI_NODE_HOME", given.to_str().unwrap()), ("AZCI_HOME", home.to_str().unwrap()), ("HOME", "/users/me")]);
+    assert_eq!(node_dir_in(&get).unwrap(), given);
+}
+
+#[test]
+fn without_azci_home_it_is_azlin_ci_in_the_folder_of_the_user() {
+    let get = env(&[("HOME", "/users/me")]);
+    assert_eq!(node_dir_in(&get).unwrap(), Path::new("/users/me").join(".azlin").join("ci"));
+    // an empty variable is no variable
+    let get = env(&[("AZCI_HOME", ""), ("AZCI_NODE_HOME", ""), ("HOME", "/users/me")]);
+    assert_eq!(node_dir_in(&get).unwrap(), Path::new("/users/me").join(".azlin").join("ci"));
+}
+
+#[test]
+fn a_missing_home_says_which_variable_to_set() {
+    let why = node_dir_in(&env(&[])).unwrap_err();
+    assert!(why.contains("HOME is not set") && why.contains("AZCI_HOME"), "{why}");
+    assert!(node_dir_in(&env(&[("AZCI_HOME", "")])).is_err());
+}
+
+#[test]
+fn a_relative_azci_home_is_made_absolute() {
+    let dir = node_dir_in(&env(&[("AZCI_HOME", "state/azci")])).unwrap();
+    assert!(dir.is_absolute() && dir.ends_with("state/azci/node"), "{}", dir.display());
+}
+
+#[test]
+fn a_program_that_azci_starts_gets_the_node_folder_of_the_one_that_starts_it() {
+    let pairs = pairs();
+    assert!(pairs.iter().all(|(name, dir)| *name == "AZCI_NODE_HOME" && dir.is_absolute()));
+}
+
+/// With AZCI_HOME set, no file of the node is placed in the folder of the user: the key and members of the mesh, the tools
+/// database with the scratch and apt folders next to it, the runs, the compile cache, the secrets.
+#[test]
+fn every_file_of_the_node_is_below_azci_home_when_it_is_set() {
+    let home = here();
+    let node = home.join("node");
+    let get = env(&[("AZCI_HOME", home.to_str().unwrap()), ("HOME", "/users/me"), ("USERPROFILE", "/users/me")]);
+    let cache = crate::replicate::cache_file_in(&get).unwrap();
+    let places = vec![
+        cache.clone(),
+        cache.with_file_name("scratch"),
+        cache.with_file_name("apt"),
+        crate::metrics_flow::runs_root_in(&get).unwrap(),
+        crate::rustc_cache::cache_dir_in(&get).unwrap(),
+        crate::secrets::root_in(&get).unwrap(),
+        #[cfg(feature = "mesh")]
+        crate::mesh::net::util::Home::open_in(&get).unwrap().dir,
+    ];
+    for place in places {
+        assert!(place.starts_with(&node), "{} is not below {}", place.display(), node.display());
+        assert!(!place.to_string_lossy().contains(".azlin"), "{}", place.display());
+    }
+}
+
+#[test]
+fn the_names_of_the_places_that_a_person_sets_still_win() {
+    let home = here();
+    let get = env(&[("AZCI_HOME", home.to_str().unwrap()), ("AZLIN_CI_RUNS", "/runs"), ("AZCI_CACHE_DIR", "/cache")]);
+    assert_eq!(crate::metrics_flow::runs_root_in(&get).unwrap(), Path::new("/runs"));
+    assert_eq!(crate::rustc_cache::cache_dir_in(&get).unwrap(), Path::new("/cache"));
+}

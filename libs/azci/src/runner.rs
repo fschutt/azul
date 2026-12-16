@@ -286,6 +286,7 @@ pub fn launch(store: &Store, job: &Job, secrets: &[u8]) -> Result<(), String> {
             .arg("__supervise")
             .arg(job.code.to_string())
             .env("AZCI_HOME", &store.root)
+            .envs(crate::nodehome::pairs())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(log);
