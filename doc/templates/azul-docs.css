@@ -52,6 +52,19 @@ body.docs {
     text-wrap: balance;
     margin: 0 0 8px;
 }
+/* The title block of a post of the blog and of a chapter of the guide (`docs-hero-centred`), as on the title page of
+   a book: the title, and the line of the author and the date or the lede under it, stand centred over the text
+   column. The column is the measure, or the room the search rail leaves next to it when that is less. */
+.docs-hero-centred :is(h1, .docs-meta, .docs-lede) {
+    max-width: var(--docs-measure);
+    text-align: center;
+    text-wrap: balance;
+}
+@media (min-width: 1025px) {
+    main:has(.docs-search-rail) .docs-hero-centred :is(h1, .docs-meta, .docs-lede) {
+        max-width: min(var(--docs-measure), 100% - var(--docs-rail) - var(--docs-rail-gap));
+    }
+}
 
 /* ---- Body / measure ---- */
 .docs-body {

@@ -388,7 +388,9 @@ pub fn generate_guide_html(guide: &Guide, _version: &str) -> String {
         </div>
 "#
     );
-    let main_html = docs_chrome::sections(&transform_german_quotes(&guide.title), &Frame::default(), &inner);
+    // The title stands centred over the text, as on the title page of a book.
+    let frame = Frame { centred: true, ..Frame::default() };
+    let main_html = docs_chrome::sections(&transform_german_quotes(&guide.title), &frame, &inner);
 
     let page = crate::docgen::AzlinPage {
         title: guide.title.clone(),

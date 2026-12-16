@@ -255,7 +255,8 @@ fn generate_blog_post_with(post: &BlogPost, notify_config: &notify::Config) -> S
 "#
     );
     let meta = format!("<p class=\"docs-meta\">{byline}</p>\n");
-    let frame = Frame { hero_extra: &meta, ..Frame::default() };
+    // The title and the line of the author and the date stand centred over the text, as on the title page of a book.
+    let frame = Frame { hero_extra: &meta, centred: true, ..Frame::default() };
     let main_html = docs_chrome::sections(&title, &frame, &inner);
 
     azlin_page(

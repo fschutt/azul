@@ -12,19 +12,23 @@ pub struct Frame<'a> {
     pub container_class: Option<&'a str>,
     /// More lines of the hero below the title. Every line ends with a line break.
     pub hero_extra: &'a str,
+    /// The title and the lines below it stand centred over the text column, as on the title page of a book (a post of
+    /// the blog, a chapter of the guide). The hero gets the class `docs-hero-centred`.
+    pub centred: bool,
 }
 
 /// The hero and the body of a page. `title_html` is the title as HTML, so it is escaped already.
 /// `inner` is the content of the container of the body, and it ends with a line break.
 pub fn sections(title_html: &str, frame: &Frame, inner: &str) -> String {
     let id = frame.hero_id.map(|id| format!(" id=\"{id}\"")).unwrap_or_default();
+    let hero_class = if frame.centred { "docs-hero docs-hero-centred" } else { "docs-hero" };
     let class = match frame.container_class {
         Some(extra) => format!("container {extra}"),
         None => "container".to_string(),
     };
     let extra = frame.hero_extra;
     format!(
-        "<section class=\"docs-hero\"{id}>\n<div class=\"{class}\">\n<h1>{title_html}</h1>\n{extra}</div>\n</section>\n\
+        "<section class=\"{hero_class}\"{id}>\n<div class=\"{class}\">\n<h1>{title_html}</h1>\n{extra}</div>\n</section>\n\
          <section class=\"docs-body\">\n<div class=\"{class}\">\n{inner}</div>\n</section>"
     )
 }
