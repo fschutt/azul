@@ -636,10 +636,10 @@ fn setup_and_teardown_print_fixed_lines_and_azci_runs_none() {
 }
 
 #[test]
-fn this_file_starts_two_programs_and_never_a_command_with_privileges() {
+fn this_file_starts_one_program_and_never_a_command_with_privileges() {
     let text = include_str!("kvm.rs");
     let code = text.split("#[cfg(test)]").next().unwrap();
-    assert_eq!(code.matches("Command::new(").count(), 2, "qemu and kill");
+    assert_eq!(code.matches("Command::new(").count(), 1, "qemu");
     assert_eq!(code.matches("sudo").count(), 0);
     assert_eq!(code.matches("useradd").count(), 1, "only in the line that is printed");
     assert_eq!(code.matches("userdel").count(), 1, "only in the line that is printed");
