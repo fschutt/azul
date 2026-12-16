@@ -64,7 +64,7 @@ case_run ci-mail --input mail_corpus=true
 # the called workflow of the demos: its jobs are in the check of a push, and out of it for the other modes
 for name in push demos; do
   case $name in push) args=(--event push);; demos) args=(--input run_mode=demos);; esac
-  "$AZCI" check "$FILE" --manifest "$MANIFEST" --called --json "${args[@]}" > "$OUT/check-called-$name.json" 2> "$OUT/check-called-$name.err"
+  "$AZCI" check "$FILE" --manifest "$MANIFEST" --json "${args[@]}" > "$OUT/check-called-$name.json" 2> "$OUT/check-called-$name.err"
   code=$?
   note "called $name: exit $code, $(python3 -I "$HERE/event_case.py" called "$OUT/check-called-$name.json")"
 done

@@ -318,7 +318,7 @@ def expected_skipped(jobs, run):
 
 
 def called(path):
-    """`azci check --called --json`: how many jobs of the called workflow of the demos were read, and what their steps are."""
+    """`azci check --json`: how many jobs of the called workflow of the demos were read, and what their steps are."""
     doc = json.load(open(path))
     inside = [job for job in doc["steps_wasm"] if job.startswith("demos / ")]
     steps = {}

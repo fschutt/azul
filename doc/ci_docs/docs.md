@@ -59,9 +59,9 @@ The hook keeps an earlier pre-push hook and runs it first. It starts the watchin
 
 ## Plan
 
-`check` sorts every program and action of a workflow into ok, patched, native, missing or unsure. `--wanted` lists the missing tools by the jobs they block, and `--ready` says which jobs can start alone. Without a node, `plan` shows what this machine alone can do. `--network fake:<file>` reads a small file of made-up nodes, so a plan can be tried before a machine is added.
+`check` reads the CI files that an event runs and gives each job one verdict: ready for the WASM lane, needs a native node, needs a tool added to the store, or GitHub-only. For every blocker it names the step, the exact command or action, why it blocks and the fix. Without a node, `plan` shows what this machine alone can do. `--network fake:<file>` reads a small file of made-up nodes, so a plan can be tried before a machine is added.
 
-- `azci check [file.yml] [--manifest FILE] [--wanted] [--ready] [--classes] [--apt] [--deep] [--plan] [--json]`: Say whether the workflow can run here at all. Exit 0, or 3 when a job cannot run.
+- `azci check [file.yml | ci:push | ci:pr] [--manifest FILE] [--plan] [--json]`: Say which jobs of the CI files can run here and what blocks the others. With no argument it judges ci:push. Exit 0, or 3 when a job cannot run.
 - `azci plan [file.yml] [--manifest FILE] [--costs FILE] [--network none|fake:<file.toml>] [--explain] [--json]`: Show where each job would go if it were submitted now, and why.
 - `azci plan -- '<command>'`: Show where this command would go right now, node by node.
 
