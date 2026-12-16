@@ -25,16 +25,62 @@ fn the_first_paragraph_gets_the_class_the_letter_and_the_color_of_the_product() 
 }
 
 #[test]
-fn a_paragraph_in_a_list_a_quote_a_table_or_a_box_is_not_the_first_paragraph() {
-    for wrapper in ["ul", "ol", "blockquote", "table", "form", "details", "figure"] {
+fn a_paragraph_in_a_quote_a_table_or_a_box_is_not_the_first_paragraph() {
+    for wrapper in ["blockquote", "table", "form", "details", "figure"] {
         let html = format!("<{wrapper}><li><p>Inside.</p></li></{wrapper}>\n<p>Outside.</p>");
         let (out, letter) = mark(&html, None).unwrap();
         assert_eq!(letter, 'O', "{wrapper}: {out}");
         assert!(out.starts_with(&format!("<{wrapper}><li><p>Inside.</p>")), "{wrapper}: {out}");
     }
-    let (out, letter) = mark("<div class=\"docs-card-grid\"><p>In a card.</p></div><p>Plain text.</p>", None).unwrap();
+    let (out, letter) = mark("<div class=\"docs-box\"><p>In a box.</p></div><p>Plain text.</p>", None).unwrap();
     assert_eq!(letter, 'P', "{out}");
-    assert!(out.contains("<div class=\"docs-card-grid\"><p>In a card.</p></div>"), "{out}");
+    assert!(out.contains("<div class=\"docs-box\"><p>In a box.</p></div>"), "{out}");
+}
+
+#[test]
+fn only_the_paragraph_that_opens_the_text_gets_the_initial() {
+    // the heading the text opens with may stand before it: `## Introduction`, the title of the first section
+    assert_eq!(mark("<h2><a class=\"anchor\" id=\"intro\"></a>Introduction</h2>\n<p>The text.</p>", None).unwrap().1, 'T');
+    assert_eq!(mark("<h2>A</h2>\n<h3>B</h3>\n<p>The text.</p>", None).unwrap().1, 'T');
+    // a list, a nav, a grid of cards or a second h2 ends the opening: the paragraph after it is not first, and the page has none
+    for ended in [
+        "<ul><li>One</li></ul>\n<p>After a list.</p>",
+        "<ol><li>One</li></ol>\n<p>After a list.</p>",
+        "<nav class=\"release-jump\"><ul><li><a href=\"#demos\">Demos</a></li></ul></nav>\n<p>After the nav.</p>",
+        "<div class=\"docs-card-grid\"><a class=\"docs-card\" href=\"/x\"><h4>Card</h4></a></div>\n<p>After the cards.</p>",
+        "<h2>Install</h2>\n<pre><code>cargo run</code></pre>\n<h2>Use</h2>\n<p>After the second heading.</p>",
+        "<section class=\"pd-section\"><h2>Run</h2>\n<ul><li>run</li></ul>\n</section>\n<section class=\"pd-section\"><h2>Watch</h2>\n<p>Watch it.</p></section>",
+    ] {
+        assert!(mark(ended, None).is_none(), "{ended}");
+    }
+    // inside a box a list ends nothing: only the level of the text counts
+    assert_eq!(mark("<blockquote><ul><li>One</li></ul></blockquote>\n<p>Outside.</p>", None).unwrap().1, 'O');
+}
+
+/// The release page as its template writes it, with `notes` as the release notes and every other place empty.
+fn release_page(notes: &str) -> String {
+    let template = include_str!("../../templates/release-page.template.html");
+    template
+        .split("$$")
+        .enumerate()
+        .map(|(i, piece)| match (i % 2, piece) {
+            (0, text) => text,
+            (_, "releasenotes") => notes,
+            _ => "",
+        })
+        .collect()
+}
+
+#[test]
+fn the_release_page_opens_its_notes_with_the_initial_and_a_page_whose_notes_open_with_a_list_has_none() {
+    let page = mark_main(&release_page("<p>This release is a slice.</p>"), "guide");
+    assert!(page.contains("<div id='releasenotes' class='release-notes'>"), "the box of the notes is open");
+    assert!(page.contains("<span class=\"dropcap\">T</span>his release is a slice.</p>"), "{page}");
+    assert_eq!(page.matches("dropcap-kanzlei").count(), 1);
+    // the paragraph under the cards is never first
+    let listed = mark_main(&release_page("<ul><li>A fix.</li></ul>"), "guide");
+    assert!(!listed.contains("dropcap"), "{listed}");
+    assert!(listed.contains("<p>For detailed installation instructions please see the main"), "{listed}");
 }
 
 #[test]
@@ -68,12 +114,15 @@ fn the_link_back_that_closes_the_text_never_has_an_initial() {
 #[test]
 fn the_first_part_with_a_paragraph_decides() {
     let mut parts = vec![
-        "<h2>Only a heading</h2>\n<ul><li>Item</li></ul>".to_string(),
+        "<h2>Only a heading</h2>\n".to_string(),
         "<section class=\"pd-section\"><p>Second part.</p></section>".to_string(),
         "<section class=\"pd-section\"><p>Third part.</p></section>".to_string(),
     ];
     assert_eq!(mark_parts(&mut parts, None), Some('S'));
     assert!(parts[1].contains("dropcap-kanzlei") && !parts[2].contains("dropcap"), "{parts:?}");
+    // a part that opens with a list ends the opening of the text
+    let mut listed = vec!["<h2>A heading</h2>\n<ul><li>Item</li></ul>".to_string(), "<p>Text.</p>".to_string()];
+    assert_eq!(mark_parts(&mut listed, None), None);
     // a first paragraph that cannot have an initial stops the search: the next paragraph is not the first
     let mut refused = vec!["<p>lower case</p>".to_string(), "<p>Upper case</p>".to_string()];
     assert_eq!(mark_parts(&mut refused, None), None);
@@ -98,14 +147,46 @@ fn a_paragraph_with_a_picture_first_is_passed_over_and_one_that_opens_with_a_sig
 }
 
 #[test]
-fn the_capital_may_sit_inside_emphasis_a_link_or_code() {
-    let (out, letter) = mark("<p><em>WIP.</em> The flags.</p>", None).unwrap();
-    assert_eq!(letter, 'W');
-    assert_eq!(out, "<p class=\"dropcap-kanzlei dc-W\"><em><span class=\"dropcap\">W</span>IP.</em> The flags.</p>");
-    let (out, letter) = mark("<p><a href=\"/ui/guide/dom\">DOM</a> showed how.</p>", None).unwrap();
-    assert_eq!(letter, 'D');
-    assert!(out.contains("<a href=\"/ui/guide/dom\"><span class=\"dropcap\">D</span>OM</a>"), "{out}");
-    assert_eq!(mark("<p><code>Thread</code> runs.</p>", None).unwrap().1, 'T');
+fn the_capital_may_sit_inside_emphasis_a_link_or_code_and_the_initial_stands_before_the_tag() {
+    // the letter leaves the wrapper and the rest of the word stays inside: the initial is a child of the paragraph
+    let cases = [
+        (
+            "<p><em>WIP.</em> The flags.</p>",
+            'W',
+            "<p class=\"dropcap-kanzlei dc-W\"><span class=\"dropcap\">W</span><em>IP.</em> The flags.</p>",
+        ),
+        (
+            "<p><code>AzBuilder</code> is a builder.</p>",
+            'A',
+            "<p class=\"dropcap-kanzlei dc-A\"><span class=\"dropcap\">A</span><code>zBuilder</code> is a builder.</p>",
+        ),
+        (
+            "<p><a href=\"/ui/guide/dom\">DOM</a> showed how.</p>",
+            'D',
+            "<p class=\"dropcap-kanzlei dc-D\"><span class=\"dropcap\">D</span><a href=\"/ui/guide/dom\">OM</a> showed how.</p>",
+        ),
+        // two wrappers: the initial stands before the outer one
+        (
+            "<p><a href=\"/x\"><strong>Bold</strong></a> link.</p>",
+            'B',
+            "<p class=\"dropcap-kanzlei dc-B\"><span class=\"dropcap\">B</span><a href=\"/x\"><strong>old</strong></a> link.</p>",
+        ),
+        // the space between the paragraph and the wrapper stays before the initial
+        (
+            "<p>\n<i>Intro</i> text.</p>",
+            'I',
+            "<p class=\"dropcap-kanzlei dc-I\">\n<span class=\"dropcap\">I</span><i>ntro</i> text.</p>",
+        ),
+    ];
+    for (html, letter, expected) in cases {
+        let (out, found) = mark(html, None).unwrap_or_else(|| panic!("no initial in {html}"));
+        assert_eq!(found, letter, "{html}");
+        assert_eq!(out, expected, "{html}");
+    }
+    // a word of one letter leaves an empty wrapper behind the initial, and the stylesheet hides it
+    let (out, _) = mark("<p><code>A</code> runs.</p>", None).unwrap();
+    assert_eq!(out, "<p class=\"dropcap-kanzlei dc-A\"><span class=\"dropcap\">A</span><code></code> runs.</p>");
+    assert!(DOCS.contains("p.dropcap-kanzlei > span.dropcap + :empty { display: none; }"));
     // lower case in code: no initial
     assert!(mark("<p><code>display: flex</code> lays out.</p>", None).is_none());
 }
@@ -216,6 +297,9 @@ fn every_guide_chapter_has_one_initial_in_blue_and_no_other_paragraph_has_one() 
             1 => {
                 let tag = first_initial(&html);
                 assert!(tag.contains("data-accent=\"blue\""), "{}: {tag}", guide.file_name);
+                // the initial is the first child of its paragraph, so it has the size of every other initial
+                let after = &html[html.find(tag).unwrap() + tag.len()..];
+                assert!(after.trim_start().starts_with("<span class=\"dropcap\">"), "{}: {}", guide.file_name, &after[..after.len().min(120)]);
                 // the paragraph is in the text, not in the footer
                 assert!(html.find(tag).unwrap() < html.find("<p class=\"docs-guide-meta\"").unwrap_or(usize::MAX), "{}", guide.file_name);
             }
@@ -224,6 +308,13 @@ fn every_guide_chapter_has_one_initial_in_blue_and_no_other_paragraph_has_one() 
     }
     without.sort();
     assert_eq!(without, GUIDE_WITHOUT, "the chapters without an initial");
+    // the chapter of the GUI builder opens with a name in code: the initial stands before the code
+    let builder = crate::docgen::guide::get_guide_list()
+        .into_iter()
+        .find(|g| g.file_name == "architecture/gui-builder")
+        .expect("the chapter of the GUI builder");
+    let html = crate::docgen::guide::generate_guide_html(&builder, "0.2.0");
+    assert!(html.contains("<span class=\"dropcap\">A</span><code>zBuilder</code>"), "{}", first_initial(&html));
 }
 
 #[test]

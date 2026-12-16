@@ -16,12 +16,19 @@
 //!
 //! - The first paragraph of the text of the page, in the order of the page. A paragraph inside a list,
 //!   a quote, a table, a form or a box of the layout is never the one.
-//! - A product page has its paragraphs in sections (`pd-section`) and an app page in the wrapper
-//!   `app-copy`. Both wrappers are open, so the first paragraph of the first section is the one.
+//! - Only the paragraph that opens the text gets it. The heading the text opens with (`## Introduction`,
+//!   the title of the first section) may stand before it. A list, a nav, a grid of cards or a second `h2`
+//!   of the text ends the opening: a paragraph after one of them is never first, and the page has none.
+//! - A product page has its paragraphs in sections (`pd-section`), an app page in the wrapper `app-copy`
+//!   and the release page in `release-notes`. These wrappers are open, so the first paragraph inside the
+//!   first of them is the one.
 //! - A link back, a footer or a note under the text is not first, so it never has an initial.
 //! - A paragraph that opens with a picture is passed over. A paragraph whose first letter is not a capital
 //!   A to Z (a digit, a sign, a lower-case word) has no initial, and the page has none: the next paragraph
-//!   is not the first one. The capital may sit inside an `em`, `strong`, link or `code`.
+//!   is not the first one. The capital may sit inside an `em`, `strong`, link or `code`. The initial then
+//!   stands before the opening tag and the rest of the word stays inside: `<em>WIP.</em>` becomes
+//!   `<span class="dropcap">W</span><em>IP.</em>`. The initial is always a child of the paragraph, so it
+//!   takes its size from the line height of the paragraph, and every initial has the same size.
 //! - A page of the reference (`docs-wide`) has no initial.
 //!
 //! The color is the one of the product of the page: `data-accent` names it, and `azul-docs.css` reads
@@ -49,12 +56,15 @@ pub const CAP: f64 = 0.685;
 /// The line height of a paragraph of the docs pages, as a factor of its font size.
 pub const LINE_HEIGHT: f64 = 1.38;
 
-/// The tags the initial may sit inside: a paragraph that opens with `<em>WIP.</em>`, a link or a name in
-/// code still opens with its capital.
+/// The tags the capital may sit inside: a paragraph that opens with `<em>WIP.</em>`, a link or a name in
+/// code still opens with its capital. The initial is put before the first of these tags.
 static INLINE_WRAPPERS: [&str; 6] = ["em", "i", "strong", "b", "a", "code"];
 
 /// The classes of a `div` that holds paragraphs of the page itself, not a box of the layout.
-static OPEN_DIV_CLASSES: [&str; 3] = ["pd-section", "app-copy", "app-readme"];
+static OPEN_DIV_CLASSES: [&str; 4] = ["pd-section", "app-copy", "app-readme", "release-notes"];
+
+/// The tags that end the opening of a text: a paragraph after a list or a nav is not the opening paragraph.
+static OPENING_ENDS: [&str; 3] = ["ul", "ol", "nav"];
 
 /// Elements without a closing tag.
 static VOID: [&str; 14] = [
@@ -178,6 +188,16 @@ fn is_open(tag: &Tag) -> bool {
     tag.name == "section" || (tag.name == "div" && OPEN_DIV_CLASSES.iter().any(|c| has_class(&tag.attributes, c)))
 }
 
+/// True when `tag`, at the level of the text, ends its opening: a list, a nav, a grid of cards (a class that names a
+/// grid), or a second `h2`. The first `h2` is the heading the text opens with, and `h2_seen` remembers it.
+fn ends_opening(tag: &Tag, h2_seen: &mut bool) -> bool {
+    if tag.name == "h2" {
+        return std::mem::replace(h2_seen, true);
+    }
+    let grid = attribute(&tag.attributes, "class").is_some_and(|c| c.split_whitespace().any(|t| t.contains("grid")));
+    grid || OPENING_ENDS.contains(&tag.name.as_str())
+}
+
 /// True when `html` shows any text outside its tags.
 fn has_text(html: &str) -> bool {
     let mut in_tag = false;
@@ -194,8 +214,9 @@ fn has_text(html: &str) -> bool {
 
 /// What the scan found.
 enum Scan {
-    /// The first paragraph takes the initial.
-    Place { letter_at: usize, letter: char },
+    /// The first paragraph takes the initial. `span_at` is where the initial goes: before the first inline
+    /// wrapper, or at the letter when the paragraph opens with the letter.
+    Place { span_at: usize, letter_at: usize, letter: char },
     /// The first paragraph cannot have one, so the page has none.
     Refuse,
 }
@@ -204,6 +225,7 @@ enum Scan {
 /// (it opens with a picture): the scan goes on.
 fn judge(html: &str, tag: &Tag) -> Option<Scan> {
     let mut at = tag.end;
+    let mut first_wrapper: Option<usize> = None;
     loop {
         let rest = &html[at..];
         let trimmed = rest.trim_start();
@@ -216,6 +238,7 @@ fn judge(html: &str, tag: &Tag) -> Option<Scan> {
                 return Some(Scan::Refuse);
             }
             if !wrapper.closing && !wrapper.self_closing && INLINE_WRAPPERS.contains(&wrapper.name.as_str()) {
+                first_wrapper.get_or_insert(wrapper.start);
                 at = wrapper.end;
                 continue;
             }
@@ -230,7 +253,7 @@ fn judge(html: &str, tag: &Tag) -> Option<Scan> {
         if !letter.is_ascii_uppercase() {
             return Some(Scan::Refuse);
         }
-        return Some(Scan::Place { letter_at: at, letter });
+        return Some(Scan::Place { span_at: first_wrapper.unwrap_or(at), letter_at: at, letter });
     }
 }
 
@@ -280,6 +303,7 @@ fn place_token(html: &str, tag: &Tag, accent: Option<&str>) -> Option<Outcome> {
 fn place(html: &str, accent: Option<&str>) -> Outcome {
     let mut stack: Vec<bool> = Vec::new();
     let mut from = 0;
+    let mut h2_seen = false;
     while let Some(tag) = next_tag(html, from) {
         from = tag.end;
         if tag.closing {
@@ -291,13 +315,17 @@ fn place(html: &str, accent: Option<&str>) -> Outcome {
         if VOID.contains(&tag.name.as_str()) || tag.self_closing {
             continue;
         }
+        let text_level = stack.iter().all(|open| *open);
+        if text_level && ends_opening(&tag, &mut h2_seen) {
+            return Outcome::Refused;
+        }
         if tag.name == "p" {
-            if stack.iter().all(|open| *open) && tag.attributes.trim().is_empty() {
+            if text_level && tag.attributes.trim().is_empty() {
                 if let Some(outcome) = place_token(html, &tag, accent) {
                     return outcome;
                 }
                 match judge(html, &tag) {
-                    Some(Scan::Place { letter_at, letter }) => {
+                    Some(Scan::Place { span_at, letter_at, letter }) => {
                         let accent_attribute = accent
                             .map(|a| format!(" data-accent=\"{a}\""))
                             .unwrap_or_default();
@@ -307,8 +335,9 @@ fn place(html: &str, accent: Option<&str>) -> Outcome {
                             "<p class=\"{PARAGRAPH_CLASS} {}\"{accent_attribute}>",
                             letter_class(letter)
                         ));
-                        out.push_str(&html[tag.end..letter_at]);
+                        out.push_str(&html[tag.end..span_at]);
                         out.push_str(&format!("<span class=\"dropcap\">{letter}</span>"));
+                        out.push_str(&html[span_at..letter_at]);
                         out.push_str(&html[letter_at + letter.len_utf8()..]);
                         return Outcome::Placed(out, letter);
                     }

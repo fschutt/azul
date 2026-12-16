@@ -150,6 +150,9 @@ p.dropcap-kanzlei span.dropcap {
     margin: 0 0.06em 0 -0.02em;
 }
 p.dropcap-kanzlei[data-accent] span.dropcap { color: var(--tab-hint); }
+/* The initial stands before a wrapper that held it (dropcap.rs). A word of one letter leaves that wrapper empty, and a
+   chip of code with no text is hidden. */
+p.dropcap-kanzlei > span.dropcap + :empty { display: none; }
 /* A paragraph shorter than the initial still makes room for it. */
 p.dropcap-kanzlei { min-height: calc(var(--dc-lines) * var(--line-height) * 1em); }
 @supports (height: 1lh) {
