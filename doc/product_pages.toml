@@ -19,10 +19,11 @@ intro = "Build and test on the servers, desktops, and phones you already own, wi
 hero_terminal = [
   "$ curl -fsSL ci.azlin.io/install.sh | bash",
   "$ azci run -- 'echo hello'",
-  "1",
-  "$ azci wait 1",
-  "job 1: passed, 0.1 s",
-  "$ azci log 1",
+  "k7m-q2xw-9bn",
+  "AzCI: follow it with: azci logs -f k7m-q2xw-9bn",
+  "$ azci wait k7m-q2xw-9bn",
+  "job k7m-q2xw-9bn: passed, 0.1 s",
+  "$ azci logs k7m-q2xw-9bn",
   "hello",
 ]
 
@@ -59,18 +60,19 @@ name = "Run a command"
 text = "Start any command as a job, and follow it. The job finds the variables of GitHub, such as CI and GITHUB_SHA, and has no network."
 items = [
   "wait ends with the exit code of the job.",
-  "log shows the last N lines of its output.",
+  "logs shows the output of a job. --tail N, --since 10m and -f narrow it or follow it.",
   "status lists the jobs, and cancel stops one.",
 ]
 terminal = [
   "$ azci run -- 'echo hello'",
-  "1",
+  "k7m-q2xw-9bn",
+  "AzCI: follow it with: azci logs -f k7m-q2xw-9bn",
   "$ azci status",
-  " job  status          time  engine             command",
-  "   1  preparing      0.0 s  wasmer:cranelift   echo hello",
-  "$ azci wait 1",
-  "job 1: passed, 0.1 s",
-  "$ azci log 1",
+  "job           status          time  engine             command",
+  "k7m-q2xw-9bn  preparing      0.0 s  wasmer:cranelift   echo hello",
+  "$ azci wait k7m-q2xw-9bn",
+  "job k7m-q2xw-9bn: passed, 0.1 s",
+  "$ azci logs k7m-q2xw-9bn",
   "hello",
 ]
 
@@ -89,10 +91,10 @@ terminal = [
   "[2/3] passed after 0.1 s: echo two",
   "[3/3] passed after 0.1 s: echo three",
   "",
-  "step      time  job  result              command",
-  "   1     0.1 s    2  passed              echo one",
-  "   2     0.1 s    3  passed              echo two",
-  "   3     0.1 s    4  passed              echo three",
+  "step      time  job           result              command",
+  "   1     0.1 s  k7m-q2xw-9bn  passed              echo one",
+  "   2     0.1 s  p3c-x8hd-4tr  passed              echo two",
+  "   3     0.1 s  w5f-j9ae-6sv  passed              echo three",
   "",
   "3 steps, 3 passed, 0 failed, at most 2 at a time",
   "...",

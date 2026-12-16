@@ -41,7 +41,7 @@ fn you_words(text: &str) -> Vec<String> {
 
 /// The commands of the help text of the program that the documentation of Azlin CI names, each as the start of a line of a list.
 const BUILT_COMMANDS: &[&str] = &[
-    "`azci`", "`azci setup`", "`azci run ", "`azci status", "`azci wait ", "`azci log ", "`azci cancel ", "`azci files ", "`azci get ",
+    "`azci`", "`azci setup`", "`azci run ", "`azci status", "`azci wait ", "`azci logs ", "`azci cancel ", "`azci files ", "`azci get ",
     "`azci split ", "`azci job ", "`azci inventory ", "`azci check ", "`azci plan [", "`azci plan -- ", "`azci export ", "`azci cache ",
     "`azci tool ", "`azci node add ", "`azci node ls`", "`azci report", "`azci metrics ", "`azci workaround ", "`azci explain ",
     "`azci native allow macos`", "`azci secret", "`azci bench ", "`azci trace ", "`azci install git-hook`", "`azci enable --agents`",

@@ -782,7 +782,7 @@ fn wasm_ci_has_the_azci_terminal_in_the_band_and_no_product_picture_or_runner_ap
     assert!(!hero.contains("Runner API") && !hero.contains("pf-media-title"), "Runner API label removed: {hero}");
     assert!(hero.contains("azci run -- 'echo hello'") && !hero.contains("--os"), "{hero}");
     assert!(hero.contains("azci wait "), "{hero}");
-    assert!(hero.contains("azci log "), "{hero}");
+    assert!(hero.contains("azci logs "), "{hero}");
     assert!(!html.contains("pf-hero-media"), "there is no duplicate media block under the band");
     // The terminal is in the band, before the first feature.
     assert!(html.find(hero).unwrap() < html.find("class=\"feature-section\"").unwrap());

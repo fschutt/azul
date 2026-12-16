@@ -853,7 +853,7 @@ fn the_page_of_azlin_ci_shows_the_command_with_no_os_flag_the_check_with_its_exi
     let tool = tool("/ci/ctl");
     assert!(tool.usage.contains("azci run -- 'cargo test'"), "{}", tool.usage);
     assert!(!tool.usage.contains("--os") && !tool.usage.contains("azci nodes"), "the program has no --os flag and no `nodes` command: {}", tool.usage);
-    assert!(tool.usage.contains("azci wait <job>") && tool.usage.contains("azci log <job> -n 50"), "a job has a number: {}", tool.usage);
+    assert!(tool.usage.contains("azci wait CODE") && tool.usage.contains("azci logs CODE --tail 50"), "a job has a code: {}", tool.usage);
     assert!(tool.usage.contains("azci check .github/workflows/rust.yml") && tool.usage.contains("echo $?"), "{}", tool.usage);
     assert!(tool.usage.contains("0, or 3 when a job cannot run"), "{}", tool.usage);
     assert!(tool.usage.contains("azci node ls"), "{}", tool.usage);

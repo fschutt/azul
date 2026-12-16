@@ -38,13 +38,13 @@ The script covers Linux x86-64, Linux arm64 and macOS Apple Silicon. On any othe
 
 - `azci`: Open the window.
 - `azci setup`: Get Wasmer from the tool store now. Any command that needs it does so by itself.
-- `azci run [--use PKG] [--tool NAME] [--engine E] [--node N] [--secret NAME] -- '<cmd>'`: Copy the git checkout, start a job, print its number.
-- `azci status [job]`: List the jobs, or show one.
-- `azci wait <job>`: Wait for a job, and end with its exit code.
-- `azci log <job> [-n N]`: Print the output of a job, or its last N lines.
-- `azci cancel <job>`: Stop a job.
-- `azci files <job>`: List the files in the work folder of a job, also while it runs.
-- `azci get <job> <path> [dest]`: Copy one file out of the work folder.
+- `azci run [--use PKG] [--tool NAME] [--engine E] [--node N] [--secret NAME] -- '<cmd>'`: Copy the git checkout, start a job, print its code, like `abc-defg-hij`.
+- `azci status [CODE]`: List the jobs, or show one.
+- `azci wait CODE`: Wait for a job, and end with its exit code.
+- `azci logs CODE [-f] [--tail N] [--since 10m] [--timestamps]`: Print the output of a job: all of it, its last N lines, or the lines of the last 10 minutes. `-f` follows it until the job ends.
+- `azci cancel CODE`: Stop a job.
+- `azci files CODE`: List the files in the work folder of a job, also while it runs.
+- `azci get CODE <path> [dest]`: Copy one file out of the work folder.
 - `azci split <steps.txt> [-j N] [--node A --node B]`: Run one command per line as parallel jobs, over several nodes if given. What they write comes back into one local job.
 - `azci artifacts <run> [--to <place>]`: Fetch the outputs of a run.
 
@@ -121,7 +121,7 @@ Every step is measured: wall time, CPU, memory and the longest waits. One HTML f
 A workaround is a documented change that lets an unmodified workflow run in WASM. A run says which ones a step used, and whether the result is the same or approximated. `workaround ls` lists them with what each looks for, and `workaround prove` runs a fixture for each one.
 
 - `azci report [run] [--html]`: Show what the numbers of a run say, or write one HTML file with a timeline.
-- `azci metrics <job>`: Show the numbered records of a job on this machine.
+- `azci metrics CODE`: Show the numbered records of a job on this machine.
 - `azci workaround ls|prove`: List the workarounds and what each looks for, or run the proof of each.
 - `azci explain <run>`: Show the workarounds a run used, and what each looks for.
 - `azci bench machine|time|cost`: Measure a machine, time a command, or work out a cost from list prices.
