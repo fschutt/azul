@@ -199,7 +199,7 @@ pub fn show_command(rest: &[String]) -> Result<u8, String> {
     crate::say(&format!("list of members at epoch {} (owner fingerprint {})", have.epoch, have.fingerprint));
     for device in &signed.list.devices {
         let here = if device.id == have.this_id { "  (this machine)" } else { "" };
-        let key = if device.id == have.keeper_id { "  holds the owner key" } else { "" };
+        let key = if device.id == have.keeper_id { "  holds the owner key" } else { "  member" };
         crate::say(&format!("  {:<20}{key}{here}", device.name));
     }
     if have.machines == 1 {
@@ -294,7 +294,7 @@ fn leave_here(relay: Option<&str>, home: &Home, have: &Summary) -> Result<Vec<St
             Ok::<_, String>(told)
         })?;
         lines.push(match told {
-            Ok(()) => format!("{} took this machine out of {}", have.keeper_name, have.name),
+            Ok(()) => format!("{} was told and took this machine out of {}", have.keeper_name, have.name),
             Err(why) => format!(
                 "{} could not be told ({why}); the machine that holds the owner key takes this machine out of {} with azci network remove {}",
                 have.keeper_name, have.name, have.this_name

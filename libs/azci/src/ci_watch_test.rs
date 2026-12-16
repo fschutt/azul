@@ -5,6 +5,19 @@ use std::{
 
 use super::*;
 
+#[test]
+fn the_run_of_a_commit_starts_with_the_form_of_azci_run_that_main_takes() {
+    let words = run_arguments("ci:push", "78a1e424", "yup-g96x-47p");
+    assert_eq!(words, ["run", "ci:push", "--ref", "78a1e424", "--run", "yup-g96x-47p"]);
+    assert_eq!(crate::removed_word(&words[0], &words[1..]), None, "the first word of a run is no word that answers with one line");
+}
+
+#[test]
+fn the_removal_says_whether_a_service_was_there() {
+    assert_eq!(removal_line("systemd user unit", "azci-watch-x", true), "removed the systemd user unit azci-watch-x");
+    assert_eq!(removal_line("systemd user unit", "azci-watch-x", false), "no systemd user unit azci-watch-x is installed here");
+}
+
 fn sha(n: u8) -> String {
     std::iter::repeat_n(char::from_digit(u32::from(n), 16).unwrap(), 40).collect()
 }

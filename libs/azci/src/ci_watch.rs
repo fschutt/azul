@@ -235,13 +235,27 @@ pub struct RealRuns {
     pub extra: Vec<String>,
 }
 
+/// The words of `azci` that start the run of one commit: the form `azci run ci:EVENT` with the commit and the code of the run.
+fn run_arguments(word: &str, sha: &str, run: &str) -> Vec<String> {
+    ["run", word, "--ref", sha, "--run", run].iter().map(|a| (*a).to_string()).collect()
+}
+
+/// The line that says what `azci uninstall --watcher` found: a service that it took away, or none that was there.
+fn removal_line(manager_word: &str, unit_name: &str, was_there: bool) -> String {
+    if was_there {
+        format!("removed the {manager_word} {unit_name}")
+    } else {
+        format!("no {manager_word} {unit_name} is installed here")
+    }
+}
+
 impl Runs for RealRuns {
     fn start(&self, word: &str, sha: &str) -> Result<Code, String> {
         let (run, dir) = ci_run::new_run(&self.store)?;
         let log = fs::File::create(dir.join("watch.log")).map_err(|e| format!("{}: {e}", dir.display()))?;
         let mut command = Command::new(&self.exe);
         command
-            .args(["ci", "run", word, "--ref", sha, "--run", &run.to_string()])
+            .args(run_arguments(word, sha, &run.to_string()))
             .args(&self.extra)
             .current_dir(&self.repo)
             .env("AZCI_HOME", &self.store.root)
@@ -385,8 +399,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let unit = unit_of(&arguments, &repo, &exe, store, &node_dir);
     let home = home_dir()?;
     if arguments.remove {
+        // a service that has no file (a scheduled task) is asked for by name
+        let was_there = service::unit_path(manager, &home, &unit).is_none_or(|file| file.is_file());
         service::remove(manager, &home, &unit, &mut service::run_for_real)?;
-        crate::say(&format!("removed the {} {}", manager.word(), unit.name));
+        crate::say(&removal_line(manager.word(), &unit.name, was_there));
         return Ok(0);
     }
     service::install(manager, &home, &unit, &mut service::run_for_real).map_err(|why| {

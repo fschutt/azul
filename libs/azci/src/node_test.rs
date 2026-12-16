@@ -15,6 +15,27 @@ fn a_quoted_word_stays_one_word_for_the_shell() {
     assert_eq!(quote("it's"), "'it'\\''s'");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_file_with_bsd_flags_is_packed_for_another_machine_without_them() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-node-tar-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("f"), "x").unwrap();
+    assert!(Command::new("chflags").arg("hidden").arg(dir.join("f")).status().unwrap().success());
+    let packed = |flags: &[&str]| {
+        let out = Command::new("tar").arg("-C").arg(&dir).args(flags).args(["--no-xattrs", "-cf", "-", "f"]).env("COPYFILE_DISABLE", "1").output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).contains("fflags")
+    };
+    assert!(packed(&[]), "the file carries its flags when nothing leaves them out");
+    assert!(!packed(tar_create_flags()));
+}
+
+#[test]
+fn only_a_mac_leaves_the_bsd_flags_out_of_the_tar_it_sends() {
+    assert_eq!(tar_create_flags(), if cfg!(target_os = "macos") { &["--no-fflags"][..] } else { &[][..] });
+}
+
 #[test]
 fn a_node_survives_its_text() {
     let node = Node {

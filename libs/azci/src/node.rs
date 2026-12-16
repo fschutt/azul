@@ -184,6 +184,7 @@ pub fn send(
     let mut tar = Command::new("tar")
         .arg("-C")
         .arg(from)
+        .args(tar_create_flags())
         .args(["--no-xattrs", "--null", "-T", "-", "-cf", "-"])
         // macOS: no `._` files
         .env("COPYFILE_DISABLE", "1")
@@ -373,6 +374,16 @@ pub(crate) fn machine_of(uname: &str) -> Result<(&'static str, &'static str), St
         ["Darwin", "arm64" | "aarch64"] => Ok(("macos", "aarch64")),
         ["Darwin", "x86_64"] => Ok(("macos", "x86_64")),
         _ => Err(format!("a node must be Linux or a Mac on x86_64 or aarch64, not {uname:?}")),
+    }
+}
+
+/// What a tar that packs files for another machine leaves out: the BSD file flags of macOS, which a GNU tar there answers with one
+/// warning for each file.
+pub(crate) fn tar_create_flags() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        &["--no-fflags"]
+    } else {
+        &[]
     }
 }
 

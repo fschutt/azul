@@ -218,6 +218,7 @@ pub fn pack_outputs(job: &Job, back: &Back) -> Result<(), String> {
     let status = Command::new("tar")
         .arg("-C")
         .arg(job.work())
+        .args(crate::node::tar_create_flags())
         .args(["--no-recursion", "--null", "-T"])
         .arg(&list)
         .args(["-cf", "-"])
