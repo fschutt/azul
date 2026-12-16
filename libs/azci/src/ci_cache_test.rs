@@ -30,6 +30,7 @@ fn entry(id: &str, needs: &[&str]) -> Entry {
         tool_marks: vec!["jq 1.7 patched".to_string()],
         caches: Vec::new(),
         cacheable: true,
+        reads: Reads::Whole,
         print: None,
     }
 }
@@ -49,11 +50,11 @@ fn tree() -> Tree {
 fn a_job_reads_its_own_workflow_file_and_not_the_others() {
     let base = tree();
     let other = Tree::of(files(&[("src/main.rs", "b:1"), ("Cargo.lock", "b:2"), (".github/workflows/a.yml", "b:3"), (".github/workflows/b.yml", "b:CHANGED")]));
-    assert_eq!(base.digest_for(".github/workflows/a.yml"), other.digest_for(".github/workflows/a.yml"));
-    assert_ne!(base.digest_for(".github/workflows/b.yml"), other.digest_for(".github/workflows/b.yml"));
+    assert_eq!(base.digest_for(".github/workflows/a.yml", &Reads::Whole), other.digest_for(".github/workflows/a.yml", &Reads::Whole));
+    assert_ne!(base.digest_for(".github/workflows/b.yml", &Reads::Whole), other.digest_for(".github/workflows/b.yml", &Reads::Whole));
     let source = Tree::of(files(&[("src/main.rs", "b:CHANGED"), ("Cargo.lock", "b:2"), (".github/workflows/a.yml", "b:3"), (".github/workflows/b.yml", "b:4")]));
-    assert_ne!(base.digest_for(".github/workflows/a.yml"), source.digest_for(".github/workflows/a.yml"));
-    assert_eq!(base.digest_for("x.yml").len(), 64);
+    assert_ne!(base.digest_for(".github/workflows/a.yml", &Reads::Whole), source.digest_for(".github/workflows/a.yml", &Reads::Whole));
+    assert_eq!(base.digest_for("x.yml", &Reads::Whole).len(), 64);
 }
 
 #[test]
@@ -133,11 +134,11 @@ fn the_files_of_a_checkout_are_known_by_their_content() {
     // a file that is changed and not added
     put(&root, "src/main.rs", "fn main() { 1; }");
     let edited = Tree::read(&root).unwrap();
-    assert_ne!(edited.digest_for(flow), first.digest_for(flow));
+    assert_ne!(edited.digest_for(flow, &Reads::Whole), first.digest_for(flow, &Reads::Whole));
     // a file that is not tracked, and one that is ignored
     put(&root, "src/new.rs", "x");
     let added = Tree::read(&root).unwrap();
-    assert_ne!(added.digest_for(flow), edited.digest_for(flow));
+    assert_ne!(added.digest_for(flow, &Reads::Whole), edited.digest_for(flow, &Reads::Whole));
     put(&root, ".gitignore", "ignored.txt\n");
     let with_ignore = Tree::read(&root).unwrap();
     put(&root, "ignored.txt", "x");
@@ -145,11 +146,11 @@ fn the_files_of_a_checkout_are_known_by_their_content() {
     // the other workflow file
     put(&root, ".github/workflows/b.yml", "jobs: {x: 1}");
     let other = Tree::read(&root).unwrap();
-    assert_eq!(other.digest_for(flow), with_ignore.digest_for(flow));
-    assert_ne!(other.digest_for(".github/workflows/b.yml"), with_ignore.digest_for(".github/workflows/b.yml"));
+    assert_eq!(other.digest_for(flow, &Reads::Whole), with_ignore.digest_for(flow, &Reads::Whole));
+    assert_ne!(other.digest_for(".github/workflows/b.yml", &Reads::Whole), with_ignore.digest_for(".github/workflows/b.yml", &Reads::Whole));
     // a file that was removed from the folder
     fs::remove_file(root.join("src/new.rs")).unwrap();
-    assert_ne!(Tree::read(&root).unwrap().digest_for(flow), other.digest_for(flow));
+    assert_ne!(Tree::read(&root).unwrap().digest_for(flow, &Reads::Whole), other.digest_for(flow, &Reads::Whole));
 }
 
 #[test]
@@ -347,4 +348,52 @@ fn the_caches_of_a_job_are_told_from_its_log_and_its_report() {
     assert_eq!(cache_note("", &long), "dir cache deps-0123456789abcdef012...: miss");
     assert_eq!(cache_note("", &serde_json::Value::Null), "");
     assert_eq!(cache_note("a line\n", &serde_json::json!({"caches": []})), "");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the files a job reads
+
+#[test]
+fn a_job_that_takes_no_checkout_does_not_read_the_files() {
+    let flow = ".github/workflows/a.yml";
+    let base = tree();
+    let changed = Tree::of(files(&[("src/main.rs", "b:CHANGED"), ("Cargo.lock", "b:2"), (".github/workflows/a.yml", "b:3"), (".github/workflows/b.yml", "b:4")]));
+    assert_eq!(base.digest_for(flow, &Reads::NoFile), changed.digest_for(flow, &Reads::NoFile));
+    assert_ne!(base.digest_for(flow, &Reads::NoFile), base.digest_for(flow, &Reads::Whole));
+    // its own workflow file still counts
+    let own = Tree::of(files(&[("src/main.rs", "b:1"), ("Cargo.lock", "b:2"), (".github/workflows/a.yml", "b:CHANGED")]));
+    assert_ne!(base.digest_for(flow, &Reads::NoFile), own.digest_for(flow, &Reads::NoFile));
+}
+
+#[test]
+fn a_sparse_checkout_reads_its_paths_and_the_files_of_the_top_folder() {
+    let flow = ".github/workflows/a.yml";
+    let make = |main: &str, doc: &str, root: &str| {
+        Tree::of(files(&[("src/main.rs", main), ("docs/guide/a.md", doc), ("Cargo.lock", root), (".github/workflows/a.yml", "b:3")]))
+    };
+    let reads = Reads::Paths(vec!["src".to_string(), "docs/guide/".to_string()]);
+    let base = make("b:1", "b:1", "b:1");
+    assert_eq!(base.digest_for(flow, &reads), make("b:1", "b:1", "b:1").digest_for(flow, &reads));
+    assert_ne!(base.digest_for(flow, &reads), make("b:2", "b:1", "b:1").digest_for(flow, &reads), "a file below a named folder");
+    assert_ne!(base.digest_for(flow, &reads), make("b:1", "b:2", "b:1").digest_for(flow, &reads), "a folder with a trailing slash");
+    assert_ne!(base.digest_for(flow, &reads), make("b:1", "b:1", "b:2").digest_for(flow, &reads), "a file of the top folder");
+    let other = Tree::of(files(&[("src/main.rs", "b:1"), ("docs/guide/a.md", "b:1"), ("docs/other.md", "b:9"), ("Cargo.lock", "b:1"), (".github/workflows/a.yml", "b:3")]));
+    assert_eq!(base.digest_for(flow, &reads), other.digest_for(flow, &reads), "a file elsewhere");
+    // a folder name is not a prefix of another name
+    let near = Tree::of(files(&[("src/main.rs", "b:1"), ("docs/guide/a.md", "b:1"), ("srcx/lib.rs", "b:9"), ("Cargo.lock", "b:1"), (".github/workflows/a.yml", "b:3")]));
+    assert_eq!(base.digest_for(flow, &reads), near.digest_for(flow, &reads));
+}
+
+#[test]
+fn the_print_of_a_job_follows_the_files_it_reads() {
+    let mut build = entry("build", &[]);
+    let mut aggregate = entry("gate", &[]);
+    aggregate.reads = Reads::NoFile;
+    build.reads = Reads::Whole;
+    let entries = vec![build, aggregate];
+    let before = prints(&entries, &tree(), Path::new("/r"), "e");
+    let changed = Tree::of(files(&[("src/main.rs", "b:CHANGED"), ("Cargo.lock", "b:2"), (".github/workflows/a.yml", "b:3"), (".github/workflows/b.yml", "b:4")]));
+    let after = prints(&entries, &changed, Path::new("/r"), "e");
+    assert_ne!(before[0], after[0], "the job that reads the checkout is changed");
+    assert_eq!(before[1], after[1], "the job that reads no file is not");
 }

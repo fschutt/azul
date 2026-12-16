@@ -1,7 +1,7 @@
 //! What `azci ci run` remembers from run to run, and where a job goes because of it.
 //!
-//! A job that passed is recorded under its print: a digest of the text of its workflow file, the files of the checkout (the other
-//! workflow files are left out: they are not read by this job), the digests of the tools it uses, the engine, the version of azci
+//! A job that passed is recorded under its print: a digest of the text of its workflow file, the files of the checkout that it reads (the
+//! other workflow files are left out; a job that takes no checkout reads none, and one with a `sparse-checkout` reads those paths), the digests of the tools it uses, the engine, the version of azci
 //! and the prints of the jobs it needs. The same print on the same node later means that no file the job reads has changed, and the
 //! run says "unchanged since run CODE" and does not start it again. A job that publishes or deploys has no print and is never
 //! left out for this reason; `--no-cache` runs every job.
@@ -41,6 +41,38 @@ pub struct Tree {
     common: String,
     /// The workflow files and what stands for each.
     workflows: BTreeMap<String, String>,
+    /// Every file that is not a workflow file, for the jobs that read a part of the checkout.
+    files: BTreeMap<String, String>,
+}
+
+/// The files of the checkout that a job reads, as its steps say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Reads {
+    /// The whole checkout: a step takes it all, or runs a local action.
+    #[default]
+    Whole,
+    /// No file: the job takes no checkout.
+    NoFile,
+    /// The paths of a `sparse-checkout`, and the files of the top folder.
+    Paths(Vec<String>),
+}
+
+impl Reads {
+    /// Whether a file of the checkout is one of those read.
+    fn takes(&self, path: &str) -> bool {
+        match self {
+            Reads::Whole => true,
+            Reads::NoFile => false,
+            Reads::Paths(list) => {
+                !path.contains('/')
+                    || list.iter().any(|p| {
+                        let p = p.trim_start_matches("./").trim_start_matches('/');
+                        let folder = p.trim_end_matches('/');
+                        path == folder || path.starts_with(&format!("{folder}/")) || crate::job_run::glob_match(p, path)
+                    })
+            }
+        }
+    }
 }
 
 impl Tree {
@@ -77,25 +109,37 @@ impl Tree {
     }
 
     pub fn of(files: BTreeMap<String, String>) -> Tree {
-        let mut text = String::new();
         let mut workflows = BTreeMap::new();
+        let mut others = BTreeMap::new();
         for (path, id) in files {
             if path.starts_with(WORKFLOWS) {
                 workflows.insert(path, id);
             } else {
-                text.push_str(&path);
-                text.push('\0');
-                text.push_str(&id);
-                text.push('\n');
+                others.insert(path, id);
             }
         }
-        Tree { common: dircache::hex_of(text.as_bytes()), workflows }
+        Tree { common: Tree::digest_of(others.iter(), &Reads::Whole), workflows, files: others }
     }
 
-    /// The digest of what a job of this workflow file reads: every file but the other workflow files.
-    pub fn digest_for(&self, workflow: &str) -> String {
+    fn digest_of<'a>(files: impl Iterator<Item = (&'a String, &'a String)>, reads: &Reads) -> String {
+        let mut text = String::new();
+        for (path, id) in files.filter(|(path, _)| reads.takes(path)) {
+            text.push_str(path);
+            text.push('\0');
+            text.push_str(id);
+            text.push('\n');
+        }
+        dircache::hex_of(text.as_bytes())
+    }
+
+    /// The digest of what a job of this workflow file reads: the files its steps take, and no other workflow file.
+    pub fn digest_for(&self, workflow: &str, reads: &Reads) -> String {
         let own = self.workflows.get(workflow).map_or("", String::as_str);
-        dircache::hex_of(format!("{}\n{workflow}\n{own}", self.common).as_bytes())
+        let part = match reads {
+            Reads::Whole => self.common.clone(),
+            other => Tree::digest_of(self.files.iter(), other),
+        };
+        dircache::hex_of(format!("{part}\n{workflow}\n{own}").as_bytes())
     }
 }
 
@@ -149,7 +193,7 @@ pub fn prints(entries: &[Entry], tree: &Tree, root: &Path, engine: &str) -> Vec<
             let workflow = workflow_name(&entry.file, root);
             let text = format!(
                 "azci-ci-print 1\nengine {engine}\ntree {}\nworkflow {workflow}\nkey {}\nid {}\ntools {}\nneeds {needs}",
-                tree.digest_for(&workflow),
+                tree.digest_for(&workflow, &entry.reads),
                 entry.key,
                 entry.id,
                 entry.tool_marks.join(";"),

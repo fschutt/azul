@@ -40,6 +40,7 @@ fn entry(id: &str, needs: &[&str]) -> Entry {
         tool_marks: Vec::new(),
         caches: Vec::new(),
         cacheable: true,
+        reads: ci_cache::Reads::Whole,
         print: None,
     }
 }
@@ -163,6 +164,46 @@ fn a_blocked_or_left_out_job_never_has_an_empty_reason() {
             Fate::Run => {}
         }
     }
+}
+
+const READS: &str = "jobs:
+  whole:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: ls
+  sparse:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            src
+            docs/guide/
+      - run: ls
+  none:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: echo ok
+  two:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: src
+      - uses: actions/checkout@v4
+        with:
+          path: other
+";
+
+#[test]
+fn the_files_a_job_reads_follow_its_checkout_steps() {
+    let entries = planned(READS);
+    let reads = |id: &str| entries.iter().find(|e| e.id == id).unwrap().reads.clone();
+    assert_eq!(reads("whole"), ci_cache::Reads::Whole);
+    assert_eq!(reads("sparse"), ci_cache::Reads::Paths(vec!["docs/guide/".to_string(), "src".to_string()]));
+    assert_eq!(reads("none"), ci_cache::Reads::NoFile);
+    assert_eq!(reads("two"), ci_cache::Reads::Whole, "one checkout that takes it all makes the whole tree");
 }
 
 #[test]

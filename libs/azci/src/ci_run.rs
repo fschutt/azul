@@ -79,6 +79,8 @@ pub struct Entry {
     pub caches: Vec<CacheUse>,
     /// It may be left out when it is unchanged: it does not publish or deploy.
     pub cacheable: bool,
+    /// The files of the checkout the job reads.
+    pub reads: ci_cache::Reads,
     /// The print of the job: the same print on a node means the same job. Set before the run starts.
     pub print: Option<String>,
 }
@@ -89,6 +91,32 @@ pub struct CacheUse {
     pub key: String,
     pub restore_keys: Vec<String>,
     pub paths: Vec<String>,
+}
+
+/// The files of the checkout that the steps of a job read: the whole tree when a step takes it all or runs a local action, the paths of
+/// a `sparse-checkout` when every checkout step has them, and no file when the job takes no checkout.
+fn reads_of(planned: Option<&job_run::Plan>) -> ci_cache::Reads {
+    let Some(plan) = planned else { return ci_cache::Reads::Whole };
+    let mut paths: Vec<String> = Vec::new();
+    let mut checkouts = 0;
+    for step in &plan.steps {
+        match &step.act {
+            Act::Checkout { sparse } if sparse.is_empty() => return ci_cache::Reads::Whole,
+            Act::Checkout { sparse } => {
+                checkouts += 1;
+                paths.extend(sparse.iter().cloned());
+            }
+            Act::Opens(_) => return ci_cache::Reads::Whole,
+            _ => {}
+        }
+    }
+    if checkouts == 0 {
+        ci_cache::Reads::NoFile
+    } else {
+        paths.sort();
+        paths.dedup();
+        ci_cache::Reads::Paths(paths)
+    }
 }
 
 /// A job that publishes, deploys or releases is never left out for being unchanged.
@@ -192,6 +220,7 @@ pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verd
                 tool_marks: tool_marks.into_iter().collect(),
                 caches,
                 cacheable,
+                reads: reads_of(planned.as_ref()),
                 print: None,
             }
         })

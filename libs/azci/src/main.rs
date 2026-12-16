@@ -327,8 +327,10 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      directory caches of actions/cache. A job that passed
                                      earlier on the node with the same workflow, the same
                                      files, tools and engine is not started again: the line
-                                     says unchanged since run CODE. A job that publishes or
-                                     deploys always runs. --no-cache runs every job and
+                                     says unchanged since run CODE. The files are those the
+                                     job reads: the checkout, or the paths of its
+                                     sparse-checkout, or none when it takes no checkout. A job
+                                     that publishes or deploys always runs. --no-cache runs every job and
                                      restores no directory cache. A job goes to the node that
                                      holds a directory cache for it, else to the one that ran
                                      it last, else to any free node. Exit 0, or 1 when a job

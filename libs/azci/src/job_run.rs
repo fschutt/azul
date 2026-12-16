@@ -65,7 +65,8 @@ pub enum Act {
     /// `actions/cache`: restore the folders, and save them when the job has passed. `left_out` paths were not below the job's folder.
     Cache { key: String, restore_keys: Vec<String>, paths: Vec<String>, restore: bool, save: bool, left_out: usize },
     Toolchain { command: String },
-    Checkout,
+    /// `actions/checkout`; `sparse` are the paths of its `sparse-checkout`, none when it takes the whole tree.
+    Checkout { sparse: Vec<String> },
     /// Nothing to do, and the reason.
     Skip(String),
     /// A step that publishes: never run.
@@ -221,7 +222,8 @@ fn cache_act(action: &str, with: &std::collections::BTreeMap<String, String>, li
 fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<String, String>, listing: &dircache::Listing) -> Act {
     let is = |name: &str| action == name || action.strip_prefix(name).is_some_and(|rest| rest.starts_with('/'));
     if is("actions/checkout") {
-        return Act::Checkout;
+        let sparse = with.get("sparse-checkout").map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()).unwrap_or_default();
+        return Act::Checkout { sparse };
     }
     if is("actions/download-artifact") {
         let path = with.get("path").cloned().unwrap_or_else(|| ".".to_string());
@@ -888,7 +890,7 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
                 report.reason = why.clone();
                 stopped = halt(options, format!("step {} could not run", planned.number));
             }
-            (Act::Checkout, _) => {
+            (Act::Checkout { .. }, _) => {
                 report.state = StepState::Provided;
                 report.reason = match place {
                     Place::Guest => "the guest has the files git tracks in this checkout".to_string(),

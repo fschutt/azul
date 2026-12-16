@@ -115,7 +115,7 @@ fn state_of(report: &Report, label: &str) -> StepState {
 fn every_step_of_the_job_is_planned_as_what_it_is_here() {
     let (_, plan) = planned(Unknown::Skip);
     let acts: Vec<&Act> = plan.steps.iter().map(|s| &s.act).collect();
-    assert!(matches!(acts[0], Act::Checkout));
+    assert!(matches!(acts[0], Act::Checkout { sparse } if sparse.is_empty()));
     assert!(matches!(acts[1], Act::Toolchain { command } if command == "rustup toolchain install 1.100.1 --profile minimal --no-self-update -c clippy && rustup default 1.100.1"));
     assert!(matches!(acts[2], Act::Download { name: Some(n), path, merge: false, .. } if n == "tool-bin" && path == "dl"));
     assert!(matches!(acts[3], Act::Run { dir: Some(d), env, .. } if d == "sub" && env == &[("LEVEL".to_string(), "high".to_string())]));
