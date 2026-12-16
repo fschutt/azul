@@ -26,6 +26,16 @@ for (const [host, program] of Object.entries(hosts.hosts)) {
   }
 }
 
+// The platforms that the signed manifest of a program has a file for (hosts.json, "builds"): the front page says so.
+const PLATFORM_NAMES = ["x86_64-linux", "aarch64-linux", "x86_64-macos", "aarch64-macos", "x86_64-windows", "aarch64-windows"];
+export function builds(program) {
+  const list = hosts.builds?.[program];
+  if (!Array.isArray(list) || !list.every((name) => PLATFORM_NAMES.includes(name))) {
+    throw new Error(`hosts.json: "builds" has no list of platform names for ${program}`);
+  }
+  return list;
+}
+
 // The check tools the scripts pin: install/check-tools.json, one sha256 per platform. A platform that is not there gets "none".
 export const pins = JSON.parse(readFileSync(join(INSTALL, "check-tools.json"), "utf8"));
 const checks = Object.entries(pins.tools).map(([platform, pin]) => `${platform}=sha256:${pin.sha256}`);
@@ -55,9 +65,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const testKey = flag === "--test-key";
   const table = {};
   for (const [host, program] of Object.entries(hosts.hosts)) {
-    table[host] = { program, sh: fill("install.sh", program, keyFile, testKey), ps1: fill("install.ps1", program, keyFile, testKey) };
+    const sh = fill("install.sh", program, keyFile, testKey);
+    const keyId = /^KEY_ID="([0-9a-f]{32})"$/m.exec(sh)?.[1];
+    if (!keyId) throw new Error(`the script of ${host} has no key id`);
+    table[host] = { program, keyId, builds: builds(program), sh, ps1: fill("install.ps1", program, keyFile, testKey) };
   }
   writeFileSync(join(HERE, "install-scripts.json"), `${JSON.stringify(table, null, 1)}\n`);
-  const id = /^KEY_ID="([0-9a-f]{32})"$/m.exec(Object.values(table)[0].sh)?.[1];
+  const id = Object.values(table)[0].keyId;
   console.log(`install-scripts.json: ${Object.keys(table).join(", ")}; ${testKey ? "TEST key" : "release key"}, key id ${id}`);
 }

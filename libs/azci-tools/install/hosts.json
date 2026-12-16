@@ -4,5 +4,9 @@
     "ci.azlin.io": "azci",
     "proxy.azlin.io": "azproxy"
   },
+  "builds": {
+    "azci": ["x86_64-linux", "aarch64-linux", "aarch64-macos"],
+    "azproxy": []
+  },
   "tools_source": "https://tools.azlin.io/install"
 }
