@@ -21,7 +21,8 @@ fn the_first_argument_leads_to_a_side() {
     assert_eq!(route(&b), Ok(Route::Sync(&b[1..])));
     assert_eq!(route(&args("version")), Ok(Route::Version));
     assert_eq!(route(&args("deliver")), Ok(Route::Deliver(&[])));
-    for bad in ["", "check", "run", "azlin-deliver", "version now", "Deliver"] {
+    assert_eq!(route(&args("")), Ok(Route::Tools(&[])), "a bare azdrive shows the overview of the tools side");
+    for bad in ["check", "run", "azlin-deliver", "version 1", "Deliver"] {
         assert!(route(&args(bad)).is_err(), "{bad}");
     }
 }

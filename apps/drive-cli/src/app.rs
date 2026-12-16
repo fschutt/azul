@@ -36,7 +36,8 @@ pub enum Route<'a> {
     Deliver(&'a [String]),
     /// The arguments after `sync`.
     Sync(&'a [String]),
-    /// The whole command line: the commands for people and scripts ([`crate::tools`]).
+    /// The whole command line: the commands for people and scripts ([`crate::tools`]), and the overview of a bare
+    /// `azdrive`.
     Tools(&'a [String]),
     /// The arguments after `monitor`.
     Monitor(&'a [String]),
@@ -47,7 +48,8 @@ pub enum Route<'a> {
     Version,
 }
 
-/// Reads the first argument (the arguments without the program name).
+/// Reads the first argument (the arguments after the program name). The arguments of a bare `azdrive`
+/// lead to the tools side, which prints the overview of every command.
 ///
 /// # Errors
 ///
@@ -66,7 +68,7 @@ pub fn route(args: &[String]) -> Result<Route<'_>, String> {
         Some("version") if args.len() == 1 => Ok(Route::Version),
         Some(word) if tools::is_tools_word(word) => Ok(Route::Tools(args)),
         Some(other) => Err(format!("unknown command {other}. {USAGE}")),
-        None => Err(USAGE.to_string()),
+        None => Ok(Route::Tools(args)),
     }
 }
 
