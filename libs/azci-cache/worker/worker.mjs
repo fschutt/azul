@@ -59,6 +59,8 @@ const INDEX_MOST_ROWS = 1000;
 const INDEX_SECONDS = 60;
 // The cursor of a page is the last row of the page before it: the key and the signer, `<key>:<signer>`.
 const CURSOR = new RegExp(`^(${KEY}):([0-9a-f]{1,64})$`);
+// The trigger of the keep-warm read (the same text is in wrangler.toml).
+const WARM_CRON = "*/5 * * * *";
 const MOST_CRATES_SHOWN = 20;
 const MISSING = "There is no such entry.";
 // The privacy sentence of the footer of the page (the shared page shell).
@@ -74,6 +76,11 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
+    // every five minutes: one small read keeps the database awake, so that a build after a quiet hour finds it answering at once
+    if (event.cron === WARM_CRON) {
+      ctx.waitUntil(query(env, "SELECT value FROM settings WHERE name = 'format'").catch((error) => console.log(`warm: ${error.message}`)));
+      return;
+    }
     ctx.waitUntil(pruneHits(env).catch((error) => console.log(`hits: ${error.message}`)));
   },
 };

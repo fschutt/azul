@@ -240,6 +240,13 @@ const statusText = await response.text();
 response = await get("/v2/status.json");
 await settle();
 assert.equal(await dbRequests(), 1, "a second status within a minute is answered from memory");
+// the keep-warm cron reads one row of the cache database; the daily cron makes no request to it (it works on the counter database)
+await worker.scheduled({ cron: "*/5 * * * *" }, env, ctx);
+await settle();
+assert.equal(await dbRequests(), 2, "the keep-warm cron is one request to the cache database");
+await worker.scheduled({ cron: "23 3 * * *" }, env, ctx);
+await settle();
+assert.equal(await dbRequests(), 2, "the daily cron makes no request to the cache database");
 assert.equal(response.headers.get("x-azci-queries"), "0");
 assert.equal(response.headers.get("server-timing"), "db;dur=0");
 assert.equal(await response.text(), statusText, "the same JSON");
