@@ -8,6 +8,7 @@
 //                                   keeps its bytes and is cached for good.
 //   GET /v2/pool-list               the pool list in force: the text the release key signed
 //   GET /v2/pool-list.sig           its signature (the binary signature set)
+//                                   both carry an `etag` (the SHA-256 of the bytes) and answer 304 to a matching `if-none-match`
 //   GET /v2/status.json             the fill, the quorum and the counts, as JSON
 //   GET /                           the front page: what this host is, how full it is, what it holds for each crate
 //
@@ -22,6 +23,9 @@
 // statements it sent), 0 and 0 for an answer from memory, so a reader can tell the time of the database from the time of the Worker.
 // The status and the front page ask the database once: their statements go out as ONE pipeline request, and the answer is kept in the cache
 // of the Worker for a minute, so a view of the page or `azci cache stats` pays for a cold database once a minute.
+// The pool list and its signature are ONE entry of that cache for a minute (POOL_LIST_SECONDS): the row of the highest serial holds both, it is
+// read together with the fill in one request, and the two routes answer from the same entry, so the list and the signature a reader
+// receives within that minute are of one serial. A new serial reaches readers within a minute.
 //
 // The Worker reads the database with its read-only token (TURSO_READ_URL, TURSO_READ_TOKEN); the commands of `azci cache` on the
 // machine of the owner hold the read-write token. The reader checks every signature with the release key it holds, and a database or
@@ -37,6 +41,8 @@ const FILL_SECONDS = 60;
 const FRONT_SECONDS = 300;
 // How long the Worker keeps the answer of the status and of the front page (a visitor keeps it for FRONT_SECONDS).
 const STATUS_CACHE_SECONDS = 60;
+// How long the Worker keeps the pool list and its signature (the readers keep them for as long, `max-age=60`).
+const POOL_LIST_SECONDS = 60;
 const MOST_CRATES_SHOWN = 20;
 const MISSING = "There is no such entry.";
 // The privacy sentence of the footer of the page (the shared page shell).
@@ -86,7 +92,7 @@ async function handle(request, env, ctx) {
 async function route(request, env, ctx, pathname) {
   if (pathname === "/") return front(request, env, ctx);
   if (pathname === "/v2/status.json") return status(env, ctx);
-  if (pathname === "/v2/pool-list" || pathname === "/v2/pool-list.sig") return poolList(env, pathname.endsWith(".sig"));
+  if (pathname === "/v2/pool-list" || pathname === "/v2/pool-list.sig") return poolList(request, env, ctx, pathname.endsWith(".sig"));
   const entry = ENTRY.exec(pathname);
   if (entry) return entries(env, ctx, entry[1]);
   const part = PART.exec(pathname);
@@ -167,14 +173,55 @@ async function blobPart(request, env, ctx, id, seq) {
   return found;
 }
 
-async function poolList(env, signature) {
-  const [row] = await query(env, "SELECT serial, text, sig FROM pool_lists ORDER BY serial DESC LIMIT 1");
-  if (!row) return plain(404, "There is no pool list yet.");
-  const headers = { "cache-control": "public, max-age=60", "x-azci-serial": String(row.serial) };
+// The pool list and its signature, from ONE entry of the cache of the Worker: the row of the highest serial, with the SHA-256 tag of each file.
+// When the entry is missing, the row is read in ONE request to the database (together with the fill when that is not known), and the entry
+// is put in the cache in one step, so the list and the signature of an answer are always of the same serial.
+const POOL_SQL = "SELECT serial, text, sig FROM pool_lists ORDER BY serial DESC LIMIT 1";
+
+async function poolPair(env, ctx) {
+  const key = new Request("https://cache.azlin.io/__pool-list");
+  const cached = await caches.default.match(key);
+  if (cached) return cached.json();
+  const statements = [[POOL_SQL]];
+  const fillKnown = (await cachedFill(env)) !== undefined;
+  if (!fillKnown) statements.push([FILL_SQL]);
+  const [[row], settings] = await queryAll(env, statements);
+  if (!fillKnown) keepFill(env, ctx, percentOf(env, settings));
+  if (!row) return null;
+  const pair = {
+    serial: row.serial,
+    text: row.text,
+    sig: row.sig,
+    tag_text: await tagOf(Buffer.from(row.text, "utf8")),
+    tag_sig: await tagOf(Buffer.from(row.sig, "hex")),
+  };
+  ctx.waitUntil(caches.default.put(key, new Response(JSON.stringify(pair), { headers: { "cache-control": `max-age=${POOL_LIST_SECONDS}` } })));
+  return pair;
+}
+
+// The ETag of a file: the SHA-256 of its bytes, as a strong tag.
+async function tagOf(bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return `"${Buffer.from(digest).toString("hex")}"`;
+}
+
+// True when `if-none-match` names the tag (a weak tag counts: this is the weak comparison of RFC 9110) or is `*`.
+function matches(header, tag) {
+  if (!header) return false;
+  if (header.trim() === "*") return true;
+  return header.split(",").some((one) => one.trim().replace(/^W\//, "") === tag);
+}
+
+async function poolList(request, env, ctx, signature) {
+  const pair = await poolPair(env, ctx);
+  if (!pair) return plain(404, "There is no pool list yet.");
+  const tag = signature ? pair.tag_sig : pair.tag_text;
+  const headers = { "cache-control": `public, max-age=${POOL_LIST_SECONDS}`, "x-azci-serial": String(pair.serial), etag: tag };
+  if (matches(request.headers.get("if-none-match"), tag)) return new Response(null, { status: 304, headers });
   if (signature) {
-    return new Response(Buffer.from(row.sig, "hex"), { headers: { ...headers, "content-type": "application/octet-stream" } });
+    return new Response(Buffer.from(pair.sig, "hex"), { headers: { ...headers, "content-type": "application/octet-stream" } });
   }
-  return new Response(row.text, { headers: { ...headers, "content-type": "text/plain; charset=utf-8" } });
+  return new Response(pair.text, { headers: { ...headers, "content-type": "text/plain; charset=utf-8" } });
 }
 
 // How full the database is, as a percent. `null` while no cap is set. every command of `azci cache` that writes records `used_bytes`, so
@@ -196,13 +243,20 @@ function keepFill(env, ctx, percent) {
   );
 }
 
-async function fill(env, ctx) {
+// The percent as this request or the cache of the Worker knows it (`null` while no cap is set), `undefined` when it has to be read.
+async function cachedFill(env) {
   if (env.seen && env.seen.fill !== undefined) return env.seen.fill;
   const cached = await caches.default.match(new Request("https://cache.azlin.io/__fill"));
-  if (cached) {
-    const text = await cached.text();
-    return text === "" ? null : Number(text);
-  }
+  if (!cached) return undefined;
+  const text = await cached.text();
+  const percent = text === "" ? null : Number(text);
+  if (env.seen) env.seen.fill = percent;
+  return percent;
+}
+
+async function fill(env, ctx) {
+  const known = await cachedFill(env);
+  if (known !== undefined) return known;
   const percent = percentOf(env, await query(env, FILL_SQL));
   keepFill(env, ctx, percent);
   return percent;
@@ -311,7 +365,7 @@ function page(data, percent) {
 ${rows}
 </table>
 <h2>How to check it</h2>
-<p><code>azci cache stats</code> prints the id of the release key of your AzCI. <code>azci cache pool-list verify FILE SIG</code> checks a pool list. The plain files are at <code>/v2/pool-list</code> and <code>/v2/pool-list.sig</code>.</p>`;
+<p><code>azci cache stats</code> prints the id of the release key of your AzCI. <code>azci cache pool-list verify FILE SIG</code> checks a pool list. The plain files are at <code>/v2/pool-list</code> and <code>/v2/pool-list.sig</code>. Both answer with an ETag, the SHA-256 of the file, and a request that sends it back in <code>If-None-Match</code> gets a short 304 answer. The host keeps the pair of one serial for a minute, so a new pool list reaches every reader within a minute.</p>`;
   return shell({ host: "cache.azlin.io", about: "the compile cache of AzCI", title: "cache.azlin.io", heading: "The compile cache of AzCI", body, privacy: PRIVACY });
 }
 

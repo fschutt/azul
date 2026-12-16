@@ -82,11 +82,19 @@ const writes = [
 ];
 for (const result of await sql("write-token", writes)) assert.equal(result.type, "ok", JSON.stringify(result));
 
+// The cache of the Worker with a clock: an entry lives for its max-age, and a test moves the clock to let a minute pass.
 const store = new Map();
+let clock = 0;
 globalThis.caches = {
   default: {
-    match: async (request) => store.get(request.url)?.clone(),
-    put: async (request, response) => void store.set(request.url, response),
+    match: async (request) => {
+      const kept = store.get(request.url);
+      return kept && kept.until > clock ? kept.response.clone() : undefined;
+    },
+    put: async (request, response) => {
+      const age = /max-age=(\d+)/.exec(response.headers.get("cache-control") ?? "");
+      store.set(request.url, { response, until: clock + (age ? Number(age[1]) * 1000 : 0) });
+    },
   },
 };
 let allowed = true;
@@ -251,6 +259,83 @@ for (const path of [`/v2/entries/pool/${key}`, `/v2/entries/pool/33-${"00".repea
   timed(await get(path), path);
 }
 assert.equal((await get(`/v2/entries/pool/${key}`)).headers.get("x-azci-queries"), "1", "an entry is one statement (the fill is kept in memory)");
+
+// the pool list and its signature: one entry of the cache of the Worker, read from the database in ONE request, kept for a minute
+const newer = "azci-cache-pool-list 1 suite 3\nnamespace pool\nserial 5\nissued 2\nsigner 00 3 00\n";
+const newerSig = Buffer.from([9, 8, 7, 6, 5, 4]);
+const bytesOf = async (answer) => Buffer.from(await answer.arrayBuffer());
+store.clear();
+clock = 0;
+await fetch(`${url}/__reset`, { method: "POST", body: "{}" });
+response = await get("/v2/pool-list.sig");
+await settle();
+assert.equal(await dbRequests(), 1, "a cold cache reads the pair and the fill in one request to the database, for the signature as well");
+assert.equal(response.headers.get("x-azci-queries"), "2", "the row of the highest serial and the fill");
+assert.equal(response.headers.get("x-azci-serial"), "4");
+assert.ok((await bytesOf(response)).equals(sig));
+const sigTag = response.headers.get("etag");
+assert.match(sigTag, /^"[0-9a-f]{64}"$/);
+response = await get("/v2/pool-list");
+await settle();
+assert.equal(await dbRequests(), 1, "the list comes from the entry that the signature filled");
+assert.equal(response.headers.get("x-azci-queries"), "0");
+assert.equal(await response.text(), list);
+const listTag = response.headers.get("etag");
+assert.match(listTag, /^"[0-9a-f]{64}"$/);
+assert.notEqual(listTag, sigTag);
+assert.equal(response.headers.get("cache-control"), "public, max-age=60");
+// a new serial is published: for a minute both routes still answer the serial they had
+await sql("write-token", [["INSERT INTO pool_lists (serial, text, sig, stored_at) VALUES (5, ?1, ?2, 3)", newer, newerSig.toString("hex")]]);
+const written = await dbRequests();
+clock += 59_000;
+response = await get("/v2/pool-list");
+assert.equal(await response.text(), list);
+assert.equal(response.headers.get("x-azci-serial"), "4");
+response = await get("/v2/pool-list.sig");
+assert.ok((await bytesOf(response)).equals(sig));
+assert.equal(response.headers.get("x-azci-serial"), "4");
+assert.equal(await dbRequests(), written, "no request to the database within the minute");
+// after the minute both answer the new serial, never one of each
+clock += 2_000;
+response = await get("/v2/pool-list.sig");
+await settle();
+assert.equal(response.headers.get("x-azci-serial"), "5");
+assert.ok((await bytesOf(response)).equals(newerSig));
+assert.equal(await dbRequests(), written + 1, "the next minute is one request");
+response = await get("/v2/pool-list");
+assert.equal(response.headers.get("x-azci-serial"), "5");
+assert.equal(await response.text(), newer);
+assert.equal(await dbRequests(), written + 1);
+// the tags: a request that sends the tag of the file it holds gets 304 and no body; a tag of another file gets the file
+const newerTag = response.headers.get("etag");
+assert.notEqual(newerTag, listTag, "a new list has a new tag");
+response = await get("/v2/pool-list", { headers: { "if-none-match": newerTag } });
+assert.equal(response.status, 304);
+assert.equal((await response.text()), "");
+assert.equal(response.headers.get("etag"), newerTag);
+assert.equal(response.headers.get("x-azci-serial"), "5");
+assert.equal(response.headers.get("cache-control"), "public, max-age=60");
+assert.equal(response.headers.get("x-azci-queries"), "0");
+for (const header of [`W/${newerTag}`, `"other", ${newerTag}`, "*"]) {
+  assert.equal((await get("/v2/pool-list", { headers: { "if-none-match": header } })).status, 304, header);
+}
+response = await get("/v2/pool-list", { headers: { "if-none-match": listTag } });
+assert.equal(response.status, 200, "the tag of the old list matches no more");
+assert.equal(await response.text(), newer);
+response = await get("/v2/pool-list.sig", { headers: { "if-none-match": listTag } });
+assert.equal(response.status, 200, "the tag of the list is no tag of the signature");
+const newerSigTag = (await get("/v2/pool-list.sig")).headers.get("etag");
+assert.equal((await get("/v2/pool-list.sig", { headers: { "if-none-match": newerSigTag } })).status, 304);
+// a 304 on a cold cache fills the pair as well
+store.clear();
+await fetch(`${url}/__reset`, { method: "POST", body: "{}" });
+response = await get("/v2/pool-list.sig", { headers: { "if-none-match": newerSigTag } });
+await settle();
+assert.equal(response.status, 304);
+assert.equal(await dbRequests(), 1);
+assert.equal((await get("/v2/pool-list")).headers.get("x-azci-queries"), "0", "the 304 filled the pair");
+await sql("write-token", [["DELETE FROM pool_lists WHERE serial = 5"]]);
+store.clear();
 
 // no write path: any method but GET is refused, and the token the Worker holds cannot write
 for (const method of ["POST", "PUT", "DELETE", "PATCH"]) {
