@@ -623,6 +623,11 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         }
         return Ok(0);
     }
+    if name == "step" {
+        if let Some(why) = crate::step_plan::refusal(rest, &|var| std::env::var(var).ok()) {
+            return Err(why);
+        }
+    }
     let Some(entry) = cache_help::find(name) else {
         return Err(format!("azci cache {name}: not a command (azci cache --help lists them in the order of use)"));
     };
