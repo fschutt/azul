@@ -12,7 +12,8 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::Mutex,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 use azul_crypto::{
@@ -360,6 +361,40 @@ pub trait CacheStore {
     fn take_notes(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The time this store spent in the parts of its answers since the last call, as (name, milliseconds); empty for a store that keeps none.
+    fn take_times(&self) -> Vec<(&'static str, f64)> {
+        Vec::new()
+    }
+}
+
+/// The time spent in the parts of a lookup, kept by name for the line of the hit (microseconds, so that short parts add up).
+#[derive(Default)]
+pub struct Laps(Mutex<BTreeMap<&'static str, u128>>);
+
+impl Laps {
+    /// Adds the time since `since` to the lap `name`.
+    pub fn add(&self, name: &'static str, since: Instant) {
+        self.add_us(name, since.elapsed().as_micros());
+    }
+
+    pub fn add_us(&self, name: &'static str, us: u128) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(name).or_insert(0) += us;
+    }
+
+    /// The laps since the last call, in milliseconds.
+    pub fn take(&self) -> Vec<(&'static str, f64)> {
+        let taken = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        taken.into_iter().map(|(name, us)| (name, us as f64 / 1000.0)).collect()
+    }
+}
+
+/// The names the laps of one `fetch_from` go under.
+struct Timing<'a> {
+    laps: &'a Laps,
+    entries: &'static str,
+    judge: &'static str,
+    blobs: &'static str,
+    digest: &'static str,
 }
 
 /// The store on this machine: `<dir>/v<FORMAT>/entries/<shard>/<key>.json` and `<dir>/v<FORMAT>/blobs/<shard>/<id>`.
@@ -874,6 +909,7 @@ pub struct ChainStore {
     pub strict: bool,
     pub trust: Trust,
     told: RefCell<BTreeSet<String>>,
+    laps: Laps,
 }
 
 impl ChainStore {
@@ -882,8 +918,20 @@ impl ChainStore {
         self.peers.iter().flat_map(|peer| peer.take_notes()).collect()
     }
 
+    /// The time the lookups since the last call spent in each part (this chain and its peers), in milliseconds.
+    pub fn take_times(&self) -> Vec<(&'static str, f64)> {
+        let mut all = self.laps.take();
+        for (name, ms) in self.peers.iter().flat_map(|peer| peer.take_times()) {
+            match all.iter_mut().find(|(have, _)| *have == name) {
+                Some(have) => have.1 += ms,
+                None => all.push((name, ms)),
+            }
+        }
+        all
+    }
+
     pub fn new(local: LocalStore, peers: Vec<Box<dyn CacheStore>>, strict: bool) -> ChainStore {
-        ChainStore { local, peers, strict, trust: Trust::default(), told: RefCell::new(BTreeSet::new()) }
+        ChainStore { local, peers, strict, trust: Trust::default(), told: RefCell::new(BTreeSet::new()), laps: Laps::default() }
     }
 
     /// The same stores with the rules of `trust`: who signs what is saved, which signers are believed.
@@ -906,18 +954,34 @@ impl ChainStore {
     /// The entry of `key` in `store` and the bytes of its files. With `judge` the entry is checked first (signature,
     /// signer in the pool, enough signers that agree) and every file against its digest; no file is written here, so a
     /// refusal leaves none behind.
-    fn fetch_from(store: &dyn CacheStore, key: &str, scope: &str, judge: Option<&Trust>) -> Result<Option<Found>, String> {
+    fn fetch_from(store: &dyn CacheStore, key: &str, scope: &str, judge: Option<&Trust>, timing: Option<&Timing>) -> Result<Option<Found>, String> {
+        let lap = |name: fn(&Timing) -> &'static str, since: Instant| {
+            if let Some(t) = timing {
+                t.laps.add(name(t), since);
+            }
+        };
         let entry = match judge {
-            None => match store.entry(key)? {
-                Some(entry) => entry,
-                None => return Ok(None),
-            },
+            None => {
+                let asked = Instant::now();
+                let got = store.entry(key);
+                lap(|t| t.entries, asked);
+                match got? {
+                    Some(entry) => entry,
+                    None => return Ok(None),
+                }
+            }
             Some(trust) => {
-                let candidates = store.entries(key)?;
+                let asked = Instant::now();
+                let got = store.entries(key);
+                lap(|t| t.entries, asked);
+                let candidates = got?;
                 if candidates.is_empty() {
                     return Ok(None);
                 }
-                match trust.judge(key, candidates) {
+                let judged = Instant::now();
+                let verdict = trust.judge(key, candidates);
+                lap(|t| t.judge, judged);
+                match verdict {
                     Judgement::Use(entry) => entry,
                     Judgement::Disagree(entry, line) => {
                         eprintln!("AzCI: cache peer {}: {line} (the key is marked bad here)", store.label());
@@ -935,13 +999,20 @@ impl ChainStore {
         }
         let mut blobs = Vec::new();
         for output in &entry.outputs {
-            match store.blob(&output.blob)? {
-                Some(data) if blob_matches(&output.blob, &data) => blobs.push(data),
-                Some(_) if judge.is_some() => {
-                    let id = entry.signer.as_ref().map_or("none", |s| s.key_id.as_str());
-                    return Err(Trust::refusal("blob digest", id, &format!("{} is not the file its entry names", output.name)));
-                }
-                _ => return Ok(None),
+            let asked = Instant::now();
+            let got = store.blob(&output.blob);
+            lap(|t| t.blobs, asked);
+            let Some(data) = got? else { return Ok(None) };
+            let checked = Instant::now();
+            let matches = blob_matches(&output.blob, &data);
+            lap(|t| t.digest, checked);
+            if matches {
+                blobs.push(data);
+            } else if judge.is_some() {
+                let id = entry.signer.as_ref().map_or("none", |s| s.key_id.as_str());
+                return Err(Trust::refusal("blob digest", id, &format!("{} is not the file its entry names", output.name)));
+            } else {
+                return Ok(None);
             }
         }
         Ok(Some(Found { entry, blobs, from: store.label(), class: "local" }))
@@ -949,19 +1020,23 @@ impl ChainStore {
 
     /// The entry of `key` in `scope`: here, else at a peer (and then kept here).
     pub fn find(&self, key: &str, scope: &str) -> Result<Option<Found>, String> {
-        if let Some(found) = Self::fetch_from(&self.local, key, scope, None)? {
+        let here = Timing { laps: &self.laps, entries: "local_entries", judge: "local_judge", blobs: "local_blobs", digest: "local_digest" };
+        if let Some(found) = Self::fetch_from(&self.local, key, scope, None, Some(&here))? {
             return Ok(Some(found));
         }
+        let there = Timing { laps: &self.laps, entries: "peer_entries", judge: "peer_judge", blobs: "peer_blobs", digest: "peer_digest" };
         for peer in &self.peers {
             let judge = (!peer.trusted()).then_some(&self.trust);
-            match Self::fetch_from(peer.as_ref(), key, scope, judge) {
+            match Self::fetch_from(peer.as_ref(), key, scope, judge, Some(&there)) {
                 Ok(Some(mut found)) => {
+                    let wrote = Instant::now();
                     if !found.entry.bad {
                         for (output, data) in found.entry.outputs.iter().zip(&found.blobs) {
                             self.local.put_blob(&output.blob, data)?;
                         }
                     }
                     self.local.put_entry(key, &found.entry)?;
+                    self.laps.add("local_write", wrote);
                     found.class = if peer.trusted() { "peer" } else { "pool" };
                     return Ok(Some(found));
                 }
@@ -1030,7 +1105,7 @@ pub fn copy_missing(from: &dyn CacheStore, keys: &[String], to: &dyn CacheStore,
         if to.entry(key)?.is_some() {
             continue;
         }
-        let Some(found) = ChainStore::fetch_from(from, key, scope, None)? else { continue };
+        let Some(found) = ChainStore::fetch_from(from, key, scope, None, None)? else { continue };
         if !found.entry.bad {
             for (output, data) in found.entry.outputs.iter().zip(&found.blobs) {
                 to.put_blob(&output.blob, data)?;

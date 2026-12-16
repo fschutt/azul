@@ -268,6 +268,12 @@ fn an_entry_found_at_a_peer_is_kept_here() {
     let found = chain.find(&key, "team").unwrap().unwrap();
     assert_eq!(found.from, "node b");
     assert_eq!(found.blobs, blobs);
+    // the lookup names the parts its time went to, once
+    let names: Vec<&str> = chain.take_times().iter().map(|(name, _)| *name).collect();
+    for part in ["local_entries", "peer_entries", "peer_blobs", "peer_digest", "local_write"] {
+        assert!(names.contains(&part), "{part} is among {names:?}");
+    }
+    assert!(chain.take_times().is_empty(), "the laps are taken with the call");
     // the second time it is here
     let again = chain.find(&key, "team").unwrap().unwrap();
     assert_eq!(again.from, "local");

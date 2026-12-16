@@ -16,7 +16,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Mutex,
     },
     time::Instant,
@@ -26,7 +26,7 @@ use azul_crypto::sig::VerifyKeys;
 use serde_json::Value;
 
 use crate::{
-    cache::{self, CacheStore, Entry},
+    cache::{self, CacheStore, Entry, Laps},
     cache_encoding, cache_helper,
     cache_store,
     cache_trust::{self, MOST_CANDIDATES, MOST_POOL_LIST_BYTES},
@@ -228,6 +228,10 @@ pub struct HttpStore {
     /// The entries left out because their files take longer to fetch than they took to compile, one line each.
     notes: RefCell<Vec<String>>,
     limited_said: Cell<bool>,
+    /// Where the time of a lookup went in this store: the pool list, the request for the entries, the requests for the files, and the
+    /// microseconds the decoding of the parts took (the parts decode side by side, so this is the work, not the wait).
+    laps: Laps,
+    decode_us: AtomicU64,
 }
 
 fn read_number(path: &Path) -> Option<u64> {
@@ -259,6 +263,8 @@ impl HttpStore {
             declared: RefCell::new(HashMap::new()),
             notes: RefCell::new(Vec::new()),
             limited_said: Cell::new(false),
+            laps: Laps::default(),
+            decode_us: AtomicU64::new(0),
         }
     }
 
@@ -424,6 +430,12 @@ impl HttpStore {
     /// hour. What the remote sends is kept only when the release key of this build signed it and its serial is not lower than
     /// the one seen.
     fn ensure_pool_list(&self) {
+        let started = Instant::now();
+        self.ensure_pool_list_once();
+        self.laps.add("pool_list", started);
+    }
+
+    fn ensure_pool_list_once(&self) {
         if !self.manage_pool_list || self.pool_done.replace(true) {
             return;
         }
@@ -462,7 +474,10 @@ impl HttpStore {
             return Ok(Vec::new());
         }
         self.ensure_pool_list();
-        let Some(reply) = self.get(&format!("/v2/entries/pool/{key}"), MOST_ENTRIES_BYTES)? else { return Ok(Vec::new()) };
+        let asked = Instant::now();
+        let got = self.get(&format!("/v2/entries/pool/{key}"), MOST_ENTRIES_BYTES);
+        self.laps.add("entries_request", asked);
+        let Some(reply) = got? else { return Ok(Vec::new()) };
         let docs: Vec<Value> = serde_json::from_slice(&reply.body).map_err(|e| format!("the entries of {key} are not a JSON list: {e}"))?;
         // the bytes the host stores for each entry (its files, as zstd parts, and its document), in the order of the documents
         let stored: Vec<u64> = reply
@@ -504,6 +519,13 @@ impl HttpStore {
     /// says how many there are; the others are fetched [`PARALLEL_PARTS`] at a time. A 429 on any part ends the fetch of the file: it is
     /// not an error, the crate is compiled.
     fn blob_of(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        let asked = Instant::now();
+        let got = self.blob_parts(id);
+        self.laps.add("blobs_request", asked);
+        got
+    }
+
+    fn blob_parts(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
         if !cache::valid_id(id) {
             return Ok(None);
         }
@@ -540,7 +562,8 @@ impl HttpStore {
             None if at + 1 < parts => Some(cache_encoding::PART_BYTES),
             None => None,
         };
-        let mut data: Vec<u8> = match decode_reply(&first, expected(0)) {
+        let decode_us = &self.decode_us;
+        let mut data: Vec<u8> = match decode_reply(&first, expected(0), decode_us) {
             Ok(bytes) => bytes,
             Err(why) => return Err(self.refuse(id, 0, &why)),
         };
@@ -559,7 +582,7 @@ impl HttpStore {
                                 break;
                             }
                             let result = match fetch_part(sender, remote, id, at) {
-                                Ok(Got::Part(reply)) => decode_reply(&reply, expected(at)).map(|bytes| (bytes, reply.body.len() as u64)).map_err(Fail::Refused),
+                                Ok(Got::Part(reply)) => decode_reply(&reply, expected(at), decode_us).map(|bytes| (bytes, reply.body.len() as u64)).map_err(Fail::Refused),
                                 Ok(Got::Missing) => Err(Fail::Missing),
                                 Ok(Got::Limited) => Err(Fail::Limited),
                                 Err(why) => Err(Fail::Failed(why)),
@@ -643,7 +666,14 @@ fn fetch_part(sender: &dyn Sender, remote: &Remote, id: &str, at: usize) -> Resu
 
 /// The plain bytes of the answer for a part: its encoding and the size it says it holds come from the headers, the size must be
 /// the one the file needs when that is known, and the decoder writes no more than that.
-fn decode_reply(reply: &Reply, expected: Option<usize>) -> Result<Vec<u8>, String> {
+fn decode_reply(reply: &Reply, expected: Option<usize>, decode_us: &AtomicU64) -> Result<Vec<u8>, String> {
+    let started = Instant::now();
+    let decoded = decode_reply_bytes(reply, expected);
+    decode_us.fetch_add(u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX), Ordering::Relaxed);
+    decoded
+}
+
+fn decode_reply_bytes(reply: &Reply, expected: Option<usize>) -> Result<Vec<u8>, String> {
     let encoding = reply.header("x-azci-encoding").map_or(cache_encoding::IDENTITY, str::trim);
     // a part that names no size holds what it has, if it is stored plain
     let plain = match reply.header("x-azci-plain-size").map(|p| p.trim().parse::<usize>()) {
@@ -695,6 +725,11 @@ impl CacheStore for HttpStore {
 
     fn put_entry(&self, _key: &str, _entry: &Entry) -> Result<(), String> {
         Ok(())
+    }
+
+    fn take_times(&self) -> Vec<(&'static str, f64)> {
+        self.laps.add_us("decode_cpu", u128::from(self.decode_us.swap(0, Ordering::Relaxed)));
+        self.laps.take()
     }
 
     fn take_notes(&self) -> Vec<String> {

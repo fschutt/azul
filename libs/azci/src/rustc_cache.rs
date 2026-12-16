@@ -1207,10 +1207,14 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
         }
     };
     let crate_name = prepared.call.crate_name.clone();
+    let prepare_ms = started.elapsed().as_millis();
+    let looked = Instant::now();
+    let mut asked = 0;
     // the key that found the entry is the key it is kept under
     let mut found_key = prepared.key.clone();
     let mut found = None;
     for key in [&prepared.key, &prepared.cargo_key, &prepared.all_key] {
+        asked += 1;
         match chain.find(key, &config.scope) {
             Ok(Some(entry)) => {
                 found_key = key.clone();
@@ -1227,6 +1231,8 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
             }
         }
     }
+    let lookup_ms = looked.elapsed().as_millis();
+    let laps = chain.take_times();
     // entries of the shared cache that were left out because their files take longer to fetch than they took to compile
     let slow = chain.take_notes();
     for note in &slow {
@@ -1241,11 +1247,16 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
     }
     let verify = found.as_ref().is_some_and(|_| sampled(config, &prepared.key));
     if let Some(found) = found.as_ref().filter(|_| !verify) {
+        let replayed = Instant::now();
         match replay(&prepared, found) {
             Ok(()) => {
+                let replay_ms = replayed.elapsed().as_millis();
                 let took = started.elapsed().as_millis();
                 let saved = i128::from(found.entry.compile_ms) - took as i128;
-                log_event(config, "hit", &crate_name, took, &format!("from {} saved_ms={saved}", found.from));
+                // where the time of the hit went, from the start of the wrapper to the files written: the parts come before `saved_ms`, which the tally reads
+                let parts: String = laps.iter().map(|(name, ms)| format!(" {name}_ms={ms:.1}")).collect();
+                let note = format!("from {} lookups={asked} prepare_ms={prepare_ms} lookup_ms={lookup_ms}{parts} replay_ms={replay_ms} saved_ms={saved}", found.from);
+                log_event(config, "hit", &crate_name, took, &note);
                 write_row(config, &prepared, cache_meta::Event::Hit, &found_key, &found.entry, took, found.class, true);
                 return 0;
             }

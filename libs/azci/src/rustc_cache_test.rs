@@ -661,7 +661,14 @@ fn a_peer_that_has_the_entry_saves_the_compile() {
     assert_eq!(other.run(), 0);
     assert_eq!(b.compiles(), count, "the peer had the entry, nothing was compiled");
     assert_eq!(other.events(), vec!["hit"]);
-    assert!(fs::read_to_string(&other.config.log).unwrap().contains("from node near"));
+    let log = fs::read_to_string(&other.config.log).unwrap();
+    assert!(log.contains("from node near"));
+    // the hit says where its time went, and the number the tally reads stays last
+    for part in ["lookups=1", "prepare_ms=", "lookup_ms=", "peer_blobs_ms=", "replay_ms="] {
+        assert!(log.contains(part), "{part} is in {log}");
+    }
+    assert_eq!(tally(&log).hits, 1);
+    assert!(log.trim_end().rsplit(' ').next().unwrap().starts_with("saved_ms="));
     assert_eq!(other.chain.local.keys().len(), 1);
 }
 
