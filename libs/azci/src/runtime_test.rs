@@ -12,16 +12,15 @@ fn the_store_names_each_system_by_its_target() {
 }
 
 #[test]
-fn the_release_has_a_file_for_each_system_it_ships_and_names_the_gap_of_an_intel_mac() {
-    assert_eq!(release_for("macos", "aarch64").unwrap().0, "wasmer-darwin-arm64.tar.gz");
-    assert_eq!(release_for("linux", "x86_64").unwrap().0, "wasmer-linux-amd64.tar.gz");
-    assert_eq!(release_for("linux", "aarch64").unwrap().0, "wasmer-linux-aarch64.tar.gz");
-    let intel = release_for("macos", "x86_64").unwrap_err();
-    assert!(intel.contains("no release for an Intel Mac"), "{intel}");
+fn a_system_without_an_engine_in_the_store_says_so_and_names_no_other_source() {
+    let intel = no_engine_for("macos", "x86_64");
+    assert!(intel.starts_with("the tool store has no Wasmer for this machine yet"), "{intel}");
     assert!(intel.contains("AZCI_WASMER"), "{intel}");
-    assert!(intel.contains(WASMER_VERSION), "{intel}");
-    let other = release_for("freebsd", "x86_64").unwrap_err();
-    assert!(other.contains("no pinned Wasmer for freebsd x86_64"), "{other}");
+    let other = no_engine_for("freebsd", "x86_64");
+    assert!(other.contains("no Wasmer for freebsd x86_64"), "{other}");
+    for text in [&intel, &other] {
+        assert!(!text.to_ascii_lowercase().contains("github"), "{text}");
+    }
 }
 
 #[test]
@@ -66,14 +65,18 @@ fn the_patch_set_of_a_wasmer_from_the_store_is_kept_apart_from_its_patch_lines_a
 }
 
 #[test]
-fn the_manifest_pins_the_engine_of_each_linux_target_by_a_whole_digest() {
-    for target in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"] {
+fn the_manifest_pins_the_engine_of_each_target_by_a_whole_digest() {
+    for target in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"] {
         let pin = pinned_in(MANIFEST, target).unwrap_or_else(|| panic!("no pin for {target}"));
         let hex = pin.strip_prefix("sha384:").unwrap();
         assert_eq!(hex.len(), 96, "{pin}");
         assert!(hex.chars().all(|c| c.is_ascii_hexdigit()), "{pin}");
     }
     assert_eq!(pinned_in(MANIFEST, "riscv64-unknown-linux-gnu"), None);
+    // every system that has a target has a pin: a machine never needs another source
+    for (os, cpu) in [("linux", "x86_64"), ("linux", "aarch64"), ("macos", "aarch64")] {
+        assert!(pinned_in(MANIFEST, target(os, cpu).unwrap()).is_some(), "{os} {cpu}");
+    }
 }
 
 #[test]

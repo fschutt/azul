@@ -93,15 +93,15 @@ engines = wasmer.get("engines", {})
 if not engines:
     fail("tools.json wasmer: engines is missing (the sha384 of the patched engine of each target)")
 for target, e in engines.items():
-    if set(e) != {"size", "sha384", "built_in_run", "regress_run"}:
-        fail(f"tools.json wasmer engines {target}: needs exactly size, sha384, built_in_run and regress_run")
+    if not {"size", "sha384"} <= set(e) or not set(e) <= {"size", "sha384", "built_in_run", "regress_run", "note"} or ("built_in_run" in e) != ("regress_run" in e):
+        fail(f"tools.json wasmer engines {target}: needs size and sha384, the two run ids together, and may have a note")
         continue
     if len(e["sha384"]) != 96 or any(c not in hexdigits for c in e["sha384"]):
         fail(f"tools.json wasmer engines {target}: sha384 is not 96 lower-case hex characters")
     if not isinstance(e["size"], int) or e["size"] < 1_000_000:
         fail(f"tools.json wasmer engines {target}: size is not a byte count")
     for k in ("built_in_run", "regress_run"):
-        if not isinstance(e[k], int) or e[k] < 1_000_000_000:
+        if k in e and (not isinstance(e[k], int) or e[k] < 1_000_000_000):
             fail(f"tools.json wasmer engines {target}: {k} is not a run id")
 print(f"tools.json: the patched wasmer has a pinned sha384 for {len(engines)} targets ({', '.join(sorted(engines))})")
 ids = {p["id"] for p in patches["patches"]}

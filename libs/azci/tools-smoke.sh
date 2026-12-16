@@ -5,7 +5,7 @@
 #   bash libs/azci-tools-smoke.sh <AzCI built with --features test-hooks>
 # The keyring is a file and HOME a folder under target/, so neither the system keyring nor
 # ~/.azlin is touched. The master is an empty folder: nothing is fetched from the internet
-# but Wasmer's official release (once) and the package of grep.
+# but Wasmer from the tool store (once, with AZCI_MASTER_URL unset for that one command) and the package of grep.
 set -euo pipefail
 azci="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -21,10 +21,11 @@ git init -q .
 echo "tracked file" > input.txt
 git add input.txt
 
-echo "== Wasmer: the master has none, so the official release is the way out"
-"$azci" setup 2> "$base/setup.log"
+echo "== Wasmer: from the tool store, the only source"
+env -u AZCI_MASTER_URL "$azci" setup 2> "$base/setup.log"
 cat "$base/setup.log"
-grep -q 'taking the official release' "$base/setup.log"
+grep -q 'tools: no Wasmer here yet' "$base/setup.log"
+if grep -qi 'github' "$base/setup.log"; then echo "the setup named github"; exit 1; fi
 wasmer="$AZCI_HOME/wasmer/7.6.0/bin/wasmer"
 test -x "$wasmer"
 
