@@ -86,5 +86,5 @@ pub const MAX_RELEASE_BYTES: u64 = 256 << 20;
 pub const MIN_RELEASE_BYTES: u64 = 1 << 20;
 /// The signed record of a release, as text.
 pub const MAX_RELEASE_RECORD: usize = 64 << 10;
-/// The releases (one for each target) a member says it holds.
-pub const MAX_RELEASES: usize = 8;
+/// The releases (one for each kind: a target, and for x86_64 a target at each of its three processor levels) a member says it holds.
+pub const MAX_RELEASES: usize = 24;

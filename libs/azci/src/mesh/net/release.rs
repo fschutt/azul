@@ -3,6 +3,10 @@
 //! checks the signature against the owner key of its list, the size and the hash, runs the new file once with `--version`, and
 //! only then swaps it for the running one. The old file stays beside it as `azci.prev`.
 //!
+//! A file for x86_64 is made for one processor level (`artifact.rs`), and its kind is the target with the level:
+//! `x86_64-unknown-linux-musl-x86-64-v3`. A member asks for the kinds its processor runs, the best first, and takes the first
+//! record that is newer than its program. When the new file stops on an illegal instruction it asks for the next lower kind.
+//!
 //! Nothing is installed by itself: `azci update` shows what is there, `azci update --apply` swaps the file of this machine. A file
 //! that a package manager owns is never touched. Every member that has a record serves it onward, so a machine that cannot reach
 //! the founder takes it from another member. A record of an older version than the one running is not applied (no downgrade).
@@ -16,6 +20,8 @@ use std::{
 };
 
 use serde_json::{json, Value};
+
+use crate::artifact;
 
 use super::{
     blobs,
@@ -34,6 +40,10 @@ pub struct Release {
     pub size: u64,
     pub issued: u64,
 }
+
+/// What `install` says when the new file stopped on an illegal instruction (the processor lacks a feature the file needs): the caller
+/// takes the next lower processor level.
+pub const ILLEGAL_INSTRUCTION: &str = "an illegal instruction";
 
 /// The kind of machine this program is for.
 pub fn target() -> &'static str {
@@ -328,6 +338,19 @@ pub fn owned_by(exe: &Path) -> Option<&'static str> {
     OWNERS.iter().find(|(prefix, _)| text.starts_with(prefix)).map(|(_, who)| *who)
 }
 
+/// Whether the process was stopped by the signal SIGILL (4).
+fn stopped_by_illegal_instruction(status: &std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal() == Some(4)
+    }
+    #[cfg(not(unix))]
+    {
+        status.code() == Some(0xC000_001Du32 as i32)
+    }
+}
+
 /// Swaps the program at `exe` for `file`: the file is copied beside it, run once with `--version` (which must say `azci <version>`,
 /// with or without the build part `+g<commit>` after the version),
 /// the running one becomes `<exe>.prev`, the new one takes its name. Any failure leaves `exe` as it was. The path of the old file is
@@ -354,6 +377,9 @@ pub fn install(file: &Path, exe: &Path, release: &Release) -> Result<PathBuf, St
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
         Ok(out) => {
             let _ = fs::remove_file(&new);
+            if stopped_by_illegal_instruction(&out.status) {
+                return Err(format!("the new file stopped on {ILLEGAL_INSTRUCTION}: its processor level is above this one; the program is unchanged"));
+            }
             return Err(format!("the new file does not run here (exit {}); nothing was changed", out.status));
         }
         Err(e) => {
@@ -425,7 +451,17 @@ pub fn states(machines: &[Value]) -> Vec<Value> {
             let text = |key: &str| m.get(key).and_then(Value::as_str);
             let (name, azci, target) = (text("name").unwrap_or("?"), text("azci"), text("target"));
             let this = m.get("this_machine").and_then(Value::as_bool) == Some(true);
-            let held = target.and_then(|t| latest.get(t));
+            // the newest of the kinds of this machine's target: the file of each processor level has the version of the release
+            let held = target.and_then(|t| {
+                latest
+                    .iter()
+                    .filter(|(kind, _)| artifact::split_kind(kind).0 == t)
+                    .map(|(_, held)| held)
+                    .fold(None::<&(String, String)>, |best, held| match best {
+                        Some(best) if !newer(&held.0, &best.0) => Some(best),
+                        _ => Some(held),
+                    })
+            });
             let (state, why) = if m.get("online").and_then(Value::as_bool) != Some(true) {
                 ("offline", text("why").map(str::to_string))
             } else if target.is_none() {

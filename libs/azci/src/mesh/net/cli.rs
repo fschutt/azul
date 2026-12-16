@@ -833,7 +833,7 @@ fn update_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     } else if let Some(m) = behind.first() {
         crate::say(&format!("Next: azci update --apply   (on {}, which runs {}; the mesh holds {})", text(m, "name"), text(m, "azci"), text(m, "latest")));
     } else if nothing_held && Home::open().is_ok_and(|home| home.owner_key_file().is_file()) {
-        crate::say("Next: azci update --publish FILE   (the azci file for each kind of machine; the name azci-<target> says which)");
+        crate::say("Next: azci update --publish FILE   (the azci file for each kind of machine; the name azci-<target> says which, with the level at the end for x86_64)");
     }
     Ok(0)
 }
@@ -844,9 +844,12 @@ fn publish_release(file: &str, version: Option<String>, target: Option<String>, 
     let file = std::path::absolute(file).map_err(s)?;
     let name = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let target = target.or_else(|| release::target_of_file_name(&name)).unwrap_or_else(|| release::target().to_string());
+    // This machine can ask the file for its version when the file is for its target, at a processor level that it runs (or at none).
+    let (family, level) = crate::artifact::split_kind(&target);
+    let runs_here = family == release::target() && level.is_none_or(|level| crate::artifact::Machine::here().is_some_and(|machine| machine.baselines.contains(&level)));
     let version = match version {
         Some(version) => version,
-        None if target == release::target() => release::version_of(&file)?,
+        None if runs_here => release::version_of(&file)?,
         None => return Err(format!("name the version with --version: this machine cannot run a file for {target}")),
     };
     let (_, published) = release::publish(&home, &owner, &file, &version, &target)?;
@@ -879,44 +882,67 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     }
     let relay = settings::load(store).relay;
     let rt = runtime()?;
+    // The kinds of file this machine takes, the best processor level first (`artifact::release_kinds`).
+    let baselines = crate::artifact::Machine::here().map(|machine| machine.baselines).unwrap_or_default();
+    let kinds = crate::artifact::release_kinds(mine, &baselines);
     let (got, notes) = rt.block_on(async {
         let bound = endpoint::bind(&identity, relay.as_deref(), Lan::Look).await?;
         let blob_store = BlobStore::open(home.blobs_dir())?;
-        let mut got: Option<(release::Release, Value, String)> = None;
+        let mut got: Option<(release::Release, Value, String, std::path::PathBuf)> = None;
         let mut notes: Vec<String> = Vec::new();
-        for target in &targets {
-            let attempt = async {
-                let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &target.hints).await?;
-                let Some(envelope) = client::ask_release(&conn, mine).await? else {
-                    conn.close(0u32.into(), b"none");
-                    return Ok::<_, String>(None);
-                };
-                let found = release::Release::open(&envelope, &pinned)?;
-                if found.target != mine || !release::newer(&found.version, current) {
-                    conn.close(0u32.into(), b"none");
-                    return Ok(None);
+        let mut failure: Option<String> = None;
+        'kinds: for (at, kind) in kinds.iter().enumerate() {
+            for target in &targets {
+                let attempt = async {
+                    let conn = endpoint::connect(&bound.endpoint, target.endpoint_id()?, &target.hints).await?;
+                    let Some(envelope) = client::ask_release(&conn, kind).await? else {
+                        conn.close(0u32.into(), b"none");
+                        return Ok::<_, String>(None);
+                    };
+                    let found = release::Release::open(&envelope, &pinned)?;
+                    if found.target != *kind || !release::newer(&found.version, current) {
+                        conn.close(0u32.into(), b"none");
+                        return Ok(None);
+                    }
+                    blobs::fetch(&conn, &blob_store, &[blobs::Want { id: found.id.clone(), size: found.size }], &mut |_done: u64, _total: u64| {}).await?;
+                    conn.close(0u32.into(), b"done");
+                    Ok(Some((found, envelope)))
                 }
-                blobs::fetch(&conn, &blob_store, &[blobs::Want { id: found.id.clone(), size: found.size }], &mut |_done: u64, _total: u64| {}).await?;
-                conn.close(0u32.into(), b"done");
-                Ok(Some((found, envelope)))
-            }
-            .await;
-            match attempt {
-                Ok(Some((found, envelope))) => {
-                    got = Some((found, envelope, target.name.clone()));
-                    break;
+                .await;
+                match attempt {
+                    Ok(Some((found, envelope))) => {
+                        let blob = blob_store.path(&found.id);
+                        match release::install(&blob, &exe, &found) {
+                            Ok(prev) => {
+                                got = Some((found, envelope, target.name.clone(), prev));
+                                break 'kinds;
+                            }
+                            Err(why) if why.contains(release::ILLEGAL_INSTRUCTION) && at + 1 < kinds.len() => {
+                                let _ = std::fs::remove_file(&blob);
+                                eprintln!("AzCI: the file for {kind} stopped on {}; taking {}", release::ILLEGAL_INSTRUCTION, kinds[at + 1]);
+                                continue 'kinds;
+                            }
+                            Err(why) => {
+                                failure = Some(why);
+                                break 'kinds;
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(why) => notes.push(format!("{}: {why}", target.name)),
                 }
-                Ok(None) => {}
-                Err(why) => notes.push(format!("{}: {why}", target.name)),
             }
         }
         bound.endpoint.close().await;
-        Ok::<_, String>((got, notes))
+        match failure {
+            Some(why) => Err(why),
+            None => Ok::<_, String>((got, notes)),
+        }
     })?;
     for note in &notes {
         eprintln!("AzCI: {note}");
     }
-    let Some((found, envelope, from)) = got else {
+    let Some((found, envelope, from, prev)) = got else {
         if json_out {
             crate::say(&json!({"v": 1, "ok": true, "updated": false, "version": current, "target": mine, "why": "no member holds a newer release for this machine", "notes": notes}).to_string());
         } else {
@@ -924,9 +950,8 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
         }
         return Ok(0);
     };
-    let blob = BlobStore::open(home.blobs_dir())?.path(&found.id);
-    let prev = release::install(&blob, &exe, &found)?;
     // this machine holds it now and hands it on
+    let blob = BlobStore::open(home.blobs_dir())?.path(&found.id);
     let _ = release::keep(&home, &envelope, &found, Some(&blob));
     let _ = std::fs::remove_file(&blob);
     if json_out {

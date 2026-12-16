@@ -82,6 +82,7 @@ fn the_build_part_is_not_part_of_the_version() {
 fn targets_and_versions_are_words_of_a_file_name() {
     assert!(valid_target("x86_64-unknown-linux-musl"));
     assert!(valid_target("aarch64-apple-darwin"));
+    assert!(valid_target("x86_64-unknown-linux-musl-x86-64-v3"), "the kind of a file of a processor level");
     for bad in ["", "ab", "X86", "a/b", "a b", "..", &"a".repeat(65)] {
         assert!(!valid_target(bad), "{bad:?}");
     }
@@ -96,6 +97,8 @@ fn targets_and_versions_are_words_of_a_file_name() {
 fn a_machine_takes_the_file_of_its_system_and_cpu() {
     assert!(target_fits("linux", "x86_64", "x86_64-unknown-linux-musl"));
     assert!(target_fits("linux", "x86_64", "x86_64-unknown-linux-gnu"));
+    assert!(target_fits("linux", "x86_64", "x86_64-unknown-linux-musl-x86-64-v2"), "a kind with a processor level is a file of its system");
+    assert!(!target_fits("linux", "aarch64", "x86_64-unknown-linux-musl-x86-64-v2"));
     assert!(!target_fits("linux", "x86_64", "aarch64-unknown-linux-musl"));
     assert!(target_fits("macos", "aarch64", "aarch64-apple-darwin"));
     assert!(!target_fits("macos", "aarch64", "x86_64-apple-darwin"));
@@ -151,6 +154,24 @@ fn the_founder_publishes_and_every_record_is_found_again() {
     assert_eq!(said["x86_64-unknown-linux-musl"]["version"], "0.1.1");
     assert_eq!(said["x86_64-unknown-linux-musl"]["id"], published.id.as_str());
     assert!(load(&home, &owner_keys(&Owner::generate().unwrap()), "x86_64-unknown-linux-musl").is_err(), "another owner's key does not open it");
+}
+
+#[test]
+fn the_file_of_each_processor_level_is_its_own_record() {
+    let (home, owner, file) = founded("release-levels");
+    let keys = owner_keys(&owner);
+    let (v2, v3) = ("x86_64-unknown-linux-musl-x86-64-v2", "x86_64-unknown-linux-musl-x86-64-v3");
+    publish(&home, &owner, &file, "0.1.1", v2).unwrap();
+    publish(&home, &owner, &file, "0.1.1", v3).unwrap();
+    assert_eq!(load(&home, &keys, v2).unwrap().unwrap().1.target, v2);
+    assert_eq!(load(&home, &keys, v3).unwrap().unwrap().1.target, v3);
+    assert!(load(&home, &keys, "x86_64-unknown-linux-musl").unwrap().is_none(), "no record without a level");
+    let said = summary(&home, &keys);
+    assert_eq!(said[v2]["version"], "0.1.1");
+    assert_eq!(said[v3]["version"], "0.1.1");
+    // a record is kept for its own kind only
+    let (envelope, _) = load(&home, &keys, v2).unwrap().unwrap();
+    assert_ne!(Release::open(&envelope, &keys).unwrap().target, v3);
 }
 
 #[test]
@@ -260,6 +281,24 @@ mod swap {
     }
 
     #[test]
+    fn a_file_that_stops_on_an_illegal_instruction_says_so_and_changes_nothing() {
+        let dir = scratch("release-illegal");
+        let exe = program(&dir, "azci", "0.1.0");
+        let new = dir.join("downloaded");
+        fs::write(&new, "#!/bin/sh\nkill -ILL $$\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).unwrap();
+        let why = install(&new, &exe, &release("0.1.1")).unwrap_err();
+        assert!(why.contains(ILLEGAL_INSTRUCTION) && why.contains("the program is unchanged"), "{why}");
+        assert!(fs::read_to_string(&exe).unwrap().contains("0.1.0"));
+        assert!(!dir.join("azci.new").exists());
+        // a file that does not run for another reason does not say it
+        fs::write(&new, "#!/bin/sh\nexit 3\n").unwrap();
+        let other = install(&new, &exe, &release("0.1.1")).unwrap_err();
+        assert!(!other.contains(ILLEGAL_INSTRUCTION), "{other}");
+    }
+
+    #[test]
     fn a_file_that_does_not_run_changes_nothing() {
         let dir = scratch("release-broken");
         let exe = program(&dir, "azci", "0.1.0");
@@ -301,4 +340,23 @@ fn every_machine_is_compared_with_the_newest_release_of_its_target() {
     assert_eq!(by("gone")["state"], "offline");
     assert_eq!(by("gone")["why"], "no answer within 8 seconds");
     assert!(by("gone")["azci"].is_null());
+}
+
+#[test]
+fn a_machine_is_compared_with_the_newest_file_of_any_processor_level_of_its_target() {
+    let held = |kind: &str, version: &str| json!({ kind: {"version": version, "id": "sha384:x"} });
+    let machines = vec![
+        json!({"name": "box", "online": true, "this_machine": false, "azci": "0.1.1", "target": "x86_64-unknown-linux-musl",
+               "releases": held("x86_64-unknown-linux-musl-x86-64-v2", "0.1.1")}),
+        json!({"name": "pc2", "online": true, "this_machine": false, "azci": "0.1.0", "target": "x86_64-unknown-linux-musl", "releases": {}}),
+        json!({"name": "gnu", "online": true, "this_machine": false, "azci": "0.1.0", "target": "x86_64-unknown-linux-gnu", "releases": {}}),
+        json!({"name": "arm", "online": true, "this_machine": false, "azci": "0.1.0", "target": "aarch64-unknown-linux-musl", "releases": {}}),
+    ];
+    let states = states(&machines);
+    let by = |name: &str| states.iter().find(|s| s["name"] == name).unwrap().clone();
+    assert_eq!(by("box")["state"], "current");
+    assert_eq!(by("pc2")["state"], "behind");
+    assert_eq!(by("pc2")["why"], "0.1.1 is held by box");
+    assert_eq!(by("gnu")["state"], "no-release", "a file of musl is no file of gnu");
+    assert_eq!(by("arm")["state"], "no-release", "a file of x86_64 is no file of arm64");
 }
