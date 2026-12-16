@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use super::*;
 use crate::cache::{blob_id, id_of, CacheStore, ChainStore, LocalStore, Meta, Output, Producer};
@@ -317,33 +317,71 @@ fn a_message_of_the_mesh_never_verifies_as_an_entry_and_an_entry_never_as_a_mess
 }
 
 #[test]
-fn the_pool_list_must_be_signed_by_the_release_key_and_never_go_back_in_epoch() {
+fn the_pool_list_is_a_text_file_the_release_key_signed_and_never_goes_back_in_serial() {
     let w = world("pool-list", 2);
     let keys: Vec<VerifyKeys> = w.writers.iter().map(Signing::verify_keys).collect();
-    let text = make_pool_list(&w.release.keys, 3, 500, &keys).unwrap();
+    let (text, sig) = make_pool_list(&w.release.keys, 3, 500, &keys).unwrap();
+    // the label is the first line, and the domain is the one of the release helper
+    assert!(text.starts_with("azci-cache-pool-list 1 suite 3\nnamespace pool\nserial 3\nissued 500\nsigner "), "{text:.120}");
+    assert_eq!(DOMAIN_POOL, "azlin-install-manifest v1");
+    assert_eq!(text.lines().count(), 6);
     let release = w.release.verify_keys();
-    let pool = parse_pool_list(&text, &release, 0).unwrap();
+    let pool = verify_pool_list(text.as_bytes(), &sig, &release, 0).unwrap();
     assert_eq!((pool.epoch, pool.issued_s), (3, 500));
     assert_eq!(pool.ids().len(), 2);
     assert!(pool.key(w.writers[0].key_id()).is_some());
     // another key signed it
     let other = Signing::generate().unwrap();
-    let why = parse_pool_list(&text, &other.verify_keys(), 0).unwrap_err();
+    let why = verify_pool_list(text.as_bytes(), &sig, &other.verify_keys(), 0).unwrap_err();
     assert!(why.contains("not signed by the release key") && why.contains(other.key_id()), "{why}");
-    // a signer who is not who the list says is refused
-    let body = json!({
-        "namespace": POOL_SCOPE, "epoch": 4, "issued": 500,
-        "signers": [{ "id": "0".repeat(32), "suite": 3, "keys": encode_hex(&keys[0].to_bytes()) }],
-    });
-    let forged = seal_pool_list(&w.release.keys, &body.to_string()).unwrap();
-    let why = parse_pool_list(&forged, &release, 0).unwrap_err();
+    // one changed byte of the text
+    let changed = text.replacen("issued 500", "issued 501", 1);
+    assert!(verify_pool_list(changed.as_bytes(), &sig, &release, 0).unwrap_err().contains("not signed by the release key"));
+    // a signer who is not who the list says is refused, even when the release key signed it
+    let id = w.writers[0].key_id();
+    let forged = text.replacen(id, &"0".repeat(32), 1);
+    let forged_sig = seal_pool_list(&w.release.keys, forged.as_bytes()).unwrap();
+    let why = verify_pool_list(forged.as_bytes(), &forged_sig, &release, 0).unwrap_err();
     assert!(why.contains("is not a suite 3 key of that id"), "{why}");
-    // an older epoch than one seen
-    let why = parse_pool_list(&text, &release, 4).unwrap_err();
-    assert!(why.contains("epoch 3"), "{why}");
-    // too many signers
+    // a list under another label, and one with more lines than the format has
+    for wrong in [text.replacen("azci-cache-pool-list 1", "azlin-install-manifest 1", 1), format!("{text}extra 1\n"), text.replacen("namespace pool", "namespace team", 1)] {
+        let wrong_sig = seal_pool_list(&w.release.keys, wrong.as_bytes()).unwrap();
+        assert!(verify_pool_list(wrong.as_bytes(), &wrong_sig, &release, 0).is_err(), "{wrong:.80}");
+    }
+    // an older serial than one seen
+    let why = verify_pool_list(text.as_bytes(), &sig, &release, 4).unwrap_err();
+    assert!(why.contains("serial 3"), "{why}");
+    // too many signers, no signers, a signer twice
     let many: Vec<VerifyKeys> = (0..=MOST_POOL_SIGNERS).map(|_| w.writers[0].verify_keys()).collect();
-    assert!(make_pool_list(&w.release.keys, 1, 1, &many).unwrap_err().contains("more than a pool list holds"));
+    assert!(pool_list_text(1, 1, &many).unwrap_err().contains("more than a pool list holds"));
+    assert!(pool_list_text(1, 1, &[]).is_err() && pool_list_text(0, 1, &keys).is_err());
+    assert!(pool_list_text(1, 1, &[keys[0].clone(), keys[0].clone()]).unwrap_err().contains("named twice"));
+}
+
+#[test]
+fn the_pool_list_of_two_files_keeps_the_highest_serial_seen() {
+    let w = world("pool-files", 1);
+    let dir = folder("pool-files");
+    let path = dir.join("pool-list");
+    let epoch = dir.join("pool-epoch");
+    let release = w.release.verify_keys();
+    let keys = vec![w.writers[0].verify_keys()];
+    let (text, sig) = make_pool_list(&w.release.keys, 5, 10, &keys).unwrap();
+    // the text without its signature file
+    fs::write(&path, &text).unwrap();
+    let why = pool_from_files(&path, &epoch, &release).unwrap_err();
+    assert!(why.contains("pool-list.sig"), "{why}");
+    fs::write(signature_path(&path), &sig).unwrap();
+    assert_eq!(pool_from_files(&path, &epoch, &release).unwrap().epoch, 5);
+    assert_eq!(fs::read_to_string(&epoch).unwrap(), "5");
+    // a validly signed older list is refused afterwards
+    let (older, older_sig) = make_pool_list(&w.release.keys, 4, 10, &keys).unwrap();
+    fs::write(&path, &older).unwrap();
+    fs::write(signature_path(&path), &older_sig).unwrap();
+    assert!(pool_from_files(&path, &epoch, &release).unwrap_err().contains("serial 4"));
+    // a signature of another list does not carry over
+    fs::write(&path, &text).unwrap();
+    assert!(pool_from_files(&path, &epoch, &release).unwrap_err().contains("not signed by the release key"));
 }
 
 #[test]

@@ -16,7 +16,10 @@
 //! is signed and never made at the start of a program. The release key is the public key the install scripts carry; a
 //! build holds it from `AZCI_RELEASE_PUBLIC_KEY` at compile time, and a build without it refuses every pool list.
 //!
-//! The release key never signs here: it signs the pool list outside of this program.
+//! The release key never signs here: it signs the pool list outside of this program. A pool list is a plain text file (the first
+//! line is its label, `azci-cache-pool-list 1 suite 3`) with a detached signature next to it (`<file>.sig`), made by the helper
+//! that signs the releases (`azlin_sign`, the domain `azlin-install-manifest v1`) over the bytes of the file. `azci cache
+//! pool-list text` prints the unsigned text, `azci cache pool-list verify FILE SIG` checks the pair with the release key.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -34,16 +37,15 @@ use azul_crypto::{
     vectors::{decode_hex, encode_hex},
     SuiteId,
 };
-use serde_json::Value;
-
 use crate::cache::{self, Entry, Signer, FORMAT, POOL_SCOPE};
 
 /// The suite the cache signs with: the hardest one for signatures.
 pub const SUITE: SuiteId = SUITE_STRONG_1024;
 /// The domain of the signature of an entry. A signature of one domain never verifies in another.
 pub const DOMAIN_ENTRY: &str = "azci-cache-entry-v1";
-/// The domain of the signature of the pool list.
-pub const DOMAIN_POOL: &str = "azci-cache-pool-list-v1";
+/// The domain of the signature of the pool list: the one `azlin_sign` signs with and `azlin_verify` checks. The label in the first
+/// line of the file is what tells a pool list from a manifest; no label is added to the bytes in code.
+pub const DOMAIN_POOL: &str = "azlin-install-manifest v1";
 /// First word of the signed text of an entry, then its version and `suite <n>`.
 const LABEL_ENTRY: &str = "azci-cache-entry";
 /// First word of the signed text of the pool list.
@@ -148,6 +150,12 @@ impl Signing {
 
     pub fn key_id(&self) -> &str {
         &self.key_id
+    }
+
+    /// The secret keys, for tests that sign as the release key does.
+    #[cfg(test)]
+    pub fn signing_keys(&self) -> &SigningKeys {
+        &self.keys
     }
 
     pub fn verify_keys(&self) -> VerifyKeys {
@@ -311,73 +319,172 @@ impl Pool {
     }
 }
 
-/// The text of a pool list: `{"v":1,"body":<hex of the body>,"sig":<hex of the signature>}`. The body names the namespace,
-/// the epoch (a higher one replaces a lower), the time and the signers with their public keys. This is what the person
-/// who holds the release key makes; azci reads it and never makes one.
-#[cfg(test)]
-pub fn make_pool_list(release: &SigningKeys, epoch: u64, issued_s: u64, signers: &[VerifyKeys]) -> Result<String, String> {
+/// The first line of a pool list.
+pub fn pool_first_line() -> String {
+    format!("{LABEL_POOL} {TEXT_VERSION} suite {}", SUITE.0)
+}
+
+/// The text of a pool list, unsigned: the label line, the namespace, the serial (a higher one replaces a lower), the time, and one
+/// line for each signer with the id and the public keys, sorted by id. The person who holds the release key signs the bytes of
+/// the file outside of this program. It holds public keys only.
+pub fn pool_list_text(serial: u64, issued_s: u64, signers: &[VerifyKeys]) -> Result<String, String> {
+    if serial == 0 {
+        return Err("the serial of a pool list starts at 1".to_string());
+    }
+    if signers.is_empty() {
+        return Err("a pool list names at least one signer".to_string());
+    }
     if signers.len() > MOST_POOL_SIGNERS {
         return Err(format!("{} signers are more than a pool list holds ({MOST_POOL_SIGNERS})", signers.len()));
     }
-    let listed: Vec<Value> = signers
-        .iter()
-        .map(|k| serde_json::json!({ "id": k.bundle_id().to_hex(), "suite": k.suite.0, "keys": encode_hex(&k.to_bytes()) }))
-        .collect();
-    let body = serde_json::json!({ "namespace": POOL_SCOPE, "epoch": epoch, "issued": issued_s, "signers": listed }).to_string();
-    seal_pool_list(release, &body)
+    let mut listed: BTreeMap<String, String> = BTreeMap::new();
+    for keys in signers {
+        let id = keys.bundle_id().to_hex();
+        if keys.suite != SUITE {
+            return Err(format!("the signer {id} is of suite {}, a pool list holds suite {} keys", keys.suite.0, SUITE.0));
+        }
+        if listed.insert(id.clone(), encode_hex(&keys.to_bytes())).is_some() {
+            return Err(format!("the signer {id} is named twice"));
+        }
+    }
+    let mut text = format!("{}\nnamespace {POOL_SCOPE}\nserial {serial}\nissued {issued_s}\n", pool_first_line());
+    for (id, hex) in &listed {
+        text.push_str(&format!("signer {id} {} {hex}\n", SUITE.0));
+    }
+    Ok(text)
 }
 
-/// A body signed as a pool list.
+/// A pool list and its signature, made in tests with a release key made there.
 #[cfg(test)]
-pub fn seal_pool_list(release: &SigningKeys, body: &str) -> Result<String, String> {
-    let mut message = label(LABEL_POOL, release.suite().0).into_bytes();
-    message.extend_from_slice(body.as_bytes());
-    let set = sig::sign(&policy(), release, DOMAIN_POOL, &message, &mut OsRng).map_err(|e| format!("signing failed: {e:?}"))?;
-    Ok(serde_json::json!({ "v": 1, "body": encode_hex(body.as_bytes()), "sig": encode_hex(&set.to_bytes()) }).to_string())
+pub fn make_pool_list(release: &SigningKeys, serial: u64, issued_s: u64, signers: &[VerifyKeys]) -> Result<(String, Vec<u8>), String> {
+    let text = pool_list_text(serial, issued_s, signers)?;
+    let sig = seal_pool_list(release, text.as_bytes())?;
+    Ok((text, sig))
 }
 
-/// Reads a pool list; the release key must have signed it, and its epoch must not be under `least_epoch`.
-pub fn parse_pool_list(text: &str, release: &VerifyKeys, least_epoch: u64) -> Result<Pool, String> {
+/// The detached signature of the bytes of a pool list, made as `azlin_sign sign` makes it.
+#[cfg(test)]
+pub fn seal_pool_list(release: &SigningKeys, text: &[u8]) -> Result<Vec<u8>, String> {
+    let set = sig::sign(&Policy::strongest(), release, DOMAIN_POOL, text, &mut OsRng).map_err(|e| format!("signing failed: {e:?}"))?;
+    Ok(set.to_bytes())
+}
+
+/// The next line of a pool list, which must start with `word `.
+fn pool_line_of<'a>(lines: &mut std::str::Lines<'a>, word: &str) -> Result<&'a str, String> {
+    let line = lines.next().ok_or_else(|| format!("the pool list ends before the line `{word}`"))?;
+    line.strip_prefix(word).and_then(|rest| rest.strip_prefix(' ')).ok_or_else(|| format!("the pool list has `{line}` where the line `{word}` belongs"))
+}
+
+fn pool_number(text: &str, word: &str) -> Result<u64, String> {
+    text.parse::<u64>().map_err(|_| format!("the pool list has `{text}` for {word}, which is no number"))
+}
+
+/// Reads the text of a pool list (not its signature): the lines of `pool_list_text` and no others. A serial under `least_serial` is
+/// refused.
+fn parse_pool_list_text(bytes: &[u8], least_serial: u64) -> Result<Pool, String> {
+    if bytes.len() > MOST_POOL_LIST_BYTES {
+        return Err(format!("the pool list is {} bytes (at most {MOST_POOL_LIST_BYTES})", bytes.len()));
+    }
+    let text = std::str::from_utf8(bytes).ok().filter(|t| t.is_ascii()).ok_or("the pool list is not plain ASCII text")?;
+    if !text.ends_with('\n') {
+        return Err("the last line of the pool list has no line end".to_string());
+    }
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or("");
+    if first != pool_first_line() {
+        return Err(format!("the first line of the pool list is `{}`, not `{}`", first.chars().take(60).collect::<String>(), pool_first_line()));
+    }
+    let namespace = pool_line_of(&mut lines, "namespace")?;
+    if namespace != POOL_SCOPE {
+        return Err(format!("the pool list is for another namespace than {POOL_SCOPE}"));
+    }
+    let serial = pool_number(pool_line_of(&mut lines, "serial")?, "serial")?;
+    let issued_s = pool_number(pool_line_of(&mut lines, "issued")?, "issued")?;
+    if serial < least_serial {
+        return Err(format!("the pool list has serial {serial}, an older one than the {least_serial} seen before"));
+    }
+    let mut signers = BTreeMap::new();
+    for line in lines {
+        if signers.len() >= MOST_POOL_SIGNERS {
+            return Err(format!("the pool list names more than {MOST_POOL_SIGNERS} signers"));
+        }
+        let rest = line.strip_prefix("signer ").ok_or_else(|| format!("the pool list has the line `{}` where a signer belongs", line.chars().take(40).collect::<String>()))?;
+        let fields: Vec<&str> = rest.split(' ').collect();
+        let &[id, suite, hex] = fields.as_slice() else {
+            return Err(format!("a signer line of the pool list has {} fields, it has 3", fields.len()));
+        };
+        let bytes = Some(hex).filter(|k| k.len() <= MOST_KEY_FILE_BYTES * 2).and_then(decode_hex).ok_or("a signer without keys")?;
+        let suite = suite.parse::<u16>().unwrap_or(0);
+        let keys = VerifyKeys::from_bytes(SuiteId(suite), &bytes).map_err(|e| format!("the signer {id} has no usable keys: {e:?}"))?;
+        if keys.suite != SUITE || keys.bundle_id().to_hex() != id {
+            return Err(format!("the signer {id} is not a suite {} key of that id", SUITE.0));
+        }
+        if signers.insert(id.to_string(), keys).is_some() {
+            return Err(format!("the signer {id} is named twice"));
+        }
+    }
+    if signers.is_empty() {
+        return Err("the pool list names no signer".to_string());
+    }
+    Ok(Pool { epoch: serial, issued_s, signers })
+}
+
+/// Checks a pool list as the release check does (the bytes of the file, its detached signature, the release key, domain
+/// `azlin-install-manifest v1`, suite 3 and post-quantum) and then reads it. No field is read from an unverified file.
+pub fn verify_pool_list(text: &[u8], signature: &[u8], release: &VerifyKeys, least_serial: u64) -> Result<Pool, String> {
     if text.len() > MOST_POOL_LIST_BYTES {
         return Err(format!("the pool list is {} bytes (at most {MOST_POOL_LIST_BYTES})", text.len()));
     }
-    let envelope: Value = serde_json::from_str(text).map_err(|e| format!("the pool list is not JSON: {e}"))?;
-    let body = envelope["body"].as_str().and_then(decode_hex).ok_or("the pool list has no body")?;
-    let sig_bytes = envelope["sig"].as_str().and_then(decode_hex).ok_or("the pool list has no signature")?;
-    let policy = policy();
-    let set = SigSet::from_bytes(&sig_bytes, &policy.limits).map_err(|e| format!("the signature of the pool list is malformed: {e}"))?;
-    let mut message = label(LABEL_POOL, release.suite.0).into_bytes();
-    message.extend_from_slice(&body);
-    match sig::verify(&policy, release, DOMAIN_POOL, &message, &set) {
-        sig::Verdict::Verified(_) => {}
+    if signature.len() > MOST_SIG_BYTES {
+        return Err(format!("the signature of the pool list is {} bytes (at most {MOST_SIG_BYTES})", signature.len()));
+    }
+    let policy = Policy::strongest();
+    let set = SigSet::from_bytes(signature, &policy.limits).map_err(|e| format!("the signature of the pool list is malformed: {e}"))?;
+    if set.suite != SUITE {
+        return Err(format!("the signature of the pool list is under suite {}, the release key is suite {}", set.suite.0, SUITE.0));
+    }
+    match sig::verify(&policy, release, DOMAIN_POOL, text, &set) {
+        sig::Verdict::Verified(v) if v.suite == SUITE && v.post_quantum => {}
+        sig::Verdict::Verified(_) => return Err("the pool list verified, but not under the post-quantum suite 3".to_string()),
         sig::Verdict::Unverified(failure) => {
             return Err(format!("the pool list is not signed by the release key {} ({:?})", release.bundle_id().to_hex(), failure.reason));
         }
     }
-    let body: Value = serde_json::from_slice(&body).map_err(|e| format!("the body of the pool list is not JSON: {e}"))?;
-    if body["namespace"].as_str() != Some(POOL_SCOPE) {
-        return Err(format!("the pool list is for another namespace than {POOL_SCOPE}"));
+    parse_pool_list_text(text, least_serial)
+}
+
+/// The file with the signature of the pool list in `path`: the same name and `.sig`.
+pub fn signature_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".sig");
+    PathBuf::from(name)
+}
+
+/// Where the pool list is kept when `AZCI_CACHE_POOL_LIST` does not say.
+pub fn default_pool_path(dir: &Path) -> PathBuf {
+    dir.join("pool-list")
+}
+
+/// Reads at most `most` bytes of a file; a larger file is an error.
+fn read_capped(path: &Path, most: usize) -> Result<Vec<u8>, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if meta.len() > most as u64 {
+        return Err(format!("{}: {} bytes (at most {most})", path.display(), meta.len()));
     }
-    let epoch = body["epoch"].as_u64().ok_or("the pool list has no epoch")?;
-    if epoch < least_epoch {
-        return Err(format!("the pool list has epoch {epoch}, an older one than the {least_epoch} seen before"));
+    fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The pool list in `path` and `<path>.sig`, verified with `release`; the highest serial seen is kept in `epoch_file` and a lower
+/// one is refused afterwards.
+pub fn pool_from_files(path: &Path, epoch_file: &Path, release: &VerifyKeys) -> Result<Pool, String> {
+    let text = read_capped(path, MOST_POOL_LIST_BYTES).map_err(|why| format!("pool list {why}"))?;
+    let signature = read_capped(&signature_path(path), MOST_SIG_BYTES).map_err(|why| format!("pool list signature {why}"))?;
+    let seen = fs::read_to_string(epoch_file).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
+    let pool = verify_pool_list(&text, &signature, release, seen)?;
+    if pool.epoch > seen {
+        let _ = fs::write(epoch_file, pool.epoch.to_string());
     }
-    let listed = body["signers"].as_array().ok_or("the pool list has no signers")?;
-    if listed.len() > MOST_POOL_SIGNERS {
-        return Err(format!("the pool list names {} signers (at most {MOST_POOL_SIGNERS})", listed.len()));
-    }
-    let mut signers = BTreeMap::new();
-    for s in listed {
-        let (id, suite) = (s["id"].as_str().unwrap_or(""), s["suite"].as_u64().unwrap_or(0));
-        let bytes = s["keys"].as_str().filter(|k| k.len() <= MOST_KEY_FILE_BYTES * 2).and_then(decode_hex).ok_or("a signer without keys")?;
-        let keys = VerifyKeys::from_bytes(SuiteId(u16::try_from(suite).unwrap_or(0)), &bytes)
-            .map_err(|e| format!("the signer {id} has no usable keys: {e:?}"))?;
-        if keys.suite != SUITE || keys.bundle_id().to_hex() != id {
-            return Err(format!("the signer {id} is not a suite {} key of that id", SUITE.0));
-        }
-        signers.insert(id.to_string(), keys);
-    }
-    Ok(Pool { epoch, issued_s: body["issued"].as_u64().unwrap_or(0), signers })
+    Ok(pool)
 }
 
 /// What the judgement of the entries of a key comes to.
@@ -432,10 +539,10 @@ fn quorum_from(named: Option<&str>) -> usize {
 
 impl Trust {
     /// Trust as the environment sets it: the key file of the machine (`AZCI_MESH_HOME`, else the node folder), the pool list
-    /// (`AZCI_CACHE_POOL_LIST`, else `pool-list.json` in `dir`) and `AZCI_POOL_QUORUM`. No file is read here: they are read
+    /// (`AZCI_CACHE_POOL_LIST`, else `pool-list` in `dir`, with its signature in `pool-list.sig`) and `AZCI_POOL_QUORUM`. No file is read here: they are read
     /// when an entry is signed or judged.
     pub fn from_get(get: &dyn Fn(&str) -> Option<String>, dir: &Path) -> Trust {
-        let path = get("AZCI_CACHE_POOL_LIST").filter(|v| !v.is_empty()).map_or_else(|| dir.join("pool-list.json"), PathBuf::from);
+        let path = get("AZCI_CACHE_POOL_LIST").filter(|v| !v.is_empty()).map_or_else(|| default_pool_path(dir), PathBuf::from);
         Trust {
             quorum: quorum_from(get("AZCI_POOL_QUORUM").as_deref()),
             node_key: node_key_path(get),
@@ -462,20 +569,7 @@ impl Trust {
     pub fn pool(&self) -> Result<Pool, String> {
         match &self.pool {
             PoolSource::Fixed(pool) => pool.clone(),
-            PoolSource::File { path, epoch_file } => {
-                let release = release_key()?;
-                let meta = fs::metadata(path).map_err(|e| format!("pool list {}: {e}", path.display()))?;
-                if meta.len() > MOST_POOL_LIST_BYTES as u64 {
-                    return Err(format!("pool list {}: {} bytes (at most {MOST_POOL_LIST_BYTES})", path.display(), meta.len()));
-                }
-                let text = fs::read_to_string(path).map_err(|e| format!("pool list {}: {e}", path.display()))?;
-                let seen = fs::read_to_string(epoch_file).ok().and_then(|t| t.trim().parse::<u64>().ok()).unwrap_or(0);
-                let pool = parse_pool_list(&text, &release, seen)?;
-                if pool.epoch > seen {
-                    let _ = fs::write(epoch_file, pool.epoch.to_string());
-                }
-                Ok(pool)
-            }
+            PoolSource::File { path, epoch_file } => pool_from_files(path, epoch_file, &release_key()?),
         }
     }
 
