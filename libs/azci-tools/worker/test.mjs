@@ -318,7 +318,7 @@ async function checkInstallFiles() {
 async function checkInstall(keyFile, testKey) {
   const { fill, hosts, pins, levels } = await import("./make-install-scripts.mjs");
   const NOTE = "this script holds a test key only; the release key is not made yet";
-  const NOTHING = "There is nothing here.\n";
+  const NOT_FOUND = "No page of this name.\n";
   const ONLY_GET = "Only GET is served here.\n";
   const agents = {
     curl: { "user-agent": "curl/8.5.0", accept: "*/*" },
@@ -439,14 +439,14 @@ async function checkInstall(keyFile, testKey) {
     assert.equal(await answer.text(), text, `${what}: body`);
     assert.equal(answer.headers.get("cache-control"), "no-store", `${what}: cache-control`);
   };
-  for (const path of ["/v1/index.json", "/install.sh/", "/install.ps1/", "/install/azci/manifest", "/install/azlin-verify-x86_64-linux"]) await one(await at("ci.azlin.io", path, agents.curl), 404, NOTHING, `ci.azlin.io${path}`);
+  for (const path of ["/v1/index.json", "/install.sh/", "/install.ps1/", "/install/azci/manifest", "/install/azlin-verify-x86_64-linux"]) await one(await at("ci.azlin.io", path, agents.curl), 404, NOT_FOUND, `ci.azlin.io${path}`);
   for (const host of ["tools.azlin.io", "example.org", "ci.azlin.io.example.org", "azlin.io"]) {
-    await one(await at(host, "/install.sh", agents.curl), 404, NOTHING, `${host}/install.sh`);
+    await one(await at(host, "/install.sh", agents.curl), 404, NOT_FOUND, `${host}/install.sh`);
   }
-  await one(await at("tools.azlin.io", "/install.ps1", agents.curl), 404, NOTHING, "tools.azlin.io/install.ps1");
+  await one(await at("tools.azlin.io", "/install.ps1", agents.curl), 404, NOT_FOUND, "tools.azlin.io/install.ps1");
   await one(await at("ci.azlin.io", "/", agents.curl, { method: "POST", body: "<x>" }), 405, ONLY_GET, "POST /");
-  await one(await worker.fetch(askedFor("<x>"), env, ctx), 404, NOTHING, "Host <x>");
-  await one(await worker.fetch(askedFor("<script>alert(1)</script>.azlin.io"), env, ctx), 404, NOTHING, "Host with a script");
+  await one(await worker.fetch(askedFor("<x>"), env, ctx), 404, NOT_FOUND, "Host <x>");
+  await one(await worker.fetch(askedFor("<script>alert(1)</script>.azlin.io"), env, ctx), 404, NOT_FOUND, "Host with a script");
   const loud = await worker.fetch(askedFor("CI.AZLIN.IO:443"), env, ctx);
   assert.equal(loud.status, 200, "the host in capitals with the port of https");
   assert.ok((await bytes(loud)).equals(Buffer.from(texts["ci.azlin.io"])), "the host in capitals gets the script of its host");

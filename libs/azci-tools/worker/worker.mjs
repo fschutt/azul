@@ -94,7 +94,7 @@ const MOST_KEPT_BYTES = 64 * 1024 * 1024;
 const FOR_A_YEAR = `public, max-age=${YEAR_SECONDS}, immutable`;
 // The programs that have a signed install (install/hosts.json). The path of a request names one of them or is 404 with no read of the store.
 const PROGRAMS = new Set(Object.values(hosts.hosts));
-const NOTHING = "There is nothing here.";
+const NOT_FOUND = "No page of this name.";
 // The one privacy sentence of the pages of this Worker (the footer of the shared page shell). Only what the Worker does.
 const PRIVACY = "this Worker answers read requests. It uses the address of a caller to count the requests of one minute for the rate limit.";
 // The CI file checker is a page of the tools host (hosts.json, tools_source): the front page of the azci host links it.
@@ -133,7 +133,7 @@ async function handle(request, env, ctx) {
     if (pathname === "/") return await front(request, host, scripts[host]);
     if (pathname === "/install.sh") return await script(request, scripts[host].sh);
     if (pathname === "/install.ps1") return await script(request, scripts[host].ps1);
-    return plain(404, NOTHING);
+    return plain(404, NOT_FOUND);
   }
   if (pathname === "/") return await storeFront(request, env, ctx);
   if (pathname === "/tools.txt") return await storeList(request, env, ctx);
@@ -148,7 +148,7 @@ async function handle(request, env, ctx) {
     console.error(error.message);
     return plain(502, "The tool store cannot be reached. Try again later.");
   }
-  return plain(404, NOTHING);
+  return plain(404, NOT_FOUND);
 }
 
 // The host the request is for, as a key of the table: lower case, without the port of https.
@@ -341,22 +341,22 @@ async function installFile(request, env, ctx, pathname) {
   const tool = CHECK_TOOL.exec(pathname);
   if (tool) {
     const pin = Object.hasOwn(pins.tools, tool[1]) ? pins.tools[tool[1]] : null;
-    if (!pin || Boolean(tool[2]) !== tool[1].endsWith("-windows")) return plain(404, NOTHING);
+    if (!pin || Boolean(tool[2]) !== tool[1].endsWith("-windows")) return plain(404, NOT_FOUND);
     // The pin names the digest, so the bytes are asked for by digest; the row is read only when they are not in the cache of the edge.
     const digest = `sha384:${pin.sha384}`;
     const row = async () => (await query(env, "SELECT digest, size, chunks, encoding FROM tools WHERE name = 'azlin-verify' AND digest = ?1 LIMIT 1", [digest]))[0];
     return await sendFile(request, env, ctx, { digest, row, seconds: CHECK_TOOL_SECONDS });
   }
   const file = PROGRAM_FILE.exec(pathname);
-  if (!file) return plain(404, NOTHING);
+  if (!file) return plain(404, NOT_FOUND);
   const [, program, name] = file;
-  if (!PROGRAMS.has(program)) return plain(404, NOTHING);
+  if (!PROGRAMS.has(program)) return plain(404, NOT_FOUND);
   // <program>-<platform>[-<level>][.exe]: the row of a file with a processor level has the level after its target.
   const listed = name === "manifest" || name === "manifest.sig";
   const target = listed ? null : rowTarget(program, name);
-  if (!listed && target === null) return plain(404, NOTHING);
+  if (!listed && target === null) return plain(404, NOT_FOUND);
   const pair = await installPair(env, ctx, program);
-  if (!pair) return plain(404, NOTHING);
+  if (!pair) return plain(404, NOT_FOUND);
   const more = { "x-azci-serial": pair.serial };
   if (listed) {
     const one = name === "manifest" ? pair.manifest : pair.sig;
@@ -424,7 +424,7 @@ async function readPair(env, program) {
 // gives the row (digest, size, chunks, encoding), or nothing for a name that has no row. The tag is the digest, and a request that holds it
 // gets 304 before anything is read. The statements of the stream are counted when it starts: its chunks are read after the headers went.
 async function sendFile(request, env, ctx, { digest, row, seconds, more = {} }) {
-  if (!digest) return plain(404, NOTHING);
+  if (!digest) return plain(404, NOT_FOUND);
   const tag = `"${digest}"`;
   const cacheControl = `public, max-age=${seconds}`;
   if (matches(request.headers.get("if-none-match"), tag)) return notModified(tag, cacheControl, more);
@@ -436,7 +436,7 @@ async function sendFile(request, env, ctx, { digest, row, seconds, more = {} }) 
     return new Response(kept.body, { headers: length ? { ...headers, "content-length": length } : headers });
   }
   const found = await row();
-  if (!found || found.encoding !== "identity") return plain(404, NOTHING);
+  if (!found || found.encoding !== "identity") return plain(404, NOT_FOUND);
   const { chunks } = found;
   if (env.seen) env.seen.statements += Math.ceil(chunks / CHUNKS_PER_QUERY);
   const later = Object.create(env);
