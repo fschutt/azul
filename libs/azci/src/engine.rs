@@ -106,7 +106,7 @@ pub enum Choice {
 pub const DEFAULT: Choice = Choice::Binary;
 
 impl Choice {
-    /// The choice named in `AZCI_ENGINE` (`binary` or `embedded`); nothing named is the default.
+    /// The choice named in `AZCI_ENGINE` (`binary` or `embedded`); an unnamed choice is the default.
     pub fn parse(named: Option<&str>) -> Result<Choice, String> {
         match named.map(str::trim) {
             None | Some("") => Ok(DEFAULT),

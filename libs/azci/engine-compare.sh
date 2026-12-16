@@ -4,7 +4,7 @@
 #
 # Both engines run the same cases. A case whose verdict or output hash differs between them is listed, and the script ends with 1.
 # A case that one of them skips (the N-API cases: the embedded engine has no N-API) is listed as skipped and does not count.
-# Nothing is uploaded and nothing is fetched except what the cases fetch from the tool store.
+# The script uploads no file and fetches only what the cases fetch from the tool store.
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then

@@ -351,7 +351,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let child = engine.and_then(|engine| {
         let mut spec = job.spec();
         let values = values?;
-        // the Wasmer of the tool store is the default and says nothing; any other engine is named
+        // the Wasmer of the tool store is the default and is not named; any other engine is named
         if engine.cache_dir().is_some() {
             eprintln!("tools: this job runs on the Wasmer inside AzCI ({})", engine.program().display());
         }
