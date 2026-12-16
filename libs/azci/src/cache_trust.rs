@@ -250,6 +250,31 @@ pub fn sign_entry(signing: &Signing, key: &str, entry: &Entry) -> Result<Entry, 
     Ok(entry)
 }
 
+/// The domain of the signature of an entry of the step cache.
+pub const DOMAIN_STEP: &str = "azci-step-entry-v1";
+
+/// The signature of `text` under `domain`, as the bytes of a signature set.
+pub fn sign_text(signing: &Signing, domain: &str, text: &[u8]) -> Result<Vec<u8>, String> {
+    let set = sig::sign(&policy(), &signing.keys, domain, text, &mut OsRng).map_err(|e| format!("signing failed: {e:?}"))?;
+    Ok(set.to_bytes())
+}
+
+/// Whether `signature` is a good signature of `keys` for `text` under `domain`.
+pub fn verify_text(keys: &VerifyKeys, domain: &str, text: &[u8], signature: &[u8]) -> Result<(), String> {
+    if signature.len() > MOST_SIG_BYTES {
+        return Err("the signature is longer than any signature".to_string());
+    }
+    let policy = policy();
+    let set = SigSet::from_bytes(signature, &policy.limits).map_err(|e| format!("the signature is malformed: {e}"))?;
+    if set.suite != keys.suite || keys.suite != SUITE {
+        return Err("the signature set is of another suite".to_string());
+    }
+    match sig::verify(&policy, keys, domain, text, &set) {
+        sig::Verdict::Verified(_) => Ok(()),
+        sig::Verdict::Unverified(failure) => Err(format!("the signature does not verify ({:?})", failure.reason)),
+    }
+}
+
 /// Whether the signature of `entry` is a good one of `keys` for the entry kept under `key`.
 pub fn check_signature(entry: &Entry, key: &str, keys: &VerifyKeys) -> Result<(), String> {
     let signer = entry.signer.as_ref().ok_or("the entry has no signature")?;
