@@ -14,7 +14,7 @@ const BLOCKS_JS: &str = include_str!("../../templates/example-blocks.js");
 const WIDGETS_JS: &str = include_str!("../../templates/docs-widgets.js");
 
 /// The number of checks of the harness. A check that is dropped by mistake is seen here.
-const CHECKS: usize = 17;
+const CHECKS: usize = 18;
 
 #[test]
 fn the_footer_of_a_page_has_the_shared_function_once() {

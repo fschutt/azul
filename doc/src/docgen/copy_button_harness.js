@@ -281,6 +281,33 @@ function pageWithFooter() {
     assert.strictEqual(second.textContent, 'Copy');
   });
 
+  await check('a code block of the page of an app or a tool gets a Copy button, and a block in two wrappers gets one', async () => {
+    const p = pageWithFooter();
+    const add = (parent, tag, className) => {
+      const e = p.doc.createElement(tag);
+      e.className = className;
+      parent.appendChild(e);
+      return e;
+    };
+    const command = add(add(p.doc.body, 'div', 'app-copy'), 'pre', '');
+    command.innerText = 'azctl dev up';
+    const both = add(add(add(p.doc.body, 'div', 'docs-content pd-content'), 'div', 'app-copy app-docs'), 'pre', '');
+    const readme = add(add(p.doc.body, 'div', 'app-readme'), 'pre', '');
+    const panel = add(p.doc.body, 'div', 'code-panel');
+    const terminal = add(panel, 'pre', 'out');
+    p.doc.fire('DOMContentLoaded');
+    for (const pre of [command, both, readme]) {
+      assert.strictEqual(pre.parentNode.className, 'docs-pre');
+      assert.strictEqual(pre.parentNode.children.length, 2);
+      assert.strictEqual(pre.parentNode.children[1].className, 'docs-copy-btn');
+    }
+    assert.strictEqual(p.doc.body.querySelectorAll('div.docs-pre').length, 3, 'one button for the block in two wrappers');
+    assert.strictEqual(terminal.parentNode, panel, 'a terminal panel stays as it is');
+    command.parentNode.children[1].click();
+    await tick();
+    assert.deepStrictEqual(p.written, ['azctl dev up']);
+  });
+
   await check('a button with data-copy copies its text, wherever in it the click lands', async () => {
     const p = pageWithFooter();
     const b = p.button('Copy');

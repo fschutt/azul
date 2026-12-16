@@ -40,23 +40,30 @@
     window.AzulCopy = { copy: copy };
     // The Copy button of a code block goes into a wrapper AROUND the pre, not inside it:
     // a child of a scrolling box scrolls with the code and rode off to the right.
+    // Every code block of a text has one, whichever wrapper holds the text: the docs, the copy of an app or a tool, a README.
+    var BLOCKS = ['.docs-content pre', '.app-copy pre', '.app-readme pre'];
     document.addEventListener('DOMContentLoaded', function () {
-      document.querySelectorAll('.docs-content pre').forEach(function (pre) {
-        var wrap = document.createElement('div');
-        wrap.className = 'docs-pre';
-        pre.parentNode.insertBefore(wrap, pre);
-        wrap.appendChild(pre);
-        var btn = document.createElement('button');
-        btn.className = 'docs-copy-btn';
-        btn.type = 'button';
-        btn.textContent = azT('shell-copy', 'Copy');
-        btn.addEventListener('click', function () {
-          var code = pre.querySelector('code');
-          copy((code || pre).innerText, btn);
-        });
-        wrap.appendChild(btn);
+      BLOCKS.forEach(function (selector) {
+        document.querySelectorAll(selector).forEach(wrapBlock);
       });
     });
+    function wrapBlock(pre) {
+      // a block in two of the wrappers (the docs of an app) has its button already
+      if (pre.parentNode.className === 'docs-pre') return;
+      var wrap = document.createElement('div');
+      wrap.className = 'docs-pre';
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.appendChild(pre);
+      var btn = document.createElement('button');
+      btn.className = 'docs-copy-btn';
+      btn.type = 'button';
+      btn.textContent = azT('shell-copy', 'Copy');
+      btn.addEventListener('click', function () {
+        var code = pre.querySelector('code');
+        copy((code || pre).innerText, btn);
+      });
+      wrap.appendChild(btn);
+    }
     // A button that carries its text in data-copy: the printed commands of the product pages.
     document.addEventListener('click', function (e) {
       var b = e.target.closest ? e.target.closest('[data-copy]') : null;

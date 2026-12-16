@@ -1506,6 +1506,8 @@ mod stylesheet_contract {
         // furniture, code, motion, the depth rig
         "::-webkit-scrollbar",
         ".token.comment",
+        // a code block of a text, on every page (moved here from azul-docs.css, so the pages of the apps and the tools have it)
+        ":is(.docs-content, .app-copy, .app-readme, .pd-section) pre,",
         "THE DROP PANEL",
         ".copy-btn,",
         ".docs-copy-btn {",
@@ -1520,7 +1522,6 @@ mod stylesheet_contract {
         "body.docs",
         ".docs-hero",
         ".docs-content p,",
-        ".docs-content pre",
         ".docs-list-item {",
         ".docs-layout",
     ];
