@@ -102,7 +102,13 @@ azci check .github/workflows/rust.yml
 echo $?
 ```
 
-The exit code is 0, or 3 when a job cannot run. To list your machines, type:
+The exit code is 0, or 3 when a job cannot run. To run the workflow files that a push starts, as jobs that start together, type:
+
+```bash
+azci ci run ci:push
+```
+
+A job that passed with the same files, tools and engine is not run again, and the line of the job says `unchanged since run CODE`. To list your machines, type:
 
 ```bash
 azci node ls

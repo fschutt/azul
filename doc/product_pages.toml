@@ -60,7 +60,7 @@ name = "Run a command"
 text = "Start any command as a job, and follow it. The job finds the variables of GitHub, such as CI and GITHUB_SHA, and has no network."
 items = [
   "wait ends with the exit code of the job.",
-  "logs shows the output of a job. --tail N, --since 10m and -f narrow it or follow it.",
+  "logs shows the output. --tail N, --since 10m and -f narrow or follow it.",
   "status lists the jobs, and cancel stops one.",
 ]
 terminal = [
@@ -101,34 +101,62 @@ terminal = [
 ]
 
 [[page.feature]]
-name = "Can it run at all?"
-text = "Check a workflow file before anything runs. Each program and action is ok, patched, native, missing or unsure."
+name = "Run the CI files"
+text = "Run the workflow files that a push or a pull request starts, as jobs that start at the same time."
 items = [
-  "check exits 0, or 3 when a job cannot run.",
-  "--wanted lists the missing tools, by the jobs they block.",
-  "--ready says which jobs can start alone.",
+  "A job starts when its needs passed, --parallel N at a time.",
+  "A job that passed with the same files is not run again.",
+  "--no-cache runs every job. A job that publishes or deploys always runs.",
+  "--dry shows the node, the slot and the cache of each job first.",
 ]
 terminal = [
-  "$ azci check rust.yml --manifest tools.json",
-  "rust.yml: 80 jobs (148 after the matrices), 806 steps. Tools: tools.json (44 tools).",
+  "$ azci ci run ci:push --dry",
+  "4 jobs for ci:push; 2 at a time on here",
+  "  start 1: build (node here, slot 1, dir cache: restore key), lint (node here, slot 2, no directo...",
+  "  start 2: publish (node here, slot 1, no directory cache, never left out as unchanged)",
+  "  start 3: test (node here, slot 1, no directory cache)",
+  "$ azci ci run ci:push",
+  "run 3k8-syc9-3mq: 4 jobs for ci:push, 2 at a time",
+  "  build    passed       12 s  job tqn-kzkw-eme on here  [tools 2, 0 fetched; dir cache deps-17d0f...",
+  "  test     passed        7 s  job kvr-ytkw-bfe on here  (assumed)  [tools 2, 0 fetched]",
+  "  lint     passed        4 s  job 84a-he6g-uqu on here  [tools 2, 0 fetched]",
+  "  publish  passed        9 s  job qae-nhb8-peg on here  [tools 2, 0 fetched]",
+  "4 passed, 0 unchanged, 0 failed, 0 skipped, 0 blocked in 20 s",
+  "$ azci ci run ci:push",
+  "run 2us-gxe4-5k6: 4 jobs for ci:push, 2 at a time",
+  "  build    unchanged         -  unchanged since run 3k8-syc9-3mq on here",
+  "  test     unchanged         -  unchanged since run 3k8-syc9-3mq on here",
+  "  lint     unchanged         -  unchanged since run 3k8-syc9-3mq on here",
+  "  publish  passed        4 s  job h86-vbn3-664 on here  [tools 2, 0 fetched]",
+  "1 passed, 3 unchanged, 0 failed, 0 skipped, 0 blocked in 4 s",
+]
+
+[[page.feature]]
+name = "Can it run at all?"
+text = "Check a workflow file, or the files that an event starts, before anything runs. Each job is ready for the WASM lane, needs a tool of the store, needs a native node, or is GitHub-only."
+items = [
+  "ci:push and ci:pr name the files that a push or a pull request starts.",
+  "Each blocker names its step, why it blocks, and what fixes it.",
+  "check exits 0, or 3 when a job cannot run.",
+]
+terminal = [
+  "$ azci check .github/workflows/rust.yml",
+  "rust.yml: 100 jobs (168 after the matrices), 967 steps; judged as a push: github.event_name is pu...",
+  "11 ready for the WASM lane, 3 needs a store tool, 30 needs a native node, 55 GitHub-only, 1 left ...",
   "",
-  "ok        15 jobs",
-  "patched    0 jobs",
-  "native     2 jobs",
-  "  brew                          10 jobs  12 steps  Homebrew: a Mac node [reason: os-sdk]",
-  "  codesign                       5 jobs   5 steps  signing: a Mac node [reason: os-sdk]",
+  "ready for the WASM lane (11)",
+  "  azci_tests  (after codegen_linux, demos / codegen_linux)",
+  "  check_crates",
+  "  codegen_linux",
   "...",
-  "missing   59 jobs",
-  "  gem                            7 jobs  10 steps  no tool provides it",
-  "  kill                           7 jobs   9 steps  no tool provides it",
+  "needs a store tool (3)",
+  "  frame_budgets",
+  "    step 4: sudo apt-get update -qq || true && sudo apt-get install -y fonts-liberation fonts-dej...",
+  "      why: no apt in the WASM lane; fonts-dejavu-core, fonts-liberation are plain files",
+  "      fix: give the files of fonts-dejavu-core, fonts-liberation as a store tool or as a folder o...",
   "...",
   "$ echo $?",
   "3",
-  "$ azci check rust.yml --manifest tools.json --wanted",
-  "wanted                            blocks            state   note",
-  "brew                             10 jobs   12 steps  native  Homebrew: a Mac node [reason: os-sdk]",
-  "gem                               7 jobs   10 steps  missing no tool provides it",
-  "...",
 ]
 
 [[page.feature]]
@@ -171,7 +199,7 @@ terminal = [
   "...",
   "[3/4] Wasmer on the node",
   "[4/4] a smoke job",
-  "job 2: passed, 0.1 s",
+  "job p39-cfmb-ge8: passed, 0.1 s",
   "Next: azci run --node example-node -- 'ls'",
   "$ azci node ls",
   "example-node      user@example-node:2411",
@@ -230,9 +258,10 @@ items = [
 ]
 terminal = [
   "$ azci run --secret GH_TOKEN -- './build-release.sh'",
-  "17",
-  "$ azci wait 17",
-  "job 17: passed, 12 s",
+  "h86-vbn3-664",
+  "AzCI: follow it with: azci logs -f h86-vbn3-664",
+  "$ azci wait h86-vbn3-664",
+  "job h86-vbn3-664: passed, 12 s",
 ]
 
 [[page.feature]]
@@ -258,7 +287,7 @@ terminal = [
 
 [[page.feature]]
 name = "Agents"
-text = "A coding agent starts jobs with the same commands. It gets a job number at once, and waits in the background."
+text = "A coding agent starts jobs with the same commands. It gets a job code at once, and waits in the background."
 items = [
   "enable --agents writes the options and the skill file of the repository.",
   "install mcp tells one agent tool about azci, and nothing else.",
@@ -276,9 +305,10 @@ terminal = [
   "~/src/app   rust.yml   hook: yes   3f9a2c1  6 min ago  2 failed",
   "~/src/site  (no workflow)   hook: no",
   "$ azci run -- 'cargo test -p azul-layout'",
-  "42",
-  "$ azci wait 42",
-  "job 42: failed, 31 s",
+  "84a-he6g-uqu",
+  "AzCI: follow it with: azci logs -f 84a-he6g-uqu",
+  "$ azci wait 84a-he6g-uqu",
+  "job 84a-he6g-uqu: failed, 31 s",
 ]
 
 # The block that says how Azlin CI and AzDrive belong together. A picture of it goes in its `image` key (a
