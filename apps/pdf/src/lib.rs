@@ -15,6 +15,10 @@
 //! the sample document (`pdf/samples/AzPdf sample.pdf`), written through
 //! azlin-storage's drive on a Thread.
 //!
+//! A start with no argument opens the window when nobody is at a terminal and prints the short help when somebody is; `AzPdf gui
+//! [FILE.pdf]` always opens the window (`start`, the rule of azlin-start-mode). Any other first argument goes the way it always
+//! went: the export switches below, or the window with the switches and the file.
+//!
 //! Without a window: `AzPdf --export-png OUT.png [--page N] [--width W]
 //! FILE.pdf` draws one page through the viewer's own render path,
 //! `--export-svg OUT.svg` writes the page's SVG (the Chrome probe,
@@ -74,6 +78,7 @@ mod l10n;
 mod l10n_tests;
 pub mod model;
 pub mod signature;
+pub mod start;
 #[cfg(test)]
 #[path = "signature_tests.rs"]
 mod signature_tests;
@@ -551,20 +556,31 @@ impl AppState {
 
 pub fn run() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(request) = model::parse_export(&argv) {
-        let code = match request.and_then(|r| export(&r)) {
-            Ok(done) => {
-                println!("{done}");
-                0
-            }
-            Err(why) => {
-                eprintln!("AzPdf: {why}");
-                2
-            }
-        };
-        std::process::exit(code);
-    }
-    let args = match AppArgs::from_env(&SPEC) {
+    let window_args = match start::start_here(&argv) {
+        start::Action::Export(request) => {
+            let code = match request.and_then(|r| export(&r)) {
+                Ok(done) => {
+                    println!("{done}");
+                    0
+                }
+                Err(why) => {
+                    eprintln!("AzPdf: {why}");
+                    2
+                }
+            };
+            std::process::exit(code);
+        }
+        start::Action::Help { reason } => {
+            println!("{}", start::help_text(reason));
+            std::process::exit(0);
+        }
+        start::Action::NoWindow => {
+            eprintln!("{}", azlin_start_mode::NO_DISPLAY);
+            std::process::exit(azlin_start_mode::EXIT_NO_DISPLAY);
+        }
+        start::Action::Window(window_args) => window_args,
+    };
+    let args = match AppArgs::parse(&SPEC, window_args) {
         Ok(a) => a,
         Err(why) => {
             eprintln!("{why}");
