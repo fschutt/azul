@@ -1096,6 +1096,18 @@ fn another_word_for_a_command_works_and_says_the_word_to_type_and_server_is_anot
     }
     let direct = args::parse(help::find("rollout").unwrap(), &words("5 --site a.test --version 2 --server web")).unwrap();
     assert_eq!(direct.value("proxy"), Some("web"));
+    // --node is --proxy as well, and --server where install lists it
+    let node = args::parse(help::find("rollout").unwrap(), &words("5 --site a.test --version 2 --node web")).unwrap();
+    assert_eq!(node.value("proxy"), Some("web"));
+    assert!(go(&env, "help").1.contains("--server and --node are --proxy"));
+}
+
+#[cfg(feature = "install")]
+#[test]
+fn node_is_the_server_of_install() {
+    let install = args::parse(help::find("install").unwrap(), &words("--node pages --key /k")).unwrap();
+    assert_eq!(install.value("server"), Some("pages"));
+    assert_eq!(install.value("proxy"), None);
 }
 
 #[cfg(feature = "install")]
