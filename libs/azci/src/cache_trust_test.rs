@@ -481,3 +481,16 @@ fn an_entry_that_holds_a_signer_that_is_not_hex_or_too_long_is_not_read() {
     text["key"] = json!("../../etc/passwd");
     assert!(Entry::parse(&text.to_string()).is_err());
 }
+
+#[test]
+fn a_text_is_signed_and_verified_under_its_domain() {
+    let signing = Signing::generate().unwrap();
+    let signature = sign_text(&signing, DOMAIN_STEP, b"entry text").unwrap();
+    assert!(verify_text(&signing.verify_keys(), DOMAIN_STEP, b"entry text", &signature).is_ok());
+    // another text, another domain and another key each fail the check
+    assert!(verify_text(&signing.verify_keys(), DOMAIN_STEP, b"entry text 2", &signature).unwrap_err().contains("does not verify"));
+    assert!(verify_text(&signing.verify_keys(), DOMAIN_ENTRY, b"entry text", &signature).unwrap_err().contains("does not verify"));
+    let other = Signing::generate().unwrap();
+    assert!(verify_text(&other.verify_keys(), DOMAIN_STEP, b"entry text", &signature).is_err());
+    assert!(verify_text(&signing.verify_keys(), DOMAIN_STEP, b"entry text", &signature[..8]).unwrap_err().contains("malformed"));
+}
