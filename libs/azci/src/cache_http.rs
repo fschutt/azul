@@ -122,6 +122,29 @@ pub fn store_from(get: &dyn Fn(&str) -> Option<String>, dir: &Path, strict: bool
     Some(HttpStore::new(remote, dir, strict, release, !own_list))
 }
 
+/// The line of `azci cache stats` for the requests of this machine to the shared cache, from `http.log` in the cache folder: how many, how
+/// many made a connection of their own, and the milliseconds of the lookup of the name, of the connection (TCP and TLS) and of the wait
+/// for the answer, on average, with the slowest wait. `None` while the log holds no request.
+pub fn requests_line(dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(dir.join("http.log")).ok()?;
+    let sum = https::tally(&text);
+    if sum.requests == 0 {
+        return None;
+    }
+    let each = |total: f64| total / sum.requests as f64;
+    Some(format!(
+        "requests to the shared cache: {} ({} made their own connection, {} reused one, {} got no answer); on average {:.1} ms to look up the name, {:.1} ms to connect (TCP and TLS), {:.1} ms until the answer began (the slowest {:.1} ms)",
+        sum.requests,
+        sum.opened,
+        sum.requests - sum.opened,
+        sum.failed,
+        each(sum.dns_ms),
+        each(sum.connect_ms),
+        each(sum.first_byte_ms),
+        sum.slowest_first_byte_ms
+    ))
+}
+
 /// The line of a reader when the shared cache is nearly full. `refused` is how many uploads of this machine the last `cache store` refused.
 pub fn pressure_line(host: &str, percent: u64, refused: usize) -> String {
     let extra = if refused > 0 { format!(", {refused} of your uploads were refused (azci cache stats lists them)") } else { String::new() };
@@ -141,6 +164,8 @@ pub struct HttpStore {
     release: Option<VerifyKeys>,
     manage_pool_list: bool,
     clock: Box<dyn Fn() -> u64>,
+    /// The one agent of this store: its pool keeps the connections, so the requests of a lookup share them (the log is `http.log`).
+    client: https::Client,
     down: Cell<bool>,
     /// A request of this process was made.
     asked: Cell<bool>,
@@ -175,6 +200,7 @@ impl HttpStore {
             release,
             manage_pool_list,
             clock: Box::new(cache::now_s),
+            client: https::Client::new(0).logged(dir.join("http.log")),
             down: Cell::new(false),
             asked: Cell::new(false),
             pool_done: Cell::new(false),
@@ -307,12 +333,12 @@ impl HttpStore {
         let wait = self.remote.seconds * if self.asked.replace(true) { 1 } else { FIRST_WAIT_FACTOR };
         let started = Instant::now();
         let mut call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: wait, most, redirects: 0 };
-        let mut sent = https::send(&call);
+        let mut sent = self.client.send(&call);
         if sent.as_ref().map_or(true, |reply| reply.status >= 500) {
             let left = wait.saturating_sub(started.elapsed().as_secs_f64().ceil() as u64);
             if left >= 1 {
                 call.seconds = left;
-                sent = https::send(&call);
+                sent = self.client.send(&call);
             }
         }
         let reply = match sent {
@@ -442,7 +468,7 @@ impl HttpStore {
         }
         let started = Instant::now();
         let declared = self.declared.borrow().get(id).copied();
-        let first = match fetch_part(&self.remote, id, 0) {
+        let first = match fetch_part(&self.client, &self.remote, id, 0) {
             Ok(Got::Part(reply)) => reply,
             Ok(Got::Missing) => return Ok(None),
             Ok(Got::Limited) => {
@@ -476,7 +502,7 @@ impl HttpStore {
             let next = AtomicUsize::new(1);
             let stop = AtomicBool::new(false);
             let slots: Mutex<Vec<Option<Result<(Vec<u8>, u64), Fail>>>> = Mutex::new((0..parts).map(|_| None).collect());
-            let remote = &self.remote;
+            let (client, remote) = (&self.client, &self.remote);
             std::thread::scope(|scope| {
                 for _ in 0..PARALLEL_PARTS.min(parts - 1) {
                     scope.spawn(|| {
@@ -485,7 +511,7 @@ impl HttpStore {
                             if at >= parts {
                                 break;
                             }
-                            let result = match fetch_part(remote, id, at) {
+                            let result = match fetch_part(client, remote, id, at) {
                                 Ok(Got::Part(reply)) => decode_reply(&reply, expected(at)).map(|bytes| (bytes, reply.body.len() as u64)).map_err(Fail::Refused),
                                 Ok(Got::Missing) => Err(Fail::Missing),
                                 Ok(Got::Limited) => Err(Fail::Limited),
@@ -556,10 +582,10 @@ enum Fail {
 }
 
 /// One GET of a part, by what a thread needs alone: no state of the store, so parts can be fetched side by side.
-fn fetch_part(remote: &Remote, id: &str, at: usize) -> Result<Got, String> {
+fn fetch_part(client: &https::Client, remote: &Remote, id: &str, at: usize) -> Result<Got, String> {
     let url = format!("{}/v2/blobs/{id}/{at}", remote.url);
     let call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: remote.seconds, most: PART_BYTES + 1024, redirects: 0 };
-    let reply = https::send(&call)?;
+    let reply = client.send(&call)?;
     match reply.status {
         200 => Ok(Got::Part(reply)),
         404 => Ok(Got::Missing),

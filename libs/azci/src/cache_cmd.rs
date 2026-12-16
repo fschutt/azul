@@ -319,6 +319,7 @@ fn stats(args: &[String]) -> Result<u8, String> {
             "release_key": cache_trust::release_key_line(),
             "pool_list": pool_line(&config),
             "shared_cache": remote_line(&config),
+            "shared_cache_requests": cache_http::requests_line(&config.dir),
             "refused_uploads": cache_store::refused_lines(&config.dir),
             "last_store": cache_store::last_store_line(&config.dir),
             "entries": usage.entries, "blobs": usage.blobs, "bytes": usage.bytes, "bad": usage.bad,
@@ -337,6 +338,9 @@ fn stats(args: &[String]) -> Result<u8, String> {
     say(&cache_trust::release_key_line());
     say(&pool_line(&config));
     say(&remote_line(&config));
+    if let Some(line) = cache_http::requests_line(&config.dir) {
+        say(&line);
+    }
     let refused = cache_store::refused_lines(&config.dir);
     if !refused.is_empty() {
         say(&format!("uploads refused by the last cache store ({}):", refused.len()));

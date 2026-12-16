@@ -714,3 +714,24 @@ fn a_429_on_the_entries_is_one_line_and_a_miss_in_every_build() {
     let strict = HttpStore::new(Remote { url: server.url.clone(), seconds: 4 }, &folder("limited-entries-strict"), true, None, false);
     assert!(strict.entries(&w.key).unwrap().is_empty());
 }
+
+#[test]
+fn the_stats_line_of_the_requests_says_how_many_made_a_connection_and_what_each_step_took() {
+    let dir = folder("requests-line");
+    assert_eq!(requests_line(&dir), None, "no log, no line");
+    fs::write(
+        dir.join("http.log"),
+        "1\t200\tnew\t2.0\t80.0\t400.0\t410.0\tGET\t/v2/pool-list\n2\t404\treused\t0.0\t0.0\t200.0\t201.0\tGET\t/v2/entries/pool/k\n3\t0\tnew\t1.0\t70.0\t0.0\t4000.0\tGET\t/v2/entries/pool/k\n",
+    )
+    .unwrap();
+    let line = requests_line(&dir).unwrap();
+    assert!(line.contains("3 (2 made their own connection, 1 reused one, 1 got no answer)"), "{line}");
+    assert!(line.contains("1.0 ms to look up the name") && line.contains("50.0 ms to connect") && line.contains("200.0 ms until the answer began (the slowest 400.0 ms)"), "{line}");
+    // a store leaves its lines in the folder it works in
+    let w = world("requests-log", 1000);
+    let server = serve(w.content());
+    let chain = w.chain("requests-log", store(&server.url, &dir, 4));
+    chain.find(&w.key, POOL_SCOPE).unwrap().unwrap();
+    let text = fs::read_to_string(dir.join("http.log")).unwrap();
+    assert_eq!(text.lines().count(), 3 + 2, "the entries and the file are two requests: {text}");
+}

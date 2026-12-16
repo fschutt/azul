@@ -3,6 +3,11 @@ use super::*;
 use std::{
     io::{Read, Write},
     net::TcpListener,
+    path::Path,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
     thread,
 };
 
@@ -90,4 +95,81 @@ fn the_strict_client_reaches_the_tool_store() {
 fn the_strict_client_refuses_a_host_that_has_no_hybrid_group() {
     let why = send(&Call { method: "GET", url: "https://archive.ubuntu.com/ubuntu/dists/noble/Release", headers: &[], body: None, seconds: 30, most: 1 << 20, redirects: 0 }).err().expect("refused");
     assert!(why.contains("archive.ubuntu.com"), "{why}");
+}
+
+/// A server that keeps a connection open and answers every request on it, and counts the connections it accepted.
+fn keep_alive_server() -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v2/x", listener.local_addr().unwrap());
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let count = accepted.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            count.fetch_add(1, Ordering::SeqCst);
+            thread::spawn(move || {
+                let mut text = String::new();
+                loop {
+                    let mut buffer = [0u8; 4096];
+                    let n = stream.read(&mut buffer).unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    text.push_str(&String::from_utf8_lossy(&buffer[..n]));
+                    while let Some(end) = text.find("\r\n\r\n") {
+                        text.drain(..end + 4);
+                        if stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi").is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (url, accepted)
+}
+
+#[test]
+fn a_client_keeps_its_connection_for_the_next_request_and_every_request_leaves_a_line() {
+    let (url, accepted) = keep_alive_server();
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-https-client-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    let log = folder.join("http.log");
+    let call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: 5, most: 1 << 20, redirects: 0 };
+    let client = Client::new(0).logged(log.clone());
+    for _ in 0..3 {
+        assert_eq!(client.send(&call).unwrap().body, b"hi");
+    }
+    assert_eq!(accepted.load(Ordering::SeqCst), 1, "three requests of one client share one connection");
+    let text = fs::read_to_string(&log).unwrap();
+    let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
+    assert_eq!(lines.iter().map(|l| (l[1], l[2])).collect::<Vec<_>>(), [("200", "new"), ("200", "reused"), ("200", "reused")]);
+    assert!(lines.iter().all(|l| l[7] == "GET" && l[8] == "/v2/x" && l.len() == 9));
+    let sum = tally(&text);
+    assert_eq!((sum.requests, sum.opened, sum.failed), (3, 1, 0));
+    assert!(sum.first_byte_ms > 0.0 && sum.slowest_first_byte_ms <= sum.first_byte_ms);
+    // a request sent with the free function makes an agent for itself: its connection is its own
+    send(&call).unwrap();
+    send(&call).unwrap();
+    assert_eq!(accepted.load(Ordering::SeqCst), 3);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_request_that_got_no_answer_is_a_line_with_status_zero_and_the_tally_leaves_out_cut_lines() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v2/x", listener.local_addr().unwrap());
+    drop(listener);
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-https-failed-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    let client = Client::new(0).logged(folder.join("http.log"));
+    let call = Call { method: "GET", url: &url, headers: &[], body: None, seconds: 2, most: 1 << 20, redirects: 0 };
+    assert!(client.send(&call).is_err());
+    let text = fs::read_to_string(folder.join("http.log")).unwrap();
+    assert_eq!(text.lines().next().unwrap().split('\t').nth(1), Some("0"));
+    let sum = tally(&format!("{text}12\t200\tnew\n1\t200\treused\t1.0\t2.0\t3.0\t4.0\tGET\t/\n"));
+    // the first line made a connection that was refused: an attempt to connect counts as a connection made for the request
+    assert_eq!((sum.requests, sum.failed, sum.opened), (2, 1, 1));
+    assert_eq!(tally("").requests, 0);
+    let _ = fs::remove_dir_all(&folder);
 }
