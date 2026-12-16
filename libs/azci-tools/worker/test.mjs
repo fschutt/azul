@@ -235,7 +235,7 @@ async function checkInstall(keyFile, testKey) {
     assert.equal(shown.status, 200, `${host} browser: status`);
     assert.ok(shown.headers.get("content-type").startsWith("text/html"), `${host} browser: content type`);
     const page = (await bytes(shown)).toString();
-    assert.ok(page.includes(`curl -fsSL https://${host}/install.sh | sh`) && page.includes(`irm https://${host}/install.ps1 | iex`), `${host}: the page shows no command`);
+    assert.ok(page.includes(`curl -fsSL https://${host}/install.sh | bash`) && page.includes(`irm https://${host}/install.ps1 | iex`), `${host}: the page shows no command`);
     // install.ps1 is its own path: the same text for every caller.
     const powerShellPath = await at(host, "/install.ps1", agents.curl);
     assert.equal(powerShellPath.status, 200, `${host} /install.ps1: status`);

@@ -213,7 +213,7 @@ function page(host, program) {
 <body>
 <h1>Install ${program}</h1>
 <p>On Linux and macOS, run this in a terminal. The script checks a signed manifest before it installs anything and needs no sudo.</p>
-<pre>curl -fsSL https://${host}/install.sh | sh</pre>
+<pre>curl -fsSL https://${host}/install.sh | bash</pre>
 <p>On Windows, run this in PowerShell.</p>
 <pre>irm https://${host}/install.ps1 | iex</pre>
 <p>To read the script first, fetch it without running it: <code>curl -fsSL https://${host}/install.sh</code></p>
