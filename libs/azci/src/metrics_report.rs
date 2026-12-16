@@ -419,13 +419,13 @@ pub fn text(report: &Report) -> String {
         report.samples,
         seconds(report.last_ms.saturating_sub(report.first_ms))
     );
-    let _ = writeln!(out, "\nstep  job  node             program        wall      CPU mean  peak RSS   threads  queue    tool     cache    needs    idle");
+    let _ = writeln!(out, "\nstep  job           node             program        wall      CPU mean  peak RSS   threads  queue    tool     cache    needs    idle");
     for step in &report.steps {
         let _ = writeln!(
             out,
-            "{:>4}  {:>3}  {:<15}  {:<12}  {:>8}  {:>7.0}%  {:>8}  {:>7}  {:>7}  {:>7}  {:>7}  {:>7}  {:>7}",
+            "{:>4}  {:<12}  {:<15}  {:<12}  {:>8}  {:>7.0}%  {:>8}  {:>7}  {:>7}  {:>7}  {:>7}  {:>7}  {:>7}",
             step.step.map_or("-".to_string(), |s| s.to_string()),
-            step.job,
+            crate::job::label_of(step.job),
             step.node,
             label(step),
             seconds(step.wall_ms),
@@ -453,7 +453,7 @@ pub fn text(report: &Report) -> String {
             "  {} on {}, job {} ({}), at +{}, {:.1}% CPU, {}",
             seconds(stretch.ms()),
             stretch.node,
-            stretch.job,
+            crate::job::label_of(stretch.job),
             if stretch.program.is_empty() { "-" } else { stretch.program.as_str() },
             seconds(stretch.from_ms.saturating_sub(origin)),
             stretch.cpu_pct,
@@ -486,7 +486,7 @@ pub fn json(report: &Report) -> Value {
         .iter()
         .map(|s| {
             json!({
-                "node": s.node, "job": s.job, "step": s.step, "program": s.program,
+                "node": s.node, "job": crate::job::code_of(s.job), "step": s.step, "program": s.program,
                 "queued_ms": s.queued_ms, "chosen_ms": s.chosen_ms, "start_ms": s.start_ms, "end_ms": s.end_ms,
                 "exit": s.exit, "wall_ms": s.wall_ms, "cpu_ms": s.cpu_ms,
                 "cpu_pct": spread_json(&s.cpu_pct), "rss_kb": spread_json(&s.rss_kb), "rss_peak_kb": s.rss_peak_kb,
@@ -508,7 +508,7 @@ pub fn json(report: &Report) -> Value {
         .iter()
         .map(|s| {
             json!({
-                "node": s.node, "job": s.job, "step": s.step, "program": s.program,
+                "node": s.node, "job": crate::job::code_of(s.job), "step": s.step, "program": s.program,
                 "from_ms": s.from_ms, "to_ms": s.to_ms, "ms": s.ms(), "cpu_pct": s.cpu_pct, "class": s.class.key(),
             })
         })
@@ -612,7 +612,7 @@ pub fn html(report: &Report, data: &RunData) -> String {
             escape(&step.node),
             top + 28.0,
             step.step.map_or("-".to_string(), |s| s.to_string()),
-            step.job,
+            crate::job::label_of(step.job),
             escape(&label(step))
         );
         let [cpu, mem, disk] = series.get(&(step.node.clone(), step.job)).cloned().unwrap_or_default();
@@ -663,7 +663,7 @@ pub fn html(report: &Report, data: &RunData) -> String {
     table.push_str("</table>");
     let mut stuck = String::new();
     for s in report.stretches.iter().take(10) {
-        let _ = write!(stuck, "<li>{} on {}, job {} ({}), at +{}: {}</li>", seconds(s.ms()), escape(&s.node), s.job, escape(&s.program), seconds(s.from_ms.saturating_sub(report.first_ms)), s.class.name());
+        let _ = write!(stuck, "<li>{} on {}, job {} ({}), at +{}: {}</li>", seconds(s.ms()), escape(&s.node), crate::job::label_of(s.job), escape(&s.program), seconds(s.from_ms.saturating_sub(report.first_ms)), s.class.name());
     }
     if stuck.is_empty() {
         stuck.push_str("<li>nowhere</li>");

@@ -4,7 +4,15 @@ use azlin_agent_kit::rpc::{MOST_MESSAGE_BYTES, MOST_TEXT_BYTES, TOKEN_BUDGET};
 use serde_json::json;
 
 use super::*;
-use crate::job::{Spec, State, Status};
+use crate::job::{Code, Spec, State, Status};
+
+/// The job of a small number, as a code.
+fn c(n: u64) -> Code {
+    Code::from_value(n).unwrap()
+}
+
+/// The code the fakes answer with.
+const CODE: &str = "abc-defg-hjk";
 
 /// The list of tools the kit gives a client, and what it costs a session.
 fn tools_json() -> Value {
@@ -57,11 +65,11 @@ impl Starter for FakeWatch {
 }
 
 fn watched() -> Value {
-    json!({"id": 12, "text": "job 12 watches run 5 of o/r: in_progress.\nA look every 10m, the next at 14:32 UTC (1 of at most 30 an hour for this watch, 1 of 120 for all watches)."})
+    json!({"id": CODE, "text": format!("job {CODE} watches run 5 of o/r: in_progress.\nA look every 10m, the next at 14:32 UTC (1 of at most 30 an hour for this watch, 1 of 120 for all watches).")})
 }
 
 fn estimate() -> Value {
-    json!({"id": 12, "state": "started", "node": "here", "position": 0, "slots": 2, "over_slots": false, "eta_min": 20.0, "basis": "the median of 3 earlier passed runs of this command"})
+    json!({"id": CODE, "state": "started", "node": "here", "position": 0, "slots": 2, "over_slots": false, "eta_min": 20.0, "basis": "the median of 3 earlier passed runs of this command"})
 }
 
 /// A job in `status`; an ended one was 3 seconds long.
@@ -122,9 +130,9 @@ fn initialize_tools_list_and_a_call_go_over_a_pipe() {
     assert_eq!(answers[0]["result"]["serverInfo"]["name"], "azci");
     assert_eq!(answers[0]["result"]["capabilities"]["tools"]["listChanged"], false);
     let names: Vec<&str> = answers[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["azci_run", "azci_wait", "azci_log", "azci_cancel", "azci_watch_github"]);
+    assert_eq!(names, ["azci_run", "azci_wait", "azci_logs", "azci_cancel", "azci_watch_github"]);
     assert_eq!(answers[2]["id"], "three");
-    assert_eq!(text_of(&answers[2]), "job 12 started on here.\nestimate: 20.0 min, the median of 3 earlier passed runs of this command.\nnext: azci_wait with jobs [12]");
+    assert_eq!(text_of(&answers[2]), format!("job {CODE} started on here.\nestimate: 20.0 min, the median of 3 earlier passed runs of this command.\nnext: azci_wait with jobs [\"{CODE}\"]"));
     assert!(!is_error(&answers[2]));
     assert_eq!(answers[3]["result"], json!({}));
 }
@@ -169,8 +177,8 @@ fn a_watch_is_started_with_the_run_and_the_repository_and_the_answer_says_what_t
     let a = call(&server, "azci_watch_github", json!({"run": "5", "repo": "o/r"}));
     assert!(!is_error(&a), "{a}");
     let text = text_of(&a);
-    assert!(text.starts_with("job 12 watches run 5 of o/r: in_progress."), "{text}");
-    assert!(text.ends_with("next: azci_wait with jobs [12]"), "{text}");
+    assert!(text.starts_with(&format!("job {CODE} watches run 5 of o/r: in_progress.")), "{text}");
+    assert!(text.ends_with(&format!("next: azci_wait with jobs [\"{CODE}\"]")), "{text}");
     // a number is as good as its text, the repository is not needed for an address, spaces around are not part of it
     let a = call(&server, "azci_watch_github", json!({"run": 77}));
     assert!(!is_error(&a), "{a}");
@@ -309,8 +317,8 @@ fn a_job_that_cannot_start_is_an_error_of_the_tool_with_the_reason() {
 
 #[test]
 fn the_estimate_is_said_in_three_lines_and_a_queue_is_said() {
-    let busy = json!({"id": 4, "state": "queued", "node": "here", "position": 3, "slots": 2, "over_slots": true, "eta_min": null, "basis": "no earlier passed run of this command"});
-    assert_eq!(started_text(&busy), "job 4 queued on here, 3 job(s) ahead of it.\nestimate: none, no earlier passed run of this command.\nnext: azci_wait with jobs [4]");
+    let busy = json!({"id": "222-2222-226", "state": "queued", "node": "here", "position": 3, "slots": 2, "over_slots": true, "eta_min": null, "basis": "no earlier passed run of this command"});
+    assert_eq!(started_text(&busy), "job 222-2222-226 queued on here, 3 job(s) ahead of it.\nestimate: none, no earlier passed run of this command.\nnext: azci_wait with jobs [\"222-2222-226\"]");
     assert_eq!(started_text(&estimate()).lines().count(), 3);
 }
 
@@ -324,21 +332,21 @@ fn a_job_that_has_ended_is_answered_at_once() {
     let server = Server::new(&store, &starter);
     let passed = job(&store, "make", Status::Passed, Some(0));
     let began = Instant::now();
-    let a = call(&server, "azci_wait", json!({"jobs": [passed.number]}));
+    let a = call(&server, "azci_wait", json!({"jobs": [passed.code]}));
     assert!(began.elapsed() < Duration::from_millis(900));
-    assert_eq!(text_of(&a), format!("job {}: passed, 3.0 s", passed.number));
+    assert_eq!(text_of(&a), format!("job {}: passed, 3.0 s", passed.code));
     assert!(!is_error(&a));
     // a failed job is no error of the tool: its step, exit and log are the answer
     let failed = job(&store, "make", Status::Failed, Some(2));
     fs::write(failed.log_path(), "compiling\nerror: boom\n").unwrap();
-    let a = call(&server, "azci_wait", json!({"jobs": [failed.number]}));
+    let a = call(&server, "azci_wait", json!({"jobs": [failed.code]}));
     assert!(!is_error(&a));
     let text = text_of(&a);
-    assert!(text.starts_with(&format!("job {}: failed (exit 2), 3.0 s", failed.number)), "{text}");
-    assert!(text.contains("error: boom") && text.contains(&format!("the whole log: azci log {}", failed.number)), "{text}");
+    assert!(text.starts_with(&format!("job {}: failed (exit 2), 3.0 s", failed.code)), "{text}");
+    assert!(text.contains("error: boom") && text.contains(&format!("the whole log: azci logs {}", failed.code)), "{text}");
     // several jobs: one line of counts
-    let a = call(&server, "azci_wait", json!({"jobs": [passed.number, failed.number]}));
-    assert!(text_of(&a).starts_with(&format!("jobs {} {}: 1 passed, 1 failed", passed.number, failed.number)), "{}", text_of(&a));
+    let a = call(&server, "azci_wait", json!({"jobs": [passed.code, failed.code]}));
+    assert!(text_of(&a).starts_with(&format!("jobs {} {}: 1 passed, 1 failed", passed.code, failed.code)), "{}", text_of(&a));
 }
 
 #[test]
@@ -354,18 +362,18 @@ fn a_job_that_still_runs_is_still_running_with_its_estimated_end() {
     earlier.write_state(&state).unwrap();
     let running = job(&store, "make all", Status::Running, None);
     let began = Instant::now();
-    let a = call(&server, "azci_wait", json!({"jobs": [running.number], "timeout_s": 1}));
+    let a = call(&server, "azci_wait", json!({"jobs": [running.code], "timeout_s": 1}));
     assert!(began.elapsed() >= Duration::from_millis(900), "it waited for its timeout");
     assert!(!is_error(&a));
     let text = text_of(&a);
-    assert!(text.starts_with(&format!("still_running: job {}: running, estimated end ", running.number)), "{text}");
-    assert!(text.ends_with(&format!("Call azci_wait again with jobs [{}].", running.number)), "{text}");
+    assert!(text.starts_with(&format!("still_running: job {}: running, estimated end ", running.code)), "{text}");
+    assert!(text.ends_with(&format!("Call azci_wait again with jobs [\"{}\"].", running.code)), "{text}");
     // one that ended and one that runs: both are said
     let done = job(&store, "make", Status::Passed, Some(0));
-    let a = call(&server, "azci_wait", json!({"jobs": [done.number, running.number], "timeout_s": 1}));
+    let a = call(&server, "azci_wait", json!({"jobs": [done.code, running.code], "timeout_s": 1}));
     let text = text_of(&a);
-    assert!(text.starts_with(&format!("job {}: passed", done.number)), "{text}");
-    assert!(text.contains(&format!("still_running: job {}", running.number)), "{text}");
+    assert!(text.starts_with(&format!("job {}: passed", done.code)), "{text}");
+    assert!(text.contains(&format!("still_running: job {}", running.code)), "{text}");
 }
 
 #[test]
@@ -374,14 +382,14 @@ fn the_third_short_wait_for_the_same_job_is_the_guard_and_does_not_wait() {
     let starter = Fake(Ok(estimate()));
     let server = Server::new(&store, &starter);
     let running = job(&store, "forever", Status::Running, None);
-    let args = json!({"jobs": [running.number], "timeout_s": 1});
+    let args = json!({"jobs": [running.code], "timeout_s": 1});
     for _ in 0..2 {
         assert!(text_of(&call(&server, "azci_wait", args.clone())).starts_with("still_running: "));
     }
     let began = Instant::now();
     let third = text_of(&call(&server, "azci_wait", args.clone()));
     assert!(began.elapsed() < Duration::from_millis(500), "the guard answers at once");
-    assert!(third.starts_with(&format!("still_running. job {}: running, ", running.number)), "{third}");
+    assert!(third.starts_with(&format!("still_running. job {}: running, ", running.code)), "{third}");
     assert!(third.contains("call azci_wait with timeout_s 60 or more"), "{third}");
 }
 
@@ -392,23 +400,24 @@ fn the_arguments_of_a_wait_are_checked_and_capped_with_a_line_that_says_so() {
     let server = Server::new(&store, &starter);
     let passed = job(&store, "make", Status::Passed, Some(0));
     for (args, why) in [
-        (json!({}), "a list of job numbers"),
+        (json!({}), "a list of job codes"),
         (json!({"jobs": []}), "needs jobs"),
-        (json!({"jobs": ["a"]}), "is not a job number"),
-        (json!({"jobs": [1.5]}), "is not a job number"),
-        (json!({"jobs": [passed.number], "timeout_s": "soon"}), "is not a whole number"),
-        (json!({"jobs": [999]}), "there is no job 999"),
-        (json!({"jobs": (1..=65).collect::<Vec<u64>>()}), "at most 64"),
+        (json!({"jobs": ["a"]}), "is not a job code"),
+        (json!({"jobs": [1.5]}), "is not a job code"),
+        (json!({"jobs": [7]}), "is not a job code"),
+        (json!({"jobs": [passed.code], "timeout_s": "soon"}), "is not a whole number"),
+        (json!({"jobs": ["zzz-zzzz-zzz"]}), "there is no job zzz-zzzz-zzz"),
+        (json!({"jobs": (1..=65).map(|n| c(n).to_string()).collect::<Vec<_>>()}), "at most 64"),
     ] {
         let a = call(&server, "azci_wait", args.clone());
         assert!(is_error(&a), "{args}");
         assert!(text_of(&a).contains(why), "{args}: {}", text_of(&a));
     }
-    let a = call(&server, "azci_wait", json!({"jobs": [passed.number, passed.number], "timeout_s": 9000}));
+    let a = call(&server, "azci_wait", json!({"jobs": [passed.code, passed.code], "timeout_s": 9000}));
     let text = text_of(&a);
-    assert!(text.starts_with(&format!("job {}: passed", passed.number)), "{text}");
+    assert!(text.starts_with(&format!("job {}: passed", passed.code)), "{text}");
     assert!(text.ends_with("timeout_s 9000 is taken as 540: a wait is a second at least and 540 seconds at most"), "{text}");
-    let a = call(&server, "azci_wait", json!({"jobs": [passed.number], "timeout_s": 0}));
+    let a = call(&server, "azci_wait", json!({"jobs": [passed.code], "timeout_s": 0}));
     assert!(text_of(&a).contains("timeout_s 0 is taken as 1"));
 }
 
@@ -421,13 +430,13 @@ fn a_text_over_the_limit_is_cut_with_a_line_that_says_where_the_rest_is() {
     // twenty lines of 2000 characters, some of them not one byte each
     let line = "é".repeat(1000);
     fs::write(failed.log_path(), (0..30).map(|_| format!("{line}\n")).collect::<String>()).unwrap();
-    let text = text_of(&call(&server, "azci_wait", json!({"jobs": [failed.number]})));
+    let text = text_of(&call(&server, "azci_wait", json!({"jobs": [failed.code]})));
     assert!(text.len() < MOST_TEXT_BYTES + 200, "{}", text.len());
     assert!(text.contains(&format!("... cut at {MOST_TEXT_BYTES} bytes")), "{}", text.len());
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// azci_log and azci_cancel
+// azci_logs and azci_cancel
 
 #[test]
 fn the_log_is_its_tail_and_a_long_one_says_where_the_whole_is() {
@@ -435,23 +444,23 @@ fn the_log_is_its_tail_and_a_long_one_says_where_the_whole_is() {
     let starter = Fake(Ok(estimate()));
     let server = Server::new(&store, &starter);
     let j = job(&store, "make", Status::Passed, Some(0));
-    assert_eq!(text_of(&call(&server, "azci_log", json!({"job": j.number}))), "the log is empty");
+    assert_eq!(text_of(&call(&server, "azci_logs", json!({"job": j.code}))), "the log is empty");
     fs::write(j.log_path(), (1..=300).map(|n| format!("line {n}\n")).collect::<String>()).unwrap();
-    let text = text_of(&call(&server, "azci_log", json!({"job": j.number})));
+    let text = text_of(&call(&server, "azci_logs", json!({"job": j.code})));
     let mut lines = text.lines();
-    assert_eq!(lines.next().unwrap(), format!("the last 40 of 300 lines. The whole log: azci log {}, or the file {}", j.number, j.log_path().display()));
+    assert_eq!(lines.next().unwrap(), format!("the last 40 of 300 lines. The whole log: azci logs {}, or the file {}", j.code, j.log_path().display()));
     assert_eq!(lines.next(), Some("line 261"));
     assert_eq!(text.lines().last(), Some("line 300"));
     assert_eq!(text.lines().count(), 41);
-    let text = text_of(&call(&server, "azci_log", json!({"job": j.number, "tail": 3})));
+    let text = text_of(&call(&server, "azci_logs", json!({"job": j.code, "tail": 3})));
     assert_eq!(text.lines().count(), 4);
     // more than the limit is the limit, and says so
-    let text = text_of(&call(&server, "azci_log", json!({"job": j.number, "tail": 5000})));
+    let text = text_of(&call(&server, "azci_logs", json!({"job": j.code, "tail": 5000})));
     assert_eq!(text.lines().count(), 1 + MOST_TAIL as usize + 1);
     assert!(text.ends_with("tail 5000 is taken as 200: the whole log is read from the file"));
     // a short log is the log
     fs::write(j.log_path(), "one\ntwo\n").unwrap();
-    assert_eq!(text_of(&call(&server, "azci_log", json!({"job": j.number}))), "one\ntwo");
+    assert_eq!(text_of(&call(&server, "azci_logs", json!({"job": j.code}))), "one\ntwo");
     // a last line with no newline is a line
     fs::write(j.log_path(), "one\ntwo").unwrap();
     assert_eq!(count_lines(&j.log_path()), Some(2));
@@ -465,18 +474,18 @@ fn the_log_of_a_step_is_the_log_of_the_guest_that_ran_it() {
     let guest = job(&store, "bash step 2", Status::Failed, Some(1));
     fs::write(guest.log_path(), "the step says\nthis\n").unwrap();
     let parent = job(&store, "workflow", Status::Failed, Some(1));
-    follow::append_step(&parent, &follow::StepLine { number: 2, state: "failed".into(), ms: 5, exit: Some(1), job: Some(guest.number), label: "cargo build".into() }).unwrap();
+    follow::append_step(&parent, &follow::StepLine { number: 2, state: "failed".into(), ms: 5, exit: Some(1), job: Some(guest.code), label: "cargo build".into() }).unwrap();
     follow::append_step(&parent, &follow::StepLine { number: 1, state: "provided".into(), ms: 0, exit: None, job: None, label: "checkout".into() }).unwrap();
-    assert_eq!(text_of(&call(&server, "azci_log", json!({"job": parent.number, "step": 2}))), "the step says\nthis");
+    assert_eq!(text_of(&call(&server, "azci_logs", json!({"job": parent.code, "step": 2}))), "the step says\nthis");
     // a step that has no guest, and one that is not there
     for step in [1, 9] {
-        let a = call(&server, "azci_log", json!({"job": parent.number, "step": step}));
+        let a = call(&server, "azci_logs", json!({"job": parent.code, "step": step}));
         assert!(is_error(&a));
         assert!(text_of(&a).contains(&format!("has no log of step {step}")), "{}", text_of(&a));
     }
-    let a = call(&server, "azci_log", json!({"job": 4000}));
-    assert!(is_error(&a) && text_of(&a).contains("there is no job 4000"));
-    let a = call(&server, "azci_log", json!({}));
+    let a = call(&server, "azci_logs", json!({"job": "zzz-zzzz-zzz"}));
+    assert!(is_error(&a) && text_of(&a).contains("there is no job zzz-zzzz-zzz"));
+    let a = call(&server, "azci_logs", json!({}));
     assert!(is_error(&a) && text_of(&a).contains("needs job"));
 }
 
@@ -486,14 +495,14 @@ fn a_job_is_cancelled_and_a_job_that_has_ended_is_said_as_it_is() {
     let starter = Fake(Ok(estimate()));
     let server = Server::new(&store, &starter);
     let passed = job(&store, "make", Status::Passed, Some(0));
-    assert_eq!(text_of(&call(&server, "azci_cancel", json!({"job": passed.number}))), format!("job {}: passed, 3.0 s", passed.number));
+    assert_eq!(text_of(&call(&server, "azci_cancel", json!({"job": passed.code}))), format!("job {}: passed, 3.0 s", passed.code));
     // a job that nobody runs any more (its supervisor was silent for long) is cancelled at once
     let lost = job(&store, "orphan", Status::Running, None);
     fs::write(lost.dir.join("alive"), "1").unwrap();
-    let text = text_of(&call(&server, "azci_cancel", json!({"job": lost.number})));
-    assert!(text.starts_with(&format!("job {}: cancelled", lost.number)), "{text}");
-    let a = call(&server, "azci_cancel", json!({"job": 777}));
-    assert!(is_error(&a) && text_of(&a).contains("there is no job 777"));
+    let text = text_of(&call(&server, "azci_cancel", json!({"job": lost.code})));
+    assert!(text.starts_with(&format!("job {}: cancelled", lost.code)), "{text}");
+    let a = call(&server, "azci_cancel", json!({"job": "zzz-zzzz-zzy"}));
+    assert!(is_error(&a) && text_of(&a).contains("there is no job zzz-zzzz-zzy"));
     let a = call(&server, "azci_cancel", json!({"job": -1}));
-    assert!(is_error(&a) && text_of(&a).contains("not a whole number"));
+    assert!(is_error(&a) && text_of(&a).contains("is not a job code"));
 }

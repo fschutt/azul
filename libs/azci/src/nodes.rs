@@ -118,7 +118,7 @@ pub fn take_via(args: &[String]) -> Result<(Option<Via>, Vec<String>), String> {
 }
 
 /// The way to reach the node: a node with two ways uses ssh unless `--via mesh` says otherwise, because only ssh has every verb
-/// until a job on the mesh has a number on the machine that sent it.
+/// until a job on the mesh has a code on the machine that sent it.
 pub fn pick(name: &str, found: Resolved, via: Option<Via>) -> Result<Resolved, String> {
     match (found, via) {
         (Resolved::SshAndMesh(node), Some(Via::Mesh)) => Ok(Resolved::Mesh(node.name)),
@@ -147,16 +147,17 @@ pub fn on_other(store: &Store, found: &Resolved, args: &[String]) -> Result<u8, 
     match found {
         Resolved::Mesh(name) if verb == "run" => mesh::verbs::run_on(store, name, rest),
         Resolved::Mesh(name) => Err(format!(
-            "a job on the mesh member {name:?} has no number on this machine yet, so `azci {verb} --node {name}` has nothing to follow\n\
+            "a job on the mesh member {name:?} has no code on this machine yet, so `azci {verb} --node {name}` has nothing to follow\n\
              Next: azci run --node {name} -- '<command>' streams the log and returns the exit code of the job"
         )),
-        Resolved::Forge(name) if matches!(verb, "status" | "wait" | "log") => {
-            let mut forge_args = vec![verb.to_string(), name.clone()];
+        Resolved::Forge(name) if matches!(verb, "status" | "wait" | "logs") => {
+            // the verb of the forge for the log of a run is `log`
+            let mut forge_args = vec![if verb == "logs" { "log" } else { verb }.to_string(), name.clone()];
             forge_args.extend(rest.iter().cloned());
             forge::command(store, &forge_args)
         }
         Resolved::Forge(name) => Err(format!(
-            "the forge node {name:?} takes `azci status|wait|log --node {name} <run id>`; a run starts with the forge verbs\n\
+            "the forge node {name:?} takes `azci status|wait|logs --node {name} <run id>`; a run starts with the forge verbs\n\
              Next: azci forge run {name} REF RUNNER '<command>'"
         )),
         _ => Err("this node is reached by its own verbs".to_string()),

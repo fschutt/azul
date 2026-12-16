@@ -45,15 +45,88 @@ fn an_engine_is_known_by_its_name() {
 }
 
 #[test]
-fn jobs_are_numbered_and_listed_newest_first() {
-    let store = store("numbers");
+fn jobs_have_codes_and_are_listed_newest_first() {
+    let store = store("codes");
     let first = store.create(&Spec::default()).unwrap();
     let second = store.create(&Spec::default()).unwrap();
-    assert_eq!((first.number, second.number), (1, 2));
-    let listed: Vec<u64> = store.jobs().iter().map(|j| j.number).collect();
-    assert_eq!(listed, [2, 1]);
+    assert_ne!(first.code, second.code);
+    for job in [&first, &second] {
+        let text = job.code.to_string();
+        assert_eq!(text.len(), 12, "{text}");
+        let groups: Vec<usize> = text.split('-').map(str::len).collect();
+        assert_eq!(groups, [3, 4, 3], "{text}");
+        assert_eq!(job.dir.file_name().unwrap().to_str().unwrap(), text);
+    }
+    let listed: Vec<Code> = store.jobs().iter().map(|j| j.code).collect();
+    assert_eq!(listed, [second.code, first.code]);
     assert_eq!(first.state().status, Status::Preparing);
-    assert!(store.job(3).is_err());
+    let missing = Code::parse("zzz-zzzz-zzz").unwrap();
+    assert!(store.job(missing).unwrap_err().contains("there is no job zzz-zzzz-zzz"));
+}
+
+#[test]
+fn a_code_is_read_in_any_case_with_or_without_dashes() {
+    let store = store("typed");
+    let job = store.create(&Spec::default()).unwrap();
+    let text = job.code.to_string();
+    let plain: String = text.chars().filter(|c| *c != '-').collect();
+    for typed in [text.clone(), text.to_uppercase(), plain.clone(), plain.to_uppercase(), format!("  {text}  ")] {
+        assert_eq!(store.job_named(&typed).unwrap().code, job.code, "{typed:?}");
+    }
+    assert_eq!(Code::parse(&text).unwrap().to_string(), text);
+    assert_eq!(Code::from_value(job.code.value()), Some(job.code));
+    assert_eq!(Code::from_value(u64::MAX), None);
+}
+
+#[test]
+fn a_number_is_refused_with_the_words_for_a_code() {
+    let store = store("number");
+    store.create(&Spec::default()).unwrap();
+    for typed in ["7", "12"] {
+        let why = store.job_named(typed).unwrap_err();
+        assert!(why.contains("job number of an older azci") && why.contains("abc-defg-hij") && why.contains("azci status"), "{why}");
+    }
+    let why = store.job_named("not a code").unwrap_err();
+    assert!(why.contains("is not a job code") && why.contains("abc-defg-hij"), "{why}");
+    assert!(Code::parse("abc-defg-hi0").is_none() && Code::parse("abc-defg-hil").is_none());
+}
+
+#[test]
+fn a_code_is_a_string_in_json() {
+    let code = Code::parse("abc-defg-hjk").unwrap();
+    assert_eq!(serde_json::to_string(&code).unwrap(), "\"abc-defg-hjk\"");
+    assert_eq!(code.to_string(), "abc-defg-hjk");
+    assert_eq!(label_of(0), "-");
+    assert_eq!(label_of(code.value()), "abc-defg-hjk");
+    assert_eq!(code_of(0), None);
+}
+
+#[test]
+fn drawing_a_code_skips_the_taken_ones() {
+    let taken = std::cell::Cell::new(0);
+    let code = Code::draw(&|_| {
+        taken.set(taken.get() + 1);
+        taken.get() < 3
+    })
+    .unwrap();
+    assert_eq!(taken.get(), 3);
+    assert_ne!(code.value(), 0);
+}
+
+#[test]
+fn the_log_has_the_time_it_was_seen() {
+    let job = store("marks").create(&Spec::default()).unwrap();
+    assert!(job.log_marks().is_empty());
+    job.mark_log();
+    assert!(job.log_marks().is_empty(), "an empty log has no note");
+    fs::write(job.log_path(), "one\n").unwrap();
+    job.beat();
+    job.beat();
+    fs::OpenOptions::new().append(true).open(job.log_path()).unwrap().write_all(b"two\n").unwrap();
+    job.mark_log();
+    let marks = job.log_marks();
+    assert_eq!(marks.iter().map(|m| m.0).collect::<Vec<_>>(), [4, 8], "a note only when the log has grown");
+    assert!(marks[0].1 <= marks[1].1);
 }
 
 #[test]

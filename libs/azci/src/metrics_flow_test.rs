@@ -19,7 +19,7 @@ fn sample(t: u64) -> Sample {
 }
 
 fn ring(root: &Path, job: u64) -> Ring {
-    let dir = root.join("jobs").join(job.to_string());
+    let dir = root.join("jobs").join(crate::job::label_of(job));
     fs::create_dir_all(&dir).unwrap();
     Ring::open(&dir.join("metrics"), DEFAULT_RING_BYTES, Vec::new())
 }

@@ -23,13 +23,13 @@ use serde_json::Value;
 use crate::{
     agent::{self, Advice, Caller},
     follow,
-    job::{now_ms, Job, Store},
+    job::{now_ms, Code, Job, Store},
     runner,
 };
 
 /// The longest wait of one `azci_wait`: a tool call of the client has a timeout of its own.
 pub const MOST_WAIT_S: u64 = 540;
-/// The lines of a log `azci_log` gives when it is not asked for another number, and the most it gives.
+/// The lines of a log `azci_logs` gives when it is not asked for another number, and the most it gives.
 const DEFAULT_TAIL: u64 = 40;
 const MOST_TAIL: u64 = 200;
 /// The longest command a job is started with.
@@ -44,23 +44,23 @@ pub const INSTRUCTIONS: &str = "AzCI runs commands as background jobs: start one
 static TOOLS: [Tool; 5] = [
     Tool {
         name: "azci_run",
-        description: "Starts a shell command as a background job and returns its number and an estimate at once.",
+        description: "Starts a shell command as a background job and returns its code and an estimate at once.",
         schema: r#"{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"#,
     },
     Tool {
         name: "azci_wait",
         description: "Waits up to timeout_s (at most 540) for the jobs to end and answers once, or says still_running with the estimated end and you call it again.",
-        schema: r#"{"type":"object","properties":{"jobs":{"type":"array","items":{"type":"integer"}},"timeout_s":{"type":"integer"}},"required":["jobs"]}"#,
+        schema: r#"{"type":"object","properties":{"jobs":{"type":"array","items":{"type":"string"}},"timeout_s":{"type":"integer"}},"required":["jobs"]}"#,
     },
     Tool {
-        name: "azci_log",
+        name: "azci_logs",
         description: "Gives the last lines of a job's log (tail, 40 by default), or of one step of a workflow job; a longer log is a path and a command.",
-        schema: r#"{"type":"object","properties":{"job":{"type":"integer"},"step":{"type":"integer"},"tail":{"type":"integer"}},"required":["job"]}"#,
+        schema: r#"{"type":"object","properties":{"job":{"type":"string"},"step":{"type":"integer"},"tail":{"type":"integer"}},"required":["job"]}"#,
     },
     Tool {
         name: "azci_cancel",
         description: "Stops a job.",
-        schema: r#"{"type":"object","properties":{"job":{"type":"integer"}},"required":["job"]}"#,
+        schema: r#"{"type":"object","properties":{"job":{"type":"string"}},"required":["job"]}"#,
     },
     Tool {
         name: "azci_watch_github",
@@ -75,7 +75,7 @@ pub static SPEC: Spec = Spec {
     version: env!("CARGO_PKG_VERSION"),
     instructions: INSTRUCTIONS,
     tools: &TOOLS,
-    cut_note: "azci_log gives the end of a log, `azci log <job>` the whole of it",
+    cut_note: "azci_logs gives the end of a log, `azci logs CODE` the whole of it",
 };
 
 /// Starts a job. The server asks it for the command, and the answer is the estimate `azci run --json` prints.
@@ -179,9 +179,9 @@ impl<'a> Server<'a> {
     }
 
     fn wait(&self, args: &Value, now: u64) -> Reply {
-        let ids = match numbers(args.get("jobs")) {
+        let ids = match codes(args.get("jobs")) {
             Ok(ids) if !ids.is_empty() => ids,
-            Ok(_) => return Reply::Failed("azci_wait needs jobs: the numbers of the jobs".to_string()),
+            Ok(_) => return Reply::Failed("azci_wait needs jobs: the codes of the jobs, like [\"abc-defg-hij\"]".to_string()),
             Err(why) => return Reply::Failed(format!("jobs: {why}")),
         };
         if ids.len() > follow::MOST_JOBS {
@@ -218,7 +218,7 @@ impl<'a> Server<'a> {
             for job in &running {
                 text.push_str(&format!("still_running: {}\n", agent::running_line(self.store, job, now)));
             }
-            let ids: Vec<String> = running.iter().map(|j| j.number.to_string()).collect();
+            let ids: Vec<String> = running.iter().map(|j| format!("\"{}\"", j.code)).collect();
             text.push_str(&format!("Call azci_wait again with jobs [{}].", ids.join(", ")));
         }
         if let Some(note) = note {
@@ -228,9 +228,9 @@ impl<'a> Server<'a> {
     }
 
     fn log(&self, args: &Value) -> Reply {
-        let number = match whole(args.get("job")) {
+        let number = match code(args.get("job")) {
             Ok(Some(n)) => n,
-            Ok(None) => return Reply::Failed("azci_log needs job: the number of a job".to_string()),
+            Ok(None) => return Reply::Failed("azci_logs needs job: the code of a job, like \"abc-defg-hij\"".to_string()),
             Err(why) => return Reply::Failed(format!("job: {why}")),
         };
         let step = match whole(args.get("step")) {
@@ -265,8 +265,8 @@ impl<'a> Server<'a> {
         let text = source.log_tail(tail as usize);
         let mut out = match lines {
             Some(0) => return Reply::Text("the log is empty".to_string()),
-            Some(n) if n as u64 > tail => format!("the last {tail} of {n} lines. The whole log: azci log {}, or the file {}\n", source.number, path.display()),
-            None => format!("the last {tail} lines of a long log. The whole log: azci log {}, or the file {}\n", source.number, path.display()),
+            Some(n) if n as u64 > tail => format!("the last {tail} of {n} lines. The whole log: azci logs {}, or the file {}\n", source.code, path.display()),
+            None => format!("the last {tail} lines of a long log. The whole log: azci logs {}, or the file {}\n", source.code, path.display()),
             Some(_) => String::new(),
         };
         out.push_str(text.trim_end());
@@ -277,9 +277,9 @@ impl<'a> Server<'a> {
     }
 
     fn cancel(&self, args: &Value) -> Reply {
-        let number = match whole(args.get("job")) {
+        let number = match code(args.get("job")) {
             Ok(Some(n)) => n,
-            Ok(None) => return Reply::Failed("azci_cancel needs job: the number of a job".to_string()),
+            Ok(None) => return Reply::Failed("azci_cancel needs job: the code of a job, like \"abc-defg-hij\"".to_string()),
             Err(why) => return Reply::Failed(format!("job: {why}")),
         };
         let job = match self.store.job(number) {
@@ -298,7 +298,7 @@ impl Handler for Server<'_> {
         match tool {
             "azci_run" => self.run(args),
             "azci_wait" => self.wait(args, now),
-            "azci_log" => self.log(args),
+            "azci_logs" => self.log(args),
             "azci_watch_github" => self.watch(args),
             _ => self.cancel(args),
         }
@@ -310,7 +310,7 @@ impl Handler for Server<'_> {
 
 /// Three lines: the job, the estimate, what to call next.
 fn started_text(estimate: &Value) -> String {
-    let id = estimate.get("id").and_then(Value::as_u64).unwrap_or(0);
+    let id = estimate.get("id").and_then(Value::as_str).unwrap_or("-");
     let node = estimate.get("node").and_then(Value::as_str).unwrap_or("here");
     let state = estimate.get("state").and_then(Value::as_str).unwrap_or("started");
     let queue = match estimate.get("over_slots").and_then(Value::as_bool) {
@@ -324,29 +324,39 @@ fn started_text(estimate: &Value) -> String {
         }
         None => "estimate: none, no earlier passed run of this command.".to_string(),
     };
-    format!("job {id} {state} on {node}{queue}.\n{eta}\nnext: azci_wait with jobs [{id}]")
+    format!("job {id} {state} on {node}{queue}.\n{eta}\nnext: azci_wait with jobs [\"{id}\"]")
 }
 
 /// What `azci watch-github --json` printed: its own sentences, and the call that comes next.
 fn watch_text(started: &Value) -> String {
-    let id = started.get("id").and_then(Value::as_u64).unwrap_or(0);
+    let id = started.get("id").and_then(Value::as_str).unwrap_or("-");
     let text = started.get("text").and_then(Value::as_str).unwrap_or("the watch was started");
-    format!("{text}\nnext: azci_wait with jobs [{id}]")
+    format!("{text}\nnext: azci_wait with jobs [\"{id}\"]")
 }
 
-/// A list of whole numbers.
-fn numbers(value: Option<&Value>) -> Result<Vec<u64>, String> {
+/// A list of job codes.
+fn codes(value: Option<&Value>) -> Result<Vec<Code>, String> {
     let Some(Value::Array(items)) = value else {
-        return Err("a list of job numbers".to_string());
+        return Err("a list of job codes, like [\"abc-defg-hij\"]".to_string());
     };
     let mut out = Vec::new();
     for item in items {
-        let n = item.as_u64().ok_or_else(|| format!("{item} is not a job number"))?;
-        if !out.contains(&n) {
-            out.push(n);
+        let text = item.as_str().ok_or_else(|| format!("{item} is not a job code: a code is a string like \"abc-defg-hij\""))?;
+        let found = Code::read(text)?;
+        if !out.contains(&found) {
+            out.push(found);
         }
     }
     Ok(out)
+}
+
+/// One job code, or none when the argument is absent.
+fn code(value: Option<&Value>) -> Result<Option<Code>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Code::read(text).map(Some),
+        Some(other) => Err(format!("{other} is not a job code: a code is a string like \"abc-defg-hij\"")),
+    }
 }
 
 /// How many lines a log has, or none when it is too long to count.
@@ -375,7 +385,7 @@ const USAGE: &str = "usage: azci mcp [--tools]";
 
 const HELP: &str = "usage: azci mcp [--tools]
 
-Speaks the Model Context Protocol on stdin and stdout, for an agent that starts it: the tools azci_run, azci_wait, azci_log,
+Speaks the Model Context Protocol on stdin and stdout, for an agent that starts it: the tools azci_run, azci_wait, azci_logs,
 azci_cancel and azci_watch_github (one look at a GitHub Actions run, then a job that looks every ten minutes by itself: call azci_wait on
 it). It has no window. Register it with Claude Code: claude mcp add azci -- azci mcp
   --tools    print the tools and what they cost a session, and end";

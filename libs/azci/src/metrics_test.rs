@@ -193,7 +193,7 @@ fn a_request_has_one_text_and_refuses_the_rest() {
 fn a_node_answers_for_several_jobs_in_one_call() {
     let root = folder("serve");
     for job in [3u64, 4] {
-        let ring = root.join("jobs").join(job.to_string());
+        let ring = root.join("jobs").join(crate::job::label_of(job));
         fs::create_dir_all(&ring).unwrap();
         let mut ring = Ring::open(&ring.join("metrics"), DEFAULT_RING_BYTES, Vec::new());
         for t in 0..3 {

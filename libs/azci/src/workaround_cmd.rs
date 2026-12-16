@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::{
     check::{Report, Verdict},
-    job::Store,
+    job::{Code, Store},
     metrics::Kind,
     metrics_cmd, metrics_report,
     say,
@@ -186,12 +186,9 @@ fn workaround_line(rows: &[Row]) -> String {
     }
 }
 
-/// Whether a row is of the job asked for: a job number, or `node:number`.
+/// Whether a row is of the job asked for: its code.
 fn is_job(row: &Row, wanted: &str) -> bool {
-    match wanted.split_once(':') {
-        Some((node, number)) => row.node == node && number.parse::<u64>().is_ok_and(|n| Some(n) == row.job),
-        None => wanted.parse::<u64>().is_ok_and(|n| Some(n) == row.job),
-    }
+    Code::parse(wanted).is_some_and(|code| Some(code.value()) == row.job)
 }
 
 /// `azci explain <run>[/<job>]`: the workarounds a run used, and why each matched. The record of a run keeps the
@@ -231,11 +228,8 @@ pub(crate) fn explain_text(store: &Store, args: &[String]) -> Result<String, Str
     let all = rows_of(&data, &report);
     let line = workaround_line(&all);
     if let Some(job) = &job {
-        if !report.steps.iter().any(|s| match job.split_once(':') {
-            Some((node, number)) => s.node == node && number.parse::<u64>().is_ok_and(|n| n == s.job),
-            None => job.parse::<u64>().is_ok_and(|n| n == s.job),
-        }) {
-            return Err(format!("run {run} has no job {job:?} (a job number as `azci report` shows it, or node:number)"));
+        if !report.steps.iter().any(|s| Code::parse(job).is_some_and(|code| code.value() == s.job)) {
+            return Err(format!("run {run} has no job {job:?} (a job code as `azci report` shows it, like abc-defg-hij)"));
         }
     }
     let rows: Vec<&Row> = all.iter().filter(|r| job.as_deref().is_none_or(|j| is_job(r, j))).collect();
@@ -245,7 +239,7 @@ pub(crate) fn explain_text(store: &Store, args: &[String]) -> Result<String, Str
             .map(|r| {
                 let entry = set.get(&r.id);
                 json!({
-                    "node": r.node, "job": r.job, "step": r.step, "program": r.program,
+                    "node": r.node, "job": r.job.and_then(crate::job::code_of), "step": r.step, "program": r.program,
                     "id": r.id, "keeps": r.keeps, "title": entry.map(|e| e.title.clone()),
                     "when": entry.map(|e| e.looks_for()), "known": entry.is_some(),
                 })
@@ -265,7 +259,7 @@ pub(crate) fn explain_text(store: &Store, args: &[String]) -> Result<String, Str
     for r in rows {
         if last != Some((r.node.as_str(), r.step)) {
             last = Some((r.node.as_str(), r.step));
-            let which: Vec<String> = [r.job.map(|j| format!("job {j}")), r.step.map(|n| format!("step {n}"))].into_iter().flatten().collect();
+            let which: Vec<String> = [r.job.and_then(crate::job::code_of).map(|j| format!("job {j}")), r.step.map(|n| format!("step {n}"))].into_iter().flatten().collect();
             say(&format!(
                 "{} on {}{}:",
                 if which.is_empty() { "a step".to_string() } else { which.join(", ") },

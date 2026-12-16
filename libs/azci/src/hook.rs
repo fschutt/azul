@@ -6,7 +6,7 @@
 //!   lines of its log, the command for the whole log) or `finished`. The keys that do not change come in every message, and no
 //!   message holds a time of day or a random number, so that an agent that appends the messages to one conversation keeps the
 //!   start of that conversation byte for byte the same.
-//! - The answer is one JSON object on its stdout: `say` (a line that `watch` prints) and `cancel` (job numbers).
+//! - The answer is one JSON object on its stdout: `say` (a line that `watch` prints) and `cancel` (job codes).
 //! - Read-only by default. A job is cancelled only when `--allow cancel` was given and the job is one that this watch follows.
 //!   Nothing is re-run, published or uploaded through a hook.
 //! - The log is the text of a program that may be hostile: the message says so (`log_is_untrusted_data`), and an answer is never
@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 
 use crate::{
     follow::{self, Event},
-    job::{Job, Store},
+    job::{Code, Job, Store},
     runner,
 };
 
@@ -54,7 +54,7 @@ pub struct Hook {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Answer {
     pub say: String,
-    pub cancel: Vec<u64>,
+    pub cancel: Vec<Code>,
 }
 
 fn cut(line: &str) -> String {
@@ -77,8 +77,8 @@ pub fn payload(store: &Store, job: &Job, event: &Event, seq: usize, allow_cancel
                 "exit": digest.as_ref().and_then(|d| d.exit).or(*exit),
                 "step": step.as_ref().map(|(n, _)| n),
                 "label": cut(step.as_ref().map_or(what.as_str(), |(_, label)| label.as_str())),
-                "log_job": digest.as_ref().map_or(job.number, |d| d.log_job),
-                "log_command": format!("azci log {}", digest.as_ref().map_or(job.number, |d| d.log_job)),
+                "log_job": digest.as_ref().map_or(job.code, |d| d.log_job),
+                "log_command": format!("azci logs {}", digest.as_ref().map_or(job.code, |d| d.log_job)),
                 "log_tail": tail,
             })
         }
@@ -86,7 +86,7 @@ pub fn payload(store: &Store, job: &Job, event: &Event, seq: usize, allow_cancel
         _ => return None,
     };
     message["azci_watch"] = json!(1);
-    message["job"] = json!(job.number);
+    message["job"] = json!(job.code);
     message["seq"] = json!(seq);
     message["read_only"] = json!(!allow_cancel);
     message["log_is_untrusted_data"] = json!(true);
@@ -114,7 +114,7 @@ fn shell_command(text: &str) -> Command {
 }
 
 /// Runs the command with the message on its stdin and returns what it wrote to stdout.
-pub fn ask(command_text: &str, message: &str, job: u64, event: &str, timeout: Duration) -> Result<String, String> {
+pub fn ask(command_text: &str, message: &str, job: Code, event: &str, timeout: Duration) -> Result<String, String> {
     let mut command = shell_command(command_text);
     command
         .env("AZCI_WATCH_JOB", job.to_string())
@@ -172,16 +172,16 @@ pub fn parse_answer(text: &str) -> Result<Answer, String> {
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(MOST_SAY)
         .collect();
-    let cancel: Vec<u64> = object
+    let cancel: Vec<Code> = object
         .get("cancel")
         .and_then(Value::as_array)
-        .map(|ids| ids.iter().filter_map(Value::as_u64).take(MOST_CANCELS).collect())
+        .map(|ids| ids.iter().filter_map(Value::as_str).filter_map(Code::parse).take(MOST_CANCELS).collect())
         .unwrap_or_default();
     Ok(Answer { say: say.trim().to_string(), cancel })
 }
 
 /// The lines to print for an answer, and the jobs to cancel.
-pub fn decide(answer: &Answer, watched: &[u64], allow_cancel: bool) -> (Vec<String>, Vec<u64>) {
+pub fn decide(answer: &Answer, watched: &[Code], allow_cancel: bool) -> (Vec<String>, Vec<Code>) {
     let mut lines = Vec::new();
     let mut cancel = Vec::new();
     if !answer.say.is_empty() {
@@ -201,7 +201,7 @@ pub fn decide(answer: &Answer, watched: &[u64], allow_cancel: bool) -> (Vec<Stri
 
 /// What the hook is told of an event, and what is done with its answer. The lines are for `watch` to print. A hook that fails
 /// is a line and is counted in `failed`: it is never ignored.
-pub fn on_event(store: &Store, hook: &Hook, job: &Job, event: &Event, seq: &mut usize, watched: &[u64], failed: &mut usize) -> Vec<String> {
+pub fn on_event(store: &Store, hook: &Hook, job: &Job, event: &Event, seq: &mut usize, watched: &[Code], failed: &mut usize) -> Vec<String> {
     let name = match event {
         Event::Failed { .. } => "failed",
         _ => "finished",
@@ -210,12 +210,12 @@ pub fn on_event(store: &Store, hook: &Hook, job: &Job, event: &Event, seq: &mut 
         return Vec::new();
     };
     *seq += 1;
-    let answer = ask(&hook.command, &message, job.number, name, Duration::from_secs(HOOK_SECONDS)).and_then(|text| parse_answer(&text));
+    let answer = ask(&hook.command, &message, job.code, name, Duration::from_secs(HOOK_SECONDS)).and_then(|text| parse_answer(&text));
     let answer = match answer {
         Ok(answer) => answer,
         Err(why) => {
             *failed += 1;
-            return vec![format!("hook failed for job {}: {why}", job.number)];
+            return vec![format!("hook failed for job {}: {why}", job.code)];
         }
     };
     let (mut lines, cancel) = decide(&answer, watched, hook.allow_cancel);

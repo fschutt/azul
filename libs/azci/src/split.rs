@@ -1,6 +1,6 @@
 //! The splitter: each line of a file is a step, the steps run as parallel jobs.
 
-use crate::job::seconds;
+use crate::job::{seconds, Code};
 
 /// One command per line; blank lines and `#` comments are not steps.
 pub fn parse_steps(text: &str) -> Vec<String> {
@@ -15,7 +15,7 @@ pub fn parse_steps(text: &str) -> Vec<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
     /// `None`: the job could not be started.
-    pub job: Option<u64>,
+    pub job: Option<Code>,
     pub passed: bool,
     /// How long the command ran.
     pub millis: u64,
@@ -24,9 +24,9 @@ pub struct Outcome {
 
 /// What the splitter needs of the job runner.
 pub trait Jobs {
-    fn start(&mut self, command: &str) -> Result<u64, String>;
+    fn start(&mut self, command: &str) -> Result<Code, String>;
     /// `None` while the job runs.
-    fn poll(&mut self, job: u64) -> Option<Outcome>;
+    fn poll(&mut self, job: Code) -> Option<Outcome>;
     fn pause(&mut self);
 }
 
@@ -39,7 +39,7 @@ pub fn schedule<J: Jobs>(
     mut done: impl FnMut(usize, &Outcome),
 ) -> Vec<Outcome> {
     let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
-    let mut running: Vec<(usize, u64)> = Vec::new();
+    let mut running: Vec<(usize, Code)> = Vec::new();
     let mut next = 0;
     while next < steps.len() || !running.is_empty() {
         while running.len() < at_once.max(1) && next < steps.len() {
@@ -71,11 +71,11 @@ pub fn schedule<J: Jobs>(
 
 /// The table of the steps, the wall time and the speed-up.
 pub fn report(steps: &[String], outcomes: &[Outcome], wall_ms: u64, at_once: usize) -> String {
-    let mut text = String::from("\nstep      time  job  result              command\n");
+    let mut text = String::from("\nstep      time  job           result              command\n");
     for (index, (step, outcome)) in steps.iter().zip(outcomes).enumerate() {
         let job = outcome.job.map_or("-".to_string(), |j| j.to_string());
         text += &format!(
-            "{:>4}  {:>8}  {job:>3}  {:<18}  {step}\n",
+            "{:>4}  {:>8}  {job:<12}  {:<18}  {step}\n",
             index + 1,
             seconds(outcome.millis),
             outcome.ending

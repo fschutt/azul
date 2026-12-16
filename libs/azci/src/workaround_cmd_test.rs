@@ -125,11 +125,12 @@ fn a_workaround_id_that_holds_a_secret_is_not_recorded() {
 }
 
 #[test]
-fn a_job_is_picked_by_number_or_by_node_and_number() {
+fn a_job_is_picked_by_its_code() {
     let row = Row { node: "one".to_string(), step: Some(1), id: "x".to_string(), keeps: "same".to_string(), job: Some(7), program: String::new() };
-    assert!(is_job(&row, "7") && is_job(&row, "one:7"));
-    assert!(!is_job(&row, "8") && !is_job(&row, "two:7") && !is_job(&row, "seven"));
-    assert!(!is_job(&Row { job: None, ..row }, "7"), "a step that never had a job is of no job");
+    let code = crate::job::label_of(7);
+    assert!(is_job(&row, &code) && is_job(&row, &code.to_uppercase()) && is_job(&row, &code.replace('-', "")));
+    assert!(!is_job(&row, &crate::job::label_of(8)) && !is_job(&row, "seven") && !is_job(&row, "7"));
+    assert!(!is_job(&Row { job: None, ..row }, &code), "a step that never had a job is of no job");
 }
 
 #[cfg(feature = "metrics-db")]

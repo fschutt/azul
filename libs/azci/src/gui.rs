@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::mesh::{join_notice, settings};
 
-use crate::job::{seconds, Job, Status, Store};
+use crate::job::{seconds, Code, Job, Status, Store};
 
 const TICK_MS: u64 = 700;
 /// The work folder is walked only every so many ticks: a checkout has many files.
@@ -30,7 +30,7 @@ const SAVE_LIMIT: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, PartialEq)]
 struct Row {
-    number: u64,
+    number: Code,
     running: bool,
     label: String,
 }
@@ -42,11 +42,11 @@ impl Row {
         let command: String = spec.command.chars().take(28).collect();
         let engine = spec.engine.name().trim_start_matches("wasmer:");
         Row {
-            number: job.number,
+            number: job.code,
             running: matches!(state.status, Status::Preparing | Status::Running),
             label: format!(
                 "{}  {}  {}  {engine}  {}",
-                job.number,
+                job.code,
                 state.status.name(),
                 seconds(state.duration_ms()),
                 command.replace('\n', " ")
@@ -57,7 +57,7 @@ impl Row {
 
 struct Ui {
     store: Store,
-    selected: Option<u64>,
+    selected: Option<Code>,
     /// The user picked a job; until then the newest one is shown.
     picked: bool,
     file: Option<String>,
@@ -164,7 +164,7 @@ impl Ui {
 /// The data of a row of the job list.
 struct PickJob {
     ui: RefAny,
-    number: u64,
+    number: Code,
 }
 
 /// The data of a row of the file list.
@@ -398,8 +398,8 @@ extern "C" fn on_stop(mut data: RefAny, _info: CallbackInfo) -> Update {
     };
     // The supervisor stops the job; the timer shows it when it has.
     ui.message = match job.request_cancel() {
-        Ok(()) => format!("Stopping job {}", job.number),
-        Err(why) => format!("Job {} could not be stopped: {why}", job.number),
+        Ok(()) => format!("Stopping job {}", job.code),
+        Err(why) => format!("Job {} could not be stopped: {why}", job.code),
     };
     Update::RefreshDom
 }
@@ -410,7 +410,7 @@ fn save(job: &Job, file: &str) -> String {
         Err(why) => return why,
     };
     if path.metadata().map_or(0, |m| m.len()) > SAVE_LIMIT {
-        return format!("{file} is over 256 MB. Use: azci get {} {file}", job.number);
+        return format!("{file} is over 256 MB. Use: azci get {} {file}", job.code);
     }
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,

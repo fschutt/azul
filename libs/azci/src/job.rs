@@ -2,7 +2,7 @@
 //! folders; there is no daemon.
 //!
 //! ```text
-//! <root>/jobs/<number>/spec     the command and the Wasmer packages
+//! <root>/jobs/<code>/spec       the command and the Wasmer packages
 //!                      state    status, exit code, times
 //!                      alive    rewritten every second while the job runs
 //!                      cancel   asks the job's supervisor to stop it
@@ -10,18 +10,107 @@
 //!                      metrics  the numbers of the job, one numbered line each (the ring of `metrics.rs`)
 //!                      steps    of a workflow job (`azci job`): one line for each step, added when the step ends (`follow.rs`)
 //!                      log      stdout and stderr
+//!                      log.times  how long the log was, once a second: `<bytes> <ms>` (`logs --since`, `logs --timestamps`)
 //!                      trace    Wasmer's syscall log, of a speculative step until it is read
 //!                      work/    the checkout, mounted at /work
 //! ```
 
 use std::{
-    fs,
-    io::{self, Read, Seek, SeekFrom},
+    fmt, fs,
+    io::{self, Read, Seek, SeekFrom, Write},
     path::PathBuf,
+    str::FromStr,
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use azul_crypto::{rng::OsRng, Rng};
+
 use crate::tool_use::Used;
+
+/// The group sizes of a code: `abc-defg-hij`.
+pub static CODE_GROUPS: [usize; 3] = [3, 4, 3];
+
+/// The code of a job or of a run of CI jobs, `abc-defg-hij`: letters and digits that are not mistaken for each other, the
+/// alphabet of AzMeet's room codes (azlin-readcode). It is kept as the number of its ten letters (base 31) so that it is a
+/// plain value that can be copied, compared and used as a key; that number is never shown, and a code is never read from
+/// one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Code(u64);
+
+impl Code {
+    /// What a person typed, in any case, with or without the dashes.
+    pub fn parse(text: &str) -> Option<Code> {
+        let code = azlin_readcode::normalize(text, &CODE_GROUPS)?;
+        azlin_readcode::value_of(&code).map(Code)
+    }
+
+    /// What a person typed, or the words that say what to type.
+    pub fn read(text: &str) -> Result<Code, String> {
+        Code::parse(text).ok_or_else(|| {
+            let shape = azlin_readcode::shape(&CODE_GROUPS);
+            if !text.is_empty() && text.chars().all(|c| c.is_ascii_digit()) {
+                format!("{text:?} is a job number of an older azci: a job has a code now, like abc-defg-hij ({shape}). Type the code `azci run` printed, or find it with `azci status`")
+            } else {
+                format!("{text:?} is not a job code: a code looks like abc-defg-hij ({shape}), in any case, the dashes may be left out. `azci status` lists the jobs with their codes")
+            }
+        })
+    }
+
+    /// The code that a number kept in a database column stands for.
+    pub fn from_value(value: u64) -> Option<Code> {
+        azlin_readcode::code_of(value, &CODE_GROUPS).map(|_| Code(value))
+    }
+
+    /// The number to keep in a database column ([`Code::from_value`] reads it back).
+    pub fn value(self) -> u64 {
+        self.0
+    }
+
+    /// `abc-defg-hij`
+    pub fn text(self) -> String {
+        azlin_readcode::code_of(self.0, &CODE_GROUPS).unwrap_or_default()
+    }
+
+    /// A new code that `taken` does not know, from the random source of the system; a code that is taken is drawn again.
+    pub fn draw(taken: &dyn Fn(Code) -> bool) -> Result<Code, String> {
+        let mut source = OsRng;
+        let mut fill = |out: &mut [u8]| source.fill(out).map_err(|_| "the system gives no random bytes".to_string());
+        // the value 0 is what the numbers of a run (the metrics) say for "no job"
+        let known = |text: &str| Code::parse(text).map_or(true, |code| code.value() == 0 || taken(code));
+        let text = azlin_readcode::generate_unique(&CODE_GROUPS, &mut fill, &known)?;
+        Code::parse(&text).ok_or_else(|| "a new code is not a code".to_string())
+    }
+}
+
+/// The code that the number of a job in the records of a run (the metrics) stands for: 0 is no job.
+pub fn code_of(value: u64) -> Option<Code> {
+    Code::from_value(value).filter(|_| value != 0)
+}
+
+/// `abc-defg-hij`, or `-` for no job.
+pub fn label_of(value: u64) -> String {
+    code_of(value).map_or_else(|| "-".to_string(), Code::text)
+}
+
+impl fmt::Display for Code {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text())
+    }
+}
+
+impl serde::Serialize for Code {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.text())
+    }
+}
+
+impl FromStr for Code {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Code, String> {
+        Code::read(text)
+    }
+}
 
 /// A job whose supervisor was silent for this long is lost (killed, or the machine restarted).
 pub const LOST_AFTER_MS: u64 = 15_000;
@@ -280,39 +369,49 @@ impl Store {
 
     /// All jobs, the newest first.
     pub fn jobs(&self) -> Vec<Job> {
-        let mut numbers: Vec<u64> = fs::read_dir(self.jobs_dir())
+        let mut found: Vec<(u64, u128, Code)> = fs::read_dir(self.jobs_dir())
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|e| e.file_name().to_str()?.parse().ok())
+            .filter_map(|e| Code::parse(e.file_name().to_str()?))
+            .map(|code| {
+                let (queued, made) = self.job_at(code).order_key();
+                (queued, made, code)
+            })
             .collect();
-        numbers.sort_unstable_by(|a, b| b.cmp(a));
-        numbers.into_iter().map(|n| self.job_at(n)).collect()
+        found.sort_unstable_by(|a, b| b.cmp(a));
+        found.into_iter().map(|(_, _, code)| self.job_at(code)).collect()
     }
 
-    fn job_at(&self, number: u64) -> Job {
-        Job { number, dir: self.jobs_dir().join(number.to_string()) }
+    fn job_at(&self, code: Code) -> Job {
+        Job { code, dir: self.jobs_dir().join(code.text()) }
     }
 
-    pub fn job(&self, number: u64) -> Result<Job, String> {
-        let job = self.job_at(number);
+    pub fn job(&self, code: Code) -> Result<Job, String> {
+        let job = self.job_at(code);
         if job.dir.is_dir() {
             Ok(job)
         } else {
-            Err(format!("there is no job {number}"))
+            Err(format!("there is no job {code}: `azci status` lists the jobs"))
         }
     }
 
-    /// A new job folder under the next free number.
+    /// The job that a person named by typing its code.
+    pub fn job_named(&self, text: &str) -> Result<Job, String> {
+        self.job(Code::read(text)?)
+    }
+
+    /// A new job folder under a code that no job has.
     pub fn create(&self, spec: &Spec) -> io::Result<Job> {
         fs::create_dir_all(self.jobs_dir())?;
-        let mut number = self.jobs().first().map_or(1, |j| j.number + 1);
+        let mut tries = 0;
         let job = loop {
-            let job = self.job_at(number);
+            let code = Code::draw(&|code| self.job_at(code).dir.exists()).map_err(io::Error::other)?;
+            let job = self.job_at(code);
             match fs::create_dir(&job.dir) {
                 Ok(()) => break job,
-                // another AzCI took the number
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => number += 1,
+                // another AzCI took the code between the look and now
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries < 16 => tries += 1,
                 Err(e) => return Err(e),
             }
         };
@@ -338,11 +437,22 @@ pub struct Entry {
 
 #[derive(Clone, Debug)]
 pub struct Job {
-    pub number: u64,
+    pub code: Code,
     pub dir: PathBuf,
 }
 
 impl Job {
+    /// Which of two jobs is older: when it was queued, in milliseconds, then when its folder was made, in nanoseconds.
+    pub fn order_key(&self) -> (u64, u128) {
+        (self.queued_ms().unwrap_or(0), self.made_ns())
+    }
+
+    /// When the folder was made, in nanoseconds: the order of two jobs made in one millisecond.
+    fn made_ns(&self) -> u128 {
+        let at = fs::metadata(&self.dir).and_then(|m| m.created().or_else(|_| m.modified()));
+        at.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())
+    }
+
     pub fn work(&self) -> PathBuf {
         self.dir.join("work")
     }
@@ -399,6 +509,40 @@ impl Job {
 
     pub fn beat(&self) {
         let _ = self.replace("alive", &now_ms().to_string());
+        self.mark_log();
+    }
+
+    fn marks_path(&self) -> PathBuf {
+        self.dir.join("log.times")
+    }
+
+    /// The bytes of the log at the last note.
+    fn last_marked(&self) -> u64 {
+        let Ok(mut file) = fs::File::open(self.marks_path()) else { return 0 };
+        let length = file.metadata().map_or(0, |m| m.len());
+        let _ = file.seek(SeekFrom::Start(length.saturating_sub(64)));
+        let mut tail = String::new();
+        let _ = file.read_to_string(&mut tail);
+        tail.lines().last().and_then(|l| l.split_once(' ')?.0.parse().ok()).unwrap_or(0)
+    }
+
+    /// Notes how long the log is now, when it has grown since the last note: a line `<bytes> <ms>` of `log.times`. The
+    /// notes stop at 4 MB, which is more than a day of output.
+    pub fn mark_log(&self) {
+        const MOST_NOTE_BYTES: u64 = 4 << 20;
+        let size = fs::metadata(self.log_path()).map_or(0, |m| m.len());
+        if size == 0 || fs::metadata(self.marks_path()).map_or(0, |m| m.len()) > MOST_NOTE_BYTES || size <= self.last_marked() {
+            return;
+        }
+        if let Ok(mut file) = fs::OpenOptions::new().append(true).create(true).open(self.marks_path()) {
+            let _ = writeln!(file, "{size} {}", now_ms());
+        }
+    }
+
+    /// The notes of `mark_log`: (bytes of the log, milliseconds since 1970), the bytes rising.
+    pub fn log_marks(&self) -> Vec<(u64, u64)> {
+        let text = fs::read_to_string(self.marks_path()).unwrap_or_default();
+        text.lines().filter_map(|l| l.split_once(' ').and_then(|(bytes, ms)| Some((bytes.parse().ok()?, ms.parse().ok()?)))).collect()
     }
 
     pub fn request_cancel(&self) -> io::Result<()> {
@@ -443,7 +587,7 @@ impl Job {
     /// The host path of one file of the work folder. A job can write any symbolic link, so
     /// the path is resolved and must still be inside the work folder.
     pub fn file(&self, path: &str) -> Result<PathBuf, String> {
-        let missing = || format!("job {} has no file {path:?}", self.number);
+        let missing = || format!("job {} has no file {path:?}", self.code);
         let work = self.work().canonicalize().map_err(|_| missing())?;
         let relative = path.strip_prefix("/work/").unwrap_or(path);
         let full = work.join(relative).canonicalize().map_err(|_| missing())?;

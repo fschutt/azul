@@ -29,7 +29,7 @@ use crate::{
     metrics_cmd, metrics_flow,
     expr::Tri,
     follow::{self, StepLine},
-    job::{seconds, Spec, Store},
+    job::{seconds, Code, Spec, Store},
     ready::{self, Scope},
     lanes::{LaneModel, Reason},
     runner, secrets,
@@ -352,7 +352,7 @@ pub struct GuestExec<'a> {
     pub workspace: Workspace,
     pub like: Spec,
     /// The guest job and the exit code of the step that has just run, for the line of `steps` that `progress` writes.
-    pub last: Option<(u64, Option<i32>)>,
+    pub last: Option<(Code, Option<i32>)>,
 }
 
 impl Exec for GuestExec<'_> {
@@ -367,7 +367,7 @@ impl Exec for GuestExec<'_> {
     fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String> {
         let run = self.workspace.run_step_limited(self.store, command, &self.like, limit_s)?;
         let exit = run.exit.or(run.passed.then_some(0));
-        self.last = Some((run.number, exit));
+        self.last = Some((run.code, exit));
         Ok(Ran { exit, ms: run.wall_ms, tail: run.tail })
     }
 

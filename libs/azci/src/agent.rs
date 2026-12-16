@@ -73,7 +73,7 @@ pub fn clock(ms: u64) -> String {
     format!("{:02}:{:02} UTC", minutes / 60, minutes % 60)
 }
 
-/// Where a running job is and when it should end, as one line: `job 7: running, step 3 of 9, estimated end 14:32 UTC.` The same
+/// Where a running job is and when it should end, as one line: `job abc-defg-hij: running, step 3 of 9, estimated end 14:32 UTC.` The same
 /// line for the same state, so that the cache of the session is not broken by a line that changed for nothing.
 pub fn running_line(store: &Store, job: &Job, now: u64) -> String {
     // a watch of a GitHub run has no steps and no earlier run to estimate from: it says what it watches and when it looks next
@@ -96,7 +96,7 @@ pub fn running_line(store: &Store, job: &Job, now: u64) -> String {
         }
         None => "no estimate (no earlier passed run of this command)".to_string(),
     };
-    format!("job {}: running{place}, {end}.", job.number)
+    format!("job {}: running{place}, {end}.", job.code)
 }
 
 /// What the guard tells an agent to do instead, by the way it asks.
@@ -109,7 +109,7 @@ pub enum Advice {
 }
 
 fn running_text(store: &Store, job: &Job, now: u64, advice: Advice) -> String {
-    let n = job.number;
+    let n = job.code;
     let line = running_line(store, job, now);
     match advice {
         Advice::Cli => format!("{line}\nCalling again costs you tokens: run `azci wait {n}` as a background command, it prints once, when the job ends."),
@@ -133,7 +133,7 @@ pub fn poll_guard(store: &Store, caller: &Caller, job: &Job, now: u64, advice: A
     let dir = sessions(store).dir_of(Some(session))?;
     let file = dir.join("asks");
     let text = fs::read_to_string(&file).unwrap_or_default();
-    let key = job.number.to_string();
+    let key = job.code.to_string();
     let line = format!("{now}\t{key}");
     let mut lines: Vec<&str> = text.lines().collect();
     let window = window_ms(store, job);

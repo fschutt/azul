@@ -16,8 +16,8 @@ use crate::{
 };
 
 /// The number of the protocol of the `__` commands (`__receive`, `__wait`, `__outputs`, `__state`, `__has-tool`, ...). It
-/// goes up when one of them stops working with the program of an older node.
-pub const PROTO: u32 = 1;
+/// goes up when one of them stops working with the program of an older node (2: a job is named by its code, not by a number).
+pub const PROTO: u32 = 2;
 /// The oldest protocol this program speaks with. 0: every node is spoken with, also one that reports nothing.
 pub const PROTO_MIN: u32 = 0;
 
@@ -420,7 +420,7 @@ pub fn hint_text(
     Some(blocks.join("\n"))
 }
 
-/// What `azci run` prints after the job number: from what was read of the nodes earlier, and nothing is sent. `None`: nothing
+/// What `azci run` prints after the job code: from what was read of the nodes earlier, and nothing is sent. `None`: nothing
 /// to say, or the warning is off.
 pub fn hint(store: &Store, variable: Option<&str>) -> Option<String> {
     let set = settings(store, variable);

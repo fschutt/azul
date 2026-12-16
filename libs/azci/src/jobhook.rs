@@ -30,7 +30,7 @@ use crate::{
     agent,
     agentcfg::{self, Config, OnLost, Resume},
     follow,
-    job::{now_ms, Job, State, Status, Store},
+    job::{now_ms, Code, Job, State, Status, Store},
     replicate, runner,
 };
 
@@ -472,12 +472,12 @@ fn count_pending(store: &Store) -> usize {
 /// Keeps the wish of a job, flushed, under the name `intent`, and puts the job in the list of the sweep. Before the job starts.
 pub fn write_intent(store: &Store, job: &Job, intent: &Intent) -> Result<(), String> {
     if count_pending(store) >= MOST_PENDING {
-        return Err(format!("{MOST_PENDING} jobs wait for a hook already: `azci hooks pending` lists them, and `azci cancel <job>` ends one"));
+        return Err(format!("{MOST_PENDING} jobs wait for a hook already: `azci hooks pending` lists them, and `azci cancel CODE` ends one"));
     }
     fs::create_dir_all(hooks_dir(job)).map_err(|e| format!("{}: {e}", hooks_dir(job).display()))?;
     fs::create_dir_all(pending_dir(store)).map_err(|e| format!("{}: {e}", pending_dir(store).display()))?;
     write_durable(&intent_path(job), &intent.to_text())?;
-    fs::write(pending_dir(store).join(job.number.to_string()), "").map_err(|e| format!("{}: {e}", pending_dir(store).display()))
+    fs::write(pending_dir(store).join(job.code.to_string()), "").map_err(|e| format!("{}: {e}", pending_dir(store).display()))
 }
 
 fn read_intent(job: &Job) -> Option<Intent> {
@@ -515,7 +515,7 @@ fn one_line(text: &str) -> String {
 
 /// The answer of an event in one line, and the command that reads the whole log: what a woken session is told.
 pub fn digest_text(store: &Store, job: &Job, state: &State, event: Event) -> String {
-    let n = job.number;
+    let n = job.code;
     let head = match event {
         Event::Timeout => format!("azci job {n} was stopped when its time limit came"),
         Event::Lost => format!("azci job {n} was lost: nothing is left that runs it"),
@@ -533,7 +533,7 @@ pub fn digest_text(store: &Store, job: &Job, state: &State, event: Event) -> Str
             };
             (step, d.log_command())
         }
-        None => (String::new(), format!("azci log {n}")),
+        None => (String::new(), format!("azci logs {n}")),
     };
     cut_text(&format!("{head}{}{step}. The whole log: {log}", watched.unwrap_or_default()))
 }
@@ -833,7 +833,7 @@ pub fn deliver(cx: &Cx, job: &Job, now: u64) -> Delivery {
     }
     let _ = fs::write(claim_path(job), record);
     let _ = fs::rename(claim_path(job), delivered_path(job));
-    let _ = fs::remove_file(pending_dir(cx.store).join(job.number.to_string()));
+    let _ = fs::remove_file(pending_dir(cx.store).join(job.code.to_string()));
     Delivery::Done
 }
 
@@ -890,13 +890,13 @@ fn run_script(cx: &Cx, job: &Job, script: &Path, event: Event, digest: &str, tai
     let mut command = Command::new(script);
     command
         .arg(event.name())
-        .arg(job.number.to_string())
+        .arg(job.code.to_string())
         .arg(digest)
         .env("AZCI_EVENT", event.name())
-        .env("AZCI_JOB", job.number.to_string())
+        .env("AZCI_JOB", job.code.to_string())
         .env("AZCI_DIGEST", digest)
         .env("AZCI_TAIL", tail)
-        .env("AZCI_LOG_COMMAND", format!("azci log {}", job.number))
+        .env("AZCI_LOG_COMMAND", format!("azci logs {}", job.code))
         .env("AZCI_HOME", &cx.store.root)
         .stdin(Stdio::null())
         .stdout(out)
@@ -1073,14 +1073,14 @@ impl Pulse {
 
 /// The one line a look or a wake gives: where the job is, and the command for its log.
 fn pulse_digest(store: &Store, job: &Job, event: Event, intent: &Intent, now: u64) -> String {
-    let n = job.number;
+    let n = job.code;
     let line = agent::running_line(store, job, now);
     let text = match event {
         Event::Wake => format!(
-            "azci woke you at the time you asked for, {} after the start of the job. Nothing has ended: {line} The log so far: azci log {n}. azci wakes you again when the job ends.",
+            "azci woke you at the time you asked for, {} after the start of the job. Nothing has ended: {line} The log so far: azci logs {n}. azci wakes you again when the job ends.",
             agentcfg::show_seconds(intent.wake_after_s.unwrap_or(0))
         ),
-        _ => format!("azci looked at the job: {line} The log so far: azci log {n}"),
+        _ => format!("azci looked at the job: {line} The log so far: azci logs {n}"),
     };
     cut_text(&text)
 }
@@ -1200,7 +1200,7 @@ pub fn sweep(cx: &Cx, now: u64) -> Vec<String> {
     let mut said = Vec::new();
     let Ok(entries) = fs::read_dir(pending_dir(cx.store)) else { return said };
     for entry in entries.flatten() {
-        let Some(number) = entry.file_name().to_str().and_then(|n| n.parse::<u64>().ok()) else { continue };
+        let Some(number) = entry.file_name().to_str().and_then(Code::parse) else { continue };
         let marker = entry.path();
         let Ok(job) = cx.store.job(number) else {
             let _ = fs::remove_file(marker);
@@ -1226,11 +1226,11 @@ pub fn sweep(cx: &Cx, now: u64) -> Vec<String> {
     said
 }
 
-/// Starts `azci hook-run <job>` as a process of its own.
+/// Starts `azci hook-run CODE` as a process of its own.
 pub fn spawn_supervisor(store: &Store, job: &Job) -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
     let mut command = Command::new(me);
-    command.arg("hook-run").arg(job.number.to_string()).env("AZCI_HOME", &store.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.arg("hook-run").arg(job.code.to_string()).env("AZCI_HOME", &store.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     detach(&mut command);
     command.spawn().map(|_| ()).map_err(|e| format!("starting the process that waits for the job: {e}"))
 }
@@ -1239,7 +1239,7 @@ pub fn spawn_supervisor(store: &Store, job: &Job) -> Result<(), String> {
 // the commands
 
 /// What an agent is told when it asked for a resume: the answer comes later, and until then it has nothing to do.
-pub fn parked_note(number: u64) -> String {
+pub fn parked_note(number: Code) -> String {
     format!("job {number} started. This session will be resumed when it ends, with one short message. End your turn now with a summary of what you wait for, and do not poll.")
 }
 
@@ -1269,7 +1269,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             Ok(0)
         }
         [verb] if verb == "pending" => {
-            let mut numbers: Vec<u64> = fs::read_dir(pending_dir(store)).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
+            let mut numbers: Vec<Code> = fs::read_dir(pending_dir(store)).into_iter().flatten().flatten().filter_map(|e| Code::parse(e.file_name().to_str()?)).collect();
             numbers.sort_unstable();
             if numbers.is_empty() {
                 crate::say("no job waits for a hook");
@@ -1304,10 +1304,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
 }
 
-/// `azci hook-run <job>`: what `spawn_supervisor` starts.
+/// `azci hook-run CODE`: what `spawn_supervisor` starts.
 pub fn hook_run(store: &Store, args: &[String]) -> Result<u8, String> {
-    let number: u64 = args.first().and_then(|n| n.parse().ok()).ok_or("usage: azci hook-run <job>")?;
-    let job = store.job(number)?;
+    let name = args.first().ok_or("usage: azci hook-run CODE")?;
+    let job = store.job_named(name)?;
     let real = Real::from_env();
     // the notes of the config were said by the `azci run` that started this process
     let (config, _notes) = Config::load(&store.root);

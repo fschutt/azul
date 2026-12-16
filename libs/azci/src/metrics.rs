@@ -479,7 +479,8 @@ pub const MOST_ASKS: usize = 256;
 pub fn serve(store_root: &Path, asks: &[Ask]) -> String {
     let mut text = String::new();
     for ask in asks.iter().take(MOST_ASKS) {
-        let path = store_root.join("jobs").join(ask.job.to_string()).join("metrics");
+        let Some(code) = crate::job::code_of(ask.job) else { continue };
+        let path = store_root.join("jobs").join(code.text()).join("metrics");
         let answer = read_since(&path, ask.since, ask.every, ask.max_bytes);
         for line in &answer.lines {
             text.push_str(&format!("{}\t{line}\n", ask.job));

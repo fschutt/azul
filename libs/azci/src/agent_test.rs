@@ -150,7 +150,7 @@ fn the_third_look_at_a_running_job_is_answered_by_the_guard() {
     assert_eq!(poll_guard(&store, &me, &j, now, Advice::Cli), None);
     assert_eq!(poll_guard(&store, &me, &j, now + 1_000, Advice::Cli), None);
     let third = poll_guard(&store, &me, &j, now + 2_000, Advice::Cli).expect("the third look is answered");
-    let n = j.number;
+    let n = j.code;
     assert!(third.starts_with(&format!("job {n}: running, ")), "{third}");
     assert!(third.contains("no estimate (no earlier passed run of this command)."), "{third}");
     assert!(third.contains(&format!("run `azci wait {n}` as a background command, it prints once, when the job ends.")), "{third}");
@@ -265,7 +265,7 @@ fn the_asks_file_stays_short() {
 fn a_wait_of_under_a_minute_is_a_look_and_is_guarded_without_waiting() {
     let store = store("guard-wait");
     let j = job(&store, "forever", Status::Running, now_ms(), 0);
-    let n = j.number.to_string();
+    let n = j.code.to_string();
     let me = agent("s8");
     let args = |timeout: &str| vec![n.clone(), "--timeout".to_string(), timeout.to_string()];
     // the first two waits are made, and run out after their second
@@ -289,15 +289,13 @@ fn a_wait_of_under_a_minute_is_a_look_and_is_guarded_without_waiting() {
 fn an_agent_is_shown_the_running_jobs_first_and_ten_in_all() {
     let store = store("pick");
     let first = job(&store, "runs", Status::Running, 1_000, 0);
-    for n in 0..11 {
-        job(&store, &format!("done {n}"), Status::Passed, 1_000, 10);
-    }
+    let made: Vec<Job> = (0..11).map(|n| job(&store, &format!("done {n}"), Status::Passed, 1_000, 10)).collect();
     let (shown, left) = pick_jobs(store.jobs());
     assert_eq!(shown.len(), MOST_JOBS_LISTED);
-    assert_eq!(shown[0].number, first.number);
-    // then the newest, which have the highest numbers
-    assert_eq!(shown[1].number, 12);
-    assert_eq!(shown[9].number, 4);
+    assert_eq!(shown[0].code, first.code);
+    // then the newest, which were made last
+    assert_eq!(shown[1].code, made[10].code);
+    assert_eq!(shown[9].code, made[2].code);
     assert_eq!(left, 2);
     // fewer than ten: all of them
     let (shown, left) = pick_jobs(store.jobs().into_iter().take(3).collect());

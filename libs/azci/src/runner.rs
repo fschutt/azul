@@ -175,7 +175,7 @@ pub fn unpack_stdin(to: &Path) -> Result<(), String> {
 /// The files a job wrote that are to come back.
 fn wrote(job: &Job, back: &Back) -> Result<Vec<String>, String> {
     let list = fs::read_to_string(job.dir.join("outputs"))
-        .map_err(|e| format!("what job {} wrote is not known: {e}", job.number))?;
+        .map_err(|e| format!("what job {} wrote is not known: {e}", job.code))?;
     Ok(list
         .split_terminator('\0')
         .filter(|name| back.takes(name))
@@ -221,7 +221,7 @@ pub fn pack_outputs(job: &Job, back: &Back) -> Result<(), String> {
     if status.success() {
         Ok(())
     } else {
-        Err(format!("packing the outputs of job {} failed", job.number))
+        Err(format!("packing the outputs of job {} failed", job.code))
     }
 }
 
@@ -284,7 +284,7 @@ pub fn launch(store: &Store, job: &Job, secrets: &[u8]) -> Result<(), String> {
         let mut command = Command::new(me);
         command
             .arg("__supervise")
-            .arg(job.number.to_string())
+            .arg(job.code.to_string())
             .env("AZCI_HOME", &store.root)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -489,6 +489,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             eprintln!("AzCI: noting what the job wrote: {why}");
         }
     }
+    job.mark_log();
     state.ended_ms = now_ms();
     job.write_state(&state).map_err(|e| e.to_string())
 }

@@ -1,5 +1,5 @@
 //! `azci watch-github RUN|URL`: watches ONE run of GitHub Actions for an agent, with as few calls as there can be. A watch is a job of the
-//! store: it has a number, `azci wait <job>` and `azci_wait` answer when the run has ended, `azci cancel <job>` ends it, and the hooks of a job
+//! store: it has a code, `azci wait <job>` and `azci_wait` answer when the run has ended, `azci cancel <job>` ends it, and the hooks of a job
 //! (`--then-resume` and the others) work on it. The process that watches (`azci __watch-github <job>`, detached) looks at the run every
 //! `check_every` and sleeps in between; a tool call of an agent never loops, it makes at most one look and returns.
 //!
@@ -632,7 +632,7 @@ pub fn running_line(job: &Job, now: u64) -> Option<String> {
     let info = read_info(job)?;
     let next = if info.next_ms > now { format!("the next look is at {}", agent::clock(info.next_ms)) } else { "a look is due".to_string() };
     let note = if info.note.is_empty() { String::new() } else { format!(" ({})", info.note) };
-    Some(format!("job {}: watching GitHub run {} of {}, last seen {}{note}; {next}; looks so far: {}.", job.number, info.run, info.repo, info.word(), info.looks))
+    Some(format!("job {}: watching GitHub run {} of {}, last seen {}{note}; {next}; looks so far: {}.", job.code, info.run, info.repo, info.word(), info.looks))
 }
 
 /// How many watches of this store go on.
@@ -769,10 +769,10 @@ pub fn watch(cx: &Cx, job: &Job, clock: &dyn Clock, beat: &dyn Fn(&Job)) -> Stat
     }
 }
 
-/// `azci __watch-github <job>`: what [`Real::watcher`] starts.
+/// `azci __watch-github CODE`: what [`Real::watcher`] starts.
 pub fn process(store: &Store, args: &[String]) -> Result<u8, String> {
-    let number: u64 = args.first().and_then(|n| n.parse().ok()).ok_or("usage: azci __watch-github <job>")?;
-    let job = store.job(number)?;
+    let name = args.first().ok_or("usage: azci __watch-github CODE")?;
+    let job = store.job_named(name)?;
     let (config, _notes) = Config::load(&store.root);
     let cx = Cx { gh: &RealGh, store, config: &config };
     watch(&cx, &job, &SystemClock, &real_beat);
@@ -796,7 +796,7 @@ impl Spawn for Real {
     fn watcher(&self, store: &Store, job: &Job) -> Result<(), String> {
         let me = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
         let mut command = Command::new(me);
-        command.arg("__watch-github").arg(job.number.to_string()).env("AZCI_HOME", &store.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command.arg("__watch-github").arg(job.code.to_string()).env("AZCI_HOME", &store.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         jobhook::detach(&mut command);
         command.spawn().map(|_| ()).map_err(|e| format!("starting the process that watches the run: {e}"))
     }
@@ -826,7 +826,7 @@ impl Begun {
 
     /// The answer in a few lines, for a person and for an agent.
     pub fn text(&self, now: u64) -> String {
-        let n = self.job.number;
+        let n = self.job.code;
         if self.ended() {
             return format!("job {n} watched run {} of {}: it had ended already, {}. job {n} is {}.", self.target.run, self.target.repo(), self.info.word(), file_state(&self.job).map_or("over", |s| s.status.name()));
         }
@@ -845,7 +845,7 @@ impl Begun {
 
     pub fn json(&self, now: u64) -> Value {
         json!({
-            "id": self.job.number,
+            "id": self.job.code,
             "repo": self.target.repo(),
             "run": self.target.run,
             "url": self.target.url(),
@@ -932,7 +932,7 @@ pub fn begin(cx: &Cx, spawn: &dyn Spawn, target: &Target, look_every_s: u64, int
     }
     if intent.is_some() {
         if let Err(why) = spawn.supervisor(cx.store, &job) {
-            notes.push(format!("{why}; the hook of job {} is delivered by the next start of azci", job.number));
+            notes.push(format!("{why}; the hook of job {} is delivered by the next start of azci", job.code));
         }
     }
     Ok(Begun {
@@ -1061,10 +1061,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if request.json {
         crate::say(&begun.json(now).to_string());
     } else {
-        crate::say(&begun.job.number.to_string());
+        crate::say(&begun.job.code.to_string());
         eprintln!("AzCI: {}", begun.text(now));
         if planned.as_ref().is_some_and(|p| p.intent.parks()) {
-            eprintln!("AzCI: {}", jobhook::parked_note(begun.job.number));
+            eprintln!("AzCI: {}", jobhook::parked_note(begun.job.code));
         }
     }
     Ok(0)

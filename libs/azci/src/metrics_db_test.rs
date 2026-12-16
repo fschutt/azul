@@ -131,7 +131,7 @@ fn a_database_has_a_format_and_a_file_that_is_not_there_is_not_made_by_reading()
 fn a_run_goes_from_the_ring_of_a_node_into_the_database_and_out_into_a_report() {
     let dir = folder("run");
     // the node: a ring of a job
-    let ring_dir = dir.join("node/jobs/9");
+    let ring_dir = dir.join("node/jobs").join(crate::job::label_of(9));
     fs::create_dir_all(&ring_dir).unwrap();
     let mut ring = Ring::open(&ring_dir.join("metrics"), DEFAULT_RING_BYTES, Vec::new());
     ring.push(&Record::Event(Event { t_ms: 1_700_000_000_000, kind: Kind::Start, value: 0, program: "node".to_string() })).unwrap();

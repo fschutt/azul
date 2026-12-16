@@ -34,7 +34,7 @@ use std::{
 use azlin_secrets::Zeroizing;
 
 use crate::{
-    job::{Spec, Status, Store},
+    job::{Code, Spec, Status, Store},
     lost::{self, Health},
     metrics::Kind,
     metrics_flow::{Recorder, LOCAL},
@@ -67,14 +67,14 @@ impl Watch<'_> {
     }
 
     fn bind(&self, node: &str, job: &str, step: usize) {
-        if let Ok(job) = job.parse::<u64>() {
-            self.recorder.bind(node, job, self.number(step));
+        if let Ok(job) = job.parse::<Code>() {
+            self.recorder.bind(node, job.value(), self.number(step));
         }
     }
 
     fn ended(&self, node: &str, job: &str) {
-        if let Ok(job) = job.parse::<u64>() {
-            self.recorder.ended(node, job);
+        if let Ok(job) = job.parse::<Code>() {
+            self.recorder.ended(node, job.value());
         }
     }
 }
@@ -366,17 +366,17 @@ impl Runner for Here<'_> {
             Err(why) => return Ok(failed(why)),
         };
         if let Some(watch) = &self.watch {
-            watch.bind(LOCAL, &job.number.to_string(), index);
+            watch.bind(LOCAL, &job.code.to_string(), index);
         }
         let state = runner::wait(&job);
         if let Some(watch) = &self.watch {
-            watch.ended(LOCAL, &job.number.to_string());
+            watch.ended(LOCAL, &job.code.to_string());
         }
         if let Err(why) = runner::copy_outputs(&job, self.results, &step.back) {
             return Ok(failed(why));
         }
         Ok(Outcome {
-            job: Some(job.number),
+            job: Some(job.code),
             passed: state.status == Status::Passed,
             millis: state.duration_ms(),
             ending: crate::ending(&state),

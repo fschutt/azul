@@ -13,7 +13,7 @@ use crate::{
     metrics_report, say,
 };
 
-const METRICS_USAGE: &str = "usage: azci metrics <job> [--since N] [--every K] [--max-bytes B] | azci metrics --jobs <job:since:every:bytes>...";
+const METRICS_USAGE: &str = "usage: azci metrics CODE [--since N] [--every K] [--max-bytes B] | azci metrics --jobs <job:since:every:bytes>...";
 const REPORT_USAGE: &str = "usage: azci report [<run>|<file.sqlite>] [--json] [--html [file.html]] [--runs <folder>]";
 
 /// `azci metrics <job> [--since N] [--every K] [--max-bytes B]`: the records of a job after number N, as lines of JSON
@@ -28,7 +28,7 @@ pub fn metrics(store: &Store, args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let name = args.first().ok_or(METRICS_USAGE)?;
-    let job = store.job(name.parse().map_err(|_| format!("{name:?} is not a job number"))?)?;
+    let job = store.job_named(name)?;
     let (mut since, mut every, mut max_bytes) = (0u64, 1u32, 64 * 1024usize);
     let mut rest = args[1..].iter();
     while let Some(flag) = rest.next() {
@@ -56,7 +56,7 @@ pub fn start(store: &Store, work: Option<&Path>, places: Option<&str>, hidden: V
     }
     #[cfg(not(feature = "metrics-db"))]
     if places.is_none() {
-        eprintln!("AzCI: this build has no metrics database: the numbers stay on the nodes (`azci metrics <job>` shows them)");
+        eprintln!("AzCI: this build has no metrics database: the numbers stay on the nodes (`azci metrics CODE` shows them)");
         return Ok(None);
     }
     let run = metrics_flow::new_run_id()?;

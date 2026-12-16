@@ -151,7 +151,7 @@ fn forward_to_stderr(node: &Node, args: &[String]) -> Result<u8, String> {
 
 /// Sends `files` of the folder `from` to the node as a tar stream and starts a job with
 /// them. `secrets` are the job's, packed: they go over ssh's stdin, in front of the files,
-/// so the node needs no key. The result is the job's number on the node.
+/// so the node needs no key. The result is the job's code on the node.
 pub fn send(
     node: &Node,
     spec: &Spec,
@@ -488,7 +488,7 @@ pub(crate) fn smoke(store: &Store, node: &Node) -> Result<(), String> {
     let spec = Spec { command: "cat hello.txt".to_string(), ..Spec::default() };
     let job = send(node, &spec, &[], &folder, &["hello.txt".to_string()])?;
     let waited = forward_to_stderr(node, &["wait".to_string(), job.clone()])?;
-    let log = output(&mut node.azci(&["log".to_string(), job.clone()]))?;
+    let log = output(&mut node.azci(&["logs".to_string(), job.clone()]))?;
     if waited != 0 || !log.contains("hello from AzCI") {
         return Err(format!("the smoke job failed; its log:\n{log}"));
     }

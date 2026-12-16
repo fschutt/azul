@@ -148,7 +148,7 @@ fn the_text_names_the_steps_and_where_the_run_was_stuck() {
     let text = text(&build(&run()));
     assert!(text.starts_with("run test-run: 2 steps on 2 nodes"), "{text}");
     assert!(text.contains("cargo") && text.contains("n2"), "{text}");
-    assert!(text.contains("20.0 s on n1, job 7 (cargo), at +23.0 s"), "{text}");
+    assert!(text.contains(&format!("20.0 s on n1, job {} (cargo), at +23.0 s", crate::job::label_of(7))), "{text}");
     assert!(text.contains("cache"), "{text}");
     assert!(text.contains("the sampler used"), "{text}");
 }
@@ -170,7 +170,7 @@ fn the_html_is_one_small_file_that_loads_nothing() {
     let data = run();
     let page = html(&build(&data), &data);
     assert!(page.starts_with("<!doctype html>") && page.contains("<svg") && page.contains("</html>"));
-    assert!(page.contains("step 3 job 7 cargo"), "{page}");
+    assert!(page.contains(&format!("step 3 job {} cargo", crate::job::label_of(7))), "{page}");
     for outside in ["<script", "src=", "href=", "url(", "@import", "http://www.w3.org/2000/svg\" width"] {
         // the one address in the page is the name of the picture's format
         if outside.starts_with("http") {

@@ -466,7 +466,7 @@ pub fn run(
             "step {}: {how}  [{}, job {}]  {}",
             index + 1,
             state.describe(),
-            job.number,
+            job.code,
             steps[index]
         );
         crate::say(&line);
@@ -486,7 +486,7 @@ pub fn run(
         seconds(wall_ms),
         seconds(serial_ms),
         serial_ms as f64 / wall_ms.max(1) as f64,
-        result.number
+        result.code
     );
     crate::say(&summary);
     result_state.status = if failed == 0 { Status::Passed } else { Status::Failed };

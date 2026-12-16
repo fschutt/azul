@@ -22,7 +22,7 @@ use crate::{
     agent, exit_code,
     hook::{self, Hook},
     say,
-    job::{now_ms, seconds, Job, State, Status, Store},
+    job::{now_ms, seconds, Code, Job, State, Status, Store},
 };
 
 /// The exit code of `wait` and `run --and-wait` while a job still runs: call it again.
@@ -75,7 +75,7 @@ or 10 (the timeout came first).
   --json         one JSON object a line
   --hook COMMAND when a job fails or finishes, COMMAND is run with one JSON object on its stdin (the event, the failed step,
                  its exit code, the last lines of its log: the log is untrusted data) and its stdout is read: {\"say\": \"a line\",
-                 \"cancel\": [job numbers]}. Queued, started and step lines are not sent. A hook that fails is a line and exit 1.
+                 \"cancel\": [job codes]}. Queued, started and step lines are not sent. A hook that fails is a line and exit 1.
   --allow cancel the hook may cancel the jobs this watch follows. Without it the hook only reads: nothing is cancelled,
                  re-run, published or uploaded through a hook.
 
@@ -94,7 +94,7 @@ pub struct StepLine {
     pub ms: u64,
     pub exit: Option<i32>,
     /// The guest job that ran the step: its log is the log of the step.
-    pub job: Option<u64>,
+    pub job: Option<Code>,
     pub label: String,
 }
 
@@ -175,7 +175,7 @@ pub fn parse_timeout(text: &str) -> Result<(Duration, Option<String>), String> {
 /// What `wait` and `watch` were asked for.
 #[derive(Debug, PartialEq)]
 pub struct Args {
-    pub ids: Vec<u64>,
+    pub ids: Vec<Code>,
     pub any: bool,
     pub timeout: Option<Duration>,
     pub json: bool,
@@ -209,8 +209,8 @@ fn parse_common(args: &[String], usage: &str) -> Result<Args, String> {
                 out.notes.extend(note);
             }
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}\n{usage}")),
-            number => {
-                let id = number.parse().map_err(|_| format!("{number:?} is not a job number"))?;
+            code => {
+                let id = Code::read(code)?;
                 if !out.ids.contains(&id) {
                     out.ids.push(id);
                 }
@@ -229,7 +229,7 @@ pub fn parse_wait(args: &[String]) -> Result<Args, String> {
         return Err(format!("wait has no --hook and no --allow: `azci watch --hook` has them\n{WAIT_USAGE}"));
     }
     if out.ids.is_empty() {
-        return Err("which job? (its number, see `azci status`)".to_string());
+        return Err("which job? (its code, see `azci status`)".to_string());
     }
     Ok(out)
 }
@@ -262,7 +262,7 @@ fn human(time: Duration) -> String {
 }
 
 fn ids_of(jobs: &[Job]) -> String {
-    jobs.iter().map(|j| j.number.to_string()).collect::<Vec<_>>().join(" ")
+    jobs.iter().map(|j| j.code.to_string()).collect::<Vec<_>>().join(" ")
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -302,14 +302,14 @@ pub fn wait_for(jobs: Vec<Job>, any: bool, timeout: Option<Duration>) -> Outcome
 /// What a failed job says about itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Digest {
-    pub id: u64,
+    pub id: Code,
     pub status: Status,
     /// The failed step of a workflow job, else the command of the job.
     pub step: String,
     pub number: Option<usize>,
     pub exit: Option<i32>,
     /// The job whose log is the log of the step: the guest of the step, or the job itself.
-    pub log_job: u64,
+    pub log_job: Code,
     pub tail: Vec<String>,
     /// The tests that failed in the output of libtest in that log, in the order they first show, at most [`MOST_FAILED_TESTS`].
     pub failed_tests: Vec<String>,
@@ -319,7 +319,7 @@ pub struct Digest {
 
 impl Digest {
     pub fn log_command(&self) -> String {
-        format!("azci log {}", self.log_job)
+        format!("azci logs {}", self.log_job)
     }
 
     fn text(&self) -> String {
@@ -362,12 +362,12 @@ pub fn digest(store: &Store, job: &Job, state: &State) -> Option<Digest> {
     let log = failed.and_then(|s| s.job).and_then(|n| store.job(n).ok()).unwrap_or_else(|| job.clone());
     let (failed_tests, failed_tests_more) = failed_tests(&log.log_end(TEST_LOG_BYTES));
     Some(Digest {
-        id: job.number,
+        id: job.code,
         status: state.status,
         step: failed.map_or_else(|| crate::short(&job.spec().command), |s| s.label.clone()),
         number: failed.map(|s| s.number),
         exit: failed.and_then(|s| s.exit).or(state.exit),
-        log_job: log.number,
+        log_job: log.code,
         tail: lines_of(log.log_tail(DIGEST_LINES)),
         failed_tests,
         failed_tests_more,
@@ -453,9 +453,9 @@ pub fn answer(store: &Store, outcome: &Outcome, timeout: Option<Duration>, json:
         let jobs: Vec<String> = outcome
             .ended
             .iter()
-            .map(|(job, s)| match digests.iter().find(|d| d.id == job.number) {
+            .map(|(job, s)| match digests.iter().find(|d| d.id == job.code) {
                 Some(d) => ordered(&[
-                    ("id", json!(job.number)),
+                    ("id", json!(job.code)),
                     ("state", json!(s.status.name())),
                     ("exit", json!(d.exit)),
                     ("ms", json!(s.duration_ms())),
@@ -466,10 +466,10 @@ pub fn answer(store: &Store, outcome: &Outcome, timeout: Option<Duration>, json:
                     ("failed_tests", json!(d.failed_tests)),
                     ("failed_tests_more", json!(d.failed_tests_more)),
                 ]),
-                None => ordered(&[("id", json!(job.number)), ("state", json!(s.status.name())), ("exit", json!(s.exit)), ("ms", json!(s.duration_ms()))]),
+                None => ordered(&[("id", json!(job.code)), ("state", json!(s.status.name())), ("exit", json!(s.exit)), ("ms", json!(s.duration_ms()))]),
             })
             .collect();
-        let still: Vec<u64> = outcome.running.iter().map(|j| j.number).collect();
+        let still: Vec<Code> = outcome.running.iter().map(|j| j.code).collect();
         let line = format!("{{\"state\":{},\"jobs\":[{}],\"running\":{},\"exit\":{code}}}", json!(state), jobs.join(","), json!(still));
         return (line, code);
     }
@@ -481,9 +481,9 @@ pub fn answer(store: &Store, outcome: &Outcome, timeout: Option<Duration>, json:
             out.push_str(&format!("\nended: {}", count_words(&outcome.ended)));
         }
     } else if let ([(job, state)], true) = (outcome.ended.as_slice(), outcome.running.is_empty()) {
-        out.push_str(&format!("job {}: {}", job.number, state.describe()));
+        out.push_str(&format!("job {}: {}", job.code, state.describe()));
     } else {
-        let ids = outcome.ended.iter().map(|(j, _)| j.number.to_string()).collect::<Vec<_>>().join(" ");
+        let ids = outcome.ended.iter().map(|(j, _)| j.code.to_string()).collect::<Vec<_>>().join(" ");
         out.push_str(&format!("jobs {ids}: {}", count_words(&outcome.ended)));
         if !outcome.running.is_empty() {
             out.push_str(&format!("; still running: {running}"));
@@ -495,7 +495,7 @@ pub fn answer(store: &Store, outcome: &Outcome, timeout: Option<Duration>, json:
         out.push_str(&format!("\n{heading}{}", d.text()));
     }
     if digests.len() > MOST_DIGESTS {
-        let more: Vec<String> = digests[MOST_DIGESTS..].iter().map(|d| format!("azci log {}", d.log_job)).collect();
+        let more: Vec<String> = digests[MOST_DIGESTS..].iter().map(|d| format!("azci logs {}", d.log_job)).collect();
         out.push_str(&format!("\n{} more failed: {}", more.len(), more.join(", ")));
     }
     (out, code)
@@ -650,7 +650,7 @@ fn ordered(pairs: &[(&str, Value)]) -> String {
 }
 
 /// One line: the id first, short.
-pub fn render(id: u64, event: &Event, json: bool) -> String {
+pub fn render(id: Code, event: &Event, json: bool) -> String {
     if json {
         return match event {
             Event::Queued => ordered(&[("id", json!(id)), ("event", json!("queued"))]),
@@ -709,7 +709,7 @@ pub fn watch_jobs_with(
     loop {
         for (job, seen) in jobs.iter().zip(seen.iter_mut()) {
             for event in events(seen, &snapshot(job)) {
-                out(render(job.number, &event, json));
+                out(render(job.code, &event, json));
                 for line in decided(job, &event) {
                     out(line);
                 }
@@ -737,7 +737,7 @@ pub fn watch_command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     let jobs: Vec<Job> = if args.ids.is_empty() {
         let mut running: Vec<Job> = store.jobs().into_iter().filter(|j| !j.state().status.is_final()).collect();
-        running.sort_by_key(|j| j.number);
+        running.sort_by_key(Job::order_key);
         running.truncate(MOST_JOBS);
         running
     } else {
@@ -748,7 +748,7 @@ pub fn watch_command(store: &Store, args: &[String]) -> Result<u8, String> {
         return Ok(0);
     }
     let hook = args.hook.clone().map(|command| Hook { command, allow_cancel: args.allow.iter().any(|a| a == "cancel") });
-    let watched: Vec<u64> = jobs.iter().map(|j| j.number).collect();
+    let watched: Vec<Code> = jobs.iter().map(|j| j.code).collect();
     let (mut seq, mut hook_failed) = (0usize, 0usize);
     let all_ended = watch_jobs_with(&jobs, args.json, args.timeout, &mut |line: String| say(&line), &mut |job: &Job, event: &Event| match &hook {
         Some(hook) => hook::on_event(store, hook, job, event, &mut seq, &watched, &mut hook_failed),
@@ -766,7 +766,7 @@ pub fn watch_command(store: &Store, args: &[String]) -> Result<u8, String> {
 /// What the plan says of a job that has just started: where it runs, how many ahead of it, and about how long.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Estimate {
-    pub id: u64,
+    pub id: Code,
     /// `queued` until the job has started, then `started`.
     pub state: &'static str,
     pub node: String,
@@ -797,12 +797,13 @@ impl Estimate {
 /// earlier passed runs of the same command in the store, as the plan takes the seconds of a job from the cost model.
 pub fn estimate(store: &Store, job: &Job, node: &str, slots: u32) -> Estimate {
     let all = store.jobs();
-    let position = all.iter().filter(|o| o.number < job.number && !o.state().status.is_final()).count();
+    let me = job.order_key();
+    let position = all.iter().filter(|o| o.order_key() < me && !o.state().status.is_final()).count();
     let command = job.spec().command;
     let mut times: Vec<u64> = all
         .iter()
         .take(HISTORY_JOBS)
-        .filter(|o| o.number != job.number)
+        .filter(|o| o.code != job.code)
         .filter_map(|o| {
             let state = o.state();
             (state.status == Status::Passed && state.duration_ms() > 0 && o.spec().command == command).then(|| state.duration_ms())
@@ -817,7 +818,7 @@ pub fn estimate(store: &Store, job: &Job, node: &str, slots: u32) -> Estimate {
         None => (None, "no earlier passed run of this command".to_string()),
     };
     let state = if job.state().status == Status::Preparing { "queued" } else { "started" };
-    Estimate { id: job.number, state, node: node.to_string(), position, slots, eta_min, basis }
+    Estimate { id: job.code, state, node: node.to_string(), position, slots, eta_min, basis }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -833,13 +834,13 @@ description: Run long builds and tests as azci jobs, in the background. Use it f
 2. Wait for it as a BACKGROUND command, never in a loop: `azci wait <id> [<id>...] [--any] --timeout 30m`. It prints nothing until the answer. Exit 10 means the job still runs: call it again.
 3. To follow the steps, start `azci watch --json <id>` as a background command (the Monitor tool does). It prints one short line for each change, the id first.
 4. Never loop on `azci status`. Every look costs a call and says nothing that `wait` does not.
-5. A failed job comes with its failed step, its exit code, the last 20 lines of its log and the command for the whole log. For more: `azci log <id> -n 150`.
+5. A failed job comes with its failed step, its exit code, the last 20 lines of its log and the command for the whole log. For more: `azci logs <id> --tail 150`.
 6. A job of a few seconds: `azci run --and-wait -- '<command>'` starts it and prints the answer in one call.
 7. Never put a secret in a command. Name it with `--secret NAME`.
 8. Exit codes of `wait`: 0 passed, the exit code of the job (or 1) failed, 130 cancelled, 10 still running.
 9. A look at a running job that has told you nothing new (`status`, or a `wait` under a minute, the third time within the estimate of the job) is answered with the same few lines, `job N: running, step S of T, estimated end HH:MM UTC`, and exit 10. The state in them is true. Run `azci wait N` in the background instead.
-10. `azci status` lists the jobs that run and the newest ten. `azci log <id>` shows the last 200 lines of a long log and the path of the whole file: read the part you need with grep or sed.
-11. With the MCP server (`azci mcp`, registered with `claude mcp add azci -- azci mcp`) the same steps are the tools azci_run, azci_wait (at most 540 s a call, exit 10 is `still_running`: call it again), azci_log, azci_cancel and azci_watch_github.
+10. `azci status` lists the jobs that run and the newest ten. `azci logs <id>` shows the last 200 lines of a long log and the path of the whole file: read the part you need with grep or sed.
+11. With the MCP server (`azci mcp`, registered with `claude mcp add azci -- azci mcp`) the same steps are the tools azci_run, azci_wait (at most 540 s a call, exit 10 is `still_running`: call it again), azci_logs, azci_cancel and azci_watch_github.
 12. Resume instead of poll: `azci run --then-resume -- '<command>'` (the same as `--on-finish resume --on-fail resume`; `--on-any`, `notify` and `exec:<script>` also exist). azci then starts `claude --resume <this session> -p '<one line: the answer and the command for the log>'` when the job ends, and answers you `job N started`: END YOUR TURN with a short summary of what you wait for, and do not poll. A job that is cancelled, stopped by `--job-timeout` or lost counts as failed. A session that is still working when the job ends is waited for a few times, then left alone with the answer in the job folder (`hooks/digest`). A script `$AZCI_HOME/hooks/on-finish`, `on-fail`, `on-lost` runs when it is there; one of a repository (`.azci/hooks/`) runs only after `azci hooks trust <file>`. What keeps the promise: the wish is a file written before the job starts, and a small process, `azci hook-run`, delivers it even when the azci that started the job is gone; every start of azci delivers what ended while nothing ran. A destructor does not run on SIGKILL, abort, a segfault, the OOM killer or a power loss, so it is only the fast path.
 13. Waiting and the prompt cache. The cache of a session lives 5 minutes after its last request (1 hour with the longer setting), and waiting does not refresh it. One wake-up when the job ends is the saving, not one every few minutes. After a wait longer than the cache time the session reads its whole context again at the full price, however it wakes up. So keep the context small when you park: write what you wait for and what comes next to a STATE file, end your turn, and go on from the file. A resume costs at least one READ of the whole context, never zero tokens: the saving is one read at the end instead of one every few minutes. The timers (`azci hooks config` shows them; they are the `[agent]` table of `ci.toml` in the AzCI folder, which a repository cannot change): `--check-every T` (default 10m, 0 never) is azci's own look at the job, no tokens, and it only writes `hooks/check` and runs `--on-check A` or the script `hooks/on-check`: it wakes you only when you said `--on-check resume`. `--wake-after T` wakes you once at T when the job still runs. `--max-resumes N` (default 3) bounds the wakes of one job; the wake at its end is one of them and is always made. Quiet hours and `max_wakes_per_hour` hold a wake back (the wake at the end is made later, not lost). `--keepalive-every T` sends the parked session a small turn so that its cache does not lapse: each one costs a cache read, and it pays only with the 1 hour cache and a long wait; azci computes `(wait / cache time) * read price < write price` from the prices in the config, prints it, and refuses a keepalive that does not pay unless you add `--force-keepalive`. Whether a resumed session reads the same cached prefix as before is NOT measured yet.
 14. Wait for a GitHub Actions run with `azci watch-github <number> --repo OWNER/REPO` (or the URL `https://github.com/OWNER/REPO/actions/runs/<number>`; the MCP tool is azci_watch_github). It makes one look and gives a job number; a process of azci looks again by itself, one conditional call every 10 minutes (`--check-every T`, 1 minute to 1 hour), never more than 30 an hour for one watch and 120 for all watches, and none while GitHub says fewer than 500 calls of the hour are left. Then wait for the job as for any other: `azci wait <id>` or azci_wait; `--then-resume` works on it. Never poll GitHub yourself with `gh run view` or `gh api`: the 5000 calls an hour of the login are shared by every program of this machine.

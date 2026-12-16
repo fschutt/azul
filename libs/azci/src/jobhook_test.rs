@@ -54,7 +54,7 @@ struct Fake {
     notices: Mutex<Vec<String>>,
     activity: Mutex<Option<u64>>,
     fail_resumes: AtomicU32,
-    cancelled: Mutex<Vec<u64>>,
+    cancelled: Mutex<Vec<Code>>,
 }
 
 impl Fake {
@@ -84,7 +84,7 @@ impl Effects for Fake {
     }
 
     fn cancel(&self, job: &Job) {
-        self.cancelled.lock().unwrap().push(job.number);
+        self.cancelled.lock().unwrap().push(job.code);
         set_state(job, Status::Cancelled, None);
     }
 }
@@ -199,7 +199,7 @@ fn the_intent_is_in_the_job_folder_before_the_job_runs_and_the_pending_list_has_
     let j = job(&store, "make", Status::Preparing, None);
     write_intent(&store, &j, &resume_all("s-1")).unwrap();
     assert_eq!(read_intent(&j), Some(resume_all("s-1")));
-    assert!(pending_dir(&store).join(j.number.to_string()).exists());
+    assert!(pending_dir(&store).join(j.code.to_string()).exists());
     // nothing but the intent is left in the folder of the hooks: the file written first is the one renamed
     let names: Vec<String> = fs::read_dir(hooks_dir(&j)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert_eq!(names, ["intent"]);
@@ -247,12 +247,12 @@ fn the_event_of_a_job_follows_its_end_and_a_job_never_started_is_lost() {
 fn the_answer_is_one_line_with_the_failed_step_and_the_command_for_the_log() {
     let store = store("digest");
     let passed = job(&store, "make", Status::Passed, Some(0));
-    assert_eq!(digest_text(&store, &passed, &passed.state(), Event::Finish), format!("azci job {}: passed, 3.0 s. The whole log: azci log {}", passed.number, passed.number));
+    assert_eq!(digest_text(&store, &passed, &passed.state(), Event::Finish), format!("azci job {}: passed, 3.0 s. The whole log: azci logs {}", passed.code, passed.code));
     let guest = job(&store, "bash step", Status::Failed, Some(2));
     let parent = job(&store, "workflow", Status::Failed, Some(2));
-    follow::append_step(&parent, &follow::StepLine { number: 3, state: "failed".into(), ms: 5, exit: Some(2), job: Some(guest.number), label: "cargo build".into() }).unwrap();
+    follow::append_step(&parent, &follow::StepLine { number: 3, state: "failed".into(), ms: 5, exit: Some(2), job: Some(guest.code), label: "cargo build".into() }).unwrap();
     let text = digest_text(&store, &parent, &parent.state(), Event::Fail);
-    assert_eq!(text, format!("azci job {}: failed (exit 2), 3.0 s. It stopped at step 3, cargo build. The whole log: azci log {}", parent.number, guest.number));
+    assert_eq!(text, format!("azci job {}: failed (exit 2), 3.0 s. It stopped at step 3, cargo build. The whole log: azci logs {}", parent.code, guest.code));
     assert!(!text.contains('\n'));
     let lost = job(&store, "x", Status::Lost, None);
     assert!(digest_text(&store, &lost, &lost.state(), Event::Lost).contains("was lost: nothing is left that runs it"));
@@ -286,12 +286,12 @@ fn a_job_that_ended_resumes_its_session_once_with_the_answer_and_the_folder() {
     assert_eq!(resumes.len(), 1);
     assert_eq!(resumes[0].0, "sess-7");
     assert_eq!(resumes[0].1, PathBuf::from("/work/project"));
-    assert_eq!(resumes[0].2, format!("azci job {}: passed, 3.0 s. The whole log: azci log {}", j.number, j.number));
+    assert_eq!(resumes[0].2, format!("azci job {}: passed, 3.0 s. The whole log: azci logs {}", j.code, j.code));
     // the intent is delivered: renamed, with what was done in it, and out of the list
     assert!(!intent_path(&j).exists() && delivered_path(&j).exists() && !claim_path(&j).exists());
     let record = fs::read_to_string(delivered_path(&j)).unwrap();
     assert!(record.contains("event=finish") && record.contains("result=resume: started claude for session sess-7"), "{record}");
-    assert!(!pending_dir(&store).join(j.number.to_string()).exists());
+    assert!(!pending_dir(&store).join(j.code.to_string()).exists());
     assert!(fs::read_to_string(digest_path(&j)).unwrap().starts_with("finish\nazci job"));
     // a second delivery finds nothing
     assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Gone);
@@ -389,7 +389,7 @@ fn a_session_that_is_working_is_waited_for_and_then_left_with_the_answer_in_a_fi
     assert_eq!(fake.resumed(), 1);
     let record = fs::read_to_string(delivered_path(&k)).unwrap();
     assert!(record.contains("result=resume: not done, the session was working 3 times"), "{record}");
-    assert!(fs::read_to_string(digest_path(&k)).unwrap().contains(&format!("azci job {}: passed", k.number)));
+    assert!(fs::read_to_string(digest_path(&k)).unwrap().contains(&format!("azci job {}: passed", k.code)));
     // a session whose transcript is not found is not known to be busy
     *fake.activity.lock().unwrap() = None;
     let l = job(&store, "make", Status::Passed, Some(0));
@@ -432,7 +432,7 @@ fn a_notification_is_sent_with_the_answer() {
     assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
     let notices = fake.notices.lock().unwrap().clone();
     assert_eq!(notices.len(), 1);
-    assert!(notices[0].starts_with(&format!("azci job {}: failed (exit 3)", j.number)), "{notices:?}");
+    assert!(notices[0].starts_with(&format!("azci job {}: failed (exit 3)", j.code)), "{notices:?}");
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -461,8 +461,8 @@ fn a_script_gets_the_event_the_job_and_the_answer() {
     write_intent(&store, &j, &intent).unwrap();
     assert_eq!(deliver(&cx(&store, &fake), &j, now_ms()), Delivery::Done);
     let seen = fs::read_to_string(&out).unwrap();
-    let n = j.number;
-    assert_eq!(seen, format!("finish {n} finish {n} azci log {n}\nazci job {n}: passed, 3.0 s. The whole log: azci log {n}\n"));
+    let n = j.code;
+    assert_eq!(seen, format!("finish {n} finish {n} azci logs {n}\nazci job {n}: passed, 3.0 s. The whole log: azci logs {n}\n"));
     assert!(fs::read_to_string(delivered_path(&j)).unwrap().contains("result=exec "));
     assert_eq!(fake.resumed(), 0);
 }
@@ -581,7 +581,7 @@ fn a_job_that_runs_too_long_is_stopped_and_its_event_is_timeout() {
     // it started at 1 s (set_state); the limit is 5 s after that
     let clock = FakeClock::new(2_000, |_| {});
     assert_eq!(supervise(&cx(&store, &fake), &j, &clock), Delivery::Done);
-    assert_eq!(fake.cancelled.lock().unwrap().clone(), vec![j.number]);
+    assert_eq!(fake.cancelled.lock().unwrap().clone(), vec![j.code]);
     assert!(clock.now_ms() > 6_000);
     let resumes = fake.resumes.lock().unwrap().clone();
     assert_eq!(resumes.len(), 1);
@@ -600,13 +600,14 @@ fn the_sweep_of_the_next_start_delivers_what_ended_while_nothing_ran_and_only_on
     for j in [&a, &b, &running] {
         write_intent(&store, j, &resume_all("s")).unwrap();
     }
-    fs::write(pending_dir(&store).join("9999"), "").unwrap();
+    let gone = Code::from_value(9999).unwrap().to_string();
+    fs::write(pending_dir(&store).join(&gone), "").unwrap();
     let said = sweep(&cx(&store, &fake), now_ms());
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[0].contains("its hook was delivered now"));
     assert_eq!(fake.resumed(), 2);
-    assert!(!pending_dir(&store).join("9999").exists());
-    assert!(pending_dir(&store).join(running.number.to_string()).exists());
+    assert!(!pending_dir(&store).join(&gone).exists());
+    assert!(pending_dir(&store).join(running.code.to_string()).exists());
     // the next start finds nothing to do; and when the job that ran has ended, it is delivered then
     assert!(sweep(&cx(&store, &fake), now_ms()).is_empty());
     set_state(&running, Status::Passed, Some(0));
@@ -646,7 +647,7 @@ fn the_real_resume_starts_claude_with_the_session_the_prompt_and_the_folder() {
     let work = store.root.join("project");
     fs::create_dir_all(&work).unwrap();
     let real = Real { claude: fake_claude, mini_cc: PathBuf::from("mini-cc") };
-    real.resume(Resume::Claude, "sess-9", &work, "azci job 3: passed, 3.0 s. The whole log: azci log 3", &store.root.join("resume.log")).unwrap();
+    real.resume(Resume::Claude, "sess-9", &work, "azci job 3: passed, 3.0 s. The whole log: azci logs 3", &store.root.join("resume.log")).unwrap();
     let began = Instant::now();
     let text = loop {
         if let Ok(text) = fs::read_to_string(&seen) {
@@ -658,7 +659,7 @@ fn the_real_resume_starts_claude_with_the_session_the_prompt_and_the_folder() {
         std::thread::sleep(Duration::from_millis(20));
     };
     let mut lines = text.lines();
-    assert_eq!(lines.next(), Some("--resume sess-9 -p azci job 3: passed, 3.0 s. The whole log: azci log 3"));
+    assert_eq!(lines.next(), Some("--resume sess-9 -p azci job 3: passed, 3.0 s. The whole log: azci logs 3"));
     assert!(lines.next().unwrap().ends_with("project"), "{text}");
     // a program that is not there is an error, not a crash
     let missing = Real { claude: store.root.join("bin/nowhere"), mini_cc: PathBuf::from("mini-cc") };
@@ -676,8 +677,9 @@ fn the_real_effects_do_not_look_for_a_session_by_a_path() {
 
 #[test]
 fn the_note_for_an_agent_says_to_end_the_turn_and_not_to_poll() {
-    let note = parked_note(12);
-    assert!(note.starts_with("job 12 started. This session will be resumed when it ends"), "{note}");
+    let code = Code::from_value(12).unwrap();
+    let note = parked_note(code);
+    assert!(note.starts_with(&format!("job {code} started. This session will be resumed when it ends")), "{note}");
     assert!(note.contains("End your turn now") && note.contains("do not poll"), "{note}");
 }
 
@@ -1162,10 +1164,10 @@ fn the_text_that_wakes_a_run_of_mini_cc_is_the_one_that_wakes_a_session_short_an
     for (_, _, text) in &resumes {
         assert!(text.lines().count() <= 12 && text.len() <= MOST_TEXT_BYTES, "{text}");
         assert!(!text.contains(canary), "the log must not be in the message: {text}");
-        assert!(text.contains("The whole log: azci log "), "{text}");
+        assert!(text.contains("The whole log: azci logs "), "{text}");
     }
-    let shape = |text: &str, n: u64| text.replace(&n.to_string(), "N");
-    assert_eq!(shape(&resumes[0].2, both[0].1.number), shape(&resumes[1].2, both[1].1.number), "one text for both programs");
+    let shape = |text: &str, n: Code| text.replace(&n.to_string(), "N");
+    assert_eq!(shape(&resumes[0].2, both[0].1.code), shape(&resumes[1].2, both[1].1.code), "one text for both programs");
     // a run of mini-cc is not looked for in the transcripts of Claude Code: a session that works would be waited for, a run is asked
     *fake.activity.lock().unwrap() = Some(now_ms());
     let j = job(&store, "make all", Status::Failed, Some(7));

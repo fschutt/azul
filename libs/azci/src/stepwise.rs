@@ -7,7 +7,7 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use crate::{
-    job::{now_ms, Job, Spec, State, Status, Store},
+    job::{now_ms, Code, Job, Spec, State, Status, Store},
     runner,
     speculate::{apply, changes, copy_tree, read_trace, scan, Change, Reads},
 };
@@ -20,7 +20,7 @@ pub struct Workspace {
 /// What one step did.
 pub struct StepRun {
     /// The guest job that ran the step.
-    pub number: u64,
+    pub code: Code,
     pub state: State,
     pub wall_ms: u64,
     /// What the step looked at. Empty (no lines) when the step was not traced.
@@ -134,6 +134,6 @@ impl Workspace {
         }
         let tail = tail_of(&job.log_path());
         let exit = state.exit;
-        Ok(StepRun { number: job.number, passed: state.status == Status::Passed, state, wall_ms, reads, trace_bytes, parse_ms, writes, tail, exit })
+        Ok(StepRun { code: job.code, passed: state.status == Status::Passed, state, wall_ms, reads, trace_bytes, parse_ms, writes, tail, exit })
     }
 }

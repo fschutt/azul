@@ -39,6 +39,7 @@ mod inventory;
 mod plan;
 mod job;
 mod job_run;
+mod logs;
 mod lanes;
 #[cfg(feature = "lan")]
 mod lan;
@@ -105,7 +106,7 @@ use std::{
 };
 
 use azlin_secrets::Zeroizing;
-use job::{seconds, Engine, Job, Spec, State, Status, Store};
+use job::{seconds, Code, Engine, Job, Spec, State, Status, Store};
 use tool_use::Used;
 
 const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
@@ -114,7 +115,9 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
   azci setup                         get Wasmer from the tool store now; any command that
                                      needs it does so by itself
   azci run [--use PKG] [--tool NAME] [--engine E] [SECRETS] -- '<cmd>'
-                                     copy the git checkout, start a job, print its number.
+                                     copy the git checkout, start a job, print its code
+                                     (like abc-defg-hij: the code alone on stdout, so that
+                                     CODE=$(azci run ...) works; the rest goes to stderr).
                                      A job finds CI, GITHUB_REPOSITORY, GITHUB_SHA,
                                      GITHUB_REF, GITHUB_ENV and GITHUB_OUTPUT as on GitHub.
                                      --tool NAME adds a program of the tool store (also
@@ -126,8 +129,8 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      machine and for the Wasmer of the store (run and job
                                      say so on the log) is put in the cache of Wasmer
                                      before the job starts, so that it is not compiled here
-  azci status [job]                  all jobs, or one
-  azci run --json ...                prints one JSON line at once instead of the number: id, state,
+  azci status [CODE]                 all jobs, or one
+  azci run --json ...                prints one JSON line at once instead of the code: id (the code, a string), state,
                                      node, how many jobs run ahead of it, the estimate in minutes
   azci run --and-wait [--timeout T] ...
                                      for a short job: starts it, waits (2 minutes unless T says more)
@@ -167,12 +170,14 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
                                      [agent] watch_looks_per_hour (120) for all of them, none while GitHub says under
                                      500 calls are left. RUN is digits only; URL is exactly
                                      https://github.com/OWNER/REPO/actions/runs/NUMBER. `wait` answers when the run ends
-  azci mcp [--tools]                 the tools azci_run, azci_wait, azci_log, azci_cancel and azci_watch_github for an agent,
+  azci mcp [--tools]                 the tools azci_run, azci_wait, azci_logs, azci_cancel and azci_watch_github for an agent,
                                      on stdin and stdout (claude mcp add azci -- azci mcp)
-  azci log <job> [-n N]              a job's output (the last N lines)
-  azci cancel <job>                  stop a job
-  azci files <job>                   the files of a job's work folder, also while it runs
-  azci get <job> <path> [dest]       copy one file out
+  azci logs CODE [-f] [--tail N] [--since 10m] [--timestamps]
+                                     a job's output: all of it, or the last N lines, or the lines of the
+                                     last 10 minutes; -f follows it until the job ends
+  azci cancel CODE                   stop a job
+  azci files CODE                    the files of a job's work folder, also while it runs
+  azci get CODE <path> [dest]        copy one file out
   azci split <steps.txt> [-j N] [--use PKG] [--engine E] [SECRETS]
                                      one command per line, run as parallel jobs
   azci split --speculate <steps.txt> the same, with the result of a serial run: every step
@@ -430,7 +435,7 @@ const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
 A job runs `bash -c <cmd>` in a copy of the files git tracks, at /work, without network.
 --use adds a Wasmer package, for example --use python/python.
 --engine: wasmer:cranelift (default), wasmer:singlepass, wasmer:llvm, wasmer:v8.
-AZCI_UPDATE_HINT=off: no line after the job number about nodes that run another azci (also `[update] hint = false` in ci.toml).
+AZCI_UPDATE_HINT=off: no line after the job code about nodes that run another azci (also `[update] hint = false` in ci.toml).
 AZCI_HOME: where the jobs are kept. AZCI_WASMER: the wasmer program to use.
 AZCI_AGENT=off: answer as to a person even when the caller is an agent (Claude Code sets CLAUDECODE). AZCI_AGENT=on: the other way.
 AZCI_TRACE_MOST_BYTES: the most bytes of the raw trace of a step (trace record, split --speculate); default 256 MB.
@@ -556,7 +561,7 @@ fn command(args: &[String]) -> Result<u8, String> {
             let secrets = Zeroizing::new(runner::read_stdin_start(run.secret_bytes)?);
             runner::find_wasmer(&store)?;
             let job = runner::start(&store, &run.spec, &secrets, runner::unpack_stdin)?;
-            say(&job.number.to_string());
+            say(&job.code.to_string());
         }
         "status" if rest.is_empty() => list(&store, &agent::caller()),
         "status" => {
@@ -567,7 +572,7 @@ fn command(args: &[String]) -> Result<u8, String> {
             }
             say(&format!(
                 "job {}: {}\nengine: {}\ncommand: {}\nwork folder: {}",
-                job.number,
+                job.code,
                 job.state().describe(),
                 engine_label(&job),
                 job.spec().command,
@@ -623,11 +628,12 @@ fn command(args: &[String]) -> Result<u8, String> {
         "watch-github" => return ghwatch::command(&store, rest),
         "__watch-github" => return ghwatch::process(&store, rest),
         "hook-run" => return jobhook::hook_run(&store, rest),
-        "log" => log(&store, rest)?,
+        "logs" => return logs::command(&store, rest),
+        "log" => return Err("`azci log` is `azci logs` now: azci logs CODE [-f] [--tail N] [--since 10m] [--timestamps]".to_string()),
         "cancel" => {
             let job = job_named(&store, rest)?;
             let state = runner::cancel(&job)?;
-            say(&format!("job {}: {}", job.number, state.describe()));
+            say(&format!("job {}: {}", job.code, state.describe()));
         }
         "files" => {
             for file in job_named(&store, rest)?.files() {
@@ -648,9 +654,8 @@ fn command(args: &[String]) -> Result<u8, String> {
 }
 
 fn job_named(store: &Store, args: &[String]) -> Result<Job, String> {
-    let name = args.first().ok_or("which job? (its number, see `azci status`)")?;
-    let number = name.parse().map_err(|_| format!("{name:?} is not a job number"))?;
-    store.job(number)
+    let name = args.first().ok_or("which job? (its code, see `azci status`)")?;
+    store.job_named(name)
 }
 
 fn tool_named(args: &[String]) -> Result<Used, String> {
@@ -666,7 +671,7 @@ struct Run {
     wanted: secrets::Wanted,
     /// `--secret-bytes N`, of `__receive` only: so much of stdin is the job's secrets.
     secret_bytes: usize,
-    /// `--json`: print the estimate as one JSON line, not the number.
+    /// `--json`: print the estimate as one JSON line, not the code.
     json: bool,
     /// `--and-wait`: wait for the job and print the answer of `wait`.
     and_wait: bool,
@@ -805,7 +810,7 @@ fn run(store: &Store, args: &[String]) -> Result<u8, String> {
         eprintln!("{hint}");
     }
     if intent.as_ref().is_some_and(|i| i.parks()) {
-        eprintln!("{}", jobhook::parked_note(job.number));
+        eprintln!("{}", jobhook::parked_note(job.code));
     }
     if run.and_wait {
         return Ok(follow::and_wait(store, job, run.json, run.timeout));
@@ -813,7 +818,9 @@ fn run(store: &Store, args: &[String]) -> Result<u8, String> {
     if run.json {
         say(&follow::estimate(store, &job, "here", plan::slots_here()).json());
     } else {
-        say(&job.number.to_string());
+        // the code alone on stdout, so that CODE=$(azci run ...) holds it; what a person reads goes to stderr
+        say(&job.code.to_string());
+        next_hint(&job);
         update_hint(store);
         #[cfg(feature = "lan")]
         lan_hint(store, &job);
@@ -821,7 +828,15 @@ fn run(store: &Store, args: &[String]) -> Result<u8, String> {
     Ok(0)
 }
 
-/// After the number: the nodes that run another build of azci than this machine, from what was read of them before. Only for
+/// After the code: for a person at a terminal, what to type next. It goes to stderr.
+fn next_hint(job: &Job) {
+    use io::IsTerminal;
+    if io::stderr().is_terminal() {
+        eprintln!("AzCI: follow it with: azci logs -f {}", job.code);
+    }
+}
+
+/// After the code: the nodes that run another build of azci than this machine, from what was read of them before. Only for
 /// a person at a terminal; it sends nothing. `AZCI_UPDATE_HINT=off` turns it off.
 fn update_hint(store: &Store) {
     use io::IsTerminal;
@@ -833,7 +848,7 @@ fn update_hint(store: &Store) {
     }
 }
 
-/// After the number: when a machine of this network that runs AzCI would finish the job sooner, a line says so. Only for a
+/// After the code: when a machine of this network that runs AzCI would finish the job sooner, a line says so. Only for a
 /// person at a terminal; it reads what `node announce` and `node discover` wrote, and sends nothing.
 #[cfg(feature = "lan")]
 fn lan_hint(store: &Store, job: &Job) {
@@ -892,20 +907,20 @@ fn on_node(store: &Store, node: &node::Node, args: &[String]) -> Result<u8, Stri
         Some("run") => {
             let mut run = parse_run(&args[1..])?;
             if run.json || run.and_wait {
-                return Err("--json and --and-wait are for a job on this machine: with --node, `azci run` prints the number, and `azci wait <job> --node NAME` waits".to_string());
+                return Err("--json and --and-wait are for a job on this machine: with --node, `azci run` prints the code, and `azci wait CODE --node NAME` waits".to_string());
             }
             update::refresh(store, node, std::env::var("AZCI_UPDATE_HINT").ok().as_deref());
             run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
             tool_use::give(node, store, &run.spec.tools)?;
             // unsealed here: the node needs no key
             let secrets = secrets_of(&run.wanted, &node.name)?;
-            let number = node::run(node, &run.spec, &secrets).map_err(|why| update::after_failure(store, &node.name, why))?;
-            say(&number);
+            let code = node::run(node, &run.spec, &secrets).map_err(|why| update::after_failure(store, &node.name, why))?;
+            say(&code);
             update_hint(store);
         }
         Some("get") => say(&node::get(node, &args[1..])?.display().to_string()),
-        Some("status" | "wait" | "log" | "files" | "cancel" | "metrics") => return node::forward(node, args),
-        _ => return Err("--node goes with run, status, wait, log, files, get or cancel".to_string()),
+        Some("status" | "wait" | "logs" | "files" | "cancel" | "metrics") => return node::forward(node, args),
+        _ => return Err("--node goes with run, status, wait, logs, files, get or cancel".to_string()),
     }
     Ok(0)
 }
@@ -934,13 +949,13 @@ fn list(store: &Store, caller: &agent::Caller) {
     } else {
         0
     };
-    say(" job  status          time  engine             command");
+    say("job           status          time  engine             command");
     for job in jobs {
         let state = job.state();
         let spec = job.spec();
         say(&format!(
-            "{:>4}  {:<10}  {:>8}  {:<17}  {}",
-            job.number,
+            "{:<12}  {:<10}  {:>8}  {:<17}  {}",
+            job.code,
             state.status.name(),
             seconds(state.duration_ms()),
             engine_label(&job),
@@ -948,7 +963,7 @@ fn list(store: &Store, caller: &agent::Caller) {
         ));
     }
     if left > 0 {
-        say(&format!("... and {left} older (azci status <job> shows one)"));
+        say(&format!("... and {left} older (azci status CODE shows one)"));
     }
     let (config, _notes) = agentcfg::Config::load(&store.root);
     if let Some(line) = ghwatch::status_line(store, &config, job::now_ms()) {
@@ -978,29 +993,9 @@ fn exit_code(state: &State) -> u8 {
     }
 }
 
-fn log(store: &Store, args: &[String]) -> Result<(), String> {
-    let job = job_named(store, args)?;
-    match &args[1..] {
-        [] if agent::caller().is_agent() => {
-            let text = fs::read_to_string(job.log_path()).map_err(|e| e.to_string())?;
-            let _ = write!(io::stdout(), "{}", agent::log_for_agent(&text, &job.log_path().display().to_string()));
-        }
-        [] => {
-            let mut file = fs::File::open(job.log_path()).map_err(|e| e.to_string())?;
-            let _ = io::copy(&mut file, &mut io::stdout());
-        }
-        [flag, count] if flag == "-n" => {
-            let count = count.parse().map_err(|_| format!("{count:?} is not a number"))?;
-            let _ = write!(io::stdout(), "{}", job.log_tail(count));
-        }
-        _ => return Err("usage: azci log <job> [-n N]".to_string()),
-    }
-    Ok(())
-}
-
 fn get(store: &Store, args: &[String]) -> Result<(), String> {
     let job = job_named(store, args)?;
-    let path = args.get(1).ok_or("usage: azci get <job> <path> [dest]")?;
+    let path = args.get(1).ok_or("usage: azci get CODE <path> [dest]")?;
     let from = job.file(path)?;
     // `-`: to stdout (`get --node` reads it from there)
     if args.get(2).is_some_and(|d| d == "-") {
@@ -1146,7 +1141,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<
     say(&format!(
         "{} steps on {place}, {each} at a time on each; job {} collects what they write",
         steps.len(),
-        result.number
+        result.code
     ));
     let mut state = State::new(Status::Running);
     state.started_ms = job::now_ms();
@@ -1230,7 +1225,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String]) -> Result<
     if let Some(recorder) = &recorder {
         metrics_cmd::finish(recorder);
     }
-    say(&format!("what the steps wrote: azci files {}", result.number));
+    say(&format!("what the steps wrote: azci files {}", result.code));
     Ok(u8::from(!passed))
 }
 
@@ -1245,39 +1240,39 @@ struct Detached<'a> {
     /// Where the numbers of the steps go, and which step each job is.
     recorder: Option<&'a metrics_flow::Recorder>,
     started: usize,
-    steps_of: std::collections::BTreeMap<u64, usize>,
+    steps_of: std::collections::BTreeMap<Code, usize>,
 }
 
 impl split::Jobs for Detached<'_> {
-    fn start(&mut self, command: &str) -> Result<u64, String> {
+    fn start(&mut self, command: &str) -> Result<Code, String> {
         let spec = Spec { command: command.to_string(), ..self.like.clone() };
         // the splitter starts the steps in the order of the file, one call for each
         self.started += 1;
-        let number = runner::start(self.store, &spec, &self.secrets, |work| {
+        let code = runner::start(self.store, &spec, &self.secrets, |work| {
             runner::copy_checkout(&self.checkout, work)
         })
-        .map(|job| job.number)?;
+        .map(|job| job.code)?;
         if let Some(recorder) = self.recorder {
-            recorder.bind(metrics_flow::LOCAL, number, self.started);
-            self.steps_of.insert(number, self.started);
+            recorder.bind(metrics_flow::LOCAL, code.value(), self.started);
+            self.steps_of.insert(code, self.started);
         }
-        Ok(number)
+        Ok(code)
     }
 
-    fn poll(&mut self, number: u64) -> Option<split::Outcome> {
-        let state = match self.store.job(number) {
+    fn poll(&mut self, code: Code) -> Option<split::Outcome> {
+        let state = match self.store.job(code) {
             Ok(job) => job.state(),
             Err(_) => State::new(Status::Lost),
         };
         let outcome = state.status.is_final().then(|| split::Outcome {
-            job: Some(number),
+            job: Some(code),
             passed: state.status == Status::Passed,
             millis: state.duration_ms(),
             ending: ending(&state),
         });
-        if outcome.is_some() && self.steps_of.remove(&number).is_some() {
+        if outcome.is_some() && self.steps_of.remove(&code).is_some() {
             if let Some(recorder) = self.recorder {
-                recorder.ended(metrics_flow::LOCAL, number);
+                recorder.ended(metrics_flow::LOCAL, code.value());
             }
         }
         outcome

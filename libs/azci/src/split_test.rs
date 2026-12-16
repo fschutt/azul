@@ -10,16 +10,16 @@ struct Fake {
 }
 
 impl Jobs for Fake {
-    fn start(&mut self, command: &str) -> Result<u64, String> {
+    fn start(&mut self, command: &str) -> Result<Code, String> {
         let ticks = command.parse().map_err(|_| "refused".to_string())?;
         self.jobs.push((ticks, command.to_string()));
         self.running += 1;
         self.most_at_once = self.most_at_once.max(self.running);
-        Ok(self.jobs.len() as u64 - 1)
+        Ok(Code::from_value(self.jobs.len() as u64 - 1).unwrap())
     }
 
-    fn poll(&mut self, job: u64) -> Option<Outcome> {
-        let (left, command) = &self.jobs[job as usize];
+    fn poll(&mut self, job: Code) -> Option<Outcome> {
+        let (left, command) = &self.jobs[job.value() as usize];
         if *left > 0 {
             return None;
         }

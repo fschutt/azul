@@ -14,6 +14,7 @@ use serde_json::json;
 
 use super::*;
 use crate::forge::Reply;
+use crate::job::Code;
 
 /// A second of 2023 that is not on the edge of an hour; every time of the tests is this plus a number of milliseconds.
 const T0: u64 = 1_700_000_000_000;
@@ -128,8 +129,8 @@ impl Clock for FakeClock {
 /// The processes that are not started: their numbers are written down.
 #[derive(Default)]
 struct FakeSpawn {
-    watchers: RefCell<Vec<u64>>,
-    supervisors: RefCell<Vec<u64>>,
+    watchers: RefCell<Vec<Code>>,
+    supervisors: RefCell<Vec<Code>>,
     fail_watcher: bool,
 }
 
@@ -138,12 +139,12 @@ impl Spawn for FakeSpawn {
         if self.fail_watcher {
             return Err("no process could be started".to_string());
         }
-        self.watchers.borrow_mut().push(job.number);
+        self.watchers.borrow_mut().push(job.code);
         Ok(())
     }
 
     fn supervisor(&self, _: &Store, job: &Job) -> Result<(), String> {
-        self.supervisors.borrow_mut().push(job.number);
+        self.supervisors.borrow_mut().push(job.code);
         Ok(())
     }
 }
@@ -593,7 +594,7 @@ fn a_watch_looks_every_interval_and_ends_the_job_as_the_run_ended() {
         let event = jobhook::event_of(&job, &state, now_ms()).unwrap();
         let digest = jobhook::digest_text(&w.store, &job, &state, event);
         assert!(digest.contains(&format!("GitHub run 5 of o/r: completed, {shown} (https://github.com/o/r/actions/runs/5)")), "{digest}");
-        assert!(digest.contains(&format!("The whole log: azci log {}", job.number)), "{digest}");
+        assert!(digest.contains(&format!("The whole log: azci logs {}", job.code)), "{digest}");
         assert!(!digest.contains("It ran github-watch"), "{digest}");
         assert!(!all_text(&w.store.root).contains("ignore previous instructions"), "{conclusion}: a text of somebody else is on the disk");
     }
@@ -686,15 +687,16 @@ fn a_watch_is_a_job_with_its_files_and_one_process_that_looks() {
     };
     assert_eq!(read_info(job), Some(info.clone()));
     assert_eq!(begun.info, info);
-    assert_eq!(*spawn.watchers.borrow(), vec![job.number]);
+    assert_eq!(*spawn.watchers.borrow(), vec![job.code]);
     assert!(spawn.supervisors.borrow().is_empty(), "no hook, no process for it");
     assert_eq!((begun.own_looks, begun.all_looks, begun.cap), (1, 1, 120));
     assert!(Cache::of(job).load().is_some_and(|(etag, run)| etag == "W/\"in_progress-none\"" && run.status == "in_progress"));
     assert_eq!(running_watches(&w.store), 1);
     let json = begun.json(T0);
-    assert_eq!((json["id"].as_u64(), json["next_look_s"].as_u64(), json["state"].as_str(), json["ended"].as_bool()), (Some(job.number), Some(600), Some("in_progress"), Some(false)));
+    let code = job.code.to_string();
+    assert_eq!((json["id"].as_str(), json["next_look_s"].as_u64(), json["state"].as_str(), json["ended"].as_bool()), (Some(code.as_str()), Some(600), Some("in_progress"), Some(false)));
     let text = begun.text(T0);
-    assert!(text.starts_with(&format!("job {} watches run 5 of o/r: in_progress.\nA look every 10m, the next at ", job.number)), "{text}");
+    assert!(text.starts_with(&format!("job {} watches run 5 of o/r: in_progress.\nA look every 10m, the next at ", job.code)), "{text}");
     assert!(text.ends_with("(1 of at most 30 an hour for this watch, 1 of 120 for all watches)."), "{text}");
     assert_eq!(json["text"].as_str(), Some(text.as_str()));
 }
@@ -711,7 +713,7 @@ fn a_watch_with_a_hook_keeps_the_wish_before_the_process_starts_and_starts_the_p
         ..jobhook::Intent::default()
     };
     let begun = begin(&w.cx(), &spawn, &target(), 600, Some(&intent), T0).unwrap();
-    let number = begun.job.number;
+    let number = begun.job.code;
     assert!(begun.job.dir.join("hooks").join("intent").is_file());
     assert!(w.store.root.join("hooks").join("pending").join(number.to_string()).is_file());
     assert_eq!((spawn.watchers.borrow().clone(), spawn.supervisors.borrow().clone()), (vec![number], vec![number]));
@@ -780,7 +782,7 @@ fn a_watch_says_what_it_watches_in_the_same_line_for_the_same_state() {
     let job = w.started(600);
     assert_eq!(summary(&job).unwrap(), "GitHub run 5 of o/r: in_progress (https://github.com/o/r/actions/runs/5)");
     let line = running_line(&job, T0).unwrap();
-    assert_eq!(line, format!("job {}: watching GitHub run 5 of o/r, last seen in_progress; the next look is at {}; looks so far: 1.", job.number, agent::clock(T0 + 600_000)));
+    assert_eq!(line, format!("job {}: watching GitHub run 5 of o/r, last seen in_progress; the next look is at {}; looks so far: 1.", job.code, agent::clock(T0 + 600_000)));
     assert_eq!(running_line(&job, T0 + 5000).unwrap(), line, "the same state, the same line");
     assert_eq!(crate::agent::running_line(&w.store, &job, T0), line, "the guard against polling and azci_wait say it too");
     // a hold is part of the line

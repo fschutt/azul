@@ -128,9 +128,9 @@ fn via_is_taken_out_before_the_double_dash_only() {
 }
 
 #[test]
-fn a_verb_that_needs_a_job_number_on_a_mesh_member_says_what_works() {
+fn a_verb_that_needs_a_job_code_on_a_mesh_member_says_what_works() {
     let store = store("verbs");
-    for verb in ["status", "wait", "log", "files", "get", "cancel"] {
+    for verb in ["status", "wait", "logs", "files", "get", "cancel"] {
         let why = on_other(&store, &Resolved::Mesh("box".to_string()), &words(verb)).unwrap_err();
         assert!(why.contains(&format!("`azci {verb} --node box`")) && why.contains("Next: azci run --node box -- "), "{why}");
     }

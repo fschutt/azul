@@ -1,7 +1,12 @@
 use std::path::Path;
 
 use super::*;
-use crate::job::{now_ms, Spec};
+use crate::job::{now_ms, Code, Spec};
+
+/// The job of a small number, as a code.
+fn c(n: u64) -> Code {
+    Code::from_value(n).unwrap()
+}
 
 /// A store of its own under the target folder.
 fn store(name: &str) -> Store {
@@ -36,7 +41,7 @@ fn words(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| s.to_string()).collect()
 }
 
-fn step(number: usize, state: &str, exit: Option<i32>, guest: Option<u64>, label: &str) -> StepLine {
+fn step(number: usize, state: &str, exit: Option<i32>, guest: Option<Code>, label: &str) -> StepLine {
     StepLine { number, state: state.to_string(), ms: 1200, exit, job: guest, label: label.to_string() }
 }
 
@@ -74,19 +79,24 @@ fn a_timeout_is_seconds_minutes_or_hours_and_a_day_at_most() {
 
 #[test]
 fn wait_takes_several_jobs_and_says_what_is_wrong() {
-    let args = parse_wait(&words(&["3", "4", "--any", "--timeout", "30m", "--json"])).unwrap();
-    assert_eq!(args.ids, vec![3, 4]);
+    let (three, four) = (c(3).to_string(), c(4).to_string());
+    let args = parse_wait(&words(&[&three, &four, "--any", "--timeout", "30m", "--json"])).unwrap();
+    assert_eq!(args.ids, vec![c(3), c(4)]);
     assert!(args.any && args.json);
     assert_eq!(args.timeout, Some(Duration::from_secs(1800)));
     // the same job twice is waited for once; the last of --any and --all counts
-    let args = parse_wait(&words(&["3", "3", "--any", "--all"])).unwrap();
-    assert_eq!((args.ids, args.any), (vec![3], false));
+    let args = parse_wait(&words(&[&three, &three, "--any", "--all"])).unwrap();
+    assert_eq!((args.ids, args.any), (vec![c(3)], false));
+    // the dashes may be left out and the case does not matter
+    let typed = three.replace('-', "").to_uppercase();
+    assert_eq!(parse_wait(&words(&[&typed])).unwrap().ids, vec![c(3)]);
     assert!(parse_wait(&[]).unwrap_err().contains("which job"));
-    assert!(parse_wait(&words(&["x"])).unwrap_err().contains("not a job number"));
-    assert!(parse_wait(&words(&["1", "--soon"])).unwrap_err().contains("unknown option --soon"));
-    assert!(parse_wait(&words(&["1", "--timeout"])).is_err());
-    assert!(parse_wait(&words(&["1", "--timeout", "3d"])).unwrap_err().contains("not a time"));
-    let many: Vec<String> = (1..=65).map(|n| n.to_string()).collect();
+    assert!(parse_wait(&words(&["x"])).unwrap_err().contains("is not a job code"));
+    assert!(parse_wait(&words(&["12"])).unwrap_err().contains("job number of an older azci"));
+    assert!(parse_wait(&words(&[&three, "--soon"])).unwrap_err().contains("unknown option --soon"));
+    assert!(parse_wait(&words(&[&three, "--timeout"])).is_err());
+    assert!(parse_wait(&words(&[&three, "--timeout", "3d"])).unwrap_err().contains("not a time"));
+    let many: Vec<String> = (1..=65).map(|n| c(n).to_string()).collect();
     assert!(parse_wait(&many).unwrap_err().contains("at most 64"));
     assert_eq!(parse_wait(&many[..64]).unwrap().ids.len(), 64);
 }
@@ -94,8 +104,9 @@ fn wait_takes_several_jobs_and_says_what_is_wrong() {
 #[test]
 fn watch_needs_no_job_and_has_no_any() {
     assert!(parse_watch(&[]).unwrap().ids.is_empty());
-    assert_eq!(parse_watch(&words(&["5", "--json"])).unwrap().ids, vec![5]);
-    assert!(parse_watch(&words(&["5", "--any"])).unwrap_err().contains("no --any"));
+    let five = c(5).to_string();
+    assert_eq!(parse_watch(&words(&[&five, "--json"])).unwrap().ids, vec![c(5)]);
+    assert!(parse_watch(&words(&[&five, "--any"])).unwrap_err().contains("no --any"));
 }
 
 #[test]
@@ -110,10 +121,10 @@ fn a_time_is_said_in_the_unit_a_person_uses() {
 
 #[test]
 fn a_step_line_survives_its_text_and_a_half_written_line_is_not_read() {
-    let line = step(7, "failed", Some(2), Some(31), "Run the tests\twith a tab");
+    let line = step(7, "failed", Some(2), Some(c(31)), "Run the tests\twith a tab");
     let parsed = StepLine::parse(line.to_text().trim_end()).unwrap();
     assert_eq!(parsed.label, "Run the tests with a tab");
-    assert_eq!((parsed.number, parsed.exit, parsed.job, parsed.state.as_str()), (7, Some(2), Some(31), "failed"));
+    assert_eq!((parsed.number, parsed.exit, parsed.job, parsed.state.as_str()), (7, Some(2), Some(c(31)), "failed"));
     let none = StepLine::parse(&step(1, "skipped", None, None, "x").to_text()).unwrap();
     assert_eq!((none.exit, none.job), (None, None));
     assert_eq!(StepLine::parse("3\tpassed\t12"), None);
@@ -122,7 +133,7 @@ fn a_step_line_survives_its_text_and_a_half_written_line_is_not_read() {
     let store = store("steps-file");
     let job = job(&store, "job build", Status::Running, None, 0);
     assert!(read_steps(&job).is_empty());
-    append_step(&job, &step(1, "passed", Some(0), Some(8), "Build")).unwrap();
+    append_step(&job, &step(1, "passed", Some(0), Some(c(8)), "Build")).unwrap();
     append_step(&job, &step(2, "skipped", None, None, "Maybe")).unwrap();
     let mut file = fs::OpenOptions::new().append(true).open(job.steps_path()).unwrap();
     file.write_all(b"3\tpassed\t1").unwrap();
@@ -143,7 +154,7 @@ fn a_wait_for_all_comes_back_when_the_time_is_out_and_says_what_runs() {
     assert_eq!((outcome.ended.len(), outcome.running.len()), (1, 1));
     let (text, code) = answer(&store, &outcome, Some(Duration::from_secs(1800)), false);
     assert_eq!(code, STILL_RUNNING);
-    assert_eq!(text, format!("still running after 30 min: {}. Call azci wait {} again.\nended: 1 passed", busy.number, busy.number));
+    assert_eq!(text, format!("still running after 30 min: {}. Call azci wait {} again.\nended: 1 passed", busy.code, busy.code));
 }
 
 #[test]
@@ -156,7 +167,7 @@ fn a_wait_for_any_comes_back_when_one_has_ended() {
     assert!(!outcome.timed_out);
     let (text, code) = answer(&store, &outcome, None, false);
     assert_eq!(code, 0);
-    assert_eq!(text, format!("jobs {}: 1 passed; still running: {}", done.number, busy.number));
+    assert_eq!(text, format!("jobs {}: 1 passed; still running: {}", done.code, busy.code));
 }
 
 #[test]
@@ -165,7 +176,7 @@ fn a_passed_job_is_one_line_as_it_always_was() {
     let done = job(&store, "echo a", Status::Passed, Some(0), 3100);
     let outcome = wait_for(vec![done.clone()], false, None);
     let (text, code) = answer(&store, &outcome, None, false);
-    assert_eq!((text.as_str(), code), (format!("job {}: passed, 3.1 s", done.number).as_str(), 0));
+    assert_eq!((text.as_str(), code), (format!("job {}: passed, 3.1 s", done.code).as_str(), 0));
     // nothing else follows it: one line
     assert_eq!(text.lines().count(), 1);
 }
@@ -174,7 +185,7 @@ fn a_passed_job_is_one_line_as_it_always_was() {
 fn several_jobs_that_passed_are_one_line() {
     let store = store("wait-three");
     let jobs: Vec<Job> = (0..3).map(|_| job(&store, "echo a", Status::Passed, Some(0), 100)).collect();
-    let ids: Vec<u64> = jobs.iter().map(|j| j.number).collect();
+    let ids: Vec<Code> = jobs.iter().map(|j| j.code).collect();
     let (text, code) = answer(&store, &wait_for(jobs, false, None), None, false);
     assert_eq!(code, 0);
     assert_eq!(text, format!("jobs {} {} {}: 3 passed", ids[0], ids[1], ids[2]));
@@ -188,14 +199,14 @@ fn a_failed_job_comes_with_its_step_its_exit_code_the_last_20_lines_and_the_comm
     let (text, code) = answer(&store, &wait_for(vec![failed.clone()], false, None), None, false);
     assert_eq!(code, 101);
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines[0], format!("job {}: failed (exit 101), 3.1 s", failed.number));
+    assert_eq!(lines[0], format!("job {}: failed (exit 101), 3.1 s", failed.code));
     // the first line of a command of several lines, as `status` shows it
     assert_eq!(lines[1], "step: cargo test -p azul-layout ...");
     assert_eq!(lines[2], "exit: 101");
     assert_eq!(lines[3], "the last 20 lines of its log:");
     assert_eq!(lines[4], "  line 11");
     assert_eq!(lines[23], "  line 30");
-    assert_eq!(lines[24], format!("the whole log: azci log {}", failed.number));
+    assert_eq!(lines[24], format!("the whole log: azci logs {}", failed.code));
     assert_eq!(lines.len(), 25);
     assert!(!text.contains("line 10\n"));
 }
@@ -204,21 +215,22 @@ fn a_failed_job_comes_with_its_step_its_exit_code_the_last_20_lines_and_the_comm
 fn a_failed_step_of_a_workflow_job_is_named_and_its_log_is_the_log_of_its_guest() {
     let store = store("wait-steps");
     let workflow = job(&store, "job build", Status::Failed, Some(1), 9000);
+    let before = job(&store, "cargo fmt", Status::Passed, Some(0), 400);
     let guest = job(&store, "cargo build", Status::Failed, Some(2), 4000);
     fs::write(guest.log_path(), "compiling\nerror: no such crate\n").unwrap();
     append_step(&workflow, &step(1, "provided", None, None, "Check out")).unwrap();
-    append_step(&workflow, &step(2, "passed", Some(0), Some(guest.number - 1), "Fonts")).unwrap();
-    append_step(&workflow, &step(3, "failed", Some(2), Some(guest.number), "Build the binary")).unwrap();
+    append_step(&workflow, &step(2, "passed", Some(0), Some(before.code), "Fonts")).unwrap();
+    append_step(&workflow, &step(3, "failed", Some(2), Some(guest.code), "Build the binary")).unwrap();
     let found = digest(&store, &workflow, &workflow.state()).unwrap();
     assert_eq!(found.step, "Build the binary");
     assert_eq!(found.number, Some(3));
     assert_eq!(found.exit, Some(2));
-    assert_eq!(found.log_job, guest.number);
+    assert_eq!(found.log_job, guest.code);
     assert_eq!(found.tail, vec!["compiling".to_string(), "error: no such crate".to_string()]);
     let (text, code) = answer(&store, &wait_for(vec![workflow.clone()], false, None), None, false);
     assert_eq!(code, 1);
     assert!(text.contains("\nstep 3: Build the binary\nexit: 2\nthe last 2 lines of its log:\n  compiling\n  error: no such crate\n"), "{text}");
-    assert!(text.ends_with(&format!("the whole log: azci log {}", guest.number)), "{text}");
+    assert!(text.ends_with(&format!("the whole log: azci logs {}", guest.code)), "{text}");
 }
 
 #[test]
@@ -229,7 +241,7 @@ fn a_lost_job_is_a_failure_that_says_it_was_lost() {
     fs::write(lost.dir.join("alive"), "1").unwrap();
     let (text, code) = answer(&store, &wait_for(vec![lost.clone()], false, None), None, false);
     assert_eq!(code, 1);
-    assert!(text.starts_with(&format!("job {}: lost", lost.number)), "{text}");
+    assert!(text.starts_with(&format!("job {}: lost", lost.code)), "{text}");
     assert!(text.contains("exit: none, the job was lost"), "{text}");
 }
 
@@ -245,10 +257,10 @@ fn only_three_digests_are_printed_and_the_rest_are_listed() {
         .collect();
     let (text, code) = answer(&store, &wait_for(jobs.clone(), false, None), None, false);
     assert_eq!(code, 3);
-    assert!(text.starts_with(&format!("jobs {} {} {} {} {}: 5 failed", jobs[0].number, jobs[1].number, jobs[2].number, jobs[3].number, jobs[4].number)));
+    assert!(text.starts_with(&format!("jobs {} {} {} {} {}: 5 failed", jobs[0].code, jobs[1].code, jobs[2].code, jobs[3].code, jobs[4].code)));
     assert_eq!(text.matches("the whole log: azci log").count(), 3);
-    assert!(text.contains(&format!("job {} failed\nstep: make part0", jobs[0].number)));
-    assert!(text.ends_with(&format!("2 more failed: azci log {}, azci log {}", jobs[3].number, jobs[4].number)), "{text}");
+    assert!(text.contains(&format!("job {} failed\nstep: make part0", jobs[0].code)));
+    assert!(text.ends_with(&format!("2 more failed: azci logs {}, azci logs {}", jobs[3].code, jobs[4].code)), "{text}");
 }
 
 #[test]
@@ -257,7 +269,7 @@ fn a_cancelled_job_is_not_a_failure_with_a_digest_but_not_green() {
     let stopped = job(&store, "sleep 1000", Status::Cancelled, None, 2000);
     let (text, code) = answer(&store, &wait_for(vec![stopped.clone()], false, None), None, false);
     assert_eq!(code, 130);
-    assert_eq!(text, format!("job {}: cancelled, 2.0 s", stopped.number));
+    assert_eq!(text, format!("job {}: cancelled, 2.0 s", stopped.code));
 }
 
 #[test]
@@ -274,17 +286,17 @@ fn the_json_answer_is_one_object_with_the_digest_in_it() {
     assert_eq!(value["exit"], 101);
     assert_eq!(value["running"], json!([]));
     let one = &value["jobs"][0];
-    assert_eq!(one["id"], failed.number);
+    assert_eq!(one["id"], failed.code.to_string());
     assert_eq!(one["step"], "cargo test");
     assert_eq!(one["exit"], 101);
     assert_eq!(one["tail"].as_array().unwrap().len(), 20);
-    assert_eq!(one["log"], format!("azci log {}", failed.number));
+    assert_eq!(one["log"], format!("azci logs {}", failed.code));
     // a wait that ran out of time says running, with exit 10
     let outcome = wait_for(vec![busy.clone()], false, Some(Duration::from_millis(150)));
     let (text, code) = answer(&store, &outcome, Some(Duration::from_secs(1)), true);
     let value = json_of(&text);
     assert_eq!((code, value["state"].as_str(), value["exit"].as_u64()), (10, Some("running"), Some(10)));
-    assert_eq!(value["running"], json!([busy.number]));
+    assert_eq!(value["running"], json!([busy.code]));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -295,7 +307,7 @@ fn each_change_of_a_job_is_told_once_and_in_order() {
     let mut seen = Seen { what: "cargo test".to_string(), ..Seen::default() };
     assert_eq!(events(&mut seen, &snap(Status::Preparing, None, vec![])), vec![Event::Queued]);
     assert!(events(&mut seen, &snap(Status::Preparing, None, vec![])).is_empty());
-    let one = step(1, "passed", Some(0), Some(4), "Build");
+    let one = step(1, "passed", Some(0), Some(c(4)), "Build");
     assert_eq!(
         events(&mut seen, &snap(Status::Running, None, vec![one.clone()])),
         vec![Event::Started, Event::Step { number: 1, word: "done", ms: 1200, label: "Build".to_string() }]
@@ -303,7 +315,7 @@ fn each_change_of_a_job_is_told_once_and_in_order() {
     assert!(events(&mut seen, &snap(Status::Running, None, vec![one.clone()])).is_empty());
     // a step that was left out ends in no time and is not worth a line; one that failed is
     let skipped = step(2, "skipped", None, None, "Maybe");
-    let failed = step(3, "failed", Some(2), Some(5), "cargo test");
+    let failed = step(3, "failed", Some(2), Some(c(5)), "cargo test");
     let steps = vec![one.clone(), skipped, failed];
     assert_eq!(
         events(&mut seen, &snap(Status::Running, None, steps.clone())),
@@ -337,6 +349,7 @@ fn a_job_that_is_found_ended_says_how_it_ended_and_nothing_before() {
 #[test]
 fn a_line_of_watch_starts_with_the_id_and_is_short() {
     let long = "x".repeat(200);
+    let id = c(42).to_string();
     let lines: Vec<String> = [
         Event::Queued,
         Event::Started,
@@ -347,28 +360,29 @@ fn a_line_of_watch_starts_with_the_id_and_is_short() {
         Event::Finished { status: Status::Passed, ms: 69_000 },
     ]
     .iter()
-    .map(|e| render(42, e, false))
+    .map(|e| render(c(42), e, false))
     .collect();
-    assert_eq!(lines[0], "42 queued");
-    assert_eq!(lines[1], "42 started");
-    assert_eq!(lines[2], format!("42 step 3 done 1.2 s: {}...", "x".repeat(60)));
-    assert_eq!(lines[3], "42 failed exit 101 at step 4 \"cargo test\": azci wait 42");
-    assert_eq!(lines[4], "42 failed exit 2 \"make all\": azci wait 42");
-    assert_eq!(lines[5], "42 failed lost \"make all\": azci wait 42");
-    assert_eq!(lines[6], "42 finished passed 69.0 s");
-    assert!(lines.iter().all(|l| l.starts_with("42 ") && l.len() < 120 && !l.contains('\n')));
+    assert_eq!(lines[0], format!("{id} queued"));
+    assert_eq!(lines[1], format!("{id} started"));
+    assert_eq!(lines[2], format!("{id} step 3 done 1.2 s: {}...", "x".repeat(60)));
+    assert_eq!(lines[3], format!("{id} failed exit 101 at step 4 \"cargo test\": azci wait {id}"));
+    assert_eq!(lines[4], format!("{id} failed exit 2 \"make all\": azci wait {id}"));
+    assert_eq!(lines[5], format!("{id} failed lost \"make all\": azci wait {id}"));
+    assert_eq!(lines[6], format!("{id} finished passed 69.0 s"));
+    assert!(lines.iter().all(|l| l.starts_with(&format!("{id} ")) && l.len() < 120 && !l.contains('\n')));
 }
 
 #[test]
 fn a_line_of_watch_in_json_is_one_object_with_the_id_and_the_event() {
     let event = Event::Failed { status: Status::Failed, exit: Some(101), step: Some((4, "cargo test".to_string())), what: "x".to_string() };
-    let value = json_of(&render(42, &event, true));
-    assert_eq!((value["id"].as_u64(), value["event"].as_str(), value["exit"].as_i64(), value["step"].as_u64()), (Some(42), Some("failed"), Some(101), Some(4)));
-    assert_eq!(value["digest"], "azci wait 42");
-    let value = json_of(&render(42, &Event::Step { number: 2, word: "done", ms: 5, label: "Fonts".to_string() }, true));
+    let id = c(42).to_string();
+    let value = json_of(&render(c(42), &event, true));
+    assert_eq!((value["id"].as_str(), value["event"].as_str(), value["exit"].as_i64(), value["step"].as_u64()), (Some(id.as_str()), Some("failed"), Some(101), Some(4)));
+    assert_eq!(value["digest"], format!("azci wait {id}"));
+    let value = json_of(&render(c(42), &Event::Step { number: 2, word: "done", ms: 5, label: "Fonts".to_string() }, true));
     assert_eq!((value["event"].as_str(), value["n"].as_u64(), value["state"].as_str()), (Some("step"), Some(2), Some("done")));
     for event in [Event::Queued, Event::Started, Event::Finished { status: Status::Passed, ms: 1 }] {
-        assert_eq!(json_of(&render(7, &event, true))["id"], 7);
+        assert_eq!(json_of(&render(c(7), &event, true))["id"], c(7).to_string());
     }
 }
 
@@ -378,11 +392,11 @@ fn the_json_lines_keep_the_id_first_and_the_state_of_an_answer_first() {
     let failed = job(&store, "cargo test", Status::Failed, Some(101), 3100);
     log(&failed, 3);
     let (text, _) = answer(&store, &wait_for(vec![failed.clone()], false, None), None, true);
-    assert!(text.starts_with(&format!("{{\"state\":\"failed\",\"jobs\":[{{\"id\":{},\"state\":\"failed\",\"exit\":101", failed.number)), "{text}");
-    assert_eq!(render(7, &Event::Queued, true), "{\"id\":7,\"event\":\"queued\"}");
-    assert!(render(7, &Event::Finished { status: Status::Passed, ms: 1 }, true).starts_with("{\"id\":7,\"event\":\"finished\",\"state\":\"passed\""));
+    assert!(text.starts_with(&format!("{{\"state\":\"failed\",\"jobs\":[{{\"id\":\"{}\",\"state\":\"failed\",\"exit\":101", failed.code)), "{text}");
+    assert_eq!(render(c(7), &Event::Queued, true), format!("{{\"id\":\"{}\",\"event\":\"queued\"}}", c(7)));
+    assert!(render(c(7), &Event::Finished { status: Status::Passed, ms: 1 }, true).starts_with(&format!("{{\"id\":\"{}\",\"event\":\"finished\",\"state\":\"passed\"", c(7))));
     let new = job(&store, "cargo check", Status::Preparing, None, 0);
-    assert!(estimate(&store, &new, "here", 1).json().starts_with(&format!("{{\"id\":{},\"state\":\"queued\",\"node\":\"here\"", new.number)));
+    assert!(estimate(&store, &new, "here", 1).json().starts_with(&format!("{{\"id\":\"{}\",\"state\":\"queued\",\"node\":\"here\"", new.code)));
 }
 
 #[test]
@@ -398,12 +412,12 @@ fn a_log_of_one_line_is_called_the_last_line() {
 fn watching_ends_when_the_jobs_have_ended_and_comes_back_when_the_time_is_out() {
     let store = store("watch");
     let workflow = job(&store, "job build", Status::Passed, Some(0), 5000);
-    append_step(&workflow, &step(1, "passed", Some(0), Some(2), "Build")).unwrap();
+    append_step(&workflow, &step(1, "passed", Some(0), Some(c(2)), "Build")).unwrap();
     append_step(&workflow, &step(2, "skipped", None, None, "Maybe")).unwrap();
     let mut lines = Vec::new();
     let ended = watch_jobs(&[workflow.clone()], false, None, &mut |line: String| lines.push(line));
     assert!(ended);
-    let id = workflow.number;
+    let id = workflow.code;
     assert_eq!(lines, vec![format!("{id} step 1 done 1.2 s: Build"), format!("{id} finished passed 5.0 s")]);
 
     let busy = job(&store, "sleep 1000", Status::Running, None, 0);
@@ -433,7 +447,7 @@ fn the_estimate_is_the_median_of_the_earlier_runs_of_the_command_and_counts_the_
     assert_eq!(one.basis, "the median of 3 earlier passed runs of this command");
     assert_eq!((one.position, one.state, one.slots), (1, "queued", 1));
     let value = json_of(&one.json());
-    assert_eq!((value["id"].as_u64(), value["node"].as_str(), value["over_slots"].as_bool()), (Some(new.number), Some("here"), Some(true)));
+    assert_eq!((value["id"].as_str(), value["node"].as_str(), value["over_slots"].as_bool()), (Some(new.code.to_string().as_str()), Some("here"), Some(true)));
     assert_eq!(value["eta_min"], 2.0);
     // with room for the job ahead it is not over the slots
     assert_eq!(json_of(&estimate(&store, &new, "here", 4).json())["over_slots"], false);
@@ -510,14 +524,15 @@ fn skill_is_the_word_and_install_claude_is_the_old_one_with_the_same_answers() {
 
 #[test]
 fn watch_takes_a_hook_and_an_allowance_and_wait_takes_neither() {
-    let args = parse_watch(&words(&["5", "--hook", "my-agent --flag", "--allow", "cancel"])).unwrap();
-    assert_eq!((args.ids, args.hook.as_deref(), args.allow), (vec![5], Some("my-agent --flag"), vec!["cancel".to_string()]));
-    assert!(parse_watch(&words(&["5"])).unwrap().hook.is_none());
+    let five = c(5).to_string();
+    let args = parse_watch(&words(&[&five, "--hook", "my-agent --flag", "--allow", "cancel"])).unwrap();
+    assert_eq!((args.ids, args.hook.as_deref(), args.allow), (vec![c(5)], Some("my-agent --flag"), vec!["cancel".to_string()]));
+    assert!(parse_watch(&words(&[&five])).unwrap().hook.is_none());
     assert!(parse_watch(&words(&["--allow", "cancel"])).unwrap_err().contains("give --hook too"));
     assert!(parse_watch(&words(&["--hook", "x", "--allow", "rerun"])).unwrap_err().contains("to nothing else"));
     assert!(parse_watch(&words(&["--hook"])).unwrap_err().contains("usage: azci watch"));
-    assert!(parse_wait(&words(&["5", "--hook", "x"])).unwrap_err().contains("wait has no --hook"));
-    assert!(parse_wait(&words(&["5", "--allow", "cancel"])).unwrap_err().contains("wait has no --hook"));
+    assert!(parse_wait(&words(&[&five, "--hook", "x"])).unwrap_err().contains("wait has no --hook"));
+    assert!(parse_wait(&words(&[&five, "--allow", "cancel"])).unwrap_err().contains("wait has no --hook"));
     assert!(WATCH_HELP.contains("--hook COMMAND") && WATCH_HELP.contains("--allow cancel"));
 }
 
@@ -533,12 +548,12 @@ fn the_lines_a_hook_gives_follow_the_line_of_the_event_that_it_heard() {
         None,
         &mut |line: String| lines.push(line),
         &mut |job: &Job, event: &Event| {
-            heard.push((job.number, matches!(event, Event::Failed { .. })));
+            heard.push((job.code, matches!(event, Event::Failed { .. })));
             vec!["hook: look at it".to_string()]
         },
     );
     assert!(ended);
-    assert_eq!(heard, [(failed.number, true)]);
+    assert_eq!(heard, [(failed.code, true)]);
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[0].contains("failed") && lines[1] == "hook: look at it", "{lines:?}");
 }
