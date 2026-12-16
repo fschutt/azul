@@ -899,6 +899,7 @@ dependencies = [
  "azlin-password-core",
  "azlin-readcode",
  "azlin-secrets",
+ "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-tls",
@@ -2082,6 +2083,13 @@ dependencies = [
 [[package]]
 name = "azlin-srcgate"
 version = "0.1.0"
+
+[[package]]
+name = "azlin-start-mode"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "azlin-storage"

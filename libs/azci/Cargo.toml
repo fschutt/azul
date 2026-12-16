@@ -16,7 +16,7 @@ default = ["gui", "metrics-db"]
 # The window, and with it the system keyring. A headless build (--no-default-features) has
 # the command line only, without azul: it runs jobs and gets their secrets from the machine
 # that sends them.
-gui = ["dep:azul", "dep:azlin-password-core", "dep:azlin-storage", "dep:azlin-storage-azul"]
+gui = ["dep:azul", "dep:azlin-start-mode", "dep:azlin-password-core", "dep:azlin-storage", "dep:azlin-storage-azul"]
 # The database of a run's measurements (`--metrics-to`, `report`): an SQLite file. Without it the
 # command line still runs and measures; it cannot keep the numbers of a run in a file.
 metrics-db = ["dep:aegis"]
@@ -38,6 +38,8 @@ embedded = ["dep:wasmer-cli"]
 [dependencies]
 # Secret stores, keys, scopes and encryption: the library AzWorkspace uses too.
 azlin-secrets = { path = "../../libs/azlin-secrets" }
+# The one rule that decides whether a start opens the window, prints the short help or runs the command line.
+azlin-start-mode = { path = "../../libs/start-mode", optional = true }
 # What every program an agent may call has the same: who calls, the hint once per session, the MCP server loop and the skill verb.
 azlin-agent-kit = { path = "../../libs/agent-kit" }
 # The records of the tool store.
@@ -97,7 +99,7 @@ libc = "0.2"
 
 # Windows: the free space of a disk. windows-sys 0.61.2 is in Cargo.lock already (azlin-storage and others use it).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Storage_FileSystem", "Win32_System_Console"] }
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 # `CountingKeyring`: the tests of the gate count what reaches a keyring.

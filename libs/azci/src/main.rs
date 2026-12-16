@@ -39,6 +39,7 @@ mod event;
 mod expr;
 mod export;
 mod follow;
+mod help;
 mod forge;
 mod github;
 mod ghwatch;
@@ -92,8 +93,6 @@ mod rustc_measure;
 mod rustc_toolchain;
 mod secrets;
 mod service;
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
-mod start;
 mod shell;
 mod speculate;
 mod split;
@@ -124,6 +123,8 @@ use std::{
 };
 
 use azlin_secrets::Zeroizing;
+#[cfg(feature = "gui")]
+use azlin_start_mode::Start;
 use job::{seconds, Code, Engine, Job, Spec, State, Status, Store};
 use tool_use::Used;
 
@@ -571,22 +572,23 @@ fn say(line: &str) {
 
 #[cfg(feature = "gui")]
 fn no_arguments(store: Store) -> u8 {
-    let display = start::display_here();
-    match start::start_of(start::terminal_here(), display) {
-        start::Start::Window => gui::open(store),
-        start::Start::Help => say(&start::short_help(display)),
+    match azlin_start_mode::decide_here(None) {
+        Start::Window => gui::open(store),
+        Start::HelpNoDisplay => say(&help::short_help(false)),
+        _ => say(&help::short_help(true)),
     }
     0
 }
 
-/// `azci gui`: the window, whoever started it.
+/// `azci gui`: the window, whoever started it. Where no window can open: the one line that says why, and its exit code.
 #[cfg(feature = "gui")]
 fn gui_command(store: Store, rest: &[String]) -> Result<u8, String> {
     if let Some(extra) = rest.first() {
         return Err(format!("`azci gui` takes no arguments, not {extra:?}"));
     }
-    if !start::display_here() {
-        return Err(start::NO_DISPLAY.to_string());
+    if azlin_start_mode::decide_here(Some("gui")) == Start::WindowNoDisplay {
+        eprintln!("AzCI: {}", azlin_start_mode::NO_DISPLAY);
+        return Ok(azlin_start_mode::EXIT_NO_DISPLAY as u8);
     }
     gui::open(store);
     Ok(0)
