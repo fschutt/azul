@@ -8,18 +8,18 @@ This page is checked against the program. The part between the markers at the en
 
 This is the one rule to understand before you use the backup commands.
 
-A backup host holds only a public key. Every backup is sealed to that key on the host, before it leaves the computer. The host can make backups. It cannot read one, not even one it made an hour ago.
+A backup host holds only a public key. Every backup is sealed to that key on the host, before it leaves the computer. The host makes backups, and only the secret key reads one, also one the host made an hour ago.
 
-Restoring needs the secret key. The secret key stays on the owner's computer, or on the computer of the one person who is allowed to restore. It does not belong on the backup host.
+Restoring needs the secret key. The secret key stays on the owner's computer, or on the computer of the one person who is allowed to restore. The backup host keeps it off its disk.
 
-This protects you when a backup host is stolen or broken into. The thief reads no earlier backup. The thief can still use the storage credential of the host. So make that credential as weak as you can:
+This protects you when a backup host is stolen or broken into. Every backup on the drive stays sealed for the thief. The thief can still use the storage credential of the host. So make that credential as weak as you can:
 
-- Give the host a write-only credential. In S3 terms it may call `PutObject` and `AbortMultipartUpload`. It gets no `GetObject` and no `DeleteObject`. The `--keep-*` rules on the host need `ListBucket` and `DeleteObject`, so leave them out and prune from another computer. The test beds do not try a policy like this one: see `testbeds/README.md`.
+- Give the host a write-only credential. In S3 terms it may call `PutObject` and `AbortMultipartUpload`. Reading and deleting stay with another credential: `GetObject` and `DeleteObject` are left out. The `--keep-*` rules on the host need `ListBucket` and `DeleteObject`, so leave them out and prune from another computer. The gaps of the test beds, a policy like this one among them, are in `testbeds/README.md`.
 - Turn on versions in the bucket. An overwritten or deleted backup is then still there.
 - Prune from the owner's computer or another trusted computer, with a credential that may delete. `azdrive backup prune` works from either side, and it removes only objects that azdrive made.
-- Run `azdrive backup verify` now and then, on the computer that holds the secret key. It opens every chunk of the newest backup. It also finds an old backup that someone put under a new name.
+- Run `azdrive backup verify` from time to time, on the computer that holds the secret key. It opens every chunk of the newest backup. It also finds an old backup that someone put under a new name.
 
-If you lose the secret key, nobody can read the backups. There is no second key and no recovery. Keep a copy of the secret key in a safe place that is not the backup host.
+If you lose the secret key, nobody can read the backups. The secret key is the only key, and a lost key stays lost. Keep a copy of it in a safe place away from the backup host.
 
 ## First steps
 
@@ -29,7 +29,7 @@ On the owner's computer, make a key pair:
 azdrive keygen backups
 ```
 
-This writes `backups.key` (the secret key, mode 0600) and `backups.pub`. Copy `backups.pub` to each backup host. Do not copy `backups.key`. The key pair is a hybrid of X25519 and ML-KEM-1024.
+This writes `backups.key` (the secret key, mode 0600) and `backups.pub`. Copy `backups.pub` to each backup host. Keep `backups.key` on this computer. The key pair is a hybrid of X25519 and ML-KEM-1024.
 
 On the backup host, store the login. The link file says where the drive is. The credentials are a separate file with mode 0600:
 
@@ -38,7 +38,7 @@ azdrive login --from-link ./drive.json --credentials ./credentials.json --recipi
 azdrive whoami
 ```
 
-No secret is ever read from a flag or an environment variable. A credentials file that others can read is refused. Add `--system` as root to store the login for every user of the computer, in `/etc/azdrive`.
+A secret comes from a file only, and a credentials file that others can read is refused. Add `--system` as root to store the login for every user of the computer, in `/etc/azdrive`.
 
 Then back up a database, and check it from the owner's computer:
 
@@ -57,11 +57,11 @@ pg_dump mydb | azdrive put - backups/mydb/$(date +%F).dump
 azdrive get backups/mydb/2026-12-09.dump - --secret-file backups.key | pg_restore -d mydb_copy
 ```
 
-The data is sealed in chunks of 1 MiB and uploaded in parts. A part that fails is sent again. An upload that does not finish leaves no object behind. A download writes under a temporary name and renames it when every chunk checked out.
+The data is sealed in chunks of 1 MiB and uploaded in parts. A part that fails is sent again. An upload that stops half way leaves the drive as it was. A download writes under a temporary name and renames it when every chunk checked out.
 
 ## Databases
 
-`azdrive backup db <engine>` starts the dump tool of the engine and streams its output into the upload. The tool is not built in. It must be installed on the backup host.
+`azdrive backup db <engine>` starts the dump tool of the engine and streams its output into the upload. The tool is a separate program, and it is installed on the backup host.
 
 | Engine | Tool on the host | What is stored | Restore |
 | --- | --- | --- | --- |
@@ -71,28 +71,28 @@ The data is sealed in chunks of 1 MiB and uploaded in parts. A part that fails i
 | `mongodb` | `mongodump` | an archive, `archive` | `azdrive get BACKUP - --secret-file KEY \| mongorestore --archive` |
 | `redis` | `redis-cli` | the RDB file, `rdb` | `azdrive restore db redis` writes the file |
 
-Anything else goes through `azdrive backup command`. It runs a command without a shell and uploads what the command prints:
+Anything else goes through `azdrive backup command`. It runs a command directly as a program and uploads what the command prints:
 
 ```bash
 azdrive backup command --set www --kind tar -- tar -C /srv/www -c .
 azdrive backup command --set ldap --kind ldif -- slapcat
 ```
 
-The object is named `<folder>/<set>/<UTC time>.<kind>.azb`. A dump tool that exits with an error leaves nothing on the drive, and the command ends with code 10.
+The object is named `<folder>/<set>/<UTC time>.<kind>.azb`. A dump tool that exits with an error ends the command with code 10, and the upload is dropped.
 
 ### Passwords
 
-A password is never an argument. The program refuses a `--password` flag. Use one of these:
+A password stays out of the arguments, and the program refuses a `--password` flag. Use one of these:
 
-- `--password-file FILE`, a file with mode 0600 that holds the password and nothing else.
+- `--password-file FILE`, a file with mode 0600 that holds only the password.
 - What the tool reads itself: `.pgpass`, `my.cnf`, a service file, `REDISCLI_AUTH`.
 
 azdrive hands the password to the tool through a file in a private work folder, or through an environment variable that only the tool sees.
 
 ### Privileges of the database user
 
-- PostgreSQL: the user needs `SELECT` on what the dump covers. Use a `pg_dump` that is not older than the server. The test beds only ran a client and a server of the same version.
-- MySQL 8.0.21 and later: a dump with `mysqldump` needs the `PROCESS` privilege for tablespaces, and `SHOW_ROUTINE` for routines. Without `PROCESS`, add `-- --no-tablespaces` to the backup.
+- PostgreSQL: the user needs `SELECT` on what the dump covers. Use a `pg_dump` of the version of the server or a newer one. The test beds only ran a client and a server of the same version.
+- MySQL 8.0.21 and later: a dump with `mysqldump` needs the `PROCESS` privilege for tablespaces, and `SHOW_ROUTINE` for routines. When `PROCESS` is missing, add `-- --no-tablespaces` to the backup.
 - MariaDB: `SELECT`, `SHOW VIEW`, `TRIGGER` and `EVENT`.
 
 ### Restore
@@ -101,7 +101,7 @@ azdrive hands the password to the tool through a file in a private work folder, 
 azdrive restore db postgres postgres-shop --to shop_restored --secret-file backups.key
 ```
 
-The backup is read and checked first, chunk by chunk. Nothing reaches a database from a backup that does not check out. Nothing is overwritten. A database or file that is there is refused with exit code 73. To restore into it anyway, type its name in full: `--overwrite-confirm shop_restored`. A restore that fails half-way leaves the database it made as it is, and the message says so.
+The backup is read and checked first, chunk by chunk. Only a backup that checks out reaches a database. An existing target stays as it is: a database or file that is there is refused with exit code 73. To restore into it anyway, type its name in full: `--overwrite-confirm shop_restored`. A restore that fails half-way leaves the database it made as it is, and the message says so.
 
 ## Retention
 
@@ -111,7 +111,7 @@ Use `azdrive backup prune SET --keep-daily 7 --dry-run` to see what would go.
 
 ## Schedules
 
-`azdrive hook install` puts a backup job on the scheduler of the computer. It picks launchd on a Mac, systemd when it is running, and cron otherwise. Without `--yes` it prints the files and the commands and changes nothing. With `--yes` it writes them. Everything it writes carries the marker `azdrive-hook v1 job=NAME`. A file or a crontab block without the marker belongs to somebody else and is never touched. Running the command again changes nothing. `azdrive hook uninstall` takes it all away.
+`azdrive hook install` puts a backup job on the scheduler of the computer. It picks launchd on a Mac, systemd when it is running, and cron otherwise. By default it prints the files and the commands. With `--yes` it writes them. Everything it writes carries the marker `azdrive-hook v1 job=NAME`. A file or a crontab block that lacks the marker belongs to somebody else and stays as it is. Running the command again leaves the files as they are. `azdrive hook uninstall` takes it all away.
 
 ```bash
 azdrive hook install nightly --at 03:15 -- backup db postgres shop --keep-daily 7
@@ -119,15 +119,13 @@ sudo azdrive hook install nightly --run-as postgres --yes -- backup db postgres 
 azdrive hook status
 ```
 
-Times are the local time of the computer. A user hook of systemd runs only while the user is logged in, unless root runs `loginctl enable-linger USER`.
+Times are the local time of the computer. A user hook of systemd runs only while the user is logged in, and `loginctl enable-linger USER` (run by root) keeps it running.
 
-The scheduler of a Windows computer is not in this version.
-
-`azdrive backup detect` looks at what the computer has and prints the `backup db` line and the `hook install` line for each database it finds. It changes nothing.
+`azdrive backup detect` looks at what the computer has and prints the `backup db` line and the `hook install` line for each database it finds. It only reads.
 
 ### Containers
 
-`azdrive hook print` prints a snippet for a container and writes nothing:
+`azdrive hook print` prints a snippet for a container to the screen:
 
 ```bash
 azdrive hook print nightly --kubernetes-cronjob --image registry.example/pg-azdrive:16 -- backup db postgres shop --host db
@@ -135,7 +133,7 @@ azdrive hook print nightly --compose-sidecar -- backup db mysql shop --host db
 azdrive hook print nightly --docker-run -- backup db postgres shop --host db
 ```
 
-The image needs the `azdrive` program and the dump tool of the database. The snippet mounts the login read-only and never holds a secret itself.
+The image needs the `azdrive` program and the dump tool of the database. The snippet mounts the login read-only, and the secrets stay in the mounted files.
 
 ## Watching a backup
 
@@ -157,7 +155,7 @@ The image needs the `azdrive` program and the dump tool of the database. The sni
 
 ## Test beds
 
-The test beds run these commands against real systems in CI: an S3 server, PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQLite, systemd, cron and launchd. What they do not cover is listed in `testbeds/README.md`.
+The test beds run these commands against real systems in CI: an S3 server, PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQLite, systemd, cron and launchd. The gaps of the test beds are listed in `testbeds/README.md`.
 
 <!-- BEGIN generated by `azdrive help markdown`: do not edit by hand -->
 

@@ -62,14 +62,14 @@ fn capitalised(text: &str) -> String {
     }
 }
 
-/// The cloud commands: one heading, what they cannot do, the flags all of them take, and a section for
+/// The cloud commands: one heading, their transport, the flags all of them take, and a section for
 /// each. It starts with the heading `## Azlin cloud drive` and ends before the next `## ` heading;
-/// without the feature `cloud` there is none.
+/// the feature `cloud` brings it.
 #[cfg(feature = "cloud")]
 fn cloud_section() -> String {
     let mut out = format!("## {TITLE}\n\n");
     out.push_str(&LIMITS.split_whitespace().collect::<Vec<_>>().join(" "));
-    out.push_str("\n\nEvery `azdrive cloud` command takes these flags, and not the ones above:\n\n");
+    out.push_str("\n\nEvery `azdrive cloud` command takes these flags instead of the ones above:\n\n");
     for flag in cloud_flags().iter().chain(std::iter::once(&HELP)) {
         out.push_str(&flag_item(flag));
     }
@@ -105,7 +105,7 @@ pub fn markdown() -> String {
         }
     }
     out.push_str(&cloud_section());
-    out.push_str("## Environment\n\nThe same keys work as `AZDRIVE_KEY=value` lines in a config file. No variable holds a secret: keys and credentials are files.\n\n");
+    out.push_str("## Environment\n\nThe same keys work as `AZDRIVE_KEY=value` lines in a config file. Keys and credentials are files, and a variable names the file.\n\n");
     out.push_str("| Variable | What it sets |\n| --- | --- |\n");
     for (name, meaning) in ENVIRONMENT {
         out.push_str(&format!("| `{name}` | {} |\n", meaning.replace('|', "\\|")));

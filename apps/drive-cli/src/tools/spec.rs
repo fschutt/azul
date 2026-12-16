@@ -1,6 +1,6 @@
 //! The table of the commands: the one place that says what `azdrive` can do. The help, the
 //! completions for bash, zsh and fish, and the man page are all written from this table, so they
-//! cannot say different things. A command that is not in the table does not exist.
+//! say the same things. Every command of the program is a row of this table.
 
 /// One flag of a command.
 #[derive(Debug)]
@@ -170,13 +170,13 @@ pub static GLOBAL_FLAGS: &[FlagSpec] = &[
         long: "json",
         short: None,
         value: None,
-        help: "print one JSON object (a list: JSON lines) on stdout and nothing else",
+        help: "print one JSON object (a list: JSON lines) as the whole of stdout",
     },
     FlagSpec {
         long: "quiet",
         short: Some('q'),
         value: None,
-        help: "print no summary line and no progress",
+        help: "print the result only, and leave out the summary line and the progress",
     },
     FlagSpec {
         long: "config",
@@ -208,18 +208,19 @@ pub static COMMANDS: &[CommandSpec] = &[
         summary: "upload a file, or standard input, sealed to the public key",
         usage: "put <path|-> <remote> [--plain] [--recipient FILE] [--compress none|deflate]",
         details: "Uploads a file, or what arrives on standard input when the path is -. \
-The data is sealed on this computer to a PUBLIC key before it leaves. This computer holds no \
-key that can open it again. The upload is streamed in parts, a part that fails is sent again, \
-and an upload that does not finish leaves no object behind.\n\n\
-A name that ends in / takes the file name of the path. An object name never starts with .azlin/ \
+The data is sealed on this computer to a PUBLIC key before it leaves. This computer holds the \
+public key, which seals; the secret key that opens the data stays with the owner. The upload is \
+streamed in parts, a part that fails is sent again, and an upload that stops half way leaves the \
+drive as it was.\n\n\
+A name that ends in / takes the file name of the path. A name that starts with .azlin/ is refused \
 (the drive keeps its own files there). With --plain the bytes are stored as they are, for a bucket \
-that is not meant to hold sealed data.",
+that holds plain data.",
         flags: &[
             FlagSpec {
                 long: "plain",
                 short: None,
                 value: None,
-                help: "store the bytes as they are, not sealed (no compression either)",
+                help: "store the plain bytes as they are: sealing and compression are off",
             },
             FlagSpec {
                 long: "recipient",
@@ -257,11 +258,11 @@ that is not meant to hold sealed data.",
         summary: "download an object to a file, or to standard output",
         usage: "get <remote> [<path|->] [--secret-file FILE] [--raw] [--force]",
         details: "Downloads an object. A sealed object is opened on this computer with the secret \
-key and checked chunk by chunk. A cut, changed or reordered stream is refused with code 65 and no \
-file is left behind. With - the data goes to standard output. The path is written under a \
+key and checked chunk by chunk. A cut, changed or reordered stream is refused with code 65 and the \
+partial file is removed. With - the data goes to standard output. The path is written under a \
 temporary name and renamed when everything checked out.\n\n\
-Without a path the file gets the last part of the object name in the current folder. An existing \
-file is never replaced unless --force says so.",
+When the path is left out, the file is named by the last part of the object name and lands in the \
+current folder. An existing file is replaced only with --force.",
         flags: &[
             FlagSpec {
                 long: "secret-file",
@@ -273,7 +274,7 @@ file is never replaced unless --force says so.",
                 long: "raw",
                 short: None,
                 value: None,
-                help: "write the stored bytes as they are, do not open them",
+                help: "write the stored bytes as they are (a sealed object stays sealed)",
             },
             FlagSpec {
                 long: "force",
@@ -304,7 +305,7 @@ object below it is listed. With --json every line is one JSON object.",
                 long: "recursive",
                 short: None,
                 value: None,
-                help: "list everything below the prefix, not one level",
+                help: "list everything below the prefix, at every depth",
             },
         ],
         examples: &["azdrive ls backups/ --long", "azdrive ls backups/mydb/ --json"],
@@ -314,8 +315,8 @@ object below it is listed. With --json every line is one JSON object.",
         summary: "delete objects",
         usage: "rm <remote>... [--recursive --yes] [--force]",
         details: "Deletes the named objects. A name that ends in / or the flag --recursive deletes \
-everything below it and needs --yes. An object that is not there ends with code 66 unless --force \
-is given. Names that start with .azlin/ are refused.",
+everything below it and needs --yes. A missing object ends with code 66, and with --force the \
+command goes on. Names that start with .azlin/ are refused.",
         flags: &[
             FlagSpec {
                 long: "recursive",
@@ -333,7 +334,7 @@ is given. Names that start with .azlin/ are refused.",
                 long: "force",
                 short: None,
                 value: None,
-                help: "do not fail for an object that is not there",
+                help: "go on when an object is missing",
             },
         ],
         examples: &["azdrive rm backups/mydb/20260101T031500Z.pgdump.azb", "azdrive rm backups/old/ --yes"],
@@ -343,15 +344,15 @@ is given. Names that start with .azlin/ are refused.",
         summary: "back up a database: postgres, mysql, mariadb, sqlite, mongodb, redis",
         usage: "backup db <engine> [<database>] [flags] [-- <flags of the dump tool>]",
         details: "Dumps a database with the tool of its engine and uploads the dump, sealed to the \
-public key. The tools are started, never built in: pg_dump, mysqldump or mariadb-dump, sqlite3, \
-mongodump and redis-cli. The dump streams straight into the upload. It is compressed and sealed on \
-this computer. No plain dump is written to disk, except for sqlite and redis, whose tools write a \
-file first.\n\n\
-The object is named <folder>/<set>/<UTC time>.<kind>.azb. A tool that exits with an error leaves \
-nothing behind and the command ends with code 10.\n\n\
-This computer holds the PUBLIC key only. It can make backups and cannot read them. Restoring needs \
-the secret key that azdrive keygen made.\n\n\
-A password is never put on a command line. Give a file with --password-file (mode 0600), or use \
+public key. The tools are started as separate programs: pg_dump, mysqldump or mariadb-dump, \
+sqlite3, mongodump and redis-cli. The dump streams straight into the upload, compressed and sealed \
+on this computer. Only the tools of sqlite and redis write a file first, and that file is a plain \
+dump on disk.\n\n\
+The object is named <folder>/<set>/<UTC time>.<kind>.azb. A tool that exits with an error ends the \
+command with code 10, and the upload is dropped.\n\n\
+This computer holds the PUBLIC key only: it makes backups, and the secret key that azdrive keygen \
+made opens them on another computer.\n\n\
+A password stays off the command line: give a file with --password-file (mode 0600), or use \
 what the tool reads itself: .pgpass, my.cnf, a service file. For sqlite the database is the path \
 of the file.",
         flags: backup_flags![
@@ -377,13 +378,13 @@ of the file.",
                 long: "password-file",
                 short: None,
                 value: Some("FILE"),
-                help: "a file with the password and nothing else (mode 0600)",
+                help: "a file that holds only the password (mode 0600)",
             },
             FlagSpec {
                 long: "all",
                 short: None,
                 value: None,
-                help: "every database of the server, not one",
+                help: "every database of the server",
             },
             FlagSpec {
                 long: "method",
@@ -403,10 +404,11 @@ of the file.",
         summary: "back up what any command prints on standard output",
         usage: "backup command --set NAME [--kind WORD] [flags] -- <command> [args]",
         details: "Runs the command after -- and uploads what it prints on standard output, sealed \
-to the public key. Use it for a tool this program does not know: etcdctl snapshot save -, \
-clickhouse-backup, a tar of a folder. A command that exits with an error leaves nothing behind and \
-the command ends with code 10.\n\n\
-The command is started as it is, without a shell. Do not put a password in its arguments.",
+to the public key. Use it for any other tool: etcdctl snapshot save -, clickhouse-backup, a tar \
+of a folder. A command that exits with an error ends this command with code 10, and the upload is \
+dropped.\n\n\
+The command is started directly as a program, with the arguments as written. Keep a password out \
+of its arguments.",
         flags: backup_flags![FlagSpec {
             long: "kind",
             short: None,
@@ -419,8 +421,8 @@ The command is started as it is, without a shell. Do not put a password in its a
         name: "backup list",
         summary: "list the backups of a set",
         usage: "backup list <set> [--folder DIR]",
-        details: "Lists the backups of a set, newest first, with their size and time. A name that \
-is not a backup name is not shown.",
+        details: "Lists the backups of a set, newest first, with their size and time. Only the names \
+of backups are shown.",
         flags: &[FlagSpec {
             long: "folder",
             short: None,
@@ -436,7 +438,7 @@ is not a backup name is not shown.",
         details: "Keeps the newest backups by the rules and removes the rest. At least one --keep \
 rule is needed. The newest backup always stays. Only objects that are named like a backup and start \
 with the backup magic are removed. A file that somebody else put in the folder stays.\n\n\
-With --dry-run nothing is removed and the command says what it would remove.",
+With --dry-run the command says what it would remove and leaves every object in place.",
         flags: &[
             FlagSpec {
                 long: "keep-last",
@@ -472,7 +474,7 @@ With --dry-run nothing is removed and the command says what it would remove.",
                 long: "dry-run",
                 short: None,
                 value: None,
-                help: "remove nothing, say what would go",
+                help: "say what would go and leave every object in place",
             },
             FlagSpec {
                 long: "folder",
@@ -491,7 +493,8 @@ With --dry-run nothing is removed and the command says what it would remove.",
 the sealed trailer. It also checks that the time in the name is the time in the sealed record, \
 which catches an old backup that was put under a new name. With a set name it takes the newest \
 backup of the set.\n\n\
-Opening needs the secret key, so run it on the computer that holds it. Nothing is written to disk.",
+Opening needs the secret key, so run it on the computer that holds it. The run leaves the disk \
+as it was.",
         flags: &[
             FlagSpec {
                 long: "secret-file",
@@ -516,16 +519,16 @@ Opening needs the secret key, so run it on the computer that holds it. Nothing i
 engine: pg_restore for postgres, mysql for mysql and mariadb, sqlite3 for an SQL dump of sqlite. A \
 sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or \
 a set name for its newest backup.\n\n\
-The backup is read and checked first (every chunk opened, the SHA-256 compared). Nothing reaches a \
-database from a backup that does not check out.\n\n\
-Nothing is overwritten. A database or file that is there is refused with exit 73. To restore into it \
-anyway, give its name in full: --overwrite-confirm NAME, the same text as --to. A dump of SQL goes \
+The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that \
+checks out reaches a database.\n\n\
+An existing target stays as it is: a database or file that is there is refused with exit 73. To \
+restore into it anyway, give its name in full: --overwrite-confirm NAME, the same text as --to. A dump of SQL goes \
 into a new database or new file only. A database this command made is left as it is when the tool \
 fails, and the message says so.\n\n\
-Restoring needs the secret key, which belongs on the owner's computer, not on the backup host. A \
-mysql dump of every database is restored with --one-database, so only the statements of the \
-database named by --to are applied. The restore of mongodb is not in this version: read the backup \
-with azdrive get BACKUP - --secret-file FILE and pipe it to mongorestore --archive.",
+Restoring needs the secret key, which belongs on the owner's computer and stays off the backup \
+host. A mysql dump of every database is restored with --one-database, so only the statements of \
+the database named by --to are applied. For mongodb, read the backup with azdrive get BACKUP - \
+--secret-file FILE and pipe it to mongorestore --archive.",
         flags: &[
             FlagSpec {
                 long: "to",
@@ -567,7 +570,7 @@ with azdrive get BACKUP - --secret-file FILE and pipe it to mongorestore --archi
                 long: "password-file",
                 short: None,
                 value: Some("FILE"),
-                help: "a file (mode 0600) with the password of the user; it is never an argument",
+                help: "a file (mode 0600) with the password of the user (the password stays out of the arguments)",
             },
             FlagSpec {
                 long: "folder",
@@ -579,7 +582,7 @@ with azdrive get BACKUP - --secret-file FILE and pipe it to mongorestore --archi
                 long: "dry-run",
                 short: None,
                 value: None,
-                help: "print what would be started and change nothing",
+                help: "print what would be started and leave everything as it is",
             },
         ],
         examples: &[
@@ -592,14 +595,14 @@ with azdrive get BACKUP - --secret-file FILE and pipe it to mongorestore --archi
         name: "backup detect",
         summary: "show the databases of this computer and the lines that back them up",
         usage: "backup detect [--scan DIR]",
-        details: "Looks at what this computer has and changes nothing: the dump tools on the search \
+        details: "Looks at what this computer has and leaves it as it is: the dump tools on the search \
 path (pg_dump, mysqldump, mariadb-dump, sqlite3, mongodump, redis-cli), the running services of \
 systemd, the containers of docker and podman that run a database image, and whether the default \
-port of each engine answers on 127.0.0.1 (one connect, nothing sent). For each engine it prints the \
+port of each engine answers on 127.0.0.1 (a connect only). For each engine it prints the \
 azdrive backup db line and the azdrive hook install line that would back it up. A word in capitals \
 in a line is yours to replace.\n\n\
---scan DIR also looks at the first bytes of the files below DIR to find SQLite databases. It does not \
-follow links and stops after 200000 files.",
+--scan DIR also looks at the first bytes of the files below DIR to find SQLite databases. It skips \
+links and stops after 200000 files.",
         flags: &[FlagSpec {
             long: "scan",
             short: None,
@@ -614,7 +617,7 @@ follow links and stops after 200000 files.",
         usage: "backup run <job>",
         details: "Runs the job file <config folder>/jobs/<job>.job. The file holds one argument \
 per line, starting with backup db or backup command, for example the lines backup, db, postgres, \
-shop. A line that starts with # is a comment. The file must not be writable by others, because it \
+shop. A line that starts with # is a comment. Only the owner may write the file, because it \
 says what runs. This is what the scheduler entries of azdrive hook run.",
         flags: &[],
         examples: &["azdrive backup run postgres-shop"],
@@ -627,12 +630,12 @@ says what runs. This is what the scheduler entries of azdrive hook run.",
 Mac (a property list of /Library/LaunchDaemons for the system, of ~/Library/LaunchAgents for a \
 user), else systemd (a service and a timer) when it is there, else cron: a file of /etc/cron.d for \
 the system, a marked block in the crontab of a user. Everything after -- is the backup and is saved as the job file; \
-without it the job file must be there already.\n\n\
-Nothing is changed without --yes. A dry run prints the files and the commands, and ends with the \
-status the real run would end with, a refusal included.\n\n\
+when it is left out, the job file must be there already.\n\n\
+Only --yes changes the computer. A dry run (the default) prints the files and the commands, and \
+ends with the status the real run would end with, a refusal included.\n\n\
 Everything it writes carries the marker azdrive-hook v1 job=NAME. A file or a crontab block \
-without the marker belongs to somebody else and is never touched. Running it again changes \
-nothing. azdrive hook uninstall takes it all away. Times are the local time of the computer. \
+that lacks the marker belongs to somebody else and stays as it is. Running it again leaves the \
+files as they are. azdrive hook uninstall takes it all away. Times are the local time of the computer. \
 The job gets the PATH of the install, so the dump tools are found.\n\n\
 The job runs from another folder than yours: files in the backup after -- take absolute paths. \
 A user hook of systemd runs only while the user is logged in, unless root runs \
@@ -641,7 +644,7 @@ loginctl enable-linger USER.",
             long: "yes",
             short: None,
             value: None,
-            help: "do it: write the files and run the commands. Without it only print them",
+            help: "do it: write the files and run the commands (the default is to print them)",
         }],
         examples: &[
             "azdrive hook install nightly --at 03:15 -- backup db postgres shop --keep-daily 7 --keep-weekly 4",
@@ -655,8 +658,8 @@ loginctl enable-linger USER.",
         usage: "hook status [<job>]",
         details: "Lists the hooks that azdrive installed, for the whole computer and for the current \
 user: the scheduler, the schedule, whether it is enabled, and for systemd the next and the last run. \
-Below them the last run of each backup set from its status file. Nothing is changed and no root is \
-needed.",
+Below them the last run of each backup set from its status file. It only reads, and a plain user \
+may run it.",
         flags: &[],
         examples: &["azdrive hook status", "azdrive hook status nightly --json"],
     },
@@ -667,8 +670,8 @@ needed.",
         details: "Stops and removes what azdrive hook install made for the job: the timer and the \
 service, the property list of launchd, the file of /etc/cron.d or the block of the crontab, and the \
 job file. A file or block \
-without the azdrive marker is left alone and said. Nothing is changed without --yes. A job that is \
-not installed is not an error: the command says so and ends well.",
+that lacks the azdrive marker is left alone and said. Only --yes changes the computer. A job that \
+is installed nowhere ends well, and the command says so.",
         flags: &[
             FlagSpec {
                 long: "system",
@@ -692,23 +695,23 @@ not installed is not an error: the command says so and ends well.",
                 long: "yes",
                 short: None,
                 value: None,
-                help: "do it. Without it only print what would go",
+                help: "do it (the default is to print what would go)",
             },
         ],
         examples: &["azdrive hook uninstall nightly", "sudo azdrive hook uninstall nightly --yes"],
     },
     CommandSpec {
         name: "hook print",
-        summary: "print the files of a hook without looking at this computer",
+        summary: "print the files of a hook from the arguments alone",
         usage: "hook print <job> [--scheduler systemd|cron|launchd] [--user] [-- backup db ...]",
-        details: "Prints the text azdrive hook install would write, for a computer you are not on or \
-to keep in a configuration tool. It reads nothing of this computer, starts nothing and writes \
-nothing. The scheduler is systemd unless --scheduler names another.\n\n\
+        details: "Prints the text azdrive hook install would write, for another computer or to keep in \
+a configuration tool. It works from the arguments alone and leaves this computer as it is. The \
+scheduler is systemd, or the one --scheduler names.\n\n\
 With --kubernetes-cronjob, --compose-sidecar or --docker-run it prints a snippet for a container \
 instead: the backup after -- runs inside the container, which holds azdrive and the dump tool of \
 the database. The snippet mounts the login (link.json, the public key and the credentials file) \
-read-only and never holds a secret itself. A compose sidecar runs every period, not at a time of \
-day; for a time of day use --kubernetes-cronjob, or cron on the host with --docker-run.",
+read-only, and the secrets stay in the mounted files. A compose sidecar runs every period; for a \
+time of day use --kubernetes-cronjob, or cron on the host with --docker-run.",
         flags: hook_flags![
             FlagSpec {
                 long: "kubernetes-cronjob",
@@ -749,15 +752,14 @@ day; for a time of day use --kubernetes-cronjob, or cron on the host with --dock
     },
     CommandSpec {
         name: "login",
-        summary: "store the login of this computer (no browser needed)",
+        summary: "store the login of this computer from a link file",
         usage: "login --from-link FILE [--credentials FILE] [--recipient FILE] [--prefix P] [--system]",
         details: "Reads a link file (the one the Workspace app writes for a server, or one you \
 made) and stores it for this computer with mode 0600. The credential stays in its own file. The \
-public key to seal to is stored with it. The login is checked against the storage unless \
---no-check is given.\n\n\
-Nothing secret is ever taken from a flag: the credential is a file, and the file must be mode \
-0600. Without --system the files go to the folder of the current user, with --system to \
-/etc/azdrive (root).",
+public key to seal to is stored with it. The login is checked against the storage; --no-check \
+skips the check.\n\n\
+A secret comes from a file: the credential is a file, and the file must be mode 0600. The files \
+go to the folder of the current user, or with --system to /etc/azdrive (root).",
         flags: &[
             FlagSpec {
                 long: "from-link",
@@ -793,7 +795,7 @@ Nothing secret is ever taken from a flag: the credential is a file, and the file
                 long: "no-check",
                 short: None,
                 value: None,
-                help: "do not ask the storage whether the login works",
+                help: "skip the check of the login against the storage",
             },
         ],
         examples: &["azdrive login --from-link ./drive.json --recipient ./backups.pub"],
@@ -802,8 +804,8 @@ Nothing secret is ever taken from a flag: the credential is a file, and the file
         name: "logout",
         summary: "remove the login this tool stored",
         usage: "logout [--system]",
-        details: "Removes the link file and the credentials file that azdrive login wrote. It \
-removes nothing else.",
+        details: "Removes the link file and the credentials file that azdrive login wrote. Every other \
+file stays.",
         flags: &[FlagSpec {
             long: "system",
             short: None,
@@ -817,7 +819,8 @@ removes nothing else.",
         summary: "show the drive, the keys and when the credential ends",
         usage: "whoami",
         details: "Shows where the drive is, which public key backups are sealed to, whether a \
-secret key is set for reading, and when the credential expires. It never shows a secret.",
+secret key is set for reading, and when the credential expires. It shows these facts and hides \
+every secret.",
         flags: &[],
         examples: &["azdrive whoami --json"],
     },
@@ -829,7 +832,7 @@ secret key is set for reading, and when the credential expires. It never shows a
 version. It writes <name>.key (the SECRET key, mode 0600) and <name>.pub (the public key). Keep \
 the secret key off the servers: it is the only way to read what they seal. Copy the public key to \
 every machine that makes backups.\n\n\
-An existing file is never replaced unless --force says so.",
+An existing file is replaced only with --force.",
         flags: &[
             FlagSpec {
                 long: "dir",
@@ -971,8 +974,8 @@ pub fn first_words() -> Vec<&'static str> {
 }
 
 /// The environment variables (and the same keys in a config file): the name and what it sets.
-/// A flag beats the environment, the environment beats the config file. No variable holds a
-/// secret: keys and credentials are files.
+/// A flag beats the environment, the environment beats the config file. Keys and credentials are
+/// files, and a variable names the file.
 pub static ENVIRONMENT: &[(&str, &str)] = &[
     ("AZDRIVE_CONFIG", "the config file to read (AZDRIVE_KEY=value lines, mode 0600 if it holds a URL)"),
     ("AZDRIVE_CONFIG_DIR", "the folder of the login files; default ~/.config/azdrive, or /etc/azdrive with --system"),
@@ -982,7 +985,7 @@ pub static ENVIRONMENT: &[(&str, &str)] = &[
     ("AZDRIVE_SECRET_FILE", "the secret key file that opens sealed objects (for get and restore)"),
     ("AZDRIVE_PREFIX", "put this in front of every remote name"),
     ("AZDRIVE_JSON", "1: print JSON, as --json"),
-    ("AZDRIVE_QUIET", "1: print no summary and no progress, as --quiet"),
+    ("AZDRIVE_QUIET", "1: print the result only, as --quiet"),
     ("AZDRIVE_PING_URL", "a healthchecks.io style URL: /start, the URL itself and /fail are called around a backup. It is a secret: keep it in the config file (mode 0600)"),
     ("AZDRIVE_PROM_DIR", "write a Prometheus textfile for each backup set here, as --prom-dir"),
 ];

@@ -96,7 +96,7 @@ fn the_top_help_lists_every_command_the_mail_sides_and_the_flags_of_all() {
     for command in spec::COMMANDS {
         assert!(text.contains(command.name), "{}", command.name);
     }
-    for side in ["deliver", "sync", "version"] {
+    for side in ["deliver", "sync", "monitor", "version"] {
         assert!(text.contains(side), "{side}");
     }
     assert!(text.contains("--json") && text.contains("--quiet") && text.contains("--help"));
@@ -153,6 +153,61 @@ fn the_man_page_is_roff_and_says_what_help_says() {
     assert!(page.contains("PUBLIC key"));
     assert_eq!(man::escape("a-b\\c"), "a\\-b\\\\c");
     assert_eq!(man::escape(".hidden"), "\\&.hidden");
+}
+
+/// The words that turn a sentence of the help into a statement of what a command lacks.
+static NEGATIVE: [&str; 14] = [
+    "not", "no", "never", "nothing", "neither", "nor", "without", "cannot", "can't", "doesn't", "don't", "didn't", "isn't", "won't",
+];
+
+/// The negative words of a text. A flag such as `--no-check` or a value such as `not_encrypted` is one word.
+fn negative_words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '_' | '-'))
+        .map(str::to_lowercase)
+        .filter(|word| NEGATIVE.contains(&word.as_str()))
+        .collect()
+}
+
+/// The prose of the manual page: the lines that are text, with the roff escapes of a hyphen and a dot taken out.
+fn prose_of_the_page() -> String {
+    man::page()
+        .lines()
+        .filter(|line| !line.starts_with('.') && !line.starts_with('$'))
+        .map(|line| line.replace("\\-", "-").replace("\\&", ""))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_help_says_what_the_commands_do() {
+    let mut texts: Vec<(String, String)> = Vec::new();
+    for command in spec::all_commands() {
+        texts.push((format!("{}: summary", command.name), command.summary.to_string()));
+        texts.push((format!("{}: details", command.name), command.details.to_string()));
+        for flag in command.flags {
+            texts.push((format!("{} --{}", command.name, flag.long), flag.help.to_string()));
+        }
+    }
+    let every_flag = spec::GLOBAL_FLAGS.iter().chain(spec::cloud_flags()).chain(std::iter::once(&spec::HELP));
+    for flag in every_flag {
+        texts.push((format!("--{}", flag.long), flag.help.to_string()));
+    }
+    for (name, meaning) in spec::ENVIRONMENT {
+        texts.push((name.to_string(), meaning.to_string()));
+    }
+    texts.push(("azdrive --help".to_string(), help::top()));
+    texts.push(("azdrive help environment".to_string(), help::environment()));
+    texts.push(("the manual page".to_string(), prose_of_the_page()));
+    #[cfg(feature = "cloud")]
+    {
+        texts.push(("azdrive help cloud".to_string(), help::cloud()));
+        let reference = tools::reference::markdown();
+        texts.push(("the reference".to_string(), reference.lines().skip(1).collect::<Vec<_>>().join("\n")));
+    }
+    assert!(texts.len() > 150, "{} texts", texts.len());
+    for (name, text) in &texts {
+        assert_eq!(negative_words(text), Vec::<String>::new(), "{name}: {text}");
+    }
 }
 
 #[test]

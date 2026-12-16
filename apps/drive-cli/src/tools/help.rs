@@ -93,9 +93,10 @@ pub fn top() -> String {
     }
     out.push_str(&cloud_list_for_top());
     out.push_str(
-        "\nOn a mail server (one program, two units):\n  \
+        "\nOn a mail server (one program, three units):\n  \
 deliver      read new mail from the mail server and seal it\n  \
 sync         upload the sealed mail to the drive\n  \
+monitor      sample the server once a minute into a small ring file\n  \
 version      the version of this program\n",
     );
     out.push_str("\nEvery command takes:\n");
@@ -147,7 +148,7 @@ fn cloud_lines() -> String {
     out
 }
 
-/// The cloud commands in the list of `azdrive --help`; nothing without the feature `cloud`.
+/// The cloud commands in the list of `azdrive --help`; an empty text when the feature `cloud` is off.
 #[cfg(feature = "cloud")]
 fn cloud_list_for_top() -> String {
     format!(
@@ -161,8 +162,7 @@ fn cloud_list_for_top() -> String {
     String::new()
 }
 
-/// The help of `azdrive cloud`: its commands, the flags all of them take, and what they cannot do
-/// that the `azcloud` before them could.
+/// The help of `azdrive cloud`: its commands, the flags all of them take, and their one transport.
 #[cfg(feature = "cloud")]
 #[must_use]
 pub fn cloud() -> String {
@@ -185,7 +185,7 @@ pub fn cloud() -> String {
     out
 }
 
-/// There are no cloud commands in this build.
+/// A build with the feature `cloud` off has this one line.
 #[cfg(not(feature = "cloud"))]
 #[must_use]
 pub fn cloud() -> String {

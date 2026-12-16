@@ -156,13 +156,13 @@ fn the_help_says_every_cloud_command_in_every_place_the_others_are_said() {
 }
 
 #[test]
-fn what_the_cloud_commands_cannot_do_is_said_in_the_help_and_the_reference_and_the_usage() {
+fn the_one_transport_of_the_cloud_commands_is_said_in_the_help_and_the_reference_and_the_usage() {
     let help = help::cloud();
     for text in [help.as_str(), markdown().as_str(), USAGE] {
         assert!(text.contains("iroh"), "{text}");
         assert!(text.contains("hybrid"), "{text}");
     }
-    for word in ["iroh", "classical", "hybrid"] {
+    for word in ["iroh", "https", "hybrid"] {
         assert!(LIMITS.contains(word), "{word}");
     }
     let transport = find_any("cloud transport").expect("the row of transport");
