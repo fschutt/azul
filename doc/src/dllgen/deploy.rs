@@ -2698,20 +2698,12 @@ pub fn copy_static_assets(output_dir: &Path) -> Result<()> {
     // Copy logo SVG at runtime
     fs::copy(templates_dir.join("logo.svg"), output_dir.join("logo.svg"))?;
 
-    // The favicon every generated page links as `{base_url}/favicon.ico`.
-    // It is the site's own orb: the .fl-orb collar + stone + gloss + edge from
-    // flora.css, rendered by a browser at 8x and downsampled, so the tab icon
-    // carries the same skeuomorphic dome as the navbar mark instead of the flat
-    // logo.svg. The .fl-orb-well (the recess it sits in) is deliberately left
-    // out - it is the navbar strip's context, not part of the mark.
-    // Stored at 16/32/48, the sizes a browser actually asks for, so it is 15 KB
-    // rather than the 43 KB 7-frame icon copied out of examples/assets/images/.
-    //
-    // NOT `if exists()`: a missing favicon used to mean "silently ship no
-    // favicon", and that is exactly how the placeholder below went unnoticed.
-    fs::copy(
-        templates_dir.join("favicon.ico"),
+    // The favicon every generated page links as `{base_url}/favicon.ico`: the orb of the logo in its socket, as the
+    // nav strip shows it (the well, the collar, the stone, the cap of light and the glow), drawn by `favicon::ico` at
+    // 16, 32 and 48 px, the sizes a browser asks for.
+    fs::write(
         output_dir.join("favicon.ico"),
+        crate::docgen::favicon::ico().map_err(anyhow::Error::msg)?,
     )?;
 
     // Copy fleur-de-lis SVG (for navigation) at runtime

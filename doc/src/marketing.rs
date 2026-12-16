@@ -182,13 +182,9 @@ pub fn write_site(
         }
         fs::write(dest, bytes)?;
     }
-    // Browsers ask for /favicon.ico whenever a page carries no icon
-    // link (the marketing landing, /os, /ws, every 404 page); the
-    // docs under /ui link their own copy.
-    fs::copy(
-        templates_dir.join("favicon.ico"),
-        root_dir.join("favicon.ico"),
-    )?;
+    // Browsers ask for /favicon.ico whenever a page carries no icon link (the marketing landing, /os, /ws, every 404
+    // page): the orb of the logo in its socket, drawn by `favicon::ico`. The docs under /ui write their own copy.
+    fs::write(root_dir.join("favicon.ico"), docgen::favicon::ico().map_err(anyhow::Error::msg)?)?;
     // Animated foam decoration for the landing hero (copied from the
     // erp-site design; that repo ships no hero video, so only the SVG).
     fs::copy(templates_dir.join("foam.svg"), root_dir.join("foam.svg"))?;

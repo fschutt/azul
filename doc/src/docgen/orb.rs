@@ -195,9 +195,9 @@ pub fn orb_mark(accent: Option<&str>, prefix: &str) -> String {
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// The ids in the logo of the blog: the gold edge, the filter of the shadow of the arrow, the blue middle and the wheel.
-/// The blue disc of the logo (`a`) is gone.
-static BLOG_IDS: [&str; 4] = ["b", "c", "blue", "wheel"];
+/// The ids in the logo of the blog: the gold edge, the filter of the shadow of the arrow, the blue, the wheel, the mask of
+/// the blue and its blur. The blue disc of the logo (`a`) is gone.
+static BLOG_IDS: [&str; 6] = ["b", "c", "blue", "wheel", "swirl", "soft"];
 
 /// The text of an element of `svg`, from `<tag ` up to the end of its tag, when `svg` holds exactly one of them.
 fn only_element<'a>(svg: &'a str, tag: &str) -> Result<&'a str, String> {
@@ -211,7 +211,7 @@ fn only_element<'a>(svg: &'a str, tag: &str) -> Result<&'a str, String> {
 }
 
 /// The logo with the liturgical wheel at the edge of its disc. The blue disc of the logo (its one `<circle>`, and the
-/// gradient it is filled with) is replaced by [`favicon::wheel_disc`], and the gradient of the blue middle and the wheel
+/// gradient it is filled with) is replaced by [`favicon::wheel_disc`], and the blue, the wheel and the mask of the blue
 /// join the definitions ([`favicon::wheel_defs`]).
 /// The gold gradient, the shadow of the arrow and the arrow stay where they are, after the disc. It is an error when
 /// the logo is not the one this expects.
@@ -221,7 +221,7 @@ pub fn blog_logo(logo: &str) -> Result<String, String> {
         return Err("the circle of the logo is not its disc with the gradient `a` and the gold edge `b`".to_string());
     }
     let mut svg = logo.replace(disc, &favicon::wheel_disc());
-    // the gradient of the blue disc is not used any more: its definition goes, and the blue middle takes its place
+    // the gradient of the blue disc is not used any more: its definition goes, and the blue of the blog takes its place
     let close = "</radialGradient>";
     let start = svg
         .find("<radialGradient id=\"a\"")

@@ -368,6 +368,8 @@
     --fl-dur-slow:  0.35s;
     --fl-dur:       0.42s;
     --fl-dur-fast:  0.14s;
+    /* one turn of the streaks of the blue in the orb of the blog */
+    --fl-orb-turn:  90s;
 
     /* ======================================================================
        SEMANTIC ALIASES
@@ -802,6 +804,20 @@ img { max-width: 100%; height: auto; }
     height: 100%;
     display: block;
     border-radius: 50%;
+}
+
+/* the streaks of the blue in the orb of the blog turn about the middle of the
+   logo, once in --fl-orb-turn; the wheel under them stays where it is */
+.fl-orb-swirl {
+    transform-box: view-box;
+    transform-origin: 50% 50%;
+    animation: fl-orb-swirl var(--fl-orb-turn) linear infinite;
+}
+@keyframes fl-orb-swirl {
+    to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .fl-orb-swirl { animation: none; }
 }
 
 /* 6. the specular cap. Hard along the top, dissolving at the equator. */

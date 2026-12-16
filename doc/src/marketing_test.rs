@@ -48,10 +48,11 @@ fn the_home_page_and_the_pages_of_the_products_are_written() {
         assert!(pages.contains(&file), "{name} is not in the list of the pages written");
         assert!(file.is_file(), "{name} is not written");
     }
-    // the files that are only copied
-    for name in ["flora.css", "site-nav.js", "logo.svg", "favicon.ico", "notify.js", "storage-pages.css"] {
+    // the files that are only copied, and the icon that is drawn
+    for name in ["flora.css", "site-nav.js", "logo.svg", "notify.js", "storage-pages.css"] {
         assert!(dir.path().join(name).is_file(), "{name} is not copied");
     }
+    assert!(dir.path().join("favicon.ico").is_file(), "favicon.ico is not written");
 }
 
 #[test]
@@ -74,18 +75,21 @@ fn every_page_with_the_navigation_has_one_theme_script_and_one_script_that_close
 
 #[test]
 fn the_deploy_and_the_writer_of_the_site_copy_the_same_brand_files() {
-    // Two places copy the logo and the icon of the site to the root: `dllgen/deploy.rs` for the deploy and
+    // Two places write the logo and the icon of the site to the root: `dllgen/deploy.rs` for the deploy and
     // `marketing.rs` for the site build. Each keeps its own copy of the names, so a name that changes in one
-    // place and not in the other fails here.
+    // place and not in the other fails here. Both draw the icon with `favicon::ico`.
     let deploy = include_str!("dllgen/deploy.rs");
     let writer = include_str!("marketing.rs");
     let templates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
-    for name in ["logo.svg", "favicon.ico"] {
-        let copy = format!("templates_dir.join(\"{name}\")");
-        assert!(deploy.contains(&copy), "dllgen/deploy.rs does not copy {name}");
-        assert!(writer.contains(&copy), "marketing.rs does not copy {name}");
-        assert!(templates.join(name).is_file(), "doc/templates/{name} is missing");
+    let copy = "templates_dir.join(\"logo.svg\")";
+    assert!(deploy.contains(copy), "dllgen/deploy.rs does not copy logo.svg");
+    assert!(writer.contains(copy), "marketing.rs does not copy logo.svg");
+    assert!(templates.join("logo.svg").is_file(), "doc/templates/logo.svg is missing");
+    for (name, text) in [("dllgen/deploy.rs", deploy), ("marketing.rs", writer)] {
+        assert!(text.contains("join(\"favicon.ico\")") && text.contains("favicon::ico()"), "{name} does not draw favicon.ico");
+        assert!(!text.contains("templates_dir.join(\"favicon.ico\")"), "{name} copies an old favicon.ico");
     }
+    assert!(!templates.join("favicon.ico").exists(), "doc/templates/favicon.ico is drawn now, not kept");
 }
 
 #[test]
