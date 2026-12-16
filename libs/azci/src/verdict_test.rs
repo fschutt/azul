@@ -64,7 +64,7 @@ const MANY: &str = "jobs:
   unsure:
     runs-on: ubuntu-22.04
     steps:
-      - run: $RUNNER_THING
+      - run: $TOOL_NAME
   secret:
     runs-on: ubuntu-22.04
     steps:
