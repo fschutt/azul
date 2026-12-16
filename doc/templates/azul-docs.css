@@ -57,15 +57,22 @@ body.docs {
 .docs-body {
     padding: 32px 0 96px;
 }
-/* One column. The measure is 31 em (about 65 characters a line), the text is justified and
-   hyphenated, and docs-justify.js sets it with the Knuth-Plass line breaker of TeX. Without
-   the script the CSS justification stays. */
+/* One column with one width: the measure, 31 em of the text (about 65 characters a line). Everything in the column
+   has it: the text, the code, a video, a figure and a table. A table that needs more room scrolls inside it. The text
+   is justified and hyphenated, and docs-justify.js sets it with the Knuth-Plass line breaker of TeX. Without the
+   script the CSS justification stays. The search rail next to the column has its width here too. */
+:root {
+    --docs-measure: calc(31 * var(--fl-text) * 1.04);
+    --docs-rail: 340px;
+    --docs-rail-gap: 48px;
+}
 .docs-content {
-    max-width: 820px;
+    max-width: var(--docs-measure);
 }
 .docs-content.docs-wide {
     max-width: none;
 }
+.docs-content figure { margin-inline: 0; }
 .docs-hero {
     padding-bottom: 0;
 }
@@ -88,12 +95,6 @@ body.docs {
 .docs-content ul,
 .docs-content ol { margin: 0 0 20px; padding-left: var(--fl-list-indent); }
 .docs-content li { margin-bottom: 0.3em; }
-.docs-content > :is(p, ul, ol, blockquote, h2, h3, h4, h5, h6, hr) {
-    max-width: calc(31 * var(--fl-text) * 1.04);
-}
-.docs-content.docs-wide > :is(p, ul, ol, blockquote, h2, h3, h4, h5, h6, hr) {
-    max-width: none;
-}
 
 /* The initial: the first paragraph of a text opens with a Kanzlei capital (docgen/dropcap.rs gives the paragraph
    the classes dropcap-kanzlei and dc-<letter>, the accent of the product, and a span around the letter).
@@ -230,6 +231,17 @@ p.dc-Z span.dropcap { font-family: 'Kanzlei Initialen Z', var(--font-serif); }
    every page, whichever wrapper holds the text. ---- */
 
 /* ---- Tables ---- */
+/* A table of a text stands in a box (markdown::box_tables) that has the width of the column. The table fills the box,
+   and a table whose columns need more room scrolls inside it. */
+.docs-content .docs-table {
+    max-width: 100%;
+    overflow-x: auto;
+    margin: 0 0 24px;
+}
+.docs-content .docs-table > table { margin: 0; }
+@media print {
+    .docs-content .docs-table { overflow: visible; }
+}
 .docs-content table {
     width: 100%;
     border-collapse: collapse;
@@ -364,8 +376,8 @@ p.dc-Z span.dropcap { font-family: 'Kanzlei Initialen Z', var(--font-serif); }
 }
 .docs-layout {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 340px;
-    gap: 48px;
+    grid-template-columns: minmax(0, 1fr) var(--docs-rail);
+    gap: var(--docs-rail-gap);
     align-items: start;
 }
 .docs-search-rail {

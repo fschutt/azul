@@ -540,12 +540,8 @@ fn column(width: u32) -> (f64, u32, f64) {
     chain.push(el("p", &["dropcap-kanzlei"], ""));
     let font = px_of(&rules, &value(&rules, &chain, "font-size", width).expect("the size of a paragraph"), width);
     let lines: u32 = value(&rules, &chain, "--dc-lines", width).expect("the lines of the initial").parse().unwrap();
-    let measure = rules
-        .iter()
-        .find(|r| r.selector.starts_with(".docs-content > :is("))
-        .and_then(|r| r.body.split(';').find_map(|d| d.trim().strip_prefix("max-width:").map(str::to_string)))
-        .expect("the measure of the text");
-    let line = (f64::from(width).min(container) - 2.0 * px_of(&rules, &side, width)).min(content).min(px_of(&rules, &measure, width));
+    // the column is the measure, and everything in it has that width
+    let line = (f64::from(width).min(container) - 2.0 * px_of(&rules, &side, width)).min(content);
     (font, lines, line / font)
 }
 

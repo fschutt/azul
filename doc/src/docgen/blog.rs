@@ -213,7 +213,7 @@ fn post_excerpt(post: &BlogPost) -> String {
 /// Render the post's markdown body to HTML (shared prose/code/img styles in
 /// azul-docs.css cover the output; Prism handles code fences client-side).
 pub(super) fn render_markdown(content: &str) -> String {
-    comrak::markdown_to_html_with_plugins(content, &markdown::base_options(), &markdown::plugins())
+    markdown::box_tables(&comrak::markdown_to_html_with_plugins(content, &markdown::base_options(), &markdown::plugins()))
 }
 
 /// Generate HTML for a specific blog post (azlin docs shell).

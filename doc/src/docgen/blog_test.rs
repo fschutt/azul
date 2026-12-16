@@ -108,6 +108,13 @@ fn a_post_with_only_a_vimeo_video_carries_no_script_of_the_facade() {
 }
 
 #[test]
+fn a_table_of_a_post_stands_in_a_box_that_scrolls_inside_the_column() {
+    let html = page("# T\n\nText.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+    assert_eq!(count(&html, "<div class=\"docs-table\"><table>"), 1, "{html}");
+    assert_eq!(count(&html, "</table></div>"), 1);
+}
+
+#[test]
 fn text_in_a_code_fence_is_not_a_video() {
     let html = page(&format!("# T\n\n```html\n<iframe src=\"https://www.youtube.com/embed/{ID}\"></iframe>\n```\n"));
     assert_eq!(count(&html, "<figure"), 0);

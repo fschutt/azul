@@ -1522,6 +1522,8 @@ mod stylesheet_contract {
         "body.docs",
         ".docs-hero",
         ".docs-content p,",
+        ".docs-content .docs-table {",
+        "--docs-measure:",
         ".docs-list-item {",
         ".docs-layout",
     ];

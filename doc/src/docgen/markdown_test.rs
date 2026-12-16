@@ -19,6 +19,21 @@ fn the_base_options_turn_on_every_extension_the_authors_write_with() {
 }
 
 #[test]
+fn every_table_of_a_text_stands_in_a_box_that_scrolls_and_code_about_tables_stays_text() {
+    let one = box_tables(&html("| a | b |\n|---|---|\n| 1 | 2 |\n"));
+    assert!(one.starts_with("<div class=\"docs-table\"><table>"), "{one}");
+    assert!(one.trim_end().ends_with("</table></div>"), "{one}");
+    let two = box_tables(&html("| a |\n|---|\n| 1 |\n\nText.\n\n| b |\n|---|\n| 2 |\n"));
+    assert_eq!(two.matches("<div class=\"docs-table\"><table>").count(), 2, "{two}");
+    assert_eq!(two.matches("</table></div>").count(), 2, "{two}");
+    let code = box_tables(&html("Write `<table>` and\n\n```html\n<table></table>\n```\n"));
+    assert!(!code.contains("docs-table") && code.contains("&lt;table&gt;"), "{code}");
+    // the box has the width of the column and scrolls, the table fills it
+    let docs = include_str!("../../templates/azul-docs.css");
+    assert!(docs.contains(".docs-content .docs-table {\n    max-width: 100%;\n    overflow-x: auto;"), "the rule of the box");
+}
+
+#[test]
 fn the_base_options_keep_the_raw_html_out_and_give_the_headings_no_ids() {
     let options = base_options();
     assert!(!options.render.r#unsafe);

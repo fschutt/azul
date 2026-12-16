@@ -333,7 +333,7 @@ pub fn generate_guide_html(guide: &Guide, _version: &str) -> String {
     // <!-- raw HTML omitted -->.
     options.render.r#unsafe = true;
     options.extension.header_ids = Some(String::new());
-    let content = comrak::markdown_to_html_with_plugins(&processed_content, &options, &markdown::plugins());
+    let content = markdown::box_tables(&comrak::markdown_to_html_with_plugins(&processed_content, &options, &markdown::plugins()));
 
     let mut content = content;
     if guide.file_name.starts_with("hello-world/") {

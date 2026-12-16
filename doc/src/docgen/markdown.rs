@@ -43,6 +43,14 @@ pub fn plugins() -> Plugins<'static> {
     }
 }
 
+/// The rendered text with every table in a box of its own, `<div class="docs-table"><table>...</table></div>`. The box has
+/// the width of the text column, and a table whose columns need more room scrolls inside it (azul-docs.css). The
+/// renderer writes the two tags without attributes, and the text of a code span or block is escaped, so each tag is
+/// a table of the text.
+pub fn box_tables(html: &str) -> String {
+    html.replace("<table>", "<div class=\"docs-table\"><table>").replace("</table>", "</table></div>")
+}
+
 /// True for a line that belongs to a ` ```mermaid ` block, the two fences included. A page cannot draw a diagram,
 /// so the loops that read a text line by line leave these lines out. `inside` is what the loop keeps between two
 /// lines: it is set by the opening fence and cleared by the closing one.
