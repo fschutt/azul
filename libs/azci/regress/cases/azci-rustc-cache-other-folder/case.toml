@@ -10,10 +10,15 @@ mkdir -p nomaster
 echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
 '''
 command = '''
-command -v cargo > /dev/null || { echo "SKIP no cargo on this machine"; exit 0; }
+# the run is outside the pinned checkout: a rustup without a default toolchain takes the first one it has
+if ! cargo -V > /dev/null 2>&1; then
+  toolchain=$(rustup toolchain list 2> /dev/null | awk 'NR == 1 {print $1}')
+  if [ -n "$toolchain" ]; then export RUSTUP_TOOLCHAIN="$toolchain"; fi
+fi
+cargo -V > /dev/null 2>&1 || { echo "SKIP no cargo on this machine"; exit 0; }
 cp -R {case}/crate a
 cp -R {case}/crate b
-export CARGO_INCREMENTAL=0 RUSTC_WRAPPER="$AZCI_BIN" AZCI_RUSTC_CACHE=1 AZCI_CACHE_DIR="$PWD/cache"
+export CARGO_INCREMENTAL=0 RUSTC_WRAPPER="$AZCI_BIN" AZCI_RUSTC_CACHE=1 AZCI_CACHE_DIR="$PWD/cache" AZCI_CACHE_MIN_COMPILE_MS=0
 T=$(printf '\t')
 hits() { local n; n=$(grep -c "${T}hit${T}" cache/events.log 2> /dev/null); echo "${n:-0}"; }
 misses() { local n; n=$(grep -c "${T}miss${T}" cache/events.log 2> /dev/null); echo "${n:-0}"; }

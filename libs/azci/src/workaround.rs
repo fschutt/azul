@@ -225,10 +225,14 @@ fn pairs(table: &toml::Table, key: &str, label: &str) -> Result<Vec<(String, Str
         None => Ok(Vec::new()),
         Some(value) => {
             let inner = value.as_table().ok_or_else(|| format!("{label}: {key} is not a table of name = \"value\""))?;
-            inner
+            // sorted by name: a table keeps the order of the file when a crate of the build turns on toml's `preserve_order` (the
+            // Wasmer inside AzCI does), and the text of a proof must not depend on that
+            let mut found: Vec<(String, String)> = inner
                 .iter()
                 .map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())).ok_or_else(|| format!("{label}: {key}.{k} is not text")))
-                .collect()
+                .collect::<Result<_, _>>()?;
+            found.sort();
+            Ok(found)
         }
     }
 }

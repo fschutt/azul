@@ -5,3 +5,6 @@ edition = "2021"
 
 [lib]
 path = "src/lib.rs"
+
+# its own workspace: the case runs in a folder below the target folder of a checkout, and cargo would take that checkout for its workspace
+[workspace]

@@ -16,5 +16,5 @@ timeout = 120
 env = { AZCI_HOME = "{work}/azci-home", AZLIN_CI_RUNS = "{work}/runs", AZCI_MASTER_URL = "{work}/nomaster" }
 
 [pass]
-stdout_has = ["ready for the WASM lane (3)", "  alone", "  after  (after first)", "needs a native node (1)", "  net", "starts curl -sS https://example.invalid/x", "GitHub-only (2)", "secrets.DEPLOY_TOKEN (read by the job itself", "GITHUB_STEP_SUMMARY", "fix: "]
+stdout_has = ["ready for the WASM lane (3)", "  alone", "  after  (after first)", "needs a native node (1)", "  net", "step 1: curl -sS https://example.invalid/x", "why: starts curl", "GitHub-only (2)", "secrets.DEPLOY_TOKEN (read by the job itself", "GITHUB_STEP_SUMMARY", "fix: "]
 stdout_not = ["panicked", "something else"]

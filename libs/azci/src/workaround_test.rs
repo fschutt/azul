@@ -772,3 +772,19 @@ fn an_edit_without_a_place_is_refused() {
     assert!(Set::parse(&good, "t.toml").is_ok(), "{:?}", Set::parse(&good, "t.toml"));
 }
 
+
+#[test]
+fn the_variables_of_an_entry_come_sorted_by_name_whatever_order_the_file_has() {
+    let text = GOOD.replace(
+        "kind = \"add_flag\"\nflags = [\"--fast\"]",
+        "kind = \"wrapper\"\n[workaround.does.env]\nRUSTC_WRAPPER = \"AzCI\"\nAZCI_RUSTC_CACHE = \"1\"\nMIDDLE = \"m\"",
+    );
+    let set = entry(&text).unwrap();
+    match &set.entries[0].does {
+        Does::Wrapper { env } => {
+            let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+            assert_eq!(names, ["AZCI_RUSTC_CACHE", "MIDDLE", "RUSTC_WRAPPER"]);
+        }
+        other => panic!("{other:?}"),
+    }
+}
