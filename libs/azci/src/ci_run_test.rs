@@ -669,9 +669,13 @@ fn the_arguments_name_an_event_or_files_and_the_options() {
         json: true,
         manifests: vec!["m.json".to_string()],
         no_cache: false,
+        bust: vec![],
         run: None,
     });
     assert!(parse(&words("ci:push --no-cache")).unwrap().no_cache);
+    assert_eq!(parse(&words("ci:push --bust-cache codegen,docs")).unwrap().bust, ["codegen", "docs"]);
+    assert_eq!(parse(&words("ci:push --bust-cache=all")).unwrap().bust, ["all"]);
+    assert!(parse(&words("ci:push --bust-cache")).is_err());
     assert_eq!(parse(&words("a.yml b.yml")).unwrap().files, ["a.yml", "b.yml"]);
     assert_eq!(parse(&[]).unwrap(), Arguments::default());
     for bad in ["ci:push a.yml", "ci:push ci:pr", "--parallel 0", "--parallel x", "--parallel", "--wat"] {
@@ -734,7 +738,7 @@ fn run_fake_for(name: &str, no_cache: bool, event: Option<&str>, reference: Opti
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(run.join("art/build")).unwrap();
-    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(str::to_string) };
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(str::to_string), bust: Vec::new() };
     let mut job = entry("test[linux]", &["build", "unseen"]);
     job.key = "test".to_string();
     job.file = PathBuf::from("/w/rust.yml");
@@ -816,7 +820,7 @@ fn the_ref_of_a_run_is_a_full_ref_of_a_branch_or_a_tag() {
 fn a_program_that_is_not_there_is_a_job_that_did_not_start() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-nospawn-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false, event: None, reference: None };
+    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false, event: None, reference: None, bust: Vec::new() };
     let why = spawner.start(&entry("a", &[]), &[]).err().unwrap();
     assert!(why.contains("not-there"), "{why}");
 }

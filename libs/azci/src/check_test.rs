@@ -861,3 +861,13 @@ fn the_tools_the_store_lacks_are_listed_with_the_jobs_that_need_them() {
     assert_eq!(rows[0].1, 1);
     assert!(rows[0].2.contains("WASI"), "{}", rows[0].2);
 }
+
+#[test]
+fn bust_cache_names_the_step_caches_that_miss() {
+    let words = |text: &str| text.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(parse(&words("ci:push --bust-cache codegen,docs")).unwrap().bust, ["codegen", "docs"]);
+    assert_eq!(parse(&words("--bust-cache=all")).unwrap().bust, ["all"]);
+    assert!(parse(&words("a.yml")).unwrap().bust.is_empty());
+    assert!(parse(&words("--bust-cache")).err().unwrap().contains("--bust-cache needs a value"));
+    assert!(parse(&words("--bust-cache a/b")).err().unwrap().contains("step names separated by commas"));
+}

@@ -1466,6 +1466,8 @@ struct Arguments {
     event: Option<String>,
     /// `--input name=value`: what a dispatch was given.
     inputs: Vec<String>,
+    /// `--bust-cache`: the restore steps of the step cache that would miss (names, or `all`).
+    bust: Vec<String>,
 }
 
 fn parse(args: &[String]) -> Result<Arguments, String> {
@@ -1481,6 +1483,7 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
         called: true,
         event: None,
         inputs: Vec::new(),
+        bust: Vec::new(),
     };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -1491,6 +1494,8 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
             "--observed" => out.observed = Some(value("--observed")?),
             "--write-lock" => out.write_lock = Some(value("--write-lock")?),
             "--plan" => out.plan = true,
+            "--bust-cache" => out.bust = crate::step_plan::bust_names(&value("--bust-cache")?)?,
+            other if other.starts_with("--bust-cache=") => out.bust = crate::step_plan::bust_names(&other["--bust-cache=".len()..])?,
             "--no-called" => {
                 out.called = false;
                 out.forward.push(arg.clone());
@@ -1723,6 +1728,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         None => None,
     };
     let (mut code, mut documents) = (0u8, Vec::new());
+    let mut step_cache = crate::step_plan::open_cache();
     let mut lacking_all: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for file in &files {
         let (workflow, root) = read_for(file, event.as_ref(), branch.as_deref(), options.called)?;
@@ -1761,6 +1767,18 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         }
         let (workaround_text, workaround_value) = crate::workaround_cmd::for_check(&workflow, &report, root.as_deref(), &workarounds, 12);
         document["workarounds"] = workaround_value;
+        // the restore steps of the step cache: what a restore would say, from the index of the entries
+        let step_lines = match root.as_deref() {
+            Some(checkout) => {
+                let reference = branch.as_deref().map(|name| crate::ci_run::full_ref(checkout, name));
+                let run_info = crate::step_plan::Run::for_event(checkout, event.as_ref().map(|e| e.name.as_str()), reference.as_deref(), options.bust.clone());
+                crate::step_plan::lines_for(&workflow, checkout, &mut *step_cache, &run_info)
+            }
+            None => Vec::new(),
+        };
+        if !step_lines.is_empty() {
+            document["step_cache"] = json!(step_lines);
+        }
         let header = format!(
             "{}: {} jobs ({} after the matrices), {} steps; judged as {}. Tools: {} ({} tools).",
             report.file, report.defined_jobs, report.expanded_jobs, report.steps, report.judged, report.source, report.tools
@@ -1773,6 +1791,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         }
         if !workaround_text.trim().is_empty() {
             text.push_str(&format!("\n{}", workaround_text.trim_end()));
+        }
+        for line in &step_lines {
+            text.push_str(&format!("\n{line}"));
         }
         if let Some(observed) = &observed {
             let (missed, unused) = compare(&report, observed);
