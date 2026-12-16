@@ -233,10 +233,7 @@ fn remove(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut args = args.to_vec();
     let json_out = take_flag(&mut args, "--json");
     if take_flag(&mut args, "--service") {
-        if let Some(extra) = args.first() {
-            return Err(format!("`azci remove --service` takes --json only, not {extra:?}"));
-        }
-        return super::remove_listener(store, json_out);
+        return super::remove_listener(store, json_out, &args);
     }
     let (only_ssh, only_mesh) = (take_flag(&mut args, "--ssh"), take_flag(&mut args, "--mesh"));
     let [name] = args.as_slice() else { return Err("usage: azci remove NAME [--ssh|--mesh] [--json]".to_string()) };

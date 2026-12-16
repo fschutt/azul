@@ -100,6 +100,11 @@ impl Home {
         self.dir.join("listening")
     }
 
+    /// The firewall rule azci made for the port of the listener (`firewall.rs`).
+    pub fn firewall_file(&self) -> PathBuf {
+        self.dir.join("firewall")
+    }
+
     /// The nonces of the jobs a box has seen.
     pub fn nonces_file(&self) -> PathBuf {
         self.dir.join("nonces.log")

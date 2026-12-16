@@ -11,6 +11,8 @@ pub mod join_notice;
 pub mod settings;
 pub mod verbs;
 #[cfg(feature = "mesh")]
+pub mod firewall;
+#[cfg(feature = "mesh")]
 pub mod listener;
 #[cfg(feature = "mesh")]
 pub mod net;
@@ -38,12 +40,12 @@ pub fn install_listener(store: &Store, args: &[String]) -> Result<u8, String> {
 }
 
 /// `azci remove --service`: the listener service of this machine goes.
-pub fn remove_listener(store: &Store, json_out: bool) -> Result<u8, String> {
+pub fn remove_listener(store: &Store, json_out: bool, args: &[String]) -> Result<u8, String> {
     #[cfg(feature = "mesh")]
-    return listener::remove_command(store, json_out);
+    return listener::remove_command(store, json_out, args);
     #[cfg(not(feature = "mesh"))]
     {
-        let _ = (store, json_out);
+        let _ = (store, json_out, args);
         Err("this build of azci has no mesh, so it has no listener service".to_string())
     }
 }

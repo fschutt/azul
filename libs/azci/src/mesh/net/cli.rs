@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 
 use crate::{
     job::Store,
-    mesh::{listener, settings},
+    mesh::{firewall, listener, settings},
 };
 
 use super::{
@@ -42,10 +42,19 @@ pub static HELP: &str = "  azci network create [--name NAME] [--json]
                                      on the first machine: founds the network, makes this machine its founder and installs the
                                      listener service (one line: what, the UDP port, how to remove it). No other setup;
                                      machines find each other on the local network
-  azci install [--print] [--json]    on this machine: installs the listener service (a systemd user unit, a launchd agent or a
-                                     scheduled task) on one fixed UDP port; `join` and `network create` do it too
-  azci remove --service              takes the listener service of this machine away
-  azci set port N                    the UDP port of the listener service (1024 to 65535, default 7477)
+  azci install [--print] [--json] [--firewall ask|yes|no]
+                                     on this machine: installs the listener service (a systemd user unit, a launchd agent or a
+                                     scheduled task) on one fixed UDP port and opens that port in the firewall of the machine for
+                                     the local network only (ufw, firewalld, the macOS application firewall or Windows Defender
+                                     Firewall; rule `azci-listener`); `join` and `network create` do it too. The command that
+                                     changes the firewall is shown and asked once at a terminal (sudo asks for the password;
+                                     Windows asks to allow it); with no terminal it is only printed. --firewall no only prints it,
+                                     --firewall yes runs it without a question (scripts)
+  azci remove --service [--firewall ask|yes|no]
+                                     takes the listener service of this machine away, and the firewall rule azci made for it
+  azci set port N [--firewall ask|yes|no]
+                                     the UDP port of the listener service (1024 to 65535, default 7477); the firewall rule moves
+                                     to the new port
   azci mesh serve [--name NAME] [--port N]
                                      the listener in this terminal instead of the service: founds a mesh if it has none, shows
                                      \"machine xyz wants to join\", takes jobs
@@ -321,9 +330,10 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
 fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
     let json_out = take_flag(&mut args, "--json");
+    let mode = firewall::take_mode(&mut args)?;
     let name = take_value(&mut args, "--name")?;
     if let Some(extra) = args.first() {
-        return Err(format!("usage: azci network create [--name NAME] [--json]; not {extra:?}"));
+        return Err(format!("usage: azci network create [--name NAME] [--json] [--firewall ask|yes|no]; not {extra:?}"));
     }
     let home = Home::open()?;
     if let Some(signed) = devices::load(&home)? {
@@ -335,7 +345,7 @@ fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let signed = client::my_list(&home)?;
     let me = signed.list.find(&identity.id_hex()).map_or(wanted, |d| d.name.clone());
     let fingerprint = pair::owner_fingerprint(&signed.list.owner_keys);
-    let installed = listener::install_here(store);
+    let installed = listener::install_here(store, mode);
     if json_out {
         let listener_json = installed.as_ref().ok().map(|(done, manager, unit)| serde_json::from_str::<Value>(&done.json(*manager, unit)).unwrap_or(Value::Null));
         crate::say(&json!({"v": 1, "ok": true, "name": me, "founder": me, "epoch": signed.list.epoch, "owner_fingerprint": fingerprint, "listener": listener_json, "listener_error": installed.as_ref().err()}).to_string());
@@ -364,11 +374,12 @@ fn create_command(store: &Store, rest: &[String]) -> Result<u8, String> {
 fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
     let json_out = take_flag(&mut args, "--json");
+    let mode = firewall::take_mode(&mut args)?;
     let name = take_value(&mut args, "--name")?;
     let box_id = take_value(&mut args, "--box")?;
     let at = take_value(&mut args, "--at")?;
     if let Some(extra) = args.first() {
-        return Err(format!("usage: azci join [--name NAME] [--box ID --at IP:PORT] [--json]; there is no code to give any more (got {extra:?})"));
+        return Err(format!("usage: azci join [--name NAME] [--box ID --at IP:PORT] [--json] [--firewall ask|yes|no]; there is no code to give (got {extra:?})"));
     }
     let direct = match (box_id, at) {
         (Some(id), Some(at)) => Some(Direct {
@@ -395,7 +406,7 @@ fn join_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let me = signed.list.find(&identity.id_hex()).map_or("this machine".to_string(), |d| d.name.clone());
     let founder = signed.list.founder().map_or("?".to_string(), |d| d.name.clone());
     // the machine that joined takes jobs, too: its listener service is installed in the same step
-    let installed = listener::install_here(store);
+    let installed = listener::install_here(store, mode);
     if json_out {
         let members: Vec<Value> = signed.list.devices.iter().map(|d| json!({"name": d.name, "role": d.role, "id": d.id})).collect();
         let owner_fingerprint = pair::owner_fingerprint(&signed.list.owner_keys);
@@ -840,6 +851,7 @@ fn forget_command(rest: &[String]) -> Result<u8, String> {
 fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     let mut args = rest.to_vec();
     let json_out = take_flag(&mut args, "--json");
+    let mode = firewall::take_mode(&mut args)?;
     match args.as_slice() {
         [key, value] if key == "disk-max" => {
             let asked = settings::parse_size_mb(value)?;
@@ -878,7 +890,7 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
         [key, value] if key == "port" => {
             let port = port_in_range(value)?;
             settings::set(store, "mesh", "port", &port.to_string())?;
-            let restarted = listener::restart_if_installed(store);
+            let restarted = listener::restart_if_installed(store, Some(mode));
             if json_out {
                 crate::say(&json!({"v": 1, "ok": true, "key": "port", "port": port, "restarted": restarted, "file": settings::file(store).display().to_string()}).to_string());
             } else {
@@ -887,7 +899,7 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             }
             Ok(0)
         }
-        _ => Err("usage: azci set disk-max <size> | azci set relay <https://...>|off | azci set port <1024 to 65535>  [--json]".to_string()),
+        _ => Err("usage: azci set disk-max <size> | azci set relay <https://...>|off | azci set port <1024 to 65535> [--firewall ask|yes|no]  [--json]".to_string()),
     }
 }
 
@@ -917,6 +929,7 @@ fn status_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             "disk_max_mb": limit >> 20, "disk_max_source": source, "disk_floor_mb": settings::MIN_DISK_MB, "disk_ceiling_percent": settings::MAX_DISK_PERCENT,
             "relay": conf.relay, "request_minutes": conf.request_minutes(), "port": conf.listener_port(),
             "listener": listener::listed(store).map(|l| json!({"installed": l.installed, "running_port": l.running, "port": l.port})),
+            "firewall": listener::firewall_json(store),
         }).to_string());
         return Ok(0);
     }
@@ -1130,7 +1143,7 @@ fn apply_update(store: &Store, json_out: bool) -> Result<u8, String> {
     let _ = release::keep(&home, &envelope, &found, Some(&blob));
     let _ = std::fs::remove_file(&blob);
     // the listener service runs the new program from its next start; it is started again here when no job runs on this machine
-    let restarted = if crate::update::running_here(store) == 0 { listener::restart_if_installed(store) } else { None };
+    let restarted = if crate::update::running_here(store) == 0 { listener::restart_if_installed(store, None) } else { None };
     if json_out {
         crate::say(&json!({"v": 1, "ok": true, "updated": true, "from": current, "to": found.version, "source": from, "file": exe.display().to_string(), "previous": prev.display().to_string(), "listener": restarted}).to_string());
     } else {

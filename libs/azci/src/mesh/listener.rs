@@ -9,6 +9,9 @@
 //!
 //! Every function takes the paths and the way to run commands as arguments, so a test reads the unit and the lines without
 //! installing anything.
+//!
+//! The firewall of the machine is the listener's business, too: `install`, `join`, `network create` and `set port` open the one
+//! UDP port to the local network, and `remove --service` closes it (`firewall.rs`).
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +23,7 @@ use crate::{
 };
 
 use super::{
+    firewall::{self, Mode},
     net::{
         devices,
         util::{now_s, read_capped, write_private, Home},
@@ -134,6 +138,8 @@ pub struct Installed {
     pub file: Option<PathBuf>,
     /// The `Next:` lines: what is still to do for the listener to serve.
     pub next: Vec<String>,
+    /// What the firewall of the machine does with the port.
+    pub firewall: Option<firewall::Report>,
 }
 
 impl Installed {
@@ -141,6 +147,7 @@ impl Installed {
         json!({
             "v": 1, "ok": true, "kind": "listener", "manager": manager.word(), "unit": unit.name, "port": self.port,
             "file": self.file.as_ref().map(|f| f.display().to_string()), "remove": REMOVE_WORD, "next": self.next,
+            "firewall": self.firewall.as_ref().map(firewall::Report::json),
         })
         .to_string()
     }
@@ -172,7 +179,7 @@ pub fn install(env: &Env, unit: &Unit, run: Run, ask: Ask) -> Result<Installed, 
             }
         }
     }
-    Ok(Installed { line: installed_line(env.manager, unit, port), port, file, next })
+    Ok(Installed { line: installed_line(env.manager, unit, port), port, file, next, firewall: None })
 }
 
 /// Stops the service and removes its file and the file `listening`. A machine with no listener service says so.
@@ -248,22 +255,33 @@ fn with_here<T>(store: &Store, what: impl FnOnce(&Env, &Unit) -> Result<T, Strin
     what(&env, &unit)
 }
 
-/// Installs and starts the listener of this machine.
-pub fn install_here(store: &Store) -> Result<(Installed, Manager, Unit), String> {
+/// Opens the port in the firewall of this machine and adds what the firewall says to the lines of the install.
+fn with_firewall(env: &Env, unit: &Unit, done: &mut Installed, mode: Mode) {
+    let sys = firewall::Sys::here(env.home, &unit.program);
+    let report = firewall::open(&sys, done.port, mode, &mut firewall::confirm_on_terminal);
+    done.next.extend(report.lines.iter().map(|line| format!("Next: {line}")));
+    done.firewall = Some(report);
+}
+
+/// Installs and starts the listener of this machine, and opens its port in the firewall as `mode` says.
+pub fn install_here(store: &Store, mode: Mode) -> Result<(Installed, Manager, Unit), String> {
     with_here(store, |env, unit| {
-        let done = install(env, unit, &mut service::run_for_real, &mut service::ask_for_real)?;
+        let mut done = install(env, unit, &mut service::run_for_real, &mut service::ask_for_real)?;
+        with_firewall(env, unit, &mut done, mode);
         Ok((done, env.manager, unit.clone()))
     })
 }
 
-/// `azci install [--print] [--json]` on this machine.
+/// `azci install [--print] [--json] [--firewall ask|yes|no]` on this machine.
 pub fn install_command(store: &Store, args: &[String]) -> Result<u8, String> {
+    let mut args = args.to_vec();
+    let mode = firewall::take_mode(&mut args)?;
     let (mut json_out, mut print) = (false, false);
-    for arg in args {
+    for arg in &args {
         match arg.as_str() {
             "--json" => json_out = true,
             "--print" => print = true,
-            other => return Err(format!("usage: azci install [--print] [--json] (on this machine); azci install --ssh USER@HOST --key FILE (on another); not {other:?}")),
+            other => return Err(format!("usage: azci install [--print] [--json] [--firewall ask|yes|no] (on this machine); azci install --ssh USER@HOST --key FILE (on another); not {other:?}")),
         }
     }
     if print {
@@ -272,7 +290,7 @@ pub fn install_command(store: &Store, args: &[String]) -> Result<u8, String> {
             Ok(0)
         });
     }
-    let (done, manager, unit) = install_here(store).map_err(|why| format!("{why}\nNext: azci mesh serve runs the listener in this terminal"))?;
+    let (done, manager, unit) = install_here(store, mode).map_err(|why| format!("{why}\nNext: azci mesh serve runs the listener in this terminal"))?;
     if json_out {
         crate::say(&done.json(manager, &unit));
     } else {
@@ -284,13 +302,25 @@ pub fn install_command(store: &Store, args: &[String]) -> Result<u8, String> {
     Ok(0)
 }
 
-/// `azci remove --service [--json]`.
-pub fn remove_command(store: &Store, json_out: bool) -> Result<u8, String> {
-    let line = with_here(store, |env, unit| remove(env, unit, &mut service::run_for_real, &mut service::ask_for_real))?;
+/// `azci remove --service [--json] [--firewall ask|yes|no]`: the service goes, and the rule of its port in the firewall.
+pub fn remove_command(store: &Store, json_out: bool, args: &[String]) -> Result<u8, String> {
+    let mut args = args.to_vec();
+    let mode = firewall::take_mode(&mut args)?;
+    if let Some(extra) = args.first() {
+        return Err(format!("`azci remove --service` takes --json and --firewall ask|yes|no, not {extra:?}"));
+    }
+    let (line, closed) = with_here(store, |env, unit| {
+        let line = remove(env, unit, &mut service::run_for_real, &mut service::ask_for_real)?;
+        let sys = firewall::Sys::here(env.home, &unit.program);
+        Ok((line, firewall::close(&sys, mode, &mut firewall::confirm_on_terminal)))
+    })?;
     if json_out {
-        crate::say(&json!({"v": 1, "ok": true, "kind": "listener", "removed": line.starts_with("removed").then_some(UNIT_NAME)}).to_string());
+        crate::say(&json!({"v": 1, "ok": true, "kind": "listener", "removed": line.starts_with("removed").then_some(UNIT_NAME), "firewall": closed.json()}).to_string());
     } else {
         crate::say(&line);
+        for line in &closed.lines {
+            crate::say(&if closed.level == firewall::Level::Blocked { format!("Next: {line}") } else { line.clone() });
+        }
         crate::say("Next: azci install   (puts it back)");
     }
     Ok(0)
@@ -312,7 +342,13 @@ pub fn status_text(store: &Store, quiet_if_absent: bool) -> Option<String> {
         if quiet_if_absent && !st.installed && st.running.is_none() {
             return Ok(None);
         }
-        Ok(Some(status_line(env.manager, unit, &st)))
+        let mut text = status_line(env.manager, unit, &st);
+        if st.installed || st.running.is_some() {
+            let sys = firewall::Sys::here(env.home, &unit.program);
+            text.push('\n');
+            text.push_str(&firewall::check(&sys, st.port).lines.join("\n"));
+        }
+        Ok(Some(text))
     });
     match line {
         Ok(line) => line,
@@ -325,16 +361,38 @@ pub fn listed(store: &Store) -> Option<State> {
     with_here(store, |env, unit| Ok(state(env, unit, &mut service::ask_for_real, now_s()))).ok().or_else(|| by_hand(store))
 }
 
+/// What the firewall does with the port of the listener, for `azci status --json`; `None` when no listener is installed.
+pub fn firewall_json(store: &Store) -> Option<serde_json::Value> {
+    with_here(store, |env, unit| {
+        let st = state(env, unit, &mut service::ask_for_real, now_s());
+        if !st.installed && st.running.is_none() {
+            return Ok(None);
+        }
+        let sys = firewall::Sys::here(env.home, &unit.program);
+        Ok(Some(firewall::check(&sys, st.port).json()))
+    })
+    .ok()
+    .flatten()
+}
+
 /// Starts the listener again when it is installed, so that it reads the port of `ci.toml` or runs the program that was just
-/// replaced; the line to print, or `None` when no listener is installed.
-pub fn restart_if_installed(store: &Store) -> Option<String> {
+/// replaced; the line to print, or `None` when no listener is installed. With a `firewall` mode the rule of the port is
+/// brought to the port the listener has now (`set port`); without one the firewall is left as it is (`update`).
+pub fn restart_if_installed(store: &Store, firewall: Option<Mode>) -> Option<String> {
     manager_here()?;
     with_here(store, |env, unit| {
         if !service::is_installed(env.manager, env.user_home, unit, &mut service::ask_for_real) {
             return Ok(None);
         }
-        let done = install(env, unit, &mut service::run_for_real, &mut service::ask_for_real)?;
-        Ok(Some(format!("the listener was started again on UDP port {}", done.port)))
+        let mut done = install(env, unit, &mut service::run_for_real, &mut service::ask_for_real)?;
+        let mut text = format!("the listener was started again on UDP port {}", done.port);
+        if let Some(mode) = firewall {
+            with_firewall(env, unit, &mut done, mode);
+            for line in done.firewall.iter().flat_map(|r| &r.lines) {
+                text.push_str(&format!("\nNext: {line}"));
+            }
+        }
+        Ok(Some(text))
     })
     .unwrap_or_else(|why| Some(format!("the listener could not be started again: {why}")))
 }
