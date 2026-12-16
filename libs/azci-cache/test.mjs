@@ -449,6 +449,207 @@ for (const path of ["/v2/status.json", "/"]) {
 }
 store.clear();
 
+// the list of the entries (/v2/index) and the pull of an entry (?pull=1). The pool holds exactly five rows for these tests: the rows of the
+// tests before are put aside and come back at the end.
+{
+  await settle();
+  await sql("write-token", [["DELETE FROM entries WHERE namespace = 'pool'"]]);
+  const rowsOf = [
+    ["10-" + "a1".repeat(8), "5e01", "serde", "1.0.1", 11, 100, 1000],
+    ["10-" + "a1".repeat(8), "5e02", "serde", "1.0.1", 12, 110, 1001],
+    ["10-" + "b2".repeat(8), "5e01", "tokio", "1.2.3", 22, 200, 1002],
+    ["11-" + "c3".repeat(8), "5e01", "syn", "2.0.0", 33, 300, 1003],
+    ["33-" + "d4".repeat(8), "5e02", "libc", "0.2.1", 44, 400, 1004],
+  ];
+  const found = ([k, signer, crate, version, bytes, compile, added]) => ({ key: k, signer, crate, version, bytes, compile_ms: compile, added });
+  await sql(
+    "write-token",
+    rowsOf.map(([k, signer, crate, version, bytes, compile, added]) => [
+      "INSERT INTO entries (namespace, key, signer, doc, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at) VALUES ('pool', ?1, ?2, ?3, ?4, ?5, ?6, 10, ?7, 1, ?8)",
+      k,
+      signer,
+      JSON.stringify({ format: 2, key: k, crate, version }),
+      crate,
+      version,
+      compile,
+      bytes,
+      added,
+    ]),
+  );
+  const fresh = async () => {
+    await settle();
+    store.clear();
+    clock = 0;
+    await fetch(`${url}/__reset`, { method: "POST", body: "{}" });
+  };
+  const totalHits = async () => Number((await sql("write-token", [["SELECT COALESCE(SUM(n), 0) FROM hits"]], hitsUrl))[0].response.result.rows[0][0].value);
+  const hitsBefore = await totalHits();
+
+  // three pages of two rows over five entries, each page one statement, the cursor of a page the `next` of the page before
+  await fresh();
+  let page = await get("/v2/index?limit=2");
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get("content-type"), "application/json");
+  assert.equal(page.headers.get("cache-control"), "public, max-age=60");
+  assert.equal(page.headers.get("x-azci-queries"), "1");
+  assert.equal(page.headers.get("x-azci-edge"), "miss");
+  assert.match(page.headers.get("server-timing"), /^db;dur=\d+$/);
+  const firstText = await page.text();
+  assert.equal(page.headers.get("etag"), `"${createHash("sha256").update(firstText).digest("hex")}"`, "the etag is the SHA-256 of the body");
+  const first = JSON.parse(firstText);
+  assert.deepEqual(first, { format: 1, count: 2, next: `${rowsOf[1][0]}:5e02`, entries: [found(rowsOf[0]), found(rowsOf[1])] });
+  const seen = [...first.entries];
+  let next = first.next;
+  let pages = 1;
+  while (next !== null) {
+    page = await get(`/v2/index?limit=2&after=${encodeURIComponent(next)}`);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get("x-azci-queries"), "1", "each page is one statement");
+    const body = await page.json();
+    assert.equal(body.count, body.entries.length);
+    seen.push(...body.entries);
+    next = body.next;
+    pages += 1;
+  }
+  assert.equal(pages, 3, "five entries in pages of two are three pages");
+  assert.deepEqual(seen, rowsOf.map(found), "the pages together are every row once, in the order of the key and the signer");
+  assert.ok(!seen.some((entry) => entry.crate === "private_crate"), "another namespace is not in the list");
+  const last = await (await get(`/v2/index?limit=2&after=${rowsOf[3][0]}:5e01`)).json();
+  assert.deepEqual(last, { format: 1, count: 1, next: null, entries: [found(rowsOf[4])] }, "the last page has next null");
+  // a cursor that is no row (an entry that was removed) still gives the rows that come after it
+  assert.deepEqual((await (await get(`/v2/index?limit=2&after=${rowsOf[0][0]}:5e99`)).json()).entries.map((e) => e.crate), ["tokio", "syn"]);
+  assert.equal((await (await get(`/v2/index?limit=2&after=${rowsOf[4][0]}:5e02`)).json()).count, 0, "after the last row there are none");
+
+  // the size of a page: 500 when it is not given, the number set into 1 to 1000, and one normalized page for all the ways to ask for it
+  await fresh();
+  let all = await get("/v2/index");
+  assert.deepEqual((await all.json()).count, 5);
+  assert.equal(all.headers.get("x-azci-edge"), "miss");
+  await settle();
+  for (const path of ["/v2/index?limit=500", "/v2/index?limit=500&unknown=1", "/v2/index?unknown=1&limit=500"]) {
+    all = await get(path);
+    assert.equal(all.headers.get("x-azci-edge"), "hit", `${path} is the page that was kept`);
+  }
+  assert.equal((await get("/v2/index?limit=1000")).headers.get("x-azci-edge"), "miss", "another size is another page");
+  await settle();
+  assert.equal((await (await get("/v2/index?limit=0")).json()).count, 1, "a limit under 1 is 1");
+  assert.equal((await (await get("/v2/index?limit=-7")).json()).count, 1);
+  assert.equal((await (await get("/v2/index?limit=5000")).json()).count, 5, "a limit over 1000 is 1000");
+  const counted = await get("/v2/index?limit=1000");
+  assert.equal(counted.headers.get("x-azci-edge"), "hit", "limit=5000 and limit=1000 are one page");
+  assert.equal(counted.headers.get("x-azci-queries"), "0");
+
+  // a cursor or a limit that is none: 400, no statement
+  await fresh();
+  await (await get("/v2/index?limit=1")).arrayBuffer();
+  await settle();
+  await fetch(`${url}/__reset`, { method: "POST", body: "{}" });
+  const bad = [
+    "after=",
+    "after=zzz",
+    `after=${rowsOf[0][0]}`,
+    `after=${rowsOf[0][0]}:`,
+    `after=${rowsOf[0][0]}:5E01`,
+    `after=${rowsOf[0][0]}:${"a".repeat(65)}`,
+    `after=${rowsOf[0][0]}:5e01:5e02`,
+    "after=33-abab:5e01",
+    "after=x3-aaaaaaaa:5e01",
+    `after=${rowsOf[0][0]}%27%20OR%201=1:5e01`,
+    "after=..%2f..%2fetc:00",
+    "limit=",
+    "limit=abc",
+    "limit=2.5",
+    "limit=1e3",
+    "limit=12345678901",
+  ];
+  for (const query of bad) {
+    const refused = await get(`/v2/index?${query}`);
+    assert.equal(refused.status, 400, query);
+    assert.equal(refused.headers.get("cache-control"), "no-store", query);
+    assert.equal(refused.headers.get("x-azci-queries"), "0", `${query}: no statement`);
+    timed(refused, query);
+  }
+  assert.equal(await statementsAsked(), 0, "a bad cursor or limit is answered before the database is asked");
+
+  // a second call within the minute costs nothing and says hit; 304 on the same etag; the minute ends and the page is read again
+  await fresh();
+  const one = await get("/v2/index?limit=2");
+  const tag = one.headers.get("etag");
+  assert.equal(one.headers.get("x-azci-queries"), "1");
+  await one.arrayBuffer();
+  await settle();
+  const two = await get("/v2/index?limit=2");
+  assert.equal(two.headers.get("x-azci-edge"), "hit");
+  assert.equal(two.headers.get("x-azci-queries"), "0");
+  assert.equal(two.headers.get("etag"), tag);
+  assert.equal(two.headers.get("x-azci-cache-fill"), "91");
+  assert.equal(two.headers.get("cache-control"), "public, max-age=60");
+  assert.equal(two.status, 200);
+  await two.arrayBuffer();
+  const held = await get("/v2/index?limit=2", { headers: { "if-none-match": tag } });
+  assert.equal(held.status, 304);
+  assert.equal(held.headers.get("x-azci-edge"), "hit");
+  assert.equal(held.headers.get("x-azci-queries"), "0");
+  assert.equal(await held.text(), "");
+  const weak = await get("/v2/index?limit=2", { headers: { "if-none-match": `W/${tag}` } });
+  assert.equal(weak.status, 304, "a weak tag matches as well");
+  const other = await get("/v2/index?limit=2", { headers: { "if-none-match": '"0000"' } });
+  assert.equal(other.status, 200);
+  await other.arrayBuffer();
+  await settle();
+  assert.equal(await statementsAsked(), 2, "the page and the fill, once, for all these requests");
+  // a row that is added is in the list after the minute, not before
+  await sql("write-token", [["INSERT INTO entries (namespace, key, signer, doc, crate, version, compile_ms, hit_ms, bytes, refs, inserted_at) VALUES ('pool', ?1, '5e01', '{}', 'aaa', '1', 1, 1, 1, 0, 999)", "10-" + "00".repeat(8)]]);
+  clock += 59_000;
+  assert.equal((await (await get("/v2/index?limit=2")).json()).entries[0].crate, "serde", "within the minute the page is the one that was kept");
+  clock += 2_000;
+  const later = await get("/v2/index?limit=2");
+  assert.equal(later.headers.get("x-azci-edge"), "miss");
+  assert.equal((await later.json()).entries[0].crate, "aaa", "after the minute the new row is the first");
+  assert.notEqual(later.headers.get("etag"), tag);
+  await sql("write-token", [["DELETE FROM entries WHERE crate = 'aaa'"]]);
+  await settle();
+  assert.equal(await totalHits(), hitsBefore, "the pages of the list left the counts as they were");
+  console.log("index: five entries in three pages of two, each page one statement; a repeated page costs 0 statements and says hit");
+
+  // a pull of an entry leaves the count as it is, on a miss, on a hit and on a 304; a request without pull counts
+  await fresh();
+  const pulled = rowsOf[2][0];
+  const before = await hitsOf(pulled);
+  const miss = await get(`/v2/entries/pool/${pulled}?pull=1`);
+  assert.equal(miss.status, 200);
+  assert.equal(miss.headers.get("x-azci-edge"), "miss");
+  const missText = await miss.text();
+  assert.deepEqual(JSON.parse(missText).map((d) => d.crate), ["tokio"]);
+  await settle();
+  assert.equal(await hitsOf(pulled), before, "a pull on a miss is no hit");
+  const pullHit = await get(`/v2/entries/pool/${pulled}?pull=1`);
+  assert.equal(pullHit.headers.get("x-azci-edge"), "hit");
+  assert.equal(pullHit.headers.get("x-azci-queries"), "0");
+  assert.equal(await pullHit.text(), missText, "a pull is answered like the entry route");
+  const pullTag = pullHit.headers.get("etag");
+  assert.equal((await get(`/v2/entries/pool/${pulled}?pull=1`, { headers: { "if-none-match": pullTag } })).status, 304);
+  await settle();
+  assert.equal(await hitsOf(pulled), before, "a pull on a hit and on a 304 is no hit");
+  assert.equal((await get(`/v2/entries/pool/${pulled}?pull=1`)).headers.get("etag"), pullTag);
+  const normal = await get(`/v2/entries/pool/${pulled}`);
+  assert.equal(normal.headers.get("x-azci-edge"), "hit", "the pull and the entry route share one copy");
+  assert.equal(await normal.text(), missText);
+  await settle();
+  assert.equal(await hitsOf(pulled), before + 1, "a request without pull counts");
+  for (const other of ["pull=0", "pull=2", "pull=", "pull=true"]) {
+    await get(`/v2/entries/pool/${pulled}?${other}`);
+  }
+  await settle();
+  assert.equal(await hitsOf(pulled), before + 5, "only pull=1 is a pull");
+  assert.equal((await get(`/v2/entries/pool/33-${"dd".repeat(24)}?pull=1`)).status, 404, "a pull of an absent key is a 404 as well");
+
+  // the rows of the tests before come back
+  await sql("write-token", [["DELETE FROM entries WHERE namespace = 'pool'"], writes[0], writes[1]]);
+  await sql("write-token", [["DELETE FROM hits WHERE key = ?1", pulled]], hitsUrl);
+}
+store.clear();
+
 // no write path: any method but GET is refused, and the token the Worker holds cannot write
 for (const method of ["POST", "PUT", "DELETE", "PATCH"]) {
   const refused = await get(`/v2/entries/pool/${key}`, { method, body: "{}" });

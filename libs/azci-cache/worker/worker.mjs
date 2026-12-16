@@ -1,6 +1,8 @@
 // https://cache.azlin.io, the compile cache of AzCI. The Worker only reads.
 //
 //   GET /v2/entries/pool/<key>      the signed entries kept for one key, a JSON array (one for each signer)
+//   GET /v2/entries/pool/<key>?pull=1  the same answer for a cache that copies the entries of this host: the count of the entry stays as it is
+//   GET /v2/index?after=<cursor>&limit=<n>  the entries of the pool, one row for each key and signer, in pages (see `entryIndex`)
 //   GET /v2/blobs/<id>/<seq>        one part of a file, at most 1 MiB of plain bytes; the answer says how many parts the file has
 //                                   (x-azci-parts, kept in each part row, so a part is one row read). The body is the part as it is
 //                                   stored: x-azci-encoding is `zstd` (one frame) or `identity`, x-azci-plain-size the bytes it holds
@@ -51,6 +53,12 @@ const FRONT_SECONDS = 300;
 const STATUS_CACHE_SECONDS = 60;
 // How long the Worker keeps the pool list and its signature (the readers keep them for as long, `max-age=60`).
 const POOL_LIST_SECONDS = 60;
+// The list of the entries (`/v2/index`): the page size when none is asked for, the largest page, and how long the Worker keeps a page.
+const INDEX_DEFAULT_ROWS = 500;
+const INDEX_MOST_ROWS = 1000;
+const INDEX_SECONDS = 60;
+// The cursor of a page is the last row of the page before it: the key and the signer, `<key>:<signer>`.
+const CURSOR = new RegExp(`^(${KEY}):([0-9a-f]{1,64})$`);
 const MOST_CRATES_SHOWN = 20;
 const MISSING = "There is no such entry.";
 // The privacy sentence of the footer of the page (the shared page shell).
@@ -109,6 +117,7 @@ async function route(request, env, ctx, pathname) {
   if (pathname === "/") return front(request, env, ctx);
   if (pathname === "/v2/status.json") return status(env, ctx);
   if (pathname === "/v2/pool-list" || pathname === "/v2/pool-list.sig") return poolList(request, env, ctx, pathname.endsWith(".sig"));
+  if (pathname === "/v2/index") return entryIndex(request, env, ctx);
   const entry = ENTRY.exec(pathname);
   if (entry) return entries(request, env, ctx, entry[1]);
   const part = PART.exec(pathname);
@@ -121,13 +130,16 @@ async function route(request, env, ctx, pathname) {
 // signature of every document and the digest of every file, so a document that is a minute old is at most a minute late.
 const ENTRY_SECONDS = 60;
 
+// `?pull=1` comes from a cache that copies the entries of this host: the answer is the same, from the same copy, and the count of the entry stays as
+// it is.
 async function entries(request, env, ctx, key) {
+  const pull = new URL(request.url).searchParams.get("pull") === "1";
   const copy = new Request(`https://cache.azlin.io/v2/entries/pool/${key}`);
   const cached = await caches.default.match(copy);
   if (cached) {
     fromEdge(env);
     if (cached.status !== 200) return plain(404, MISSING);
-    countHit(env, ctx, key);
+    if (!pull) countHit(env, ctx, key);
     return conditional(request, cached);
   }
   const rows = await query(env, "SELECT doc, bytes FROM entries WHERE namespace = 'pool' AND key = ?1 ORDER BY signer", [key]);
@@ -135,7 +147,7 @@ async function entries(request, env, ctx, key) {
     ctx.waitUntil(caches.default.put(copy, new Response(`${MISSING}\n`, { status: 404, headers: { "cache-control": `public, max-age=${ENTRY_SECONDS}` } })));
     return plain(404, MISSING);
   }
-  countHit(env, ctx, key);
+  if (!pull) countHit(env, ctx, key);
   // x-azci-stored: the bytes the database keeps for each entry (its files as stored, and its document), in the order of the documents.
   // A reader that sees an entry that takes longer to fetch than it took to compile compiles the crate and skips the files.
   const documents = `[${rows.map((row) => row.doc).join(",")}]`;
@@ -146,6 +158,51 @@ async function entries(request, env, ctx, key) {
       "x-azci-stored": rows.map((row) => String(row.bytes)).join(","),
       etag: await tagOf(Buffer.from(documents, "utf8")),
     },
+  });
+  ctx.waitUntil(caches.default.put(copy, response.clone()));
+  return conditional(request, response);
+}
+
+// The entries of the pool as a list, for a cache that copies them: one row for each key and signer (crate, version, bytes, compile time, and the
+// second the entry was added), in pages. `limit` is the size of a page (500 when it is not given, a number outside 1 to 1000 is set to the nearest
+// of the two), `after` the `next` of the page before (the first page when it is not given). A page is read with ONE statement that seeks on the
+// primary key, so a page costs the same at the end of the list as at its start, and it asks for one row more than the page holds to see whether
+// more follow: `next` is the cursor of the last row of the page, or null on the last page. The answer is kept in the cache of the Worker for a
+// minute under the page that was asked for (the defaults filled in, the limit set into its range), carries an etag and answers 304. A page
+// leaves the counts of the entries as they are.
+const INDEX_SQL = "SELECT key, signer, crate, version, bytes, compile_ms, inserted_at FROM entries WHERE namespace = 'pool'";
+
+function pageRows(text) {
+  if (text === null) return INDEX_DEFAULT_ROWS;
+  if (!/^-?[0-9]{1,9}$/.test(text)) return null;
+  return Math.min(INDEX_MOST_ROWS, Math.max(1, Number(text)));
+}
+
+async function entryIndex(request, env, ctx) {
+  const params = new URL(request.url).searchParams;
+  const limit = pageRows(params.get("limit"));
+  if (limit === null) return plain(400, `limit is a whole number from 1 to ${INDEX_MOST_ROWS}.`);
+  const cursor = params.has("after") ? CURSOR.exec(params.get("after")) : null;
+  if (params.has("after") && !cursor) return plain(400, "after is the next of the page before: <key>:<signer>, the key as 33-<hex digits> and the signer in hex digits.");
+  const copy = new Request(`https://cache.azlin.io/v2/index?limit=${limit}${cursor ? `&after=${cursor[1]}:${cursor[2]}` : ""}`);
+  const cached = await caches.default.match(copy);
+  if (cached) {
+    fromEdge(env);
+    return conditional(request, cached);
+  }
+  const rows = cursor
+    ? await query(env, `${INDEX_SQL} AND (key, signer) > (?1, ?2) ORDER BY key, signer LIMIT ?3`, [cursor[1], cursor[2], limit + 1])
+    : await query(env, `${INDEX_SQL} ORDER BY key, signer LIMIT ?1`, [limit + 1]);
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+  const body = JSON.stringify({
+    format: 1,
+    count: page.length,
+    next: rows.length > limit ? `${last.key}:${last.signer}` : null,
+    entries: page.map((row) => ({ key: row.key, signer: row.signer, crate: row.crate, version: row.version, bytes: row.bytes, compile_ms: row.compile_ms, added: row.inserted_at })),
+  });
+  const response = new Response(body, {
+    headers: { "content-type": "application/json", "cache-control": `public, max-age=${INDEX_SECONDS}`, etag: await tagOf(Buffer.from(body, "utf8")) },
   });
   ctx.waitUntil(caches.default.put(copy, response.clone()));
   return conditional(request, response);
@@ -424,6 +481,8 @@ function page(data, percent) {
 <table><tr><th>crate</th><th>entries</th><th>slowest compile</th></tr>
 ${rows}
 </table>
+<h2>The list of entries</h2>
+<p><code>/v2/index</code> lists the entries of the pool, one row for each key and signer with the crate, the version, the bytes, the compile time and the second it was added. A page holds up to 1000 rows (<code>limit</code>), and its <code>next</code> is the <code>after</code> of the page that follows. A request for an entry with <code>?pull=1</code> answers like the entry route and leaves the count of the entry as it is, which is the way for a cache that copies the entries of this host.</p>
 <h2>How to check it</h2>
 <p><code>azci cache stats</code> prints the id of the release key of your AzCI. <code>azci cache pool-list verify FILE SIG</code> checks a pool list. The plain files are at <code>/v2/pool-list</code> and <code>/v2/pool-list.sig</code>. Both answer with an ETag, the SHA-256 of the file, and a request that sends it back in <code>If-None-Match</code> gets a short 304 answer. The host keeps the pair of one serial for a minute, so a new pool list reaches every reader within a minute.</p>`;
   return shell({ host: "cache.azlin.io", about: "the compile cache of AzCI", title: "cache.azlin.io", heading: "The compile cache of AzCI", body, privacy: PRIVACY });
