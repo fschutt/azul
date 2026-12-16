@@ -26,6 +26,7 @@ namespace_id = "7402"
   limit = 2400
   period = 60
 
-# Once a day the Worker takes the counters of days older than 90 out of the counter database (see pruneHits in worker.mjs).
+# Once a day the Worker takes the counters of days older than 90 out of the counter database (see pruneHits in worker.mjs), and every
+# five minutes it reads one row of the cache database so that the database stays awake (see WARM_CRON in worker.mjs).
 [triggers]
-crons = ["23 3 * * *"]
+crons = ["23 3 * * *", "*/5 * * * *"]

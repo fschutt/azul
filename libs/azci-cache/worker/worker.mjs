@@ -51,6 +51,8 @@ const FRONT_SECONDS = 300;
 const STATUS_CACHE_SECONDS = 60;
 // How long the Worker keeps the pool list and its signature (the readers keep them for as long, `max-age=60`).
 const POOL_LIST_SECONDS = 60;
+// The trigger of the keep-warm read (the same text is in wrangler.toml).
+const WARM_CRON = "*/5 * * * *";
 const MOST_CRATES_SHOWN = 20;
 const MISSING = "There is no such entry.";
 // The privacy sentence of the footer of the page (the shared page shell).
@@ -66,6 +68,11 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
+    // every five minutes: one small read keeps the database awake, so that a build after a quiet hour finds it answering at once
+    if (event.cron === WARM_CRON) {
+      ctx.waitUntil(query(env, "SELECT value FROM settings WHERE name = 'format'").catch((error) => console.log(`warm: ${error.message}`)));
+      return;
+    }
     ctx.waitUntil(pruneHits(env).catch((error) => console.log(`hits: ${error.message}`)));
   },
 };
