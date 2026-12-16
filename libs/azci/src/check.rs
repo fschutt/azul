@@ -1549,14 +1549,16 @@ pub fn catalogue_from(manifests: &[String], setup: &crate::replicate::Setup, tra
         let name = Path::new(file).file_name().map_or(file.clone(), |n| n.to_string_lossy().into_owned());
         catalogue.overlay(Catalogue::from_manifest(&text, &name)?);
     }
-    let from = |store: &crate::location::Location, name: &str| -> Result<Catalogue, String> {
-        let tools = crate::replicate::tools_of(store, transport, setup.scratch.join("own"))?;
+    // the index of a live store behind a web address is kept with its ETag: a run asks whether it changed and a store that says it did not
+    // sends no bytes
+    let from = |store: &crate::location::Location, name: &str, keep: Option<std::path::PathBuf>| -> Result<Catalogue, String> {
+        let tools = crate::replicate::tools_of_kept(store, transport, setup.scratch.join("own"), keep)?;
         Ok(Catalogue::from_store(&tools, &format!("{name} ({} tools)", tools.len())))
     };
     if let Some(own) = &setup.own {
-        catalogue.overlay(from(own, "your tool store")?);
+        catalogue.overlay(from(own, "your tool store", None)?);
     } else if manifests.is_empty() {
-        let live = setup.master.as_ref().map(|master| (master, from(master, "the live tool store")));
+        let live = setup.master.as_ref().map(|master| (master, from(master, "the live tool store", Some(crate::replicate::kept_index(&setup.cache)))));
         match live {
             Some((master, Ok(live))) if !live.is_empty() => {
                 let mut named = live;
@@ -1573,7 +1575,7 @@ pub fn catalogue_from(manifests: &[String], setup: &crate::replicate::Setup, tra
                 };
                 if setup.cache.is_file() {
                     let cache = crate::location::Location::Database(crate::tools::Database::File(setup.cache.clone()));
-                    let mut cached = from(&cache, "the local tool cache")?;
+                    let mut cached = from(&cache, "the local tool cache", None)?;
                     cached.source = format!("{}; the live store was not used: {why}", cached.source);
                     catalogue.overlay(cached);
                 } else {

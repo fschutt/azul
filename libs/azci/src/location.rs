@@ -103,6 +103,8 @@ struct Answer {
     status: u16,
     /// Seconds, from `Retry-After`.
     wait: Option<u64>,
+    /// The `ETag` of the answer, as the store wrote it.
+    etag: Option<String>,
     body: Vec<u8>,
 }
 
@@ -143,19 +145,23 @@ fn checked(address: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// One GET. `part`: the first and the last byte wanted.
-fn request(url: &str, part: Option<(u64, u64)>) -> Result<Answer, String> {
+/// One GET. `part`: the first and the last byte wanted. `held`: the ETag of a copy that is kept, sent as `If-None-Match`.
+fn request(url: &str, part: Option<(u64, u64)>, held: Option<&str>) -> Result<Answer, String> {
     checked(url)?;
     let name = file_of(url);
-    let headers: Vec<(&str, String)> = part.map(|(first, last)| ("Range", format!("bytes={first}-{last}"))).into_iter().collect();
+    let mut headers: Vec<(&str, String)> = part.map(|(first, last)| ("Range", format!("bytes={first}-{last}"))).into_iter().collect();
+    if let Some(tag) = held {
+        headers.push(("If-None-Match", tag.to_string()));
+    }
     let call = https::Call { method: "GET", url, headers: &headers, body: None, seconds: 120, most: LARGEST_ANSWER, redirects: 0 };
     let reply = https::send(&call).map_err(|said| format!("the tool store ({name}): {}", hidden(said.trim(), url)))?;
-    Ok(Answer { status: reply.status, wait: reply.retry_after, body: reply.body })
+    let etag = reply.header("etag").map(str::to_string);
+    Ok(Answer { status: reply.status, wait: reply.retry_after, etag, body: reply.body })
 }
 
-/// What is at `url` (asked in the program, with no other program), or the part of it from byte `first` to byte `last`. A store that says
-/// it is asked too often is waited for. No message holds the address.
-pub fn fetch(url: &str, part: Option<(u64, u64)>) -> Result<Vec<u8>, String> {
+/// The answer to a GET that gave what was asked (or, with a `held` tag, said that the copy is current). A store that says it is asked too
+/// often is waited for.
+fn ask(url: &str, part: Option<(u64, u64)>, held: Option<&str>) -> Result<Answer, String> {
     // http:// only to this machine
     let allowed = ["https://", "http://127.0.0.1:", "http://localhost:"];
     if !allowed.iter().any(|start| url.starts_with(start)) {
@@ -164,9 +170,9 @@ pub fn fetch(url: &str, part: Option<(u64, u64)>) -> Result<Vec<u8>, String> {
     let wanted = if part.is_some() { 206 } else { 200 };
     let mut tries = 1;
     loop {
-        let answer = request(url, part)?;
-        if answer.status == wanted {
-            return Ok(answer.body);
+        let answer = request(url, part, held)?;
+        if answer.status == wanted || (held.is_some() && answer.status == 304) {
+            return Ok(answer);
         }
         if answer.status != 429 || tries >= TRIES {
             return Err(format!("the tool store ({}) answered HTTP {}", file_of(url), answer.status));
@@ -176,6 +182,65 @@ pub fn fetch(url: &str, part: Option<(u64, u64)>) -> Result<Vec<u8>, String> {
         thread::sleep(Duration::from_secs(wait));
         tries += 1;
     }
+}
+
+/// What is at `url` (asked in the program, with no other program), or the part of it from byte `first` to byte `last`. A store that says
+/// it is asked too often is waited for. No message holds the address.
+pub fn fetch(url: &str, part: Option<(u64, u64)>) -> Result<Vec<u8>, String> {
+    Ok(ask(url, part, None)?.body)
+}
+
+/// The first line of a kept copy.
+const KEPT: &str = "azci-kept-copy 1";
+
+/// The copy in `keep`, when it is of `url`: the ETag and the bytes. The file is the line [`KEPT`], the address, the tag and then the bytes,
+/// so a copy and its tag are one file that is replaced as a whole.
+fn kept_copy(keep: &Path, url: &str) -> Option<(String, Vec<u8>)> {
+    let file = fs::read(keep).ok()?;
+    let mut lines = file.splitn(4, |byte| *byte == b'\n');
+    let head = lines.next()?;
+    let address = lines.next()?;
+    let tag = lines.next()?;
+    let body = lines.next()?;
+    if head != KEPT.as_bytes() || address != url.as_bytes() || tag.is_empty() {
+        return None;
+    }
+    Some((String::from_utf8(tag.to_vec()).ok()?, body.to_vec()))
+}
+
+/// Keeps `body` and its `tag` as the copy of `url` in `keep`: written beside it and renamed.
+fn keep_copy(keep: &Path, url: &str, tag: &str, body: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = keep.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut file = format!("{KEPT}\n{url}\n{tag}\n").into_bytes();
+    file.extend_from_slice(body);
+    let part = PathBuf::from(format!("{}.{}.part", keep.display(), std::process::id()));
+    fs::write(&part, file)?;
+    fs::rename(&part, keep)
+}
+
+/// [`fetch`] of a whole file that the store changes now and then. The answer is kept in the file `keep` with the `ETag` of the store, and the
+/// next call asks with `If-None-Match`: a store that says the copy is current sends no bytes, and the kept bytes are the answer. A store
+/// that sends no `ETag` is asked for the whole file every time. A copy that cannot be written costs the next call a whole answer.
+pub fn fetch_kept(url: &str, keep: &Path) -> Result<Vec<u8>, String> {
+    let kept = kept_copy(keep, url);
+    let answer = ask(url, None, kept.as_ref().map(|(tag, _)| tag.as_str()))?;
+    if answer.status == 304 {
+        if let Some((_, body)) = kept {
+            return Ok(body);
+        }
+        return Err(format!("the tool store ({}) answered HTTP 304 to a request that held no copy", file_of(url)));
+    }
+    match answer.etag.as_deref().filter(|tag| !tag.is_empty() && !tag.contains(['\n', '\r'])) {
+        Some(tag) => {
+            let _ = keep_copy(keep, url, tag, &answer.body);
+        }
+        None => {
+            let _ = fs::remove_file(keep);
+        }
+    }
+    Ok(answer.body)
 }
 
 fn azdrive(program: &[String], args: &[&str]) -> Result<Output, String> {

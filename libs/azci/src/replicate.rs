@@ -801,6 +801,9 @@ pub struct Web {
     url: String,
     /// `index.json`, once read.
     index: RefCell<Option<Value>>,
+    /// The file that keeps `index.json` and its ETag between runs: the next run asks whether the index changed, and a store that says
+    /// it did not sends no bytes.
+    keep: Option<PathBuf>,
 }
 
 impl Web {
@@ -810,7 +813,11 @@ impl Web {
             return Ok(index);
         }
         let url = format!("{}/index.json", self.url);
-        let index = parse_index(&location::fetch(&url, None)?)?;
+        let bytes = match &self.keep {
+            Some(keep) => location::fetch_kept(&url, keep)?,
+            None => location::fetch(&url, None)?,
+        };
+        let index = parse_index(&bytes)?;
         *self.index.borrow_mut() = Some(index.clone());
         Ok(index)
     }
@@ -880,12 +887,28 @@ pub fn open<'a>(
     transport: &'a dyn Transport,
     scratch: PathBuf,
 ) -> Box<dyn ToolStore + 'a> {
+    open_kept(location, transport, scratch, None)
+}
+
+/// The file beside the local cache in which a master behind a web address keeps its index and the ETag of it.
+pub fn kept_index(cache: &Path) -> PathBuf {
+    cache.with_file_name("master-index")
+}
+
+/// [`open`], and a store behind a web address keeps its index in the file `keep` between runs (see [`Web`]).
+pub fn open_kept<'a>(
+    location: &'a Location,
+    transport: &'a dyn Transport,
+    scratch: PathBuf,
+    keep: Option<PathBuf>,
+) -> Box<dyn ToolStore + 'a> {
     match location {
         Location::Database(database) => Box::new(Sql { database, transport }),
         Location::Folder(folder) => Box::new(Shelf::new(folder.clone(), scratch)),
         Location::Web(url) => Box::new(Web {
             url: url.clone(),
             index: RefCell::new(None),
+            keep,
         }),
     }
 }
@@ -896,12 +919,22 @@ pub fn tools_of(
     transport: &dyn Transport,
     scratch: PathBuf,
 ) -> Result<Vec<Tool>, String> {
+    tools_of_kept(location, transport, scratch, None)
+}
+
+/// [`tools_of`], with the index of a store behind a web address kept in the file `keep` (see [`open_kept`]).
+pub fn tools_of_kept(
+    location: &Location,
+    transport: &dyn Transport,
+    scratch: PathBuf,
+    keep: Option<PathBuf>,
+) -> Result<Vec<Tool>, String> {
     match location {
         Location::Database(database) => {
             database.must_exist()?;
             tools::list(database, transport)
         }
-        _ => Ok(open(location, transport, scratch)
+        _ => Ok(open_kept(location, transport, scratch, keep)
             .tools()?
             .into_iter()
             .map(|row| tools::tool_of(&Value::Object(row)))
@@ -1178,7 +1211,7 @@ pub fn ensure(
             .master
             .as_ref()
             .ok_or_else(|| format!("{} is not in the local cache", missing.join(", ")))?;
-        let from = open(master, transport, scratch("from"));
+        let from = open_kept(master, transport, scratch("from"), Some(kept_index(&setup.cache)));
         let to = open(&cache, transport, scratch("to"));
         replicate_rows(from.as_ref(), to.as_ref(), &missing, &|row| fits(field(row, "target"), here), say)?;
     }
@@ -1278,7 +1311,7 @@ pub fn bring_build(
             let Some(master) = &setup.master else {
                 return Ok(None);
             };
-            let from = open(master, transport, setup.scratch.join("from"));
+            let from = open_kept(master, transport, setup.scratch.join("from"), Some(kept_index(&setup.cache)));
             let Some(row) = from.tools()?.into_iter().find(|row| wanted(row)) else {
                 return Ok(None);
             };
@@ -1340,7 +1373,7 @@ pub fn bring_artifact(
             let Some(master) = &setup.master else {
                 return Ok(None);
             };
-            let from = open(master, transport, setup.scratch.join("from"));
+            let from = open_kept(master, transport, setup.scratch.join("from"), Some(kept_index(&setup.cache)));
             let Some(row) = chosen(&artifact_rows(from.as_ref())?) else {
                 return Ok(None);
             };
@@ -1456,8 +1489,10 @@ pub fn command(args: &[String]) -> Result<(), String> {
     if let Location::Database(database) = &source {
         database.must_exist()?;
     }
-    let scratch = Setup::from_env()?.scratch;
-    let reading = open(&source, &Bundled, scratch.join("from"));
+    let setup = Setup::from_env()?;
+    let scratch = setup.scratch;
+    let keep = matches!(source, Location::Web(_)).then(|| kept_index(&setup.cache));
+    let reading = open_kept(&source, &Bundled, scratch.join("from"), keep);
     let writing = open(&target, &Bundled, scratch.join("to"));
     replicate(reading.as_ref(), writing.as_ref(), &names, &mut |line| crate::say(&line))?;
     if to == "local" {
