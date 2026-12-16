@@ -1,0 +1,141 @@
+use super::*;
+use crate::engine::{select, Choice, WasmerChild};
+use crate::job::Engine as Backend;
+use std::ffi::OsString;
+
+/// A store folder that nothing else uses.
+fn store(name: &str) -> Store {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-embedded-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    Store { root: folder }
+}
+
+#[test]
+fn the_patch_set_of_the_manifest_is_the_one_of_the_commit_that_is_pinned() {
+    let set = patch_set_of_manifest(MANIFEST).expect("tools.json lists the patches of the Wasmer of the store");
+    assert_eq!(
+        set, ENGINE_PATCH_SET,
+        "tools.json has other patches than the commit of the fork that Cargo.toml pins: pin a commit that has them and name its set here"
+    );
+    assert!(set.starts_with("sha384:10fc0183c323"));
+}
+
+#[test]
+fn a_manifest_without_patches_or_with_a_wrong_digest_has_no_patch_set() {
+    assert_eq!(patch_set_of_manifest("not json"), None);
+    assert_eq!(patch_set_of_manifest(r#"{"tools":[{"name":"wasmer","version":"7.6.0","patches":[]}]}"#), None);
+    assert_eq!(patch_set_of_manifest(r#"{"tools":[{"name":"wasmer","version":"7.6.0","patches":[{"sha384":"abc"}]}]}"#), None);
+    let other = format!(r#"{{"tools":[{{"name":"wasmer","version":"1.0.0","patches":[{{"sha384":"{}"}}]}}]}}"#, "ab".repeat(48));
+    assert_eq!(patch_set_of_manifest(&other), None);
+}
+
+#[test]
+fn the_order_of_the_patches_is_part_of_the_set() {
+    let (a, b) = ("ab".repeat(48), "cd".repeat(48));
+    let make = |one: &str, two: &str| {
+        format!(r#"{{"tools":[{{"name":"wasmer","version":"{WASMER_VERSION}","patches":[{{"sha384":"{one}"}},{{"sha384":"{two}"}}]}}]}}"#)
+    };
+    let first = patch_set_of_manifest(&make(&a, &b)).unwrap();
+    let second = patch_set_of_manifest(&make(&b, &a)).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(first, patch_set_of_manifest(&make(&a, &b)).unwrap());
+}
+
+#[test]
+fn the_commit_in_the_manifest_of_the_crate_is_the_one_the_engine_names() {
+    let manifest = include_str!("../Cargo.toml");
+    let line = manifest.lines().find(|line| line.starts_with("wasmer-cli")).expect("Cargo.toml has the dependency on the fork");
+    assert!(line.contains("https://github.com/fschutt/wasmer"), "{line}");
+    assert!(line.contains(&format!("rev = \"{ENGINE_REV}\"")), "{line}");
+    assert_eq!(ENGINE_REV.len(), 40);
+    assert!(ENGINE_REV.chars().all(|c| c.is_ascii_hexdigit()));
+}
+
+#[test]
+fn the_cache_of_the_engine_is_named_by_version_patch_set_and_cpu_baseline() {
+    assert_eq!(cache_name(ENGINE_PATCH_SET, "x86-64-v3"), "wasmer-7.6.0-10fc0183c323-x86-64-v3");
+    assert_eq!(cache_name("sha384:10fc0183c3235ecfd15a6b8e", "armv8-neon"), "wasmer-7.6.0-10fc0183c323-armv8-neon");
+    assert_ne!(cache_name(ENGINE_PATCH_SET, "x86-64-v3"), cache_name(ENGINE_PATCH_SET, "armv8-neon"));
+}
+
+#[test]
+fn a_process_is_the_engine_when_its_name_is_azci_wasmer() {
+    let is = |name: &str| is_engine_call(Some(OsString::from(name).as_os_str()));
+    assert!(is("azci-wasmer"));
+    assert!(is("/home/user/.azci/engine/azci-wasmer"));
+    assert!(!is("azci"));
+    assert!(!is("/usr/bin/azci"));
+    assert!(!is("azci-wasmer-old"));
+    assert!(!is("wasmer"));
+    assert!(!is_engine_call(None));
+}
+
+#[test]
+fn without_a_choice_the_binary_engine_runs_and_a_wrong_choice_is_an_error() {
+    assert_eq!(Choice::parse(None), Ok(Choice::Binary));
+    assert_eq!(Choice::parse(Some("")), Ok(Choice::Binary));
+    assert_eq!(Choice::parse(Some("binary")), Ok(Choice::Binary));
+    assert_eq!(Choice::parse(Some(" embedded ")), Ok(Choice::Embedded));
+    assert!(Choice::parse(Some("llvm")).unwrap_err().contains("binary and embedded"));
+}
+
+#[test]
+fn the_binary_choice_gives_the_wasmer_of_the_store_for_every_backend() {
+    let store = store("binary");
+    for backend in [Backend::Cranelift, Backend::Singlepass, Backend::Llvm, Backend::V8] {
+        let engine = select(Choice::Binary, backend, PathBuf::from("/opt/wasmer/bin/wasmer"), &store).unwrap();
+        assert_eq!(engine.program(), Path::new("/opt/wasmer/bin/wasmer"));
+        assert_eq!(engine.cache_dir(), None);
+    }
+}
+
+#[cfg(not(all(feature = "embedded", panic = "unwind")))]
+#[test]
+fn a_build_without_wasmer_inside_refuses_the_embedded_choice_and_does_not_fall_back() {
+    let store = store("refuse");
+    let why = select(Choice::Embedded, Backend::Cranelift, PathBuf::from("/opt/wasmer/bin/wasmer"), &store).err().unwrap();
+    assert!(why.contains("no Wasmer inside") || why.contains("aborts on a panic"), "{why}");
+    assert!(!BUILT_IN);
+    assert!(WasmerEmbedded::new(&store).is_err());
+}
+
+#[cfg(all(feature = "embedded", panic = "unwind", unix))]
+#[test]
+fn the_embedded_engine_runs_cranelift_and_singlepass_and_leaves_llvm_and_v8_to_the_binary() {
+    let store = store("embedded");
+    let wasmer = PathBuf::from("/opt/wasmer/bin/wasmer");
+    for backend in [Backend::Cranelift, Backend::Singlepass] {
+        let engine = select(Choice::Embedded, backend, wasmer.clone(), &store).unwrap();
+        assert_ne!(engine.program(), wasmer);
+        assert_eq!(engine.patch_set(&store).as_deref(), Some(ENGINE_PATCH_SET));
+        let cache = engine.cache_dir().unwrap();
+        assert!(cache.starts_with(store.root.join("engine")), "{}", cache.display());
+        assert!(cache.file_name().unwrap().to_string_lossy().starts_with("wasmer-7.6.0-10fc0183c323-"));
+        assert_eq!(engine.has("napi"), Ok(false));
+        assert!(engine.has("quantum").is_err());
+    }
+    for backend in [Backend::Llvm, Backend::V8] {
+        let engine = select(Choice::Embedded, backend, wasmer.clone(), &store).unwrap();
+        assert_eq!(engine.program(), wasmer);
+    }
+}
+
+#[cfg(all(feature = "embedded", panic = "unwind", unix))]
+#[test]
+fn the_command_of_the_embedded_engine_carries_the_arguments_and_its_own_cache() {
+    let store = store("command");
+    let engine = WasmerEmbedded::new(&store).unwrap();
+    let command = engine.command(&["run".to_string(), "--cranelift".to_string(), "wasmer/bash".to_string()]);
+    let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    assert_eq!(args, ["run", "--cranelift", "wasmer/bash"]);
+    let cache = command.get_envs().find(|(name, _)| *name == "WASMER_CACHE_DIR").and_then(|(_, value)| value).unwrap();
+    assert_eq!(Path::new(cache), engine.cache_dir().unwrap());
+}
+
+#[test]
+fn the_binary_engine_has_no_cache_of_its_own_and_keeps_the_patch_set_of_its_file() {
+    let store = store("child");
+    let engine = WasmerChild::new("/somewhere/else/wasmer");
+    assert_eq!(engine.cache_dir(), None);
+    assert_eq!(engine.patch_set(&store), None);
+}

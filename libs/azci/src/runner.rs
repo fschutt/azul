@@ -14,7 +14,7 @@ use azlin_secrets::Zeroizing;
 
 use crate::{
     compiled,
-    engine::{Runtime, WasmerChild},
+    engine::Runtime,
     github,
     job::{now_ms, Job, Spec, State, Status, Store},
     metrics::{self, Channel, Event, Kind, Ring, Sampler},
@@ -328,7 +328,7 @@ fn secrets_from_stdin() -> Result<secrets::Values, String> {
 pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let values = secrets_from_stdin();
     let hidden = values.as_ref().ok().map(secrets::hidden).unwrap_or_default();
-    let engine = find_wasmer(store).map(WasmerChild::new);
+    let engine = find_wasmer(store).and_then(|wasmer| crate::engine::select_from_env(job.spec().engine, wasmer, store));
     // the numbers of the job: a ring in its folder, unless the owner of the machine turned them off
     let config = metrics::Config::load(&store.root, Some(&job.work()), std::env::var("AZCI_METRICS").ok().as_deref());
     let program = metrics::program_name(&job.spec().command, &hidden);
@@ -351,6 +351,10 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let child = engine.and_then(|engine| {
         let mut spec = job.spec();
         let values = values?;
+        // the Wasmer of the tool store is the default and says nothing; any other engine is named
+        if engine.cache_dir().is_some() {
+            eprintln!("tools: this job runs on the Wasmer inside AzCI ({})", engine.program().display());
+        }
         if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
             channel.event(Kind::ToolStart, 0);
         }
@@ -366,11 +370,11 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         for used in &spec.tools {
             // the base is given to Wasmer in its folder, and not asked for a second time with --use
             if base.is_none() || !tool_use::is_base(used) {
-                let package = tool_use::package(store, &engine, used)?;
+                let package = tool_use::package(store, &*engine, used)?;
                 spec.packages.push(package.display().to_string());
             }
             // the module as the store has it compiled for this machine, where Wasmer looks before it compiles
-            compiled::put(store, engine.program(), spec.engine, used, &mut |line| eprintln!("tools: {line}"))?;
+            compiled::put(store, &*engine, spec.engine, used, &mut |line| eprintln!("tools: {line}"))?;
         }
         if let (Some(channel), false) = (&channel, spec.tools.is_empty()) {
             channel.event(Kind::ToolEnd, 0);

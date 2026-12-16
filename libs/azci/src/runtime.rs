@@ -152,7 +152,7 @@ struct Build {
 }
 
 /// The manifest of the tools. Its `engines` pin the Wasmer of each target by digest.
-static MANIFEST: &str = include_str!("../../azci-tools/tools.json");
+pub(crate) static MANIFEST: &str = include_str!("../../azci-tools/tools.json");
 
 /// The digest (`sha384:<hex>`) that `manifest` pins for the Wasmer engine of `target`.
 fn pinned_in(manifest: &str, target: &str) -> Option<String> {

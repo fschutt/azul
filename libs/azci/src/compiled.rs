@@ -19,6 +19,7 @@ use crate::{
     artifact::{Compiler, Machine, Want, COMPILER_FAMILY, SETTINGS},
     atoms,
     bundled::Bundled,
+    engine::Runtime,
     job::{Engine, Store},
     replicate::{self, Setup},
     runtime::{self, WASMER_VERSION},
@@ -166,7 +167,7 @@ fn put_in(on: &Place, used: &Used, say: &mut dyn FnMut(String)) -> Result<(), St
 /// module, the patch set of the engine, the compiler family, the settings, the target and the CPU baseline of this machine.
 /// A program that is a package is looked up atom by atom. The folder is the one of Cranelift, so a job that runs on another
 /// engine gets none. Each thing said is one line for the log of the job.
-pub fn put(store: &Store, wasmer: &Path, engine: Engine, used: &Used, say: &mut dyn FnMut(String)) -> Result<(), String> {
+pub fn put(store: &Store, runtime: &dyn Runtime, engine: Engine, used: &Used, say: &mut dyn FnMut(String)) -> Result<(), String> {
     if engine != Engine::Cranelift {
         say(format!(
             "{}: no compiled module is looked up: the modules of the store are those of Cranelift, and this job runs on {}",
@@ -175,14 +176,14 @@ pub fn put(store: &Store, wasmer: &Path, engine: Engine, used: &Used, say: &mut 
         ));
         return Ok(());
     }
-    let Some(patch_set) = runtime::patch_set_of(store, wasmer) else {
+    let Some(patch_set) = runtime.patch_set(store) else {
         say(format!(
             "{}: no compiled module is looked up: this Wasmer is not a build of the tool store with the digests of its patches",
             used.name
         ));
         return Ok(());
     };
-    let Some(cache) = cache_dir(&|name| std::env::var(name).ok()) else {
+    let Some(cache) = runtime.cache_dir().or_else(|| cache_dir(&|name| std::env::var(name).ok())) else {
         say(format!("{}: no compiled module is looked up: there is no cache folder of Wasmer (set WASMER_CACHE_DIR)", used.name));
         return Ok(());
     };

@@ -25,6 +25,7 @@ mod compiled;
 mod context_pack;
 mod encoding;
 mod engine;
+mod engine_embedded;
 mod event;
 mod expr;
 mod export;
@@ -450,6 +451,10 @@ fn help() -> String {
 const MOST_AT_ONCE: usize = 64;
 
 fn main() -> ExitCode {
+    // started as the Wasmer inside this program (`azci-wasmer`): the first thing, before the store is opened
+    if engine_embedded::is_engine_call(std::env::args_os().next().as_deref()) {
+        return engine_embedded::serve();
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `RUSTC_WRAPPER=AzCI` with `AZCI_RUSTC_CACHE=1` or `AZCI_RUSTC_MEASURE=<file>`: cargo starts
     // `AzCI <rustc> <arguments>`
@@ -1314,7 +1319,7 @@ fn split_steps(store: &Store, args: &[String]) -> Result<u8, String> {
     github::add(&mut like.variables, &checkout);
     like.tools = tool_use::fetch_for_job(store, &tool_names, &mut wanted)?;
     say(&format!("{} steps, at most {at_once} at a time", steps.len()));
-    runner::warm_up(store, &engine::WasmerChild::new(&wasmer), &like)?;
+    runner::warm_up(store, &*engine::select_from_env(like.engine, wasmer, store)?, &like)?;
     if speculative {
         let passed = speculate::run(store, &checkout, &steps, &like, at_once)?;
         return Ok(u8::from(!passed));

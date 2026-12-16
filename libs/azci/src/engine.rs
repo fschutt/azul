@@ -11,6 +11,12 @@ use std::{
     process::{Command, Stdio},
 };
 
+use crate::{
+    engine_embedded::WasmerEmbedded,
+    job::{Engine as Backend, Store},
+    runtime,
+};
+
 /// What AzCI needs of the engine.
 pub trait Runtime {
     /// What the engine says about itself, what `--version` prints (`wasmer 7.6.0`). `None` when it does not run.
@@ -22,6 +28,17 @@ pub trait Runtime {
     fn command(&self, args: &[String]) -> Command;
     /// The file of the engine, where its patch set and its cache of compiled modules are looked up beside it.
     fn program(&self) -> &Path;
+    /// The patch set the compiled modules of the tool store are keyed by, when this engine is the one they were made for.
+    /// `None`: no compiled module of the store is looked up for it.
+    fn patch_set(&self, store: &Store) -> Option<String> {
+        let _ = store;
+        None
+    }
+    /// The folder in which the engine keeps its compiled modules, when it has one of its own. `None`: the one of Wasmer
+    /// (`WASMER_CACHE_DIR`, `WASMER_DIR`, the home folder).
+    fn cache_dir(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// The `wasmer` command line, started as a child process for each run.
@@ -71,6 +88,54 @@ impl Runtime for WasmerChild {
     fn program(&self) -> &Path {
         &self.program
     }
+
+    fn patch_set(&self, store: &Store) -> Option<String> {
+        runtime::patch_set_of(store, &self.program)
+    }
+}
+
+/// Which engine runs the guests: the `wasmer` of the tool store as a child process, or the Wasmer inside this program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Binary,
+    Embedded,
+}
+
+/// What runs the guests when nobody chose. The embedded engine becomes the default where it has passed the regress suite on x86-64 AND
+/// Arm (`azci regress run --engine <azci-wasmer>`), and not before.
+pub const DEFAULT: Choice = Choice::Binary;
+
+impl Choice {
+    /// The choice named in `AZCI_ENGINE` (`binary` or `embedded`); nothing named is the default.
+    pub fn parse(named: Option<&str>) -> Result<Choice, String> {
+        match named.map(str::trim) {
+            None | Some("") => Ok(DEFAULT),
+            Some("binary") => Ok(Choice::Binary),
+            Some("embedded") => Ok(Choice::Embedded),
+            Some(other) => Err(format!("AZCI_ENGINE={other}: the engines are binary and embedded")),
+        }
+    }
+}
+
+/// The engine for a job on `backend`. `wasmer` is the binary of the tool store, which stays the engine of everything the embedded one
+/// cannot run: an LLVM or a V8 job. A choice of `embedded` that this build cannot serve is an error, never a silent fall back.
+pub fn select(choice: Choice, backend: Backend, wasmer: PathBuf, store: &Store) -> Result<Box<dyn Runtime>, String> {
+    if choice == Choice::Embedded {
+        let engine = WasmerEmbedded::new(store)?;
+        if matches!(backend, Backend::Cranelift | Backend::Singlepass) {
+            return Ok(Box::new(engine));
+        }
+        eprintln!(
+            "AzCI: AZCI_ENGINE=embedded: the Wasmer inside AzCI has Cranelift and Singlepass, this job runs on {}: the Wasmer of the tool store runs it",
+            backend.name()
+        );
+    }
+    Ok(Box::new(WasmerChild::new(wasmer)))
+}
+
+/// [`select`] with the choice in `AZCI_ENGINE`.
+pub fn select_from_env(backend: Backend, wasmer: PathBuf, store: &Store) -> Result<Box<dyn Runtime>, String> {
+    select(Choice::parse(std::env::var("AZCI_ENGINE").ok().as_deref())?, backend, wasmer, store)
 }
 
 #[cfg(test)]

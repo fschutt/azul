@@ -252,13 +252,13 @@ fn a_wasmer_without_a_patch_set_is_said_for_a_program_and_for_a_package_and_anot
     for used in [&fixture.used, &package] {
         // a Wasmer that is not the one of the store: nobody is asked
         let mut said = Vec::new();
-        put(&fixture.store, Path::new("/wasmer"), Engine::Cranelift, used, &mut |line| said.push(line)).unwrap();
+        put(&fixture.store, &crate::engine::WasmerChild::new("/wasmer"), Engine::Cranelift, used, &mut |line| said.push(line)).unwrap();
         assert_eq!(said.len(), 1, "{said:?}");
         assert!(said[0].starts_with("program: no compiled module is looked up: this Wasmer is not a build of the tool store"), "{}", said[0]);
         // the folder is the one of Cranelift: a job on another engine gets no file
         for engine in [Engine::Singlepass, Engine::Llvm] {
             let mut said = Vec::new();
-            put(&fixture.store, Path::new("/wasmer"), engine, used, &mut |line| said.push(line)).unwrap();
+            put(&fixture.store, &crate::engine::WasmerChild::new("/wasmer"), engine, used, &mut |line| said.push(line)).unwrap();
             let line = format!(
                 "program: no compiled module is looked up: the modules of the store are those of Cranelift, and this job runs on {}",
                 engine.name()
