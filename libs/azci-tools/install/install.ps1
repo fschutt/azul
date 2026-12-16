@@ -16,6 +16,16 @@
 #   4. Fetch the program for this platform and compare its size and SHA-256 with the manifest.
 #   5. Copy the program into the install folder and print the next command.
 #
+# Processor levels:
+# - A manifest of format 2 lists, for an x86_64 platform, one file for each processor level (x86-64-v2, x86-64-v3, x86-64-v4):
+#   the last word of the file line names the level. The script asks Windows which features the processor has
+#   (IsProcessorFeaturePresent), takes the best level that the processor runs, and runs the downloaded file once with --version.
+#   When that run stops on an illegal instruction, the script says so in one line and takes the next lower level.
+# - Windows has a call for some features only. The levels and the features that are asked are written into this script from
+#   libs/azci/src/artifact.rs, where they exist once; the run of the file decides for the others.
+# - A manifest of format 1, and every file line without a level (arm64), names one file for the platform. The script installs it
+#   as it is and does not run it.
+#
 # Changes on this machine:
 # - It creates the install folder if it is missing and writes <program>.exe there. The default folder is
 #   %LOCALAPPDATA%\Programs\azlin. When the manifest has a serial, it also writes the file .<program>.serial
@@ -27,7 +37,8 @@
 # - It adds TLS 1.2 to the protocols that the current PowerShell session allows.
 # - It runs one downloaded program, azlin-verify, which reads the public key, the manifest and the signature,
 #   prints one line and contacts no one. It runs only after its SHA-256 matches the one in this script.
-#   The installed program is never run.
+# - For a file line with a processor level it also runs the downloaded program once with --version, after its size and SHA-256
+#   match the manifest. A file line without a level is never run.
 # - Started with iex, it leaves variables and functions in the session. Their names contain Azlin, so they do
 #   not clash with yours.
 #
@@ -53,11 +64,14 @@
 # - AZLIN_INSTALL_DIR is the install folder. The default is %LOCALAPPDATA%\Programs\azlin.
 # - AZLIN_INSTALL_PROGRAM is the program to install. The default is the one written into this script.
 # - AZLIN_INSTALL_PLATFORM is <arch>-<os> and replaces the detected system. It is meant for tests.
+# - AZLIN_INSTALL_CPUFEATURES is a comma-separated list of the numbers of IsProcessorFeaturePresent that the processor has, or the
+#   word unknown for a system that does not tell. It replaces the call to Windows and is meant for tests.
 # - PROCESSOR_ARCHITECTURE and PROCESSOR_ARCHITEW6432 name the processor. PATH and LOCALAPPDATA are only read.
 #
 # Exit status:
 # - 0 means the program is installed. 1 means an unexpected failure.
-# - 2 means this system or this copy cannot install (unsupported system, unfilled template).
+# - 2 means this system or this copy cannot install (unsupported system, unfilled template, a processor that runs none of the files
+#   of the manifest).
 # - 3 means a file could not be fetched. 5 means a file could not be written into the install folder.
 # - 4 means a check failed (signature, SHA-256, size, manifest or serial). The install folder is unchanged.
 # - A script that runs as a file ends with this status. Started with iex, it does not close your window.
@@ -79,6 +93,8 @@ $AzlinKeyId = '__KEY_ID__'
 $AzlinSteps = 5
 $script:AzlinStep = 0
 $script:AzlinCode = 0
+
+__BASELINES__
 
 # Write-AzlinNote prints a message line.
 function Write-AzlinNote([string]$Text) { Write-Host $Text }
@@ -103,6 +119,29 @@ function Test-AzlinSerialLess([string]$Left, [string]$Right) {
   if ($hi.Length -eq 0) { $hi = '0' }
   if ($lo.Length -ne $hi.Length) { return ($lo.Length -lt $hi.Length) }
   return ([string]::CompareOrdinal($lo, $hi) -lt 0)
+}
+
+# Test-AzlinFeature tells whether the processor has the feature with this number for IsProcessorFeaturePresent. Without the call
+# (AZLIN_INSTALL_CPUFEATURES, for tests) the list of numbers in that variable answers; the word unknown makes it fail.
+function Test-AzlinFeature([int]$Code) {
+  if ($null -ne $env:AZLIN_INSTALL_CPUFEATURES) {
+    if ($env:AZLIN_INSTALL_CPUFEATURES -eq 'unknown') { throw 'the system does not tell the features of the processor' }
+    return ((',' + $env:AZLIN_INSTALL_CPUFEATURES + ',').Contains(',' + $Code + ','))
+  }
+  if (-not ('AzlinInstall.Cpu' -as [type])) {
+    Add-Type -Namespace AzlinInstall -Name Cpu -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool IsProcessorFeaturePresent(uint feature);'
+  }
+  return [AzlinInstall.Cpu]::IsProcessorFeaturePresent([uint32]$Code)
+}
+# Get-AzlinMissing returns the names of the features of a baseline that the processor lacks (an empty list when it runs the
+# baseline), or $null when the system does not tell.
+function Get-AzlinMissing($Baseline) {
+  $lacking = @()
+  foreach ($probe in $Baseline.Probes) {
+    try { $has = Test-AzlinFeature $probe[0] } catch { return $null }
+    if (-not $has) { $lacking += $probe[1] }
+  }
+  return ,$lacking
 }
 
 # Get-AzlinFile copies the file Name from the source to Dest. A file that cannot be fetched ends the install
@@ -228,18 +267,23 @@ function Install-Azlin {
     }
 
     # The signature verified, so the manifest can be read. Each field is checked before it is used.
-    # The first line must name the manifest format.
+    # The first line must name the manifest format: 1 (one file for each platform) or 2 (the file lines of an x86_64 platform name a
+    # processor level as their last word).
     $lines = [System.IO.File]::ReadAllLines($manifestPath)
-    if ($lines.Count -lt 1 -or $lines[0].TrimEnd() -ne 'azlin-install-manifest 1') { Stop-AzlinInstall 4 'the manifest has an unknown format' }
-    # Read the first program, version, serial and next lines, and the file line of this platform.
-    $manifestProgram = $null; $version = $null; $next = $null; $entry = $null; $manifestSerial = $null
+    $format = 0
+    if ($lines.Count -ge 1) {
+      if ($lines[0].TrimEnd() -ceq 'azlin-install-manifest 1') { $format = 1 } elseif ($lines[0].TrimEnd() -ceq 'azlin-install-manifest 2') { $format = 2 }
+    }
+    if ($format -eq 0) { Stop-AzlinInstall 4 'the manifest has an unknown format' }
+    # Read the first program, version, serial and next lines, and the file lines of this platform.
+    $manifestProgram = $null; $version = $null; $next = $null; $entries = @(); $manifestSerial = $null
     foreach ($line in $lines) {
       $words = $line.TrimEnd() -split ' '
       if ($words[0] -eq 'program' -and $null -eq $manifestProgram) { $manifestProgram = $words[1] }
       elseif ($words[0] -eq 'version' -and $null -eq $version) { $version = $words[1] }
       elseif ($words[0] -eq 'serial' -and $null -eq $manifestSerial) { if ($words.Count -eq 2) { $manifestSerial = $words[1] } else { $manifestSerial = 'bad' } }
       elseif ($words[0] -eq 'next' -and $null -eq $next) { $next = $line.TrimEnd().Substring(4).TrimStart() }
-      elseif ($words[0] -eq 'file' -and $words.Count -ge 5 -and $words[1] -eq $platform -and $null -eq $entry) { $entry = $words }
+      elseif ($words[0] -eq 'file' -and $words.Count -ge 2 -and $words[1] -eq $platform) { $entries += ,$words }
     }
     # The manifest must be for this program, so a signed manifest of another program is rejected.
     if ($manifestProgram -ne $AzlinProgram) { Stop-AzlinInstall 4 ("the manifest is for '" + $manifestProgram + "', not for '" + $AzlinProgram + "'") }
@@ -249,13 +293,55 @@ function Install-Azlin {
     if (-not $next) { $next = $AzlinProgram + ' --help' }
     if ($next -notmatch '^[\x20-\x7E]+$') { Stop-AzlinInstall 4 'the next command in the manifest has characters that are not text' }
     # A manifest without a file line for this platform has no build for it.
-    if ($null -eq $entry) { Stop-AzlinInstall 2 ('there is no build of ' + $AzlinProgram + ' for ' + $platform + ' yet') }
-    $file = $entry[2]; $wantSha = $entry[3]; $wantSize = $entry[4]
-    # The file name must have no slash and no leading dot, so it cannot refer to another path.
-    if ($file -notmatch '^[^/\\.][^/\\]*$') { Stop-AzlinInstall 4 ('the manifest names a file that is not a plain name: ' + $file) }
-    # The SHA-256 must be 64 lowercase hex digits, and the size must be digits.
-    if ($wantSha -cnotmatch '^[0-9a-f]{64}$') { Stop-AzlinInstall 4 'the manifest has a sha256 that is not 64 hex digits' }
-    if ($wantSize -notmatch '^[0-9]+$') { Stop-AzlinInstall 4 'the manifest has a size that is not a number' }
+    if ($entries.Count -eq 0) { Stop-AzlinInstall 2 ('there is no build of ' + $AzlinProgram + ' for ' + $platform + ' yet') }
+    # Each file line is "file <platform> <name> <sha256> <size> [<level>]". The name has no slash and no leading dot, so it cannot
+    # refer to another path; the SHA-256 is 64 lowercase hex digits; the size is digits; the level is a short name. $builds holds
+    # (name, sha256, size, level) for each file line, with the level - for a build that has none.
+    $builds = @()
+    $levelCount = 0
+    foreach ($words in $entries) {
+      if ($words.Count -ne 5 -and $words.Count -ne 6) { Stop-AzlinInstall 4 ('the manifest has a file line for ' + $platform + ' with ' + ($words.Count - 1) + ' words after file') }
+      $buildLevel = '-'
+      if ($words.Count -eq 6) { $buildLevel = $words[5]; $levelCount = $levelCount + 1 }
+      if ($words[2] -notmatch '^[^/\\.][^/\\]*$') { Stop-AzlinInstall 4 ('the manifest names a file that is not a plain name: ' + $words[2]) }
+      if ($words[3] -cnotmatch '^[0-9a-f]{64}$') { Stop-AzlinInstall 4 'the manifest has a sha256 that is not 64 hex digits' }
+      if ($words[4] -notmatch '^[0-9]+$') { Stop-AzlinInstall 4 'the manifest has a size that is not a number' }
+      if ($buildLevel -ne '-' -and $buildLevel -cnotmatch '^[a-z0-9-]{1,20}$') { Stop-AzlinInstall 4 ('the manifest names a processor level that is not a name: ' + $buildLevel) }
+      $builds += ,@($words[2], $words[3], $words[4], $buildLevel)
+    }
+    # A level is allowed in a manifest of format 2 only. The file lines of one platform all have one or none, and those of an x86_64
+    # platform have one in a manifest of format 2.
+    if ($levelCount -gt 0 -and $format -ne 2) { Stop-AzlinInstall 4 'the manifest has a processor level in a file line, but its format is 1' }
+    if ($levelCount -gt 0 -and $levelCount -ne $builds.Count) { Stop-AzlinInstall 4 ('the manifest has file lines for ' + $platform + ' with and without a processor level') }
+    if ($platform.StartsWith('x86_64-') -and $format -eq 2 -and $levelCount -eq 0) { Stop-AzlinInstall 4 ('the manifest has a file line for ' + $platform + ' without a processor level') }
+
+    # Choose the builds to try, the best first. Without levels it is the first build. With levels, only an x86_64 platform has a
+    # table here: the builds of the levels that the processor runs, the best level first. A processor that does not tell its
+    # features gets the lowest level of the manifest, and the run of the file decides.
+    $try = @(,$builds[0])
+    if ($levelCount -gt 0) {
+      if (-not $platform.StartsWith('x86_64-')) { Stop-AzlinInstall 4 ('the manifest has processor levels for ' + $platform + ', which this script cannot pick from') }
+      $try = @()
+      $offered = $null
+      $offeredBuild = $null
+      $told = $true
+      foreach ($baseline in $AzlinBaselines) {
+        $found = $null
+        foreach ($build in $builds) { if ($build[3] -ceq $baseline.Name) { $found = $build; break } }
+        if ($null -eq $found) { continue }
+        $offered = $baseline
+        $offeredBuild = $found
+        $lacks = Get-AzlinMissing $baseline
+        if ($null -eq $lacks) { $told = $false } elseif ($lacks.Count -eq 0) { $try += ,$found }
+      }
+      if ($null -eq $offered) { Stop-AzlinInstall 4 'the manifest names no processor level that this script knows' }
+      if (-not $told) {
+        Write-AzlinNote ('azlin install: this system does not tell the features of the processor, so ' + $offered.Name + ' is tried first')
+        $try = @(,$offeredBuild)
+      } elseif ($try.Count -eq 0) {
+        Stop-AzlinInstall 2 ('this processor runs no build of ' + $AzlinProgram + ': the lowest is ' + $offered.Name + ', and the processor lacks ' + ((Get-AzlinMissing $offered) -join ' '))
+      }
+    }
 
     # Choose the install folder. AZLIN_INSTALL_DIR replaces the default, %LOCALAPPDATA%\Programs\azlin.
     if ($env:AZLIN_INSTALL_DIR) {
@@ -283,14 +369,39 @@ function Install-Azlin {
     }
 
     # step 4: fetch the program and compare its size and SHA-256 with the manifest. A damaged or replaced file
-    # fails here, before anything is installed.
-    Write-AzlinStep ('fetching ' + $AzlinProgram + ' ' + $version + ' for ' + $platform + ' and checking its sha256')
-    $programPath = Join-Path $tmp 'program'
-    Get-AzlinFile $source ($AzlinProgram + '/' + $file) $programPath
-    $gotSize = (Get-Item -LiteralPath $programPath).Length
-    if ([string]$gotSize -ne $wantSize) { Stop-AzlinInstall 4 ($file + ' has ' + $gotSize + ' bytes, the manifest says ' + $wantSize) }
-    $got = Get-AzlinSha256 $programPath
-    if ($got -ne $wantSha) { Stop-AzlinInstall 4 ($file + ' has the sha256 ' + $got + ', the manifest says ' + $wantSha) }
+    # fails here, before anything is installed. A build with a processor level is also run once with --version. When it stops on an
+    # illegal instruction (the status 0xC000001D on Windows, 132 on Unix), the next build of $try is taken, the next lower level.
+    if ($try[0][3] -eq '-') { Write-AzlinStep ('fetching ' + $AzlinProgram + ' ' + $version + ' for ' + $platform + ' and checking its sha256') }
+    else { Write-AzlinStep ('fetching ' + $AzlinProgram + ' ' + $version + ' for ' + $platform + ' (' + $try[0][3] + ') and checking its sha256') }
+    $programPath = Join-Path $tmp ('program' + $exe)
+    $failed = $null
+    $chosen = $false
+    foreach ($build in $try) {
+      $file = $build[0]; $wantSha = $build[1]; $wantSize = $build[2]; $level = $build[3]
+      if ($null -ne $failed) { Write-AzlinNote ('azlin install: ' + $AzlinProgram + ' for ' + $failed + ' stopped on an illegal instruction; taking ' + $level) }
+      Get-AzlinFile $source ($AzlinProgram + '/' + $file) $programPath
+      $gotSize = (Get-Item -LiteralPath $programPath).Length
+      if ([string]$gotSize -ne $wantSize) { Stop-AzlinInstall 4 ($file + ' has ' + $gotSize + ' bytes, the manifest says ' + $wantSize) }
+      $got = Get-AzlinSha256 $programPath
+      if ($got -ne $wantSha) { Stop-AzlinInstall 4 ($file + ' has the sha256 ' + $got + ', the manifest says ' + $wantSha) }
+      if ($level -eq '-') { $chosen = $true; break }
+      if ($unixHost) { & chmod 755 $programPath }
+      $run = New-Object System.Diagnostics.ProcessStartInfo
+      $run.FileName = $programPath
+      $run.Arguments = '--version'
+      $run.UseShellExecute = $false
+      $run.RedirectStandardOutput = $true
+      $run.RedirectStandardError = $true
+      try { $runProcess = [System.Diagnostics.Process]::Start($run) } catch { Stop-AzlinInstall 2 ('cannot run ' + $AzlinProgram + ' for ' + $level + ': ' + $_.Exception.Message) }
+      $runOut = $runProcess.StandardOutput.ReadToEnd()
+      $runErr = $runProcess.StandardError.ReadToEnd()
+      $runProcess.WaitForExit()
+      $code = $runProcess.ExitCode
+      if ($code -eq 0) { $chosen = $true; break }
+      if ($code -eq -1073741795 -or $code -eq 132) { $failed = $level; continue }
+      Stop-AzlinInstall 2 ($AzlinProgram + ' for ' + $level + ' stops with exit ' + $code + ' when it runs here: ' + (($runErr -split "`n")[0]).Trim())
+    }
+    if (-not $chosen) { Stop-AzlinInstall 2 ('this processor runs no build of ' + $AzlinProgram + ': ' + $failed + ' stopped on an illegal instruction') }
 
     # step 5: put the program in place. It is copied under a .new name in the install folder and then
     # renamed, so the final name never holds a half-written program.

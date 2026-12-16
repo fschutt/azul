@@ -34,7 +34,8 @@
 //   GET /install/<program>/manifest              the signed manifest of the highest serial that has a manifest
 //   GET /install/<program>/manifest.sig            and a signature: rows (<program>-install, <serial>, manifest)
 //                                                and (<program>-install, <serial>, manifest.sig)
-//   GET /install/<program>/<program>-<platform>[.exe]   the program: row (<program>, <serial>, <target>) of that serial
+//   GET /install/<program>/<program>-<platform>[-<level>][.exe]   the program: row (<program>, <serial>, <target>) of that serial;
+//                                                the target of a file with a processor level (x86-64-v2, ...) ends with -<level>
 //
 // Only rows that are stored as they are (identity) are sent, whole: a customer has curl and a hash tool,
 // nothing that unpacks. The Worker checks no signature; the script does, with the key it holds.
@@ -50,19 +51,12 @@ import pins from "../install/check-tools.json" with { type: "json" };
 import hosts from "../install/hosts.json" with { type: "json" };
 import checkScript from "./check-script.json" with { type: "json" };
 import { checkPage } from "./check-page.mjs";
+import { rowTarget } from "./install-names.mjs";
 
 const MOST_BYTES = 1024 * 1024;
 const BLOB = /^\/v1\/blobs\/sha384-([0-9a-f]{96})$/;
 const CHECK_TOOL = /^\/install\/azlin-verify-([a-z0-9_]+-[a-z]+)(\.exe)?$/;
 const PROGRAM_FILE = /^\/install\/([a-z0-9-]{1,40})\/([A-Za-z0-9._-]{1,80})$/;
-// The target of a program row for each platform of a manifest.
-const TARGETS = {
-  "x86_64-linux": "x86_64-unknown-linux-musl",
-  "aarch64-linux": "aarch64-unknown-linux-musl",
-  "x86_64-macos": "x86_64-apple-darwin",
-  "aarch64-macos": "aarch64-apple-darwin",
-  "x86_64-windows": "x86_64-pc-windows-gnu",
-};
 // Chunk rows (512 KiB each) read with one request to the database: a program of 35 MB takes 17 of them.
 const CHUNKS_PER_QUERY = 4;
 const NOTHING = "There is nothing here.";
@@ -312,12 +306,13 @@ async function installFile(env, pathname) {
       "public, max-age=60",
     );
   }
-  const platform = name.startsWith(`${program}-`) ? name.slice(program.length + 1).replace(/\.exe$/, "") : "";
-  if (!Object.hasOwn(TARGETS, platform) || name.endsWith(".exe") !== platform.endsWith("-windows")) return plain(404, NOTHING);
+  // <program>-<platform>[-<level>][.exe]: the row of a file with a processor level has the level after its target.
+  const target = rowTarget(program, name);
+  if (target === null) return plain(404, NOTHING);
   return await send(
     env,
     "SELECT digest, size, chunks, encoding FROM tools WHERE name = ?1 AND version = ?2 AND target = ?3",
-    [program, serial, TARGETS[platform]],
+    [program, serial, target],
     "public, max-age=60",
   );
 }
@@ -382,7 +377,7 @@ const items = (list) => `<ul>\n${list.map(([id, label]) => `<li>${label} (<code>
 // the table made at the deploy, which checked them. Nothing of the request goes in, and the page has no script. Its one link to
 // another site is the CI file checker on the tools host, on the page of azci (the checker answers on the tools host only).
 function page(host, entry) {
-  const { program, keyId, builds } = entry;
+  const { program, keyId, builds, levels } = entry;
   const checker = program === "azci" ? `\n<p><a href="${CHECKER_URL}">Check a CI file: paste a workflow file and see which jobs azci can run.</a></p>` : "";
   const checked = PLATFORMS.filter(([id]) => Object.hasOwn(pins.tools, id));
   const works = checked.filter(([id]) => builds.includes(id));
@@ -425,6 +420,8 @@ function page(host, entry) {
 ${today.join("\n")}
 <h2>How the check works</h2>
 <p>The script downloads a manifest and its signature. The manifest lists the program file of each platform with its SHA-256 and its size. The script checks the signature with a public key that is written in the script itself. The release key id is <code>${keyId}</code>. A small check tool does the check, and the SHA-256 of that tool is written in the script too. The script reads the manifest only after the signature is good. Then it downloads the program for your platform and compares its SHA-256 and size with the manifest. If a check fails, the script installs no file. A manifest with a lower serial than the installed one is refused.</p>
+<h2>Processor levels</h2>
+<p>For x86_64 the manifest lists one file for each processor level: ${levels.map((level) => `<code>${level}</code>`).join(", ")}. The script reads the features of your processor and takes the best level that it runs. It runs the downloaded file once with <code>--version</code>. If that file stops on an illegal instruction, the script says so in one line and takes the next lower level.</p>
 </body>
 </html>
 `;

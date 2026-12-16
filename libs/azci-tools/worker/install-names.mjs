@@ -1,0 +1,28 @@
+// install-names.mjs: the row of the tool store that a file name of the install source stands for.
+//
+//   GET /install/<program>/<program>-<platform>[-<level>][.exe]
+//
+// <platform> is one of the platforms of a manifest. <level> is the processor level of an x86_64 file (x86-64-v2 and up, the
+// baselines of libs/azci/src/artifact.rs); the row of such a file has the level after its target.
+
+// The target of a program row for each platform of a manifest.
+const TARGETS = {
+  "x86_64-linux": "x86_64-unknown-linux-musl",
+  "aarch64-linux": "aarch64-unknown-linux-musl",
+  "x86_64-macos": "x86_64-apple-darwin",
+  "aarch64-macos": "aarch64-apple-darwin",
+  "x86_64-windows": "x86_64-pc-windows-gnu",
+};
+// The platform of a file name and its processor level, if it has one: x86_64-linux-x86-64-v3 is (x86_64-linux, x86-64-v3).
+const PLATFORM_NAME = /^(.+?)(?:-(x86-64-v[2-9]))?$/;
+
+// The target of the row for the file `name` of `program`, or null when the name is no file of the source.
+export function rowTarget(program, name) {
+  if (!name.startsWith(`${program}-`)) return null;
+  const named = PLATFORM_NAME.exec(name.slice(program.length + 1).replace(/\.exe$/, ""));
+  const platform = named?.[1] ?? "";
+  const level = named?.[2];
+  if (!Object.hasOwn(TARGETS, platform) || name.endsWith(".exe") !== platform.endsWith("-windows")) return null;
+  if (level !== undefined && !platform.startsWith("x86_64-")) return null;
+  return level === undefined ? TARGETS[platform] : `${TARGETS[platform]}-${level}`;
+}

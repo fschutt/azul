@@ -249,6 +249,23 @@ async function checkInstallFiles() {
   for (const path of ["/install/azlin-verify-x86_64-linux.exe", "/install/azlin-verify-nothing-linux", "/install/a/b/c", "/install/", "/install/AZCI/manifest"]) {
     assert.equal(await status(path), 404, `${path}: status`);
   }
+  // The row of a file name: a processor level goes after the target, for an x86_64 platform only.
+  const { rowTarget } = await import("./install-names.mjs");
+  const names = [
+    ["azci-x86_64-linux", "x86_64-unknown-linux-musl"],
+    ["azci-x86_64-linux-x86-64-v2", "x86_64-unknown-linux-musl-x86-64-v2"],
+    ["azci-x86_64-linux-x86-64-v4", "x86_64-unknown-linux-musl-x86-64-v4"],
+    ["azci-x86_64-macos-x86-64-v3", "x86_64-apple-darwin-x86-64-v3"],
+    ["azci-x86_64-windows-x86-64-v3.exe", "x86_64-pc-windows-gnu-x86-64-v3"],
+    ["azci-aarch64-linux", "aarch64-unknown-linux-musl"],
+    ["azci-aarch64-linux-x86-64-v2", null],
+    ["azci-x86_64-linux-x86-64-v1", null],
+    ["azci-x86_64-windows", null],
+    ["azci-x86_64-linux.exe", null],
+    ["other-x86_64-linux", null],
+  ];
+  for (const [name, want] of names) assert.equal(rowTarget("azci", name), want, `the row of ${name}`);
+  assert.equal(await status("/install/azci/azci-aarch64-linux-x86-64-v2"), 404, "a level on an arm64 name: status");
   const programs = new Set(index.tools.filter((row) => row.name.endsWith("-install")).map((row) => row.name.slice(0, -"-install".length)));
   for (const program of programs) {
     const serials = new Map();
@@ -262,7 +279,10 @@ async function checkInstallFiles() {
     assert.equal(manifest.status, 200, `${program}/manifest: status`);
     const text = (await whole(manifest)).toString("utf8");
     const lines = text.split("\n");
-    assert.equal(lines[0], "azlin-install-manifest 1", `${program}/manifest: first line`);
+    assert.ok(["azlin-install-manifest 1", "azlin-install-manifest 2"].includes(lines[0]), `${program}/manifest: first line`);
+    // Format 2 has a processor level as the last word of each x86_64 file line and of no other; format 1 has none.
+    const fileLines = lines.filter((l) => l.startsWith("file ")).map((l) => l.split(" "));
+    assert.ok(fileLines.every((words) => (lines[0].endsWith(" 2") && words[1].startsWith("x86_64-") ? words.length === 6 && /^x86-64-v[2-9]$/.test(words[5]) : words.length === 5)), `${program}/manifest: the level words of the file lines`);
     assert.ok(text.endsWith("\n") && !text.includes("\r"), `${program}/manifest: line ends`);
     assert.ok(lines.includes(`serial ${highest}`), `${program}/manifest: the serial line is not the highest serial ${highest} of the rows`);
     const signature = await get(`/install/${program}/manifest.sig`);
@@ -283,7 +303,7 @@ async function checkInstallFiles() {
 }
 
 async function checkInstall(keyFile, testKey) {
-  const { fill, hosts, pins } = await import("./make-install-scripts.mjs");
+  const { fill, hosts, pins, levels } = await import("./make-install-scripts.mjs");
   const NOTE = "this script holds a test key only; the release key is not made yet";
   const NOTHING = "There is nothing here.\n";
   const ONLY_GET = "Only GET is served here.\n";
@@ -346,6 +366,9 @@ async function checkInstall(keyFile, testKey) {
     assert.ok(page.includes(`<pre>irm https://${host}/install.ps1 | iex</pre>`), `${host}: the page shows no PowerShell command`);
     assert.ok(page.includes('href="/install.sh"') && page.includes('href="/install.ps1"'), `${host}: the page does not link the scripts`);
     assert.ok(page.includes(`<code>${keyId}</code>`) && page.includes(`Install ${program}`), `${host}: the page has no key id or program`);
+    // The processor levels come from BASELINES of libs/azci/src/artifact.rs (make-baselines.mjs), the lowest first.
+    const named = levels().map((level) => `<code>${level}</code>`).join(", ");
+    assert.ok(page.includes(`<h2>Processor levels</h2>`) && page.includes(`one file for each processor level: ${named}.`), `${host}: the page does not name the processor levels`);
     assert.ok(!/<script/i.test(page) && !/\son[a-z]+\s*=/i.test(page) && !/javascript:/i.test(page), `${host}: the page has a script or a handler`);
     assert.ok(!/<(link|img|iframe|object|embed|form|style)\b/i.test(page) && !/url\(/i.test(page), `${host}: the page loads something`);
     // The one link to another site is the CI file checker on the tools host, on the page of azci (it answers on the tools host only).

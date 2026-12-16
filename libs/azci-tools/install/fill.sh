@@ -13,6 +13,9 @@
 #                     of install/check-tools.json. A platform without a file gets "none": the script
 #                     then says there is no signed install for it.
 #
+# A line of the template that holds only __BASELINES__ is replaced by the baselines of x86_64 (the processor levels of the files in
+# a manifest): worker/make-baselines.mjs reads them from libs/azci/src/artifact.rs, so they exist once. That needs node.
+#
 # The release key is the owner's. A test makes its own key with azlin_sign keygen and throws it away.
 # The script prints one line at its start with the key id (the id that azlin_sign keygen prints), so that a person can
 # compare it with the id the owner publishes. With AZLIN_FILL_TEST_KEY=1 the line also says that it holds a test key only.
@@ -121,9 +124,19 @@ for platform in $PLATFORMS; do
   esac
 done
 
-sed "${SED_ARGS[@]}" "$TEMPLATE" > "$OUT"
+if grep -q '^__BASELINES__$' "$TEMPLATE"; then
+  case "$TEMPLATE" in
+    *.ps1) KIND=ps1 ;;
+    *) KIND=sh ;;
+  esac
+  command -v node > /dev/null 2>&1 || die "node is needed to write the baselines into $TEMPLATE"
+  BASELINES_PART="$(node "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../worker/make-baselines.mjs" "$KIND")" || die "make-baselines.mjs stopped"
+  sed "${SED_ARGS[@]}" "$TEMPLATE" | PART="$BASELINES_PART" awk '$0 == "__BASELINES__" { print ENVIRON["PART"]; next } { print }' > "$OUT"
+else
+  sed "${SED_ARGS[@]}" "$TEMPLATE" > "$OUT"
+fi
 
-if grep -nE '__(PUBLIC_KEY|KEY_ID|TOOLS_SOURCE|TEST_KEY_NOTE|VERIFY_SHA256_[a-z0-9_]+)__' "$OUT" > /dev/null; then
+if grep -nE '__(PUBLIC_KEY|KEY_ID|TOOLS_SOURCE|TEST_KEY_NOTE|BASELINES|VERIFY_SHA256_[a-z0-9_]+)__' "$OUT" > /dev/null; then
   rm -f -- "$OUT"
   die "a placeholder is left in the output (the template has one that fill.sh does not know)"
 fi

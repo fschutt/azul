@@ -16,6 +16,15 @@
 #   4. Fetch the program for this platform and compare its size and SHA-256 with the manifest.
 #   5. Copy the program into the install folder and print the next command.
 #
+# Processor levels:
+# - A manifest of format 2 lists, for an x86_64 platform, one file for each processor level (x86-64-v2, x86-64-v3, x86-64-v4):
+#   the last word of the file line names the level. The script reads the features of the processor (/proc/cpuinfo on Linux,
+#   sysctl on an Intel Mac), takes the best level that the processor runs, and runs the downloaded file once with --version.
+#   When that run stops on an illegal instruction, the script says so in one line and takes the next lower level.
+# - The levels and the names of their features are written into this script from libs/azci/src/artifact.rs, where they exist once.
+# - A manifest of format 1, and every file line without a level (arm64, a Mac with Apple silicon), names one file for the
+#   platform. The script installs it as it is and does not run it.
+#
 # Changes on this machine:
 # - It creates the install folder if it is missing and writes the program there (mode 755). The default folder
 #   is ~/.local/bin. When the manifest has a serial, it also writes .<program>.serial next to the program.
@@ -24,7 +33,8 @@
 # - It does not edit a shell profile or the PATH. If the install folder is not on the PATH, it prints a hint.
 # - It runs one downloaded program, azlin-verify, which reads the public key, the manifest and the signature,
 #   prints one line and contacts no one. It runs only after its SHA-256 matches the one in this script.
-#   The installed program is never run.
+# - For a file line with a processor level it also runs the downloaded program once with --version, after its size and SHA-256
+#   match the manifest. A file line without a level is never run.
 #
 # Chain of trust:
 # - TLS protects the connection to the host that served this script. Downloads are requested over https.
@@ -47,11 +57,13 @@
 # - AZLIN_INSTALL_DIR is the install folder. The default is $HOME/.local/bin.
 # - AZLIN_INSTALL_PROGRAM is the program to install. The default is the one written into this script.
 # - AZLIN_INSTALL_PLATFORM is <arch>-<os> and replaces the detected system. It is meant for tests.
+# - AZLIN_INSTALL_CPUINFO is a file in the format of /proc/cpuinfo that replaces it. It is meant for tests.
 # - TMPDIR is the folder for the temporary files. The default is /tmp.
 #
 # Exit status:
 # - 0 means the program is installed. 1 means an unexpected failure.
-# - 2 means this system or this copy cannot install (unsupported system, missing tool, unfilled template).
+# - 2 means this system or this copy cannot install (unsupported system, missing tool, unfilled template, a processor that runs
+#   none of the files of the manifest).
 # - 3 means a file could not be fetched. 5 means a file could not be written into the install folder.
 # - 4 means a check failed (signature, SHA-256, size, manifest or serial). The install folder is unchanged.
 #
@@ -159,6 +171,37 @@ serial_less() { # serial_less A B: A is lower than B
   fi
 }
 
+__BASELINES__
+
+# cpu_flags prints the features of this processor, one per line, in the names of /proc/cpuinfo. It prints no line when the system
+# does not tell them: Linux tells them in /proc/cpuinfo (AZLIN_INSTALL_CPUINFO names another file), an Intel Mac through sysctl.
+cpu_flags() {
+  local word
+  case "$PLATFORM" in
+    *-linux)
+      [ -r "${AZLIN_INSTALL_CPUINFO:-/proc/cpuinfo}" ] || return 0
+      awk -F: '$1 ~ /^(flags|Features)[ \t]*$/ { n = split($2, names, " "); for (i = 1; i <= n; i++) print names[i]; exit }' "${AZLIN_INSTALL_CPUINFO:-/proc/cpuinfo}"
+      ;;
+    *-macos)
+      for word in $(sysctl -n machdep.cpu.features machdep.cpu.leaf7_features machdep.cpu.extfeatures 2> /dev/null || true); do
+        mac_feature "$word"
+      done
+      ;;
+  esac
+  return 0
+}
+# missing_features BASELINE prints the features of the baseline that this processor lacks, on one line.
+# FLAGS holds the features of the processor, each one between spaces.
+missing_features() {
+  local need list=""
+  for need in $(baseline_needs "$1"); do
+    case "$FLAGS" in
+      *" $need "*) ;;
+      *) list="$list $need" ;;
+    esac
+  done
+  printf '%s' "${list# }"
+}
 # step 1: find the platform as <arch>-<os>, unless AZLIN_INSTALL_PLATFORM names it.
 # A shell on Windows (MinGW, MSYS or Cygwin) stops here and names install.ps1 in its message.
 if [ -n "${AZLIN_INSTALL_PLATFORM:-}" ]; then
@@ -271,8 +314,13 @@ if [ "$RC" != 0 ]; then
 fi
 
 # The signature verified, so the manifest can be read. Each field is checked before it is used.
-# The first line must name the manifest format.
-[ "$(sed -n '1p' "$TMP/manifest")" = "azlin-install-manifest 1" ] || die 4 "the manifest has an unknown format"
+# The first line must name the manifest format: 1 (one file for each platform) or 2 (the file lines of an x86_64 platform name a
+# processor level as their last word).
+case "$(sed -n '1p' "$TMP/manifest")" in
+  "azlin-install-manifest 1") FORMAT=1 ;;
+  "azlin-install-manifest 2") FORMAT=2 ;;
+  *) die 4 "the manifest has an unknown format" ;;
+esac
 # The manifest must be for this program, so a signed manifest of another program is rejected.
 MANIFEST_PROGRAM="$(awk '$1 == "program" { print $2; exit }' "$TMP/manifest")"
 [ "$MANIFEST_PROGRAM" = "$PROGRAM" ] || die 4 "the manifest is for '$MANIFEST_PROGRAM', not for '$PROGRAM'"
@@ -287,22 +335,75 @@ NEXT="$(awk '$1 == "next" { sub(/^next +/, ""); print; exit }' "$TMP/manifest")"
 case "$NEXT" in
   *[![:print:]]*) die 4 "the next command in the manifest has characters that are not text" ;;
 esac
-# Find the line for this platform (file <platform> <name> <sha256> <size>). Without it, there is no build.
-LINE="$(awk -v p="$PLATFORM" '$1 == "file" && $2 == p { print $3, $4, $5; exit }' "$TMP/manifest")"
-[ -n "$LINE" ] || die 2 "there is no build of $PROGRAM for $PLATFORM yet"
-read -r FILE WANT_SHA WANT_SIZE <<< "$LINE"
-# The file name must have no slash and no leading dot, so it cannot refer to another path.
-case "$FILE" in
-  '' | */* | .*) die 4 "the manifest names a file that is not a plain name: $FILE" ;;
+# Find the lines for this platform (file <platform> <name> <sha256> <size> [<level>]), one for each build. Without one, there is no
+# build. Each field is checked: the name has no slash and no leading dot, so it cannot refer to another path; the SHA-256 is 64
+# lowercase hex digits; the size is digits; the level is a short name. BUILDS holds "name sha256 size level" for each build, with
+# the level - for a build that has none.
+FILE_LINES="$(awk -v p="$PLATFORM" '$1 == "file" && $2 == p { print NF, $3, $4, $5, $6 }' "$TMP/manifest")"
+[ -n "$FILE_LINES" ] || die 2 "there is no build of $PROGRAM for $PLATFORM yet"
+BUILDS=""
+COUNT=0
+LEVELS=0
+while read -r FIELDS FILE WANT_SHA WANT_SIZE LEVEL; do
+  case "$FIELDS" in
+    5) LEVEL="-" ;;
+    6) LEVELS=$((LEVELS + 1)) ;;
+    *) die 4 "the manifest has a file line for $PLATFORM with $((FIELDS - 1)) words after 'file'" ;;
+  esac
+  case "$FILE" in
+    '' | */* | .*) die 4 "the manifest names a file that is not a plain name: $FILE" ;;
+  esac
+  case "$WANT_SHA" in
+    *[!0-9a-f]*) die 4 "the manifest has a sha256 that is not hex" ;;
+  esac
+  [ "${#WANT_SHA}" = 64 ] || die 4 "the manifest has a sha256 of the wrong length"
+  case "$WANT_SIZE" in
+    '' | *[!0-9]*) die 4 "the manifest has a size that is not a number" ;;
+  esac
+  case "$LEVEL" in
+    - ) ;;
+    '' | *[!a-z0-9-]*) die 4 "the manifest names a processor level that is not a name: $LEVEL" ;;
+  esac
+  [ "${#LEVEL}" -le 20 ] || die 4 "the manifest names a processor level that is not a name: $LEVEL"
+  BUILDS="$BUILDS$FILE $WANT_SHA $WANT_SIZE $LEVEL"$'\n'
+  COUNT=$((COUNT + 1))
+done <<< "$FILE_LINES"
+# A level is allowed in a manifest of format 2 only. The file lines of one platform all have one or none, and those of an x86_64
+# platform have one in a manifest of format 2.
+[ "$LEVELS" = 0 ] || [ "$FORMAT" = 2 ] || die 4 "the manifest has a processor level in a file line, but its format is 1"
+[ "$LEVELS" = 0 ] || [ "$LEVELS" = "$COUNT" ] || die 4 "the manifest has file lines for $PLATFORM with and without a processor level"
+case "$PLATFORM" in
+  x86_64-*) [ "$FORMAT" = 1 ] || [ "$LEVELS" != 0 ] || die 4 "the manifest has a file line for $PLATFORM without a processor level" ;;
 esac
-# The SHA-256 must be 64 lowercase hex digits, and the size must be digits.
-case "$WANT_SHA" in
-  *[!0-9a-f]*) die 4 "the manifest has a sha256 that is not hex" ;;
-esac
-[ "${#WANT_SHA}" = 64 ] || die 4 "the manifest has a sha256 of the wrong length"
-case "$WANT_SIZE" in
-  '' | *[!0-9]*) die 4 "the manifest has a size that is not a number" ;;
-esac
+
+# Choose the builds to try, the best first. Without levels it is the first build. With levels, only an x86_64 platform has a table
+# here: the builds of the levels that the processor runs, the best level first. A processor that does not tell its features gets
+# the lowest level of the manifest, and the run of the file decides.
+TRY="$(printf '%s' "$BUILDS" | head -n 1)"
+if [ "$LEVELS" != 0 ]; then
+  case "$PLATFORM" in
+    x86_64-*) ;;
+    *) die 4 "the manifest has processor levels for $PLATFORM, which this script cannot pick from" ;;
+  esac
+  FLAGS=" $(cpu_flags | tr '\n' ' ') "
+  TRY=""
+  OFFERED=""
+  for baseline in $BASELINES; do
+    line="$(printf '%s' "$BUILDS" | awk -v l="$baseline" '$4 == l { print; exit }')"
+    [ -z "$line" ] || OFFERED="$baseline"
+    if [ "$FLAGS" != "  " ] && [ -n "$line" ] && [ -z "$(missing_features "$baseline")" ]; then
+      TRY="$TRY$line"$'\n'
+    fi
+  done
+  if [ "$FLAGS" = "  " ]; then
+    [ -n "$OFFERED" ] || die 4 "the manifest names no processor level that this script knows"
+    note "azlin install: this system does not tell the features of the processor, so $OFFERED is tried first"
+    TRY="$(printf '%s' "$BUILDS" | awk -v l="$OFFERED" '$4 == l { print; exit }')"
+  elif [ -z "$TRY" ]; then
+    [ -n "$OFFERED" ] || die 4 "the manifest names no processor level that this script knows"
+    die 2 "this processor runs no build of $PROGRAM: the lowest is $OFFERED, and the processor lacks $(missing_features "$OFFERED")"
+  fi
+fi
 
 # Choose the install folder. AZLIN_INSTALL_DIR replaces the default, $HOME/.local/bin.
 if [ -n "${AZLIN_INSTALL_DIR:-}" ]; then
@@ -336,13 +437,44 @@ if [ -e "$SERIAL_FILE" ]; then
 fi
 
 # step 4: fetch the program and compare its size and SHA-256 with the manifest. A damaged or replaced file
-# fails here, before anything is installed.
-step "fetching $PROGRAM $VERSION for $PLATFORM and checking its sha256"
-fetch "$PROGRAM/$FILE" "$TMP/program"
-GOT_SIZE="$(wc -c < "$TMP/program" | tr -d ' ')"
-[ "$GOT_SIZE" = "$WANT_SIZE" ] || die 4 "$FILE has $GOT_SIZE bytes, the manifest says $WANT_SIZE"
-GOT="$(sha256_of "$TMP/program")"
-[ "$GOT" = "$WANT_SHA" ] || die 4 "$FILE has the sha256 $GOT, the manifest says $WANT_SHA"
+# fails here, before anything is installed. A build with a processor level is also run once with --version. When it stops on an
+# illegal instruction (the exit status 132), the next build of TRY is taken, which is the next lower level.
+FIRST_LEVEL="$(printf '%s' "$TRY" | awk 'NR == 1 { print $4 }')"
+if [ "$FIRST_LEVEL" = "-" ]; then
+  step "fetching $PROGRAM $VERSION for $PLATFORM and checking its sha256"
+else
+  step "fetching $PROGRAM $VERSION for $PLATFORM ($FIRST_LEVEL) and checking its sha256"
+fi
+FAILED=""
+CHOSEN=0
+while read -r FILE WANT_SHA WANT_SIZE LEVEL; do
+  [ -n "$FILE" ] || continue
+  if [ -n "$FAILED" ]; then
+    note "azlin install: $PROGRAM for $FAILED stopped on an illegal instruction; taking $LEVEL"
+  fi
+  fetch "$PROGRAM/$FILE" "$TMP/program"
+  GOT_SIZE="$(wc -c < "$TMP/program" | tr -d ' ')"
+  [ "$GOT_SIZE" = "$WANT_SIZE" ] || die 4 "$FILE has $GOT_SIZE bytes, the manifest says $WANT_SIZE"
+  GOT="$(sha256_of "$TMP/program")"
+  [ "$GOT" = "$WANT_SHA" ] || die 4 "$FILE has the sha256 $GOT, the manifest says $WANT_SHA"
+  if [ "$LEVEL" = "-" ]; then
+    CHOSEN=1
+    break
+  fi
+  chmod 755 "$TMP/program"
+  # The braces keep the message of the shell about a program that a signal stopped out of the output.
+  { "$TMP/program" --version > "$TMP/run.out" 2> "$TMP/run.err"; } 2> /dev/null && RC=0 || RC=$?
+  case "$RC" in
+    0)
+      CHOSEN=1
+      break
+      ;;
+    132) FAILED="$LEVEL" ;;
+    126 | 127) die 2 "cannot run $PROGRAM for $LEVEL: $(head -n 1 "$TMP/run.err") (if $TMP is mounted noexec, set TMPDIR to another folder)" ;;
+    *) die 2 "$PROGRAM for $LEVEL stops with exit $RC when it runs here: $(head -n 1 "$TMP/run.err")" ;;
+  esac
+done <<< "$TRY"
+[ "$CHOSEN" = 1 ] || die 2 "this processor runs no build of $PROGRAM: $FAILED stopped on an illegal instruction"
 
 # step 5: put the program in place. It is copied under a .new name in the install folder and then renamed, so
 # the final name never holds a half-written program.

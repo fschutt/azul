@@ -22,6 +22,9 @@
 #   7. azlin_sign: keygen looks at both paths first and leaves no secret behind; sign refuses a secret key file that
 #      others can read (Linux; Windows has no such mode) and an existing signature file.
 #
+# The manifests of this proof are of format 1 (one file for each platform): its programs are not run by the script. The files of
+# format 2, one for each processor level, are the proof of baseline-test.sh.
+#
 # Last line: RESULT | install proof | pass, or FAIL with the number of failed checks.
 set -uo pipefail
 export LC_ALL=C
@@ -245,7 +248,7 @@ mkdir -p "$SRC"
 cp "$VERIFY" "$SRC/azlin-verify-$PLATFORM$EXE"
 cp "$VERIFY" "$SRC/azlin-verify-$OTHER_PLATFORM$EXE"
 for program in azci azproxy; do
-  AZLIN_SIGN="$SIGN" bash "$HERE/make-manifest.sh" "$SRC" "$program" 0.0.0-proof 5 "$program --help" "$WORK/test.secret" "$PLATFORM=$WORK/fake-program" > "$WORK/make.log" 2>&1 \
+  AZLIN_MANIFEST_FORMAT=1 AZLIN_SIGN="$SIGN" bash "$HERE/make-manifest.sh" "$SRC" "$program" 0.0.0-proof 5 "$program --help" "$WORK/test.secret" "$PLATFORM=$WORK/fake-program" > "$WORK/make.log" 2>&1 \
     && ok "make-manifest.sh: $program (serial 5)" || { bad "make-manifest.sh: $program"; show "$WORK/make.log"; }
 done
 run_case "make-manifest.sh refuses to overwrite a manifest" 2 "never overwrites" env AZLIN_SIGN="$SIGN" bash "$HERE/make-manifest.sh" "$SRC" azci 0.0.0-proof 5 "x" "$WORK/test.secret" "$PLATFORM=$WORK/fake-program"
@@ -277,7 +280,7 @@ make_source() { # make_source NAME SERIAL PROGRAM_FILE
   local dir="$WORK/src-$1"
   mkdir -p "$dir"
   cp "$SRC/azlin-verify-$PLATFORM$EXE" "$dir/"
-  AZLIN_SIGN="$SIGN" bash "$HERE/make-manifest.sh" "$dir" azci 0.0.0-proof "$2" "azci --help" "$WORK/test.secret" "$PLATFORM=$3" > "$WORK/make.log" 2>&1 \
+  AZLIN_MANIFEST_FORMAT=1 AZLIN_SIGN="$SIGN" bash "$HERE/make-manifest.sh" "$dir" azci 0.0.0-proof "$2" "azci --help" "$WORK/test.secret" "$PLATFORM=$3" > "$WORK/make.log" 2>&1 \
     || { bad "make-manifest.sh for the source $1"; show "$WORK/make.log"; }
 }
 resign() { # resign FROM TO SED_SCRIPT: a copy of a source with its manifest edited and signed again with the test key

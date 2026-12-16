@@ -44,6 +44,9 @@ jobs:
       - name: Test the CI file checker, which needs no store and no secret
         run: node check-test.mjs
 
+      - name: Test that the install scripts take the file of the processor level, which needs no store and no secret
+        run: bash ../install/baseline-test.sh
+
       - name: Test against the tool store, which is only read
         if: env.HAS_READ_TOKEN == 'true'
         env:

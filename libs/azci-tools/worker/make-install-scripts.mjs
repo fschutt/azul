@@ -14,6 +14,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { baselines } from "./make-baselines.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const INSTALL = join(HERE, "..", "install");
@@ -35,6 +36,9 @@ export function builds(program) {
   }
   return list;
 }
+
+// The processor levels of x86_64 that the scripts pick from, the lowest first (BASELINES of libs/azci/src/artifact.rs): the front page names them.
+export const levels = () => baselines().x86.map((baseline) => baseline.name).reverse();
 
 // The check tools the scripts pin: install/check-tools.json, one sha256 per platform. A platform that is not there gets "none".
 export const pins = JSON.parse(readFileSync(join(INSTALL, "check-tools.json"), "utf8"));
@@ -68,7 +72,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const sh = fill("install.sh", program, keyFile, testKey);
     const keyId = /^KEY_ID="([0-9a-f]{32})"$/m.exec(sh)?.[1];
     if (!keyId) throw new Error(`the script of ${host} has no key id`);
-    table[host] = { program, keyId, builds: builds(program), sh, ps1: fill("install.ps1", program, keyFile, testKey) };
+    table[host] = { program, keyId, builds: builds(program), levels: levels(), sh, ps1: fill("install.ps1", program, keyFile, testKey) };
   }
   writeFileSync(join(HERE, "install-scripts.json"), `${JSON.stringify(table, null, 1)}\n`);
   const id = Object.values(table)[0].keyId;

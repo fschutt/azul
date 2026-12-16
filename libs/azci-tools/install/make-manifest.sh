@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # make-manifest.sh: writes the signed manifest of one program, and the program files next to it.
 #
-#   AZLIN_SIGN=PATH_TO_azlin_sign make-manifest.sh OUT_DIR PROGRAM VERSION SERIAL NEXT SECRET_FILE PLATFORM=FILE...
+#   AZLIN_SIGN=PATH_TO_azlin_sign make-manifest.sh OUT_DIR PROGRAM VERSION SERIAL NEXT SECRET_FILE PLATFORM[@LEVEL]=FILE...
 #
 #   OUT_DIR      the folder that install.sh and install.ps1 read as their local source; it gets
 #                OUT_DIR/PROGRAM/manifest, OUT_DIR/PROGRAM/manifest.sig and one file per platform
@@ -11,18 +11,32 @@
 #   NEXT         the text of the last line the install script prints: the next command for the user
 #   SECRET_FILE  the secret key of azlin_sign keygen (the release key is the owner's: a test uses a key
 #                of its own and throws it away)
-#   PLATFORM=FILE  the program for that platform (x86_64-linux, aarch64-linux, x86_64-macos,
+#   PLATFORM[@LEVEL]=FILE  the program for that platform (x86_64-linux, aarch64-linux, x86_64-macos,
 #                aarch64-macos, x86_64-windows, aarch64-windows); it is copied to
-#                OUT_DIR/PROGRAM/PROGRAM-PLATFORM (with .exe on Windows)
+#                OUT_DIR/PROGRAM/PROGRAM-PLATFORM[-LEVEL] (with .exe on Windows). A platform of x86_64
+#                takes a LEVEL, the processor level the file is built for (x86-64-v2, x86-64-v3 or
+#                x86-64-v4: the baselines of libs/azci/src/artifact.rs), and one file for each level;
+#                the install script takes the best level that the processor runs. Any other platform
+#                takes no LEVEL: one file.
 #
-# The manifest is text, signed as it is (the exact bytes) under the domain "azlin-install-manifest v1":
+# The manifest is text, signed as it is (the exact bytes) under the domain "azlin-install-manifest v1".
+# Format 2 is what this script writes:
 #
-#   azlin-install-manifest 1
+#   azlin-install-manifest 2
 #   program azci
-#   version 0.1.0
+#   version 0.1.1
 #   serial 7
 #   next azci --help
-#   file x86_64-linux azci-x86_64-linux <sha256> <size in bytes>
+#   file x86_64-linux azci-x86_64-linux-x86-64-v2 <sha256> <size in bytes> x86-64-v2
+#   file x86_64-linux azci-x86_64-linux-x86-64-v3 <sha256> <size in bytes> x86-64-v3
+#   file aarch64-linux azci-aarch64-linux <sha256> <size in bytes>
+#
+# AZLIN_MANIFEST_FORMAT=1 writes a manifest of format 1 instead (one file for each platform, no level): the tests of the install scripts use it to
+# check that a manifest of that format still installs. The default is 2.
+#
+# The file line has a last word, the level, on every file line of an x86_64 platform and on no other. Format 1 is the same
+# manifest without the last word (and with the first line azlin-install-manifest 1): the install scripts still read it and
+# install the file of the platform as it is. A script of format 1 refuses a manifest of format 2.
 #
 # The signature file is the signature set of azlin-crypto (suite 3, Ed25519 and ML-DSA-87).
 set -euo pipefail
@@ -42,6 +56,11 @@ NEXT="$5"
 SECRET_FILE="$6"
 shift 6
 SIGN="${AZLIN_SIGN:-}"
+FORMAT="${AZLIN_MANIFEST_FORMAT:-2}"
+case "$FORMAT" in
+  1 | 2) ;;
+  *) die "AZLIN_MANIFEST_FORMAT is 1 or 2, not '$FORMAT'" ;;
+esac
 
 [ -n "$SIGN" ] && [ -x "$SIGN" ] || die "AZLIN_SIGN must name the azlin_sign program"
 [ -f "$SECRET_FILE" ] || die "no secret key file: $SECRET_FILE"
@@ -75,26 +94,44 @@ mkdir -p "$DIR"
 
 MANIFEST="$DIR/manifest"
 {
-  printf 'azlin-install-manifest 1\n'
+  printf 'azlin-install-manifest %s\n' "$FORMAT"
   printf 'program %s\n' "$PROGRAM"
   printf 'version %s\n' "$VERSION"
   printf 'serial %s\n' "$SERIAL"
   printf 'next %s\n' "$NEXT"
 } > "$MANIFEST"
 
+SEEN=" "
 for entry in "$@"; do
-  platform="${entry%%=*}"
+  spec="${entry%%=*}"
   file="${entry#*=}"
-  [ "$platform" != "$entry" ] || die "'$entry' is not PLATFORM=FILE"
+  [ "$spec" != "$entry" ] || die "'$entry' is not PLATFORM[@LEVEL]=FILE"
+  platform="${spec%%@*}"
+  level=""
+  if [ "$platform" != "$spec" ]; then level="${spec#*@}"; fi
   case "$platform" in
-    x86_64-linux | aarch64-linux | x86_64-macos | aarch64-macos) name="$PROGRAM-$platform" ;;
-    x86_64-windows | aarch64-windows) name="$PROGRAM-$platform.exe" ;;
+    x86_64-linux | aarch64-linux | x86_64-macos | aarch64-macos) suffix="" ;;
+    x86_64-windows | aarch64-windows) suffix=".exe" ;;
     *) die "unknown platform '$platform'" ;;
   esac
+  case "$platform" in
+    x86_64-*) [ "$FORMAT" = 1 ] || [ -n "$level" ] || die "$platform needs a processor level: $platform@x86-64-v2=FILE" ;;
+    *) [ -z "$level" ] || die "$platform takes no processor level (got '$level')" ;;
+  esac
+  [ "$FORMAT" = 2 ] || [ -z "$level" ] || die "a manifest of format 1 has no processor levels (got '$level')"
+  case "$level" in
+    *[!a-z0-9-]*) die "the processor level '$level' has characters that are not allowed" ;;
+  esac
+  [ "${#level}" -le 20 ] || die "the processor level '$level' is longer than 20 characters"
+  case "$SEEN" in
+    *" $platform@$level "*) die "$platform${level:+ at $level} is there twice" ;;
+  esac
+  SEEN="$SEEN$platform@$level "
   [ -f "$file" ] || die "no program file for $platform: $file"
+  name="$PROGRAM-$platform${level:+-$level}$suffix"
   cp "$file" "$DIR/$name"
   size="$(wc -c < "$DIR/$name" | tr -d ' ')"
-  printf 'file %s %s %s %s\n' "$platform" "$name" "$(sha256_of "$DIR/$name")" "$size" >> "$MANIFEST"
+  printf 'file %s %s %s %s%s\n' "$platform" "$name" "$(sha256_of "$DIR/$name")" "$size" "${level:+ $level}" >> "$MANIFEST"
 done
 
 "$SIGN" sign "$SECRET_FILE" "$MANIFEST" "$DIR/manifest.sig"
