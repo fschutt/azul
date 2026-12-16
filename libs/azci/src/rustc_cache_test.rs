@@ -368,6 +368,36 @@ fn a_compile_is_kept_and_the_second_one_is_read_from_the_cache() {
 }
 
 #[test]
+fn the_crate_that_is_built_is_compiled_directly_and_a_dependency_is_kept() {
+    let b = Bench::new("primary");
+    let mut primary = b.config.clone();
+    primary.env.push(("CARGO_PRIMARY_PACKAGE".to_string(), "1".to_string()));
+    assert!(is_primary(&|name| primary.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())));
+    assert!(!is_primary(&|_| None) && !is_primary(&|_| Some("0".to_string())));
+    // the crate cargo was asked to build: rustc runs as it is, and no key, entry, row or line of the log is made
+    for round in 1..=2 {
+        assert_eq!(run_with(&primary, &b.chain, &b.args()), 0);
+        assert_eq!(b.compiles(), round);
+        assert!(b.outputs().iter().all(|f| f.exists()));
+        assert_eq!(b.chain.local.keys().len(), 0);
+        assert!(b.events().is_empty(), "{:?}", b.events());
+        assert!(b.config.meta_log().read(cache::now_s()).is_empty());
+    }
+    // the same crate as a dependency: compiled and kept (a workspace crate stays in the local cache, and the store sends none)
+    assert_eq!(b.run(), 0);
+    assert_eq!((b.compiles(), b.events()), (3, vec!["miss".to_string()]));
+    let keys = b.chain.local.keys();
+    assert_eq!(keys.len(), 1);
+    assert!(!b.chain.local.entry(&keys[0]).unwrap().unwrap().meta.registry);
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!((b.compiles(), b.events()), (3, vec!["miss".to_string(), "hit".to_string()]));
+    // a primary compile next to the entry leaves it as it is
+    assert_eq!(run_with(&primary, &b.chain, &b.args()), 0);
+    assert_eq!((b.compiles(), b.chain.local.keys().len()), (4, 1));
+}
+
+#[test]
 fn the_entry_says_who_made_it_and_holds_no_path_of_this_machine() {
     let b = Bench::new("producer");
     assert_eq!(b.run(), 0);

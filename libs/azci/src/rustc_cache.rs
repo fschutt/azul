@@ -11,6 +11,11 @@
 //! Only `lib` and `rlib` crates are cached, and only with `link`, `metadata` and `dep-info` outputs.
 //! Binaries, build scripts, proc macros, incremental compiles and crates that link a static native
 //! library pass through unchanged.
+//!
+//! The crate you build is compiled directly; its dependencies come from the cache. Cargo sets
+//! `CARGO_PRIMARY_PACKAGE=1` for the packages it was asked to build (named with `-p`, or chosen by the
+//! current folder), and the wrapper hands such a compile to rustc as it is: no key, no lookup, no entry,
+//! no row.
 
 use std::{
     collections::BTreeSet,
@@ -1074,6 +1079,11 @@ pub fn switch_of(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     get("AZCI_RUSTC_MEASURE").filter(|v| !matches!(v.as_str(), "" | "0" | "off"))
 }
 
+/// Cargo sets `CARGO_PRIMARY_PACKAGE=1` in the environment of the compile of a package it was asked to build.
+pub fn is_primary(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get("CARGO_PRIMARY_PACKAGE").is_some_and(|v| v == "1")
+}
+
 /// The wrapper, for a command line `<rustc> <arguments>`. Returns the exit code of rustc.
 pub fn wrapper(args: &[String]) -> u8 {
     // a compiler that refuses LTO gets the call without it, also for the cache and the list of inputs
@@ -1181,6 +1191,9 @@ fn macro_compile(config: &Config, args: &[String]) -> u8 {
 
 /// The wrapper with its stores given.
 pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
+    if is_primary(&|name| config.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())) {
+        return passthrough(args);
+    }
     let started = Instant::now();
     let name = args.iter().position(|a| a == "--crate-name").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
     if is_macro_compile(args) {
