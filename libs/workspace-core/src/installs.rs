@@ -100,7 +100,7 @@ pub struct InstallPlan {
 }
 
 impl InstallPlan {
-    /// What a terminal types for the same: `azproxy install --ssh ...` or `azci node add ...`. A key the app keeps has no file:
+    /// What a terminal types for the same: `azproxy install --ssh ...` or `azci install --ssh ...`. A key the app keeps has no file:
     /// the line names `KEYFILE` for the person to fill in.
     #[must_use]
     pub fn command(&self) -> String {
@@ -108,7 +108,7 @@ impl InstallPlan {
         let key = self.key_file.as_deref().unwrap_or("KEYFILE");
         match self.program {
             Program::Azproxy => Line::new("azproxy").word("install").flag("--ssh", &login).flag("--key", key).flag("--name", &self.name).flag("--host-key", &self.host_key).finish(),
-            Program::Azci => Line::new("azci").word("node").word("add").arg(&login).flag("--key", key).flag("--name", &self.name).flag("--host-key", &self.host_key).finish(),
+            Program::Azci => Line::new("azci").word("install").flag("--ssh", &login).flag("--key", key).flag("--name", &self.name).flag("--host-key", &self.host_key).finish(),
         }
     }
 
@@ -117,7 +117,7 @@ impl InstallPlan {
     pub fn check_command(&self) -> String {
         match self.program {
             Program::Azproxy => Line::new("azproxy").word("status").flag("--proxy", &self.name).finish(),
-            Program::Azci => Line::new("azci").word("node").word("ls").finish(),
+            Program::Azci => Line::new("azci").word("list").finish(),
         }
     }
 }

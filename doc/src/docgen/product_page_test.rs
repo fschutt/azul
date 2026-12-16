@@ -678,9 +678,9 @@ fn the_storage_page_has_a_section_for_each_block_an_image_column_for_each_pictur
 const COLUMN_CHARS: usize = 64;
 const COMMAND_CHARS: usize = 58;
 
-/// The blocks of /ci whose session is made up, because the commands or their outputs are not built yet. The page says nothing
-/// about it: an example is an example. The other sessions are the real outputs of the program.
-const MADE_UP_BLOCKS: [&str; 3] = ["Secrets", "After a push", "Agents"];
+/// The blocks of /ci whose session is an example: the command is real, the result is the one of a made-up project. The page
+/// marks no difference: an example is an example. The other sessions are the real outputs of the program.
+const MADE_UP_BLOCKS: [&str; 2] = ["Secrets", "Agents"];
 
 #[test]
 fn every_line_of_a_made_up_session_of_wasm_ci_fits_the_code_column_and_a_real_one_fits_the_limit_of_a_line() {
@@ -1349,15 +1349,15 @@ const CI_SECTIONS: [(&str, &str); 10] = [
     ("A workflow file", "azci inventory "),
     ("Cache", "azci cache stats"),
     ("Secrets", "azci run --secret "),
-    ("After a push", "azci install git-hook"),
-    ("Agents", "azci enable --agents"),
+    ("After a push", "azci run ci:push --on-push"),
+    ("Agents", "azci skill claude"),
 ];
 
 /// The verbs of `azci`: the commands of its help text, then the projected commands that an example shows.
 const AZCI_VERBS: &[&str] = &[
-    "setup", "run", "status", "wait", "log", "cancel", "files", "get", "split", "job", "inventory", "check", "plan", "export", "cache",
-    "tool", "node", "report", "metrics", "workaround", "explain", "native", "secret", "bench", "trace", "install", "enable", "repos",
-    "artifacts",
+    "run", "status", "wait", "logs", "cancel", "files", "get", "split", "job", "inventory", "check", "plan", "export", "cache", "tool", "node",
+    "report", "metrics", "workaround", "explain", "native", "secret", "bench", "trace", "install", "uninstall", "watch", "network", "join",
+    "leave", "mcp", "skill", "artifacts",
 ];
 
 /// The text a reader sees in the body of a page: what stands between `<main` and `</main>`, without scripts, styles and tags.
@@ -1478,8 +1478,8 @@ fn the_sessions_of_the_built_commands_are_the_real_outputs_and_no_session_shows_
     // the real format of a finished job and of a started one
     assert!(lines.contains(&"job 1: passed, 0.1 s"), "the line of `wait`");
     assert!(lines.contains(&"hello"), "the output of `log`");
-    // `workflow`, `mesh` and `join` are not built, and no output of a secret that leaks is built: no session shows them
-    for gone in ["azci workflow", "azci mesh", "azci join", "leaked:"] {
+    // the page shows only commands that azci has, and no session prints a secret
+    for gone in ["azci workflow", "azci mesh", "azci install git-hook", "azci enable", "azci repos", "azci setup", "leaked:"] {
         assert!(!lines.iter().any(|l| l.contains(gone)), "{gone}");
     }
 }
