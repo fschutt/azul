@@ -30,6 +30,10 @@ lan = ["dep:swarm-discovery", "dep:tokio"]
 # is built or listed in `help`. Local-network discovery only; the public relay is a named setting (off). Randomness for the keys: the OS
 # source of azlin-crypto.
 mesh = ["dep:iroh", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:tokio", "azlin-crypto/os-rng"]
+# Wasmer inside this program (src/engine_embedded.rs): the engine of the tool store as a library, started as a process of its own
+# (`AZCI_ENGINE=embedded`). Off unless asked for. Wasmer ends a guest by unwinding, so it needs `panic = "unwind"`: build it with
+# `cargo build --profile azci-embedded`; the release profile aborts and the build says so. Cranelift is the only compiler in it.
+embedded = ["dep:wasmer-cli"]
 
 [dependencies]
 # Secret stores, keys, scopes and encryption: the library AzWorkspace uses too.
@@ -76,6 +80,11 @@ tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-t
 iroh = { version = "1.2", default-features = false, features = ["tls-ring"], optional = true }
 iroh-mdns-address-lookup = { version = "0.6.1", optional = true }
 n0-future = { version = "0.3", optional = true }
+
+# The engine of the feature `embedded`: the fork of Wasmer that carries the ten patches of the tool store, at one commit (the tree of
+# `perf/azci-engine-v2-wip`: v7.6.0 and the patch files of libs/azci-tools/tools.json, patch set 10fc0183c323). The same features as the
+# engine of the store, without the ones that need LLVM or V8 at build time (llvm, napi-v8) and without the C API.
+wasmer-cli = { git = "https://github.com/fschutt/wasmer", rev = "0bde3329eccf9757d1f9137a4dec23867c074bf9", default-features = false, features = ["sys", "wat", "cranelift", "singlepass"], optional = true }
 
 # The disk (statvfs), the name of the machine, the memory (sysctlbyname) and the process groups are read with calls of the system,
 # not with `df`, `hostname`, `sysctl` and `kill`; macOS reads the processes of a step with libproc, not with `ps`.
