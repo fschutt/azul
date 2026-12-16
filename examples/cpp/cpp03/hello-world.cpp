@@ -9,13 +9,12 @@ struct MyDataModel {
 
 AZ_REFLECT(MyDataModel)
 
-ffi::Update on_click(ffi::RefAny data, ffi::CallbackInfo info);
+ffi::Update on_click(ffi::RefAny data, ffi::CallbackInfo);
 
-ffi::Dom layout(ffi::RefAny data, ffi::LayoutCallbackInfo info) {
-    (void)info;
-
+ffi::Dom layout(ffi::RefAny data, ffi::LayoutCallbackInfo) {
     RefAny data_wrapper(data);
-    const MyDataModel* d = MyDataModel_downcast_ref(data_wrapper);
+    const MyDataModel* d =
+        MyDataModel_downcast_ref(data_wrapper);
     if (!d) return Dom::create_body().release();
 
     char buffer[20];
@@ -24,7 +23,8 @@ ffi::Dom layout(ffi::RefAny data, ffi::LayoutCallbackInfo info) {
     Dom label = Dom::create_p_with_text(String(buffer))
         .with_css(String("font-size: 32px; margin: 0;"));
 
-    Button button = Button::create(String("Increase counter"))
+    String caption("Increase counter");
+    Button button = Button::create(caption)
         .with_button_type(ButtonType::Primary)
         .with_on_click(data_wrapper.clone(), on_click);
 
@@ -34,9 +34,7 @@ ffi::Dom layout(ffi::RefAny data, ffi::LayoutCallbackInfo info) {
         .release();
 }
 
-ffi::Update on_click(ffi::RefAny data, ffi::CallbackInfo info) {
-    (void)info;
-
+ffi::Update on_click(ffi::RefAny data, ffi::CallbackInfo) {
     RefAny data_wrapper(data);
     MyDataModel* d = MyDataModel_downcast_mut(data_wrapper);
     if (!d) return Update::DoNothing;
@@ -45,11 +43,11 @@ ffi::Update on_click(ffi::RefAny data, ffi::CallbackInfo info) {
 }
 
 int main() {
-    MyDataModel model;
-    model.counter = 5;
+    MyDataModel model = { 5 };
     RefAny data = MyDataModel_upcast(model);
 
-    WindowCreateOptions window = WindowCreateOptions::create(layout);
+    WindowCreateOptions window =
+        WindowCreateOptions::create(layout);
     App app = App::create(data, AppConfig::create());
     app.run(window);
     return 0;

@@ -5,17 +5,23 @@ class DataModel:
         self.counter = counter
 
 def layout(data, info):
-    label = (Dom.create_p_with_text(str(data.counter))
-             .with_css("font-size: 32px; margin: 0;"))
+    label = (
+        Dom.create_p_with_text(str(data.counter))
+        .with_css("font-size: 32px; margin: 0;")
+    )
 
-    button = (Button.create("Increase counter")
-              .with_on_click(data, on_click)
-              .dom()
-              .with_css("flex-grow: 1;"))
+    button = (
+        Button.create("Increase counter")
+        .with_on_click(data, on_click)
+        .dom()
+        .with_css("flex-grow: 1;")
+    )
 
-    return (Dom.create_body()
-            .with_child(label)
-            .with_child(button))
+    return (
+        Dom.create_body()
+        .with_child(label)
+        .with_child(button)
+    )
 
 def on_click(data, info):
     data.counter += 1

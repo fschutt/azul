@@ -3,7 +3,8 @@
 use azul::{
     callbacks::RenderImageCallbackInfo,
     css::{
-        AngleValue, ColorU, PhysicalSizeU32, PixelValue, StyleTransform, StyleTransformTranslate2D,
+        AngleValue, ColorU, PhysicalSizeU32, PixelValue,
+        StyleTransform, StyleTransformTranslate2D,
     },
     dom::RenderImageCallback,
     gl::Texture,
@@ -35,41 +36,41 @@ struct OpenGlAppState {
     stroke_vertex_buffer_id: Option<TessellatedGPUSvgNode>,
 }
 
-extern "C" fn layout(mut data: RefAny, _: LayoutCallbackInfo) -> Dom {
-    Dom::create_body()
-        .with_css(
-            "
-            background: linear-gradient(blue, black);
-            padding: 10px;
-        ",
-        )
-        .with_child(
-            Dom::create_image(ImageRef::callback(
-                RenderImageCallback::create(render_my_texture).to_core(),
-                data.clone(),
-            ))
-            .with_css(
-                "
-                flex-grow: 1;
-                border-radius: 50px;
-                box-sizing: border-box;
-                box-shadow: 0px 0px 10px black;
-            ",
-            )
-            .with_child(
-                Button::create("Button drawn on top of OpenGL!")
-                    .dom()
-                    .with_css(
-                        "
-                margin-top: 50px;
-                margin-left: 50px;
-            ",
-                    ),
-            ),
-        )
+const BODY_CSS: &str = "\
+    background: linear-gradient(blue, black); \
+    padding: 10px;";
+
+const IMAGE_CSS: &str = "\
+    flex-grow: 1; border-radius: 50px; \
+    box-sizing: border-box; \
+    box-shadow: 0px 0px 10px black;";
+
+const BUTTON_CSS: &str = "margin-top: 50px; margin-left: 50px;";
+
+extern "C" fn layout(
+    mut data: RefAny,
+    _: LayoutCallbackInfo,
+) -> Dom {
+    let callback =
+        RenderImageCallback::create(render_my_texture);
+    let button =
+        Button::create("Button drawn on top of OpenGL!")
+            .dom()
+            .with_css(BUTTON_CSS);
+    let image = Dom::create_image(ImageRef::callback(
+        callback.to_core(),
+        data.clone(),
+    ))
+    .with_css(IMAGE_CSS)
+    .with_child(button);
+
+    Dom::create_body().with_css(BODY_CSS).with_child(image)
 }
 
-extern "C" fn render_my_texture(mut data: RefAny, mut info: RenderImageCallbackInfo) -> ImageRef {
+extern "C" fn render_my_texture(
+    mut data: RefAny,
+    mut info: RenderImageCallbackInfo,
+) -> ImageRef {
     let size = info.get_bounds().get_physical_size();
     let invalid = ImageRef::null_image(
         size.width as usize,
@@ -93,8 +94,10 @@ fn render_my_texture_inner(
     let data = &mut *data;
 
     let gl_context = info.get_gl_context().into_option()?;
-    let fill_vertex_buffer = data.fill_vertex_buffer_id.as_ref()?;
-    let stroke_vertex_buffer = data.stroke_vertex_buffer_id.as_ref()?;
+    let fill_vertex_buffer =
+        data.fill_vertex_buffer_id.as_ref()?;
+    let stroke_vertex_buffer =
+        data.stroke_vertex_buffer_id.as_ref()?;
     let rotation_deg = data.rotation_deg;
     let mut texture = Texture::allocate_rgba8(
         gl_context.clone(),
@@ -109,11 +112,15 @@ fn render_my_texture_inner(
         texture_size,
         ColorU::from_str("#cc00cc"),
         vec![
-            StyleTransform::Translate(StyleTransformTranslate2D {
-                x: PixelValue::percent(50.0),
-                y: PixelValue::percent(50.0),
-            }),
-            StyleTransform::Rotate(AngleValue::deg(rotation_deg)),
+            StyleTransform::Translate(
+                StyleTransformTranslate2D {
+                    x: PixelValue::percent(50.0),
+                    y: PixelValue::percent(50.0),
+                },
+            ),
+            StyleTransform::Rotate(AngleValue::deg(
+                rotation_deg,
+            )),
         ],
     );
 
@@ -121,7 +128,9 @@ fn render_my_texture_inner(
         TessellatedGPUSvgNode::clone(stroke_vertex_buffer),
         texture_size,
         ColorU::from_str("#158DE3"),
-        vec![StyleTransform::Rotate(AngleValue::deg(rotation_deg))],
+        vec![StyleTransform::Rotate(AngleValue::deg(
+            rotation_deg,
+        ))],
     );
 
     texture.apply_fxaa();
@@ -129,27 +138,38 @@ fn render_my_texture_inner(
     Some(ImageRef::gl_texture(texture))
 }
 
-extern "C" fn startup_window(mut data: RefAny, mut info: CallbackInfo) -> Update {
+extern "C" fn startup_window(
+    mut data: RefAny,
+    mut info: CallbackInfo,
+) -> Update {
     let _ = startup_window_inner(&mut data, &mut info);
     Update::DoNothing
 }
 
-fn startup_window_inner(data: &mut RefAny, info: &mut CallbackInfo) -> Option<()> {
+fn startup_window_inner(
+    data: &mut RefAny,
+    info: &mut CallbackInfo,
+) -> Option<()> {
     {
-        let mut state = data.downcast_mut::<OpenGlAppState>()?;
-        let fill_vertex_buffer = state.fill_vertices_to_upload.take()?;
-        let stroke_vertex_buffer = state.stroke_vertices_to_upload.take()?;
+        let mut state =
+            data.downcast_mut::<OpenGlAppState>()?;
+        let fill_vertex_buffer =
+            state.fill_vertices_to_upload.take()?;
+        let stroke_vertex_buffer =
+            state.stroke_vertices_to_upload.take()?;
         let gl_context = info.get_gl_context().into_option()?;
 
-        state.fill_vertex_buffer_id = Some(TessellatedGPUSvgNode::create(
-            fill_vertex_buffer,
-            gl_context.clone(),
-        ));
+        state.fill_vertex_buffer_id =
+            Some(TessellatedGPUSvgNode::create(
+                fill_vertex_buffer,
+                gl_context.clone(),
+            ));
 
-        state.stroke_vertex_buffer_id = Some(TessellatedGPUSvgNode::create(
-            stroke_vertex_buffer,
-            gl_context,
-        ));
+        state.stroke_vertex_buffer_id =
+            Some(TessellatedGPUSvgNode::create(
+                stroke_vertex_buffer,
+                gl_context,
+            ));
     }
 
     let timer_id = TimerId::unique();
@@ -165,8 +185,46 @@ fn startup_window_inner(data: &mut RefAny, info: &mut CallbackInfo) -> Option<()
     Some(())
 }
 
+fn project(point: &[f32; 2]) -> SvgPoint {
+    let mut current = SvgPoint {
+        x: point[0],
+        y: point[1],
+    };
+    current.x -= 13.804483;
+    current.y -= 51.05274;
+    current.x *= 50000.0;
+    current.y *= 50000.0;
+    current.x += 700.0;
+    current.y += 700.0;
+    current.x *= 2.0;
+    current.y *= 2.0;
+    current
+}
+
+fn ring_path(ring: &[[f32; 2]]) -> SvgPath {
+    let mut last: Option<SvgPoint> = None;
+    SvgPath {
+        items: ring
+            .iter()
+            .filter_map(|i| {
+                let last_point = last;
+                let current = project(i);
+                last = Some(current);
+                let last_point = last_point?;
+
+                Some(SvgPathElement::Line(SvgLine {
+                    start: last_point,
+                    end: current,
+                }))
+            })
+            .collect::<Vec<_>>()
+            .into(),
+    }
+}
+
 fn parse_multipolygons(data: &str) -> Vec<SvgMultiPolygon> {
-    let parsed: Vec<Dataset> = match serde_json::from_str(data) {
+    let parsed: Vec<Dataset> = match serde_json::from_str(data)
+    {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Error parsing JSON: {}", e);
@@ -179,46 +237,22 @@ fn parse_multipolygons(data: &str) -> Vec<SvgMultiPolygon> {
         .map(|p| SvgMultiPolygon {
             rings: p.coordinates[0]
                 .iter()
-                .map(|r| {
-                    let mut last: Option<SvgPoint> = None;
-                    SvgPath {
-                        items: r
-                            .iter()
-                            .filter_map(|i| {
-                                let last_point = last;
-
-                                let mut current = SvgPoint { x: i[0], y: i[1] };
-                                current.x -= 13.804483;
-                                current.y -= 51.05274;
-                                current.x *= 50000.0;
-                                current.y *= 50000.0;
-                                current.x += 700.0;
-                                current.y += 700.0;
-                                current.x *= 2.0;
-                                current.y *= 2.0;
-
-                                last = Some(current);
-                                let last_point = last_point?;
-
-                                Some(SvgPathElement::Line(SvgLine {
-                                    start: last_point,
-                                    end: current,
-                                }))
-                            })
-                            .collect::<Vec<_>>()
-                            .into(),
-                    }
-                })
+                .map(|r| ring_path(r))
                 .collect::<Vec<_>>()
                 .into(),
         })
         .collect()
 }
 
-extern "C" fn animate(mut timer_data: RefAny, _info: TimerCallbackInfo) -> TimerCallbackReturn {
+extern "C" fn animate(
+    mut timer_data: RefAny,
+    _info: TimerCallbackInfo,
+) -> TimerCallbackReturn {
     TimerCallbackReturn {
         should_terminate: TerminateTimer::Continue,
-        should_update: match timer_data.downcast_mut::<OpenGlAppState>() {
+        should_update: match timer_data
+            .downcast_mut::<OpenGlAppState>()
+        {
             Some(mut s) => {
                 s.rotation_deg += 1.0;
                 Update::RefreshDom
@@ -235,27 +269,37 @@ fn main() {
 
     println!("parsed {} multipolygons!", multipolygons.len());
 
-    let tessellated_fill: Vec<TessellatedSvgNode> = multipolygons
-        .iter()
-        .map(|mp| mp.tessellate_fill(SvgFillStyle::default()))
-        .collect();
+    let tessellated_fill: Vec<TessellatedSvgNode> =
+        multipolygons
+            .iter()
+            .map(|mp| {
+                mp.tessellate_fill(SvgFillStyle::default())
+            })
+            .collect();
 
-    let tessellated_fill_join = TessellatedSvgNode::from_nodes(tessellated_fill.as_slice().into());
+    let tessellated_fill_join = TessellatedSvgNode::from_nodes(
+        tessellated_fill.as_slice().into(),
+    );
 
     let mut stroke_style = SvgStrokeStyle::default();
     stroke_style.line_width = 4.0;
 
-    let tessellated_stroke: Vec<TessellatedSvgNode> = multipolygons
-        .iter()
-        .map(|mp| mp.tessellate_stroke(stroke_style))
-        .collect();
+    let tessellated_stroke: Vec<TessellatedSvgNode> =
+        multipolygons
+            .iter()
+            .map(|mp| mp.tessellate_stroke(stroke_style))
+            .collect();
 
     let tessellated_stroke_join =
-        TessellatedSvgNode::from_nodes(tessellated_stroke.as_slice().into());
+        TessellatedSvgNode::from_nodes(
+            tessellated_stroke.as_slice().into(),
+        );
 
     let data = RefAny::new(OpenGlAppState {
         fill_vertices_to_upload: Some(tessellated_fill_join),
-        stroke_vertices_to_upload: Some(tessellated_stroke_join),
+        stroke_vertices_to_upload: Some(
+            tessellated_stroke_join,
+        ),
         rotation_deg: 0.0,
 
         fill_vertex_buffer_id: None,
@@ -267,6 +311,7 @@ fn main() {
 
     let mut window = WindowCreateOptions::create(layout);
     window.window_state.flags.frame = WindowFrame::Maximized;
-    window.create_callback = Some(Callback::create(startup_window)).into();
+    window.create_callback =
+        Some(Callback::create(startup_window)).into();
     app.run(window);
 }

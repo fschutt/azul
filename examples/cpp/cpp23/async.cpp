@@ -1,5 +1,7 @@
 #include "azul23.hpp"
-#include <cstdio>
+#include <algorithm>
+#include <format>
+#include <string>
 #include <string_view>
 
 using namespace azul;
@@ -11,20 +13,31 @@ struct MapState {
     ThreadPool workers;
 };
 
-ffi::Update on_zoom_in(ffi::RefAny data, ffi::CallbackInfo info);
-ffi::Update on_zoom_out(ffi::RefAny data, ffi::CallbackInfo info);
+static constexpr auto ZOOM_BUTTON =
+    "width: 30px; height: 30px; line-height: 30px; "
+    "text-align: center; background: white; "
+    "color: #333333; border: 1px solid #b0b0b0; "
+    "border-radius: 6px; margin-right: 6px; "
+    "font-size: 18px; cursor: pointer;"sv;
+
+static ffi::EventFilter click() {
+    return EventFilter::hover(HoverEventFilter::MouseUp);
+}
 
 static Dom label(std::string_view text, std::string_view css) {
     return Dom::create_span_with_text(text).with_css(css);
 }
 
-static Dom zoom_button(std::string_view glyph, std::string_view name, RefAny data, AzCallbackType callback) {
-    return label(glyph,
-        "width: 30px; height: 30px; line-height: 30px; text-align: center; "
-        "background: white; color: #333333; border: 1px solid #b0b0b0; "
-        "border-radius: 6px; margin-right: 6px; font-size: 18px; cursor: pointer;"sv)
-        .with_callback(AzEventFilter_hover(AzHoverEventFilter_MouseUp), std::move(data), callback)
-        .with_accessibility_info(AccessibilityInfo::named(name, AccessibilityRole::PushButton));
+static Dom zoom_button(
+    std::string_view glyph,
+    std::string_view name,
+    RefAny data,
+    CallbackType callback) {
+    return label(glyph, ZOOM_BUTTON)
+        .with_callback(click(), std::move(data), callback)
+        .with_accessibility_info(AccessibilityInfo::named(
+            name,
+            AccessibilityRole::PushButton));
 }
 
 static ffi::Update change_zoom(ffi::RefAny data, float delta) {
@@ -32,16 +45,22 @@ static ffi::Update change_zoom(ffi::RefAny data, float delta) {
     auto* m = data_wrapper.downcast_mut<MapState>();
     if (!m) return Update::DoNothing;
     float zoom = m->viewport.zoom + delta;
-    if (zoom < 1.0f) zoom = 1.0f;
-    if (zoom > 14.0f) zoom = 14.0f;
-    m->viewport.zoom = zoom;
+    m->viewport.zoom = std::clamp(zoom, 1.0f, 14.0f);
     return Update::RefreshDom;
 }
 
-ffi::Update on_zoom_in(ffi::RefAny data, ffi::CallbackInfo info) { return change_zoom(data, 1.0f); }
-ffi::Update on_zoom_out(ffi::RefAny data, ffi::CallbackInfo info) { return change_zoom(data, -1.0f); }
+ffi::Update on_zoom_in(ffi::RefAny data, ffi::CallbackInfo) {
+    return change_zoom(data, 1.0f);
+}
 
-ffi::MapSetup on_map_mount(ffi::RefAny data, ffi::CallbackInfo info, ffi::MapSetup setup) {
+ffi::Update on_zoom_out(ffi::RefAny data, ffi::CallbackInfo) {
+    return change_zoom(data, -1.0f);
+}
+
+ffi::MapSetup on_map_mount(
+    ffi::RefAny data,
+    ffi::CallbackInfo,
+    ffi::MapSetup setup) {
     RefAny data_wrapper(data);
     MapSetup result(setup);
     auto* m = data_wrapper.downcast_ref<MapState>();
@@ -53,7 +72,7 @@ ffi::MapSetup on_map_mount(ffi::RefAny data, ffi::CallbackInfo info, ffi::MapSet
         .release();
 }
 
-ffi::Dom layout(ffi::RefAny data, ffi::LayoutCallbackInfo info) {
+ffi::Dom layout(ffi::RefAny data, ffi::LayoutCallbackInfo) {
     RefAny data_wrapper(data);
     auto* m = data_wrapper.downcast_ref<MapState>();
     if (!m) return Dom::create_body();
@@ -69,41 +88,65 @@ ffi::Dom layout(ffi::RefAny data, ffi::LayoutCallbackInfo info) {
         .dom()
         .with_css("width: 100%; height: 100%;"sv);
 
-    char zoom_text[64];
-    std::snprintf(zoom_text, sizeof(zoom_text), "vector tiles over HTTPS   -   zoom %.0f", (double)viewport.zoom);
+    std::string zoom_text = std::format(
+        "vector tiles over HTTPS   -   zoom {:.0f}",
+        viewport.zoom);
 
     Dom header = Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: center; "
-                  "padding: 10px 14px; background: #2f3b4f; color: white;"sv)
-        .with_child(label("Azul Maps"sv, "font-size: 17px; font-weight: bold; margin-right: 14px;"sv))
-        .with_child(label(zoom_text, "font-size: 12px; color: #c7d0dc;"sv));
+        .with_css("display: flex; flex-direction: row; "
+                  "align-items: center; padding: 10px 14px; "
+                  "background: #2f3b4f; color: white;"sv)
+        .with_child(label(
+            "Azul Maps"sv,
+            "font-size: 17px; font-weight: bold; "
+            "margin-right: 14px;"sv))
+        .with_child(label(
+            zoom_text,
+            "font-size: 12px; color: #c7d0dc;"sv));
 
     Dom controls = Dom::create_div()
-        .with_css("position: absolute; left: 12px; top: 12px; display: flex; flex-direction: row;"sv)
-        .with_child(zoom_button("+"sv, "Zoom in"sv, data_wrapper.clone(), on_zoom_in))
-        .with_child(zoom_button("-"sv, "Zoom out"sv, data_wrapper.clone(), on_zoom_out));
+        .with_css("position: absolute; left: 12px; top: 12px; "
+                  "display: flex; flex-direction: row;"sv)
+        .with_child(zoom_button(
+            "+"sv,
+            "Zoom in"sv,
+            data_wrapper.clone(),
+            on_zoom_in))
+        .with_child(zoom_button(
+            "-"sv,
+            "Zoom out"sv,
+            data_wrapper.clone(),
+            on_zoom_out));
 
     Dom frame = Dom::create_div()
-        .with_css("flex-grow: 1; margin: 12px; border-radius: 14px; overflow: hidden; "
-                  "border: 1px solid #c3cad4; background: #dfe5ec; position: relative;"sv)
+        .with_css("flex-grow: 1; margin: 12px; "
+                  "border-radius: 14px; overflow: hidden; "
+                  "border: 1px solid #c3cad4; "
+                  "background: #dfe5ec; position: relative;"sv)
         .with_child(std::move(map))
         .with_child(std::move(controls));
 
-    Dom footer = Dom::create_span_with_text(std::move(credit))
-        .with_css("padding: 6px 14px; background: #f7f9fb; border-top: 1px solid #d3d9e2; "
-                  "color: #55606e; font-size: 11px;"sv);
+    Dom footer = label(
+        credit,
+        "padding: 6px 14px; background: #f7f9fb; "
+        "border-top: 1px solid #d3d9e2; "
+        "color: #55606e; font-size: 11px;"sv);
 
     Dom body = Dom::create_body();
-    body = body.with_css("display: flex; flex-direction: column; height: 100%; margin: 0; padding: 0; "
-                         "background: #eef1f5; font-family: sans-serif;"sv);
+    body = body.with_css("display: flex; "
+                         "flex-direction: column; "
+                         "height: 100%; margin: 0; padding: 0; "
+                         "background: #eef1f5; "
+                         "font-family: sans-serif;"sv);
     body = body.with_child(std::move(header));
     body = body.with_child(std::move(frame));
     body = body.with_child(std::move(footer));
-    return std::move(body);
+    return body;
 }
 
 int main() {
-    ffi::MapViewport viewport = MapViewport::createDefault().release();
+    ffi::MapViewport viewport =
+        MapViewport::createDefault().release();
     viewport.centre_lat_deg = 48.2082;
     viewport.centre_lon_deg = 16.3738;
     viewport.zoom = 6.0f;
@@ -111,16 +154,18 @@ int main() {
     viewport.pitch_deg = 0.0f;
 
     MapState model = {
-        viewport,
-        HttpClient::create(HttpClientConfig::create()),
-        ThreadPool::create(4),
+        .viewport = viewport,
+        .tiles = HttpClient::create(HttpClientConfig::create()),
+        .workers = ThreadPool::create(4),
     };
     RefAny data = RefAny::create(std::move(model));
 
-    WindowCreateOptions window = WindowCreateOptions::create(layout);
-    window.inner().window_state.title = az_string_from_literal("Azul Maps");
-    window.inner().window_state.size.dimensions.width = 900.0f;
-    window.inner().window_state.size.dimensions.height = 620.0f;
+    WindowCreateOptions window =
+        WindowCreateOptions::create(layout);
+    auto& state = window.inner().window_state;
+    state.title = az_string_from_literal("Azul Maps");
+    state.size.dimensions.width = 900.0f;
+    state.size.dimensions.height = 620.0f;
 
     App app = App::create(std::move(data), AppConfig::create());
     app.run(std::move(window));

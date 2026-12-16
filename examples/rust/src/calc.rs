@@ -8,7 +8,10 @@ struct Calculator {
     clear_on_next_input: bool,
 }
 
-extern "C" fn layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+extern "C" fn layout(
+    mut data: RefAny,
+    _info: LayoutCallbackInfo,
+) -> Dom {
     let display_text = data
         .downcast_ref::<Calculator>()
         .map(|calc| calc.get_display())
@@ -18,58 +21,52 @@ extern "C" fn layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
         .with_css(DISPLAY_STYLE)
         .with_child(Dom::create_p_with_text(display_text));
 
-    let buttons = Dom::create_div()
-        .with_css(BUTTONS_STYLE)
-        .with_child(calc_button(&data, "C", CalcEvent::Clear, BUTTON_STYLE))
-        .with_child(calc_button(
-            &data,
-            "+/-",
-            CalcEvent::InvertSign,
-            BUTTON_STYLE,
-        ))
-        .with_child(calc_button(&data, "%", CalcEvent::Percent, BUTTON_STYLE))
-        .with_child(calc_button(
-            &data,
-            "÷",
-            CalcEvent::Operation(Operation::Divide),
-            OPERATOR_STYLE,
-        ))
-        .with_child(calc_button(&data, "7", CalcEvent::Digit('7'), BUTTON_STYLE))
-        .with_child(calc_button(&data, "8", CalcEvent::Digit('8'), BUTTON_STYLE))
-        .with_child(calc_button(&data, "9", CalcEvent::Digit('9'), BUTTON_STYLE))
-        .with_child(calc_button(
-            &data,
-            "×",
-            CalcEvent::Operation(Operation::Multiply),
-            OPERATOR_STYLE,
-        ))
-        .with_child(calc_button(&data, "4", CalcEvent::Digit('4'), BUTTON_STYLE))
-        .with_child(calc_button(&data, "5", CalcEvent::Digit('5'), BUTTON_STYLE))
-        .with_child(calc_button(&data, "6", CalcEvent::Digit('6'), BUTTON_STYLE))
-        .with_child(calc_button(
-            &data,
-            "-",
-            CalcEvent::Operation(Operation::Subtract),
-            OPERATOR_STYLE,
-        ))
-        .with_child(calc_button(&data, "1", CalcEvent::Digit('1'), BUTTON_STYLE))
-        .with_child(calc_button(&data, "2", CalcEvent::Digit('2'), BUTTON_STYLE))
-        .with_child(calc_button(&data, "3", CalcEvent::Digit('3'), BUTTON_STYLE))
-        .with_child(calc_button(
-            &data,
-            "+",
-            CalcEvent::Operation(Operation::Add),
-            OPERATOR_STYLE,
-        ))
-        .with_child(calc_button(&data, "0", CalcEvent::Digit('0'), ZERO_STYLE))
-        .with_child(calc_button(&data, ".", CalcEvent::Digit('.'), BUTTON_STYLE))
-        .with_child(calc_button(&data, "=", CalcEvent::Equals, OPERATOR_STYLE));
+    let mut buttons = Dom::create_div().with_css(BUTTONS_STYLE);
+    for (label, event, style) in KEYS.iter() {
+        buttons.add_child(calc_button(
+            &data, label, *event, style,
+        ));
+    }
 
     Dom::create_div()
         .with_css(CALCULATOR_STYLE)
         .with_child(display)
         .with_child(buttons)
 }
+
+static KEYS: &[(&str, CalcEvent, &str)] = &[
+    ("C", CalcEvent::Clear, BUTTON_STYLE),
+    ("+/-", CalcEvent::InvertSign, BUTTON_STYLE),
+    ("%", CalcEvent::Percent, BUTTON_STYLE),
+    (
+        "÷",
+        CalcEvent::Operation(Operation::Divide),
+        OPERATOR_STYLE,
+    ),
+    ("7", CalcEvent::Digit('7'), BUTTON_STYLE),
+    ("8", CalcEvent::Digit('8'), BUTTON_STYLE),
+    ("9", CalcEvent::Digit('9'), BUTTON_STYLE),
+    (
+        "×",
+        CalcEvent::Operation(Operation::Multiply),
+        OPERATOR_STYLE,
+    ),
+    ("4", CalcEvent::Digit('4'), BUTTON_STYLE),
+    ("5", CalcEvent::Digit('5'), BUTTON_STYLE),
+    ("6", CalcEvent::Digit('6'), BUTTON_STYLE),
+    (
+        "-",
+        CalcEvent::Operation(Operation::Subtract),
+        OPERATOR_STYLE,
+    ),
+    ("1", CalcEvent::Digit('1'), BUTTON_STYLE),
+    ("2", CalcEvent::Digit('2'), BUTTON_STYLE),
+    ("3", CalcEvent::Digit('3'), BUTTON_STYLE),
+    ("+", CalcEvent::Operation(Operation::Add), OPERATOR_STYLE),
+    ("0", CalcEvent::Digit('0'), ZERO_STYLE),
+    (".", CalcEvent::Digit('.'), BUTTON_STYLE),
+    ("=", CalcEvent::Equals, OPERATOR_STYLE),
+];
 
 const CALCULATOR_STYLE: &str = "
     height: 100%;
@@ -140,18 +137,23 @@ enum Operation {
     Divide,
 }
 
-extern "C" fn on_button_click(mut data: RefAny, _info: CallbackInfo) -> Update {
-    let mut button_data = match data.downcast_mut::<ButtonData>() {
-        Some(d) => d,
-        None => return Update::DoNothing,
-    };
+extern "C" fn on_button_click(
+    mut data: RefAny,
+    _info: CallbackInfo,
+) -> Update {
+    let mut button_data =
+        match data.downcast_mut::<ButtonData>() {
+            Some(d) => d,
+            None => return Update::DoNothing,
+        };
 
     let event = button_data.event.clone();
 
-    let mut calc = match button_data.calc.downcast_mut::<Calculator>() {
-        Some(c) => c,
-        None => return Update::DoNothing,
-    };
+    let mut calc =
+        match button_data.calc.downcast_mut::<Calculator>() {
+            Some(c) => c,
+            None => return Update::DoNothing,
+        };
 
     match event {
         CalcEvent::Digit(d) => calc.input_digit(d),
@@ -187,11 +189,11 @@ impl Calculator {
         }
         if self.display == "0" && digit != '.' {
             self.display = digit.to_string();
-        } else if digit == '.' && self.display.contains('.') {
-        } else {
+        } else if digit != '.' || !self.display.contains('.') {
             self.display.push(digit);
         }
-        self.current_value = self.display.parse().unwrap_or(0.0);
+        self.current_value =
+            self.display.parse().unwrap_or(0.0);
     }
 
     fn set_operation(&mut self, op: Operation) {
@@ -276,7 +278,12 @@ struct ButtonData {
     event: CalcEvent,
 }
 
-fn calc_button(calc: &RefAny, label: &str, event: CalcEvent, style: &str) -> Dom {
+fn calc_button(
+    calc: &RefAny,
+    label: &str,
+    event: CalcEvent,
+    style: &str,
+) -> Dom {
     let button_data = RefAny::new(ButtonData {
         calc: calc.clone(),
         event,

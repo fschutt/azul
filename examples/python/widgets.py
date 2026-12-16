@@ -1,5 +1,7 @@
 from azul import *
 
+GAP = "margin-bottom:10px;"
+
 class WidgetShowcase:
     def __init__(self):
         self.enable_padding = True
@@ -9,128 +11,183 @@ class WidgetShowcase:
         self.text_input = ""
 
 def small(icon, label):
-    return RibbonItem.SmallButton(RibbonButton.create(icon, label))
+    return RibbonItem.SmallButton(
+        RibbonButton.create(icon, label)
+    )
 
 def menu(icon, label):
-    return RibbonItem.SmallButton(RibbonButton.create(icon, label).with_arrow(RibbonArrow.Menu))
+    return RibbonItem.SmallButton(
+        RibbonButton.create(icon, label)
+        .with_arrow(RibbonArrow.Menu)
+    )
 
 def large(icon, label, arrow):
-    return RibbonItem.LargeButton(RibbonButton.create(icon, label).with_arrow(arrow))
+    return RibbonItem.LargeButton(
+        RibbonButton.create(icon, label).with_arrow(arrow)
+    )
 
 def stack(items, container):
     for item in items:
         container = container.with_item(item)
     return container
 
-def home_tab():
-    clipboard = (RibbonGroup.create("Clipboard")
-                 .with_item(large("content_paste", "Paste", RibbonArrow.Split))
-                 .with_item(RibbonItem.Column(stack([
-                     small("content_cut", "Cut"),
-                     small("content_copy", "Copy"),
-                     small("format_paint", "Format Painter"),
-                 ], RibbonColumn.create()))))
+def column(items):
+    return RibbonItem.Column(
+        stack(items, RibbonColumn.create())
+    )
 
-    font_top = RibbonItem.Row(stack([
+def row(items):
+    return RibbonItem.Row(
+        stack(items, RibbonRow.create())
+    )
+
+def clipboard_group():
+    paste = large("content_paste", "Paste", RibbonArrow.Split)
+    edits = column([
+        small("content_cut", "Cut"),
+        small("content_copy", "Copy"),
+        small("format_paint", "Format Painter"),
+    ])
+    return (
+        RibbonGroup.create("Clipboard")
+        .with_item(paste)
+        .with_item(edits)
+    )
+
+def font_group():
+    top = row([
         small("text_increase", ""),
         small("text_decrease", ""),
         menu("text_fields", ""),
         small("format_clear", ""),
-    ], RibbonRow.create()))
-    font_bottom = RibbonItem.Row(stack([
+    ])
+    bottom = row([
         small("format_bold", ""),
         small("format_italic", ""),
         small("format_underlined", ""),
         small("strikethrough_s", ""),
         RibbonItem.Separator(),
         menu("format_color_text", ""),
-    ], RibbonRow.create()))
-    font = RibbonGroup.create("Font").with_item(
-        RibbonItem.Column(stack([font_top, font_bottom], RibbonColumn.create())))
+    ])
+    return RibbonGroup.create("Font").with_item(
+        column([top, bottom])
+    )
 
-    para_top = RibbonItem.Row(stack([
+def paragraph_group():
+    top = row([
         menu("format_list_bulleted", ""),
         menu("format_list_numbered", ""),
         RibbonItem.Separator(),
         small("format_indent_decrease", ""),
         small("format_indent_increase", ""),
-    ], RibbonRow.create()))
-    para_bottom = RibbonItem.Row(stack([
+    ])
+    bottom = row([
         small("format_align_left", ""),
         small("format_align_center", ""),
         small("format_align_right", ""),
         RibbonItem.Separator(),
         menu("format_line_spacing", ""),
-    ], RibbonRow.create()))
-    paragraph = RibbonGroup.create("Paragraph").with_item(
-        RibbonItem.Column(stack([para_top, para_bottom], RibbonColumn.create())))
+    ])
+    return RibbonGroup.create("Paragraph").with_item(
+        column([top, bottom])
+    )
 
-    editing = RibbonGroup.create("Editing").with_item(RibbonItem.Column(stack([
+def editing_group():
+    return RibbonGroup.create("Editing").with_item(column([
         menu("search", "Find"),
         small("find_replace", "Replace"),
         menu("highlight_alt", "Select"),
-    ], RibbonColumn.create())))
+    ]))
 
-    return (RibbonTab.create("HOME")
-            .with_group(clipboard)
-            .with_group(font)
-            .with_group(paragraph)
-            .with_group(editing))
+def home_tab():
+    return (
+        RibbonTab.create("HOME")
+        .with_group(clipboard_group())
+        .with_group(font_group())
+        .with_group(paragraph_group())
+        .with_group(editing_group())
+    )
 
 def ribbon(data):
-    return (Ribbon.create([home_tab()])
-            .with_app_button(RibbonAppButton.create("FILE"))
-            .with_active_tab(data.active_tab)
-            .dom())
+    return (
+        Ribbon.create([home_tab()])
+        .with_app_button(RibbonAppButton.create("FILE"))
+        .with_active_tab(data.active_tab)
+        .dom()
+    )
 
 def layout(data, info):
-    theme = UiTheme.Flora if data.checkbox_checked else UiTheme.Flat
+    if data.checkbox_checked:
+        theme = UiTheme.Flora
+    else:
+        theme = UiTheme.Flat
 
-    button = (Button.create("Click me!")
-              .with_theme(theme)
-              .with_on_click(data, on_button_click)
-              .dom()
-              .with_css("margin-bottom:10px;"))
+    button = (
+        Button.create("Click me!")
+        .with_theme(theme)
+        .with_on_click(data, on_button_click)
+        .dom()
+        .with_css(GAP)
+    )
 
-    checkbox = (CheckBox.create(data.checkbox_checked)
-                .with_theme(theme)
-                .with_on_toggle(data, on_checkbox_toggle)
-                .dom()
-                .with_css("margin-bottom:10px;"))
+    checkbox = (
+        CheckBox.create(data.checkbox_checked)
+        .with_theme(theme)
+        .with_on_toggle(data, on_checkbox_toggle)
+        .dom()
+        .with_css(GAP)
+    )
 
-    progress = (ProgressBar.create(data.progress_value)
-                .with_theme(theme)
-                .dom()
-                .with_css("margin-bottom:10px;"))
+    progress = (
+        ProgressBar.create(data.progress_value)
+        .with_theme(theme)
+        .dom()
+        .with_css(GAP)
+    )
 
-    text_input = (TextInput.create()
-                  .with_placeholder("Enter text here...")
-                  .with_theme(theme)
-                  .dom()
-                  .with_css("margin-bottom:10px;"))
+    text_input = (
+        TextInput.create()
+        .with_placeholder("Enter text here...")
+        .with_theme(theme)
+        .dom()
+        .with_css(GAP)
+    )
 
-    color_input = (ColorInput.create(ColorU.create(100, 150, 200, 255))
-                   .dom()
-                   .with_css("margin-bottom:10px;"))
+    color_input = (
+        ColorInput.create(ColorU.create(100, 150, 200, 255))
+        .dom()
+        .with_css(GAP)
+    )
 
-    number_input = (NumberInput.create(42.0)
-                    .dom()
-                    .with_css("margin-bottom:10px;"))
+    number_input = (
+        NumberInput.create(42.0)
+        .dom()
+        .with_css(GAP)
+    )
 
-    content = (Dom.create_div()
-               .with_css("flex-grow:1;overflow:auto;padding:20px;background:white;")
-               .with_child(button)
-               .with_child(checkbox)
-               .with_child(progress)
-               .with_child(text_input)
-               .with_child(color_input)
-               .with_child(number_input))
+    content = (
+        Dom.create_div()
+        .with_css(
+            "flex-grow:1;overflow:auto;padding:20px;"
+            "background:white;"
+        )
+        .with_child(button)
+        .with_child(checkbox)
+        .with_child(progress)
+        .with_child(text_input)
+        .with_child(color_input)
+        .with_child(number_input)
+    )
 
-    return (Dom.create_body()
-            .with_css("display:flex;flex-direction:column;height:100%;margin:0;padding:0;"
-                      "font-family:sans-serif;")
-            .with_child(ribbon(data))
-            .with_child(content))
+    return (
+        Dom.create_body()
+        .with_css(
+            "display:flex;flex-direction:column;height:100%;"
+            "margin:0;padding:0;font-family:sans-serif;"
+        )
+        .with_child(ribbon(data))
+        .with_child(content)
+    )
 
 def on_button_click(data, info):
     data.progress_value += 10.0

@@ -1,31 +1,57 @@
 #include "azul14.hpp"
+#include <fstream>
+#include <sstream>
+#include <string>
+
 using namespace azul;
 
-struct AppData { int x; };
+struct NoState {};
 
-static const char* XHTML_CONTENT = "<html><body><h1>Test XHTML</h1><p>This is a test spreadsheet.</p></body></html>";
+static auto document_path() {
+    std::string path = __FILE__;
+    size_t slash = path.find_last_of("/\\");
+    std::string folder = path.substr(0, slash + 1);
+    return folder + "../assets/spreadsheet.xhtml";
+}
 
-AzDom layout(AzRefAny data, AzLayoutCallbackInfo info) {
-    String src(XHTML_CONTENT);
-    AzResultXmlXmlError parsed = AzXml_fromStr(src.release());
-    if (parsed.Ok.tag != AzResultXmlXmlError_Tag_Ok) {
-        AzResultXmlXmlError_delete(&parsed);
-        return AzDom_createBody();
-    }
+static auto error_dom(String message) {
+    Dom heading = Dom::create_div()
+        .with_css("font-size:20px;font-weight:bold;"
+                  "color:#a61b1b;margin-bottom:8px;")
+        .with_child(Dom::create_p_with_text(
+            "XHTML load failed"));
+    Dom detail = Dom::create_div()
+        .with_css("font-size:13px;color:#5f2120;")
+        .with_child(Dom::create_p_with_text(
+            std::move(message)));
+    return Dom::create_body()
+        .with_css("display:flex;flex-direction:column;"
+                  "padding:24px;background:#fdf2f2;")
+        .with_child(std::move(heading))
+        .with_child(std::move(detail));
+}
 
-    AzXml xml = parsed.Ok.payload;
-    parsed = {};
-    return AzDom_createFromParsedXml(xml);
+ffi::Dom layout(ffi::RefAny data, ffi::LayoutCallbackInfo) {
+    RefAny data_wrapper(data);
+    std::string path = document_path();
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return error_dom("cannot open " + path);
+
+    std::ostringstream source;
+    source << file.rdbuf();
+
+    ResultXmlXmlError parsed = Xml::from_str(source.str());
+    if (!parsed.isOk()) return error_dom(parsed.toDbgString());
+    Xml xml = std::move(parsed).unwrap();
+    return Dom::create_from_parsed_xml(std::move(xml));
 }
 
 int main() {
-    AppData model{0};
-    RefAny data = RefAny::create(std::move(model));
+    RefAny data = RefAny::create(NoState());
 
-    WindowCreateOptions window = WindowCreateOptions::create(layout);
-
+    WindowCreateOptions window =
+        WindowCreateOptions::create(layout);
     App app = App::create(std::move(data), AppConfig::create());
     app.run(std::move(window));
-
     return 0;
 }

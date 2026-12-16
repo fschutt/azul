@@ -4,13 +4,17 @@ struct DataModel {
     counter: usize,
 }
 
-extern "C" fn my_layout_func(mut data: RefAny, _: LayoutCallbackInfo) -> Dom {
+extern "C" fn my_layout_func(
+    mut data: RefAny,
+    _: LayoutCallbackInfo,
+) -> Dom {
     let counter = match data.downcast_ref::<DataModel>() {
         Some(d) => format!("{}", d.counter),
         None => return Dom::create_body(),
     };
 
-    let label = Dom::create_p_with_text(counter.as_str()).with_css("font-size: 32px; margin: 0;");
+    let label = Dom::create_p_with_text(counter.as_str())
+        .with_css("font-size: 32px; margin: 0;");
 
     let mut button = Button::create("Increase counter");
     button.set_on_click(data.clone(), my_on_click);
@@ -19,7 +23,10 @@ extern "C" fn my_layout_func(mut data: RefAny, _: LayoutCallbackInfo) -> Dom {
     Dom::create_body().with_child(label).with_child(button)
 }
 
-extern "C" fn my_on_click(mut data: RefAny, _: CallbackInfo) -> Update {
+extern "C" fn my_on_click(
+    mut data: RefAny,
+    _: CallbackInfo,
+) -> Update {
     let mut data = match data.downcast_mut::<DataModel>() {
         Some(s) => s,
         None => return Update::DoNothing,

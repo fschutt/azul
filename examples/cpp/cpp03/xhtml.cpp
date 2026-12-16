@@ -1,54 +1,62 @@
 #include "azul03.hpp"
-#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <string>
 
 using namespace azul;
 
-struct XhtmlState {
-    int dummy;
-};
-AZ_REFLECT(XhtmlState);
+struct NoState {};
 
-AzDom layout(AzRefAny data, AzLayoutCallbackInfo info) {
+AZ_REFLECT(NoState)
+
+static std::string document_path() {
+    std::string path = __FILE__;
+    size_t slash = path.find_last_of("/\\");
+    std::string folder = path.substr(0, slash + 1);
+    return folder + "../assets/spreadsheet.xhtml";
+}
+
+static Dom error_dom(String message) {
+    Dom heading = Dom::create_div()
+        .with_css(String("font-size:20px;font-weight:bold;"
+                         "color:#a61b1b;margin-bottom:8px;"))
+        .with_child(Dom::create_p_with_text(
+            String("XHTML load failed")));
+    Dom detail = Dom::create_div()
+        .with_css(String("font-size:13px;color:#5f2120;"))
+        .with_child(Dom::create_p_with_text(message));
+    return Dom::create_body()
+        .with_css(String("display:flex;flex-direction:column;"
+                         "padding:24px;background:#fdf2f2;"))
+        .with_child(heading)
+        .with_child(detail);
+}
+
+ffi::Dom layout(ffi::RefAny data, ffi::LayoutCallbackInfo) {
     RefAny data_wrapper(data);
-    const XhtmlState* d = XhtmlState_downcast_ref(data_wrapper);
-    if (!d) return AzDom_createBody();
+    std::string path = document_path();
+    std::ifstream file(path.c_str(), std::ios::binary);
+    if (!file) {
+        std::string reason = "cannot open " + path;
+        return error_dom(String(reason.c_str())).release();
+    }
 
-    Dom title = Dom::create_p_with_text(String("XHTML Spreadsheet Demo"));
-    title.set_css(String("font-size: 24px; font-weight: bold; margin-bottom: 20px;"));
+    std::ostringstream source;
+    source << file.rdbuf();
 
-    Dom cell1 = Dom::create_p_with_text(String("Cell A1"));
-    cell1.set_css(String("padding: 8px; border: 1px solid #ccc; background: #f9f9f9;"));
-
-    Dom cell2 = Dom::create_p_with_text(String("Cell B1"));
-    cell2.set_css(String("padding: 8px; border: 1px solid #ccc; background: #f9f9f9;"));
-
-    Dom row = Dom::create_div();
-    row.set_css(String("display: flex; gap: 0;"));
-    row.add_child(cell1);
-    row.add_child(cell2);
-
-    Dom table = Dom::create_div();
-    table.set_css(String("border: 1px solid #333; display: inline-block;"));
-    table.add_child(row);
-
-    Dom body = Dom::create_body();
-    body.set_css(String("padding: 20px; font-family: sans-serif;"));
-    body.add_child(title);
-    body.add_child(table);
-
-    return body.release();
+    ResultXmlXmlError parsed =
+        Xml::from_str(String(source.str().c_str()));
+    if (!parsed.isOk())
+        return error_dom(parsed.toDbgString()).release();
+    Xml xml = parsed.unwrap();
+    return Dom::create_from_parsed_xml(xml).release();
 }
 
 int main() {
-    XhtmlState state;
-    state.dummy = 0;
-    RefAny data = XhtmlState_upcast(state);
+    RefAny data = NoState_upcast(NoState());
 
-    WindowCreateOptions window = WindowCreateOptions::create(layout);
-    window.inner().window_state.title = az_string_from_literal("XHTML Demo");
-    window.inner().window_state.size.dimensions.width = 800.0;
-    window.inner().window_state.size.dimensions.height = 600.0;
-
+    WindowCreateOptions window =
+        WindowCreateOptions::create(layout);
     App app = App::create(data, AppConfig::create());
     app.run(window);
     return 0;

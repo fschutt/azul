@@ -1,60 +1,282 @@
 #include "azul14.hpp"
-#include <vector>
+#include <algorithm>
+#include <array>
+#include <cstdio>
 #include <string>
-#include <sstream>
-#include <iomanip>
 
 using namespace azul;
 
-struct InfinityState {
-    std::vector<std::string> file_paths;
-    size_t visible_start;
-    size_t visible_count;
+static constexpr int TOTAL_ROWS = 1'000'000;
+static constexpr int ROW_HEIGHT = 22;
+static constexpr int VISIBLE_ROWS = 60;
 
-    InfinityState() : visible_start(0), visible_count(20) {}
+static constexpr std::array<const char*, 12> COL_LABELS = {
+    "A", "B", "C", "D", "E", "F",
+    "G", "H", "I", "J", "K", "L",
+};
+static constexpr std::array<const char*, 12> COL_TITLES = {
+    "Order", "Product", "Region", "Qty", "Unit", "Net",
+    "Tax", "Total", "Q1", "Q2", "Q3", "Q4",
+};
+static constexpr std::array<const char*, 8> PRODUCTS = {
+    "Widget", "Gasket", "Flange", "Bearing",
+    "Bracket", "Spindle", "Coupler", "Sleeve",
+};
+static constexpr std::array<const char*, 5> REGIONS = {
+    "North", "South", "East", "West", "Central",
 };
 
-AzDom layout(AzRefAny data, AzLayoutCallbackInfo info) {
-    RefAny data_wrapper(data);
-    const InfinityState* d = data_wrapper.downcast_ref<InfinityState>();
-    if (!d) return AzDom_createBody();
+static constexpr int COL_WIDTH = 92;
+static constexpr int ROW_HEAD_WIDTH = 52;
+static constexpr int PAGE = 25;
 
-    std::ostringstream title_text;
-    title_text << "Infinite Gallery - " << d->file_paths.size() << " images";
+struct SheetState {
+    int total_rows = TOTAL_ROWS;
+    int first_row = 0;
+};
 
-    Dom title = Dom::create_p_with_text(String(title_text.str().c_str()));
-    title.set_css(String("font-size: 20px; margin-bottom: 10px;"));
+template <class... Args>
+static auto format(const char* pattern, Args... args) {
+    int size = std::snprintf(nullptr, 0, pattern, args...);
+    std::string text(size, '\0');
+    std::snprintf(&text[0], size + 1, pattern, args...);
+    return text;
+}
 
-    Dom container = Dom::create_div();
-    container.set_css(String("display: flex; flex-wrap: wrap; gap: 10px; padding: 10px; flex-grow: 1; overflow: scroll; background: #f5f5f5;"));
+static auto scroll() {
+    return EventFilter::hover(HoverEventFilter::Scroll);
+}
 
-    size_t end = std::min(d->visible_start + d->visible_count, d->file_paths.size());
-    for (size_t i = d->visible_start; i < end; ++i) {
-        Dom item = Dom::create_div();
-        item.set_css(String("width: 150px; height: 150px; background: white; display: flex; align-items: center; justify-content: center;"));
-        item.add_child(Dom::create_p_with_text(String(d->file_paths[i].c_str())));
-        container.add_child(std::move(item));
+static auto click() {
+    return EventFilter::hover(HoverEventFilter::MouseUp);
+}
+
+static constexpr uint32_t hash2(uint32_t row, uint32_t col) {
+    uint32_t h = row * 2654435761u ^ col * 40503u;
+    h ^= h >> 13;
+    h *= 1274126177u;
+    return h ^ (h >> 16);
+}
+
+static std::string cell_text(uint32_t row, uint32_t col) {
+    uint32_t h = hash2(row, col);
+    switch (col) {
+        case 0:
+            return format("SO-%06u", 100000 + row);
+        case 1:
+            return PRODUCTS[h % PRODUCTS.size()];
+        case 2:
+            return REGIONS[h % REGIONS.size()];
+        case 3:
+            return std::to_string(h % 90 + 10);
+        default:
+            return format("%u.%02u", h % 900 + 10, h % 100);
     }
+}
 
-    Dom body = Dom::create_body();
-    body.set_css(String("padding: 20px; font-family: sans-serif;"));
-    body.add_child(std::move(title));
-    body.add_child(std::move(container));
+static auto cell(
+    const std::string& text,
+    const std::string& css) {
+    return Dom::create_div()
+        .with_css(css)
+        .with_child(Dom::create_p_with_text(text));
+}
 
-    return std::move(body);
+static auto corner_cell() {
+    std::string css = format(
+        "width:%dpx;min-width:%dpx;height:24px;"
+        "line-height:24px;border-right:1px solid #9aa2ae;"
+        "background:#d3d8e0;",
+        ROW_HEAD_WIDTH,
+        ROW_HEAD_WIDTH);
+    return cell("", css);
+}
+
+static auto title_cell(size_t col) {
+    std::string text = format(
+        "%s   %s",
+        COL_LABELS[col],
+        COL_TITLES[col]);
+    std::string css = format(
+        "width:%dpx;min-width:%dpx;height:24px;"
+        "line-height:24px;padding-left:6px;"
+        "font-size:11px;font-weight:bold;color:#33404f;"
+        "overflow:hidden;border-right:1px solid #9aa2ae;",
+        COL_WIDTH,
+        COL_WIDTH);
+    return cell(text, css);
+}
+
+static auto column_header() {
+    Dom header = Dom::create_div()
+        .with_css("display:flex;flex-direction:row;"
+                  "background:#dfe3ea;"
+                  "border-bottom:1px solid #9aa2ae;");
+    header.add_child(corner_cell());
+    for (size_t col = 0; col < COL_LABELS.size(); ++col)
+        header.add_child(title_cell(col));
+    return header;
+}
+
+static auto row_head_cell(int row) {
+    std::string css = format(
+        "width:%dpx;min-width:%dpx;height:%dpx;"
+        "line-height:%dpx;text-align:center;font-size:11px;"
+        "color:#444444;background:#eceff4;"
+        "border-right:1px solid #b6bcc6;"
+        "border-bottom:1px solid #d7dbe2;",
+        ROW_HEAD_WIDTH,
+        ROW_HEAD_WIDTH,
+        ROW_HEIGHT,
+        ROW_HEIGHT);
+    return cell(std::to_string(row + 1), css);
+}
+
+static auto data_cell(int row, int col) {
+    const char* align = col >= 3 ? "right" : "left";
+    std::string css = format(
+        "width:%dpx;min-width:%dpx;height:%dpx;"
+        "line-height:%dpx;padding-left:6px;"
+        "padding-right:6px;font-size:12px;color:#1f2933;"
+        "text-align:%s;overflow:hidden;"
+        "border-right:1px solid #d7dbe2;"
+        "border-bottom:1px solid #d7dbe2;",
+        COL_WIDTH,
+        COL_WIDTH,
+        ROW_HEIGHT,
+        ROW_HEIGHT,
+        align);
+    return cell(cell_text(row, col), css);
+}
+
+static auto sheet_row(int row) {
+    const char* band = row % 2 == 0 ? "#ffffff" : "#f6f8fb";
+    Dom line = Dom::create_div().with_css(format(
+        "display:flex;flex-direction:row;"
+        "height:%dpx;background:%s;",
+        ROW_HEIGHT,
+        band));
+    line.add_child(row_head_cell(row));
+    for (size_t col = 0; col < COL_LABELS.size(); ++col)
+        line.add_child(data_cell(row, col));
+    return line;
+}
+
+static auto sheet_rows(const SheetState& sheet) {
+    Dom grid = Dom::create_div();
+    int first = sheet.first_row;
+    int end = std::min(first + VISIBLE_ROWS, sheet.total_rows);
+    for (int row = first; row < end; ++row)
+        grid.add_child(sheet_row(row));
+    return grid;
+}
+
+static ffi::Update scroll_by(ffi::RefAny data, int rows) {
+    RefAny data_wrapper(data);
+    auto sheet = data_wrapper.downcast_mut<SheetState>();
+    if (!sheet) return Update::DoNothing;
+    int last = sheet->total_rows - VISIBLE_ROWS;
+    int target = sheet->first_row + rows;
+    int first = std::max(0, std::min(last, target));
+    if (first == sheet->first_row) return Update::DoNothing;
+    sheet->first_row = first;
+    return Update::RefreshDom;
+}
+
+ffi::Update on_scroll(
+    ffi::RefAny data,
+    ffi::CallbackInfo info) {
+    CallbackInfo info_wrapper(info);
+    OptionLogicalPosition wheel =
+        info_wrapper.get_scroll_delta(
+            DomId::createDefault(),
+            NodeId::create(0));
+    if (!wheel.isSome()) return Update::DoNothing;
+    return scroll_by(data, wheel.unwrap().y > 0 ? -PAGE : PAGE);
+}
+
+ffi::Update on_page_down(ffi::RefAny data, ffi::CallbackInfo) {
+    return scroll_by(data, PAGE);
+}
+
+ffi::Update on_page_up(ffi::RefAny data, ffi::CallbackInfo) {
+    return scroll_by(data, -PAGE);
+}
+
+static auto pager_button(
+    const char* text,
+    RefAny data,
+    CallbackType callback) {
+    return Dom::create_div()
+        .with_css("padding:2px 10px;margin-right:6px;"
+                  "background:#ffffff;color:#33404f;"
+                  "border:1px solid #b6bcc6;font-size:11px;"
+                  "cursor:pointer;")
+        .with_child(Dom::create_p_with_text(text))
+        .with_callback(click(), std::move(data), callback);
+}
+
+ffi::Dom layout(ffi::RefAny data, ffi::LayoutCallbackInfo) {
+    RefAny data_wrapper(data);
+    auto sheet = data_wrapper.downcast_ref<SheetState>();
+    if (!sheet) return Dom::create_body();
+
+    std::string heading = format(
+        "Sheet1  -  %d rows x %zu columns",
+        sheet->total_rows,
+        COL_LABELS.size());
+    Dom title = Dom::create_div()
+        .with_css("padding:8px 12px;background:#217346;"
+                  "color:white;font-size:13px;"
+                  "font-weight:bold;")
+        .with_child(Dom::create_p_with_text(heading));
+
+    Dom viewport = Dom::create_div()
+        .with_css("flex-grow:1;overflow-y:auto;"
+                  "overflow-x:hidden;background:#ffffff;")
+        .with_callback(
+            scroll(),
+            data_wrapper.clone(),
+            on_scroll)
+        .with_child(sheet_rows(*sheet));
+
+    std::string range = format(
+        "rows %d - %d of %d",
+        sheet->first_row + 1,
+        sheet->first_row + VISIBLE_ROWS,
+        sheet->total_rows);
+    Dom status = Dom::create_div()
+        .with_css("display:flex;flex-direction:row;"
+                  "align-items:center;padding:4px 12px;"
+                  "background:#f1f3f6;"
+                  "border-top:1px solid #c9ced6;"
+                  "color:#55606e;font-size:11px;")
+        .with_child(pager_button(
+            "Prev",
+            data_wrapper.clone(),
+            on_page_up))
+        .with_child(pager_button(
+            "Next",
+            data_wrapper.clone(),
+            on_page_down))
+        .with_child(Dom::create_p_with_text(range));
+
+    return Dom::create_body()
+        .with_css("display:flex;flex-direction:column;"
+                  "height:100%;margin:0;padding:0;"
+                  "font-family:sans-serif;"
+                  "background:#ffffff;")
+        .with_child(std::move(title))
+        .with_child(column_header())
+        .with_child(std::move(viewport))
+        .with_child(std::move(status));
 }
 
 int main() {
-    InfinityState state;
-    for (int i = 0; i < 1000; ++i) {
-        std::ostringstream filename;
-        filename << "image_" << std::setw(4) << std::setfill('0') << i << ".png";
-        state.file_paths.push_back(filename.str());
-    }
+    RefAny data = RefAny::create(SheetState());
 
-    RefAny data = RefAny::create(std::move(state));
-    WindowCreateOptions window = WindowCreateOptions::create(layout);
-
+    WindowCreateOptions window =
+        WindowCreateOptions::create(layout);
     App app = App::create(std::move(data), AppConfig::create());
     app.run(std::move(window));
     return 0;
