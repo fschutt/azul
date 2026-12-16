@@ -435,29 +435,6 @@ pub fn hint_with(store: &Store, job: &Job, variable: Option<&str>, slots: u32, n
     Some(hint_text(&suggestion, &estimate))
 }
 
-/// The lines `azci help` shows when this feature is built: the hint under `run`, the commands under `node`.
-pub fn help(base: &str) -> String {
-    const AFTER_RUN: &str = "                                     before the job starts, so that it is not compiled here\n";
-    const RUN_LINES: &str = "                                     When this machine would make you wait, and a machine of this network\n\
-                             \x20                                    that runs AzCI would not, a line says so (what `node announce` told\n\
-                             \x20                                    this one; model output); nothing is joined by itself\n";
-    const AFTER_NODE: &str = "  azci node ls                       the nodes, the azci each one runs, and why one was last lost\n";
-    const NODE_LINES: &str = "  azci node add <user@name> --lan --host-key SHA256:... --key <file>\n\
-                              \x20                                    the machine is found by the name it announced; the key of its sshd must\n\
-                              \x20                                    be the one given, because what a machine announces is not trusted\n\
-                              \x20 azci node discover [--wait S] [--json]\n\
-                              \x20                                    the machines of this network that announce AzCI, and whether `node add`\n\
-                              \x20                                    can reach them (3 s of listening, at most 30)\n\
-                              \x20 azci node announce [--name N] [--ssh-port P]\n\
-                              \x20                                    tell this network what this machine is, until stopped: name, system,\n\
-                              \x20                                    cores, memory, port of its ssh. No key, no secret, no job\n";
-    const BEFORE_HOME: &str = "AZCI_HOME: where the jobs are kept.";
-    const HOME_LINE: &str = "AZCI_LAN=off (or [lan] off = true in ci.toml of AZCI_HOME): no announcement, no hint, no discovery.\n";
-    base.replacen(AFTER_RUN, &format!("{AFTER_RUN}{RUN_LINES}"), 1)
-        .replacen(AFTER_NODE, &format!("{AFTER_NODE}{NODE_LINES}"), 1)
-        .replacen(BEFORE_HOME, &format!("{HOME_LINE}{BEFORE_HOME}"), 1)
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // `node discover`
 

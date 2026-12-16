@@ -39,7 +39,7 @@ const MOST_RUN_BYTES: usize = 300;
 /// A log of more than this is not counted line by line.
 const MOST_COUNTED_LOG: u64 = 64 << 20;
 /// What the client is told about the server: how its tools are used together.
-pub const INSTRUCTIONS: &str = "AzCI runs commands as background jobs: start one with azci_run, call azci_wait once, do not poll. For a GitHub Actions run call azci_watch_github once, then azci_wait on its job: never poll GitHub.";
+pub const INSTRUCTIONS: &str = "AzCI runs commands as background jobs: start one with azci_run, then call azci_wait, which answers once when the job ends. For a GitHub Actions run call azci_watch_github once, then azci_wait on its job: azci looks at GitHub for you.";
 
 static TOOLS: [Tool; 5] = [
     Tool {
@@ -68,6 +68,12 @@ static TOOLS: [Tool; 5] = [
         schema: r#"{"type":"object","properties":{"run":{"type":"string"},"repo":{"type":"string"}},"required":["run"]}"#,
     },
 ];
+
+/// The descriptions of the tools, as the client reads them.
+#[cfg(test)]
+pub fn descriptions() -> Vec<&'static str> {
+    TOOLS.iter().map(|tool| tool.description).collect()
+}
 
 /// What the kit tells a client about azci, and where it says the rest of a cut text is.
 pub static SPEC: Spec = Spec {
@@ -383,23 +389,12 @@ fn count_lines(path: &std::path::Path) -> Option<usize> {
 
 const USAGE: &str = "usage: azci mcp [--tools]";
 
-const HELP: &str = "usage: azci mcp [--tools]
-
-Speaks the Model Context Protocol on stdin and stdout, for an agent that starts it: the tools azci_run, azci_wait, azci_logs,
-azci_cancel and azci_watch_github (one look at a GitHub Actions run, then a job that looks every ten minutes by itself: call azci_wait on
-it). It has no window. Register it with Claude Code: claude mcp add azci -- azci mcp
-  --tools    print the tools and what they cost a session, and end";
-
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     match args {
         [] => {
             let server = Server::new(store, &Child);
             let stdin = io::stdin();
             server.serve(&mut stdin.lock(), &mut io::stdout().lock()).map_err(|e| format!("mcp: {e}"))?;
-            Ok(0)
-        }
-        [flag] if flag == "--help" || flag == "-h" => {
-            crate::say(HELP);
             Ok(0)
         }
         [flag] if flag == "--tools" => {

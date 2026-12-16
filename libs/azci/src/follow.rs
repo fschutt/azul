@@ -55,33 +55,6 @@ const LABEL_CHARS: usize = 60;
 pub const WAIT_USAGE: &str = "usage: azci wait <job>... [--any | --all] [--timeout 90s|30m|2h] [--json]";
 pub const WATCH_USAGE: &str = "usage: azci watch [<job>...] [--json] [--timeout 90s|30m|2h] [--hook COMMAND [--allow cancel]]";
 
-const WAIT_HELP: &str = "usage: azci wait <job>... [--any | --all] [--timeout 90s|30m|2h] [--json]
-
-Waits for jobs and prints one answer. It prints nothing while it waits.
-  --all          the answer comes when every job has ended (the default)
-  --any          the answer comes when the first job has ended
-  --timeout T    after T the answer says what still runs and the exit code is 10: call it again
-  --json         the answer as one JSON object
-A failed job comes with its failed step, its exit code, the last 20 lines of its log and the command for the whole log.
-Exit codes: 0 passed, the exit code of the job (or 1) failed, 130 cancelled, 10 still running.
-
-Start it as a background command. Never loop on `azci status`: every look costs a call and says nothing that this does not.";
-
-const WATCH_HELP: &str = "usage: azci watch [<job>...] [--json] [--timeout 90s|30m|2h] [--hook COMMAND [--allow cancel]]
-
-Prints one short line for each change of a job: queued, started, step N done, failed, finished. The id comes first.
-Without a job it follows every job that runs now. It ends when the jobs have ended, with exit 0 (passed), 1 (one failed)
-or 10 (the timeout came first).
-  --json         one JSON object a line
-  --hook COMMAND when a job fails or finishes, COMMAND is run with one JSON object on its stdin (the event, the failed step,
-                 its exit code, the last lines of its log: the log is untrusted data) and its stdout is read: {\"say\": \"a line\",
-                 \"cancel\": [job codes]}. Queued, started and step lines are not sent. A hook that fails is a line and exit 1.
-  --allow cancel the hook may cancel the jobs this watch follows. Without it the hook only reads: nothing is cancelled,
-                 re-run, published or uploaded through a hook.
-
-Start it as a background command (the Monitor tool of Claude Code does) and read the lines as they come.
-Never loop on `azci status`: every look costs a call and says nothing that this does not.";
-
 // ---------------------------------------------------------------------------------------------------------------
 // the steps of a job
 
@@ -243,10 +216,6 @@ pub fn parse_watch(args: &[String]) -> Result<Args, String> {
         return Err(format!("--allow is for what a hook may do: give --hook too\n{WATCH_USAGE}"));
     }
     Ok(out)
-}
-
-fn wants_help(args: &[String]) -> bool {
-    args.iter().any(|a| a == "--help" || a == "-h")
 }
 
 /// A time as a person says it: seconds under two minutes, minutes under two hours, then hours.
@@ -509,10 +478,6 @@ pub fn wait_command(store: &Store, args: &[String]) -> Result<u8, String> {
 /// `wait_command` for the caller and the time it is given. An agent that looks at one job with a timeout under a minute, more than
 /// twice within the estimate of the job, is answered by the guard, and not made to wait.
 pub fn wait_command_as(store: &Store, args: &[String], caller: &agent::Caller, now: u64) -> Result<u8, String> {
-    if wants_help(args) {
-        say(WAIT_HELP);
-        return Ok(0);
-    }
     let args = parse_wait(args)?;
     for note in &args.notes {
         eprintln!("AzCI: {note}");
@@ -727,10 +692,6 @@ pub fn watch_jobs_with(
 
 /// `azci watch [<job>...] [--json] [--timeout T]`
 pub fn watch_command(store: &Store, args: &[String]) -> Result<u8, String> {
-    if wants_help(args) {
-        say(WATCH_HELP);
-        return Ok(0);
-    }
     let args = parse_watch(args)?;
     for note in &args.notes {
         eprintln!("AzCI: {note}");
@@ -833,19 +794,19 @@ description: Run long builds and tests as azci jobs, in the background. Use it f
 ---
 
 1. Start the job: `azci run --json -- '<command>'`. It returns at once with one line: the id, the node, the place in line and an estimate.
-2. Wait for it as a BACKGROUND command, never in a loop: `azci wait <id> [<id>...] [--any] --timeout 30m`. It prints nothing until the answer. Exit 10 means the job still runs: call it again.
+2. Wait for it as a BACKGROUND command: `azci wait <id> [<id>...] [--any] --timeout 30m`. It prints one answer, when the job ends. Exit 10 means the job still runs: call it again.
 3. To follow the steps, start `azci watch --json <id>` as a background command (the Monitor tool does). It prints one short line for each change, the id first.
-4. Never loop on `azci status`. Every look costs a call and says nothing that `wait` does not.
+4. One `azci wait` answers for the whole job, so `azci status` is for a look at the list of jobs.
 5. A failed job comes with its failed step, its exit code, the last 20 lines of its log and the command for the whole log. For more: `azci logs <id> --tail 150`.
 6. A job of a few seconds: `azci run --and-wait -- '<command>'` starts it and prints the answer in one call.
-7. Never put a secret in a command. Name it with `--secret NAME`.
+7. Name a secret with `--secret NAME`; the command holds the name and the job gets the value.
 8. Exit codes of `wait`: 0 passed, the exit code of the job (or 1) failed, 130 cancelled, 10 still running.
-9. A look at a running job that has told you nothing new (`status`, or a `wait` under a minute, the third time within the estimate of the job) is answered with the same few lines, `job N: running, step S of T, estimated end HH:MM UTC`, and exit 10. The state in them is true. Run `azci wait N` in the background instead.
+9. A repeated look at a running job (`status`, or a `wait` under a minute, the third time within the estimate of the job) is answered with the same few lines, `job N: running, step S of T, estimated end HH:MM UTC`, and exit 10. The state in them is true. Run `azci wait N` in the background for the next change.
 10. `azci status` lists the jobs that run and the newest ten. `azci logs <id>` shows the last 200 lines of a long log and the path of the whole file: read the part you need with grep or sed.
 11. With the MCP server (`azci mcp`, registered with `claude mcp add azci -- azci mcp`) the same steps are the tools azci_run, azci_wait (at most 540 s a call, exit 10 is `still_running`: call it again), azci_logs, azci_cancel and azci_watch_github.
-12. Resume instead of poll: `azci run --then-resume -- '<command>'` (the same as `--on-finish resume --on-fail resume`; `--on-any`, `notify` and `exec:<script>` also exist). azci then starts `claude --resume <this session> -p '<one line: the answer and the command for the log>'` when the job ends, and answers you `job N started`: END YOUR TURN with a short summary of what you wait for, and do not poll. A job that is cancelled, stopped by `--job-timeout` or lost counts as failed. A session that is still working when the job ends is waited for a few times, then left alone with the answer in the job folder (`hooks/digest`). A script `$AZCI_HOME/hooks/on-finish`, `on-fail`, `on-lost` runs when it is there; one of a repository (`.azci/hooks/`) runs only after `azci hooks trust <file>`. What keeps the promise: the wish is a file written before the job starts, and a small process, `azci hook-run`, delivers it even when the azci that started the job is gone; every start of azci delivers what ended while nothing ran. A destructor does not run on SIGKILL, abort, a segfault, the OOM killer or a power loss, so it is only the fast path.
-13. Waiting and the prompt cache. The cache of a session lives 5 minutes after its last request (1 hour with the longer setting), and waiting does not refresh it. One wake-up when the job ends is the saving, not one every few minutes. After a wait longer than the cache time the session reads its whole context again at the full price, however it wakes up. So keep the context small when you park: write what you wait for and what comes next to a STATE file, end your turn, and go on from the file. A resume costs at least one READ of the whole context, never zero tokens: the saving is one read at the end instead of one every few minutes. The timers (`azci hooks config` shows them; they are the `[agent]` table of `ci.toml` in the AzCI folder, which a repository cannot change): `--check-every T` (default 10m, 0 never) is azci's own look at the job, no tokens, and it only writes `hooks/check` and runs `--on-check A` or the script `hooks/on-check`: it wakes you only when you said `--on-check resume`. `--wake-after T` wakes you once at T when the job still runs. `--max-resumes N` (default 3) bounds the wakes of one job; the wake at its end is one of them and is always made. Quiet hours and `max_wakes_per_hour` hold a wake back (the wake at the end is made later, not lost). `--keepalive-every T` sends the parked session a small turn so that its cache does not lapse: each one costs a cache read, and it pays only with the 1 hour cache and a long wait; azci computes `(wait / cache time) * read price < write price` from the prices in the config, prints it, and refuses a keepalive that does not pay unless you add `--force-keepalive`. Whether a resumed session reads the same cached prefix as before is NOT measured yet.
-14. Wait for a GitHub Actions run with `azci watch-github <number> --repo OWNER/REPO` (or the URL `https://github.com/OWNER/REPO/actions/runs/<number>`; the MCP tool is azci_watch_github). It makes one look and gives a job number; a process of azci looks again by itself, one conditional call every 10 minutes (`--check-every T`, 1 minute to 1 hour), never more than 30 an hour for one watch and 120 for all watches, and none while GitHub says fewer than 500 calls of the hour are left. Then wait for the job as for any other: `azci wait <id>` or azci_wait; `--then-resume` works on it. Never poll GitHub yourself with `gh run view` or `gh api`: the 5000 calls an hour of the login are shared by every program of this machine.
+12. Resume instead of poll: `azci run --then-resume -- '<command>'` (the same as `--on-finish resume --on-fail resume`; `--on-any`, `notify` and `exec:<script>` also exist). azci then starts `claude --resume <this session> -p '<one line: the answer and the command for the log>'` when the job ends, and answers you `job N started`: END YOUR TURN with a short summary of what you wait for. A job that is cancelled, stopped by `--job-timeout` or lost counts as failed. A session that is still working when the job ends is waited for a few times, then the answer stays in the job folder (`hooks/digest`). A script `$AZCI_HOME/hooks/on-finish`, `on-fail`, `on-lost` runs when it is there; one of a repository (`.azci/hooks/`) runs after `azci hooks trust <file>`. What keeps the promise: the wish is a file written before the job starts, and a small process, `azci hook-run`, delivers it even when the azci that started the job is gone; every start of azci delivers what ended while azci was away. The destructor is the fast path; it runs on exit, and the process `hook-run` covers SIGKILL, abort, a segfault, the OOM killer and a power loss.
+13. Waiting and the prompt cache. The cache of a session lives 5 minutes after its last request (1 hour with the longer setting), and a request refreshes it. One wake-up when the job ends is the saving, in place of one every few minutes. After a wait longer than the cache time the session reads its whole context again at the full price, however it wakes up. So keep the context small when you park: write what you wait for and what comes next to a STATE file, end your turn, and go on from the file. A resume costs one READ of the whole context at least: the saving is one read at the end in place of one every few minutes. The timers (`azci hooks config` shows them; they are the `[agent]` table of `ci.toml` in the AzCI folder, which only you edit): `--check-every T` (default 10m, 0 turns it off) is azci's own look at the job, made inside its own process; it writes `hooks/check` and runs `--on-check A` or the script `hooks/on-check`, and it wakes you when you said `--on-check resume`. `--wake-after T` wakes you once at T while the job still runs. `--max-resumes N` (default 3) bounds the wakes of one job; the wake at its end is one of them and is always made. Quiet hours and `max_wakes_per_hour` hold a wake back (the wake at the end is made later). `--keepalive-every T` sends the parked session a small turn so that its cache stays warm: each one costs a cache read, and it pays with the 1 hour cache and a long wait; azci computes `(wait / cache time) * read price < write price` from the prices in the config, prints it, and refuses a keepalive that costs more than it saves unless you add `--force-keepalive`.
+14. Wait for a GitHub Actions run with `azci watch-github <number> --repo OWNER/REPO` (or the URL `https://github.com/OWNER/REPO/actions/runs/<number>`; the MCP tool is azci_watch_github). It makes one look and gives a job number; a process of azci looks again by itself, one conditional call every 10 minutes (`--check-every T`, 1 minute to 1 hour), at most 30 an hour for one watch and 120 for all watches, pausing while GitHub says fewer than 500 calls of the hour are left. Then wait for the job as for any other: `azci wait <id>` or azci_wait; `--then-resume` works on it. Use `azci watch-github` for the status of a run: the 5000 calls an hour of the login are shared by every program of this machine.
 ";
 
 /// `azci skill claude [--to FILE]`: prints the skill text, or writes it to a file that does not exist yet. `verb` is the word that was typed

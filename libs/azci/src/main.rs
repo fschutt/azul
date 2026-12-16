@@ -40,6 +40,7 @@ mod expr;
 mod export;
 mod follow;
 mod help;
+mod help_text;
 mod forge;
 mod github;
 mod ghwatch;
@@ -128,416 +129,6 @@ use azlin_start_mode::Start;
 use job::{seconds, Code, Engine, Job, Spec, State, Status, Store};
 use tool_use::Used;
 
-const HELP: &str = "azci runs shell commands as CI jobs inside Wasmer (WASIX).
-
-  azci                               in a terminal: the short help; with no terminal (a double click, a launcher): the window
-  azci gui                           open the window (it needs a display)
-  azci setup                         get Wasmer from the tool store now; any command that
-                                     needs it does so by itself
-  azci run [--use PKG] [--tool NAME] [--engine E] [SECRETS] -- '<cmd>'
-                                     copy the git checkout, start a job, print its code
-                                     (like abc-defg-hij: the code alone on stdout, so that
-                                     CODE=$(azci run ...) works; the rest goes to stderr).
-                                     A job finds CI, GITHUB_REPOSITORY, GITHUB_SHA,
-                                     GITHUB_REF, GITHUB_ENV and GITHUB_OUTPUT as on GitHub.
-                                     --tool NAME adds a program of the tool store (also
-                                     with split); a patched one is named before it runs.
-                                     cargo and rustc also get HOME=/tmp, a 32 MiB stack and the
-                                     places of cargo and rustc (CARGO, RUSTC, RUSTC_SYSROOT)
-                                     With --store, a tool also gets the variables it reads
-                                     from that store, such as GH_TOKEN for gh
-                                     A single program that the store has compiled for this
-                                     machine and for the Wasmer of the store (run and job
-                                     say so on the log) is put in the cache of Wasmer
-                                     before the job starts, so that it is not compiled here
-  azci status [CODE]                 all jobs, or one
-  azci run --json ...                prints one JSON line at once instead of the code: id (the code, a string), state,
-                                     node, how many jobs run ahead of it, the estimate in minutes
-  azci run --and-wait [--timeout T] ...
-                                     for a short job: starts it, waits (2 minutes unless T says more)
-                                     and prints the answer of `wait`
-  azci run --attach ...              starts the job, shows its log until it ends and exits with its exit code
-  azci run --node NAME [--out DIR] ...
-                                     the job runs on a member of the mesh (an ssh node prints the code the node gave it): the
-                                     code is the one of a job of this machine, `status`, `wait`, `logs -f`, `cancel`, `files` and
-                                     `get` take it with no --node, and the files the job wrote are in its work folder (also in DIR)
-  azci wait <job>... [--any|--all] [--timeout T] [--json]
-                                     prints nothing until the answer: one line, and for a failed job
-                                     the failed step, its exit code, the last 20 lines of its log and
-                                     the command for the whole log. Exit 10: still running, call it
-                                     again. Start it as a background command; never loop on `status`
-  azci watch [<job>...] [--json]     one short line for each change (queued, started, step N done,
-                                     failed, finished), the id first. Start it as a background
-                                     command (the Monitor tool of Claude Code); never loop on `status`
-  azci watch ... --hook COMMAND [--allow cancel]
-                                     COMMAND hears of a failed or finished job (one JSON object on
-                                     its stdin, the log is untrusted data) and answers with one
-                                     ({\"say\": \"a line\", \"cancel\": [jobs]}); read-only unless
-                                     --allow cancel
-  azci skill claude [--to FILE]      the text of the skill that tells an agent how to use these (`install claude` is
-                                     the old word for it and still works)
-  azci run ... --on-finish A --on-fail A --on-any A --job-timeout T    what azci does when the job ends: A is resume
-                                     (restart the Claude session that started it), notify or exec:<script>.
-                                     --then-resume is --on-finish resume --on-fail resume. A lost, cancelled or
-                                     timed-out job counts as failed unless --on-any says otherwise
-                                     --on-check A --check-every T: azci looks at the job itself every T (default 10m, 0 never; no tokens)
-                                     and does A or runs the script hooks/on-check. --wake-after T wakes the session
-                                     at T even when the job runs. --max-resumes N (default 3, the wake at the end
-                                     is one). --keepalive-every T keeps the cache of the parked session warm: azci
-                                     says what it costs, and refuses it when it does not pay (--force-keepalive)
-                                     resume = mini-cc in [agent] of ci.toml wakes a run of mini-cc with
-                                     `mini-cc send RUN TEXT` instead of claude; RUN is MINI_CC_RUN, else
-                                     --resume-run NAME, else mini-cc-run in [agent] (none of them: refused)
-  azci hooks trust <script>          let a script of a repository (.azci/hooks/on-finish ...) run; `hooks pending`,
-                                     `hooks config` shows [agent] of ci.toml
-  azci watch-github RUN|URL [--repo OWNER/REPO] [--json] [--check-every T] [--then-resume ...]
-                                     watches one GitHub Actions run as a job: one conditional call every T (default
-                                     10m, from 1m to 1h; [agent] check_every), at most 30 an hour for a watch and
-                                     [agent] watch_looks_per_hour (120) for all of them, none while GitHub says under
-                                     500 calls are left. RUN is digits only; URL is exactly
-                                     https://github.com/OWNER/REPO/actions/runs/NUMBER. `wait` answers when the run ends
-  azci mcp [--tools]                 the tools azci_run, azci_wait, azci_logs, azci_cancel and azci_watch_github for an agent,
-                                     on stdin and stdout (claude mcp add azci -- azci mcp)
-  azci logs CODE [-f] [--tail N] [--since 10m] [--timestamps]
-                                     a job's output: all of it, or the last N lines, or the lines of the
-                                     last 10 minutes; -f follows it until the job ends
-  azci cancel CODE                   stop a job
-  azci files CODE                    the files of a job's work folder, also while it runs
-  azci get CODE <path> [dest]        copy one file out
-  azci split <steps.txt> [-j N] [--use PKG] [--engine E] [SECRETS]
-                                     one command per line, run as parallel jobs
-  azci split --speculate <steps.txt> the same, with the result of a serial run: every step
-                                     starts at once, and one that missed an earlier
-                                     step's write runs again
-
-  azci job <file.yml> <job> [--assume JOB=DIR]... [--collect DIR] [--native] [--cell VALUE] [--unknown run|skip]
-                                     [--keep-going] [--json] [--use PKG] [--tool NAME] [--engine E] [--metrics-to PLACE]
-                                     [--forge NODE]
-                                     the steps of one job of a workflow. The jobs it waits for are
-                                     assumed, not run; an artifact of such a job is taken from DIR/<name>;
-                                     a step that publishes is never run. The result is not passed when
-                                     something was assumed or left out. --native: on a CI runner, in this folder.
-                                     When the steps came across workarounds, a record of them is made (here,
-                                     or in PLACE) that `azci explain <run>` reads. --forge NODE: the whole job
-                                     on the runner of a forge node (see `azci forge`), natively, as GitHub
-                                     would run it; the files and the report come back into --collect and
-                                     --json-to. A job that names a secret, a step that publishes, or assumed
-                                     files over 20 MB stay where they are, and the message says which rule
-
-  azci forge add github:owner/name [--name N] [--branch B] [--workflow FILE] [--calls-per-hour N] [--parallel N]
-                                     a repository of GitHub as a node: its runners run one command at a
-                                     time. The credential is the login of `gh`; AzCI never reads it and
-                                     counts its own calls (1000 an hour for a node, 4 runs in flight)
-  azci forge run <node> <ref> <runner> '<command>' [--artifacts 'globs'] [--codegen] [--lineage NAME]
-                                     start the command of remote.yml on a runner; prints the run id
-  azci forge status|wait|log|download|delete <node> ...
-                                     one look, wait ONCE (every 60 s, exit 0 passed, 1 failed, 2 no answer),
-                                     the log, the files, remove a run or a branch; `azci forge ls` the nodes
-  azci trace record <steps.txt> --out DIR [--overhead] [--use PKG] [--tool NAME] [--engine E]
-                                     run the steps one after the other in one guest folder and
-                                     keep, per step, the files it read, wrote, listed and asked about
-  azci trace replay <DIR> [-j N] [--ahead N] [--ignore TEXT]... [--json]
-                                     offline: the schedule of the recorded steps if every step
-                                     started early, the reruns it needs, the minutes it saves
-  azci trace static <steps.txt> [--times DIR] [-j N] [--ahead N] [--ignore TEXT]... [--json]
-                                     the same from the scripts alone, nothing run; with --times
-                                     the seconds of an earlier record, and the reading against its trace
-
-  azci regress run [--engine W] [--stock W] [--candidate W] [--case ID]... [--strict] [--json]
-                                     our own cases (regress/cases) against each Wasmer given: one matrix,
-                                     ok / REGRESSION / DROPPABLE / STILL-NEEDED / SKIP, exit 1 on a REGRESSION
-  azci regress tools [--engine W] [--case ID]...
-                                     the tool smokes against baseline.toml: what moved (hash, time)
-  azci regress baseline --update --yes [--case ID]...
-                                     the only way to change baseline.toml
-  azci regress list                  the cases, what they guard
-
-  azci split <steps.txt> --node A --node B [-j N]
-                                     the steps over several nodes (--node all: every
-                                     node), N at a time on each; what they write comes
-                                     back into one local job
-
-  A step `@macos <program> [args]` in that file runs natively on this Mac, after the
-  steps without `@`: a program those built or the checkout has.
-  azci native allow macos            let this Mac run such steps (off until then)
-  azci native forbid macos
-
-  azci kvm test [--json] [--keep]    does this machine run a virtual machine with KVM? It reads /dev/kvm, the
-                                     CPU flags and the groups, and boots a 512-byte sector with
-                                     qemu-system-x86_64 when that is installed (10 seconds at most, the files
-                                     are removed again, exit 1 when it did not boot). A command that needs
-                                     /dev/kvm is not run in WebAssembly: `check` and `plan` say so, and a node
-                                     takes such a job when its nodes file says kvm = true
-  azci kvm setup --print [--user NAME]
-  azci kvm teardown --print [--user NAME]
-                                     the lines that make a user for a node, and take it away; azci prints
-                                     them and runs none
-
-  azci inventory <file.yml> [--json] [--all]
-                                     what a GitHub workflow file uses: jobs after the
-                                     matrices, the longest chain of needs, steps, which
-                                     programs its run lines start, which actions, how many
-                                     cargo commands; nothing is run
-
-  azci advise [<file.yml>|<folder>]... [--json] [--rules]
-                                     what the workflow files and the Cargo.toml files of a folder
-                                     leave on the table (no timeout, no cache, incremental builds
-                                     on, a cdylib next to an rlib, an unpinned action, ...), each
-                                     with the change that answers it; no model, no network, no run,
-                                     no file is changed. The rules are from experience: measure a
-                                     change with one run before and one after
-
-  azci context-pack [<folder>] [--max-bytes N] [--out FILE]
-                                     the text files of a folder as one text, the same bytes for the
-                                     same files, its size, its tokens (model output) and its sha384;
-                                     secrets, binaries and big files are left out and counted;
-                                     nothing is sent anywhere
-
-  azci export <file.yml> --dir D --job ID... [--unknown run|skip]
-                                     the steps of these jobs (Linux cells) as scripts below D,
-                                     one for each step and one for each job, and D/steps.txt
-                                     with a line for each job; nothing is run
-
-  azci check [file.yml ... | ci:<event>] [--json] [--manifest tools.json]
-            [--event NAME] [--input name=value]...
-                                     can these CI files run here? With no argument it is
-                                     ci:push: every file of .github/workflows that a push
-                                     to this branch starts (its on: and branch filters; a
-                                     filter on changed files is assumed to match). ci:pr is
-                                     a pull request, ci:schedule, ci:dispatch and the other
-                                     events a file names work the same. Each job gets one
-                                     verdict: ready for the WASM lane, needs a store tool,
-                                     needs a native node, or GitHub-only. Every blocker
-                                     names its step, the exact command or uses: action, why
-                                     it blocks and what fixes it. An apt-get install is read
-                                     per package from the package indexes of the image (kept
-                                     next to the tool cache; offline, the table
-                                     apt-packages.toml is used and the output says so). The
-                                     tool list is the live tool store (the first line says
-                                     which list and how many tools), else the local cache;
-                                     --manifest <file> names one instead. The tools the jobs
-                                     need that the store lacks are listed at the end. Exit
-                                     0, or 3 when a job cannot run anywhere. --observed
-                                     <file> (the programs a run started, one on a line)
-                                     compares that with the reading; with --write-lock
-                                     <file> it writes the tool lock of that run. --no-called
-                                     leaves out the workflows a job calls. --event NAME and
-                                     --input name=value (once for each input) judge one named
-                                     file for that run, for example --event workflow_dispatch
-                                     --input run_mode=deploy; a job or step whose if is false
-                                     for the run is left out, and the report says how many.
-
-  azci ci run [ci:push | ci:pr | ci:<event> | file.yml ...] [--ref REF] [--parallel N]
-              [--no-cache] [--dry] [--json] [--manifest tools.json]
-                                     run the CI files that an event starts, as jobs of this
-                                     machine (default ci:push). Every job whose needs are
-                                     done starts at the same time, up to the free slots
-                                     (--parallel N sets them); each is a job of its own with
-                                     its own code, and what a job uploads goes to the jobs
-                                     that need it. A job that publishes, reads what only
-                                     GitHub has, needs a tool the store lacks or a machine of
-                                     another system is not run, and the summary at the end
-                                     says why. --ref REF runs the files as they are at that
-                                     branch, tag or commit. --dry shows the plan only (with
-                                     --json as a document): for
-                                     each job the node, the slot and what the caches are
-                                     expected to give. Each job line shows what the caches
-                                     gave it: tools of the store, compiled modules and the
-                                     directory caches of actions/cache. A job that passed
-                                     earlier on the node with the same workflow, the same
-                                     files, tools and engine is not started again: the line
-                                     says unchanged since run CODE. The files are those the
-                                     job reads: the checkout, or the paths of its
-                                     sparse-checkout, or none when it takes no checkout. A job
-                                     that publishes or deploys always runs. --no-cache runs every job and
-                                     restores no directory cache. A job goes to the node that
-                                     holds a directory cache for it, else to the one that ran
-                                     it last, else to any free node. Exit 0, or 1 when a job
-                                     failed, or 3 when a job could not run
-
-  azci ci watch [ci:push | ci:pr] [--remote origin] [--every 60] [--parallel N]
-                [--manifest tools.json] [--once | --remove]
-                                     run every new commit of the remote as it arrives. It
-                                     installs a service of your user for itself (a systemd
-                                     unit, a launchd agent or a scheduled task), says in one
-                                     line what it installed and how to remove it, and opens
-                                     no port: it asks the remote with git ls-remote every 60
-                                     seconds, runs ci:push for a new commit of a branch or
-                                     ci:pr for a new commit of a pull request, and stops the
-                                     run of the earlier commit of the same ref. The commits
-                                     that are there when it starts are not run. --once
-                                     looks once; --remove takes the service away
-  azci ci status [CODE]              the runs of ci run, or the jobs of one run
-  azci ci cancel CODE                stop a run and the jobs it started
-
-  azci plan [file.yml] [--network none|fake:<file.toml>] [--costs file.toml]
-            [--explain] [--json] [--all] [--steps]
-            [--event NAME] [--input name=value]...
-                                     where would each job of the workflow go if it were
-                                     submitted now, and why? From the reports of the nodes of
-                                     a network and the seconds each job took before (--costs).
-                                     With no node added it says so, and shows what this
-                                     machine alone could do. fake:<file> is a made-up network:
-                                     [[node]] entries with name, count, os, arch (x64 or
-                                     arm64, a node must say which), cores,
-                                     memory_gb, speed, link_mbps, tier, native, tools, pool
-                                     (a name or a list), start_delay_s, queue_delay_s, same_os; [pool.x]
-                                     slots shared by nodes; [busy] spans in which others
-                                     hold slots. A costs file with replay = true is one real
-                                     run: a job that is not in it did not run. Exit 3 when a
-                                     job cannot run on any node. --event and --input judge
-                                     the run as check does and leave out the jobs whose if
-                                     is false for it. --steps lists the steps of each job,
-                                     with whether each can run in WASM and what stops it.
-  azci plan [--like <job> | --seconds N] -- '<command>'
-                                     where would this command go right now, node by node
-  azci check [file.yml | ci:<event>] --plan
-                                     the check, then the plan
-
-  azci cache stats [--dir D] [--json]
-                                     the compile cache: size against its limit (a tenth of
-                                     the disk), hits, misses, time saved, entries compiled again
-  azci cache gc | purge --yes | env [--peers a,b]
-                                     delete the oldest entries / all of them / print the
-                                     variables that point cargo at it (RUSTC_WRAPPER=azci,
-                                     AZCI_CACHE_DIR, AZCI_CACHE_PEERS); it is on unless
-                                     AZCI_RUSTC_CACHE=off
-  azci cache sync <node> [--push|--pull]
-                                     copy the entries one side has and the other lacks
-  azci cache suggest [file.yml] [--called] [--json]
-                                     which folders of a workflow (node_modules, ~/.cargo, ...)
-                                     are worth a cache, keyed by which lock file
-  azci cache pool-key [--create] [--public]
-                                     the id and public key of this machine's signing key; --public
-                                     prints the key line alone, the file a pool list is made from
-  azci cache pool-list text [--serial N] [--issued S] KEYFILE... | verify FILE SIG
-                                     the unsigned text of a pool list for the release key to sign
-                                     (tools/release_sign.sh), and the check of the signed pair
-  azci cache --help
-                                     every command of azci cache on a line of its own, in the order of use,
-                                     with examples: look at the cache, set up cache.azlin.io, send entries
-                                     (only store does), take entries out
-
-  azci split <steps.txt> [--node A]... --metrics-to PLACES
-                                     where the numbers of the run go: here (default, the file
-                                     runs/<run>/metrics.sqlite in the node folder; AZLIN_CI_RUNS names
-                                     another folder), a folder; comma between several places.
-                                     Once a second a step's process tree is measured on its
-                                     node: wall and CPU time, processes, threads, memory,
-                                     page faults, bytes read and written, open files, free
-                                     inodes and disk, network. Numbers and ids only, never
-                                     a command line, a variable or a path; what looks like a
-                                     secret is dropped. At most 2 KB/s from a node. Off with
-                                     `[metrics] off = true` in .azlin/ci.toml or ci.toml in
-                                     the store, or AZCI_METRICS=off.
-  azci report [<run>|<file.sqlite>] [--json] [--html [file.html]] [--runs <folder>]
-                                     what the numbers of a run say (the newest run without a
-                                     name): per job wall, CPU mean, peak memory, the longest
-                                     waits (queue, tool download, cache, needs) and the
-                                     stretches under 5% CPU for over 10 s. --html writes one
-                                     small file with a timeline: a lane per node and job.
-  azci workaround ls [--json]        the workarounds: what each looks for and does, whether the result
-                                     stays the same or is approximated, which are not available yet
-  azci workaround prove              run the proof of each: a fixture and what it must give (exit 3
-                                     when one fails). An entry without a proof does not load.
-                                     Entries are data: built in, and *.toml in <store>/workarounds
-  azci explain <run>[/<job>] [--json] [--runs <folder>]
-                                     the workarounds a run used, for each step, and what each
-                                     looks for. One line says: ran with 3 workarounds (2 same,
-                                     1 approximated). The workflow file is read as it is, never
-                                     changed. A publisher step (release, deploy, upload, notarize)
-                                     never runs.
-  azci metrics <job> [--since N] [--every K] [--max-bytes B]
-                                     the numbered records of a job on this machine (what the
-                                     machine that started the run asks a node for)
-
-  A node gets the files git tracks; codesign and xcrun get only the files they name.
-  Build caches (target/*/deps and the like, node_modules) stay on the node. A step can
-  say it itself, in front of its command: `@send=dist,app.entitlements` or `@send=all`,
-  `@back=target/release/app` or `@back=all`.
-
-  azci tool ls                       the tools you have; a patched one is marked, with why
-  azci tool fetch <name>...          have these tools in the local cache, copied from
-                                     https://tools.azlin.io if they are not yet
-                                     (AZCI_MASTER_URL names another master)
-  azci tool replicate [--from S] --to S [name...]
-                                     copy the tools that are missing, or a whole store
-                                     into one of your own. S: a database file (name.db),
-                                     a folder, drive:<folder> on your Azlin Drive, the
-                                     address of a libsql server, an https:// address (to
-                                     read from), `local` or `master`. A tool kept packed
-                                     (encoding azc1 or zstd) is checked after it is
-                                     unpacked and is copied as it is kept.
-  azci tool pack <file> --encoding azc1|zstd|identity --out <file> [--level N] [--window-log N]
-                                     the packed form of a tool, as a store keeps it. One
-                                     line: the sha384 of the plain file, the stored size,
-                                     the encoding
-  azci tool artifact --module <sha384:hex> --engine <E> --compiler <C> --settings <S> [--patch-set <P>] --to <folder>
-                                     the compiled module of the store for this machine (its
-                                     target and the CPU baseline it has: x86-64-v3 or
-                                     armv8-neon), as a file in the folder, its sha384
-                                     checked. A machine never takes the artifact of another
-                                     target. No artifact: an error, and the module is
-                                     compiled here.
-  With a store of your own (AZCI_TOOLS=<one of these>) azci uses that one and no other.
-
-  azci bench machine [--engine E]    what this machine is (processor, cores, memory, kernel, Wasmer,
-                                     engine), as JSON
-  azci bench time [--runs N] [--name N] [--suite S] [--out FILE] -- <command> [args...]
-                                     run the command N times (5 by default, at most 100); one JSON
-                                     result file with the median, least and most of the seconds, the
-                                     machine, the commit and the run id. A run that fails is an
-                                     error and writes no file
-  azci bench cost [--prices FILE] [--plan NAME] [--hours H] [--json] [--out FILE] [<result.json>...]
-                                     only arithmetic, from results of the suite e2e (jobs with
-                                     name, platform and seconds; wall_seconds) and a file of prices
-                                     (each with its source and date): the cost of a run at GitHub's
-                                     list price and on hourly or monthly servers, the cost per
-                                     1000 job-minutes, and the utilisation above which a monthly
-                                     server costs less than hourly ones. Without result files only
-                                     the last is printed
-
-  azci node add <user@host[:port]> --key <file> [--name N] [--binary <file>]
-                                     install azci on a Linux machine over ssh
-  azci node ls                       the nodes, the azci each one runs, and why one was last lost
-  azci node update <name> | --all [--binary <file>] [--dry-run]
-                                     replace azci on a node: the sha384 is checked on both sides,
-                                     a smoke job runs, the old program stays as ~/.local/bin/azci.prev;
-                                     refused while a job runs there
-  azci node ignore-version <name> [--for DAYS | --forever | --clear]
-                                     stop the line that says a node runs another azci
-  --node <name>                      with run, status, wait, log, files, get, cancel: do it on that node. A node is
-                                     here (this machine, or its own name), an ssh node, a member of the mesh or a forge node;
-                                     `azci list` shows them. On a member of the mesh `run` makes a job of this machine that
-                                     follows the job there; `status --node NAME` says how the member is. A machine that is an ssh
-                                     node and a member is reached over ssh; --via mesh sends the job over the mesh
-
-A job runs `bash -c <cmd>` in a copy of the files git tracks, at /work, without network.
---use adds a Wasmer package, for example --use python/python.
---engine: wasmer:cranelift (default), wasmer:singlepass, wasmer:llvm, wasmer:v8.
-AZCI_UPDATE_HINT=off: no line after the job code about nodes that run another azci (also `[update] hint = false` in ci.toml).
-AZCI_HOME: where the jobs are kept. The files of the node (the key and members of the mesh, the tools database, the runs, the compile cache) are in AZCI_HOME/node, and in ~/.azlin/ci when AZCI_HOME is not set. AZCI_WASMER: the wasmer program to use.
-AZCI_AGENT=off: answer as to a person even when the caller is an agent (Claude Code sets CLAUDECODE). AZCI_AGENT=on: the other way.
-AZCI_SERVICE=off: `install`, `network create` and `join` make no service on this machine (a test bed, units written by hand).
-AZCI_TRACE_MOST_BYTES: the most bytes of the raw trace of a step (trace record, split --speculate); default 256 MB.
-
-SECRETS of a job: --secret NAME, once for each one it needs. It gets those and no others,
-as environment variables. --repo R and --env E add that repository's and environment's,
---store NAME takes them from that store for this run only. The narrowest scope wins:
-runner, environment, repository, organization. A job on this machine is the runner
-`local`; a job on a node is the runner with the node's name.";
-
-fn help() -> String {
-    #[cfg(feature = "lan")]
-    let text = lan::help(HELP);
-    #[cfg(not(feature = "lan"))]
-    let text = HELP.to_string();
-    let text = format!("{text}\n\n{}", mesh::verbs::HELP);
-    #[cfg(feature = "mesh")]
-    let text = format!("{text}\n\n{}", mesh::net::HELP);
-    format!("{text}\n\n{}", secrets::USAGE)
-}
-
 /// More parallel jobs than this are capped.
 const MOST_AT_ONCE: usize = 64;
 
@@ -601,11 +192,16 @@ fn gui_command(_: Store, _: &[String]) -> Result<u8, String> {
 
 #[cfg(not(feature = "gui"))]
 fn no_arguments(_: Store) -> u8 {
-    say(&help());
+    say(&help::top_text());
     0
 }
 
 fn command(args: &[String]) -> Result<u8, String> {
+    // `azci help`, `azci help COMMAND`, `azci COMMAND --help`: the help comes before any folder is opened
+    if let Some(answer) = help::requested(args) {
+        say(&answer?);
+        return Ok(0);
+    }
     let store = Store::open_default()?;
     // a job that ended while no azci was there to deliver its hook is delivered now, once
     if !args.first().is_some_and(|a| a.starts_with("__") || matches!(a.as_str(), "hook-run" | "help" | "-h" | "--help" | "-V" | "--version")) {
@@ -625,7 +221,7 @@ fn command(args: &[String]) -> Result<u8, String> {
             say(&format!("Wasmer {} is at {}", runner::WASMER_VERSION, wasmer.display()));
         }
         "gui" => return gui_command(store.clone(), rest),
-        "run" => return run(&store, rest, None),
+        "run" => return run_form(&store, rest),
         "mesh" | "join" | "requests" | "accept" | "refuse" | "update" | "network" | "set" | "__serve" => return mesh::command(&store, name, rest),
         "node" if rest.first().is_some_and(|a| matches!(a.as_str(), "requests" | "accept" | "refuse" | "ask")) => return mesh::command(&store, name, rest),
         "node" => {
@@ -763,7 +359,6 @@ fn command(args: &[String]) -> Result<u8, String> {
         "regress" => return regress::command(&store, rest),
         "__supervise" => runner::supervise(&store, &job_named(&store, rest)?)?,
         "__remote" => remote::follow(&store, &job_named(&store, rest)?)?,
-        "help" | "-h" | "--help" => say(&help()),
         "-V" | "--version" => say(&format!("azci {}", update::build())),
         other => return Err(format!("unknown command {other:?}, see `azci help`")),
     }
@@ -889,6 +484,22 @@ fn hidden_in(packs: &[Zeroizing<Vec<u8>>]) -> Vec<String> {
 /// The secrets of a job on `runner`, ready to be handed to it.
 fn secrets_of(wanted: &secrets::Wanted, runner: &str) -> Result<Zeroizing<Vec<u8>>, String> {
     Ok(Zeroizing::new(secrets::pack(&secrets::for_job(wanted, runner)?)))
+}
+
+/// What `azci run` takes as its first word: the CI files of an event or of a workflow file, as `azci ci run` takes them.
+fn is_ci_form(word: &str) -> bool {
+    word.starts_with("ci:") || word.ends_with(".yml") || word.ends_with(".yaml")
+}
+
+const RUN_FORMS: &str = "azci run takes a command after `--` (azci run -- 'cargo test') or the CI files of an event or of a file (azci run ci:push, azci run .github/workflows/ci.yml)";
+
+/// `azci run`: a command after `--`, or the CI files of an event (`ci:push`) or of a workflow file, which `azci ci run` runs too.
+fn run_form(store: &Store, args: &[String]) -> Result<u8, String> {
+    match args.first().map(String::as_str) {
+        Some(first) if is_ci_form(first) => ci_run::run_command(store, args),
+        Some(first) if !first.starts_with('-') => Err(RUN_FORMS.to_string()),
+        _ => run(store, args, None),
+    }
 }
 
 /// `azci run`, here or (with `node`) on a member of the mesh, where the job is a job of this machine that follows the job there.
@@ -1049,7 +660,11 @@ fn on_nodes(store: &Store, names: &[String], via: Option<nodes::Via>, args: &[St
     let [name] = names else {
         return Err("only split takes several --node".to_string());
     };
-    match nodes::pick(name, nodes::resolve(store, name)?, via)? {
+    let picked = nodes::pick(name, nodes::resolve(store, name)?, via)?;
+    if !matches!(picked, nodes::Resolved::Here) && args.first().is_some_and(|a| a == "run") && args.get(1).is_some_and(|a| is_ci_form(a)) {
+        return Err("--node goes with a command (azci run --node NAME -- 'cargo test'): the jobs of ci:EVENT and of a workflow file start on this machine".to_string());
+    }
+    match picked {
         nodes::Resolved::Here => Ok(None),
         nodes::Resolved::Ssh(node) => on_node(store, &node, args).map(Some),
         other => nodes::on_other(store, &other, args),

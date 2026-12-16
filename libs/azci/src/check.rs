@@ -1680,6 +1680,12 @@ pub fn read_for(file: &Path, event: Option<&Event>, branch: Option<&str>, called
     Ok((workflow, root))
 }
 
+/// Whether these arguments are ones of `azci check`, read by its own parser; nothing is run.
+#[cfg(test)]
+pub fn accepts(args: &[String]) -> Result<(), String> {
+    parse(args).map(|_| ())
+}
+
 /// `azci check [file.yml ... | ci:<event>] [--json] [--manifest tools.json] [--plan]`. With no file and no `ci:` word the event is
 /// `ci:push`.
 pub fn command(args: &[String]) -> Result<u8, String> {

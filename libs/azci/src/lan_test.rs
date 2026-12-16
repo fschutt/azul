@@ -61,7 +61,7 @@ fn node_named(name: &str, login: &str) -> Node {
 
 fn estimate(position: usize, slots: u32, eta_min: Option<f64>) -> Estimate {
     Estimate {
-        id: 9,
+        id: crate::job::Code::from_value(9).expect("a code"),
         state: "started",
         node: "here".to_string(),
         position,
@@ -380,27 +380,6 @@ fn the_hint_of_a_job_reads_the_file_and_the_history_of_the_command() {
     // a damaged file is told, and gives no hint
     fs::write(store.root.join("lan/seen.json"), "{").unwrap();
     assert_eq!(hint_with(&store, &new, None, 1, now), None);
-}
-
-#[test]
-fn the_help_gets_the_lines_of_this_feature_and_nothing_else_changes() {
-    let help = help(crate::HELP);
-    assert_ne!(help, crate::HELP);
-    let added: Vec<&str> = help.lines().filter(|l| !crate::HELP.lines().any(|o| o == *l)).collect();
-    // every added line is a command of `node` or is under a command, in the column of the others
-    for line in &added {
-        assert!(line.starts_with("  azci node ") || line.starts_with(&" ".repeat(37)) || line.starts_with("AZCI_LAN"), "{line:?}");
-        assert!(!line.starts_with(&" ".repeat(38)), "{line:?}");
-    }
-    for word in ["azci node discover", "azci node announce", "--lan --host-key", "AZCI_LAN=off", "model output"] {
-        assert!(help.contains(word), "{word}");
-    }
-    // the lines that were there are still there, in their order
-    let before: Vec<&str> = crate::HELP.lines().collect();
-    let kept: Vec<&str> = help.lines().filter(|l| before.contains(l)).collect();
-    assert_eq!(kept, before);
-    // a text without the anchors is left alone
-    assert_eq!(super::help("nothing here"), "nothing here");
 }
 
 // ---------------------------------------------------------------------------------------------------------------

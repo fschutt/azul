@@ -37,63 +37,13 @@ use super::{
     util::{now_s, s, Home},
 };
 
-/// The lines `azci help` adds in a build with the mesh.
-pub static HELP: &str = "  azci network create [--name NAME] [--json]
-                                     on the first machine: founds the network, makes this machine its founder and installs the
-                                     listener service (one line: what, the UDP port, how to remove it). No other setup;
-                                     machines find each other on the local network
-  azci install [--print] [--json] [--firewall ask|yes|no]
-                                     on this machine: installs the listener service (a systemd user unit, a launchd agent or a
-                                     scheduled task) on one fixed UDP port and opens that port in the firewall of the machine for
-                                     the local network only (ufw, firewalld, the macOS application firewall or Windows Defender
-                                     Firewall; rule `azci-listener`); `join` and `network create` do it too. The command that
-                                     changes the firewall is shown and asked once at a terminal (sudo asks for the password;
-                                     Windows asks to allow it); with no terminal it is only printed. --firewall no only prints it,
-                                     --firewall yes runs it without a question (scripts)
-  azci remove --service [--firewall ask|yes|no]
-                                     takes the listener service of this machine away, and the firewall rule azci made for it
-  azci set port N [--firewall ask|yes|no]
-                                     the UDP port of the listener service (1024 to 65535, default 7477); the firewall rule moves
-                                     to the new port
-  azci mesh serve [--name NAME] [--port N]
-                                     the listener in this terminal instead of the service: founds a mesh if it has none, shows
-                                     \"machine xyz wants to join\", takes jobs
-  azci join [--name NAME] [--box ID --at IP:PORT]
-                                     on a new machine: asks to join, prints its code and fingerprint, waits (10 minutes) until a
-                                     person compares them with the screen of the machine it asked and accepts there
-  azci node requests [--json]        on a serving machine: who wants to join, with the code and the fingerprint
-  azci node accept NAME              the founder accepts after comparing both screens (`refuse NAME` says no; a member that is
-                                     not the founder says `ask NAME`, which sends the request to the founder)
-  azci run --node NAME [--out DIR] [--use PKG] [--tool NAME] -- '<cmd>'
-                                     run the command on a member and print the code of the job, as a job here: it goes on when this
-                                     machine is off, `azci logs -f CODE` shows its log, `wait`, `cancel`, `files` and `get` take the
-                                     code too, and the files it wrote are in its work folder (and in DIR). A member that is not there
-                                     is an error, and the job does not run here
-  azci status --node NAME            how the member is (cores, disk, jobs it runs) and the jobs of this machine that run on it
-  azci mesh ls                       the members of the mesh, and whether they are there
-  azci mesh revoke NAME              the founder takes a member out (the list gets the next epoch; the member is refused)
-  azci mesh forget                   this machine forgets its mesh (not the founder)
-  azci mesh set disk-max <size>      the most disk this machine uses for AzCI's caches and for files of jobs: 20480, 512M, 20G
-  azci mesh set relay <https://...>|off
-                                     a relay of your own (none by default: no public relay is ever asked)
-  azci mesh status                   the key of this machine, its mesh, the settings and where they come from
-  azci update [--json]               which azci each machine runs, against the newest release the mesh holds for its kind of machine
-  azci update --apply                take the newest release from a member of the mesh: signed by the owner key, checked by hash and
-                                     size, run once with --version, then swapped in (the old file stays as azci.prev); never a
-                                     file that a package manager owns. `--rollback` puts azci.prev back
-  azci update --publish FILE [--version V] [--target T]
-                                     the founder signs FILE as the release for T (default: the name azci-<T> of the file, else this
-                                     machine's kind); the members get it from any member that holds it
-  --json                             on join, node requests|accept|refuse|ask, mesh ls|status|set|revoke|forget, update: one line of JSON,
-                                     {\"v\":1,...}, an error is {\"v\":1,\"ok\":false,\"error\":...} with exit code 1 (what AzWorkspace reads)";
-
 /// `azci mesh ...`, `azci node requests|accept|refuse|ask ...` and `azci join|requests|accept|refuse ...`.
 pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String> {
     let (sub, rest) = if matches!(name, "mesh" | "node" | "network") {
         match args.split_first() {
             Some((sub, rest)) => (sub.as_str(), rest),
             None => {
-                crate::say(HELP);
+                crate::say(&crate::help::text_of(name));
                 return Ok(0);
             }
         }
@@ -116,7 +66,7 @@ pub fn command(store: &Store, name: &str, args: &[String]) -> Result<u8, String>
         "status" => status_command(store, rest),
         "update" => update_command(store, rest),
         "help" | "-h" | "--help" => {
-            crate::say(HELP);
+            crate::say(&crate::help::text_of(name));
             Ok(0)
         }
         other => Err(format!("unknown command `{name} {other}`, see `azci help`")),

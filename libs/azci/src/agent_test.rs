@@ -321,12 +321,12 @@ fn a_long_log_is_its_tail_and_the_path_of_the_whole() {
 #[test]
 fn the_skill_tells_the_limits_of_the_cache_and_the_guard() {
     let skill = crate::follow::SKILL;
-    for words in ["waiting does not refresh it", "STATE file", "the full price", "answered with the same few lines", "exit 10"] {
+    for words in ["a request refreshes it", "STATE file", "the full price", "answered with the same few lines", "exit 10"] {
         assert!(skill.to_lowercase().contains(&words.to_lowercase()), "{words}");
     }
-    assert!(HINT.contains("BACKGROUND") && HINT.contains("Never poll") && HINT.contains("`azci skill claude` prints the skill"));
-    assert!(HINT.contains("--on-finish resume") && HINT.contains("END YOUR TURN and do not poll"));
-    // the timers: what a resume and a keepalive cost, and what is not known
-    assert!(skill.contains("at least one READ") && skill.contains("NOT measured yet") && skill.contains("--force-keepalive"));
+    assert!(HINT.contains("BACKGROUND") && HINT.contains("one call answers for the whole job") && HINT.contains("`azci skill claude` prints the skill"));
+    assert!(HINT.contains("--on-finish resume") && HINT.contains("END YOUR TURN"));
+    // the timers: what a resume and a keepalive cost
+    assert!(skill.contains("one READ of the whole context at least") && skill.contains("--force-keepalive"));
     assert!(skill.contains("--check-every T") && skill.contains("--wake-after T") && skill.contains("--max-resumes N"));
 }

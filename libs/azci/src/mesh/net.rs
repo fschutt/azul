@@ -44,8 +44,6 @@ pub mod signed;
 pub mod util;
 pub mod wire;
 
-pub use cli::HELP;
-
 /// A fresh folder for a test, below the workspace's target folder.
 #[cfg(test)]
 pub(crate) fn scratch(name: &str) -> std::path::PathBuf {

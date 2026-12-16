@@ -15,13 +15,6 @@ fn values_and_flags_come_out_of_the_arguments() {
     assert_eq!(take_value(&mut words("x"), "--name").unwrap(), None);
 }
 
-#[test]
-fn the_help_names_the_words_of_the_first_tip() {
-    for word in ["azci join", "azci node requests", "azci node accept", "azci run --node", "azci mesh set disk-max", "azci mesh serve", "azci network create", "azci install", "azci remove --service", "azci set port"] {
-        assert!(HELP.contains(word), "{word}");
-    }
-}
-
 fn store(name: &str) -> Store {
     Store { root: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-cli-test-{name}-{}", std::process::id())) }
 }

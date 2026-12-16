@@ -13,18 +13,6 @@ use crate::{
     node::{self, Node},
 };
 
-/// The lines `azci help` adds for these verbs.
-pub static HELP: &str = "  azci install --ssh USER@HOST[:PORT] --key FILE [--name NAME] [--binary FILE] [--json]
-                                     put AzCI on a Linux machine over ssh and run a smoke job there (alias of `node add`);
-                                     the last line is `Next: azci run --node NAME -- 'ls'`
-  azci list [--json]                 the machines of this person: those installed over ssh, and the members of the mesh
-                                     (with whether they are there)
-  azci remove NAME [--ssh|--mesh] [--json]
-                                     take a machine out: an ssh machine is forgotten here (AzCI stays on it); a member of the mesh
-                                     is revoked by the founder
-  azci remove --service [--json]     take the listener service of this machine away (what `azci install` put there)
-  --server NAME, --runner NAME       other words for --node NAME";
-
 /// The line the old words say, on stderr, when the new word does the same: `node add` and `node ls`.
 pub fn hint(args: &[String]) -> Option<&'static str> {
     match args.first().map(String::as_str) {

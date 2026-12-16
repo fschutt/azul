@@ -165,7 +165,7 @@ fn the_server_has_a_tool_for_watching_a_github_run_and_says_how_to_use_it() {
     assert_eq!(watch["inputSchema"]["required"], json!(["run"]));
     assert!(watch["inputSchema"]["properties"]["repo"].is_object());
     // the text that helps and the skill say the same
-    assert!(!HELP.contains("NOT available yet") && HELP.contains("azci_watch_github"));
+    assert!(crate::help::command_text(crate::help::find(&["mcp"]).unwrap()).contains("azci_watch_github"));
     assert!(!crate::follow::SKILL.contains("NOT available yet") && crate::follow::SKILL.contains("azci_watch_github"));
 }
 

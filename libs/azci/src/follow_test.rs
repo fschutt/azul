@@ -473,21 +473,20 @@ fn a_command_that_was_never_run_has_no_estimate_and_says_so() {
 // what an agent is told
 
 #[test]
-fn the_help_and_the_skill_tell_an_agent_to_start_a_background_command_and_never_loop_on_status() {
-    for text in [WAIT_HELP, WATCH_HELP] {
-        assert!(text.contains("Start it as a background command"), "{text}");
-        assert!(text.contains("Never loop on `azci status`"), "{text}");
-    }
-    assert!(SKILL.contains("as a BACKGROUND command, never in a loop"));
-    assert!(SKILL.contains("Never loop on `azci status`"));
+fn the_help_and_the_skill_tell_an_agent_to_start_a_background_command_and_wait_with_one_call() {
+    let wait = crate::help::find(&["wait"]).unwrap();
+    let text = crate::help::command_text(wait);
+    assert!(text.contains("Start it as a background command; one call answers for the whole job."), "{text}");
+    let watch = crate::help::command_text(crate::help::find(&["watch"]).unwrap());
+    assert!(watch.contains("Start it as a background command (the Monitor tool of Claude Code does)"), "{watch}");
+    assert!(SKILL.contains("as a BACKGROUND command: `azci wait"));
+    assert!(SKILL.contains("One `azci wait` answers for the whole job"));
     assert!(SKILL.contains("Exit 10 means the job still runs: call it again"));
     assert!(SKILL.starts_with("---\nname: azci\n"));
-    let overview = crate::HELP;
-    assert!(overview.contains("Start it as a background command; never loop on `status`"));
-    assert!(overview.contains("never loop on `status`"));
-    assert!(overview.contains("azci wait <job>... [--any|--all] [--timeout T] [--json]"));
-    assert!(overview.contains("azci watch [<job>...] [--json]"));
-    assert!(overview.contains("azci run --and-wait"));
+    let overview = crate::help::top_text();
+    assert!(overview.contains("azci wait CODE"));
+    assert!(overview.contains("azci watch CODE"));
+    assert!(overview.contains("azci run --and-wait -- '<cmd>'"));
 }
 
 #[test]
@@ -516,7 +515,7 @@ fn skill_is_the_word_and_install_claude_is_the_old_one_with_the_same_answers() {
     assert!(skill("skill", &words(&["cursor"])).unwrap_err().contains("only claude is built"));
     // the old word answers the same, and says its own word in the usage
     assert!(install(&[]).unwrap_err().contains("usage: azci install claude [--to FILE]"));
-    assert!(crate::HELP.contains("azci skill claude [--to FILE]"));
+    assert!(crate::help::top_text().contains("azci skill claude"));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -533,7 +532,6 @@ fn watch_takes_a_hook_and_an_allowance_and_wait_takes_neither() {
     assert!(parse_watch(&words(&["--hook"])).unwrap_err().contains("usage: azci watch"));
     assert!(parse_wait(&words(&[&five, "--hook", "x"])).unwrap_err().contains("wait has no --hook"));
     assert!(parse_wait(&words(&[&five, "--allow", "cancel"])).unwrap_err().contains("wait has no --hook"));
-    assert!(WATCH_HELP.contains("--hook COMMAND") && WATCH_HELP.contains("--allow cancel"));
 }
 
 #[test]

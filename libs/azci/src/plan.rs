@@ -2744,6 +2744,12 @@ fn plan_command(options: &Arguments, command: &str, catalogue: &Catalogue, costs
     Ok(0)
 }
 
+/// Whether these arguments are ones of `azci plan`, read by its own parser; nothing is run.
+#[cfg(test)]
+pub fn accepts(args: &[String]) -> Result<(), String> {
+    parse(args).map(|_| ())
+}
+
 /// `azci plan [file.yml ...] [--network none|fake:<file>] [--costs file] [--savings file]
 /// [--manifest tools.json] [--job-cores N] [--model share-setup,prefetch] [--skip-unrunnable]
 /// [--assume-runnable] [--no-called] [--explain] [--json] [--summary] [--all]`, and

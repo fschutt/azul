@@ -57,7 +57,7 @@ fn sessions(store: &Store) -> Sessions {
 // the hint
 
 /// What an agent is told the first time in a session. It goes to stderr: stdout stays what the command prints.
-pub const HINT: &str = "AzCI, for an agent (shown once per session): start a job with `azci run --json -- '<command>'`, then wait with `azci wait <id> --timeout 30m` as a BACKGROUND command. It prints once, when the job ends. Never poll `azci status` in a loop: every look costs tokens, and a repeated one gets the same answer. After `azci run ... --on-finish resume` (or `--then-resume`) END YOUR TURN and do not poll: azci restarts this session when the job ends. `azci skill claude` prints the skill.";
+pub const HINT: &str = "AzCI, for an agent (shown once per session): start a job with `azci run --json -- '<command>'`, then wait with `azci wait <id> --timeout 30m` as a BACKGROUND command. It prints once, when the job ends, so one call answers for the whole job. After `azci run ... --on-finish resume` (or `--then-resume`) END YOUR TURN: azci restarts this session when the job ends. `azci skill claude` prints the skill.";
 
 /// The hint, when this session has not had it. Asking marks the session as hinted.
 pub fn hint_once(store: &Store, caller: &Caller, now: u64) -> Option<&'static str> {

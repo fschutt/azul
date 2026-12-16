@@ -20,14 +20,6 @@ use crate::{
 
 pub const USAGE: &str = "usage: azci logs CODE [-f|--follow] [--tail N] [--since DURATION] [--timestamps]";
 
-const HELP: &str = "usage: azci logs CODE [-f|--follow] [--tail N] [--since DURATION] [--timestamps]
-
-Prints the output of a job. CODE is the code `azci run` printed, like abc-defg-hij.
-  -f, --follow    keep printing what the job writes, until the job ends
-  --tail N        only the last N lines
-  --since 10m     only the lines of the last 10 minutes (90s, 30m, 2h or 1d)
-  --timestamps    the time (UTC) before each line, to the second";
-
 /// How much of a log is read into memory when the lines are picked: the end of a larger one.
 const MOST_READ: u64 = 64 << 20;
 /// How often a followed log is looked at.
@@ -195,10 +187,6 @@ pub fn show(job: &Job, options: &Options, out: &mut dyn Write) -> io::Result<()>
 
 /// `azci logs`
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("{HELP}");
-        return Ok(0);
-    }
     let (name, options) = parse(args)?;
     let job = store.job_named(&name)?;
     if options.plain() && agent::caller().is_agent() {
