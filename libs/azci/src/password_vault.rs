@@ -31,6 +31,9 @@ fn folder() -> Result<PathBuf, String> {
         None if cfg!(target_os = "macos") => {
             PathBuf::from(home()?).join("Library/Application Support/Azlin")
         }
+        None if cfg!(windows) && set("LOCALAPPDATA").is_some() => {
+            PathBuf::from(set("LOCALAPPDATA").unwrap_or_default().trim()).join("Azlin")
+        }
         None => match set("XDG_DATA_HOME") {
             Some(folder) => PathBuf::from(folder).join("Azlin"),
             None => PathBuf::from(home()?).join(".local/share/Azlin"),

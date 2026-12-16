@@ -49,7 +49,10 @@ impl Home {
         if let Some(dir) = var("AZCI_MESH_HOME") {
             return Ok(Home { dir: std::path::absolute(dir).map_err(s)? });
         }
-        let home = var("HOME").ok_or("HOME is not set: set AZCI_MESH_HOME")?;
+        let home = var("HOME");
+        #[cfg(windows)]
+        let home = home.or_else(|| var("USERPROFILE"));
+        let home = home.ok_or("HOME is not set: set AZCI_MESH_HOME")?;
         Ok(Home { dir: home.join(".azlin").join("ci") })
     }
 

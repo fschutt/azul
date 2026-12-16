@@ -259,7 +259,7 @@ impl Store {
             return Ok(Store { root });
         }
         if cfg!(windows) {
-            if let Some(data) = var("APPDATA") {
+            if let Some(data) = var("LOCALAPPDATA").or_else(|| var("APPDATA")) {
                 return Ok(Store { root: data.join("AzCI") });
             }
         }
