@@ -348,7 +348,13 @@ async function checkInstall(keyFile, testKey) {
     assert.ok(page.includes(`<code>${keyId}</code>`) && page.includes(`Install ${program}`), `${host}: the page has no key id or program`);
     assert.ok(!/<script/i.test(page) && !/\son[a-z]+\s*=/i.test(page) && !/javascript:/i.test(page), `${host}: the page has a script or a handler`);
     assert.ok(!/<(link|img|iframe|object|embed|form|style)\b/i.test(page) && !/url\(/i.test(page), `${host}: the page loads something`);
-    assert.ok([...page.matchAll(/\b(?:href|src)="([^"]*)"/g)].every((m) => m[1].startsWith("/")), `${host}: the page links another site`);
+    // The one link to another site is the CI file checker on the tools host, on the page of azci (it answers on the tools host only).
+    const checker = new URL("/check", hosts.tools_source).href;
+    const links = [...page.matchAll(/\b(?:href|src)="([^"]*)"/g)].map((m) => m[1]);
+    assert.ok(links.every((link) => link.startsWith("/") || link === checker), `${host}: the page links another site`);
+    assert.equal(links.includes(checker), program === "azci", `${host}: the link to the CI file checker is ${program === "azci" ? "missing" : "there"}`);
+    if (program === "azci") assert.ok(page.includes(`<a href="${checker}">Check a CI file: paste a workflow file and see which jobs azci can run.</a>`), `${host}: the sentence of the checker link`);
+    assert.equal((await at(host, "/check", agents.browser)).status, 404, `${host} /check: the checker answers on the tools host only`);
     assert.ok(!page.includes(key) && !page.includes("PUBLIC_KEY"), `${host}: the page holds the key or the script`);
     for (const other of Object.values(hosts.hosts).filter((name) => name !== program)) {
       assert.ok(!page.includes(other), `${host}: the page names ${other}, the program of another host`);

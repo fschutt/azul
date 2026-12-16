@@ -66,6 +66,8 @@ const TARGETS = {
 // Chunk rows (512 KiB each) read with one request to the database: a program of 35 MB takes 17 of them.
 const CHUNKS_PER_QUERY = 4;
 const NOTHING = "There is nothing here.";
+// The CI file checker is a page of the tools host (hosts.json, tools_source): the front page of the azci host links it.
+const CHECKER_URL = new URL("/check", hosts.tools_source).href;
 
 export default {
   async fetch(request, env, ctx) {
@@ -377,10 +379,11 @@ const items = (list) => `<ul>\n${list.map(([id, label]) => `<li>${label} (<code>
 
 // What the install host says about its program: what works today, from the pinned check tools (install/check-tools.json) and the
 // platforms of the manifest (install/hosts.json, "builds"). The host, the program, the key id and the platform names come from
-// the table made at the deploy, which checked them. Nothing of the request goes in, and the page has no script and no link
-// to another site.
+// the table made at the deploy, which checked them. Nothing of the request goes in, and the page has no script. Its one link to
+// another site is the CI file checker on the tools host, on the page of azci (the checker answers on the tools host only).
 function page(host, entry) {
   const { program, keyId, builds } = entry;
+  const checker = program === "azci" ? `\n<p><a href="${CHECKER_URL}">Check a CI file: paste a workflow file and see which jobs azci can run.</a></p>` : "";
   const checked = PLATFORMS.filter(([id]) => Object.hasOwn(pins.tools, id));
   const works = checked.filter(([id]) => builds.includes(id));
   const noBuild = checked.filter(([id]) => !builds.includes(id));
@@ -417,7 +420,7 @@ function page(host, entry) {
 <p>Run this in PowerShell:</p>
 <pre>irm https://${host}/install.ps1 | iex</pre>
 <h2>Read the script first</h2>
-<p>Both scripts are plain text. Read them before you run them: <a href="/install.sh">install.sh</a> and <a href="/install.ps1">install.ps1</a>.</p>
+<p>Both scripts are plain text. Read them before you run them: <a href="/install.sh">install.sh</a> and <a href="/install.ps1">install.ps1</a>.</p>${checker}
 <h2>What works today</h2>
 ${today.join("\n")}
 <h2>How the check works</h2>
