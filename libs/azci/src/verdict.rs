@@ -224,7 +224,7 @@ fn apt_blockers(
             native.extend(natives.iter().cloned());
             out.push(blocker(
                 Lane::Native,
-                format!("native-only packages ({}): headers and libraries for a native link, and nothing is linked natively in the WASM lane", list(&natives)),
+                format!("native-only packages ({}): headers and libraries for a native link, and the WASM lane does no native link", list(&natives)),
                 format!("this step belongs to a native node; the node needs: {}", list(&natives)),
             ));
         }

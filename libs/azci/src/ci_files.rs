@@ -118,7 +118,7 @@ fn starts(yaml: &Yaml, event: &str, branch: Option<&str>) -> Start {
     };
     let listed = names(on);
     if !listed.iter().any(|name| name == event) {
-        let all = if listed.is_empty() { "nothing".to_string() } else { listed.join(", ") };
+        let all = if listed.is_empty() { "no event".to_string() } else { listed.join(", ") };
         return Start::No(format!("on: {all}"));
     }
     let Some(detail) = on.get(event).filter(|v| v.is_mapping()) else {
